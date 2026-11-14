@@ -1,0 +1,86 @@
+//! End-to-end tests against an in-process Plank server (no Docker needed).
+
+// Test code: panicking on failure and printing diffs are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+
+use plank_protocol::State;
+use plank_protocol::ids::{configuration::clientbound as cfg, play::clientbound as play};
+use plank_protocol::packets::play::{Login, PlayerPosition};
+use plank_testkit::client::{TestClient, decode};
+use plank_testkit::harness::start_plank;
+use plank_testkit::trace::packet_names;
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn status_ping_answers_like_vanilla() {
+    let server = start_plank(Some(256)).unwrap();
+    let status = runtime()
+        .block_on(TestClient::status(server.local_addr()))
+        .unwrap();
+    assert!(status.pong_matches);
+    assert_eq!(
+        status.json["version"]["protocol"],
+        plank_data::version::PROTOCOL
+    );
+    assert_eq!(status.json["version"]["name"], plank_data::version::NAME);
+    assert_eq!(status.json["players"]["max"], 20);
+    assert_eq!(status.json["players"]["online"], 0);
+    assert_eq!(status.json["description"], "A Minecraft Server");
+    server.shutdown();
+}
+
+#[test]
+fn player_joins_flat_world_and_receives_chunks() {
+    for threshold in [None, Some(256)] {
+        let server = start_plank(threshold).unwrap();
+        let addr = server.local_addr();
+        let trace = runtime()
+            .block_on(TestClient::join(addr, "PlankTester", 81))
+            .unwrap();
+
+        // Offline UUID, like vanilla and Paper.
+        assert_eq!(trace.uuid, Some(plank_types::offline_uuid("PlankTester")));
+
+        // Configuration: every synced registry, tags, then finish.
+        let config = packet_names(&trace, State::Configuration);
+        assert_eq!(
+            config,
+            [
+                "minecraft:custom_payload",
+                "minecraft:update_enabled_features",
+                "minecraft:select_known_packs",
+                "minecraft:registry_data x32",
+                "minecraft:update_tags",
+                "minecraft:finish_configuration",
+            ],
+            "threshold {threshold:?}"
+        );
+        assert!(
+            trace
+                .first(State::Configuration, cfg::UPDATE_TAGS)
+                .is_some()
+        );
+
+        // Play: login first, then the spawn teleport, then chunks.
+        let login: Login = decode(trace.first(State::Play, play::LOGIN).unwrap()).unwrap();
+        assert_eq!(login.spawn.dimension.as_str(), "minecraft:overworld");
+        assert!(login.spawn.is_flat);
+        let teleport: PlayerPosition =
+            decode(trace.first(State::Play, play::PLAYER_POSITION).unwrap()).unwrap();
+        assert_eq!(teleport.teleport_id.0, 1);
+        assert!((teleport.y - -60.0).abs() < f64::EPSILON);
+        assert!(trace.chunks >= 81);
+
+        // While connected, the status shows the player.
+        let status = runtime().block_on(TestClient::status(addr)).unwrap();
+        assert_eq!(status.json["players"]["online"], 1);
+        assert_eq!(status.json["players"]["sample"][0]["name"], "PlankTester");
+        server.shutdown();
+    }
+}

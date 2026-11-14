@@ -1,0 +1,29 @@
+[package]
+name = "plank-testkit"
+description = "Tooling: headless test client, Paper reference harness and trace comparison."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+# Differential tests that start the Paper reference server with Docker.
+docker = []
+
+[dependencies]
+plank-types.workspace = true
+plank-nbt.workspace = true
+plank-data.workspace = true
+plank-protocol.workspace = true
+plank-app.workspace = true
+plank-server.workspace = true
+plank-net.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time", "rt-multi-thread", "macros"] }
+serde_json.workspace = true
+anyhow.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
