@@ -131,7 +131,14 @@ impl Reader<'_> {
                 }
                 let mut items = Vec::with_capacity(len);
                 for _ in 0..len {
-                    items.push(self.payload(element_type, depth + 1)?);
+                    let item = self.payload(element_type, depth + 1)?;
+                    // Unwrap `{"": value}` elements of heterogeneous lists (`ListTag.tryUnwrap`).
+                    items.push(match item {
+                        Tag::Compound(mut c) if crate::encode::is_wrapper(&c) => {
+                            c.remove("").unwrap_or(Tag::Compound(c))
+                        }
+                        other => other,
+                    });
                 }
                 Tag::List(items)
             }
@@ -249,9 +256,18 @@ mod tests {
     }
 
     #[test]
-    fn rejects_heterogeneous_lists() {
-        let tag = Tag::List(vec![Tag::Int(1), Tag::Byte(1)]);
-        assert_eq!(to_network_bytes(&tag), Err(NbtError::HeterogeneousList));
+    fn heterogeneous_lists_are_wrapped_like_vanilla() {
+        let list = Tag::List(vec![
+            Tag::Int(1),
+            Tag::Compound(Compound::new().with("a", 2i32)),
+            Tag::from("x"),
+        ]);
+        let bytes = to_network_bytes(&list).unwrap();
+        // List of compounds; the int and the string are wrapped as {"": value}.
+        assert_eq!(&bytes[..6], &[9, 10, 0, 0, 0, 3]);
+        assert_eq!(&bytes[6..14], &[3, 0, 0, 0, 0, 0, 1, 0]); // {"": 1}
+        let (decoded, _) = from_network_bytes(&bytes).unwrap();
+        assert_eq!(decoded, Some(list));
     }
 
     proptest! {

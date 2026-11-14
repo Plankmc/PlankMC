@@ -84,3 +84,31 @@ fn player_joins_flat_world_and_receives_chunks() {
         server.shutdown();
     }
 }
+
+#[test]
+fn client_without_known_packs_gets_full_registry_data() {
+    use plank_testkit::client::KnownPacks;
+    use plank_testkit::trace::registries;
+
+    let server = start_plank(Some(256)).unwrap();
+    let trace = runtime()
+        .block_on(TestClient::join_with(
+            server.local_addr(),
+            "Modded",
+            9,
+            KnownPacks::None,
+        ))
+        .unwrap();
+    server.shutdown();
+
+    let registries = registries(&trace).unwrap();
+    assert_eq!(registries.len(), 32);
+    for (name, data) in &registries {
+        assert!(!data.entries.is_empty(), "{name} is empty");
+        assert!(
+            data.entries.iter().all(|e| e.data.is_some()),
+            "{name} has entries without data"
+        );
+    }
+    assert!(trace.chunks >= 9);
+}

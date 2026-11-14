@@ -69,6 +69,30 @@ pub fn run(version: &str, force: bool) -> Result<()> {
         &serde_json::to_value(dynamic_json)?,
     )?;
 
+    // Entry data of every synchronized registry, for clients that do not confirm the core
+    // pack (vanilla then sends every entry with its data).
+    let mut registry_data: IndexMap<&str, IndexMap<String, Value>> = IndexMap::new();
+    for name in crate::SYNCED_REGISTRIES {
+        let registry = dynamic
+            .get(*name)
+            .with_context(|| format!("synchronized registry {name} missing from generated data"))?;
+        let mut entries = IndexMap::new();
+        for (id, path) in &registry.files {
+            let mut value = read_json(path)?;
+            if *name == "minecraft:worldgen/biome"
+                && let Value::Object(map) = &mut value
+            {
+                map.retain(|k, _| crate::BIOME_NETWORK_FIELDS.contains(&k.as_str()));
+            }
+            entries.insert(id.clone(), value);
+        }
+        registry_data.insert(name, entries);
+    }
+    write_json(
+        &out.join("registry_data.json"),
+        &serde_json::to_value(registry_data)?,
+    )?;
+
     let dimension_types: IndexMap<String, Value> = dynamic
         .get("minecraft:dimension_type")
         .context("no dimension_type registry in generated data")?

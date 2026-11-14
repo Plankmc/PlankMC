@@ -1,7 +1,7 @@
 //! The configuration phase content: what vanilla's `SynchronizeRegistriesTask` sends.
 
 use bytes::Bytes;
-use plank_data::registry::SYNCED_REGISTRIES;
+use plank_data::registry::{SYNCED_REGISTRIES, registry_data};
 use plank_data::tags::NETWORK_TAGS;
 use plank_data::version;
 use plank_ports::ConfigurationPlan;
@@ -9,7 +9,7 @@ use plank_protocol::packets::configuration::{
     CustomPayload, FinishConfiguration, KnownPack, RegistryData, RegistryEntry, RegistryTags,
     SelectKnownPacksRequest, TagEntries, UpdateEnabledFeatures, UpdateTags,
 };
-use plank_protocol::types::{RawBytes, VarInt};
+use plank_protocol::types::{Nbt, RawBytes, VarInt};
 use plank_protocol::{Encode, EncodeError, Packet, encode_packet};
 use plank_types::Identifier;
 
@@ -51,6 +51,7 @@ pub fn build_plan(brand: &str) -> Result<ConfigurationPlan, EncodeError> {
         })?,
     ];
 
+    let tags = encode(&update_tags())?;
     let mut registries = Vec::with_capacity(SYNCED_REGISTRIES.len() + 1);
     for registry in SYNCED_REGISTRIES {
         registries.push(encode(&RegistryData {
@@ -65,14 +66,43 @@ pub fn build_plan(brand: &str) -> Result<ConfigurationPlan, EncodeError> {
                 .collect(),
         })?);
     }
-    registries.push(encode(&update_tags())?);
+    registries.push(tags.clone());
+
+    let mut registries_with_data = Vec::with_capacity(SYNCED_REGISTRIES.len() + 1);
+    for registry in SYNCED_REGISTRIES {
+        registries_with_data.push(encode(&registry_with_data(registry.name))?);
+    }
+    registries_with_data.push(tags);
 
     Ok(ConfigurationPlan {
         initial,
         known_packs,
         registries,
+        registries_with_data,
         finish: encode(&FinishConfiguration)?,
     })
+}
+
+/// A registry with every entry's data, converted from the vanilla JSON to NBT. Vanilla's
+/// network codecs ignore fields they do not know (biomes are already reduced to their network
+/// fields by `xtask extract-data`).
+fn registry_with_data(name: &str) -> RegistryData {
+    let entries = registry_data(name)
+        .unwrap_or_else(|| panic!("generated data lacks entry data for {name}"))
+        .iter()
+        .map(|(entry, json)| {
+            let value: serde_json::Value = serde_json::from_str(json)
+                .unwrap_or_else(|e| panic!("generated JSON for {entry} is invalid: {e}"));
+            RegistryEntry {
+                id: id(entry),
+                data: Some(Nbt(plank_nbt::from_json(&value))),
+            }
+        })
+        .collect();
+    RegistryData {
+        registry: id(name),
+        entries,
+    }
 }
 
 /// Every network tag, as sent by vanilla's `TagNetworkSerialization`.
@@ -124,6 +154,35 @@ mod tests {
         assert_eq!(
             split_packet_id(&plan.finish).unwrap().0,
             cb::FINISH_CONFIGURATION
+        );
+    }
+
+    #[test]
+    fn full_registry_data_carries_nbt_for_every_entry() {
+        use plank_protocol::decode_exact;
+        let plan = build_plan("Plank").unwrap();
+        assert_eq!(plan.registries_with_data.len(), plan.registries.len());
+        for packet in &plan.registries_with_data[..SYNCED_REGISTRIES.len()] {
+            let (_, body) = split_packet_id(packet).unwrap();
+            let data: RegistryData = decode_exact(body).unwrap();
+            assert!(
+                data.entries
+                    .iter()
+                    .all(|e| matches!(e.data, Some(Nbt(Some(_))))),
+                "{} has entries without data",
+                data.registry
+            );
+        }
+        // The overworld dimension type keeps its height in the NBT.
+        let (_, body) = split_packet_id(&plan.registries_with_data[18]).unwrap();
+        let dims: RegistryData = decode_exact(body).unwrap();
+        assert_eq!(dims.registry.as_str(), "minecraft:dimension_type");
+        let Some(Nbt(Some(overworld))) = &dims.entries[0].data else {
+            panic!("no data")
+        };
+        assert_eq!(
+            overworld.as_compound().and_then(|c| c.get("height")),
+            Some(&plank_nbt::Tag::Int(384))
         );
     }
 

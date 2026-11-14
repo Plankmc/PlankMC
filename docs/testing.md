@@ -28,6 +28,7 @@ What is compared today:
 | Status JSON | `version.protocol`, `players.max`, MOTD text (`version.name` and online count differ by design) |
 | Configuration sequence | Packet names in order |
 | Registry data (32 registries) | Byte-identical entries and order; Paper-only `paper:*` entries are listed and excluded |
+| Full registry data (client without known packs) | Same entries; Paper's NBT must be contained in Plank's (numbers by value, extra fields allowed) |
 | Update Tags | Same tags with the same ids per registry (map order is hash order) |
 | Play login | Max players, distances, dimension type and key, game mode, flat flag, sea level, hashed seed |
 | Chunk (0, 0) | Heightmaps (order-insensitive), all 24 sections decoded value by value, light data byte-identical |

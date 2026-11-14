@@ -138,6 +138,77 @@ fn configuration_matches_paper() {
     }
 }
 
+/// A client that does not confirm the core pack gets every registry entry with data. Paper's
+/// data (vanilla network codecs) must be contained in Plank's (data generator JSON).
+#[test]
+fn full_registry_data_matches_paper() {
+    use plank_testkit::client::KnownPacks;
+    use plank_testkit::trace::nbt_contained;
+
+    let paper_trace = (0..5)
+        .find_map(|_| {
+            match runtime().block_on(TestClient::join_with(
+                paper(),
+                "DiffFull",
+                1,
+                KnownPacks::None,
+            )) {
+                Ok(trace) => Some(trace),
+                Err(e) if e.to_string().contains("throttled") => {
+                    std::thread::sleep(std::time::Duration::from_millis(4500));
+                    None
+                }
+                Err(e) => panic!("join Paper: {e:#}"),
+            }
+        })
+        .expect("Paper kept throttling");
+    let plank = start_plank(Some(256)).unwrap();
+    let plank_trace = runtime()
+        .block_on(TestClient::join_with(
+            plank.local_addr(),
+            "DiffFull",
+            1,
+            KnownPacks::None,
+        ))
+        .unwrap();
+    plank.shutdown();
+
+    let paper_registries = registries(&paper_trace).unwrap();
+    let plank_registries = registries(&plank_trace).unwrap();
+    let mut problems = Vec::new();
+    for (name, paper_data) in &paper_registries {
+        let plank_data = &plank_registries[name];
+        let paper_entries: Vec<_> = paper_data
+            .entries
+            .iter()
+            .filter(|e| e.id.namespace() != "paper")
+            .collect();
+        let paper_ids: Vec<_> = paper_entries.iter().map(|e| e.id.as_str()).collect();
+        let plank_ids: Vec<_> = plank_data.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(paper_ids, plank_ids, "{name} entries");
+        for (paper_entry, plank_entry) in paper_entries.iter().zip(&plank_data.entries) {
+            let (Some(expected), Some(actual)) = (
+                paper_entry.data.as_ref().and_then(|n| n.0.as_ref()),
+                plank_entry.data.as_ref().and_then(|n| n.0.as_ref()),
+            ) else {
+                problems.push(format!("{}: missing data", paper_entry.id));
+                continue;
+            };
+            for problem in nbt_contained(expected, actual) {
+                problems.push(format!("{} {problem}", paper_entry.id));
+            }
+        }
+    }
+    for problem in problems.iter().take(40) {
+        println!("{problem}");
+    }
+    assert!(
+        problems.is_empty(),
+        "{} differences in full registry data",
+        problems.len()
+    );
+}
+
 #[test]
 fn join_sequence_and_chunks_match_paper() {
     let (paper_trace, plank_trace) = join_both("DiffJoin", 49);

@@ -152,3 +152,79 @@ fn decode_container(data: &mut &[u8], size: usize, blocks: bool) -> Result<(u8, 
     }
     Ok((bits, values))
 }
+
+/// Checks that `expected` (e.g. Paper's registry entry NBT, produced by vanilla's network
+/// codecs) is contained in `actual` (Plank's NBT, converted from the data generator's JSON).
+///
+/// Numbers compare by value (Paper writes `Float`/`Byte`/`Int` where Plank writes
+/// `Double`/`Int`); `actual` may have extra compound keys (fields the network codec drops and
+/// the client ignores); numeric arrays match lists of the same numbers. Returns the paths of
+/// every mismatch.
+pub fn nbt_contained(expected: &plank_nbt::Tag, actual: &plank_nbt::Tag) -> Vec<String> {
+    let mut problems = Vec::new();
+    contained(expected, actual, "$", &mut problems);
+    problems
+}
+
+fn as_number(tag: &plank_nbt::Tag) -> Option<f64> {
+    use plank_nbt::Tag;
+    #[allow(clippy::cast_precision_loss)]
+    Some(match tag {
+        Tag::Byte(v) => f64::from(*v),
+        Tag::Short(v) => f64::from(*v),
+        Tag::Int(v) => f64::from(*v),
+        Tag::Long(v) => *v as f64,
+        Tag::Float(v) => f64::from(*v),
+        Tag::Double(v) => *v,
+        _ => return None,
+    })
+}
+
+fn as_list(tag: &plank_nbt::Tag) -> Option<Vec<plank_nbt::Tag>> {
+    use plank_nbt::Tag;
+    Some(match tag {
+        Tag::List(items) => items.clone(),
+        Tag::ByteArray(v) => v.iter().map(|&b| Tag::Byte(b)).collect(),
+        Tag::IntArray(v) => v.iter().map(|&i| Tag::Int(i)).collect(),
+        Tag::LongArray(v) => v.iter().map(|&l| Tag::Long(l)).collect(),
+        _ => return None,
+    })
+}
+
+fn contained(
+    expected: &plank_nbt::Tag,
+    actual: &plank_nbt::Tag,
+    path: &str,
+    out: &mut Vec<String>,
+) {
+    use plank_nbt::Tag;
+    if let (Some(a), Some(b)) = (as_number(expected), as_number(actual)) {
+        let tolerance = 1e-6 * a.abs().max(1.0);
+        if (a - b).abs() > tolerance {
+            out.push(format!("{path}: {a} != {b}"));
+        }
+        return;
+    }
+    if let (Some(a), Some(b)) = (as_list(expected), as_list(actual)) {
+        if a.len() == b.len() {
+            for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+                contained(x, y, &format!("{path}[{i}]"), out);
+            }
+        } else {
+            out.push(format!("{path}: list length {} != {}", a.len(), b.len()));
+        }
+        return;
+    }
+    match (expected, actual) {
+        (Tag::String(a), Tag::String(b)) if a == b => {}
+        (Tag::Compound(a), Tag::Compound(b)) => {
+            for (key, value) in a.iter() {
+                match b.get(key) {
+                    Some(other) => contained(value, other, &format!("{path}.{key}"), out),
+                    None => out.push(format!("{path}.{key}: missing")),
+                }
+            }
+        }
+        _ => out.push(format!("{path}: {expected:?} != {actual:?}")),
+    }
+}

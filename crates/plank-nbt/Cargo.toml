@@ -8,9 +8,14 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+# Conversion from JSON (vanilla data generator output) to NBT.
+json = ["dep:serde_json"]
+
 [dependencies]
 indexmap.workspace = true
 thiserror.workspace = true
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

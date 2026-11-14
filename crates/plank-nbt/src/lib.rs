@@ -21,12 +21,16 @@
 mod compound;
 mod decode;
 mod encode;
+#[cfg(feature = "json")]
+mod json;
 pub mod mutf8;
 mod tag;
 
 pub use compound::Compound;
 pub use decode::{from_file_bytes, from_network_bytes};
 pub use encode::{to_file_bytes, to_network_bytes, write_network};
+#[cfg(feature = "json")]
+pub use json::from_json;
 pub use tag::{Tag, TagType};
 
 /// Maximum nesting depth of lists and compounds, matching vanilla's `NbtAccounter`.
@@ -53,9 +57,6 @@ pub enum NbtError {
     /// A string longer than 65535 bytes once encoded.
     #[error("NBT string too long ({0} bytes encoded)")]
     StringTooLong(usize),
-    /// A list whose elements do not all have the same type.
-    #[error("NBT list elements must all have the same type")]
-    HeterogeneousList,
     /// The root of a file must be a compound.
     #[error("NBT root must be a compound, found {0:?}")]
     RootNotCompound(TagType),

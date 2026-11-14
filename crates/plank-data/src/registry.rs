@@ -42,8 +42,22 @@ mod static_registries;
 #[path = "generated/synced.rs"]
 mod synced;
 
+#[rustfmt::skip]
+#[path = "generated/registry_data.rs"]
+mod registry_data;
+
+pub use registry_data::REGISTRY_DATA;
 pub use static_registries::STATIC_REGISTRIES;
 pub use synced::SYNCED_REGISTRIES;
+
+/// The vanilla data (JSON, as written by the data generator) of every entry of a synchronized
+/// registry, in network id order. Sent to clients that do not confirm the core data pack.
+pub fn registry_data(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    REGISTRY_DATA
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, entries)| *entries)
+}
 
 /// Looks up a built-in (static) registry by name, e.g. `minecraft:block`.
 pub fn static_registry(name: &str) -> Option<&'static Registry> {

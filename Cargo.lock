@@ -635,6 +635,7 @@ dependencies = [
  "plank-world",
  "proptest",
  "rustc-hash",
+ "serde_json",
  "sha2",
  "tracing",
  "uuid",
@@ -667,6 +668,7 @@ version = "0.0.1"
 dependencies = [
  "indexmap",
  "proptest",
+ "serde_json",
  "thiserror",
 ]
 

@@ -48,6 +48,16 @@ impl Captured {
     }
 }
 
+/// How the client answers the server's known-packs request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnownPacks {
+    /// Echo the offer, like a vanilla client of the same version.
+    Echo,
+    /// Claim to know no pack, like some modded or third-party clients; the server must then
+    /// send every registry entry with its data.
+    None,
+}
+
 /// Result of a server list ping.
 #[derive(Debug, Clone)]
 pub struct StatusResult {
@@ -169,8 +179,18 @@ impl TestClient {
     /// and plays until `chunks` chunks were received, answering keep-alives, teleports and
     /// chunk batches like a real client. Records every packet.
     pub async fn join(addr: SocketAddr, name: &str, chunks: usize) -> Result<JoinTrace> {
+        Self::join_with(addr, name, chunks, KnownPacks::Echo).await
+    }
+
+    /// Like [`TestClient::join`], choosing how to answer the known-packs request.
+    pub async fn join_with(
+        addr: SocketAddr,
+        name: &str,
+        chunks: usize,
+        known_packs: KnownPacks,
+    ) -> Result<JoinTrace> {
         let mut trace = JoinTrace::default();
-        let mut client = Self::login_and_configure(addr, name, &mut trace).await?;
+        let mut client = Self::login_and_configure(addr, name, &mut trace, known_packs).await?;
         client.play(&mut trace, chunks, None).await?;
         Ok(trace)
     }
@@ -184,7 +204,8 @@ impl TestClient {
         idle: Duration,
     ) -> Result<usize> {
         let mut trace = JoinTrace::default();
-        let mut client = Self::login_and_configure(addr, name, &mut trace).await?;
+        let mut client =
+            Self::login_and_configure(addr, name, &mut trace, KnownPacks::Echo).await?;
         let until = tokio::time::Instant::now() + idle;
         client.play(&mut trace, chunks, Some(until)).await?;
         Ok(trace.chunks)
@@ -194,6 +215,7 @@ impl TestClient {
         addr: SocketAddr,
         name: &str,
         trace: &mut JoinTrace,
+        known_packs: KnownPacks,
     ) -> Result<Self> {
         let mut client = Self::connect(addr).await?;
         client.handshake(Intent::Login).await?;
@@ -204,7 +226,7 @@ impl TestClient {
             })
             .await?;
         client.login(trace).await?;
-        client.configure(trace).await?;
+        client.configure(trace, known_packs).await?;
         Ok(client)
     }
 
@@ -239,7 +261,7 @@ impl TestClient {
         }
     }
 
-    async fn configure(&mut self, trace: &mut JoinTrace) -> Result<()> {
+    async fn configure(&mut self, trace: &mut JoinTrace, known_packs: KnownPacks) -> Result<()> {
         let client = self;
         client
             .send(&ClientInformationPacket(ClientInformation {
@@ -264,11 +286,11 @@ impl TestClient {
             match id {
                 ids::configuration::clientbound::SELECT_KNOWN_PACKS => {
                     let offered: SelectKnownPacksRequest = decode_exact(&body)?;
-                    client
-                        .send(&SelectKnownPacksResponse {
-                            packs: offered.packs,
-                        })
-                        .await?;
+                    let packs = match known_packs {
+                        KnownPacks::Echo => offered.packs,
+                        KnownPacks::None => Vec::new(),
+                    };
+                    client.send(&SelectKnownPacksResponse { packs }).await?;
                 }
                 ids::configuration::clientbound::KEEP_ALIVE => {
                     let id: i64 = decode_exact(&body)?;

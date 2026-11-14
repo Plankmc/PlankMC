@@ -38,6 +38,11 @@ fn write_len(len: usize, out: &mut Vec<u8>) -> Result<(), NbtError> {
     Ok(())
 }
 
+/// A compound whose only key is `""`: the wrapper vanilla uses for heterogeneous lists.
+pub(crate) fn is_wrapper(compound: &Compound) -> bool {
+    compound.len() == 1 && compound.get("").is_some()
+}
+
 fn write_compound(compound: &Compound, out: &mut Vec<u8>) -> Result<(), NbtError> {
     for (key, value) in compound {
         out.push(value.tag_type().id());
@@ -63,14 +68,28 @@ fn write_payload(tag: &Tag, out: &mut Vec<u8>) -> Result<(), NbtError> {
         }
         Tag::String(text) => write_string(text, out)?,
         Tag::List(items) => {
-            let element_type = items.first().map_or(TagType::End, Tag::tag_type);
-            if items.iter().any(|item| item.tag_type() != element_type) {
-                return Err(NbtError::HeterogeneousList);
-            }
+            let first = items.first().map_or(TagType::End, Tag::tag_type);
+            let homogeneous = items.iter().all(|item| item.tag_type() == first);
+            // Since 1.21.5 lists may mix types: they are written as compound lists where every
+            // element that is not already a plain compound is wrapped as `{"": element}`
+            // (vanilla `ListTag.write`/`wrapIfNeeded`).
+            let element_type = if homogeneous {
+                first
+            } else {
+                TagType::Compound
+            };
             out.push(element_type.id());
             write_len(items.len(), out)?;
             for item in items {
-                write_payload(item, out)?;
+                match item {
+                    Tag::Compound(c) if element_type == TagType::Compound && !is_wrapper(c) => {
+                        write_compound(c, out)?;
+                    }
+                    other if element_type == TagType::Compound => {
+                        write_compound(&Compound::new().with("", other.clone()), out)?;
+                    }
+                    other => write_payload(other, out)?,
+                }
             }
         }
         Tag::Compound(compound) => write_compound(compound, out)?,

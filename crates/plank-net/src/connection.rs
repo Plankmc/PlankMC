@@ -291,14 +291,22 @@ async fn configuration_phase(
             match cfg::Serverbound::decode_packet(&packet)? {
                 cfg::Serverbound::ClientInformation(info) => client_info = Some(info.0),
                 cfg::Serverbound::SelectKnownPacks(response) => {
-                    if response.packs != plan.known_packs {
-                        let reason = TextComponent::text(format!(
-                            "Plank requires a vanilla {} client (missing the core data pack)",
-                            version::NAME
-                        ));
-                        return config_disconnect(conn, reason).await;
-                    }
-                    for packet in &plan.registries {
+                    // Like vanilla's `SynchronizeRegistriesTask`: only an exact echo of the
+                    // offer lets us omit entry data; anything else gets full data.
+                    let registries = if response.packs == plan.known_packs {
+                        &plan.registries
+                    } else {
+                        let packs: Vec<String> = response
+                            .packs
+                            .iter()
+                            .map(|p| format!("{}:{}:{}", p.namespace, p.id, p.version))
+                            .collect();
+                        info!(
+                            "Client answered known packs {packs:?} instead of the core pack;                              sending full registry data"
+                        );
+                        &plan.registries_with_data
+                    };
+                    for packet in registries {
                         conn.send_raw(packet).await?;
                     }
                     conn.send_raw(&plan.finish).await?;

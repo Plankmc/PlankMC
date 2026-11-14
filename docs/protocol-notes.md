@@ -35,7 +35,14 @@ Order (vanilla and Paper): `custom_payload` (brand) → `update_enabled_features
 32 × `registry_data` → `update_tags` → `finish_configuration` → *client acknowledges*.
 
 - The client's known-packs answer must equal the offered list exactly; then entries from the
-  core pack are sent **without data**.
+  core pack are sent **without data**. Any other answer (modded or third-party clients) is
+  not an error: vanilla then sends **every entry with its data** (network NBT from the
+  registry's network codec). Plank converts the data generator's JSON to NBT for this path;
+  network codecs ignore fields they do not know, and biomes are reduced to their network
+  fields (`has_precipitation`, `temperature`, `temperature_modifier`, `downfall`,
+  `attributes`, `effects`).
+- Since 1.21.5 NBT lists may mix types: they are written as compound lists where every
+  element that is not a plain compound is wrapped as `{"": value}`.
 - Registry entry order defines numeric ids. Data-driven entries are ordered by their *resource
   file* identifier (`<registry>/<entry>.json`), and `Identifier.compareTo` compares the **path
   first**, then the namespace (Paper's `paper:raw` sorts between `msg_command_outgoing` and

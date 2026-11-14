@@ -64,8 +64,12 @@ pub struct ConfigurationPlan {
     /// The packs offered in the known packs request; the client must answer with exactly
     /// these to receive registries without data.
     pub known_packs: Vec<KnownPack>,
-    /// Registry data (entries without data) followed by Update Tags.
+    /// Registry data with entries *without* data (the client confirmed the known packs),
+    /// followed by Update Tags.
     pub registries: Vec<Bytes>,
+    /// Registry data with every entry's data, followed by Update Tags. Vanilla sends this when
+    /// the client's known-packs answer differs from the offer (modded or non-vanilla clients).
+    pub registries_with_data: Vec<Bytes>,
     /// Finish configuration.
     pub finish: Bytes,
 }
