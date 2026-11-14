@@ -1,0 +1,575 @@
+//! A joined player: connection, position, chunk view, keep-alive and teleport state.
+
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use plank_data::registry::synced_registry;
+use plank_ports::{ClientSink, ConnectionId, JoinRequest, Outbound};
+use plank_protocol::packets::play::{
+    self, ChangeDifficulty, ChunkBatchFinished, ChunkBatchStart, ClockState, GameEvent,
+    InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoUpdate, PlayerPosition,
+    SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SetTime, SpawnInfo, TickingState,
+    TickingStep, game_event,
+};
+use plank_protocol::types::{VarInt, VarLong};
+use plank_protocol::{Encode, Packet, encode_packet};
+use plank_types::{BlockPos, ChunkPos, GameMode, GameProfile, Identifier, TextComponent, Vec3};
+use sha2::{Digest, Sha256};
+use tracing::{debug, trace, warn};
+use uuid::Uuid;
+
+use super::chunk_packet::encode_chunk;
+use super::chunk_view::{ChunkTracker, ViewArea};
+use super::world::World;
+use crate::ServerSettings;
+
+/// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.
+const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// Ticks before an unconfirmed teleport is re-sent.
+const TELEPORT_RESEND_TICKS: u32 = 20;
+/// Smallest view distance vanilla uses for chunk tracking.
+const MIN_VIEW_DISTANCE: u8 = 2;
+
+#[derive(Debug, Clone, Copy)]
+struct PendingTeleport {
+    id: i32,
+    pos: Vec3,
+    yaw: f32,
+    pitch: f32,
+    ticks_waiting: u32,
+}
+
+/// One player in the game.
+pub(crate) struct Player {
+    connection: ConnectionId,
+    entity_id: i32,
+    profile: GameProfile,
+    sink: Box<dyn ClientSink>,
+    game_mode: GameMode,
+    pos: Vec3,
+    yaw: f32,
+    pitch: f32,
+    on_ground: bool,
+    client_view_distance: u8,
+    teleport: Option<PendingTeleport>,
+    last_teleport_id: i32,
+    keep_alive_pending: Option<i64>,
+    keep_alive_sent: Instant,
+    latency_ms: i32,
+    chunks: ChunkTracker,
+    loaded: bool,
+    disconnected: bool,
+}
+
+impl Player {
+    pub fn new(request: JoinRequest, entity_id: i32, world: &World, now: Instant) -> Self {
+        let spawn_y = world.generator().spawn_height(world.dimension());
+        let pos = Vec3::new(0.5, f64::from(spawn_y), 0.5);
+        let client_view_distance = request
+            .client_info
+            .as_ref()
+            .and_then(|info| u8::try_from(info.view_distance).ok())
+            .unwrap_or(u8::MAX);
+        Self {
+            connection: request.connection,
+            entity_id,
+            profile: request.profile,
+            sink: request.sink,
+            game_mode: GameMode::default(),
+            pos,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: false,
+            client_view_distance,
+            teleport: None,
+            last_teleport_id: 0,
+            keep_alive_pending: None,
+            keep_alive_sent: now,
+            latency_ms: 0,
+            // Replaced in `send_join_sequence` once the server view distance is known.
+            chunks: ChunkTracker::new(ViewArea {
+                center: chunk_of(pos),
+                radius: 0,
+            }),
+            loaded: false,
+            disconnected: false,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.profile.name
+    }
+
+    pub fn uuid(&self) -> Uuid {
+        self.profile.id
+    }
+
+    pub fn pos(&self) -> Vec3 {
+        self.pos
+    }
+
+    pub fn view(&self) -> ViewArea {
+        self.chunks.view()
+    }
+
+    pub fn is_disconnected(&self) -> bool {
+        self.disconnected
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Sending
+    // -----------------------------------------------------------------------------------------
+
+    /// Encodes and queues a packet. Encoding failures are bugs in packet construction; they
+    /// are logged and the player is disconnected rather than crashing the server.
+    pub fn send<P: Packet + Encode>(&mut self, packet: &P) {
+        match encode_packet(packet) {
+            Ok(bytes) => self.send_bytes(&Bytes::from(bytes)),
+            Err(e) => {
+                warn!(
+                    "failed to encode {} for {}: {e}",
+                    P::NAME,
+                    self.profile.name
+                );
+                self.disconnected = true;
+            }
+        }
+    }
+
+    /// Queues an already encoded packet (shared broadcasts).
+    pub fn send_bytes(&mut self, packet: &Bytes) {
+        if self.disconnected {
+            return;
+        }
+        if self.sink.send(Outbound::Packet(packet.clone())).is_err() {
+            debug!(
+                "{} (connection {}): connection closed or too slow, removing",
+                self.profile.name, self.connection
+            );
+            self.disconnected = true;
+        }
+    }
+
+    pub fn flush(&mut self) {
+        if !self.disconnected && self.sink.send(Outbound::Flush).is_err() {
+            self.disconnected = true;
+        }
+    }
+
+    /// Sends a disconnect packet and closes the connection.
+    pub fn kick(&mut self, reason: TextComponent) {
+        debug!(
+            "kicking {}: {}",
+            self.profile.name,
+            reason.to_plain_string()
+        );
+        self.send(&play::Disconnect { reason });
+        let _ = self.sink.send(Outbound::Close);
+        self.disconnected = true;
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Join
+    // -----------------------------------------------------------------------------------------
+
+    /// The packets vanilla's `PlayerList.placeNewPlayer` sends, in the same order (the parts
+    /// Plank implements so far).
+    pub fn send_join_sequence(
+        &mut self,
+        settings: &ServerSettings,
+        world: &World,
+        existing: &[&Player],
+        game_time: i64,
+    ) {
+        self.game_mode = settings.game_mode;
+        let overworld = id("minecraft:overworld");
+        let dimension_type = synced_registry("minecraft:dimension_type")
+            .and_then(|r| r.id_of(world.dimension().name))
+            .unwrap_or_default();
+
+        self.send(&Login {
+            entity_id: self.entity_id,
+            hardcore: settings.hardcore,
+            levels: vec![id(world.name())],
+            max_players: VarInt(i32::try_from(settings.max_players).unwrap_or(i32::MAX)),
+            view_distance: VarInt(i32::from(settings.view_distance)),
+            simulation_distance: VarInt(i32::from(settings.simulation_distance)),
+            reduced_debug_info: false,
+            show_death_screen: true,
+            do_limited_crafting: false,
+            spawn: SpawnInfo {
+                dimension_type: VarInt(i32::try_from(dimension_type).unwrap_or_default()),
+                dimension: id(world.name()),
+                hashed_seed: hashed_seed(settings.seed),
+                game_mode: VarInt(i32::from(self.game_mode.id())),
+                previous_game_mode: play::OptionalGameMode(None),
+                is_debug: false,
+                is_flat: world.generator().is_flat(),
+                last_death_location: None,
+                portal_cooldown: VarInt(0),
+                sea_level: VarInt(world.generator().sea_level()),
+            },
+            online_mode: settings.online_mode,
+            enforces_secure_chat: settings.enforce_secure_profile && settings.online_mode,
+        });
+        self.send(&ChangeDifficulty {
+            difficulty: VarInt(i32::from(settings.difficulty.id())),
+            locked: false,
+        });
+        self.send(&abilities(self.game_mode));
+        self.send(&SetHeldSlot { slot: VarInt(0) });
+
+        self.teleport_to(self.pos, self.yaw, self.pitch);
+
+        // Tab list entries of players already online.
+        if !existing.is_empty() {
+            self.send(&PlayerInfoUpdate {
+                actions: 0xFF,
+                entries: existing.iter().map(|p| p.info_entry()).collect(),
+            });
+        }
+
+        // `PlayerList.sendLevelInfo`.
+        self.send(&InitializeBorder {
+            center_x: 0.0,
+            center_z: 0.0,
+            old_size: 59_999_968.0,
+            new_size: 59_999_968.0,
+            lerp_time: VarLong(0),
+            absolute_max_size: VarInt(29_999_984),
+            warning_blocks: VarInt(5),
+            warning_time: VarInt(15),
+        });
+        self.send(&set_time(game_time));
+        let spawn_y = world.generator().spawn_height(world.dimension());
+        self.send(&SetDefaultSpawnPosition {
+            dimension: overworld,
+            pos: BlockPos::new(0, spawn_y, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+        });
+        self.send(&GameEvent {
+            event: game_event::LEVEL_CHUNKS_LOAD_START,
+            param: 0.0,
+        });
+        self.send(&TickingState {
+            tick_rate: 20.0,
+            frozen: false,
+        });
+        self.send(&TickingStep { steps: VarInt(0) });
+
+        // `ChunkMap.updatePlayerStatus` → tracking view → center; chunks follow in batches.
+        let view = self.view_for(settings, chunk_of(self.pos));
+        self.chunks = ChunkTracker::new(view);
+        self.send(&SetChunkCacheCenter {
+            x: VarInt(view.center.x),
+            z: VarInt(view.center.z),
+        });
+    }
+
+    fn view_for(&self, settings: &ServerSettings, center: ChunkPos) -> ViewArea {
+        let radius = self.client_view_distance.clamp(
+            MIN_VIEW_DISTANCE,
+            settings.view_distance.max(MIN_VIEW_DISTANCE),
+        );
+        ViewArea {
+            center,
+            radius: i32::from(radius),
+        }
+    }
+
+    fn info_entry(&self) -> PlayerInfoEntry {
+        PlayerInfoEntry {
+            profile: self.profile.clone(),
+            game_mode: i32::from(self.game_mode.id()),
+            listed: true,
+            latency: self.latency_ms,
+            display_name: None,
+            list_order: 0,
+            show_hat: true,
+        }
+    }
+
+    /// `player_info_update` adding this player with all initializing actions.
+    pub fn info_packet(&self) -> Bytes {
+        encode_packet(&PlayerInfoUpdate {
+            actions: 0xFF,
+            entries: vec![self.info_entry()],
+        })
+        .map_or_default(Bytes::from)
+    }
+
+    /// `player_info_remove` for this player.
+    pub fn info_remove_packet(&self) -> Bytes {
+        let mut packet = Vec::new();
+        let _ =
+            VarInt(plank_protocol::ids::play::clientbound::PLAYER_INFO_REMOVE).encode(&mut packet);
+        let _ = vec![self.profile.id].encode(&mut packet);
+        Bytes::from(packet)
+    }
+
+    fn teleport_to(&mut self, pos: Vec3, yaw: f32, pitch: f32) {
+        // Ids start at 1 and wrap to 0 at i32::MAX, like vanilla.
+        self.last_teleport_id = if self.last_teleport_id == i32::MAX {
+            0
+        } else {
+            self.last_teleport_id + 1
+        };
+        let pending = PendingTeleport {
+            id: self.last_teleport_id,
+            pos,
+            yaw,
+            pitch,
+            ticks_waiting: 0,
+        };
+        self.teleport = Some(pending);
+        self.send_teleport(pending);
+    }
+
+    fn send_teleport(&mut self, t: PendingTeleport) {
+        self.send(&PlayerPosition {
+            teleport_id: VarInt(t.id),
+            x: t.pos.x,
+            y: t.pos.y,
+            z: t.pos.z,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta_z: 0.0,
+            yaw: t.yaw,
+            pitch: t.pitch,
+            relative: 0,
+        });
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Inbound packets
+    // -----------------------------------------------------------------------------------------
+
+    pub fn handle_packet(
+        &mut self,
+        packet: play::Serverbound,
+        _world: &World,
+        settings: &ServerSettings,
+    ) {
+        use play::Serverbound as S;
+        match packet {
+            S::AcceptTeleportation(p) => {
+                if let Some(t) = self.teleport.filter(|t| t.id == p.teleport_id.0) {
+                    self.pos = t.pos;
+                    self.yaw = t.yaw;
+                    self.pitch = t.pitch;
+                    self.teleport = None;
+                }
+            }
+            S::MovePlayerPos(p) => {
+                self.moved(Some(Vec3::new(p.x, p.y, p.z)), None, p.flags, settings);
+            }
+            S::MovePlayerPosRot(p) => {
+                self.moved(
+                    Some(Vec3::new(p.x, p.y, p.z)),
+                    Some((p.yaw, p.pitch)),
+                    p.flags,
+                    settings,
+                );
+            }
+            S::MovePlayerRot(p) => self.moved(None, Some((p.yaw, p.pitch)), p.flags, settings),
+            S::MovePlayerStatusOnly(p) => self.moved(None, None, p.flags, settings),
+            S::ChunkBatchReceived(p) => self.chunks.on_batch_received(p.desired_chunks_per_tick),
+            S::KeepAlive(p) => {
+                if self.keep_alive_pending == Some(p.id) {
+                    self.keep_alive_pending = None;
+                    let rtt = i32::try_from(self.keep_alive_sent.elapsed().as_millis())
+                        .unwrap_or(i32::MAX);
+                    self.latency_ms = (self.latency_ms * 3 + rtt) / 4;
+                } else {
+                    self.kick(TextComponent::translatable("disconnect.timeout", vec![]));
+                }
+            }
+            S::PlayerLoaded(_) => self.loaded = true,
+            S::ClientInformation(p) => {
+                self.client_view_distance =
+                    u8::try_from(p.0.view_distance).unwrap_or(MIN_VIEW_DISTANCE);
+                let view = self.view_for(settings, self.chunks.view().center);
+                self.apply_view(view);
+            }
+            S::ClientTickEnd(_) | S::CustomPayload(_) => {}
+            S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
+        }
+    }
+
+    fn moved(
+        &mut self,
+        pos: Option<Vec3>,
+        rot: Option<(f32, f32)>,
+        flags: u8,
+        settings: &ServerSettings,
+    ) {
+        if let Some((yaw, pitch)) = rot {
+            self.yaw = yaw;
+            self.pitch = pitch;
+        }
+        // While a teleport is unconfirmed only rotation is applied (vanilla).
+        if self.teleport.is_some() {
+            return;
+        }
+        self.on_ground = flags & play::move_flags::ON_GROUND != 0;
+        let Some(pos) = pos else {
+            return;
+        };
+        if !(pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite()) {
+            self.kick(TextComponent::translatable(
+                "multiplayer.disconnect.invalid_player_movement",
+                vec![],
+            ));
+            return;
+        }
+        self.pos = pos;
+        let center = chunk_of(pos);
+        if center != self.chunks.view().center {
+            let view = self.view_for(settings, center);
+            self.send(&SetChunkCacheCenter {
+                x: VarInt(center.x),
+                z: VarInt(center.z),
+            });
+            self.apply_view(view);
+        }
+    }
+
+    fn apply_view(&mut self, view: ViewArea) {
+        let change = self.chunks.set_view(view);
+        for pos in change.forget {
+            let mut packet = Vec::new();
+            let _ = VarInt(plank_protocol::ids::play::clientbound::FORGET_LEVEL_CHUNK)
+                .encode(&mut packet);
+            let _ = pos.pack().encode(&mut packet);
+            self.send_bytes(&Bytes::from(packet));
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Tick
+    // -----------------------------------------------------------------------------------------
+
+    pub fn tick(&mut self, now: Instant, millis: u64, world: &mut World) {
+        if self.disconnected {
+            return;
+        }
+        self.keep_alive(now, millis);
+        if let Some(mut t) = self.teleport {
+            t.ticks_waiting += 1;
+            if t.ticks_waiting > TELEPORT_RESEND_TICKS {
+                self.teleport_to(t.pos, t.yaw, t.pitch);
+            } else {
+                self.teleport = Some(t);
+            }
+        }
+        self.send_chunks(world);
+    }
+
+    /// `ServerCommonPacketListenerImpl.keepConnectionAlive`.
+    fn keep_alive(&mut self, now: Instant, millis: u64) {
+        if now.duration_since(self.keep_alive_sent) < KEEP_ALIVE_INTERVAL {
+            return;
+        }
+        if self.keep_alive_pending.is_some() {
+            self.kick(TextComponent::translatable("disconnect.timeout", vec![]));
+            return;
+        }
+        let challenge = i64::try_from(millis).unwrap_or(i64::MAX);
+        self.keep_alive_pending = Some(challenge);
+        self.keep_alive_sent = now;
+        self.send(&play::KeepAlive { id: challenge });
+    }
+
+    fn send_chunks(&mut self, world: &mut World) {
+        let batch = self.chunks.next_batch();
+        if batch.is_empty() {
+            return;
+        }
+        self.send(&ChunkBatchStart);
+        for pos in &batch {
+            let packet = encode_chunk(world.chunk(*pos));
+            match packet {
+                Ok(packet) => self.send(&packet),
+                Err(e) => warn!("failed to encode chunk {pos}: {e}"),
+            }
+        }
+        self.send(&ChunkBatchFinished {
+            batch_size: VarInt(i32::try_from(batch.len()).unwrap_or(i32::MAX)),
+        });
+    }
+}
+
+fn chunk_of(pos: Vec3) -> ChunkPos {
+    // Coordinates are finite and within the world border, so the casts cannot overflow.
+    #[allow(clippy::cast_possible_truncation)]
+    BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+    .chunk()
+}
+
+fn id(text: &str) -> Identifier {
+    Identifier::parse(text).unwrap_or_else(|e| panic!("static identifier {text}: {e}"))
+}
+
+/// Vanilla `BiomeManager.obfuscateSeed`: Guava `sha256().hashLong(seed).asLong()`, i.e. the
+/// first 8 bytes (little-endian) of SHA-256 over the seed's little-endian bytes.
+pub fn hashed_seed(seed: i64) -> i64 {
+    let digest = Sha256::digest(seed.to_le_bytes());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    i64::from_le_bytes(first)
+}
+
+fn abilities(mode: GameMode) -> PlayerAbilities {
+    const INVULNERABLE: u8 = 1;
+    const FLYING: u8 = 2;
+    const MAY_FLY: u8 = 4;
+    const INSTABUILD: u8 = 8;
+    let flags = match mode {
+        GameMode::Survival | GameMode::Adventure => 0,
+        GameMode::Creative => INVULNERABLE | MAY_FLY | INSTABUILD,
+        GameMode::Spectator => INVULNERABLE | FLYING | MAY_FLY,
+    };
+    PlayerAbilities {
+        flags,
+        fly_speed: 0.05,
+        walk_speed: 0.1,
+    }
+}
+
+fn set_time(game_time: i64) -> SetTime {
+    let clocks = synced_registry("minecraft:world_clock").map_or_else(Vec::new, |registry| {
+        (0..registry.len())
+            .map(|i| ClockState {
+                clock: VarInt(i32::try_from(i).unwrap_or_default()),
+                total_ticks: VarLong(game_time),
+                partial_tick: 0.0,
+                rate: 1.0,
+            })
+            .collect()
+    });
+    SetTime { game_time, clocks }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashed_seed_is_stable() {
+        // SHA-256 of eight zero bytes starts with af5570f5a1810b7a.
+        assert_eq!(
+            hashed_seed(0),
+            i64::from_le_bytes([0xaf, 0x55, 0x70, 0xf5, 0xa1, 0x81, 0x0b, 0x7a])
+        );
+    }
+
+    #[test]
+    fn chunk_of_negative_coordinates() {
+        assert_eq!(chunk_of(Vec3::new(-0.5, 64.0, 15.9)), ChunkPos::new(-1, 0));
+    }
+}

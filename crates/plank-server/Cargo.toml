@@ -1,0 +1,34 @@
+[package]
+name = "plank-server"
+description = "Composition root: wires adapters to the application and runs the Plank server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "plank"
+path = "src/main.rs"
+
+[dependencies]
+plank-types.workspace = true
+plank-data.workspace = true
+plank-ports.workspace = true
+plank-app.workspace = true
+plank-net.workspace = true
+plank-config.workspace = true
+plank-worldgen.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+base64.workspace = true
+time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[lints]
+workspace = true

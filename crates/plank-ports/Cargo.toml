@@ -1,0 +1,19 @@
+[package]
+name = "plank-ports"
+description = "Application ports: the traits and DTOs adapters implement or call."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+plank-types.workspace = true
+plank-data.workspace = true
+plank-protocol.workspace = true
+plank-world.workspace = true
+bytes.workspace = true
+
+[lints]
+workspace = true

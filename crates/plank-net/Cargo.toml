@@ -1,0 +1,24 @@
+[package]
+name = "plank-net"
+description = "Adapter: TCP networking (tokio), framing, compression and the pre-play protocol states."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+plank-types.workspace = true
+plank-data.workspace = true
+plank-protocol.workspace = true
+plank-ports.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time", "rt", "macros", "sync"] }
+flume = { workspace = true, features = ["async"] }
+bytes.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[lints]
+workspace = true

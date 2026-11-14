@@ -1,0 +1,152 @@
+//! # plank-ports
+//!
+//! **Layer:** application ports.
+//!
+//! The boundary of the hexagon. Adapters depend on this crate, never on `plank-app`:
+//!
+//! * **Driving ports** (adapters call the application): [`StatusProvider`], [`LoginGate`],
+//!   [`ConfigurationSource`], [`GameGateway`].
+//! * **Driven ports** (the application calls adapters): [`ClientSink`], [`ChunkGenerator`].
+//!
+//! Everything here is synchronous and runtime-agnostic. The composition root (`plank-server`)
+//! wires concrete implementations together.
+
+#![forbid(unsafe_code)]
+
+use std::sync::Arc;
+
+use bytes::Bytes;
+use plank_data::dimension::DimensionType;
+use plank_protocol::packets::configuration::{ClientInformation, KnownPack};
+use plank_protocol::packets::play;
+use plank_types::{ChunkPos, GameProfile, TextComponent};
+use plank_world::Chunk;
+
+pub use plank_protocol::packets::status::ServerStatus;
+
+/// Identifies one client connection for its whole lifetime (assigned by the network adapter).
+pub type ConnectionId = u64;
+
+// =============================================================================================
+// Driving ports
+// =============================================================================================
+
+/// Answers server list pings.
+pub trait StatusProvider: Send + Sync {
+    /// The current status (MOTD, player counts, ...).
+    fn status(&self) -> ServerStatus;
+}
+
+/// The outcome of a login attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginDecision {
+    /// The player may join with this profile.
+    Accept(GameProfile),
+    /// The player is refused with this reason.
+    Reject(TextComponent),
+}
+
+/// Decides who may log in (offline profiles, bans, whitelist, server full, ...).
+pub trait LoginGate: Send + Sync {
+    /// Whether players must authenticate with Mojang (online mode).
+    fn online_mode(&self) -> bool;
+
+    /// Decides the login of `name` once the network adapter has (or, offline, has not)
+    /// authenticated it. `authenticated` carries the Mojang profile in online mode.
+    fn login(&self, name: &str, authenticated: Option<GameProfile>) -> LoginDecision;
+}
+
+/// Pre-encoded packets (`VarInt id` + body) sent during the configuration phase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigurationPlan {
+    /// Sent as soon as configuration starts: brand, feature flags, known packs request.
+    pub initial: Vec<Bytes>,
+    /// The packs offered in the known packs request; the client must answer with exactly
+    /// these to receive registries without data.
+    pub known_packs: Vec<KnownPack>,
+    /// Registry data (entries without data) followed by Update Tags.
+    pub registries: Vec<Bytes>,
+    /// Finish configuration.
+    pub finish: Bytes,
+}
+
+/// Provides the configuration-phase content.
+pub trait ConfigurationSource: Send + Sync {
+    /// The packets to send; cheap to call (shared).
+    fn plan(&self) -> Arc<ConfigurationPlan>;
+}
+
+/// A client that finished configuration and enters the game.
+pub struct JoinRequest {
+    /// The connection.
+    pub connection: ConnectionId,
+    /// The player's profile.
+    pub profile: GameProfile,
+    /// Client settings, if the client sent them during configuration.
+    pub client_info: Option<ClientInformation>,
+    /// Where the game sends this player's packets.
+    pub sink: Box<dyn ClientSink>,
+}
+
+impl std::fmt::Debug for JoinRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinRequest")
+            .field("connection", &self.connection)
+            .field("profile", &self.profile.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The game, as seen from the network adapter. All calls are non-blocking hand-offs.
+pub trait GameGateway: Send + Sync {
+    /// A player enters the game.
+    fn join(&self, request: JoinRequest);
+    /// A play-state packet from a joined player.
+    fn packet(&self, connection: ConnectionId, packet: play::Serverbound);
+    /// The connection closed (for any reason).
+    fn leave(&self, connection: ConnectionId);
+}
+
+// =============================================================================================
+// Driven ports
+// =============================================================================================
+
+/// A message from the game to one client connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outbound {
+    /// An encoded packet (`VarInt id` + body). Shared buffers make broadcasts cheap.
+    Packet(Bytes),
+    /// Write everything queued so far to the socket (sent once per tick).
+    Flush,
+    /// Flush, then close the connection.
+    Close,
+}
+
+/// The connection is gone or cannot keep up; the player must be removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SinkClosed;
+
+/// Sends messages to one client connection without blocking the game.
+pub trait ClientSink: Send {
+    /// Queues a message.
+    fn send(&self, message: Outbound) -> Result<(), SinkClosed>;
+}
+
+/// Produces new chunks for a dimension.
+pub trait ChunkGenerator: Send + Sync {
+    /// Generates the chunk at `pos`, including its initial light.
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk;
+
+    /// Whether the client should render the world as superflat (sky line at y=0).
+    fn is_flat(&self) -> bool {
+        false
+    }
+
+    /// Sea level of generated terrain (vanilla flat worlds use -63).
+    fn sea_level(&self) -> i32 {
+        63
+    }
+
+    /// The Y the player's feet are at when standing on the terrain at the world spawn.
+    fn spawn_height(&self, dimension: &'static DimensionType) -> i32;
+}
