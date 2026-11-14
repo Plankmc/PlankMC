@@ -1,0 +1,14 @@
+# Architecture Decision Records
+
+Each ADR records one significant decision: its context, the decision and its consequences.
+ADRs are immutable once accepted; a later ADR supersedes an earlier one instead of editing it.
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-hexagonal-architecture.md) | Hexagonal architecture and dependency rules | Accepted |
+| [0002](0002-protocol-as-published-language.md) | The protocol crate is the published language | Accepted |
+| [0003](0003-no-ecs-in-v1.md) | No ECS framework in v1 | Accepted |
+| [0004](0004-tick-drivers-and-regions.md) | Tick drivers and the region-ready design | Accepted |
+| [0005](0005-committed-codegen.md) | Generated code is committed | Accepted |
+| [0006](0006-clean-room-policy.md) | Clean-room and reference policy | Accepted |
+| [0007](0007-gplv3.md) | GPLv3 license | Accepted |

@@ -1,0 +1,53 @@
+# Paper 26.3 reference server used by Plank's differential tests and packet captures.
+#
+#   docker compose -f docker/paper/compose.yml up -d
+#   docker compose -f docker/paper/compose.yml logs -f paper
+#
+# Running this accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for a local test server.
+# The world is a deterministic superflat world so that Plank's flat generator can be compared
+# chunk-for-chunk against it.
+name: plank-reference
+
+services:
+  paper:
+    # Pin by release tag; bump deliberately together with tests/fixtures.
+    image: itzg/minecraft-server:${PAPER_IMAGE_TAG:-java25}
+    container_name: plank-paper-reference
+    ports:
+      - "${PAPER_HOST_PORT:-25566}:25565"
+    environment:
+      EULA: "TRUE"
+      TYPE: "PAPER"
+      VERSION: "26.3"
+      PAPER_BUILD: "${PAPER_BUILD:-}"
+      MEMORY: "2G"
+      ONLINE_MODE: "FALSE"
+      ENFORCE_SECURE_PROFILE: "FALSE"
+      MOTD: "A Minecraft Server"
+      LEVEL_TYPE: "minecraft:flat"
+      SEED: "1234567890"
+      GENERATE_STRUCTURES: "FALSE"
+      SPAWN_ANIMALS: "FALSE"
+      SPAWN_MONSTERS: "FALSE"
+      SPAWN_NPCS: "FALSE"
+      SPAWN_PROTECTION: "0"
+      VIEW_DISTANCE: "10"
+      SIMULATION_DISTANCE: "10"
+      MAX_PLAYERS: "20"
+      ENABLE_RCON: "TRUE"
+      RCON_PASSWORD: "plank-reference"
+      # Captures disable compression (-1) so golden fixtures are raw frames.
+      CUSTOM_SERVER_PROPERTIES: |
+        network-compression-threshold=${PAPER_COMPRESSION_THRESHOLD:-256}
+      TZ: "UTC"
+    volumes:
+      - paper-data:/data
+    healthcheck:
+      test: ["CMD", "mc-health"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+
+volumes:
+  paper-data:

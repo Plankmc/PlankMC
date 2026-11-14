@@ -1,0 +1,90 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-only"
+authors = ["Plank contributors"]
+publish = false
+
+[workspace.dependencies]
+# --- internal crates ---------------------------------------------------------
+plank-types = { path = "crates/plank-types" }
+plank-nbt = { path = "crates/plank-nbt" }
+plank-data = { path = "crates/plank-data" }
+plank-macros = { path = "crates/plank-macros" }
+plank-protocol = { path = "crates/plank-protocol" }
+plank-world = { path = "crates/plank-world" }
+plank-ports = { path = "crates/plank-ports" }
+plank-app = { path = "crates/plank-app" }
+plank-net = { path = "crates/plank-net" }
+plank-config = { path = "crates/plank-config" }
+plank-worldgen = { path = "crates/plank-worldgen" }
+plank-server = { path = "crates/plank-server" }
+
+# --- runtime -----------------------------------------------------------------
+tokio = { version = "1.54", default-features = false }
+bytes = "1.12"
+flume = "0.12"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+md-5 = "0.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.29", features = ["serde"] }
+indexmap = "2.14"
+rustc-hash = "2.1"
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "time", "local-time"] }
+tracing-appender = "0.2"
+clap = { version = "4.6", features = ["derive"] }
+base64 = "0.23"
+
+# --- proc macros ---------------------------------------------------------------
+syn = { version = "2", features = ["full"] }
+quote = "1"
+proc-macro2 = "1"
+
+# --- testing -----------------------------------------------------------------
+proptest = "1.12"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Pedantic lints that are noise for this codebase.
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+similar_names = "allow"
+# `assert_eq!(v, [] as [T; 0])` reads worse than `assert!(v.is_empty())`.
+assert_is_empty = "allow"
+# Stricter than default.
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "deny"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[profile.dev.package."*"]
+# Dependencies (compression, crypto, hashing) are much faster optimised; our code stays debuggable.
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+debug = "line-tables-only"
+
+[profile.profiling]
+inherits = "release"
+debug = true

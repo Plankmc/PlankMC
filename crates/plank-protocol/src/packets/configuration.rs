@@ -1,0 +1,252 @@
+//! `configuration` state: feature flags, registries and tags before entering play.
+
+use plank_types::{Identifier, TextComponent};
+use uuid::Uuid;
+
+use crate::ids::configuration::{clientbound as cb, serverbound as sb};
+use crate::packets::serverbound_enum;
+use crate::types::{BoundedString, Nbt, RawBytes, VarInt};
+use crate::{Decode, Encode, Packet};
+
+// --- shared payloads ------------------------------------------------------------------------
+
+/// A data pack the client may already know (`KnownPack`).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct KnownPack {
+    /// Namespace, e.g. `minecraft`.
+    pub namespace: String,
+    /// Pack id, e.g. `core`.
+    pub id: String,
+    /// Version, e.g. `26.3`.
+    pub version: String,
+}
+
+/// One registry entry: its id and, unless the client knows it from a known pack, its data.
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub struct RegistryEntry {
+    /// Entry identifier.
+    pub id: Identifier,
+    /// Entry data as network NBT; `None` when the client has it from a known pack.
+    pub data: Option<Nbt>,
+}
+
+/// The tags of one registry: `(tag id, entry network ids)`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct RegistryTags {
+    /// Registry identifier.
+    pub registry: Identifier,
+    /// Tags of the registry.
+    pub tags: Vec<TagEntries>,
+}
+
+/// One tag and its entries.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct TagEntries {
+    /// Tag identifier (without `#`).
+    pub name: Identifier,
+    /// Network ids of the entries.
+    pub entries: Vec<VarInt>,
+}
+
+// --- clientbound ------------------------------------------------------------------------------
+
+/// `minecraft:custom_payload` (clientbound): a plugin channel message, e.g. `minecraft:brand`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::CUSTOM_PAYLOAD)]
+pub struct CustomPayload {
+    /// Channel identifier.
+    pub channel: Identifier,
+    /// Channel data (rest of the packet).
+    pub data: RawBytes,
+}
+
+/// `minecraft:disconnect` (clientbound). In this state the reason is NBT text.
+#[derive(Debug, Clone, PartialEq, Encode, Packet)]
+#[packet(id = cb::DISCONNECT)]
+pub struct Disconnect {
+    /// Disconnect reason.
+    pub reason: TextComponent,
+}
+
+/// `minecraft:finish_configuration` (clientbound, empty).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::FINISH_CONFIGURATION)]
+pub struct FinishConfiguration;
+
+/// `minecraft:keep_alive` (clientbound).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::KEEP_ALIVE)]
+pub struct KeepAlive {
+    /// Challenge the client must echo.
+    pub id: i64,
+}
+
+/// `minecraft:registry_data` (clientbound): the entries of one synchronized registry.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::REGISTRY_DATA)]
+pub struct RegistryData {
+    /// Registry identifier.
+    pub registry: Identifier,
+    /// Entries in network id order.
+    pub entries: Vec<RegistryEntry>,
+}
+
+/// `minecraft:update_enabled_features` (clientbound): enabled feature flags.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::UPDATE_ENABLED_FEATURES)]
+pub struct UpdateEnabledFeatures {
+    /// Feature flag identifiers, normally `[minecraft:vanilla]`.
+    pub features: Vec<Identifier>,
+}
+
+/// `minecraft:update_tags` (clientbound): every network tag.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::UPDATE_TAGS)]
+pub struct UpdateTags {
+    /// Tags per registry.
+    pub registries: Vec<RegistryTags>,
+}
+
+/// `minecraft:select_known_packs` (clientbound): the packs the server can omit data for.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SELECT_KNOWN_PACKS)]
+pub struct SelectKnownPacksRequest {
+    /// Packs offered by the server.
+    pub packs: Vec<KnownPack>,
+}
+
+// --- serverbound ------------------------------------------------------------------------------
+
+/// Client settings (`ClientInformation`), sent in configuration and play.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct ClientInformation {
+    /// Language code, e.g. `en_us`.
+    pub language: BoundedString<16>,
+    /// Requested view distance in chunks.
+    pub view_distance: i8,
+    /// 0 full, 1 system messages only, 2 hidden.
+    pub chat_visibility: VarInt,
+    /// Whether chat colors are enabled.
+    pub chat_colors: bool,
+    /// Displayed skin parts bit mask.
+    pub skin_parts: u8,
+    /// 0 left, 1 right.
+    pub main_hand: VarInt,
+    /// Whether text filtering is enabled.
+    pub text_filtering: bool,
+    /// Whether the player may appear in the server list sample.
+    pub allows_listing: bool,
+    /// 0 all, 1 decreased, 2 minimal.
+    pub particle_status: VarInt,
+}
+
+/// `minecraft:client_information` (serverbound).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CLIENT_INFORMATION)]
+pub struct ClientInformationPacket(pub ClientInformation);
+
+/// `minecraft:custom_payload` (serverbound).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CUSTOM_PAYLOAD)]
+pub struct ServerboundCustomPayload {
+    /// Channel identifier.
+    pub channel: Identifier,
+    /// Channel data (rest of the packet).
+    pub data: RawBytes,
+}
+
+/// `minecraft:finish_configuration` (serverbound, empty): acknowledges the switch to play.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::FINISH_CONFIGURATION)]
+pub struct FinishConfigurationAck;
+
+/// `minecraft:keep_alive` (serverbound).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::KEEP_ALIVE)]
+pub struct KeepAliveResponse {
+    /// The echoed challenge.
+    pub id: i64,
+}
+
+/// `minecraft:pong` (serverbound).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::PONG)]
+pub struct Pong {
+    /// The echoed ping id.
+    pub id: i32,
+}
+
+/// `minecraft:resource_pack` (serverbound): resource pack status.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::RESOURCE_PACK)]
+pub struct ResourcePackResponse {
+    /// Pack id.
+    pub id: Uuid,
+    /// Status action.
+    pub action: VarInt,
+}
+
+/// `minecraft:select_known_packs` (serverbound): the offered packs the client knows.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::SELECT_KNOWN_PACKS)]
+pub struct SelectKnownPacksResponse {
+    /// Packs known by the client.
+    pub packs: Vec<KnownPack>,
+}
+
+/// `minecraft:accept_code_of_conduct` (serverbound, empty).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::ACCEPT_CODE_OF_CONDUCT)]
+pub struct AcceptCodeOfConduct;
+
+serverbound_enum! {
+    /// Serverbound packets of the configuration state.
+    pub enum Serverbound {
+        ClientInformation(ClientInformationPacket),
+        CustomPayload(ServerboundCustomPayload),
+        FinishConfiguration(FinishConfigurationAck),
+        KeepAlive(KeepAliveResponse),
+        Pong(Pong),
+        ResourcePack(ResourcePackResponse),
+        SelectKnownPacks(SelectKnownPacksResponse),
+        AcceptCodeOfConduct(AcceptCodeOfConduct),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{decode_exact, encode_packet};
+
+    #[test]
+    fn registry_data_without_entry_data() {
+        let packet = RegistryData {
+            registry: Identifier::parse("minecraft:dimension_type").unwrap(),
+            entries: vec![RegistryEntry {
+                id: Identifier::parse("minecraft:overworld").unwrap(),
+                data: None,
+            }],
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(bytes[0], 7); // registry_data id in 26.3
+        let decoded: RegistryData = decode_exact(&bytes[1..]).unwrap();
+        assert_eq!(decoded, packet);
+        assert_eq!(*bytes.last().unwrap(), 0); // `has data` = false
+    }
+
+    #[test]
+    fn known_packs_roundtrip() {
+        let packet = SelectKnownPacksResponse {
+            packs: vec![KnownPack {
+                namespace: "minecraft".into(),
+                id: "core".into(),
+                version: "26.3".into(),
+            }],
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(
+            Serverbound::decode_packet(&bytes).unwrap(),
+            Serverbound::SelectKnownPacks(packet)
+        );
+    }
+}

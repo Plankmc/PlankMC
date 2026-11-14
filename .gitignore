@@ -1,0 +1,30 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Local porting reference (Paper clone, decompiled vanilla source). NEVER commit.
+/reference/
+
+# Mojang jars and other binaries we must not redistribute
+*.jar
+
+# Local runtime state when running the server from the repo root
+/run/
+/logs/
+/world*/
+server.properties
+plank.toml
+server-icon.png
+
+# Tool caches
+/.cache/
+/tests/fixtures/**/*.tmp
+*.pending-snap
+*.snap.new
+
+# IDE / OS
+/.idea/
+/.vscode/
+*.iml
+.DS_Store
+Thumbs.db

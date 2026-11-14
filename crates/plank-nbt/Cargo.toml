@@ -1,0 +1,19 @@
+[package]
+name = "plank-nbt"
+description = "Foundation layer: Named Binary Tag (NBT) model and binary codecs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+indexmap.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

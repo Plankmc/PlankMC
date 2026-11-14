@@ -1,0 +1,77 @@
+# Plank
+
+**Plank** is a from-scratch reimplementation of the [PaperMC](https://papermc.io) Minecraft:
+Java Edition server in Rust.
+
+Goals:
+
+- **Vanilla clients join unmodified.** Plank speaks the Java Edition protocol of a single
+  Minecraft version at a time, like Paper (currently **26.3**).
+- **Behaves like Paper.** Parity is proven by *differential tests* that drive a real Paper
+  server (in Docker) and Plank with the same scripted client and compare the results.
+- **Low resource usage.** No JVM, no garbage collector, compact data layouts.
+- **Clean, hexagonal architecture** that can grow into Folia-style regionised multithreading
+  without rewriting game logic.
+
+> **Status: pre-alpha.** Plank is in its foundation phase. See [`docs/roadmap.md`](docs/roadmap.md)
+> for what works today and what comes next.
+
+## Non-goals
+
+- Running Bukkit/Spigot/Paper plugins *today*. A plugin API (WASM first, then a JVM bridge for
+  the public Paper API) is planned for a late phase.
+- Fabric/Forge mods, multiple protocol versions in one server (use a ViaVersion proxy), Bedrock
+  (use Geyser).
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `crates/` | The Cargo workspace members (see [`docs/architecture.md`](docs/architecture.md)) |
+| `xtask/` | Developer automation: data extraction, code generation, reference setup, architecture lint |
+| `data/<version>/` | Data extracted from the vanilla server's built-in data generator |
+| `docker/paper/` | The Paper reference server used by differential tests |
+| `tests/fixtures/` | Golden packet captures recorded from Paper |
+| `docs/` | Architecture, ADRs, roadmap, testing strategy, porting guide |
+| `reference/` | *Git-ignored.* Local Paper clone and decompiled vanilla source, for reading only |
+
+## Building
+
+Requirements: Rust (the version pinned in `rust-toolchain.toml`; on Windows the MSVC toolchain
+and Visual Studio Build Tools), and Docker for the tooling that needs Java.
+
+```sh
+cargo build --release
+cargo run --release -p plank-server
+```
+
+Then add `localhost:25565` to the server list of a Minecraft 26.3 client.
+
+## Development
+
+```sh
+cargo fmt --all                                   # format
+cargo clippy --workspace --all-targets -- -D warnings
+cargo nextest run --workspace                     # unit, property and golden tests
+cargo xtask check-arch                            # enforce the hexagonal dependency rules
+cargo xtask codegen --check                       # generated code is up to date
+cargo deny check                                  # licenses and advisories
+```
+
+Tooling that needs Java runs in Docker:
+
+```sh
+cargo xtask extract-data      # run the vanilla data generator, refresh data/<version>/
+cargo xtask codegen           # regenerate Rust tables from data/<version>/
+cargo xtask paper-ref         # clone Paper into reference/paper (read-only reference)
+cargo xtask decompile         # decompile the vanilla server into reference/vanilla-src
+```
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the clean-room rules and the commit conventions.
+
+## License
+
+Plank is licensed under the [GNU General Public License v3.0](LICENSE).
+
+Plank is not an official Minecraft product and is not approved by or associated with Mojang or
+Microsoft. It contains no Mojang code; you need your own copy of Minecraft to play.

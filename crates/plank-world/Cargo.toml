@@ -1,0 +1,19 @@
+[package]
+name = "plank-world"
+description = "Domain layer: chunk sections, paletted containers, heightmaps and light storage."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+plank-types.workspace = true
+plank-data.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
