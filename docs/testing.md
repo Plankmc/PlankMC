@@ -233,15 +233,52 @@ kind and source; `SELECTION.json` records the exact coordinates cut from each st
 - Tests never open a fixture in place: they copy it to a temp dir first, so a bug that pads a
   region or rotates `level.dat` cannot change a committed file.
 
+### Platforms
+
+Plank is tested on Linux and on Windows; the same commands run on both. Every test runs in the
+`check` CI job on `ubuntu-latest` and `windows-latest`, and the Docker suites run on Linux.
+
+| | Linux | Windows |
+|---|---|---|
+| Docker | Docker Engine; the user in the `docker` group | Docker Desktop (WSL2 backend) |
+| Session lock | POSIX `fcntl` record locks | `File::try_lock` |
+| Java lock interop (`session_lock_conflicts_with_java`) | runs (bind mounts share locks with the container) | skipped: Docker Desktop bind mounts do not propagate locks |
+| Renames over an existing file | atomic | retried with backoff (antivirus and indexers hold new files briefly) |
+| Stop signals | `stop`, Ctrl-C, SIGTERM, SIGHUP | `stop`, Ctrl-C, Ctrl-Break, console close, system shutdown |
+| Permission-based tests | run (`#[cfg(unix)]`) | not compiled |
+
+Memory: the reference container takes about 2 GB and each throwaway about 1.5 GB. On a machine
+with 8 GB, close other heavy programs before running the Docker suites.
+
 ### Portability
 
-Every test runs on Linux and Windows CI. I/O failures are injected with the always-compiled,
+Tests must pass on both platforms. I/O failures are injected with the always-compiled,
 hidden fault hook in `AnvilOptions` (`FaultPoint`, `FaultAction::{Panic, IoError}`) or by putting
 a **directory** where a file is expected (a region file, a player `.dat`, `level.dat`): opening it
 fails with an error other than "not found" on both systems. Permission-based tests are
 `#[cfg(unix)]` only. The cross-process lock test re-runs its own binary as the second process;
 the Java lock interop test is Linux-only because Docker Desktop bind mounts do not propagate
 locks.
+
+## Sharding
+
+nextest splits a run into shards with `--partition`. On one machine this gains little: nextest
+already runs tests on every core (the 828 workspace tests take about 15 s on 12 threads either
+way). Shards pay off across machines, above all for the Docker suites, which run one container
+test at a time per process: each host with its own Docker daemon takes a share.
+
+```sh
+# Build once, then run one shard per host (same OS and architecture):
+cargo nextest archive --workspace --features plank-testkit/docker --archive-file plank-tests.tar.zst
+
+# On each host, inside a checkout of the same commit (fixtures are read from the source tree):
+docker compose -f docker/paper/compose.yml up -d --wait
+cargo nextest run --archive-file plank-tests.tar.zst --workspace-remap .   --partition hash:1/2 -E 'binary(/^differential/) | binary(paper_smoke)'   # hash:2/2 on the other
+```
+
+`hash:` keeps every test in the same shard from run to run; `count:` balances the number of
+tests instead. Each Docker host needs memory for the reference container plus one throwaway.
+CI runs the differential suite in three shards, one runner each.
 
 ## Continuous integration
 
@@ -251,4 +288,4 @@ locks.
 |---|---|---|
 | `check` | ubuntu, windows | fmt, clippy `-D warnings`, nextest, docs |
 | `policy` | ubuntu | `cargo deny check`, `cargo xtask check-arch`, `cargo xtask codegen --check`, `cargo xtask fixtures verify` |
-| `differential` | ubuntu (Docker) | Paper reference container + differential suites (`differential*`, `paper_smoke`) one at a time, 120-minute timeout; on failure uploads each container's `latest.log` and `docker logs` |
+| `differential` | ubuntu (Docker), 3 shards | Paper reference container + differential suites (`differential*`, `paper_smoke`) split with `--partition hash:N/3`, one container test at a time per shard, 120-minute timeout; on failure uploads each container's `latest.log` and `docker logs` |

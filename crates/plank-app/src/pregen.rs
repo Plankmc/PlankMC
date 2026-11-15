@@ -773,8 +773,19 @@ mod tests {
         generator.cancel_after = Some((4, Arc::clone(&req.cancel)));
         let report = thread::scope(|scope| {
             let run = scope.spawn(|| pregenerate(&req, &generator, &storage));
-            thread::sleep(Duration::from_millis(100));
-            assert!(!run.is_finished());
+            // Wait for the four saves before clearing the backlog: under load a fixed sleep
+            // could clear it early, and saves arriving afterwards would queue writes that
+            // nothing ever clears (the drain would then wait forever).
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while storage.saves().len() < 4 && std::time::Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
+            thread::sleep(Duration::from_millis(50));
+            assert!(
+                !run.is_finished(),
+                "the run must wait for its queued writes"
+            );
+            assert_eq!(storage.saves().len(), 4);
             storage.set_writes(0);
             run.join().unwrap()
         });

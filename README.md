@@ -37,8 +37,16 @@ Goals:
 
 ## Building
 
-Requirements: Rust (the version pinned in `rust-toolchain.toml`; on Windows the MSVC toolchain
-and Visual Studio Build Tools), and Docker for the tooling that needs Java.
+Requirements:
+
+- Rust, the version pinned in `rust-toolchain.toml` (rustup installs it on first use).
+- A C toolchain for a few native dependencies: `gcc` (or `clang`) and `pkg-config` on Linux;
+  the MSVC toolchain and the Visual Studio Build Tools on Windows.
+- Docker for the tooling that needs Java and for the differential tests: Docker Engine on Linux
+  (add your user to the `docker` group), Docker Desktop with the WSL2 backend on Windows.
+- [`cargo-nextest`](https://nexte.st) to run the tests.
+
+Every command below works the same in a Linux shell and in PowerShell.
 
 ```sh
 cargo build --release

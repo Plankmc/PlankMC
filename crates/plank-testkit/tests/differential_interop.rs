@@ -157,9 +157,12 @@ public class Holder {
     fs::write(dir.path().join("Holder.java"), HOLDER).unwrap();
     let mount_world = format!("{}:/world", world.display());
     let mount_src = format!("{}:/src", dir.path().display());
+    let holder_name = format!("plank-lock-holder-{}", std::process::id());
     let java = |args: &[&str]| {
         let mut cmd = Command::new("docker");
-        cmd.args(["run", "--rm", "--label", "plank.throwaway=1", "-v"])
+        cmd.args(["run", "--rm", "--label", "plank.throwaway=1", "--name"])
+            .arg(&holder_name)
+            .arg("-v")
             .arg(&mount_world)
             .args(["-v"])
             .arg(&mount_src)
@@ -186,7 +189,11 @@ public class Holder {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    holder.kill().ok();
+    // Killing the `docker run` client leaves the container (and its lock) alive: remove it.
+    let _ = Command::new("docker")
+        .args(["rm", "-f"])
+        .arg(&holder_name)
+        .output();
     holder.wait().ok();
     assert!(refused, "Plank acquired a lock Java was holding");
 
