@@ -25,3 +25,6 @@ never edit old ones.
   reflects configuration as much as need. A fair comparison needs equal feature sets and a tuned
   JVM heap.
 - Tick time (MSPT) is not compared yet: with no game logic, Plank's ticks are near zero.
+- Plank's 385 chunks per bot came from a one-chunk view buffer, a bug fixed in M3: Plank now
+  sends vanilla's 473 chunks at view distance 10, like Paper. The row is kept as measured; M3
+  benchmarks are the first comparable ones for chunk counts.

@@ -43,7 +43,7 @@ Significant decisions get an ADR in `docs/adr/`.
   use `expect("reason the invariant holds")` with an `#[allow]` and a comment.
 - Libraries return typed errors (`thiserror`); binaries and tooling may use `anyhow`.
 - Public items have doc comments. Each crate's `lib.rs` documents its layer and responsibility.
-- No global mutable state. Game logic touches world state only through the region context.
+- No global mutable state (the only exception is the session-lock registry, ADR 0009). Game logic touches world state only through the region context.
 
 ## Commits and pull requests
 

@@ -13,7 +13,7 @@ Goals:
 - **Clean, hexagonal architecture** that can grow into Folia-style regionised multithreading
   without rewriting game logic.
 
-> **Status: pre-alpha.** Plank is in its foundation phase. See [`docs/roadmap.md`](docs/roadmap.md)
+> **Status: pre-alpha.** Plank can host a flat Anvil world that vanilla clients join. See [`docs/roadmap.md`](docs/roadmap.md)
 > for what works today and what comes next.
 
 ## Non-goals
@@ -31,7 +31,7 @@ Goals:
 | `xtask/` | Developer automation: data extraction, code generation, reference setup, architecture lint |
 | `data/<version>/` | Data extracted from the vanilla server's built-in data generator |
 | `docker/paper/` | The Paper reference server used by differential tests |
-| `tests/fixtures/` | Golden packet captures recorded from Paper |
+| `tests/fixtures/` | Golden packet captures and world fixtures recorded from Paper |
 | `docs/` | Architecture, ADRs, roadmap, testing strategy, porting guide |
 | `reference/` | *Git-ignored.* Local Paper clone and decompiled vanilla source, for reading only |
 

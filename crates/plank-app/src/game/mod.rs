@@ -5,6 +5,11 @@
 //! is the `SingleThreadDriver` of ADR 0004: messages are handled between ticks, in arrival
 //! order, like vanilla's main-thread task queue. Storage completions arrive the same way
 //! ([`Inbound::Io`]), so the game thread never waits for the disk while ticking (G10).
+//!
+//! Persistence runs through the same loop: a join first loads the player's stored data and
+//! only enters the game when the load completes (§6 data flow 3); quits, the rolling player
+//! autosave, the level autosave and the shutdown sequence hand their saves to storage, which
+//! keeps them in submission order per player (G2).
 
 mod chunk_packet;
 mod chunk_view;
@@ -16,23 +21,36 @@ mod update_tags;
 mod world;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use plank_ports::{ConnectionId, IoCompletion, JoinRequest, WorldStorage};
+use bytes::Bytes;
+use plank_ports::{
+    ConnectionId, IoCompletion, JoinRequest, Outbound, PlayerLoadRequest, PlayerLoadResult,
+    WorldStorage,
+};
+use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
 use plank_types::TextComponent;
 use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
+use uuid::Uuid;
 
 use crate::{ServerSettings, SharedState, WorldSetup};
 use chunks::ChunkCtx;
 use player::Player;
+use player_data::{PlayerSaveSchedule, SpawnContext, SpawnRejection, resolve_spawn};
 use world::World;
 
 pub use chunk_packet::encode_chunk;
 
 /// Vanilla's tick length.
 pub const TICK: Duration = Duration::from_millis(50);
+
+/// The kick text for a player whose data file exists but cannot be read (R61). It is a
+/// literal, not a translation key: no vanilla key says "try again later".
+const DATA_UNAVAILABLE_MESSAGE: &str =
+    "Your player data could not be read; please try again later.";
 
 /// A message from the outside world to the game loop.
 #[derive(Debug)]
@@ -145,6 +163,18 @@ impl GameLoop {
     }
 }
 
+/// A join waiting for the player's stored data.
+struct PendingJoin {
+    request: JoinRequest,
+    /// The tick the load was requested, for the timeout.
+    since_tick: u64,
+    /// Player loads of the same UUID requested before this join's own and still outstanding
+    /// (from abandoned or replaced joins). Storage completes loads of one UUID in order, so
+    /// the first `skip` completions are stale and must not place this player: one of them
+    /// could predate the quit save of a duplicate session (G2).
+    skip: u32,
+}
+
 /// Everything the game owns. Only the game thread touches it.
 pub(crate) struct ServerState {
     settings: Arc<ServerSettings>,
@@ -152,6 +182,14 @@ pub(crate) struct ServerState {
     world: World,
     storage: Arc<dyn WorldStorage>,
     players: FxHashMap<ConnectionId, Player>,
+    /// Joins waiting for their player data, by UUID (at most one per UUID).
+    pending: FxHashMap<Uuid, PendingJoin>,
+    /// The UUID of each pending join's connection, so a `Leave` finds it.
+    pending_by_conn: FxHashMap<ConnectionId, Uuid>,
+    /// Player loads requested and not yet completed, per UUID (see [`PendingJoin::skip`]).
+    outstanding_loads: FxHashMap<Uuid, u32>,
+    /// The rolling player autosave (R66).
+    player_saves: PlayerSaveSchedule,
     next_entity_id: i32,
     tick_count: u64,
     started: Instant,
@@ -165,12 +203,20 @@ impl ServerState {
             generator,
             storage,
         } = setup;
+        let tuning = &settings.storage;
         Self {
-            world: World::overworld(info, generator, settings.view_distance, &settings.storage),
+            world: World::overworld(&info, generator, settings.view_distance, tuning),
+            player_saves: PlayerSaveSchedule::new(
+                tuning.autosave_period_ticks,
+                tuning.max_player_saves_per_tick,
+            ),
             storage,
             settings,
             shared,
             players: FxHashMap::default(),
+            pending: FxHashMap::default(),
+            pending_by_conn: FxHashMap::default(),
+            outstanding_loads: FxHashMap::default(),
             next_entity_id: 1,
             tick_count: 0,
             started: Instant::now(),
@@ -180,7 +226,7 @@ impl ServerState {
 
     fn handle(&mut self, message: Inbound, now: Instant) {
         match message {
-            Inbound::Join(request) => self.join(request, now),
+            Inbound::Join(request) => self.join(request),
             Inbound::Packet { connection, packet } => {
                 if let Some(player) = self.players.get_mut(&connection) {
                     player.handle_packet(packet, &self.world, &self.settings);
@@ -191,15 +237,15 @@ impl ServerState {
                     }
                 }
             }
-            Inbound::Leave { connection } => self.remove(connection),
-            Inbound::Io(completion) => self.complete(completion),
+            Inbound::Leave { connection } => self.remove(connection, "Disconnected"),
+            Inbound::Io(completion) => self.complete(completion, now),
             Inbound::Shutdown => {}
         }
     }
 
     /// Dispatches a storage completion. Failures were already logged by the adapter, so
     /// nothing is logged again here.
-    fn complete(&mut self, completion: IoCompletion) {
+    fn complete(&mut self, completion: IoCompletion, now: Instant) {
         match completion {
             IoCompletion::ChunkLoaded { key, result } if key.level == self.world.level => {
                 self.world
@@ -209,20 +255,141 @@ impl ServerState {
             IoCompletion::ChunkSaveFailed { key, error } if key.level == self.world.level => {
                 self.world.chunks.on_save_failed(key.pos, &error);
             }
+            IoCompletion::PlayerLoaded {
+                uuid,
+                result,
+                at_ms,
+            } => self.finish_join(uuid, result, at_ms, now),
             _ => {}
         }
     }
 
-    fn join(&mut self, request: JoinRequest, now: Instant) {
+    /// First half of a join (§6 data flow 3): resolve duplicates, then request the player's
+    /// data. The player enters the game in [`ServerState::finish_join`].
+    fn join(&mut self, request: JoinRequest) {
+        // The frontend already kicks joins once stopping is set; this covers a join that was
+        // queued just before (G12).
+        if self.shared.stopping.load(Ordering::SeqCst) {
+            kick_request(&request, server_shutdown());
+            return;
+        }
+        let uuid = request.profile.id;
+
+        // Vanilla `PlayerList.disconnectAllPlayersWithProfile`: an online player with the
+        // same profile is kicked. Its quit save is submitted here, before the new load, so
+        // the per-UUID FIFO makes the new session read it (G2).
+        let mut duplicates: Vec<ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(_, player)| player.uuid() == uuid)
+            .map(|(connection, _)| *connection)
+            .collect();
+        duplicates.sort_unstable();
+        for connection in duplicates {
+            if let Some(player) = self.players.get_mut(&connection) {
+                player.kick(duplicate_login());
+            }
+            self.remove(connection, "You logged in from another location");
+        }
+        // A join still waiting for its data is replaced; its load completes as stale.
+        if let Some(old) = self.pending.remove(&uuid) {
+            self.pending_by_conn.remove(&old.request.connection);
+            debug!(
+                "{} (connection {}) replaced by a new login before their data loaded",
+                old.request.profile.name, old.request.connection
+            );
+            kick_request(&old.request, duplicate_login());
+        }
+
+        let skip = self.outstanding_loads.get(&uuid).copied().unwrap_or(0);
+        self.storage.load_player(PlayerLoadRequest {
+            uuid,
+            name: request.profile.name.clone(),
+            online_mode: self.settings.online_mode,
+        });
+        *self.outstanding_loads.entry(uuid).or_insert(0) += 1;
+        self.pending_by_conn.insert(request.connection, uuid);
+        self.pending.insert(
+            uuid,
+            PendingJoin {
+                request,
+                since_tick: self.tick_count,
+                skip,
+            },
+        );
+    }
+
+    /// Second half of a join: place the player from their data (R61-R63) or refuse them.
+    fn finish_join(&mut self, uuid: Uuid, result: PlayerLoadResult, at_ms: i64, now: Instant) {
+        if let Some(count) = self.outstanding_loads.get_mut(&uuid) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.outstanding_loads.remove(&uuid);
+            }
+        }
+        let Some(pending) = self.pending.get_mut(&uuid) else {
+            debug!("Dropping player data for {uuid}: the join was abandoned");
+            return;
+        };
+        if pending.skip > 0 {
+            pending.skip -= 1;
+            return;
+        }
+        let Some(pending) = self.pending.remove(&uuid) else {
+            return;
+        };
+        self.pending_by_conn.remove(&pending.request.connection);
+
+        let level = &self.world.level_state;
+        let ctx = SpawnContext {
+            spawn: level.spawn(),
+            world_uuid: level.world_uuid(),
+            default_mode: self.settings.game_mode,
+            name: pending.request.profile.name.clone(),
+        };
+        match resolve_spawn(result, at_ms, &ctx) {
+            Ok(spawn) => self.place_player(pending.request, spawn, now),
+            Err(SpawnRejection::InvalidPlayerData(detail)) => {
+                // Vanilla `PlayerList.placeNewPlayer` failure path; nothing is saved.
+                error!(
+                    "Couldn't place player in world: {}: {detail}",
+                    pending.request.profile.name
+                );
+                kick_request(
+                    &pending.request,
+                    TextComponent::translatable(
+                        "multiplayer.disconnect.invalid_player_data",
+                        vec![],
+                    ),
+                );
+            }
+            Err(SpawnRejection::DataUnavailable(_)) => {
+                // The adapter logged the I/O error; nothing is written or backed up (R61).
+                kick_request(
+                    &pending.request,
+                    TextComponent::text(DATA_UNAVAILABLE_MESSAGE),
+                );
+            }
+        }
+    }
+
+    /// Puts a player whose data resolved into the game: join sequence, tab list, chunk
+    /// tickets and the rolling save timer.
+    fn place_player(
+        &mut self,
+        request: JoinRequest,
+        spawn: player_data::PlayerSpawn,
+        now: Instant,
+    ) {
         let entity_id = self.next_entity_id;
         self.next_entity_id += 1;
         let name = request.profile.name.clone();
         let id = request.profile.id;
         let connection = request.connection;
 
-        let mut player = Player::new(request, entity_id, &self.world, now);
+        let mut player = Player::new(request, entity_id, spawn, now);
         let existing: Vec<&Player> = self.players.values().collect();
-        player.send_join_sequence(&self.settings, &self.world, &existing, self.game_time());
+        player.send_join_sequence(&self.settings, &self.world, &existing);
 
         // Everyone, including the new player, learns about the new player.
         let info = player.info_packet();
@@ -242,18 +409,37 @@ impl ServerState {
         self.world
             .chunks
             .add_player(connection, player.ticket_chunk(), self.tick_count);
+        self.player_saves.joined(connection, self.tick_count);
         self.players.insert(connection, player);
         if let Ok(mut players) = self.shared.players.lock() {
             players.push((name, id));
         }
     }
 
-    fn remove(&mut self, connection: ConnectionId) {
+    /// The quit path (§6 data flow 7): save the player unless their data is read-only,
+    /// release their chunk tickets and update the lists. A connection still waiting for its
+    /// data is simply forgotten: nothing was spawned, so nothing is saved.
+    fn remove(&mut self, connection: ConnectionId, reason: &str) {
+        if let Some(uuid) = self.pending_by_conn.remove(&connection) {
+            if let Some(pending) = self.pending.remove(&uuid) {
+                debug!(
+                    "{} left before their player data loaded",
+                    pending.request.profile.name
+                );
+            }
+            return;
+        }
         let Some(player) = self.players.remove(&connection) else {
             return;
         };
+        save_player(
+            self.storage.as_ref(),
+            self.world.level_state.world_uuid(),
+            &player,
+        );
+        self.player_saves.left(connection);
         self.world.chunks.remove_player(connection, self.tick_count);
-        info!("{} lost connection: Disconnected", player.name());
+        info!("{} lost connection: {reason}", player.name());
         info!("{} left the game", player.name());
         let removal = player.info_remove_packet();
         for other in self.players.values_mut() {
@@ -264,36 +450,40 @@ impl ServerState {
         }
     }
 
-    /// The game time. The level state (stored game time and clocks) is not wired yet, so it
-    /// is the tick count of this session.
+    /// The game time from the level state (stored game time plus the ticks of this session).
     fn game_time(&self) -> i64 {
-        i64::try_from(self.tick_count).unwrap_or(i64::MAX)
+        self.world.level_state.game_time()
     }
 
-    /// One tick, in the order of §4.2 (the player and level persistence steps are not wired
-    /// yet).
+    /// One tick, in the order of §4.2.
     fn tick(&mut self, now: Instant) {
+        // 1. Time.
         self.tick_count += 1;
+        self.world.level_state.tick();
         let millis =
             u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
 
-        // Keep-alive and teleports.
+        // 2. Keep-alive and teleports.
         for player in self.players.values_mut() {
             player.tick(now, millis);
         }
 
-        // Drop players whose connection is gone or who were kicked during the tick.
-        let gone: Vec<ConnectionId> = self
+        // 3. Drop players whose connection is gone or who were kicked (the quit path saves).
+        let mut gone: Vec<ConnectionId> = self
             .players
             .iter()
             .filter(|(_, p)| p.is_disconnected())
             .map(|(id, _)| *id)
             .collect();
+        gone.sort_unstable();
         for connection in gone {
-            self.remove(connection);
+            self.remove(connection, "Disconnected");
         }
 
-        // Unloads, loads, generation and autosave.
+        // 4. Joins whose data did not arrive in time.
+        self.expire_pending_joins();
+
+        // 5. Unloads, loads, generation and autosave.
         let ctx = ChunkCtx {
             storage: self.storage.as_ref(),
             generator: self.world.generator.as_ref(),
@@ -301,26 +491,97 @@ impl ServerState {
         };
         self.world.chunks.tick(self.tick_count, &ctx);
 
+        // 6. Chunk batches.
         for player in self.players.values_mut() {
             player.send_chunks(&self.world.chunks);
         }
 
+        // 7. Rolling player saves (R66).
+        let world_uuid = self.world.level_state.world_uuid();
+        for connection in self.player_saves.due(self.tick_count) {
+            if let Some(player) = self.players.get(&connection) {
+                save_player(self.storage.as_ref(), world_uuid, player);
+            }
+        }
+
+        // 8. Level autosave (R76).
+        let period = self.settings.storage.autosave_period_ticks;
+        if period > 0 && self.tick_count.is_multiple_of(period) {
+            self.save_level();
+        }
+
+        // 9. Flush.
         for player in self.players.values_mut() {
             player.flush();
         }
     }
 
-    /// The shutdown sequence (§4.2, vanilla log texts): kick everyone, hand every dirty chunk
-    /// to storage, then shut storage down, which blocks until every accepted write is on disk
-    /// or reported (G6). The composition root has already stopped accepting connections and
-    /// set `stopping`, so nobody can join meanwhile (G12).
+    /// Kicks joins that waited longer than `player_load_timeout_ticks` for their data. Their
+    /// load stays outstanding: a later join of the same UUID skips its completion.
+    fn expire_pending_joins(&mut self) {
+        let timeout = self.settings.storage.player_load_timeout_ticks;
+        let mut expired: Vec<(ConnectionId, Uuid)> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| self.tick_count.saturating_sub(p.since_tick) >= timeout)
+            .map(|(uuid, p)| (p.request.connection, *uuid))
+            .collect();
+        expired.sort_unstable();
+        for (_, uuid) in expired {
+            let Some(pending) = self.pending.remove(&uuid) else {
+                continue;
+            };
+            self.pending_by_conn.remove(&pending.request.connection);
+            error!(
+                "Timed out loading player data for {}",
+                pending.request.profile.name
+            );
+            kick_request(
+                &pending.request,
+                TextComponent::translatable("disconnect.timeout", vec![]),
+            );
+        }
+    }
+
+    /// Hands the level values to storage (R54); `GameType` is the server's default mode.
+    fn save_level(&self) {
+        self.storage
+            .save_level(self.world.level_state.save_request(self.settings.game_mode));
+    }
+
+    /// The shutdown sequence (§4.2, vanilla log texts): save the players, kick everyone,
+    /// hand every dirty chunk to storage, save the level, then shut storage down, which
+    /// blocks until every accepted write is on disk or reported (G6). The composition root
+    /// has already stopped accepting connections and set `stopping`, so nobody can join
+    /// meanwhile (G12).
     fn shutdown(&mut self) {
         info!("Stopping server");
-        let reason = TextComponent::translatable("multiplayer.disconnect.server_shutdown", vec![]);
+
+        // Players first, so their saves precede the chunk saves (R77).
+        info!("Saving players");
+        let world_uuid = self.world.level_state.world_uuid();
+        let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
+        connections.sort_unstable();
+        for connection in &connections {
+            if let Some(player) = self.players.get(connection) {
+                save_player(self.storage.as_ref(), world_uuid, player);
+            }
+        }
+
+        // Everyone leaves, including joins still waiting for their data. They were saved
+        // above, so the quit path (which would save again) is not used.
+        let reason = server_shutdown();
         for player in self.players.values_mut() {
             player.kick(reason.clone());
         }
         self.players.clear();
+        for (_, pending) in self.pending.drain() {
+            kick_request(&pending.request, reason.clone());
+        }
+        self.pending_by_conn.clear();
+        for connection in connections {
+            self.player_saves.left(connection);
+        }
         if let Ok(mut players) = self.shared.players.lock() {
             players.clear();
         }
@@ -340,7 +601,8 @@ impl ServerState {
             generator: self.world.generator.as_ref(),
             game_time: self.game_time(),
         };
-        self.world.chunks.save_all(&ctx);
+        let saved = self.world.chunks.save_all(&ctx);
+        self.save_level();
 
         let report = self.storage.shutdown();
         if report.failures == 0 && report.lost_writes == 0 {
@@ -349,8 +611,9 @@ impl ServerState {
                 self.world.level_name()
             );
             // Neither vanilla nor Paper 26.3 prints "All dimensions are saved" (lead
-            // amendment 7); Plank reports what it wrote instead.
-            info!("Saved {} chunks", report.chunks_written);
+            // amendment 7); Plank reports the chunks this shutdown saved instead (the storage
+            // counter would also include autosaves and pregeneration).
+            info!("Saved {saved} chunks");
         } else {
             error!("Saving finished with {} failures", report.failures);
             if report.lost_writes > 0 {
@@ -363,6 +626,41 @@ impl ServerState {
             self.tick_times.average_mspt()
         );
     }
+}
+
+/// Submits a player's save unless their data is read-only (R61, R64).
+fn save_player(storage: &dyn WorldStorage, world_uuid: Option<Uuid>, player: &Player) {
+    if let Some(save) = player.save_request(world_uuid) {
+        storage.save_player(player.uuid(), save);
+    }
+}
+
+/// Disconnects a connection that never became a [`Player`] (a pending or refused join):
+/// a play `Disconnect`, then close.
+fn kick_request(request: &JoinRequest, reason: TextComponent) {
+    debug!(
+        "kicking {} (connection {}): {}",
+        request.profile.name,
+        request.connection,
+        reason.to_plain_string()
+    );
+    match encode_packet(&play::Disconnect { reason }) {
+        Ok(packet) => {
+            let _ = request.sink.send(Outbound::Packet(Bytes::from(packet)));
+        }
+        Err(e) => warn!("failed to encode a disconnect packet: {e}"),
+    }
+    let _ = request.sink.send(Outbound::Close);
+}
+
+/// Vanilla's reason for players kicked because the server is stopping.
+fn server_shutdown() -> TextComponent {
+    TextComponent::translatable("multiplayer.disconnect.server_shutdown", vec![])
+}
+
+/// Vanilla's `PlayerList.DUPLICATE_LOGIN_DISCONNECT_MESSAGE`.
+fn duplicate_login() -> TextComponent {
+    TextComponent::translatable("multiplayer.disconnect.duplicate_login", vec![])
 }
 
 #[cfg(test)]

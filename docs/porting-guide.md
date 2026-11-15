@@ -32,7 +32,8 @@ client, then run it against Paper. Paper's output is the specification; the sour
 |---|---|
 | A new packet or wire type | `plank-protocol` |
 | Data the vanilla data generator can export | `xtask extract-data` + `xtask codegen` → `plank-data` |
-| World storage or block rules | `plank-world` (later `plank-game`) |
+| World model or block rules | `plank-world` (later `plank-game`) |
+| Disk formats (region files, chunk NBT, `level.dat`, player files) | `plank-anvil` |
 | Game logic run every tick, reactions to packets | `plank-app` |
 | Anything that talks to the OS, network, disk or other services | an adapter behind a port |
 

@@ -129,7 +129,7 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<bool> {
 /// 2. if `target` exists: delete `backup`, then rename `target` to `backup`;
 /// 3. rename the temporary file to `target`; if that fails, rename `backup` back to `target`.
 ///
-/// Each rename is attempted up to 10 times, 10 ms apart. A crash at any point leaves either
+/// Each rename is attempted up to 12 times with exponential backoff (see `with_retries`). A crash at any point leaves either
 /// `target` or `backup` holding a complete copy (readers fall back to the backup). A `target`
 /// that exists but is not a regular file (for example a folder) is refused and left alone.
 pub fn safe_replace(
@@ -420,7 +420,7 @@ fn with_retries(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()>
             Ok(()) => return Ok(()),
             Err(e) if attempt >= RENAME_ATTEMPTS => return Err(e),
             Err(_) => {
-                // Exponential backoff capped at 320 ms (about 1.9 s in total): on Windows an
+                // Exponential backoff capped at 320 ms (about 2.2 s in total): on Windows an
                 // antivirus or indexer handle on a just-created file can outlast short retries.
                 std::thread::sleep(RENAME_RETRY_DELAY * (1 << (attempt - 1).min(5)));
                 attempt += 1;

@@ -45,13 +45,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use plank_app::ServerSettings;
 use plank_data::dimension::DimensionType;
-use plank_net::NetSettings;
 use plank_ports::ChunkGenerator;
 use plank_protocol::packets::play::{LevelChunkWithLight, LightData};
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, State, ids};
-use plank_server::{LaunchConfig, RunningServer};
 use plank_testkit::client::{JoinTrace, KnownPacks, decode};
+use plank_testkit::harness::{PlankUnderTest, TempWorld, reference_world, start_plank_in};
 use plank_testkit::session::{PlaySession, chunk_pos};
 use plank_types::GameMode;
 use plank_worldgen::FlatGenerator;
@@ -185,12 +184,16 @@ pub fn compare_captures(
 }
 
 /// Starts Plank in-process on `127.0.0.1:0` with the settings Paper runs with (offline,
-/// seed, view and simulation distance, survival, compression 256).
-pub fn start_plank(spec: &WorldSpec, view_distance: u8) -> Result<RunningServer> {
+/// seed, view and simulation distance, survival, compression 256), on a fresh temporary
+/// world that is deleted when the returned server is shut down or dropped.
+pub fn start_plank(spec: &WorldSpec, view_distance: u8) -> Result<PlankUnderTest> {
     ensure_plank_supports(spec)?;
     let distance = view_distance.clamp(2, 32);
-    plank_server::launch(LaunchConfig {
-        settings: ServerSettings {
+    let world = TempWorld::empty()?;
+    let config = reference_world(world.path());
+    start_plank_in(
+        world,
+        ServerSettings {
             online_mode: false,
             enforce_secure_profile: false,
             seed: spec.seed,
@@ -199,11 +202,9 @@ pub fn start_plank(spec: &WorldSpec, view_distance: u8) -> Result<RunningServer>
             game_mode: GameMode::Survival,
             ..ServerSettings::default()
         },
-        net: NetSettings {
-            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
-            compression_threshold: Some(256),
-        },
-    })
+        config,
+        Some(256),
+    )
     .context("starting Plank in-process")
 }
 

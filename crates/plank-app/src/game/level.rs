@@ -11,9 +11,6 @@
 //! into `total_ticks`, only while the `advance_time` game rule is on. The arithmetic is done
 //! in `f32` on purpose so long-running clocks drift exactly like Java's.
 
-// Wired into the game loop by the persistence integration (W3-A), which removes this allow.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use plank_data::registry::synced_registry;
 use plank_ports::{ClockSnapshot, LevelSave, SpawnPoint, WorldInfo};
 use plank_protocol::packets::play::{ClockState, SetTime};
@@ -235,12 +232,15 @@ impl LevelState {
         self.hardcore
     }
 
-    /// The `advance_time` game rule.
+    /// The `advance_time` game rule (inspected by tests; the game only needs it in `tick`).
+    #[cfg(test)]
     pub fn advance_time(&self) -> bool {
         self.advance_time
     }
 
-    /// The clocks: registry clocks in network id order, then unknown stored clocks.
+    /// The clocks: registry clocks in network id order, then unknown stored clocks
+    /// (inspected by tests; the game reads them through the packet and the save request).
+    #[cfg(test)]
     pub fn clocks(&self) -> &[ClockInstance] {
         &self.clocks
     }

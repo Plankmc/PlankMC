@@ -9,11 +9,62 @@ Each one is either intentional or scheduled; nothing here is unknown.
 | Brand (`minecraft:brand`) | `Paper` | `Plank` | Intentional |
 | `chat_type` registry | Adds `paper:raw` (with data, sorted by path between `msg_command_outgoing` and `say_command`) | Vanilla entries only | Intentional until the chat API exists; chat type ids after index 3 therefore differ |
 | Heightmap order in chunk packets | Hash-map order (observed `1, 5, 4`) | `1, 4, 5` | Equivalent; tests compare order-insensitively |
-| Chunk sending | Moonrise loader: no `chunk_batch_start/finished`, rate-limited by config; 473 chunks at view distance 10 | Vanilla `PlayerChunkSender`: batches paced by client feedback; 385 chunks at view distance 10 (vanilla shape) | To revisit with the chunk system (M3) |
+| Chunk sending | Moonrise loader: no `chunk_batch_start/finished`, rate-limited by config; 473 chunks at view distance 10 | The same 473 chunks (vanilla `ChunkTrackingView`, two-chunk buffer), sent with vanilla's `PlayerChunkSender` batches paced by client feedback, without Moonrise's rate limiter. A chunk is sent once it and its 8 neighbours are loaded | Intentional (vanilla pacing); a limiter can be added later |
+| Chunk loading | Moonrise loader and generation pipeline | Loads a square of view distance + 2 around each player (625 chunks at 10) nearest first, at most 105 loads in flight per player and 512 overall; the client's view distance has no effect | Equivalent area; scheduling differs |
 | Join sequence | Also sends recipes, entity event (op level), recipe book, server data, inventory contents, join message, chunk cache radius, simulation distance, a second level-info burst, post effects, commands, entity data, advancements, health, experience, attributes | Login, difficulty, abilities, held slot, position, level info, game event 13, ticking state/step, chunk center, tab list | Filled in as features land (M4–M7) |
-| `login.levels` | All dimensions (overworld, nether, end) | Overworld only | Until more dimensions exist |
+| `login.levels` | All enabled dimensions (overworld, nether, end) | Overworld only (the same as Paper with the nether and the end disabled). A player saved in another dimension joins the overworld at the same coordinates | Until more dimensions exist |
 | Online mode | Supported | Refused with a message | M5 |
 | Movement validation | Vanilla + Paper checks (moved too quickly, one position packet per tick) | Not validated | M4 |
+| `plank-pregen-radius` | No such key (Paper pregenerates nothing; plugins such as Chunky do) | Plank-only `server.properties` key, read but never written: the pregeneration radius for a newly created world (default 32, 0 disables). A value that is not a number from 0 to 1 875 000 (`MAX_PREGEN_RADIUS`, the world's edge in chunks) is a configuration error and the server refuses to start | Intentional (D18) |
+
+## World data
+
+How Plank reads and writes Anvil worlds compared with Paper. The safety rules behind most rows
+are in [ADR 0009](adr/0009-persistence-safety.md).
+
+| Area | Paper | Plank | Status |
+|---|---|---|---|
+| Light of untrusted chunks | Starlight relights chunks saved without trusted Starlight data | Trusted Starlight light is used verbatim; chunks saved by vanilla, malformed light data and generated chunks get Plank's simple light | M8 (light engine) |
+| `InhabitedTime` | Grows while players are near | Frozen at the loaded value (a replaced proto's value is carried over) | Until local difficulty matters (M10–M11) |
+| Noise (non-flat) worlds | Generates missing chunks | Serves missing or non-FULL chunks as empty air chunks and never saves them; pregenerate such worlds with Paper | M12 |
+| Flat world features | Generates lakes, features and structures when the settings enable them | Generates layers and biome only, with one startup warning per ignored setting; structure starts stored in proto chunks are kept | Later worldgen work |
+| Corrupt region header entries | Moonrise recalculates headers | No header recalculation. Entries that cannot point at data are cleared, as vanilla does; entries with a sector count of 0 and overlapping entries are protected: never written or freed | Intentional (never lose recoverable data) |
+| Corrupt or unreadable chunks | Logged, then regenerated over | Kept on disk untouched; served from the generator in memory (or empty) and never saved that session. An I/O error is treated like corruption, never as a missing chunk | Intentional |
+| Chunks with an unsupported `DataVersion` | Upgraded by the datafixer | Refused (supported: 5016–5023), kept untouched and served from the generator in memory | Intentional (no datafixer) |
+| Chunks over 500 MiB compressed | Deleted | `TooLarge`: the previous copy on disk is kept and the chunk is not saved again that session | Intentional |
+| Crash safety | Process crashes only: no fsync orders data before the header | The same: a process crash leaves the old or the new copy; power loss is not covered | Equivalent |
+| SavedData and `level.dat` writes | SavedData written in place | SavedData written to a temp file and renamed; `level.dat` uses vanilla's temp file and `_old` rotation | Intentional (atomic) |
+| Renames on Windows | Vanilla retries a failed rename 10 times immediately | Up to 12 attempts with exponential backoff (10 ms doubling, capped at 320 ms; about 2.2 s in total), because an antivirus or indexer handle on a just-written file can outlast immediate retries | Intentional |
+| Backup file names | `level.dat_corrupted_<date>`, `<uuid>_corrupted_<date>.dat` in local time | The same names, with the date in UTC (`yyyy-MM-dd_HH-mm-ss`) | Intentional (deterministic) |
+| `Bukkit.Version` in `level.dat` | Written by Paper | Not written by Plank (kept when present) | Intentional (Plank is not Paper) |
+| Vanilla-layout import | `VanillaWorldMigration` moves files, migrates a legacy `level.dat` PDC and deletes `uid.dat` | Copies the per-dimension files and creates `paper/metadata` and `paper/level_overrides` only where missing, never deletes or migrates anything (`uid.dat` seeds the world UUID and stays) | Intentional |
+| Forced chunks | `forceload` chunks stay loaded | Not kept loaded (no commands yet) | M6 |
+| Weather, game rules, world border | Simulated and saved | Read where needed (`advance_time`) and left untouched on disk | Later milestones |
+| Stopping | A JVM shutdown hook saves on SIGINT, SIGTERM and SIGHUP and on console close | `stop`, Ctrl-C, SIGTERM and SIGHUP (Unix) and console close, Ctrl-Break and system shutdown (Windows) run the full save (players, chunks, `level.dat`, IO drain). The save can take longer than the default grace periods: use `docker stop -t 60` (or `stop_grace_period`) and a systemd `TimeoutStopSec` of a minute or more. Windows kills a process about 5 s after its console window is closed, so stop with `stop` or Ctrl-C there. SIGKILL loses everything since the last autosave | Equivalent |
+| Pregeneration | None built in | A new world is pregenerated before the network binds; an interrupted run is **not** resumed on a later start | Intentional (D18) |
+
+## Players
+
+| Area | Paper | Plank | Status |
+|---|---|---|---|
+| Spawn position | `PlayerSpawnFinder` picks a safe spot near the world spawn | The world spawn block's bottom centre, no spawn finder | Until block rules exist |
+| Out-of-range `Pos` | Kept raw by vanilla's final `snapTo` | ±∞ is clamped to ±3.0000512E7 (x, z) and ±2.0E7 (y); NaN kicks, as in vanilla | Intentional |
+| Dead players | Respawn flow | A stored `Health ≤ 0` puts the player at the spawn with full health | Until death and respawn exist |
+| Player file with an unsupported `DataVersion` | Upgraded by the datafixer | The player joins at the spawn and the file is never written that session (warning on every join) | Intentional (no datafixer) |
+| Unreadable player file (I/O error) | Logged, then the player joins as a new player | The join is refused with "Your player data could not be read; please try again later."; nothing is written or backed up | Intentional |
+| Corrupt `.dat_old` | Not backed up | Backed up too (Plank's next save would rotate it away) | Intentional |
+| `RootVehicle` | Respawns the vehicle at its saved position and remounts the player | The vehicle is kept; when the player's position changed, the vehicle's `Pos` follows it | Until entities exist |
+| When player data loads | During configuration, with a 7×7 chunk preload | After configuration (a problem kicks in the play state); no preload | Intentional |
+| `force-gamemode` | Applied | Ignored | M6 |
+
+## Block entities and entities
+
+| Area | Paper | Plank | Status |
+|---|---|---|---|
+| More than 750 block entities in a chunk | Each further block entity with an update packet is sent as a separate `block_entity_data` packet after the chunk | All block entities are sent inside the chunk packet (the 750 overflow rule is not ported) | M7 |
+| Block entity validation | Drops block entities whose block does not have one, and unknown ids | No validation; unknown block entity ids are kept (not sent) | M7 |
+| Entities | Loaded, simulated and sent | `entities/` and `poi/` are never written; stored mobs and items are not sent to clients | M4/M10 ([ADR 0010](adr/0010-entities-and-poi.md)) |
+| NBT key order on disk | Hash-map order (fastutil) | A fixed order (vanilla's insertion order); block entities in (y, z, x) order | Equivalent; tests compare compounds as maps |
 
 ## World lab
 
@@ -22,7 +73,8 @@ Difference categories that `worldlab` (`crates/plank-worldlab`, see `docs/testin
 from the report (`blocks.state`, `light.sky.state`, `chunk.only_left`, ...). Rows are added only
 after a real run, and only with an explanation.
 
+The former `chunk.only_left` / `chunk.only_right` rows are gone: Plank now sends vanilla's
+473-chunk view (213 at view distance 6), the same set Paper sends.
+
 | Scope | Category | Reason | Status |
 |---|---|---|---|
-| net | `chunk.only_left` | Plank's view area uses a one-chunk buffer (157 chunks at view distance 6, 385 at 10) where vanilla's `ChunkTrackingView` uses two (213 / 473); Paper's Moonrise loader also leaves out some corner chunks. Plank switches to vanilla's buffer in M3. | M3 |
-| net | `chunk.only_right` | Plank's view area uses a one-chunk buffer (157 chunks at view distance 6, 385 at 10) where vanilla's `ChunkTrackingView` uses two (213 / 473); Paper's Moonrise loader also leaves out some corner chunks. Plank switches to vanilla's buffer in M3. | M3 |

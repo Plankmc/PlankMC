@@ -164,7 +164,7 @@ Categories listed in the `## World lab` table of `docs/known-differences.md` are
 ```markdown
 | Scope | Category | Reason | Status |
 |---|---|---|---|
-| net | `chunk.only_left` | Plank's view area uses a one-chunk buffer where vanilla uses two | M3 |
+| net | `chunk.only_left` | Example: chunks Paper sends outside the awaited squares | — |
 ```
 
 `Scope` is `disk`, `net` or `*`; `Category` is a token from the report. Add a row

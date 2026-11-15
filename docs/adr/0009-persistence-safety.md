@@ -1,0 +1,158 @@
+# ADR 0009: Persistence safety
+
+- Status: Accepted (2026-11-15)
+
+## Context
+
+Plank reads worlds written by Paper 26.3 (and vanilla 26.3) and writes worlds Paper must open
+again. Plank models only part of what a world holds: no entities, no ticks, no structures, no
+light engine, no datafixer. Vanilla, when it cannot read a chunk, logs an error and regenerates
+over it; Paper does the same. For Plank that would turn every gap in its model into silent data
+loss. The rule that drives every decision below: **Plank never overwrites what it could not read,
+and never drops what it read but does not understand.**
+
+## Decision
+
+### The DataVersion gate (D9)
+
+Every object (`level.dat`, chunk, player file, SavedData file) is gated on its own `DataVersion`.
+Plank has no datafixer, so it accepts exactly the versions that need none.
+
+| Object | Accepted | When refused |
+|---|---|---|
+| `level.dat` | `DataVersion` 5016–5023, `version` 19132 or 19133, `Version.Series` `main` if present | the server refuses to start: "Open the world once in Paper 26.3 and stop it cleanly to upgrade it" |
+| Chunk | 5016–5023 | kept on disk untouched, served in memory as `Volatile` (see below), error log |
+| Player file | 5016–5023 | the player joins at spawn and the file is never written that session, warning on every join |
+| `world_gen_settings` | 5016–5023 | the server refuses to start |
+| `world_clocks`, `level_overrides`, `metadata`, `game_rules` | 5016–5023 | ignored that session and never rewritten (clocks rebuilt in memory, values from `level.dat`, no world UUID, `advance_time = true`) |
+
+The floor is one function, `plank_anvil::gate::floor`, currently 5016 for every kind. Paper
+rewrites SavedData only when it is dirty, so a world upgraded by Paper can keep 26.2 versions
+in `world_gen_settings` or `game_rules`; lowering the floor for those files (open concern C2) is a
+one-line change there. A missing or newer `DataVersion` is always refused; Plank never re-stamps
+data it did not parse.
+
+### Never-overwrite, in two layers
+
+1. **The application** marks such chunks `Volatile`. A `Volatile` chunk is served (generated in
+   memory for a flat world, empty otherwise) and never handed to `save_chunk`. Reasons:
+   `Refused`, `Corrupt` (including unreadable), `NotReproducible` (no generator can rebuild the
+   world's terrain), `SaveRefused`, `SaveFailed`.
+2. **The adapter** keeps its own refusal sets per worker (`refused`, `not_full`,
+   `replace_granted`) and honours `SaveIntent`, so even an application bug cannot overwrite a
+   refused, corrupt or proto slot:
+   - `Update`: the normal save of a FULL chunk Plank loaded or generated.
+   - `CreateIfAbsent`: pregeneration; written only into an empty, unprotected slot.
+   - `ReplaceProto`: a flat chunk replacing a non-FULL (proto) slot, carrying the proto's
+     structure data (below).
+
+   Intents merge upward when saves coalesce, so a later `Update` of a chunk that replaced a proto
+   is still allowed.
+
+Plank writes only FULL chunks. A non-FULL slot is written only by `ReplaceProto`.
+
+### Region header entries
+
+- Entries that cannot point at data (`sector < 2`, start beyond the end of the file) are cleared
+  as vanilla does; nothing can be lost there.
+- Entries with a sector count of 0 that point inside the file are **protected**: their sectors
+  stay reserved, the entry stays in the header, the slot reads as corrupt and is never written.
+  Vanilla drops them in memory and its next header write loses data Paper's recovery could still
+  read.
+- Entries that overlap another entry or run past the end of the file are **protected** for
+  their whole claimed range, so a growing file never allocates into them (switch
+  `region::DETECT_OVERLAPS`). Vanilla does not detect them, and first-fit allocation could free a
+  neighbour's sectors.
+- There is no Moonrise-style header recalculation.
+
+### I/O errors are not absence
+
+Only a missing file (or a zero header entry) means "absent". Any other I/O error (permissions, a
+Windows sharing violation, `EIO`, a directory where a file should be) makes the object
+**unreadable**, and Plank treats it like corrupt data: never overwritten that session, never
+backed up, never "restored". For `level.dat` and `world_gen_settings` that refuses the start;
+for a player file it refuses the join with "Your player data could not be read; please try again
+later."; for a chunk it marks the chunk `Volatile`. A record whose NBT root parsed completely is
+still read when the compression trailer after it is damaged (vanilla never reads the trailer).
+
+### Carry-through and proto carry (D5)
+
+- Every chunk root key Plank does not own is kept verbatim and in order: block and fluid ticks
+  (with their `t`), `structures`, `PostProcessing`, `UpgradeData`, `blending_data`,
+  `below_zero_retrogen`, `ChunkBukkitValues` and unknown keys. Unknown section keys are kept
+  per section. Block entities keep their whole compound, unknown ids included. `InhabitedTime`
+  stays as loaded.
+- For a non-FULL chunk the codec returns only its status, `InhabitedTime` and its `structures`
+  and `ChunkBukkitValues`. A flat replacement adopts them (as vanilla's proto-to-level promotion
+  does), so structure starts that neighbouring protos look up through their `References` survive.
+  Everything else in a proto belongs to terrain Plank replaces.
+- Player files and `level.dat` are merged: Plank rewrites only the keys it owns and preserves
+  everything else; a player's vehicle position follows the player.
+
+### Heightmaps
+
+Saved heightmaps of the right length are kept verbatim; wrong-length or missing ones are primed
+with vanilla's algorithm. `Chunk::set_block` updates every stored final heightmap exactly as
+vanilla's `Heightmap.update`; bulk edits through `section_mut` mark the heightmaps stale and the
+encoder writes freshly primed values. Paper trusts saved FULL heightmaps forever, so Plank never
+saves stale ones.
+
+### Light (D6, concern C4)
+
+- Light is **trusted** only under Paper's rule: the chunk is FULL, `isLightOn` is present and
+  `starlight.light_version` is 10. Trusted light is kept verbatim per section state (`Null`,
+  `Uninit`, `Init`, `Hidden`) and written back unchanged with `isLightOn:0b` and
+  `starlight.light_version:10`.
+- Untrusted chunks (saved by vanilla, malformed Starlight data) and generated chunks get Plank's
+  simple light until the light engine (M8).
+- Any edit makes the light `Computed`. Computed light is written as plain `BlockLight`/`SkyLight`
+  arrays for initialised sections only, **without** `isLightOn` or Starlight keys, so Paper and
+  vanilla relight the chunk. Whether to write those arrays at all is one switch,
+  `codec::WRITE_COMPUTED_LIGHT_ARRAYS` (C4).
+
+### Palette order (concern C1)
+
+Paper reuses the in-memory palette and longs on save when every entry is used and the bit width
+is unchanged; most real palettes are not in first-occurrence order. Plank keeps the disk palette
+order and longs on load and applies the same reuse rule on save (otherwise first-occurrence order,
+vanilla's packing). Unedited sections therefore round-trip byte for byte, and pregenerated
+chunks carry the order Paper sends. The rule lives only in `PalettedContainer::to_disk`.
+
+### The session lock and its registry
+
+`session.lock` is locked like Java does: a POSIX `fcntl` write lock on the whole file on Unix,
+`File::try_lock` on Windows, with the snowman bytes written through the held handle. POSIX locks
+never conflict within one process, and closing *any* descriptor of the file drops the lock, so
+the lock is backed by a process-wide registry of canonical world paths that is checked **before**
+the file is opened (the JDK keeps the same table). This registry
+(`static REGISTRY: Mutex<BTreeSet<PathBuf>>` in `plank-anvil::session_lock`) is **the only
+global mutable state in Plank**, an explicit exception to the rule in
+[`architecture.md`](../architecture.md). The lock file is never reopened in-process and never
+deleted; a second server on the same world refuses to start with "already locked (possibly by
+other Minecraft instance?)".
+
+### World layout and import
+
+- Plank reads and writes the Paper 26.x layout: per-dimension SavedData under
+  `dimensions/minecraft/overworld/data/`, `data/paper/{metadata, level_overrides}`. It reads the
+  dimension copy first and falls back to the vanilla root `data/minecraft/` only when the Paper
+  files are absent.
+- A vanilla-layout world is imported at open the way Paper's `VanillaWorldMigration` would,
+  but every file is created **new** (never replacing an existing file, whatever its state) and
+  nothing is deleted: the root files and `uid.dat` stay in place.
+- There is no dual-write of the vanilla root layout, and the nether and end folders are never
+  opened for writing (overworld only, D1).
+- A new world is created only in an empty folder: player, region or SavedData files without a
+  `level.dat` refuse the start, because Paper skips its initial `level.dat` write and a world
+  killed before its first save looks exactly like that.
+- `level.dat` is replaced with vanilla's temp-file-and-`_old` rotation; SavedData is written to
+  a temp file and renamed. A failed rename is retried with backoff (up to 12 attempts, about
+  2.2 s), because a Windows antivirus or indexer can briefly hold a just-written file.
+
+## Consequences
+
+- A world Plank cannot fully read is still served, and Paper finds it unchanged afterwards.
+- Operators must open older worlds once in Paper 26.3; Plank prints that instruction.
+- A refused player file loses that session's progress for that player (logged on every join).
+- More state in both layers, and every refusal path needs a test; the golden, storage-engine and
+  persistence suites cover them (see [`testing.md`](../testing.md)).

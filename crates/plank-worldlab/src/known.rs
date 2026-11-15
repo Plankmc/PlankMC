@@ -297,8 +297,9 @@ Some text.
         let path = crate::util::default_known_differences();
         let known = KnownDifferences::load(&path).unwrap();
         assert_eq!(known.source.as_deref(), Some(path.as_path()));
-        assert!(known.lookup(Scope::Net, "chunk.only_left").is_some());
-        assert!(known.lookup(Scope::Net, "chunk.only_right").is_some());
+        // Plank sends vanilla's chunk set since M3, so chunk-set differences are real failures.
+        assert!(known.lookup(Scope::Net, "chunk.only_left").is_none());
+        assert!(known.lookup(Scope::Net, "chunk.only_right").is_none());
         assert!(
             known.entries.iter().all(|e| {
                 ["disk", "net", "*"].contains(&e.scope.as_str()) && !e.reason.is_empty()

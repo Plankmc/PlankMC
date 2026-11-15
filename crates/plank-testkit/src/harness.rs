@@ -1,18 +1,31 @@
 //! Starting the servers under test.
+//!
+//! Plank always runs on a real Anvil world in a temporary folder ([`TempWorld`]), so every
+//! in-process test exercises the same storage as production. [`start_plank`] gives a fresh,
+//! empty world with the reference settings; [`start_plank_in`] runs any world (for example a
+//! copy of a golden fixture) with any settings, and [`PlankUnderTest::shutdown`] hands the
+//! world back after a clean stop so tests can inspect what was written or start again on it.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use plank_anvil::RegionCompression;
 use plank_app::ServerSettings;
 use plank_net::NetSettings;
-use plank_server::{LaunchConfig, RunningServer, launch};
+use plank_server::{LaunchConfig, RunningServer, WorldConfig, launch};
 use plank_types::GameMode;
+use tempfile::TempDir;
+
+use crate::fixtures;
 
 /// Address of the Paper reference server started by `docker/paper/compose.yml`.
 pub const PAPER_ADDR: &str = "127.0.0.1:25566";
+
+/// The seed of the Paper reference worlds.
+pub const REFERENCE_SEED: i64 = 1_234_567_890;
 
 /// The settings the Paper reference container uses, applied to Plank.
 pub fn reference_settings() -> ServerSettings {
@@ -20,32 +33,149 @@ pub fn reference_settings() -> ServerSettings {
         online_mode: false,
         enforce_secure_profile: false,
         game_mode: GameMode::Survival,
-        seed: 1_234_567_890,
+        seed: REFERENCE_SEED,
         ..ServerSettings::default()
     }
 }
 
-/// Starts Plank in-process on an ephemeral port with the reference settings.
-pub fn start_plank(compression_threshold: Option<usize>) -> Result<RunningServer> {
-    launch(LaunchConfig {
-        settings: reference_settings(),
+/// The world configuration matching the Paper reference world, for a world in `dir`: level
+/// name `world`, flat, deflate, and no pregeneration (chunks are generated as players need
+/// them, which keeps startup fast). The seed is part of [`reference_settings`].
+pub fn reference_world(dir: &Path) -> WorldConfig {
+    WorldConfig {
+        level_name: "world".to_owned(),
+        level_type: "minecraft:flat".to_owned(),
+        compression: RegionCompression::Zlib,
+        io_threads: 2,
+        pregen_radius: 0,
+        pregen_threads: 1,
+        ..WorldConfig::new(dir.to_path_buf())
+    }
+}
+
+/// A world folder inside a temporary directory, deleted (with everything in it) on drop.
+///
+/// The temporary directory is the server folder; the world is its `world` subfolder for
+/// [`TempWorld::empty`] or the fixture's name for [`TempWorld::from_fixture`].
+#[derive(Debug)]
+pub struct TempWorld {
+    /// Removes the folder (and the world in it) when dropped.
+    dir: TempDir,
+    path: PathBuf,
+}
+
+impl TempWorld {
+    /// An empty world folder: a server started on it creates a new world (R55).
+    pub fn empty() -> Result<Self> {
+        let dir = tempfile::tempdir().context("creating a temporary world folder")?;
+        let path = dir.path().join("world");
+        std::fs::create_dir(&path).with_context(|| format!("creating {}", path.display()))?;
+        Ok(Self { dir, path })
+    }
+
+    /// A private copy of the golden fixture world `tests/fixtures/26.3/worlds/<name>`
+    /// (`flat` or `terrain`). Tests never open fixtures in place.
+    pub fn from_fixture(name: &str) -> Result<Self> {
+        let source = fixtures::path(&format!("worlds/{name}"));
+        if !source.is_dir() {
+            bail!("fixture world {} does not exist", source.display());
+        }
+        let dir = tempfile::tempdir().context("creating a temporary world folder")?;
+        let path = dir.path().join(name);
+        fixtures::copy_tree(&source, &path)?;
+        Ok(Self { dir, path })
+    }
+
+    /// The world folder.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The temporary server folder that holds the world folder.
+    pub fn server_dir(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+/// An in-process Plank server running on a [`TempWorld`].
+///
+/// Dropping it stops the server first, then deletes the world (fields drop in declaration
+/// order), so the folder is never removed under a running server.
+pub struct PlankUnderTest {
+    server: RunningServer,
+    world: TempWorld,
+}
+
+impl PlankUnderTest {
+    /// The address the server listens on.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.server.local_addr()
+    }
+
+    /// The world folder the server runs on.
+    pub fn world_path(&self) -> &Path {
+        self.world.path()
+    }
+
+    /// Stops the server cleanly (players saved, chunks and level written, lock released) and
+    /// returns its world, for inspection or another start.
+    pub fn shutdown(self) -> TempWorld {
+        let Self { server, world } = self;
+        server.shutdown();
+        world
+    }
+}
+
+/// The launch configuration [`start_plank_in`] uses: `config` with its folder replaced by
+/// `world`'s, bound to an ephemeral port on 127.0.0.1. For tests that call
+/// [`plank_server::launch_cancellable`] or expect [`launch`] to fail.
+pub fn launch_config(
+    world: &TempWorld,
+    settings: ServerSettings,
+    config: WorldConfig,
+    compression_threshold: Option<usize>,
+) -> Result<LaunchConfig> {
+    Ok(LaunchConfig {
+        settings,
         net: NetSettings {
             bind: "127.0.0.1:0".parse()?,
             compression_threshold,
         },
+        world: WorldConfig {
+            dir: world.path().to_path_buf(),
+            ..config
+        },
     })
 }
 
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .map_or_default(PathBuf::from)
+/// Starts Plank in-process on `world` with `settings` and `config` (whose `dir` is replaced
+/// by the world's folder), on an ephemeral port.
+pub fn start_plank_in(
+    world: TempWorld,
+    settings: ServerSettings,
+    config: WorldConfig,
+    compression_threshold: Option<usize>,
+) -> Result<PlankUnderTest> {
+    let server = launch(launch_config(
+        &world,
+        settings,
+        config,
+        compression_threshold,
+    )?)?;
+    Ok(PlankUnderTest { server, world })
+}
+
+/// Starts Plank in-process on a fresh, empty world with the reference settings
+/// ([`reference_settings`], [`reference_world`]) on an ephemeral port.
+pub fn start_plank(compression_threshold: Option<usize>) -> Result<PlankUnderTest> {
+    let world = TempWorld::empty()?;
+    let config = reference_world(world.path());
+    start_plank_in(world, reference_settings(), config, compression_threshold)
 }
 
 /// Starts (or reuses) the Paper reference container and waits until it is healthy.
 pub fn ensure_paper() -> Result<SocketAddr> {
-    let compose = workspace_root()
+    let compose = fixtures::workspace_root()
         .join("docker")
         .join("paper")
         .join("compose.yml");
@@ -67,4 +197,54 @@ pub fn ensure_paper() -> Result<SocketAddr> {
         std::thread::sleep(Duration::from_millis(500));
     }
     Ok(addr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_worlds_are_empty_folders_removed_on_drop() {
+        let world = TempWorld::empty().unwrap();
+        let path = world.path().to_path_buf();
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+        assert_eq!(path.parent(), Some(world.server_dir()));
+        drop(world);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn fixture_worlds_are_private_copies() {
+        let world = TempWorld::from_fixture("flat").unwrap();
+        assert!(world.path().join("level.dat").is_file());
+        assert_ne!(world.path(), fixtures::path("worlds/flat"));
+        assert!(TempWorld::from_fixture("no_such_world").is_err());
+    }
+
+    #[test]
+    fn reference_world_config() {
+        let config = reference_world(Path::new("w"));
+        assert_eq!(config.dir, Path::new("w"));
+        assert_eq!(config.level_name, "world");
+        assert!(plank_server::is_flat_level_type(&config.level_type));
+        assert_eq!(config.compression, RegionCompression::Zlib);
+        assert_eq!(config.pregen_radius, 0);
+        assert_eq!(reference_settings().seed, REFERENCE_SEED);
+    }
+
+    #[test]
+    fn launch_config_uses_the_world_folder() {
+        let world = TempWorld::empty().unwrap();
+        let config = launch_config(
+            &world,
+            reference_settings(),
+            reference_world(Path::new("elsewhere")),
+            Some(256),
+        )
+        .unwrap();
+        assert_eq!(config.world.dir, world.path());
+        assert_eq!(config.net.compression_threshold, Some(256));
+        assert_eq!(config.net.bind.port(), 0);
+    }
 }

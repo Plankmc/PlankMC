@@ -87,19 +87,30 @@ struct Channel {
 
 /// A server state on `MemoryStorage` whose completions arrive in the inbox (like production).
 fn state(view_distance: u8) -> (ServerState, Arc<MemoryStorage>, Channel) {
+    state_with(view_distance, |_| {}, info())
+}
+
+/// [`state`] with edited tuning and a given world.
+fn state_with(
+    view_distance: u8,
+    tune: impl FnOnce(&mut StorageTuning),
+    world: WorldInfo,
+) -> (ServerState, Arc<MemoryStorage>, Channel) {
     let inbox = GameInbox::new();
     let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
+    let mut tuning = StorageTuning {
+        max_concurrent_loads_per_player: 10_000,
+        max_generations_per_tick: 10_000,
+        ..StorageTuning::default()
+    };
+    tune(&mut tuning);
     let settings = Arc::new(ServerSettings {
         view_distance,
-        storage: StorageTuning {
-            max_concurrent_loads_per_player: 10_000,
-            max_generations_per_tick: 10_000,
-            ..StorageTuning::default()
-        },
+        storage: tuning,
         ..ServerSettings::default()
     });
     let setup = WorldSetup {
-        info: info(),
+        info: world,
         generator: Arc::new(TestGenerator),
         storage: storage.clone(),
     };
@@ -116,7 +127,8 @@ fn pump(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel) {
     }
 }
 
-fn join(state: &mut ServerState, connection: ConnectionId, name: &str) -> Recorder {
+/// Sends a join; the player waits for their data until storage completes the load.
+fn request_join(state: &mut ServerState, connection: ConnectionId, name: &str) -> Recorder {
     let recorder = Recorder::default();
     state.handle(
         Inbound::Join(JoinRequest {
@@ -130,10 +142,25 @@ fn join(state: &mut ServerState, connection: ConnectionId, name: &str) -> Record
     recorder
 }
 
+/// Sends a join and completes everything queued in storage, so the player is placed. Called
+/// before the first tick, the only queued request is the player load.
+fn join(
+    state: &mut ServerState,
+    storage: &MemoryStorage,
+    channel: &Channel,
+    connection: ConnectionId,
+    name: &str,
+) -> Recorder {
+    let recorder = request_join(state, connection, name);
+    pump(state, storage, channel);
+    assert!(state.players.contains_key(&connection), "{name} was placed");
+    recorder
+}
+
 #[test]
 fn a_join_loads_through_storage_and_chunks_follow_once_neighbours_are_ready() {
     let (mut state, storage, rx) = state(2);
-    let client = join(&mut state, 1, "Alex");
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
     let chunk_id = plank_protocol::ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
 
     // Tick 1 issues the 81 loads; nothing can be sent yet.
@@ -161,7 +188,7 @@ fn a_join_loads_through_storage_and_chunks_follow_once_neighbours_are_ready() {
 #[test]
 fn leaving_unloads_and_saves_the_generated_chunks() {
     let (mut state, storage, rx) = state(2);
-    join(&mut state, 1, "Alex");
+    join(&mut state, &storage, &rx, 1, "Alex");
     state.tick(Instant::now());
     pump(&mut state, &storage, &rx);
     state.tick(Instant::now());
@@ -184,17 +211,23 @@ fn leaving_unloads_and_saves_the_generated_chunks() {
 #[test]
 fn shutdown_saves_every_dirty_chunk_then_shuts_storage_down() {
     let (mut state, storage, rx) = state(2);
-    let client = join(&mut state, 1, "Alex");
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
     state.tick(Instant::now());
     pump(&mut state, &storage, &rx);
     state.tick(Instant::now());
     storage.clear_requests();
 
     state.shutdown();
+    // The player save, the 81 chunk saves, the level save, then the shutdown.
     let requests = storage.requests();
-    assert_eq!(requests.last(), Some(&Request::Shutdown));
-    let saves = &requests[..requests.len() - 1];
-    assert_eq!(saves.len(), 81);
+    assert_eq!(requests.len(), 84);
+    assert_eq!(
+        requests[0],
+        Request::SavePlayer(GameProfile::offline("Alex").id)
+    );
+    assert!(matches!(requests[82], Request::SaveLevel(_)));
+    assert_eq!(requests[83], Request::Shutdown);
+    let saves = &requests[1..82];
     assert!(
         saves
             .iter()
@@ -219,7 +252,7 @@ fn shutdown_saves_every_dirty_chunk_then_shuts_storage_down() {
 #[test]
 fn moving_moves_the_tickets() {
     let (mut state, storage, rx) = state(2);
-    join(&mut state, 1, "Alex");
+    join(&mut state, &storage, &rx, 1, "Alex");
     state.tick(Instant::now());
     pump(&mut state, &storage, &rx);
     state.tick(Instant::now());
@@ -295,4 +328,477 @@ fn server_shutdown_sets_stopping_before_the_loop_stops() {
     server.shutdown();
     assert!(server.is_stopping());
     thread.join().unwrap();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Persistence: player data, level saves and the shutdown order (W3-A)
+// ---------------------------------------------------------------------------------------------
+
+/// The first packet of type `P` the recorder saw, decoded.
+fn first<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Option<P> {
+    recorder.0.lock().unwrap().iter().find_map(|m| match m {
+        Outbound::Packet(bytes) if packet_id(bytes) == Some(P::ID) => {
+            let mut body: &[u8] = bytes;
+            VarInt::decode(&mut body).ok()?;
+            plank_protocol::decode_exact::<P>(body).ok()
+        }
+        _ => None,
+    })
+}
+
+/// Whether the recorder's last two messages are a `Disconnect` with `reason` and `Close`.
+fn kicked_with(recorder: &Recorder, reason: TextComponent) -> bool {
+    let expected = Bytes::from(encode_packet(&play::Disconnect { reason }).unwrap());
+    let messages = recorder.0.lock().unwrap();
+    messages.len() >= 2
+        && messages[messages.len() - 2] == Outbound::Packet(expected)
+        && messages[messages.len() - 1] == Outbound::Close
+}
+
+fn uuid_of(name: &str) -> Uuid {
+    GameProfile::offline(name).id
+}
+
+fn count(storage: &MemoryStorage, wanted: impl Fn(&Request) -> bool) -> usize {
+    storage.requests().iter().filter(|r| wanted(r)).count()
+}
+
+fn player_saves(storage: &MemoryStorage) -> usize {
+    count(storage, |r| matches!(r, Request::SavePlayer(_)))
+}
+
+/// Hands every queued completion to the state without running storage.
+fn deliver(state: &mut ServerState, channel: &Channel) {
+    while let Ok(message) = channel.rx.try_recv() {
+        state.handle(message, Instant::now());
+    }
+}
+
+fn stored_player() -> plank_ports::StoredPlayer {
+    plank_ports::StoredPlayer {
+        pos: Some([100.5, 70.0, -30.5]),
+        rotation: Some([90.0, 20.0]),
+        on_ground: true,
+        dimension: Some("minecraft:overworld".to_owned()),
+        game_type: Some(1),
+        previous_game_type: Some(2),
+        abilities: plank_ports::StoredAbilities {
+            flying: true,
+            fly_speed: 0.1,
+            ..plank_ports::StoredAbilities::default()
+        },
+        selected_slot: 4,
+        health: Some(12.0),
+        last_death_location: Some(("minecraft:overworld".to_owned(), [1, 2, 3])),
+        portal_cooldown: 7,
+        ..plank_ports::StoredPlayer::default()
+    }
+}
+
+fn loaded(stored: plank_ports::StoredPlayer) -> PlayerLoadResult {
+    let mut raw = plank_nbt::Compound::new();
+    raw.insert("Marker", plank_nbt::Tag::Int(42));
+    PlayerLoadResult::Loaded(Box::new(plank_ports::PlayerData {
+        stored,
+        raw: Arc::new(raw),
+    }))
+}
+
+/// Accepts the join teleport and walks the player to `(x, y, z)`.
+fn walk(state: &mut ServerState, connection: ConnectionId, x: f64, y: f64, z: f64) {
+    let packets = [
+        play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
+            teleport_id: VarInt(1),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        }),
+        play::Serverbound::MovePlayerPos(play::MovePlayerPos {
+            x,
+            y,
+            z,
+            flags: play::move_flags::ON_GROUND,
+        }),
+    ];
+    for packet in packets {
+        state.handle(Inbound::Packet { connection, packet }, Instant::now());
+    }
+}
+
+#[test]
+#[allow(clippy::float_cmp)] // positions are copied, not computed
+fn login_fields_come_from_stored_data_and_the_level() {
+    let mut world = info();
+    world.seed = 987_654;
+    world.hardcore = true;
+    world.difficulty = Difficulty::Hard;
+    world.difficulty_locked = true;
+    world.game_time = 5_000;
+    let (mut state, storage, rx) = state_with(2, |_| {}, world);
+    storage.script_player(uuid_of("Alex"), loaded(stored_player()));
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+
+    let login: play::Login = first(&client).unwrap();
+    assert!(login.hardcore);
+    assert_eq!(login.spawn.hashed_seed, player::hashed_seed(987_654));
+    assert_eq!(login.spawn.game_mode, VarInt(1));
+    assert_eq!(
+        login.spawn.previous_game_mode,
+        play::OptionalGameMode(Some(2))
+    );
+    assert_eq!(
+        login.spawn.last_death_location,
+        Some(play::GlobalPos {
+            dimension: plank_types::Identifier::parse("minecraft:overworld").unwrap(),
+            pos: BlockPos::new(1, 2, 3),
+        })
+    );
+    assert_eq!(login.spawn.portal_cooldown, VarInt(7));
+
+    let difficulty: play::ChangeDifficulty = first(&client).unwrap();
+    assert_eq!(difficulty.difficulty, VarInt(3));
+    assert!(difficulty.locked);
+    // Creative keeps the stored flying flag: all four flags, stored speeds.
+    let abilities: play::PlayerAbilities = first(&client).unwrap();
+    assert_eq!(abilities.flags, 0b1111);
+    assert_eq!(abilities.fly_speed, 0.1);
+    let slot: play::SetHeldSlot = first(&client).unwrap();
+    assert_eq!(slot.slot, VarInt(4));
+    let position: play::PlayerPosition = first(&client).unwrap();
+    assert_eq!((position.x, position.y, position.z), (100.5, 70.0, -30.5));
+    assert_eq!((position.yaw, position.pitch), (90.0, 20.0));
+    let time: play::SetTime = first(&client).unwrap();
+    assert_eq!(time.game_time, 5_000);
+
+    // The chunk tickets are centred on the stored position (chunk (6, -2)).
+    assert!(state.world.chunks.state(ChunkPos::new(6, -2)).is_some());
+    assert!(state.world.chunks.state(ChunkPos::new(6 + 4, -2)).is_some());
+    assert!(state.world.chunks.state(ChunkPos::new(0, 0)).is_none());
+}
+
+#[test]
+fn quitting_saves_and_a_rejoin_is_processed_after_the_save() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    walk(&mut state, 1, 20.5, -60.0, 3.5);
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    request_join(&mut state, 2, "Alex");
+
+    // The save was submitted before the new load, so the FIFO serves the load after it.
+    let uuid = uuid_of("Alex");
+    let requests = storage.requests();
+    let save = requests
+        .iter()
+        .position(|r| *r == Request::SavePlayer(uuid));
+    let load = requests
+        .iter()
+        .rposition(|r| *r == Request::LoadPlayer(uuid));
+    assert!(save.is_some() && save < load, "{requests:?}");
+
+    pump(&mut state, &storage, &rx);
+    let saved = storage.player(uuid).unwrap();
+    assert_eq!(saved.fields.pos, [20.5, -60.0, 3.5]);
+    assert!(saved.fields.on_ground);
+    assert_eq!(saved.name, "Alex");
+    assert_eq!(saved.fields.game_type, 0);
+    assert_eq!(saved.fields.previous_game_type, None);
+    assert_eq!(saved.fields.selected_slot, 0);
+    // The rejoined player stands where they left.
+    assert_eq!(
+        state.players[&2].pos(),
+        plank_types::Vec3::new(20.5, -60.0, 3.5)
+    );
+}
+
+#[test]
+fn the_save_hands_back_the_stored_document_and_owned_values() {
+    let mut world = info();
+    world.world_uuid = Some(Uuid::from_u128(77));
+    let (mut state, storage, rx) = state_with(2, |_| {}, world);
+    let mut dead = stored_player();
+    dead.health = Some(0.0);
+    storage.script_player(uuid_of("Alex"), loaded(dead));
+    join(&mut state, &storage, &rx, 1, "Alex");
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    storage.complete_all();
+
+    let saved = storage.player(uuid_of("Alex")).unwrap();
+    assert_eq!(
+        saved.raw.as_ref().and_then(|raw| raw.int("Marker")),
+        Some(42)
+    );
+    assert!(saved.fields.health_reset);
+    // Reset to the spawn block's bottom centre.
+    assert_eq!(saved.fields.pos, [0.5, -60.0, 0.5]);
+    assert_eq!(saved.fields.game_type, 1);
+    assert_eq!(saved.fields.previous_game_type, Some(2));
+    assert_eq!(saved.fields.selected_slot, 4);
+    assert!(saved.fields.abilities.flying);
+    assert_eq!(saved.world_uuid, Some(Uuid::from_u128(77)));
+}
+
+#[test]
+fn a_duplicate_login_kicks_the_old_session_and_saves_it_first() {
+    let (mut state, storage, rx) = state(2);
+    let old = join(&mut state, &storage, &rx, 1, "Alex");
+    storage.clear_requests();
+    request_join(&mut state, 2, "Alex");
+
+    let uuid = uuid_of("Alex");
+    assert_eq!(
+        storage.requests(),
+        [Request::SavePlayer(uuid), Request::LoadPlayer(uuid)]
+    );
+    assert!(kicked_with(
+        &old,
+        TextComponent::translatable("multiplayer.disconnect.duplicate_login", vec![])
+    ));
+    assert!(!state.players.contains_key(&1));
+    pump(&mut state, &storage, &rx);
+    assert!(state.players.contains_key(&2));
+    assert_eq!(state.players.len(), 1);
+}
+
+#[test]
+fn a_duplicate_pending_join_is_replaced_and_the_stale_load_skipped() {
+    let (mut state, storage, rx) = state(2);
+    let first_client = request_join(&mut state, 1, "Alex");
+    request_join(&mut state, 2, "Alex");
+    assert!(kicked_with(
+        &first_client,
+        TextComponent::translatable("multiplayer.disconnect.duplicate_login", vec![])
+    ));
+
+    // The first load completes: it belongs to the replaced join and places nobody.
+    assert!(storage.complete_next());
+    deliver(&mut state, &rx);
+    assert!(state.players.is_empty());
+    assert!(state.pending.contains_key(&uuid_of("Alex")));
+
+    pump(&mut state, &storage, &rx);
+    assert_eq!(state.players.len(), 1);
+    assert!(state.players.contains_key(&2));
+    assert!(state.outstanding_loads.is_empty());
+}
+
+#[test]
+fn leaving_during_the_load_spawns_nothing() {
+    let (mut state, storage, rx) = state(2);
+    let client = request_join(&mut state, 1, "Alex");
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    pump(&mut state, &storage, &rx);
+    for _ in 0..5 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    assert!(state.players.is_empty());
+    assert!(state.pending.is_empty());
+    assert_eq!(state.world.chunks.loaded_count(), 0);
+    assert_eq!(count(&storage, |r| matches!(r, Request::LoadChunk(_))), 0);
+    assert_eq!(player_saves(&storage), 0);
+    assert!(client.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_refused_file_is_never_saved() {
+    let (mut state, storage, rx) = state_with(2, |t| t.autosave_period_ticks = 5, info());
+    storage.script_player(
+        uuid_of("Alex"),
+        PlayerLoadResult::Refused {
+            data_version: Some(4903),
+        },
+    );
+    storage.script_player(
+        uuid_of("Steve"),
+        PlayerLoadResult::Refused {
+            data_version: Some(9999),
+        },
+    );
+    join(&mut state, &storage, &rx, 1, "Alex");
+    join(&mut state, &storage, &rx, 2, "Steve");
+    assert_eq!(
+        state.players[&1].persistence(),
+        player_data::PlayerPersistence::ReadOnly
+    );
+    // Rolling saves skip them, the quit path skips them, and so does the shutdown.
+    for _ in 0..12 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    state.shutdown();
+    assert_eq!(player_saves(&storage), 0);
+}
+
+#[test]
+fn unavailable_data_kicks_with_the_literal_text_and_writes_nothing() {
+    let (mut state, storage, rx) = state(2);
+    storage.script_player(
+        uuid_of("Alex"),
+        PlayerLoadResult::Unavailable {
+            error: "Access is denied".to_owned(),
+        },
+    );
+    let client = request_join(&mut state, 1, "Alex");
+    pump(&mut state, &storage, &rx);
+    assert!(state.players.is_empty());
+    assert!(kicked_with(
+        &client,
+        TextComponent::text("Your player data could not be read; please try again later.")
+    ));
+    state.shutdown();
+    assert_eq!(player_saves(&storage), 0);
+}
+
+#[test]
+fn invalid_data_kicks_without_saving() {
+    let (mut state, storage, rx) = state(2);
+    let mut bad = stored_player();
+    bad.selected_slot = 9;
+    storage.script_player(uuid_of("Alex"), loaded(bad));
+    let client = request_join(&mut state, 1, "Alex");
+    pump(&mut state, &storage, &rx);
+    assert!(state.players.is_empty());
+    assert!(kicked_with(
+        &client,
+        TextComponent::translatable("multiplayer.disconnect.invalid_player_data", vec![])
+    ));
+    state.shutdown();
+    assert_eq!(player_saves(&storage), 0);
+}
+
+#[test]
+fn pending_joins_time_out_and_their_late_load_is_skipped() {
+    let (mut state, storage, rx) = state_with(2, |t| t.player_load_timeout_ticks = 3, info());
+    let client = request_join(&mut state, 1, "Alex");
+    state.tick(Instant::now());
+    state.tick(Instant::now());
+    assert!(state.pending.contains_key(&uuid_of("Alex")));
+    state.tick(Instant::now());
+    assert!(state.pending.is_empty());
+    assert!(kicked_with(
+        &client,
+        TextComponent::translatable("disconnect.timeout", vec![])
+    ));
+
+    // The player retries before the slow load completes: the stale result is skipped and
+    // the retry's own load places them.
+    request_join(&mut state, 2, "Alex");
+    assert!(storage.complete_next());
+    deliver(&mut state, &rx);
+    assert!(state.players.is_empty());
+    pump(&mut state, &storage, &rx);
+    assert!(state.players.contains_key(&2));
+    assert!(!state.players.contains_key(&1));
+}
+
+#[test]
+fn a_join_while_stopping_is_kicked_without_a_load() {
+    let (mut state, storage, _rx) = state(2);
+    state.shared.stopping.store(true, Ordering::SeqCst);
+    let client = request_join(&mut state, 1, "Alex");
+    assert!(storage.requests().is_empty());
+    assert!(kicked_with(
+        &client,
+        TextComponent::translatable("multiplayer.disconnect.server_shutdown", vec![])
+    ));
+}
+
+#[test]
+fn the_level_is_saved_every_autosave_period() {
+    let mut world = info();
+    world.game_time = 1_000;
+    let (mut state, storage, rx) = state_with(2, |t| t.autosave_period_ticks = 20, world);
+    let level_saves = |storage: &MemoryStorage| {
+        storage
+            .requests()
+            .iter()
+            .filter_map(|r| match r {
+                Request::SaveLevel(time) => Some(*time),
+                _ => None,
+            })
+            .collect::<Vec<i64>>()
+    };
+    for _ in 0..19 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &rx);
+    }
+    assert!(level_saves(&storage).is_empty());
+    state.tick(Instant::now());
+    assert_eq!(level_saves(&storage), [1_020]);
+    for _ in 0..20 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(level_saves(&storage), [1_020, 1_040]);
+    storage.complete_all();
+    let saved = storage.level().unwrap();
+    assert_eq!(saved.game_time, 1_040);
+    assert_eq!(saved.default_game_mode, plank_types::GameMode::Survival);
+    // The clocks advanced with the game time.
+    assert!(saved.clocks.iter().any(|c| c.total_ticks == 40));
+}
+
+#[test]
+fn rolling_player_saves_are_capped_per_tick() {
+    let (mut state, storage, rx) = state_with(
+        2,
+        |t| {
+            t.autosave_period_ticks = 10;
+            t.max_player_saves_per_tick = 1;
+        },
+        info(),
+    );
+    join(&mut state, &storage, &rx, 1, "Alex");
+    join(&mut state, &storage, &rx, 2, "Steve");
+    for _ in 0..9 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(player_saves(&storage), 0);
+    state.tick(Instant::now());
+    assert_eq!(player_saves(&storage), 1);
+    state.tick(Instant::now());
+    assert_eq!(player_saves(&storage), 2);
+    state.tick(Instant::now());
+    assert_eq!(player_saves(&storage), 2);
+}
+
+#[test]
+fn shutdown_saves_players_then_chunks_then_the_level_then_stops_storage() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    join(&mut state, &storage, &rx, 2, "Steve");
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
+    let waiting = request_join(&mut state, 3, "Notch");
+    storage.clear_requests();
+
+    state.shutdown();
+    let requests = storage.requests();
+    let kinds: Vec<u8> = requests
+        .iter()
+        .map(|r| match r {
+            Request::SavePlayer(_) => 0,
+            Request::SaveChunk(..) => 1,
+            Request::SaveLevel(_) => 2,
+            Request::Shutdown => 3,
+            _ => 9,
+        })
+        .collect();
+    assert!(kinds.is_sorted(), "{requests:?}");
+    assert_eq!(kinds.iter().filter(|k| matches!(k, 0)).count(), 2);
+    assert!(kinds.contains(&1));
+    assert_eq!(kinds.iter().filter(|k| matches!(k, 2)).count(), 1);
+    assert_eq!(kinds.last(), Some(&3));
+    // The join still waiting for its data was kicked too, and nothing was saved for it.
+    assert!(kicked_with(
+        &waiting,
+        TextComponent::translatable("multiplayer.disconnect.server_shutdown", vec![])
+    ));
+    assert!(state.pending.is_empty());
+    assert!(storage.player(uuid_of("Notch")).is_none());
+    assert!(storage.player(uuid_of("Alex")).is_some());
+    assert!(storage.level().is_some());
 }

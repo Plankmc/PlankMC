@@ -750,6 +750,7 @@ dependencies = [
  "anyhow",
  "base64",
  "clap",
+ "plank-anvil",
  "plank-app",
  "plank-config",
  "plank-data",
@@ -757,6 +758,7 @@ dependencies = [
  "plank-ports",
  "plank-types",
  "plank-worldgen",
+ "tempfile",
  "time",
  "tokio",
  "tracing",
@@ -785,6 +787,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -832,7 +836,6 @@ dependencies = [
  "plank-app",
  "plank-data",
  "plank-nbt",
- "plank-net",
  "plank-ports",
  "plank-protocol",
  "plank-server",

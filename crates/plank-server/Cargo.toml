@@ -20,6 +20,7 @@ plank-app.workspace = true
 plank-net.workspace = true
 plank-config.workspace = true
 plank-worldgen.workspace = true
+plank-anvil.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 anyhow.workspace = true
 clap.workspace = true
@@ -29,6 +30,9 @@ tracing-appender.workspace = true
 base64.workspace = true
 time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
 uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

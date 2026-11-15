@@ -1,14 +1,19 @@
-//! A joined player: connection, position, chunk view, keep-alive and teleport state.
+//! A joined player: connection, position, chunk view, keep-alive and teleport state, and the
+//! stored values that are written back when the player is saved (R64).
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use plank_data::registry::synced_registry;
-use plank_ports::{ClientSink, ConnectionId, JoinRequest, Outbound};
+use plank_nbt::Compound;
+use plank_ports::{
+    ClientSink, ConnectionId, JoinRequest, Outbound, PlayerFields, PlayerSave, StoredAbilities,
+};
 use plank_protocol::packets::play::{
-    self, ChangeDifficulty, ChunkBatchFinished, ChunkBatchStart, ClockState, GameEvent,
+    self, ChangeDifficulty, ChunkBatchFinished, ChunkBatchStart, GameEvent, GlobalPos,
     InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoUpdate, PlayerPosition,
-    SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SetTime, SpawnInfo, TickingState,
+    SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SpawnInfo, TickingState,
     TickingStep, game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
@@ -21,6 +26,7 @@ use uuid::Uuid;
 use super::chunk_packet::encode_chunk;
 use super::chunk_view::{ChunkTracker, ViewArea};
 use super::chunks::ChunkManager;
+use super::player_data::{PlayerPersistence, PlayerSpawn, abilities_flags};
 use super::world::World;
 use crate::ServerSettings;
 
@@ -41,12 +47,33 @@ struct PendingTeleport {
 }
 
 /// One player in the game.
+#[allow(clippy::struct_excessive_bools)] // independent connection and stored flags
 pub(crate) struct Player {
     connection: ConnectionId,
     entity_id: i32,
     profile: GameProfile,
     sink: Box<dyn ClientSink>,
     game_mode: GameMode,
+    /// The previous game mode (`previousPlayerGameType`), `None` when never set.
+    previous_game_mode: Option<GameMode>,
+    /// The abilities, already adjusted to the game mode (`GameType.updatePlayerAbilities`).
+    abilities: StoredAbilities,
+    /// The selected hotbar slot, 0..=8.
+    selected_slot: u8,
+    /// Where the player last died, sent in `Login` and kept for the save (via `raw`).
+    last_death: Option<(String, [i32; 3])>,
+    /// Ticks before the player can use a portal again, sent in `Login`.
+    portal_cooldown: i32,
+    /// Whether the player was placed at the spawn with full health (D12); the save then
+    /// writes `Health 20f` and `DeathTime 0s`.
+    health_reset: bool,
+    /// Whether the player's data may be written back (`ReadOnly` for a refused file, R61).
+    persistence: PlayerPersistence,
+    /// The document loaded for this player, handed back on save so every key Plank does not
+    /// own survives (R64).
+    raw: Option<Arc<Compound>>,
+    /// When the player logged in, in milliseconds since the Unix epoch (`Paper.LastLogin`).
+    login_ms: i64,
     pos: Vec3,
     yaw: f32,
     pitch: f32,
@@ -65,14 +92,10 @@ pub(crate) struct Player {
 }
 
 impl Player {
-    pub fn new(request: JoinRequest, entity_id: i32, world: &World, now: Instant) -> Self {
-        // The bottom centre of the world spawn block, facing the spawn angles.
-        let spawn = world.info.spawn;
-        let pos = Vec3::new(
-            f64::from(spawn.pos.x) + 0.5,
-            f64::from(spawn.pos.y),
-            f64::from(spawn.pos.z) + 0.5,
-        );
+    /// A player placed where `spawn` says (the result of
+    /// [`resolve_spawn`](super::player_data::resolve_spawn) on their stored data).
+    pub fn new(request: JoinRequest, entity_id: i32, spawn: PlayerSpawn, now: Instant) -> Self {
+        let pos = spawn.pos;
         let client_view_distance = request
             .client_info
             .as_ref()
@@ -83,11 +106,20 @@ impl Player {
             entity_id,
             profile: request.profile,
             sink: request.sink,
-            game_mode: GameMode::default(),
+            game_mode: spawn.game_mode,
+            previous_game_mode: spawn.previous_game_mode,
+            abilities: spawn.abilities,
+            selected_slot: spawn.selected_slot,
+            last_death: spawn.last_death,
+            portal_cooldown: spawn.portal_cooldown,
+            health_reset: spawn.health_reset,
+            persistence: spawn.persistence,
+            raw: spawn.raw,
+            login_ms: spawn.login_ms,
             pos,
             yaw: spawn.yaw,
             pitch: spawn.pitch,
-            on_ground: false,
+            on_ground: spawn.on_ground,
             client_view_distance,
             teleport: None,
             last_teleport_id: 0,
@@ -124,6 +156,40 @@ impl Player {
     /// The chunk the player's load tickets are centred on.
     pub fn ticket_chunk(&self) -> ChunkPos {
         self.ticket_chunk
+    }
+
+    /// Whether the player's data may be saved (inspected by tests; saving goes through
+    /// [`Player::save_request`]).
+    #[cfg(test)]
+    pub fn persistence(&self) -> PlayerPersistence {
+        self.persistence
+    }
+
+    /// The save request for this player (R64), or `None` when their stored file was refused
+    /// and must not be written this session (R61).
+    ///
+    /// Motion is not tracked (Plank has no physics), so storage writes it as zero, as R64
+    /// says. `world_uuid` is the overworld's UUID: Plank runs only the overworld (D1).
+    pub fn save_request(&self, world_uuid: Option<Uuid>) -> Option<PlayerSave> {
+        if self.persistence == PlayerPersistence::ReadOnly {
+            return None;
+        }
+        Some(PlayerSave {
+            raw: self.raw.clone(),
+            fields: PlayerFields {
+                pos: [self.pos.x, self.pos.y, self.pos.z],
+                rotation: [self.yaw, self.pitch],
+                on_ground: self.on_ground,
+                game_type: i32::from(self.game_mode.id()),
+                previous_game_type: self.previous_game_mode.map(|mode| i32::from(mode.id())),
+                abilities: self.abilities,
+                selected_slot: i32::from(self.selected_slot),
+                health_reset: self.health_reset,
+            },
+            name: self.profile.name.clone(),
+            world_uuid,
+            login_ms: self.login_ms,
+        })
     }
 
     /// The player's new chunk if they entered another chunk since the last call, so the
@@ -194,23 +260,33 @@ impl Player {
     // -----------------------------------------------------------------------------------------
 
     /// The packets vanilla's `PlayerList.placeNewPlayer` sends, in the same order (the parts
-    /// Plank implements so far).
+    /// Plank implements so far). Level values come from the running level state, player
+    /// values from the player's stored data.
     pub fn send_join_sequence(
         &mut self,
         settings: &ServerSettings,
         world: &World,
         existing: &[&Player],
-        game_time: i64,
     ) {
-        self.game_mode = settings.game_mode;
+        let level = &world.level_state;
         let overworld = id("minecraft:overworld");
         let dimension_type = synced_registry("minecraft:dimension_type")
             .and_then(|r| r.id_of(world.dimension().name))
             .unwrap_or_default();
+        // A stored death location whose dimension is not a valid identifier cannot be sent;
+        // vanilla's codec would have dropped it while loading.
+        let last_death_location = self.last_death.as_ref().and_then(|(dimension, [x, y, z])| {
+            Identifier::parse(dimension)
+                .ok()
+                .map(|dimension| GlobalPos {
+                    dimension,
+                    pos: BlockPos::new(*x, *y, *z),
+                })
+        });
 
         self.send(&Login {
             entity_id: self.entity_id,
-            hardcore: world.info.hardcore,
+            hardcore: level.hardcore(),
             levels: vec![id(world.name())],
             max_players: VarInt(i32::try_from(settings.max_players).unwrap_or(i32::MAX)),
             view_distance: VarInt(i32::from(settings.view_distance)),
@@ -221,24 +297,32 @@ impl Player {
             spawn: SpawnInfo {
                 dimension_type: VarInt(i32::try_from(dimension_type).unwrap_or_default()),
                 dimension: id(world.name()),
-                hashed_seed: hashed_seed(world.info.seed),
+                hashed_seed: hashed_seed(level.seed()),
                 game_mode: VarInt(i32::from(self.game_mode.id())),
-                previous_game_mode: play::OptionalGameMode(None),
+                previous_game_mode: play::OptionalGameMode(
+                    self.previous_game_mode.map(GameMode::id),
+                ),
                 is_debug: false,
                 is_flat: world.generator().is_flat(),
-                last_death_location: None,
-                portal_cooldown: VarInt(0),
+                last_death_location,
+                portal_cooldown: VarInt(self.portal_cooldown),
                 sea_level: VarInt(world.generator().sea_level()),
             },
             online_mode: settings.online_mode,
             enforces_secure_chat: settings.enforce_secure_profile && settings.online_mode,
         });
         self.send(&ChangeDifficulty {
-            difficulty: VarInt(i32::from(world.info.difficulty.id())),
-            locked: world.info.difficulty_locked,
+            difficulty: VarInt(i32::from(level.difficulty().id())),
+            locked: level.difficulty_locked(),
         });
-        self.send(&abilities(self.game_mode));
-        self.send(&SetHeldSlot { slot: VarInt(0) });
+        self.send(&PlayerAbilities {
+            flags: abilities_flags(&self.abilities),
+            fly_speed: self.abilities.fly_speed,
+            walk_speed: self.abilities.walk_speed,
+        });
+        self.send(&SetHeldSlot {
+            slot: VarInt(i32::from(self.selected_slot)),
+        });
 
         self.teleport_to(self.pos, self.yaw, self.pitch);
 
@@ -261,8 +345,8 @@ impl Player {
             warning_blocks: VarInt(5),
             warning_time: VarInt(15),
         });
-        self.send(&set_time(game_time));
-        let spawn = world.info.spawn;
+        self.send(&level.set_time_packet());
+        let spawn = level.spawn();
         self.send(&SetDefaultSpawnPosition {
             dimension: overworld,
             pos: spawn.pos,
@@ -571,37 +655,6 @@ pub fn hashed_seed(seed: i64) -> i64 {
     let mut first = [0u8; 8];
     first.copy_from_slice(&digest[..8]);
     i64::from_le_bytes(first)
-}
-
-fn abilities(mode: GameMode) -> PlayerAbilities {
-    const INVULNERABLE: u8 = 1;
-    const FLYING: u8 = 2;
-    const MAY_FLY: u8 = 4;
-    const INSTABUILD: u8 = 8;
-    let flags = match mode {
-        GameMode::Survival | GameMode::Adventure => 0,
-        GameMode::Creative => INVULNERABLE | MAY_FLY | INSTABUILD,
-        GameMode::Spectator => INVULNERABLE | FLYING | MAY_FLY,
-    };
-    PlayerAbilities {
-        flags,
-        fly_speed: 0.05,
-        walk_speed: 0.1,
-    }
-}
-
-fn set_time(game_time: i64) -> SetTime {
-    let clocks = synced_registry("minecraft:world_clock").map_or_else(Vec::new, |registry| {
-        (0..registry.len())
-            .map(|i| ClockState {
-                clock: VarInt(i32::try_from(i).unwrap_or_default()),
-                total_ticks: VarLong(game_time),
-                partial_tick: 0.0,
-                rate: 1.0,
-            })
-            .collect()
-    });
-    SetTime { game_time, clocks }
 }
 
 #[cfg(test)]

@@ -27,13 +27,18 @@ uuid.workspace = true
 # Independent record decoding in `world_scan` and temporary fixture copies.
 flate2.workspace = true
 tempfile.workspace = true
+# The harness builds world configurations (`harness::reference_world`) and world tests open,
+# lock and inspect worlds the server wrote (M3 W3).
+plank-anvil.workspace = true
+plank-ports.workspace = true
+plank-worldgen.workspace = true
 
 [dev-dependencies]
 # Packet-level GP1/GP6 in `tests/golden_codec.rs` (M3 W1).
-plank-anvil.workspace = true
-plank-ports.workspace = true
 plank-world.workspace = true
-plank-worldgen.workspace = true
+# `tests/world_e2e.rs` captures the logs of the servers it starts.
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

@@ -1,4 +1,4 @@
-//! A loaded world: its dimension, generator, stored level values and chunk lifecycle.
+//! A loaded world: its dimension, generator, running level state and chunk lifecycle.
 
 use std::sync::Arc;
 
@@ -6,11 +6,14 @@ use plank_data::dimension::{DimensionType, dimension_type};
 use plank_ports::{ChunkGenerator, LevelId, WorldInfo};
 
 use super::chunks::ChunkManager;
+use super::level::LevelState;
 use crate::StorageTuning;
 
 /// One dimension with its loaded chunks.
 pub(crate) struct World {
     dimension_name: &'static str,
+    /// The world's folder name (vanilla's `level-name`), for log lines.
+    level_name: String,
     /// The level's storage id.
     pub level: LevelId,
     dimension: &'static DimensionType,
@@ -18,15 +21,16 @@ pub(crate) struct World {
     pub generator: Arc<dyn ChunkGenerator>,
     /// The loaded chunks and their lifecycle.
     pub chunks: ChunkManager,
-    /// The world's stored values (seed, spawn, difficulty, ...), as opened. The running level
-    /// state (game time, clocks) is still derived from the tick count.
-    pub info: WorldInfo,
+    /// The level values the game changes while it runs (game time, clocks) and the stored
+    /// ones it reads (seed, spawn, difficulty). Built from the opened [`WorldInfo`] and saved
+    /// back through [`LevelState::save_request`], so the opened info is not kept.
+    pub level_state: LevelState,
 }
 
 impl World {
     /// The overworld of the world described by `info`.
     pub fn overworld(
-        info: WorldInfo,
+        info: &WorldInfo,
         generator: Arc<dyn ChunkGenerator>,
         view_distance: u8,
         tuning: &StorageTuning,
@@ -35,11 +39,12 @@ impl World {
             .unwrap_or_else(|| panic!("generated data has no minecraft:overworld dimension type"));
         Self {
             dimension_name: "minecraft:overworld",
+            level_name: info.level_name.clone(),
             level: LevelId::OVERWORLD,
             dimension,
             generator,
             chunks: ChunkManager::new(LevelId::OVERWORLD, dimension, view_distance, tuning),
-            info,
+            level_state: LevelState::new(info),
         }
     }
 
@@ -50,7 +55,7 @@ impl World {
 
     /// The world's name (its folder name, vanilla's `level-name`).
     pub fn level_name(&self) -> &str {
-        &self.info.level_name
+        &self.level_name
     }
 
     /// The dimension type.

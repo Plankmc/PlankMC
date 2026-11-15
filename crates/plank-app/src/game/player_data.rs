@@ -11,9 +11,6 @@
 //! `Inventory.java:73-79` (selected slot), `GameType.java:26,68-90,101` (mode lookup and
 //! abilities), Paper's `PrepareSpawnTask` patch (world selection).
 
-// Wired into the join path by the persistence integration (W3-A), which removes this allow.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -385,12 +382,14 @@ impl PlayerSaveSchedule {
         due
     }
 
-    /// How many players are tracked.
+    /// How many players are tracked (inspected by tests).
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.last.len()
     }
 
-    /// Whether no player is tracked.
+    /// Whether no player is tracked (inspected by tests).
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.last.is_empty()
     }
