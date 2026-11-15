@@ -140,11 +140,20 @@ impl TestClient {
         Ok(())
     }
 
-    /// Sends a packet given as its id (below 128, one `VarInt` byte) and body bytes, for the
-    /// few serverbound packets `plank-protocol` does not model yet.
-    async fn send_raw(&mut self, id: u8, body: &[u8]) -> Result<()> {
-        debug_assert!(id < 0x80);
-        let mut packet = vec![id];
+    /// Sends a packet given as its id and body bytes, for the serverbound packets
+    /// `plank-protocol` does not model yet.
+    async fn send_raw(&mut self, id: i32, body: &[u8]) -> Result<()> {
+        let mut packet = Vec::with_capacity(body.len() + 5);
+        let mut value = id.cast_unsigned();
+        loop {
+            let byte = u8::try_from(value & 0x7F)?;
+            value >>= 7;
+            if value == 0 {
+                packet.push(byte);
+                break;
+            }
+            packet.push(byte | 0x80);
+        }
         packet.extend_from_slice(body);
         let mut frame = Vec::new();
         self.encoder.encode(&packet, &mut frame)?;
@@ -445,8 +454,9 @@ impl Responder {
                     .and_then(|b| b.try_into().ok())
                     .is_some_and(|b| f32::from_be_bytes(b) <= 0.0);
                 if dead {
-                    let id = u8::try_from(ids::play::serverbound::CLIENT_COMMAND)?;
-                    client.send_raw(id, &[0]).await?;
+                    client
+                        .send_raw(ids::play::serverbound::CLIENT_COMMAND, &[0])
+                        .await?;
                 }
             }
             cb::CHUNK_BATCH_FINISHED => {
@@ -713,6 +723,12 @@ impl Session {
     pub async fn disconnect(mut self) -> Result<JoinTrace> {
         self.client.close(&mut self.trace, CLOSE_TIMEOUT).await?;
         Ok(self.trace)
+    }
+
+    /// Sends a play packet given as its id and body bytes (for packets `plank-protocol` does
+    /// not model yet, such as `chat` or `client_tick_end`).
+    pub async fn send_raw(&mut self, id: i32, body: &[u8]) -> Result<()> {
+        self.client.send_raw(id, body).await
     }
 
     /// Everything received so far (login and configuration included).
