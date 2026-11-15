@@ -1,0 +1,1224 @@
+//! Entity packets of the play state: spawning, removal, movement, rotation, synched data,
+//! attributes and animations (clientbound).
+
+use plank_types::{BlockPos, Identifier, TextComponent, Vec3};
+use uuid::Uuid;
+
+use super::GlobalPos;
+use crate::codec::read_length;
+use crate::ids::play::clientbound as cb;
+use crate::types::{LpVec3, VarInt, VarLong};
+use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
+
+/// Packs an angle in degrees into a byte, `Mth.packDegrees`: `floor(degrees * 256 / 360)`
+/// truncated to 8 bits (computed in `f32`, like vanilla).
+#[allow(clippy::cast_possible_truncation)] // saturating float-to-int, then wrapping to a byte
+pub fn pack_degrees(degrees: f32) -> i8 {
+    ((degrees * 256.0 / 360.0).floor() as i32) as i8
+}
+
+/// Unpacks a byte angle into degrees, `Mth.unpackDegrees`.
+pub fn unpack_degrees(packed: i8) -> f32 {
+    f32::from(packed) * 360.0 / 256.0
+}
+
+// =============================================================================================
+// Bundles, spawning and removal
+// =============================================================================================
+
+/// `minecraft:bundle_delimiter` (empty): starts and ends a bundle of packets that the client
+/// applies in the same frame (vanilla sends entity pairing data as a bundle).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::BUNDLE_DELIMITER)]
+pub struct BundleDelimiter;
+
+/// `minecraft:add_entity`: spawns an entity for the client.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::ADD_ENTITY)]
+pub struct AddEntity {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Entity UUID.
+    pub uuid: Uuid,
+    /// `minecraft:entity_type` registry id (`minecraft:player` is 159 in 26.3).
+    pub entity_type: VarInt,
+    /// X.
+    pub x: f64,
+    /// Y.
+    pub y: f64,
+    /// Z.
+    pub z: f64,
+    /// Velocity in blocks per tick.
+    pub velocity: LpVec3,
+    /// Packed pitch (see [`pack_degrees`]).
+    pub pitch: i8,
+    /// Packed yaw.
+    pub yaw: i8,
+    /// Packed head yaw.
+    pub head_yaw: i8,
+    /// Type-specific data (0 for players).
+    pub data: VarInt,
+}
+
+/// `minecraft:remove_entities`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::REMOVE_ENTITIES)]
+pub struct RemoveEntities {
+    /// Entity ids.
+    pub entity_ids: Vec<VarInt>,
+}
+
+// =============================================================================================
+// Movement
+// =============================================================================================
+
+/// One step of a stepped [`VecDelta`]: a delta relative to the previous step (or to the
+/// client's base position for the first) and the tick offset at which it applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeltaStep {
+    /// Ticks since the previous step.
+    pub ticks: i32,
+    /// X delta in 1/4096 blocks.
+    pub xa: i16,
+    /// Y delta in 1/4096 blocks.
+    pub ya: i16,
+    /// Z delta in 1/4096 blocks.
+    pub za: i16,
+}
+
+/// A relative movement in 1/4096 blocks (`VecDelta`). The delta of an axis is
+/// `round(new * 4096) - round(base * 4096)`, see [`encode_delta`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VecDelta {
+    /// One delta applied at once.
+    Linear {
+        /// X delta.
+        xa: i16,
+        /// Y delta.
+        ya: i16,
+        /// Z delta.
+        za: i16,
+    },
+    /// A path of steps (26.x living entities: one step with a tick offset of 2 per update).
+    /// An empty path is written as a zero linear delta.
+    Stepped(Vec<DeltaStep>),
+}
+
+impl VecDelta {
+    /// The zero linear delta.
+    pub const ZERO: Self = Self::Linear {
+        xa: 0,
+        ya: 0,
+        za: 0,
+    };
+
+    /// The step count written in the movement packet properties (0 for linear).
+    pub fn step_count(&self) -> usize {
+        match self {
+            Self::Linear { .. } => 0,
+            Self::Stepped(steps) => steps.len(),
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        match self {
+            Self::Stepped(steps) if !steps.is_empty() => {
+                for step in steps {
+                    VarInt(step.ticks).encode(out)?;
+                    step.xa.encode(out)?;
+                    step.ya.encode(out)?;
+                    step.za.encode(out)?;
+                }
+                Ok(())
+            }
+            Self::Stepped(_) => Self::ZERO.encode_body(out),
+            Self::Linear { xa, ya, za } => {
+                xa.encode(out)?;
+                ya.encode(out)?;
+                za.encode(out)
+            }
+        }
+    }
+
+    fn decode_body(step_count: u32, input: &mut &[u8]) -> Result<Self, DecodeError> {
+        if step_count == 0 {
+            return Ok(Self::Linear {
+                xa: i16::decode(input)?,
+                ya: i16::decode(input)?,
+                za: i16::decode(input)?,
+            });
+        }
+        // Each step takes at least 7 bytes (vanilla checks this before allocating).
+        let count = usize::try_from(step_count).unwrap_or(usize::MAX);
+        if count > input.len() / 7 {
+            return Err(DecodeError::InvalidLength(i64::from(step_count)));
+        }
+        let mut steps = Vec::with_capacity(count);
+        for _ in 0..count {
+            steps.push(DeltaStep {
+                ticks: VarInt::decode(input)?.0,
+                xa: i16::decode(input)?,
+                ya: i16::decode(input)?,
+                za: i16::decode(input)?,
+            });
+        }
+        Ok(Self::Stepped(steps))
+    }
+
+    fn properties(&self, on_ground: bool) -> Result<VarInt, EncodeError> {
+        let count = match self {
+            Self::Stepped(steps) => steps.len(),
+            Self::Linear { .. } => 0,
+        };
+        let count = i32::try_from(count)
+            .ok()
+            .filter(|&c| c <= i32::MAX >> 1)
+            .ok_or(EncodeError::CollectionTooLarge(count))?;
+        Ok(VarInt(i32::from(on_ground) | count << 1))
+    }
+}
+
+/// `VecDeltaCodec.encode`: a coordinate in 1/4096 blocks, `Math.round(value * 4096)`.
+#[allow(clippy::cast_possible_truncation)] // saturating, like Java's (long) cast
+pub fn encode_delta(value: f64) -> i64 {
+    (value * 4096.0 + 0.5).floor() as i64
+}
+
+/// The delta of one axis from `base` to `new`, or `None` when it does not fit in an `i16`
+/// (vanilla then sends an [`EntityPositionSync`]).
+pub fn axis_delta(base: f64, new: f64) -> Option<i16> {
+    i16::try_from(encode_delta(new) - encode_delta(base)).ok()
+}
+
+fn decode_properties(input: &mut &[u8]) -> Result<(bool, u32), DecodeError> {
+    let properties = VarInt::decode(input)?.0.cast_unsigned();
+    Ok((properties & 1 != 0, properties >> 1))
+}
+
+/// `minecraft:move_entity_pos`: relative movement without rotation. The properties `VarInt`
+/// packs `on_ground` in bit 0 and the step count above it.
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
+#[packet(id = cb::MOVE_ENTITY_POS)]
+pub struct MoveEntityPos {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Movement.
+    pub delta: VecDelta,
+    /// Whether the entity is on the ground.
+    pub on_ground: bool,
+}
+
+impl Encode for MoveEntityPos {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.entity_id.encode(out)?;
+        self.delta.properties(self.on_ground)?.encode(out)?;
+        self.delta.encode_body(out)
+    }
+}
+
+impl Decode for MoveEntityPos {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let entity_id = VarInt::decode(input)?;
+        let (on_ground, steps) = decode_properties(input)?;
+        Ok(Self {
+            entity_id,
+            delta: VecDelta::decode_body(steps, input)?,
+            on_ground,
+        })
+    }
+}
+
+/// `minecraft:move_entity_pos_rot`: relative movement and packed rotation.
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
+#[packet(id = cb::MOVE_ENTITY_POS_ROT)]
+pub struct MoveEntityPosRot {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Movement.
+    pub delta: VecDelta,
+    /// Packed yaw.
+    pub yaw: i8,
+    /// Packed pitch.
+    pub pitch: i8,
+    /// Whether the entity is on the ground.
+    pub on_ground: bool,
+}
+
+impl Encode for MoveEntityPosRot {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.entity_id.encode(out)?;
+        self.delta.properties(self.on_ground)?.encode(out)?;
+        self.delta.encode_body(out)?;
+        self.yaw.encode(out)?;
+        self.pitch.encode(out)
+    }
+}
+
+impl Decode for MoveEntityPosRot {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let entity_id = VarInt::decode(input)?;
+        let (on_ground, steps) = decode_properties(input)?;
+        Ok(Self {
+            entity_id,
+            delta: VecDelta::decode_body(steps, input)?,
+            yaw: i8::decode(input)?,
+            pitch: i8::decode(input)?,
+            on_ground,
+        })
+    }
+}
+
+/// `minecraft:move_entity_rot`: packed rotation only. Unlike the other movement packets,
+/// `on_ground` comes before the angles.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::MOVE_ENTITY_ROT)]
+pub struct MoveEntityRot {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Whether the entity is on the ground.
+    pub on_ground: bool,
+    /// Packed yaw.
+    pub yaw: i8,
+    /// Packed pitch.
+    pub pitch: i8,
+}
+
+/// One step of a [`PositionPath::Stepped`] path (`PositionStep`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Encode, Decode)]
+pub struct PositionStep {
+    /// Absolute position.
+    pub position: Vec3,
+    /// Ticks since the previous step.
+    pub tick_offset: VarInt,
+}
+
+/// An absolute position path (`PositionPath`): a `VarInt` type followed by the path.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PositionPath {
+    /// Type 0: a single position.
+    Linear(Vec3),
+    /// Type 1: positions with tick offsets (never empty; the last one is the end position).
+    Stepped(Vec<PositionStep>),
+}
+
+impl PositionPath {
+    /// The final position of the path.
+    pub fn end_position(&self) -> Option<Vec3> {
+        match self {
+            Self::Linear(pos) => Some(*pos),
+            Self::Stepped(steps) => steps.last().map(|s| s.position),
+        }
+    }
+}
+
+impl Encode for PositionPath {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        match self {
+            Self::Linear(pos) => {
+                VarInt(0).encode(out)?;
+                pos.encode(out)
+            }
+            Self::Stepped(steps) => {
+                VarInt(1).encode(out)?;
+                steps.encode(out)
+            }
+        }
+    }
+}
+
+impl Decode for PositionPath {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        match VarInt::decode(input)?.0 {
+            0 => Ok(Self::Linear(Vec3::decode(input)?)),
+            1 => {
+                let steps = Vec::<PositionStep>::decode(input)?;
+                if steps.is_empty() {
+                    // Vanilla's `Stepped` constructor takes the last step and throws.
+                    return Err(DecodeError::InvalidLength(0));
+                }
+                Ok(Self::Stepped(steps))
+            }
+            other => Err(DecodeError::InvalidValue {
+                what: "position path type",
+                value: other.into(),
+            }),
+        }
+    }
+}
+
+/// `minecraft:entity_position_sync`: absolute position and exact rotation; resets the client's
+/// delta base. There is no velocity field since 26.1.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::ENTITY_POSITION_SYNC)]
+pub struct EntityPositionSync {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Position path.
+    pub position: PositionPath,
+    /// Yaw in degrees.
+    pub yaw: f32,
+    /// Pitch in degrees.
+    pub pitch: f32,
+    /// Whether the entity is on the ground.
+    pub on_ground: bool,
+}
+
+/// `minecraft:rotate_head`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::ROTATE_HEAD)]
+pub struct RotateHead {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Packed head yaw.
+    pub head_yaw: i8,
+}
+
+// =============================================================================================
+// Synched entity data
+// =============================================================================================
+
+/// Serializer ids of synched entity data in 26.3 (registration order of
+/// `EntityDataSerializers`).
+pub mod entity_data_serializer {
+    #![allow(missing_docs)] // named after the vanilla serializers
+    pub const BYTE: i32 = 0;
+    pub const INT: i32 = 1;
+    pub const LONG: i32 = 2;
+    pub const FLOAT: i32 = 3;
+    pub const STRING: i32 = 4;
+    pub const COMPONENT: i32 = 5;
+    pub const OPTIONAL_COMPONENT: i32 = 6;
+    pub const ITEM_STACK: i32 = 7;
+    pub const BOOLEAN: i32 = 8;
+    pub const ROTATIONS: i32 = 9;
+    pub const BLOCK_POS: i32 = 10;
+    pub const OPTIONAL_BLOCK_POS: i32 = 11;
+    pub const DIRECTION: i32 = 12;
+    pub const OPTIONAL_LIVING_ENTITY_REFERENCE: i32 = 13;
+    pub const BLOCK_STATE: i32 = 14;
+    pub const OPTIONAL_BLOCK_STATE: i32 = 15;
+    pub const PARTICLE: i32 = 16;
+    pub const PARTICLES: i32 = 17;
+    pub const VILLAGER_DATA: i32 = 18;
+    pub const OPTIONAL_UNSIGNED_INT: i32 = 19;
+    pub const POSE: i32 = 20;
+    pub const CAT_VARIANT: i32 = 21;
+    pub const CAT_SOUND_VARIANT: i32 = 22;
+    pub const COW_VARIANT: i32 = 23;
+    pub const COW_SOUND_VARIANT: i32 = 24;
+    pub const WOLF_VARIANT: i32 = 25;
+    pub const WOLF_SOUND_VARIANT: i32 = 26;
+    pub const FROG_VARIANT: i32 = 27;
+    pub const PIG_VARIANT: i32 = 28;
+    pub const PIG_SOUND_VARIANT: i32 = 29;
+    pub const CHICKEN_VARIANT: i32 = 30;
+    pub const CHICKEN_SOUND_VARIANT: i32 = 31;
+    pub const ZOMBIE_NAUTILUS_VARIANT: i32 = 32;
+    pub const OPTIONAL_GLOBAL_POS: i32 = 33;
+    pub const PAINTING_VARIANT: i32 = 34;
+    pub const SNIFFER_STATE: i32 = 35;
+    pub const ARMADILLO_STATE: i32 = 36;
+    pub const COPPER_GOLEM_STATE: i32 = 37;
+    pub const WEATHERING_COPPER_STATE: i32 = 38;
+    pub const VECTOR3: i32 = 39;
+    pub const QUATERNION: i32 = 40;
+    pub const RESOLVABLE_PROFILE: i32 = 41;
+    pub const HUMANOID_ARM: i32 = 42;
+    pub const DYE_COLOR: i32 = 43;
+}
+
+/// `Pose` ids.
+pub mod pose {
+    #![allow(missing_docs)] // named after the vanilla poses
+    pub const STANDING: i32 = 0;
+    pub const FALL_FLYING: i32 = 1;
+    pub const SLEEPING: i32 = 2;
+    pub const SWIMMING: i32 = 3;
+    pub const SPIN_ATTACK: i32 = 4;
+    pub const CROUCHING: i32 = 5;
+    pub const LONG_JUMPING: i32 = 6;
+    pub const DYING: i32 = 7;
+}
+
+/// Synched data indices of a player entity (Entity, `LivingEntity`, `Avatar`, `Player`).
+pub mod player_data {
+    /// Shared flags (byte): 0x02 crouching, 0x08 sprinting, 0x10 swimming, 0x20 invisible,
+    /// 0x40 glowing, 0x80 fall flying.
+    pub const SHARED_FLAGS: u8 = 0;
+    /// Air supply (int, default 300).
+    pub const AIR_SUPPLY: u8 = 1;
+    /// Custom name (optional component).
+    pub const CUSTOM_NAME: u8 = 2;
+    /// Pose.
+    pub const POSE: u8 = 6;
+    /// Health (float, default 1.0).
+    pub const HEALTH: u8 = 9;
+    /// Main hand (humanoid arm: 0 left, 1 right; default right).
+    pub const MAIN_HAND: u8 = 15;
+    /// Displayed skin parts (byte, default 0).
+    pub const SKIN_PARTS: u8 = 16;
+    /// Absorption (float).
+    pub const ABSORPTION: u8 = 17;
+    /// Score (int).
+    pub const SCORE: u8 = 18;
+}
+
+/// A synched entity data value with its serializer.
+///
+/// Serializers whose values carry item stacks, particles, profiles or inline registry entries
+/// (`ITEM_STACK`, `PARTICLE`, `PARTICLES`, `PAINTING_VARIANT`, `RESOLVABLE_PROFILE`) are not
+/// modelled; decoding them fails.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EntityDataValue {
+    /// `BYTE`.
+    Byte(u8),
+    /// `INT` (`VarInt`).
+    Int(i32),
+    /// `LONG` (`VarLong`).
+    Long(i64),
+    /// `FLOAT`.
+    Float(f32),
+    /// `STRING`.
+    String(String),
+    /// `COMPONENT`.
+    Component(TextComponent),
+    /// `OPTIONAL_COMPONENT`.
+    OptionalComponent(Option<TextComponent>),
+    /// `BOOLEAN`.
+    Boolean(bool),
+    /// `ROTATIONS`: three `f32` angles.
+    Rotations([f32; 3]),
+    /// `BLOCK_POS`.
+    BlockPos(BlockPos),
+    /// `OPTIONAL_BLOCK_POS`.
+    OptionalBlockPos(Option<BlockPos>),
+    /// `DIRECTION` (3D data value).
+    Direction(i32),
+    /// `OPTIONAL_LIVING_ENTITY_REFERENCE`: an entity UUID.
+    OptionalLivingEntityReference(Option<Uuid>),
+    /// `BLOCK_STATE` (global block state id).
+    BlockState(i32),
+    /// `OPTIONAL_BLOCK_STATE`: a block state id, `None` for air (id 0).
+    OptionalBlockState(Option<i32>),
+    /// `VILLAGER_DATA`: type and profession registry ids, level.
+    VillagerData {
+        /// `minecraft:villager_type` id.
+        kind: i32,
+        /// `minecraft:villager_profession` id.
+        profession: i32,
+        /// Level.
+        level: i32,
+    },
+    /// `OPTIONAL_UNSIGNED_INT`.
+    OptionalUnsignedInt(Option<u32>),
+    /// `POSE` (see [`pose`]).
+    Pose(i32),
+    /// A registry-backed variant (`CAT_VARIANT` ..= `ZOMBIE_NAUTILUS_VARIANT`): the serializer
+    /// id and the registry id.
+    Variant {
+        /// Serializer id (21..=32).
+        serializer: i32,
+        /// Registry id.
+        id: i32,
+    },
+    /// `OPTIONAL_GLOBAL_POS`.
+    OptionalGlobalPos(Option<GlobalPos>),
+    /// `SNIFFER_STATE`, `ARMADILLO_STATE`, `COPPER_GOLEM_STATE`, `WEATHERING_COPPER_STATE`,
+    /// `HUMANOID_ARM` or `DYE_COLOR`: an enum id.
+    Enum {
+        /// Serializer id.
+        serializer: i32,
+        /// Enum id.
+        id: i32,
+    },
+    /// `VECTOR3`.
+    Vector3([f32; 3]),
+    /// `QUATERNION`.
+    Quaternion([f32; 4]),
+}
+
+impl EntityDataValue {
+    /// A `HUMANOID_ARM` value (0 left, 1 right).
+    pub const fn humanoid_arm(id: i32) -> Self {
+        Self::Enum {
+            serializer: entity_data_serializer::HUMANOID_ARM,
+            id,
+        }
+    }
+
+    /// The serializer id of this value.
+    pub const fn serializer(&self) -> i32 {
+        use entity_data_serializer as s;
+        match self {
+            Self::Byte(_) => s::BYTE,
+            Self::Int(_) => s::INT,
+            Self::Long(_) => s::LONG,
+            Self::Float(_) => s::FLOAT,
+            Self::String(_) => s::STRING,
+            Self::Component(_) => s::COMPONENT,
+            Self::OptionalComponent(_) => s::OPTIONAL_COMPONENT,
+            Self::Boolean(_) => s::BOOLEAN,
+            Self::Rotations(_) => s::ROTATIONS,
+            Self::BlockPos(_) => s::BLOCK_POS,
+            Self::OptionalBlockPos(_) => s::OPTIONAL_BLOCK_POS,
+            Self::Direction(_) => s::DIRECTION,
+            Self::OptionalLivingEntityReference(_) => s::OPTIONAL_LIVING_ENTITY_REFERENCE,
+            Self::BlockState(_) => s::BLOCK_STATE,
+            Self::OptionalBlockState(_) => s::OPTIONAL_BLOCK_STATE,
+            Self::VillagerData { .. } => s::VILLAGER_DATA,
+            Self::OptionalUnsignedInt(_) => s::OPTIONAL_UNSIGNED_INT,
+            Self::Pose(_) => s::POSE,
+            Self::OptionalGlobalPos(_) => s::OPTIONAL_GLOBAL_POS,
+            Self::Vector3(_) => s::VECTOR3,
+            Self::Quaternion(_) => s::QUATERNION,
+            Self::Variant { serializer, .. } | Self::Enum { serializer, .. } => *serializer,
+        }
+    }
+}
+
+fn is_variant_serializer(id: i32) -> bool {
+    (entity_data_serializer::CAT_VARIANT..=entity_data_serializer::ZOMBIE_NAUTILUS_VARIANT)
+        .contains(&id)
+}
+
+fn is_enum_serializer(id: i32) -> bool {
+    use entity_data_serializer as s;
+    matches!(
+        id,
+        s::SNIFFER_STATE
+            | s::ARMADILLO_STATE
+            | s::COPPER_GOLEM_STATE
+            | s::WEATHERING_COPPER_STATE
+            | s::HUMANOID_ARM
+            | s::DYE_COLOR
+    )
+}
+
+impl Encode for EntityDataValue {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        let serializer = self.serializer();
+        let valid = match self {
+            Self::Variant { .. } => is_variant_serializer(serializer),
+            Self::Enum { .. } => is_enum_serializer(serializer),
+            _ => true,
+        };
+        if !valid {
+            return Err(EncodeError::InvalidValue(
+                "entity data serializer does not match the value kind",
+            ));
+        }
+        VarInt(serializer).encode(out)?;
+        match self {
+            Self::Byte(v) => v.encode(out),
+            Self::Int(v) | Self::Direction(v) | Self::BlockState(v) | Self::Pose(v) => {
+                VarInt(*v).encode(out)
+            }
+            Self::Variant { id, .. } | Self::Enum { id, .. } => VarInt(*id).encode(out),
+            Self::Long(v) => VarLong(*v).encode(out),
+            Self::Float(v) => v.encode(out),
+            Self::String(v) => v.encode(out),
+            Self::Component(v) => v.encode(out),
+            Self::OptionalComponent(v) => v.encode(out),
+            Self::Boolean(v) => v.encode(out),
+            Self::Rotations(v) | Self::Vector3(v) => v.iter().try_for_each(|f| f.encode(out)),
+            Self::Quaternion(v) => v.iter().try_for_each(|f| f.encode(out)),
+            Self::BlockPos(v) => v.encode(out),
+            Self::OptionalBlockPos(v) => v.encode(out),
+            Self::OptionalLivingEntityReference(v) => v.encode(out),
+            Self::OptionalBlockState(v) => VarInt(v.unwrap_or(0)).encode(out),
+            Self::VillagerData {
+                kind,
+                profession,
+                level,
+            } => {
+                VarInt(*kind).encode(out)?;
+                VarInt(*profession).encode(out)?;
+                VarInt(*level).encode(out)
+            }
+            Self::OptionalUnsignedInt(v) => {
+                // `value.orElse(-1) + 1` as a VarInt.
+                VarInt(v.map_or(0, |v| v.cast_signed().wrapping_add(1))).encode(out)
+            }
+            Self::OptionalGlobalPos(v) => v.encode(out),
+        }
+    }
+}
+
+fn floats<const N: usize>(input: &mut &[u8]) -> Result<[f32; N], DecodeError> {
+    let mut values = [0.0; N];
+    for value in &mut values {
+        *value = f32::decode(input)?;
+    }
+    Ok(values)
+}
+
+impl Decode for EntityDataValue {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        use entity_data_serializer as s;
+        let serializer = VarInt::decode(input)?.0;
+        let varint = |input: &mut &[u8]| VarInt::decode(input).map(|v| v.0);
+        Ok(match serializer {
+            s::BYTE => Self::Byte(u8::decode(input)?),
+            s::INT => Self::Int(varint(input)?),
+            s::LONG => Self::Long(VarLong::decode(input)?.0),
+            s::FLOAT => Self::Float(f32::decode(input)?),
+            s::STRING => Self::String(String::decode(input)?),
+            s::COMPONENT => Self::Component(TextComponent::decode(input)?),
+            s::OPTIONAL_COMPONENT => Self::OptionalComponent(Option::decode(input)?),
+            s::BOOLEAN => Self::Boolean(bool::decode(input)?),
+            s::ROTATIONS => Self::Rotations(floats(input)?),
+            s::BLOCK_POS => Self::BlockPos(BlockPos::decode(input)?),
+            s::OPTIONAL_BLOCK_POS => Self::OptionalBlockPos(Option::decode(input)?),
+            s::DIRECTION => Self::Direction(varint(input)?),
+            s::OPTIONAL_LIVING_ENTITY_REFERENCE => {
+                Self::OptionalLivingEntityReference(Option::decode(input)?)
+            }
+            s::BLOCK_STATE => Self::BlockState(varint(input)?),
+            s::OPTIONAL_BLOCK_STATE => {
+                let id = varint(input)?;
+                Self::OptionalBlockState((id != 0).then_some(id))
+            }
+            s::VILLAGER_DATA => Self::VillagerData {
+                kind: varint(input)?,
+                profession: varint(input)?,
+                level: varint(input)?,
+            },
+            s::OPTIONAL_UNSIGNED_INT => {
+                let raw = varint(input)?;
+                Self::OptionalUnsignedInt((raw != 0).then(|| raw.wrapping_sub(1).cast_unsigned()))
+            }
+            s::POSE => Self::Pose(varint(input)?),
+            s::OPTIONAL_GLOBAL_POS => Self::OptionalGlobalPos(Option::decode(input)?),
+            s::VECTOR3 => Self::Vector3(floats(input)?),
+            s::QUATERNION => Self::Quaternion(floats(input)?),
+            id if is_variant_serializer(id) => Self::Variant {
+                serializer: id,
+                id: varint(input)?,
+            },
+            id if is_enum_serializer(id) => Self::Enum {
+                serializer: id,
+                id: varint(input)?,
+            },
+            other => {
+                return Err(DecodeError::InvalidValue {
+                    what: "entity data serializer (not modelled)",
+                    value: other.into(),
+                });
+            }
+        })
+    }
+}
+
+/// One synched data item: index and value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityDataItem {
+    /// Data index (see [`player_data`]); 0xFF is reserved as the end marker.
+    pub index: u8,
+    /// Value.
+    pub value: EntityDataValue,
+}
+
+/// End marker of a synched data list.
+const DATA_END: u8 = 0xFF;
+
+/// `minecraft:set_entity_data`: synched data values, terminated by index 0xFF.
+#[derive(Debug, Clone, PartialEq, Packet)]
+#[packet(id = cb::SET_ENTITY_DATA)]
+pub struct SetEntityData {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Values in ascending index order (vanilla's order).
+    pub items: Vec<EntityDataItem>,
+}
+
+impl Encode for SetEntityData {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.entity_id.encode(out)?;
+        for item in &self.items {
+            if item.index == DATA_END {
+                return Err(EncodeError::InvalidValue(
+                    "entity data index 0xFF is the end marker",
+                ));
+            }
+            item.index.encode(out)?;
+            item.value.encode(out)?;
+        }
+        DATA_END.encode(out)
+    }
+}
+
+impl Decode for SetEntityData {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let entity_id = VarInt::decode(input)?;
+        let mut items = Vec::new();
+        loop {
+            let index = u8::decode(input)?;
+            if index == DATA_END {
+                break;
+            }
+            items.push(EntityDataItem {
+                index,
+                value: EntityDataValue::decode(input)?,
+            });
+        }
+        Ok(Self { entity_id, items })
+    }
+}
+
+// =============================================================================================
+// Attributes
+// =============================================================================================
+
+/// `AttributeModifier.Operation` ids.
+pub mod attribute_operation {
+    /// Adds the amount to the base value.
+    pub const ADD_VALUE: i32 = 0;
+    /// Adds `base * amount`.
+    pub const ADD_MULTIPLIED_BASE: i32 = 1;
+    /// Multiplies the total by `1 + amount`.
+    pub const ADD_MULTIPLIED_TOTAL: i32 = 2;
+}
+
+/// An attribute modifier.
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub struct AttributeModifier {
+    /// Modifier id.
+    pub id: Identifier,
+    /// Amount.
+    pub amount: f64,
+    /// Operation (see [`attribute_operation`]).
+    pub operation: VarInt,
+}
+
+/// The state of one attribute of an entity.
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub struct AttributeSnapshot {
+    /// `minecraft:attribute` registry id.
+    pub attribute: VarInt,
+    /// Base value.
+    pub base: f64,
+    /// Modifiers.
+    pub modifiers: Vec<AttributeModifier>,
+}
+
+/// Maximum attributes per [`UpdateAttributes`] packet.
+pub const MAX_ATTRIBUTES: usize = 128;
+
+/// `minecraft:update_attributes`.
+#[derive(Debug, Clone, PartialEq, Packet)]
+#[packet(id = cb::UPDATE_ATTRIBUTES)]
+pub struct UpdateAttributes {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Attributes (at most [`MAX_ATTRIBUTES`]), in the server's attribute map order.
+    pub attributes: Vec<AttributeSnapshot>,
+}
+
+impl Encode for UpdateAttributes {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.attributes.len() > MAX_ATTRIBUTES {
+            return Err(EncodeError::CollectionTooLarge(self.attributes.len()));
+        }
+        self.entity_id.encode(out)?;
+        self.attributes.encode(out)
+    }
+}
+
+impl Decode for UpdateAttributes {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let entity_id = VarInt::decode(input)?;
+        let count = read_length(input)?;
+        if count > MAX_ATTRIBUTES {
+            return Err(DecodeError::InvalidLength(
+                i64::try_from(count).unwrap_or(i64::MAX),
+            ));
+        }
+        let mut attributes = Vec::with_capacity(count);
+        for _ in 0..count {
+            attributes.push(AttributeSnapshot::decode(input)?);
+        }
+        Ok(Self {
+            entity_id,
+            attributes,
+        })
+    }
+}
+
+// =============================================================================================
+// Animations
+// =============================================================================================
+
+/// Actions of [`Animate`].
+pub mod animate_action {
+    /// Leave bed.
+    pub const WAKE_UP: u8 = 0;
+    /// Critical hit particles.
+    pub const CRITICAL_HIT: u8 = 1;
+    /// Magic (enchanted) critical hit particles.
+    pub const MAGIC_CRITICAL_HIT: u8 = 2;
+}
+
+/// `minecraft:animate`. In 26.x it only carries the wake-up and critical-hit animations; arm
+/// swings are [`SwingAnimation`].
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::ANIMATE)]
+pub struct Animate {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Action (see [`animate_action`]).
+    pub action: u8,
+}
+
+/// `InteractionHand` ids.
+pub mod hand {
+    /// Main hand.
+    pub const MAIN_HAND: i32 = 0;
+    /// Off hand.
+    pub const OFF_HAND: i32 = 1;
+}
+
+/// `SwingAnimationType` ids.
+pub mod swing_type {
+    /// No animation.
+    pub const NONE: i32 = 0;
+    /// The default arm swing.
+    pub const WHACK: i32 = 1;
+    /// Spear stab.
+    pub const STAB: i32 = 2;
+}
+
+/// `minecraft:swing_animation`: an entity swings an arm (26.x replacement of the swing actions
+/// of `animate`). An empty main hand swings with type `WHACK` and duration 6.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SWING_ANIMATION)]
+pub struct SwingAnimation {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Hand (see [`hand`]).
+    pub hand: VarInt,
+    /// Animation type (see [`swing_type`]).
+    pub kind: VarInt,
+    /// Duration in ticks.
+    pub duration: VarInt,
+}
+
+impl RemoveEntities {
+    /// Removes one entity.
+    pub fn single(entity_id: i32) -> Self {
+        Self {
+            entity_ids: vec![VarInt(entity_id)],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode_exact;
+    use proptest::prelude::*;
+
+    fn enc<T: Encode>(value: &T) -> Vec<u8> {
+        let mut out = Vec::new();
+        value.encode(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn degrees_pack_like_vanilla() {
+        assert_eq!(pack_degrees(0.0), 0);
+        assert_eq!(pack_degrees(90.0), 64);
+        assert_eq!(pack_degrees(180.0), -128);
+        assert_eq!(pack_degrees(-90.0), -64);
+        assert_eq!(pack_degrees(359.0), -1);
+        assert_eq!(pack_degrees(1.0), 0);
+        assert_eq!(pack_degrees(-1.0), -1);
+        assert_eq!(pack_degrees(f32::NAN), 0);
+        assert!((unpack_degrees(64) - 90.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn deltas_round_like_vanilla() {
+        assert_eq!(encode_delta(0.3), 1229);
+        assert_eq!(axis_delta(8.5, 8.8), Some(1229));
+        assert_eq!(axis_delta(0.0, 8.0), None);
+        assert_eq!(axis_delta(0.0, -8.0), Some(-32768));
+    }
+
+    #[test]
+    fn stepped_move_layout() {
+        // `10 03 02 04cd 0000 0000` from the capture: on ground, one step of 2 ticks.
+        let packet = MoveEntityPos {
+            entity_id: VarInt(0x10),
+            delta: VecDelta::Stepped(vec![DeltaStep {
+                ticks: 2,
+                xa: 1229,
+                ya: 0,
+                za: 0,
+            }]),
+            on_ground: true,
+        };
+        assert_eq!(enc(&packet), [0x10, 3, 2, 0x04, 0xcd, 0, 0, 0, 0]);
+        // Linear: properties 0/1 and six bytes.
+        let linear = MoveEntityPos {
+            entity_id: VarInt(1),
+            delta: VecDelta::Linear {
+                xa: -1,
+                ya: 2,
+                za: 3,
+            },
+            on_ground: false,
+        };
+        assert_eq!(enc(&linear), [1, 0, 0xff, 0xff, 0, 2, 0, 3]);
+        // An empty path is written as a zero linear delta.
+        let empty = MoveEntityPos {
+            delta: VecDelta::Stepped(Vec::new()),
+            ..linear
+        };
+        assert_eq!(enc(&empty), [1, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn rot_has_on_ground_first() {
+        let packet = MoveEntityRot {
+            entity_id: VarInt(5),
+            on_ground: true,
+            yaw: 64,
+            pitch: -2,
+        };
+        assert_eq!(enc(&packet), [5, 1, 64, 0xfe]);
+    }
+
+    #[test]
+    fn forged_step_counts_are_rejected() {
+        // Claims 100 steps with 7 bytes left.
+        let bytes = [1, 200, 1, 2, 0, 0, 0, 0, 0, 0];
+        assert!(decode_exact::<MoveEntityPos>(&bytes).is_err());
+    }
+
+    #[test]
+    fn empty_stepped_path_is_rejected() {
+        let mut bytes = vec![7, 1, 0];
+        bytes.extend_from_slice(&[0; 9]);
+        assert!(decode_exact::<EntityPositionSync>(&bytes).is_err());
+    }
+
+    #[test]
+    fn lp_vec3_layout() {
+        assert_eq!(enc(&LpVec3::ZERO), [0]);
+        assert_eq!(enc(&LpVec3(Vec3::new(1e-6, 0.0, 0.0))), [0]);
+        // Scale 5 is "partial": markers 1 | 4 and a VarInt 1 with the high scale bits.
+        let bytes = enc(&LpVec3(Vec3::new(4.5, 0.0, -4.5)));
+        assert_eq!(bytes.len(), 7);
+        assert_eq!(bytes[0] & 7, 5);
+        assert_eq!(bytes[6], 1);
+        let decoded = decode_exact::<LpVec3>(&bytes).unwrap();
+        assert!((decoded.0.x - 4.5).abs() < 1e-3 && (decoded.0.z + 4.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn entity_data_rejects_unmodelled_serializers() {
+        // Index 8, ITEM_STACK.
+        assert!(decode_exact::<SetEntityData>(&[1, 8, 7, 0, 0xff]).is_err());
+        let bad = SetEntityData {
+            entity_id: VarInt(1),
+            items: vec![EntityDataItem {
+                index: 0,
+                value: EntityDataValue::Enum {
+                    serializer: entity_data_serializer::BYTE,
+                    id: 0,
+                },
+            }],
+        };
+        assert!(bad.encode(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn update_attributes_limit() {
+        let snapshot = AttributeSnapshot {
+            attribute: VarInt(1),
+            base: 1.0,
+            modifiers: vec![AttributeModifier {
+                id: Identifier::minecraft("sprinting").unwrap(),
+                amount: 0.3,
+                operation: VarInt(attribute_operation::ADD_MULTIPLIED_TOTAL),
+            }],
+        };
+        let ok = UpdateAttributes {
+            entity_id: VarInt(3),
+            attributes: vec![snapshot.clone(); MAX_ATTRIBUTES],
+        };
+        assert_eq!(decode_exact::<UpdateAttributes>(&enc(&ok)).unwrap(), ok);
+        let too_many = UpdateAttributes {
+            entity_id: VarInt(3),
+            attributes: vec![snapshot; MAX_ATTRIBUTES + 1],
+        };
+        assert!(too_many.encode(&mut Vec::new()).is_err());
+    }
+
+    fn arb_delta() -> impl Strategy<Value = VecDelta> {
+        prop_oneof![
+            (any::<i16>(), any::<i16>(), any::<i16>()).prop_map(|(xa, ya, za)| VecDelta::Linear {
+                xa,
+                ya,
+                za
+            }),
+            proptest::collection::vec(
+                (0..100i32, any::<i16>(), any::<i16>(), any::<i16>())
+                    .prop_map(|(ticks, xa, ya, za)| DeltaStep { ticks, xa, ya, za }),
+                1..5
+            )
+            .prop_map(VecDelta::Stepped),
+        ]
+    }
+
+    fn arb_value() -> impl Strategy<Value = EntityDataValue> {
+        use EntityDataValue as V;
+        prop_oneof![
+            any::<u8>().prop_map(V::Byte),
+            any::<i32>().prop_map(V::Int),
+            any::<i64>().prop_map(V::Long),
+            any::<f32>()
+                .prop_filter("NaN != NaN", |f| !f.is_nan())
+                .prop_map(V::Float),
+            "\\PC{0,16}".prop_map(V::String),
+            "[a-z]{0,8}".prop_map(|s| V::Component(TextComponent::text(s))),
+            proptest::option::of("[a-z]{0,8}")
+                .prop_map(|s| V::OptionalComponent(s.map(TextComponent::text))),
+            any::<bool>().prop_map(V::Boolean),
+            (-1000.0f32..1000.0, -1000.0f32..1000.0, -1000.0f32..1000.0)
+                .prop_map(|(a, b, c)| V::Rotations([a, b, c])),
+            (-1000i32..1000, -64i32..320, -1000i32..1000)
+                .prop_map(|(x, y, z)| V::BlockPos(BlockPos::new(x, y, z))),
+            proptest::option::of((-1000i32..1000, -64i32..320, -1000i32..1000))
+                .prop_map(|p| V::OptionalBlockPos(p.map(|(x, y, z)| BlockPos::new(x, y, z)))),
+            (0..6i32).prop_map(V::Direction),
+            proptest::option::of(any::<u128>())
+                .prop_map(|u| V::OptionalLivingEntityReference(u.map(Uuid::from_u128))),
+            any::<i32>().prop_map(V::BlockState),
+            proptest::option::of(1..30_000i32).prop_map(V::OptionalBlockState),
+            (any::<i32>(), any::<i32>(), any::<i32>()).prop_map(|(kind, profession, level)| {
+                V::VillagerData {
+                    kind,
+                    profession,
+                    level,
+                }
+            }),
+            proptest::option::of(0..i32::MAX.cast_unsigned()).prop_map(V::OptionalUnsignedInt),
+            (0..18i32).prop_map(V::Pose),
+            (21..=32i32, any::<i32>()).prop_map(|(serializer, id)| V::Variant { serializer, id }),
+            proptest::option::of((-1000i32..1000, -64i32..320)).prop_map(|p| {
+                V::OptionalGlobalPos(p.map(|(x, y)| GlobalPos {
+                    dimension: Identifier::minecraft("overworld").unwrap(),
+                    pos: BlockPos::new(x, y, -x),
+                }))
+            }),
+            (
+                prop_oneof![Just(35), Just(36), Just(37), Just(38), Just(42), Just(43)],
+                0..16i32
+            )
+                .prop_map(|(serializer, id)| V::Enum { serializer, id }),
+            (-10.0f32..10.0, -10.0f32..10.0, -10.0f32..10.0)
+                .prop_map(|(a, b, c)| V::Vector3([a, b, c])),
+            (-1.0f32..1.0, -1.0f32..1.0, -1.0f32..1.0, -1.0f32..1.0)
+                .prop_map(|(a, b, c, d)| V::Quaternion([a, b, c, d])),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn move_packets_round_trip(
+            id in any::<i32>(),
+            delta in arb_delta(),
+            yaw in any::<i8>(),
+            pitch in any::<i8>(),
+            on_ground in any::<bool>(),
+        ) {
+            let pos = MoveEntityPos { entity_id: VarInt(id), delta: delta.clone(), on_ground };
+            prop_assert_eq!(decode_exact::<MoveEntityPos>(&enc(&pos)).unwrap(), pos);
+            let pos_rot = MoveEntityPosRot { entity_id: VarInt(id), delta, yaw, pitch, on_ground };
+            prop_assert_eq!(decode_exact::<MoveEntityPosRot>(&enc(&pos_rot)).unwrap(), pos_rot);
+            let rot = MoveEntityRot { entity_id: VarInt(id), on_ground, yaw, pitch };
+            prop_assert_eq!(decode_exact::<MoveEntityRot>(&enc(&rot)).unwrap(), rot);
+        }
+
+        #[test]
+        fn position_sync_round_trip(
+            linear in any::<bool>(),
+            coords in proptest::collection::vec((-3.0e7f64..3.0e7, -64.0f64..320.0, -3.0e7f64..3.0e7, 0..10i32), 1..4),
+            yaw in -180.0f32..180.0,
+            pitch in -90.0f32..90.0,
+            on_ground in any::<bool>(),
+        ) {
+            let position = if linear {
+                let (x, y, z, _) = coords[0];
+                PositionPath::Linear(Vec3::new(x, y, z))
+            } else {
+                PositionPath::Stepped(coords.iter().map(|&(x, y, z, t)| PositionStep {
+                    position: Vec3::new(x, y, z),
+                    tick_offset: VarInt(t),
+                }).collect())
+            };
+            let packet = EntityPositionSync { entity_id: VarInt(9), position, yaw, pitch, on_ground };
+            prop_assert_eq!(decode_exact::<EntityPositionSync>(&enc(&packet)).unwrap(), packet);
+        }
+
+        #[test]
+        fn lp_vec3_is_stable_after_one_quantization(
+            x in -100.0f64..100.0,
+            y in -100.0f64..100.0,
+            z in -100.0f64..100.0,
+        ) {
+            // Away from the degenerate cases (components barely above the zero threshold or a
+            // whole scale step), decoding and re-encoding gives the same bytes.
+            prop_assume!(x.abs().max(y.abs()).max(z.abs()) > 0.01);
+            let bytes = enc(&LpVec3(Vec3::new(x, y, z)));
+            let decoded = decode_exact::<LpVec3>(&bytes).unwrap();
+            let scale = x.abs().max(y.abs()).max(z.abs()).ceil();
+            prop_assert!((decoded.0.x - x).abs() <= scale * 1e-4 + 1e-12);
+            let max = decoded.0.x.abs().max(decoded.0.y.abs()).max(decoded.0.z.abs());
+            prop_assume!((max.ceil() - scale).abs() < 0.5);
+            prop_assert_eq!(enc(&decoded), bytes);
+        }
+
+        #[test]
+        fn entity_data_round_trip(
+            values in proptest::collection::vec((0u8..0xFF, arb_value()), 0..6),
+        ) {
+            let packet = SetEntityData {
+                entity_id: VarInt(77),
+                items: values
+                    .into_iter()
+                    .map(|(index, value)| EntityDataItem { index, value })
+                    .collect(),
+            };
+            let bytes = enc(&packet);
+            prop_assert_eq!(decode_exact::<SetEntityData>(&bytes).unwrap(), packet);
+        }
+
+        #[test]
+        fn add_entity_round_trip(
+            id in any::<i32>(),
+            uuid in any::<u128>(),
+            kind in 0..200i32,
+            x in -3.0e7f64..3.0e7,
+            y in -64.0f64..320.0,
+            angles in any::<(i8, i8, i8)>(),
+            data in any::<i32>(),
+        ) {
+            let packet = AddEntity {
+                entity_id: VarInt(id),
+                uuid: Uuid::from_u128(uuid),
+                entity_type: VarInt(kind),
+                x,
+                y,
+                z: -x,
+                velocity: LpVec3::ZERO,
+                pitch: angles.0,
+                yaw: angles.1,
+                head_yaw: angles.2,
+                data: VarInt(data),
+            };
+            prop_assert_eq!(decode_exact::<AddEntity>(&enc(&packet)).unwrap(), packet);
+        }
+    }
+}

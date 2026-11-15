@@ -258,6 +258,150 @@
       "op": "concat",
       "from": ["probe/setA.txt", "probe/setB.txt", "probe/setC.txt"],
       "reason": "the RCON commands that built the probe (setA in chunk 0,0, setB in chunk 1,0 while connected, setC); the pot at (13,-60,10) came from the setC command at x=13 (probe-server.log 22:03:01)"
+    },
+    {
+      "out": "m4/bundle_delimiter.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:266"],
+      "reason": "bundle_delimiter (empty body) that opens Bravo's pairing bundle"
+    },
+    {
+      "out": "m4/add_entity.player.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:267"],
+      "reason": "add_entity of player Bravo (type 159) at its current position, zero LpVec3 velocity, zero angles (Paper patch 0031)"
+    },
+    {
+      "out": "m4/add_entity.velocity.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#B:95"],
+      "reason": "add_entity of a mob with a non-zero 6-byte LpVec3 velocity (scale 1)"
+    },
+    {
+      "out": "m4/set_entity_data.player.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:268"],
+      "reason": "set_entity_data of a fresh player: index 9 health FLOAT 20.0, index 16 skin parts BYTE 0x7f"
+    },
+    {
+      "out": "m4/set_entity_data.mob.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:278"],
+      "reason": "set_entity_data of a mob: FLOAT, BYTE and INT values"
+    },
+    {
+      "out": "m4/update_attributes.player.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:275"],
+      "reason": "update_attributes of a fresh player in Paper's map order: ids 8 (4.5), 26 (0.1), 13 (3.0), no modifiers"
+    },
+    {
+      "out": "m4/update_attributes.mob.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:279"],
+      "reason": "update_attributes of a mob: two attributes, no modifiers"
+    },
+    {
+      "out": "m4/entity_position_sync.linear.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:270"],
+      "reason": "entity_position_sync with a LINEAR path sent right after pairing (Paper patch 0031)"
+    },
+    {
+      "out": "m4/entity_position_sync.stepped.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:285"],
+      "reason": "entity_position_sync of Bravo with a STEPPED path (one step, tick offset 2), on ground"
+    },
+    {
+      "out": "m4/move_entity_pos.player.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:522"],
+      "reason": "move_entity_pos of walking Bravo: properties 3 (on ground, one step), tick offset 2, x delta 1229/4096"
+    },
+    {
+      "out": "m4/move_entity_pos_rot.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:289"],
+      "reason": "move_entity_pos_rot of a mob: one stepped delta and packed yaw/pitch"
+    },
+    {
+      "out": "m4/move_entity_rot.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:506"],
+      "reason": "move_entity_rot of a mob: on_ground before the packed angles"
+    },
+    {
+      "out": "m4/rotate_head.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:290"],
+      "reason": "rotate_head of a mob"
+    },
+    {
+      "out": "m4/remove_entities.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:865"],
+      "reason": "remove_entities of Bravo when it quits"
+    },
+    {
+      "out": "m4/player_info_remove.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:867"],
+      "reason": "player_info_remove of Bravo when it quits"
+    },
+    {
+      "out": "m4/player_info_update.bravo.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:265"],
+      "reason": "player_info_update with all actions (0xff) adding Bravo: no properties, no chat session, survival, listed, latency 0, list order 0, hat shown"
+    },
+    {
+      "out": "m4/player_info_update.alpha.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#B:24"],
+      "reason": "player_info_update with all actions adding Alpha for Bravo, with latency 12"
+    },
+    {
+      "out": "m4/player_chat.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:643"],
+      "reason": "unsigned player_chat \"hello\" from Bravo: index 0, no signature, salt 0, chat type 1 (minecraft:chat), sender name as a plain NBT string (Paper)"
+    },
+    {
+      "out": "m4/system_chat.joined.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:264"],
+      "reason": "system_chat \"Bravo joined the game\": yellow multiplayer.player.joined with the display name (insertion, suggest_command click, show_entity hover) in Paper's compound key order"
+    },
+    {
+      "out": "m4/system_chat.left.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:868"],
+      "reason": "system_chat \"Bravo left the game\" (multiplayer.player.left) with the same display name"
+    },
+    {
+      "out": "m4/waypoint.track_vec3i.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:272"],
+      "reason": "waypoint TRACK of Bravo, icon minecraft:default, VEC3I position (8, -60, -9)"
+    },
+    {
+      "out": "m4/waypoint.update_vec3i.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:541"],
+      "reason": "waypoint UPDATE of Bravo with a VEC3I position"
+    },
+    {
+      "out": "m4/waypoint.untrack.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#A:866"],
+      "reason": "waypoint UNTRACK of Bravo (default icon, EMPTY position)"
+    },
+    {
+      "out": "m4/waypoint.track_chunk.bin",
+      "op": "capture_packet",
+      "from": ["m4/paper-capture.txt#B:19"],
+      "reason": "waypoint TRACK of Alpha for Bravo with a CHUNK position (0, 0)"
     }
   ]
 }

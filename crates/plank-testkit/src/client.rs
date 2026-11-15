@@ -5,7 +5,7 @@
 //!   M3 persistence and differential tests (quit saves, rejoins, captures at a stored
 //!   position).
 //!
-//! Both answer the server through the same [`Responder`], so they behave identically
+//! Both answer the server through the same `Responder`, so they behave identically
 //! towards Paper and Plank: keep-alives, teleport confirmations, chunk batch acknowledgements
 //! and `player_loaded`. Only what must be answered is decoded, so traces captured from Paper
 //! stay independent of Plank's clientbound codecs.

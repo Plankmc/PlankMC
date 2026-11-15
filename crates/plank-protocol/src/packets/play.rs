@@ -1,12 +1,39 @@
-//! `play` state: the packets needed to join a world, stay connected and move around.
+//! `play` state: the packets needed to join a world, stay connected, move around, see other
+//! players and chat.
+//!
+//! Entity packets live in [`entity`], chat packets in [`chat`] and the locator bar in
+//! [`waypoint`]; all of them are re-exported here.
 
 use plank_types::{BlockPos, GameProfile, Identifier, TextComponent};
+use uuid::Uuid;
 
+use crate::codec::read_length;
 use crate::ids::play::{clientbound as cb, serverbound as sb};
 use crate::packets::configuration::ClientInformation;
 use crate::packets::serverbound_enum;
-use crate::types::{BitSet, ByteArray, Nbt, RawBytes, VarInt, VarLong};
+use crate::types::{
+    BitSet, ByteArray, Nbt, RawBytes, VarInt, VarLong, read_profile_name_and_properties,
+    write_profile_name_and_properties,
+};
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
+
+pub mod chat;
+pub mod entity;
+pub mod waypoint;
+
+pub use chat::{
+    Chat, ChatAck, ChatSessionUpdate, ChatTypeBound, FilterMask, LastSeenUpdate, MessageSignature,
+    PackedSignature, PlayerChat, ProfilePublicKeyData, RemoteChatSessionData, SignedMessageBody,
+};
+pub use entity::{
+    AddEntity, Animate, AttributeModifier, AttributeSnapshot, BundleDelimiter, DeltaStep,
+    EntityDataItem, EntityDataValue, EntityPositionSync, MoveEntityPos, MoveEntityPosRot,
+    MoveEntityRot, PositionPath, PositionStep, RemoveEntities, RotateHead, SetEntityData,
+    SwingAnimation, UpdateAttributes, VecDelta, pack_degrees, unpack_degrees,
+};
+pub use waypoint::{
+    TrackedWaypoint, Waypoint, WaypointData, WaypointIcon, WaypointId, WaypointOperation,
+};
 
 // =============================================================================================
 // Shared payloads
@@ -372,7 +399,7 @@ pub struct TickingStep {
 }
 
 /// `minecraft:disconnect` (play): reason as NBT text.
-#[derive(Debug, Clone, PartialEq, Encode, Packet)]
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
 #[packet(id = cb::DISCONNECT)]
 pub struct Disconnect {
     /// Disconnect reason.
@@ -380,7 +407,7 @@ pub struct Disconnect {
 }
 
 /// `minecraft:system_chat`.
-#[derive(Debug, Clone, PartialEq, Encode, Packet)]
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
 #[packet(id = cb::SYSTEM_CHAT)]
 pub struct SystemChat {
     /// Message.
@@ -409,11 +436,14 @@ pub mod player_info_action {
     pub const UPDATE_HAT: u8 = 7;
 }
 
-/// One entry of [`PlayerInfoUpdate`]. Only the fields of enabled actions are written.
+/// One entry of [`PlayerInfoUpdate`]. Only the fields of enabled actions are written; decoding
+/// leaves the others at their defaults (and the profile name empty without `ADD_PLAYER`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerInfoEntry {
     /// Profile (UUID always; name and properties for `ADD_PLAYER`).
     pub profile: GameProfile,
+    /// `INITIALIZE_CHAT`: the player's chat session, if any.
+    pub chat_session: Option<RemoteChatSessionData>,
     /// `UPDATE_GAME_MODE`.
     pub game_mode: i32,
     /// `UPDATE_LISTED`.
@@ -450,12 +480,10 @@ impl Encode for PlayerInfoUpdate {
             entry.profile.id.encode(out)?;
             if has(a::ADD_PLAYER) {
                 // Name and properties, i.e. a GameProfile without its UUID.
-                let mut profile = Vec::new();
-                entry.profile.encode(&mut profile)?;
-                out.extend_from_slice(&profile[16..]);
+                write_profile_name_and_properties(&entry.profile, out)?;
             }
             if has(a::INITIALIZE_CHAT) {
-                false.encode(out)?; // no chat session
+                entry.chat_session.encode(out)?;
             }
             if has(a::UPDATE_GAME_MODE) {
                 VarInt(entry.game_mode).encode(out)?;
@@ -478,6 +506,96 @@ impl Encode for PlayerInfoUpdate {
         }
         Ok(())
     }
+}
+
+impl Decode for PlayerInfoUpdate {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        use player_info_action as a;
+        let actions = u8::decode(input)?;
+        let has = |action: u8| actions & (1 << action) != 0;
+        let count = read_length(input)?;
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            let id = Uuid::decode(input)?;
+            let profile = if has(a::ADD_PLAYER) {
+                read_profile_name_and_properties(id, input)?
+            } else {
+                GameProfile {
+                    id,
+                    name: String::new(),
+                    properties: Vec::new(),
+                }
+            };
+            let mut entry = PlayerInfoEntry {
+                profile,
+                chat_session: None,
+                game_mode: 0,
+                listed: false,
+                latency: 0,
+                display_name: None,
+                list_order: 0,
+                show_hat: false,
+            };
+            if has(a::INITIALIZE_CHAT) {
+                entry.chat_session = Option::decode(input)?;
+            }
+            if has(a::UPDATE_GAME_MODE) {
+                entry.game_mode = VarInt::decode(input)?.0;
+            }
+            if has(a::UPDATE_LISTED) {
+                entry.listed = bool::decode(input)?;
+            }
+            if has(a::UPDATE_LATENCY) {
+                entry.latency = VarInt::decode(input)?.0;
+            }
+            if has(a::UPDATE_DISPLAY_NAME) {
+                entry.display_name = Option::decode(input)?;
+            }
+            if has(a::UPDATE_LIST_ORDER) {
+                entry.list_order = VarInt::decode(input)?.0;
+            }
+            if has(a::UPDATE_HAT) {
+                entry.show_hat = bool::decode(input)?;
+            }
+            entries.push(entry);
+        }
+        Ok(Self { actions, entries })
+    }
+}
+
+impl PlayerInfoUpdate {
+    /// A latency-only update (`UPDATE_LATENCY`) for `(uuid, latency in ms)` pairs, as sent to
+    /// everyone periodically.
+    pub fn latency(entries: impl IntoIterator<Item = (Uuid, i32)>) -> Self {
+        Self {
+            actions: 1 << player_info_action::UPDATE_LATENCY,
+            entries: entries
+                .into_iter()
+                .map(|(id, latency)| PlayerInfoEntry {
+                    profile: GameProfile {
+                        id,
+                        name: String::new(),
+                        properties: Vec::new(),
+                    },
+                    chat_session: None,
+                    game_mode: 0,
+                    listed: false,
+                    latency,
+                    display_name: None,
+                    list_order: 0,
+                    show_hat: false,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// `minecraft:player_info_remove`: removes players from the tab list.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::PLAYER_INFO_REMOVE)]
+pub struct PlayerInfoRemove {
+    /// Profile UUIDs.
+    pub profile_ids: Vec<Uuid>,
 }
 
 // =============================================================================================
@@ -604,10 +722,95 @@ pub struct MovePlayerStatusOnly {
 #[packet(id = sb::PLAYER_LOADED)]
 pub struct PlayerLoaded;
 
+/// Actions of [`PlayerCommand`]. Sneaking is not a command since 1.21.6: it is the `SHIFT`
+/// flag of [`PlayerInput`].
+pub mod player_command_action {
+    /// Leave a bed.
+    pub const STOP_SLEEPING: i32 = 0;
+    /// Start sprinting.
+    pub const START_SPRINTING: i32 = 1;
+    /// Stop sprinting.
+    pub const STOP_SPRINTING: i32 = 2;
+    /// Start a horse jump (data: jump strength 0–100).
+    pub const START_RIDING_JUMP: i32 = 3;
+    /// Stop a horse jump.
+    pub const STOP_RIDING_JUMP: i32 = 4;
+    /// Open the vehicle's inventory.
+    pub const OPEN_INVENTORY: i32 = 5;
+    /// Start gliding with an elytra.
+    pub const START_FALL_FLYING: i32 = 6;
+}
+
+/// `minecraft:player_command`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::PLAYER_COMMAND)]
+pub struct PlayerCommand {
+    /// The player's entity id.
+    pub entity_id: VarInt,
+    /// Action (see [`player_command_action`]).
+    pub action: VarInt,
+    /// Extra data (horse jump strength).
+    pub data: VarInt,
+}
+
+/// Flags of [`PlayerInput`].
+pub mod input_flags {
+    /// Forward key.
+    pub const FORWARD: u8 = 1;
+    /// Backward key.
+    pub const BACKWARD: u8 = 2;
+    /// Left key.
+    pub const LEFT: u8 = 4;
+    /// Right key.
+    pub const RIGHT: u8 = 8;
+    /// Jump key.
+    pub const JUMP: u8 = 16;
+    /// Sneak key (the player crouches).
+    pub const SHIFT: u8 = 32;
+    /// Sprint key.
+    pub const SPRINT: u8 = 64;
+}
+
+/// `minecraft:player_input`: the movement keys held by the client.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::PLAYER_INPUT)]
+pub struct PlayerInput {
+    /// See [`input_flags`].
+    pub flags: u8,
+}
+
+/// `minecraft:player_abilities` (serverbound): whether the player is flying.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::PLAYER_ABILITIES)]
+pub struct ServerboundPlayerAbilities {
+    /// Bit 0x02: flying (other bits are ignored).
+    pub flags: u8,
+}
+
+impl ServerboundPlayerAbilities {
+    /// Flag bit of [`Self::flags`] set while flying.
+    pub const FLYING: u8 = 2;
+
+    /// Whether the client says it is flying.
+    pub const fn is_flying(&self) -> bool {
+        self.flags & Self::FLYING != 0
+    }
+}
+
+/// `minecraft:punch` (empty): the player swung its main hand at nothing. 26.x replacement of
+/// the serverbound `swing` packet; the server answers with a [`SwingAnimation`] to the other
+/// players.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::PUNCH)]
+pub struct Punch;
+
 serverbound_enum! {
     /// Serverbound packets of the play state that Plank handles.
     pub enum Serverbound {
         AcceptTeleportation(AcceptTeleportation),
+        Chat(Chat),
+        ChatAck(ChatAck),
+        ChatSessionUpdate(ChatSessionUpdate),
         ChunkBatchReceived(ChunkBatchReceived),
         ClientTickEnd(ClientTickEnd),
         ClientInformation(ClientInformationPacket),
@@ -617,13 +820,18 @@ serverbound_enum! {
         MovePlayerPosRot(MovePlayerPosRot),
         MovePlayerRot(MovePlayerRot),
         MovePlayerStatusOnly(MovePlayerStatusOnly),
+        PlayerAbilities(ServerboundPlayerAbilities),
+        PlayerCommand(PlayerCommand),
+        PlayerInput(PlayerInput),
         PlayerLoaded(PlayerLoaded),
+        Punch(Punch),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::packets::Unknown;
     use crate::{decode_exact, encode_packet};
 
     #[test]
@@ -646,6 +854,7 @@ mod tests {
                 | (1 << player_info_action::UPDATE_LISTED),
             entries: vec![PlayerInfoEntry {
                 profile: GameProfile::offline("Steve"),
+                chat_session: None,
                 game_mode: 0,
                 listed: true,
                 latency: 0,
@@ -676,5 +885,119 @@ mod tests {
             Serverbound::decode_packet(&bytes).unwrap(),
             Serverbound::MovePlayerPosRot(packet)
         );
+    }
+
+    fn sample_entry(name: &str) -> PlayerInfoEntry {
+        PlayerInfoEntry {
+            profile: GameProfile::offline(name),
+            chat_session: Some(RemoteChatSessionData {
+                session_id: Uuid::from_u128(9),
+                public_key: ProfilePublicKeyData {
+                    expires_at: 1_700_000_000_000,
+                    key: crate::types::BoundedByteArray(vec![3; 294]),
+                    key_signature: crate::types::BoundedByteArray(vec![4; 512]),
+                },
+            }),
+            game_mode: 1,
+            listed: true,
+            latency: 42,
+            display_name: Some(TextComponent::text(name).insertion(name)),
+            list_order: -3,
+            show_hat: true,
+        }
+    }
+
+    #[test]
+    fn player_info_update_round_trips_every_action() {
+        let packet = PlayerInfoUpdate {
+            actions: 0xFF,
+            entries: vec![sample_entry("Steve"), sample_entry("Alex")],
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        let (id, body) = crate::frame::split_packet_id(&bytes).unwrap();
+        assert_eq!(id, PlayerInfoUpdate::ID);
+        assert_eq!(decode_exact::<PlayerInfoUpdate>(body).unwrap(), packet);
+    }
+
+    #[test]
+    fn latency_only_update() {
+        let id = GameProfile::offline("Steve").id;
+        let packet = PlayerInfoUpdate::latency([(id, 150)]);
+        let bytes = encode_packet(&packet).unwrap();
+        let mut expected = vec![71, 0x10, 1];
+        expected.extend_from_slice(id.as_bytes());
+        expected.extend_from_slice(&[0x96, 0x01]);
+        assert_eq!(bytes, expected);
+        let decoded = decode_exact::<PlayerInfoUpdate>(&bytes[1..]).unwrap();
+        assert_eq!(decoded, packet);
+        assert_eq!(decoded.entries[0].latency, 150);
+        assert_eq!(decoded.entries[0].profile.name, "");
+    }
+
+    #[test]
+    fn new_serverbound_packets_decode() {
+        let chat = Chat {
+            message: "hi".into(),
+            timestamp: 5,
+            salt: 6,
+            signature: None,
+            last_seen: LastSeenUpdate::default(),
+        };
+        let cases = [
+            Serverbound::Chat(chat.clone()),
+            Serverbound::ChatAck(ChatAck { offset: VarInt(3) }),
+            Serverbound::PlayerCommand(PlayerCommand {
+                entity_id: VarInt(1),
+                action: VarInt(player_command_action::START_SPRINTING),
+                data: VarInt(0),
+            }),
+            Serverbound::PlayerInput(PlayerInput {
+                flags: input_flags::SHIFT | input_flags::FORWARD,
+            }),
+            Serverbound::PlayerAbilities(ServerboundPlayerAbilities { flags: 2 }),
+            Serverbound::Punch(Punch),
+            Serverbound::PlayerLoaded(PlayerLoaded),
+            Serverbound::ClientTickEnd(ClientTickEnd),
+        ];
+        for case in cases {
+            let bytes = match &case {
+                Serverbound::Chat(p) => encode_packet(p),
+                Serverbound::ChatAck(p) => encode_packet(p),
+                Serverbound::PlayerCommand(p) => encode_packet(p),
+                Serverbound::PlayerInput(p) => encode_packet(p),
+                Serverbound::PlayerAbilities(p) => encode_packet(p),
+                Serverbound::Punch(p) => encode_packet(p),
+                Serverbound::PlayerLoaded(p) => encode_packet(p),
+                Serverbound::ClientTickEnd(p) => encode_packet(p),
+                _ => unreachable!(),
+            }
+            .unwrap();
+            assert_eq!(Serverbound::decode_packet(&bytes).unwrap(), case);
+        }
+        assert_eq!(encode_packet(&chat).unwrap()[0], 9);
+        assert_eq!(encode_packet(&Punch).unwrap(), [46]);
+        assert!(ServerboundPlayerAbilities { flags: 2 }.is_flying());
+        assert!(!ServerboundPlayerAbilities { flags: 4 }.is_flying());
+    }
+
+    #[test]
+    fn unhandled_serverbound_packets_stay_unknown() {
+        // `minecraft:interact` (26) is not modelled yet.
+        assert!(matches!(
+            Serverbound::decode(sb::INTERACT, &[1, 2, 3]).unwrap(),
+            Serverbound::Unknown(Unknown { id: 26, .. })
+        ));
+    }
+
+    #[test]
+    fn player_info_remove_layout() {
+        let id = Uuid::from_u128(1);
+        let bytes = encode_packet(&PlayerInfoRemove {
+            profile_ids: vec![id],
+        })
+        .unwrap();
+        let mut expected = vec![70, 1];
+        expected.extend_from_slice(id.as_bytes());
+        assert_eq!(bytes, expected);
     }
 }

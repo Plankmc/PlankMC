@@ -37,9 +37,9 @@ pub const SIZE_BUDGET: u64 = 450 * 1024;
 /// Files of the fixture folder that describe the fixtures and are not listed in the manifest.
 const META_FILES: [&str; 3] = ["MANIFEST.json", "SELECTION.json", "README.md"];
 
-/// The manifest kinds (frozen schema).
-const KINDS: [&str; 7] = [
-    "record", "region", "nbt-gzip", "nbt-raw", "lz4block", "json", "text",
+/// The manifest kinds (schema 1; `packet`, a raw packet body without id, was added in M4).
+const KINDS: [&str; 8] = [
+    "record", "region", "nbt-gzip", "nbt-raw", "lz4block", "json", "text", "packet",
 ];
 
 /// Bytes per region sector.
@@ -157,6 +157,9 @@ enum DerivedOp {
     BlockEntities,
     /// The sources concatenated (a newline is added after a source that lacks one).
     Concat,
+    /// One packet body from a hex capture listing (`<file>#<section>:<index>`, see
+    /// [`capture_packet`]); the body must be complete in the listing.
+    CapturePacket,
 }
 
 /// One output of the selection, for the manifest.
@@ -310,6 +313,18 @@ fn extract(selection: &Selection, staging: &Path, root: &Path) -> Result<()> {
                     }
                 }
                 out
+            }
+            DerivedOp::CapturePacket => {
+                ensure!(
+                    spec.from.len() == 1,
+                    "{}: capture_packet takes one source",
+                    spec.out
+                );
+                let (path, packet) = spec.from[0].split_once('#').with_context(|| {
+                    format!("{}: expected <file>#<section>:<index>", spec.from[0])
+                })?;
+                capture_packet(&read_staged(staging, path)?, packet)
+                    .with_context(|| spec.from[0].clone())?
             }
         };
         write_output(root, &spec.out, &bytes)?;
@@ -503,6 +518,46 @@ fn block_entities(staging: &Path, sources: &[String]) -> Result<Vec<u8>> {
 }
 
 /// Keeps only the `keep` fields of every block entity of a probe capture.
+/// One packet body from a capture listing: sections start with a `== <name> ...` line, packet
+/// lines are `<index> <packet name> <body length> [<hex of the body, possibly truncated>]`.
+/// `packet` is `<section>:<index>`; the body must be listed completely.
+fn capture_packet(listing: &[u8], packet: &str) -> Result<Vec<u8>> {
+    let (section, index) = packet
+        .split_once(':')
+        .context("expected <section>:<index>")?;
+    let text = std::str::from_utf8(listing).context("the capture is not UTF-8")?;
+    let mut in_section = false;
+    for line in text.lines() {
+        if let Some(header) = line.strip_prefix("== ") {
+            in_section = header.split_whitespace().next() == Some(section);
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        if !in_section || fields.next() != Some(index) {
+            continue;
+        }
+        let _name = fields.next().context("missing packet name")?;
+        let len: usize = fields
+            .next()
+            .context("missing body length")?
+            .parse()
+            .context("bad body length")?;
+        let hex = fields.next().unwrap_or_default();
+        ensure!(hex.is_ascii(), "bad hex in the capture");
+        ensure!(
+            hex.len() == len * 2,
+            "the body is listed with {} of {len} bytes",
+            hex.len() / 2
+        );
+        return (0..len)
+            .map(|i| {
+                u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).context("bad hex in the capture")
+            })
+            .collect();
+    }
+    bail!("packet {index} not found in section {section}")
+}
+
 fn trim_capture(bytes: &[u8], keep: &[String]) -> Result<Vec<u8>> {
     ensure!(!keep.is_empty(), "trim_capture needs `keep` fields");
     let capture: Value = serde_json::from_slice(bytes).context("parsing the capture")?;
@@ -686,6 +741,8 @@ fn infer_kind(path: &str, bytes: &[u8]) -> &'static str {
         "lz4block"
     } else if ext == "json" {
         "json"
+    } else if ext == "bin" {
+        "packet"
     } else if ext == "txt" || ext == "md" || ext == "log" {
         "text"
     } else if bytes.starts_with(&[0x1f, 0x8b]) {
@@ -1089,6 +1146,21 @@ mod tests {
         assert_eq!(infer_kind("x/r.0.0.mca", &[]), "region");
         assert_eq!(infer_kind("x/a.json", b"{}"), "json");
         assert_eq!(infer_kind("x/a.txt", b"hi"), "text");
+        assert_eq!(infer_kind("m4/a.bin", &[10, 0]), "packet");
+    }
+
+    #[test]
+    fn capture_packets_are_cut_from_their_section() {
+        let listing = b"== A after B joins\n 266 minecraft:bundle_delimiter 0 \n \
+            267 minecraft:rotate_head 2 10de\n 268 minecraft:commands 715 2f00\n\
+            == B whole play\n 267 minecraft:rotate_head 2 11ff\n";
+        assert_eq!(capture_packet(listing, "A:267").unwrap(), [0x10, 0xde]);
+        assert_eq!(capture_packet(listing, "B:267").unwrap(), [0x11, 0xff]);
+        assert!(capture_packet(listing, "A:266").unwrap().is_empty());
+        // Truncated bodies and missing packets are refused.
+        assert!(capture_packet(listing, "A:268").is_err());
+        assert!(capture_packet(listing, "B:999").is_err());
+        assert!(capture_packet(listing, "267").is_err());
     }
 
     #[test]

@@ -18,6 +18,9 @@ pub enum EncodeError {
     /// A collection is too large to be length-prefixed.
     #[error("collection of {0} elements is too large")]
     CollectionTooLarge(usize),
+    /// A value that cannot be represented on the wire.
+    #[error("invalid value: {0}")]
+    InvalidValue(&'static str),
     /// An embedded NBT value could not be encoded.
     #[error("NBT: {0}")]
     Nbt(#[from] plank_nbt::NbtError),

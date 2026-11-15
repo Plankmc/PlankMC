@@ -12,9 +12,9 @@ use plank_ports::{
 };
 use plank_protocol::packets::play::{
     self, ChangeDifficulty, ChunkBatchFinished, ChunkBatchStart, GameEvent, GlobalPos,
-    InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoUpdate, PlayerPosition,
-    SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SpawnInfo, TickingState,
-    TickingStep, game_event,
+    InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoRemove, PlayerInfoUpdate,
+    PlayerPosition, SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SpawnInfo,
+    TickingState, TickingStep, game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_protocol::{Encode, Packet, encode_packet};
@@ -386,6 +386,7 @@ impl Player {
     fn info_entry(&self) -> PlayerInfoEntry {
         PlayerInfoEntry {
             profile: self.profile.clone(),
+            chat_session: None,
             game_mode: i32::from(self.game_mode.id()),
             listed: true,
             latency: self.latency_ms,
@@ -406,11 +407,10 @@ impl Player {
 
     /// `player_info_remove` for this player.
     pub fn info_remove_packet(&self) -> Bytes {
-        let mut packet = Vec::new();
-        let _ =
-            VarInt(plank_protocol::ids::play::clientbound::PLAYER_INFO_REMOVE).encode(&mut packet);
-        let _ = vec![self.profile.id].encode(&mut packet);
-        Bytes::from(packet)
+        encode_packet(&PlayerInfoRemove {
+            profile_ids: vec![self.profile.id],
+        })
+        .map_or_default(Bytes::from)
     }
 
     fn teleport_to(&mut self, pos: Vec3, yaw: f32, pitch: f32) {
@@ -498,6 +498,14 @@ impl Player {
                 self.apply_view(view);
             }
             S::ClientTickEnd(_) | S::CustomPayload(_) => {}
+            // Decoded since M4 W0; handled by later waves.
+            ignored @ (S::Chat(_)
+            | S::ChatAck(_)
+            | S::ChatSessionUpdate(_)
+            | S::PlayerAbilities(_)
+            | S::PlayerCommand(_)
+            | S::PlayerInput(_)
+            | S::Punch(_)) => trace!("{}: ignoring {ignored:?}", self.profile.name),
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
         }
     }

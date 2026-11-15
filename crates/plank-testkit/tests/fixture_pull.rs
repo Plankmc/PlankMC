@@ -15,6 +15,7 @@
 //! | `compression/<name>/` | fresh flat throwaways with `region-file-compression=<value>` |
 //! | `lz4/` | `xtask/fixtures/Lz4Gen.java gen` in a throwaway `eclipse-temurin:25-jdk` |
 //! | `lz4-research/`, `probe/` | `reference/m3-research/{anvil-region/lz4test, be-update-tags/out}` |
+//! | `m4/` | `reference/m4-research/paper-capture.txt` (two-player packet capture) |
 //!
 //! `PLANK_REFERENCE_DIR` points at the gitignored `reference/` folder when it is not in the
 //! workspace (for example in a git worktree).
@@ -253,6 +254,20 @@ fn stage_lz4_vectors() {
         raw[8], 0x16,
         "the first block of the raw vector is stored RAW"
     );
+}
+
+#[test]
+#[ignore = "fixture making: copies the M4 packet capture from reference/m4-research"]
+fn stage_m4_capture() {
+    let source = reference_dir().join("m4-research/paper-capture.txt");
+    assert!(
+        source.is_file(),
+        "{} is missing (set PLANK_REFERENCE_DIR)",
+        source.display()
+    );
+    let dest = fresh("m4");
+    fs::create_dir_all(&dest).unwrap();
+    fs::copy(&source, dest.join("paper-capture.txt")).unwrap();
 }
 
 #[test]

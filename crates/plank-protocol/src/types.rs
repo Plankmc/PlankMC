@@ -1,7 +1,7 @@
 //! Protocol data types and their wire codecs.
 
 use plank_nbt::Tag;
-use plank_types::{BlockPos, GameProfile, Identifier, ProfileProperty};
+use plank_types::{BlockPos, GameProfile, Identifier, ProfileProperty, Vec3};
 use uuid::Uuid;
 
 use crate::codec::{read_length, take};
@@ -195,6 +195,32 @@ impl Decode for ByteArray {
     }
 }
 
+/// A VarInt-length-prefixed byte array of at most `MAX` bytes
+/// (`FriendlyByteBuf.readByteArray(maxSize)`), e.g. public keys and key signatures.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BoundedByteArray<const MAX: usize>(pub Vec<u8>);
+
+impl<const MAX: usize> Encode for BoundedByteArray<MAX> {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.0.len() > MAX {
+            return Err(EncodeError::CollectionTooLarge(self.0.len()));
+        }
+        ByteArray(self.0.clone()).encode(out)
+    }
+}
+
+impl<const MAX: usize> Decode for BoundedByteArray<MAX> {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let len = read_length(input)?;
+        if len > MAX {
+            return Err(DecodeError::InvalidLength(
+                i64::try_from(len).unwrap_or(i64::MAX),
+            ));
+        }
+        Ok(Self(take(input, len)?.to_vec()))
+    }
+}
+
 /// All remaining bytes of the packet, without a length prefix (custom payload data).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RawBytes(pub Vec<u8>);
@@ -358,51 +384,191 @@ impl Decode for BlockPos {
     }
 }
 
+/// `Vec3.STREAM_CODEC`: three `f64`.
+impl Encode for Vec3 {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.x.encode(out)?;
+        self.y.encode(out)?;
+        self.z.encode(out)
+    }
+}
+
+impl Decode for Vec3 {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Ok(Self::new(
+            f64::decode(input)?,
+            f64::decode(input)?,
+            f64::decode(input)?,
+        ))
+    }
+}
+
+/// A low-precision vector (`LpVec3`, `Vec3.LP_STREAM_CODEC`), used for entity velocities.
+///
+/// A vector whose largest component is below about 3.05e-5 is a single zero byte. Otherwise the
+/// components are divided by `scale = ceil(max |component|)` and quantized to 15 bits each,
+/// packed with the scale into 6 bytes (2 low bytes, then a big-endian `u32`); scales above 3 add
+/// a `VarInt` with the high scale bits.
+///
+/// Decoding then encoding reproduces the same bytes except in degenerate cases where quantization
+/// lowers the largest component by a whole scale step (e.g. components just above the zero
+/// threshold).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LpVec3(pub Vec3);
+
+impl LpVec3 {
+    /// The zero vector (one `0x00` byte on the wire).
+    pub const ZERO: Self = Self(Vec3::ZERO);
+
+    /// Largest absolute component value that can be encoded.
+    pub const ABS_MAX_VALUE: f64 = 1.717_986_918_3E10;
+    /// Below this largest absolute component the vector is written as zero.
+    pub const ABS_MIN_VALUE: f64 = 3.051_944_088_384_301E-5;
+    const MAX_QUANTIZED: f64 = 32766.0;
+
+    fn sanitize(value: f64) -> f64 {
+        if value.is_nan() {
+            0.0
+        } else {
+            value.clamp(-Self::ABS_MAX_VALUE, Self::ABS_MAX_VALUE)
+        }
+    }
+
+    /// `Math.round((value * 0.5 + 0.5) * 32766.0)`.
+    // The value is clamped to [0, 32767] before the cast.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn pack(value: f64) -> u64 {
+        ((value * 0.5 + 0.5) * Self::MAX_QUANTIZED + 0.5)
+            .floor()
+            .clamp(0.0, 32767.0) as u64
+    }
+
+    #[allow(clippy::cast_precision_loss)] // at most 15 bits
+    fn unpack(value: u64) -> f64 {
+        ((value & 32767) as f64).min(Self::MAX_QUANTIZED) * 2.0 / Self::MAX_QUANTIZED - 1.0
+    }
+}
+
+impl Encode for LpVec3 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        let x = Self::sanitize(self.0.x);
+        let y = Self::sanitize(self.0.y);
+        let z = Self::sanitize(self.0.z);
+        let max = x.abs().max(y.abs()).max(z.abs());
+        if max < Self::ABS_MIN_VALUE {
+            out.push(0);
+            return Ok(());
+        }
+        // `Mth.ceilLong`; `max` is at most ABS_MAX_VALUE, so it fits.
+        let scale = max.ceil() as u64;
+        let partial = scale & 3 != scale;
+        let markers = if partial { scale & 3 | 4 } else { scale };
+        let scale_f = scale as f64;
+        let buffer = markers
+            | Self::pack(x / scale_f) << 3
+            | Self::pack(y / scale_f) << 18
+            | Self::pack(z / scale_f) << 33;
+        out.push(buffer as u8);
+        out.push((buffer >> 8) as u8);
+        out.extend_from_slice(&((buffer >> 16) as u32).to_be_bytes());
+        if partial {
+            VarInt((scale >> 2) as i32).encode(out)?;
+        }
+        Ok(())
+    }
+}
+
+impl Decode for LpVec3 {
+    #[allow(clippy::cast_precision_loss)]
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let lowest = u8::decode(input)?;
+        if lowest == 0 {
+            return Ok(Self::ZERO);
+        }
+        let middle = u8::decode(input)?;
+        let highest = u32::decode(input)?;
+        let buffer = u64::from(highest) << 16 | u64::from(middle) << 8 | u64::from(lowest);
+        let mut scale = u64::from(lowest & 3);
+        if lowest & 4 != 0 {
+            scale |= u64::from(VarInt::decode(input)?.0.cast_unsigned()) << 2;
+        }
+        let scale = scale as f64;
+        Ok(Self(Vec3::new(
+            Self::unpack(buffer >> 3) * scale,
+            Self::unpack(buffer >> 18) * scale,
+            Self::unpack(buffer >> 33) * scale,
+        )))
+    }
+}
+
+/// Writes the name and properties of a profile (`GAME_PROFILE` without the UUID, as in the
+/// `ADD_PLAYER` action of player info updates).
+pub(crate) fn write_profile_name_and_properties(
+    profile: &GameProfile,
+    out: &mut Vec<u8>,
+) -> Result<(), EncodeError> {
+    write_string(&profile.name, 16, out)?;
+    if profile.properties.len() > 16 {
+        return Err(EncodeError::CollectionTooLarge(profile.properties.len()));
+    }
+    VarInt(i32::try_from(profile.properties.len()).unwrap_or(16)).encode(out)?;
+    for property in &profile.properties {
+        write_string(&property.name, 64, out)?;
+        write_string(&property.value, DEFAULT_MAX_STRING, out)?;
+        property
+            .signature
+            .as_ref()
+            .map(|s| BoundedString::<1024>(s.clone()))
+            .encode(out)?;
+    }
+    Ok(())
+}
+
+/// Reads the name and properties of the profile with UUID `id` (the inverse of
+/// [`write_profile_name_and_properties`]).
+pub(crate) fn read_profile_name_and_properties(
+    id: Uuid,
+    input: &mut &[u8],
+) -> Result<GameProfile, DecodeError> {
+    let name = read_string(input, 16)?;
+    let count = read_length(input)?;
+    if count > 16 {
+        return Err(DecodeError::InvalidLength(
+            i64::try_from(count).unwrap_or(i64::MAX),
+        ));
+    }
+    let mut properties = Vec::with_capacity(count);
+    for _ in 0..count {
+        properties.push(ProfileProperty {
+            name: read_string(input, 64)?,
+            value: read_string(input, DEFAULT_MAX_STRING)?,
+            signature: Option::<BoundedString<1024>>::decode(input)?.map(|s| s.0),
+        });
+    }
+    Ok(GameProfile {
+        id,
+        name,
+        properties,
+    })
+}
+
 /// `ByteBufCodecs.GAME_PROFILE`: UUID, name (16), properties (at most 16).
 impl Encode for GameProfile {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         self.id.encode(out)?;
-        write_string(&self.name, 16, out)?;
-        if self.properties.len() > 16 {
-            return Err(EncodeError::CollectionTooLarge(self.properties.len()));
-        }
-        VarInt(i32::try_from(self.properties.len()).unwrap_or(16)).encode(out)?;
-        for property in &self.properties {
-            write_string(&property.name, 64, out)?;
-            write_string(&property.value, DEFAULT_MAX_STRING, out)?;
-            property
-                .signature
-                .as_ref()
-                .map(|s| BoundedString::<1024>(s.clone()))
-                .encode(out)?;
-        }
-        Ok(())
+        write_profile_name_and_properties(self, out)
     }
 }
 
 impl Decode for GameProfile {
     fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
         let id = Uuid::decode(input)?;
-        let name = read_string(input, 16)?;
-        let count = read_length(input)?;
-        if count > 16 {
-            return Err(DecodeError::InvalidLength(
-                i64::try_from(count).unwrap_or(i64::MAX),
-            ));
-        }
-        let mut properties = Vec::with_capacity(count);
-        for _ in 0..count {
-            properties.push(ProfileProperty {
-                name: read_string(input, 64)?,
-                value: read_string(input, DEFAULT_MAX_STRING)?,
-                signature: Option::<BoundedString<1024>>::decode(input)?.map(|s| s.0),
-            });
-        }
-        Ok(Self {
-            id,
-            name,
-            properties,
-        })
+        read_profile_name_and_properties(id, input)
     }
 }
 

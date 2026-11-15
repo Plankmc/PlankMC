@@ -1,7 +1,7 @@
 # Golden fixtures for Minecraft 26.3
 
 Real data written by **Paper 26.3-251-da964e3** (protocol 777, DataVersion 5023), cut down to
-what the M3 (Anvil worlds) tests need. The whole folder stays under 450 KiB
+what the M3 (Anvil worlds) and M4 (multiplayer packets) tests need. The whole folder stays under 450 KiB
 (`cargo xtask fixtures verify` enforces it).
 
 Rules:
@@ -40,6 +40,7 @@ fixtures never depend on the code they test.
 | `lz4/` | `xtask/fixtures/Lz4Gen.java gen` run in a throwaway `eclipse-temurin:25-jdk` with `lz4-java-1.10.1.jar` from the Paper runtime cache (`libraries/at/yawk/lz4/lz4-java/1.10.1/`) |
 | `lz4-research/` | `reference/m3-research/anvil-region/lz4test/out.lz4b`, made by the research Lz4Gen; the regenerated `lz4/lz4java_200000.lz4b` is byte-identical |
 | `probe/` | `reference/m3-research/be-update-tags/out`: a throwaway superflat Paper server where 15 block entities were placed in chunk (0,0) with RCON, a client joined and captured the chunk packets, the same 15 were placed at x+16 while connected, then two sherd pots; `save-all flush` |
+| `m4/` | `reference/m4-research/paper-capture.txt`: a throwaway flat Paper 26.3 (view distance 4) where Alpha was online, Bravo joined, walked 4 × 0.3 blocks with `client_tick_end`, chatted "hello" and quit; every clientbound play packet listed as `<index> <name> <body length> <hex of the first 400 body bytes>`, section `A` (what Alpha received from index 262 on) and section `B` (Bravo's whole play phase) |
 
 A throwaway's clean stop is detected by Paper's `All RegionFile I/O tasks to complete` line:
 26.3 no longer logs vanilla's `ThreadedAnvilChunkStorage: All dimensions are saved`.
@@ -107,6 +108,44 @@ Streams use lz4-java's defaults: 64 KiB blocks, `XXHash32` checksums with seed `
 | `block_entities/probe_be.saved.nbt` | the `block_entities` lists of `probe/world/r.0.0.mca` chunks (0,0) and (1,0), verbatim | the 32 saved block-entity compounds as uncompressed NBT `{DataVersion, chunks:[{xPos, zPos, block_entities}]}` |
 | `block_entities/probe_be.rcon.txt` | `probe/setA.txt` + `probe/setB.txt` + `probe/setC.txt` | the RCON commands that built the probe; the pot at (13,-60,10) came from the setC command at x = 13 (`probe-server.log` 22:03:01) |
 
+### Packet bodies (`m4/`)
+
+Each file is one clientbound play packet body exactly as Paper sent it, without the packet id
+or length prefix (`capture_packet` in `SELECTION.json`: `<file>#<section>:<index>`; only bodies
+listed completely in the capture are used). Every one must decode into its Plank packet struct
+and re-encode to the same bytes (`crates/plank-protocol/tests/packet_golden.rs`).
+
+| Fixture | Cut from (`m4/paper-capture.txt`) | Why |
+|---|---|---|
+| `m4/bundle_delimiter.bin` | `A:266` | the empty body that opens Bravo's pairing bundle |
+| `m4/add_entity.player.bin` | `A:267` | player Bravo (type 159) at its current position, zero LpVec3 velocity, zero angles (Paper patch 0031) |
+| `m4/add_entity.velocity.bin` | `B:95` | a mob with a non-zero 6-byte LpVec3 velocity (scale 1) |
+| `m4/set_entity_data.player.bin` | `A:268` | a fresh player: index 9 health FLOAT 20.0, index 16 skin parts BYTE 0x7f |
+| `m4/set_entity_data.mob.bin` | `A:278` | a mob: FLOAT, BYTE and INT values |
+| `m4/update_attributes.player.bin` | `A:275` | a fresh player in Paper's map order: ids 8 (4.5), 26 (0.1), 13 (3.0), no modifiers |
+| `m4/update_attributes.mob.bin` | `A:279` | a mob: two attributes, no modifiers |
+| `m4/entity_position_sync.linear.bin` | `A:270` | LINEAR path, sent right after pairing (Paper patch 0031) |
+| `m4/entity_position_sync.stepped.bin` | `A:285` | Bravo with a STEPPED path (one step, tick offset 2), on ground |
+| `m4/move_entity_pos.player.bin` | `A:522` | walking Bravo: properties 3 (on ground, one step), tick offset 2, x delta 1229/4096 |
+| `m4/move_entity_pos_rot.bin` | `A:289` | a mob: one stepped delta and packed yaw/pitch |
+| `m4/move_entity_rot.bin` | `A:506` | a mob: `on_ground` before the packed angles |
+| `m4/rotate_head.bin` | `A:290` | a mob's head yaw |
+| `m4/remove_entities.bin` | `A:865` | Bravo quits |
+| `m4/player_info_remove.bin` | `A:867` | Bravo quits |
+| `m4/player_info_update.bravo.bin` | `A:265` | all actions (0xff) adding Bravo: no properties, no chat session, survival, listed, latency 0, order 0, hat |
+| `m4/player_info_update.alpha.bin` | `B:24` | all actions adding Alpha for Bravo, latency 12 |
+| `m4/player_chat.bin` | `A:643` | unsigned "hello" from Bravo: index 0, no signature, salt 0, chat type 1 (`minecraft:chat`), sender name as a plain NBT string (Paper) |
+| `m4/system_chat.joined.bin` | `A:264` | yellow `multiplayer.player.joined` with Bravo's display name (insertion, `suggest_command` click, `show_entity` hover) in Paper's compound key order |
+| `m4/system_chat.left.bin` | `A:868` | `multiplayer.player.left` with the same display name |
+| `m4/waypoint.track_vec3i.bin` | `A:272` | TRACK Bravo, icon `minecraft:default`, VEC3I (8, -60, -9) |
+| `m4/waypoint.update_vec3i.bin` | `A:541` | UPDATE Bravo with a VEC3I position |
+| `m4/waypoint.untrack.bin` | `A:866` | UNTRACK Bravo (default icon, EMPTY) |
+| `m4/waypoint.track_chunk.bin` | `B:19` | TRACK Alpha for Bravo with a CHUNK position (0, 0) |
+
+Paper writes NBT compounds in the iteration order of a fastutil `Object2ObjectOpenHashMap`
+(capacity 8, load factor 0.8), not in codec order; the text component encoder reproduces it, so
+the system chat bodies are compared byte for byte.
+
 ### Worlds (`worlds/`)
 
 `worlds/flat/` is a small copy of the reference world (open it through a copy):
@@ -145,8 +184,11 @@ is missing (a noise world: Plank serves those chunks empty and never saves them)
 ```json
 { "schema": 1, "paper_build": "26.3-251-da964e3", "created": "YYYY-MM-DD",
   "files": [{"path": "chunks/flat.full.0.0", "bytes": 616, "sha256": "<64 hex>",
-             "kind": "record|region|nbt-gzip|nbt-raw|lz4block|json|text",
+             "kind": "record|region|nbt-gzip|nbt-raw|lz4block|json|text|packet",
              "source": "<staging path>#<x,z>", "note": "<the SELECTION reason>"}] }
 ```
+
+The `packet` kind (a raw packet body, `.bin`) was added for the M4 captures; the schema number is
+unchanged because older manifests stay valid.
 
 `MANIFEST.json`, `SELECTION.json` and this README are the only files not listed in the manifest.

@@ -196,6 +196,198 @@
       "note": "lz4-java LZ4Block stream of xorshift32(65536, 0x12345678) + pattern(4464): a RAW block (token 0x16), an LZ4 block and the end mark"
     },
     {
+      "path": "m4/add_entity.player.bin",
+      "bytes": 48,
+      "sha256": "ce9959e3c10d56031df8b7ebbf0b9e4efe9f149f0b5a94287e57066f70727ffd",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:267",
+      "note": "add_entity of player Bravo (type 159) at its current position, zero LpVec3 velocity, zero angles (Paper patch 0031)"
+    },
+    {
+      "path": "m4/add_entity.velocity.bin",
+      "bytes": 52,
+      "sha256": "57c7706f1b04d05799ec1bb65ffcf695d09e9bc1e4c440a59e3d979b4331848c",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#B:95",
+      "note": "add_entity of a mob with a non-zero 6-byte LpVec3 velocity (scale 1)"
+    },
+    {
+      "path": "m4/bundle_delimiter.bin",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:266",
+      "note": "bundle_delimiter (empty body) that opens Bravo's pairing bundle"
+    },
+    {
+      "path": "m4/entity_position_sync.linear.bin",
+      "bytes": 35,
+      "sha256": "4f35f8de987eff3d0ee383d6a9814b314a057db8e11dc1f388494da8eb06ff4b",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:270",
+      "note": "entity_position_sync with a LINEAR path sent right after pairing (Paper patch 0031)"
+    },
+    {
+      "path": "m4/entity_position_sync.stepped.bin",
+      "bytes": 37,
+      "sha256": "aedafc24dbf79c62863c08ea3366dbea59ada29145904c654450418e5576979e",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:285",
+      "note": "entity_position_sync of Bravo with a STEPPED path (one step, tick offset 2), on ground"
+    },
+    {
+      "path": "m4/move_entity_pos.player.bin",
+      "bytes": 9,
+      "sha256": "508d206f628d3f7c6ff2ffa517b44c021ed8da0f12cd5f4e93c74fff161598da",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:522",
+      "note": "move_entity_pos of walking Bravo: properties 3 (on ground, one step), tick offset 2, x delta 1229/4096"
+    },
+    {
+      "path": "m4/move_entity_pos_rot.bin",
+      "bytes": 11,
+      "sha256": "85e67b84ef9e5d2a24322ab978b7d473fdea1dfd6b4d97925ccf669ee7b0f16e",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:289",
+      "note": "move_entity_pos_rot of a mob: one stepped delta and packed yaw/pitch"
+    },
+    {
+      "path": "m4/move_entity_rot.bin",
+      "bytes": 4,
+      "sha256": "f07b37144f20d7da0c57e617f8e8ee55783d3de302ebdafb904b0f5ae08d9e99",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:506",
+      "note": "move_entity_rot of a mob: on_ground before the packed angles"
+    },
+    {
+      "path": "m4/player_chat.bin",
+      "bytes": 54,
+      "sha256": "6d51f255a0b65c8f6e5a3a9f8613fbd3e1f5cde9bbe9f698ee1a88e6e4504a8d",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:643",
+      "note": "unsigned player_chat \"hello\" from Bravo: index 0, no signature, salt 0, chat type 1 (minecraft:chat), sender name as a plain NBT string (Paper)"
+    },
+    {
+      "path": "m4/player_info_remove.bin",
+      "bytes": 17,
+      "sha256": "11163528342df28aa5615ef015750e35537a58159c42cedbb0c77f8dcb7a3098",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:867",
+      "note": "player_info_remove of Bravo when it quits"
+    },
+    {
+      "path": "m4/player_info_update.alpha.bin",
+      "bytes": 32,
+      "sha256": "9375076eb364d5229ddb335acf40f62546d1a91c108b4fa1155ffe804ab5c155",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#B:24",
+      "note": "player_info_update with all actions adding Alpha for Bravo, with latency 12"
+    },
+    {
+      "path": "m4/player_info_update.bravo.bin",
+      "bytes": 32,
+      "sha256": "fc8b2bb9d5aa0585a6c8fb4c2d3d30b1816868a6f5d20aa7a6ee5ad2886b00e3",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:265",
+      "note": "player_info_update with all actions (0xff) adding Bravo: no properties, no chat session, survival, listed, latency 0, list order 0, hat shown"
+    },
+    {
+      "path": "m4/remove_entities.bin",
+      "bytes": 2,
+      "sha256": "af340aa58ea7d72c2f9a7405f3734167bb27dd2a520d216addef65f8362102b6",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:865",
+      "note": "remove_entities of Bravo when it quits"
+    },
+    {
+      "path": "m4/rotate_head.bin",
+      "bytes": 2,
+      "sha256": "3dfaa39314ce75cb7208d81c7ac63ae295b3a551233e62a562a46ac62101c74e",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:290",
+      "note": "rotate_head of a mob"
+    },
+    {
+      "path": "m4/set_entity_data.mob.bin",
+      "bytes": 14,
+      "sha256": "c7660cb9bfa944c510d6e539623054bc36ca9d99925f8465d1dd832b6306c8fc",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:278",
+      "note": "set_entity_data of a mob: FLOAT, BYTE and INT values"
+    },
+    {
+      "path": "m4/set_entity_data.player.bin",
+      "bytes": 11,
+      "sha256": "90aaed1960e3a75e89ca0458c1eae1d5b0092d7f5566b479487747ffb976cc40",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:268",
+      "note": "set_entity_data of a fresh player: index 9 health FLOAT 20.0, index 16 skin parts BYTE 0x7f"
+    },
+    {
+      "path": "m4/system_chat.joined.bin",
+      "bytes": 270,
+      "sha256": "387c865318f963f7005ef9195a1f86ea2d60262dd2719ce4c58efbbba453fafc",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:264",
+      "note": "system_chat \"Bravo joined the game\": yellow multiplayer.player.joined with the display name (insertion, suggest_command click, show_entity hover) in Paper's compound key order"
+    },
+    {
+      "path": "m4/system_chat.left.bin",
+      "bytes": 268,
+      "sha256": "20a3a3caf0b724e6b587c256d3a84591b8103ba75b7f46f4364fab26f2cb89c9",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:868",
+      "note": "system_chat \"Bravo left the game\" (multiplayer.player.left) with the same display name"
+    },
+    {
+      "path": "m4/update_attributes.mob.bin",
+      "bytes": 22,
+      "sha256": "6f2bdfcc0ebff1013643bd3c1b0d295d3e91e02ee72b22c97debc27b08f46252",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:279",
+      "note": "update_attributes of a mob: two attributes, no modifiers"
+    },
+    {
+      "path": "m4/update_attributes.player.bin",
+      "bytes": 32,
+      "sha256": "29a652cf7510d6a4344deb41865f609dc98f2eeb028f4665d2b29eae6083b495",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:275",
+      "note": "update_attributes of a fresh player in Paper's map order: ids 8 (4.5), 26 (0.1), 13 (3.0), no modifiers"
+    },
+    {
+      "path": "m4/waypoint.track_chunk.bin",
+      "bytes": 40,
+      "sha256": "51fbaa213b3a969a1208ff784cce9820efe0d7af1e8a39343e12070ac6bedd65",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#B:19",
+      "note": "waypoint TRACK of Alpha for Bravo with a CHUNK position (0, 0)"
+    },
+    {
+      "path": "m4/waypoint.track_vec3i.bin",
+      "bytes": 49,
+      "sha256": "65488d518108f8429f4afd1abcb450bfdec83005d26a93d413c6ecc4ccd0f024",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:272",
+      "note": "waypoint TRACK of Bravo, icon minecraft:default, VEC3I position (8, -60, -9)"
+    },
+    {
+      "path": "m4/waypoint.untrack.bin",
+      "bytes": 38,
+      "sha256": "75dabaf41777e7813446bb00116d90d7b7e39fec6afedb8e1e3563231fff2194",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:866",
+      "note": "waypoint UNTRACK of Bravo (default icon, EMPTY position)"
+    },
+    {
+      "path": "m4/waypoint.update_vec3i.bin",
+      "bytes": 49,
+      "sha256": "a3292dd13292d61b81a7d30a149140f7549828e75b016e0df4009b29f2382f10",
+      "kind": "packet",
+      "source": "m4/paper-capture.txt#A:541",
+      "note": "waypoint UPDATE of Bravo with a VEC3I position"
+    },
+    {
       "path": "region/entities.r.0.0.mca",
       "bytes": 41752,
       "sha256": "591bca9d8e82bd43b2a7b0a3f4a3d4e2c15ff5bbbbd98e1444207124312b34b1",
