@@ -1,6 +1,7 @@
 //! A joined player: connection, position, chunk view, keep-alive and teleport state, and the
 //! stored values that are written back when the player is saved (R64).
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,9 +13,9 @@ use plank_ports::{
 };
 use plank_protocol::packets::play::{
     self, ChangeDifficulty, ChunkBatchFinished, ChunkBatchStart, GameEvent, GlobalPos,
-    InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoRemove, PlayerInfoUpdate,
-    PlayerPosition, SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SpawnInfo,
-    TickingState, TickingStep, game_event,
+    InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoUpdate, PlayerPosition,
+    SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SpawnInfo, TickingState,
+    TickingStep, game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_protocol::{Encode, Packet, encode_packet};
@@ -23,6 +24,7 @@ use sha2::{Digest, Sha256};
 use tracing::{debug, trace, warn};
 use uuid::Uuid;
 
+use super::chat::{ChatState, ChatVisibility};
 use super::chunk_packet::encode_chunk;
 use super::chunk_view::{ChunkTracker, ViewArea};
 use super::chunks::ChunkManager;
@@ -84,6 +86,12 @@ pub(crate) struct Player {
     keep_alive_pending: Option<i64>,
     keep_alive_sent: Instant,
     latency_ms: i32,
+    /// The client's socket address, for the spawn log line.
+    address: Option<SocketAddr>,
+    /// Displayed skin parts from client information (bit 0x40 is the hat layer).
+    skin_parts: u8,
+    /// Chat visibility and the per-receiver chat index (`game::chat`).
+    chat: ChatState,
     chunks: ChunkTracker,
     /// The chunk the player's load tickets are centred on (see [`Player::take_moved_chunk`]).
     ticket_chunk: ChunkPos,
@@ -101,6 +109,20 @@ impl Player {
             .as_ref()
             .and_then(|info| u8::try_from(info.view_distance).ok())
             .unwrap_or(u8::MAX);
+        // Without client information vanilla uses `ClientInformation.createDefault()`: no
+        // skin parts shown and full chat visibility.
+        let skin_parts = request
+            .client_info
+            .as_ref()
+            .map_or(0, |info| info.skin_parts);
+        let chat = ChatState::new(
+            request
+                .client_info
+                .as_ref()
+                .map_or(ChatVisibility::Full, |info| {
+                    ChatVisibility::from_id(info.chat_visibility.0)
+                }),
+        );
         Self {
             connection: request.connection,
             entity_id,
@@ -126,6 +148,9 @@ impl Player {
             keep_alive_pending: None,
             keep_alive_sent: now,
             latency_ms: 0,
+            address: request.address,
+            skin_parts,
+            chat,
             // Replaced in `send_join_sequence` once the server view distance is known.
             chunks: ChunkTracker::new(ViewArea {
                 center: chunk_of(pos),
@@ -147,6 +172,33 @@ impl Player {
 
     pub fn pos(&self) -> Vec3 {
         self.pos
+    }
+
+    pub fn entity_id(&self) -> i32 {
+        self.entity_id
+    }
+
+    /// The client's socket address (`None` for in-memory test clients).
+    pub fn address(&self) -> Option<SocketAddr> {
+        self.address
+    }
+
+    /// The latest keep-alive latency estimate in milliseconds.
+    pub fn latency_ms(&self) -> i32 {
+        self.latency_ms
+    }
+
+    /// Whether the hat layer is shown (`PlayerModelPart.HAT`, bit 0x40), the tab list's hat.
+    pub fn show_hat(&self) -> bool {
+        self.skin_parts & 0x40 != 0
+    }
+
+    pub fn chat(&self) -> &ChatState {
+        &self.chat
+    }
+
+    pub fn chat_mut(&mut self) -> &mut ChatState {
+        &mut self.chat
     }
 
     pub fn is_disconnected(&self) -> bool {
@@ -261,13 +313,9 @@ impl Player {
 
     /// The packets vanilla's `PlayerList.placeNewPlayer` sends, in the same order (the parts
     /// Plank implements so far). Level values come from the running level state, player
-    /// values from the player's stored data.
-    pub fn send_join_sequence(
-        &mut self,
-        settings: &ServerSettings,
-        world: &World,
-        existing: &[&Player],
-    ) {
+    /// values from the player's stored data. The join message and the tab list follow from
+    /// the caller (`ServerState::place_player`), after this sequence, like Paper.
+    pub fn send_join_sequence(&mut self, settings: &ServerSettings, world: &World) {
         let level = &world.level_state;
         let overworld = id("minecraft:overworld");
         let dimension_type = synced_registry("minecraft:dimension_type")
@@ -326,14 +374,6 @@ impl Player {
 
         self.teleport_to(self.pos, self.yaw, self.pitch);
 
-        // Tab list entries of players already online.
-        if !existing.is_empty() {
-            self.send(&PlayerInfoUpdate {
-                actions: 0xFF,
-                entries: existing.iter().map(|p| p.info_entry()).collect(),
-            });
-        }
-
         // `PlayerList.sendLevelInfo`.
         self.send(&InitializeBorder {
             center_x: 0.0,
@@ -383,7 +423,8 @@ impl Player {
         }
     }
 
-    fn info_entry(&self) -> PlayerInfoEntry {
+    /// This player's tab list entry with every initializing field.
+    pub fn info_entry(&self) -> PlayerInfoEntry {
         PlayerInfoEntry {
             profile: self.profile.clone(),
             chat_session: None,
@@ -392,7 +433,7 @@ impl Player {
             latency: self.latency_ms,
             display_name: None,
             list_order: 0,
-            show_hat: true,
+            show_hat: self.show_hat(),
         }
     }
 
@@ -401,14 +442,6 @@ impl Player {
         encode_packet(&PlayerInfoUpdate {
             actions: 0xFF,
             entries: vec![self.info_entry()],
-        })
-        .map_or_default(Bytes::from)
-    }
-
-    /// `player_info_remove` for this player.
-    pub fn info_remove_packet(&self) -> Bytes {
-        encode_packet(&PlayerInfoRemove {
-            profile_ids: vec![self.profile.id],
         })
         .map_or_default(Bytes::from)
     }
@@ -494,6 +527,10 @@ impl Player {
             S::ClientInformation(p) => {
                 self.client_view_distance =
                     u8::try_from(p.0.view_distance).unwrap_or(MIN_VIEW_DISTANCE);
+                // The hat change is broadcast by the caller (`ServerState::handle_packet`).
+                self.skin_parts = p.0.skin_parts;
+                self.chat
+                    .set_visibility(ChatVisibility::from_id(p.0.chat_visibility.0));
                 let view = self.view_for(settings, self.chunks.view().center);
                 self.apply_view(view);
             }

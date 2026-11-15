@@ -169,6 +169,7 @@ mod tests {
             connection: 7,
             profile: GameProfile::offline("Late"),
             client_info: None,
+            address: None,
             sink: Box::new(sink),
         }
     }

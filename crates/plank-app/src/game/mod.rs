@@ -11,6 +11,7 @@
 //! autosave, the level autosave and the shutdown sequence hand their saves to storage, which
 //! keeps them in submission order per player (G2).
 
+mod chat;
 mod chunk_packet;
 mod chunk_view;
 mod chunks;
@@ -22,7 +23,7 @@ mod world;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use plank_ports::{
@@ -191,6 +192,8 @@ pub(crate) struct ServerState {
     /// The rolling player autosave (R66).
     player_saves: PlayerSaveSchedule,
     next_entity_id: i32,
+    /// The tab list latency broadcast timer (D14).
+    latency_timer: chat::LatencyTimer,
     tick_count: u64,
     started: Instant,
     tick_times: TickTimes,
@@ -218,6 +221,7 @@ impl ServerState {
             pending_by_conn: FxHashMap::default(),
             outstanding_loads: FxHashMap::default(),
             next_entity_id: 1,
+            latency_timer: chat::LatencyTimer::default(),
             tick_count: 0,
             started: Instant::now(),
             tick_times: TickTimes::default(),
@@ -227,19 +231,39 @@ impl ServerState {
     fn handle(&mut self, message: Inbound, now: Instant) {
         match message {
             Inbound::Join(request) => self.join(request),
-            Inbound::Packet { connection, packet } => {
-                if let Some(player) = self.players.get_mut(&connection) {
-                    player.handle_packet(packet, &self.world, &self.settings);
-                    if let Some(center) = player.take_moved_chunk() {
-                        self.world
-                            .chunks
-                            .move_player(connection, center, self.tick_count);
-                    }
-                }
-            }
+            Inbound::Packet { connection, packet } => self.handle_packet(connection, packet),
             Inbound::Leave { connection } => self.remove(connection, "Disconnected"),
             Inbound::Io(completion) => self.complete(completion, now),
             Inbound::Shutdown => {}
+        }
+    }
+
+    /// Dispatches a play packet. Chat reaches every player, so it is handled here
+    /// (`game::chat`); everything else goes to the sender's [`Player`].
+    fn handle_packet(&mut self, connection: ConnectionId, packet: play::Serverbound) {
+        use play::Serverbound as S;
+        match packet {
+            S::Chat(chat) => chat::handle_chat(&mut self.players, connection, &chat, now_ms()),
+            ignored @ (S::ChatAck(_) | S::ChatSessionUpdate(_)) => {
+                if let Some(player) = self.players.get(&connection) {
+                    chat::ignore(player, &ignored);
+                }
+            }
+            packet => {
+                let Some(player) = self.players.get_mut(&connection) else {
+                    return;
+                };
+                let hat = player.show_hat();
+                player.handle_packet(packet, &self.world, &self.settings);
+                if let Some(center) = player.take_moved_chunk() {
+                    self.world
+                        .chunks
+                        .move_player(connection, center, self.tick_count);
+                }
+                if player.show_hat() != hat {
+                    chat::broadcast_hat(&mut self.players, connection);
+                }
+            }
         }
     }
 
@@ -373,8 +397,8 @@ impl ServerState {
         }
     }
 
-    /// Puts a player whose data resolved into the game: join sequence, tab list, chunk
-    /// tickets and the rolling save timer.
+    /// Puts a player whose data resolved into the game: join sequence, join message and tab
+    /// list (Paper's order, D12), chunk tickets and the rolling save timer.
     fn place_player(
         &mut self,
         request: JoinRequest,
@@ -388,29 +412,26 @@ impl ServerState {
         let connection = request.connection;
 
         let mut player = Player::new(request, entity_id, spawn, now);
-        let existing: Vec<&Player> = self.players.values().collect();
-        player.send_join_sequence(&self.settings, &self.world, &existing);
+        player.send_join_sequence(&self.settings, &self.world);
+        let (pos, address, ticket_chunk) = (player.pos(), player.address(), player.ticket_chunk());
+        self.players.insert(connection, player);
 
-        // Everyone, including the new player, learns about the new player.
-        let info = player.info_packet();
-        player.send_bytes(&info);
-        for other in self.players.values_mut() {
-            other.send_bytes(&info);
+        // Join message to everyone (the newcomer included), the newcomer's tab list entry to
+        // everyone, then the others' entries to the newcomer. Entity tracking pairs the
+        // newcomer with its viewers afterwards (Paper `ChunkSource.addEntity`).
+        chat::announce_join(&mut self.players, connection);
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.flush();
         }
-        player.flush();
 
         info!(
-            "{name}[/{connection}] logged in with entity id {entity_id} at ({:.1}, {:.1}, {:.1})",
-            player.pos().x,
-            player.pos().y,
-            player.pos().z
+            "{}",
+            chat::spawn_log_line(&name, address, entity_id, self.world.name(), pos)
         );
-        info!("{name} joined the game");
         self.world
             .chunks
-            .add_player(connection, player.ticket_chunk(), self.tick_count);
+            .add_player(connection, ticket_chunk, self.tick_count);
         self.player_saves.joined(connection, self.tick_count);
-        self.players.insert(connection, player);
         if let Ok(mut players) = self.shared.players.lock() {
             players.push((name, id));
         }
@@ -432,6 +453,7 @@ impl ServerState {
         let Some(player) = self.players.remove(&connection) else {
             return;
         };
+        info!("{} lost connection: {reason}", player.name());
         save_player(
             self.storage.as_ref(),
             self.world.level_state.world_uuid(),
@@ -439,16 +461,20 @@ impl ServerState {
         );
         self.player_saves.left(connection);
         self.world.chunks.remove_player(connection, self.tick_count);
-        info!("{} lost connection: {reason}", player.name());
-        info!("{} left the game", player.name());
-        let removal = player.info_remove_packet();
-        for other in self.players.values_mut() {
-            other.send_bytes(&removal);
-        }
+        // Paper's quit order (D13): entities and waypoints first, then the tab list, then the
+        // left message.
+        self.tracking_on_quit(&player);
+        chat::announce_quit(&mut self.players, &player);
         if let Ok(mut players) = self.shared.players.lock() {
             players.retain(|(_, id)| *id != player.uuid());
         }
     }
+
+    /// Tracking quit hook (M4 W1-A): sends `remove_entities` for the leaver to its viewers
+    /// and untracks its waypoint, before `player_info_remove` (Paper `PlayerList.remove`).
+    /// The leaver is already out of `players`.
+    #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)] // filled by W1-A
+    fn tracking_on_quit(&mut self, _leaver: &Player) {}
 
     /// The game time from the level state (stored game time plus the ticks of this session).
     fn game_time(&self) -> i64 {
@@ -494,6 +520,11 @@ impl ServerState {
         // 6. Chunk batches.
         for player in self.players.values_mut() {
             player.send_chunks(&self.world.chunks);
+        }
+
+        // 6b. Tab list latencies every 601 ticks (vanilla `PlayerList.tick`, D14).
+        if self.latency_timer.tick() {
+            chat::broadcast_latency(&mut self.players);
         }
 
         // 7. Rolling player saves (R66).
@@ -626,6 +657,13 @@ impl ServerState {
             self.tick_times.average_mspt()
         );
     }
+}
+
+/// The server clock in milliseconds since the Unix epoch (chat timestamps).
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Submits a player's save unless their data is read-only (R61, R64).

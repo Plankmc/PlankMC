@@ -135,6 +135,7 @@ fn request_join(state: &mut ServerState, connection: ConnectionId, name: &str) -
             connection,
             profile: GameProfile::offline(name),
             client_info: None,
+            address: None,
             sink: Box::new(recorder.clone()),
         }),
         Instant::now(),
@@ -802,3 +803,5 @@ fn shutdown_saves_players_then_chunks_then_the_level_then_stops_storage() {
     assert!(storage.player(uuid_of("Alex")).is_some());
     assert!(storage.level().is_some());
 }
+
+mod chat;

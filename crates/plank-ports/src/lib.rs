@@ -40,6 +40,7 @@ pub use world_data::{
     ClockSnapshot, FlatLayerSpec, FlatSettings, LevelSave, SpawnPoint, StoredGenerator, WorldInfo,
 };
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -115,6 +116,8 @@ pub struct JoinRequest {
     pub profile: GameProfile,
     /// Client settings, if the client sent them during configuration.
     pub client_info: Option<ClientInformation>,
+    /// The client's socket address, for the spawn log line; `None` for in-memory clients.
+    pub address: Option<SocketAddr>,
     /// Where the game sends this player's packets.
     pub sink: Box<dyn ClientSink>,
 }
@@ -124,6 +127,7 @@ impl std::fmt::Debug for JoinRequest {
         f.debug_struct("JoinRequest")
             .field("connection", &self.connection)
             .field("profile", &self.profile.name)
+            .field("address", &self.address)
             .finish_non_exhaustive()
     }
 }

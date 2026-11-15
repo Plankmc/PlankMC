@@ -160,7 +160,7 @@ pub(crate) async fn handle(
             }
             let profile = login_phase(&mut conn, &shared, peer).await?;
             let client_info = configuration_phase(&mut conn, &shared).await?;
-            play_phase(id, conn, &shared, profile, client_info).await
+            play_phase(id, conn, &shared, profile, client_info, peer).await
         }
     }
 }
@@ -361,6 +361,7 @@ async fn play_phase(
     shared: &Shared,
     profile: GameProfile,
     client_info: Option<ClientInformation>,
+    peer: SocketAddr,
 ) -> Result<()> {
     let Conn {
         mut reader,
@@ -376,6 +377,7 @@ async fn play_phase(
         connection: id,
         profile,
         client_info,
+        address: Some(peer),
         sink: Box::new(QueueSink(tx)),
     });
     let writer_task = tokio::spawn(write_loop(writer, encoder, rx));
