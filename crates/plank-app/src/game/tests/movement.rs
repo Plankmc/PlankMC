@@ -320,7 +320,7 @@ fn moves_wait_for_player_loaded_or_60_ticks() {
 }
 
 #[test]
-fn a_pending_teleport_applies_rotation_only_and_is_resent_by_a_late_move() {
+fn a_pending_teleport_applies_rotation_only_and_is_never_resent() {
     let mut p = Joined::new(ServerSettings::default());
     p.move_tick(p.offset(11.0, 0.0, 0.0));
     assert_eq!(p.positions().len(), 2);
@@ -337,26 +337,17 @@ fn a_pending_teleport_applies_rotation_only_and_is_resent_by_a_late_move() {
     p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
     assert_eq!(p.pos(), p.spawn);
 
-    // Ticks alone never re-send it.
+    // Neither ticks nor late moves re-send it (Paper disables vanilla's 20-tick re-send).
     for _ in 0..25 {
         p.tick();
     }
+    p.move_tick(p.offset(1.0, 0.0, 0.0));
     assert_eq!(p.positions().len(), 2);
-    // A move more than 20 ticks after the send does, with a new id and the current rotation.
-    p.move_tick(p.offset(1.0, 0.0, 0.0));
-    let positions = p.positions();
-    assert_eq!(positions.len(), 3);
-    assert_correction(&positions[2], 3, p.spawn, -170.0, 30.0);
-    // A move soon after the re-send does not re-send again.
-    for _ in 0..5 {
-        p.tick();
-    }
-    p.move_tick(p.offset(1.0, 0.0, 0.0));
-    assert_eq!(p.positions().len(), 3);
-    // The old id is stale now and ignored; the new one is accepted.
-    p.confirm(2, p.spawn);
-    assert!(p.online());
+    assert_eq!(p.pos(), p.spawn);
+    // A wrong id is ignored; the pending one is accepted and moves work again.
     p.confirm(3, p.spawn);
+    assert!(p.online());
+    p.confirm(2, p.spawn);
     p.tick();
     p.move_tick(p.offset(1.0, 0.0, 0.0));
     assert_eq!(p.pos(), p.offset(1.0, 0.0, 0.0));

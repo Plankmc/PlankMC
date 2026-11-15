@@ -15,6 +15,7 @@
 //! * [`fixtures`]: paths of the golden fixtures in `tests/fixtures/26.3/` and copy-to-tempdir
 //!   helpers (tests never open fixtures in place).
 //! * [`compare`]: chunk, login and position comparison of captures.
+//! * [`movement_cases`]: movement validation cases run against Plank and Paper alike.
 
 #![forbid(unsafe_code)]
 // Test tooling reports progress and diffs on stdout.
@@ -24,6 +25,7 @@ pub mod client;
 pub mod compare;
 pub mod fixtures;
 pub mod harness;
+pub mod movement_cases;
 pub mod paper;
 pub mod session;
 pub mod trace;

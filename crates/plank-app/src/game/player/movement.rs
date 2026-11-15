@@ -34,9 +34,6 @@ const FLYING: &str = "multiplayer.disconnect.flying";
 /// Ticks the client has to send `player_loaded` before it counts as loaded anyway
 /// (`restartClientLoadTimerAfterRespawn`).
 const CLIENT_LOAD_TIMEOUT_TICKS: i32 = 60;
-/// A pending teleport is re-sent when a move arrives more than this many ticks after the
-/// last send (`updateAwaitingTeleport`).
-const TELEPORT_RESEND_TICKS: i32 = 20;
 /// `getMaximumFlyingTicks` for the player's default gravity 0.08: `ceil(80 * max(0.08 /
 /// 0.08, 1))`.
 const MAX_FLYING_TICKS: i32 = 80;
@@ -309,16 +306,14 @@ impl Player {
         self.movement.last_good = self.pos;
     }
 
-    /// `updateAwaitingTeleport`: whether a teleport is pending. A pending teleport is sent
-    /// again (with a new id) when a move arrives more than 20 ticks after the last send.
+    /// `updateAwaitingTeleport`: whether a teleport is pending. Vanilla sends a pending
+    /// teleport again (with a new id) when a move arrives more than 20 ticks after the last
+    /// send; Paper disables that re-send (patch 0026: it breaks clients with more than one
+    /// second of round-trip time), so a pending teleport waits for its confirmation.
     fn update_awaiting_teleport(&mut self) -> bool {
-        let Some(awaiting) = self.movement.awaiting else {
+        if self.movement.awaiting.is_none() {
             self.movement.awaiting_time = self.movement.tick_count;
             return false;
-        };
-        if self.movement.tick_count - self.movement.awaiting_time > TELEPORT_RESEND_TICKS {
-            self.movement.awaiting_time = self.movement.tick_count;
-            self.teleport_to(awaiting, self.yaw, self.pitch);
         }
         self.movement.allowed_player_ticks = ALLOWED_TICKS_RESET;
         true
