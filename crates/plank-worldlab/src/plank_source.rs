@@ -1,0 +1,485 @@
+//! Plank's side: in-process generation with Plank's generator logic, and loading any
+//! [`PlankSource`].
+//!
+//! In-process generation uses exactly what the server uses: `plank-worldgen`'s
+//! [`FlatGenerator`] (classic preset unless `generator_settings` gives layers), the overworld
+//! dimension type, light from `Chunk::fill_simple_light` (called by the generator) and the
+//! heightmaps of `Chunk::heightmap` (what Plank sends). Light layers map like Plank's packet
+//! encoder: `None` → `Null`, all zero → `Empty`, otherwise `Data`.
+//!
+//! `level_type = normal` fails with "unsupported until M12 (noise worldgen)".
+//!
+//! Of the vanilla `generator-settings` JSON only `layers` (`block` = a block id, placed in its
+//! default state; `height`) and `biome` (default `minecraft:plains`) are used: Plank's flat
+//! generator places no features, lakes or structures.
+//!
+//! **Switching to Plank's own worlds (milestone M3).** Once Plank writes Anvil worlds and
+//! pregenerates, [`PlankSource::InProcess`] is meant to start Plank, let it pregenerate the
+//! square and read its world like [`PlankSource::AnvilWorld`]; only [`load`] (and
+//! [`plank_gen`], which would copy that world instead of writing a dump) change.
+//!
+//! **Owner: WP-B.**
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail, ensure};
+use plank_data::dimension::{DimensionType, dimension_type};
+use plank_data::{blocks, registry};
+use plank_ports::ChunkGenerator;
+use plank_types::ChunkPos;
+use plank_world::{Chunk, HeightmapKind, LightLayer, Palette, Section};
+use plank_worldgen::{FlatGenerator, FlatLayer};
+use serde_json::Value;
+
+use crate::anvil::full_identifier;
+use crate::disk::{self, FULL};
+use crate::dump;
+use crate::model::{
+    COLUMNS, ChunkCoord, ChunkLight, HeightmapType, LightState, NormalizedChunk, NormalizedSection,
+    NormalizedWorld, Paletted, SECTION_BIOMES, SourceInfo, SourceKind, canonical_state_name,
+};
+use crate::settings::{LevelType, OVERWORLD, PlankSource, WorldSpec};
+
+/// Label of Plank's side in reports.
+pub const LABEL: &str = "plank";
+/// The synced biome registry (network ids of biomes).
+const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
+/// Biome of a flat world without `biome` in its settings.
+const DEFAULT_FLAT_BIOME: &str = "minecraft:plains";
+
+/// `worldlab plank-gen`: generates the square in-process and writes a dump to `out`.
+pub fn plank_gen(spec: &WorldSpec, out: &Path) -> Result<NormalizedWorld> {
+    let world = generate_in_process(spec)?;
+    dump::write(&world, Some(spec), out)
+        .with_context(|| format!("writing the dump to {}", out.display()))?;
+    Ok(world)
+}
+
+/// Generates the square of `spec` in-process.
+pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
+    if spec.level_type == LevelType::Normal {
+        bail!("level type normal is unsupported until M12 (noise worldgen)");
+    }
+    let generator = flat_generator(spec.generator_settings.as_deref())?;
+    let dimension = dimension_type(OVERWORLD).context("no overworld dimension type")?;
+    let positions = spec.chunks();
+    let chunks = generate_all(&generator, dimension, &positions)?;
+    let mut details = BTreeMap::new();
+    details.insert(
+        "generator".to_owned(),
+        match &spec.generator_settings {
+            None => "flat (classic preset)".to_owned(),
+            Some(json) => format!("flat ({json})"),
+        },
+    );
+    details.insert("seed".to_owned(), spec.seed.to_string());
+    details.insert("level_type".to_owned(), "flat".to_owned());
+    details.insert("chunks".to_owned(), chunks.len().to_string());
+    let mut world = NormalizedWorld::new(
+        SourceInfo {
+            kind: SourceKind::PlankInProcess,
+            label: LABEL.to_owned(),
+            details,
+        },
+        OVERWORLD,
+        dimension.min_section_y(),
+        dimension.section_count(),
+    );
+    world.chunks = chunks.into_iter().map(|c| (c.pos, c)).collect();
+    Ok(world)
+}
+
+/// Generates and normalizes `positions` on all cores (generation is pure and per chunk).
+fn generate_all(
+    generator: &FlatGenerator,
+    dimension: &'static DimensionType,
+    positions: &[ChunkCoord],
+) -> Result<Vec<NormalizedChunk>> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .clamp(1, positions.len().max(1));
+    let per_worker = positions.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = positions
+            .chunks(per_worker)
+            .map(|group| {
+                scope.spawn(move || {
+                    group
+                        .iter()
+                        .map(|pos| {
+                            let chunk = generator.generate(ChunkPos::new(pos.x, pos.z), dimension);
+                            normalize_plank_chunk(&chunk)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut out = Vec::with_capacity(positions.len());
+        for handle in handles {
+            match handle.join() {
+                Ok(chunks) => out.extend(chunks),
+                Err(_) => bail!("a generator thread panicked"),
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// The flat generator for vanilla `generator-settings` JSON
+/// (`{"layers":[{"block":"minecraft:bedrock","height":1},...],"biome":"minecraft:plains"}`);
+/// `None` → [`FlatGenerator::classic`].
+pub fn flat_generator(settings: Option<&str>) -> Result<FlatGenerator> {
+    let Some(json) = settings else {
+        return Ok(FlatGenerator::classic());
+    };
+    let value: Value = serde_json::from_str(json).context("generator-settings is not JSON")?;
+    let object = value
+        .as_object()
+        .context("generator-settings must be a JSON object")?;
+    let layers = object
+        .get("layers")
+        .and_then(Value::as_array)
+        .context("generator-settings needs a `layers` array")?;
+    let mut parsed = Vec::with_capacity(layers.len());
+    for (i, layer) in layers.iter().enumerate() {
+        let block = layer
+            .get("block")
+            .and_then(Value::as_str)
+            .with_context(|| format!("layers[{i}] needs a `block` string"))?;
+        let height = layer
+            .get("height")
+            .and_then(Value::as_u64)
+            .with_context(|| format!("layers[{i}] needs a non-negative `height`"))?;
+        let name = full_identifier(block);
+        let state = blocks::default_state(&name)
+            .with_context(|| format!("layers[{i}]: unknown block `{name}`"))?;
+        parsed.push(FlatLayer {
+            state,
+            height: u32::try_from(height)
+                .with_context(|| format!("layers[{i}]: height {height} too large"))?,
+        });
+    }
+    let biome_name = match object.get("biome") {
+        None => DEFAULT_FLAT_BIOME.to_owned(),
+        Some(Value::String(name)) => full_identifier(name),
+        Some(other) => bail!("`biome` must be a string, got {other}"),
+    };
+    let biome = registry::synced_registry(BIOME_REGISTRY)
+        .and_then(|r| r.id_of(&biome_name))
+        .with_context(|| format!("unknown biome `{biome_name}`"))?;
+    Ok(FlatGenerator::new(parsed, biome))
+}
+
+/// Normalizes a chunk of Plank's domain model.
+pub fn normalize_plank_chunk(chunk: &Chunk) -> NormalizedChunk {
+    let min_section_y = chunk.min_section_y();
+    let sections = chunk
+        .sections()
+        .iter()
+        .zip(min_section_y..)
+        .map(|(section, y)| NormalizedSection {
+            y,
+            blocks: section_blocks(section),
+            biomes: section_biomes(section),
+            non_air: Some(section.non_air_count()),
+            fluids: Some(section.fluid_count()),
+        })
+        .collect();
+    let heightmaps = HeightmapType::CLIENT
+        .into_iter()
+        .map(|kind| {
+            let storage = chunk.heightmap(heightmap_kind(kind));
+            let values = (0..COLUMNS)
+                .map(|i| {
+                    let offset = i32::try_from(storage.get(i)).unwrap_or(i32::MAX);
+                    chunk.min_y().saturating_add(offset)
+                })
+                .collect();
+            (kind, values)
+        })
+        .collect();
+    NormalizedChunk {
+        pos: ChunkCoord::new(chunk.pos().x, chunk.pos().z),
+        status: FULL.to_owned(),
+        min_section_y,
+        sections,
+        heightmaps,
+        light: Some(ChunkLight {
+            sky: chunk
+                .sky_light()
+                .iter()
+                .map(|l| light_state(l.as_ref()))
+                .collect(),
+            block: chunk
+                .block_light()
+                .iter()
+                .map(|l| light_state(l.as_ref()))
+                .collect(),
+        }),
+        block_entities: Vec::new(),
+    }
+}
+
+/// Plank's heightmap kind for a client heightmap type.
+const fn heightmap_kind(kind: HeightmapType) -> HeightmapKind {
+    match kind {
+        HeightmapType::WorldSurface => HeightmapKind::WorldSurface,
+        HeightmapType::MotionBlocking => HeightmapKind::MotionBlocking,
+        HeightmapType::MotionBlockingNoLeaves => HeightmapKind::MotionBlockingNoLeaves,
+    }
+}
+
+/// Like Plank's packet encoder (`chunk_packet.rs::light_part`).
+fn light_state(layer: Option<&LightLayer>) -> LightState {
+    match layer {
+        None => LightState::Null,
+        Some(layer) if layer.is_zero() => LightState::Empty,
+        Some(layer) => LightState::Data(layer.bytes().into_owned()),
+    }
+}
+
+fn block_name(state: u16) -> String {
+    canonical_state_name(state).unwrap_or_else(|| format!("?{state}"))
+}
+
+/// Block states in index order `y << 8 | z << 4 | x` via `Section::block`.
+fn section_blocks(section: &Section) -> Paletted {
+    if let Palette::Single(state) = section.blocks().palette() {
+        return Paletted::single(block_name(u16::try_from(*state).unwrap_or(u16::MAX)));
+    }
+    let mut states: Vec<u16> = Vec::new();
+    let mut indices = Vec::with_capacity(crate::model::SECTION_BLOCKS);
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                let state = section.block(x, y, z);
+                let slot = states.iter().position(|&s| s == state).unwrap_or_else(|| {
+                    states.push(state);
+                    states.len() - 1
+                });
+                indices.push(u32::try_from(slot).unwrap_or(u32::MAX));
+            }
+        }
+    }
+    let names: Vec<String> = states.into_iter().map(block_name).collect();
+    Paletted::from_palette_indices(&names, &indices)
+        .unwrap_or_else(|| Paletted::single("?invalid palette"))
+}
+
+/// Biomes (network ids of the synced registry) as identifiers, index `y << 4 | z << 2 | x`.
+fn section_biomes(section: &Section) -> Paletted {
+    let registry = registry::synced_registry(BIOME_REGISTRY);
+    let name = |id: u32| {
+        registry
+            .and_then(|r| r.entry(id))
+            .map_or_else(|| format!("?{id}"), str::to_owned)
+    };
+    if let Palette::Single(id) = section.biomes().palette() {
+        return Paletted::single(name(*id));
+    }
+    Paletted::from_values((0..SECTION_BIOMES).map(|i| name(section.biomes().get(i))))
+}
+
+/// Decides what a `--plank DIR` argument is: a dump ([`crate::dump::is_dump`]) or an Anvil
+/// world (has `level.dat`, `dimensions/` or `region/`).
+pub fn detect(dir: &Path) -> Result<PlankSource> {
+    if dump::is_dump(dir) {
+        return Ok(PlankSource::Dump(dir.to_path_buf()));
+    }
+    if dir.join("level.dat").is_file()
+        || dir.join("dimensions").is_dir()
+        || dir.join("region").is_dir()
+    {
+        return Ok(PlankSource::AnvilWorld(dir.to_path_buf()));
+    }
+    bail!(
+        "{} is neither a world lab dump ({}) nor an Anvil world (level.dat, dimensions/ or region/)",
+        dir.display(),
+        dump::MANIFEST
+    )
+}
+
+/// Loads Plank's side, returning the square it covers when known (dump manifest or
+/// in-process spec).
+pub fn load(source: &PlankSource, dimension: &str) -> Result<(NormalizedWorld, Option<WorldSpec>)> {
+    match source {
+        PlankSource::InProcess(spec) => {
+            ensure!(
+                dimension == OVERWORLD,
+                "in-process generation only produces the overworld, not {dimension}"
+            );
+            Ok((generate_in_process(spec)?, Some(spec.clone())))
+        }
+        PlankSource::Dump(dir) => {
+            let (world, spec) = dump::read(dir)?;
+            ensure!(
+                world.dimension == dimension,
+                "the dump in {} holds {}, not {dimension}",
+                dir.display(),
+                world.dimension
+            );
+            Ok((world, spec))
+        }
+        PlankSource::AnvilWorld(dir) => {
+            let mut world = disk::read_world(dir, dimension, None, LABEL)?;
+            world.source.kind = SourceKind::PlankAnvil;
+            Ok((world, None))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_data::dimension::dimension_type;
+
+    use super::*;
+
+    fn spec(radius: u32, settings: Option<&str>) -> WorldSpec {
+        WorldSpec {
+            level_type: LevelType::Flat,
+            seed: 1_234_567_890,
+            generator_settings: settings.map(str::to_owned),
+            structures: false,
+            center: ChunkCoord::new(3, -2),
+            radius,
+        }
+    }
+
+    #[test]
+    fn classic_flat_chunk_is_normalized() {
+        let world = generate_in_process(&spec(1, None)).unwrap();
+        assert_eq!(world.chunks.len(), 9);
+        assert_eq!(world.source.kind, SourceKind::PlankInProcess);
+        assert_eq!((world.min_section_y, world.section_count), (-4, 24));
+        let chunk = &world.chunks[&ChunkCoord::new(2, -3)];
+        assert_eq!(chunk.pos, ChunkCoord::new(2, -3));
+        assert_eq!(chunk.status, FULL);
+        assert_eq!(chunk.sections.len(), 24);
+        let bottom = &chunk.sections[0];
+        assert_eq!(bottom.y, -4);
+        assert_eq!(bottom.blocks.get(0), "minecraft:bedrock");
+        assert_eq!(bottom.blocks.get(1 << 8), "minecraft:dirt");
+        assert_eq!(
+            bottom.blocks.get(3 << 8),
+            "minecraft:grass_block[snowy=false]"
+        );
+        assert_eq!(bottom.blocks.get(4 << 8), "minecraft:air");
+        assert_eq!(bottom.biomes, Paletted::single("minecraft:plains"));
+        assert_eq!((bottom.non_air, bottom.fluids), (Some(1024), Some(0)));
+        assert_eq!(chunk.sections[1].blocks, Paletted::single("minecraft:air"));
+        assert_eq!(chunk.heightmaps.len(), 3);
+        assert!(chunk.heightmaps.values().all(|h| *h == vec![-60; COLUMNS]));
+        let light = chunk.light.as_ref().unwrap();
+        assert_eq!(light.sky.len(), 26);
+        assert_eq!(light.sky[0], LightState::Empty);
+        assert!(matches!(&light.sky[1], LightState::Data(b) if b[511] == 0 && b[512] == 0xFF));
+        assert_eq!(light.sky[2], LightState::Data(vec![0xFF; 2048]));
+        assert_eq!(light.sky[3], LightState::Null);
+        assert_eq!(
+            light.block[..3],
+            [LightState::Empty, LightState::Empty, LightState::Empty]
+        );
+        assert_eq!(light.block[3], LightState::Null);
+        assert!(chunk.block_entities.is_empty());
+    }
+
+    #[test]
+    fn generator_settings_layers_and_biome() {
+        let json = r#"{"layers":[{"block":"minecraft:bedrock","height":1},
+            {"block":"stone","height":20},{"block":"minecraft:water","height":2}],
+            "biome":"minecraft:desert","features":false}"#;
+        let world = generate_in_process(&spec(0, Some(json))).unwrap();
+        let chunk = &world.chunks[&ChunkCoord::new(3, -2)];
+        assert_eq!(chunk.sections[0].blocks.get(0), "minecraft:bedrock");
+        assert_eq!(chunk.sections[0].blocks.get(1 << 8), "minecraft:stone");
+        // Layers 21 and 22 (y -43, -42) are water, in section -3.
+        assert_eq!(
+            chunk.sections[1].blocks.get(5 << 8),
+            "minecraft:water[level=0]"
+        );
+        assert_eq!(chunk.sections[1].fluids, Some(512));
+        assert_eq!(
+            chunk.sections[0].biomes,
+            Paletted::single("minecraft:desert")
+        );
+        assert!(
+            chunk.heightmaps[&HeightmapType::WorldSurface]
+                .iter()
+                .all(|&y| y == -41)
+        );
+        assert!(world.source.details["generator"].contains("desert"));
+    }
+
+    #[test]
+    fn generator_settings_errors() {
+        assert!(flat_generator(Some("not json")).is_err());
+        assert!(flat_generator(Some("[]")).is_err());
+        assert!(flat_generator(Some(r#"{"biome":"minecraft:plains"}"#)).is_err());
+        assert!(
+            flat_generator(Some(
+                r#"{"layers":[{"block":"minecraft:nope","height":1}]}"#
+            ))
+            .is_err()
+        );
+        assert!(flat_generator(Some(r#"{"layers":[{"block":"minecraft:stone"}]}"#)).is_err());
+        assert!(flat_generator(Some(r#"{"layers":[],"biome":"minecraft:nowhere"}"#)).is_err());
+        // An empty layer list is a valid (void) world.
+        let void = flat_generator(Some(r#"{"layers":[]}"#)).unwrap();
+        let overworld = dimension_type(OVERWORLD).unwrap();
+        let chunk = normalize_plank_chunk(&void.generate(ChunkPos::new(0, 0), overworld));
+        assert!(
+            chunk
+                .sections
+                .iter()
+                .all(|s| s.blocks == Paletted::single("minecraft:air"))
+        );
+        assert_eq!(flat_generator(None).unwrap(), FlatGenerator::classic());
+    }
+
+    #[test]
+    fn normal_worlds_are_unsupported() {
+        let mut normal = spec(0, None);
+        normal.level_type = LevelType::Normal;
+        let error = generate_in_process(&normal).unwrap_err();
+        assert!(
+            error.to_string().contains("unsupported until M12"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn detect_and_load() {
+        let dir =
+            std::env::temp_dir().join(format!("plank-worldlab-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(detect(&dir).is_err());
+
+        let dump_dir = dir.join("dump");
+        let generated = plank_gen(&spec(1, None), &dump_dir).unwrap();
+        assert_eq!(
+            detect(&dump_dir).unwrap(),
+            PlankSource::Dump(dump_dir.clone())
+        );
+        let (loaded, loaded_spec) = load(&PlankSource::Dump(dump_dir.clone()), OVERWORLD).unwrap();
+        assert_eq!(loaded.chunks, generated.chunks);
+        assert_eq!(loaded_spec, Some(spec(1, None)));
+        assert!(load(&PlankSource::Dump(dump_dir), "minecraft:the_nether").is_err());
+
+        let world_dir = dir.join("world");
+        std::fs::create_dir_all(world_dir.join("dimensions")).unwrap();
+        assert_eq!(
+            detect(&world_dir).unwrap(),
+            PlankSource::AnvilWorld(world_dir.clone())
+        );
+        // No region directory yet.
+        assert!(load(&PlankSource::AnvilWorld(world_dir), OVERWORLD).is_err());
+
+        let (world, square) = load(&PlankSource::InProcess(spec(0, None)), OVERWORLD).unwrap();
+        assert_eq!(world.chunks.len(), 1);
+        assert_eq!(square, Some(spec(0, None)));
+        assert!(load(&PlankSource::InProcess(spec(0, None)), "minecraft:the_end").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

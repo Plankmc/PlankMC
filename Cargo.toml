@@ -25,6 +25,7 @@ plank-net = { path = "crates/plank-net" }
 plank-config = { path = "crates/plank-config" }
 plank-worldgen = { path = "crates/plank-worldgen" }
 plank-server = { path = "crates/plank-server" }
+plank-testkit = { path = "crates/plank-testkit" }
 
 # --- runtime -----------------------------------------------------------------
 tokio = { version = "1.54", default-features = false }

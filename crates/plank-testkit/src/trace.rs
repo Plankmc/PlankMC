@@ -86,23 +86,38 @@ pub struct DecodedSection {
     pub biomes: Vec<u32>,
     /// Bits per entry of the block container as sent.
     pub block_bits: u8,
+    /// Bits per entry of the biome container as sent.
+    pub biome_bits: u8,
+    /// Entries of the block container's indirect palette as sent (0 for a single value or
+    /// the direct palette).
+    pub block_palette: usize,
+    /// Entries of the biome container's indirect palette as sent (0 for a single value or
+    /// the direct palette).
+    pub biome_palette: usize,
 }
 
 /// Decodes the concatenated section data of a chunk packet.
+///
+/// Values are unpacked with the bit width as sent; callers that need the client's view check
+/// [`DecodedSection::block_bits`] / [`DecodedSection::biome_bits`] against the widths the
+/// vanilla client accepts unchanged.
 pub fn decode_sections(mut data: &[u8], count: usize) -> Result<Vec<DecodedSection>> {
     use plank_protocol::Decode;
     let mut sections = Vec::with_capacity(count);
     for _ in 0..count {
         let non_air = i16::decode(&mut data)?;
         let fluids = i16::decode(&mut data)?;
-        let (block_bits, blocks) = decode_container(&mut data, 4096, true)?;
-        let (_, biomes) = decode_container(&mut data, 64, false)?;
+        let blocks = decode_container(&mut data, 4096, true)?;
+        let biomes = decode_container(&mut data, 64, false)?;
         sections.push(DecodedSection {
             non_air,
             fluids,
-            blocks,
-            biomes,
-            block_bits,
+            blocks: blocks.values,
+            biomes: biomes.values,
+            block_bits: blocks.bits,
+            biome_bits: biomes.bits,
+            block_palette: blocks.palette,
+            biome_palette: biomes.palette,
         });
     }
     anyhow::ensure!(
@@ -113,14 +128,25 @@ pub fn decode_sections(mut data: &[u8], count: usize) -> Result<Vec<DecodedSecti
     Ok(sections)
 }
 
-fn decode_container(data: &mut &[u8], size: usize, blocks: bool) -> Result<(u8, Vec<u32>)> {
+/// One decoded paletted container.
+struct Container {
+    bits: u8,
+    palette: usize,
+    values: Vec<u32>,
+}
+
+fn decode_container(data: &mut &[u8], size: usize, blocks: bool) -> Result<Container> {
     use plank_protocol::Decode;
     use plank_protocol::types::VarInt;
     let bits = u8::decode(data)?;
     let indirect_max = if blocks { 8 } else { 3 };
     let palette: Option<Vec<u32>> = if bits == 0 {
         let value = u32::try_from(VarInt::decode(data)?.0)?;
-        return Ok((0, vec![value; size]));
+        return Ok(Container {
+            bits: 0,
+            palette: 0,
+            values: vec![value; size],
+        });
     } else if bits <= indirect_max {
         let len = usize::try_from(VarInt::decode(data)?.0)?;
         let mut palette = Vec::with_capacity(len);
@@ -150,7 +176,11 @@ fn decode_container(data: &mut &[u8], size: usize, blocks: bool) -> Result<(u8, 
             None => value,
         });
     }
-    Ok((bits, values))
+    Ok(Container {
+        bits,
+        palette: palette.as_ref().map_or(0, Vec::len),
+        values,
+    })
 }
 
 /// Checks that `expected` (e.g. Paper's registry entry NBT, produced by vanilla's network

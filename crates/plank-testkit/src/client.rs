@@ -117,7 +117,7 @@ impl TestClient {
         })
     }
 
-    async fn send<P: Packet + Encode>(&mut self, packet: &P) -> Result<()> {
+    pub(crate) async fn send<P: Packet + Encode>(&mut self, packet: &P) -> Result<()> {
         let mut frame = Vec::new();
         self.encoder.encode(&encode_packet(packet)?, &mut frame)?;
         self.stream.write_all(&frame).await?;
@@ -125,7 +125,7 @@ impl TestClient {
     }
 
     /// Reads the next packet as `(id, body)`.
-    async fn read(&mut self) -> Result<(i32, Vec<u8>)> {
+    pub(crate) async fn read(&mut self) -> Result<(i32, Vec<u8>)> {
         loop {
             if let Some(packet) = self.decoder.next_packet()? {
                 let (id, body) = split_packet_id(&packet)?;
@@ -211,7 +211,7 @@ impl TestClient {
         Ok(trace.chunks)
     }
 
-    async fn login_and_configure(
+    pub(crate) async fn login_and_configure(
         addr: SocketAddr,
         name: &str,
         trace: &mut JoinTrace,
