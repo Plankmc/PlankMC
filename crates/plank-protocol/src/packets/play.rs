@@ -61,7 +61,7 @@ pub struct SpawnInfo {
     pub previous_game_mode: OptionalGameMode,
     /// Debug world.
     pub is_debug: bool,
-    /// Superflat world (changes the sky rendering).
+    /// Superflat world (the client draws the sky line at y=0).
     pub is_flat: bool,
     /// Where the player last died.
     pub last_death_location: Option<GlobalPos>,

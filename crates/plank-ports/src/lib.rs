@@ -168,7 +168,7 @@ pub trait ChunkGenerator: Send + Sync {
     /// Generates the chunk at `pos`, including its initial light.
     fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk;
 
-    /// Whether the client should render the world as superflat (sky line at y=0).
+    /// Whether the client should render the world as superflat (sky line drawn at y=0).
     fn is_flat(&self) -> bool {
         false
     }
