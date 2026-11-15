@@ -8,7 +8,7 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 | **M1** | Protocol core + handshake/status/ping, matching Paper | Certain | ✅ Done (differential test green) |
 | **M2** | Join a flat world: offline login, configuration (known packs), play join, chunks, keep-alive | High | ✅ Done in tests; manual check with a real client pending |
 | **M3** | Worlds: Anvil load/save, chunk tickets, view-distance streaming, level.dat/playerdata | High | ✅ Done: Paper 26.3 worlds load and save (overworld), 473-chunk view, unload and autosave, player data, pregeneration of new worlds |
-| M4 | Multiplayer basics: entity tracking, movement checks (Paper thresholds), system chat, tab list | High | Next |
+| **M4** | Multiplayer basics: entity tracking, movement checks (Paper thresholds), system chat, tab list | High | ✅ Done: players see each other (tracking, movement relay, pose, arm swings, locator bar), join/quit messages, tab list with latency, offline chat, Paper's arithmetic movement checks; two-player differential tests green |
 | M5 | Online mode and proxies: encryption, session auth, skins, Velocity/Bungee; signed chat | High (signed chat: Medium) | |
 | M6 | Commands: Brigadier port, argument parsers, core vanilla commands, `/tick`, ops/whitelist/bans | High | |
 | ★ **v0.1 "Lobby"** | Production-usable for hubs and minigames on pre-built worlds | — | |
@@ -27,7 +27,7 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 M13 can move earlier (for example right after v0.1) because game state is already owned by the
 loop and addressed by ids.
 
-## Known gaps after M3
+## Known gaps after M4
 
 Details and the Paper behaviour for each item are in [`known-differences.md`](known-differences.md).
 
@@ -50,4 +50,5 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
   kept loaded (no commands yet).
 - Pregeneration runs only when Plank creates a world, and an interrupted run does not resume.
 - Join sequence is a subset of Paper's (no recipes, inventory, commands, advancements yet).
-- Movement is not validated yet (M4).
+- Movement checks that need collision ("moved wrongly", clipping into blocks) and entity
+  pushing wait for the physics milestone; chat is unsigned (offline mode) and has no spam throttle.

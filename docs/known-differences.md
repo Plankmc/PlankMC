@@ -11,10 +11,20 @@ Each one is either intentional or scheduled; nothing here is unknown.
 | Heightmap order in chunk packets | Hash-map order (observed `1, 5, 4`) | `1, 4, 5` | Equivalent; tests compare order-insensitively |
 | Chunk sending | Moonrise loader: no `chunk_batch_start/finished`, rate-limited by config; 473 chunks at view distance 10 | The same 473 chunks (vanilla `ChunkTrackingView`, two-chunk buffer), sent with vanilla's `PlayerChunkSender` batches paced by client feedback, without Moonrise's rate limiter. A chunk is sent once it and its 8 neighbours are loaded | Intentional (vanilla pacing); a limiter can be added later |
 | Chunk loading | Moonrise loader and generation pipeline | Loads a square of view distance + 2 around each player (625 chunks at 10) nearest first, at most 105 loads in flight per player and 512 overall; the client's view distance has no effect | Equivalent area; scheduling differs |
-| Join sequence | Also sends recipes, entity event (op level), recipe book, server data, inventory contents, join message, chunk cache radius, simulation distance, a second level-info burst, post effects, commands, entity data, advancements, health, experience, attributes | Login, difficulty, abilities, held slot, position, level info, game event 13, ticking state/step, chunk center, tab list | Filled in as features land (M4–M7) |
+| Join sequence | Also sends recipes, entity event (op level), recipe book, server data, inventory contents, chunk cache radius, simulation distance, a second level-info burst, post effects, commands, entity data, advancements, health, experience, attributes | Login, difficulty, abilities, held slot, position, level info, game event 13, ticking state/step, chunk center, tab list | Filled in as features land (M4–M7) |
 | `login.levels` | All enabled dimensions (overworld, nether, end) | Overworld only (the same as Paper with the nether and the end disabled). A player saved in another dimension joins the overworld at the same coordinates | Until more dimensions exist |
 | Online mode | Supported | Refused with a message | M5 |
-| Movement validation | Vanilla + Paper checks (moved too quickly, one position packet per tick) | Not validated | M4 |
+| Movement validation | Vanilla + Paper checks, including collision ("moved wrongly", clipping into blocks) | Paper's arithmetic checks: invalid values, one position per client tick, the `player_loaded` gate, moved too quickly (Paper formula and allowance), the flying kick, teleport confirmation. No collision checks yet | Physics milestone (M10) |
+| Flying kick: first floating move | A first move up off the ground is not counted (the player still counts as standing on its support) | Counted: the floating box is checked against blocks only | Physics milestone (M10) |
+| Flying kick: partial blocks and poses | Real collision shapes and the current pose's box | Every non-air block is a full cube; the standing box for every pose; blocks in unloaded chunks count as solid | Physics milestone (M10) |
+| Velocity in the speed check | Expected movement from the player's velocity | Velocity is always zero (no knockback, no elytra yet) | M10 |
+| Entity pushing | Overlapping players push each other (motion packets, odd-tick tracker updates) | No pushing | M10 |
+| Game rules | `player_movement_check`, `elytra_movement_check`, `locator_bar`, `spawn_*` read from the world | Hard-coded to their defaults | M6 (commands) |
+| Spigot/Paper settings | `spigot.yml`, `paper-*.yml` (tracking range, movement thresholds, chat spam) | Defaults compiled into `ServerSettings`; only `allow-flight` is read (`server.properties`) | Until a Plank config file needs them |
+| Chat | Signed chat with chat sessions; spam throttling; commands | Offline-mode unsigned `player_chat` only; `chat_session_update` and `chat_ack` are ignored; no spam throttle | M5 (signed chat), M6 (spam, commands) |
+| Join message after a rename | `multiplayer.player.joined.renamed` with the previous name | Always `multiplayer.player.joined` | M5 (user cache) |
+| Kick log line | Logs the kick reason | Kicks are logged as `lost connection: Disconnected` | Later |
+| Shutdown | Players get quit messages and tab list removals while the server stops | Players are disconnected without quit broadcasts | Later |
 | `plank-pregen-radius` | No such key (Paper pregenerates nothing; plugins such as Chunky do) | Plank-only `server.properties` key, read but never written: the pregeneration radius for a newly created world (default 32, 0 disables). A value that is not a number from 0 to 1 875 000 (`MAX_PREGEN_RADIUS`, the world's edge in chunks) is a configuration error and the server refuses to start | Intentional (D18) |
 
 ## World data
@@ -63,7 +73,7 @@ are in [ADR 0009](adr/0009-persistence-safety.md).
 |---|---|---|---|
 | More than 750 block entities in a chunk | Each further block entity with an update packet is sent as a separate `block_entity_data` packet after the chunk | All block entities are sent inside the chunk packet (the 750 overflow rule is not ported) | M7 |
 | Block entity validation | Drops block entities whose block does not have one, and unknown ids | No validation; unknown block entity ids are kept (not sent) | M7 |
-| Entities | Loaded, simulated and sent | `entities/` and `poi/` are never written; stored mobs and items are not sent to clients | M4/M10 ([ADR 0010](adr/0010-entities-and-poi.md)) |
+| Entities | Loaded, simulated and sent | Players are tracked and sent (M4); `entities/` and `poi/` are never written and stored mobs and items are not sent to clients | M10/M11 ([ADR 0010](adr/0010-entities-and-poi.md)) |
 | NBT key order on disk | Hash-map order (fastutil) | A fixed order (vanilla's insertion order); block entities in (y, z, x) order | Equivalent; tests compare compounds as maps |
 
 ## World lab

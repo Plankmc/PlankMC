@@ -41,6 +41,21 @@ Paper throttles reconnections (4 s per IP, `bukkit.yml`), so the harness retries
 joins. The test client waits one tick before confirming the first teleport, as a real client
 does: answering before the server's first tick trips vanilla's movement checks.
 
+## Multiplayer (M4)
+
+| Suite | File | What it checks |
+|---|---|---|
+| Golden packets | `crates/plank-protocol/tests/packet_golden.rs` | 24 packet bodies cut from a live two-player Paper capture (`tests/fixtures/26.3/m4/`) decode and re-encode byte for byte |
+| Unit | `plank-app` `game::tracking`, `game::tests::{chat, movement}` | Pairing bundles, visibility, movement deltas, waypoints, join/quit order, chat, every movement rule |
+| End to end (no Docker) | `multiplayer_e2e.rs`, `chat_e2e.rs`, `movement_e2e.rs` | Two clients on an in-process Plank |
+| Differential (Docker) | `differential_multiplayer.rs` | The same two-player script on a throwaway Paper and on Plank: join/quit sequences and console lines, movement relay, chat, movement checks (cases shared in `plank_testkit::movement_cases`) |
+
+Rules for multiplayer differential tests: never `freeze()` Paper when movement matters (a frozen
+tick rate disables the speed check); disable mob spawning (`spawn_mobs`, `spawn_monsters`) and
+kill leftover entities before joining; set `respawn_radius 0` so both servers spawn players at
+the same block; keep players apart (Paper pushes overlapping players, Plank does not yet); send
+`client_tick_end` after every position packet and space moves more than a tick apart.
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary

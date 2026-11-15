@@ -28,6 +28,11 @@ observed behaviour and reading, never copied.
 | `server.network.ServerConfigurationPacketListenerImpl`, `config.SynchronizeRegistriesTask`, `core.RegistrySynchronization`, `tags.TagNetworkSerialization` | `plank-net::connection::configuration_phase`, `plank-app::configuration` | |
 | `server.network.ServerCommonPacketListenerImpl.keepConnectionAlive` | `plank-app::game::player::keep_alive`, `plank-net` (configuration) | |
 | `server.players.PlayerList.placeNewPlayer`, `sendLevelInfo` (subset) | `plank-app::game::player::send_join_sequence` | |
+| `server.players.PlayerList.placeNewPlayer` / `remove` (Paper order), `tick` latency | `plank-app::game::chat` (`announce_join`, `announce_quit`, `broadcast_latency`) | Paper's join/quit order and messages |
+| `ServerGamePacketListenerImpl.handleChat`, `OutgoingChatMessage`, `PlayerChatMessage` (unsigned) | `plank-app::game::chat::handle_chat` | Offline-mode chat only (M5: signing) |
+| `ChunkMap.TrackedEntity`, Moonrise entity tracker, `ServerEntity` (pairing, `sendChanges`) | `plank-app::game::tracking` | Players only; Paper patch 0031 |
+| `ServerWaypointManager`, `WaypointTransmitter` | `plank-app::game::tracking` (waypoints) | Locator bar for players |
+| `ServerGamePacketListenerImpl.handleMovePlayer`, `handleAcceptTeleportPacket`, flying kick | `plank-app::game::player::movement` | Arithmetic checks with Paper's speed formula; no collision yet |
 | `server.network.PlayerChunkSender`, `server.level.ChunkTrackingView` | `plank-app::game::chunk_view` | Vanilla pacing, not Moonrise's; two-chunk buffer (473 chunks at view distance 10) |
 | `server.MinecraftServer` tick loop | `plank-app::game::GameLoop` | 20 TPS, "Can't keep up!" |
 | `server.dedicated.DedicatedServerProperties` (subset) | `plank-config` | Same keys and defaults |
