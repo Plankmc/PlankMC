@@ -1,0 +1,464 @@
+//! Sections, containers and palettes in chunk NBT (R13-R15 on load, R21-R23 on save).
+
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
+use plank_data::blocks::{self, Block};
+use plank_data::registry::{Registry, synced_registry};
+use plank_nbt::{Compound, Tag};
+use plank_types::ChunkPos;
+use plank_world::{Chunk, ChunkLight, ContainerKind, PalettedContainer, Section};
+use tracing::error;
+
+use super::CodecContext;
+use super::light::{BLOCK_LIGHT, BLOCK_STATE, LightReader, SKY_LIGHT, SKY_STATE};
+use super::parse_identifier;
+use crate::error::EncodeError;
+
+/// The root key of the section list.
+pub(super) const SECTIONS: &str = "sections";
+/// A section's Y (Byte).
+const Y: &str = "Y";
+/// A section's block state container.
+const BLOCK_STATES: &str = "block_states";
+/// A section's biome container.
+const BIOMES: &str = "biomes";
+/// A container's palette list.
+const PALETTE: &str = "palette";
+/// A container's packed indices.
+const DATA: &str = "data";
+
+/// Section keys the codec owns (R18). Every other key of a section is carried under its `Y`.
+const OWNED_SECTION_KEYS: [&str; 7] = [
+    Y,
+    BLOCK_STATES,
+    BIOMES,
+    BLOCK_LIGHT,
+    SKY_LIGHT,
+    BLOCK_STATE,
+    SKY_STATE,
+];
+
+/// The biome registry, whose network ids are the biome container values.
+fn biomes() -> Option<&'static Registry> {
+    synced_registry("minecraft:worldgen/biome")
+}
+
+/// The id of `minecraft:plains`: the biome of missing containers and unknown names.
+fn plains() -> u32 {
+    biomes()
+        .and_then(|registry| registry.id_of("minecraft:plains"))
+        .unwrap_or(0)
+}
+
+/// The position of `y` in a range of `len` sections starting at section `low`.
+fn index_in(y: i32, low: i32, len: usize) -> Option<usize> {
+    usize::try_from(y.checked_sub(low)?)
+        .ok()
+        .filter(|&index| index < len)
+}
+
+/// What the section list of a FULL chunk holds.
+pub(super) struct DecodedSections {
+    /// One section per section of the dimension, bottom first; missing ones are air and plains.
+    pub(super) sections: Vec<Section>,
+    /// The stored light when the chunk is trusted (or why it cannot be), `None` otherwise.
+    pub(super) light: Option<Result<ChunkLight, String>>,
+    /// Section keys the codec does not own, by section `Y`.
+    pub(super) carried: BTreeMap<i32, Compound>,
+}
+
+/// Reads the `sections` list of a FULL chunk (R13-R15, V `SerializableChunkData.java:155-191`).
+///
+/// `Y` is read leniently (default 0); elements that are not compounds are skipped. Containers
+/// are read for sections inside the dimension, light (only when `trusted`) for one more
+/// section below and above (a section beyond them that states light makes the light
+/// untrusted, as in Paper), and a later duplicate of a section replaces its containers. An
+/// unreadable container fails the whole chunk, as in vanilla (`ChunkReadException`).
+pub(super) fn read(
+    tag: Option<Tag>,
+    pos: ChunkPos,
+    ctx: &CodecContext<'_>,
+    trusted: bool,
+) -> Result<DecodedSections, String> {
+    let dimension = ctx.dimension;
+    let count = dimension.section_count();
+    let min = dimension.min_section_y();
+    let plains = plains();
+    let mut sections = vec![Section::filled(0, plains); count];
+    let mut light = trusted.then(|| LightReader::new(count + 2, dimension.has_skylight));
+    let mut carried: BTreeMap<i32, Compound> = BTreeMap::new();
+    let items = match tag {
+        Some(Tag::List(items)) => items,
+        _ => Vec::new(),
+    };
+    for item in items {
+        let Tag::Compound(mut section) = item else {
+            continue;
+        };
+        let y = i32::from(section.byte(Y).unwrap_or(0));
+        if let Some(index) = index_in(y, min, count) {
+            sections[index] = read_containers(&section, pos, y, plains, ctx)?;
+        }
+        if let Some(reader) = light.as_mut() {
+            match index_in(y, min.saturating_sub(1), count + 2) {
+                Some(index) => reader.read_section(index, y, &section),
+                None => reader.read_out_of_range(y, &section),
+            }
+        }
+        section.retain(|key, _| !OWNED_SECTION_KEYS.contains(&key));
+        if section.is_empty() {
+            continue;
+        }
+        match carried.entry(y) {
+            Entry::Vacant(slot) => {
+                slot.insert(section);
+            }
+            Entry::Occupied(mut slot) => {
+                // A duplicate section: its carried keys join (and override) the earlier ones.
+                let keys = slot.get_mut();
+                section.retain(|key, value| {
+                    keys.insert(key, std::mem::replace(value, Tag::Byte(0)));
+                    false
+                });
+            }
+        }
+    }
+    Ok(DecodedSections {
+        sections,
+        light: light.map(LightReader::finish),
+        carried,
+    })
+}
+
+/// The containers of one in-range section. A missing (or non-compound) container is all air
+/// or all plains, as vanilla's `PalettedContainerFactory` defaults.
+fn read_containers(
+    section: &Compound,
+    pos: ChunkPos,
+    y: i32,
+    plains: u32,
+    ctx: &CodecContext<'_>,
+) -> Result<Section, String> {
+    let blocks = match section.compound(BLOCK_STATES) {
+        Some(container) => read_container(container, ContainerKind::BlockStates, pos, y, ctx)?,
+        None => PalettedContainer::filled(ContainerKind::BlockStates, 0),
+    };
+    let biomes = match section.compound(BIOMES) {
+        Some(container) => read_container(container, ContainerKind::Biomes, pos, y, ctx)?,
+        None => PalettedContainer::filled(ContainerKind::Biomes, plains),
+    };
+    Ok(Section::from_containers(blocks, biomes))
+}
+
+/// One container (R14, V `PalettedContainer.java:49-63`).
+///
+/// The palette must be a non-empty list. Entries that cannot be resolved become air (blocks)
+/// or plains (biomes) and are logged together, as vanilla's partial results are
+/// (`Recoverable errors when loading section ...`). `data` is read only as a `LongArray` (a
+/// value of another type counts as absent, like vanilla's lenient optional field); its length
+/// and indices are checked by `PalettedContainer::from_disk`.
+fn read_container(
+    container: &Compound,
+    kind: ContainerKind,
+    pos: ChunkPos,
+    y: i32,
+    ctx: &CodecContext<'_>,
+) -> Result<PalettedContainer, String> {
+    let label = match kind {
+        ContainerKind::BlockStates => BLOCK_STATES,
+        ContainerKind::Biomes => BIOMES,
+    };
+    let entries = container
+        .list(PALETTE)
+        .ok_or_else(|| format!("section {y}: {label} has no palette list"))?;
+    let mut problems = Vec::new();
+    let plains = plains();
+    let palette: Vec<u32> = entries
+        .iter()
+        .map(|entry| {
+            let resolved = match kind {
+                ContainerKind::BlockStates => block_entry(entry).map(u32::from),
+                ContainerKind::Biomes => biome_entry(entry),
+            };
+            resolved.unwrap_or_else(|problem| {
+                problems.push(problem);
+                match kind {
+                    ContainerKind::BlockStates => 0,
+                    ContainerKind::Biomes => plains,
+                }
+            })
+        })
+        .collect();
+    if !problems.is_empty() {
+        error!(
+            file = %ctx.source.display(),
+            "Recoverable errors when loading section [{}, {y}, {}]: {}",
+            pos.x,
+            pos.z,
+            problems.join("; ")
+        );
+    }
+    let data = container
+        .long_array(DATA)
+        .map(|longs| longs.iter().map(|v| v.cast_unsigned()).collect());
+    PalettedContainer::from_disk(kind, palette, data)
+        .map_err(|e| format!("section {y}: {label}: {e}"))
+}
+
+/// A block palette entry (V `BlockState.java:10-12`, `StateHolder.java:152-159`): a String is
+/// the block's default state; `{id, properties?}` starts from the default state and applies
+/// every known property with an allowed String value, ignoring the rest, like vanilla's
+/// lenient properties codec.
+fn block_entry(entry: &Tag) -> Result<u16, String> {
+    match entry {
+        Tag::String(name) => block_named(name).map(|block| block.default_state),
+        Tag::Compound(compound) => {
+            let name = compound
+                .string("id")
+                .ok_or_else(|| "palette entry has no string id".to_owned())?;
+            let block = block_named(name)?;
+            Ok(match compound.compound("properties") {
+                Some(properties) => {
+                    let pairs = properties
+                        .iter()
+                        .filter_map(|(key, value)| value.as_str().map(|value| (key, value)));
+                    block.state_with_lenient(pairs).state
+                }
+                None => block.default_state,
+            })
+        }
+        other => Err(format!(
+            "palette entry of type {:?} is not a block state",
+            other.tag_type()
+        )),
+    }
+}
+
+/// The block named `name` (default namespace `minecraft`).
+fn block_named(name: &str) -> Result<&'static Block, String> {
+    parse_identifier(name)
+        .and_then(|id| blocks::block(&id))
+        .ok_or_else(|| format!("unknown block '{name}'"))
+}
+
+/// A biome palette entry: a biome name, as its synchronized registry id.
+fn biome_entry(entry: &Tag) -> Result<u32, String> {
+    let Tag::String(name) = entry else {
+        return Err(format!(
+            "palette entry of type {:?} is not a biome",
+            entry.tag_type()
+        ));
+    };
+    parse_identifier(name)
+        .and_then(|id| biomes().and_then(|registry| registry.id_of(&id)))
+        .ok_or_else(|| format!("unknown biome '{name}'"))
+}
+
+/// The `sections` list of a chunk (R21, V `SerializableChunkData.java:416-436` with Paper's
+/// light keys).
+///
+/// Sections are visited from the light section below the world upwards (plus, last, any
+/// section `Y` outside that range that still has carried keys, so they are not lost). Each
+/// gets its containers when it is inside the world, then its light keys, then its carried
+/// keys, then `Y` (Byte) last; a section with nothing but `Y` is not written.
+pub(super) fn write(chunk: &Chunk, has_skylight: bool) -> Result<Tag, EncodeError> {
+    let pos = chunk.pos();
+    let min = chunk.min_section_y();
+    let count = chunk.sections().len();
+    let light = chunk.light();
+    let carried = chunk.carried();
+    let low = min.saturating_sub(1);
+    let light_len = i32::try_from(light.len()).unwrap_or(i32::MAX);
+    let high = low.saturating_add(light_len);
+    let mut ys: Vec<i32> = (low..high).collect();
+    ys.extend(
+        carried
+            .sections()
+            .map(|(y, _)| y)
+            .filter(|y| !(low..high).contains(y)),
+    );
+    ys.sort_unstable();
+
+    let mut list = Vec::with_capacity(ys.len());
+    for y in ys {
+        let mut section = Compound::new();
+        if let Some(index) = index_in(y, min, count) {
+            let stored = &chunk.sections()[index];
+            section.insert(BLOCK_STATES, write_container(stored.blocks(), pos, y)?);
+            section.insert(BIOMES, write_container(stored.biomes(), pos, y)?);
+        }
+        if let Some(index) = index_in(y, low, light.len()) {
+            super::light::write_section(&mut section, light, index, has_skylight);
+        }
+        if let Some(keys) = carried.section(y) {
+            for (key, value) in keys.iter() {
+                if !OWNED_SECTION_KEYS.contains(&key) {
+                    section.insert(key, value.clone());
+                }
+            }
+        }
+        if section.is_empty() {
+            continue;
+        }
+        let y_byte = i8::try_from(y).map_err(|_| {
+            EncodeError::Invalid(format!("chunk {pos}: section Y {y} does not fit in a byte"))
+        })?;
+        section.insert(Y, y_byte);
+        list.push(Tag::Compound(section));
+    }
+    Ok(Tag::List(list))
+}
+
+/// One container in its disk form (R22: `PalettedContainer::to_disk` alone decides the
+/// palette order and packing), with names for ids (R23): block states as a bare String when
+/// they are the block's default state, otherwise `{id, properties}` with every property as a
+/// String; biomes as Strings. `data` is omitted for a single-entry palette.
+fn write_container(
+    container: &PalettedContainer,
+    pos: ChunkPos,
+    y: i32,
+) -> Result<Compound, EncodeError> {
+    let disk = container.to_disk();
+    let palette = disk
+        .palette
+        .iter()
+        .map(|&id| match container.kind() {
+            ContainerKind::BlockStates => block_tag(id),
+            ContainerKind::Biomes => biome_tag(id),
+        })
+        .collect::<Option<Vec<Tag>>>()
+        .ok_or_else(|| {
+            EncodeError::Invalid(format!(
+                "chunk {pos}: section {y} holds an id the static data does not know"
+            ))
+        })?;
+    let mut out = Compound::new().with(PALETTE, Tag::List(palette));
+    if let Some(data) = disk.data {
+        out.insert(
+            DATA,
+            Tag::LongArray(data.into_iter().map(u64::cast_signed).collect()),
+        );
+    }
+    Ok(out)
+}
+
+/// A block state id as a palette entry (R23); `None` for an id without a block.
+fn block_tag(id: u32) -> Option<Tag> {
+    let state = u16::try_from(id).ok()?;
+    let block = blocks::block_of_state(state)?;
+    if state == block.default_state {
+        return Some(Tag::String(block.name.to_owned()));
+    }
+    let mut properties = Compound::new();
+    for (name, value) in block.property_values(state)? {
+        properties.insert(name, value);
+    }
+    Some(Tag::Compound(
+        Compound::new()
+            .with("id", block.name)
+            .with("properties", properties),
+    ))
+}
+
+/// A biome id as a palette entry; `None` for an id outside the registry.
+fn biome_tag(id: u32) -> Option<Tag> {
+    biomes()?.entry(id).map(|name| Tag::String(name.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(name: &str, properties: &[(&str, &str)]) -> u16 {
+        blocks::block(name).unwrap().state_with(properties).unwrap()
+    }
+
+    #[test]
+    fn block_entries_follow_the_string_or_compound_form() {
+        let stone = state("minecraft:stone", &[]);
+        assert_eq!(
+            block_entry(&Tag::String("minecraft:stone".into())),
+            Ok(stone)
+        );
+        assert_eq!(block_entry(&Tag::String("stone".into())), Ok(stone));
+        let compound = |c: Compound| Tag::Compound(c);
+        assert_eq!(
+            block_entry(&compound(Compound::new().with("id", "minecraft:stone"))),
+            Ok(stone)
+        );
+        let props = Compound::new()
+            .with("age", "25")
+            .with("unknown", "x")
+            .with("bogus", 3i32);
+        let vines = compound(
+            Compound::new()
+                .with("id", "minecraft:weeping_vines")
+                .with("properties", props),
+        );
+        assert_eq!(
+            block_entry(&vines),
+            Ok(state("minecraft:weeping_vines", &[("age", "25")]))
+        );
+        // An invalid value keeps the default.
+        let bad_value = compound(
+            Compound::new()
+                .with("id", "minecraft:weeping_vines")
+                .with("properties", Compound::new().with("age", "99")),
+        );
+        assert_eq!(
+            block_entry(&bad_value),
+            Ok(blocks::default_state("minecraft:weeping_vines").unwrap())
+        );
+        assert!(block_entry(&Tag::String("minecraft:nope".into())).is_err());
+        assert!(block_entry(&Tag::String("Minecraft:Stone".into())).is_err());
+        assert!(block_entry(&compound(Compound::new())).is_err());
+        assert!(block_entry(&compound(Compound::new().with("id", 1i32))).is_err());
+        assert!(block_entry(&Tag::Int(1)).is_err());
+    }
+
+    #[test]
+    fn block_tags_are_strings_for_default_states_only() {
+        let stone = u32::from(state("minecraft:stone", &[]));
+        assert_eq!(
+            block_tag(stone),
+            Some(Tag::String("minecraft:stone".into()))
+        );
+        let chest = state(
+            "minecraft:chest",
+            &[("type", "left"), ("waterlogged", "true")],
+        );
+        let Some(Tag::Compound(entry)) = block_tag(u32::from(chest)) else {
+            panic!("expected a compound entry");
+        };
+        assert_eq!(entry.string("id"), Some("minecraft:chest"));
+        let properties = entry.compound("properties").unwrap();
+        let keys: Vec<&str> = properties.iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, ["facing", "type", "waterlogged"]);
+        assert_eq!(properties.string("type"), Some("left"));
+        assert_eq!(block_entry(&Tag::Compound(entry)), Ok(chest));
+        assert_eq!(block_tag(u32::from(u16::MAX)), None);
+        assert_eq!(block_tag(1 << 20), None);
+    }
+
+    #[test]
+    fn biome_entries_use_registry_names() {
+        let plains_id = plains();
+        assert_eq!(plains_id, 41);
+        assert_eq!(biome_entry(&Tag::String("minecraft:plains".into())), Ok(41));
+        assert_eq!(biome_entry(&Tag::String("plains".into())), Ok(41));
+        assert!(biome_entry(&Tag::String("minecraft:moon".into())).is_err());
+        assert!(biome_entry(&Tag::Int(41)).is_err());
+        assert_eq!(biome_tag(41), Some(Tag::String("minecraft:plains".into())));
+        assert_eq!(biome_tag(100_000), None);
+    }
+
+    #[test]
+    fn index_ranges() {
+        assert_eq!(index_in(-4, -4, 24), Some(0));
+        assert_eq!(index_in(19, -4, 24), Some(23));
+        assert_eq!(index_in(20, -4, 24), None);
+        assert_eq!(index_in(-5, -4, 24), None);
+        assert_eq!(index_in(i32::MIN, 1, 24), None);
+    }
+}

@@ -1,0 +1,753 @@
+//! Saved-data files (`{DataVersion, data}` documents) and the values Plank reads from them
+//! (R52, R53, R54).
+//!
+//! A saved-data file is in one of four states ([`SavedDoc`]): absent, accepted, refused by the
+//! `DataVersion` gate, or unreadable (corrupt or unavailable). Only an absent file may be
+//! created and only an accepted one rewritten; refused and unreadable files are left exactly
+//! as they are for the whole session (D9), whatever vanilla would do (it replaces a file it
+//! cannot parse with defaults on its next save).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use plank_nbt::{Compound, Tag};
+use plank_ports::{ClockSnapshot, LevelId, SpawnPoint};
+use plank_types::{BlockPos, Difficulty, Identifier};
+use tracing::warn;
+use uuid::Uuid;
+
+use crate::error::OpenError;
+use crate::gate::{self, DATA_VERSION, DataKind, Gate};
+use crate::layout::{DataScope, WorldPaths};
+use crate::nbt_file;
+
+/// The seed and dimension generators.
+pub(super) const WORLD_GEN_SETTINGS: &str = "minecraft:world_gen_settings";
+/// The world clocks (day time).
+pub(super) const WORLD_CLOCKS: &str = "minecraft:world_clocks";
+/// The game rules.
+pub(super) const GAME_RULES: &str = "minecraft:game_rules";
+/// The weather.
+pub(super) const WEATHER: &str = "minecraft:weather";
+/// Scheduled function events (preserved, only copied by the import).
+pub(super) const SCHEDULED_EVENTS: &str = "minecraft:scheduled_events";
+/// The wandering trader's spawn timer (preserved, only copied by the import).
+pub(super) const WANDERING_TRADER: &str = "minecraft:wandering_trader";
+/// Paper's world UUID.
+pub(super) const METADATA: &str = "paper:metadata";
+/// Paper's per-level spawn, game time, game type and difficulty.
+pub(super) const LEVEL_OVERRIDES: &str = "paper:level_overrides";
+
+/// The game rule that makes clocks advance.
+const ADVANCE_TIME: &str = "minecraft:advance_time";
+
+/// What reading one saved-data file found.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum SavedDoc {
+    /// The file does not exist.
+    Absent,
+    /// The whole document (`{DataVersion, data}`), gated and with a `data` compound.
+    Accepted(Compound),
+    /// The gate refused its `DataVersion` (`None` when absent).
+    Refused(Option<i32>),
+    /// It cannot be read: not NBT, damaged gzip, an I/O error other than "not found", or no
+    /// `data` compound. The text says why.
+    Unreadable(String),
+}
+
+impl SavedDoc {
+    /// Reads and gates the saved data `id` at `path` (gzip or raw NBT, R7).
+    pub(super) fn read(path: &Path, id: &'static str) -> Self {
+        match nbt_file::read_nbt_any(path) {
+            Ok(None) => Self::Absent,
+            Ok(Some(root)) => {
+                match gate::gate(DataKind::SavedData(id), gate::data_version(&root)) {
+                    Gate::Refuse { found } => Self::Refused(found),
+                    Gate::Accept if root.compound("data").is_none() => {
+                        Self::Unreadable("it has no data compound".to_owned())
+                    }
+                    Gate::Accept => Self::Accepted(root),
+                }
+            }
+            Err(error) => Self::Unreadable(error.to_string()),
+        }
+    }
+
+    /// The `data` compound of an accepted document.
+    pub(super) fn data(&self) -> Option<&Compound> {
+        match self {
+            Self::Accepted(root) => root.compound("data"),
+            _ => None,
+        }
+    }
+
+    /// Warns about a refused or unreadable file, which is ignored and never rewritten this
+    /// session (the §6 message for refused saved data).
+    pub(super) fn warn_if_ignored(&self, path: &Path) {
+        match self {
+            Self::Refused(found) => warn!(
+                "{} has DataVersion {}; it is ignored this session and never rewritten",
+                path.display(),
+                version_text(*found)
+            ),
+            Self::Unreadable(why) => warn!(
+                "Cannot read {}: {why}; it is ignored this session and never rewritten",
+                path.display()
+            ),
+            Self::Absent | Self::Accepted(_) => {}
+        }
+    }
+}
+
+/// A `DataVersion` for messages: the number, or `none` when absent.
+pub(super) fn version_text(found: Option<i32>) -> String {
+    found.map_or_else(|| "none".to_owned(), |v| v.to_string())
+}
+
+/// The file of the saved data `id` in `scope`.
+///
+/// Plank's ids are valid constants, so the layout always has a path for them; the error only
+/// keeps this total.
+pub(super) fn data_file(
+    paths: &WorldPaths,
+    scope: DataScope,
+    id: &str,
+) -> Result<PathBuf, OpenError> {
+    paths
+        .saved_data(scope, id)
+        .ok_or_else(|| OpenError::UnreadableSavedData {
+            path: paths.root().join("data"),
+            reason: format!("'{id}' is not a valid saved data id"),
+        })
+}
+
+/// The overworld's copy of the saved data `id` (Paper's layout).
+pub(super) fn overworld_file(paths: &WorldPaths, id: &str) -> Result<PathBuf, OpenError> {
+    data_file(paths, DataScope::Dimension(LevelId::OVERWORLD), id)
+}
+
+/// The root copy of the saved data `id` (vanilla's layout).
+pub(super) fn root_file(paths: &WorldPaths, id: &str) -> Result<PathBuf, OpenError> {
+    data_file(paths, DataScope::Root, id)
+}
+
+/// Whether the overworld has Paper's data (`paper/metadata`, `paper/level_overrides` and
+/// `minecraft/world_gen_settings` as regular files), Paper's `hasCurrentPaperData`. Paper then
+/// never looks at the root copies again, and neither does Plank.
+pub(super) fn has_paper_data(paths: &WorldPaths) -> Result<bool, OpenError> {
+    for id in [METADATA, LEVEL_OVERRIDES, WORLD_GEN_SETTINGS] {
+        if !is_regular_file(&overworld_file(paths, id)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `path` is a regular file (following links, like Java's `Files.isRegularFile`).
+pub(super) fn is_regular_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+/// Wraps a saved-data payload as Plank writes it: `{DataVersion: 5023, data}`.
+pub(super) fn wrap(data: Compound) -> Compound {
+    Compound::new()
+        .with("DataVersion", DATA_VERSION)
+        .with("data", data)
+}
+
+// --- world clocks ---------------------------------------------------------------------------
+
+/// The `minecraft:world_clock` registry ids, in registry order (`overworld`, `the_end`).
+pub(super) fn clock_ids() -> Vec<&'static str> {
+    plank_data::registry::synced_registry("minecraft:world_clock").map_or_else(Vec::new, |r| {
+        (0..r.len())
+            .filter_map(|i| u32::try_from(i).ok().and_then(|i| r.entry(i)))
+            .collect()
+    })
+}
+
+/// Every registry clock, in registry order, read from a `world_clocks` `data` compound (R53).
+/// A clock that is missing or does not decode as vanilla's `ClockState` starts from the
+/// defaults, as vanilla's clock manager does.
+pub(super) fn read_clocks(data: Option<&Compound>) -> Vec<ClockSnapshot> {
+    clock_ids()
+        .into_iter()
+        .map(|id| {
+            data.and_then(|d| d.compound(id))
+                .and_then(|state| parse_clock(id, state))
+                .unwrap_or_else(|| ClockSnapshot::new(id))
+        })
+        .collect()
+}
+
+/// One vanilla `ClockState`: `total_ticks` is required; `partial_tick` (default 0), `rate`
+/// (default 1, must be positive) and `paused` (default false) are optional but must decode
+/// when present.
+fn parse_clock(id: &str, state: &Compound) -> Option<ClockSnapshot> {
+    let total_ticks = state.long("total_ticks")?;
+    let partial_tick = state.get("partial_tick").map_or(Some(0.0), Tag::to_float)?;
+    let rate = state.get("rate").map_or(Some(1.0), Tag::to_float)?;
+    // `ExtraCodecs.POSITIVE_FLOAT`: (0, Float.MAX_VALUE].
+    if rate.is_nan() || rate <= 0.0 || rate.is_infinite() {
+        return None;
+    }
+    let paused = state.get("paused").map_or(Some(false), Tag::to_bool)?;
+    Some(ClockSnapshot {
+        id: id.to_owned(),
+        total_ticks,
+        partial_tick,
+        rate,
+        paused,
+    })
+}
+
+/// Writes clocks into a `world_clocks` `data` compound (R54): `total_ticks` always, the
+/// optional fields only when they differ from vanilla's defaults (DFU `optionalFieldOf`, which
+/// compares like Java's `Float.equals`, so `-0.0` and NaN are written). Unknown clocks and
+/// unknown keys inside a clock are kept.
+pub(super) fn write_clocks(data: &mut Compound, clocks: &[ClockSnapshot]) {
+    for clock in clocks {
+        let state = data.compound_entry(&clock.id);
+        state.insert("total_ticks", clock.total_ticks);
+        set_or_remove(
+            state,
+            "partial_tick",
+            clock.partial_tick.to_bits() != 0.0f32.to_bits(),
+            clock.partial_tick,
+        );
+        set_or_remove(
+            state,
+            "rate",
+            clock.rate.to_bits() != 1.0f32.to_bits(),
+            clock.rate,
+        );
+        set_or_remove(state, "paused", clock.paused, true);
+    }
+}
+
+fn set_or_remove(compound: &mut Compound, key: &str, keep: bool, value: impl Into<Tag>) {
+    if keep {
+        compound.insert(key, value);
+    } else {
+        compound.remove(key);
+    }
+}
+
+/// The `world_clocks` `data` of a new world: every registry clock at zero (R55).
+pub(super) fn new_world_clocks() -> Compound {
+    let mut data = Compound::new();
+    for id in clock_ids() {
+        data.insert(id, Compound::new().with("total_ticks", 0i64));
+    }
+    data
+}
+
+// --- other values ---------------------------------------------------------------------------
+
+/// The `advance_time` game rule from a `game_rules` `data` compound; true when unknown.
+pub(super) fn advance_time(game_rules: Option<&Compound>) -> bool {
+    game_rules
+        .and_then(|rules| rules.boolean(ADVANCE_TIME))
+        .unwrap_or(true)
+}
+
+/// The world UUID of a `paper:metadata` `data` compound (`uuid` as four ints, vanilla
+/// `UUIDUtil.CODEC`).
+pub(super) fn metadata_uuid(metadata: &Compound) -> Option<Uuid> {
+    let ints = int_stream(metadata.get("uuid")?)?;
+    let [a, b, c, d] = <[i32; 4]>::try_from(ints).ok()?;
+    Some(uuid_from_ints([a, b, c, d]))
+}
+
+/// The `paper:metadata` `data` of a world with `uuid`.
+pub(super) fn metadata_for(uuid: Uuid) -> Compound {
+    Compound::new().with("uuid", uuid_to_ints(uuid).to_vec())
+}
+
+/// A UUID from vanilla's four-int form (most significant first).
+pub(super) fn uuid_from_ints(ints: [i32; 4]) -> Uuid {
+    let half = |high: i32, low: i32| {
+        (u64::from(high.cast_unsigned()) << 32) | u64::from(low.cast_unsigned())
+    };
+    Uuid::from_u64_pair(half(ints[0], ints[1]), half(ints[2], ints[3]))
+}
+
+/// A UUID in vanilla's four-int form.
+#[allow(clippy::cast_possible_truncation)] // splitting 64-bit halves into their 32-bit words
+pub(super) fn uuid_to_ints(uuid: Uuid) -> [i32; 4] {
+    let (most, least) = uuid.as_u64_pair();
+    [
+        (most >> 32) as u32,
+        most as u32,
+        (least >> 32) as u32,
+        least as u32,
+    ]
+    .map(u32::cast_signed)
+}
+
+/// The values of a `difficulty_settings` compound (vanilla `LevelSettings.DifficultySettings`):
+/// all three fields are required.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DifficultySettings {
+    pub(super) difficulty: Difficulty,
+    pub(super) hardcore: bool,
+    pub(super) locked: bool,
+}
+
+impl DifficultySettings {
+    /// Vanilla's default when the stored settings do not decode: normal, not hardcore, not
+    /// locked.
+    pub(super) const DEFAULT: Self = Self {
+        difficulty: Difficulty::Normal,
+        hardcore: false,
+        locked: false,
+    };
+
+    /// Decodes `difficulty_settings` from `parent`.
+    pub(super) fn read(parent: &Compound) -> Option<Self> {
+        let settings = parent.compound("difficulty_settings")?;
+        Some(Self {
+            difficulty: Difficulty::from_name(settings.string("difficulty")?)?,
+            hardcore: settings.boolean("hardcore")?,
+            locked: settings.boolean("locked")?,
+        })
+    }
+
+    /// The stored form.
+    pub(super) fn to_compound(self) -> Compound {
+        Compound::new()
+            .with("difficulty", self.difficulty.name())
+            .with("hardcore", self.hardcore)
+            .with("locked", self.locked)
+    }
+}
+
+/// Decodes a spawn compound: `pos` (three ints), `yaw` in [-180, 180] and `pitch` in
+/// [-90, 90], plus a valid `dimension` id when `with_dimension` (vanilla
+/// `LevelData.RespawnData.CODEC` in `level.dat`; Paper's `RespawnData.CODEC` in
+/// `level_overrides` has no dimension). Any invalid field invalidates the whole spawn, as the
+/// codecs do. The angles are normalized like Paper's `RespawnData.normalized()`.
+pub(super) fn read_spawn(spawn: &Compound, with_dimension: bool) -> Option<SpawnPoint> {
+    let [x, y, z] = <[i32; 3]>::try_from(int_stream(spawn.get("pos")?)?).ok()?;
+    let yaw = spawn.float("yaw")?;
+    let pitch = spawn.float("pitch")?;
+    if !(-180.0..=180.0).contains(&yaw) || !(-90.0..=90.0).contains(&pitch) {
+        return None;
+    }
+    if with_dimension {
+        Identifier::parse(spawn.string("dimension")?).ok()?;
+    }
+    Some(SpawnPoint {
+        pos: BlockPos::new(x, y, z),
+        yaw: wrap_degrees(yaw),
+        pitch: pitch.clamp(-90.0, 90.0),
+    })
+}
+
+/// The spawn's dimension id as stored in `level.dat` (`None` when the spawn does not decode).
+pub(super) fn spawn_dimension(spawn: &Compound) -> Option<String> {
+    read_spawn(spawn, true)?;
+    Identifier::parse(spawn.string("dimension")?)
+        .ok()
+        .map(|id| id.as_str().to_owned())
+}
+
+/// The spawn compound Paper stores in `level_overrides` (no dimension).
+pub(super) fn spawn_compound(spawn: SpawnPoint) -> Compound {
+    Compound::new()
+        .with("pos", vec![spawn.pos.x, spawn.pos.y, spawn.pos.z])
+        .with("yaw", spawn.yaw)
+        .with("pitch", spawn.pitch)
+}
+
+/// Vanilla's `Mth.wrapDegrees(float)`: the angle in [-180, 180).
+pub(super) fn wrap_degrees(degrees: f32) -> f32 {
+    let mut wrapped = degrees % 360.0;
+    if wrapped >= 180.0 {
+        wrapped -= 360.0;
+    }
+    if wrapped < -180.0 {
+        wrapped += 360.0;
+    }
+    wrapped
+}
+
+/// A numeric collection as ints, like `NbtOps.getIntStream`: an `IntArray`, or a `List`,
+/// `ByteArray` or `LongArray` of numbers converted with Java's `intValue()`.
+#[allow(clippy::cast_possible_truncation)] // Java's `(int) long` keeps the low bits
+fn int_stream(tag: &Tag) -> Option<Vec<i32>> {
+    match tag {
+        Tag::IntArray(values) => Some(values.clone()),
+        Tag::ByteArray(values) => Some(values.iter().map(|&v| i32::from(v)).collect()),
+        Tag::LongArray(values) => Some(values.iter().map(|&v| v as i32).collect()),
+        Tag::List(items) => items.iter().map(Tag::to_int).collect(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_id_has_a_path_in_both_layouts() {
+        let paths = WorldPaths::new("w");
+        for id in [
+            WORLD_GEN_SETTINGS,
+            WORLD_CLOCKS,
+            GAME_RULES,
+            WEATHER,
+            SCHEDULED_EVENTS,
+            WANDERING_TRADER,
+            METADATA,
+            LEVEL_OVERRIDES,
+        ] {
+            assert!(overworld_file(&paths, id).is_ok(), "{id}");
+            assert!(root_file(&paths, id).is_ok(), "{id}");
+        }
+        assert!(data_file(&paths, DataScope::Root, "a:../b").is_err());
+    }
+
+    #[test]
+    fn saved_doc_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.dat");
+        assert_eq!(SavedDoc::read(&path, GAME_RULES), SavedDoc::Absent);
+
+        let doc = wrap(Compound::new().with("a", 1i32));
+        fs::write(&path, nbt_file::encode_gzip_nbt(&doc).unwrap()).unwrap();
+        let read = SavedDoc::read(&path, GAME_RULES);
+        assert_eq!(read, SavedDoc::Accepted(doc.clone()));
+        assert_eq!(read.data(), doc.compound("data"));
+
+        // Raw NBT is accepted too (vanilla's SavedDataStorage).
+        fs::write(&path, plank_nbt::to_file_bytes("", &doc).unwrap()).unwrap();
+        assert_eq!(SavedDoc::read(&path, GAME_RULES), SavedDoc::Accepted(doc));
+
+        let old = Compound::new()
+            .with("DataVersion", 4903i32)
+            .with("data", Compound::new());
+        fs::write(&path, nbt_file::encode_gzip_nbt(&old).unwrap()).unwrap();
+        assert_eq!(
+            SavedDoc::read(&path, GAME_RULES),
+            SavedDoc::Refused(Some(4903))
+        );
+        let unversioned = Compound::new().with("data", Compound::new());
+        fs::write(&path, nbt_file::encode_gzip_nbt(&unversioned).unwrap()).unwrap();
+        assert_eq!(SavedDoc::read(&path, GAME_RULES), SavedDoc::Refused(None));
+
+        let no_data = Compound::new().with("DataVersion", 5023i32);
+        fs::write(&path, nbt_file::encode_gzip_nbt(&no_data).unwrap()).unwrap();
+        assert!(matches!(
+            SavedDoc::read(&path, GAME_RULES),
+            SavedDoc::Unreadable(_)
+        ));
+        fs::write(&path, b"garbage").unwrap();
+        assert!(matches!(
+            SavedDoc::read(&path, GAME_RULES),
+            SavedDoc::Unreadable(_)
+        ));
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(matches!(
+            SavedDoc::read(&path, GAME_RULES),
+            SavedDoc::Unreadable(_)
+        ));
+        assert_eq!(SavedDoc::Unreadable(String::new()).data(), None);
+    }
+
+    #[test]
+    fn version_texts() {
+        assert_eq!(version_text(Some(4903)), "4903");
+        assert_eq!(version_text(None), "none");
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // exact stored values
+    fn clocks_read_with_vanilla_defaults() {
+        assert_eq!(clock_ids(), ["minecraft:overworld", "minecraft:the_end"]);
+        let data = Compound::new()
+            .with(
+                "minecraft:overworld",
+                Compound::new()
+                    .with("total_ticks", 1000i64)
+                    .with("partial_tick", 0.5f32)
+                    .with("rate", 0.3f32)
+                    .with("paused", 1i8),
+            )
+            .with("plank:unknown", Compound::new().with("total_ticks", 5i64));
+        let clocks = read_clocks(Some(&data));
+        assert_eq!(clocks.len(), 2);
+        assert_eq!(
+            clocks[0],
+            ClockSnapshot {
+                id: "minecraft:overworld".to_owned(),
+                total_ticks: 1000,
+                partial_tick: 0.5,
+                rate: 0.3,
+                paused: true,
+            }
+        );
+        // Missing: defaults.
+        assert_eq!(clocks[1], ClockSnapshot::new("minecraft:the_end"));
+        assert_eq!(
+            read_clocks(None),
+            [
+                ClockSnapshot::new("minecraft:overworld"),
+                ClockSnapshot::new("minecraft:the_end")
+            ]
+        );
+
+        // Entries that do not decode start from the defaults.
+        for broken in [
+            Compound::new(),
+            Compound::new().with("total_ticks", "1"),
+            Compound::new()
+                .with("total_ticks", 1i64)
+                .with("rate", 0.0f32),
+            Compound::new()
+                .with("total_ticks", 1i64)
+                .with("rate", -1.0f32),
+            Compound::new()
+                .with("total_ticks", 1i64)
+                .with("rate", f32::NAN),
+            Compound::new()
+                .with("total_ticks", 1i64)
+                .with("partial_tick", "x"),
+            Compound::new()
+                .with("total_ticks", 1i64)
+                .with("paused", "x"),
+        ] {
+            let data = Compound::new().with("minecraft:overworld", broken.clone());
+            assert_eq!(
+                read_clocks(Some(&data))[0],
+                ClockSnapshot::new("minecraft:overworld"),
+                "{broken:?}"
+            );
+        }
+        // Numbers are read leniently.
+        let lenient = Compound::new().with(
+            "minecraft:overworld",
+            Compound::new().with("total_ticks", 7i32).with("rate", 2i32),
+        );
+        let clock = &read_clocks(Some(&lenient))[0];
+        assert_eq!((clock.total_ticks, clock.rate), (7, 2.0));
+    }
+
+    #[test]
+    fn clocks_write_only_non_default_fields() {
+        let mut data = Compound::new()
+            .with(
+                "minecraft:overworld",
+                Compound::new()
+                    .with("total_ticks", 1i64)
+                    .with("partial_tick", 0.5f32)
+                    .with("rate", 2.0f32)
+                    .with("paused", true)
+                    .with("plank:extra", 3i32),
+            )
+            .with("plank:unknown", Compound::new().with("total_ticks", 5i64));
+        let unknown = data.get("plank:unknown").cloned();
+        write_clocks(
+            &mut data,
+            &[
+                ClockSnapshot {
+                    total_ticks: 600,
+                    ..ClockSnapshot::new("minecraft:overworld")
+                },
+                ClockSnapshot {
+                    total_ticks: 9,
+                    partial_tick: -0.0,
+                    rate: 0.25,
+                    paused: true,
+                    id: "minecraft:the_end".to_owned(),
+                },
+            ],
+        );
+        assert_eq!(
+            data.compound("minecraft:overworld"),
+            Some(
+                &Compound::new()
+                    .with("total_ticks", 600i64)
+                    .with("plank:extra", 3i32)
+            )
+        );
+        assert_eq!(
+            data.compound("minecraft:the_end"),
+            Some(
+                &Compound::new()
+                    .with("total_ticks", 9i64)
+                    .with("partial_tick", -0.0f32)
+                    .with("rate", 0.25f32)
+                    .with("paused", true)
+            )
+        );
+        assert_eq!(data.get("plank:unknown").cloned(), unknown);
+
+        let mut nan = Compound::new();
+        write_clocks(
+            &mut nan,
+            &[ClockSnapshot {
+                partial_tick: f32::NAN,
+                rate: f32::NAN,
+                ..ClockSnapshot::new("minecraft:overworld")
+            }],
+        );
+        let state = nan.compound("minecraft:overworld").unwrap();
+        assert!(state.float("partial_tick").unwrap().is_nan());
+        assert!(state.float("rate").unwrap().is_nan());
+        assert!(!state.contains_key("paused"));
+    }
+
+    #[test]
+    fn new_world_clocks_are_at_zero() {
+        assert_eq!(
+            new_world_clocks(),
+            Compound::new()
+                .with(
+                    "minecraft:overworld",
+                    Compound::new().with("total_ticks", 0i64)
+                )
+                .with(
+                    "minecraft:the_end",
+                    Compound::new().with("total_ticks", 0i64)
+                )
+        );
+    }
+
+    #[test]
+    fn advance_time_rule() {
+        assert!(advance_time(None));
+        assert!(advance_time(Some(&Compound::new())));
+        let off = Compound::new().with(ADVANCE_TIME, 0i8);
+        assert!(!advance_time(Some(&off)));
+        let on = Compound::new().with(ADVANCE_TIME, 1i8);
+        assert!(advance_time(Some(&on)));
+    }
+
+    #[test]
+    fn uuids_use_vanillas_int_form() {
+        let uuid = Uuid::parse_str("c56c6bc4-95b6-4870-a54c-0a81c3b0d62d").unwrap();
+        let ints = [-982_750_268, -1_783_216_016, -1_521_743_231, -1_011_821_011];
+        assert_eq!(uuid_to_ints(uuid), ints);
+        assert_eq!(uuid_from_ints(ints), uuid);
+        assert_eq!(metadata_uuid(&metadata_for(uuid)), Some(uuid));
+        let as_list = Compound::new().with(
+            "uuid",
+            Tag::List(ints.iter().map(|&i| Tag::Int(i)).collect()),
+        );
+        assert_eq!(metadata_uuid(&as_list), Some(uuid));
+        assert_eq!(
+            metadata_uuid(&Compound::new().with("uuid", vec![1, 2, 3])),
+            None
+        );
+        assert_eq!(metadata_uuid(&Compound::new().with("uuid", "x")), None);
+        assert_eq!(metadata_uuid(&Compound::new()), None);
+    }
+
+    #[test]
+    fn difficulty_settings_need_all_three_fields() {
+        let full = DifficultySettings {
+            difficulty: Difficulty::Hard,
+            hardcore: true,
+            locked: false,
+        };
+        let parent = Compound::new().with("difficulty_settings", full.to_compound());
+        assert_eq!(DifficultySettings::read(&parent), Some(full));
+        for broken in [
+            Compound::new()
+                .with("difficulty", "hard")
+                .with("hardcore", 1i8),
+            Compound::new()
+                .with("difficulty", "HARD")
+                .with("hardcore", 1i8)
+                .with("locked", 0i8),
+            Compound::new()
+                .with("difficulty", 3i32)
+                .with("hardcore", 1i8)
+                .with("locked", 0i8),
+        ] {
+            let parent = Compound::new().with("difficulty_settings", broken);
+            assert_eq!(DifficultySettings::read(&parent), None);
+        }
+        assert_eq!(DifficultySettings::read(&Compound::new()), None);
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // exact normalized angles
+    fn spawns_decode_like_the_codecs() {
+        let spawn = |pos: Tag, yaw: f32, pitch: f32| {
+            Compound::new()
+                .with("pos", pos)
+                .with("yaw", yaw)
+                .with("pitch", pitch)
+        };
+        let ok = spawn(Tag::IntArray(vec![1, -60, 2]), 90.0, 10.0);
+        assert_eq!(
+            read_spawn(&ok, false),
+            Some(SpawnPoint {
+                pos: BlockPos::new(1, -60, 2),
+                yaw: 90.0,
+                pitch: 10.0
+            })
+        );
+        // level.dat's spawn also needs a dimension.
+        assert_eq!(read_spawn(&ok, true), None);
+        let with_dimension = ok.clone().with("dimension", "minecraft:overworld");
+        assert!(read_spawn(&with_dimension, true).is_some());
+        assert_eq!(
+            spawn_dimension(&with_dimension).as_deref(),
+            Some("minecraft:overworld")
+        );
+        assert_eq!(
+            spawn_dimension(&ok.clone().with("dimension", "the_nether")).as_deref(),
+            Some("minecraft:the_nether")
+        );
+        assert_eq!(
+            spawn_dimension(&ok.clone().with("dimension", "Bad Id")),
+            None
+        );
+
+        // 180 wraps to -180, as Paper normalizes it.
+        let edge = spawn(Tag::IntArray(vec![0, 0, 0]), 180.0, -90.0);
+        assert_eq!(read_spawn(&edge, false).unwrap().yaw, -180.0);
+
+        let list_pos = spawn(
+            Tag::List(vec![Tag::Int(4), Tag::Short(5), Tag::Long(6)]),
+            0.0,
+            0.0,
+        );
+        assert_eq!(
+            read_spawn(&list_pos, false).unwrap().pos,
+            BlockPos::new(4, 5, 6)
+        );
+
+        for broken in [
+            spawn(Tag::IntArray(vec![0, 0]), 0.0, 0.0),
+            spawn(Tag::from("0 0 0"), 0.0, 0.0),
+            spawn(Tag::IntArray(vec![0, 0, 0]), 181.0, 0.0),
+            spawn(Tag::IntArray(vec![0, 0, 0]), 0.0, 90.5),
+            spawn(Tag::IntArray(vec![0, 0, 0]), f32::NAN, 0.0),
+            Compound::new()
+                .with("pos", vec![0, 0, 0])
+                .with("yaw", 0.0f32),
+        ] {
+            assert_eq!(read_spawn(&broken, false), None, "{broken:?}");
+        }
+
+        let point = read_spawn(&ok, false).unwrap();
+        assert_eq!(read_spawn(&spawn_compound(point), false), Some(point));
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // exact results of the vanilla formula
+    fn wrap_degrees_matches_vanilla() {
+        assert_eq!(wrap_degrees(0.0), 0.0);
+        assert_eq!(wrap_degrees(179.0), 179.0);
+        assert_eq!(wrap_degrees(180.0), -180.0);
+        assert_eq!(wrap_degrees(-180.0), -180.0);
+        assert_eq!(wrap_degrees(540.0), -180.0);
+        assert_eq!(wrap_degrees(725.0), 5.0);
+        assert_eq!(wrap_degrees(-190.0), 170.0);
+    }
+}

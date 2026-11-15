@@ -1,0 +1,1333 @@
+//! Scenario tests of the level module against the golden worlds of
+//! `tests/fixtures/26.3/worlds/`, always on copies (a fixture is never opened in place).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use plank_nbt::{Compound, Tag};
+use plank_ports::{ClockSnapshot, FlatSettings, LevelSave, SpawnPoint, StoredGenerator};
+use plank_types::{BlockPos, Difficulty, GameMode};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+use super::saved_data::{root_file, uuid_from_ints};
+use super::*;
+use crate::NewWorldOptions;
+
+const FLAT_UUID: &str = "c56c6bc4-95b6-4870-a54c-0a81c3b0d62d";
+const FLAT_TIME: i64 = 377_935;
+
+// --- helpers --------------------------------------------------------------------------------
+
+fn fixture(relative: &str) -> PathBuf {
+    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    path.extend(["..", "..", "tests", "fixtures", "26.3"]);
+    path.extend(relative.split('/'));
+    path
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A world folder in a temporary directory (kept alive by the value).
+struct World {
+    _temp: TempDir,
+    paths: WorldPaths,
+}
+
+impl World {
+    fn copy_of(name: &str) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("world");
+        copy_dir(&fixture(&format!("worlds/{name}")), &root);
+        Self {
+            _temp: temp,
+            paths: WorldPaths::new(root),
+        }
+    }
+
+    fn empty() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("world");
+        fs::create_dir(&root).unwrap();
+        Self {
+            _temp: temp,
+            paths: WorldPaths::new(root),
+        }
+    }
+
+    fn root(&self) -> &Path {
+        self.paths.root()
+    }
+
+    fn overworld(&self, id: &str) -> PathBuf {
+        saved_data::overworld_file(&self.paths, id).unwrap()
+    }
+
+    fn root_copy(&self, id: &str) -> PathBuf {
+        root_file(&self.paths, id).unwrap()
+    }
+
+    fn read(&self) -> (LevelDocuments, WorldInfo) {
+        read_level(&self.paths, "world").unwrap().unwrap()
+    }
+
+    fn read_err(&self) -> OpenError {
+        match read_level(&self.paths, "world") {
+            Err(error) => error,
+            Ok(found) => panic!("expected an error, got {found:?}"),
+        }
+    }
+
+    /// Every file under the world and its bytes.
+    fn snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if entry.file_type().unwrap().is_dir() {
+                    walk(&path, base, out);
+                } else {
+                    let relative = path.strip_prefix(base).unwrap().to_path_buf();
+                    out.insert(relative, fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(self.root(), self.root(), &mut out);
+        out
+    }
+
+    /// `path` relative to the world folder (the keys of [`World::snapshot`]).
+    fn relative(&self, path: &Path) -> PathBuf {
+        path.strip_prefix(self.root()).unwrap().to_path_buf()
+    }
+
+    fn edit_level_dat(&self, edit: impl FnOnce(&mut Compound)) {
+        edit_doc(&self.paths.level_dat(), |root| {
+            edit(root.compound_entry("Data"));
+        });
+    }
+}
+
+fn doc(path: &Path) -> Compound {
+    nbt_file::read_nbt_any(path).unwrap().unwrap()
+}
+
+fn put(path: &Path, root: &Compound) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, nbt_file::encode_gzip_nbt(root).unwrap()).unwrap();
+}
+
+fn edit_doc(path: &Path, edit: impl FnOnce(&mut Compound)) {
+    let mut root = doc(path);
+    edit(&mut root);
+    put(path, &root);
+}
+
+fn data_of(path: &Path) -> Compound {
+    doc(path).compound("data").unwrap().clone()
+}
+
+fn flat_uuid() -> Uuid {
+    Uuid::parse_str(FLAT_UUID).unwrap()
+}
+
+fn clocks_at(ticks: i64) -> Vec<ClockSnapshot> {
+    ["minecraft:overworld", "minecraft:the_end"]
+        .into_iter()
+        .map(|id| ClockSnapshot {
+            total_ticks: ticks,
+            ..ClockSnapshot::new(id)
+        })
+        .collect()
+}
+
+fn save(game_time: i64) -> LevelSave {
+    LevelSave {
+        game_time,
+        clocks: clocks_at(game_time),
+        default_game_mode: GameMode::Creative,
+    }
+}
+
+fn new_world_options() -> NewWorldOptions {
+    NewWorldOptions {
+        seed: 1_234_567_890,
+        game_mode: GameMode::Survival,
+        difficulty: Difficulty::Easy,
+        hardcore: false,
+        flat: FlatSettings::classic(),
+        spawn_y: -60,
+    }
+}
+
+/// The keys and tag types of a compound, recursively (list elements by index), for shape
+/// comparisons where values differ.
+fn shape(compound: &Compound) -> BTreeMap<String, String> {
+    fn visit(prefix: &str, tag: &Tag, out: &mut BTreeMap<String, String>) {
+        let kind = match tag {
+            Tag::IntArray(v) => format!("IntArray[{}]", v.len()),
+            Tag::LongArray(v) => format!("LongArray[{}]", v.len()),
+            Tag::ByteArray(v) => format!("ByteArray[{}]", v.len()),
+            Tag::List(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    visit(&format!("{prefix}[{i}]"), item, out);
+                }
+                format!("List[{}]", items.len())
+            }
+            Tag::Compound(c) => {
+                for (key, value) in c.iter() {
+                    visit(&format!("{prefix}.{key}"), value, out);
+                }
+                "Compound".to_owned()
+            }
+            other => format!("{:?}", other.tag_type()),
+        };
+        out.insert(prefix.to_owned(), kind);
+    }
+    let mut out = BTreeMap::new();
+    visit("", &Tag::Compound(compound.clone()), &mut out);
+    out
+}
+
+/// Leftover temporary files in `dir`: `*.tmp` (atomic saved-data writes) and `level*.dat`
+/// other than `level.dat` (vanilla-style `level.dat` temporaries).
+fn temp_files(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            let tmp = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("tmp"));
+            let level_temp = name.starts_with("level")
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("dat"))
+                && name != "level.dat";
+            tmp || level_temp
+        })
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
+// --- reading --------------------------------------------------------------------------------
+
+#[test]
+fn the_flat_world_reads_like_paper_sees_it() {
+    let world = World::copy_of("flat");
+    let before = world.snapshot();
+    let (_, info) = world.read();
+    assert_eq!(info.level_name, "world");
+    assert!(!info.created);
+    assert_eq!(info.seed, 1_234_567_890);
+    // Classic superflat with structure overrides [strongholds, villages], structures off.
+    assert_eq!(
+        info.generator,
+        StoredGenerator::Flat(FlatSettings::classic())
+    );
+    assert_eq!(
+        info.spawn,
+        SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0
+        }
+    );
+    assert_eq!(info.game_time, FLAT_TIME);
+    // The per-dimension clocks, not the stale root copy (total_ticks 0).
+    assert_eq!(info.clocks, clocks_at(FLAT_TIME));
+    assert!(info.advance_time);
+    assert_eq!(info.difficulty, Difficulty::Easy);
+    assert!(!info.difficulty_locked);
+    assert!(!info.hardcore);
+    assert_eq!(info.world_uuid, Some(flat_uuid()));
+    // Reading a Paper world writes nothing.
+    assert_eq!(world.snapshot(), before);
+}
+
+#[test]
+fn game_time_spawn_and_difficulty_come_from_level_overrides() {
+    let world = World::copy_of("flat");
+    edit_doc(&world.overworld(saved_data::LEVEL_OVERRIDES), |root| {
+        let data = root.compound_entry("data");
+        data.insert("game_time", 123i64);
+        data.insert(
+            "spawn",
+            Compound::new()
+                .with("pos", vec![5, 70, 6])
+                .with("yaw", 90.0f32)
+                .with("pitch", 10.0f32),
+        );
+        data.insert(
+            "difficulty_settings",
+            Compound::new()
+                .with("difficulty", "hard")
+                .with("hardcore", true)
+                .with("locked", true),
+        );
+    });
+    let (_, info) = world.read();
+    assert_eq!(info.game_time, 123);
+    assert_eq!(
+        info.spawn,
+        SpawnPoint {
+            pos: BlockPos::new(5, 70, 6),
+            yaw: 90.0,
+            pitch: 10.0
+        }
+    );
+    assert_eq!(info.difficulty, Difficulty::Hard);
+    assert!(info.hardcore);
+    assert!(info.difficulty_locked);
+}
+
+#[test]
+fn invalid_override_fields_fall_back_to_level_dat_one_by_one() {
+    let world = World::copy_of("flat");
+    edit_doc(&world.overworld(saved_data::LEVEL_OVERRIDES), |root| {
+        let data = root.compound_entry("data");
+        data.remove("game_time");
+        data.insert("spawn", Compound::new().with("pos", vec![1, 2]));
+        data.insert("difficulty_settings", Compound::new());
+    });
+    world.edit_level_dat(|data| {
+        data.insert("Time", 77i64);
+        data.compound_entry("spawn").insert("pos", vec![9, 8, 7]);
+        data.compound_entry("difficulty_settings")
+            .insert("difficulty", "peaceful");
+    });
+    let (_, info) = world.read();
+    assert_eq!(info.game_time, 77);
+    assert_eq!(info.spawn.pos, BlockPos::new(9, 8, 7));
+    assert_eq!(info.difficulty, Difficulty::Peaceful);
+}
+
+#[test]
+fn the_terrain_world_is_a_noise_world() {
+    let world = World::copy_of("terrain");
+    let before = world.snapshot();
+    let (_, info) = world.read();
+    assert_eq!(info.seed, 1_234_567_890);
+    assert_eq!(
+        info.generator,
+        StoredGenerator::Noise {
+            settings: Some("minecraft:overworld".to_owned())
+        }
+    );
+    assert_eq!(info.spawn.pos, BlockPos::new(0, 73, 0));
+    assert_eq!(info.game_time, 294_091);
+    assert_eq!(info.clocks, clocks_at(294_091));
+    // No game_rules file: the rule's default.
+    assert!(info.advance_time);
+    assert_eq!(
+        info.world_uuid,
+        Some(uuid_from_ints([
+            142_137_964,
+            697_516_125,
+            -1_380_315_040,
+            228_424_526
+        ]))
+    );
+    // It has Paper's data, so nothing is imported or written.
+    assert_eq!(world.snapshot(), before);
+}
+
+#[test]
+fn inline_noise_settings_read_as_noise_without_an_id() {
+    let world = World::copy_of("terrain");
+    edit_doc(&world.overworld(saved_data::WORLD_GEN_SETTINGS), |root| {
+        let generator = root
+            .compound_entry("data")
+            .compound_entry("dimensions")
+            .compound_entry("minecraft:overworld")
+            .compound_entry("generator");
+        generator.insert("settings", Compound::new().with("sea_level", 63i32));
+    });
+    let (_, info) = world.read();
+    assert_eq!(info.generator, StoredGenerator::Noise { settings: None });
+}
+
+// --- saving ---------------------------------------------------------------------------------
+
+/// The `level.dat` keys a save rewrites (R54).
+const OWNED_LEVEL_KEYS: [&str; 11] = [
+    "Time",
+    "LastPlayed",
+    "LevelName",
+    "GameType",
+    "DataVersion",
+    "version",
+    "Version",
+    "ServerBrands",
+    "WasModded",
+    "version_history",
+    "paperSpawnDimension",
+];
+
+#[test]
+fn a_save_rewrites_only_the_owned_values() {
+    let world = World::copy_of("flat");
+    let before = world.snapshot();
+    let original_level = doc(&world.paths.level_dat());
+    let original_overrides = doc(&world.overworld(saved_data::LEVEL_OVERRIDES));
+    let (mut documents, _) = world.read();
+
+    documents.apply_save(&save(400_000), 1_800_000_000_000);
+    documents.write().unwrap();
+
+    // level.dat: the previous file became level.dat_old; only the owned keys changed.
+    assert_eq!(
+        fs::read(world.paths.level_dat_old()).unwrap(),
+        before[Path::new("level.dat")]
+    );
+    let level = doc(&world.paths.level_dat());
+    let (old, new) = (
+        original_level.compound("Data").unwrap(),
+        level.compound("Data").unwrap(),
+    );
+    assert_eq!(new.len(), old.len());
+    for (key, value) in old.iter() {
+        if !OWNED_LEVEL_KEYS.contains(&key) {
+            assert_eq!(new.get(key), Some(value), "{key}");
+        }
+    }
+    assert_eq!(new.get("Time"), Some(&Tag::Long(400_000)));
+    assert_eq!(new.get("LastPlayed"), Some(&Tag::Long(1_800_000_000_000)));
+    assert_eq!(new.string("LevelName"), Some("world"));
+    assert_eq!(new.get("GameType"), Some(&Tag::Int(1)));
+    assert_eq!(new.get("DataVersion"), Some(&Tag::Int(5023)));
+    assert_eq!(new.get("version"), Some(&Tag::Int(19133)));
+    assert_eq!(new.get("Version"), old.get("Version"));
+    assert_eq!(
+        new.get("ServerBrands"),
+        Some(&Tag::List(vec![Tag::from("Paper"), Tag::from("Plank")]))
+    );
+    assert_eq!(new.get("WasModded"), Some(&Tag::Byte(1)));
+    assert_eq!(new.get("version_history"), old.get("version_history"));
+    assert_eq!(
+        new.string("paperSpawnDimension"),
+        Some("minecraft:overworld")
+    );
+    assert_eq!(
+        new.string("Bukkit.Version"),
+        Some("Paper/26.3-251-da964e3 (MC: 26.3)/26.3.build.251-stable")
+    );
+
+    // The per-dimension clocks hold only total_ticks (the defaults are omitted).
+    let clocks = doc(&world.overworld(saved_data::WORLD_CLOCKS));
+    assert_eq!(
+        clocks,
+        Compound::new().with("DataVersion", 5023i32).with(
+            "data",
+            Compound::new()
+                .with(
+                    "minecraft:overworld",
+                    Compound::new().with("total_ticks", 400_000i64)
+                )
+                .with(
+                    "minecraft:the_end",
+                    Compound::new().with("total_ticks", 400_000i64)
+                )
+        )
+    );
+
+    // level_overrides: only game_time changed.
+    let mut expected = original_overrides;
+    expected
+        .compound_entry("data")
+        .insert("game_time", 400_000i64);
+    assert_eq!(doc(&world.overworld(saved_data::LEVEL_OVERRIDES)), expected);
+
+    // Everything else is byte-identical, including the stale root world_clocks.
+    let after = world.snapshot();
+    let rewritten = [
+        PathBuf::from("level.dat"),
+        PathBuf::from("level.dat_old"),
+        world.relative(&world.overworld(saved_data::WORLD_CLOCKS)),
+        world.relative(&world.overworld(saved_data::LEVEL_OVERRIDES)),
+    ];
+    for (path, bytes) in &before {
+        if !rewritten.contains(path) {
+            assert_eq!(after.get(path), Some(bytes), "{}", path.display());
+        }
+    }
+    assert_eq!(after.len(), before.len());
+    // No temporary file is left behind.
+    assert!(
+        temp_files(world.root()).is_empty(),
+        "{:?}",
+        temp_files(world.root())
+    );
+    let data_dir = world.overworld(saved_data::WORLD_CLOCKS);
+    assert!(temp_files(data_dir.parent().unwrap()).is_empty());
+}
+
+#[test]
+fn every_save_rotates_level_dat_old() {
+    let world = World::copy_of("flat");
+    let (mut documents, _) = world.read();
+    documents.apply_save(&save(400_000), 1);
+    documents.write().unwrap();
+    let first = fs::read(world.paths.level_dat()).unwrap();
+    documents.apply_save(&save(400_100), 2);
+    documents.write().unwrap();
+    assert_eq!(fs::read(world.paths.level_dat_old()).unwrap(), first);
+    let level = doc(&world.paths.level_dat());
+    let data = level.compound("Data").unwrap();
+    assert_eq!(data.get("Time"), Some(&Tag::Long(400_100)));
+    assert_eq!(data.get("LastPlayed"), Some(&Tag::Long(2)));
+    // The brand and the history are appended once, not once per save.
+    assert_eq!(
+        data.get("ServerBrands"),
+        Some(&Tag::List(vec![Tag::from("Paper"), Tag::from("Plank")]))
+    );
+    assert_eq!(
+        data.get("version_history"),
+        Some(&Tag::List(vec![Tag::Int(5023)]))
+    );
+}
+
+#[test]
+fn clock_defaults_are_omitted_and_unknown_clocks_are_kept() {
+    let world = World::copy_of("flat");
+    let clocks_path = world.overworld(saved_data::WORLD_CLOCKS);
+    edit_doc(&clocks_path, |root| {
+        let data = root.compound_entry("data");
+        data.insert("plank:test", Compound::new().with("total_ticks", 5i64));
+        data.compound_entry("minecraft:overworld")
+            .insert("plank:extra", 1i8);
+    });
+    let (mut documents, info) = world.read();
+    assert_eq!(info.clocks, clocks_at(FLAT_TIME));
+
+    let mut odd = save(10);
+    odd.clocks[0].partial_tick = 0.5;
+    odd.clocks[0].rate = 0.25;
+    odd.clocks[0].paused = true;
+    documents.apply_save(&odd, 0);
+    documents.write().unwrap();
+    let data = data_of(&clocks_path);
+    assert_eq!(
+        data.compound("minecraft:overworld"),
+        Some(
+            &Compound::new()
+                .with("total_ticks", 10i64)
+                .with("plank:extra", 1i8)
+                .with("partial_tick", 0.5f32)
+                .with("rate", 0.25f32)
+                .with("paused", true)
+        )
+    );
+    assert_eq!(
+        data.compound("plank:test"),
+        Some(&Compound::new().with("total_ticks", 5i64))
+    );
+    let (_, reread) = world.read();
+    assert_eq!(reread.clocks[0], odd.clocks[0]);
+
+    documents.apply_save(&save(20), 0);
+    documents.write().unwrap();
+    let data = data_of(&clocks_path);
+    assert_eq!(
+        data.compound("minecraft:overworld"),
+        Some(
+            &Compound::new()
+                .with("total_ticks", 20i64)
+                .with("plank:extra", 1i8)
+        )
+    );
+    assert!(data.contains_key("plank:test"));
+}
+
+#[test]
+fn a_missing_clock_file_is_created_by_the_first_save() {
+    let world = World::copy_of("flat");
+    let clocks_path = world.overworld(saved_data::WORLD_CLOCKS);
+    fs::remove_file(&clocks_path).unwrap();
+    let (mut documents, info) = world.read();
+    // Paper's data is still complete, so the stale root copy is not used.
+    assert_eq!(info.clocks, clocks_at(0));
+    assert!(!clocks_path.exists());
+    documents.apply_save(&save(50), 0);
+    documents.write().unwrap();
+    assert_eq!(
+        super::saved_data::read_clocks(Some(&data_of(&clocks_path))),
+        clocks_at(50)
+    );
+}
+
+#[test]
+fn write_tries_every_file_and_reports_the_first_failure() {
+    let world = World::copy_of("flat");
+    let (mut documents, _) = world.read();
+    let clocks_path = world.overworld(saved_data::WORLD_CLOCKS);
+    let overrides_path = world.overworld(saved_data::LEVEL_OVERRIDES);
+    // Something that cannot be replaced by a file appears where the clocks live.
+    fs::remove_file(&clocks_path).unwrap();
+    fs::create_dir(&clocks_path).unwrap();
+
+    documents.apply_save(&save(9_000), 0);
+    let error = documents.write().unwrap_err();
+    assert_eq!(error.path(), clocks_path);
+    assert!(!error.is_corrupt());
+    assert!(clocks_path.is_dir());
+    // The other two files were still saved.
+    assert_eq!(
+        data_of(&overrides_path).get("game_time"),
+        Some(&Tag::Long(9_000))
+    );
+    assert_eq!(
+        doc(&world.paths.level_dat())
+            .compound("Data")
+            .unwrap()
+            .get("Time"),
+        Some(&Tag::Long(9_000))
+    );
+}
+
+// --- level.dat failures ---------------------------------------------------------------------
+
+#[test]
+fn refused_level_dat_messages() {
+    let world = World::copy_of("flat");
+    let level_dat = world.paths.level_dat();
+    world.edit_level_dat(|data| {
+        data.insert("DataVersion", 4903i32);
+    });
+    let before = world.snapshot();
+    assert_eq!(
+        world.read_err().to_string(),
+        format!(
+            "Refusing to open world 'world': {} has DataVersion 4903, but Plank reads only \
+             Minecraft 26.3 worlds (DataVersion 5016-5023). Open the world once in Paper 26.3 \
+             and stop it cleanly to upgrade it.",
+            level_dat.display()
+        )
+    );
+    // A refused level.dat is not replaced by its backup.
+    assert_eq!(world.snapshot(), before);
+
+    world.edit_level_dat(|data| {
+        data.insert("DataVersion", 5100i32);
+    });
+    assert_eq!(
+        world.read_err().to_string(),
+        format!(
+            "Refusing to open world 'world': {} was saved by a newer Minecraft version \
+             (DataVersion 5100); Plank supports up to 5023 and never downgrades.",
+            level_dat.display()
+        )
+    );
+
+    world.edit_level_dat(|data| {
+        data.insert("DataVersion", 5023i32);
+        data.insert("version", 19131i32);
+    });
+    assert_eq!(world.read_err().to_string(), "Unknown data version: 4abb");
+}
+
+#[test]
+fn a_corrupt_level_dat_is_restored_from_level_dat_old() {
+    let world = World::copy_of("flat");
+    let old_bytes = fs::read(world.paths.level_dat_old()).unwrap();
+    fs::write(world.paths.level_dat(), b"not gzip").unwrap();
+
+    let (_, info) = world.read();
+    assert_eq!(info.seed, 1_234_567_890);
+    assert_eq!(fs::read(world.paths.level_dat()).unwrap(), old_bytes);
+    assert!(!world.paths.level_dat_old().exists());
+    let corrupted: Vec<PathBuf> = fs::read_dir(world.root())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("level.dat_corrupted_"))
+        })
+        .collect();
+    assert_eq!(corrupted.len(), 1, "{corrupted:?}");
+    assert_eq!(fs::read(&corrupted[0]).unwrap(), b"not gzip");
+    let name = corrupted[0]
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    // `level.dat_corrupted_yyyy-MM-dd_HH-mm-ss`
+    assert_eq!(name.len(), "level.dat_corrupted_".len() + 19, "{name}");
+}
+
+#[test]
+fn a_missing_level_dat_is_restored_from_level_dat_old() {
+    let world = World::copy_of("flat");
+    let old_bytes = fs::read(world.paths.level_dat_old()).unwrap();
+    fs::remove_file(world.paths.level_dat()).unwrap();
+    let (_, info) = world.read();
+    assert_eq!(info.world_uuid, Some(flat_uuid()));
+    assert_eq!(fs::read(world.paths.level_dat()).unwrap(), old_bytes);
+    assert!(!world.paths.level_dat_old().exists());
+}
+
+#[test]
+fn unusable_level_files_refuse_to_start_and_rename_nothing() {
+    /// A level file's planted content; `None` deletes it.
+    type Content = Option<&'static [u8]>;
+    let cases: [(&str, Content, Content); 3] = [
+        ("both corrupt", Some(b"junk"), Some(b"junk")),
+        ("corrupt, no backup", Some(b"junk"), None),
+        ("missing, corrupt backup", None, Some(b"junk")),
+    ];
+    for (name, main, old) in cases {
+        let world = World::copy_of("flat");
+        match main {
+            Some(bytes) => fs::write(world.paths.level_dat(), bytes).unwrap(),
+            None => fs::remove_file(world.paths.level_dat()).unwrap(),
+        }
+        match old {
+            Some(bytes) => fs::write(world.paths.level_dat_old(), bytes).unwrap(),
+            None => fs::remove_file(world.paths.level_dat_old()).unwrap(),
+        }
+        let before = world.snapshot();
+        let error = world.read_err();
+        assert!(
+            matches!(error, OpenError::LevelUnreadable { .. }),
+            "{name}: {error:?}"
+        );
+        assert_eq!(world.snapshot(), before, "{name}");
+    }
+
+    // A corrupt level.dat whose backup is refused: the backup's refusal, nothing renamed.
+    let world = World::copy_of("flat");
+    fs::write(world.paths.level_dat(), b"junk").unwrap();
+    edit_doc(&world.paths.level_dat_old(), |root| {
+        root.compound_entry("Data").insert("DataVersion", 4903i32);
+    });
+    let before = world.snapshot();
+    let error = world.read_err();
+    assert!(
+        matches!(&error, OpenError::TooOld { file, .. } if *file == world.paths.level_dat_old()),
+        "{error:?}"
+    );
+    assert_eq!(world.snapshot(), before);
+}
+
+#[test]
+fn an_unreadable_level_dat_is_an_io_error_and_nothing_is_renamed() {
+    let world = World::copy_of("flat");
+    fs::remove_file(world.paths.level_dat()).unwrap();
+    fs::create_dir(world.paths.level_dat()).unwrap();
+    let before = world.snapshot();
+    let error = world.read_err();
+    assert!(
+        matches!(&error, OpenError::Io { path, .. } if *path == world.paths.level_dat()),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .ends_with("refusing to start (nothing was renamed)")
+    );
+    assert!(world.paths.level_dat().is_dir());
+    assert_eq!(world.snapshot(), before);
+
+    // The same when level.dat is corrupt and level.dat_old cannot be read.
+    let world = World::copy_of("flat");
+    fs::write(world.paths.level_dat(), b"junk").unwrap();
+    fs::remove_file(world.paths.level_dat_old()).unwrap();
+    fs::create_dir(world.paths.level_dat_old()).unwrap();
+    let error = world.read_err();
+    assert!(matches!(error, OpenError::Io { .. }), "{error:?}");
+    assert_eq!(fs::read(world.paths.level_dat()).unwrap(), b"junk");
+}
+
+#[test]
+fn a_folder_without_level_files_has_no_world() {
+    let world = World::empty();
+    assert!(read_level(&world.paths, "world").unwrap().is_none());
+    // Saved data alone does not make a world (the caller's orphan check refuses it).
+    let world = World::copy_of("flat");
+    fs::remove_file(world.paths.level_dat()).unwrap();
+    fs::remove_file(world.paths.level_dat_old()).unwrap();
+    assert!(read_level(&world.paths, "world").unwrap().is_none());
+}
+
+// --- saved data refusals --------------------------------------------------------------------
+
+#[test]
+fn world_gen_settings_must_exist_somewhere() {
+    let world = World::copy_of("flat");
+    fs::remove_file(world.overworld(saved_data::WORLD_GEN_SETTINGS)).unwrap();
+    let before = world.snapshot();
+    let error = world.read_err();
+    let OpenError::MissingWorldGenSettings { level, searched } = &error else {
+        panic!("expected MissingWorldGenSettings, got {error:?}");
+    };
+    assert_eq!(level, "world");
+    assert_eq!(
+        searched,
+        &[
+            world.overworld(saved_data::WORLD_GEN_SETTINGS),
+            world.root_copy(saved_data::WORLD_GEN_SETTINGS)
+        ]
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("World 'world' has no world_gen_settings.dat")
+    );
+    // Refusing to start imports nothing.
+    assert_eq!(world.snapshot(), before);
+}
+
+#[test]
+fn unusable_world_gen_settings_refuse_to_start() {
+    let settings = |world: &World| world.overworld(saved_data::WORLD_GEN_SETTINGS);
+
+    let world = World::copy_of("flat");
+    edit_doc(&settings(&world), |root| {
+        root.insert("DataVersion", 4903i32);
+    });
+    let error = world.read_err();
+    assert!(
+        matches!(&error, OpenError::TooOld { file, found, .. } if *file == settings(&world) && found == "4903"),
+        "{error:?}"
+    );
+
+    let world = World::copy_of("flat");
+    edit_doc(&settings(&world), |root| {
+        root.insert("DataVersion", 5024i32);
+    });
+    assert!(matches!(
+        world.read_err(),
+        OpenError::TooNew { found: 5024, .. }
+    ));
+
+    let world = World::copy_of("flat");
+    fs::write(settings(&world), b"junk").unwrap();
+    assert!(matches!(
+        world.read_err(),
+        OpenError::UnreadableSavedData { .. }
+    ));
+
+    let world = World::copy_of("flat");
+    edit_doc(&settings(&world), |root| {
+        root.compound_entry("data").remove("seed");
+    });
+    let error = world.read_err();
+    assert!(
+        matches!(&error, OpenError::UnreadableSavedData { reason, .. } if reason.contains("seed")),
+        "{error:?}"
+    );
+
+    let world = World::copy_of("flat");
+    fs::remove_file(settings(&world)).unwrap();
+    fs::create_dir(settings(&world)).unwrap();
+    assert!(matches!(
+        world.read_err(),
+        OpenError::UnreadableSavedData { .. }
+    ));
+}
+
+#[test]
+fn refused_saved_data_falls_back_to_defaults_and_is_never_rewritten() {
+    let world = World::copy_of("flat");
+    let refuse = |path: &Path| {
+        edit_doc(path, |root| {
+            root.insert("DataVersion", 4903i32);
+        });
+    };
+    let clocks_path = world.overworld(saved_data::WORLD_CLOCKS);
+    let metadata_path = world.overworld(saved_data::METADATA);
+    let rules_path = world.overworld(saved_data::GAME_RULES);
+    edit_doc(&rules_path, |root| {
+        root.compound_entry("data")
+            .insert("minecraft:advance_time", false);
+    });
+    refuse(&clocks_path);
+    refuse(&metadata_path);
+    refuse(&rules_path);
+    let before = world.snapshot();
+
+    let (mut documents, info) = world.read();
+    assert_eq!(info.clocks, clocks_at(0), "clocks rebuilt in memory");
+    assert_eq!(info.world_uuid, None);
+    assert!(info.advance_time, "the rule's default");
+    // has_paper_data still holds (the files exist), so nothing is imported.
+    assert_eq!(world.snapshot(), before);
+
+    documents.apply_save(&save(500), 0);
+    documents.write().unwrap();
+    let after = world.snapshot();
+    for path in [&clocks_path, &metadata_path, &rules_path] {
+        let relative = path.strip_prefix(world.root()).unwrap();
+        assert_eq!(
+            after.get(relative),
+            before.get(relative),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn an_accepted_game_rule_stops_the_clocks() {
+    let world = World::copy_of("flat");
+    edit_doc(&world.overworld(saved_data::GAME_RULES), |root| {
+        root.compound_entry("data")
+            .insert("minecraft:advance_time", false);
+    });
+    assert!(!world.read().1.advance_time);
+}
+
+#[test]
+fn a_refused_level_overrides_falls_back_to_level_dat_and_is_never_rewritten() {
+    let world = World::copy_of("flat");
+    let overrides_path = world.overworld(saved_data::LEVEL_OVERRIDES);
+    edit_doc(&overrides_path, |root| {
+        root.insert("DataVersion", 4903i32);
+    });
+    world.edit_level_dat(|data| {
+        data.insert("Time", 1000i64);
+        data.compound_entry("spawn").insert("pos", vec![1, 2, 3]);
+    });
+    let overrides_bytes = fs::read(&overrides_path).unwrap();
+
+    let (mut documents, info) = world.read();
+    assert_eq!(info.game_time, 1000);
+    assert_eq!(info.spawn.pos, BlockPos::new(1, 2, 3));
+    assert_eq!(info.difficulty, Difficulty::Easy);
+
+    documents.apply_save(&save(2000), 0);
+    documents.write().unwrap();
+    assert_eq!(fs::read(&overrides_path).unwrap(), overrides_bytes);
+    assert_eq!(
+        doc(&world.paths.level_dat())
+            .compound("Data")
+            .unwrap()
+            .get("Time"),
+        Some(&Tag::Long(2000))
+    );
+}
+
+#[test]
+fn root_and_overworld_copies_that_differ_are_detected() {
+    let world = World::copy_of("flat");
+    // Paper's stale root world_clocks (total_ticks 0) differs from the overworld copy.
+    assert!(copies_differ(&world.paths, saved_data::WORLD_CLOCKS).unwrap());
+    // No root copy.
+    assert!(!copies_differ(&world.paths, saved_data::GAME_RULES).unwrap());
+    // Identical copies.
+    fs::copy(
+        world.overworld(saved_data::WEATHER),
+        world.root_copy(saved_data::WEATHER),
+    )
+    .unwrap();
+    assert!(!copies_differ(&world.paths, saved_data::WEATHER).unwrap());
+}
+
+// --- import ---------------------------------------------------------------------------------
+
+/// The flat world rearranged into vanilla's layout: the overworld's `data/minecraft` files
+/// moved to the root `data/minecraft`, and `data/paper` deleted.
+fn vanilla_layout() -> World {
+    let world = World::copy_of("flat");
+    for id in [
+        saved_data::WORLD_GEN_SETTINGS,
+        saved_data::WORLD_CLOCKS,
+        saved_data::GAME_RULES,
+        saved_data::WEATHER,
+    ] {
+        fs::rename(world.overworld(id), world.root_copy(id)).unwrap();
+    }
+    fs::remove_dir_all(world.overworld(saved_data::METADATA).parent().unwrap()).unwrap();
+    world
+}
+
+fn root_files(world: &World) -> BTreeMap<PathBuf, Vec<u8>> {
+    world
+        .snapshot()
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("data"))
+        .collect()
+}
+
+#[test]
+fn a_vanilla_layout_is_imported_and_root_files_stay_untouched() {
+    let world = vanilla_layout();
+    let root_before = root_files(&world);
+    assert_eq!(root_before.len(), 4);
+
+    let (mut documents, info) = world.read();
+    assert_eq!(info.seed, 1_234_567_890);
+    assert_eq!(
+        info.generator,
+        StoredGenerator::Flat(FlatSettings::classic())
+    );
+    assert_eq!(info.clocks, clocks_at(FLAT_TIME));
+    assert_eq!(info.game_time, FLAT_TIME);
+    assert_eq!(info.spawn.pos, BlockPos::new(0, -60, 0));
+
+    // The four existing files were copied byte for byte; nothing else was invented.
+    for id in [
+        saved_data::WORLD_GEN_SETTINGS,
+        saved_data::WORLD_CLOCKS,
+        saved_data::GAME_RULES,
+        saved_data::WEATHER,
+    ] {
+        assert_eq!(
+            fs::read(world.overworld(id)).unwrap(),
+            fs::read(world.root_copy(id)).unwrap(),
+            "{id}"
+        );
+    }
+    for id in [saved_data::SCHEDULED_EVENTS, saved_data::WANDERING_TRADER] {
+        assert!(!world.overworld(id).exists(), "{id}");
+    }
+    // Paper's files were created: a random UUID (no uid.dat) and level.dat's values.
+    let uuid = saved_data::metadata_uuid(&data_of(&world.overworld(saved_data::METADATA)));
+    assert!(uuid.is_some());
+    assert_eq!(info.world_uuid, uuid);
+    assert_eq!(uuid.unwrap().get_version_num(), 4);
+    let overrides = doc(&world.overworld(saved_data::LEVEL_OVERRIDES));
+    assert_eq!(overrides.get("DataVersion"), Some(&Tag::Int(5023)));
+    assert_eq!(
+        overrides.compound("data"),
+        Some(
+            &Compound::new()
+                .with(
+                    "spawn",
+                    Compound::new()
+                        .with("pos", vec![0, -60, 0])
+                        .with("yaw", 0.0f32)
+                        .with("pitch", 0.0f32)
+                )
+                .with("game_time", FLAT_TIME)
+                .with("initialized", true)
+                .with("game_type", 0i32)
+                .with(
+                    "difficulty_settings",
+                    Compound::new()
+                        .with("difficulty", "easy")
+                        .with("hardcore", false)
+                        .with("locked", false)
+                )
+        )
+    );
+    assert_eq!(root_files(&world), root_before);
+
+    // Saves go to the overworld copies, never to the root ones.
+    documents.apply_save(&save(400_000), 0);
+    documents.write().unwrap();
+    assert_eq!(root_files(&world), root_before);
+    assert_eq!(
+        super::saved_data::read_clocks(Some(&data_of(&world.overworld(saved_data::WORLD_CLOCKS)))),
+        clocks_at(400_000)
+    );
+    assert_eq!(
+        data_of(&world.overworld(saved_data::LEVEL_OVERRIDES)).get("game_time"),
+        Some(&Tag::Long(400_000))
+    );
+
+    // The world now has Paper's data: reopening imports nothing and keeps the UUID.
+    let before = world.snapshot();
+    let (_, again) = world.read();
+    assert_eq!(again.world_uuid, uuid);
+    assert_eq!(world.snapshot(), before);
+}
+
+#[test]
+fn the_import_never_replaces_an_existing_file() {
+    let world = vanilla_layout();
+    // An overworld copy that differs from the root one, and a folder where a file is expected.
+    let weather = world.overworld(saved_data::WEATHER);
+    put(
+        &weather,
+        &saved_data::wrap(Compound::new().with("raining", true)),
+    );
+    let weather_bytes = fs::read(&weather).unwrap();
+    let rules = world.overworld(saved_data::GAME_RULES);
+    fs::create_dir_all(&rules).unwrap();
+
+    let (_, info) = world.read();
+    assert_eq!(fs::read(&weather).unwrap(), weather_bytes);
+    assert!(rules.is_dir());
+    // The unreadable overworld game_rules is ignored, not replaced by the root copy.
+    assert!(info.advance_time);
+    assert!(world.overworld(saved_data::WORLD_GEN_SETTINGS).is_file());
+}
+
+#[test]
+fn an_existing_metadata_is_kept_when_only_level_overrides_is_missing() {
+    let world = World::copy_of("flat");
+    let metadata = world.overworld(saved_data::METADATA);
+    let metadata_bytes = fs::read(&metadata).unwrap();
+    let overrides = world.overworld(saved_data::LEVEL_OVERRIDES);
+    fs::remove_file(&overrides).unwrap();
+    let root_before = root_files(&world);
+
+    let (_, info) = world.read();
+    assert_eq!(fs::read(&metadata).unwrap(), metadata_bytes);
+    assert_eq!(info.world_uuid, Some(flat_uuid()));
+    assert!(overrides.is_file());
+    assert_eq!(
+        data_of(&overrides).get("game_time"),
+        Some(&Tag::Long(FLAT_TIME))
+    );
+    // The overworld already had every other file: the stale root clocks were not imported.
+    assert_eq!(info.clocks, clocks_at(FLAT_TIME));
+    assert_eq!(root_files(&world), root_before);
+}
+
+#[test]
+fn uid_dat_seeds_the_world_uuid_and_stays() {
+    let world = vanilla_layout();
+    let legacy = Uuid::parse_str("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0").unwrap();
+    fs::write(world.paths.uid_dat(), legacy.as_bytes()).unwrap();
+    let (_, info) = world.read();
+    assert_eq!(info.world_uuid, Some(legacy));
+    assert_eq!(
+        saved_data::metadata_uuid(&data_of(&world.overworld(saved_data::METADATA))),
+        Some(legacy)
+    );
+    assert_eq!(fs::read(world.paths.uid_dat()).unwrap(), legacy.as_bytes());
+}
+
+#[test]
+fn a_refused_root_copy_is_imported_but_never_rewritten() {
+    let world = vanilla_layout();
+    edit_doc(&world.root_copy(saved_data::WORLD_CLOCKS), |root| {
+        root.insert("DataVersion", 4903i32);
+    });
+    let (mut documents, info) = world.read();
+    assert_eq!(info.clocks, clocks_at(0));
+    let imported = fs::read(world.overworld(saved_data::WORLD_CLOCKS)).unwrap();
+    assert_eq!(
+        imported,
+        fs::read(world.root_copy(saved_data::WORLD_CLOCKS)).unwrap()
+    );
+    documents.apply_save(&save(10), 0);
+    documents.write().unwrap();
+    assert_eq!(
+        fs::read(world.overworld(saved_data::WORLD_CLOCKS)).unwrap(),
+        imported
+    );
+}
+
+// --- new worlds -----------------------------------------------------------------------------
+
+#[test]
+fn a_new_world_has_papers_layout_and_reads_back() {
+    let world = World::empty();
+    create_world(&world.paths, "world", &new_world_options()).unwrap();
+
+    // GP4: world_gen_settings equals the file Paper wrote for the same seed and preset.
+    let flat = World::copy_of("flat");
+    assert_eq!(
+        doc(&world.overworld(saved_data::WORLD_GEN_SETTINGS)),
+        doc(&flat.overworld(saved_data::WORLD_GEN_SETTINGS))
+    );
+    // world_clocks equals Paper's untouched copy (all clocks at 0).
+    assert_eq!(
+        doc(&world.overworld(saved_data::WORLD_CLOCKS)),
+        doc(&flat.root_copy(saved_data::WORLD_CLOCKS))
+    );
+    // level_overrides equals Paper's but for the game time; metadata has its shape.
+    let mut paper_overrides = doc(&flat.overworld(saved_data::LEVEL_OVERRIDES));
+    paper_overrides
+        .compound_entry("data")
+        .insert("game_time", 0i64);
+    assert_eq!(
+        doc(&world.overworld(saved_data::LEVEL_OVERRIDES)),
+        paper_overrides
+    );
+    assert_eq!(
+        shape(&doc(&world.overworld(saved_data::METADATA))),
+        shape(&doc(&flat.overworld(saved_data::METADATA)))
+    );
+    // level.dat has Paper's key types for every key Plank writes.
+    let ours = shape(&doc(&world.paths.level_dat()));
+    let papers = shape(&doc(&flat.paths.level_dat()));
+    for (key, kind) in &ours {
+        if key.starts_with(".Data.DataPacks.Enabled") {
+            continue;
+        }
+        assert_eq!(papers.get(key), Some(kind), "{key}");
+    }
+    // Gzip files with vanilla's header.
+    for path in [
+        world.paths.level_dat(),
+        world.overworld(saved_data::WORLD_GEN_SETTINGS),
+        world.overworld(saved_data::METADATA),
+    ] {
+        assert_eq!(
+            fs::read(&path).unwrap()[..10],
+            [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]
+        );
+    }
+    // No root data/minecraft, no backup, nothing else.
+    assert!(!world.root().join("data").exists());
+    assert!(!world.paths.level_dat_old().exists());
+    assert_eq!(world.snapshot().len(), 5);
+
+    let (_, info) = world.read();
+    assert_eq!(info.seed, 1_234_567_890);
+    assert_eq!(
+        info.generator,
+        StoredGenerator::Flat(FlatSettings::classic())
+    );
+    assert_eq!(info.spawn.pos, BlockPos::new(0, -60, 0));
+    assert_eq!(info.game_time, 0);
+    assert_eq!(info.clocks, clocks_at(0));
+    assert_eq!(info.difficulty, Difficulty::Easy);
+    assert!(!info.hardcore);
+    let uuid = info.world_uuid.unwrap();
+    assert_eq!(uuid.get_version_num(), 4);
+    // Reading the new world imports nothing.
+    assert_eq!(world.snapshot().len(), 5);
+}
+
+#[test]
+fn new_world_options_are_stored() {
+    let world = World::empty();
+    let options = NewWorldOptions {
+        seed: -5,
+        game_mode: GameMode::Creative,
+        difficulty: Difficulty::Hard,
+        hardcore: true,
+        flat: FlatSettings {
+            biome: "minecraft:desert".to_owned(),
+            ..FlatSettings::classic()
+        },
+        spawn_y: 4,
+    };
+    create_world(&world.paths, "lobby", &options).unwrap();
+    let (_, info) = read_level(&world.paths, "lobby").unwrap().unwrap();
+    assert_eq!(info.level_name, "lobby");
+    assert_eq!(info.seed, -5);
+    let StoredGenerator::Flat(flat) = info.generator else {
+        panic!("expected flat");
+    };
+    assert_eq!(flat.biome, "minecraft:desert");
+    assert_eq!(info.spawn.pos, BlockPos::new(0, 4, 0));
+    assert_eq!(info.difficulty, Difficulty::Hard);
+    assert!(info.hardcore);
+    let level = doc(&world.paths.level_dat());
+    let data = level.compound("Data").unwrap();
+    assert_eq!(data.string("LevelName"), Some("lobby"));
+    assert_eq!(data.get("GameType"), Some(&Tag::Int(1)));
+    assert_eq!(
+        data_of(&world.overworld(saved_data::LEVEL_OVERRIDES)).get("game_type"),
+        Some(&Tag::Int(1))
+    );
+}
+
+#[test]
+fn orphaned_world_data_refuses_creation() {
+    for orphan in ["players/data/x.dat", "data/minecraft/game_rules.dat"] {
+        let world = World::empty();
+        let path = world.root().join(orphan);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"x").unwrap();
+        let before = world.snapshot();
+        let error = create_world(&world.paths, "world", &new_world_options()).unwrap_err();
+        let OpenError::OrphanWorldData { dir, examples } = &error else {
+            panic!("{orphan}: expected OrphanWorldData, got {error:?}");
+        };
+        assert_eq!(dir, world.root());
+        assert_eq!(examples, std::slice::from_ref(&path), "{orphan}");
+        assert_eq!(world.snapshot(), before, "{orphan}: nothing was written");
+    }
+}
+
+#[test]
+fn an_interrupted_creation_is_resumed_with_its_seed_and_uuid() {
+    let world = World::empty();
+    let settings = world.overworld(saved_data::WORLD_GEN_SETTINGS);
+    let metadata = world.overworld(saved_data::METADATA);
+    put(
+        &settings,
+        &saved_data::wrap(world_gen_settings_for_new_world(
+            42,
+            &FlatSettings::classic(),
+        )),
+    );
+    let earlier = Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap();
+    put(
+        &metadata,
+        &saved_data::wrap(saved_data::metadata_for(earlier)),
+    );
+    let settings_bytes = fs::read(&settings).unwrap();
+    let metadata_bytes = fs::read(&metadata).unwrap();
+
+    create_world(&world.paths, "world", &new_world_options()).unwrap();
+    assert_eq!(fs::read(&settings).unwrap(), settings_bytes);
+    assert_eq!(fs::read(&metadata).unwrap(), metadata_bytes);
+    let (_, info) = world.read();
+    assert_eq!(info.seed, 42);
+    assert_eq!(info.world_uuid, Some(earlier));
+}
+
+#[test]
+fn unusable_leftovers_refuse_creation() {
+    /// Puts something unusable at the settings path.
+    type Plant = fn(&Path);
+    let cases: [(&str, Plant); 4] = [
+        ("corrupt settings", |p| fs::write(p, b"junk").unwrap()),
+        ("refused settings", |p| {
+            put(
+                p,
+                &Compound::new().with("DataVersion", 4903i32).with(
+                    "data",
+                    world_gen_settings_for_new_world(1, &FlatSettings::classic()),
+                ),
+            );
+        }),
+        ("settings without a seed", |p| {
+            put(p, &saved_data::wrap(Compound::new()));
+        }),
+        ("a folder", |p| fs::create_dir_all(p).unwrap()),
+    ];
+    for (name, plant) in cases {
+        let world = World::empty();
+        let settings = world.overworld(saved_data::WORLD_GEN_SETTINGS);
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        plant(&settings);
+        let error = create_world(&world.paths, "world", &new_world_options()).unwrap_err();
+        assert!(
+            matches!(&error, OpenError::OrphanWorldData { examples, .. } if *examples == [settings.clone()]),
+            "{name}: {error:?}"
+        );
+        assert!(!world.paths.level_dat().exists(), "{name}");
+    }
+
+    // A metadata without a UUID.
+    let world = World::empty();
+    let metadata = world.overworld(saved_data::METADATA);
+    put(&metadata, &saved_data::wrap(Compound::new()));
+    let error = create_world(&world.paths, "world", &new_world_options()).unwrap_err();
+    assert!(
+        matches!(error, OpenError::OrphanWorldData { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn random_uuids_are_version_4_and_distinct() {
+    let a = random_uuid();
+    let b = random_uuid();
+    assert_ne!(a, b);
+    assert_eq!(a.get_version_num(), 4);
+    assert_eq!(a.get_variant(), uuid::Variant::RFC4122);
+}

@@ -1,17 +1,23 @@
 //! Encoding of a world chunk into `level_chunk_with_light` (vanilla's
-//! `ClientboundLevelChunkPacketData` + `ClientboundLightUpdatePacketData`).
+//! `ClientboundLevelChunkPacketData` + `ClientboundLightUpdatePacketData`), following R40–R43.
 
 use std::borrow::Cow;
 
-use plank_protocol::packets::play::{ChunkData, Heightmap, LevelChunkWithLight, LightData};
-use plank_protocol::types::{BitSet, ByteArray, VarInt};
+use plank_nbt::Tag;
+use plank_protocol::packets::play::{
+    ChunkBlockEntity, ChunkData, Heightmap, LevelChunkWithLight, LightData,
+};
+use plank_protocol::types::{BitSet, ByteArray, Nbt, VarInt};
 use plank_protocol::{Encode, EncodeError};
 use plank_world::{
     BitStorage, Chunk, HeightmapKind, Heightmaps, LightNibble, Palette, PalettedContainer,
 };
 use tracing::debug;
 
-/// Builds the chunk packet for `chunk`.
+use super::update_tags::update_tag;
+
+/// Builds the chunk packet for `chunk`: the client heightmaps (R40), every section (R41), the
+/// live block entities with their update tags (R42, R43) and the light (R32).
 pub fn encode_chunk(chunk: &Chunk) -> Result<LevelChunkWithLight, EncodeError> {
     let heightmaps = HeightmapKind::CLIENT
         .iter()
@@ -44,10 +50,49 @@ pub fn encode_chunk(chunk: &Chunk) -> Result<LevelChunkWithLight, EncodeError> {
         chunk: ChunkData {
             heightmaps,
             sections: ByteArray(sections),
-            block_entities: Vec::new(),
+            block_entities: block_entities(chunk),
         },
         light: light_data(chunk),
     })
+}
+
+/// The block entities of the packet (R42): live ones only, in `(y, z, x)` order (Paper sends
+/// its hash-map order; clients key them by position, so the order carries no meaning).
+/// Pending entities (`keepPacked` or an unknown type, R17) are never sent.
+///
+/// Each entry is the packed column, the absolute Y, the type id and the update tag; an empty
+/// tag is an empty optional, a single `0x00`. Paper moves the block entities past the 750th of
+/// a chunk into separate `block_entity_data` packets (`Paper.excessiveTELimit`); Plank sends
+/// them all in the chunk packet (D7: a documented difference, not ported).
+fn block_entities(chunk: &Chunk) -> Vec<ChunkBlockEntity> {
+    chunk
+        .block_entities()
+        .live()
+        .iter()
+        .filter_map(|(pos, entity)| {
+            // A Y outside the i16 range lies far outside any dimension: the client could not
+            // place it, so it is skipped rather than sent with a wrapped coordinate.
+            let (Ok(y), Ok(kind)) = (i16::try_from(pos.y), i32::try_from(entity.kind)) else {
+                debug!(
+                    "chunk [{}, {}]: not sending block entity of type {} at local x {}, z {}, y {}",
+                    chunk.pos().x,
+                    chunk.pos().z,
+                    entity.kind,
+                    pos.x,
+                    pos.z,
+                    pos.y
+                );
+                return None;
+            };
+            let state = chunk.block(usize::from(pos.x), pos.y, usize::from(pos.z));
+            Some(ChunkBlockEntity {
+                packed_xz: pos.packed_xz(),
+                y,
+                kind: VarInt(kind),
+                data: Nbt(update_tag(entity.kind, state, &entity.nbt).map(Tag::Compound)),
+            })
+        })
+        .collect()
 }
 
 /// `PalettedContainer.write`: bits per entry, palette, then the raw longs (no length prefix).
@@ -216,5 +261,155 @@ mod tests {
             .remove(HeightmapKind::MotionBlockingNoLeaves);
         let packet = encode_chunk(&chunk).unwrap();
         assert_eq!(packet.chunk.heightmaps[2].data, vec![0; 37]);
+    }
+
+    #[test]
+    fn all_zero_init_sections_are_sent() {
+        use plank_world::{ChunkLight, LightLayer, LightOrigin};
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld, 41);
+        // Every light section Init and all zero, sky and block: all 26 bits and arrays are
+        // sent (R32); only `Uninit` uses the "empty" mask.
+        let dark = vec![LightNibble::Init(LightLayer::filled(0)); 26];
+        chunk.set_light(ChunkLight::new(LightOrigin::Computed, dark.clone(), dark));
+        let light = encode_chunk(&chunk).unwrap().light;
+        for index in 0..26 {
+            assert!(light.sky_mask.get(index) && light.block_mask.get(index));
+            assert!(!light.empty_sky_mask.get(index) && !light.empty_block_mask.get(index));
+        }
+        assert_eq!(light.sky_light.len(), 26);
+        assert_eq!(light.block_light.len(), 26);
+        assert!(
+            light
+                .block_light
+                .iter()
+                .all(|a| a.0.len() == 2048 && a.0.iter().all(|&b| b == 0))
+        );
+    }
+
+    fn type_id(name: &str) -> u32 {
+        plank_data::registry::static_registry("minecraft:block_entity_type")
+            .and_then(|r| r.id_of(name))
+            .unwrap()
+    }
+
+    /// A chunk at (1, -1) with a chest, a sign (with its stored text) and a pending entity.
+    fn chunk_with_block_entities() -> Chunk {
+        use plank_nbt::Compound;
+        use plank_world::{BlockEntity, LocalPos};
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let mut chunk = Chunk::empty(ChunkPos::new(1, -1), overworld, 41);
+        let sign_state = plank_data::blocks::default_state("minecraft:oak_sign").unwrap();
+        let chest_state = plank_data::blocks::default_state("minecraft:chest").unwrap();
+        chunk.set_block(3, 70, 9, sign_state);
+        chunk.set_block(15, -64, 0, chest_state);
+        let text = Compound::new()
+            .with(
+                "messages",
+                Tag::List(vec!["Hi".into(), "".into(), "".into(), "".into()]),
+            )
+            .with("color", "black")
+            .with("has_glowing_text", false);
+        let entities = chunk.block_entities_mut();
+        entities.insert(
+            LocalPos::from_block(19, 70, -7),
+            BlockEntity {
+                kind: type_id("minecraft:sign"),
+                nbt: Compound::new()
+                    .with("id", "minecraft:sign")
+                    .with("x", 19)
+                    .with("y", 70)
+                    .with("z", -7)
+                    .with("front_text", text.clone())
+                    .with("back_text", text)
+                    .with("is_waxed", false)
+                    .with("keepPacked", false)
+                    .with("components", Compound::new())
+                    .with("PublicBukkitValues", Compound::new().with("a:b", 1i8)),
+            },
+        );
+        entities.insert(
+            LocalPos::from_block(31, -64, -16),
+            BlockEntity {
+                kind: type_id("minecraft:chest"),
+                nbt: Compound::new()
+                    .with("id", "minecraft:chest")
+                    .with("Items", Tag::List(vec![])),
+            },
+        );
+        entities.push_pending(
+            Compound::new()
+                .with("id", "plugin:thing")
+                .with("x", 16)
+                .with("y", 0)
+                .with("z", -16),
+        );
+        chunk
+    }
+
+    #[test]
+    fn live_block_entities_are_sent_in_yzx_order() {
+        let chunk = chunk_with_block_entities();
+        let entities = encode_chunk(&chunk).unwrap().chunk.block_entities;
+        // The pending entity is never sent; the chest (lower Y) comes first.
+        assert_eq!(entities.len(), 2);
+        let chest = &entities[0];
+        assert_eq!(chest.packed_xz, 0xF0); // x 15, z 0
+        assert_eq!(chest.y, -64);
+        assert_eq!(chest.kind.0, 1);
+        assert_eq!(chest.data, Nbt(None));
+        let sign = &entities[1];
+        assert_eq!(sign.packed_xz, 0x39); // x 3, z 9
+        assert_eq!(sign.y, 70);
+        assert_eq!(sign.kind.0, 7);
+        let Some(Tag::Compound(tag)) = &sign.data.0 else {
+            panic!("the sign has an update tag");
+        };
+        assert_eq!(tag.len(), 3); // front_text, back_text, is_waxed
+        assert!(!tag.contains_key("PublicBukkitValues") && !tag.contains_key("id"));
+    }
+
+    #[test]
+    fn block_entity_wire_layout() {
+        let chunk = chunk_with_block_entities();
+        let packet = encode_chunk(&chunk).unwrap();
+        let mut bytes = Vec::new();
+        packet.chunk.block_entities.encode(&mut bytes).unwrap();
+        // VarInt count, then the chest: packed xz, i16 Y (big-endian), VarInt type, and an
+        // empty tag as a single TAG_End byte (`Nbt(None)`).
+        assert_eq!(&bytes[..6], &[2, 0xF0, 0xFF, 0xC0, 1, 0x00]);
+        // The sign: packed xz, Y 70, type 7, then a nameless compound root.
+        assert_eq!(&bytes[6..11], &[0x39, 0x00, 70, 7, 0x0A]);
+        let (tag, used) = plank_nbt::from_network_bytes(&bytes[10..]).unwrap();
+        assert_eq!(10 + used, bytes.len());
+        assert_eq!(Nbt(tag), packet.chunk.block_entities[1].data);
+
+        let mut empty = Vec::new();
+        Nbt(None).encode(&mut empty).unwrap();
+        assert_eq!(empty, [0x00]);
+    }
+
+    #[test]
+    fn trial_spawner_tag_follows_the_block_state() {
+        use plank_nbt::Compound;
+        use plank_world::{BlockEntity, LocalPos};
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let trial_spawner = plank_data::blocks::block("minecraft:trial_spawner").unwrap();
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld, 41);
+        chunk.block_entities_mut().insert(
+            LocalPos::from_block(2, 10, 2),
+            BlockEntity {
+                kind: type_id("minecraft:trial_spawner"),
+                nbt: Compound::new().with("next_mob_spawns_at", 99i64),
+            },
+        );
+        for (value, expected) in [("active", true), ("waiting_for_players", false)] {
+            let state = trial_spawner
+                .state_with(&[("trial_spawner_state", value)])
+                .unwrap();
+            chunk.set_block(2, 10, 2, state);
+            let entities = encode_chunk(&chunk).unwrap().chunk.block_entities;
+            assert_eq!(entities[0].data.0.is_some(), expected, "{value}");
+        }
     }
 }

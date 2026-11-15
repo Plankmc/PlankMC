@@ -4,7 +4,12 @@
 use plank_types::ChunkPos;
 use rustc_hash::FxHashSet;
 
-/// A square-ish view around a center chunk (vanilla's rounded-corner distance check).
+/// The chunks a player tracks around a center chunk: vanilla's `ChunkTrackingView.Positioned`.
+///
+/// Vanilla adds and drops tracked chunks with `contains(x, z)`, which passes
+/// `includeNeighbors = true`, so the distance check uses a buffer of **two** chunks per axis
+/// (R71). The result is a rounded square of 473, 213 and 49 chunks at radius 10, 6 and 2; Paper
+/// sends the same counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ViewArea {
     /// Center chunk.
@@ -14,14 +19,25 @@ pub struct ViewArea {
 }
 
 impl ViewArea {
-    /// `ChunkTrackingView.isWithinDistance` with a buffer of one chunk.
+    /// Chunks this far (per axis) from the center always count as in range: vanilla's
+    /// `bufferRange` for `includeNeighbors = true`.
+    const BUFFER: i64 = 2;
+
+    /// `ChunkTrackingView.isWithinDistance(.., includeNeighbors = true)`: per axis the distance
+    /// minus the buffer (never below 0), squared, summed and compared with `radius²`.
     pub fn contains(&self, pos: ChunkPos) -> bool {
-        let dx = i64::from((pos.x - self.center.x).abs() - 1).max(0);
-        let dz = i64::from((pos.z - self.center.z).abs() - 1).max(0);
-        dx * dx + dz * dz < i64::from(self.radius) * i64::from(self.radius)
+        let axis = |d: i32| (i64::from(d).abs() - Self::BUFFER).max(0);
+        let dx = axis(pos.x - self.center.x);
+        let dz = axis(pos.z - self.center.z);
+        let radius = i64::from(self.radius);
+        dx * dx + dz * dz < radius * radius
     }
 
-    /// Every chunk in the view.
+    /// Every chunk in the view, like `ChunkTrackingView.Positioned.forEach`.
+    ///
+    /// Vanilla scans `|d| <= radius + 1` per axis. That covers the whole view: at
+    /// `|d| = radius + 2` one axis alone already contributes `radius²`, which fails the strict
+    /// `< radius²` check.
     pub fn chunks(&self) -> impl Iterator<Item = ChunkPos> + '_ {
         let r = self.radius + 1;
         (self.center.x - r..=self.center.x + r)
@@ -100,9 +116,19 @@ impl ChunkTracker {
         ViewChange { forget }
     }
 
-    /// `PlayerChunkSender.sendNextChunks`: the chunks to send this tick, closest first.
-    /// Returns an empty list when nothing may be sent.
-    pub fn next_batch(&mut self) -> Vec<ChunkPos> {
+    /// `PlayerChunkSender.sendNextChunks`: the chunks to send this tick, closest first. Only
+    /// chunks for which `sendable` returns true are taken (R72: the chunk and its 8 neighbours
+    /// are ready); the others stay pending for a later tick.
+    ///
+    /// Vanilla's pending set only ever holds chunks that are already loaded (a chunk is marked
+    /// pending when it becomes ready), and it picks the closest `floor(quota)` of them. Plank
+    /// keeps every chunk of the view pending from the start, so it filters by `sendable` first
+    /// and then picks the closest, which selects the same chunks.
+    ///
+    /// Returns an empty list when nothing may be sent. An empty batch is never sent, so it is
+    /// not counted as unacknowledged and does not use the quota (vanilla sends a batch only
+    /// when it has chunks).
+    pub fn next_batch(&mut self, sendable: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
         if self.unacknowledged_batches >= self.max_unacknowledged_batches {
             return Vec::new();
         }
@@ -115,7 +141,15 @@ impl ChunkTracker {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let max = self.batch_quota.floor() as usize;
         let center = self.view.center;
-        let mut candidates: Vec<ChunkPos> = self.pending.iter().copied().collect();
+        let mut candidates: Vec<ChunkPos> = self
+            .pending
+            .iter()
+            .copied()
+            .filter(|pos| sendable(*pos))
+            .collect();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
         candidates.sort_by_key(|p| {
             let dx = i64::from(p.x - center.x);
             let dz = i64::from(p.z - center.z);
@@ -159,53 +193,125 @@ impl ChunkTracker {
 mod tests {
     use super::*;
 
-    #[test]
-    fn view_uses_rounded_corners() {
-        let view = ViewArea {
+    fn view(radius: i32) -> ViewArea {
+        ViewArea {
             center: ChunkPos::new(0, 0),
+            radius,
+        }
+    }
+
+    /// Sends batches (acknowledging each one at 64 chunks per tick) until nothing is left that
+    /// `sendable` allows; returns every chunk sent.
+    fn drain(tracker: &mut ChunkTracker, sendable: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
+        let mut sent = Vec::new();
+        loop {
+            let batch = tracker.next_batch(&sendable);
+            if batch.is_empty() {
+                return sent;
+            }
+            sent.extend(batch);
+            tracker.on_batch_received(64.0);
+        }
+    }
+
+    #[test]
+    fn view_uses_a_two_chunk_buffer() {
+        let view = view(2);
+        // Distance uses max(0, |d| - 2) per axis and a strict `< r²`.
+        assert!(view.contains(ChunkPos::new(2, 2))); // (0, 0) → 0 < 4
+        assert!(view.contains(ChunkPos::new(3, 0))); // (1, 0) → 1 < 4
+        assert!(view.contains(ChunkPos::new(-3, 3))); // (1, 1) → 2 < 4
+        assert!(!view.contains(ChunkPos::new(4, 0))); // (2, 0) → 4, not < 4
+        assert!(!view.contains(ChunkPos::new(4, 3))); // (2, 1) → 5
+        // The center is not special: the rule is relative to it.
+        let moved = ViewArea {
+            center: ChunkPos::new(-100, 40),
             radius: 2,
         };
-        // Distance uses (|d| - 1) per axis and a strict `< r²`.
-        assert!(view.contains(ChunkPos::new(2, 0))); // (1, 0) → 1 < 4
-        assert!(!view.contains(ChunkPos::new(3, 0))); // (2, 0) → 4, not < 4
-        assert!(view.contains(ChunkPos::new(2, 2))); // (1, 1) → 2 < 4
-        assert!(!view.contains(ChunkPos::new(3, 3))); // (2, 2) → 8
-        assert_eq!(view.chunks().count(), 25); // every chunk with |dx|, |dz| <= 2
+        assert!(moved.contains(ChunkPos::new(-97, 37)));
+        assert!(!moved.contains(ChunkPos::new(-96, 40)));
+    }
+
+    #[test]
+    fn chunk_counts_match_vanilla_and_paper() {
+        // R71: the 473 chunks Paper sends at view distance 10 (213 at 6, 49 at 2).
+        for (radius, count) in [(2, 49), (4, 117), (6, 213), (8, 329), (9, 401), (10, 473)] {
+            let view = view(radius);
+            assert_eq!(view.chunks().count(), count, "radius {radius}");
+            // `chunks` misses nothing: no chunk further out is in the view.
+            let outside = (-radius - 4..=radius + 4)
+                .flat_map(|x| (-radius - 4..=radius + 4).map(move |z| ChunkPos::new(x, z)))
+                .filter(|pos| view.contains(*pos))
+                .count();
+            assert_eq!(outside, count, "radius {radius}");
+            // A new tracker starts with the whole view pending.
+            assert_eq!(ChunkTracker::new(view).pending_count(), count);
+        }
     }
 
     #[test]
     fn first_batch_waits_for_acknowledgement() {
-        let mut tracker = ChunkTracker::new(ViewArea {
-            center: ChunkPos::new(0, 0),
-            radius: 10,
-        });
-        let first = tracker.next_batch();
+        let mut tracker = ChunkTracker::new(view(10));
+        let first = tracker.next_batch(|_| true);
         assert_eq!(first.len(), 9);
         assert_eq!(first[0], ChunkPos::new(0, 0)); // closest first
-        assert_eq!(tracker.next_batch(), [] as [plank_types::ChunkPos; 0]); // one unacknowledged batch allowed
+        assert_eq!(tracker.next_batch(|_| true), [] as [ChunkPos; 0]); // one unacknowledged batch allowed
         tracker.on_batch_received(25.0);
         // Quota resets to 1, then becomes min(1 + 25, max(1, 25)) = 25.
-        assert_eq!(tracker.next_batch().len(), 25);
+        assert_eq!(tracker.next_batch(|_| true).len(), 25);
         // Up to 10 batches may now be in flight.
-        assert_eq!(tracker.next_batch().len(), 25);
+        assert_eq!(tracker.next_batch(|_| true).len(), 25);
+    }
+
+    #[test]
+    fn only_sendable_chunks_are_sent() {
+        let mut tracker = ChunkTracker::new(view(10));
+        // Only a 3×3 block far from the center is ready: it is sent even though closer chunks
+        // are pending, and nothing else is.
+        let ready = |pos: ChunkPos| (5..=7).contains(&pos.x) && (5..=7).contains(&pos.z);
+        let first = tracker.next_batch(ready);
+        assert_eq!(first.len(), 9);
+        assert!(first.iter().all(|pos| ready(*pos)));
+        assert_eq!(first[0], ChunkPos::new(5, 5)); // still closest first
+        tracker.on_batch_received(64.0);
+        assert_eq!(drain(&mut tracker, ready), [] as [ChunkPos; 0]);
+        assert_eq!(tracker.pending_count(), 473 - 9);
+
+        // Once everything is ready, the rest follows, each chunk exactly once.
+        let rest = drain(&mut tracker, |_| true);
+        assert_eq!(rest.len(), 473 - 9);
+        let unique: FxHashSet<ChunkPos> = rest.iter().chain(&first).copied().collect();
+        assert_eq!(unique.len(), 473);
+        assert_eq!(tracker.pending_count(), 0);
+    }
+
+    #[test]
+    fn empty_batches_are_not_counted() {
+        let mut tracker = ChunkTracker::new(view(10));
+        // Nothing is ready for many ticks: no batch is sent, so none awaits an acknowledgement
+        // (vanilla allows a single unacknowledged batch before the first acknowledgement).
+        for _ in 0..20 {
+            assert_eq!(tracker.next_batch(|_| false), [] as [ChunkPos; 0]);
+        }
+        // The first ready chunks are sent at once, with the quota capped at the starting 9.
+        let batch = tracker.next_batch(|_| true);
+        assert_eq!(batch.len(), 9);
+        // That batch is now the one unacknowledged batch.
+        assert_eq!(tracker.next_batch(|_| true), [] as [ChunkPos; 0]);
     }
 
     #[test]
     fn moving_forgets_chunks_out_of_view() {
-        let mut tracker = ChunkTracker::new(ViewArea {
-            center: ChunkPos::new(0, 0),
-            radius: 2,
-        });
+        let mut tracker = ChunkTracker::new(view(2));
         tracker.on_batch_received(64.0);
-        while !tracker.next_batch().is_empty() {
-            tracker.on_batch_received(64.0);
-        }
+        assert_eq!(drain(&mut tracker, |_| true).len(), 49);
         assert_eq!(tracker.pending_count(), 0);
         let change = tracker.set_view(ViewArea {
             center: ChunkPos::new(10, 0),
             radius: 2,
         });
-        assert_ne!(change.forget, [] as [plank_types::ChunkPos; 0]);
-        assert!(tracker.pending_count() > 0);
+        // The views do not overlap: every sent chunk is forgotten, the new view is pending.
+        assert_eq!(change.forget.len(), 49);
+        assert_eq!(tracker.pending_count(), 49);
     }
 }

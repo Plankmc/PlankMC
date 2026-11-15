@@ -1,0 +1,140 @@
+//! Reading a stored chunk root (R10-R19, R30, R34).
+
+use plank_nbt::{Compound, Tag};
+use plank_ports::ChunkLoadResult;
+use plank_types::ChunkPos;
+use plank_world::{CarriedData, Chunk, ChunkLight, ChunkParts, ProtoCarry};
+use tracing::{error, warn};
+
+use super::block_entities::{self, BLOCK_ENTITIES};
+use super::heightmaps::{self, HEIGHTMAPS};
+use super::sections::{self, SECTIONS};
+use super::{
+    CodecContext, FULL_STATUS, OWNED_ROOT_KEYS, PROTO_KEEP_KEYS, light, parse_identifier, split_off,
+};
+use crate::gate::{self, DataKind, Gate};
+
+/// The nine generation statuses before FULL in 26.3 (V `ChunkStatus.java:21-29`): a chunk
+/// stored at one of them is a proto chunk.
+const PROTO_STATUSES: [&str; 9] = [
+    "minecraft:empty",
+    "minecraft:structure_starts",
+    "minecraft:structure_references",
+    "minecraft:biomes",
+    "minecraft:terrain",
+    "minecraft:features",
+    "minecraft:initialize_light",
+    "minecraft:light",
+    "minecraft:spawn",
+];
+
+/// See [`super::decode_chunk`].
+pub(super) fn decode(
+    mut root: Compound,
+    slot: ChunkPos,
+    ctx: &CodecContext<'_>,
+) -> ChunkLoadResult {
+    // R10: no data fixer, so only the 26.3 format is read.
+    if let Gate::Refuse { found } = gate::gate(DataKind::Chunk, gate::data_version(&root)) {
+        return ChunkLoadResult::Refused {
+            data_version: found,
+        };
+    }
+
+    // R11: vanilla reads the status through the registry codec; an unknown id becomes `empty`
+    // and the chunk is regenerated, which would overwrite data, so Plank calls it corrupt.
+    let status = match root.get("Status") {
+        Some(Tag::String(status)) => status.clone(),
+        _ => {
+            return ChunkLoadResult::Corrupt {
+                reason: "the Status tag is missing or not a string".to_owned(),
+            };
+        }
+    };
+    let full = match parse_identifier(&status) {
+        Some(id) if id == FULL_STATUS => true,
+        Some(id) if PROTO_STATUSES.contains(&id.as_str()) => false,
+        _ => {
+            return ChunkLoadResult::Corrupt {
+                reason: format!("unknown chunk status '{status}'"),
+            };
+        }
+    };
+
+    // R12: the slot decides the position; `yPos` is never read.
+    let stored = ChunkPos::new(root.int("xPos").unwrap_or(0), root.int("zPos").unwrap_or(0));
+    if stored != slot {
+        error!(
+            file = %ctx.source.display(),
+            "Chunk file at {slot} is in the wrong location; relocating. (Expected {slot}, got \
+             {stored})"
+        );
+    }
+    let inhabited_time = root.long("InhabitedTime").unwrap_or(0);
+
+    if !full {
+        // R19: only what a replacement adopts survives; the rest is terrain Plank replaces.
+        let keep = split_off(&mut root, |key| PROTO_KEEP_KEYS.contains(&key));
+        return ChunkLoadResult::NotFull(Box::new(ProtoCarry {
+            status,
+            inhabited_time,
+            keep,
+        }));
+    }
+    match decode_full(root, slot, inhabited_time, ctx) {
+        Ok(chunk) => ChunkLoadResult::Loaded(Box::new(chunk)),
+        Err(reason) => ChunkLoadResult::Corrupt { reason },
+    }
+}
+
+/// Builds the domain chunk of a FULL chunk root that passed the gate.
+fn decode_full(
+    mut root: Compound,
+    pos: ChunkPos,
+    inhabited_time: i64,
+    ctx: &CodecContext<'_>,
+) -> Result<Chunk, String> {
+    let dimension = ctx.dimension;
+    let trusted = light::is_trusted(&root);
+    let decoded = sections::read(root.remove(SECTIONS), pos, ctx, trusted)?;
+    let height = dimension.section_count() * 16;
+    let (heightmaps, to_prime) = heightmaps::read(root.remove(HEIGHTMAPS), height, pos, ctx);
+    let block_entities = block_entities::read(root.remove(BLOCK_ENTITIES), pos, ctx);
+    // R18: whatever is left after the owned keys is carried verbatim, in disk order.
+    root.retain(|key, _| !OWNED_ROOT_KEYS.contains(&key));
+
+    let trusted_light = match decoded.light {
+        Some(Ok(light)) => Some(light),
+        Some(Err(why)) => {
+            warn!(
+                file = %ctx.source.display(),
+                "Chunk {pos}: invalid Starlight light data ({why}); using simple light"
+            );
+            None
+        }
+        None => None,
+    };
+    let simple_light = trusted_light.is_none();
+    let parts = ChunkParts {
+        pos,
+        dimension,
+        sections: decoded.sections,
+        light: trusted_light.unwrap_or_else(|| ChunkLight::null(dimension.section_count() + 2)),
+        heightmaps,
+        block_entities,
+        inhabited_time,
+        carried: CarriedData::new(root, decoded.carried),
+    };
+    let mut chunk = Chunk::from_parts(parts)
+        .map_err(|e| format!("the chunk does not fit its dimension: {e}"))?;
+    // R16: vanilla primes what is missing after setting what was stored.
+    chunk.prime_heightmaps(&to_prime);
+    if simple_light {
+        // R34: Paper relights untrusted chunks; Plank's stand-in is simple light.
+        chunk.fill_simple_light(dimension.has_skylight);
+    }
+    // Nothing changed since the record was written: the fixes above are what every load of it
+    // applies again, so saving the chunk now would add nothing.
+    chunk.mark_saved();
+    Ok(chunk)
+}

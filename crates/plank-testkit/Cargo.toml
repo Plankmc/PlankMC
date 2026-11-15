@@ -28,5 +28,12 @@ uuid.workspace = true
 flate2.workspace = true
 tempfile.workspace = true
 
+[dev-dependencies]
+# Packet-level GP1/GP6 in `tests/golden_codec.rs` (M3 W1).
+plank-anvil.workspace = true
+plank-ports.workspace = true
+plank-world.workspace = true
+plank-worldgen.workspace = true
+
 [lints]
 workspace = true

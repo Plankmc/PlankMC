@@ -22,8 +22,8 @@ async fn main() -> Result<()> {
     for i in 0..bots {
         let name = format!("Bot{i:02}");
         handles.push(tokio::spawn(async move {
-            // Joins, waits for 300 chunks (vanilla sends 385 at view distance 10, Paper 473),
-            // then idles answering keep-alives.
+            // Joins, waits for 300 chunks (Plank, vanilla and Paper all send 473 at view
+            // distance 10 and 329 at 8), then idles answering keep-alives.
             match TestClient::join_and_idle(addr, &name, 300, Duration::from_secs(seconds)).await {
                 Ok(chunks) => println!("{name}: received {chunks} chunks, stayed {seconds}s"),
                 Err(e) => println!("{name}: {e:#}"),

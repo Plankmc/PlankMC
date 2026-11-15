@@ -1,0 +1,100 @@
+//! Writing a FULL chunk root (R20-R26, R33, R36).
+
+use plank_nbt::{Compound, Tag};
+use plank_world::{Chunk, LightOrigin};
+
+use super::block_entities::{self, BLOCK_ENTITIES};
+use super::heightmaps::{self, HEIGHTMAPS};
+use super::light::{IS_LIGHT_ON, LIGHT_VERSION, STARLIGHT_LIGHT_VERSION};
+use super::sections::{self, SECTIONS};
+use super::{CodecContext, FULL_STATUS, OWNED_ROOT_KEYS};
+use crate::error::EncodeError;
+use crate::gate::DATA_VERSION;
+
+/// Carried keys written right after `Status`, where vanilla writes them (R20 item 3).
+const EARLY_CARRIED_KEYS: [&str; 3] = ["blending_data", "below_zero_retrogen", "UpgradeData"];
+
+/// See [`super::encode_chunk`].
+///
+/// The root order is vanilla's insertion order (V `SerializableChunkData.java:398-459`) with
+/// Paper's light keys (M:38775-38782). Paper's own files are in hash order, so cross-server
+/// comparisons treat compounds as maps; the fixed order makes Plank's output deterministic.
+pub(super) fn encode(
+    chunk: &Chunk,
+    game_time: i64,
+    ctx: &CodecContext<'_>,
+) -> Result<Compound, EncodeError> {
+    let pos = chunk.pos();
+    let carried = chunk.carried().root();
+    // R36: only light loaded under Paper's trust rule and never touched since is marked as
+    // trusted again; light Plank computed must be relit by Paper and vanilla.
+    let trusted = chunk.light().origin() == LightOrigin::Trusted;
+    let carried_or = |key: &str, default: fn(usize) -> Tag| {
+        carried
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| default(chunk.sections().len()))
+    };
+
+    let mut root = Compound::new();
+    root.insert("DataVersion", DATA_VERSION);
+    root.insert("xPos", pos.x);
+    root.insert("yPos", chunk.min_section_y());
+    root.insert("zPos", pos.z);
+    root.insert("LastUpdate", game_time);
+    // Kept as loaded (or adopted from a replaced proto): Plank does not advance it yet.
+    root.insert("InhabitedTime", chunk.inhabited_time());
+    // R25: Plank only ever writes FULL chunks.
+    root.insert("Status", FULL_STATUS);
+    for key in EARLY_CARRIED_KEYS {
+        if let Some(value) = carried.get(key) {
+            root.insert(key, value.clone());
+        }
+    }
+    root.insert(
+        SECTIONS,
+        sections::write(chunk, ctx.dimension.has_skylight)?,
+    );
+    if trusted {
+        // Paper's value: `0b` makes vanilla relight, while Paper trusts the key's presence.
+        root.insert(IS_LIGHT_ON, false);
+    }
+    root.insert(BLOCK_ENTITIES, block_entities::write(chunk)?);
+    // Ticks keep their stored `t` (a1 §4): Plank never unpacks them.
+    root.insert(
+        "block_ticks",
+        carried_or("block_ticks", |_| Tag::List(Vec::new())),
+    );
+    root.insert(
+        "fluid_ticks",
+        carried_or("fluid_ticks", |_| Tag::List(Vec::new())),
+    );
+    root.insert(
+        "PostProcessing",
+        carried_or("PostProcessing", |sections| {
+            Tag::List(vec![Tag::List(Vec::new()); sections])
+        }),
+    );
+    root.insert(HEIGHTMAPS, heightmaps::write(chunk));
+    root.insert(
+        "structures",
+        carried_or("structures", |_| {
+            Tag::Compound(
+                Compound::new()
+                    .with("starts", Compound::new())
+                    .with("References", Compound::new()),
+            )
+        }),
+    );
+    if trusted {
+        root.insert(LIGHT_VERSION, STARLIGHT_LIGHT_VERSION);
+    }
+    // R18: every other carried key, in its stored order. A carried key named like an owned
+    // key never replaces what the codec wrote.
+    for (key, value) in carried.iter() {
+        if !root.contains_key(key) && !OWNED_ROOT_KEYS.contains(&key) {
+            root.insert(key, value.clone());
+        }
+    }
+    Ok(root)
+}

@@ -482,7 +482,7 @@ impl Player {
     }
 
     fn send_chunks(&mut self, world: &mut World) {
-        let batch = self.chunks.next_batch();
+        let batch = self.chunks.next_batch(|_| true);
         if batch.is_empty() {
             return;
         }

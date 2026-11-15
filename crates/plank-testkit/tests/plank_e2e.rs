@@ -3,11 +3,15 @@
 // Test code: panicking on failure and printing diffs are the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 
+use std::collections::BTreeSet;
+use std::time::Duration;
+
 use plank_protocol::State;
 use plank_protocol::ids::{configuration::clientbound as cfg, play::clientbound as play};
 use plank_protocol::packets::play::{Login, PlayerPosition};
-use plank_testkit::client::{TestClient, decode};
+use plank_testkit::client::{KnownPacks, TestClient, decode};
 use plank_testkit::harness::start_plank;
+use plank_testkit::session::{PlaySession, chunk_pos};
 use plank_testkit::trace::packet_names;
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -35,14 +39,46 @@ fn status_ping_answers_like_vanilla() {
     server.shutdown();
 }
 
+/// The chunks vanilla's `ChunkTrackingView` covers at view distance 10 around chunk (0, 0):
+/// a buffer of two chunks per axis, then a strict `< 10²` (R71).
+fn vanilla_view_10() -> BTreeSet<(i32, i32)> {
+    let axis = |d: i32| (d.abs() - 2).max(0);
+    (-11..=11)
+        .flat_map(|x| (-11..=11).map(move |z| (x, z)))
+        .filter(|&(x, z)| axis(x).pow(2) + axis(z).pow(2) < 100)
+        .collect()
+}
+
 #[test]
 fn player_joins_flat_world_and_receives_chunks() {
+    let expected_view = vanilla_view_10();
+    assert_eq!(expected_view.len(), 473);
     for threshold in [None, Some(256)] {
         let server = start_plank(threshold).unwrap();
         let addr = server.local_addr();
-        let trace = runtime()
-            .block_on(TestClient::join(addr, "PlankTester", 81))
-            .unwrap();
+        let trace = runtime().block_on(async {
+            let mut session = PlaySession::join(addr, "PlankTester", KnownPacks::Echo)
+                .await
+                .unwrap();
+            // Vanilla's tracking view at view distance 10: the 473 chunks Paper sends too.
+            let complete = session
+                .pump_until(Duration::from_secs(60), &mut |trace| trace.chunks >= 473)
+                .await
+                .unwrap();
+            assert!(complete, "only {} chunks arrived", session.trace().chunks);
+            // Nothing beyond the view follows.
+            session.pump_for(Duration::from_millis(500)).await.unwrap();
+            let sent: BTreeSet<(i32, i32)> =
+                session.chunk_packets().filter_map(chunk_pos).collect();
+            assert_eq!(session.trace().chunks, 473, "threshold {threshold:?}");
+            assert_eq!(sent, expected_view, "threshold {threshold:?}");
+
+            // While connected, the status shows the player.
+            let status = TestClient::status(addr).await.unwrap();
+            assert_eq!(status.json["players"]["online"], 1);
+            assert_eq!(status.json["players"]["sample"][0]["name"], "PlankTester");
+            session.into_trace()
+        });
 
         // Offline UUID, like vanilla and Paper.
         assert_eq!(trace.uuid, Some(plank_types::offline_uuid("PlankTester")));
@@ -75,19 +111,12 @@ fn player_joins_flat_world_and_receives_chunks() {
             decode(trace.first(State::Play, play::PLAYER_POSITION).unwrap()).unwrap();
         assert_eq!(teleport.teleport_id.0, 1);
         assert!((teleport.y - -60.0).abs() < f64::EPSILON);
-        assert!(trace.chunks >= 81);
-
-        // While connected, the status shows the player.
-        let status = runtime().block_on(TestClient::status(addr)).unwrap();
-        assert_eq!(status.json["players"]["online"], 1);
-        assert_eq!(status.json["players"]["sample"][0]["name"], "PlankTester");
         server.shutdown();
     }
 }
 
 #[test]
 fn client_without_known_packs_gets_full_registry_data() {
-    use plank_testkit::client::KnownPacks;
     use plank_testkit::trace::registries;
 
     let server = start_plank(Some(256)).unwrap();
