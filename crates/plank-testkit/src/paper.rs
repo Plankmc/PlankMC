@@ -236,6 +236,21 @@ impl ThrowawayPaper {
         let bukkit = staging.path().join("bukkit.yml");
         fs::write(&bukkit, BUKKIT_YML)?;
         docker_cp_in(&bukkit, &self.id, "/data/bukkit.yml")?;
+        // Paper 26.3 reads the nether switch from `paper-global.yml` (`misc.enable-nether`); the
+        // `allow-nether` property (`ALLOW_NETHER`) is only migrated into it from configs older
+        // than version 31, and the cached config is already current. Disable it here so
+        // `login.levels` holds only the overworld (D1).
+        let global = fs::read_to_string(cache.dir.join("config/paper-global.yml"))
+            .context("reading the cached paper-global.yml")?;
+        if !global.contains("enable-nether: true") && !global.contains("enable-nether: false") {
+            bail!("the cached paper-global.yml has no misc.enable-nether setting");
+        }
+        let patched = staging.path().join("paper-global.yml");
+        fs::write(
+            &patched,
+            global.replace("enable-nether: true", "enable-nether: false"),
+        )?;
+        docker_cp_in(&patched, &self.id, "/data/config/paper-global.yml")?;
         Ok(())
     }
 
