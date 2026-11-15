@@ -196,6 +196,18 @@ pub fn ensure_paper() -> Result<SocketAddr> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
+    // Minecraft 26.x replaced the `spawn-animals`/`spawn-monsters`/`spawn-npcs` properties
+    // with game rules, so the compose environment no longer stops mob spawning; monsters near
+    // spawn kill test players and creepers crater the terrain the M2 tests compare. The rules
+    // persist in the world, so setting them on every start is idempotent.
+    for rule in [
+        "gamerule spawn_monsters false",
+        "gamerule spawn_mobs false",
+        "gamerule mob_griefing false",
+    ] {
+        crate::paper::reference_rcon(crate::paper::REFERENCE_CONTAINER, rule)
+            .with_context(|| format!("`{rule}` on the Paper reference"))?;
+    }
     Ok(addr)
 }
 

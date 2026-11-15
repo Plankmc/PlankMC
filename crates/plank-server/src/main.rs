@@ -77,7 +77,9 @@ fn console_handler(stop: Sender<&'static str>, cancel: Arc<AtomicBool>) -> Resul
         .spawn(move || {
             for line in std::io::stdin().lock().lines() {
                 let Ok(line) = line else { break };
-                match line.trim() {
+                // Some shells (Windows PowerShell redirecting stdin) send a UTF-8 byte order
+                // mark before the first line.
+                match line.trim_start_matches('\u{feff}').trim() {
                     "stop" => {
                         cancel.store(true, Ordering::SeqCst);
                         let _ = stop.send("console");

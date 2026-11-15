@@ -140,6 +140,18 @@ impl TestClient {
         Ok(())
     }
 
+    /// Sends a packet given as its id (below 128, one `VarInt` byte) and body bytes, for the
+    /// few serverbound packets `plank-protocol` does not model yet.
+    async fn send_raw(&mut self, id: u8, body: &[u8]) -> Result<()> {
+        debug_assert!(id < 0x80);
+        let mut packet = vec![id];
+        packet.extend_from_slice(body);
+        let mut frame = Vec::new();
+        self.encoder.encode(&packet, &mut frame)?;
+        self.stream.write_all(&frame).await?;
+        Ok(())
+    }
+
     /// Reads the next packet as `(id, body)`.
     ///
     /// Cancel safe: it only awaits the socket read, which loses no data when dropped, and
@@ -424,6 +436,19 @@ impl Responder {
                 self.confirmed_teleport = true;
             }
             cb::LEVEL_CHUNK_WITH_LIGHT => trace.chunks += 1,
+            cb::SET_HEALTH => {
+                // A player saved dead joins on the death screen; Paper sends no chunks until
+                // the client asks to respawn (`client_command` 0, "perform respawn"), as the
+                // vanilla client's respawn button does.
+                let dead = body
+                    .get(0..4)
+                    .and_then(|b| b.try_into().ok())
+                    .is_some_and(|b| f32::from_be_bytes(b) <= 0.0);
+                if dead {
+                    let id = u8::try_from(ids::play::serverbound::CLIENT_COMMAND)?;
+                    client.send_raw(id, &[0]).await?;
+                }
+            }
             cb::CHUNK_BATCH_FINISHED => {
                 client
                     .send(&ChunkBatchReceived {
