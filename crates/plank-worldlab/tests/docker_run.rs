@@ -40,6 +40,7 @@ fn options(tag: &str, radius: u32) -> RunOptions {
         pregen: PregenStrategy::Auto,
         diff: DiffOptions::default(),
         skip_disk: false,
+        plank_anvil: false,
         skip_net: false,
         positions: Vec::new(),
         out_dir: out,
@@ -101,5 +102,28 @@ fn full_run_flat_world_matches() {
     assert_eq!(disk.verdict_for(&TERRAIN), Verdict::Equal);
     let net = report.net.as_ref().unwrap();
     assert_eq!(net.verdict_for(&TERRAIN), Verdict::Equal);
+    fs::remove_dir_all(&options.out_dir).ok();
+}
+
+/// Plank's side is the Anvil world the real server pregenerates and saves (M3), read with the
+/// world lab's independent region reader and compared with Paper's on disk.
+#[test]
+fn anvil_run_flat_world_matches() {
+    let mut options = options("anvil", 2);
+    options.plank_anvil = true;
+    options.skip_net = true;
+    let report = run::run(&options, &known()).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(
+        options
+            .out_dir
+            .join("plank")
+            .join("world")
+            .join("level.dat")
+            .is_file()
+    );
+    let disk = report.disk.as_ref().unwrap();
+    assert_eq!(disk.chunks_compared, 25);
+    assert_eq!(disk.verdict_for(&TERRAIN), Verdict::Equal);
     fs::remove_dir_all(&options.out_dir).ok();
 }

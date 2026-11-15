@@ -228,6 +228,8 @@ pub struct RunOptions {
     pub diff: DiffOptions,
     /// Skip the disk comparison (and `paper-gen`/`plank-gen`).
     pub skip_disk: bool,
+    /// Plank's side of the disk comparison is the Anvil world the server writes.
+    pub plank_anvil: bool,
     /// Skip the network comparison.
     pub skip_net: bool,
     /// Extra network positions.

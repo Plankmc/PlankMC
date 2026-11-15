@@ -191,9 +191,13 @@ struct PaperGenArgs {
 struct PlankGenArgs {
     #[command(flatten)]
     world: WorldArgs,
-    /// Output directory of the normalized dump.
+    /// Output directory of the normalized dump (with `--anvil`: holds the world folder).
     #[arg(long)]
     out: PathBuf,
+    /// Start the real Plank server, let it pregenerate the square and keep its Anvil world in
+    /// `<out>/world` instead of writing a dump of the in-process generator.
+    #[arg(long)]
+    anvil: bool,
 }
 
 #[derive(Debug, Args)]
@@ -253,6 +257,10 @@ struct RunArgs {
     /// Skip paper-gen, plank-gen and compare-disk.
     #[arg(long)]
     skip_disk: bool,
+    /// Compare Paper's world with the Anvil world the real Plank server writes (classic flat
+    /// only) instead of Plank's in-process generator.
+    #[arg(long)]
+    plank_anvil: bool,
     /// Skip compare-net.
     #[arg(long)]
     skip_net: bool,
@@ -294,6 +302,11 @@ fn paper_gen(args: PaperGenArgs) -> Result<ExitCode> {
 }
 
 fn plank_gen(args: &PlankGenArgs) -> Result<ExitCode> {
+    if args.anvil {
+        let world = plank_source::plank_server_gen(&args.world.spec(), &args.out)?;
+        println!("Plank Anvil world: {}", world.display());
+        return Ok(ExitCode::SUCCESS);
+    }
     let world = plank_source::plank_gen(&args.world.spec(), &args.out)?;
     println!(
         "Plank dump: {} ({} chunks)",
@@ -364,6 +377,7 @@ fn run_all(args: RunArgs) -> Result<ExitCode> {
         pregen: args.pregen,
         diff: args.diff.options(),
         skip_disk: args.skip_disk,
+        plank_anvil: args.plank_anvil,
         skip_net: args.skip_net,
         positions: args.positions,
         out_dir: out.clone(),

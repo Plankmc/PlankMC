@@ -78,3 +78,4 @@ The former `chunk.only_left` / `chunk.only_right` rows are gone: Plank now sends
 
 | Scope | Category | Reason | Status |
 |---|---|---|---|
+| disk | `light.unknown` | Plank never marks light it computed as trusted (no `isLightOn` / `starlight.light_version`, R36), so its own Anvil worlds carry no Starlight states; Paper relights such chunks on load (`run --plank-anvil`). Blocks, biomes and heightmaps are equal | By design |

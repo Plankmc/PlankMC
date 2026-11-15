@@ -26,6 +26,7 @@ plank-ports.workspace = true
 plank-worldgen.workspace = true
 plank-app.workspace = true
 plank-server.workspace = true
+plank-net.workspace = true
 plank-testkit.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros", "net", "signal"] }
 flate2.workspace = true

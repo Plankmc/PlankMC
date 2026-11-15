@@ -112,8 +112,18 @@ fn disk_stages(options: &RunOptions, known: &KnownDifferences, out: &Path, repor
         world_dir
     });
 
+    let plank_side = if options.plank_anvil {
+        PlankSource::AnvilWorld(plank_dir.join("world"))
+    } else {
+        PlankSource::Dump(plank_dir.clone())
+    };
     let plank = stage(report, "plank-gen", || {
-        let generated = plank_source::plank_gen(world, &plank_dir)?;
+        if options.plank_anvil {
+            plank_source::plank_server_gen(world, &plank_dir)?;
+        } else {
+            plank_source::plank_gen(world, &plank_dir)?;
+        }
+        let (generated, _) = plank_source::load(&plank_side, OVERWORLD)?;
         let detail = format!("{} chunks", generated.chunks.len());
         Ok((generated.source, detail))
     });
@@ -128,7 +138,7 @@ fn disk_stages(options: &RunOptions, known: &KnownDifferences, out: &Path, repor
                 let diff = disk::compare_disk(
                     &CompareDiskOptions {
                         paper_world,
-                        plank: PlankSource::Dump(plank_dir.clone()),
+                        plank: plank_side.clone(),
                         dimension: OVERWORLD.to_owned(),
                         filter: Some(world.clone()),
                         diff: options.diff.clone(),
@@ -268,6 +278,7 @@ mod tests {
             pregen: PregenStrategy::Auto,
             diff: DiffOptions::default(),
             skip_disk: true,
+            plank_anvil: false,
             skip_net: true,
             positions: Vec::new(),
             out_dir: out.to_path_buf(),

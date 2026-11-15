@@ -836,6 +836,7 @@ dependencies = [
  "plank-app",
  "plank-data",
  "plank-nbt",
+ "plank-net",
  "plank-ports",
  "plank-protocol",
  "plank-server",

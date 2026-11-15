@@ -13,10 +13,11 @@
 //! default state; `height`) and `biome` (default `minecraft:plains`) are used: Plank's flat
 //! generator places no features, lakes or structures.
 //!
-//! **Switching to Plank's own worlds (milestone M3).** Once Plank writes Anvil worlds and
-//! pregenerates, [`PlankSource::InProcess`] is meant to start Plank, let it pregenerate the
-//! square and read its world like [`PlankSource::AnvilWorld`]; only [`load`] (and
-//! [`plank_gen`], which would copy that world instead of writing a dump) change.
+//! **Plank's own worlds.** [`plank_server_gen`] (`plank-gen --anvil`, `run --plank-anvil`)
+//! starts the real server on a new world, lets it pregenerate the square and stops it; the
+//! world is then read like any [`PlankSource::AnvilWorld`] with the independent region reader.
+//! Plank never marks its computed light as trusted, so that light reads as unknown (a known
+//! difference); blocks, biomes and heightmaps compare as usual.
 //!
 //! **Owner: WP-B.**
 
@@ -53,6 +54,60 @@ pub fn plank_gen(spec: &WorldSpec, out: &Path) -> Result<NormalizedWorld> {
     let world = generate_in_process(spec)?;
     dump::write(&world, Some(spec), out)
         .with_context(|| format!("writing the dump to {}", out.display()))?;
+    Ok(world)
+}
+
+/// `worldlab plank-gen --anvil`: starts the real Plank server on a new world in
+/// `out/world`, lets it pregenerate a square around the spawn that covers `spec`'s square,
+/// stops it cleanly and returns the world folder (read later as [`PlankSource::AnvilWorld`]).
+///
+/// The server only creates classic flat worlds, so `generator_settings` and `normal` are
+/// refused; the square must be centred close enough to the spawn chunk (0, 0) for the
+/// pregeneration radius limit.
+pub fn plank_server_gen(spec: &WorldSpec, out: &Path) -> Result<std::path::PathBuf> {
+    if spec.level_type == LevelType::Normal {
+        bail!("level type normal is unsupported until M12 (noise worldgen)");
+    }
+    ensure!(
+        spec.generator_settings.is_none(),
+        "Plank's server only creates the classic flat preset; drop --generator-settings or use \
+         the in-process generator"
+    );
+    let reach = spec
+        .center
+        .x
+        .unsigned_abs()
+        .max(spec.center.z.unsigned_abs());
+    let pregen_radius = reach
+        .checked_add(spec.radius)
+        .context("the square is too far from the spawn")?;
+    let world = out.join("world");
+    ensure!(
+        !world.exists(),
+        "{} already exists; Plank would open it instead of creating a world",
+        world.display()
+    );
+    std::fs::create_dir_all(&world).with_context(|| format!("creating {}", world.display()))?;
+    let config = plank_server::LaunchConfig {
+        settings: plank_app::ServerSettings {
+            online_mode: false,
+            seed: spec.seed,
+            ..plank_app::ServerSettings::default()
+        },
+        net: plank_net::NetSettings {
+            bind: "127.0.0.1:0".parse()?,
+            compression_threshold: None,
+        },
+        world: plank_server::WorldConfig {
+            level_name: "world".to_owned(),
+            level_type: "minecraft:flat".to_owned(),
+            pregen_radius,
+            ..plank_server::WorldConfig::new(world.clone())
+        },
+    };
+    plank_server::launch(config)
+        .context("starting Plank")?
+        .shutdown();
     Ok(world)
 }
 

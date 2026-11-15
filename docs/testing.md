@@ -51,7 +51,7 @@ angle:
 
 | Level | Paper side | Plank side | Catches |
 |---|---|---|---|
-| Disk (`compare-disk`) | A throwaway container pregenerates the square (Chunky, topped up with `forceload`); its Anvil world is read by an independent region reader in the crate | The generator run in-process with the server's settings (light and heightmaps as sent) | World generation, light, heightmaps (Plank's own Anvil files once `plank-gen` reads them) |
+| Disk (`compare-disk`) | A throwaway container pregenerates the square (Chunky, topped up with `forceload`); its Anvil world is read by an independent region reader in the crate | The generator run in-process with the server's settings (light and heightmaps as sent), or with `--plank-anvil` the Anvil world the real server pregenerates and saves | World generation, light, heightmaps; Plank's own Anvil files |
 | Network (`compare-net`) | The testkit client joins the container and is teleported with RCON | The testkit client joins Plank in-process and moves | Chunk packet contents, chunk sets around the player |
 
 Paper runs in throwaway containers (`plank-worldlab-<n>`, label `plank.worldlab`, fresh volume,
@@ -63,6 +63,8 @@ owner is gone.
 ```sh
 cargo run --release -p plank-worldlab -- run --type flat --seed 1234567890 --radius 8
 cargo run --release -p plank-worldlab -- run --skip-disk --positions "200,-40"   # network only
+cargo run --release -p plank-worldlab -- run --radius 8 --plank-anvil --skip-net # Plank's own Anvil world
+cargo run --release -p plank-worldlab -- plank-gen --anvil --radius 32 --out target/plank-r32
 cargo run --release -p plank-worldlab -- paper-gen --radius 32 --out target/paper-r32
 cargo run --release -p plank-worldlab -- compare-disk --paper target/paper-r32/world --plank-inprocess --radius 32
 cargo run --release -p plank-worldlab -- paper-cleanup                           # leftovers
