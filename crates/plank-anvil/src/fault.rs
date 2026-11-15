@@ -36,6 +36,10 @@ pub enum FaultAction {
     Panic,
     /// Fail with an I/O error, as a failing disk would.
     IoError,
+    /// At a chunk save: the region refuses the record as too large to store, as it does
+    /// past its size limit (the error is raised where the region write would run). At any
+    /// other point: an I/O error of kind [`io::ErrorKind::FileTooLarge`].
+    TooLarge,
 }
 
 impl FaultAction {
@@ -50,6 +54,10 @@ impl FaultAction {
             Self::IoError => Err(io::Error::other(format!(
                 "injected I/O error before {point:?}"
             ))),
+            Self::TooLarge => Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("injected too-large record before {point:?}"),
+            )),
             Self::Panic => panic!("injected panic before {point:?}"),
         }
     }

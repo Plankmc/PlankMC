@@ -13,22 +13,25 @@ pub struct ServerSettings {
     pub online_mode: bool,
     /// Whether the server enforces secure (signed) chat.
     pub enforce_secure_profile: bool,
-    /// View distance in chunks.
+    /// View distance in chunks. It also sizes the loaded area around each player (R70).
     pub view_distance: u8,
     /// Simulation distance in chunks.
     pub simulation_distance: u8,
-    /// Default game mode for new players.
+    /// Default game mode for new players, and the `GameType` written to the level data. When
+    /// a world is created it is also the world's game mode.
     pub game_mode: GameMode,
-    /// World difficulty.
+    /// Difficulty used when a world is **created**; a running world uses the stored one.
     pub difficulty: Difficulty,
-    /// Hardcore mode.
+    /// Hardcore flag used when a world is **created**; a running world uses the stored one.
     pub hardcore: bool,
-    /// World seed.
+    /// Seed used when a world is **created**; a running world uses the stored one.
     pub seed: i64,
     /// Server icon as `data:image/png;base64,...`.
     pub favicon: Option<String>,
     /// Brand sent to clients (shown in the F3 screen).
     pub brand: String,
+    /// Chunk lifecycle and save pacing.
+    pub storage: StorageTuning,
 }
 
 impl Default for ServerSettings {
@@ -47,6 +50,91 @@ impl Default for ServerSettings {
             seed: 0,
             favicon: None,
             brand: "Plank".to_owned(),
+            storage: StorageTuning::default(),
         }
+    }
+}
+
+/// How the chunk lifecycle paces loads, generation, unloads and saves.
+///
+/// The defaults are vanilla's and Paper's values (cited per field). They are settings rather
+/// than constants so tests can shrink delays and periods instead of running thousands of
+/// ticks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StorageTuning {
+    /// Ticks a chunk nobody needs stays loaded before it unloads (R74).
+    pub chunk_unload_delay_ticks: u64,
+    /// The least number of due chunks unloaded per tick (R74).
+    pub min_chunk_unloads_per_tick: usize,
+    /// The share of the due chunks unloaded per tick when that is more than the minimum
+    /// (R74: `max(50, round(0.05 * due))`).
+    pub chunk_unload_fraction: f64,
+    /// Ticks between saves of a loaded chunk (R75), between level saves (R76) and between
+    /// rolling player saves (R66). Vanilla's autosave period is 6000 ticks (5 minutes).
+    pub autosave_period_ticks: u64,
+    /// At most this many dirty chunks are autosaved per tick (R75; Moonrise saves 24).
+    pub max_autosave_chunks_per_tick: usize,
+    /// At most this many players are saved per tick by the rolling save (R66).
+    pub max_player_saves_per_tick: usize,
+    /// Chunk loads one player may have in flight; 0 picks Paper's automatic value
+    /// `max(5, (2(vd+1)+1)²/5)` (R73).
+    pub max_concurrent_loads_per_player: usize,
+    /// Chunk loads all players together may have in flight (R73).
+    pub max_in_flight_chunk_loads: usize,
+    /// Chunks generated per tick at most, so a burst of missing chunks cannot stall a tick.
+    pub max_generations_per_tick: usize,
+    /// Above this many pending storage writes, autosave pauses (R75) and pregeneration waits
+    /// (R83).
+    pub max_pending_writes: usize,
+    /// Ticks a joining player waits for their stored data before the join is abandoned.
+    pub player_load_timeout_ticks: u64,
+}
+
+impl Default for StorageTuning {
+    fn default() -> Self {
+        Self {
+            chunk_unload_delay_ticks: 200,
+            min_chunk_unloads_per_tick: 50,
+            chunk_unload_fraction: 0.05,
+            autosave_period_ticks: 6000,
+            max_autosave_chunks_per_tick: 24,
+            max_player_saves_per_tick: 20,
+            max_concurrent_loads_per_player: 0,
+            max_in_flight_chunk_loads: 512,
+            max_generations_per_tick: 64,
+            max_pending_writes: 2048,
+            player_load_timeout_ticks: 600,
+        }
+    }
+}
+
+impl StorageTuning {
+    /// The per-player in-flight load cap for a server view distance (R73): the configured
+    /// value, or Paper's automatic `max(5, (2(vd+1)+1)²/5)` when it is 0 (105 at vd 10).
+    pub fn loads_per_player(&self, view_distance: u8) -> usize {
+        if self.max_concurrent_loads_per_player > 0 {
+            return self.max_concurrent_loads_per_player;
+        }
+        let side = 2 * (usize::from(view_distance) + 1) + 1;
+        (side * side / 5).max(5)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_load_cap_matches_paper() {
+        let tuning = StorageTuning::default();
+        assert_eq!(tuning.loads_per_player(10), 105);
+        assert_eq!(tuning.loads_per_player(2), 9);
+        // The floor of 5: at vd 0 the formula gives 9 / 5 = 1.
+        assert_eq!(tuning.loads_per_player(0), 5);
+        let fixed = StorageTuning {
+            max_concurrent_loads_per_player: 7,
+            ..StorageTuning::default()
+        };
+        assert_eq!(fixed.loads_per_player(10), 7);
     }
 }

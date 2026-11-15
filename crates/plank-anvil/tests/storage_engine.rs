@@ -1,0 +1,1239 @@
+//! The storage engine (`AnvilStorage`, §3.4) end to end, on real files in temporary worlds.
+//!
+//! Each test opens a new world (or a copy of the flat fixture), starts the engine with a
+//! scripted [`FaultHook`] and drives it through the `WorldStorage` port, waiting for the
+//! completions it delivers. To make the absorbing order deterministic, tests that need several
+//! jobs to reach a worker together first *park* it: the single chunk worker is held inside the
+//! fault hook of a load until the jobs are queued.
+
+// Helpers outside `#[test]` functions fail loudly, like the tests.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use plank_anvil::codec::{self, CodecContext};
+use plank_anvil::fault::{FaultAction, FaultHook, FaultPoint};
+use plank_anvil::region::{OpenMode, RegionFile, SECTOR_BYTES};
+use plank_anvil::{
+    AnvilOptions, AnvilStorage, NewWorldOptions, RegionCompression, SessionLock, WorldPaths,
+    inspect, nbt_file, open_world,
+};
+use plank_data::dimension::{DimensionType, dimension_type};
+use plank_nbt::{Compound, Tag};
+use plank_ports::{
+    ChunkKey, ChunkLoadResult, ChunkSave, FlatSettings, IoCompletion, IoCompletionSink, LevelId,
+    LevelSave, PlayerFields, PlayerLoadRequest, PlayerLoadResult, PlayerSave, SaveIntent,
+    StorageBacklog, StorageError, StorageErrorKind, StoredAbilities, WorldStorage,
+};
+use plank_types::{ChunkPos, Difficulty, GameMode};
+use plank_world::{BlockEntity, Chunk, LocalPos};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+/// How long a test waits for a completion before failing.
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The chunk loaded to park the worker. It lives in its own region, so parking never opens
+/// a region the test looks at.
+const BLOCKER: ChunkKey = ChunkKey::overworld(ChunkPos::new(-1000, -1000));
+
+fn overworld() -> &'static DimensionType {
+    dimension_type("minecraft:overworld").unwrap()
+}
+
+fn key(x: i32, z: i32) -> ChunkKey {
+    ChunkKey::overworld(ChunkPos::new(x, z))
+}
+
+/// A chunk whose bottom block at x = z = 0 is `marker`, to tell saves apart.
+fn chunk(key: ChunkKey, marker: u16) -> Chunk {
+    let mut chunk = Chunk::empty(key.pos, overworld(), 0);
+    let y = chunk.min_y();
+    chunk.set_block(0, y, 0, marker);
+    chunk
+}
+
+fn save(key: ChunkKey, marker: u16, intent: SaveIntent) -> ChunkSave {
+    ChunkSave {
+        chunk: Box::new(chunk(key, marker)),
+        game_time: 7,
+        intent,
+    }
+}
+
+fn marker(result: &ChunkLoadResult) -> u16 {
+    match result {
+        ChunkLoadResult::Loaded(chunk) => chunk.block(0, chunk.min_y(), 0),
+        other => panic!("expected a loaded chunk, got {other:?}"),
+    }
+}
+
+fn new_world_options() -> NewWorldOptions {
+    NewWorldOptions {
+        seed: 42,
+        game_mode: GameMode::Creative,
+        difficulty: Difficulty::Normal,
+        hardcore: false,
+        flat: FlatSettings::classic(),
+        spawn_y: -60,
+    }
+}
+
+fn region_dir(dir: &Path) -> PathBuf {
+    WorldPaths::new(dir).region_dir(LevelId::OVERWORLD)
+}
+
+// --- completions --------------------------------------------------------------------------
+
+/// Collects completions and lets tests wait for specific ones.
+#[derive(Default)]
+struct Sink {
+    items: Mutex<Vec<IoCompletion>>,
+    changed: Condvar,
+}
+
+impl IoCompletionSink for Sink {
+    fn complete(&self, completion: IoCompletion) {
+        self.items.lock().unwrap().push(completion);
+        self.changed.notify_all();
+    }
+}
+
+impl Sink {
+    /// Removes and returns the first completion matching `pred`, waiting for it.
+    fn wait(&self, what: &str, mut pred: impl FnMut(&IoCompletion) -> bool) -> IoCompletion {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut items = self.items.lock().unwrap();
+        loop {
+            if let Some(index) = items.iter().position(&mut pred) {
+                return items.remove(index);
+            }
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or_else(|| panic!("timed out waiting for {what}; got {items:?}"));
+            items = self.changed.wait_timeout(items, left).unwrap().0;
+        }
+    }
+
+    fn loaded(&self, key: ChunkKey) -> ChunkLoadResult {
+        match self.wait(
+            "a chunk load",
+            |c| matches!(c, IoCompletion::ChunkLoaded { key: k, .. } if *k == key),
+        ) {
+            IoCompletion::ChunkLoaded { result, .. } => result,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn save_failed(&self, key: ChunkKey) -> StorageError {
+        match self.wait(
+            "a chunk save failure",
+            |c| matches!(c, IoCompletion::ChunkSaveFailed { key: k, .. } if *k == key),
+        ) {
+            IoCompletion::ChunkSaveFailed { error, .. } => error,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn player_loaded(&self, uuid: Uuid) -> PlayerLoadResult {
+        match self.wait(
+            "a player load",
+            |c| matches!(c, IoCompletion::PlayerLoaded { uuid: u, .. } if *u == uuid),
+        ) {
+            IoCompletion::PlayerLoaded { result, .. } => result,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn flushed(&self, token: u64) {
+        self.wait(
+            "a flush",
+            |c| matches!(c, IoCompletion::Flushed { token: t } if *t == token),
+        );
+    }
+
+    fn drain(&self) -> Vec<IoCompletion> {
+        std::mem::take(&mut *self.items.lock().unwrap())
+    }
+}
+
+// --- fault hook -----------------------------------------------------------------------------
+
+/// Where the hook parks a worker, and whether it was released.
+#[derive(Debug, Default)]
+struct Park {
+    point: Option<FaultPoint>,
+    entered: bool,
+    released: bool,
+}
+
+/// A scripted fault hook: per-point one-shot and permanent actions, an optional delay on
+/// saves, and a parking point.
+#[derive(Debug, Default)]
+struct Hook {
+    seen: Mutex<Vec<FaultPoint>>,
+    once: Mutex<HashMap<FaultPoint, VecDeque<FaultAction>>>,
+    always: Mutex<HashMap<FaultPoint, FaultAction>>,
+    save_delay: Mutex<Option<Duration>>,
+    park: Mutex<Park>,
+    park_changed: Condvar,
+}
+
+impl FaultHook for Hook {
+    fn before(&self, point: FaultPoint) -> FaultAction {
+        self.seen.lock().unwrap().push(point);
+        {
+            let mut park = self.park.lock().unwrap();
+            if park.point == Some(point) && !park.released {
+                park.entered = true;
+                self.park_changed.notify_all();
+                while !park.released {
+                    park = self.park_changed.wait(park).unwrap();
+                }
+            }
+        }
+        if matches!(point, FaultPoint::ChunkSave(_))
+            && let Some(delay) = *self.save_delay.lock().unwrap()
+        {
+            thread::sleep(delay);
+        }
+        if let Some(action) = self
+            .once
+            .lock()
+            .unwrap()
+            .get_mut(&point)
+            .and_then(VecDeque::pop_front)
+        {
+            return action;
+        }
+        self.always
+            .lock()
+            .unwrap()
+            .get(&point)
+            .copied()
+            .unwrap_or(FaultAction::Proceed)
+    }
+}
+
+impl Hook {
+    fn once(&self, point: FaultPoint, action: FaultAction) {
+        self.once
+            .lock()
+            .unwrap()
+            .entry(point)
+            .or_default()
+            .push_back(action);
+    }
+
+    fn always(&self, point: FaultPoint, action: FaultAction) {
+        self.always.lock().unwrap().insert(point, action);
+    }
+
+    fn saw(&self, point: FaultPoint) -> bool {
+        self.seen.lock().unwrap().contains(&point)
+    }
+}
+
+// --- engines --------------------------------------------------------------------------------
+
+/// A started engine on a world in a temporary folder. Fields drop in order: the storage
+/// (shutting it down) before the folder.
+struct Engine {
+    storage: AnvilStorage,
+    sink: Arc<Sink>,
+    hook: Arc<Hook>,
+    dir: PathBuf,
+    _temp: TempDir,
+}
+
+impl Engine {
+    /// A new world with `threads` chunk workers.
+    fn new(threads: usize) -> Self {
+        Self::with(threads, |_| {})
+    }
+
+    /// A new world; `plant` may write region files (given the region folder) before the
+    /// engine starts.
+    fn with(threads: usize, plant: impl FnOnce(&Path)) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("world");
+        Self::open(temp, dir, threads, plant)
+    }
+
+    fn open(temp: TempDir, dir: PathBuf, threads: usize, plant: impl FnOnce(&Path)) -> Self {
+        let hook = Arc::new(Hook::default());
+        let sink = Arc::new(Sink::default());
+        let storage = start(&dir, threads, &hook, &sink, plant);
+        Self {
+            storage,
+            sink,
+            hook,
+            dir,
+            _temp: temp,
+        }
+    }
+
+    fn region_dir(&self) -> PathBuf {
+        region_dir(&self.dir)
+    }
+
+    /// Holds the (single) chunk worker inside a load until [`Self::unpark`], so the jobs
+    /// submitted meanwhile are absorbed together.
+    fn park(&self) {
+        {
+            let mut park = self.hook.park.lock().unwrap();
+            *park = Park {
+                point: Some(FaultPoint::ChunkLoad(BLOCKER)),
+                entered: false,
+                released: false,
+            };
+        }
+        self.storage.load_chunk(BLOCKER);
+        let deadline = Instant::now() + TIMEOUT;
+        let mut park = self.hook.park.lock().unwrap();
+        while !park.entered {
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .expect("the worker never parked");
+            park = self.hook.park_changed.wait_timeout(park, left).unwrap().0;
+        }
+    }
+
+    fn unpark(&self) {
+        self.hook.park.lock().unwrap().released = true;
+        self.hook.park_changed.notify_all();
+        assert_eq!(self.sink.loaded(BLOCKER), ChunkLoadResult::Missing);
+    }
+
+    fn flush(&self, token: u64) {
+        self.storage.flush(token);
+        self.sink.flushed(token);
+    }
+
+    fn load(&self, key: ChunkKey) -> ChunkLoadResult {
+        self.storage.load_chunk(key);
+        self.sink.loaded(key)
+    }
+
+    /// No save failure was reported so far.
+    fn assert_no_failures(&self) {
+        let failures: Vec<IoCompletion> = self
+            .sink
+            .drain()
+            .into_iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    IoCompletion::ChunkSaveFailed { .. }
+                        | IoCompletion::PlayerSaveFailed { .. }
+                        | IoCompletion::LevelSaveFailed { .. }
+                )
+            })
+            .collect();
+        assert!(failures.is_empty(), "unexpected failures: {failures:?}");
+    }
+}
+
+/// Opens (or creates) the world at `dir`, lets `plant` write region files, and starts it.
+fn start(
+    dir: &Path,
+    threads: usize,
+    hook: &Arc<Hook>,
+    sink: &Arc<Sink>,
+    plant: impl FnOnce(&Path),
+) -> AnvilStorage {
+    let mut options = AnvilOptions::new(dir.to_path_buf(), "world".into(), new_world_options());
+    options.io_threads = threads;
+    options.fault_hook = Some(Arc::clone(hook) as Arc<dyn FaultHook>);
+    let opened = open_world(options).unwrap();
+    plant(&region_dir(dir));
+    opened.start(Arc::clone(sink) as Arc<dyn IoCompletionSink>)
+}
+
+/// Writes a stored chunk root into a region before the engine owns it.
+fn plant(region_dir: &Path, pos: ChunkPos, root: &Compound) {
+    inspect::write_raw_chunk_nbt(region_dir, pos, RegionCompression::Zlib, root).unwrap();
+}
+
+fn stored_root(pos: ChunkPos, data_version: i32, status: &str) -> Compound {
+    Compound::new()
+        .with("DataVersion", data_version)
+        .with("xPos", pos.x)
+        .with("zPos", pos.z)
+        .with("Status", status)
+}
+
+/// Every file under `dir` (relative path → bytes), except `session.lock`.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else if path.file_name().is_some_and(|n| n != "session.lock") {
+                let relative = path.strip_prefix(root).unwrap().to_path_buf();
+                out.insert(relative, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// Waits until `check` holds for the backlog.
+fn wait_backlog(storage: &AnvilStorage, what: &str, check: impl Fn(StorageBacklog) -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !check(storage.backlog()) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}: {:?}",
+            storage.backlog()
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Tags compared the way the design's comparison policy says: compounds as maps with exact
+/// tag types, lists in order, empty lists equal whatever their element type.
+fn same(a: &Tag, b: &Tag) -> bool {
+    match (a, b) {
+        (Tag::Compound(a), Tag::Compound(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, va)| b.get(key).is_some_and(|vb| same(va, vb)))
+        }
+        (Tag::List(a), Tag::List(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(va, vb)| same(va, vb))
+        }
+        _ => a == b,
+    }
+}
+
+// --- tests ----------------------------------------------------------------------------------
+
+#[test]
+fn a_thousand_random_saves_across_16_regions_survive_shutdown_and_reopen() {
+    let engine = Engine::new(3);
+    let mut expected: HashMap<ChunkKey, u16> = HashMap::new();
+    // A fixed xorshift sequence: 16 regions (4 × 4), 64 chunks in each.
+    let mut state = 0x1234_5678u32;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    for i in 0..1000u16 {
+        let r = next();
+        let region = i32::try_from(r % 16).unwrap();
+        let slot = i32::try_from((r >> 4) % 64).unwrap();
+        let key = key(
+            (region % 4) * 32 + slot % 8 - 64,
+            (region / 4) * 32 + slot / 8 - 64,
+        );
+        let marker = i + 1;
+        engine
+            .storage
+            .save_chunk(key, save(key, marker, SaveIntent::Update));
+        expected.insert(key, marker);
+    }
+    let report = engine.storage.shutdown();
+    assert_eq!(report.failures, 0);
+    assert_eq!(report.lost_writes, 0);
+    assert!(report.chunks_written >= u64::try_from(expected.len()).unwrap());
+    assert!(report.chunks_written <= 1000);
+    engine.assert_no_failures();
+    // Every region was padded at close.
+    for entry in fs::read_dir(engine.region_dir()).unwrap() {
+        let len = entry.unwrap().metadata().unwrap().len();
+        assert_eq!(len % SECTOR_BYTES, 0);
+    }
+
+    let hook = Arc::new(Hook::default());
+    let sink = Arc::new(Sink::default());
+    let storage = start(&engine.dir, 3, &hook, &sink, |_| {});
+    for &key in expected.keys() {
+        storage.load_chunk(key);
+    }
+    for (&key, &value) in &expected {
+        let result = sink.loaded(key);
+        assert_eq!(marker(&result), value, "chunk {:?}", key.pos);
+    }
+    let report = storage.shutdown();
+    assert_eq!(report.chunks_written, 0, "loading writes nothing");
+}
+
+#[test]
+fn loads_read_their_writes_from_pending_saves_and_from_disk() {
+    let engine = Engine::new(1);
+    let a = key(3, 4);
+    engine.park();
+    engine.storage.save_chunk(a, save(a, 5, SaveIntent::Update));
+    engine.storage.load_chunk(a);
+    engine.unpark();
+    let result = engine.sink.loaded(a);
+    assert_eq!(marker(&result), 5);
+    let ChunkLoadResult::Loaded(chunk) = &result else {
+        unreachable!()
+    };
+    assert!(!chunk.is_unsaved(), "served copies are clean");
+    assert!(
+        !engine.hook.saw(FaultPoint::ChunkLoad(a)),
+        "a pending save is served without touching the disk"
+    );
+
+    engine.flush(1);
+    assert_eq!(marker(&engine.load(a)), 5);
+    assert!(engine.hook.saw(FaultPoint::ChunkLoad(a)));
+    engine.assert_no_failures();
+}
+
+#[test]
+fn repeated_saves_of_a_chunk_coalesce_into_one_record() {
+    let engine = Engine::new(1);
+    let a = key(0, 0);
+    engine.park();
+    for marker in 1..=10 {
+        engine
+            .storage
+            .save_chunk(a, save(a, marker, SaveIntent::Update));
+    }
+    assert_eq!(engine.storage.backlog().writes, 10);
+    engine.unpark();
+    engine.flush(1);
+    assert_eq!(engine.storage.backlog(), StorageBacklog::default());
+    let report = engine.storage.shutdown();
+    assert_eq!(report.chunks_written, 1);
+    let stored = inspect::load_chunk(&engine.region_dir(), a.pos, overworld()).unwrap();
+    assert_eq!(marker(&stored), 10, "the latest content wins");
+}
+
+#[test]
+fn refused_and_corrupt_slots_are_never_overwritten() {
+    let refused = key(0, 0);
+    let corrupt = key(1, 0);
+    let engine = Engine::with(1, |dir| {
+        plant(
+            dir,
+            refused.pos,
+            &stored_root(refused.pos, 4903, "minecraft:full"),
+        );
+        let mut region = RegionFile::open(&dir.join("r.0.0.mca"), OpenMode::ReadWrite)
+            .unwrap()
+            .unwrap();
+        region
+            .write(corrupt.pos, RegionCompression::Zlib, b"not zlib at all", 1)
+            .unwrap();
+        region.close().unwrap();
+    });
+    let region = engine.region_dir().join("r.0.0.mca");
+    let before = fs::read(&region).unwrap();
+
+    assert_eq!(
+        engine.load(refused),
+        ChunkLoadResult::Refused {
+            data_version: Some(4903)
+        }
+    );
+    assert!(matches!(
+        engine.load(corrupt),
+        ChunkLoadResult::Corrupt { .. }
+    ));
+    for key in [refused, corrupt] {
+        engine
+            .storage
+            .save_chunk(key, save(key, 9, SaveIntent::Update));
+        assert_eq!(engine.sink.save_failed(key).kind, StorageErrorKind::Refused);
+    }
+    let report = engine.storage.shutdown();
+    assert_eq!(report.chunks_written, 0);
+    assert_eq!(
+        fs::read(&region).unwrap(),
+        before,
+        "the region is untouched"
+    );
+}
+
+#[test]
+fn proto_slots_refuse_updates_and_accept_replace_proto() {
+    let a = key(2, 2);
+    let engine = Engine::with(1, |dir| {
+        plant(dir, a.pos, &stored_root(a.pos, 5023, "minecraft:features"));
+    });
+    assert!(matches!(engine.load(a), ChunkLoadResult::NotFull(_)));
+    engine.storage.save_chunk(a, save(a, 3, SaveIntent::Update));
+    assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::Refused);
+    // A refused update leaves the proto on disk.
+    engine.flush(1);
+    let stored = inspect::read_chunk_nbt(&engine.region_dir(), a.pos)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.string("Status"), Some("minecraft:features"));
+
+    engine
+        .storage
+        .save_chunk(a, save(a, 4, SaveIntent::ReplaceProto));
+    engine.flush(2);
+    engine.assert_no_failures();
+    assert_eq!(marker(&engine.load(a)), 4);
+    let stored = inspect::read_chunk_nbt(&engine.region_dir(), a.pos)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.string("Status"), Some("minecraft:full"));
+}
+
+#[test]
+fn a_pending_replace_proto_serves_loads_and_later_updates_are_written() {
+    let a = key(5, 5);
+    let b = key(6, 5);
+    let engine = Engine::with(1, |dir| {
+        plant(dir, a.pos, &stored_root(a.pos, 5023, "minecraft:features"));
+        plant(dir, b.pos, &stored_root(b.pos, 5023, "minecraft:biomes"));
+    });
+    assert!(matches!(engine.load(a), ChunkLoadResult::NotFull(_)));
+    assert!(matches!(engine.load(b), ChunkLoadResult::NotFull(_)));
+
+    // A: the replacement is pending when the load arrives; an update after it is written.
+    engine.park();
+    engine
+        .storage
+        .save_chunk(a, save(a, 3, SaveIntent::ReplaceProto));
+    engine.storage.load_chunk(a);
+    engine.unpark();
+    assert_eq!(marker(&engine.sink.loaded(a)), 3);
+    engine.storage.save_chunk(a, save(a, 4, SaveIntent::Update));
+    engine.flush(1);
+    engine.assert_no_failures();
+    assert_eq!(marker(&engine.load(a)), 4);
+
+    // B: an update coalesced into a pending replacement keeps the replacement's intent.
+    engine.park();
+    engine
+        .storage
+        .save_chunk(b, save(b, 5, SaveIntent::ReplaceProto));
+    engine.storage.save_chunk(b, save(b, 6, SaveIntent::Update));
+    engine.unpark();
+    engine.flush(2);
+    engine.assert_no_failures();
+    let stored = inspect::load_chunk(&engine.region_dir(), b.pos, overworld()).unwrap();
+    assert_eq!(marker(&stored), 6);
+}
+
+#[test]
+fn create_if_absent_never_replaces_a_pending_update() {
+    let engine = Engine::new(1);
+    let a = key(0, 1);
+    engine.park();
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine
+        .storage
+        .save_chunk(a, save(a, 2, SaveIntent::CreateIfAbsent));
+    engine.unpark();
+    engine.flush(1);
+    engine.assert_no_failures();
+    assert_eq!(engine.storage.backlog(), StorageBacklog::default());
+    let stored = inspect::load_chunk(&engine.region_dir(), a.pos, overworld()).unwrap();
+    assert_eq!(marker(&stored), 1);
+}
+
+#[test]
+fn create_if_absent_only_fills_empty_slots() {
+    let engine = Engine::new(1);
+    let (a, b) = (key(0, 0), key(1, 1));
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+
+    // While a create-if-absent save for an occupied slot is pending, loads read the disk.
+    engine.park();
+    engine
+        .storage
+        .save_chunk(a, save(a, 2, SaveIntent::CreateIfAbsent));
+    engine.storage.load_chunk(a);
+    engine.unpark();
+    assert_eq!(marker(&engine.sink.loaded(a)), 1);
+
+    engine
+        .storage
+        .save_chunk(b, save(b, 3, SaveIntent::CreateIfAbsent));
+    engine.flush(2);
+    engine.assert_no_failures();
+    assert_eq!(marker(&engine.load(a)), 1, "an occupied slot is kept");
+    assert_eq!(marker(&engine.load(b)), 3, "an empty slot is filled");
+    let report = engine.storage.shutdown();
+    assert_eq!(report.chunks_written, 2);
+}
+
+#[test]
+fn an_unreadable_region_is_corrupt_and_never_written() {
+    let a = key(0, 0);
+    let engine = Engine::with(1, |dir| {
+        fs::create_dir_all(dir.join("r.0.0.mca")).unwrap();
+    });
+    match engine.load(a) {
+        ChunkLoadResult::Corrupt { reason } => assert!(reason.starts_with("I/O"), "{reason}"),
+        other => panic!("expected Corrupt, got {other:?}"),
+    }
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::Refused);
+    engine.storage.shutdown();
+    let region_dir = engine.region_dir();
+    let entries: Vec<_> = fs::read_dir(&region_dir).unwrap().collect();
+    assert_eq!(entries.len(), 1, "nothing else was created");
+    let blocker = region_dir.join("r.0.0.mca");
+    assert!(blocker.is_dir());
+    assert_eq!(fs::read_dir(&blocker).unwrap().count(), 0);
+}
+
+#[test]
+fn an_io_failure_is_kept_served_and_retried_once_at_close() {
+    let engine = Engine::new(1);
+    let a = key(4, 4);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+
+    engine
+        .hook
+        .once(FaultPoint::ChunkSave(a), FaultAction::IoError);
+    engine.storage.save_chunk(a, save(a, 2, SaveIntent::Update));
+    assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::Io);
+    assert_eq!(
+        marker(&engine.load(a)),
+        2,
+        "the failed save is served, not the disk copy"
+    );
+    let on_disk = inspect::load_chunk(&engine.region_dir(), a.pos, overworld()).unwrap();
+    assert_eq!(marker(&on_disk), 1);
+
+    let report = engine.storage.shutdown();
+    assert_eq!(report.failures, 0, "the retry succeeded");
+    assert_eq!(report.chunks_written, 2);
+    let on_disk = inspect::load_chunk(&engine.region_dir(), a.pos, overworld()).unwrap();
+    assert_eq!(marker(&on_disk), 2);
+}
+
+#[test]
+fn a_write_that_always_fails_counts_as_a_failure_at_close() {
+    let engine = Engine::new(1);
+    let a = key(4, 4);
+    engine
+        .hook
+        .always(FaultPoint::ChunkSave(a), FaultAction::IoError);
+    engine.storage.save_chunk(a, save(a, 2, SaveIntent::Update));
+    assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::Io);
+    let report = engine.storage.shutdown();
+    assert_eq!(report.failures, 1);
+    assert_eq!(report.chunks_written, 0);
+    assert_eq!(
+        inspect::load_chunk(&engine.region_dir(), a.pos, overworld()).unwrap(),
+        ChunkLoadResult::Missing
+    );
+}
+
+#[test]
+fn unencodable_saves_are_reported_and_not_retried() {
+    let engine = Engine::new(1);
+    let a = key(0, 0);
+    let mut unencodable = chunk(a, 1);
+    // NBT strings hold at most 65535 bytes.
+    let nbt = Compound::new().with("CustomName", "x".repeat(70_000));
+    unencodable
+        .block_entities_mut()
+        .insert(LocalPos { y: 0, z: 0, x: 0 }, BlockEntity { kind: 0, nbt });
+    engine.storage.save_chunk(
+        a,
+        ChunkSave {
+            chunk: Box::new(unencodable),
+            game_time: 0,
+            intent: SaveIntent::Update,
+        },
+    );
+    assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::Encode);
+    assert_eq!(engine.load(a), ChunkLoadResult::Missing, "not kept");
+    let report = engine.storage.shutdown();
+    assert_eq!(report.failures, 0, "not retried");
+    assert_eq!(report.chunks_written, 0);
+}
+
+#[test]
+fn too_large_saves_are_reported_and_not_retried() {
+    let engine = Engine::new(1);
+    let a = key(5, 5);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    engine.flush(1);
+
+    engine
+        .hook
+        .once(FaultPoint::ChunkSave(a), FaultAction::TooLarge);
+    engine.storage.save_chunk(a, save(a, 2, SaveIntent::Update));
+    assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::TooLarge);
+    assert_eq!(
+        marker(&engine.load(a)),
+        1,
+        "not kept: the previous copy on disk is served"
+    );
+    let report = engine.storage.shutdown();
+    assert_eq!(report.failures, 0, "not retried");
+    assert_eq!(report.chunks_written, 1, "only the first save");
+    let on_disk = inspect::load_chunk(&engine.region_dir(), a.pos, overworld()).unwrap();
+    assert_eq!(marker(&on_disk), 1, "the previous copy is kept");
+}
+
+#[test]
+fn a_panicking_load_is_corrupt_and_the_worker_survives() {
+    let engine = Engine::new(1);
+    let (a, b) = (key(0, 0), key(1, 0));
+    engine
+        .hook
+        .once(FaultPoint::ChunkLoad(a), FaultAction::Panic);
+    match engine.load(a) {
+        ChunkLoadResult::Corrupt { reason } => assert!(reason.contains("panic"), "{reason}"),
+        other => panic!("expected Corrupt, got {other:?}"),
+    }
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::Refused);
+    assert_eq!(engine.load(b), ChunkLoadResult::Missing);
+    assert_eq!(engine.storage.backlog().dead_workers, 0);
+}
+
+#[test]
+fn a_dead_worker_completes_synchronously_and_counts_lost_writes() {
+    let engine = Engine::new(1);
+    *engine.hook.save_delay.lock().unwrap() = Some(Duration::from_millis(100));
+    let keys: Vec<ChunkKey> = (0..5).map(|x| key(x, 0)).collect();
+    for &key in &keys {
+        engine
+            .storage
+            .save_chunk(key, save(key, 1, SaveIntent::Update));
+    }
+    engine.storage.simulate_worker_death(0);
+    wait_backlog(&engine.storage, "the worker to die", |b| {
+        b.dead_workers == 1
+    });
+    assert_eq!(
+        engine.storage.backlog().writes,
+        0,
+        "lost writes leave the backlog"
+    );
+
+    engine.sink.drain();
+    let a = key(9, 9);
+    engine.storage.load_chunk(a);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    let synchronous = engine.sink.drain();
+    assert_eq!(
+        synchronous,
+        [
+            IoCompletion::ChunkLoaded {
+                key: a,
+                result: ChunkLoadResult::Corrupt {
+                    reason: "storage worker stopped".to_owned()
+                }
+            },
+            IoCompletion::ChunkSaveFailed {
+                key: a,
+                error: StorageError::new(StorageErrorKind::Shutdown, "storage worker stopped")
+            }
+        ]
+    );
+    // A flush still completes (the meta worker is alive).
+    engine.flush(3);
+
+    let report = engine.storage.shutdown();
+    assert!(report.lost_writes >= 2, "{report:?}");
+    // The five queued saves, plus the save the dead worker refused (G11).
+    assert_eq!(report.lost_writes + report.chunks_written, 6, "{report:?}");
+}
+
+#[test]
+fn a_save_refused_by_a_dead_worker_is_counted_as_lost() {
+    let engine = Engine::new(1);
+    engine.storage.simulate_worker_death(0);
+    wait_backlog(&engine.storage, "the worker to die", |b| {
+        b.dead_workers == 1
+    });
+    let a = key(2, 2);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::Shutdown);
+    let report = engine.storage.shutdown();
+    assert_eq!(report.lost_writes, 1, "{report:?}");
+    assert_eq!(report.chunks_written, 0);
+}
+
+#[test]
+fn failed_saves_held_for_the_retry_are_lost_with_their_worker() {
+    let engine = Engine::new(1);
+    let a = key(3, 3);
+    engine
+        .hook
+        .always(FaultPoint::ChunkSave(a), FaultAction::IoError);
+    engine.storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    assert_eq!(engine.sink.save_failed(a).kind, StorageErrorKind::Io);
+    engine.storage.simulate_worker_death(0);
+    wait_backlog(&engine.storage, "the worker to die", |b| {
+        b.dead_workers == 1
+    });
+    let report = engine.storage.shutdown();
+    assert_eq!(report.lost_writes, 1, "the held save is lost: {report:?}");
+    assert_eq!(report.failures, 0, "never retried");
+}
+
+#[test]
+fn submissions_racing_a_worker_death_always_complete() {
+    // G11: whatever the interleaving of submitters and the dying worker, every load gets a
+    // completion and the backlog ends empty (no job slips in after the final drain).
+    for round in 0..20 {
+        let engine = Engine::new(1);
+        let submitted = 200;
+        let storage = &engine.storage;
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for i in 0..submitted {
+                    storage.load_chunk(key(i, round));
+                }
+            });
+            scope.spawn(|| storage.simulate_worker_death(0));
+        });
+        wait_backlog(storage, "the worker to die", |b| b.dead_workers == 1);
+        let deadline = Instant::now() + TIMEOUT;
+        let mut loaded = 0;
+        loop {
+            loaded += engine
+                .sink
+                .drain()
+                .into_iter()
+                .filter(|c| matches!(c, IoCompletion::ChunkLoaded { .. }))
+                .count();
+            if loaded == usize::try_from(submitted).unwrap() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "round {round}: a load was lost");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(storage.backlog().chunk_reads, 0, "round {round}");
+    }
+}
+
+#[test]
+fn a_player_save_is_seen_by_the_next_load() {
+    let engine = Engine::new(1);
+    let uuid = Uuid::from_u128(0x1234);
+    let request = PlayerLoadRequest {
+        uuid,
+        name: "Tester".to_owned(),
+        online_mode: false,
+    };
+    engine.storage.load_player(request.clone());
+    assert_eq!(engine.sink.player_loaded(uuid), PlayerLoadResult::NotFound);
+
+    let fields = PlayerFields {
+        pos: [100.5, -60.0, 100.5],
+        rotation: [45.0, -10.0],
+        on_ground: true,
+        game_type: 1,
+        previous_game_type: None,
+        abilities: StoredAbilities::default(),
+        selected_slot: 3,
+        health_reset: false,
+    };
+    engine.storage.save_player(
+        uuid,
+        PlayerSave {
+            raw: None,
+            fields,
+            name: "Tester".to_owned(),
+            world_uuid: None,
+            login_ms: 1,
+        },
+    );
+    engine.storage.load_player(request);
+    match engine.sink.player_loaded(uuid) {
+        PlayerLoadResult::Loaded(data) => {
+            assert_eq!(data.stored.pos, Some([100.5, -60.0, 100.5]));
+            assert_eq!(data.stored.selected_slot, 3);
+            assert_eq!(data.stored.game_type, Some(1));
+        }
+        other => panic!("expected Loaded, got {other:?}"),
+    }
+    let report = engine.storage.shutdown();
+    assert_eq!(report.players_written, 1);
+}
+
+#[test]
+fn a_failed_player_save_is_served_and_retried() {
+    let engine = Engine::new(1);
+    let uuid = Uuid::from_u128(0x99);
+    engine.hook.once(FaultPoint::Meta, FaultAction::IoError);
+    let fields = PlayerFields {
+        pos: [1.0, 2.0, 3.0],
+        rotation: [0.0, 0.0],
+        on_ground: false,
+        game_type: 0,
+        previous_game_type: None,
+        abilities: StoredAbilities::default(),
+        selected_slot: 0,
+        health_reset: false,
+    };
+    engine.storage.save_player(
+        uuid,
+        PlayerSave {
+            raw: None,
+            fields,
+            name: "Flaky".to_owned(),
+            world_uuid: None,
+            login_ms: 1,
+        },
+    );
+    let failure = engine.sink.wait("a player save failure", |c| {
+        matches!(c, IoCompletion::PlayerSaveFailed { .. })
+    });
+    assert!(matches!(
+        failure,
+        IoCompletion::PlayerSaveFailed { error, .. } if error.kind == StorageErrorKind::Io
+    ));
+    engine.storage.load_player(PlayerLoadRequest {
+        uuid,
+        name: "Flaky".to_owned(),
+        online_mode: false,
+    });
+    match engine.sink.player_loaded(uuid) {
+        PlayerLoadResult::Loaded(data) => assert_eq!(data.stored.pos, Some([1.0, 2.0, 3.0])),
+        other => panic!("expected Loaded, got {other:?}"),
+    }
+    let report = engine.storage.shutdown();
+    assert_eq!(report.failures, 0);
+    assert_eq!(report.players_written, 1);
+    let file = WorldPaths::new(&engine.dir)
+        .players_dir()
+        .join(format!("{uuid}.dat"));
+    assert!(file.is_file());
+}
+
+#[test]
+fn level_saves_rotate_level_dat_into_level_dat_old() {
+    let engine = Engine::new(1);
+    let paths = WorldPaths::new(&engine.dir);
+    let time = |path: &Path| {
+        nbt_file::read_gzip_nbt(path)
+            .unwrap()
+            .unwrap()
+            .compound("Data")
+            .unwrap()
+            .long("Time")
+            .unwrap()
+    };
+    for (token, game_time) in [(1, 100), (2, 200)] {
+        engine.storage.save_level(LevelSave {
+            game_time,
+            clocks: Vec::new(),
+            default_game_mode: GameMode::Creative,
+        });
+        engine.flush(token);
+    }
+    engine.assert_no_failures();
+    assert_eq!(time(&paths.level_dat()), 200);
+    assert_eq!(time(&paths.level_dat_old()), 100);
+    let report = engine.storage.shutdown();
+    assert_eq!(report.level_writes, 2);
+}
+
+#[test]
+fn a_flush_completes_under_continuous_saves() {
+    let engine = Engine::new(2);
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut marker = 1u16;
+            while !stop.load(Ordering::SeqCst) {
+                for x in 0..4 {
+                    let key = key(x * 40, 0);
+                    engine
+                        .storage
+                        .save_chunk(key, save(key, marker, SaveIntent::Update));
+                }
+                marker = marker % 1000 + 1;
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        thread::sleep(Duration::from_millis(50));
+        for token in 1..=3 {
+            engine.flush(token);
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+    engine.assert_no_failures();
+}
+
+#[test]
+fn the_backlog_drains_to_zero() {
+    let engine = Engine::new(2);
+    for x in 0..50 {
+        let key = key(x, x);
+        engine
+            .storage
+            .save_chunk(key, save(key, 1, SaveIntent::Update));
+        engine.storage.load_chunk(key);
+    }
+    let backlog = engine.storage.backlog();
+    assert!(backlog.writes <= 50 && backlog.chunk_reads <= 50);
+    wait_backlog(&engine.storage, "an empty backlog", |b| {
+        b == StorageBacklog::default()
+    });
+    for x in 0..50 {
+        assert_eq!(marker(&engine.sink.loaded(key(x, x))), 1);
+    }
+}
+
+#[test]
+fn dropping_the_storage_pads_written_regions_and_unlocks() {
+    let Engine {
+        storage,
+        sink,
+        hook,
+        dir,
+        _temp,
+    } = Engine::new(1);
+    let a = key(0, 0);
+    storage.save_chunk(a, save(a, 1, SaveIntent::Update));
+    storage.flush(1);
+    sink.flushed(1);
+    let region = region_dir(&dir).join("r.0.0.mca");
+    assert_ne!(
+        fs::metadata(&region).unwrap().len() % SECTOR_BYTES,
+        0,
+        "unpadded while open"
+    );
+    assert!(SessionLock::acquire(&dir).is_err(), "locked while running");
+    drop(storage);
+    assert_eq!(fs::metadata(&region).unwrap().len() % SECTOR_BYTES, 0);
+    drop(SessionLock::acquire(&dir).unwrap());
+    drop(hook);
+}
+
+#[test]
+fn a_world_that_is_only_read_stays_byte_identical() {
+    let (temp, dir) = common::copy_fixture("worlds/flat").unwrap();
+    let before = snapshot(&dir);
+    let engine = Engine::open(temp, dir.clone(), 2, |_| {});
+    let slots = inspect::chunk_slots(&engine.region_dir()).unwrap();
+    assert!(slots.len() >= 4, "{slots:?}");
+    let mut full = 0;
+    for &(pos, _) in &slots {
+        match engine.load(ChunkKey::overworld(pos)) {
+            ChunkLoadResult::Loaded(_) => full += 1,
+            ChunkLoadResult::NotFull(_) => {}
+            other => panic!("chunk {pos:?}: {other:?}"),
+        }
+    }
+    assert!(full >= 4);
+    for (name, uuid) in [
+        ("DiffJoin", "201f0b0e-bde0-323f-9155-8fbd93ba7e75"),
+        ("Bot04", "05c509a1-4bd3-3c50-be6a-1186f5ad3ddf"),
+    ] {
+        let uuid = Uuid::parse_str(uuid).unwrap();
+        engine.storage.load_player(PlayerLoadRequest {
+            uuid,
+            name: name.to_owned(),
+            online_mode: false,
+        });
+        assert!(matches!(
+            engine.sink.player_loaded(uuid),
+            PlayerLoadResult::Loaded(_)
+        ));
+    }
+    engine.flush(1);
+    let report = engine.storage.shutdown();
+    assert_eq!(report.chunks_written, 0);
+    assert_eq!(snapshot(&dir), before);
+}
+
+#[test]
+fn rewriting_full_chunks_keeps_them_semantically_equal() {
+    let (temp, dir) = common::copy_fixture("worlds/flat").unwrap();
+    let region_dir = region_dir(&dir);
+    let slots = inspect::chunk_slots(&region_dir).unwrap();
+    let before: Vec<(ChunkPos, Compound)> = slots
+        .iter()
+        .map(|&(pos, _)| {
+            (
+                pos,
+                inspect::read_chunk_nbt(&region_dir, pos).unwrap().unwrap(),
+            )
+        })
+        .collect();
+    let full = before
+        .iter()
+        .filter(|(_, root)| root.string("Status") == Some("minecraft:full"))
+        .count();
+
+    let report = inspect::rewrite_full_chunks(&region_dir, overworld(), None).unwrap();
+    assert_eq!(report.rewritten, full);
+    assert_eq!(report.rewritten + report.skipped, slots.len());
+    for (pos, old) in &before {
+        let new = inspect::read_chunk_nbt(&region_dir, *pos).unwrap().unwrap();
+        assert!(
+            same(&Tag::Compound(old.clone()), &Tag::Compound(new)),
+            "chunk {pos:?} changed"
+        );
+    }
+
+    // The engine still loads every rewritten chunk.
+    let engine = Engine::open(temp, dir, 1, |_| {});
+    for (pos, old) in &before {
+        if old.string("Status") == Some("minecraft:full") {
+            assert!(matches!(
+                engine.load(ChunkKey::overworld(*pos)),
+                ChunkLoadResult::Loaded(_)
+            ));
+        }
+    }
+}
+
+#[test]
+fn overlapping_slots_are_never_relocated_or_written() {
+    let (a, b) = (key(0, 0), key(1, 0));
+    let engine = Engine::with(1, |dir| {
+        for (key, marker) in [(a, 1), (b, 2)] {
+            let ctx = CodecContext {
+                dimension: overworld(),
+                source: dir,
+            };
+            let root = codec::encode_chunk(&chunk(key, marker), 0, &ctx).unwrap();
+            plant(dir, key.pos, &root);
+        }
+        // Point B's header entry at A's record: both entries now overlap (R2).
+        let path = dir.join("r.0.0.mca");
+        let mut bytes = fs::read(&path).unwrap();
+        let entry_a: [u8; 4] = bytes[0..4].try_into().unwrap();
+        bytes[4..8].copy_from_slice(&entry_a);
+        fs::write(&path, bytes).unwrap();
+    });
+    let region = engine.region_dir().join("r.0.0.mca");
+    let before = fs::read(&region).unwrap();
+
+    // A's own record is still readable in its protected slot.
+    assert_eq!(marker(&engine.load(a)), 1);
+    // B's slot holds A's chunk: corrupt, not relocated.
+    match engine.load(b) {
+        ChunkLoadResult::Corrupt { reason } => {
+            assert!(reason.contains("holds chunk [0, 0]"), "{reason}");
+        }
+        other => panic!("expected Corrupt, got {other:?}"),
+    }
+    for key in [a, b] {
+        engine
+            .storage
+            .save_chunk(key, save(key, 9, SaveIntent::Update));
+        assert_eq!(engine.sink.save_failed(key).kind, StorageErrorKind::Refused);
+    }
+    engine.storage.shutdown();
+    assert_eq!(fs::read(&region).unwrap(), before);
+}

@@ -1,0 +1,292 @@
+//! The meta worker (`Plank Meta IO`, §3.4): player files and the level documents.
+//!
+//! Jobs run strictly in submission order, which gives per-player FIFO (a rejoin's load
+//! observes the quit save, G2) and a single writer for the level files (G3). The worker owns
+//! the level documents read at open, so each level save merges the owned values into them and
+//! every other key survives (R54).
+//!
+//! A save that fails with an I/O error is kept and retried once at shutdown, like chunk saves;
+//! until then a load of that player is served from it, so the player never sees older data than
+//! what they left with.
+
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
+use std::time::SystemTime;
+
+use plank_ports::{
+    IoCompletion, LevelSave, PlayerData, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
+    StorageError, StorageErrorKind,
+};
+use tracing::error;
+use uuid::Uuid;
+
+use super::{Exit, MetaJob, WorkerEnv, drain_dead, now_ms, panic_message, saturating_dec};
+use crate::error::NbtFileError;
+use crate::fault::{self, FaultPoint};
+use crate::layout::WorldPaths;
+use crate::level::LevelDocuments;
+use crate::player;
+
+/// The text of a player load that never reached the disk because the worker stopped.
+const STOPPED: &str = "storage worker stopped";
+
+/// The meta worker's state.
+pub(crate) struct MetaWorker {
+    env: WorkerEnv,
+    paths: WorldPaths,
+    documents: LevelDocuments,
+    /// The latest save of each player whose write failed with an I/O error.
+    failed_players: HashMap<Uuid, PlayerSave>,
+    /// Whether the last level save failed with an I/O error (the documents hold its values).
+    level_failed: bool,
+}
+
+impl MetaWorker {
+    pub(crate) fn new(env: WorkerEnv, paths: WorldPaths, documents: LevelDocuments) -> Self {
+        Self {
+            env,
+            paths,
+            documents,
+            failed_players: HashMap::new(),
+            level_failed: false,
+        }
+    }
+
+    /// The thread body: the loop, then the drop-guard duties if it ended other than through
+    /// `Shutdown`.
+    pub(crate) fn run_thread(self, rx: &Receiver<MetaJob>) {
+        let mut worker = self;
+        let exit = match catch_unwind(AssertUnwindSafe(|| worker.run(rx))) {
+            Ok(exit) => exit,
+            Err(payload) => {
+                worker.env.log_panic("running its loop", payload.as_ref());
+                Exit::Died
+            }
+        };
+        if exit == Exit::Died {
+            // Failed writes kept for the shutdown retry are lost with the worker (G11).
+            let held = worker.failed_players.len() + usize::from(worker.level_failed);
+            worker.env.die(held);
+            let sink = Arc::clone(&worker.env.sink);
+            drain_dead(rx, |job| match job {
+                MetaJob::LoadPlayer(request) => sink.complete(IoCompletion::PlayerLoaded {
+                    uuid: request.uuid,
+                    result: PlayerLoadResult::Unavailable {
+                        error: STOPPED.to_owned(),
+                    },
+                    at_ms: now_ms(),
+                }),
+                MetaJob::Flush(barrier) => barrier.arrive(),
+                MetaJob::SavePlayer(..)
+                | MetaJob::SaveLevel(_)
+                | MetaJob::Shutdown
+                | MetaJob::Die => {}
+            });
+        }
+    }
+
+    fn run(&mut self, rx: &Receiver<MetaJob>) -> Exit {
+        loop {
+            let Ok(job) = rx.recv() else {
+                return Exit::Died;
+            };
+            match job {
+                MetaJob::LoadPlayer(request) => self.load_player(&request),
+                MetaJob::SavePlayer(uuid, save) => self.save_player(uuid, *save),
+                MetaJob::SaveLevel(save) => self.save_level(&save),
+                // Jobs run in order and each write is synced as it completes, so everything
+                // submitted before the flush is already on disk.
+                MetaJob::Flush(barrier) => barrier.arrive(),
+                MetaJob::Shutdown => {
+                    self.retry_failed();
+                    return Exit::Shutdown;
+                }
+                MetaJob::Die => return Exit::Died,
+            }
+        }
+    }
+
+    fn load_player(&mut self, request: &PlayerLoadRequest) {
+        let result = match catch_unwind(AssertUnwindSafe(|| self.read_player(request))) {
+            Ok(result) => result,
+            Err(payload) => {
+                let job = format!("loading player data of {}", request.uuid);
+                self.env.log_panic(&job, payload.as_ref());
+                PlayerLoadResult::Unavailable {
+                    error: format!("panic while loading: {}", panic_message(payload.as_ref())),
+                }
+            }
+        };
+        self.env.sink.complete(IoCompletion::PlayerLoaded {
+            uuid: request.uuid,
+            result,
+            at_ms: now_ms(),
+        });
+    }
+
+    /// R60, plus the failed-save rule: a save that could not be written stands for the file.
+    fn read_player(&self, request: &PlayerLoadRequest) -> PlayerLoadResult {
+        let uuid = request.uuid;
+        if let Err(e) = fault::check(self.env.fault(), FaultPoint::Meta) {
+            error!(
+                "Failed to read player data for {} ({uuid}) from {}: {e}; the player was \
+                 disconnected and nothing was written",
+                request.name,
+                self.player_file(uuid).display()
+            );
+            return PlayerLoadResult::Unavailable {
+                error: e.to_string(),
+            };
+        }
+        if let Some(save) = self.failed_players.get(&uuid) {
+            let raw = player::merge_player(save, uuid, now_ms());
+            return PlayerLoadResult::Loaded(Box::new(PlayerData {
+                stored: player::extract_stored(&raw),
+                raw: Arc::new(raw),
+            }));
+        }
+        // `load_player` logs every outcome other than Loaded and NotFound itself.
+        player::load_player(&self.paths, request, SystemTime::now())
+    }
+
+    fn save_player(&mut self, uuid: Uuid, save: PlayerSave) {
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.write_player(uuid, &save)));
+        saturating_dec(&self.env.me().writes);
+        let error = match outcome {
+            Ok(Ok(())) => {
+                self.env
+                    .counters
+                    .players_written
+                    .fetch_add(1, Ordering::SeqCst);
+                self.failed_players.remove(&uuid);
+                return;
+            }
+            Ok(Err(error)) => {
+                if error.kind == StorageErrorKind::Io {
+                    self.failed_players.insert(uuid, save);
+                }
+                error
+            }
+            Err(payload) => {
+                let job = format!("saving player data of {uuid}");
+                self.env.log_panic(&job, payload.as_ref());
+                StorageError::new(
+                    StorageErrorKind::Encode,
+                    format!("panic while saving: {}", panic_message(payload.as_ref())),
+                )
+            }
+        };
+        self.env
+            .sink
+            .complete(IoCompletion::PlayerSaveFailed { uuid, error });
+    }
+
+    /// Writes a player's file (R64, R65), logging a failure (`save_player` does not log).
+    fn write_player(&self, uuid: Uuid, save: &PlayerSave) -> Result<(), StorageError> {
+        if let Err(e) = fault::check(self.env.fault(), FaultPoint::Meta) {
+            let file = self.player_file(uuid);
+            error!(
+                "Failed to save player data of {uuid} to {}: {e}",
+                file.display()
+            );
+            return Err(StorageError::new(
+                StorageErrorKind::Io,
+                format!("failed to save player data to {}: {e}", file.display()),
+            ));
+        }
+        player::save_player(&self.paths, uuid, save, now_ms()).map_err(|e| {
+            error!(
+                "Failed to save player data of {uuid} to {}: {e}",
+                e.path().display()
+            );
+            file_error(&e, "player data")
+        })
+    }
+
+    fn save_level(&mut self, save: &LevelSave) {
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.write_level(save)));
+        saturating_dec(&self.env.me().writes);
+        let error = match outcome {
+            Ok(Ok(())) => {
+                self.env
+                    .counters
+                    .level_writes
+                    .fetch_add(1, Ordering::SeqCst);
+                self.level_failed = false;
+                return;
+            }
+            Ok(Err(error)) => {
+                self.level_failed = error.kind == StorageErrorKind::Io;
+                error
+            }
+            Err(payload) => {
+                self.env.log_panic("saving the level", payload.as_ref());
+                StorageError::new(
+                    StorageErrorKind::Encode,
+                    format!("panic while saving: {}", panic_message(payload.as_ref())),
+                )
+            }
+        };
+        self.env
+            .sink
+            .complete(IoCompletion::LevelSaveFailed { error });
+    }
+
+    /// Merges a level save into the documents and writes them (R54, R56).
+    fn write_level(&mut self, save: &LevelSave) -> Result<(), StorageError> {
+        if let Err(e) = fault::check(self.env.fault(), FaultPoint::Meta) {
+            let file = self.paths.level_dat();
+            error!("Failed to save level data to {}: {e}", file.display());
+            return Err(StorageError::new(
+                StorageErrorKind::Io,
+                format!("failed to save level data to {}: {e}", file.display()),
+            ));
+        }
+        self.documents.apply_save(save, now_ms());
+        self.write_documents()
+    }
+
+    fn write_documents(&self) -> Result<(), StorageError> {
+        self.documents.write().map_err(|e| {
+            error!("Failed to save level data to {}: {e}", e.path().display());
+            file_error(&e, "level data")
+        })
+    }
+
+    /// Shutdown: retries each failed write once (G6).
+    fn retry_failed(&mut self) {
+        let counters = Arc::clone(&self.env.counters);
+        let failed: Vec<(Uuid, PlayerSave)> = self.failed_players.drain().collect();
+        for (uuid, save) in failed {
+            match catch_unwind(AssertUnwindSafe(|| self.write_player(uuid, &save))) {
+                Ok(Ok(())) => counters.players_written.fetch_add(1, Ordering::SeqCst),
+                _ => counters.failures.fetch_add(1, Ordering::SeqCst),
+            };
+        }
+        if self.level_failed {
+            self.level_failed = false;
+            match catch_unwind(AssertUnwindSafe(|| self.write_documents())) {
+                Ok(Ok(())) => counters.level_writes.fetch_add(1, Ordering::SeqCst),
+                _ => counters.failures.fetch_add(1, Ordering::SeqCst),
+            };
+        }
+    }
+
+    fn player_file(&self, uuid: Uuid) -> std::path::PathBuf {
+        self.paths.players_dir().join(format!("{uuid}.dat"))
+    }
+}
+
+/// The storage error for a failed whole-file write: unencodable data is permanent, anything
+/// else is an I/O failure worth retrying.
+fn file_error(error: &NbtFileError, what: &str) -> StorageError {
+    let kind = if matches!(error, NbtFileError::Encode { .. }) {
+        StorageErrorKind::Encode
+    } else {
+        StorageErrorKind::Io
+    };
+    StorageError::new(kind, format!("failed to save {what}: {error}"))
+}

@@ -17,10 +17,6 @@
 //! Every decision about which copy to trust and what never to overwrite follows the M3 design
 //! rules R51-R56; vanilla and Paper behaviour is ported, not copied (ADR 0006).
 
-// Opening (W2-A) uses `read_level`, `create_world` and `LevelDocuments`; until then only the
-// tests do.
-#![cfg_attr(not(test), allow(dead_code))]
-
 mod import;
 mod level_dat;
 mod new_world;
@@ -50,7 +46,6 @@ use saved_data::{
     WORLD_GEN_SETTINGS,
 };
 
-#[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use new_world::create_world;
 pub use world_gen::{parse_world_gen_settings, world_gen_settings_for_new_world};
 

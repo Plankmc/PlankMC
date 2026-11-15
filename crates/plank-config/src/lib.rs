@@ -5,6 +5,9 @@
 //! Reads and writes `server.properties` with vanilla's keys and defaults, so an existing
 //! vanilla or Paper `server.properties` works unchanged. Keys Plank does not use yet are kept
 //! when the file is rewritten.
+//!
+//! Plank-only keys use the `plank-` prefix and are read but never written, so a
+//! `server.properties` Plank creates or completes stays exactly what vanilla would write.
 
 #![forbid(unsafe_code)]
 
@@ -40,6 +43,10 @@ pub enum ConfigError {
 
 /// The subset of `server.properties` Plank uses, with vanilla defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mirrors the independent boolean keys of server.properties"
+)]
 pub struct ServerProperties {
     /// `server-ip` (empty = all interfaces).
     pub server_ip: String,
@@ -71,7 +78,26 @@ pub struct ServerProperties {
     pub level_type: String,
     /// `network-compression-threshold` (negative = disabled).
     pub network_compression_threshold: i32,
+    /// `region-file-compression` as written (`deflate`, `gzip`, `none` or `lz4` in vanilla).
+    ///
+    /// Kept raw: an invalid value is not a startup error in vanilla but a warning followed by
+    /// deflate (R6), and the storage adapter that knows the algorithms does that mapping.
+    pub region_file_compression: String,
+    /// `sync-chunk-writes`. Read for completeness and ignored, as in Paper (R5): region
+    /// writes are synced when the file is closed, not on every write.
+    pub sync_chunk_writes: bool,
+    /// `plank-pregen-radius`: the pregeneration radius in chunks for a newly created world
+    /// (R80, R81); `None` when the key is absent, leaving the launcher's default. Never
+    /// written to the file.
+    pub pregen_radius: Option<u32>,
 }
+
+/// The Plank-only key holding the pregeneration radius (read, never written).
+pub const PREGEN_RADIUS_KEY: &str = "plank-pregen-radius";
+
+/// The largest accepted `plank-pregen-radius`: no chunk lies farther than 1 875 000 chunks
+/// from the origin (vanilla clamps positions to ±3.0E7 blocks), so a larger radius is a typo.
+pub const MAX_PREGEN_RADIUS: u32 = 1_875_000;
 
 /// Vanilla defaults (`DedicatedServerProperties`), as written to a new `server.properties`.
 const DEFAULTS: &[(&str, &str)] = &[
@@ -86,9 +112,11 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("motd", "A Minecraft Server"),
     ("network-compression-threshold", "256"),
     ("online-mode", "true"),
+    ("region-file-compression", "deflate"),
     ("server-ip", ""),
     ("server-port", "25565"),
     ("simulation-distance", "10"),
+    ("sync-chunk-writes", "true"),
     ("view-distance", "10"),
 ];
 
@@ -155,6 +183,21 @@ impl ServerProperties {
                 value.trim().parse().map_err(|_| invalid($key, &value))?
             }};
         }
+        // Vanilla reads booleans with `Boolean.valueOf`: any text other than a
+        // case-insensitive "true" is false. Used for the ignored key, so a typo there never
+        // stops the server; the keys Plank acts on stay strict.
+        let java_bool = |key: &str| get(key).eq_ignore_ascii_case("true");
+        let pregen_radius = match props.get(PREGEN_RADIUS_KEY) {
+            None => None,
+            Some(value) => Some(
+                value
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|radius| *radius <= MAX_PREGEN_RADIUS)
+                    .ok_or_else(|| invalid(PREGEN_RADIUS_KEY, value))?,
+            ),
+        };
         let game_mode_raw = get("gamemode");
         let difficulty_raw = get("difficulty");
         Ok(Self {
@@ -175,6 +218,9 @@ impl ServerProperties {
             level_seed: get("level-seed"),
             level_type: get("level-type"),
             network_compression_threshold: parse_num!("network-compression-threshold"),
+            region_file_compression: get("region-file-compression"),
+            sync_chunk_writes: java_bool("sync-chunk-writes"),
+            pregen_radius,
         })
     }
 
@@ -212,6 +258,172 @@ mod tests {
         assert_eq!(props.level_type, "minecraft:normal");
         assert_eq!(props.network_compression_threshold, 256);
         assert_eq!(props.difficulty, Difficulty::Easy);
+        assert_eq!(props.region_file_compression, "deflate");
+        assert!(props.sync_chunk_writes);
+        assert_eq!(props.pregen_radius, None);
+    }
+
+    /// A fresh directory under the system temp dir, removed on drop.
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir()
+                .join(format!("plank-config-{tag}-{}-{nanos}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn new_file_gets_the_storage_defaults_but_no_plank_keys() {
+        let dir = TempDir::new("new");
+        let path = dir.0.join("server.properties");
+        let props = ServerProperties::load_or_create(&path).unwrap();
+        assert_eq!(props.region_file_compression, "deflate");
+        assert!(props.sync_chunk_writes);
+        assert_eq!(props.pregen_radius, None);
+
+        let text = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.contains(&"region-file-compression=deflate"), "{text}");
+        assert!(lines.contains(&"sync-chunk-writes=true"), "{text}");
+        assert!(!text.contains("plank-"), "{text}");
+    }
+
+    #[test]
+    fn pregen_radius_is_read_but_never_written() {
+        let dir = TempDir::new("pregen");
+        let path = dir.0.join("server.properties");
+        // A file missing other keys, so `load_or_create` rewrites it.
+        fs::write(
+            &path,
+            "plank-pregen-radius=4
+region-file-compression=lz4
+",
+        )
+        .unwrap();
+        let props = ServerProperties::load_or_create(&path).unwrap();
+        assert_eq!(props.pregen_radius, Some(4));
+        assert_eq!(props.region_file_compression, "lz4");
+
+        // The rewrite keeps the operator's line (unknown keys survive) but never adds one.
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("plank-pregen-radius").count(), 1, "{text}");
+        assert!(text.contains("region-file-compression=lz4"), "{text}");
+        assert!(text.contains("sync-chunk-writes=true"), "{text}");
+
+        // Removing the key leaves it absent after another load.
+        fs::write(
+            &path,
+            text.replace(
+                "plank-pregen-radius=4
+",
+                "",
+            ),
+        )
+        .unwrap();
+        let props = ServerProperties::load_or_create(&path).unwrap();
+        assert_eq!(props.pregen_radius, None);
+        assert!(!fs::read_to_string(&path).unwrap().contains("plank-"));
+    }
+
+    #[test]
+    fn storage_keys_parse_like_vanilla() {
+        let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
+        assert_eq!(
+            parse(
+                "plank-pregen-radius=0
+"
+            )
+            .unwrap()
+            .pregen_radius,
+            Some(0)
+        );
+        assert_eq!(
+            parse(
+                "plank-pregen-radius= 32
+"
+            )
+            .unwrap()
+            .pregen_radius,
+            Some(32)
+        );
+        assert!(
+            parse(
+                "plank-pregen-radius=-1
+"
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                "plank-pregen-radius=far
+"
+            )
+            .is_err()
+        );
+        assert_eq!(
+            parse(
+                "plank-pregen-radius=1875000
+"
+            )
+            .unwrap()
+            .pregen_radius,
+            Some(MAX_PREGEN_RADIUS)
+        );
+        assert!(
+            parse(
+                "plank-pregen-radius=1875001
+"
+            )
+            .is_err(),
+            "past the world's edge"
+        );
+        // An unknown algorithm is not an error here: storage warns and uses deflate (R6).
+        assert_eq!(
+            parse(
+                "region-file-compression=zstd
+"
+            )
+            .unwrap()
+            .region_file_compression,
+            "zstd"
+        );
+        // `Boolean.valueOf`: case-insensitive "true", anything else false, never an error.
+        assert!(
+            parse(
+                "sync-chunk-writes=TRUE
+"
+            )
+            .unwrap()
+            .sync_chunk_writes
+        );
+        assert!(
+            !parse(
+                "sync-chunk-writes=false
+"
+            )
+            .unwrap()
+            .sync_chunk_writes
+        );
+        assert!(
+            !parse(
+                "sync-chunk-writes=yes
+"
+            )
+            .unwrap()
+            .sync_chunk_writes
+        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use super::chunk_packet::encode_chunk;
 use super::chunk_view::{ChunkTracker, ViewArea};
+use super::chunks::ChunkManager;
 use super::world::World;
 use crate::ServerSettings;
 
@@ -57,14 +58,21 @@ pub(crate) struct Player {
     keep_alive_sent: Instant,
     latency_ms: i32,
     chunks: ChunkTracker,
+    /// The chunk the player's load tickets are centred on (see [`Player::take_moved_chunk`]).
+    ticket_chunk: ChunkPos,
     loaded: bool,
     disconnected: bool,
 }
 
 impl Player {
     pub fn new(request: JoinRequest, entity_id: i32, world: &World, now: Instant) -> Self {
-        let spawn_y = world.generator().spawn_height(world.dimension());
-        let pos = Vec3::new(0.5, f64::from(spawn_y), 0.5);
+        // The bottom centre of the world spawn block, facing the spawn angles.
+        let spawn = world.info.spawn;
+        let pos = Vec3::new(
+            f64::from(spawn.pos.x) + 0.5,
+            f64::from(spawn.pos.y),
+            f64::from(spawn.pos.z) + 0.5,
+        );
         let client_view_distance = request
             .client_info
             .as_ref()
@@ -77,8 +85,8 @@ impl Player {
             sink: request.sink,
             game_mode: GameMode::default(),
             pos,
-            yaw: 0.0,
-            pitch: 0.0,
+            yaw: spawn.yaw,
+            pitch: spawn.pitch,
             on_ground: false,
             client_view_distance,
             teleport: None,
@@ -91,6 +99,7 @@ impl Player {
                 center: chunk_of(pos),
                 radius: 0,
             }),
+            ticket_chunk: chunk_of(pos),
             loaded: false,
             disconnected: false,
         }
@@ -108,12 +117,24 @@ impl Player {
         self.pos
     }
 
-    pub fn view(&self) -> ViewArea {
-        self.chunks.view()
-    }
-
     pub fn is_disconnected(&self) -> bool {
         self.disconnected
+    }
+
+    /// The chunk the player's load tickets are centred on.
+    pub fn ticket_chunk(&self) -> ChunkPos {
+        self.ticket_chunk
+    }
+
+    /// The player's new chunk if they entered another chunk since the last call, so the
+    /// caller can move their load tickets (`ChunkManager::move_player`).
+    pub fn take_moved_chunk(&mut self) -> Option<ChunkPos> {
+        let current = chunk_of(self.pos);
+        if current == self.ticket_chunk {
+            return None;
+        }
+        self.ticket_chunk = current;
+        Some(current)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -189,7 +210,7 @@ impl Player {
 
         self.send(&Login {
             entity_id: self.entity_id,
-            hardcore: settings.hardcore,
+            hardcore: world.info.hardcore,
             levels: vec![id(world.name())],
             max_players: VarInt(i32::try_from(settings.max_players).unwrap_or(i32::MAX)),
             view_distance: VarInt(i32::from(settings.view_distance)),
@@ -200,7 +221,7 @@ impl Player {
             spawn: SpawnInfo {
                 dimension_type: VarInt(i32::try_from(dimension_type).unwrap_or_default()),
                 dimension: id(world.name()),
-                hashed_seed: hashed_seed(settings.seed),
+                hashed_seed: hashed_seed(world.info.seed),
                 game_mode: VarInt(i32::from(self.game_mode.id())),
                 previous_game_mode: play::OptionalGameMode(None),
                 is_debug: false,
@@ -213,8 +234,8 @@ impl Player {
             enforces_secure_chat: settings.enforce_secure_profile && settings.online_mode,
         });
         self.send(&ChangeDifficulty {
-            difficulty: VarInt(i32::from(settings.difficulty.id())),
-            locked: false,
+            difficulty: VarInt(i32::from(world.info.difficulty.id())),
+            locked: world.info.difficulty_locked,
         });
         self.send(&abilities(self.game_mode));
         self.send(&SetHeldSlot { slot: VarInt(0) });
@@ -241,12 +262,12 @@ impl Player {
             warning_time: VarInt(15),
         });
         self.send(&set_time(game_time));
-        let spawn_y = world.generator().spawn_height(world.dimension());
+        let spawn = world.info.spawn;
         self.send(&SetDefaultSpawnPosition {
             dimension: overworld,
-            pos: BlockPos::new(0, spawn_y, 0),
-            yaw: 0.0,
-            pitch: 0.0,
+            pos: spawn.pos,
+            yaw: spawn.yaw,
+            pitch: spawn.pitch,
         });
         self.send(&GameEvent {
             event: game_event::LEVEL_CHUNKS_LOAD_START,
@@ -423,6 +444,10 @@ impl Player {
             ));
             return;
         }
+        // Vanilla clamps every move target (`ServerGamePacketListenerImpl` move handling: x
+        // and z to ±3.0E7, y to ±2.0E7), so a client can never move the server's player, and
+        // with it the chunk tickets, outside the world.
+        let pos = clamp_move(pos);
         self.pos = pos;
         let center = chunk_of(pos);
         if center != self.chunks.view().center {
@@ -450,7 +475,9 @@ impl Player {
     // Tick
     // -----------------------------------------------------------------------------------------
 
-    pub fn tick(&mut self, now: Instant, millis: u64, world: &mut World) {
+    /// Keep-alive and teleport handling; chunks are sent separately by
+    /// [`Player::send_chunks`] once the chunk lifecycle has run.
+    pub fn tick(&mut self, now: Instant, millis: u64) {
         if self.disconnected {
             return;
         }
@@ -463,7 +490,6 @@ impl Player {
                 self.teleport = Some(t);
             }
         }
-        self.send_chunks(world);
     }
 
     /// `ServerCommonPacketListenerImpl.keepConnectionAlive`.
@@ -481,15 +507,24 @@ impl Player {
         self.send(&play::KeepAlive { id: challenge });
     }
 
-    fn send_chunks(&mut self, world: &mut World) {
-        let batch = self.chunks.next_batch(|_| true);
+    /// Sends the next client-paced batch of chunks that are sendable: the chunk and its 8
+    /// neighbours are loaded (R72, `ChunkManager::is_sendable`).
+    pub fn send_chunks(&mut self, chunks: &ChunkManager) {
+        if self.disconnected {
+            return;
+        }
+        let batch = self.chunks.next_batch(|pos| chunks.is_sendable(pos));
         if batch.is_empty() {
             return;
         }
         self.send(&ChunkBatchStart);
         for pos in &batch {
-            let packet = encode_chunk(world.chunk(*pos));
-            match packet {
+            // Sendable implies loaded; the fallback only guards against a lifecycle bug.
+            let Some(chunk) = chunks.get(*pos) else {
+                warn!("chunk {pos} was sendable but is not loaded");
+                continue;
+            };
+            match encode_chunk(chunk) {
                 Ok(packet) => self.send(&packet),
                 Err(e) => warn!("failed to encode chunk {pos}: {e}"),
             }
@@ -498,6 +533,20 @@ impl Player {
             batch_size: VarInt(i32::try_from(batch.len()).unwrap_or(i32::MAX)),
         });
     }
+}
+
+/// Vanilla's bound on x and z move targets.
+const MOVE_XZ: f64 = 3.0E7;
+/// Vanilla's bound on y move targets.
+const MOVE_Y: f64 = 2.0E7;
+
+/// Clamps a (finite) move target like vanilla: x and z to ±3.0E7, y to ±2.0E7.
+fn clamp_move(pos: Vec3) -> Vec3 {
+    Vec3::new(
+        pos.x.clamp(-MOVE_XZ, MOVE_XZ),
+        pos.y.clamp(-MOVE_Y, MOVE_Y),
+        pos.z.clamp(-MOVE_XZ, MOVE_XZ),
+    )
 }
 
 fn chunk_of(pos: Vec3) -> ChunkPos {
@@ -566,6 +615,15 @@ mod tests {
             hashed_seed(0),
             i64::from_le_bytes([0xaf, 0x55, 0x70, 0xf5, 0xa1, 0x81, 0x0b, 0x7a])
         );
+    }
+
+    #[test]
+    fn move_targets_are_clamped_like_vanilla() {
+        let clamped = clamp_move(Vec3::new(1.0E15, -1.0E15, -4.0E7));
+        assert_eq!(clamped, Vec3::new(3.0E7, -2.0E7, -3.0E7));
+        assert_eq!(chunk_of(clamped), ChunkPos::new(1_875_000, -1_875_000));
+        let inside = Vec3::new(1.5, 64.0, -2.5);
+        assert_eq!(clamp_move(inside), inside);
     }
 
     #[test]

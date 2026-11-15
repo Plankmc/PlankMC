@@ -1,4 +1,383 @@
 //! The chunk lifecycle: tickets around players, loads from storage, generation of missing
-//! chunks, delayed unloads that save dirty chunks, and per-chunk autosave.
+//! chunks, delayed unloads that save dirty chunks, and per-chunk autosave (R70-R78).
 //!
-//! Stub: the lifecycle arrives with the chunk lifecycle work (M3).
+//! [`ChunkManager`] owns one holder per wanted position. A holder moves
+//! `Queued → Loading → (Generating →) Ready` and is removed by a delayed unload once no player
+//! needs it. Storage completions arrive between ticks ([`ChunkManager::on_loaded`],
+//! [`ChunkManager::on_save_failed`]) in any order across positions (G8): every decision is
+//! made from the holder's own state, epochs and the `doomed` flag, never from the order in
+//! which other positions complete.
+//!
+//! The invariants the rest of the server relies on:
+//!
+//! * at most one `load_chunk` is outstanding per position, and a `Loading` holder lives until
+//!   its completion arrives (R73);
+//! * a holder's `intent` is fixed when it becomes `Generating` or `Ready` and never changes;
+//! * a `Volatile` chunk is never handed to storage (D9, D10, R25).
+
+mod autosave;
+mod holder;
+mod tickets;
+mod unload;
+
+use std::collections::{BTreeMap, VecDeque};
+
+use plank_data::dimension::DimensionType;
+use plank_ports::{
+    ChunkGenerator, ChunkKey, ChunkLoadResult, ChunkSave, ConnectionId, LevelId, SaveIntent,
+    StorageError, StorageErrorKind, WorldStorage,
+};
+use plank_types::ChunkPos;
+use plank_world::Chunk;
+use rustc_hash::FxHashMap;
+use tracing::warn;
+
+use crate::StorageTuning;
+pub(crate) use holder::{ChunkHolder, HolderState, Persistence, VolatileReason};
+
+/// What a lifecycle step needs from outside the manager.
+#[derive(Clone, Copy)]
+pub(crate) struct ChunkCtx<'a> {
+    /// Where chunks are loaded from and saved to.
+    pub storage: &'a dyn WorldStorage,
+    /// Makes chunks storage does not have.
+    pub generator: &'a dyn ChunkGenerator,
+    /// The game time written as `LastUpdate` of saved chunks.
+    pub game_time: i64,
+}
+
+/// What one [`ChunkManager::tick`] did (for tests and diagnostics).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ChunkTickStats {
+    /// Holders removed by unloading.
+    pub unloaded: u32,
+    /// Of those, dirty persistent chunks handed to storage.
+    pub saved_on_unload: u32,
+    /// `load_chunk` calls issued.
+    pub loads_issued: u32,
+    /// Chunks generated.
+    pub generated: u32,
+    /// Dirty chunks autosaved (counted toward the per-tick cap).
+    pub autosaved: u32,
+}
+
+/// A timed entry of the unload or autosave queue. Delays are constant per manager, so both
+/// queues stay sorted by `due` when entries are appended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Scheduled {
+    due: u64,
+    pos: ChunkPos,
+    epoch: u32,
+}
+
+/// One player's tickets: the centre of their loaded square, the positions still to load
+/// (nearest first) and the loads they have in flight.
+#[derive(Debug)]
+struct PlayerTickets {
+    center: ChunkPos,
+    queue: VecDeque<ChunkPos>,
+    in_flight: usize,
+}
+
+/// The loaded chunks of one level and their lifecycle.
+#[derive(Debug)]
+pub(crate) struct ChunkManager {
+    level: LevelId,
+    dimension: &'static DimensionType,
+    /// Radius of each player's loaded square: server view distance + 2 (R70).
+    radius: i32,
+    loads_per_player: usize,
+    tuning: StorageTuning,
+    holders: FxHashMap<ChunkPos, ChunkHolder>,
+    /// Ordered by connection id, which is the round-robin order of loads (R73).
+    players: BTreeMap<ConnectionId, PlayerTickets>,
+    /// Loads in flight over all players, doomed ones included.
+    in_flight: usize,
+    /// Source of unload and autosave epochs (never reused while a stale entry could exist).
+    next_epoch: u32,
+    unloads: VecDeque<Scheduled>,
+    autosaves: VecDeque<Scheduled>,
+    generation: VecDeque<ChunkPos>,
+    /// The player who issues first in the next tick's round-robin.
+    next_player: Option<ConnectionId>,
+}
+
+impl ChunkManager {
+    /// An empty manager for `level`, sized for the server view distance.
+    pub fn new(
+        level: LevelId,
+        dimension: &'static DimensionType,
+        view_distance: u8,
+        tuning: &StorageTuning,
+    ) -> Self {
+        Self {
+            level,
+            dimension,
+            radius: i32::from(view_distance) + 2,
+            loads_per_player: tuning.loads_per_player(view_distance),
+            tuning: *tuning,
+            holders: FxHashMap::default(),
+            players: BTreeMap::new(),
+            in_flight: 0,
+            next_epoch: 1,
+            unloads: VecDeque::new(),
+            autosaves: VecDeque::new(),
+            generation: VecDeque::new(),
+            next_player: None,
+        }
+    }
+
+    /// A fresh epoch value.
+    fn epoch(&mut self) -> u32 {
+        let epoch = self.next_epoch;
+        self.next_epoch = self.next_epoch.wrapping_add(1);
+        epoch
+    }
+
+    /// The storage key of `pos`.
+    fn key(&self, pos: ChunkPos) -> ChunkKey {
+        ChunkKey::new(self.level, pos)
+    }
+
+    /// Runs one lifecycle step, in the order of §4.1: unloads, loads, generation, autosave.
+    pub fn tick(&mut self, now: u64, ctx: &ChunkCtx<'_>) -> ChunkTickStats {
+        let mut stats = ChunkTickStats::default();
+        self.run_unloads(now, ctx, &mut stats);
+        stats.loads_issued = self.issue_loads(ctx.storage);
+        self.run_generation(now, ctx, &mut stats);
+        self.run_autosave(now, ctx, &mut stats);
+        stats
+    }
+
+    /// A storage load completed (R78). The holder must be `Loading`; anything else is a bug
+    /// in the lifecycle (two loads for one position) and is ignored with a warning.
+    pub fn on_loaded(&mut self, pos: ChunkPos, result: ChunkLoadResult, now: u64) {
+        let Some(holder) = self.holders.get_mut(&pos) else {
+            warn!(
+                "Chunk [{}, {}] finished loading but is not loaded",
+                pos.x, pos.z
+            );
+            return;
+        };
+        let HolderState::Loading { doomed } = holder.state else {
+            warn!(
+                "Chunk [{}, {}] finished loading but was not loading",
+                pos.x, pos.z
+            );
+            return;
+        };
+        if let Some(player) = holder
+            .issued_by
+            .take()
+            .and_then(|id| self.players.get_mut(&id))
+        {
+            player.in_flight = player.in_flight.saturating_sub(1);
+        }
+        self.in_flight = self.in_flight.saturating_sub(1);
+        if doomed {
+            self.holders.remove(&pos);
+            return;
+        }
+        // Refused and corrupt chunks were already logged by the storage adapter.
+        let generating = |persistence, intent, carry| HolderState::Generating {
+            persistence,
+            intent,
+            carry,
+        };
+        holder.state = match result {
+            ChunkLoadResult::Loaded(chunk) => HolderState::Ready {
+                chunk,
+                persistence: Persistence::Persistent,
+                intent: SaveIntent::Update,
+            },
+            ChunkLoadResult::Missing => {
+                generating(Persistence::Persistent, SaveIntent::Update, None)
+            }
+            ChunkLoadResult::NotFull(carry) => generating(
+                Persistence::Persistent,
+                SaveIntent::ReplaceProto,
+                Some(carry),
+            ),
+            ChunkLoadResult::Refused { .. } => generating(
+                Persistence::Volatile(VolatileReason::Refused),
+                SaveIntent::Update,
+                None,
+            ),
+            ChunkLoadResult::Corrupt { .. } => generating(
+                Persistence::Volatile(VolatileReason::Corrupt),
+                SaveIntent::Update,
+                None,
+            ),
+        };
+        if holder.is_ready() {
+            self.schedule_autosave(pos, now);
+        } else {
+            self.generation.push_back(pos);
+        }
+    }
+
+    /// A chunk save failed (the adapter already logged it).
+    ///
+    /// * `Io`: storage keeps the save and serves it to later loads (G1); the held copy is
+    ///   marked dirty again so a later autosave or unload writes it once more.
+    /// * `Refused`: the slot must never be written; the chunk becomes `Volatile`.
+    /// * `Encode`, `TooLarge`: retrying the same content cannot succeed; never saved again.
+    /// * `Shutdown`: nothing to do.
+    pub fn on_save_failed(&mut self, pos: ChunkPos, error: &StorageError) {
+        let Some(HolderState::Ready {
+            chunk, persistence, ..
+        }) = self.holders.get_mut(&pos).map(|h| &mut h.state)
+        else {
+            return;
+        };
+        match error.kind {
+            StorageErrorKind::Io => {
+                if *persistence == Persistence::Persistent {
+                    chunk.mark_unsaved();
+                }
+            }
+            StorageErrorKind::Refused => {
+                *persistence = Persistence::Volatile(VolatileReason::SaveRefused);
+            }
+            StorageErrorKind::Encode | StorageErrorKind::TooLarge => {
+                *persistence = Persistence::Volatile(VolatileReason::SaveFailed);
+            }
+            StorageErrorKind::Shutdown => {}
+        }
+    }
+
+    /// Generates chunks whose stored copy was missing, unfinished or unreadable (R78), at
+    /// most `max_generations_per_tick` per tick.
+    fn run_generation(&mut self, now: u64, ctx: &ChunkCtx<'_>, stats: &mut ChunkTickStats) {
+        let mut budget = self.tuning.max_generations_per_tick;
+        while budget > 0 {
+            let Some(pos) = self.generation.pop_front() else {
+                break;
+            };
+            // A stale entry (the holder was unloaded, or unloaded and re-created and already
+            // generated) is skipped.
+            let Some(holder) = self
+                .holders
+                .get_mut(&pos)
+                .filter(|h| matches!(h.state, HolderState::Generating { .. }))
+            else {
+                continue;
+            };
+            let HolderState::Generating {
+                persistence,
+                intent,
+                carry,
+            } = std::mem::replace(&mut holder.state, HolderState::Queued)
+            else {
+                continue;
+            };
+            let persistence =
+                if persistence == Persistence::Persistent && !ctx.generator.persistent() {
+                    Persistence::Volatile(VolatileReason::NotReproducible)
+                } else {
+                    persistence
+                };
+            let mut chunk = ctx.generator.generate(pos, self.dimension);
+            if let Some(carry) = carry.as_deref()
+                && persistence == Persistence::Persistent
+            {
+                // R19: the replacement keeps the proto's structure starts and inhabited time.
+                chunk.adopt_proto(carry);
+            }
+            holder.state = HolderState::Ready {
+                chunk: Box::new(chunk),
+                persistence,
+                intent,
+            };
+            budget -= 1;
+            stats.generated += 1;
+            self.schedule_autosave(pos, now);
+        }
+    }
+
+    /// Hands every dirty persistent chunk to storage, moving it out of its holder (the
+    /// shutdown save). Returns how many were saved; a second call saves nothing.
+    pub fn save_all(&mut self, ctx: &ChunkCtx<'_>) -> usize {
+        let mut dirty: Vec<ChunkPos> = self
+            .holders
+            .iter()
+            .filter(|(_, h)| needs_save(&h.state))
+            .map(|(pos, _)| *pos)
+            .collect();
+        dirty.sort_unstable();
+        for pos in &dirty {
+            if let Some(holder) = self.holders.remove(pos) {
+                self.save_moved(*pos, holder.state, ctx);
+            }
+        }
+        dirty.len()
+    }
+
+    /// Hands a `Ready` state's chunk to storage (callers checked [`needs_save`]).
+    fn save_moved(&self, pos: ChunkPos, state: HolderState, ctx: &ChunkCtx<'_>) {
+        if let HolderState::Ready { chunk, intent, .. } = state {
+            ctx.storage.save_chunk(
+                self.key(pos),
+                ChunkSave {
+                    chunk,
+                    game_time: ctx.game_time,
+                    intent,
+                },
+            );
+        }
+    }
+
+    /// The chunk at `pos`, when it is `Ready`.
+    pub fn get(&self, pos: ChunkPos) -> Option<&Chunk> {
+        self.holders.get(&pos).and_then(ChunkHolder::chunk)
+    }
+
+    /// Whether the chunk at `pos` may be sent: it and its 8 neighbours are `Ready` (R72).
+    pub fn is_sendable(&self, pos: ChunkPos) -> bool {
+        (-1..=1).all(|dx| {
+            (-1..=1).all(|dz| {
+                self.holders
+                    .get(&ChunkPos::new(pos.x + dx, pos.z + dz))
+                    .is_some_and(ChunkHolder::is_ready)
+            })
+        })
+    }
+
+    /// The number of holders, in any state.
+    pub fn loaded_count(&self) -> usize {
+        self.holders.len()
+    }
+
+    /// The state of the holder at `pos`.
+    #[cfg(test)]
+    pub fn state(&self, pos: ChunkPos) -> Option<&HolderState> {
+        self.holders.get(&pos).map(|h| &h.state)
+    }
+
+    /// Loads in flight over all players.
+    #[cfg(test)]
+    pub fn in_flight(&self) -> usize {
+        self.in_flight
+    }
+
+    /// Loads in flight charged to one player.
+    #[cfg(test)]
+    pub fn player_in_flight(&self, id: ConnectionId) -> Option<usize> {
+        self.players.get(&id).map(|p| p.in_flight)
+    }
+}
+
+/// Whether a holder state is a dirty, persistent chunk that must be saved.
+fn needs_save(state: &HolderState) -> bool {
+    matches!(
+        state,
+        HolderState::Ready {
+            chunk,
+            persistence: Persistence::Persistent,
+            ..
+        } if chunk.is_unsaved()
+    )
+}
+
+#[cfg(test)]
+mod tests;

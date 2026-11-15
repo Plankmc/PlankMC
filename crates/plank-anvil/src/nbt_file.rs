@@ -28,8 +28,9 @@ use crate::error::{EncodeError, NbtFileError};
 /// Decompressed bytes a reader accepts before giving up (the chunk limit of R3, decision 41).
 const MAX_DECOMPRESSED_BYTES: usize = 1 << 30;
 
-/// How often a rename is attempted before a write gives up (vanilla `Util.runWithRetries`).
-const RENAME_ATTEMPTS: u32 = 10;
+/// How often a rename is attempted before a write gives up (vanilla `Util.runWithRetries` uses
+/// 10 immediate attempts; Plank backs off between attempts, see `with_retries`).
+const RENAME_ATTEMPTS: u32 = 12;
 
 /// The pause between rename attempts, so a transient Windows sharing violation (an antivirus
 /// or indexer holding the file) can clear.
@@ -419,8 +420,10 @@ fn with_retries(mut operation: impl FnMut() -> io::Result<()>) -> io::Result<()>
             Ok(()) => return Ok(()),
             Err(e) if attempt >= RENAME_ATTEMPTS => return Err(e),
             Err(_) => {
+                // Exponential backoff capped at 320 ms (about 1.9 s in total): on Windows an
+                // antivirus or indexer handle on a just-created file can outlast short retries.
+                std::thread::sleep(RENAME_RETRY_DELAY * (1 << (attempt - 1).min(5)));
                 attempt += 1;
-                std::thread::sleep(RENAME_RETRY_DELAY);
             }
         }
     }

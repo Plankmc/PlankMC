@@ -1,5 +1,16 @@
 //! A scripted headless client.
+//!
+//! * [`TestClient`]: one-shot joins (join, receive N chunks, done) and status pings.
+//! * [`Session`]: an online player that stays connected, can move and quits cleanly, for the
+//!   M3 persistence and differential tests (quit saves, rejoins, captures at a stored
+//!   position).
+//!
+//! Both answer the server through the same [`Responder`], so they behave identically
+//! towards Paper and Plank: keep-alives, teleport confirmations, chunk batch acknowledgements
+//! and `player_loaded`. Only what must be answered is decoded, so traces captured from Paper
+//! stay independent of Plank's clientbound codecs.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -101,6 +112,11 @@ pub struct TestClient {
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How long a real client needs to apply a teleport before confirming it: answering before
+/// the server's next tick trips vanilla's movement checks, and two position packets in one
+/// tick are rejected (26.x).
+const TELEPORT_CONFIRM_DELAY: Duration = Duration::from_millis(100);
+
 impl TestClient {
     /// Connects to `addr`.
     pub async fn connect(addr: SocketAddr) -> Result<Self> {
@@ -125,6 +141,9 @@ impl TestClient {
     }
 
     /// Reads the next packet as `(id, body)`.
+    ///
+    /// Cancel safe: it only awaits the socket read, which loses no data when dropped, and
+    /// queues the bytes synchronously afterwards.
     pub(crate) async fn read(&mut self) -> Result<(i32, Vec<u8>)> {
         loop {
             if let Some(packet) = self.decoder.next_packet()? {
@@ -301,7 +320,7 @@ impl TestClient {
                     return Ok(());
                 }
                 ids::configuration::clientbound::DISCONNECT => {
-                    bail!("disconnected during configuration: {}", nbt_text(&body));
+                    return Err(Kicked::from_body(State::Configuration, &body).into());
                 }
                 _ => {}
             }
@@ -314,80 +333,563 @@ impl TestClient {
         chunks: usize,
         idle_until: Option<tokio::time::Instant>,
     ) -> Result<()> {
-        let client = self;
-        let mut confirmed_teleport = false;
+        let mut responder = Responder::default();
         let keep_going = |trace: &JoinTrace| {
             trace.chunks < chunks || idle_until.is_some_and(|t| tokio::time::Instant::now() < t)
         };
         while keep_going(trace) {
-            let (id, body) = client.read().await?;
+            let (id, body) = self.read().await?;
             if idle_until.is_some() {
                 // Idling bots only count packets; keeping them all would skew memory numbers.
                 trace.packets.clear();
             }
-            trace.packets.push(Captured {
-                state: State::Play,
-                id,
-                body: body.clone(),
-            });
-            match id {
-                ids::play::clientbound::KEEP_ALIVE => {
-                    let id: i64 = decode_exact(&body)?;
-                    client.send(&play::KeepAliveResponse { id }).await?;
-                }
-                ids::play::clientbound::PLAYER_POSITION => {
-                    let p: play::PlayerPosition = decode_exact(&body)?;
-                    // A real client needs at least a frame to apply the teleport. Answering
-                    // before the server's next tick trips vanilla's movement checks, and two
-                    // position packets in one tick are rejected (26.x), so only accept here.
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    client
-                        .send(&AcceptTeleportation {
-                            teleport_id: p.teleport_id,
-                            x: p.x,
-                            y: p.y,
-                            z: p.z,
-                            yaw: p.yaw,
-                            pitch: p.pitch,
-                        })
-                        .await?;
-                    confirmed_teleport = true;
-                }
-                ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT => trace.chunks += 1,
-                ids::play::clientbound::CHUNK_BATCH_FINISHED => {
-                    client
-                        .send(&ChunkBatchReceived {
-                            desired_chunks_per_tick: 64.0,
-                        })
-                        .await?;
-                }
-                ids::play::clientbound::GAME_EVENT => {
-                    if body.first() == Some(&play::game_event::LEVEL_CHUNKS_LOAD_START)
-                        && confirmed_teleport
-                    {
-                        client.send(&PlayerLoaded).await?;
-                    }
-                }
-                ids::play::clientbound::DISCONNECT => {
-                    bail!("disconnected during play: {}", nbt_text(&body));
-                }
-                _ => {}
+            responder.answer(self, trace, id, body).await?;
+        }
+        Ok(())
+    }
+
+    /// Half-closes the connection (TCP FIN), like a vanilla client closing its socket on
+    /// quit, then reads until the server closes its side or `timeout` elapses. Packets that
+    /// still arrive are recorded in `trace` but not answered.
+    ///
+    /// Waiting for the server's close makes the quit observable: once this returns, the
+    /// server's network layer has seen the disconnect (its game thread may still be
+    /// processing it).
+    async fn close(&mut self, trace: &mut JoinTrace, timeout: Duration) -> Result<()> {
+        // A failed shutdown means the connection is already gone, which is the goal anyway.
+        let _ = self.stream.shutdown().await;
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
             }
+            match tokio::time::timeout(deadline - now, self.read()).await {
+                // An EOF, a reset or the client's own read timeout: the server let go.
+                Ok(Err(_)) => return Ok(()),
+                Ok(Ok((id, body))) => trace.packets.push(Captured {
+                    state: State::Play,
+                    id,
+                    body,
+                }),
+                Err(_) => break,
+            }
+        }
+        bail!("the server kept the connection open {timeout:?} after the client quit")
+    }
+}
+
+/// Answers play packets like a vanilla client: keep-alives, teleports (after a short delay),
+/// chunk batches and `player_loaded`. Shared by [`TestClient::join`] and [`Session`] so both
+/// behave identically towards the server.
+#[derive(Debug, Default)]
+struct Responder {
+    confirmed_teleport: bool,
+    load_start_seen: bool,
+    player_loaded: bool,
+}
+
+impl Responder {
+    /// Records one play packet in `trace` and answers it.
+    ///
+    /// A `disconnect` is recorded and returned as an error carrying a [`Kicked`].
+    async fn answer(
+        &mut self,
+        client: &mut TestClient,
+        trace: &mut JoinTrace,
+        id: i32,
+        body: Vec<u8>,
+    ) -> Result<()> {
+        use ids::play::clientbound as cb;
+        match id {
+            cb::KEEP_ALIVE => {
+                let keep_alive: i64 = decode_exact(&body)?;
+                client
+                    .send(&play::KeepAliveResponse { id: keep_alive })
+                    .await?;
+            }
+            cb::PLAYER_POSITION => {
+                let p: play::PlayerPosition = decode_exact(&body)?;
+                tokio::time::sleep(TELEPORT_CONFIRM_DELAY).await;
+                client
+                    .send(&AcceptTeleportation {
+                        teleport_id: p.teleport_id,
+                        x: p.x,
+                        y: p.y,
+                        z: p.z,
+                        yaw: p.yaw,
+                        pitch: p.pitch,
+                    })
+                    .await?;
+                self.confirmed_teleport = true;
+            }
+            cb::LEVEL_CHUNK_WITH_LIGHT => trace.chunks += 1,
+            cb::CHUNK_BATCH_FINISHED => {
+                client
+                    .send(&ChunkBatchReceived {
+                        desired_chunks_per_tick: 64.0,
+                    })
+                    .await?;
+            }
+            cb::GAME_EVENT => {
+                if body.first() == Some(&play::game_event::LEVEL_CHUNKS_LOAD_START) {
+                    self.load_start_seen = true;
+                }
+            }
+            cb::DISCONNECT => {
+                let kicked = Kicked::from_body(State::Play, &body);
+                trace.packets.push(Captured {
+                    state: State::Play,
+                    id,
+                    body,
+                });
+                return Err(kicked.into());
+            }
+            _ => {}
+        }
+        trace.packets.push(Captured {
+            state: State::Play,
+            id,
+            body,
+        });
+        // Like a vanilla client: "loaded" once the level started loading and the position is
+        // known, whichever of the two packets came first; only once per connection.
+        if self.load_start_seen && self.confirmed_teleport && !self.player_loaded {
+            client.send(&PlayerLoaded).await?;
+            self.player_loaded = true;
         }
         Ok(())
     }
 }
 
-/// Renders an NBT text component body for error messages.
-fn nbt_text(body: &[u8]) -> String {
-    match plank_nbt::from_network_bytes(body) {
-        Ok((Some(tag), _)) => format!("{tag:?}"),
-        Ok((None, _)) => "<empty>".to_owned(),
-        Err(e) => format!("<undecodable: {e}>"),
+/// The server closed the connection with a `disconnect` packet (a kick).
+///
+/// Returned inside the `anyhow::Error` of [`Session`] and [`TestClient::join`], so tests can
+/// check the exact reason with `error.downcast_ref::<Kicked>()`, for example the literal
+/// "unavailable" kick of a player whose file cannot be read (M3 design §6, data flow 3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kicked {
+    /// Connection state the packet arrived in.
+    pub state: State,
+    /// Plain text of the reason (see [`plain_text`]).
+    pub reason: String,
+    /// The reason component as sent (network NBT), when it could be decoded.
+    pub component: Option<plank_nbt::Tag>,
+}
+
+impl Kicked {
+    /// Reads a `disconnect` body (a network NBT text component, in configuration and play).
+    pub fn from_body(state: State, body: &[u8]) -> Self {
+        let component = plank_nbt::from_network_bytes(body)
+            .ok()
+            .and_then(|(tag, _)| tag);
+        let reason = component
+            .as_ref()
+            .map_or_else(|| "<undecodable reason>".to_owned(), plain_text);
+        Self {
+            state,
+            reason,
+            component,
+        }
     }
+}
+
+impl std::fmt::Display for Kicked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "kicked during {:?}: {}", self.state, self.reason)
+    }
+}
+
+impl std::error::Error for Kicked {}
+
+/// The plain text of an NBT text component: a bare string is literal text; a compound
+/// contributes its `text`, or its `translate` key followed by its `with` arguments in
+/// brackets, then its `extra` children in order. Styles are ignored.
+///
+/// Translation keys are kept instead of being resolved, so tests compare kick reasons
+/// without a language file.
+pub fn plain_text(component: &plank_nbt::Tag) -> String {
+    let mut out = String::new();
+    write_plain(component, &mut out);
+    out
+}
+
+fn write_plain(component: &plank_nbt::Tag, out: &mut String) {
+    use plank_nbt::Tag;
+    match component {
+        Tag::String(text) => out.push_str(text),
+        Tag::List(parts) => parts.iter().for_each(|part| write_plain(part, out)),
+        Tag::Compound(compound) => {
+            if let Some(Tag::String(text)) = compound.get("text") {
+                out.push_str(text);
+            } else if let Some(Tag::String(key)) = compound.get("translate") {
+                out.push_str(key);
+                if let Some(Tag::List(args)) = compound.get("with") {
+                    out.push('[');
+                    for (i, arg) in args.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        write_plain(arg, out);
+                    }
+                    out.push(']');
+                }
+            }
+            if let Some(Tag::List(extra)) = compound.get("extra") {
+                for part in extra {
+                    write_plain(part, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// How long [`Session::join`] waits for the play `login` packet after configuration.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long [`Session::move_to`] waits for the first teleport to be confirmed.
+const TELEPORT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long [`Session::disconnect`] waits for the server to close the connection.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// An online player for the persistence and differential tests: it joins, stays connected
+/// while answering the server like a vanilla client, records every packet, can walk to a
+/// position and quits cleanly so the server saves the player (M3 design §5, W2-E).
+///
+/// Nothing is read in the background: packets are only read while a method runs, so tests
+/// decide when time passes. Servers send a keep-alive every 15 s and kick after 30 s without
+/// an answer, so a test that holds a session idle must pump it at least that often.
+pub struct Session {
+    client: TestClient,
+    trace: JoinTrace,
+    responder: Responder,
+}
+
+impl Session {
+    /// Logs in offline as `name`, completes configuration (echoing the offered known packs)
+    /// and reads until the play `login` packet arrived.
+    ///
+    /// A kick before that (for example a player file the server refuses) is an error
+    /// carrying a [`Kicked`].
+    pub async fn join(addr: SocketAddr, name: &str) -> Result<Self> {
+        Self::join_with(addr, name, KnownPacks::Echo).await
+    }
+
+    /// Like [`Session::join`], choosing how to answer the known-packs request.
+    pub async fn join_with(addr: SocketAddr, name: &str, known_packs: KnownPacks) -> Result<Self> {
+        let mut trace = JoinTrace::default();
+        let client = TestClient::login_and_configure(addr, name, &mut trace, known_packs).await?;
+        let mut session = Self {
+            client,
+            trace,
+            responder: Responder::default(),
+        };
+        let login = ids::play::clientbound::LOGIN;
+        let logged_in = session
+            .pump_until(LOGIN_TIMEOUT, &mut |t| {
+                t.first(State::Play, login).is_some()
+            })
+            .await?;
+        if !logged_in {
+            bail!("no play login packet within {LOGIN_TIMEOUT:?}");
+        }
+        Ok(session)
+    }
+
+    /// Reads and answers packets until at least `chunks` chunk packets were received in
+    /// total since the join. Fails with the count reached when `timeout` elapses first.
+    pub async fn wait_chunks(&mut self, chunks: usize, timeout: Duration) -> Result<()> {
+        let reached = self
+            .pump_until(timeout, &mut |t| t.chunks >= chunks)
+            .await?;
+        if !reached {
+            bail!(
+                "only {} of {chunks} chunks arrived within {timeout:?}",
+                self.trace.chunks
+            );
+        }
+        Ok(())
+    }
+
+    /// Reads and answers packets until `done(trace)` holds (checked before the first read and
+    /// after every packet) or `timeout` elapses. Returns whether `done` was reached.
+    ///
+    /// A quiet connection is not an error: the client's own 20 s read timeout only counts as
+    /// "no packet yet" and the overall deadline decides. A kick is an error carrying a
+    /// [`Kicked`]; a connection closed without one is an error too.
+    pub async fn pump_until(
+        &mut self,
+        timeout: Duration,
+        done: &mut dyn FnMut(&JoinTrace) -> bool,
+    ) -> Result<bool> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        if done(&self.trace) {
+            return Ok(true);
+        }
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Ok(done(&self.trace));
+            }
+            let read = tokio::time::timeout(deadline - now, self.client.read()).await;
+            let (id, body) = match read {
+                Err(_) => return Ok(done(&self.trace)),
+                Ok(Err(e)) if is_read_timeout(&e) => continue,
+                Ok(Err(e)) => return Err(e),
+                Ok(Ok(packet)) => packet,
+            };
+            self.responder
+                .answer(&mut self.client, &mut self.trace, id, body)
+                .await?;
+            if done(&self.trace) {
+                return Ok(true);
+            }
+        }
+    }
+
+    /// Reads and answers packets for `duration`.
+    pub async fn pump_for(&mut self, duration: Duration) -> Result<()> {
+        self.pump_until(duration, &mut |_| false).await?;
+        Ok(())
+    }
+
+    /// Walks to `(x, y, z)` with one `move_player_pos` (on ground).
+    ///
+    /// Servers ignore movement while a teleport is unconfirmed, so this first reads until the
+    /// spawn teleport was confirmed. Plank does not validate movement yet; Paper rejects long
+    /// moves ("moved too quickly"), so differential tests move Paper players with RCON `tp`.
+    pub async fn move_to(&mut self, x: f64, y: f64, z: f64) -> Result<()> {
+        let teleport = ids::play::clientbound::PLAYER_POSITION;
+        // The responder confirms a teleport while recording its packet, so "a position packet
+        // was recorded" means "a teleport was confirmed".
+        let confirmed = self
+            .pump_until(TELEPORT_TIMEOUT, &mut |t| {
+                t.first(State::Play, teleport).is_some()
+            })
+            .await?;
+        if !confirmed {
+            bail!("no teleport to confirm within {TELEPORT_TIMEOUT:?}");
+        }
+        self.client
+            .send(&play::MovePlayerPos {
+                x,
+                y,
+                z,
+                flags: play::move_flags::ON_GROUND,
+            })
+            .await
+    }
+
+    /// Quits: half-closes the connection like a vanilla client and waits until the server
+    /// closed its side, so the server has seen the quit (and will save the player). Returns
+    /// everything received.
+    pub async fn disconnect(mut self) -> Result<JoinTrace> {
+        self.client.close(&mut self.trace, CLOSE_TIMEOUT).await?;
+        Ok(self.trace)
+    }
+
+    /// Everything received so far (login and configuration included).
+    pub fn trace(&self) -> &JoinTrace {
+        &self.trace
+    }
+
+    /// Whether the client confirmed at least one server teleport (`player_position`).
+    pub fn teleport_confirmed(&self) -> bool {
+        self.responder.confirmed_teleport
+    }
+
+    /// The chunk positions received so far.
+    pub fn chunk_positions(&self) -> BTreeSet<(i32, i32)> {
+        chunk_positions(&self.trace)
+    }
+}
+
+/// The positions of every `level_chunk_with_light` in `trace`, read from the first eight
+/// body bytes without decoding the rest.
+pub fn chunk_positions(trace: &JoinTrace) -> BTreeSet<(i32, i32)> {
+    trace
+        .in_state(State::Play)
+        .filter(|p| p.id == ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT)
+        .filter_map(|p| {
+            let x = p.body.get(0..4)?.try_into().ok()?;
+            let z = p.body.get(4..8)?.try_into().ok()?;
+            Some((i32::from_be_bytes(x), i32::from_be_bytes(z)))
+        })
+        .collect()
+}
+
+/// Whether an error is the client's own read timeout (no packet for 20 s).
+fn is_read_timeout(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(<dyn std::error::Error>::is::<tokio::time::error::Elapsed>)
 }
 
 /// Decodes a captured body as `T`, requiring every byte to be consumed.
 pub fn decode<T: Decode>(packet: &Captured) -> Result<T> {
     Ok(decode_exact(&packet.body)?)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use plank_nbt::{Compound, Tag};
+
+    use super::*;
+    use crate::harness::start_plank;
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    fn compound(entries: Vec<(&str, Tag)>) -> Tag {
+        let mut c = Compound::new();
+        for (key, value) in entries {
+            c.insert(key.to_owned(), value);
+        }
+        Tag::Compound(c)
+    }
+
+    #[test]
+    fn plain_text_of_components() {
+        assert_eq!(plain_text(&Tag::String("bye".into())), "bye");
+        let nested = compound(vec![
+            ("text", Tag::String("a".into())),
+            ("color", Tag::String("red".into())),
+            (
+                "extra",
+                Tag::List(vec![
+                    Tag::String("b".into()),
+                    compound(vec![(
+                        "translate",
+                        Tag::String("multiplayer.disconnect.duplicate_login".into()),
+                    )]),
+                ]),
+            ),
+        ]);
+        assert_eq!(
+            plain_text(&nested),
+            "abmultiplayer.disconnect.duplicate_login"
+        );
+        let with_args = compound(vec![
+            ("translate", Tag::String("k".into())),
+            (
+                "with",
+                Tag::List(vec![Tag::String("x".into()), Tag::String("y".into())]),
+            ),
+        ]);
+        assert_eq!(plain_text(&with_args), "k[x, y]");
+    }
+
+    #[test]
+    fn kicked_reads_a_disconnect_body() {
+        let mut body = Vec::new();
+        plank_nbt::write_network(&Tag::String("Unavailable".into()), &mut body).unwrap();
+        let kicked = Kicked::from_body(State::Play, &body);
+        assert_eq!(kicked.reason, "Unavailable");
+        assert_eq!(kicked.component, Some(Tag::String("Unavailable".into())));
+        assert_eq!(kicked.to_string(), "kicked during Play: Unavailable");
+        let error = anyhow::Error::from(kicked.clone());
+        assert_eq!(error.downcast_ref::<Kicked>(), Some(&kicked));
+
+        let garbage = Kicked::from_body(State::Configuration, &[0xFF, 0x01]);
+        assert_eq!(garbage.reason, "<undecodable reason>");
+        assert_eq!(garbage.component, None);
+    }
+
+    #[test]
+    fn chunk_positions_read_the_body_prefix() {
+        let mut body = (-3i32).to_be_bytes().to_vec();
+        body.extend_from_slice(&20i32.to_be_bytes());
+        body.push(7);
+        let chunk = ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
+        let trace = JoinTrace {
+            packets: vec![
+                Captured {
+                    state: State::Play,
+                    id: chunk,
+                    body,
+                },
+                Captured {
+                    state: State::Play,
+                    id: chunk,
+                    body: vec![0; 7],
+                },
+                Captured {
+                    state: State::Configuration,
+                    id: chunk,
+                    body: vec![0; 8],
+                },
+            ],
+            uuid: None,
+            chunks: 2,
+        };
+        assert_eq!(chunk_positions(&trace), BTreeSet::from([(-3, 20)]));
+    }
+
+    /// `Session` against Plank in-process: join, wait for the spawn chunks, walk so new chunks
+    /// arrive, then quit; the server must see the quit (status drops back to 0 players).
+    #[test]
+    fn session_joins_moves_and_disconnects() {
+        let server = start_plank(Some(256)).unwrap();
+        let addr = server.local_addr();
+        let result = runtime().block_on(async {
+            let mut session = Session::join(addr, "SessionE").await?;
+            let login = ids::play::clientbound::LOGIN;
+            anyhow::ensure!(session.trace().first(State::Play, login).is_some());
+            session.wait_chunks(49, Duration::from_secs(60)).await?;
+            anyhow::ensure!(session.trace().chunks >= 49);
+            anyhow::ensure!(!session.chunk_positions().contains(&(20, 0)));
+
+            session.move_to(320.5, -60.0, 0.5).await?;
+            anyhow::ensure!(session.teleport_confirmed());
+            let moved = session
+                .pump_until(Duration::from_secs(60), &mut |t| {
+                    chunk_positions(t).contains(&(20, 0))
+                })
+                .await?;
+            anyhow::ensure!(moved, "chunk (20, 0) never arrived after moving");
+
+            let status = TestClient::status(addr).await?;
+            anyhow::ensure!(status.json["players"]["online"] == 1, "{}", status.json);
+
+            let trace = session.disconnect().await?;
+            // The quit reaches the game thread shortly after the connection closed.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let status = TestClient::status(addr).await?;
+                if status.json["players"]["online"] == 0 {
+                    break;
+                }
+                anyhow::ensure!(
+                    tokio::time::Instant::now() < deadline,
+                    "player still online after disconnect"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Ok(trace)
+        });
+        server.shutdown();
+        let trace = result.unwrap();
+        assert!(trace.chunks > 49);
+        assert_eq!(trace.uuid, Some(plank_types::offline_uuid("SessionE")));
+    }
+
+    /// A `TestClient::join` still behaves as before the shared responder: it reaches the
+    /// requested chunk count.
+    #[test]
+    fn one_shot_join_still_works() {
+        let server = start_plank(None).unwrap();
+        let trace = runtime()
+            .block_on(TestClient::join(server.local_addr(), "OneShotE", 49))
+            .unwrap();
+        server.shutdown();
+        assert!(trace.chunks >= 49);
+    }
 }

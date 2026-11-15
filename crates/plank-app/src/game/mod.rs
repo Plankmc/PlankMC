@@ -3,7 +3,8 @@
 //! Adapters never touch this state. They send [`Inbound`] messages through a channel and
 //! receive encoded packets through each player's [`ClientSink`](plank_ports::ClientSink). This
 //! is the `SingleThreadDriver` of ADR 0004: messages are handled between ticks, in arrival
-//! order, like vanilla's main-thread task queue.
+//! order, like vanilla's main-thread task queue. Storage completions arrive the same way
+//! ([`Inbound::Io`]), so the game thread never waits for the disk while ticking (G10).
 
 mod chunk_packet;
 mod chunk_view;
@@ -17,13 +18,14 @@ mod world;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use plank_ports::{ChunkGenerator, ConnectionId, JoinRequest};
+use plank_ports::{ConnectionId, IoCompletion, JoinRequest, WorldStorage};
 use plank_protocol::packets::play;
 use plank_types::TextComponent;
 use rustc_hash::FxHashMap;
-use tracing::{info, warn};
+use tracing::{debug, error, info, warn};
 
-use crate::{ServerSettings, SharedState};
+use crate::{ServerSettings, SharedState, WorldSetup};
+use chunks::ChunkCtx;
 use player::Player;
 use world::World;
 
@@ -49,7 +51,9 @@ pub enum Inbound {
         /// The closed connection.
         connection: ConnectionId,
     },
-    /// Stop the server: kick everyone and return from [`GameLoop::run`].
+    /// A storage request completed.
+    Io(IoCompletion),
+    /// Stop the server: kick everyone, save, and return from [`GameLoop::run`].
     Shutdown,
 }
 
@@ -94,16 +98,18 @@ impl GameLoop {
     pub(crate) fn new(
         settings: Arc<ServerSettings>,
         shared: Arc<SharedState>,
-        generator: Box<dyn ChunkGenerator>,
+        world: WorldSetup,
         inbox: flume::Receiver<Inbound>,
     ) -> Self {
         Self {
-            state: ServerState::new(settings, shared, generator),
+            state: ServerState::new(settings, shared, world),
             inbox,
         }
     }
 
-    /// Runs the loop until [`Inbound::Shutdown`] or until every sender is dropped.
+    /// Runs the loop until [`Inbound::Shutdown`] or until every sender is dropped (the
+    /// storage completion sink holds only a weak sender, so it never keeps the loop alive).
+    /// Both ways end with the shutdown sequence, which saves the world.
     pub fn run(mut self) {
         let mut next_tick = Instant::now() + TICK;
         loop {
@@ -144,6 +150,7 @@ pub(crate) struct ServerState {
     settings: Arc<ServerSettings>,
     shared: Arc<SharedState>,
     world: World,
+    storage: Arc<dyn WorldStorage>,
     players: FxHashMap<ConnectionId, Player>,
     next_entity_id: i32,
     tick_count: u64,
@@ -152,13 +159,15 @@ pub(crate) struct ServerState {
 }
 
 impl ServerState {
-    fn new(
-        settings: Arc<ServerSettings>,
-        shared: Arc<SharedState>,
-        generator: Box<dyn ChunkGenerator>,
-    ) -> Self {
+    fn new(settings: Arc<ServerSettings>, shared: Arc<SharedState>, setup: WorldSetup) -> Self {
+        let WorldSetup {
+            info,
+            generator,
+            storage,
+        } = setup;
         Self {
-            world: World::overworld(generator),
+            world: World::overworld(info, generator, settings.view_distance, &settings.storage),
+            storage,
             settings,
             shared,
             players: FxHashMap::default(),
@@ -175,10 +184,32 @@ impl ServerState {
             Inbound::Packet { connection, packet } => {
                 if let Some(player) = self.players.get_mut(&connection) {
                     player.handle_packet(packet, &self.world, &self.settings);
+                    if let Some(center) = player.take_moved_chunk() {
+                        self.world
+                            .chunks
+                            .move_player(connection, center, self.tick_count);
+                    }
                 }
             }
             Inbound::Leave { connection } => self.remove(connection),
+            Inbound::Io(completion) => self.complete(completion),
             Inbound::Shutdown => {}
+        }
+    }
+
+    /// Dispatches a storage completion. Failures were already logged by the adapter, so
+    /// nothing is logged again here.
+    fn complete(&mut self, completion: IoCompletion) {
+        match completion {
+            IoCompletion::ChunkLoaded { key, result } if key.level == self.world.level => {
+                self.world
+                    .chunks
+                    .on_loaded(key.pos, result, self.tick_count);
+            }
+            IoCompletion::ChunkSaveFailed { key, error } if key.level == self.world.level => {
+                self.world.chunks.on_save_failed(key.pos, &error);
+            }
+            _ => {}
         }
     }
 
@@ -208,6 +239,9 @@ impl ServerState {
             player.pos().z
         );
         info!("{name} joined the game");
+        self.world
+            .chunks
+            .add_player(connection, player.ticket_chunk(), self.tick_count);
         self.players.insert(connection, player);
         if let Ok(mut players) = self.shared.players.lock() {
             players.push((name, id));
@@ -218,6 +252,7 @@ impl ServerState {
         let Some(player) = self.players.remove(&connection) else {
             return;
         };
+        self.world.chunks.remove_player(connection, self.tick_count);
         info!("{} lost connection: Disconnected", player.name());
         info!("{} left the game", player.name());
         let removal = player.info_remove_packet();
@@ -229,17 +264,22 @@ impl ServerState {
         }
     }
 
+    /// The game time. The level state (stored game time and clocks) is not wired yet, so it
+    /// is the tick count of this session.
     fn game_time(&self) -> i64 {
         i64::try_from(self.tick_count).unwrap_or(i64::MAX)
     }
 
+    /// One tick, in the order of §4.2 (the player and level persistence steps are not wired
+    /// yet).
     fn tick(&mut self, now: Instant) {
         self.tick_count += 1;
         let millis =
             u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
 
+        // Keep-alive and teleports.
         for player in self.players.values_mut() {
-            player.tick(now, millis, &mut self.world);
+            player.tick(now, millis);
         }
 
         // Drop players whose connection is gone or who were kicked during the tick.
@@ -253,12 +293,16 @@ impl ServerState {
             self.remove(connection);
         }
 
-        // Unload chunks nobody can see (generation is deterministic and nothing is persisted
-        // yet, so they are simply regenerated on demand).
-        if self.tick_count.is_multiple_of(100) {
-            let views: Vec<_> = self.players.values().map(Player::view).collect();
-            self.world
-                .retain_chunks(|pos| views.iter().any(|v| v.contains(pos)));
+        // Unloads, loads, generation and autosave.
+        let ctx = ChunkCtx {
+            storage: self.storage.as_ref(),
+            generator: self.world.generator.as_ref(),
+            game_time: self.game_time(),
+        };
+        self.world.chunks.tick(self.tick_count, &ctx);
+
+        for player in self.players.values_mut() {
+            player.send_chunks(&self.world.chunks);
         }
 
         for player in self.players.values_mut() {
@@ -266,6 +310,10 @@ impl ServerState {
         }
     }
 
+    /// The shutdown sequence (§4.2, vanilla log texts): kick everyone, hand every dirty chunk
+    /// to storage, then shut storage down, which blocks until every accepted write is on disk
+    /// or reported (G6). The composition root has already stopped accepting connections and
+    /// set `stopping`, so nobody can join meanwhile (G12).
     fn shutdown(&mut self) {
         info!("Stopping server");
         let reason = TextComponent::translatable("multiplayer.disconnect.server_shutdown", vec![]);
@@ -276,6 +324,39 @@ impl ServerState {
         if let Ok(mut players) = self.shared.players.lock() {
             players.clear();
         }
+
+        info!("Saving worlds");
+        info!(
+            "Saving chunks for level 'ServerLevel[{}]'/{}",
+            self.world.level_name(),
+            self.world.name()
+        );
+        debug!(
+            "{} chunk holders at shutdown",
+            self.world.chunks.loaded_count()
+        );
+        let ctx = ChunkCtx {
+            storage: self.storage.as_ref(),
+            generator: self.world.generator.as_ref(),
+            game_time: self.game_time(),
+        };
+        self.world.chunks.save_all(&ctx);
+
+        let report = self.storage.shutdown();
+        if report.failures == 0 && report.lost_writes == 0 {
+            info!(
+                "ThreadedAnvilChunkStorage ({}): All chunks are saved",
+                self.world.level_name()
+            );
+            // Neither vanilla nor Paper 26.3 prints "All dimensions are saved" (lead
+            // amendment 7); Plank reports what it wrote instead.
+            info!("Saved {} chunks", report.chunks_written);
+        } else {
+            error!("Saving finished with {} failures", report.failures);
+            if report.lost_writes > 0 {
+                error!("{} writes were lost", report.lost_writes);
+            }
+        }
         info!(
             "Server stopped after {} ticks (average {:.2} mspt)",
             self.tick_count,
@@ -283,3 +364,6 @@ impl ServerState {
         );
     }
 }
+
+#[cfg(test)]
+mod tests;

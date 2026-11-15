@@ -20,9 +20,11 @@
 //! [`AnvilStorage`] implements the `WorldStorage` port with worker threads that own the files
 //! and report completions back to the application, which never blocks on disk.
 //!
-//! The error types, the gate, the layout, whole-file NBT I/O and fault injection are
-//! implemented; the region, codec, level, player and engine modules have their final
-//! signatures and arrive during the Anvil worlds milestone (M3).
+//! The engine keeps every guarantee of the M3 design's §6: a load observes the latest
+//! accepted save of its chunk, saves are coalesced per chunk, data Plank refused or could not
+//! read is never overwritten, and [`AnvilStorage`]'s shutdown returns only once every accepted
+//! write is on disk (or reported) and the lock is released. [`inspect`] offers blocking,
+//! read-only access to stored chunks for tests and tools.
 
 #![forbid(unsafe_code)]
 

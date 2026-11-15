@@ -1,35 +1,56 @@
-//! A loaded world: its dimension, generator and chunk cache.
+//! A loaded world: its dimension, generator, stored level values and chunk lifecycle.
+
+use std::sync::Arc;
 
 use plank_data::dimension::{DimensionType, dimension_type};
-use plank_ports::ChunkGenerator;
-use plank_types::ChunkPos;
-use plank_world::Chunk;
-use rustc_hash::FxHashMap;
+use plank_ports::{ChunkGenerator, LevelId, WorldInfo};
+
+use super::chunks::ChunkManager;
+use crate::StorageTuning;
 
 /// One dimension with its loaded chunks.
 pub(crate) struct World {
     dimension_name: &'static str,
+    /// The level's storage id.
+    pub level: LevelId,
     dimension: &'static DimensionType,
-    generator: Box<dyn ChunkGenerator>,
-    chunks: FxHashMap<ChunkPos, Chunk>,
+    /// Makes chunks storage does not have.
+    pub generator: Arc<dyn ChunkGenerator>,
+    /// The loaded chunks and their lifecycle.
+    pub chunks: ChunkManager,
+    /// The world's stored values (seed, spawn, difficulty, ...), as opened. The running level
+    /// state (game time, clocks) is still derived from the tick count.
+    pub info: WorldInfo,
 }
 
 impl World {
-    /// The overworld.
-    pub fn overworld(generator: Box<dyn ChunkGenerator>) -> Self {
+    /// The overworld of the world described by `info`.
+    pub fn overworld(
+        info: WorldInfo,
+        generator: Arc<dyn ChunkGenerator>,
+        view_distance: u8,
+        tuning: &StorageTuning,
+    ) -> Self {
         let dimension = dimension_type("minecraft:overworld")
             .unwrap_or_else(|| panic!("generated data has no minecraft:overworld dimension type"));
         Self {
             dimension_name: "minecraft:overworld",
+            level: LevelId::OVERWORLD,
             dimension,
             generator,
-            chunks: FxHashMap::default(),
+            chunks: ChunkManager::new(LevelId::OVERWORLD, dimension, view_distance, tuning),
+            info,
         }
     }
 
     /// The dimension (level) identifier.
     pub fn name(&self) -> &'static str {
         self.dimension_name
+    }
+
+    /// The world's name (its folder name, vanilla's `level-name`).
+    pub fn level_name(&self) -> &str {
+        &self.info.level_name
     }
 
     /// The dimension type.
@@ -40,19 +61,5 @@ impl World {
     /// The generator.
     pub fn generator(&self) -> &dyn ChunkGenerator {
         self.generator.as_ref()
-    }
-
-    /// The chunk at `pos`, generating it if needed.
-    pub fn chunk(&mut self, pos: ChunkPos) -> &Chunk {
-        let dimension = self.dimension;
-        let generator = &self.generator;
-        self.chunks
-            .entry(pos)
-            .or_insert_with(|| generator.generate(pos, dimension))
-    }
-
-    /// Keeps only chunks for which `keep` returns true.
-    pub fn retain_chunks(&mut self, mut keep: impl FnMut(ChunkPos) -> bool) {
-        self.chunks.retain(|pos, _| keep(*pos));
     }
 }

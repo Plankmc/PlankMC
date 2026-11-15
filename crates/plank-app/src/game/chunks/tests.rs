@@ -1,0 +1,804 @@
+//! Chunk lifecycle tests on the in-memory storage double (`MemoryStorage`), which completes
+//! requests only when a test says so, so every interleaving is deterministic.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use plank_data::dimension::{DimensionType, dimension_type};
+use plank_nbt::{Compound, Tag};
+use plank_ports::testing::{CollectingSink, MemoryStorage, Request};
+use plank_ports::{
+    ChunkGenerator, ChunkKey, ChunkLoadResult, IoCompletion, SaveIntent, StorageBacklog,
+    StorageErrorKind, WorldStorage,
+};
+use plank_types::ChunkPos;
+use plank_world::{Chunk, ProtoCarry};
+
+use super::*;
+
+fn overworld() -> &'static DimensionType {
+    dimension_type("minecraft:overworld").unwrap()
+}
+
+/// Generates empty chunks (new content, so unsaved).
+struct TestGenerator {
+    persistent: bool,
+}
+
+impl ChunkGenerator for TestGenerator {
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        Chunk::empty(pos, dimension, 0)
+    }
+
+    fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+        0
+    }
+
+    fn persistent(&self) -> bool {
+        self.persistent
+    }
+}
+
+/// A manager wired to `MemoryStorage`, with a tick clock.
+struct Harness {
+    chunks: ChunkManager,
+    storage: MemoryStorage,
+    sink: Arc<CollectingSink>,
+    generator: TestGenerator,
+    now: u64,
+}
+
+impl Harness {
+    fn new(view_distance: u8, tuning: StorageTuning) -> Self {
+        let sink = CollectingSink::new();
+        Self {
+            chunks: ChunkManager::new(LevelId::OVERWORLD, overworld(), view_distance, &tuning),
+            storage: MemoryStorage::new(sink.clone()),
+            sink,
+            generator: TestGenerator { persistent: true },
+            now: 0,
+        }
+    }
+
+    fn tick(&mut self) -> ChunkTickStats {
+        self.now += 1;
+        let ctx = ChunkCtx {
+            storage: &self.storage,
+            generator: &self.generator,
+            game_time: i64::try_from(self.now).unwrap(),
+        };
+        self.chunks.tick(self.now, &ctx)
+    }
+
+    fn save_all(&mut self) -> usize {
+        let ctx = ChunkCtx {
+            storage: &self.storage,
+            generator: &self.generator,
+            game_time: i64::try_from(self.now).unwrap(),
+        };
+        self.chunks.save_all(&ctx)
+    }
+
+    /// Delivers the completions storage produced so far, like the game loop does between
+    /// ticks.
+    fn deliver(&mut self) {
+        for completion in self.sink.drain() {
+            match completion {
+                IoCompletion::ChunkLoaded { key, result } => {
+                    self.chunks.on_loaded(key.pos, result, self.now);
+                }
+                IoCompletion::ChunkSaveFailed { key, error } => {
+                    self.chunks.on_save_failed(key.pos, &error);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Runs every queued storage request and delivers the completions.
+    fn complete_all(&mut self) {
+        self.storage.complete_all();
+        self.deliver();
+    }
+
+    /// Ticks (completing storage after each tick) until nothing is in flight or generating.
+    fn settle(&mut self) {
+        for _ in 0..1000 {
+            self.tick();
+            self.complete_all();
+            let busy = self.chunks.holders.values().any(|h| {
+                matches!(
+                    h.state,
+                    HolderState::Queued
+                        | HolderState::Loading { .. }
+                        | HolderState::Generating { .. }
+                )
+            });
+            if !busy {
+                return;
+            }
+        }
+        panic!("the lifecycle did not settle");
+    }
+
+    fn loads(&self) -> Vec<ChunkPos> {
+        self.storage
+            .requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::LoadChunk(key) => Some(key.pos),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn saves(&self) -> Vec<(ChunkPos, SaveIntent)> {
+        self.storage
+            .requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::SaveChunk(key, intent) => Some((key.pos, intent)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ready(&self, pos: ChunkPos) -> (Persistence, SaveIntent) {
+        match self.chunks.state(pos) {
+            Some(HolderState::Ready {
+                persistence,
+                intent,
+                ..
+            }) => (*persistence, *intent),
+            other => panic!("{pos} is not ready: {other:?}"),
+        }
+    }
+}
+
+fn square(center: ChunkPos, radius: i32) -> Vec<ChunkPos> {
+    (center.x - radius..=center.x + radius)
+        .flat_map(|x| (center.z - radius..=center.z + radius).map(move |z| ChunkPos::new(x, z)))
+        .collect()
+}
+
+fn distance_key(center: ChunkPos, p: ChunkPos) -> (i64, i32, i32) {
+    let dx = i64::from(p.x - center.x);
+    let dz = i64::from(p.z - center.z);
+    (dx * dx + dz * dz, p.x, p.z)
+}
+
+/// No per-player load cap and no generation budget, so a vd-2 square (81 chunks) loads in
+/// one tick and generates in the next.
+fn unthrottled() -> StorageTuning {
+    StorageTuning {
+        max_concurrent_loads_per_player: 10_000,
+        max_generations_per_tick: 10_000,
+        ..StorageTuning::default()
+    }
+}
+
+fn key(pos: ChunkPos) -> ChunkKey {
+    ChunkKey::overworld(pos)
+}
+
+fn stored_chunk(pos: ChunkPos) -> Box<Chunk> {
+    let mut chunk = Chunk::empty(pos, overworld(), 0);
+    chunk.mark_saved();
+    Box::new(chunk)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Loads (R70, R73)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_vd10_join_loads_625_chunks_nearest_first_under_the_player_cap() {
+    let mut h = Harness::new(10, StorageTuning::default());
+    let center = ChunkPos::new(3, -2);
+    h.chunks.add_player(1, center, h.now);
+    assert_eq!(h.chunks.loaded_count(), 625);
+
+    let stats = h.tick();
+    assert_eq!(stats.loads_issued, 105);
+    assert_eq!(h.chunks.player_in_flight(1), Some(105));
+    assert_eq!(h.chunks.in_flight(), 105);
+    // Nothing more while all 105 are in flight.
+    assert_eq!(h.tick().loads_issued, 0);
+
+    // The first 105 are exactly the nearest by (d², x, z).
+    let mut expected = square(center, 12);
+    expected.sort_by_key(|p| distance_key(center, *p));
+    assert_eq!(h.loads(), expected[..105]);
+
+    // Completing and ticking issues the rest, never more than 105 in flight.
+    for _ in 0..100 {
+        h.complete_all();
+        h.tick();
+        assert!(h.chunks.player_in_flight(1).unwrap() <= 105);
+        if h.loads().len() == 625 {
+            break;
+        }
+    }
+    let loads = h.loads();
+    assert_eq!(loads.len(), 625);
+    // Nearest first over the whole join, and each position exactly once.
+    assert_eq!(loads, expected);
+    h.settle();
+    assert_eq!(h.chunks.in_flight(), 0);
+    assert!(
+        square(center, 12)
+            .iter()
+            .all(|p| h.chunks.get(*p).is_some())
+    );
+}
+
+#[test]
+fn loads_are_capped_globally_and_shared_round_robin() {
+    let mut h = Harness::new(10, StorageTuning::default());
+    // Six players far apart: 6 × 105 = 630 wanted, 512 allowed overall.
+    for id in 0..6_u64 {
+        let x = i32::try_from(id).unwrap() * 100;
+        h.chunks.add_player(id, ChunkPos::new(x, 0), h.now);
+    }
+    assert_eq!(h.tick().loads_issued, 512);
+    assert_eq!(h.chunks.in_flight(), 512);
+    let per_player: Vec<usize> = (0..6)
+        .map(|id| h.chunks.player_in_flight(id).unwrap())
+        .collect();
+    assert!(per_player.iter().all(|n| *n <= 105), "{per_player:?}");
+    // Round-robin: nobody is starved (512 / 6 = 85.3).
+    assert!(per_player.iter().all(|n| *n >= 85), "{per_player:?}");
+    assert_eq!(h.tick().loads_issued, 0);
+}
+
+#[test]
+fn overlapping_players_never_load_a_position_twice() {
+    let mut h = Harness::new(4, StorageTuning::default());
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.chunks.add_player(2, ChunkPos::new(2, 1), h.now);
+    h.settle();
+    let loads = h.loads();
+    let unique: BTreeSet<ChunkPos> = loads.iter().copied().collect();
+    assert_eq!(unique.len(), loads.len());
+    let union: BTreeSet<ChunkPos> = square(ChunkPos::new(0, 0), 6)
+        .into_iter()
+        .chain(square(ChunkPos::new(2, 1), 6))
+        .collect();
+    assert_eq!(unique, union);
+}
+
+// ---------------------------------------------------------------------------------------------
+// R78: what each load result becomes
+// ---------------------------------------------------------------------------------------------
+
+fn carry() -> ProtoCarry {
+    let mut structures = Compound::new();
+    structures.insert("starts", Tag::Compound(Compound::new()));
+    let mut keep = Compound::new();
+    keep.insert("structures", Tag::Compound(structures));
+    ProtoCarry {
+        status: "minecraft:structure_starts".to_owned(),
+        inhabited_time: 77,
+        keep,
+    }
+}
+
+/// Scripts the five load results on (0..5, 0) and settles a vd-2 player at the origin.
+fn r78_harness(persistent: bool) -> Harness {
+    let mut h = Harness::new(2, StorageTuning::default());
+    h.generator.persistent = persistent;
+    h.storage.script_chunk(
+        key(ChunkPos::new(0, 0)),
+        ChunkLoadResult::Loaded(stored_chunk(ChunkPos::new(0, 0))),
+    );
+    h.storage
+        .script_chunk(key(ChunkPos::new(1, 0)), ChunkLoadResult::Missing);
+    h.storage.script_chunk(
+        key(ChunkPos::new(2, 0)),
+        ChunkLoadResult::NotFull(Box::new(carry())),
+    );
+    h.storage.script_chunk(
+        key(ChunkPos::new(3, 0)),
+        ChunkLoadResult::Refused {
+            data_version: Some(4903),
+        },
+    );
+    h.storage.script_chunk(
+        key(ChunkPos::new(4, 0)),
+        ChunkLoadResult::Corrupt {
+            reason: "I/O: denied".to_owned(),
+        },
+    );
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.settle();
+    h
+}
+
+#[test]
+fn r78_with_a_persistent_generator() {
+    let mut h = r78_harness(true);
+    let p = |x| ChunkPos::new(x, 0);
+    assert_eq!(h.ready(p(0)), (Persistence::Persistent, SaveIntent::Update));
+    assert!(!h.chunks.get(p(0)).unwrap().is_unsaved());
+    assert_eq!(h.ready(p(1)), (Persistence::Persistent, SaveIntent::Update));
+    assert!(h.chunks.get(p(1)).unwrap().is_unsaved());
+    assert_eq!(
+        h.ready(p(2)),
+        (Persistence::Persistent, SaveIntent::ReplaceProto)
+    );
+    let replaced = h.chunks.get(p(2)).unwrap();
+    assert_eq!(replaced.inhabited_time(), 77);
+    assert!(replaced.carried().root().contains_key("structures"));
+    assert_eq!(
+        h.ready(p(3)),
+        (
+            Persistence::Volatile(VolatileReason::Refused),
+            SaveIntent::Update
+        )
+    );
+    assert_eq!(
+        h.ready(p(4)),
+        (
+            Persistence::Volatile(VolatileReason::Corrupt),
+            SaveIntent::Update
+        )
+    );
+
+    // Leaving saves exactly the generated chunks, with their intents: the stored (clean)
+    // chunk and the volatile ones are not written.
+    h.storage.clear_requests();
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..=200 {
+        h.tick();
+    }
+    let saves: HashMap<ChunkPos, SaveIntent> = h.saves().into_iter().collect();
+    assert_eq!(saves.get(&p(1)), Some(&SaveIntent::Update));
+    assert_eq!(saves.get(&p(2)), Some(&SaveIntent::ReplaceProto));
+    for x in [0, 3, 4] {
+        assert!(!saves.contains_key(&p(x)), "{x} must not be saved");
+    }
+    // Every other position of the 9×9 square was generated and is saved too.
+    assert_eq!(saves.len(), 81 - 3);
+    assert_eq!(h.chunks.loaded_count(), 0);
+}
+
+#[test]
+fn r78_with_a_generator_that_cannot_reproduce_the_world() {
+    let mut h = r78_harness(false);
+    let p = |x| ChunkPos::new(x, 0);
+    // A stored FULL chunk stays persistent: it is the world's own data.
+    assert_eq!(h.ready(p(0)), (Persistence::Persistent, SaveIntent::Update));
+    let not_reproducible = Persistence::Volatile(VolatileReason::NotReproducible);
+    assert_eq!(h.ready(p(1)).0, not_reproducible);
+    assert_eq!(h.ready(p(2)).0, not_reproducible);
+    assert_eq!(
+        h.ready(p(3)).0,
+        Persistence::Volatile(VolatileReason::Refused)
+    );
+    assert_eq!(
+        h.ready(p(4)).0,
+        Persistence::Volatile(VolatileReason::Corrupt)
+    );
+
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..=200 {
+        h.tick();
+    }
+    assert!(
+        h.saves().is_empty(),
+        "nothing may be saved: {:?}",
+        h.saves()
+    );
+    assert_eq!(h.save_all(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Unloading (R74)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn moving_away_unloads_at_plus_200_paced_with_one_save_per_dirty_chunk() {
+    let mut h = Harness::new(10, StorageTuning::default());
+    let old_center = ChunkPos::new(0, 0);
+    h.chunks.add_player(1, old_center, h.now);
+    h.settle();
+    let old = square(old_center, 12);
+    assert!(old.iter().all(|p| h.chunks.get(*p).unwrap().is_unsaved()));
+    h.storage.clear_requests();
+
+    let moved_at = h.now;
+    h.chunks.move_player(1, ChunkPos::new(30, 0), moved_at);
+    let mut unloaded_per_tick = Vec::new();
+    while h.now < moved_at + 199 {
+        let stats = h.tick();
+        h.complete_all();
+        assert_eq!(stats.unloaded, 0, "tick {}", h.now - moved_at);
+    }
+    // Exactly +200: 625 due → max(50, round(31.25)) = 50 per tick.
+    loop {
+        let stats = h.tick();
+        h.complete_all();
+        if stats.unloaded == 0 {
+            break;
+        }
+        assert_eq!(stats.saved_on_unload, stats.unloaded);
+        unloaded_per_tick.push(stats.unloaded);
+    }
+    assert_eq!(unloaded_per_tick[0], 50);
+    assert_eq!(unloaded_per_tick.iter().sum::<u32>(), 625);
+    assert_eq!(unloaded_per_tick.len(), 13);
+
+    let old_saves: Vec<ChunkPos> = h
+        .saves()
+        .into_iter()
+        .map(|(pos, intent)| {
+            assert_eq!(intent, SaveIntent::Update);
+            pos
+        })
+        .filter(|pos| old.contains(pos))
+        .collect();
+    let unique: BTreeSet<ChunkPos> = old_saves.iter().copied().collect();
+    assert_eq!(old_saves.len(), 625, "one save per dirty chunk");
+    assert_eq!(unique.len(), 625);
+    // No holder is left behind; only the new square is loaded.
+    assert!(old.iter().all(|p| h.chunks.state(*p).is_none()));
+    assert_eq!(h.chunks.loaded_count(), 625);
+}
+
+#[test]
+fn the_unload_fraction_applies_above_the_minimum() {
+    let tuning = StorageTuning {
+        min_chunk_unloads_per_tick: 10,
+        chunk_unload_fraction: 0.5,
+        ..StorageTuning::default()
+    };
+    let mut h = Harness::new(2, tuning);
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.settle();
+    h.chunks.remove_player(1, h.now);
+    let mut per_tick = Vec::new();
+    for _ in 0..210 {
+        let unloaded = h.tick().unloaded;
+        if unloaded > 0 {
+            per_tick.push(unloaded);
+        }
+    }
+    // 81 due → round(40.5) = 41 (half away from zero), then 40 due → 20, 20 → 10, 10 → 10.
+    assert_eq!(per_tick, [41, 20, 10, 10]);
+}
+
+#[test]
+fn coming_back_cancels_the_unload() {
+    let mut h = Harness::new(2, StorageTuning::default());
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.settle();
+    h.storage.clear_requests();
+    h.chunks.move_player(1, ChunkPos::new(30, 0), h.now);
+    for _ in 0..100 {
+        h.tick();
+        h.complete_all();
+    }
+    h.chunks.move_player(1, ChunkPos::new(0, 0), h.now);
+    for _ in 0..300 {
+        h.tick();
+        h.complete_all();
+    }
+    // The original square never unloaded: no save of it, every chunk still loaded.
+    let original = square(ChunkPos::new(0, 0), 4);
+    assert!(h.saves().iter().all(|(pos, _)| !original.contains(pos)));
+    assert!(original.iter().all(|p| h.chunks.get(*p).is_some()));
+    // The square visited for 100 ticks did unload (and was saved), 200 ticks after leaving.
+    assert_eq!(h.saves().len(), 81);
+    assert_eq!(h.chunks.loaded_count(), 81);
+}
+
+#[test]
+fn leaving_and_re_entering_while_loading_issues_one_load() {
+    let tuning = StorageTuning {
+        chunk_unload_delay_ticks: 0,
+        ..unthrottled()
+    };
+    let mut h = Harness::new(2, tuning);
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    assert_eq!(h.tick().loads_issued, 81);
+
+    h.chunks.remove_player(1, h.now);
+    // The unloads run (50 per tick): every holder is Loading, so it is doomed.
+    h.tick();
+    h.tick();
+    assert!(
+        h.chunks
+            .holders
+            .values()
+            .all(|holder| holder.state == HolderState::Loading { doomed: true })
+    );
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    assert!(
+        h.chunks
+            .holders
+            .values()
+            .all(|holder| holder.state == HolderState::Loading { doomed: false })
+    );
+    assert_eq!(h.tick().loads_issued, 0);
+
+    h.complete_all();
+    h.settle();
+    assert_eq!(h.loads().len(), 81, "exactly one load per position");
+    assert_eq!(h.chunks.in_flight(), 0);
+    assert_eq!(h.chunks.player_in_flight(1), Some(0));
+    assert_eq!(h.chunks.loaded_count(), 81);
+    assert!(h.chunks.holders.values().all(ChunkHolder::is_ready));
+}
+
+#[test]
+fn a_doomed_completion_removes_the_holder() {
+    let tuning = StorageTuning {
+        chunk_unload_delay_ticks: 0,
+        ..unthrottled()
+    };
+    let mut h = Harness::new(2, tuning);
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.tick();
+    h.chunks.remove_player(1, h.now);
+    h.tick();
+    h.tick();
+    assert!(
+        h.chunks
+            .holders
+            .values()
+            .all(|holder| holder.state == HolderState::Loading { doomed: true })
+    );
+    assert_eq!(h.chunks.loaded_count(), 81);
+    assert_eq!(h.chunks.in_flight(), 81);
+    h.complete_all();
+    assert_eq!(h.chunks.loaded_count(), 0);
+    assert_eq!(h.chunks.in_flight(), 0);
+    // Nothing was generated or saved for the dropped results.
+    assert_eq!(h.tick(), ChunkTickStats::default());
+    assert!(h.saves().is_empty());
+}
+
+#[test]
+fn completions_of_a_player_who_left_still_free_the_global_budget() {
+    let mut h = Harness::new(10, StorageTuning::default());
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.tick();
+    h.chunks.remove_player(1, h.now);
+    assert_eq!(h.chunks.in_flight(), 105);
+    h.complete_all();
+    assert_eq!(h.chunks.in_flight(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Autosave (R75)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn autosave_is_due_at_ready_plus_period_capped_and_paused_by_backlog() {
+    let mut h = Harness::new(2, unthrottled());
+    // 20 positions are stored (clean), the other 61 are generated (dirty).
+    let all = square(ChunkPos::new(0, 0), 4);
+    for pos in all.iter().take(20) {
+        h.storage
+            .script_chunk(key(*pos), ChunkLoadResult::Loaded(stored_chunk(*pos)));
+    }
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.tick();
+    h.complete_all(); // the stored chunks become Ready now (tick `loaded_at`)
+    let loaded_at = h.now;
+    assert_eq!(h.tick().generated, 61); // generated at `loaded_at + 1`
+    h.storage.clear_requests();
+
+    while h.now < loaded_at + 6000 {
+        assert_eq!(h.tick().autosaved, 0);
+    }
+    // The clean chunks were due at +6000: their timers were reset without counting.
+    assert!(h.saves().is_empty());
+
+    // The generated chunks are due at the next tick, but storage is backed up.
+    h.storage.set_backlog(StorageBacklog {
+        writes: 2049,
+        ..StorageBacklog::default()
+    });
+    assert_eq!(h.tick().autosaved, 0);
+    assert!(h.saves().is_empty());
+    h.storage.clear_backlog();
+    let counts: Vec<u32> = (0..4).map(|_| h.tick().autosaved).collect();
+    assert_eq!(counts, [24, 24, 13, 0]);
+    let saves = h.saves();
+    assert_eq!(saves.len(), 61);
+    assert!(
+        saves
+            .iter()
+            .all(|(_, intent)| *intent == SaveIntent::Update)
+    );
+    // The held copies are clean now; nothing more until the next period.
+    assert!(all.iter().all(|p| !h.chunks.get(*p).unwrap().is_unsaved()));
+    for _ in 0..100 {
+        assert_eq!(h.tick().autosaved, 0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sending, shutdown save, save failures
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_chunk_is_sendable_only_with_all_nine_ready() {
+    let mut h = Harness::new(2, unthrottled());
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.tick();
+    let held = ChunkPos::new(1, 1);
+    for pos in square(ChunkPos::new(0, 0), 4) {
+        if pos != held {
+            h.chunks
+                .on_loaded(pos, ChunkLoadResult::Loaded(stored_chunk(pos)), h.now);
+        }
+    }
+    assert!(h.chunks.get(ChunkPos::new(0, 0)).is_some());
+    // (0, 0), (1, 0), (2, 2) all have (1, 1) as a neighbour (or are it).
+    for pos in [(0, 0), (1, 0), (2, 2), (1, 1)] {
+        assert!(
+            !h.chunks.is_sendable(ChunkPos::new(pos.0, pos.1)),
+            "{pos:?}"
+        );
+    }
+    assert!(h.chunks.is_sendable(ChunkPos::new(-1, -1)));
+    // The edge of the loaded square has unloaded neighbours.
+    assert!(!h.chunks.is_sendable(ChunkPos::new(4, 0)));
+
+    h.chunks
+        .on_loaded(held, ChunkLoadResult::Loaded(stored_chunk(held)), h.now);
+    for pos in [(0, 0), (1, 0), (2, 2), (1, 1), (3, 3)] {
+        assert!(h.chunks.is_sendable(ChunkPos::new(pos.0, pos.1)), "{pos:?}");
+    }
+}
+
+#[test]
+fn save_all_saves_each_dirty_persistent_chunk_once() {
+    let mut h = Harness::new(2, StorageTuning::default());
+    let clean = ChunkPos::new(0, 0);
+    let refused = ChunkPos::new(1, 0);
+    h.storage
+        .script_chunk(key(clean), ChunkLoadResult::Loaded(stored_chunk(clean)));
+    h.storage.script_chunk(
+        key(refused),
+        ChunkLoadResult::Refused { data_version: None },
+    );
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.settle();
+    h.storage.clear_requests();
+
+    assert_eq!(h.save_all(), 79);
+    let saves = h.saves();
+    let unique: BTreeSet<ChunkPos> = saves.iter().map(|(pos, _)| *pos).collect();
+    assert_eq!(saves.len(), 79);
+    assert_eq!(unique.len(), 79);
+    assert!(!unique.contains(&clean) && !unique.contains(&refused));
+    assert_eq!(h.save_all(), 0);
+    assert_eq!(h.saves().len(), 79);
+}
+
+/// A settled vd-2 harness with a 10-tick autosave period: the first autosave of the generated
+/// chunks happens within the next ticks.
+fn autosaving_harness() -> Harness {
+    let tuning = StorageTuning {
+        autosave_period_ticks: 10,
+        max_autosave_chunks_per_tick: 100,
+        ..unthrottled()
+    };
+    let mut h = Harness::new(2, tuning);
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.settle();
+    h.storage.clear_requests();
+    h
+}
+
+/// Ticks until the autosave hands chunks to storage, then completes them.
+fn autosave_once(h: &mut Harness) -> u32 {
+    for _ in 0..20 {
+        let saved = h.tick().autosaved;
+        if saved > 0 {
+            h.complete_all();
+            return saved;
+        }
+    }
+    panic!("no autosave happened");
+}
+
+#[test]
+fn an_io_save_failure_makes_the_chunk_dirty_again() {
+    let mut h = autosaving_harness();
+    h.storage.fail_saves(Some(StorageErrorKind::Io));
+    assert_eq!(autosave_once(&mut h), 81);
+    let pos = ChunkPos::new(0, 0);
+    assert!(h.chunks.get(pos).unwrap().is_unsaved());
+    assert_eq!(h.ready(pos).0, Persistence::Persistent);
+    // The next autosave writes it again.
+    h.storage.fail_saves(None);
+    h.storage.clear_requests();
+    assert_eq!(autosave_once(&mut h), 81);
+    assert!(!h.chunks.get(pos).unwrap().is_unsaved());
+}
+
+#[test]
+fn a_refused_save_makes_the_chunk_volatile() {
+    let mut h = autosaving_harness();
+    h.storage.fail_saves(Some(StorageErrorKind::Refused));
+    autosave_once(&mut h);
+    assert_eq!(
+        h.ready(ChunkPos::new(0, 0)).0,
+        Persistence::Volatile(VolatileReason::SaveRefused)
+    );
+}
+
+#[test]
+fn a_too_large_chunk_is_never_saved_again() {
+    let mut h = autosaving_harness();
+    h.storage.fail_saves(Some(StorageErrorKind::TooLarge));
+    autosave_once(&mut h);
+    let pos = ChunkPos::new(0, 0);
+    assert_eq!(
+        h.ready(pos).0,
+        Persistence::Volatile(VolatileReason::SaveFailed)
+    );
+    h.storage.fail_saves(None);
+    h.storage.clear_requests();
+    // Even after new edits (re-dirtied by hand here), autosave, unload and save_all skip it.
+    for holder in h.chunks.holders.values_mut() {
+        if let HolderState::Ready { chunk, .. } = &mut holder.state {
+            chunk.mark_unsaved();
+        }
+    }
+    for _ in 0..50 {
+        h.tick();
+    }
+    assert_eq!(h.save_all(), 0);
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..=200 {
+        h.tick();
+    }
+    assert!(h.saves().is_empty(), "{:?}", h.saves());
+    assert_eq!(h.chunks.loaded_count(), 0);
+}
+
+#[test]
+fn a_shutdown_save_failure_is_ignored() {
+    let mut h = autosaving_harness();
+    h.storage.fail_saves(Some(StorageErrorKind::Shutdown));
+    autosave_once(&mut h);
+    let pos = ChunkPos::new(0, 0);
+    assert_eq!(h.ready(pos).0, Persistence::Persistent);
+    assert!(!h.chunks.get(pos).unwrap().is_unsaved());
+}
+
+#[test]
+fn a_completion_for_a_holder_that_is_not_loading_is_ignored() {
+    let mut h = Harness::new(2, StorageTuning::default());
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.settle();
+    let pos = ChunkPos::new(0, 0);
+    let before = h.chunks.state(pos).cloned();
+    h.chunks.on_loaded(pos, ChunkLoadResult::Missing, h.now);
+    h.chunks
+        .on_loaded(ChunkPos::new(99, 99), ChunkLoadResult::Missing, h.now);
+    assert_eq!(h.chunks.state(pos).cloned(), before);
+    assert_eq!(h.chunks.in_flight(), 0);
+    assert!(h.chunks.state(ChunkPos::new(99, 99)).is_none());
+}
+
+#[test]
+fn storage_contract_holds_on_the_memory_double() {
+    // Guard for the harness itself: loads of positions nobody scripted find nothing.
+    let sink = CollectingSink::new();
+    let storage = MemoryStorage::new(sink.clone());
+    storage.load_chunk(key(ChunkPos::new(5, 5)));
+    storage.complete_all();
+    assert_eq!(
+        sink.drain(),
+        [IoCompletion::ChunkLoaded {
+            key: key(ChunkPos::new(5, 5)),
+            result: ChunkLoadResult::Missing
+        }]
+    );
+}

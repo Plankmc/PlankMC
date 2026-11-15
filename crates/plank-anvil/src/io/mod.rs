@@ -1,53 +1,658 @@
-//! The storage engine: chunk workers keyed by region and the meta worker, behind the
-//! [`WorldStorage`] port (§3.4 of the M3 design).
+//! The storage engine behind the [`WorldStorage`] port (§3.4 of the M3 design).
 //!
-//! Stub: the type is final; the engine arrives with the storage engine work (M3). Until then
-//! an [`AnvilStorage`] cannot be created, so none of its methods can run.
+//! * **Chunk workers** (`Plank Chunk IO #i`): each owns the region files of the regions routed
+//!   to it ([`route`]), so files need no locks. A worker coalesces saves per chunk, serves
+//!   loads from pending and failed saves (read-your-writes), and does the decompression, NBT
+//!   decoding and domain building off the game thread ([`chunk_worker`]).
+//! * **The meta worker** (`Plank Meta IO`): one FIFO for player files and the level documents,
+//!   so a player's load after their save observes it ([`meta_worker`]).
+//!
+//! Every call is a non-blocking hand-off over a channel; results come back through the
+//! [`IoCompletionSink`]. If a worker is gone, the call completes synchronously instead, so no
+//! completion is ever lost (G11). Worker threads get an explicit 8 MiB stack: stored NBT may
+//! nest 512 levels and deep clones of it recurse.
+//!
+//! [`AnvilStorage::shutdown`] drains every accepted write, retries failed writes once, pads
+//! and syncs the regions that were written and only then releases the world's lock (G6).
 
-use std::convert::Infallible;
+mod chunk_worker;
+mod meta_worker;
+mod region_cache;
+mod route;
 
+use std::any::Any;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use plank_data::dimension::{DimensionType, dimension_type};
 use plank_ports::{
-    ChunkKey, ChunkSave, LevelSave, PlayerLoadRequest, PlayerSave, ShutdownReport, StorageBacklog,
-    WorldStorage,
+    ChunkKey, ChunkLoadResult, ChunkSave, IoCompletion, IoCompletionSink, LevelId, LevelSave,
+    PlayerLoadRequest, PlayerLoadResult, PlayerSave, ShutdownReport, StorageBacklog, StorageError,
+    StorageErrorKind, WorldStorage,
 };
+use tracing::{error, info};
 use uuid::Uuid;
 
-/// Anvil world storage, started from an opened world.
-#[derive(Debug)]
+use crate::compression::RegionCompression;
+use crate::fault::FaultHook;
+use crate::layout::WorldPaths;
+use crate::level::LevelDocuments;
+use crate::session_lock::SessionLock;
+
+pub(crate) use chunk_worker::load_from_region;
+
+/// The stack of every storage worker thread (lead amendment 3).
+const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// How often `shutdown` checks whether the workers are done.
+const SHUTDOWN_POLL: Duration = Duration::from_millis(100);
+
+/// How often `shutdown` reports the writes it is still waiting for.
+const SHUTDOWN_REPORT: Duration = Duration::from_secs(5);
+
+/// The reason given for loads that reach a worker that is gone.
+const WORKER_STOPPED: &str = "storage worker stopped";
+
+/// Anvil world storage, started from an opened world ([`crate::OpenedWorld::start`]).
+///
+/// Implements [`WorldStorage`]: every method takes `&self`, never blocks (except
+/// [`WorldStorage::shutdown`]) and may be called from any thread. Dropping it without calling
+/// `shutdown` shuts it down, so written regions are always padded and the lock released.
 pub struct AnvilStorage {
-    never: Infallible,
+    chunk_senders: Vec<Sender<ChunkJob>>,
+    meta_sender: Sender<MetaJob>,
+    counters: Arc<Counters>,
+    sink: Arc<dyn IoCompletionSink>,
+    shut_down: AtomicBool,
+    running: Mutex<Option<Running>>,
+}
+
+impl fmt::Debug for AnvilStorage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AnvilStorage")
+            .field("chunk_workers", &self.chunk_senders.len())
+            .field("backlog", &self.counters.backlog())
+            .field("shut_down", &self.shut_down.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
+}
+
+/// What `shutdown` takes down: the worker threads, then the lock.
+#[derive(Debug)]
+struct Running {
+    handles: Vec<JoinHandle<()>>,
+    lock: SessionLock,
+}
+
+/// Everything a started engine needs from the opened world.
+pub(crate) struct EngineConfig {
+    pub(crate) paths: WorldPaths,
+    pub(crate) compression: RegionCompression,
+    pub(crate) io_threads: usize,
+    pub(crate) region_cache_per_worker: usize,
+    pub(crate) fault_hook: Option<Arc<dyn FaultHook>>,
+    pub(crate) documents: LevelDocuments,
+    pub(crate) lock: SessionLock,
+}
+
+impl AnvilStorage {
+    /// Spawns the workers. A worker whose thread cannot be spawned counts as dead from the
+    /// start: its requests complete synchronously, so the server still runs (and reports it
+    /// through [`StorageBacklog::dead_workers`]).
+    pub(crate) fn start(config: EngineConfig, sink: Arc<dyn IoCompletionSink>) -> Self {
+        let workers = config.io_threads.max(1);
+        let counters = Arc::new(Counters::new(workers + 1));
+        let mut handles = Vec::with_capacity(workers + 1);
+        let mut chunk_senders = Vec::with_capacity(workers);
+        for index in 0..workers {
+            let (tx, rx) = mpsc::channel();
+            chunk_senders.push(tx);
+            let env = WorkerEnv {
+                index,
+                sink: Arc::clone(&sink),
+                counters: Arc::clone(&counters),
+                fault: config.fault_hook.clone(),
+            };
+            let worker = chunk_worker::ChunkWorker::new(
+                env.clone(),
+                config.paths.clone(),
+                config.compression,
+                config.region_cache_per_worker,
+            );
+            let name = format!("Plank Chunk IO #{index}");
+            if let Some(handle) = spawn(&name, &env, move || worker.run_thread(&rx)) {
+                handles.push(handle);
+            }
+        }
+        let (meta_sender, meta_rx) = mpsc::channel();
+        let env = WorkerEnv {
+            index: workers,
+            sink: Arc::clone(&sink),
+            counters: Arc::clone(&counters),
+            fault: config.fault_hook,
+        };
+        let worker = meta_worker::MetaWorker::new(env.clone(), config.paths, config.documents);
+        if let Some(handle) = spawn("Plank Meta IO", &env, move || worker.run_thread(&meta_rx)) {
+            handles.push(handle);
+        }
+        Self {
+            chunk_senders,
+            meta_sender,
+            counters,
+            sink,
+            shut_down: AtomicBool::new(false),
+            running: Mutex::new(Some(Running {
+                handles,
+                lock: config.lock,
+            })),
+        }
+    }
+
+    /// Makes chunk worker `worker` (or the meta worker, for `worker == io_threads`) stop as
+    /// if it had crashed: it exits without draining, so its pending writes are lost. Tests
+    /// only (the dead-worker paths of G11).
+    #[doc(hidden)]
+    pub fn simulate_worker_death(&self, worker: usize) {
+        if let Some(sender) = self.chunk_senders.get(worker) {
+            let _ = sender.send(ChunkJob::Die);
+        } else if worker == self.chunk_senders.len() {
+            let _ = self.meta_sender.send(MetaJob::Die);
+        }
+    }
+
+    fn is_shut_down(&self) -> bool {
+        self.shut_down.load(Ordering::SeqCst)
+    }
+
+    fn meta_index(&self) -> usize {
+        self.chunk_senders.len()
+    }
+
+    /// Sends a write to worker `index`, counting it first so the worker can never see its
+    /// counter below zero. `false` when the worker is gone: the write is counted as lost
+    /// (G11), so the shutdown report shows it even though the caller ignores the `Shutdown`
+    /// error it gets.
+    fn send_write<J>(&self, index: usize, sender: &Sender<J>, job: J) -> bool {
+        let worker = &self.counters.workers[index];
+        let sent = self.counters.submit(index, || {
+            worker.writes.fetch_add(1, Ordering::SeqCst);
+            if sender.send(job).is_ok() {
+                return true;
+            }
+            saturating_dec(&worker.writes);
+            false
+        });
+        if !sent {
+            self.counters.lost_writes.fetch_add(1, Ordering::SeqCst);
+        }
+        sent
+    }
+
+    fn running(&self) -> MutexGuard<'_, Option<Running>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl WorldStorage for AnvilStorage {
-    fn load_chunk(&self, _key: ChunkKey) {
-        match self.never {}
+    fn load_chunk(&self, key: ChunkKey) {
+        if self.is_shut_down() {
+            return;
+        }
+        let index = route::worker_for(key, self.chunk_senders.len());
+        let worker = &self.counters.workers[index];
+        let sent = self.counters.submit(index, || {
+            worker.reads.fetch_add(1, Ordering::SeqCst);
+            if self.chunk_senders[index].send(ChunkJob::Load(key)).is_ok() {
+                return true;
+            }
+            saturating_dec(&worker.reads);
+            false
+        });
+        if !sent {
+            self.sink.complete(stopped_load(key));
+        }
     }
 
-    fn save_chunk(&self, _key: ChunkKey, _save: ChunkSave) {
-        match self.never {}
+    fn save_chunk(&self, key: ChunkKey, save: ChunkSave) {
+        if self.is_shut_down() {
+            return;
+        }
+        let index = route::worker_for(key, self.chunk_senders.len());
+        if !self.send_write(index, &self.chunk_senders[index], ChunkJob::Save(key, save)) {
+            self.sink.complete(IoCompletion::ChunkSaveFailed {
+                key,
+                error: stopped_error(),
+            });
+        }
     }
 
-    fn load_player(&self, _request: PlayerLoadRequest) {
-        match self.never {}
+    fn load_player(&self, request: PlayerLoadRequest) {
+        if self.is_shut_down() {
+            return;
+        }
+        let uuid = request.uuid;
+        let sent = self.counters.submit(self.meta_index(), || {
+            self.meta_sender.send(MetaJob::LoadPlayer(request)).is_ok()
+        });
+        if sent {
+            return;
+        }
+        self.sink.complete(IoCompletion::PlayerLoaded {
+            uuid,
+            result: PlayerLoadResult::Unavailable {
+                error: WORKER_STOPPED.to_owned(),
+            },
+            at_ms: now_ms(),
+        });
     }
 
-    fn save_player(&self, _uuid: Uuid, _save: PlayerSave) {
-        match self.never {}
+    fn save_player(&self, uuid: Uuid, save: PlayerSave) {
+        if self.is_shut_down() {
+            return;
+        }
+        let job = MetaJob::SavePlayer(uuid, Box::new(save));
+        if !self.send_write(self.meta_index(), &self.meta_sender, job) {
+            self.sink.complete(IoCompletion::PlayerSaveFailed {
+                uuid,
+                error: stopped_error(),
+            });
+        }
     }
 
-    fn save_level(&self, _save: LevelSave) {
-        match self.never {}
+    fn save_level(&self, save: LevelSave) {
+        if self.is_shut_down() {
+            return;
+        }
+        if !self.send_write(
+            self.meta_index(),
+            &self.meta_sender,
+            MetaJob::SaveLevel(save),
+        ) {
+            self.sink.complete(IoCompletion::LevelSaveFailed {
+                error: stopped_error(),
+            });
+        }
     }
 
-    fn flush(&self, _token: u64) {
-        match self.never {}
+    fn flush(&self, token: u64) {
+        if self.is_shut_down() {
+            return;
+        }
+        let barrier = Arc::new(FlushBarrier {
+            token,
+            remaining: AtomicUsize::new(self.chunk_senders.len() + 1),
+            sink: Arc::clone(&self.sink),
+        });
+        for (index, sender) in self.chunk_senders.iter().enumerate() {
+            let sent = self.counters.submit(index, || {
+                sender.send(ChunkJob::Flush(Arc::clone(&barrier))).is_ok()
+            });
+            if !sent {
+                barrier.arrive();
+            }
+        }
+        let sent = self.counters.submit(self.meta_index(), || {
+            self.meta_sender
+                .send(MetaJob::Flush(Arc::clone(&barrier)))
+                .is_ok()
+        });
+        if !sent {
+            barrier.arrive();
+        }
     }
 
     fn backlog(&self) -> StorageBacklog {
-        match self.never {}
+        self.counters.backlog()
     }
 
     fn shutdown(&self) -> ShutdownReport {
-        match self.never {}
+        let Some(running) = self.running().take() else {
+            return ShutdownReport::default();
+        };
+        self.shut_down.store(true, Ordering::SeqCst);
+        for sender in &self.chunk_senders {
+            let _ = sender.send(ChunkJob::Shutdown);
+        }
+        let _ = self.meta_sender.send(MetaJob::Shutdown);
+
+        let started = Instant::now();
+        let mut last_report = started;
+        while !running.handles.iter().all(JoinHandle::is_finished) {
+            thread::sleep(SHUTDOWN_POLL);
+            if last_report.elapsed() >= SHUTDOWN_REPORT {
+                last_report = Instant::now();
+                info!(
+                    "Waiting for {} pending chunk/player writes...",
+                    self.counters.backlog().writes
+                );
+            }
+        }
+        for handle in running.handles {
+            // A worker body never unwinds out of its thread (it catches panics), so a join
+            // error can only mean the drop guard itself failed; the counters say what is lost.
+            let _ = handle.join();
+        }
+        // The lock goes last: until here another server could still see half-written data.
+        drop(running.lock);
+        self.counters.report()
+    }
+}
+
+impl Drop for AnvilStorage {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
+
+/// Spawns a worker thread with the large stack; on failure marks the worker dead.
+fn spawn(
+    name: &str,
+    env: &WorkerEnv,
+    body: impl FnOnce() + Send + 'static,
+) -> Option<JoinHandle<()>> {
+    match thread::Builder::new()
+        .name(name.to_owned())
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn(body)
+    {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            error!("Cannot start storage thread {name}: {e}");
+            env.counters.mark_dead(env.index);
+            None
+        }
+    }
+}
+
+/// A job for a chunk worker.
+pub(crate) enum ChunkJob {
+    Load(ChunkKey),
+    Save(ChunkKey, ChunkSave),
+    Flush(Arc<FlushBarrier>),
+    Shutdown,
+    /// Stop as if crashed (tests only).
+    Die,
+}
+
+/// A job for the meta worker.
+pub(crate) enum MetaJob {
+    LoadPlayer(PlayerLoadRequest),
+    SavePlayer(Uuid, Box<PlayerSave>),
+    SaveLevel(LevelSave),
+    Flush(Arc<FlushBarrier>),
+    Shutdown,
+    /// Stop as if crashed (tests only).
+    Die,
+}
+
+/// How a worker's loop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Exit {
+    /// Through `Shutdown`, after draining.
+    Shutdown,
+    /// Any other way: the worker died and its pending writes are lost.
+    Died,
+}
+
+/// One flush, shared by every worker: the last one to pass it reports `Flushed`.
+pub(crate) struct FlushBarrier {
+    token: u64,
+    remaining: AtomicUsize,
+    sink: Arc<dyn IoCompletionSink>,
+}
+
+impl FlushBarrier {
+    /// One worker has nothing older than the flush left; the last one completes it.
+    pub(crate) fn arrive(&self) {
+        if self.remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.sink
+                .complete(IoCompletion::Flushed { token: self.token });
+        }
+    }
+}
+
+/// What every worker shares with the storage front end.
+#[derive(Clone)]
+pub(crate) struct WorkerEnv {
+    pub(crate) index: usize,
+    pub(crate) sink: Arc<dyn IoCompletionSink>,
+    pub(crate) counters: Arc<Counters>,
+    pub(crate) fault: Option<Arc<dyn FaultHook>>,
+}
+
+impl WorkerEnv {
+    pub(crate) fn me(&self) -> &WorkerCounters {
+        &self.counters.workers[self.index]
+    }
+
+    pub(crate) fn fault(&self) -> Option<&dyn FaultHook> {
+        self.fault.as_deref()
+    }
+
+    /// Marks this worker dead after its loop ended other than through `Shutdown`: its pending
+    /// writes, plus `held` failed writes it kept for the shutdown retry, move to
+    /// `lost_writes`, so the backlog no longer counts them and the report shows them.
+    ///
+    /// Once this returns no submitter can hand the worker another job (see
+    /// [`Counters::submit`]), so a final drain of its channel answers everything (G11).
+    pub(crate) fn die(&self, held: usize) {
+        let held = u64::try_from(held).unwrap_or(u64::MAX);
+        let lost = self.counters.mark_dead(self.index).saturating_add(held);
+        if held > 0 {
+            self.counters.lost_writes.fetch_add(held, Ordering::SeqCst);
+        }
+        error!(
+            "IO worker {} stopped unexpectedly; {lost} pending writes are lost",
+            self.index
+        );
+    }
+
+    /// Logs a panic caught in a job.
+    pub(crate) fn log_panic(&self, job: &str, payload: &(dyn Any + Send)) {
+        error!(
+            "IO worker {} panicked while {job}: {}",
+            self.index,
+            panic_message(payload)
+        );
+    }
+}
+
+/// Per-worker counters.
+#[derive(Debug)]
+pub(crate) struct WorkerCounters {
+    /// Chunk loads submitted and not completed.
+    pub(crate) reads: AtomicUsize,
+    /// Writes submitted and not executed (a coalesced save counts once).
+    pub(crate) writes: AtomicUsize,
+    pub(crate) alive: AtomicBool,
+    /// Makes "the worker died" and "no more jobs reach it" one step: submitters check
+    /// `alive` and send under the read lock, the drop guard marks the worker dead under the
+    /// write lock, so no job can slip into the channel after the guard's final drain (G11).
+    gate: RwLock<()>,
+}
+
+/// The engine's counters: the backlog and the shutdown report.
+#[derive(Debug)]
+pub(crate) struct Counters {
+    pub(crate) workers: Vec<WorkerCounters>,
+    pub(crate) dead_workers: AtomicUsize,
+    pub(crate) lost_writes: AtomicU64,
+    pub(crate) chunks_written: AtomicU64,
+    pub(crate) players_written: AtomicU64,
+    pub(crate) level_writes: AtomicU64,
+    pub(crate) failures: AtomicU64,
+}
+
+impl Counters {
+    fn new(workers: usize) -> Self {
+        Self {
+            workers: (0..workers)
+                .map(|_| WorkerCounters {
+                    reads: AtomicUsize::new(0),
+                    writes: AtomicUsize::new(0),
+                    alive: AtomicBool::new(true),
+                    gate: RwLock::new(()),
+                })
+                .collect(),
+            dead_workers: AtomicUsize::new(0),
+            lost_writes: AtomicU64::new(0),
+            chunks_written: AtomicU64::new(0),
+            players_written: AtomicU64::new(0),
+            level_writes: AtomicU64::new(0),
+            failures: AtomicU64::new(0),
+        }
+    }
+
+    fn backlog(&self) -> StorageBacklog {
+        let mut backlog = StorageBacklog {
+            dead_workers: self.dead_workers.load(Ordering::SeqCst),
+            ..StorageBacklog::default()
+        };
+        for worker in &self.workers {
+            backlog.chunk_reads += worker.reads.load(Ordering::SeqCst);
+            backlog.writes += worker.writes.load(Ordering::SeqCst);
+        }
+        backlog
+    }
+
+    fn report(&self) -> ShutdownReport {
+        ShutdownReport {
+            chunks_written: self.chunks_written.load(Ordering::SeqCst),
+            players_written: self.players_written.load(Ordering::SeqCst),
+            level_writes: self.level_writes.load(Ordering::SeqCst),
+            failures: self.failures.load(Ordering::SeqCst),
+            lost_writes: self.lost_writes.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Runs `send` (which hands worker `index` a job and says whether it did) only while the
+    /// worker is alive, and atomically with respect to [`Counters::mark_dead`]. `false` when
+    /// the worker is dead or the send failed: the caller completes the job itself.
+    fn submit(&self, index: usize, send: impl FnOnce() -> bool) -> bool {
+        let worker = &self.workers[index];
+        let _gate = worker.gate.read().unwrap_or_else(PoisonError::into_inner);
+        worker.alive.load(Ordering::SeqCst) && send()
+    }
+
+    /// Marks worker `index` dead (once) and returns the writes it loses.
+    fn mark_dead(&self, index: usize) -> u64 {
+        let worker = &self.workers[index];
+        let _gate = worker.gate.write().unwrap_or_else(PoisonError::into_inner);
+        if !worker.alive.swap(false, Ordering::SeqCst) {
+            return 0;
+        }
+        self.dead_workers.fetch_add(1, Ordering::SeqCst);
+        worker.reads.store(0, Ordering::SeqCst);
+        let lost = u64::try_from(worker.writes.swap(0, Ordering::SeqCst)).unwrap_or(u64::MAX);
+        self.lost_writes.fetch_add(lost, Ordering::SeqCst);
+        lost
+    }
+}
+
+/// Decrements a counter without wrapping below zero (a dead worker's counter was reset while
+/// a submitter was undoing its increment).
+pub(crate) fn saturating_dec(counter: &AtomicUsize) {
+    let _ = counter.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+}
+
+/// The completion of a load that reached a worker that is gone.
+pub(crate) fn stopped_load(key: ChunkKey) -> IoCompletion {
+    IoCompletion::ChunkLoaded {
+        key,
+        result: ChunkLoadResult::Corrupt {
+            reason: WORKER_STOPPED.to_owned(),
+        },
+    }
+}
+
+fn stopped_error() -> StorageError {
+    StorageError::new(StorageErrorKind::Shutdown, WORKER_STOPPED)
+}
+
+/// The dimension of a level. Plank runs only the overworld in M3 (D1); other levels have no
+/// dimension, so their chunks are reported unreadable and never written.
+pub(crate) fn dimension_of(level: LevelId) -> Option<&'static DimensionType> {
+    (level == LevelId::OVERWORLD)
+        .then(|| dimension_type("minecraft:overworld"))
+        .flatten()
+}
+
+/// The text of a panic payload.
+pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_owned())
+}
+
+/// Milliseconds since the Unix epoch.
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Seconds since the Unix epoch, as region timestamps store them.
+pub(crate) fn now_secs() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX))
+}
+
+/// Receives the jobs of a dead worker and answers what must be answered: every load gets its
+/// completion (G11), every flush its arrival. Writes are already counted as lost.
+pub(crate) fn drain_dead<J>(rx: &Receiver<J>, mut answer: impl FnMut(J)) {
+    while let Ok(job) = rx.try_recv() {
+        answer(job);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panic_messages() {
+        let text: Box<dyn Any + Send> = Box::new("boom");
+        assert_eq!(panic_message(text.as_ref()), "boom");
+        let owned: Box<dyn Any + Send> = Box::new(String::from("owned"));
+        assert_eq!(panic_message(owned.as_ref()), "owned");
+        let other: Box<dyn Any + Send> = Box::new(7u8);
+        assert_eq!(panic_message(other.as_ref()), "unknown panic");
+    }
+
+    #[test]
+    fn dead_workers_move_their_writes_to_lost() {
+        let counters = Counters::new(2);
+        counters.workers[1].writes.store(5, Ordering::SeqCst);
+        counters.workers[1].reads.store(2, Ordering::SeqCst);
+        assert_eq!(counters.mark_dead(1), 5);
+        assert_eq!(counters.mark_dead(1), 0, "only once");
+        let backlog = counters.backlog();
+        assert_eq!(backlog.writes, 0);
+        assert_eq!(backlog.chunk_reads, 0);
+        assert_eq!(backlog.dead_workers, 1);
+        assert_eq!(counters.report().lost_writes, 5);
+    }
+
+    #[test]
+    fn counters_never_wrap() {
+        let counter = AtomicUsize::new(0);
+        saturating_dec(&counter);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn only_the_overworld_has_a_dimension() {
+        assert_eq!(
+            dimension_of(LevelId::OVERWORLD).map(|d| d.name),
+            Some("minecraft:overworld")
+        );
+        assert!(dimension_of(LevelId(1)).is_none());
     }
 }

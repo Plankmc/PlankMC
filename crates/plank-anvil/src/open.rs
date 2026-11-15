@@ -1,22 +1,27 @@
-//! Opening a world (§3.4 `open_world`): lock, read or create the level, then start the
+//! Opening a world (§3.4 `open_world`): lock it, read or create its level, then start the
 //! storage engine.
 //!
-//! The options are final; opening arrives with the storage engine work (M3). Until then
-//! [`open_world`] always fails, so a server cannot run on a world it would not persist.
+//! Opening runs synchronously in the composition root, before the game thread starts, so the
+//! game thread never waits on disk (G10). Every reason to refuse a world (a held lock, a
+//! refused or unreadable `level.dat`, orphaned data in a folder without one) is reported here,
+//! before the server accepts anyone.
 
-use std::convert::Infallible;
-use std::io;
+use std::fs;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use plank_ports::{FlatSettings, IoCompletionSink, WorldInfo};
 use plank_types::{Difficulty, GameMode};
+use tracing::info;
 
 use crate::compression::RegionCompression;
 use crate::error::OpenError;
 use crate::fault::FaultHook;
-use crate::io::AnvilStorage;
+use crate::io::{AnvilStorage, EngineConfig};
+use crate::layout::WorldPaths;
+use crate::level::{self, LevelDocuments};
+use crate::session_lock::SessionLock;
 
 /// How to open a world.
 #[derive(Debug, Clone)]
@@ -76,31 +81,81 @@ pub struct NewWorldOptions {
 
 /// Opens (or creates) the world described by `options`. Blocking: it runs in the composition
 /// root before the game thread starts.
+///
+/// 1. Creates the folder and takes `session.lock` (R50), failing fast if another server holds
+///    it.
+/// 2. Reads the level (R51-R53, importing a vanilla layout when needed).
+/// 3. A folder without `level.dat` (or `level.dat_old`) gets a new superflat world (R55),
+///    unless it holds orphaned world data, and is then read back through the same path, with
+///    [`WorldInfo::created`] set.
+///
+/// The lock is held by the returned [`OpenedWorld`] and then by its storage; any error
+/// releases it.
 pub fn open_world(options: AnvilOptions) -> Result<OpenedWorld, OpenError> {
-    Err(OpenError::Io {
-        path: options.world_dir,
-        source: io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Anvil worlds are not implemented yet",
-        ),
+    let dir = &options.world_dir;
+    fs::create_dir_all(dir).map_err(|source| OpenError::Io {
+        path: dir.clone(),
+        source,
+    })?;
+    let lock = SessionLock::acquire(dir)?;
+    let paths = WorldPaths::new(dir.clone());
+    let name = &options.level_name;
+    info!("Preparing level \"{name}\"");
+
+    let (documents, info) = if let Some(level) = level::read_level(&paths, name)? {
+        level
+    } else {
+        level::create_world(&paths, name, &options.new_world)?;
+        let (documents, mut info) =
+            level::read_level(&paths, name)?.ok_or_else(|| OpenError::LevelUnreadable {
+                dir: dir.clone(),
+                reason: "the new world's level.dat cannot be found after creating it".to_owned(),
+            })?;
+        info.created = true;
+        info!(
+            "Created a new world \"{name}\" (seed {}, superflat)",
+            info.seed
+        );
+        (documents, info)
+    };
+    Ok(OpenedWorld {
+        options,
+        paths,
+        info,
+        documents,
+        lock,
     })
 }
 
 /// A world that is open and locked, whose storage engine is not running yet.
 #[derive(Debug)]
 pub struct OpenedWorld {
-    never: Infallible,
+    options: AnvilOptions,
+    paths: WorldPaths,
+    info: WorldInfo,
+    documents: LevelDocuments,
+    lock: SessionLock,
 }
 
 impl OpenedWorld {
     /// What the application needs to know about the world.
     pub fn info(&self) -> &WorldInfo {
-        match self.never {}
+        &self.info
     }
 
-    /// Starts the storage engine, which reports to `sink`.
-    pub fn start(self, _sink: Arc<dyn IoCompletionSink>) -> AnvilStorage {
-        match self.never {}
+    /// Starts the storage engine, which reports to `sink`. The storage takes over the lock and
+    /// releases it at the end of [`plank_ports::WorldStorage::shutdown`].
+    pub fn start(self, sink: Arc<dyn IoCompletionSink>) -> AnvilStorage {
+        let config = EngineConfig {
+            paths: self.paths,
+            compression: self.options.compression,
+            io_threads: self.options.io_threads,
+            region_cache_per_worker: self.options.region_cache_per_worker,
+            fault_hook: self.options.fault_hook,
+            documents: self.documents,
+            lock: self.lock,
+        };
+        AnvilStorage::start(config, sink)
     }
 }
 
@@ -108,16 +163,20 @@ impl OpenedWorld {
 mod tests {
     use super::*;
 
-    #[test]
-    fn default_options() {
-        let new_world = NewWorldOptions {
+    fn new_world() -> NewWorldOptions {
+        NewWorldOptions {
             seed: 1,
             game_mode: GameMode::Creative,
             difficulty: Difficulty::Easy,
             hardcore: false,
             flat: FlatSettings::classic(),
             spawn_y: -60,
-        };
+        }
+    }
+
+    #[test]
+    fn default_options() {
+        let new_world = new_world();
         let options = AnvilOptions::new(PathBuf::from("world"), "world".into(), new_world.clone());
         assert_eq!(options.compression, RegionCompression::Zlib);
         assert!((1..=4).contains(&options.io_threads));
@@ -127,5 +186,20 @@ mod tests {
         );
         assert!(options.fault_hook.is_none());
         assert_eq!(options.new_world, new_world);
+    }
+
+    #[test]
+    fn a_failed_open_releases_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        // Orphaned player data: refused, and the lock must not stay held.
+        let players = dir.path().join("players").join("data");
+        fs::create_dir_all(&players).unwrap();
+        fs::write(players.join("x.dat"), b"x").unwrap();
+        let options = AnvilOptions::new(dir.path().to_path_buf(), "world".into(), new_world());
+        assert!(matches!(
+            open_world(options),
+            Err(OpenError::OrphanWorldData { .. })
+        ));
+        drop(SessionLock::acquire(dir.path()).unwrap());
     }
 }

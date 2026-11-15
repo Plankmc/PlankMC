@@ -1,12 +1,15 @@
 //! Implementation of the driving ports, handed to adapters by the composition root.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
+use bytes::Bytes;
 use plank_data::version;
 use plank_ports::{
     ConfigurationPlan, ConfigurationSource, ConnectionId, GameGateway, JoinRequest, LoginDecision,
-    LoginGate, ServerStatus, StatusProvider,
+    LoginGate, Outbound, ServerStatus, StatusProvider,
 };
+use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
 use plank_types::{GameProfile, TextComponent};
 
@@ -40,6 +43,11 @@ impl Frontend {
         }
     }
 
+    /// Whether the server is stopping (no new player may enter, G12).
+    fn stopping(&self) -> bool {
+        self.shared.stopping.load(Ordering::SeqCst)
+    }
+
     fn online_players(&self) -> Vec<(String, uuid::Uuid)> {
         self.shared
             .players
@@ -71,6 +79,9 @@ impl LoginGate for Frontend {
     }
 
     fn login(&self, name: &str, authenticated: Option<GameProfile>) -> LoginDecision {
+        if self.stopping() {
+            return LoginDecision::Reject(server_shutdown());
+        }
         // Vanilla `StringUtil.isValidPlayerName`: at most 16 chars in the printable ASCII range.
         if name.is_empty() || name.len() > 16 || !name.bytes().all(|b| (33..=126).contains(&b)) {
             return LoginDecision::Reject(TextComponent::translatable(
@@ -97,6 +108,19 @@ impl ConfigurationSource for Frontend {
 
 impl GameGateway for Frontend {
     fn join(&self, request: JoinRequest) {
+        if self.stopping() {
+            // A player who logged in just before the stop finished configuration after it:
+            // the game loop may already be in its shutdown sequence, so the join is never
+            // forwarded and the connection is closed here, with the same reason a kick at
+            // shutdown gives.
+            if let Ok(packet) = encode_packet(&play::Disconnect {
+                reason: server_shutdown(),
+            }) {
+                let _ = request.sink.send(Outbound::Packet(Bytes::from(packet)));
+            }
+            let _ = request.sink.send(Outbound::Close);
+            return;
+        }
         let _ = self.inbox.send(Inbound::Join(request));
     }
 
@@ -106,5 +130,91 @@ impl GameGateway for Frontend {
 
     fn leave(&self, connection: ConnectionId) {
         let _ = self.inbox.send(Inbound::Leave { connection });
+    }
+}
+
+/// Vanilla's reason for players kicked or refused because the server is stopping.
+fn server_shutdown() -> TextComponent {
+    TextComponent::translatable("multiplayer.disconnect.server_shutdown", vec![])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use plank_ports::{ClientSink, SinkClosed};
+    use plank_protocol::Decode;
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Recorder(Arc<Mutex<Vec<Outbound>>>);
+
+    impl ClientSink for Recorder {
+        fn send(&self, message: Outbound) -> Result<(), SinkClosed> {
+            self.0.lock().map_err(|_| SinkClosed)?.push(message);
+            Ok(())
+        }
+    }
+
+    fn frontend() -> (Frontend, Arc<SharedState>, flume::Receiver<Inbound>) {
+        let settings = Arc::new(ServerSettings::default());
+        let shared = Arc::new(SharedState::default());
+        let (tx, rx) = flume::unbounded();
+        (Frontend::new(settings, Arc::clone(&shared), tx), shared, rx)
+    }
+
+    fn request(sink: Recorder) -> JoinRequest {
+        JoinRequest {
+            connection: 7,
+            profile: GameProfile::offline("Late"),
+            client_info: None,
+            sink: Box::new(sink),
+        }
+    }
+
+    #[test]
+    fn logins_are_rejected_while_stopping() {
+        let (frontend, shared, _rx) = frontend();
+        assert!(matches!(
+            frontend.login("Steve", None),
+            LoginDecision::Accept(_)
+        ));
+        shared.stopping.store(true, Ordering::SeqCst);
+        assert_eq!(
+            frontend.login("Steve", None),
+            LoginDecision::Reject(server_shutdown())
+        );
+    }
+
+    #[test]
+    fn joins_while_stopping_are_kicked_and_not_forwarded() {
+        let (frontend, shared, rx) = frontend();
+        let sink = Recorder::default();
+        frontend.join(request(sink.clone()));
+        assert!(matches!(rx.try_recv(), Ok(Inbound::Join(_))));
+        assert!(sink.0.lock().unwrap().is_empty());
+
+        shared.stopping.store(true, Ordering::SeqCst);
+        let sink = Recorder::default();
+        frontend.join(request(sink.clone()));
+        assert!(
+            rx.is_empty(),
+            "a join while stopping must not reach the game"
+        );
+        let sent = sink.0.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        let Outbound::Packet(bytes) = &sent[0] else {
+            panic!("expected a disconnect packet, got {:?}", sent[0]);
+        };
+        let mut body: &[u8] = bytes;
+        let id = plank_protocol::types::VarInt::decode(&mut body).unwrap();
+        assert_eq!(id.0, plank_protocol::ids::play::clientbound::DISCONNECT);
+        let expected = encode_packet(&play::Disconnect {
+            reason: server_shutdown(),
+        })
+        .unwrap();
+        assert_eq!(bytes.as_ref(), expected.as_slice());
+        assert_eq!(sent[1], Outbound::Close);
     }
 }
