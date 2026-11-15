@@ -91,11 +91,15 @@ const WAYPOINT_RANGE: f64 = 6.0E7;
 
 /// Vanilla's angle normalization of a move packet: `Mth.wrapDegrees` on both angles, then
 /// `absSnapRotationTo` clamps the pitch to ±90 (`% 360` changes nothing after the wrap).
+/// Movement validation (`player/movement.rs`) applies it to accepted moves; kept here as the
+/// tracker's reference for its tests.
+#[cfg(test)]
 pub(super) fn vanilla_rotation(yaw: f32, pitch: f32) -> (f32, f32) {
     (wrap_degrees(yaw), wrap_degrees(pitch).clamp(-90.0, 90.0))
 }
 
 /// `Mth.wrapDegrees(float)`: into `[-180, 180)`. Rust's `%` keeps the dividend's sign like Java.
+#[cfg(test)]
 fn wrap_degrees(degrees: f32) -> f32 {
     let mut wrapped = degrees % 360.0;
     if wrapped >= 180.0 {

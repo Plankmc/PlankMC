@@ -1,0 +1,503 @@
+//! Movement validation through the game loop: every rule of M4 design D18 with its exact
+//! kick text or corrective `player_position`.
+
+#![allow(clippy::float_cmp)] // positions and rotations are copied or exactly representable
+
+use plank_protocol::Packet;
+use plank_protocol::packets::play::{
+    AcceptTeleportation, ClientTickEnd, MovePlayerPos, MovePlayerPosRot, MovePlayerRot,
+    PlayerLoaded, PlayerPosition, ServerboundPlayerAbilities,
+};
+use plank_types::{GameMode, Vec3};
+
+use super::*;
+
+/// Classic-flat-like terrain: one stone layer at y = -61, so a player at y = -60 stands on it.
+struct FloorGenerator;
+
+impl ChunkGenerator for FloorGenerator {
+    fn generate(
+        &self,
+        pos: ChunkPos,
+        dimension: &'static plank_data::dimension::DimensionType,
+    ) -> Chunk {
+        let mut chunk = Chunk::empty(pos, dimension, 0);
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for x in 0..16 {
+            for z in 0..16 {
+                chunk.set_block(x, -61, z, stone);
+            }
+        }
+        chunk
+    }
+
+    fn spawn_height(&self, _dimension: &'static plank_data::dimension::DimensionType) -> i32 {
+        -60
+    }
+}
+
+const INVALID: &str = "multiplayer.disconnect.invalid_player_movement";
+const FLYING: &str = "multiplayer.disconnect.flying";
+
+fn kick(key: &str) -> TextComponent {
+    TextComponent::translatable(key, vec![])
+}
+
+/// A server on the floor terrain with `settings` (view distance 2, generous load caps).
+fn floor_state(settings: ServerSettings) -> (ServerState, Arc<MemoryStorage>, Channel) {
+    let inbox = GameInbox::new();
+    let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
+    let settings = Arc::new(ServerSettings {
+        view_distance: 2,
+        storage: StorageTuning {
+            max_concurrent_loads_per_player: 10_000,
+            max_generations_per_tick: 10_000,
+            ..StorageTuning::default()
+        },
+        ..settings
+    });
+    let setup = WorldSetup {
+        info: info(),
+        generator: Arc::new(FloorGenerator),
+        storage: storage.clone(),
+    };
+    let GameInbox { tx, rx } = inbox;
+    let state = ServerState::new(settings, Arc::new(SharedState::default()), setup);
+    (state, storage, Channel { rx, _tx: tx })
+}
+
+/// A joined player whose chunks are loaded, whose join teleport is confirmed and who reported
+/// `player_loaded`; one tick has passed since, so the next move starts a fresh tick.
+struct Joined {
+    state: ServerState,
+    client: Recorder,
+    spawn: Vec3,
+    _storage: Arc<MemoryStorage>,
+    _channel: Channel,
+}
+
+impl Joined {
+    fn new(settings: ServerSettings) -> Self {
+        let mut joined = Self::unconfirmed(settings);
+        joined.confirm(1, joined.spawn);
+        joined.send(play::Serverbound::PlayerLoaded(PlayerLoaded));
+        joined.tick();
+        joined
+    }
+
+    /// Joined with loaded chunks, nothing answered yet.
+    fn unconfirmed(settings: ServerSettings) -> Self {
+        let (mut state, storage, channel) = floor_state(settings);
+        let client = join(&mut state, &storage, &channel, 1, "Alex");
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+        state.tick(Instant::now());
+        let spawn = state.players[&1].pos();
+        Self {
+            state,
+            client,
+            spawn,
+            _storage: storage,
+            _channel: channel,
+        }
+    }
+
+    fn send(&mut self, packet: play::Serverbound) {
+        self.state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet,
+            },
+            Instant::now(),
+        );
+    }
+
+    fn tick(&mut self) {
+        self.state.tick(Instant::now());
+    }
+
+    fn confirm(&mut self, id: i32, at: Vec3) {
+        self.send(play::Serverbound::AcceptTeleportation(
+            AcceptTeleportation {
+                teleport_id: VarInt(id),
+                x: at.x,
+                y: at.y,
+                z: at.z,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        ));
+    }
+
+    /// `move_player_pos` with the given flags, without `client_tick_end`.
+    fn move_raw(&mut self, at: Vec3, flags: u8) {
+        self.send(play::Serverbound::MovePlayerPos(MovePlayerPos {
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            flags,
+        }));
+    }
+
+    /// One client tick: an on-ground move then `client_tick_end`.
+    fn move_tick(&mut self, at: Vec3) {
+        self.move_raw(at, play::move_flags::ON_GROUND);
+        self.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    }
+
+    fn offset(&self, dx: f64, dy: f64, dz: f64) -> Vec3 {
+        Vec3::new(self.spawn.x + dx, self.spawn.y + dy, self.spawn.z + dz)
+    }
+
+    fn pos(&self) -> Vec3 {
+        self.state.players[&1].pos()
+    }
+
+    /// Every `player_position` sent so far, decoded.
+    fn positions(&self) -> Vec<PlayerPosition> {
+        self.client
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                Outbound::Packet(bytes) if packet_id(bytes) == Some(PlayerPosition::ID) => {
+                    let mut body: &[u8] = bytes;
+                    VarInt::decode(&mut body).ok()?;
+                    plank_protocol::decode_exact::<PlayerPosition>(body).ok()
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn kicked(&self, key: &str) -> bool {
+        kicked_with(&self.client, kick(key))
+    }
+
+    fn online(&self) -> bool {
+        self.state
+            .players
+            .get(&1)
+            .is_some_and(|p| !p.is_disconnected())
+    }
+}
+
+/// The corrective teleport vanilla sends: the next id, the given position and rotation, no
+/// delta and no relative flags.
+fn assert_correction(packet: &PlayerPosition, id: i32, pos: Vec3, yaw: f32, pitch: f32) {
+    assert_eq!(packet.teleport_id.0, id);
+    assert_eq!((packet.x, packet.y, packet.z), (pos.x, pos.y, pos.z));
+    assert_eq!(
+        (packet.delta_x, packet.delta_y, packet.delta_z),
+        (0.0, 0.0, 0.0)
+    );
+    assert_eq!((packet.yaw, packet.pitch), (yaw, pitch));
+    assert_eq!(packet.relative, 0);
+}
+
+#[test]
+fn eleven_blocks_in_one_tick_are_corrected() {
+    let mut p = Joined::new(ServerSettings::default());
+    assert_eq!(p.positions().len(), 1, "only the join teleport");
+    p.move_tick(p.offset(11.0, 0.0, 0.0));
+    let positions = p.positions();
+    assert_eq!(positions.len(), 2);
+    assert_correction(&positions[1], 2, p.spawn, 0.0, 0.0);
+    assert_eq!(p.pos(), p.spawn);
+    assert!(p.online());
+
+    // After the confirmation a short move is accepted without a further correction.
+    p.confirm(2, p.spawn);
+    p.tick();
+    p.move_tick(p.offset(5.0, 0.0, 0.0));
+    assert_eq!(p.positions().len(), 2);
+    assert_eq!(p.pos(), p.offset(5.0, 0.0, 0.0));
+}
+
+#[test]
+fn ten_blocks_in_one_tick_are_accepted() {
+    let mut p = Joined::new(ServerSettings::default());
+    let target = p.offset(10.0, 0.0, 0.0);
+    p.move_tick(target);
+    assert_eq!(p.positions().len(), 1);
+    assert_eq!(p.pos(), target);
+    // Diagonal 6, 6, 6 is 108 squared blocks: corrected (y counts).
+    p.tick();
+    p.move_tick(Vec3::new(target.x + 6.0, target.y + 6.0, target.z + 6.0));
+    assert_eq!(p.positions().len(), 2);
+    assert_correction(&p.positions()[1], 2, target, 0.0, 0.0);
+}
+
+#[test]
+fn creative_players_are_corrected_too() {
+    let mut p = Joined::new(ServerSettings {
+        game_mode: GameMode::Creative,
+        ..ServerSettings::default()
+    });
+    p.move_tick(p.offset(11.0, 0.0, 0.0));
+    assert_eq!(p.positions().len(), 2);
+}
+
+#[test]
+fn infinite_coordinates_are_clamped_and_corrected_not_kicked() {
+    let mut p = Joined::new(ServerSettings::default());
+    p.move_tick(Vec3::new(f64::INFINITY, p.spawn.y, f64::NEG_INFINITY));
+    assert!(p.online());
+    assert_eq!(p.positions().len(), 2);
+    assert_correction(&p.positions()[1], 2, p.spawn, 0.0, 0.0);
+}
+
+#[test]
+fn nan_coordinates_kick() {
+    let mut p = Joined::new(ServerSettings::default());
+    p.move_tick(Vec3::new(p.spawn.x, f64::NAN, p.spawn.z));
+    assert!(p.kicked(INVALID));
+}
+
+#[test]
+fn non_finite_rotation_kicks() {
+    let mut p = Joined::new(ServerSettings::default());
+    p.send(play::Serverbound::MovePlayerRot(MovePlayerRot {
+        yaw: f32::INFINITY,
+        pitch: 0.0,
+        flags: 0,
+    }));
+    assert!(p.kicked(INVALID));
+
+    let mut p = Joined::new(ServerSettings::default());
+    p.send(play::Serverbound::MovePlayerPosRot(MovePlayerPosRot {
+        x: p.spawn.x,
+        y: p.spawn.y,
+        z: p.spawn.z,
+        yaw: 0.0,
+        pitch: f32::NAN,
+        flags: 0,
+    }));
+    assert!(p.kicked(INVALID));
+}
+
+#[test]
+fn a_second_position_before_client_tick_end_kicks() {
+    let mut p = Joined::new(ServerSettings::default());
+    // Rotation-only packets do not count.
+    p.move_raw(p.offset(0.5, 0.0, 0.0), play::move_flags::ON_GROUND);
+    p.send(play::Serverbound::MovePlayerRot(MovePlayerRot {
+        yaw: 10.0,
+        pitch: 0.0,
+        flags: 0,
+    }));
+    assert!(p.online());
+    p.move_raw(p.offset(1.0, 0.0, 0.0), play::move_flags::ON_GROUND);
+    assert!(p.kicked(INVALID));
+}
+
+#[test]
+fn positions_separated_by_client_tick_end_are_accepted() {
+    let mut p = Joined::new(ServerSettings::default());
+    for step in 1..=3 {
+        p.move_tick(p.offset(f64::from(step), 0.0, 0.0));
+    }
+    assert!(p.online());
+    assert_eq!(p.pos(), p.offset(3.0, 0.0, 0.0));
+}
+
+#[test]
+fn moves_wait_for_player_loaded_or_60_ticks() {
+    let mut p = Joined::unconfirmed(ServerSettings::default());
+    p.confirm(1, p.spawn);
+    p.move_tick(p.offset(3.0, 0.0, 0.0));
+    assert_eq!(p.pos(), p.spawn, "ignored before player_loaded");
+    // Two ticks passed in `unconfirmed`; the client counts as loaded after 60.
+    for _ in 0..57 {
+        p.tick();
+    }
+    p.move_tick(p.offset(3.0, 0.0, 0.0));
+    assert_eq!(p.pos(), p.spawn, "still ignored after 59 ticks");
+    p.tick();
+    p.move_tick(p.offset(3.0, 0.0, 0.0));
+    assert_eq!(p.pos(), p.offset(3.0, 0.0, 0.0), "accepted after 60 ticks");
+}
+
+#[test]
+fn a_pending_teleport_applies_rotation_only_and_is_resent_by_a_late_move() {
+    let mut p = Joined::new(ServerSettings::default());
+    p.move_tick(p.offset(11.0, 0.0, 0.0));
+    assert_eq!(p.positions().len(), 2);
+
+    // While id 2 is pending, positions are ignored and rotation is wrapped.
+    p.send(play::Serverbound::MovePlayerPosRot(MovePlayerPosRot {
+        x: p.spawn.x + 1.0,
+        y: p.spawn.y,
+        z: p.spawn.z,
+        yaw: 190.0,
+        pitch: 30.0,
+        flags: play::move_flags::ON_GROUND,
+    }));
+    p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    assert_eq!(p.pos(), p.spawn);
+
+    // Ticks alone never re-send it.
+    for _ in 0..25 {
+        p.tick();
+    }
+    assert_eq!(p.positions().len(), 2);
+    // A move more than 20 ticks after the send does, with a new id and the current rotation.
+    p.move_tick(p.offset(1.0, 0.0, 0.0));
+    let positions = p.positions();
+    assert_eq!(positions.len(), 3);
+    assert_correction(&positions[2], 3, p.spawn, -170.0, 30.0);
+    // A move soon after the re-send does not re-send again.
+    for _ in 0..5 {
+        p.tick();
+    }
+    p.move_tick(p.offset(1.0, 0.0, 0.0));
+    assert_eq!(p.positions().len(), 3);
+    // The old id is stale now and ignored; the new one is accepted.
+    p.confirm(2, p.spawn);
+    assert!(p.online());
+    p.confirm(3, p.spawn);
+    p.tick();
+    p.move_tick(p.offset(1.0, 0.0, 0.0));
+    assert_eq!(p.pos(), p.offset(1.0, 0.0, 0.0));
+}
+
+#[test]
+fn accepted_moves_wrap_yaw_and_clamp_pitch() {
+    let mut p = Joined::new(ServerSettings::default());
+    p.send(play::Serverbound::MovePlayerRot(MovePlayerRot {
+        yaw: 370.0,
+        pitch: 100.0,
+        flags: play::move_flags::ON_GROUND,
+    }));
+    // The corrective teleport carries the stored rotation.
+    p.tick();
+    p.move_tick(p.offset(11.0, 0.0, 0.0));
+    assert_correction(&p.positions()[1], 2, p.spawn, 10.0, 90.0);
+}
+
+#[test]
+fn a_confirmation_without_a_pending_teleport_kicks() {
+    let mut p = Joined::new(ServerSettings::default());
+    p.confirm(1, p.spawn);
+    assert!(p.kicked(INVALID));
+}
+
+#[test]
+fn a_confirmation_with_invalid_values_kicks() {
+    let mut p = Joined::unconfirmed(ServerSettings::default());
+    p.confirm(1, Vec3::new(f64::NAN, 0.0, 0.0));
+    assert!(p.kicked(INVALID));
+}
+
+#[test]
+fn a_confirmation_with_another_id_is_ignored() {
+    let mut p = Joined::unconfirmed(ServerSettings::default());
+    p.confirm(7, p.spawn);
+    assert!(p.online());
+    p.send(play::Serverbound::PlayerLoaded(PlayerLoaded));
+    p.move_tick(p.offset(1.0, 0.0, 0.0));
+    assert_eq!(p.pos(), p.spawn, "the join teleport is still pending");
+}
+
+#[test]
+fn the_echoed_position_is_validated_like_a_move() {
+    let mut p = Joined::unconfirmed(ServerSettings::default());
+    p.send(play::Serverbound::PlayerLoaded(PlayerLoaded));
+    p.confirm(1, p.offset(50.0, 0.0, 0.0));
+    let positions = p.positions();
+    assert_eq!(positions.len(), 2);
+    assert_correction(&positions[1], 2, p.spawn, 0.0, 0.0);
+    assert!(p.online());
+}
+
+#[test]
+fn floating_for_more_than_80_ticks_kicks() {
+    let mut p = Joined::new(ServerSettings::default());
+    p.move_raw(p.offset(0.0, 2.0, 0.0), 0);
+    p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    assert_eq!(p.pos(), p.offset(0.0, 2.0, 0.0));
+    for _ in 0..80 {
+        p.tick();
+    }
+    assert!(p.online(), "80 floating ticks are allowed");
+    p.tick();
+    assert!(p.kicked(FLYING));
+}
+
+#[test]
+fn landing_resets_the_floating_ticks() {
+    let mut p = Joined::new(ServerSettings::default());
+    p.move_raw(p.offset(0.0, 2.0, 0.0), 0);
+    p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    for _ in 0..60 {
+        p.tick();
+    }
+    p.move_tick(p.spawn);
+    for _ in 0..100 {
+        p.tick();
+    }
+    assert!(p.online());
+}
+
+#[test]
+fn allow_flight_creative_and_spectators_are_not_kicked_for_flying() {
+    for settings in [
+        ServerSettings {
+            allow_flight: true,
+            ..ServerSettings::default()
+        },
+        ServerSettings {
+            game_mode: GameMode::Creative,
+            ..ServerSettings::default()
+        },
+        ServerSettings {
+            game_mode: GameMode::Spectator,
+            ..ServerSettings::default()
+        },
+    ] {
+        let mut p = Joined::new(settings);
+        p.move_raw(p.offset(0.0, 2.0, 0.0), 0);
+        p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+        for _ in 0..100 {
+            p.tick();
+        }
+        assert!(p.online());
+    }
+}
+
+#[test]
+fn only_players_who_may_fly_can_start_flying() {
+    let flying = ServerboundPlayerAbilities {
+        flags: ServerboundPlayerAbilities::FLYING,
+    };
+    let mut p = Joined::new(ServerSettings::default());
+    p.send(play::Serverbound::PlayerAbilities(flying.clone()));
+    let abilities = p.state.players[&1]
+        .save_request(None)
+        .unwrap()
+        .fields
+        .abilities;
+    assert!(!abilities.flying);
+
+    let mut p = Joined::new(ServerSettings {
+        game_mode: GameMode::Creative,
+        ..ServerSettings::default()
+    });
+    p.send(play::Serverbound::PlayerAbilities(flying));
+    let abilities = p.state.players[&1]
+        .save_request(None)
+        .unwrap()
+        .fields
+        .abilities;
+    assert!(abilities.flying);
+    p.send(play::Serverbound::PlayerAbilities(
+        ServerboundPlayerAbilities { flags: 0 },
+    ));
+    let abilities = p.state.players[&1]
+        .save_request(None)
+        .unwrap()
+        .fields
+        .abilities;
+    assert!(!abilities.flying);
+}

@@ -408,6 +408,8 @@ struct Responder {
     confirmed_teleport: bool,
     load_start_seen: bool,
     player_loaded: bool,
+    /// Where the client stands: the last teleport received or the last move sent.
+    position: Option<[f64; 3]>,
 }
 
 impl Responder {
@@ -431,6 +433,7 @@ impl Responder {
             }
             cb::PLAYER_POSITION => {
                 let p: play::PlayerPosition = decode_exact(&body)?;
+                self.position = Some(teleported(self.position, &p));
                 tokio::time::sleep(TELEPORT_CONFIRM_DELAY).await;
                 client
                     .send(&AcceptTeleportation {
@@ -583,8 +586,54 @@ fn write_plain(component: &plank_nbt::Tag, out: &mut String) {
 /// How long [`Session::join`] waits for the play `login` packet after configuration.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long [`Session::move_to`] waits for the first teleport to be confirmed.
+/// How long [`Session::move_to`] waits for the first teleport to be confirmed and
+/// `player_loaded` to be sent.
 const TELEPORT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The longest step [`Session::walk_to`] takes per client tick. Servers correct a move of more
+/// than 10 blocks from where the player stood at the start of the server tick ("moved too
+/// quickly"); 8 leaves room for two steps landing in one server tick.
+pub const WALK_STEP: f64 = 8.0;
+
+/// How long [`Session::walk_to`] reads between steps: a little more than one server tick.
+pub const WALK_PACE: Duration = Duration::from_millis(60);
+
+/// How long [`Session::walk_to`] reads after reaching the target, in case a correction is on
+/// its way.
+const WALK_SETTLE: Duration = Duration::from_millis(200);
+
+/// Steps after which [`Session::walk_to`] gives up (about 80 000 blocks without corrections).
+const MAX_WALK_STEPS: usize = 10_000;
+
+/// The next point of a walk from `from` to `to`: `to` itself when it is at most
+/// [`WALK_STEP`] away, else the point [`WALK_STEP`] blocks along the straight line.
+pub fn walk_step(from: [f64; 3], to: [f64; 3]) -> [f64; 3] {
+    let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if length <= WALK_STEP {
+        return to;
+    }
+    let f = WALK_STEP / length;
+    [from[0] + d[0] * f, from[1] + d[1] * f, from[2] + d[2] * f]
+}
+
+/// The position a `player_position` puts the client at, applying its relative flags to
+/// `current` (unknown counts as the origin).
+pub fn teleported(current: Option<[f64; 3]>, packet: &play::PlayerPosition) -> [f64; 3] {
+    let base = current.unwrap_or_default();
+    let axis = |flag: i32, value: f64, index: usize| {
+        if packet.relative & flag != 0 {
+            base[index] + value
+        } else {
+            value
+        }
+    };
+    [
+        axis(play::relative::X, packet.x, 0),
+        axis(play::relative::Y, packet.y, 1),
+        axis(play::relative::Z, packet.z, 2),
+    ]
+}
 
 /// How long [`Session::disconnect`] waits for the server to close the connection.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -690,23 +739,49 @@ impl Session {
         Ok(())
     }
 
-    /// Walks to `(x, y, z)` with one `move_player_pos` (on ground).
+    /// Moves to `(x, y, z)` in one client tick: one `move_player_pos` (on ground) and
+    /// `client_tick_end`.
     ///
-    /// Servers ignore movement while a teleport is unconfirmed, so this first reads until the
-    /// spawn teleport was confirmed. Plank does not validate movement yet; Paper rejects long
-    /// moves ("moved too quickly"), so differential tests move Paper players with RCON `tp`.
+    /// Servers ignore movement until the client is loaded and while a teleport is
+    /// unconfirmed, so this first reads until the spawn teleport was confirmed and
+    /// `player_loaded` was sent. Servers correct a move of more than 10 blocks in one tick
+    /// ("moved too quickly"); [`Session::walk_to`] goes farther.
     pub async fn move_to(&mut self, x: f64, y: f64, z: f64) -> Result<()> {
-        let teleport = ids::play::clientbound::PLAYER_POSITION;
-        // The responder confirms a teleport while recording its packet, so "a position packet
-        // was recorded" means "a teleport was confirmed".
-        let confirmed = self
-            .pump_until(TELEPORT_TIMEOUT, &mut |t| {
-                t.first(State::Play, teleport).is_some()
-            })
-            .await?;
-        if !confirmed {
-            bail!("no teleport to confirm within {TELEPORT_TIMEOUT:?}");
+        self.wait_ready().await?;
+        self.move_tick(x, y, z).await
+    }
+
+    /// Walks to `(x, y, z)` on the ground in steps of at most [`WALK_STEP`] blocks, one per
+    /// client tick and [`WALK_PACE`] apart, so no step is "moved too quickly". When the
+    /// server corrects a step anyway (a stalled tick can bunch steps together), the walk
+    /// continues from the corrected position once the correction is confirmed. Standing at
+    /// the target already returns at once, reading nothing.
+    pub async fn walk_to(&mut self, x: f64, y: f64, z: f64) -> Result<()> {
+        if self.responder.position == Some([x, y, z]) {
+            return Ok(());
         }
+        self.wait_ready().await?;
+        let target = [x, y, z];
+        for _ in 0..MAX_WALK_STEPS {
+            let from = self.responder.position.unwrap_or(target);
+            #[allow(clippy::float_cmp, reason = "the target is copied, not computed")]
+            if from == target {
+                self.pump_for(WALK_SETTLE).await?;
+                if self.responder.position == Some(target) {
+                    return Ok(());
+                }
+                continue;
+            }
+            let [sx, sy, sz] = walk_step(from, target);
+            self.move_tick(sx, sy, sz).await?;
+            self.pump_for(WALK_PACE).await?;
+        }
+        bail!("did not reach ({x}, {y}, {z}) within {MAX_WALK_STEPS} steps")
+    }
+
+    /// Sends one client tick of movement: `move_player_pos` (on ground) and
+    /// `client_tick_end`, without waiting for anything.
+    pub async fn move_tick(&mut self, x: f64, y: f64, z: f64) -> Result<()> {
         self.client
             .send(&play::MovePlayerPos {
                 x,
@@ -714,7 +789,33 @@ impl Session {
                 z,
                 flags: play::move_flags::ON_GROUND,
             })
-            .await
+            .await?;
+        self.client.send(&play::ClientTickEnd).await?;
+        self.responder.position = Some([x, y, z]);
+        Ok(())
+    }
+
+    /// Reads until a teleport was confirmed and `player_loaded` was sent, the earliest a
+    /// server accepts movement.
+    pub async fn wait_ready(&mut self) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + TELEPORT_TIMEOUT;
+        while !(self.responder.confirmed_teleport && self.responder.player_loaded) {
+            if tokio::time::Instant::now() >= deadline {
+                bail!("no confirmed teleport and player_loaded within {TELEPORT_TIMEOUT:?}");
+            }
+            self.pump_for(Duration::from_millis(20)).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends any serverbound play packet as is (for tests of invalid or unusual input).
+    pub async fn send<P: Packet + Encode>(&mut self, packet: &P) -> Result<()> {
+        self.client.send(packet).await
+    }
+
+    /// Where the client stands: the last teleport received or the last move sent.
+    pub fn position(&self) -> Option<[f64; 3]> {
+        self.responder.position
     }
 
     /// Quits: half-closes the connection like a vanilla client and waits until the server
@@ -888,7 +989,7 @@ mod tests {
             anyhow::ensure!(session.trace().chunks >= 49);
             anyhow::ensure!(!session.chunk_positions().contains(&(20, 0)));
 
-            session.move_to(320.5, -60.0, 0.5).await?;
+            session.walk_to(320.5, -60.0, 0.5).await?;
             anyhow::ensure!(session.teleport_confirmed());
             let moved = session
                 .pump_until(Duration::from_secs(60), &mut |t| {

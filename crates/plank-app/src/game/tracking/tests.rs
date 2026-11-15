@@ -372,6 +372,7 @@ fn a_fresh_player_is_paired_with_the_captured_bundle() {
 fn an_established_player_is_paired_with_its_attributes_and_a_stepped_sync() {
     let mut game = game(2);
     let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+    game.walk(1, Vec3::new(6.5, -60.0, 7.5), true); // Alpha lands, as in the capture
     game.ticks(10);
     let bravo = game.join(2, "Bravo", None, 10);
     game.ticks(10);
@@ -567,6 +568,10 @@ fn settled_pair() -> (Game, Recorder, Recorder) {
     let mut game = game(2);
     let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
     let bravo = game.join(2, "Bravo", Some(stored_at([8.5, -60.0, -8.5], true)), 10);
+    // Real clients land on their first tick: confirming the join teleport leaves the player
+    // off the ground (vanilla), so the first on-ground move is a landing (a position sync).
+    game.walk(1, Vec3::new(6.5, -60.0, 7.5), true);
+    game.walk(2, Vec3::new(8.5, -60.0, -8.5), true);
     game.ticks(10);
     assert_eq!(game.state.tracking.viewers(2), vec![1]);
     (game, alpha, bravo)

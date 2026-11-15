@@ -13,7 +13,7 @@ use plank_ports::{
 };
 use plank_protocol::packets::play::{
     self, ChangeDifficulty, ChunkBatchFinished, ChunkBatchStart, GameEvent, GlobalPos,
-    InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoUpdate, PlayerPosition,
+    InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoUpdate,
     SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SpawnInfo, TickingState,
     TickingStep, game_event,
 };
@@ -32,21 +32,14 @@ use super::player_data::{PlayerPersistence, PlayerSpawn, abilities_flags};
 use super::world::World;
 use crate::ServerSettings;
 
+mod movement;
+
+use movement::Movement;
+
 /// Vanilla's keep-alive interval; a missing reply by the next interval is a timeout.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
-/// Ticks before an unconfirmed teleport is re-sent.
-const TELEPORT_RESEND_TICKS: u32 = 20;
 /// Smallest view distance vanilla uses for chunk tracking.
 const MIN_VIEW_DISTANCE: u8 = 2;
-
-#[derive(Debug, Clone, Copy)]
-struct PendingTeleport {
-    id: i32,
-    pos: Vec3,
-    yaw: f32,
-    pitch: f32,
-    ticks_waiting: u32,
-}
 
 /// One player in the game.
 #[allow(clippy::struct_excessive_bools)] // independent connection and stored flags
@@ -81,8 +74,8 @@ pub(crate) struct Player {
     pitch: f32,
     on_ground: bool,
     client_view_distance: u8,
-    teleport: Option<PendingTeleport>,
-    last_teleport_id: i32,
+    /// Movement validation and teleport state (see [`movement`]).
+    movement: Movement,
     keep_alive_pending: Option<i64>,
     keep_alive_sent: Instant,
     latency_ms: i32,
@@ -151,8 +144,7 @@ impl Player {
             pitch: spawn.pitch,
             on_ground: spawn.on_ground,
             client_view_distance,
-            teleport: None,
-            last_teleport_id: 0,
+            movement: Movement::new(pos),
             keep_alive_pending: None,
             keep_alive_sent: now,
             latency_ms: 0,
@@ -509,39 +501,6 @@ impl Player {
         .map_or_default(Bytes::from)
     }
 
-    fn teleport_to(&mut self, pos: Vec3, yaw: f32, pitch: f32) {
-        // Ids start at 1 and wrap to 0 at i32::MAX, like vanilla.
-        self.last_teleport_id = if self.last_teleport_id == i32::MAX {
-            0
-        } else {
-            self.last_teleport_id + 1
-        };
-        let pending = PendingTeleport {
-            id: self.last_teleport_id,
-            pos,
-            yaw,
-            pitch,
-            ticks_waiting: 0,
-        };
-        self.teleport = Some(pending);
-        self.send_teleport(pending);
-    }
-
-    fn send_teleport(&mut self, t: PendingTeleport) {
-        self.send(&PlayerPosition {
-            teleport_id: VarInt(t.id),
-            x: t.pos.x,
-            y: t.pos.y,
-            z: t.pos.z,
-            delta_x: 0.0,
-            delta_y: 0.0,
-            delta_z: 0.0,
-            yaw: t.yaw,
-            pitch: t.pitch,
-            relative: 0,
-        });
-    }
-
     // -----------------------------------------------------------------------------------------
     // Inbound packets
     // -----------------------------------------------------------------------------------------
@@ -549,32 +508,33 @@ impl Player {
     pub fn handle_packet(
         &mut self,
         packet: play::Serverbound,
-        _world: &World,
+        world: &World,
         settings: &ServerSettings,
     ) {
         use play::Serverbound as S;
+        // A kicked player's remaining packets are not handled (the connection is closing).
+        if self.disconnected {
+            return;
+        }
+        let chunks = &world.chunks;
         match packet {
-            S::AcceptTeleportation(p) => {
-                if let Some(t) = self.teleport.filter(|t| t.id == p.teleport_id.0) {
-                    self.pos = t.pos;
-                    self.yaw = t.yaw;
-                    self.pitch = t.pitch;
-                    self.teleport = None;
-                }
-            }
+            // Movement (see `movement`).
+            S::AcceptTeleportation(p) => self.handle_accept_teleport(&p, chunks, settings),
             S::MovePlayerPos(p) => {
-                self.moved(Some(Vec3::new(p.x, p.y, p.z)), None, p.flags, settings);
+                let pos = Vec3::new(p.x, p.y, p.z);
+                self.handle_move(Some(pos), None, p.flags, chunks, settings);
             }
             S::MovePlayerPosRot(p) => {
-                self.moved(
-                    Some(Vec3::new(p.x, p.y, p.z)),
-                    Some((p.yaw, p.pitch)),
-                    p.flags,
-                    settings,
-                );
+                let pos = Vec3::new(p.x, p.y, p.z);
+                let rot = Some((p.yaw, p.pitch));
+                self.handle_move(Some(pos), rot, p.flags, chunks, settings);
             }
-            S::MovePlayerRot(p) => self.moved(None, Some((p.yaw, p.pitch)), p.flags, settings),
-            S::MovePlayerStatusOnly(p) => self.moved(None, None, p.flags, settings),
+            S::MovePlayerRot(p) => {
+                self.handle_move(None, Some((p.yaw, p.pitch)), p.flags, chunks, settings);
+            }
+            S::MovePlayerStatusOnly(p) => self.handle_move(None, None, p.flags, chunks, settings),
+            S::ClientTickEnd(_) => self.handle_client_tick_end(),
+            S::PlayerAbilities(p) => self.handle_player_abilities(&p),
             S::ChunkBatchReceived(p) => self.chunks.on_batch_received(p.desired_chunks_per_tick),
             S::KeepAlive(p) => {
                 if self.keep_alive_pending == Some(p.id) {
@@ -586,7 +546,10 @@ impl Player {
                     self.kick(TextComponent::translatable("disconnect.timeout", vec![]));
                 }
             }
-            S::PlayerLoaded(_) => self.loaded = true,
+            S::PlayerLoaded(_) => {
+                self.loaded = true;
+                self.handle_player_loaded();
+            }
             S::ClientInformation(p) => {
                 self.client_view_distance =
                     u8::try_from(p.0.view_distance).unwrap_or(MIN_VIEW_DISTANCE);
@@ -598,58 +561,15 @@ impl Player {
                 let view = self.view_for(settings, self.chunks.view().center);
                 self.apply_view(view);
             }
-            S::ClientTickEnd(_) | S::CustomPayload(_) => {}
+            S::CustomPayload(_) => {}
             // Decoded since M4 W0; handled by later waves.
             ignored @ (S::Chat(_)
             | S::ChatAck(_)
             | S::ChatSessionUpdate(_)
-            | S::PlayerAbilities(_)
             | S::PlayerCommand(_)
             | S::PlayerInput(_)
             | S::Punch(_)) => trace!("{}: ignoring {ignored:?}", self.profile.name),
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
-        }
-    }
-
-    fn moved(
-        &mut self,
-        pos: Option<Vec3>,
-        rot: Option<(f32, f32)>,
-        flags: u8,
-        settings: &ServerSettings,
-    ) {
-        if let Some((yaw, pitch)) = rot {
-            // Vanilla wraps both angles and clamps the pitch (M4 W1-A, tracking packets).
-            (self.yaw, self.pitch) = super::tracking::vanilla_rotation(yaw, pitch);
-        }
-        // While a teleport is unconfirmed only rotation is applied (vanilla).
-        if self.teleport.is_some() {
-            return;
-        }
-        self.on_ground = flags & play::move_flags::ON_GROUND != 0;
-        let Some(pos) = pos else {
-            return;
-        };
-        if !(pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite()) {
-            self.kick(TextComponent::translatable(
-                "multiplayer.disconnect.invalid_player_movement",
-                vec![],
-            ));
-            return;
-        }
-        // Vanilla clamps every move target (`ServerGamePacketListenerImpl` move handling: x
-        // and z to ±3.0E7, y to ±2.0E7), so a client can never move the server's player, and
-        // with it the chunk tickets, outside the world.
-        let pos = clamp_move(pos);
-        self.pos = pos;
-        let center = chunk_of(pos);
-        if center != self.chunks.view().center {
-            let view = self.view_for(settings, center);
-            self.send(&SetChunkCacheCenter {
-                x: VarInt(center.x),
-                z: VarInt(center.z),
-            });
-            self.apply_view(view);
         }
     }
 
@@ -668,21 +588,18 @@ impl Player {
     // Tick
     // -----------------------------------------------------------------------------------------
 
-    /// Keep-alive and teleport handling; chunks are sent separately by
-    /// [`Player::send_chunks`] once the chunk lifecycle has run.
+    /// Movement bookkeeping (with the flying kick) and keep-alive, like vanilla's
+    /// `ServerGamePacketListenerImpl.tick`; chunks are sent separately by
+    /// [`Player::send_chunks`] once the chunk lifecycle has run. Unconfirmed teleports are
+    /// re-sent by the next move packet, not here (`updateAwaitingTeleport`).
     pub fn tick(&mut self, now: Instant, millis: u64) {
         if self.disconnected {
             return;
         }
-        self.keep_alive(now, millis);
-        if let Some(mut t) = self.teleport {
-            t.ticks_waiting += 1;
-            if t.ticks_waiting > TELEPORT_RESEND_TICKS {
-                self.teleport_to(t.pos, t.yaw, t.pitch);
-            } else {
-                self.teleport = Some(t);
-            }
+        if self.tick_movement() {
+            return;
         }
+        self.keep_alive(now, millis);
     }
 
     /// `ServerCommonPacketListenerImpl.keepConnectionAlive`.
@@ -728,20 +645,6 @@ impl Player {
     }
 }
 
-/// Vanilla's bound on x and z move targets.
-const MOVE_XZ: f64 = 3.0E7;
-/// Vanilla's bound on y move targets.
-const MOVE_Y: f64 = 2.0E7;
-
-/// Clamps a (finite) move target like vanilla: x and z to ±3.0E7, y to ±2.0E7.
-fn clamp_move(pos: Vec3) -> Vec3 {
-    Vec3::new(
-        pos.x.clamp(-MOVE_XZ, MOVE_XZ),
-        pos.y.clamp(-MOVE_Y, MOVE_Y),
-        pos.z.clamp(-MOVE_XZ, MOVE_XZ),
-    )
-}
-
 fn chunk_of(pos: Vec3) -> ChunkPos {
     // Coordinates are finite and within the world border, so the casts cannot overflow.
     #[allow(clippy::cast_possible_truncation)]
@@ -777,15 +680,6 @@ mod tests {
             hashed_seed(0),
             i64::from_le_bytes([0xaf, 0x55, 0x70, 0xf5, 0xa1, 0x81, 0x0b, 0x7a])
         );
-    }
-
-    #[test]
-    fn move_targets_are_clamped_like_vanilla() {
-        let clamped = clamp_move(Vec3::new(1.0E15, -1.0E15, -4.0E7));
-        assert_eq!(clamped, Vec3::new(3.0E7, -2.0E7, -3.0E7));
-        assert_eq!(chunk_of(clamped), ChunkPos::new(1_875_000, -1_875_000));
-        let inside = Vec3::new(1.5, 64.0, -2.5);
-        assert_eq!(clamp_move(inside), inside);
     }
 
     #[test]

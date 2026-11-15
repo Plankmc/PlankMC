@@ -83,6 +83,8 @@ pub struct ServerProperties {
     /// Kept raw: an invalid value is not a startup error in vanilla but a warning followed by
     /// deflate (R6), and the storage adapter that knows the algorithms does that mapping.
     pub region_file_compression: String,
+    /// `allow-flight`: floating players are not kicked for flying.
+    pub allow_flight: bool,
     /// `sync-chunk-writes`. Read for completeness and ignored, as in Paper (R5): region
     /// writes are synced when the file is closed, not on every write.
     pub sync_chunk_writes: bool,
@@ -101,6 +103,7 @@ pub const MAX_PREGEN_RADIUS: u32 = 1_875_000;
 
 /// Vanilla defaults (`DedicatedServerProperties`), as written to a new `server.properties`.
 const DEFAULTS: &[(&str, &str)] = &[
+    ("allow-flight", "false"),
     ("difficulty", "easy"),
     ("enforce-secure-profile", "true"),
     ("gamemode", "survival"),
@@ -219,6 +222,7 @@ impl ServerProperties {
             level_type: get("level-type"),
             network_compression_threshold: parse_num!("network-compression-threshold"),
             region_file_compression: get("region-file-compression"),
+            allow_flight: parse_bool("allow-flight")?,
             sync_chunk_writes: java_bool("sync-chunk-writes"),
             pregen_radius,
         })
@@ -261,6 +265,34 @@ mod tests {
         assert_eq!(props.region_file_compression, "deflate");
         assert!(props.sync_chunk_writes);
         assert_eq!(props.pregen_radius, None);
+        assert!(!props.allow_flight);
+    }
+
+    #[test]
+    fn allow_flight_is_read_and_written_with_the_vanilla_default() {
+        let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
+        assert!(parse("allow-flight=true\n").unwrap().allow_flight);
+        assert!(!parse("allow-flight=false\n").unwrap().allow_flight);
+        // A key Plank acts on stays strict (see `java_bool`).
+        assert!(parse("allow-flight=yes\n").is_err());
+
+        let dir = TempDir::new("flight");
+        let path = dir.0.join("server.properties");
+        let props = ServerProperties::load_or_create(&path).unwrap();
+        assert!(!props.allow_flight);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.lines().any(|l| l == "allow-flight=false"), "{text}");
+
+        fs::write(
+            &path,
+            text.replace("allow-flight=false", "allow-flight=true"),
+        )
+        .unwrap();
+        assert!(
+            ServerProperties::load_or_create(&path)
+                .unwrap()
+                .allow_flight
+        );
     }
 
     /// A fresh directory under the system temp dir, removed on drop.

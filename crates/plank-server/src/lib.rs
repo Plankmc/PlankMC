@@ -157,6 +157,9 @@ impl LaunchConfig {
             }),
             brand: "Plank".to_owned(),
             storage: StorageTuning::default(),
+            allow_flight: props.allow_flight,
+            // Spigot and Paper settings are not read from any file yet (M4 design D2).
+            ..ServerSettings::default()
         };
         let net = NetSettings {
             bind: SocketAddr::new(ip, props.server_port),

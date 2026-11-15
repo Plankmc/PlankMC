@@ -130,7 +130,7 @@ fn a_new_world_keeps_players_and_chunks_across_a_restart() {
     let addr = plank.local_addr();
     let first = runtime().block_on(async {
         let mut session = join_full(addr, "Walker").await;
-        session.move_to(100.5, -60.0, 100.5).await.unwrap();
+        session.walk_to(100.5, -60.0, 100.5).await.unwrap();
         session.pump_for(Duration::from_millis(500)).await.unwrap();
         session.disconnect().await.unwrap()
     });
@@ -229,7 +229,9 @@ fn unloaded_chunks_reach_disk_before_shutdown() {
         .collect();
     runtime().block_on(async {
         let mut session = join_full(addr, "Leaver").await;
-        session.move_to(4000.5, -60.0, 4000.5).await.unwrap();
+        // Far enough that the spawn square leaves the loaded area (view distance 10 + 2
+        // chunks), walked in steps the "moved too quickly" check accepts.
+        session.walk_to(400.5, -60.0, 0.5).await.unwrap();
         let mut saved = false;
         for _ in 0..300 {
             session.pump_for(Duration::from_millis(100)).await.unwrap();
@@ -436,7 +438,7 @@ fn a_duplicate_login_kicks_the_first_session_after_saving_it() {
     let addr = plank.local_addr();
     runtime().block_on(async {
         let mut first = join_full(addr, "Twin").await;
-        first.move_to(30.5, -60.0, 30.5).await.unwrap();
+        first.walk_to(30.5, -60.0, 30.5).await.unwrap();
         first.pump_for(Duration::from_millis(500)).await.unwrap();
 
         let second = Session::join(addr, "Twin").await.unwrap();

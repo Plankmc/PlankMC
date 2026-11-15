@@ -130,7 +130,7 @@ fn plank_world_opens_in_paper() {
     runtime().block_on(async {
         let mut session = Session::join(addr, "DiffSave").await.unwrap();
         session.wait_chunks(473, WAIT).await.unwrap();
-        session.move_to(40.5, -60.0, -23.5).await.unwrap();
+        session.walk_to(40.5, -60.0, -23.5).await.unwrap();
         session.pump_for(Duration::from_secs(3)).await.unwrap();
         session.disconnect().await.unwrap();
     });

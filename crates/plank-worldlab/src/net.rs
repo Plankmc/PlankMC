@@ -3,7 +3,8 @@
 //! every `level_chunk_with_light` is normalized and compared over the chunks both sent.
 //!
 //! Positioning: Paper via RCON `tp <name> x y z` (the server teleports the client); Plank by
-//! sending a movement packet (Plank does not validate movement yet). Both wait for the join
+//! walking there (`PlaySession::walk_to`, steps short enough for the "moved too quickly"
+//! check, so chunks along the way are received too). Both wait for the join
 //! teleport to be confirmed first (servers ignore movement and may not list the player
 //! before). At each position the client waits until the square of radius
 //! `min(world.radius, view_distance - 1)` around the position's chunk arrived (or a timeout);
@@ -226,7 +227,7 @@ pub fn capture_plank(
         let mut visits = Vec::new();
         for column in visit_columns(positions) {
             let (x, z) = block_center(column);
-            session.move_to(x, feet_y, z).await?;
+            session.walk_to(x, feet_y, z).await?;
             let mut visit = wait_square(&mut session, column, radius).await?;
             if !spawned {
                 visit.note = Some("join teleport never arrived; movement may be ignored".into());

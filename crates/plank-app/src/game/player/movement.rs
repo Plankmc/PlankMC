@@ -1,0 +1,716 @@
+//! Server-side movement handling and validation (M4 design D1, D4, D5, D18): move packets,
+//! teleports and their confirmation, `client_tick_end`, the `player_loaded` gate, "moved too
+//! quickly" and the flying kick.
+//!
+//! It ports vanilla 26.3 `ServerGamePacketListenerImpl` (`handleMovePlayer`,
+//! `handlePlayerPositionChange`, `handleAcceptTeleportPacket`, `updateAwaitingTeleport`,
+//! `teleport`, `tickPlayer`) with Paper's changes where they differ: the speed check uses
+//! Spigot's `moved-too-quickly-multiplier`, the "large move vectors" fix and the wall-clock
+//! `allowedPlayerTicks` allowance. Vanilla's own formula is noted where it differs.
+//!
+//! Not ported yet (they need collisions, M4 design §0): `player.move` with collisions, "moved
+//! wrongly", the clip-into-block rejection, support-block resends, fall damage and
+//! statistics. Every move that passes the arithmetic checks is accepted as if `move()`
+//! reached the target, which is exact above flat ground.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use plank_data::blocks;
+use plank_protocol::packets::play::{self, PlayerPosition, SetChunkCacheCenter};
+use plank_protocol::types::VarInt;
+use plank_types::{ChunkPos, GameMode, TextComponent, Vec3};
+use tracing::{debug, warn};
+
+use super::super::chunks::ChunkManager;
+use super::{Player, chunk_of};
+use crate::ServerSettings;
+
+/// The translation key of every invalid-movement kick ("Invalid move player packet
+/// received").
+const INVALID_MOVEMENT: &str = "multiplayer.disconnect.invalid_player_movement";
+/// The translation key of the flying kick ("Flying is not enabled on this server"; Paper's
+/// default `messages.kick.flying-player`).
+const FLYING: &str = "multiplayer.disconnect.flying";
+/// Ticks the client has to send `player_loaded` before it counts as loaded anyway
+/// (`restartClientLoadTimerAfterRespawn`).
+const CLIENT_LOAD_TIMEOUT_TICKS: i32 = 60;
+/// A pending teleport is re-sent when a move arrives more than this many ticks after the
+/// last send (`updateAwaitingTeleport`).
+const TELEPORT_RESEND_TICKS: i32 = 20;
+/// `getMaximumFlyingTicks` for the player's default gravity 0.08: `ceil(80 * max(0.08 /
+/// 0.08, 1))`.
+const MAX_FLYING_TICKS: i32 = 80;
+/// Squared blocks a player may move per move packet on foot (`metersPerTick`; 300 with an
+/// elytra, which Plank does not model).
+const METERS_PER_TICK: f32 = 100.0;
+/// Paper's `allowedPlayerTicks` after a pause or a teleport.
+const ALLOWED_TICKS_RESET: i32 = 20;
+/// Vanilla's bound on x and z move targets.
+const MOVE_XZ: f64 = 3.0E7;
+/// Vanilla's bound on y move targets.
+const MOVE_Y: f64 = 2.0E7;
+
+/// Per-connection movement state (the movement fields of `ServerGamePacketListenerImpl`).
+#[derive(Debug, Clone)]
+pub(super) struct Movement {
+    /// Ticks of this connection (`tickCount`).
+    tick_count: i32,
+    /// Position at the start of the current server tick: the base of "moved too quickly".
+    first_good: Vec3,
+    /// Position after the last accepted move.
+    last_good: Vec3,
+    /// Where the last unconfirmed teleport put the player (`awaitingPositionFromClient`).
+    awaiting: Option<Vec3>,
+    /// The id of the last teleport sent (`awaitingTeleport`).
+    awaiting_id: i32,
+    /// `tick_count` at the last teleport send, or the last move while nothing was pending.
+    awaiting_time: i32,
+    /// Whether the last accepted move left the player floating.
+    client_is_floating: bool,
+    /// Consecutive ticks spent floating.
+    above_ground_ticks: i32,
+    /// Move packets that reached the speed check, ever.
+    received_move_packets: i32,
+    /// `received_move_packets` at the start of the current tick.
+    known_move_packets: i32,
+    /// A move with a position arrived since the last `client_tick_end`.
+    received_position_this_tick: bool,
+    /// Ticks until the client counts as loaded without `player_loaded`.
+    client_load_timer: i32,
+    /// Paper's `allowedPlayerTicks`.
+    allowed_player_ticks: i32,
+    /// Paper's `lastTick`: wall-clock milliseconds / 50 at the last checked move.
+    last_tick: i32,
+}
+
+impl Movement {
+    /// State for a player just placed at `pos`.
+    pub fn new(pos: Vec3) -> Self {
+        Self {
+            tick_count: 0,
+            first_good: pos,
+            last_good: pos,
+            awaiting: None,
+            awaiting_id: 0,
+            awaiting_time: 0,
+            client_is_floating: false,
+            above_ground_ticks: 0,
+            received_move_packets: 0,
+            known_move_packets: 0,
+            received_position_this_tick: false,
+            client_load_timer: CLIENT_LOAD_TIMEOUT_TICKS,
+            allowed_player_ticks: 1,
+            // Spigot starts `lastTick` at `MinecraftServer.currentTick`, a tick count that is
+            // tiny next to wall-clock milliseconds / 50, so the first checked move gets a huge
+            // allowance. 0 reproduces that quirk closely enough: the allowance only decides
+            // whether more than five moves in one tick are counted.
+            last_tick: 0,
+        }
+    }
+
+    /// `hasClientLoaded`: `player_loaded` arrived or 60 ticks passed.
+    fn has_client_loaded(&self) -> bool {
+        self.client_load_timer <= 0
+    }
+
+    /// Paper's per-move allowance bookkeeping: counts this move packet and returns the packet
+    /// count since the start of the tick that the speed check uses. `wall_ticks` is the wall
+    /// clock in milliseconds / 50; `changed` whether the move rotates or moves the player.
+    fn count_move_packet(&mut self, wall_ticks: i64, changed: bool) -> i32 {
+        self.received_move_packets = self.received_move_packets.wrapping_add(1);
+        let mut delta_packets = self
+            .received_move_packets
+            .wrapping_sub(self.known_move_packets);
+        // Java's `int += long` narrows the sum, and `(int)` truncates: both wrap.
+        #[allow(clippy::cast_possible_truncation, reason = "Java int narrowing")]
+        {
+            self.allowed_player_ticks = (i64::from(self.allowed_player_ticks) + wall_ticks
+                - i64::from(self.last_tick)) as i32;
+            self.last_tick = wall_ticks as i32;
+        }
+        self.allowed_player_ticks = self.allowed_player_ticks.max(1);
+        // Vanilla: `deltaPackets > 5`.
+        if delta_packets > self.allowed_player_ticks.max(5) {
+            debug!("sending move packets too frequently ({delta_packets} packets since last tick)");
+            delta_packets = 1;
+        }
+        if changed {
+            self.allowed_player_ticks -= 1;
+        } else {
+            self.allowed_player_ticks = ALLOWED_TICKS_RESET;
+        }
+        delta_packets
+    }
+}
+
+impl Player {
+    // -----------------------------------------------------------------------------------------
+    // Movement: packets
+    // -----------------------------------------------------------------------------------------
+
+    /// `handleMovePlayer`. Absent fields are `None`; `flags` holds on-ground and horizontal
+    /// collision.
+    pub(super) fn handle_move(
+        &mut self,
+        pos: Option<Vec3>,
+        rot: Option<(f32, f32)>,
+        flags: u8,
+        chunks: &ChunkManager,
+        settings: &ServerSettings,
+    ) {
+        // Absent values are checked as 0, so rotation-only packets check only rotation.
+        let checked = pos.unwrap_or(Vec3::ZERO);
+        let (checked_yaw, checked_pitch) = rot.unwrap_or((0.0, 0.0));
+        if contains_invalid_values(checked, checked_yaw, checked_pitch) {
+            self.kick_invalid_movement();
+            return;
+        }
+        if pos.is_some() {
+            if self.movement.received_position_this_tick {
+                self.kick_invalid_movement();
+                return;
+            }
+            self.movement.received_position_this_tick = true;
+        }
+        if self.movement.tick_count == 0 {
+            self.reset_position();
+        }
+        if !self.movement.has_client_loaded() {
+            return;
+        }
+        let (yaw, pitch) = rot.unwrap_or((self.yaw, self.pitch));
+        if self.update_awaiting_teleport() {
+            self.snap_rotation(wrap_degrees(yaw), wrap_degrees(pitch));
+            return;
+        }
+        let on_ground = flags & play::move_flags::ON_GROUND != 0;
+        self.position_change(
+            pos.unwrap_or(self.pos),
+            yaw,
+            pitch,
+            on_ground,
+            chunks,
+            settings,
+        );
+    }
+
+    /// `handleAcceptTeleportPacket`: a stale id is ignored; a confirmation with nothing
+    /// pending or with invalid values kicks; otherwise the player is placed where the
+    /// teleport put them and the echoed position is validated like a move.
+    pub(super) fn handle_accept_teleport(
+        &mut self,
+        packet: &play::AcceptTeleportation,
+        chunks: &ChunkManager,
+        settings: &ServerSettings,
+    ) {
+        if packet.teleport_id.0 != self.movement.awaiting_id {
+            return;
+        }
+        let echoed = Vec3::new(packet.x, packet.y, packet.z);
+        let Some(awaiting) = self.movement.awaiting else {
+            self.kick_invalid_movement();
+            return;
+        };
+        if contains_invalid_values(echoed, packet.yaw, packet.pitch) {
+            self.kick_invalid_movement();
+            return;
+        }
+        self.set_pos(clamp_horizontal(awaiting));
+        self.movement.last_good = awaiting;
+        self.movement.awaiting = None;
+        self.position_change(echoed, packet.yaw, packet.pitch, false, chunks, settings);
+    }
+
+    /// `handleClientTickEnd`.
+    pub(super) fn handle_client_tick_end(&mut self) {
+        self.movement.received_position_this_tick = false;
+    }
+
+    /// `handleAcceptPlayerLoad`.
+    pub(super) fn handle_player_loaded(&mut self) {
+        self.movement.client_load_timer = 0;
+    }
+
+    /// `handlePlayerAbilities`: the client may only start flying when it may fly.
+    pub(super) fn handle_player_abilities(&mut self, packet: &play::ServerboundPlayerAbilities) {
+        self.abilities.flying = packet.is_flying() && self.abilities.may_fly;
+    }
+
+    /// `handlePlayerPositionChange` for a player that is not a passenger and not sleeping
+    /// (Plank has neither).
+    fn position_change(
+        &mut self,
+        requested: Vec3,
+        requested_yaw: f32,
+        requested_pitch: f32,
+        on_ground: bool,
+        chunks: &ChunkManager,
+        settings: &ServerSettings,
+    ) {
+        let target = Vec3::new(
+            requested.x.clamp(-MOVE_XZ, MOVE_XZ),
+            requested.y.clamp(-MOVE_Y, MOVE_Y),
+            requested.z.clamp(-MOVE_XZ, MOVE_XZ),
+        );
+        let target_yaw = wrap_degrees(requested_yaw);
+        let target_pitch = wrap_degrees(requested_pitch);
+        let start = self.pos;
+        let first_good = self.movement.first_good;
+        let (dx, dy, dz) = (
+            target.x - first_good.x,
+            target.y - first_good.y,
+            target.z - first_good.z,
+        );
+        // Plank does not simulate velocity (no knockback or explosions yet), so the expected
+        // distance is always 0.
+        let expected = 0.0;
+        // Paper: "fix large move vectors" also measures from the current and the last good
+        // position (vanilla only uses the distance from `first_good`).
+        let moved = target
+            .distance_squared(first_good)
+            .max(target.distance_squared(start) - 1.0)
+            .max(target.distance_squared(self.movement.last_good) - 1.0);
+
+        // `tickRateManager().runsNormally()`: Plank cannot freeze ticks.
+        #[allow(clippy::float_cmp, reason = "Java compares the rotations exactly")]
+        let changed = self.yaw != target_yaw || self.pitch != target_pitch || moved > 0.0;
+        let delta_packets = self.movement.count_move_packet(wall_ticks(), changed);
+        let speed = if self.abilities.flying {
+            self.abilities.fly_speed * 20.0
+        } else {
+            self.abilities.walk_speed * 10.0
+        };
+        // `shouldCheckPlayerMovement`: the `player_movement_check` gamerule is hard-coded true
+        // (M4 design D3); Plank has no singleplayer owner and no dimension changes.
+        if moved_too_quickly(
+            moved - expected,
+            delta_packets,
+            f64::from(speed),
+            settings.moved_too_quickly_multiplier,
+        ) {
+            warn!("{}", too_quickly_message(&self.profile.name, dx, dy, dz));
+            self.teleport_to(self.pos, self.yaw, self.pitch);
+            return;
+        }
+
+        // The move is accepted (no collisions yet).
+        let dy_from_last_good = target.y - self.movement.last_good.y;
+        self.set_pos(target);
+        self.snap_rotation(target_yaw, target_pitch);
+        // `playerStandsOnSomething` (`verticalCollisionBelow`) is left out: when no block is
+        // around, nothing can be below within 0.55 blocks.
+        self.movement.client_is_floating = dy_from_last_good >= -0.03125
+            && self.game_mode != GameMode::Spectator
+            && !settings.allow_flight
+            && !self.abilities.may_fly
+            && no_blocks_around(chunks, target);
+        self.on_ground = on_ground;
+        self.update_chunk_center(settings);
+        self.movement.last_good = self.pos;
+    }
+
+    /// `updateAwaitingTeleport`: whether a teleport is pending. A pending teleport is sent
+    /// again (with a new id) when a move arrives more than 20 ticks after the last send.
+    fn update_awaiting_teleport(&mut self) -> bool {
+        let Some(awaiting) = self.movement.awaiting else {
+            self.movement.awaiting_time = self.movement.tick_count;
+            return false;
+        };
+        if self.movement.tick_count - self.movement.awaiting_time > TELEPORT_RESEND_TICKS {
+            self.movement.awaiting_time = self.movement.tick_count;
+            self.teleport_to(awaiting, self.yaw, self.pitch);
+        }
+        self.movement.allowed_player_ticks = ALLOWED_TICKS_RESET;
+        true
+    }
+
+    /// `teleport(x, y, z, yRot, xRot)`: places the player, remembers the position until the
+    /// client confirms it and sends `player_position` with the next id, no delta and no
+    /// relative flags.
+    pub(super) fn teleport_to(&mut self, pos: Vec3, yaw: f32, pitch: f32) {
+        self.movement.awaiting_time = self.movement.tick_count;
+        // Ids start at 1; vanilla wraps to 0 instead of sending `i32::MAX`.
+        self.movement.awaiting_id = self.movement.awaiting_id.wrapping_add(1);
+        if self.movement.awaiting_id == i32::MAX {
+            self.movement.awaiting_id = 0;
+        }
+        self.set_pos(pos);
+        self.yaw = yaw;
+        if pitch.is_finite() {
+            self.pitch = (pitch % 360.0).clamp(-90.0, 90.0);
+        }
+        self.movement.awaiting = Some(self.pos);
+        self.send(&PlayerPosition {
+            teleport_id: VarInt(self.movement.awaiting_id),
+            x: pos.x,
+            y: pos.y,
+            z: pos.z,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta_z: 0.0,
+            yaw,
+            pitch,
+            relative: 0,
+        });
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Movement: tick
+    // -----------------------------------------------------------------------------------------
+
+    /// The movement part of `tickPlayer` (and `tickClientLoadTimeout`), run once per tick
+    /// after the packets of the previous tick. Returns whether the player was kicked.
+    pub(super) fn tick_movement(&mut self) -> bool {
+        self.reset_position();
+        if self.movement.client_load_timer > 0 {
+            self.movement.client_load_timer -= 1;
+        }
+        self.movement.tick_count = self.movement.tick_count.wrapping_add(1);
+        self.movement.known_move_packets = self.movement.received_move_packets;
+        if self.movement.client_is_floating {
+            self.movement.above_ground_ticks += 1;
+            if self.movement.above_ground_ticks > MAX_FLYING_TICKS {
+                warn!("{} was kicked for floating too long!", self.profile.name);
+                self.kick(TextComponent::translatable(FLYING, vec![]));
+                return true;
+            }
+        } else {
+            self.movement.client_is_floating = false;
+            self.movement.above_ground_ticks = 0;
+        }
+        false
+    }
+
+    /// `resetPosition`.
+    fn reset_position(&mut self) {
+        self.movement.first_good = self.pos;
+        self.movement.last_good = self.pos;
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Movement: helpers
+    // -----------------------------------------------------------------------------------------
+
+    fn kick_invalid_movement(&mut self) {
+        self.kick(TextComponent::translatable(INVALID_MOVEMENT, vec![]));
+    }
+
+    /// `absSnapTo(x, y, z)`: x and z clamped to ±3.0E7 again, y as given.
+    fn set_pos(&mut self, pos: Vec3) {
+        self.pos = clamp_horizontal(pos);
+    }
+
+    /// `absSnapRotationTo`: `setYRot(yRot % 360)`, `setXRot(clamp(xRot, -90, 90) % 360)`, and
+    /// `setXRot` clamps once more; non-finite values are discarded.
+    fn snap_rotation(&mut self, yaw: f32, pitch: f32) {
+        let yaw = yaw % 360.0;
+        if yaw.is_finite() {
+            self.yaw = yaw;
+        }
+        let pitch = pitch.clamp(-90.0, 90.0) % 360.0;
+        if pitch.is_finite() {
+            self.pitch = pitch.clamp(-90.0, 90.0);
+        }
+    }
+
+    /// Moves the client's chunk cache center when the player entered another chunk
+    /// (`getChunkSource().move`).
+    fn update_chunk_center(&mut self, settings: &ServerSettings) {
+        let center = chunk_of(self.pos);
+        if center != self.chunks.view().center {
+            let view = self.view_for(settings, center);
+            self.send(&SetChunkCacheCenter {
+                x: VarInt(center.x),
+                z: VarInt(center.z),
+            });
+            self.apply_view(view);
+        }
+    }
+}
+
+/// `containsInvalidValues`: NaN coordinates (infinite ones are clamped later) or non-finite
+/// rotation.
+fn contains_invalid_values(pos: Vec3, yaw: f32, pitch: f32) -> bool {
+    pos.x.is_nan() || pos.y.is_nan() || pos.z.is_nan() || !yaw.is_finite() || !pitch.is_finite()
+}
+
+/// The x and z clamp of `absSnapTo`.
+fn clamp_horizontal(pos: Vec3) -> Vec3 {
+    Vec3::new(
+        pos.x.clamp(-MOVE_XZ, MOVE_XZ),
+        pos.y,
+        pos.z.clamp(-MOVE_XZ, MOVE_XZ),
+    )
+}
+
+/// Paper's "moved too quickly" condition: `moved > max(metersPerTick, (multiplier * packets *
+/// speed)²)`, where `moved` is the squared distance minus the expected one. Vanilla's is
+/// `moved > metersPerTick * packets`; both agree for one move packet per tick.
+fn moved_too_quickly(moved: f64, delta_packets: i32, speed: f64, multiplier: f64) -> bool {
+    #[allow(clippy::cast_precision_loss, reason = "Java's `(float) deltaPackets`")]
+    let packets = f64::from(delta_packets as f32);
+    let scaled = multiplier * packets * speed;
+    moved > f64::from(METERS_PER_TICK).max(scaled * scaled)
+}
+
+/// Vanilla's (and Paper's) WARN line for a move that was too quick: the distances from the
+/// position at the start of the tick, formatted like Java (M4 design D8).
+fn too_quickly_message(name: &str, dx: f64, dy: f64, dz: f64) -> String {
+    format!(
+        "{name} moved too quickly! {},{},{}",
+        java_double(dx),
+        java_double(dy),
+        java_double(dz)
+    )
+}
+
+/// Wall-clock milliseconds since the Unix epoch divided by 50 (`System.currentTimeMillis() /
+/// 50`), for Paper's move allowance.
+fn wall_ticks() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis() / 50).ok())
+        .unwrap_or(0)
+}
+
+/// `Mth.wrapDegrees(float)`: the angle in [-180, 180).
+pub(super) fn wrap_degrees(angle: f32) -> f32 {
+    let mut wrapped = angle % 360.0;
+    if wrapped >= 180.0 {
+        wrapped -= 360.0;
+    }
+    if wrapped < -180.0 {
+        wrapped += 360.0;
+    }
+    wrapped
+}
+
+/// The player's standing half width (`0.6F / 2`) and height (`1.8F`), as Java widens them.
+const HALF_WIDTH: f32 = 0.3;
+const HEIGHT: f32 = 1.8;
+
+/// `noBlocksAround`: every block state in the player's box, inflated by 0.0625 and extended
+/// 0.55 down, is air. Plank compares states only (D4); a block in a chunk that is not loaded
+/// counts as not air, so a player is never kicked for flying over terrain the server cannot
+/// see (vanilla would load the chunk). The standing box is used for every pose.
+fn no_blocks_around(chunks: &ChunkManager, pos: Vec3) -> bool {
+    let half = f64::from(HALF_WIDTH);
+    let min = Vec3::new(
+        pos.x - half - 0.0625,
+        pos.y - 0.0625 - 0.55,
+        pos.z - half - 0.0625,
+    );
+    let max = Vec3::new(
+        pos.x + half + 0.0625,
+        pos.y + f64::from(HEIGHT) + 0.0625,
+        pos.z + half + 0.0625,
+    );
+    let [x0, y0, z0, x1, y1, z1] = [min.x, min.y, min.z, max.x, max.y, max.z].map(floor_block);
+    for x in x0..=x1 {
+        for z in z0..=z1 {
+            let Some(chunk) = chunks.get(ChunkPos::new(x >> 4, z >> 4)) else {
+                return false;
+            };
+            // `x & 15` and `z & 15` are 0..=15.
+            #[allow(clippy::cast_sign_loss, reason = "masked to 0..=15")]
+            let (local_x, local_z) = ((x & 15) as usize, (z & 15) as usize);
+            for y in y0..=y1 {
+                if !blocks::is_air(chunk.block(local_x, y, local_z)) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// `Mth.floor` of a clamped coordinate.
+fn floor_block(value: f64) -> i32 {
+    // Positions are clamped to ±3.0E7 (y to ±2.0E7) plus a few blocks, so this fits.
+    #[allow(clippy::cast_possible_truncation, reason = "coordinates are clamped")]
+    let floored = value.floor() as i32;
+    floored
+}
+
+/// Formats a double like Java's `Double.toString` (JDK 19+): the shortest decimal that
+/// rounds to the value (a two-digit one when it is closer and the shortest has one digit),
+/// as plain decimal for magnitudes in [1e-3, 1e7) with at least one fraction digit, and as
+/// `d.dddE±n` otherwise. Log lines compared with Paper's use it.
+pub(super) fn java_double(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        }
+        .to_owned();
+    }
+    let (mut digits, mut exponent) = shortest_digits(value);
+    if digits.len() == 1 {
+        // Java picks the closest decimal of length 1 or 2 when the shortest has one digit.
+        let closest = format!("{:.1e}", value.abs());
+        if closest.parse::<f64>().ok() == Some(value.abs()) {
+            (digits, exponent) = split_exp(&closest);
+        }
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    let mut text = String::from(sign);
+    if (-3..7).contains(&exponent) {
+        if exponent >= 0 {
+            let int_len = usize::try_from(exponent).unwrap_or(0) + 1;
+            if digits.len() <= int_len {
+                text.push_str(&digits);
+                text.push_str(&"0".repeat(int_len - digits.len()));
+                text.push_str(".0");
+            } else {
+                text.push_str(&digits[..int_len]);
+                text.push('.');
+                text.push_str(&digits[int_len..]);
+            }
+        } else {
+            text.push_str("0.");
+            text.push_str(&"0".repeat(usize::try_from(-exponent - 1).unwrap_or(0)));
+            text.push_str(&digits);
+        }
+    } else {
+        text.push_str(&digits[..1]);
+        text.push('.');
+        text.push_str(if digits.len() > 1 { &digits[1..] } else { "0" });
+        text.push('E');
+        text.push_str(&exponent.to_string());
+    }
+    text
+}
+
+/// The shortest round-trip significant digits of `|value|` (no trailing zeros) and the
+/// decimal exponent of the first digit.
+fn shortest_digits(value: f64) -> (String, i32) {
+    split_exp(&format!("{:e}", value.abs()))
+}
+
+/// Splits Rust's `{:e}` output (`d.ddde±n`) into its digits without the point and trailing
+/// zeros, and its exponent.
+fn split_exp(text: &str) -> (String, i32) {
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
+    let mut digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    while digits.len() > 1 && digits.ends_with('0') {
+        digits.pop();
+    }
+    (digits, exponent.parse().unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn java_double_matches_java() {
+        let cases: &[(f64, &str)] = &[
+            (11.0, "11.0"),
+            (0.0, "0.0"),
+            (-0.0, "-0.0"),
+            (3.0E7, "3.0E7"),
+            (-3.0E7, "-3.0E7"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (1.0E-4, "1.0E-4"),
+            (0.001, "0.001"),
+            (9_999_999.0, "9999999.0"),
+            (10_000_000.0, "1.0E7"),
+            (2.999_999_95E7, "2.99999995E7"),
+            (100.5, "100.5"),
+            (-2.25, "-2.25"),
+            (1.0, "1.0"),
+            (123_456.789, "123456.789"),
+            (0.012_5, "0.0125"),
+            (1.0E23, "1.0E23"),
+            (2.0E23, "2.0E23"),
+            (f64::MAX, "1.7976931348623157E308"),
+            // Java picks a closer two-digit decimal: Double.MIN_VALUE is 4.9E-324.
+            (f64::from_bits(1), "4.9E-324"),
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(java_double(*value), *expected, "{value:e}");
+        }
+    }
+
+    #[test]
+    fn too_quickly_line_matches_papers() {
+        assert_eq!(
+            too_quickly_message("Alex", 11.0, 0.0, 0.0),
+            "Alex moved too quickly! 11.0,0.0,0.0"
+        );
+        assert_eq!(
+            too_quickly_message("Bob", 2.999_999_95E7, -(0.1 + 0.2), 1.0E-4),
+            "Bob moved too quickly! 2.99999995E7,-0.30000000000000004,1.0E-4"
+        );
+    }
+
+    #[test]
+    fn degrees_wrap_like_mth() {
+        assert!((wrap_degrees(190.0) - -170.0).abs() < 1e-4);
+        assert!((wrap_degrees(-190.0) - 170.0).abs() < 1e-4);
+        assert!((wrap_degrees(180.0) - -180.0).abs() < 1e-4);
+        assert!((wrap_degrees(720.5) - 0.5).abs() < 1e-4);
+        assert!((wrap_degrees(-180.0) - -180.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn invalid_values_are_nan_coordinates_or_non_finite_rotations() {
+        assert!(contains_invalid_values(
+            Vec3::new(f64::NAN, 0.0, 0.0),
+            0.0,
+            0.0
+        ));
+        assert!(contains_invalid_values(Vec3::ZERO, f32::INFINITY, 0.0));
+        assert!(contains_invalid_values(Vec3::ZERO, 0.0, f32::NAN));
+        // Infinite coordinates are clamped, not rejected.
+        assert!(!contains_invalid_values(
+            Vec3::new(f64::INFINITY, f64::NEG_INFINITY, 0.0),
+            0.0,
+            0.0
+        ));
+    }
+
+    #[test]
+    fn speed_threshold_is_papers() {
+        // One packet: 100 squared blocks (10 blocks) on foot, like vanilla.
+        assert!(!moved_too_quickly(100.0, 1, 1.0, 10.0));
+        assert!(moved_too_quickly(121.0, 1, 1.0, 10.0));
+        // Two packets: Paper allows (10 * 2)² = 400 (vanilla 200).
+        assert!(!moved_too_quickly(399.0, 2, 1.0, 10.0));
+        assert!(moved_too_quickly(401.0, 2, 1.0, 10.0));
+        // A faster walk speed widens the allowance.
+        assert!(!moved_too_quickly(399.0, 1, 2.0, 10.0));
+    }
+
+    #[test]
+    fn move_allowance_counts_packets_per_tick() {
+        let mut movement = Movement::new(Vec3::ZERO);
+        // The first move gets the huge start allowance (Spigot quirk).
+        assert_eq!(movement.count_move_packet(1_000, true), 1);
+        assert_eq!(movement.allowed_player_ticks, 1_000);
+        for expected in 2..=8 {
+            assert_eq!(movement.count_move_packet(1_000, true), expected);
+        }
+        // With a small allowance, a sixth packet in a tick counts as one.
+        let mut movement = Movement::new(Vec3::ZERO);
+        movement.last_tick = 1_000;
+        for expected in 1..=5 {
+            assert_eq!(movement.count_move_packet(1_000, true), expected);
+        }
+        assert_eq!(movement.count_move_packet(1_000, true), 1);
+        // A move that changes nothing resets the allowance to 20.
+        movement.count_move_packet(1_000, false);
+        assert_eq!(movement.allowed_player_ticks, ALLOWED_TICKS_RESET);
+    }
+}

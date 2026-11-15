@@ -4,6 +4,10 @@ use plank_types::{Difficulty, GameMode, TextComponent};
 
 /// Everything the application needs to know about how the server is configured.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mirrors the independent boolean keys of server.properties"
+)]
 pub struct ServerSettings {
     /// Message of the day shown in the server list.
     pub motd: TextComponent,
@@ -32,10 +36,26 @@ pub struct ServerSettings {
     pub brand: String,
     /// Chunk lifecycle and save pacing.
     pub storage: StorageTuning,
+    /// `allow-flight` (vanilla `server.properties`, default false): players floating for
+    /// more than 80 ticks are not kicked for flying.
+    pub allow_flight: bool,
+    /// Spigot's `settings.moved-too-quickly-multiplier` (default 10.0): the speed term of
+    /// Paper's "moved too quickly" check is `(multiplier * packets * speed)²`. Not read from
+    /// any file yet (M4 design D2).
+    pub moved_too_quickly_multiplier: f64,
+    /// Spigot's `settings.moved-wrongly-threshold` (default 0.0625). Carried for the "moved
+    /// wrongly" check, which needs collisions and is not implemented yet (M4 design D18).
+    pub moved_wrongly_threshold: f64,
+    /// Spigot's `entity-tracking-range.players` in blocks (default 128). Not read from any
+    /// file yet (M4 design D2).
+    pub entity_tracking_range_players: u32,
+    /// Paper's `entity-broadcast-range-percentage` (default 100), applied to the tracking
+    /// range. Not read from any file yet (M4 design D2).
+    pub entity_broadcast_range_percentage: u32,
 }
 
 impl Default for ServerSettings {
-    /// Vanilla's `server.properties` defaults.
+    /// Vanilla's `server.properties` defaults (Spigot's and Paper's for their settings).
     fn default() -> Self {
         Self {
             motd: TextComponent::text("A Minecraft Server"),
@@ -51,6 +71,11 @@ impl Default for ServerSettings {
             favicon: None,
             brand: "Plank".to_owned(),
             storage: StorageTuning::default(),
+            allow_flight: false,
+            moved_too_quickly_multiplier: 10.0,
+            moved_wrongly_threshold: 0.0625,
+            entity_tracking_range_players: 128,
+            entity_broadcast_range_percentage: 100,
         }
     }
 }

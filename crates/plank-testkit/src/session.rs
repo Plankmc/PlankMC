@@ -3,8 +3,8 @@
 //! can move, so chunks can be captured at several positions.
 //!
 //! The world lab uses it for its network comparison: Paper moves the player with RCON `tp`
-//! (the session confirms the teleport), Plank with [`PlaySession::move_to`] (Plank does not
-//! validate movement yet).
+//! (the session confirms the teleport), Plank with [`PlaySession::walk_to`] (steps short
+//! enough for the "moved too quickly" check).
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -14,11 +14,19 @@ use plank_protocol::packets::play::{self, AcceptTeleportation, ChunkBatchReceive
 use plank_protocol::{State, decode_exact, ids};
 use tokio::time::Instant;
 
-use crate::client::{Captured, JoinTrace, KnownPacks, TestClient};
+use crate::client::{
+    Captured, JoinTrace, KnownPacks, TestClient, WALK_PACE, teleported, walk_step,
+};
 
 /// How long a real client needs to apply a teleport before confirming it (see
 /// `TestClient::play`): answering before the server's next tick trips vanilla's checks.
 const TELEPORT_CONFIRM_DELAY: Duration = Duration::from_millis(100);
+
+/// How long [`PlaySession::walk_to`] waits for the client to be ready to move.
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Steps after which [`PlaySession::walk_to`] gives up.
+const MAX_WALK_STEPS: usize = 10_000;
 
 /// An online client in the play state.
 pub struct PlaySession {
@@ -27,6 +35,8 @@ pub struct PlaySession {
     confirmed_teleport: bool,
     load_start_seen: bool,
     player_loaded: bool,
+    /// The last teleport received or the last move sent.
+    position: Option<[f64; 3]>,
 }
 
 impl PlaySession {
@@ -41,6 +51,7 @@ impl PlaySession {
             confirmed_teleport: false,
             load_start_seen: false,
             player_loaded: false,
+            position: None,
         })
     }
 
@@ -85,7 +96,9 @@ impl PlaySession {
         Ok(())
     }
 
-    /// Sends `move_player_pos` to `(x, y, z)` (on ground).
+    /// Sends one client tick of movement to `(x, y, z)`: `move_player_pos` (on ground) and
+    /// `client_tick_end`. Servers correct moves of more than 10 blocks per tick; see
+    /// [`PlaySession::walk_to`].
     pub async fn move_to(&mut self, x: f64, y: f64, z: f64) -> Result<()> {
         self.client
             .send(&play::MovePlayerPos {
@@ -94,7 +107,43 @@ impl PlaySession {
                 z,
                 flags: play::move_flags::ON_GROUND,
             })
-            .await
+            .await?;
+        self.client.send(&play::ClientTickEnd).await?;
+        self.position = Some([x, y, z]);
+        Ok(())
+    }
+
+    /// Walks to `(x, y, z)` on the ground like `Session::walk_to`: it waits until the client
+    /// is loaded and its teleport confirmed, then moves in short steps one client tick apart,
+    /// continuing from any position the server corrects it to.
+    /// Standing at the target already returns at once, reading nothing.
+    pub async fn walk_to(&mut self, x: f64, y: f64, z: f64) -> Result<()> {
+        if self.position == Some([x, y, z]) {
+            return Ok(());
+        }
+        let deadline = Instant::now() + READY_TIMEOUT;
+        while !(self.confirmed_teleport && self.player_loaded) {
+            if Instant::now() >= deadline {
+                bail!("no confirmed teleport and player_loaded within {READY_TIMEOUT:?}");
+            }
+            self.pump_for(Duration::from_millis(20)).await?;
+        }
+        let target = [x, y, z];
+        for _ in 0..MAX_WALK_STEPS {
+            let from = self.position.unwrap_or(target);
+            #[allow(clippy::float_cmp, reason = "the target is copied, not computed")]
+            if from == target {
+                self.pump_for(WALK_PACE * 3).await?;
+                if self.position == Some(target) {
+                    return Ok(());
+                }
+                continue;
+            }
+            let [sx, sy, sz] = walk_step(from, target);
+            self.move_to(sx, sy, sz).await?;
+            self.pump_for(WALK_PACE).await?;
+        }
+        bail!("did not reach ({x}, {y}, {z}) within {MAX_WALK_STEPS} steps")
     }
 
     /// Whether the client confirmed at least one server teleport (`player_position`). Servers
@@ -138,6 +187,7 @@ impl PlaySession {
             }
             cb::PLAYER_POSITION => {
                 let p: play::PlayerPosition = decode_exact(&body)?;
+                self.position = Some(teleported(self.position, &p));
                 tokio::time::sleep(TELEPORT_CONFIRM_DELAY).await;
                 self.client
                     .send(&AcceptTeleportation {
@@ -274,7 +324,7 @@ mod tests {
             anyhow::ensure!(session.teleport_confirmed(), "spawn teleport not confirmed");
             anyhow::ensure!(!received(session.trace()).contains(&(20, 0)));
 
-            session.move_to(320.5, -60.0, 0.5).await?;
+            session.walk_to(320.5, -60.0, 0.5).await?;
             let moved = session
                 .pump_until(Duration::from_secs(30), &mut |t| {
                     received(t).contains(&(20, 0))

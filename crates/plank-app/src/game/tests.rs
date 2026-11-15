@@ -16,6 +16,9 @@ use plank_world::Chunk;
 use super::*;
 use crate::{GameInbox, Server, StorageTuning};
 
+/// Movement validation through the game loop (M4 W1-B).
+mod movement;
+
 /// Flat-ish test terrain: empty chunks (the generator itself is not under test).
 struct TestGenerator;
 
@@ -257,35 +260,10 @@ fn moving_moves_the_tickets() {
     state.tick(Instant::now());
     pump(&mut state, &storage, &rx);
     state.tick(Instant::now());
-    // Confirm the join teleport, then walk into chunk (1, 0).
-    let teleport = play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
-        teleport_id: VarInt(1),
-        x: 0.5,
-        y: -60.0,
-        z: 0.5,
-        yaw: 0.0,
-        pitch: 0.0,
-    });
-    state.handle(
-        Inbound::Packet {
-            connection: 1,
-            packet: teleport,
-        },
-        Instant::now(),
-    );
-    let step = play::Serverbound::MovePlayerPos(play::MovePlayerPos {
-        x: 17.5,
-        y: -60.0,
-        z: 0.5,
-        flags: play::move_flags::ON_GROUND,
-    });
-    state.handle(
-        Inbound::Packet {
-            connection: 1,
-            packet: step,
-        },
-        Instant::now(),
-    );
+    // Confirm the join teleport, then walk into chunk (1, 0) in steps short enough for the
+    // "moved too quickly" check.
+    let spawn = state.players[&1].pos();
+    walk(&mut state, 1, 17.5, spawn.y, spawn.z);
     // The square now spans x -3..=5: a new column of 9 holders at x = 5.
     assert_eq!(state.world.chunks.loaded_count(), 90);
     assert!(state.world.chunks.state(ChunkPos::new(5, 0)).is_some());
@@ -405,24 +383,46 @@ fn loaded(stored: plank_ports::StoredPlayer) -> PlayerLoadResult {
     }))
 }
 
-/// Accepts the join teleport and walks the player to `(x, y, z)`.
+/// Accepts the join teleport (echoing the spawn position), reports the client loaded and
+/// walks the player to `(x, y, z)` in steps short enough for the "moved too quickly" check,
+/// each followed by `client_tick_end`.
 fn walk(state: &mut ServerState, connection: ConnectionId, x: f64, y: f64, z: f64) {
-    let packets = [
+    let spawn = state.players[&connection].pos();
+    let mut packets = vec![
         play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
             teleport_id: VarInt(1),
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
+            x: spawn.x,
+            y: spawn.y,
+            z: spawn.z,
             yaw: 0.0,
             pitch: 0.0,
         }),
-        play::Serverbound::MovePlayerPos(play::MovePlayerPos {
-            x,
-            y,
-            z,
-            flags: play::move_flags::ON_GROUND,
-        }),
+        play::Serverbound::PlayerLoaded(play::PlayerLoaded),
     ];
+    let target = plank_types::Vec3::new(x, y, z);
+    let distance = spawn.distance_squared(target).sqrt();
+    // Ceil of a small positive distance.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let steps = ((distance / 8.0).ceil() as u32).max(1);
+    for step in 1..=steps {
+        let t = f64::from(step) / f64::from(steps);
+        let at = if step == steps {
+            target
+        } else {
+            plank_types::Vec3::new(
+                spawn.x + (x - spawn.x) * t,
+                spawn.y + (y - spawn.y) * t,
+                spawn.z + (z - spawn.z) * t,
+            )
+        };
+        packets.push(play::Serverbound::MovePlayerPos(play::MovePlayerPos {
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            flags: play::move_flags::ON_GROUND,
+        }));
+        packets.push(play::Serverbound::ClientTickEnd(play::ClientTickEnd));
+    }
     for packet in packets {
         state.handle(Inbound::Packet { connection, packet }, Instant::now());
     }
