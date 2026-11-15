@@ -5,13 +5,40 @@
 //! The boundary of the hexagon. Adapters depend on this crate, never on `plank-app`:
 //!
 //! * **Driving ports** (adapters call the application): [`StatusProvider`], [`LoginGate`],
-//!   [`ConfigurationSource`], [`GameGateway`].
-//! * **Driven ports** (the application calls adapters): [`ClientSink`], [`ChunkGenerator`].
+//!   [`ConfigurationSource`], [`GameGateway`], [`IoCompletionSink`].
+//! * **Driven ports** (the application calls adapters): [`ClientSink`], [`ChunkGenerator`],
+//!   [`WorldStorage`].
 //!
 //! Everything here is synchronous and runtime-agnostic. The composition root (`plank-server`)
 //! wires concrete implementations together.
+//!
+//! World storage is asynchronous without an async runtime: [`WorldStorage`] calls hand work to
+//! the storage adapter's own threads and return at once, and results come back through
+//! [`IoCompletionSink`] as [`IoCompletion`]s that the game loop handles between ticks. The DTOs
+//! carry only what the application owns ([`WorldInfo`], [`LevelSave`], [`PlayerData`],
+//! [`PlayerSave`]); the raw documents stay with the adapter, which preserves everything else.
+//! [`NullStorage`] stores nothing; the `testing` feature adds in-memory doubles
+//! (`testing::MemoryStorage`).
 
 #![forbid(unsafe_code)]
+
+mod player_data;
+mod storage;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+mod world_data;
+
+pub use player_data::{
+    PlayerData, PlayerFields, PlayerLoadResult, PlayerSave, StoredAbilities, StoredPlayer,
+};
+pub use storage::{
+    ChunkKey, ChunkLoadResult, ChunkSave, IoCompletion, IoCompletionSink, LevelId, NullStorage,
+    PlayerLoadRequest, SaveIntent, ShutdownReport, StorageBacklog, StorageError, StorageErrorKind,
+    WorldStorage,
+};
+pub use world_data::{
+    ClockSnapshot, FlatLayerSpec, FlatSettings, LevelSave, SpawnPoint, StoredGenerator, WorldInfo,
+};
 
 use std::sync::Arc;
 
@@ -153,4 +180,14 @@ pub trait ChunkGenerator: Send + Sync {
 
     /// The Y the player's feet are at when standing on the terrain at the world spawn.
     fn spawn_height(&self, dimension: &'static DimensionType) -> i32;
+
+    /// Whether generated chunks may be saved.
+    ///
+    /// A generator that cannot reproduce the world's stored generator (for example the empty
+    /// stand-in Plank uses for noise worlds it cannot generate yet) returns `false`: its chunks
+    /// are served but never written, so the world on disk is never filled with terrain its
+    /// own generator would not have made (D10).
+    fn persistent(&self) -> bool {
+        true
+    }
 }

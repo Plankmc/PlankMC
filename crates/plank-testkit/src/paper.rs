@@ -1,0 +1,795 @@
+//! Throwaway Paper 26.3 servers in Docker (M3 design §7.4).
+//!
+//! Differential tests that let Paper simulate, save or reload a world never touch the
+//! long-lived reference containers (`plank-paper-reference`, `plank-paper-terrain`): those are
+//! only flushed and copied. Every other Paper process is a [`ThrowawayPaper`]: a fresh container
+//! with its own anonymous volume, an ephemeral loopback port and RCON, removed (with its volume)
+//! when the value is dropped, also on panics.
+//!
+//! The Paper runtime (server jar, `libraries/`, `cache/`, `versions/`, `config/`) is copied once
+//! from the reference container into `target/plank-paper-cache/<paper-build>/` and then into each
+//! throwaway, so throwaways start offline in about 40 s instead of downloading Paper. The image
+//! runs it with `TYPE=CUSTOM`.
+
+use std::fs;
+use std::io::Write as _;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use plank_types::GameMode;
+
+use crate::fixtures::{copy_tree_filtered, target_dir};
+
+/// The long-lived flat reference container (`docker/paper/compose.yml`, service `paper`). It is
+/// only read: the runtime cache is copied out of it.
+pub const REFERENCE_CONTAINER: &str = "plank-paper-reference";
+
+/// The long-lived terrain reference container (`docker/paper/compose.yml`, service
+/// `paper-terrain`, profile `terrain`). Only flushed and copied.
+pub const TERRAIN_CONTAINER: &str = "plank-paper-terrain";
+
+/// The image tag `docker/paper/compose.yml` uses unless `PAPER_IMAGE_TAG` overrides it.
+const DEFAULT_IMAGE_TAG: &str = "java25";
+
+/// Label put on every throwaway so leftovers of killed runs can be found
+/// (`docker ps -a --filter label=plank.throwaway`).
+const LABEL: &str = "plank.throwaway";
+
+/// Seconds Paper gets to save and stop (`docker create --stop-timeout`, `docker stop -t`).
+const STOP_TIMEOUT_SECS: u32 = 180;
+
+/// How long a start may take before it fails (health checks every 2 s, 300 retries).
+const HEALTHY_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// The line Paper logs at the end of a clean stop, once every level was saved and the region
+/// I/O queue was flushed (Moonrise, after `MoonriseRegionFileIO.flush`).
+///
+/// The M3 design names vanilla's `ThreadedAnvilChunkStorage: All dimensions are saved`, but
+/// 26.3 no longer prints it (`MinecraftServer.saveAllChunks` lost the line) and Paper 26.3-251
+/// does not either; this is the last save-related line Paper 26.3-251 writes before exiting.
+pub const CLEAN_STOP_LINE: &str = "All RegionFile I/O tasks to complete";
+
+/// The line that starts each server run in `latest.log`.
+const START_LINE: &str = "Starting minecraft server";
+
+/// Runtime files and folders copied from the reference container besides the server jar.
+const RUNTIME_DIRS: [&str; 4] = ["libraries", "cache", "versions", "config"];
+
+/// `server.properties` settings of a throwaway. The defaults of every other property are the
+/// image's (`itzg/minecraft-server`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaperProps {
+    /// `view-distance`.
+    pub view_distance: u8,
+    /// `simulation-distance`.
+    pub simulation_distance: u8,
+    /// `level-type`, for example `minecraft:flat` or `minecraft:normal`.
+    pub level_type: String,
+    /// `level-seed`.
+    pub seed: i64,
+    /// `gamemode`.
+    pub game_mode: GameMode,
+    /// Further `server.properties` entries (passed as `CUSTOM_SERVER_PROPERTIES`), for example
+    /// `("region-file-compression", "lz4")`.
+    pub extra: Vec<(String, String)>,
+}
+
+impl PaperProps {
+    /// The flat reference settings (seed 1234567890, survival) at the given view distance; the
+    /// simulation distance equals it.
+    pub fn flat(view_distance: u8) -> Self {
+        Self {
+            view_distance,
+            simulation_distance: view_distance,
+            level_type: "minecraft:flat".to_owned(),
+            seed: 1_234_567_890,
+            game_mode: GameMode::Survival,
+            extra: Vec::new(),
+        }
+    }
+
+    /// The terrain reference settings (normal generation, seed 1234567890) at the given view
+    /// distance.
+    pub fn normal(view_distance: u8) -> Self {
+        Self {
+            level_type: "minecraft:normal".to_owned(),
+            ..Self::flat(view_distance)
+        }
+    }
+
+    /// Adds a `server.properties` entry.
+    #[must_use]
+    pub fn with(mut self, key: &str, value: &str) -> Self {
+        self.extra.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// The environment of the container (`-e KEY=VALUE`), in a stable order.
+    fn environment(&self, jar: &str) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = [
+            ("EULA", "TRUE"),
+            ("TYPE", "CUSTOM"),
+            ("ONLINE_MODE", "FALSE"),
+            ("ENFORCE_SECURE_PROFILE", "FALSE"),
+            ("ENABLE_RCON", "TRUE"),
+            ("ALLOW_NETHER", "FALSE"),
+            ("MEMORY", "1500M"),
+            ("TZ", "UTC"),
+            ("JVM_DD_OPTS", "paper.disableMigrationDelay=true"),
+            // `docker cp` creates root-owned files and the image only re-owns /data when /data
+            // itself has the wrong owner, so a copied world would be read-only for the default
+            // uid 1000 (Paper then fails to create `session.lock`). The server runs as root.
+            ("UID", "0"),
+            ("GID", "0"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        env.push(("CUSTOM_SERVER".to_owned(), format!("/data/{jar}")));
+        env.push(("VIEW_DISTANCE".to_owned(), self.view_distance.to_string()));
+        env.push((
+            "SIMULATION_DISTANCE".to_owned(),
+            self.simulation_distance.to_string(),
+        ));
+        env.push(("LEVEL_TYPE".to_owned(), self.level_type.clone()));
+        env.push(("SEED".to_owned(), self.seed.to_string()));
+        env.push(("MODE".to_owned(), self.game_mode.name().to_owned()));
+        if !self.extra.is_empty() {
+            let lines: Vec<String> = self.extra.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            env.push(("CUSTOM_SERVER_PROPERTIES".to_owned(), lines.join("\n")));
+        }
+        env
+    }
+}
+
+/// The `bukkit.yml` copied into every throwaway: no connection throttle (tests reconnect within
+/// seconds) and no End, so `login.levels` holds only the overworld (D1; Bukkit fills in every
+/// other default when it loads the file).
+const BUKKIT_YML: &str = "settings:\n  allow-end: false\n  connection-throttle: -1\n";
+
+/// A Paper server in a throwaway container. Dropping it runs `docker rm -f -v`, which also
+/// removes its anonymous `/data` volume; before that, `latest.log` and `docker logs` are saved
+/// under `target/plank-paper-logs/<container>/` (CI uploads them when a job fails).
+#[derive(Debug)]
+pub struct ThrowawayPaper {
+    id: String,
+    name: String,
+    addr: SocketAddr,
+    frozen: bool,
+    running: bool,
+}
+
+impl ThrowawayPaper {
+    /// Creates and starts a throwaway on a copy of `world` (copied to `/data/world` without its
+    /// `session.lock`; a missing or empty directory starts a new world) and waits until it is
+    /// healthy (at most 10 minutes).
+    pub fn start(world: &Path, props: &PaperProps) -> Result<Self> {
+        let cache = RuntimeCache::ensure()?;
+        let name = unique_name();
+        let image = format!(
+            "itzg/minecraft-server:{}",
+            std::env::var("PAPER_IMAGE_TAG").unwrap_or_else(|_| DEFAULT_IMAGE_TAG.to_owned())
+        );
+        let mut args: Vec<String> = [
+            "create",
+            "--name",
+            &name,
+            "--label",
+            &format!("{LABEL}=1"),
+            "--label",
+            &format!("{LABEL}.pid={}", std::process::id()),
+            "--stop-timeout",
+            &STOP_TIMEOUT_SECS.to_string(),
+            "-p",
+            "127.0.0.1::25565",
+            "--health-cmd",
+            "mc-health",
+            "--health-interval",
+            "2s",
+            "--health-retries",
+            "300",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        for (key, value) in props.environment(&cache.jar) {
+            args.push("-e".to_owned());
+            args.push(format!("{key}={value}"));
+        }
+        args.push(image);
+        let id = docker(&args)
+            .context("creating the throwaway Paper container (is Docker running?)")?
+            .trim()
+            .to_owned();
+        if id.is_empty() {
+            bail!("docker create printed no container id");
+        }
+        // From here on, `Drop` removes the container whatever fails.
+        let mut paper = Self {
+            id,
+            name,
+            addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            frozen: false,
+            running: false,
+        };
+        paper.provision(&cache, world)?;
+        paper.boot()?;
+        Ok(paper)
+    }
+
+    /// Copies the runtime, the world and `bukkit.yml` into the created (not yet started)
+    /// container.
+    fn provision(&self, cache: &RuntimeCache, world: &Path) -> Result<()> {
+        docker_cp_in(&cache.dir.join("."), &self.id, "/data")
+            .context("copying the Paper runtime into the throwaway")?;
+        let staging = tempfile::tempdir()?;
+        if world.is_dir() && fs::read_dir(world)?.next().is_some() {
+            let copy = staging.path().join("world");
+            copy_tree_filtered(world, &copy, &|rel| rel != Path::new("session.lock"))?;
+            docker_cp_in(&copy.join("."), &self.id, "/data/world")
+                .context("copying the world into the throwaway")?;
+        }
+        let bukkit = staging.path().join("bukkit.yml");
+        fs::write(&bukkit, BUKKIT_YML)?;
+        docker_cp_in(&bukkit, &self.id, "/data/bukkit.yml")?;
+        Ok(())
+    }
+
+    /// Starts the container, waits for `healthy` and reads the published port.
+    fn boot(&mut self) -> Result<()> {
+        docker(["start", self.id.as_str()])?;
+        self.running = true;
+        self.wait_healthy()?;
+        self.addr = self.read_addr()?;
+        Ok(())
+    }
+
+    /// The container id.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The container name (`plank-throwaway-...`).
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The game address on the host (`127.0.0.1:<ephemeral port>`). The port is re-read with
+    /// `docker port` after every start and restart, because Docker may publish a different
+    /// ephemeral port each time.
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Runs a console command through RCON (`docker exec <id> rcon-cli <cmd>`) and returns its
+    /// output with colour codes removed.
+    pub fn rcon(&self, cmd: &str) -> Result<String> {
+        if !self.running {
+            bail!("rcon `{cmd}`: throwaway {} is stopped", self.name);
+        }
+        let out = docker(["exec", self.id.as_str(), "rcon-cli", cmd])
+            .with_context(|| format!("rcon `{cmd}` in {}", self.name))?;
+        Ok(strip_colours(&out))
+    }
+
+    /// `save-all flush`: every dirty chunk and level file is written before it returns.
+    pub fn save_all(&self) -> Result<()> {
+        let out = self.rcon("save-all flush")?;
+        if !out.contains("Saved the game") {
+            bail!("save-all flush answered {out:?}");
+        }
+        Ok(())
+    }
+
+    /// `tick freeze`: random ticks, entity AI and block ticks stop, chunk loading continues.
+    /// The freeze is not persisted, so [`ThrowawayPaper::restart`] issues it again.
+    pub fn freeze(&mut self) -> Result<()> {
+        let out = self.rcon("tick freeze")?;
+        if !out.to_ascii_lowercase().contains("frozen") {
+            bail!("tick freeze answered {out:?}");
+        }
+        self.frozen = true;
+        Ok(())
+    }
+
+    /// Stops Paper cleanly (failing with "Paper did not stop cleanly" unless `latest.log`
+    /// reports [`CLEAN_STOP_LINE`]), starts it again, waits for `healthy`, re-reads
+    /// [`ThrowawayPaper::addr`] and re-issues `tick freeze` if the server was frozen.
+    pub fn restart(&mut self) -> Result<()> {
+        self.stop_cleanly()?;
+        self.boot()?;
+        if self.frozen {
+            self.freeze()?;
+        }
+        Ok(())
+    }
+
+    /// `/data/logs/latest.log` from the last `Starting minecraft server` line (earlier runs of
+    /// a restarted container are cut off). Works on a stopped container too. Log scans always
+    /// use this, never `docker logs`, which also holds the image's init output.
+    pub fn log(&self) -> Result<String> {
+        let text = self.raw_log()?;
+        Ok(current_run(&text).to_owned())
+    }
+
+    /// The whole `latest.log`.
+    fn raw_log(&self) -> Result<String> {
+        let dir = tempfile::tempdir()?;
+        let dest = dir.path().join("latest.log");
+        docker_cp_out(&self.id, "/data/logs/latest.log", &dest)?;
+        Ok(String::from_utf8_lossy(&fs::read(&dest)?).into_owned())
+    }
+
+    /// Copies a path out of the container (running or stopped) to `dest`, which must not exist
+    /// yet (`docker cp` semantics: a directory is copied as `dest` itself).
+    pub fn copy_out(&self, container_path: &str, dest: &Path) -> Result<()> {
+        if dest.exists() {
+            bail!(
+                "{} already exists; refusing to merge a copy into it",
+                dest.display()
+            );
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        docker_cp_out(&self.id, container_path, dest)
+    }
+
+    /// The names of the volumes mounted in the container (its anonymous `/data` volume).
+    pub fn volumes(&self) -> Result<Vec<String>> {
+        let out = docker([
+            "inspect",
+            "--format",
+            "{{range .Mounts}}{{.Name}} {{end}}",
+            self.id.as_str(),
+        ])?;
+        Ok(out.split_whitespace().map(str::to_owned).collect())
+    }
+
+    /// Stops Paper cleanly and copies `/data/world` to `dest` (which must not exist), without
+    /// `session.lock`. The container is removed afterwards.
+    pub fn stop_and_copy_world(mut self, dest: &Path) -> Result<()> {
+        self.stop_cleanly()?;
+        self.copy_out("/data/world", dest)?;
+        let lock = dest.join("session.lock");
+        if lock.exists() {
+            fs::remove_file(&lock).with_context(|| format!("removing {}", lock.display()))?;
+        }
+        Ok(())
+    }
+
+    /// `docker stop -t 180`, then requires [`CLEAN_STOP_LINE`] in the current run's log.
+    fn stop_cleanly(&mut self) -> Result<()> {
+        docker([
+            "stop",
+            "-t",
+            &STOP_TIMEOUT_SECS.to_string(),
+            self.id.as_str(),
+        ])?;
+        self.running = false;
+        let log = self.log()?;
+        if !log.contains(CLEAN_STOP_LINE) {
+            bail!(
+                "Paper did not stop cleanly ({} has no {CLEAN_STOP_LINE:?}); last lines:\n{}",
+                self.name,
+                tail(&log, 30)
+            );
+        }
+        Ok(())
+    }
+
+    /// Polls the health status until `healthy`, failing early when the container exits.
+    fn wait_healthy(&self) -> Result<()> {
+        let deadline = Instant::now() + HEALTHY_TIMEOUT;
+        loop {
+            let state = docker([
+                "inspect",
+                "--format",
+                "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
+                self.id.as_str(),
+            ])?;
+            let mut words = state.split_whitespace();
+            let status = words.next().unwrap_or_default();
+            let health = words.next().unwrap_or_default();
+            if health == "healthy" {
+                return Ok(());
+            }
+            if status == "exited" || status == "dead" || health == "unhealthy" {
+                bail!(
+                    "throwaway {} did not become healthy ({status}, {health}); docker logs:\n{}",
+                    self.name,
+                    tail(&docker_logs(&self.id), 40)
+                );
+            }
+            if Instant::now() > deadline {
+                bail!(
+                    "throwaway {} was not healthy after {} s; docker logs:\n{}",
+                    self.name,
+                    HEALTHY_TIMEOUT.as_secs(),
+                    tail(&docker_logs(&self.id), 40)
+                );
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    /// Reads the published game port with `docker port <id> 25565`.
+    fn read_addr(&self) -> Result<SocketAddr> {
+        let out = docker(["port", self.id.as_str(), "25565"])?;
+        parse_port_line(&out)
+            .with_context(|| format!("unexpected `docker port` output {out:?} for {}", self.name))
+    }
+
+    /// Saves `latest.log` and `docker logs` under `target/plank-paper-logs/<name>/`.
+    fn save_logs(&self) {
+        let dir = target_dir().join("plank-paper-logs").join(&self.name);
+        if fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let _ = docker_cp_out(&self.id, "/data/logs/latest.log", &dir.join("latest.log"));
+        if let Ok(mut file) = fs::File::create(dir.join("docker.log")) {
+            let _ = file.write_all(docker_logs(&self.id).as_bytes());
+        }
+    }
+}
+
+impl Drop for ThrowawayPaper {
+    fn drop(&mut self) {
+        self.save_logs();
+        if let Err(e) = docker(["rm", "-f", "-v", self.id.as_str()]) {
+            eprintln!(
+                "warning: could not remove throwaway Paper container {}: {e:#}",
+                self.name
+            );
+        }
+    }
+}
+
+/// The Paper runtime copied out of the reference container: `target/plank-paper-cache/<build>/`
+/// holding the server jar plus `libraries/`, `cache/`, `versions/` and `config/`.
+#[derive(Debug, Clone)]
+pub struct RuntimeCache {
+    /// The cache directory.
+    pub dir: PathBuf,
+    /// The server jar's file name, for example `paper-26.3-251.jar`.
+    pub jar: String,
+}
+
+impl RuntimeCache {
+    /// Returns the cache for the reference container's Paper build, creating it if needed.
+    ///
+    /// The copy is made in `target/plank-paper-cache/.tmp-<pid>-<rand>/` and renamed into
+    /// place, so concurrent test processes never see a partial cache: if the rename fails
+    /// because another process won the race, the temporary copy is deleted and the existing
+    /// cache reused. When the reference container is not running, the newest complete cache is
+    /// reused.
+    pub fn ensure() -> Result<Self> {
+        let root = target_dir().join("plank-paper-cache");
+        fs::create_dir_all(&root)?;
+        let Some(jar) = reference_jar()? else {
+            return Self::newest(&root)?.with_context(|| {
+                format!(
+                    "{REFERENCE_CONTAINER} is not running and there is no Paper runtime cache in \
+                     {}; start it with `docker compose -f docker/paper/compose.yml up -d --wait`",
+                    root.display()
+                )
+            });
+        };
+        let build = jar.trim_end_matches(".jar").to_owned();
+        let dir = root.join(&build);
+        if dir.join(&jar).is_file() {
+            return Ok(Self { dir, jar });
+        }
+        let tmp = root.join(format!(".tmp-{}-{}", std::process::id(), random_suffix()));
+        let result = (|| -> Result<()> {
+            fs::create_dir_all(&tmp)?;
+            docker_cp_out(
+                REFERENCE_CONTAINER,
+                &format!("/data/{jar}"),
+                &tmp.join(&jar),
+            )?;
+            for name in RUNTIME_DIRS {
+                docker_cp_out(
+                    REFERENCE_CONTAINER,
+                    &format!("/data/{name}"),
+                    &tmp.join(name),
+                )?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let _ = fs::remove_dir_all(&tmp);
+            return Err(e.context(format!(
+                "copying the Paper runtime from {REFERENCE_CONTAINER}"
+            )));
+        }
+        if fs::rename(&tmp, &dir).is_err() {
+            let _ = fs::remove_dir_all(&tmp);
+            if !dir.join(&jar).is_file() {
+                bail!(
+                    "could not move the Paper runtime cache into {}",
+                    dir.display()
+                );
+            }
+        }
+        Ok(Self { dir, jar })
+    }
+
+    /// The newest complete cache under `root` (temporary copies are ignored).
+    fn newest(root: &Path) -> Result<Option<Self>> {
+        let mut best: Option<(SystemTime, Self)> = None;
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let jar = format!("{name}.jar");
+            if !entry.path().join(&jar).is_file() {
+                continue;
+            }
+            let modified = entry.metadata()?.modified()?;
+            if best.as_ref().is_none_or(|(t, _)| modified > *t) {
+                best = Some((
+                    modified,
+                    Self {
+                        dir: entry.path(),
+                        jar,
+                    },
+                ));
+            }
+        }
+        Ok(best.map(|(_, cache)| cache))
+    }
+
+    /// A file inside the cache, for example the lz4-java jar under `libraries/`.
+    pub fn file(&self, relative: &str) -> PathBuf {
+        self.dir.join(relative)
+    }
+}
+
+/// The server jar of the running reference container (`paper-<version>-<build>.jar`), or `None`
+/// when that container is not running.
+fn reference_jar() -> Result<Option<String>> {
+    if !container_running(REFERENCE_CONTAINER) {
+        return Ok(None);
+    }
+    let listing = docker(["exec", REFERENCE_CONTAINER, "ls", "/data"])?;
+    let jar = listing
+        .lines()
+        .map(str::trim)
+        .find(|name| {
+            name.starts_with("paper-")
+                && Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("jar"))
+        })
+        .map(str::to_owned);
+    match jar {
+        Some(jar) => Ok(Some(jar)),
+        None => bail!("{REFERENCE_CONTAINER} has no paper-*.jar in /data"),
+    }
+}
+
+/// Whether a container with this name exists and is running.
+pub fn container_running(name: &str) -> bool {
+    docker(["inspect", "--format", "{{.State.Running}}", name]).is_ok_and(|s| s.trim() == "true")
+}
+
+/// Runs `rcon-cli` in a long-lived reference container. Only read-only commands belong here
+/// (`save-all flush`, queries): those containers are never reconfigured by tests.
+pub fn reference_rcon(container: &str, cmd: &str) -> Result<String> {
+    let out = docker(["exec", container, "rcon-cli", cmd])
+        .with_context(|| format!("rcon `{cmd}` in {container}"))?;
+    Ok(strip_colours(&out))
+}
+
+/// Copies a path out of any container (`docker cp <container>:<path> <dest>`).
+pub fn docker_cp_out(container: &str, path: &str, dest: &Path) -> Result<()> {
+    let source = format!("{container}:{path}");
+    let dest = dest.to_string_lossy().into_owned();
+    docker(["cp", source.as_str(), dest.as_str()]).map(drop)
+}
+
+/// Copies a host path into a container (`docker cp <src> <container>:<path>`).
+fn docker_cp_in(source: &Path, container: &str, path: &str) -> Result<()> {
+    let source = source.to_string_lossy().into_owned();
+    let dest = format!("{container}:{path}");
+    docker(["cp", source.as_str(), dest.as_str()]).map(drop)
+}
+
+/// `docker logs` of a container (stdout and stderr), or the error text.
+fn docker_logs(id: &str) -> String {
+    match docker_raw(["logs", id]) {
+        Ok(out) => {
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+            text
+        }
+        Err(e) => format!("(docker logs failed: {e:#})"),
+    }
+}
+
+/// Runs `docker <args>` and returns its standard output, failing with its standard error.
+pub fn docker<I, S>(args: I) -> Result<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let args: Vec<S> = args.into_iter().collect();
+    let shown: Vec<String> = args
+        .iter()
+        .map(|a| a.as_ref().to_string_lossy().into_owned())
+        .collect();
+    let out = docker_raw(&args)?;
+    if !out.status.success() {
+        bail!(
+            "`docker {}` failed with {}: {}",
+            shown.join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn docker_raw<I, S>(args: I) -> Result<Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    Command::new("docker")
+        .args(args)
+        // Git Bash on Windows rewrites arguments that look like POSIX paths (`/data/...`).
+        .env("MSYS_NO_PATHCONV", "1")
+        .output()
+        .context("running docker (is Docker installed and on PATH?)")
+}
+
+/// A container name that no other run (or test process) uses.
+fn unique_name() -> String {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    format!(
+        "plank-throwaway-{}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed),
+        random_suffix()
+    )
+}
+
+/// Eight hex digits that differ between processes and calls (no RNG dependency needed).
+fn random_suffix() -> String {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let mixed = nanos
+        ^ std::process::id().rotate_left(16)
+        ^ COUNTER
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9E37_79B9);
+    format!("{mixed:08x}")
+}
+
+/// Parses `docker port` output (`127.0.0.1:49153`, one line per published address).
+fn parse_port_line(text: &str) -> Option<SocketAddr> {
+    text.lines()
+        .filter_map(|line| line.trim().parse::<SocketAddr>().ok())
+        .find(SocketAddr::is_ipv4)
+}
+
+/// The part of a `latest.log` that belongs to the last server run.
+fn current_run(text: &str) -> &str {
+    match text.rfind(START_LINE) {
+        Some(index) => {
+            let line_start = text[..index].rfind('\n').map_or(0, |i| i + 1);
+            &text[line_start..]
+        }
+        None => text,
+    }
+}
+
+/// Removes ANSI escape sequences and Minecraft `§` formatting codes from RCON output.
+fn strip_colours(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => {
+                if chars.peek() == Some(&'[') {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if c.is_ascii_alphabetic() {
+                            break;
+                        }
+                    }
+                }
+            }
+            '§' => {
+                chars.next();
+            }
+            _ => out.push(c),
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// The last `lines` lines of `text`.
+fn tail(text: &str, lines: usize) -> String {
+    let all: Vec<&str> = text.lines().collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn environment_has_the_specified_settings() {
+        let props = PaperProps::flat(10).with("region-file-compression", "lz4");
+        let env = props.environment("paper-26.3-251.jar");
+        let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        assert_eq!(get("TYPE"), Some("CUSTOM"));
+        assert_eq!(get("CUSTOM_SERVER"), Some("/data/paper-26.3-251.jar"));
+        assert_eq!(get("LEVEL_TYPE"), Some("minecraft:flat"));
+        assert_eq!(get("SEED"), Some("1234567890"));
+        assert_eq!(get("MODE"), Some("survival"));
+        assert_eq!(get("VIEW_DISTANCE"), Some("10"));
+        assert_eq!(get("SIMULATION_DISTANCE"), Some("10"));
+        assert_eq!(get("ALLOW_NETHER"), Some("FALSE"));
+        assert_eq!(get("MEMORY"), Some("1500M"));
+        assert_eq!(get("JVM_DD_OPTS"), Some("paper.disableMigrationDelay=true"));
+        assert_eq!(
+            get("CUSTOM_SERVER_PROPERTIES"),
+            Some("region-file-compression=lz4")
+        );
+        assert_eq!(
+            PaperProps::flat(6).environment("x.jar").len() + 1,
+            env.len(),
+            "CUSTOM_SERVER_PROPERTIES only when extras exist"
+        );
+        assert_eq!(PaperProps::normal(6).level_type, "minecraft:normal");
+    }
+
+    #[test]
+    fn port_lines() {
+        assert_eq!(
+            parse_port_line("127.0.0.1:49153\n"),
+            Some(SocketAddr::from(([127, 0, 0, 1], 49153)))
+        );
+        assert_eq!(
+            parse_port_line("[::1]:5000\n127.0.0.1:6000\n"),
+            Some(SocketAddr::from(([127, 0, 0, 1], 6000)))
+        );
+        assert_eq!(parse_port_line("Error: no public port"), None);
+    }
+
+    #[test]
+    fn current_run_starts_at_the_last_start_line() {
+        let log = "[10:00:00] [Server thread/INFO]: Starting minecraft server version 26.3\n\
+                   a\n[10:00:05] [Server thread/INFO]: All RegionFile I/O tasks to complete\n\
+                   [10:01:00] [Server thread/INFO]: Starting minecraft server version 26.3\nb\n";
+        let run = current_run(log);
+        assert!(run.starts_with("[10:01:00]"));
+        assert!(!run.contains(CLEAN_STOP_LINE));
+        assert_eq!(current_run("no start"), "no start");
+    }
+
+    #[test]
+    fn colours_are_stripped() {
+        assert_eq!(
+            strip_colours("\u{1b}[0;37mGame \u{a7}6frozen\u{1b}[0m\n"),
+            "Game frozen"
+        );
+    }
+
+    #[test]
+    fn names_are_unique() {
+        assert_ne!(unique_name(), unique_name());
+        assert!(unique_name().starts_with("plank-throwaway-"));
+    }
+}

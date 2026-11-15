@@ -20,10 +20,12 @@ serde_json.workspace = true
 flume.workspace = true
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
-sha2 = "0.11"
+sha2.workspace = true
 rustc-hash.workspace = true
 
 [dev-dependencies]
+# In-memory storage doubles (`plank_ports::testing`) for the persistence tests.
+plank-ports = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 
 [lints]

@@ -1,18 +1,37 @@
-//! NBT decoding with depth and allocation limits.
+//! NBT decoding with depth and memory limits.
+//!
+//! The decoder is iterative: open lists and compounds live on an explicit stack, so nesting is
+//! bounded by [`MAX_DEPTH`] and never by the thread's stack (a debug build on the 1 MiB Windows
+//! main thread would otherwise overflow long before the cap). Memory is bounded by
+//! [`HEAP_QUOTA`], charged like vanilla's `NbtAccounter` but with Plank's own sizes, so a small
+//! input can never expand into an allocation that aborts the process.
 
-use crate::{Compound, MAX_DEPTH, NbtError, Tag, TagType, mutf8};
+use std::mem::size_of;
+
+use crate::{Compound, HEAP_QUOTA, MAX_DEPTH, NbtError, Tag, TagType, mutf8};
+
+/// Estimated heap bytes of one list element: the `Tag` in the list's buffer.
+const LIST_ELEMENT_BYTES: usize = size_of::<Tag>();
+
+/// Estimated heap bytes of one compound entry besides its key text: the key `String`, the
+/// `Tag` and the index map's hash and index slots.
+const COMPOUND_ENTRY_BYTES: usize = size_of::<String>() + size_of::<Tag>() + 3 * size_of::<usize>();
+
+/// List elements reserved up front; longer lists grow as their elements arrive, so a forged
+/// length in a truncated input does not allocate before the data is there.
+const PREALLOCATED_ELEMENTS: usize = 4096;
 
 /// Decodes a value in the network form (type byte + payload, no root name).
 ///
 /// Returns the value (`None` for an `End` root, which vanilla uses for "no NBT") and the number
 /// of bytes consumed, so callers can decode NBT embedded in a larger buffer.
 pub fn from_network_bytes(bytes: &[u8]) -> Result<(Option<Tag>, usize), NbtError> {
-    let mut reader = Reader { bytes, pos: 0 };
+    let mut reader = Reader::new(bytes, HEAP_QUOTA);
     let tag_type = reader.tag_type()?;
     if tag_type == TagType::End {
         return Ok((None, reader.pos));
     }
-    let tag = reader.payload(tag_type, 0)?;
+    let tag = reader.value(tag_type)?;
     Ok((Some(tag), reader.pos))
 }
 
@@ -20,26 +39,84 @@ pub fn from_network_bytes(bytes: &[u8]) -> Result<(Option<Tag>, usize), NbtError
 ///
 /// Returns the root name and the root compound. Fails on trailing bytes.
 pub fn from_file_bytes(bytes: &[u8]) -> Result<(String, Compound), NbtError> {
-    let mut reader = Reader { bytes, pos: 0 };
-    let tag_type = reader.tag_type()?;
-    if tag_type != TagType::Compound {
-        return Err(NbtError::RootNotCompound(tag_type));
-    }
-    let name = reader.string()?;
-    let root = reader.compound(0)?;
-    let trailing = bytes.len() - reader.pos;
+    let (name, root, used) = from_file_prefix(bytes)?;
+    let trailing = bytes.len() - used;
     if trailing != 0 {
         return Err(NbtError::TrailingBytes(trailing));
     }
     Ok((name, root))
 }
 
+/// Decodes the file-form document at the start of `bytes` and ignores whatever follows it.
+///
+/// Returns the root name, the root compound and the number of bytes the document used.
+///
+/// This is how vanilla reads saved files: `NbtIo.read` consumes exactly one root tag from the
+/// (decompressed) stream and never looks further, so bytes after the root, or a damaged
+/// compression trailer after them, do not make a chunk or `level.dat` unreadable. Storage code
+/// parses the bytes a decompressor produced before failing with this function.
+pub fn from_file_prefix(bytes: &[u8]) -> Result<(String, Compound, usize), NbtError> {
+    file_prefix_with_quota(bytes, HEAP_QUOTA)
+}
+
+/// [`from_file_prefix`] with an explicit heap quota (tests use small ones).
+fn file_prefix_with_quota(
+    bytes: &[u8],
+    quota: usize,
+) -> Result<(String, Compound, usize), NbtError> {
+    let mut reader = Reader::new(bytes, quota);
+    let tag_type = reader.tag_type()?;
+    if tag_type != TagType::Compound {
+        return Err(NbtError::RootNotCompound(tag_type));
+    }
+    let name = reader.string()?;
+    match reader.value(TagType::Compound)? {
+        Tag::Compound(root) => Ok((name, root, reader.pos)),
+        // `value` returns a value of the type it was asked for.
+        other => Err(NbtError::RootNotCompound(other.tag_type())),
+    }
+}
+
+/// A list or compound whose payload is still being read.
+enum Open {
+    /// A compound; `key` names the entry whose value is being read.
+    Compound { compound: Compound, key: String },
+    /// A list still waiting for `remaining` elements of `element_type`.
+    List {
+        items: Vec<Tag>,
+        element_type: TagType,
+        remaining: usize,
+    },
+}
+
+impl Open {
+    fn finish(self) -> Tag {
+        match self {
+            Self::Compound { compound, .. } => Tag::Compound(compound),
+            Self::List { items, .. } => Tag::List(items),
+        }
+    }
+}
+
 struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
+    /// The heap quota this decode started with (reported on failure).
+    quota: usize,
+    /// Estimated heap bytes still available.
+    budget: usize,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8], quota: usize) -> Self {
+        Self {
+            bytes,
+            pos: 0,
+            quota,
+            budget: quota,
+        }
+    }
+
     fn take<const N: usize>(&mut self) -> Result<[u8; N], NbtError> {
         let slice = self
             .bytes
@@ -64,6 +141,16 @@ impl Reader<'_> {
         self.bytes.len() - self.pos
     }
 
+    /// Charges `count` items of `bytes_each` estimated heap bytes against the quota.
+    fn charge(&mut self, bytes_each: usize, count: usize) -> Result<(), NbtError> {
+        let quota = self.quota;
+        self.budget = bytes_each
+            .checked_mul(count)
+            .and_then(|bytes| self.budget.checked_sub(bytes))
+            .ok_or(NbtError::TooLarge(quota))?;
+        Ok(())
+    }
+
     fn tag_type(&mut self) -> Result<TagType, NbtError> {
         let [id] = self.take::<1>()?;
         TagType::from_id(id).ok_or(NbtError::InvalidTagType(id))
@@ -72,13 +159,15 @@ impl Reader<'_> {
     fn string(&mut self) -> Result<String, NbtError> {
         let len = usize::from(u16::from_be_bytes(self.take::<2>()?));
         let raw = self.take_slice(len)?;
-        mutf8::decode(raw)
+        let text = mutf8::decode(raw)
             .map(std::borrow::Cow::into_owned)
-            .ok_or(NbtError::InvalidString)
+            .ok_or(NbtError::InvalidString)?;
+        self.charge(1, text.len())?;
+        Ok(text)
     }
 
     /// Reads an `i32` length and checks that `len * min_element_size` bytes remain, so a forged
-    /// length cannot make us allocate more than the input could possibly contain.
+    /// length cannot claim more elements than the input could possibly contain.
     fn length(&mut self, min_element_size: usize) -> Result<usize, NbtError> {
         let len = i32::from_be_bytes(self.take::<4>()?);
         let len_usize = usize::try_from(len).map_err(|_| NbtError::InvalidLength(len.into()))?;
@@ -88,27 +177,99 @@ impl Reader<'_> {
         Ok(len_usize)
     }
 
-    fn compound(&mut self, depth: usize) -> Result<Compound, NbtError> {
+    /// Checks the nesting limit for a list or compound with `depth` containers above it.
+    fn enter(depth: usize) -> Result<(), NbtError> {
         if depth >= MAX_DEPTH {
             return Err(NbtError::DepthLimit);
         }
-        let mut compound = Compound::new();
+        Ok(())
+    }
+
+    /// Reads one payload of `tag_type` (anything but `End`), including everything nested in
+    /// it, without recursion.
+    fn value(&mut self, tag_type: TagType) -> Result<Tag, NbtError> {
+        let mut open: Vec<Open> = Vec::new();
+        let mut next = tag_type;
         loop {
-            let tag_type = self.tag_type()?;
-            if tag_type == TagType::End {
-                return Ok(compound);
+            // Start a value of type `next`; the open containers are the ones above it.
+            let mut done = match next {
+                TagType::Compound => {
+                    Self::enter(open.len())?;
+                    open.push(Open::Compound {
+                        compound: Compound::new(),
+                        key: String::new(),
+                    });
+                    None
+                }
+                TagType::List => {
+                    Self::enter(open.len())?;
+                    let element_type = self.tag_type()?;
+                    let len = self.length(min_payload_size(element_type))?;
+                    if element_type == TagType::End && len > 0 {
+                        return Err(NbtError::InvalidTagType(0));
+                    }
+                    self.charge(LIST_ELEMENT_BYTES, len)?;
+                    if len == 0 {
+                        Some(Tag::List(Vec::new()))
+                    } else {
+                        open.push(Open::List {
+                            items: Vec::with_capacity(len.min(PREALLOCATED_ELEMENTS)),
+                            element_type,
+                            remaining: len,
+                        });
+                        None
+                    }
+                }
+                scalar => Some(self.scalar(scalar)?),
+            };
+            // Hand finished values to their parents until one of them needs another value.
+            loop {
+                let wanted = match open.last_mut() {
+                    // Only the outermost value finishes with nothing open.
+                    None => return done.ok_or(NbtError::UnexpectedEof),
+                    Some(Open::List {
+                        items,
+                        element_type,
+                        remaining,
+                    }) => {
+                        if let Some(item) = done.take() {
+                            items.push(unwrap_list_element(item));
+                            *remaining -= 1;
+                        }
+                        (*remaining > 0).then_some(*element_type)
+                    }
+                    Some(Open::Compound { compound, key }) => {
+                        if let Some(value) = done.take() {
+                            compound.insert(std::mem::take(key), value);
+                        }
+                        let entry_type = self.tag_type()?;
+                        if entry_type == TagType::End {
+                            None
+                        } else {
+                            *key = self.string()?;
+                            self.charge(COMPOUND_ENTRY_BYTES, 1)?;
+                            Some(entry_type)
+                        }
+                    }
+                };
+                if let Some(tag_type) = wanted {
+                    next = tag_type;
+                    break;
+                }
+                done = open.pop().map(Open::finish);
             }
-            let key = self.string()?;
-            let value = self.payload(tag_type, depth + 1)?;
-            compound.insert(key, value);
         }
     }
 
+    /// Reads a payload that contains no other tags.
     #[allow(clippy::cast_possible_wrap)] // u8 -> i8 is a bit reinterpretation
-    fn payload(&mut self, tag_type: TagType, depth: usize) -> Result<Tag, NbtError> {
+    fn scalar(&mut self, tag_type: TagType) -> Result<Tag, NbtError> {
         Ok(match tag_type {
-            // `End` only appears as a list element type or compound terminator.
-            TagType::End => return Err(NbtError::InvalidTagType(0)),
+            // `End` only appears as a list element type or compound terminator; lists and
+            // compounds are read by `value`.
+            TagType::End | TagType::List | TagType::Compound => {
+                return Err(NbtError::InvalidTagType(tag_type.id()));
+            }
             TagType::Byte => Tag::Byte(self.take::<1>()?[0] as i8),
             TagType::Short => Tag::Short(i16::from_be_bytes(self.take()?)),
             TagType::Int => Tag::Int(i32::from_be_bytes(self.take()?)),
@@ -117,34 +278,13 @@ impl Reader<'_> {
             TagType::Double => Tag::Double(f64::from_be_bytes(self.take()?)),
             TagType::ByteArray => {
                 let len = self.length(1)?;
+                self.charge(1, len)?;
                 Tag::ByteArray(self.take_slice(len)?.iter().map(|&b| b as i8).collect())
             }
             TagType::String => Tag::String(self.string()?),
-            TagType::List => {
-                if depth >= MAX_DEPTH {
-                    return Err(NbtError::DepthLimit);
-                }
-                let element_type = self.tag_type()?;
-                let len = self.length(min_payload_size(element_type))?;
-                if element_type == TagType::End && len > 0 {
-                    return Err(NbtError::InvalidTagType(0));
-                }
-                let mut items = Vec::with_capacity(len);
-                for _ in 0..len {
-                    let item = self.payload(element_type, depth + 1)?;
-                    // Unwrap `{"": value}` elements of heterogeneous lists (`ListTag.tryUnwrap`).
-                    items.push(match item {
-                        Tag::Compound(mut c) if crate::encode::is_wrapper(&c) => {
-                            c.remove("").unwrap_or(Tag::Compound(c))
-                        }
-                        other => other,
-                    });
-                }
-                Tag::List(items)
-            }
-            TagType::Compound => Tag::Compound(self.compound(depth)?),
             TagType::IntArray => {
                 let len = self.length(4)?;
+                self.charge(4, len)?;
                 let mut values = Vec::with_capacity(len);
                 for _ in 0..len {
                     values.push(i32::from_be_bytes(self.take()?));
@@ -153,6 +293,7 @@ impl Reader<'_> {
             }
             TagType::LongArray => {
                 let len = self.length(8)?;
+                self.charge(8, len)?;
                 let mut values = Vec::with_capacity(len);
                 for _ in 0..len {
                     values.push(i64::from_be_bytes(self.take()?));
@@ -160,6 +301,16 @@ impl Reader<'_> {
                 Tag::LongArray(values)
             }
         })
+    }
+}
+
+/// Unwraps a `{"": value}` element of a heterogeneous list (`ListTag.tryUnwrap`).
+fn unwrap_list_element(item: Tag) -> Tag {
+    match item {
+        Tag::Compound(mut c) if crate::encode::is_wrapper(&c) => {
+            c.remove("").unwrap_or(Tag::Compound(c))
+        }
+        other => other,
     }
 }
 
@@ -270,11 +421,182 @@ mod tests {
         assert_eq!(decoded, Some(list));
     }
 
+    #[test]
+    fn file_prefix_ignores_trailing_bytes() {
+        let mut bytes = to_file_bytes("", &sample()).unwrap();
+        let document = bytes.len();
+        bytes.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        let (name, root, used) = from_file_prefix(&bytes).unwrap();
+        assert_eq!(name, "");
+        assert_eq!(root, sample());
+        assert_eq!(used, document);
+        // The whole-file decoder still rejects them.
+        assert_eq!(from_file_bytes(&bytes), Err(NbtError::TrailingBytes(4)));
+    }
+
+    #[test]
+    fn file_prefix_needs_a_complete_compound_root() {
+        let bytes = to_file_bytes("root", &sample()).unwrap();
+        assert_eq!(
+            from_file_prefix(&bytes[..bytes.len() - 1]),
+            Err(NbtError::UnexpectedEof)
+        );
+        assert_eq!(
+            from_file_prefix(&[0]),
+            Err(NbtError::RootNotCompound(TagType::End))
+        );
+        assert_eq!(
+            from_file_prefix(&[8, 0, 0, 0, 1, b'x']),
+            Err(NbtError::RootNotCompound(TagType::String))
+        );
+        assert_eq!(from_file_prefix(&[]), Err(NbtError::UnexpectedEof));
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Kind {
+        Compound,
+        List,
+    }
+
+    /// The file form of a chain of nested containers, outermost first (`kinds[0]` is the root
+    /// compound): every compound holds its child under `a`, every list holds one element.
+    fn chain(kinds: &[Kind]) -> Vec<u8> {
+        let id = |kind| match kind {
+            Kind::Compound => 10,
+            Kind::List => 9,
+        };
+        let mut bytes = vec![10, 0, 0];
+        for (i, &kind) in kinds.iter().enumerate() {
+            match (kind, kinds.get(i + 1).copied()) {
+                (Kind::Compound, Some(child)) => bytes.extend_from_slice(&[id(child), 0, 1, b'a']),
+                (Kind::Compound, None) => {}
+                (Kind::List, Some(child)) => bytes.extend_from_slice(&[id(child), 0, 0, 0, 1]),
+                (Kind::List, None) => bytes.extend_from_slice(&[0, 0, 0, 0, 0]),
+            }
+        }
+        for &kind in kinds.iter().rev() {
+            if kind == Kind::Compound {
+                bytes.push(0);
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn deepest_documents_round_trip_on_a_one_mib_stack() {
+        // The Windows main thread has a 1 MiB stack, where `open_world` reads `level.dat`;
+        // debug builds use large frames. 512 nested containers are the most vanilla accepts.
+        let shapes: [Vec<Kind>; 3] = [
+            vec![Kind::Compound; MAX_DEPTH],
+            std::iter::once(Kind::Compound)
+                .chain(std::iter::repeat_n(Kind::List, MAX_DEPTH - 1))
+                .collect(),
+            (0..MAX_DEPTH)
+                .map(|i| {
+                    if i % 2 == 0 {
+                        Kind::Compound
+                    } else {
+                        Kind::List
+                    }
+                })
+                .collect(),
+        ];
+        let worker = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(move || {
+                for kinds in shapes {
+                    let bytes = chain(&kinds);
+                    let (_, root, used) = from_file_prefix(&bytes).unwrap();
+                    assert_eq!(used, bytes.len());
+                    // Encoding is iterative too. Dropping recurses, but 512 levels use well
+                    // under half of this stack. (A derived deep `clone` does not fit: code
+                    // on the main thread must not clone untrusted documents.)
+                    assert_eq!(to_file_bytes("", &root).unwrap(), bytes);
+                    drop(root);
+                    let mut deeper = kinds;
+                    deeper.push(Kind::Compound);
+                    assert_eq!(from_file_prefix(&chain(&deeper)), Err(NbtError::DepthLimit));
+                }
+            })
+            .unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_list_of_bytes_cannot_expand_past_the_quota() {
+        // `{l: [B; 20_000_000]}` as a list of Byte tags: 20 MB of input would need about
+        // 1.4 GB of `Tag`s. It is refused before anything is allocated.
+        let len: i32 = 20_000_000;
+        let mut bytes = vec![10, 0, 0, 9, 0, 1, b'l', 1];
+        bytes.extend_from_slice(&len.to_be_bytes());
+        bytes.resize(bytes.len() + 20_000_000, 0);
+        bytes.push(0);
+        assert_eq!(
+            from_file_prefix(&bytes),
+            Err(NbtError::TooLarge(HEAP_QUOTA))
+        );
+        // The same data as a byte array costs one byte per element and decodes.
+        bytes[3] = 7;
+        bytes.remove(7);
+        let (_, root, _) = from_file_prefix(&bytes).unwrap();
+        assert_eq!(root.byte_array("l").map(<[i8]>::len), Some(20_000_000));
+    }
+
+    #[test]
+    fn every_allocation_is_charged_to_the_quota() {
+        let tag = size_of::<Tag>();
+        // A list of 10 empty compounds: 10 elements.
+        let mut list = vec![10, 0, 0, 9, 0, 1, b'l', 10, 0, 0, 0, 10];
+        list.extend_from_slice(&[0; 10]);
+        list.push(0);
+        let list_cost = COMPOUND_ENTRY_BYTES + 1 + 10 * tag;
+        assert!(file_prefix_with_quota(&list, list_cost).is_ok());
+        assert_eq!(
+            file_prefix_with_quota(&list, list_cost - 1),
+            Err(NbtError::TooLarge(list_cost - 1))
+        );
+
+        // Strings, keys and arrays are charged by length.
+        let root = Compound::new()
+            .with("text", "x".repeat(100))
+            .with("ints", vec![0i32; 50])
+            .with("longs", vec![0i64; 20])
+            .with("bytes", Tag::ByteArray(vec![0; 30]));
+        let bytes = to_file_bytes("", &root).unwrap();
+        let cost = 4 * COMPOUND_ENTRY_BYTES + (4 + 4 + 5 + 5) + 100 + 200 + 160 + 30;
+        assert_eq!(file_prefix_with_quota(&bytes, cost).unwrap().1, root);
+        assert_eq!(
+            file_prefix_with_quota(&bytes, cost - 1),
+            Err(NbtError::TooLarge(cost - 1))
+        );
+    }
+
+    #[test]
+    fn long_lists_grow_past_the_preallocation() {
+        let count = i32::try_from(2 * PREALLOCATED_ELEMENTS + 3).unwrap();
+        let root = Compound::new().with("l", Tag::List((0..count).map(Tag::Int).collect()));
+        let bytes = to_file_bytes("", &root).unwrap();
+        assert_eq!(from_file_bytes(&bytes).unwrap().1, root);
+
+        // A million compound elements fit the input's size, but the first one is garbage:
+        // decoding fails after reserving only `PREALLOCATED_ELEMENTS`.
+        let mut garbage = vec![10, 0, 0, 9, 0, 1, b'l', 10];
+        garbage.extend_from_slice(&1_000_000i32.to_be_bytes());
+        garbage.resize(garbage.len() + 1_000_000, 0xFF);
+        assert_eq!(
+            from_file_prefix(&garbage),
+            Err(NbtError::InvalidTagType(0xFF))
+        );
+    }
+
     proptest! {
         #[test]
         fn never_panics_on_garbage(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
             let _ = from_network_bytes(&bytes);
             let _ = from_file_bytes(&bytes);
+            if let Ok((_, _, used)) = from_file_prefix(&bytes) {
+                prop_assert!(used <= bytes.len());
+            }
         }
     }
 }

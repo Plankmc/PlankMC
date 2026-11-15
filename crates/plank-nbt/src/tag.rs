@@ -113,6 +113,122 @@ impl Tag {
             _ => None,
         }
     }
+
+    /// Whether this is one of the six numeric types (Java's `NumericTag`).
+    pub const fn is_numeric(&self) -> bool {
+        matches!(
+            self,
+            Self::Byte(_)
+                | Self::Short(_)
+                | Self::Int(_)
+                | Self::Long(_)
+                | Self::Float(_)
+                | Self::Double(_)
+        )
+    }
+
+    // The lenient conversions below port Java's `NumericTag.xxxValue()` exactly, because saved
+    // data written by vanilla, Paper or hand-edited tools may store a field with any numeric
+    // type and vanilla reads it anyway:
+    //
+    // * integer narrowing keeps the low bits (`(byte) (v & 0xFF)`), which is Rust's `as`;
+    // * `Float`/`Double` to `int`, `short` and `byte` go through `Mth.floor`, i.e. `(int)
+    //   Math.floor(v)`: floor first, then a saturating cast that maps NaN to 0 (Rust's `as`
+    //   from a float saturates the same way), then integer narrowing;
+    // * `Float` to `long` truncates toward zero (`(long) v`) while `Double` to `long` floors
+    //   (`(long) Math.floor(v)`), an asymmetry vanilla really has (`FloatTag.longValue`,
+    //   `DoubleTag.longValue`);
+    // * conversions to `float`/`double` round to nearest, like Java's casts.
+    //
+    // Every conversion returns `None` for a non-numeric tag.
+
+    /// Java's `NumericTag.byteValue()`; `None` if the tag is not numeric.
+    #[allow(clippy::cast_possible_truncation)] // Java narrowing keeps the low bits
+    pub fn to_byte(&self) -> Option<i8> {
+        Some(match *self {
+            Self::Byte(v) => v,
+            Self::Short(v) => v as i8,
+            Self::Int(v) => v as i8,
+            Self::Long(v) => v as i8,
+            Self::Float(_) | Self::Double(_) => self.to_int()? as i8,
+            _ => return None,
+        })
+    }
+
+    /// Java's `NumericTag.shortValue()`; `None` if the tag is not numeric.
+    #[allow(clippy::cast_possible_truncation)] // Java narrowing keeps the low bits
+    pub fn to_short(&self) -> Option<i16> {
+        Some(match *self {
+            Self::Byte(v) => i16::from(v),
+            Self::Short(v) => v,
+            Self::Int(v) => v as i16,
+            Self::Long(v) => v as i16,
+            Self::Float(_) | Self::Double(_) => self.to_int()? as i16,
+            _ => return None,
+        })
+    }
+
+    /// Java's `NumericTag.intValue()`; `None` if the tag is not numeric.
+    #[allow(clippy::cast_possible_truncation)] // Java narrowing / saturating float casts
+    pub fn to_int(&self) -> Option<i32> {
+        Some(match *self {
+            Self::Byte(v) => i32::from(v),
+            Self::Short(v) => i32::from(v),
+            Self::Int(v) => v,
+            Self::Long(v) => v as i32,
+            Self::Float(v) => v.floor() as i32,
+            Self::Double(v) => v.floor() as i32,
+            _ => return None,
+        })
+    }
+
+    /// Java's `NumericTag.longValue()`; `None` if the tag is not numeric.
+    #[allow(clippy::cast_possible_truncation)] // saturating float casts, as in Java
+    pub fn to_long(&self) -> Option<i64> {
+        Some(match *self {
+            Self::Byte(v) => i64::from(v),
+            Self::Short(v) => i64::from(v),
+            Self::Int(v) => i64::from(v),
+            Self::Long(v) => v,
+            // `(long) value`: truncation toward zero, not floor.
+            Self::Float(v) => v as i64,
+            Self::Double(v) => v.floor() as i64,
+            _ => return None,
+        })
+    }
+
+    /// Java's `NumericTag.floatValue()`; `None` if the tag is not numeric.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)] // Java's casts
+    pub fn to_float(&self) -> Option<f32> {
+        Some(match *self {
+            Self::Byte(v) => f32::from(v),
+            Self::Short(v) => f32::from(v),
+            Self::Int(v) => v as f32,
+            Self::Long(v) => v as f32,
+            Self::Float(v) => v,
+            Self::Double(v) => v as f32,
+            _ => return None,
+        })
+    }
+
+    /// Java's `NumericTag.doubleValue()`; `None` if the tag is not numeric.
+    #[allow(clippy::cast_precision_loss)] // Java's `(double) long`
+    pub fn to_double(&self) -> Option<f64> {
+        Some(match *self {
+            Self::Byte(v) => f64::from(v),
+            Self::Short(v) => f64::from(v),
+            Self::Int(v) => f64::from(v),
+            Self::Long(v) => v as f64,
+            Self::Float(v) => f64::from(v),
+            Self::Double(v) => v,
+            _ => return None,
+        })
+    }
+
+    /// Java's `NumericTag.asBoolean()`: `byteValue() != 0`, so an `Int` of 256 is `false`.
+    pub fn to_bool(&self) -> Option<bool> {
+        self.to_byte().map(|v| v != 0)
+    }
 }
 
 impl From<bool> for Tag {

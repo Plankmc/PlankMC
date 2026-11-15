@@ -1,0 +1,152 @@
+# Golden fixtures for Minecraft 26.3
+
+Real data written by **Paper 26.3-251-da964e3** (protocol 777, DataVersion 5023), cut down to
+what the M3 (Anvil worlds) tests need. The whole folder stays under 450 KiB
+(`cargo xtask fixtures verify` enforces it).
+
+Rules:
+
+- **Never open a fixture in place.** Tests copy what they read through the code under test
+  (`plank_testkit::fixtures::copy_to_temp`), so a bug that pads a region, rotates `level.dat` or
+  renames a player file can never change a committed fixture.
+- **Never edit a fixture by hand.** Fixtures are regenerated with the pipeline below and checked
+  against `MANIFEST.json` (size, SHA-256, kind, source) by the CI policy job.
+- **Comparisons follow the comparison policy** (`docs/testing.md`): compounds are maps, lists are
+  ordered, Paper's on-disk key order is hash order and is never compared.
+
+## Pipeline
+
+Making fixtures is a one-off; checking them runs in CI.
+
+1. **Stage** raw inputs in `target/fixture-staging/` (needs Docker):
+   `cargo nextest run -p plank-testkit --features docker --test fixture_pull --run-ignored only`
+   (set `PLANK_REFERENCE_DIR` when the gitignored `reference/` folder is not in the workspace).
+2. **Select** chunks by hand in `SELECTION.json`: exact coordinates and a reason per entry.
+3. **Cut** with `cargo xtask fixtures extract` (records, copies, derived files) and
+   `cargo xtask fixtures repack` (small regions); both rewrite `MANIFEST.json`.
+4. **Check** with `cargo xtask fixtures verify`: every manifest entry matches, no file is
+   unlisted, every fixture is described here, the folder fits the budget.
+
+xtask and `plank_testkit::world_scan` parse regions and records with readers of their own, so the
+fixtures never depend on the code they test.
+
+## Provenance
+
+| Staging folder | Made from (Paper 26.3-251-da964e3, `itzg/minecraft-server:java25`) |
+|---|---|
+| `reference/` | `plank-paper-reference:/data/world` after RCON `save-all flush`, copied with `docker cp` (the long-lived container is only read). Classic superflat, seed 1234567890, structures off, view distance 10; joined by the M2 differential tests (`DiffJoin`, `DiffConfig`, `DiffFull`) and five bots that died (`Bot00`..`Bot04`) |
+| `S/` | snapshot S: `plank-paper-terrain:/data/world` (normal terrain, seed 1234567890, structures on, view distance 6) flushed and copied, then settled in a throwaway (`world_scan::settle`: `random_tick_speed 0`, `mob_griefing false`, `tick freeze`, `forceload add -128 -128 127 127` until every chunk of [-10, 9]² is FULL and two scans 10 s apart are identical, `forceload remove all`, clean stop) |
+| `compression/<name>/` | four throwaway flat servers with `region-file-compression=gzip\|deflate\|none\|lz4`, `forceload add 0 0 0 0`, `save-all flush`, clean stop |
+| `lz4/` | `xtask/fixtures/Lz4Gen.java gen` run in a throwaway `eclipse-temurin:25-jdk` with `lz4-java-1.10.1.jar` from the Paper runtime cache (`libraries/at/yawk/lz4/lz4-java/1.10.1/`) |
+| `lz4-research/` | `reference/m3-research/anvil-region/lz4test/out.lz4b`, made by the research Lz4Gen; the regenerated `lz4/lz4java_200000.lz4b` is byte-identical |
+| `probe/` | `reference/m3-research/be-update-tags/out`: a throwaway superflat Paper server where 15 block entities were placed in chunk (0,0) with RCON, a client joined and captured the chunk packets, the same 15 were placed at x+16 while connected, then two sherd pots; `save-all flush` |
+
+A throwaway's clean stop is detected by Paper's `All RegionFile I/O tasks to complete` line:
+26.3 no longer logs vanilla's `ThreadedAnvilChunkStorage: All dimensions are saved`.
+
+## Fixtures
+
+### Chunk records (`chunks/`)
+
+Each file is one region record exactly as stored: `[length u32 BE][compression id][payload]`.
+The name is `<world>.<status>.<x>.<z>`.
+
+| Fixture | Cut from (staging) | Why |
+|---|---|---|
+| `chunks/flat.full.0.0` | `reference/…/overworld/region/r.0.0.mca` (0, 0) | Paper's classic flat FULL chunk at the origin: trusted Starlight light (sky states 2 at Y -4/-3, state 1 at Y -5), four 37-long FINAL heightmaps, empty ticks and structures; GP1 compares it with `FlatGenerator::classic()` |
+| `chunks/flat.full.0.-2` | `reference/…/overworld/region/r.0.-1.mca` (0, -2) | two player edits (grass_block became dirt at (9,-61,4) and (14,-61,9)): FULL chunks are loaded from disk, never regenerated |
+| `chunks/flat.initialize_light.13.0` | `reference/…/overworld/region/r.0.0.mca` (13, 0) | proto at status `initialize_light`: all six heightmaps (FINAL and `_WG`), an empty `entities` list, no light keys and no `isLightOn` |
+| `chunks/flat.biomes.15.0` | `reference/…/overworld/region/r.0.0.mca` (15, 0) | proto at status `biomes`: only the `_WG` heightmaps, all-air sections |
+| `chunks/flat.structure_starts.16.0` | `reference/…/overworld/region/r.0.0.mca` (16, 0) | proto at the lowest stored status, `structure_starts`, empty starts and References |
+| `chunks/nether.full.0.0` | `reference/…/the_nether/region/r.0.0.mca` (0, 0) | the only FULL nether chunk: every palette entry is a bare String (default states only), 10 lava fluid ticks with `t`, block light at light indices 1..8, no sky light (GP6) |
+| `chunks/nether.proto.1.0` | `reference/…/the_nether/region/r.0.0.mca` (1, 0) | nether proto at status `initialize_light`: mixed palettes (`{id, properties}` compounds next to wrapped Strings), 13 lava fluid ticks, an `entities` list, `_WG` heightmaps |
+| `chunks/end.full.0.0` | `reference/…/the_end/region/r.0.0.mca` (0, 0) | the only FULL end chunk: sky light Init at Y 3/4 and Uninit below, no block light (GP6) |
+| `chunks/terrain.full.2.1` | `S/…/overworld/region/r.0.0.mca` (2, 1) | largest block palette of S (47 entries in one section, 6 bits on disk), mixed palettes with 48 `{id, properties}` entries, water and leaves |
+| `chunks/terrain.full.-9.4` | `S/…/overworld/region/r.-1.0.mca` (-9, 4) | river and sparse jungle: water and leaves, so `WORLD_SURFACE`, `MOTION_BLOCKING` and `MOTION_BLOCKING_NO_LEAVES` all differ |
+| `chunks/terrain.full.0.-8` | `S/…/overworld/region/r.0.-1.mca` (0, -8) | most biomes in one chunk (beach, jungle, lukewarm_ocean, lush_caves) and a dungeon: 3 block entities (chests and a mob_spawner) |
+| `chunks/terrain.full.9.-10` | `S/…/overworld/region/r.0.-1.mca` (9, -10) | a structure start and References (`ocean_ruin_warm`) and a `brushable_block` block entity |
+| `chunks/terrain.proto_structures.10.-12` | `S/…/overworld/region/r.0.-1.mca` (10, -12) | proto (status `terrain`) from the ring outside the forceload square with a non-empty structure start and References (`shipwreck`): GP8 proto replacement keeps them |
+| `chunks/probe_be.full.0.0` | `probe/world/r.0.0.mca` (0, 0) | 16 block entities placed with RCON (signs, banners, beacons, pots, spawner, campfires, chest, hanging sign, and the sherd pot at (13,-60,10)) |
+| `chunks/probe_be.full.1.0` | `probe/world/r.0.0.mca` (1, 0) | the same 15 block entities placed while a client was connected, plus the sherd pot at (29,-60,10) |
+| `chunks/compression/gzip.full.0.0` | `compression/gzip/…/region/r.0.0.mca` (0, 0) | FULL flat chunk with `region-file-compression=gzip` (id 1) |
+| `chunks/compression/zlib.full.0.0` | `compression/zlib/…/region/r.0.0.mca` (0, 0) | FULL flat chunk with `region-file-compression=deflate` (id 2) |
+| `chunks/compression/none.full.0.0` | `compression/none/…/region/r.0.0.mca` (0, 0) | FULL flat chunk with `region-file-compression=none` (id 3) |
+| `chunks/compression/lz4.full.0.0` | `compression/lz4/…/region/r.0.0.mca` (0, 0) | FULL flat chunk with `region-file-compression=lz4` (id 4, LZ4Block) |
+
+Palettes: 26.3 writes a default block state as a bare String and any other state as
+`{id, properties}`; a palette that mixes both is a heterogeneous list, stored as a list of
+compounds where each String is wrapped as `{"": "<id>"}`.
+
+### Region files (`region/`)
+
+| Fixture | Copied from | Why |
+|---|---|---|
+| `region/entities.r.0.0.mca` | `reference/…/overworld/entities/r.0.0.mca` | a real region exactly as Paper left it while running: unpadded (41752 bytes), stale tails after records, a cleared slot (1,1) whose timestamp is kept; it must stay byte-identical after open, read and close |
+
+### LZ4Block streams (`lz4/`)
+
+| Fixture | Source | Why |
+|---|---|---|
+| `lz4/lz4java_200000.lz4b` | `lz4-research/out.lz4b` | lz4-java stream of `pattern(200000)`: four LZ4 blocks (token `0x26`) and the end mark |
+| `lz4/lz4java_raw.lz4b` | `lz4/lz4java_raw.lz4b` | lz4-java stream of `xorshift32(65536, 0x12345678)` followed by `pattern(4464)`: a RAW block (token `0x16`), an LZ4 block and the end mark |
+
+Tests regenerate the inputs (they are not fixtures):
+
+- `pattern(n)[i] = (byte) ((i * 7) % 13 + (i / 1000))`
+- `xorshift32(n, seed)`: a 32-bit `x = seed`; for each byte `x ^= x << 13; x ^= x >>> 17;
+  x ^= x << 5;` then emit the low byte of `x`.
+
+Streams use lz4-java's defaults: 64 KiB blocks, `XXHash32` checksums with seed `0x9747B28C`
+(masked with `0x0FFFFFFF`).
+
+### Block-entity probe (`block_entities/`)
+
+| Fixture | Source | Why |
+|---|---|---|
+| `block_entities/probe_be.update_tags.json` | `probe/capture2.json`, trimmed to `x, y, z, packed_xz, type, type_id, raw_hex` | Paper's wire update tags (GP3): 31 block entities from the chunk packets of chunks (0,0) and (1,0); `be_data` holds the block_entity_data packet of the pot at (29,-60,10), placed after the last join. `raw_hex` is the network NBT (nameless root; `00` is an empty optional) |
+| `block_entities/probe_be.saved.nbt` | the `block_entities` lists of `probe/world/r.0.0.mca` chunks (0,0) and (1,0), verbatim | the 32 saved block-entity compounds as uncompressed NBT `{DataVersion, chunks:[{xPos, zPos, block_entities}]}` |
+| `block_entities/probe_be.rcon.txt` | `probe/setA.txt` + `probe/setB.txt` + `probe/setC.txt` | the RCON commands that built the probe; the pot at (13,-60,10) came from the setC command at x = 13 (`probe-server.log` 22:03:01) |
+
+### Worlds (`worlds/`)
+
+`worlds/flat/` is a small copy of the reference world (open it through a copy):
+
+| Fixture | Source | Why |
+|---|---|---|
+| `worlds/flat/level.dat` | `reference/level.dat` | DataVersion 5023, `version` 19133, Paper brand |
+| `worlds/flat/level.dat_old` | `reference/level.dat_old` | the previous `level.dat`, for the `_old` fallback and rotation |
+| `worlds/flat/data/minecraft/world_clocks.dat` | `reference/data/minecraft/world_clocks.dat` | stale root copy Paper no longer reads once the overworld has Paper data; must stay byte-identical |
+| `worlds/flat/dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat` | same path in `reference/` | seed 1234567890, classic flat generator, `structure_overrides` [strongholds, villages] |
+| `worlds/flat/dimensions/minecraft/overworld/data/minecraft/world_clocks.dat` | same path in `reference/` | the per-dimension clocks Paper reads and writes |
+| `worlds/flat/dimensions/minecraft/overworld/data/minecraft/game_rules.dat` | same path in `reference/` | game rules (`advance_time`); must stay byte-identical |
+| `worlds/flat/dimensions/minecraft/overworld/data/minecraft/weather.dat` | same path in `reference/` | weather; must stay byte-identical |
+| `worlds/flat/dimensions/minecraft/overworld/data/paper/metadata.dat` | same path in `reference/` | the world UUID |
+| `worlds/flat/dimensions/minecraft/overworld/data/paper/level_overrides.dat` | same path in `reference/` | spawn, game time, difficulty settings |
+| `worlds/flat/dimensions/minecraft/overworld/region/r.0.0.mca` | repacked from `reference/…/overworld/region/r.0.0.mca` | FULL (0,0), (1,0), (0,1) and the protos (13,0) `initialize_light`, (15,0) `biomes`, (16,0) `structure_starts`; original timestamps; padded |
+| `worlds/flat/dimensions/minecraft/overworld/region/r.0.-1.mca` | repacked from `reference/…/overworld/region/r.0.-1.mca` | the edited FULL chunk (0,-2) |
+| `worlds/flat/dimensions/minecraft/overworld/entities/r.0.0.mca` | repacked from `reference/…/overworld/entities/r.0.0.mca` | one entity chunk (0,0) (a zombie horse and an item) that Plank must never touch |
+| `worlds/flat/players/data/201f0b0e-bde0-323f-9155-8fbd93ba7e75.dat` | same path in `reference/` | `DiffJoin` (offline UUID): a live player with exactly 49 top-level keys, at (7.5, -60, -6.5) |
+| `worlds/flat/players/data/201f0b0e-bde0-323f-9155-8fbd93ba7e75.dat_old` | same path in `reference/` | DiffJoin's previous save |
+| `worlds/flat/players/data/05c509a1-4bd3-3c50-be6a-1186f5ad3ddf.dat` | same path in `reference/` | `Bot04` (offline UUID): a dead player (`Health` 0) with 52 top-level keys |
+
+`worlds/terrain/` holds only the level files of S, so opening it imports nothing and every chunk
+is missing (a noise world: Plank serves those chunks empty and never saves them):
+
+| Fixture | Source | Why |
+|---|---|---|
+| `worlds/terrain/level.dat` | `S/level.dat` | level.dat of S |
+| `worlds/terrain/dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat` | same path in `S/` | noise generator (`minecraft:overworld` settings), seed 1234567890 |
+| `worlds/terrain/dimensions/minecraft/overworld/data/minecraft/world_clocks.dat` | same path in `S/` | world clocks of S |
+| `worlds/terrain/dimensions/minecraft/overworld/data/paper/metadata.dat` | same path in `S/` | the world UUID; with `level_overrides` and `world_gen_settings` the world has the Paper layout |
+| `worlds/terrain/dimensions/minecraft/overworld/data/paper/level_overrides.dat` | same path in `S/` | spawn, game time, difficulty of S |
+
+## `MANIFEST.json` (schema 1, frozen)
+
+```json
+{ "schema": 1, "paper_build": "26.3-251-da964e3", "created": "YYYY-MM-DD",
+  "files": [{"path": "chunks/flat.full.0.0", "bytes": 616, "sha256": "<64 hex>",
+             "kind": "record|region|nbt-gzip|nbt-raw|lz4block|json|text",
+             "source": "<staging path>#<x,z>", "note": "<the SELECTION reason>"}] }
+```
+
+`MANIFEST.json`, `SELECTION.json` and this README are the only files not listed in the manifest.

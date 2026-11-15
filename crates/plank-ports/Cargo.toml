@@ -8,12 +8,20 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+# In-memory test doubles of the storage ports (`plank_ports::testing`), for the application's
+# tests. Never enabled by production builds.
+testing = []
+
 [dependencies]
 plank-types.workspace = true
+plank-nbt.workspace = true
 plank-data.workspace = true
 plank-protocol.workspace = true
 plank-world.workspace = true
 bytes.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

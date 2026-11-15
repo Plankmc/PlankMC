@@ -11,7 +11,7 @@ use plank_data::dimension::DimensionType;
 use plank_data::{blocks, registry};
 use plank_ports::ChunkGenerator;
 use plank_types::ChunkPos;
-use plank_world::Chunk;
+use plank_world::{Chunk, HeightmapKind};
 
 /// A layer of a flat world: a block state repeated `height` times.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +82,9 @@ impl ChunkGenerator for FlatGenerator {
                 y += 1;
             }
         }
+        // `set_block` already maintains the FINAL heightmaps; priming states the vanilla
+        // values outright, as a generated chunk must carry them (R16, R26).
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
         chunk.fill_simple_light(dimension.has_skylight);
         chunk
     }
@@ -103,6 +106,7 @@ impl ChunkGenerator for FlatGenerator {
 mod tests {
     use super::*;
     use plank_data::dimension::dimension_type;
+    use plank_world::{LightNibble, LightOrigin};
 
     #[test]
     fn classic_flat_layers() {
@@ -124,9 +128,33 @@ mod tests {
         let overworld = dimension_type("minecraft:overworld").unwrap();
         let chunk = FlatGenerator::classic().generate(ChunkPos::new(0, 0), overworld);
         // Light section 1 is the first world section (y -64..-49): surface at local y 4.
-        let layer = chunk.sky_light()[1].as_ref().unwrap();
+        let layer = chunk.light().sky()[1].layer().unwrap();
         assert_eq!(layer.get(0, 3, 0), 0);
         assert_eq!(layer.get(0, 4, 0), 15);
-        assert_eq!(chunk.sky_light()[2].as_ref().unwrap().uniform(), Some(15));
+        assert_eq!(chunk.light().sky()[2].layer().unwrap().uniform(), Some(15));
+        // Below the world: dark, sent as an "empty" section; block light is empty throughout.
+        assert_eq!(chunk.light().sky()[0], LightNibble::Uninit);
+        assert!(
+            chunk.light().block()[..3]
+                .iter()
+                .all(|n| *n == LightNibble::Uninit)
+        );
+        assert_eq!(chunk.light().origin(), LightOrigin::Computed);
+    }
+
+    #[test]
+    fn generated_chunks_carry_primed_final_heightmaps() {
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let chunk = FlatGenerator::classic().generate(ChunkPos::new(0, 0), overworld);
+        assert!(!chunk.heightmaps_stale());
+        let kinds: Vec<HeightmapKind> = chunk.heightmaps().iter().map(|(k, _)| k).collect();
+        assert_eq!(kinds, HeightmapKind::FINAL);
+        for kind in HeightmapKind::FINAL {
+            let map = chunk.heightmaps().get(kind).unwrap();
+            // First free block above the grass at y = -61, counted from y = -64.
+            assert!((0..256).all(|i| map.get(i) == 4), "{kind:?}");
+            assert_eq!(map, &chunk.primed_heightmap(kind));
+        }
+        assert!(chunk.is_unsaved(), "generated content is new");
     }
 }

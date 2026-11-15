@@ -7,7 +7,11 @@
 
 mod chunk_packet;
 mod chunk_view;
+mod chunks;
+mod level;
 mod player;
+mod player_data;
+mod update_tags;
 mod world;
 
 use std::sync::Arc;

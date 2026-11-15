@@ -1,0 +1,367 @@
+{
+  "schema": 1,
+  "paper_build": "26.3-251-da964e3",
+  "created": "2026-11-15",
+  "files": [
+    {
+      "path": "block_entities/probe_be.rcon.txt",
+      "bytes": 3099,
+      "sha256": "4f5d82ce4da1d4136bc2701739b7317c9fe9ce97c311256e4c66d6a369b440c0",
+      "kind": "text",
+      "source": "probe/setA.txt + probe/setB.txt + probe/setC.txt",
+      "note": "the RCON commands that built the probe (setA in chunk 0,0, setB in chunk 1,0 while connected, setC); the pot at (13,-60,10) came from the setC command at x=13 (probe-server.log 22:03:01)"
+    },
+    {
+      "path": "block_entities/probe_be.saved.nbt",
+      "bytes": 6076,
+      "sha256": "4a418b5bf0f46129d961a9e46b71398d6f88ce4432e778a01871d555bc6e41d2",
+      "kind": "nbt-raw",
+      "source": "probe/world/r.0.0.mca#0,0 + probe/world/r.0.0.mca#1,0",
+      "note": "the 32 saved block-entity compounds of both probe chunks, verbatim, as uncompressed NBT {DataVersion, chunks:[{xPos, zPos, block_entities}]}"
+    },
+    {
+      "path": "block_entities/probe_be.update_tags.json",
+      "bytes": 11474,
+      "sha256": "18f3e56bc2170451858f8a967d096e73b7f8882255810692e4a3c12747d73f9d",
+      "kind": "json",
+      "source": "probe/capture2.json",
+      "note": "Paper's wire update tags for the probe: 31 block entities from the chunk packets of chunks (0,0) and (1,0) plus, under be_data, the block_entity_data packet of the pot placed while connected (GP3)"
+    },
+    {
+      "path": "chunks/compression/gzip.full.0.0",
+      "bytes": 622,
+      "sha256": "b8f75237e2f3e2d557a4f94bb2801f2cebde2bc2a554e118ad3823096cb83dde",
+      "kind": "record",
+      "source": "compression/gzip/dimensions/minecraft/overworld/region/r.0.0.mca#0,0",
+      "note": "FULL flat chunk written with region-file-compression=gzip (record id 1)"
+    },
+    {
+      "path": "chunks/compression/lz4.full.0.0",
+      "bytes": 808,
+      "sha256": "2fc3f84863fa0af4d58f15c6d4fd757df49bde0280efa715c742387eb77561cd",
+      "kind": "record",
+      "source": "compression/lz4/dimensions/minecraft/overworld/region/r.0.0.mca#0,0",
+      "note": "FULL flat chunk written with region-file-compression=lz4 (record id 4, LZ4Block)"
+    },
+    {
+      "path": "chunks/compression/none.full.0.0",
+      "bytes": 10440,
+      "sha256": "0284722e1b9f2cee696f5a67b56ddb90be2aa3c34b4cd2e379c8a7867485bf28",
+      "kind": "record",
+      "source": "compression/none/dimensions/minecraft/overworld/region/r.0.0.mca#0,0",
+      "note": "FULL flat chunk written with region-file-compression=none (record id 3)"
+    },
+    {
+      "path": "chunks/compression/zlib.full.0.0",
+      "bytes": 610,
+      "sha256": "23b369d03757b2c78b679e243e43c45404b1620003d6bc9d5047f7e98314bda3",
+      "kind": "record",
+      "source": "compression/zlib/dimensions/minecraft/overworld/region/r.0.0.mca#0,0",
+      "note": "FULL flat chunk written with region-file-compression=deflate (record id 2)"
+    },
+    {
+      "path": "chunks/end.full.0.0",
+      "bytes": 697,
+      "sha256": "03c78fabd68f5fad7cf8c48f14e3c8f30332ef788523524257aaadc7cddb74ee",
+      "kind": "record",
+      "source": "reference/dimensions/minecraft/the_end/region/r.0.0.mca#0,0",
+      "note": "the only FULL end chunk: sky light Init at Y 3/4 and Uninit below, no block light (GP6)"
+    },
+    {
+      "path": "chunks/flat.biomes.15.0",
+      "bytes": 395,
+      "sha256": "4f377b0f17f08a8366241cc955cf198db21a91505223ee12969926fd2d3aa1f5",
+      "kind": "record",
+      "source": "reference/dimensions/minecraft/overworld/region/r.0.0.mca#15,0",
+      "note": "proto chunk at status biomes: only the _WG heightmaps, all-air sections (NotFull)"
+    },
+    {
+      "path": "chunks/flat.full.0.-2",
+      "bytes": 626,
+      "sha256": "139d6e921f66688b996b8e30a67ea92082a913f2647088d57dd0b8e83a384710",
+      "kind": "record",
+      "source": "reference/dimensions/minecraft/overworld/region/r.0.-1.mca#0,-2",
+      "note": "FULL chunk with two player edits (grass_block became dirt at (9,-61,4) and (14,-61,9)): FULL chunks must be loaded from disk, never regenerated"
+    },
+    {
+      "path": "chunks/flat.full.0.0",
+      "bytes": 616,
+      "sha256": "f967be65a3bea276e5190a08bab2245e47c2cc6283ecdeb4f764f13dd4e9975d",
+      "kind": "record",
+      "source": "reference/dimensions/minecraft/overworld/region/r.0.0.mca#0,0",
+      "note": "Paper's classic flat FULL chunk at the origin: trusted Starlight light (sky states 2 at Y -4/-3, state 1 at Y -5), four 37-long FINAL heightmaps, empty ticks and structures; GP1 compares it with FlatGenerator::classic()"
+    },
+    {
+      "path": "chunks/flat.initialize_light.13.0",
+      "bytes": 543,
+      "sha256": "5c3d72ac48fbe94128c6fc84421800a7af2a2a7018e3d216bc707340d378b1ba",
+      "kind": "record",
+      "source": "reference/dimensions/minecraft/overworld/region/r.0.0.mca#13,0",
+      "note": "proto chunk at status initialize_light: all six heightmaps (FINAL and _WG), an empty `entities` list, no light keys and no isLightOn (NotFull)"
+    },
+    {
+      "path": "chunks/flat.structure_starts.16.0",
+      "bytes": 399,
+      "sha256": "ffcf4c59577a5995c6eaae5546242b3448847e67e8fce77b4846c46202cf7994",
+      "kind": "record",
+      "source": "reference/dimensions/minecraft/overworld/region/r.0.0.mca#16,0",
+      "note": "proto chunk at the lowest stored status, structure_starts, with empty starts and References (NotFull)"
+    },
+    {
+      "path": "chunks/nether.full.0.0",
+      "bytes": 5032,
+      "sha256": "5af27017ecd61829ad8de8f7e32b2a547d186e326f2f5eb6e257f047ce23b2c6",
+      "kind": "record",
+      "source": "reference/dimensions/minecraft/the_nether/region/r.0.0.mca#0,0",
+      "note": "the only FULL nether chunk: every palette entry is a bare String (default states only), 10 lava fluid ticks with `t`, block light at light indices 1..8, no sky light (GP6)"
+    },
+    {
+      "path": "chunks/nether.proto.1.0",
+      "bytes": 3498,
+      "sha256": "45e9ead5dbb584eddbb9231b08800cb976a8a76085d8870eabf0d91c20420868",
+      "kind": "record",
+      "source": "reference/dimensions/minecraft/the_nether/region/r.0.0.mca#1,0",
+      "note": "nether proto chunk at status initialize_light: mixed palettes ({id, properties} compounds next to wrapped Strings), 13 lava fluid ticks, an `entities` list and _WG heightmaps (NotFull)"
+    },
+    {
+      "path": "chunks/probe_be.full.0.0",
+      "bytes": 2177,
+      "sha256": "010ee592f9dc575a90674748f3ca99c67e80a2132765019a9e0d549e479edaa4",
+      "kind": "record",
+      "source": "probe/world/r.0.0.mca#0,0",
+      "note": "block-entity probe chunk with 16 block entities (signs, banners, beacons, pots, spawner, campfires, chest, hanging sign) placed with RCON"
+    },
+    {
+      "path": "chunks/probe_be.full.1.0",
+      "bytes": 2164,
+      "sha256": "777961d2ab5529f3392ef0292b2fd3edd4f83867538743403992e6154d1e9d99",
+      "kind": "record",
+      "source": "probe/world/r.0.0.mca#1,0",
+      "note": "block-entity probe chunk with the same 15 block entities placed while a client was connected, plus the sherd pot at (29,-60,10)"
+    },
+    {
+      "path": "chunks/terrain.full.-9.4",
+      "bytes": 5653,
+      "sha256": "13880730ad9884d86ab825f0600fc6382dfa69287f15219c803edd05c6830793",
+      "kind": "record",
+      "source": "S/dimensions/minecraft/overworld/region/r.-1.0.mca#-9,4",
+      "note": "river and sparse jungle: water and leaves, so WORLD_SURFACE, MOTION_BLOCKING and MOTION_BLOCKING_NO_LEAVES all differ"
+    },
+    {
+      "path": "chunks/terrain.full.0.-8",
+      "bytes": 7831,
+      "sha256": "1b5e4d727d4566528f3d1d6f3d2963282b3f1b70290f8abeb3d543acf02e87e5",
+      "kind": "record",
+      "source": "S/dimensions/minecraft/overworld/region/r.0.-1.mca#0,-8",
+      "note": "most biomes in one chunk (beach, jungle, lukewarm_ocean, lush_caves) and a dungeon: 3 block entities (chests and a mob_spawner)"
+    },
+    {
+      "path": "chunks/terrain.full.2.1",
+      "bytes": 10309,
+      "sha256": "664030832f6232dc6c734fb76cfc6a8268d52d45c51dc31fb87926b5bcf966b7",
+      "kind": "record",
+      "source": "S/dimensions/minecraft/overworld/region/r.0.0.mca#2,1",
+      "note": "largest block palette of snapshot S (47 entries in one section, so 6 bits on disk), mixed palettes with 48 {id, properties} entries next to wrapped Strings, water and leaves"
+    },
+    {
+      "path": "chunks/terrain.full.9.-10",
+      "bytes": 5627,
+      "sha256": "00d9cfd5a804371edc0beb9d9e7d149fc54bf8edb009ad0a24922a399ef33b7d",
+      "kind": "record",
+      "source": "S/dimensions/minecraft/overworld/region/r.0.-1.mca#9,-10",
+      "note": "FULL chunk with a structure start and References (ocean_ruin_warm) and a brushable_block block entity"
+    },
+    {
+      "path": "chunks/terrain.proto_structures.10.-12",
+      "bytes": 3594,
+      "sha256": "21e2facaaa0f95a6130caf976de4b8a601e3c99d3c7769bab85447903085e410",
+      "kind": "record",
+      "source": "S/dimensions/minecraft/overworld/region/r.0.-1.mca#10,-12",
+      "note": "proto chunk (status terrain) from the ring outside the forceload square with a non-empty structure start and References (shipwreck): GP8 proto replacement keeps them"
+    },
+    {
+      "path": "lz4/lz4java_200000.lz4b",
+      "bytes": 3153,
+      "sha256": "b92eae66b0590cc36bbef859e47025e90b42a56e723db86a8c9eb8579b72254d",
+      "kind": "lz4block",
+      "source": "lz4-research/out.lz4b",
+      "note": "lz4-java LZ4Block stream of pattern(200000) from the research Lz4Gen: four LZ4 blocks (token 0x26) and the end mark; xtask/fixtures/Lz4Gen.java regenerates it byte for byte"
+    },
+    {
+      "path": "lz4/lz4java_raw.lz4b",
+      "bytes": 65678,
+      "sha256": "272f4422938961c70ed1a69bebac1210c1a5d41a54fae1844fbde787e0a06278",
+      "kind": "lz4block",
+      "source": "lz4/lz4java_raw.lz4b",
+      "note": "lz4-java LZ4Block stream of xorshift32(65536, 0x12345678) + pattern(4464): a RAW block (token 0x16), an LZ4 block and the end mark"
+    },
+    {
+      "path": "region/entities.r.0.0.mca",
+      "bytes": 41752,
+      "sha256": "591bca9d8e82bd43b2a7b0a3f4a3d4e2c15ff5bbbbd98e1444207124312b34b1",
+      "kind": "region",
+      "source": "reference/dimensions/minecraft/overworld/entities/r.0.0.mca",
+      "note": "real region file as Paper left it while running: unpadded (41752 bytes), stale tails after records, a cleared slot (1,1) with its timestamp kept"
+    },
+    {
+      "path": "worlds/flat/data/minecraft/world_clocks.dat",
+      "bytes": 100,
+      "sha256": "92bfb8dbd78bd6c124024165b0b66416927374b92dbb45448bd0de9069d3df3f",
+      "kind": "nbt-gzip",
+      "source": "reference/data/minecraft/world_clocks.dat",
+      "note": "stale root world_clocks that Paper no longer reads once the overworld has Paper data; must stay byte-identical"
+    },
+    {
+      "path": "worlds/flat/dimensions/minecraft/overworld/data/minecraft/game_rules.dat",
+      "bytes": 806,
+      "sha256": "08200aaa6869207e800e3b8428eed124805df96f63dace690914a215b0badd9e",
+      "kind": "nbt-gzip",
+      "source": "reference/dimensions/minecraft/overworld/data/minecraft/game_rules.dat",
+      "note": "per-dimension game rules; Plank reads advance_time and must leave the file byte-identical"
+    },
+    {
+      "path": "worlds/flat/dimensions/minecraft/overworld/data/minecraft/weather.dat",
+      "bytes": 108,
+      "sha256": "abdf6efe8ff7ea94a9e570b2bca1db272bf383fbda5af0113d58505c32e01506",
+      "kind": "nbt-gzip",
+      "source": "reference/dimensions/minecraft/overworld/data/minecraft/weather.dat",
+      "note": "per-dimension weather; must stay byte-identical"
+    },
+    {
+      "path": "worlds/flat/dimensions/minecraft/overworld/data/minecraft/world_clocks.dat",
+      "bytes": 105,
+      "sha256": "342721e7216f27533b22a0e8eb86c0e8aa8106bc2f930c91adde878483990a5b",
+      "kind": "nbt-gzip",
+      "source": "reference/dimensions/minecraft/overworld/data/minecraft/world_clocks.dat",
+      "note": "per-dimension world clocks (the copy Paper reads and writes)"
+    },
+    {
+      "path": "worlds/flat/dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat",
+      "bytes": 349,
+      "sha256": "dfb8dbd6793473e2623e032fd66975c522719360d654e700432ef4f79e4afc03",
+      "kind": "nbt-gzip",
+      "source": "reference/dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat",
+      "note": "seed 1234567890 and the classic flat generator with structure_overrides [strongholds, villages]"
+    },
+    {
+      "path": "worlds/flat/dimensions/minecraft/overworld/data/paper/level_overrides.dat",
+      "bytes": 164,
+      "sha256": "d42a8b123fefdc77b473ed0fd2b6fbf1d8855a870083552e27b14ab2c0e730b6",
+      "kind": "nbt-gzip",
+      "source": "reference/dimensions/minecraft/overworld/data/paper/level_overrides.dat",
+      "note": "Paper level overrides: spawn, game time, difficulty settings"
+    },
+    {
+      "path": "worlds/flat/dimensions/minecraft/overworld/data/paper/metadata.dat",
+      "bytes": 77,
+      "sha256": "dd3f2fd5d5804d312ddd08a7b91c9cde19961b5c95b6508ae339e56ed23354c8",
+      "kind": "nbt-gzip",
+      "source": "reference/dimensions/minecraft/overworld/data/paper/metadata.dat",
+      "note": "Paper world metadata: the world UUID"
+    },
+    {
+      "path": "worlds/flat/dimensions/minecraft/overworld/entities/r.0.0.mca",
+      "bytes": 12288,
+      "sha256": "ec077f5db759d863804b65eefae117915a2ce8166a39cd974b5f94373da72039",
+      "kind": "region",
+      "source": "reference/dimensions/minecraft/overworld/entities/r.0.0.mca#0,0",
+      "note": "one-record entities region (a zombie horse and an item at chunk (0,0)) that Plank must never touch"
+    },
+    {
+      "path": "worlds/flat/dimensions/minecraft/overworld/region/r.0.-1.mca",
+      "bytes": 12288,
+      "sha256": "149b77ce53c3c801cb0fd3221c87b467a6e73ade31c87637d9d2be2e34ee72e0",
+      "kind": "region",
+      "source": "reference/dimensions/minecraft/overworld/region/r.0.-1.mca#0,-2",
+      "note": "flat world region holding the edited FULL chunk (0,-2)"
+    },
+    {
+      "path": "worlds/flat/dimensions/minecraft/overworld/region/r.0.0.mca",
+      "bytes": 32768,
+      "sha256": "3ce1ebb24fba8629134bdb6b775e40cb7baffc034cadb4d2e7611c40bb32ce01",
+      "kind": "region",
+      "source": "reference/dimensions/minecraft/overworld/region/r.0.0.mca#0,0;1,0;0,1;13,0;15,0;16,0",
+      "note": "flat world region: FULL (0,0), (1,0), (0,1) plus the initialize_light, biomes and structure_starts protos, original timestamps, padded"
+    },
+    {
+      "path": "worlds/flat/level.dat",
+      "bytes": 471,
+      "sha256": "9fa8e746897739681d6fc53869c290d86b4d299d6057544debb6c5038b2a398c",
+      "kind": "nbt-gzip",
+      "source": "reference/level.dat",
+      "note": "flat reference level.dat (DataVersion 5023, version 19133, Paper brand)"
+    },
+    {
+      "path": "worlds/flat/level.dat_old",
+      "bytes": 474,
+      "sha256": "57923e53b20253679fd0e94ca302e66f33eebad2a6a23f9e4a7b953adbf575fd",
+      "kind": "nbt-gzip",
+      "source": "reference/level.dat_old",
+      "note": "the previous level.dat Paper rotated, for the _old fallback and rotation tests"
+    },
+    {
+      "path": "worlds/flat/players/data/05c509a1-4bd3-3c50-be6a-1186f5ad3ddf.dat",
+      "bytes": 1119,
+      "sha256": "2e9844b65afe189d4e6257d20aaa57b544c0e4a21d20f2d67c2d9b1e84da5cfc",
+      "kind": "nbt-gzip",
+      "source": "reference/players/data/05c509a1-4bd3-3c50-be6a-1186f5ad3ddf.dat",
+      "note": "Bot04 (offline UUID): a dead player (Health 0) with 52 top-level keys"
+    },
+    {
+      "path": "worlds/flat/players/data/201f0b0e-bde0-323f-9155-8fbd93ba7e75.dat",
+      "bytes": 1027,
+      "sha256": "9ad1e0f5e1ecf88663905b123b0a61736982c939707792db88988f9ccd95857f",
+      "kind": "nbt-gzip",
+      "source": "reference/players/data/201f0b0e-bde0-323f-9155-8fbd93ba7e75.dat",
+      "note": "DiffJoin (offline UUID): a live player with exactly 49 top-level keys"
+    },
+    {
+      "path": "worlds/flat/players/data/201f0b0e-bde0-323f-9155-8fbd93ba7e75.dat_old",
+      "bytes": 1028,
+      "sha256": "ece86fbeb8b7cb2ada7280e31db393be2afb313092b57e9fa03e9be826b0d02c",
+      "kind": "nbt-gzip",
+      "source": "reference/players/data/201f0b0e-bde0-323f-9155-8fbd93ba7e75.dat_old",
+      "note": "DiffJoin's previous save, for the .dat_old fallback and rotation"
+    },
+    {
+      "path": "worlds/terrain/dimensions/minecraft/overworld/data/minecraft/world_clocks.dat",
+      "bytes": 105,
+      "sha256": "c97a13e9005d39f0c1e5547738b395a8a7639db54d500975cb6e212f59214e7f",
+      "kind": "nbt-gzip",
+      "source": "S/dimensions/minecraft/overworld/data/minecraft/world_clocks.dat",
+      "note": "world clocks of S"
+    },
+    {
+      "path": "worlds/terrain/dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat",
+      "bytes": 242,
+      "sha256": "d1b8aee429fc2f1f22c71acc418b9a5fddcdb52a9fe3911645fe249b1ac41614",
+      "kind": "nbt-gzip",
+      "source": "S/dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat",
+      "note": "noise generator (minecraft:overworld settings), seed 1234567890: Plank serves missing chunks empty and never saves them"
+    },
+    {
+      "path": "worlds/terrain/dimensions/minecraft/overworld/data/paper/level_overrides.dat",
+      "bytes": 162,
+      "sha256": "dbc783f16cc87297c6da66e72b72122a224e3a60846a4b1a64f17b876ab97e90",
+      "kind": "nbt-gzip",
+      "source": "S/dimensions/minecraft/overworld/data/paper/level_overrides.dat",
+      "note": "level overrides of S (spawn, game time, difficulty)"
+    },
+    {
+      "path": "worlds/terrain/dimensions/minecraft/overworld/data/paper/metadata.dat",
+      "bytes": 76,
+      "sha256": "03db6fe27c48a56698c8e4af90545b72c8aa97d8a786bda1dc89c8eb026a018a",
+      "kind": "nbt-gzip",
+      "source": "S/dimensions/minecraft/overworld/data/paper/metadata.dat",
+      "note": "world UUID of S; with level_overrides and world_gen_settings it makes the world Paper-layout, so opening it imports nothing"
+    },
+    {
+      "path": "worlds/terrain/level.dat",
+      "bytes": 469,
+      "sha256": "6d4d7b50b66a11804172b22b855dfc07881d83d3fb406458f4a177b38c06c874",
+      "kind": "nbt-gzip",
+      "source": "S/level.dat",
+      "note": "level.dat of the normal-terrain snapshot S"
+    }
+  ]
+}

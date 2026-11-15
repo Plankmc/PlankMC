@@ -1,0 +1,494 @@
+//! The world storage ports: the application hands chunk, player and level I/O to a storage
+//! adapter and gets the results back as completions between ticks.
+//!
+//! The game thread must never block on disk, so every [`WorldStorage`] call is a non-blocking
+//! hand-off (except [`WorldStorage::shutdown`]) and results arrive through the driving port
+//! [`IoCompletionSink`]. The application implements the sink by pushing the completion into the
+//! game loop's inbox, so completions are handled between ticks in arrival order, like any other
+//! message.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use plank_types::ChunkPos;
+use plank_world::{Chunk, ProtoCarry};
+use uuid::Uuid;
+
+use crate::{LevelSave, PlayerLoadResult, PlayerSave};
+
+/// Identifies a level (dimension) of the world.
+///
+/// Levels are numbered in vanilla's registration order; Plank only runs the overworld for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LevelId(pub u16);
+
+impl LevelId {
+    /// The overworld (`minecraft:overworld`).
+    pub const OVERWORLD: Self = Self(0);
+}
+
+/// A chunk of a level: the unit of chunk storage, ordering and coalescing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ChunkKey {
+    /// The level the chunk belongs to.
+    pub level: LevelId,
+    /// The chunk position.
+    pub pos: ChunkPos,
+}
+
+impl ChunkKey {
+    /// The key of `pos` in `level`.
+    pub const fn new(level: LevelId, pos: ChunkPos) -> Self {
+        Self { level, pos }
+    }
+
+    /// The key of `pos` in the overworld.
+    pub const fn overworld(pos: ChunkPos) -> Self {
+        Self::new(LevelId::OVERWORLD, pos)
+    }
+}
+
+/// What a chunk save may overwrite on disk (R25, R82).
+///
+/// Plank never overwrites data it could not read, and a chunk it generated over a stored but
+/// unfinished (proto) chunk may replace only that proto. The order matters: when saves of one
+/// chunk are coalesced, the merged save keeps the larger intent, so a later, weaker save can
+/// never lose a permission an earlier save had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SaveIntent {
+    /// Write only into an empty slot (pregeneration): an existing record, of any kind, wins.
+    CreateIfAbsent,
+    /// Write a FULL chunk over an empty slot or a FULL record (the normal case).
+    Update,
+    /// Replace a stored proto chunk with a FULL chunk that adopted its carry (R19, R78).
+    ReplaceProto,
+}
+
+/// A chunk handed to storage.
+///
+/// The chunk is boxed so that moving a save (unload moves the chunk itself; autosave moves a
+/// copy-on-write clone) is cheap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChunkSave {
+    /// The chunk content to store.
+    pub chunk: Box<Chunk>,
+    /// The game time written as the chunk's `LastUpdate`.
+    pub game_time: i64,
+    /// What the save may overwrite.
+    pub intent: SaveIntent,
+}
+
+/// The outcome of loading one chunk.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChunkLoadResult {
+    /// A FULL chunk; it is not unsaved (`Chunk::is_unsaved` is `false`).
+    Loaded(Box<Chunk>),
+    /// Nothing is stored for the chunk.
+    Missing,
+    /// A stored chunk that never finished generating (a proto chunk), with what its
+    /// replacement must adopt.
+    NotFull(Box<ProtoCarry>),
+    /// The chunk was saved by a version Plank does not read (its `DataVersion`, if any). It is
+    /// never overwritten.
+    Refused {
+        /// The stored `DataVersion`, `None` when absent.
+        data_version: Option<i32>,
+    },
+    /// The chunk is stored but unreadable: damaged data, or an I/O error while reading it
+    /// (reported as `"I/O: ..."`). It is never overwritten either: an I/O error is not
+    /// absence.
+    Corrupt {
+        /// Why the chunk could not be read.
+        reason: String,
+    },
+}
+
+/// The kind of a storage failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StorageErrorKind {
+    /// An I/O error. The write may succeed later; storage keeps the data and retries once at
+    /// shutdown.
+    Io,
+    /// The data could not be encoded (for example a string longer than NBT allows).
+    Encode,
+    /// The encoded data is too large to store.
+    TooLarge,
+    /// Storage refused to overwrite data it could not read, or a slot it protects.
+    Refused,
+    /// Storage was shut down, or its worker stopped, before the request ran.
+    Shutdown,
+}
+
+impl StorageErrorKind {
+    /// Whether retrying the same data can never succeed: `Encode`, `TooLarge` and `Refused`.
+    /// Storage reports such failures and does not keep the data.
+    pub const fn is_permanent(self) -> bool {
+        matches!(self, Self::Encode | Self::TooLarge | Self::Refused)
+    }
+}
+
+/// A storage failure, already logged by the storage adapter with its details.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct StorageError {
+    /// What kind of failure it is.
+    pub kind: StorageErrorKind,
+    /// A human-readable description (it names the file when there is one).
+    pub message: String,
+}
+
+impl StorageError {
+    /// A storage error of `kind`.
+    pub fn new(kind: StorageErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+/// The result of a storage request, delivered through [`IoCompletionSink`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum IoCompletion {
+    /// The result of [`WorldStorage::load_chunk`]; exactly one per call.
+    ChunkLoaded {
+        /// The requested chunk.
+        key: ChunkKey,
+        /// What was found.
+        result: ChunkLoadResult,
+    },
+    /// A chunk save failed. Successful saves complete nothing.
+    ChunkSaveFailed {
+        /// The chunk whose save failed.
+        key: ChunkKey,
+        /// Why.
+        error: StorageError,
+    },
+    /// The result of [`WorldStorage::load_player`]; exactly one per call.
+    PlayerLoaded {
+        /// The requested player.
+        uuid: Uuid,
+        /// What was found.
+        result: PlayerLoadResult,
+        /// Wall-clock time of the load in milliseconds since the Unix epoch: the player's
+        /// login time (`Paper.LastLogin`).
+        at_ms: i64,
+    },
+    /// A player save failed. Successful saves complete nothing.
+    PlayerSaveFailed {
+        /// The player whose save failed.
+        uuid: Uuid,
+        /// Why.
+        error: StorageError,
+    },
+    /// A level save failed. Successful saves complete nothing.
+    LevelSaveFailed {
+        /// Why.
+        error: StorageError,
+    },
+    /// Every write accepted before [`WorldStorage::flush`] with this token is written (or has
+    /// failed) and synced.
+    Flushed {
+        /// The token passed to `flush`.
+        token: u64,
+    },
+}
+
+/// Receives storage completions (the driving side of the storage port).
+///
+/// Storage calls it from its own threads, or synchronously from inside a [`WorldStorage`] call
+/// (for example when a worker is dead). It must never block and must never call back into the
+/// storage.
+pub trait IoCompletionSink: Send + Sync {
+    /// Delivers one completion.
+    fn complete(&self, completion: IoCompletion);
+}
+
+/// How much work storage has queued; the application uses it for backpressure.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct StorageBacklog {
+    /// Chunk loads not yet completed.
+    pub chunk_reads: usize,
+    /// Writes (chunks, players, level) not yet executed; coalesced saves count once.
+    pub writes: usize,
+    /// Storage workers that stopped unexpectedly. Non-zero means writes are being lost.
+    pub dead_workers: usize,
+}
+
+/// What [`WorldStorage::shutdown`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct ShutdownReport {
+    /// Chunk records written during the session.
+    pub chunks_written: u64,
+    /// Player files written during the session.
+    pub players_written: u64,
+    /// Level saves written during the session.
+    pub level_writes: u64,
+    /// Writes that still failed after the retry at shutdown.
+    pub failures: u64,
+    /// Writes lost because a worker stopped unexpectedly.
+    pub lost_writes: u64,
+}
+
+/// A request to load a player's saved data.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlayerLoadRequest {
+    /// The player's UUID.
+    pub uuid: Uuid,
+    /// The player's name; in online mode it derives the offline UUID of a file saved while
+    /// the server was offline (Paper's fallback, R60).
+    pub name: String,
+    /// Whether the server runs in online mode.
+    pub online_mode: bool,
+}
+
+/// Stores the world: chunks, player data and level data (a driven port).
+///
+/// # Contract
+///
+/// * Every call is a non-blocking hand-off, except `shutdown`. After `shutdown` returns, calls
+///   are ignored and complete nothing.
+/// * `load_chunk`: exactly one [`IoCompletion::ChunkLoaded`] follows. It may be delivered
+///   synchronously from inside the call when the storage worker is dead
+///   (`Corrupt { reason: "storage worker stopped" }`).
+/// * Read-your-writes per [`ChunkKey`]: a load observes the latest accepted save, including a
+///   save whose write failed with [`StorageErrorKind::Io`] (kept until close). Permanent
+///   failures (`Encode`, `TooLarge`, `Refused`) are reported, not kept.
+/// * Coalescing per `ChunkKey`: the latest content wins and the intent becomes
+///   `max(old, new)`; a [`SaveIntent::CreateIfAbsent`] never replaces a pending or failed
+///   `Update` or `ReplaceProto`. Once a `ReplaceProto` is accepted, later saves of that key may
+///   replace the proto until a FULL record is written.
+/// * Per player UUID, requests run in submission order (FIFO), so a load after a save
+///   observes it.
+pub trait WorldStorage: Send + Sync {
+    /// Loads a chunk; completes with [`IoCompletion::ChunkLoaded`].
+    fn load_chunk(&self, key: ChunkKey);
+
+    /// Saves a chunk; completes only on failure ([`IoCompletion::ChunkSaveFailed`]).
+    fn save_chunk(&self, key: ChunkKey, save: ChunkSave);
+
+    /// Loads a player's data; completes with [`IoCompletion::PlayerLoaded`].
+    fn load_player(&self, request: PlayerLoadRequest);
+
+    /// Saves a player's data; completes only on failure ([`IoCompletion::PlayerSaveFailed`]).
+    fn save_player(&self, uuid: Uuid, save: PlayerSave);
+
+    /// Saves the level data; completes only on failure ([`IoCompletion::LevelSaveFailed`]).
+    fn save_level(&self, save: LevelSave);
+
+    /// Completes with [`IoCompletion::Flushed`] once every write pending at submission is
+    /// written (or failed) and synced to disk.
+    fn flush(&self, token: u64);
+
+    /// The current backlog.
+    fn backlog(&self) -> StorageBacklog;
+
+    /// Blocking and idempotent: drops pending reads, drains the writes, retries failed writes
+    /// once, syncs what was written and releases the world. A second call returns a default
+    /// report.
+    fn shutdown(&self) -> ShutdownReport;
+}
+
+/// Storage that stores nothing: chunk loads find nothing, player loads find no data, saves are
+/// accepted and discarded.
+///
+/// The server runs on it when no world is persisted (M2 behaviour: every start is a fresh
+/// world). It completes requests synchronously from inside the calls.
+pub struct NullStorage {
+    sink: Arc<dyn IoCompletionSink>,
+    shut_down: AtomicBool,
+}
+
+impl NullStorage {
+    /// Null storage that reports to `sink`.
+    pub fn new(sink: Arc<dyn IoCompletionSink>) -> Self {
+        Self {
+            sink,
+            shut_down: AtomicBool::new(false),
+        }
+    }
+
+    fn running(&self) -> bool {
+        !self.shut_down.load(Ordering::Acquire)
+    }
+}
+
+impl std::fmt::Debug for NullStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NullStorage")
+            .field("shut_down", &self.shut_down)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorldStorage for NullStorage {
+    fn load_chunk(&self, key: ChunkKey) {
+        if self.running() {
+            self.sink.complete(IoCompletion::ChunkLoaded {
+                key,
+                result: ChunkLoadResult::Missing,
+            });
+        }
+    }
+
+    fn save_chunk(&self, _key: ChunkKey, _save: ChunkSave) {}
+
+    fn load_player(&self, request: PlayerLoadRequest) {
+        if self.running() {
+            self.sink.complete(IoCompletion::PlayerLoaded {
+                uuid: request.uuid,
+                result: PlayerLoadResult::NotFound,
+                at_ms: now_ms(),
+            });
+        }
+    }
+
+    fn save_player(&self, _uuid: Uuid, _save: PlayerSave) {}
+
+    fn save_level(&self, _save: LevelSave) {}
+
+    fn flush(&self, token: u64) {
+        if self.running() {
+            self.sink.complete(IoCompletion::Flushed { token });
+        }
+    }
+
+    fn backlog(&self) -> StorageBacklog {
+        StorageBacklog::default()
+    }
+
+    fn shutdown(&self) -> ShutdownReport {
+        self.shut_down.store(true, Ordering::Release);
+        ShutdownReport::default()
+    }
+}
+
+/// Wall-clock milliseconds since the Unix epoch (0 if the clock is before the epoch).
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<IoCompletion>>);
+
+    impl IoCompletionSink for Recorder {
+        fn complete(&self, completion: IoCompletion) {
+            self.0.lock().unwrap().push(completion);
+        }
+    }
+
+    fn chunk() -> Chunk {
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        Chunk::empty(ChunkPos::new(0, 0), dimension, 0)
+    }
+
+    /// The frozen derive conventions (§3.0 of the M3 design): plain keys are `Copy + Eq +
+    /// Hash`; anything holding a chunk, NBT, floats or player data is only `Clone +
+    /// PartialEq`.
+    #[test]
+    fn derives_follow_the_frozen_conventions() {
+        fn key<T: Copy + Eq + std::hash::Hash + std::fmt::Debug>() {}
+        fn plain<T: Clone + Eq + std::hash::Hash + std::fmt::Debug>() {}
+        fn value<T: Clone + PartialEq + std::fmt::Debug>() {}
+        fn ordered<T: Ord>() {}
+
+        key::<LevelId>();
+        key::<ChunkKey>();
+        key::<SaveIntent>();
+        key::<StorageErrorKind>();
+        key::<StorageBacklog>();
+        key::<ShutdownReport>();
+        plain::<PlayerLoadRequest>();
+        ordered::<SaveIntent>();
+        value::<StorageError>();
+        value::<ChunkSave>();
+        value::<ChunkLoadResult>();
+        value::<IoCompletion>();
+        value::<PlayerLoadResult>();
+        value::<crate::PlayerData>();
+        value::<crate::PlayerSave>();
+        value::<crate::StoredPlayer>();
+        value::<crate::WorldInfo>();
+        value::<crate::LevelSave>();
+        value::<crate::StoredGenerator>();
+        assert_eq!(StorageBacklog::default().writes, 0);
+        assert_eq!(ShutdownReport::default().failures, 0);
+    }
+
+    #[test]
+    fn intents_are_ordered_for_coalescing() {
+        assert!(SaveIntent::CreateIfAbsent < SaveIntent::Update);
+        assert!(SaveIntent::Update < SaveIntent::ReplaceProto);
+        assert_eq!(
+            SaveIntent::Update.max(SaveIntent::CreateIfAbsent),
+            SaveIntent::Update
+        );
+    }
+
+    #[test]
+    fn permanent_error_kinds() {
+        assert!(StorageErrorKind::Encode.is_permanent());
+        assert!(StorageErrorKind::TooLarge.is_permanent());
+        assert!(StorageErrorKind::Refused.is_permanent());
+        assert!(!StorageErrorKind::Io.is_permanent());
+        assert!(!StorageErrorKind::Shutdown.is_permanent());
+        let error = StorageError::new(StorageErrorKind::Io, "disk full");
+        assert_eq!(error.to_string(), "disk full");
+    }
+
+    #[test]
+    fn null_storage_finds_nothing_and_stops_after_shutdown() {
+        let sink = Arc::new(Recorder::default());
+        let storage = NullStorage::new(sink.clone());
+        let key = ChunkKey::overworld(ChunkPos::new(3, -4));
+        let uuid = Uuid::from_u128(7);
+
+        storage.save_chunk(
+            key,
+            ChunkSave {
+                chunk: Box::new(chunk()),
+                game_time: 5,
+                intent: SaveIntent::Update,
+            },
+        );
+        storage.load_chunk(key);
+        storage.load_player(PlayerLoadRequest {
+            uuid,
+            name: "Steve".into(),
+            online_mode: false,
+        });
+        storage.flush(9);
+        assert_eq!(storage.backlog(), StorageBacklog::default());
+
+        let completions = std::mem::take(&mut *sink.0.lock().unwrap());
+        assert_eq!(completions.len(), 3);
+        assert_eq!(
+            completions[0],
+            IoCompletion::ChunkLoaded {
+                key,
+                result: ChunkLoadResult::Missing
+            }
+        );
+        assert!(matches!(
+            completions[1],
+            IoCompletion::PlayerLoaded { uuid: u, result: PlayerLoadResult::NotFound, at_ms }
+                if u == uuid && at_ms > 0
+        ));
+        assert_eq!(completions[2], IoCompletion::Flushed { token: 9 });
+
+        assert_eq!(storage.shutdown(), ShutdownReport::default());
+        assert_eq!(storage.shutdown(), ShutdownReport::default());
+        storage.load_chunk(key);
+        storage.flush(10);
+        assert!(sink.0.lock().unwrap().is_empty());
+    }
+}

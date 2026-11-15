@@ -2,6 +2,7 @@
 //!
 //! Run `cargo xtask --help` for the list of commands. External tools used: `docker` (anything
 //! that needs Java 25), `git` and `curl` (downloads). Nothing here is needed to build Plank.
+//! `cargo xtask fixtures verify` needs nothing but the repository.
 
 // xtask is a CLI: printing progress to stdout/stderr is its job.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
@@ -9,6 +10,7 @@
 mod arch;
 mod codegen;
 mod extract;
+mod fixtures;
 mod reference;
 mod util;
 
@@ -103,6 +105,16 @@ enum Command {
     },
     /// Enforce the hexagonal dependency rules between workspace crates.
     CheckArch,
+    /// Golden fixtures in `tests/fixtures/26.3/`: cut them from staged inputs (`extract`,
+    /// `repack`) or check them against `MANIFEST.json` (`verify`).
+    Fixtures {
+        /// What to do.
+        #[arg(value_enum)]
+        action: fixtures::Action,
+        /// The staging folder `fixture_pull` filled (default `target/fixture-staging`).
+        #[arg(long)]
+        staging: Option<std::path::PathBuf>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -112,5 +124,6 @@ fn main() -> anyhow::Result<()> {
         Command::PaperRef { rev } => reference::paper(&rev),
         Command::Decompile { version } => reference::decompile(&version),
         Command::CheckArch => arch::run(),
+        Command::Fixtures { action, staging } => fixtures::run(action, staging),
     }
 }

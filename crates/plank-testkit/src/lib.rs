@@ -8,12 +8,23 @@
 //! * [`harness`]: starts Plank in-process and the Paper reference server in Docker.
 //! * [`trace`]: helpers to normalise and compare traces.
 //! * [`session`]: a client that stays online and can be moved, for multi-position captures.
+//! * [`paper`]: throwaway Paper containers (start, RCON, `tick freeze`, restart, clean stop and
+//!   world copy) for the M3 differential tests; the long-lived references are only read.
+//! * [`world_scan`]: an independent Anvil reader (the oracle of world tests), directory
+//!   snapshots and the settle procedure for Paper worlds.
+//! * [`fixtures`]: paths of the golden fixtures in `tests/fixtures/26.3/` and copy-to-tempdir
+//!   helpers (tests never open fixtures in place).
+//! * [`compare`]: chunk, login and position comparison of captures.
 
 #![forbid(unsafe_code)]
 // Test tooling reports progress and diffs on stdout.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod client;
+pub mod compare;
+pub mod fixtures;
 pub mod harness;
+pub mod paper;
 pub mod session;
 pub mod trace;
+pub mod world_scan;

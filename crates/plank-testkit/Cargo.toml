@@ -24,6 +24,9 @@ tokio = { workspace = true, features = ["net", "io-util", "time", "rt-multi-thre
 serde_json.workspace = true
 anyhow.workspace = true
 uuid.workspace = true
+# Independent record decoding in `world_scan` and temporary fixture copies.
+flate2.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

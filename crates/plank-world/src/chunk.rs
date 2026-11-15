@@ -1,11 +1,21 @@
 //! Chunk columns and their sections.
 
-use plank_data::blocks;
+use std::sync::Arc;
+
 use plank_data::dimension::DimensionType;
-use plank_nbt::Compound;
 use plank_types::ChunkPos;
 
-use crate::{BitStorage, ContainerKind, LightLayer, PalettedContainer, ceil_log2};
+use crate::block_flags::{FLUID, NOT_AIR};
+use crate::heightmap::{self, HeightmapKind, Heightmaps};
+use crate::{
+    BitStorage, BlockEntities, CarriedData, ChunkLight, ContainerKind, LightLayer, LightNibble,
+    LightOrigin, PalettedContainer, ProtoCarry, block_flags,
+};
+
+/// Flags of a container value (container values are block state ids).
+fn flags_of(value: u32) -> u8 {
+    u16::try_from(value).map_or(0, block_flags)
+}
 
 /// A 16×16×16 section: block states, biomes and cached counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,14 +29,23 @@ pub struct Section {
 impl Section {
     /// A section filled with one block state and one biome.
     pub fn filled(state: u16, biome: u32) -> Self {
-        let mut section = Self {
-            blocks: PalettedContainer::filled(ContainerKind::BlockStates, u32::from(state)),
-            biomes: PalettedContainer::filled(ContainerKind::Biomes, biome),
-            non_air: 0,
-            fluids: 0,
-        };
-        section.recount();
-        section
+        Self::from_containers(
+            PalettedContainer::filled(ContainerKind::BlockStates, u32::from(state)),
+            PalettedContainer::filled(ContainerKind::Biomes, biome),
+        )
+    }
+
+    /// A section from its containers (block states first). The counts are not stored on disk,
+    /// so they are recomputed here, like vanilla's `recalcBlockCounts` (R15).
+    pub fn from_containers(blocks: PalettedContainer, biomes: PalettedContainer) -> Self {
+        let non_air = blocks.count_matching(|s| flags_of(s) & NOT_AIR != 0);
+        let fluids = blocks.count_matching(|s| flags_of(s) & (NOT_AIR | FLUID) == NOT_AIR | FLUID);
+        Self {
+            blocks,
+            biomes,
+            non_air: u16::try_from(non_air).unwrap_or(u16::MAX),
+            fluids: u16::try_from(fluids).unwrap_or(u16::MAX),
+        }
     }
 
     /// The block state container.
@@ -49,7 +68,7 @@ impl Section {
         self.fluids
     }
 
-    /// Whether the section contains only air.
+    /// Whether the section contains only air (vanilla `hasOnlyAir`; `cave_air` counts as air).
     pub fn is_empty(&self) -> bool {
         self.non_air == 0
     }
@@ -80,81 +99,77 @@ impl Section {
         let apply = |count: &mut u16| {
             *count = u16::try_from(i32::from(*count) + delta).unwrap_or_default();
         };
-        if !blocks::is_air(state) {
+        let flags = block_flags(state);
+        if flags & NOT_AIR != 0 {
             apply(&mut self.non_air);
-            if blocks::has_fluid(state) {
+            if flags & FLUID != 0 {
                 apply(&mut self.fluids);
             }
         }
     }
-
-    fn recount(&mut self) {
-        let non_air = self
-            .blocks
-            .count(|s| !blocks::is_air(u16::try_from(s).unwrap_or_default()));
-        let fluids = self.blocks.count(|s| {
-            let s = u16::try_from(s).unwrap_or_default();
-            !blocks::is_air(s) && blocks::has_fluid(s)
-        });
-        self.non_air = u16::try_from(non_air).unwrap_or(u16::MAX);
-        self.fluids = u16::try_from(fluids).unwrap_or(u16::MAX);
-    }
 }
 
-/// Heightmap types sent to the client. Discriminants are the `Heightmap.Types` network ids.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum HeightmapKind {
-    /// Highest non-air block.
-    WorldSurface = 1,
-    /// Highest block that blocks motion or contains a fluid.
-    MotionBlocking = 4,
-    /// Like `MotionBlocking`, ignoring leaves.
-    MotionBlockingNoLeaves = 5,
-}
-
-impl HeightmapKind {
-    /// The heightmaps the client receives, in vanilla's order.
-    pub const CLIENT: [Self; 3] = [
-        Self::WorldSurface,
-        Self::MotionBlocking,
-        Self::MotionBlockingNoLeaves,
-    ];
-}
-
-/// What a stored chunk that never finished generating (a proto chunk) passes on to the chunk
-/// that replaces it.
-///
-/// Plank does not resume a proto chunk's generation: it replaces the chunk with its own
-/// terrain. Of what vanilla's proto-to-full promotion copies, the replacement keeps the parts
-/// that are not terrain: the inhabited time and the structure starts and references, which
-/// neighbouring protos look up through their `References`. Everything else in the proto
-/// (sections, light, block entities, entities, ticks, `_WG` heightmaps and so on) belongs to
-/// the replaced terrain and is dropped.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProtoCarry {
-    /// The stored generation status, as written on disk (for example
-    /// `minecraft:structure_starts`).
-    pub status: String,
-    /// The proto chunk's `InhabitedTime`, in ticks.
+/// Everything a [`Chunk`] is made of, for building one from stored data
+/// ([`Chunk::from_parts`]).
+#[derive(Debug, Clone)]
+pub struct ChunkParts {
+    /// The chunk position.
+    pub pos: ChunkPos,
+    /// The dimension, which fixes the section count and the bottom of the world.
+    pub dimension: &'static DimensionType,
+    /// One section per 16 blocks of the dimension's height, bottom first.
+    pub sections: Vec<Section>,
+    /// Light for `sections + 2` light sections.
+    pub light: ChunkLight,
+    /// Heightmaps for the dimension's height.
+    pub heightmaps: Heightmaps,
+    /// Block entities.
+    pub block_entities: BlockEntities,
+    /// `InhabitedTime`, in ticks.
     pub inhabited_time: i64,
-    /// Root keys the replacement adopts verbatim, in disk order: `structures` and
-    /// `ChunkBukkitValues`, each only when present.
-    pub keep: Compound,
+    /// NBT kept verbatim for the next save.
+    pub carried: CarriedData,
 }
 
-/// A chunk column: sections from the bottom of the world to the top, plus light.
+/// [`Chunk::from_parts`] got parts that do not fit the dimension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ChunkError {
+    /// The section count differs from the dimension's.
+    #[error("expected {expected} sections, got {actual}")]
+    SectionCount {
+        /// Sections the dimension has.
+        expected: usize,
+        /// Sections supplied.
+        actual: usize,
+    },
+    /// The light section count is not `sections + 2`.
+    #[error("expected {expected} light sections, got {actual}")]
+    LightCount {
+        /// Light sections required.
+        expected: usize,
+        /// Light sections supplied.
+        actual: usize,
+    },
+}
+
+/// A chunk column: sections from the bottom of the world to the top, light, heightmaps, block
+/// entities and the NBT Plank keeps without simulating it.
 ///
+/// Sections, light, block entities and carried data are shared (`Arc`) and copied on first
+/// write, so cloning a chunk for a save is cheap and the clone is an independent snapshot.
 /// It tracks whether it changed since it was last handed to storage ([`Chunk::is_unsaved`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chunk {
     pos: ChunkPos,
     min_section_y: i32,
-    sections: Vec<Section>,
-    /// Sky light per light section (`sections + 2`: one below and one above the world).
-    sky_light: Vec<Option<LightLayer>>,
-    /// Block light per light section.
-    block_light: Vec<Option<LightLayer>>,
+    sections: Vec<Arc<Section>>,
+    light: ChunkLight,
+    heightmaps: Heightmaps,
+    /// Section edits made the stored FINAL heightmaps unreliable (R26).
+    heightmaps_stale: bool,
+    block_entities: Arc<BlockEntities>,
+    inhabited_time: i64,
+    carried: CarriedData,
     /// The chunk has changes that are not saved yet.
     unsaved: bool,
 }
@@ -162,20 +177,73 @@ pub struct Chunk {
 impl Chunk {
     /// An all-air chunk for a dimension, with every section in `biome`.
     ///
-    /// The chunk is new content, so it starts unsaved.
+    /// It has zeroed FINAL heightmaps (exact for air), light sections without data and no
+    /// block entities. The chunk is new content, so it starts unsaved.
     pub fn empty(pos: ChunkPos, dimension: &DimensionType, biome: u32) -> Self {
-        let sections = (0..dimension.section_count())
-            .map(|_| Section::filled(0, biome))
-            .collect();
-        let light_sections = dimension.section_count() + 2;
+        let count = dimension.section_count();
+        // All sections are equal: share one until a section is written.
+        let section = Arc::new(Section::filled(0, biome));
+        let mut heightmaps = Heightmaps::new(count * 16);
+        let bits = Heightmaps::bits_for_height(count * 16);
+        for kind in HeightmapKind::FINAL {
+            heightmaps.set(kind, BitStorage::new(bits, 256));
+        }
         Self {
             pos,
             min_section_y: dimension.min_section_y(),
-            sections,
-            sky_light: vec![None; light_sections],
-            block_light: vec![None; light_sections],
+            sections: vec![section; count],
+            light: ChunkLight::null(count + 2),
+            heightmaps,
+            heightmaps_stale: false,
+            block_entities: Arc::default(),
+            inhabited_time: 0,
+            carried: CarriedData::default(),
             unsaved: true,
         }
+    }
+
+    /// A chunk from stored parts (the chunk codec's output), unchanged. It matches its stored
+    /// copy, so it starts saved.
+    ///
+    /// Heightmaps are taken as given; missing kinds stay missing (the codec primes the FINAL
+    /// ones it needs). Heightmaps built for another height cannot be used and are replaced by
+    /// freshly primed FINAL kinds.
+    pub fn from_parts(parts: ChunkParts) -> Result<Self, ChunkError> {
+        let expected = parts.dimension.section_count();
+        if parts.sections.len() != expected {
+            return Err(ChunkError::SectionCount {
+                expected,
+                actual: parts.sections.len(),
+            });
+        }
+        if parts.light.len() != expected + 2 {
+            return Err(ChunkError::LightCount {
+                expected: expected + 2,
+                actual: parts.light.len(),
+            });
+        }
+        let height = expected * 16;
+        let reprime = parts.heightmaps.height() != height;
+        let mut chunk = Self {
+            pos: parts.pos,
+            min_section_y: parts.dimension.min_section_y(),
+            sections: parts.sections.into_iter().map(Arc::new).collect(),
+            light: parts.light,
+            heightmaps: if reprime {
+                Heightmaps::new(height)
+            } else {
+                parts.heightmaps
+            },
+            heightmaps_stale: false,
+            block_entities: Arc::new(parts.block_entities),
+            inhabited_time: parts.inhabited_time,
+            carried: parts.carried,
+            unsaved: false,
+        };
+        if reprime {
+            chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        }
+        Ok(chunk)
     }
 
     /// Whether the chunk changed since it was last saved (a new chunk was never saved).
@@ -199,7 +267,7 @@ impl Chunk {
     }
 
     /// The sections, bottom first.
-    pub fn sections(&self) -> &[Section] {
+    pub fn sections(&self) -> &[Arc<Section>] {
         &self.sections
     }
 
@@ -218,75 +286,146 @@ impl Chunk {
         self.sections.len() * 16
     }
 
-    /// Block state at local x/z (0–15) and absolute y. Air outside the world.
+    /// Block state at local x/z (0–15) and absolute y. Air outside the chunk.
     pub fn block(&self, x: usize, y: i32, z: usize) -> u16 {
+        if x >= 16 || z >= 16 {
+            return 0;
+        }
         self.section_at(y).map_or(0, |(section, local_y)| {
             self.sections[section].block(x, local_y, z)
         })
     }
 
-    /// Sets a block at local x/z (0–15) and absolute y. Ignored outside the world.
+    /// Sets a block at local x/z (0–15) and absolute y. Ignored outside the chunk.
     ///
-    /// Marks the chunk unsaved when the state changes, like vanilla.
+    /// When the state changes, like vanilla's `LevelChunk.setBlockState`: the stored FINAL
+    /// heightmaps are updated with vanilla's `Heightmap.update` (R26; `_WG` kinds are
+    /// untouched), the chunk becomes unsaved and its light origin becomes
+    /// [`LightOrigin::Computed`] (R35). Light levels themselves are not recomputed.
     pub fn set_block(&mut self, x: usize, y: i32, z: usize, state: u16) {
-        if let Some((section, local_y)) = self.section_at(y)
-            && self.sections[section].set_block(x, local_y, z, state) != state
-        {
-            self.unsaved = true;
+        if x >= 16 || z >= 16 {
+            return;
         }
+        let Some((index, local_y)) = self.section_at(y) else {
+            return;
+        };
+        if self.sections[index].block(x, local_y, z) == state {
+            return;
+        }
+        Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state);
+        let sections = &self.sections;
+        let column = (x, index * 16 + local_y, z);
+        for kind in HeightmapKind::FINAL {
+            if let Some(storage) = self.heightmaps.get_mut(kind) {
+                heightmap::update(storage, kind, sections, column, state);
+            }
+        }
+        self.touched();
     }
 
     fn section_at(&self, y: i32) -> Option<(usize, usize)> {
-        let offset = usize::try_from(y - self.min_y()).ok()?;
+        // `y` can come from disk (block-entity positions are read leniently, R17), so the
+        // subtraction must not overflow for any i32.
+        let offset = usize::try_from(y.checked_sub(self.min_y())?).ok()?;
         (offset < self.height()).then_some((offset / 16, offset % 16))
     }
 
-    /// Mutable access to a section by index (0 = bottom). Marks the chunk unsaved when the
-    /// section exists.
+    /// Records a content change: unsaved, and the light no longer is what was loaded.
+    fn touched(&mut self) {
+        self.unsaved = true;
+        if self.light.origin() != LightOrigin::Computed {
+            self.light = self.light.with_origin(LightOrigin::Computed);
+        }
+    }
+
+    /// Mutable access to a section by index (0 = bottom). When the section exists, the chunk
+    /// becomes unsaved, its light origin [`LightOrigin::Computed`] and its heightmaps stale:
+    /// edits through this reference cannot be tracked per column, so encoders use freshly
+    /// primed heightmaps until [`Chunk::prime_heightmaps`] runs (R26).
     pub fn section_mut(&mut self, index: usize) -> Option<&mut Section> {
-        let section = self.sections.get_mut(index)?;
+        if index >= self.sections.len() {
+            return None;
+        }
+        self.touched();
+        self.heightmaps_stale = true;
+        self.sections.get_mut(index).map(Arc::make_mut)
+    }
+
+    /// Whether the stored FINAL heightmaps may be out of date (see [`Chunk::section_mut`]).
+    pub fn heightmaps_stale(&self) -> bool {
+        self.heightmaps_stale
+    }
+
+    /// A freshly primed heightmap of `kind` (vanilla `primeHeightmaps`), whatever is stored.
+    /// Encoders use it while the stored heightmaps are stale.
+    pub fn primed_heightmap(&self, kind: HeightmapKind) -> BitStorage {
+        heightmap::prime(&self.sections, &[kind])
+            .pop()
+            .unwrap_or_else(|| BitStorage::new(Heightmaps::bits_for_height(self.height()), 256))
+    }
+
+    /// Recomputes and stores the heightmaps of `kinds` with vanilla's priming (only
+    /// `minecraft:air` is skipped untested). It clears the stale flag once every stored FINAL
+    /// kind has been primed. It does not make the chunk unsaved: the blocks did not change.
+    pub fn prime_heightmaps(&mut self, kinds: &[HeightmapKind]) {
+        for (kind, storage) in kinds.iter().zip(heightmap::prime(&self.sections, kinds)) {
+            self.heightmaps.set(*kind, storage);
+        }
+        if self.heightmaps_stale {
+            self.heightmaps_stale = HeightmapKind::FINAL
+                .iter()
+                .any(|kind| self.heightmaps.get(*kind).is_some() && !kinds.contains(kind));
+        }
+    }
+
+    /// Takes over what a replaced proto chunk carries (R19): its inhabited time, and its kept
+    /// root keys (`structures`, `ChunkBukkitValues`) into the carried root, replacing keys of
+    /// the same name in place. Like vanilla's proto-to-full promotion. The chunk becomes
+    /// unsaved.
+    pub fn adopt_proto(&mut self, carry: &ProtoCarry) {
+        self.inhabited_time = carry.inhabited_time;
+        let root = self.carried.root_mut();
+        for (key, value) in carry.keep.iter() {
+            root.insert(key, value.clone());
+        }
         self.unsaved = true;
-        Some(section)
     }
 
-    /// Sky light layers, one per light section (`sections + 2`).
-    pub fn sky_light(&self) -> &[Option<LightLayer>] {
-        &self.sky_light
+    /// The light.
+    pub fn light(&self) -> &ChunkLight {
+        &self.light
     }
 
-    /// Block light layers, one per light section (`sections + 2`).
-    pub fn block_light(&self) -> &[Option<LightLayer>] {
-        &self.block_light
-    }
-
-    /// Replaces the light layers and marks the chunk unsaved. Both vectors must have
-    /// `sections + 2` entries.
-    pub fn set_light(&mut self, sky: Vec<Option<LightLayer>>, block: Vec<Option<LightLayer>>) {
-        assert_eq!(sky.len(), self.sections.len() + 2, "sky light layer count");
-        assert_eq!(
-            block.len(),
-            self.sections.len() + 2,
-            "block light layer count"
-        );
-        self.sky_light = sky;
-        self.block_light = block;
+    /// Replaces the light. The chunk becomes unsaved and the origin is
+    /// [`LightOrigin::Computed`] whatever `light` says: only light loaded from disk
+    /// ([`Chunk::from_parts`]) is trusted (R35). Light for another section count is padded
+    /// with [`LightNibble::Null`] or truncated to `sections + 2`.
+    pub fn set_light(&mut self, light: ChunkLight) {
+        self.light = light
+            .resized(self.sections.len() + 2)
+            .with_origin(LightOrigin::Computed);
         self.unsaved = true;
     }
 
-    /// Initializes light without propagation: full sky light (15) above the highest non-air
-    /// block of each column and 0 below it; no block light. This is exact for flat terrain
-    /// made of opaque blocks, which is all world generation produces today, and matches
-    /// Paper's output for such terrain (checked by the differential tests). A real lighting
-    /// engine (roadmap M8) replaces it.
+    /// Initializes light without propagation (R34), Plank's light until a real engine exists
+    /// (roadmap M8).
+    ///
+    /// Column tops come from scanning the blocks for non-air (never from the stored
+    /// heightmaps): sky light is 15 at and above the top, 0 below. Light sections above the
+    /// highest non-empty section plus one have no data ([`LightNibble::Null`]); the client
+    /// treats them as full sky light, like Paper. Below that, block light is
+    /// [`LightNibble::Uninit`]; sky light is `Uninit` when all zero and
+    /// [`LightNibble::Init`] otherwise, or `Null` everywhere without skylight. The origin is
+    /// [`LightOrigin::Computed`] and the chunk becomes unsaved.
+    ///
+    /// For flat terrain made of opaque blocks this equals Paper's relight: classic flat gives
+    /// sky light in sections 1 and 2, an empty sky bit in 0 and empty block bits in 0–2.
     pub fn fill_simple_light(&mut self, has_skylight: bool) {
         let light_sections = self.sections.len() + 2;
-        let heightmap = self.heightmap(HeightmapKind::WorldSurface);
-        let tops: Vec<i64> = (0..256).map(|i| i64::from(heightmap.get(i))).collect();
+        let surface = self.primed_heightmap(HeightmapKind::WorldSurface);
+        let tops: Vec<i64> = surface.iter().map(i64::from).collect();
         let lowest_top = tops.iter().copied().min().unwrap_or_default();
         let highest_top = tops.iter().copied().max().unwrap_or_default();
-        // Like Starlight/Moonrise (Paper), light data only exists from the section below the
-        // world up to one section above the highest non-empty section; the client treats the
-        // missing sections above as full sky light.
         let highest_non_empty = self.sections.iter().rposition(|s| !s.is_empty());
         let last_lit = highest_non_empty
             .map_or(1, |s| s + 2)
@@ -295,81 +434,134 @@ impl Chunk {
         let mut block = Vec::with_capacity(light_sections);
         for light_index in 0..light_sections {
             if light_index > last_lit {
-                sky.push(None);
-                block.push(None);
+                sky.push(LightNibble::Null);
+                block.push(LightNibble::Null);
                 continue;
             }
-            block.push(Some(LightLayer::filled(0)));
+            block.push(LightNibble::Uninit);
             if !has_skylight {
-                sky.push(None);
+                sky.push(LightNibble::Null);
                 continue;
             }
-            // Light section `light_index` covers offsets [(i - 1) * 16, i * 16) from the bottom.
+            // Light section `i` covers offsets [(i - 1) * 16, i * 16) from the bottom.
             let base = (i64::try_from(light_index).unwrap_or_default() - 1) * 16;
-            if base >= highest_top {
-                sky.push(Some(LightLayer::filled(15)));
-                continue;
-            }
-            if base + 16 <= lowest_top {
-                sky.push(Some(LightLayer::filled(0)));
-                continue;
-            }
-            let mut layer = LightLayer::filled(0);
-            for z in 0..16 {
-                for x in 0..16 {
-                    let top = tops[x + z * 16];
-                    for y in 0..16usize {
-                        if base + i64::try_from(y).unwrap_or_default() >= top {
-                            layer.set(x, y, z, 15);
+            let layer = if base >= highest_top {
+                LightLayer::filled(15)
+            } else if base + 16 <= lowest_top {
+                LightLayer::filled(0)
+            } else {
+                let mut layer = LightLayer::filled(0);
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let top = tops[x + z * 16];
+                        for y in 0..16usize {
+                            if base + i64::try_from(y).unwrap_or_default() >= top {
+                                layer.set(x, y, z, 15);
+                            }
                         }
                     }
                 }
-            }
-            layer.compact();
-            sky.push(Some(layer));
+                layer.compact();
+                layer
+            };
+            sky.push(if layer.is_zero() {
+                LightNibble::Uninit
+            } else {
+                LightNibble::Init(layer)
+            });
         }
-        self.set_light(sky, block);
+        self.light = ChunkLight::new(LightOrigin::Computed, sky, block);
+        self.unsaved = true;
     }
 
-    /// Computes a client heightmap: for each column (`x + z * 16`), the first free Y above the
-    /// highest matching block, relative to the bottom of the world, packed like vanilla
-    /// (`ceil_log2(height + 1)` bits per entry).
-    ///
-    /// Until block material data is extracted, every heightmap kind uses "non-air", which is
-    /// exact for terrain made of full blocks and an approximation for plants and the like.
-    pub fn heightmap(&self, _kind: HeightmapKind) -> BitStorage {
-        let height = self.height();
-        let bits = ceil_log2(u32::try_from(height + 1).unwrap_or(u32::MAX));
-        let mut storage = BitStorage::new(bits, 256);
-        for z in 0..16 {
-            for x in 0..16 {
-                let top = (0..height)
-                    .rev()
-                    .find(|&offset| {
-                        let section = &self.sections[offset / 16];
-                        !section.is_empty() && !blocks::is_air(section.block(x, offset % 16, z))
-                    })
-                    .map_or(0, |offset| offset + 1);
-                storage.set(x + z * 16, u32::try_from(top).unwrap_or_default());
-            }
-        }
-        storage
+    /// The stored heightmaps (possibly stale, see [`Chunk::heightmaps_stale`]).
+    pub fn heightmaps(&self) -> &Heightmaps {
+        &self.heightmaps
+    }
+
+    /// Mutable heightmaps. The chunk becomes unsaved.
+    pub fn heightmaps_mut(&mut self) -> &mut Heightmaps {
+        self.unsaved = true;
+        &mut self.heightmaps
+    }
+
+    /// The block entities.
+    pub fn block_entities(&self) -> &BlockEntities {
+        &self.block_entities
+    }
+
+    /// Mutable block entities (unshared on first write). The chunk becomes unsaved.
+    pub fn block_entities_mut(&mut self) -> &mut BlockEntities {
+        self.unsaved = true;
+        Arc::make_mut(&mut self.block_entities)
+    }
+
+    /// `InhabitedTime`, in ticks (kept as loaded; Plank does not advance it yet).
+    pub fn inhabited_time(&self) -> i64 {
+        self.inhabited_time
+    }
+
+    /// NBT kept verbatim for the next save.
+    pub fn carried(&self) -> &CarriedData {
+        &self.carried
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block_entity::{BlockEntity, LocalPos};
+    use plank_data::blocks;
     use plank_data::dimension::dimension_type;
-    use plank_nbt::Tag;
+    use plank_nbt::{Compound, Tag};
+    use proptest::prelude::*;
+    use std::collections::BTreeMap;
 
     fn overworld() -> &'static DimensionType {
         dimension_type("minecraft:overworld").unwrap()
     }
 
+    fn state(name: &str) -> u16 {
+        blocks::default_state(name).unwrap()
+    }
+
+    fn state_with(name: &str, properties: &[(&str, &str)]) -> u16 {
+        blocks::block(name).unwrap().state_with(properties).unwrap()
+    }
+
+    /// Classic flat terrain (bedrock, 2 dirt, grass block) built block by block, then primed
+    /// and lit like the flat generator does.
+    fn classic_flat() -> Chunk {
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 41);
+        let layers = [
+            state("minecraft:bedrock"),
+            state("minecraft:dirt"),
+            state("minecraft:dirt"),
+            state("minecraft:grass_block"),
+        ];
+        for (y, layer) in (-64..).zip(layers) {
+            for z in 0..16 {
+                for x in 0..16 {
+                    chunk.set_block(x, y, z, layer);
+                }
+            }
+        }
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        chunk.fill_simple_light(true);
+        chunk
+    }
+
+    fn column(chunk: &Chunk, kind: HeightmapKind, x: usize, z: usize) -> u32 {
+        chunk.heightmaps().get(kind).unwrap().get(x + z * 16)
+    }
+
+    fn final_columns(chunk: &Chunk, x: usize, z: usize) -> [u32; 4] {
+        HeightmapKind::FINAL.map(|kind| column(chunk, kind, x, z))
+    }
+
     #[test]
     fn set_block_updates_counts() {
-        let stone = blocks::default_state("minecraft:stone").unwrap();
+        let stone = state("minecraft:stone");
         let mut section = Section::filled(0, 0);
         assert!(section.is_empty());
         section.set_block(1, 2, 3, stone);
@@ -381,37 +573,585 @@ mod tests {
 
     #[test]
     fn waterlogged_blocks_count_as_fluids() {
-        let water = blocks::default_state("minecraft:water").unwrap();
+        let water = state("minecraft:water");
         let mut section = Section::filled(0, 0);
         section.set_block(0, 0, 0, water);
         assert_eq!(section.fluid_count(), 1);
+        let slab = state_with("minecraft:oak_slab", &[("waterlogged", "true")]);
+        section.set_block(1, 0, 0, slab);
+        assert_eq!((section.non_air_count(), section.fluid_count()), (2, 2));
+        section.set_block(1, 0, 0, state("minecraft:cave_air"));
+        assert_eq!((section.non_air_count(), section.fluid_count()), (1, 1));
+    }
+
+    #[test]
+    fn from_containers_recounts() {
+        let stone = state("minecraft:stone");
+        let water = state("minecraft:water");
+        let cave_air = state("minecraft:cave_air");
+        let mut blocks = PalettedContainer::filled(ContainerKind::BlockStates, 0);
+        for i in 0..100 {
+            blocks.set(i, u32::from(stone));
+        }
+        for i in 100..130 {
+            blocks.set(i, u32::from(water));
+        }
+        for i in 130..4096 {
+            blocks.set(i, u32::from(cave_air));
+        }
+        let section = Section::from_containers(
+            blocks.clone(),
+            PalettedContainer::filled(ContainerKind::Biomes, 41),
+        );
+        assert_eq!(section.non_air_count(), 130);
+        assert_eq!(section.fluid_count(), 30);
+        assert_eq!(section.blocks(), &blocks);
+        assert_eq!(
+            Section::filled(cave_air, 0).non_air_count(),
+            0,
+            "cave_air is air"
+        );
     }
 
     #[test]
     fn chunk_uses_absolute_y() {
-        let dirt = blocks::default_state("minecraft:dirt").unwrap();
+        let dirt = state("minecraft:dirt");
         let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 0);
         assert_eq!(chunk.sections().len(), 24);
         chunk.set_block(0, -64, 0, dirt);
         chunk.set_block(0, 319, 0, dirt);
         chunk.set_block(0, 320, 0, dirt); // outside: ignored
+        chunk.set_block(16, 0, 0, dirt); // outside: ignored
+        chunk.set_block(0, 0, 16, dirt); // outside: ignored
         assert_eq!(chunk.block(0, -64, 0), dirt);
+        assert_eq!(chunk.block(16, -64, 0), 0);
         assert_eq!(chunk.sections()[0].non_air_count(), 1);
         assert_eq!(chunk.sections()[23].non_air_count(), 1);
+        assert_eq!(
+            chunk
+                .sections()
+                .iter()
+                .map(|s| s.non_air_count())
+                .sum::<u16>(),
+            2
+        );
+    }
+
+    #[test]
+    fn empty_chunks_share_sections_and_have_zero_heightmaps() {
+        let chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 41);
+        assert!(
+            chunk
+                .sections()
+                .windows(2)
+                .all(|w| Arc::ptr_eq(&w[0], &w[1]))
+        );
+        let kinds: Vec<HeightmapKind> = chunk.heightmaps().iter().map(|(k, _)| k).collect();
+        assert_eq!(kinds, HeightmapKind::FINAL);
+        for kind in HeightmapKind::FINAL {
+            assert_eq!(
+                chunk.heightmaps().get(kind),
+                Some(&chunk.primed_heightmap(kind))
+            );
+        }
+        assert_eq!(chunk.light().len(), 26);
+        assert_eq!(chunk.light().origin(), LightOrigin::Computed);
+        assert!(chunk.block_entities().is_empty());
+        assert!(chunk.carried().is_empty());
+        assert_eq!(chunk.inhabited_time(), 0);
+        assert!(!chunk.heightmaps_stale());
     }
 
     #[test]
     fn heightmap_counts_from_world_bottom() {
-        let dirt = blocks::default_state("minecraft:dirt").unwrap();
+        let dirt = state("minecraft:dirt");
         let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 0);
         for y in -64..=-61 {
             chunk.set_block(0, y, 0, dirt);
         }
-        let hm = chunk.heightmap(HeightmapKind::WorldSurface);
+        let hm = chunk.heightmaps().get(HeightmapKind::WorldSurface).unwrap();
         assert_eq!(hm.bits(), 9);
         assert_eq!(hm.words().len(), 37);
         assert_eq!(hm.get(0), 4); // first free block at y = -60 → -60 - (-64)
         assert_eq!(hm.get(1), 0);
+    }
+
+    #[test]
+    fn priming_flat_terrain_gives_four_everywhere() {
+        let chunk = classic_flat();
+        for kind in HeightmapKind::FINAL {
+            let map = chunk.heightmaps().get(kind).unwrap();
+            assert!((0..256).all(|i| map.get(i) == 4), "{kind:?}");
+            // Paper's flat chunk (0,0) (r5 §2): 7 entries of 4 per long, 4 in the last one.
+            assert_eq!(map.words()[0], 0x0100_8040_2010_0804);
+            assert_eq!(map.words()[36], 0x0000_0000_2010_0804);
+        }
+        // The incremental updates during generation already matched the priming.
+        let mut unprimed = Chunk::empty(ChunkPos::new(0, 0), overworld(), 41);
+        for y in -64..-60 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    unprimed.set_block(x, y, z, chunk.block(x, y, z));
+                }
+            }
+        }
+        assert_eq!(unprimed.heightmaps(), chunk.heightmaps());
+    }
+
+    #[test]
+    fn priming_leaves_water_and_plants() {
+        let stone = state("minecraft:stone");
+        let leaves = state_with("minecraft:oak_leaves", &[("waterlogged", "false")]);
+        let water = state("minecraft:water");
+        let grass = state("minecraft:short_grass");
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 41);
+        chunk.mark_saved();
+        // Column (1, 1): stone at offset 0, leaves at offset 5.
+        // Column (2, 2): stone at 0, water at 1..=3.
+        // Column (3, 3): stone at 0, short grass at 1.
+        // Column (4, 4): leaves at 20 (second section) over stone at 10.
+        let edits = [
+            ((1, 1), 0, stone),
+            ((1, 1), 5, leaves),
+            ((2, 2), 0, stone),
+            ((2, 2), 1, water),
+            ((2, 2), 2, water),
+            ((2, 2), 3, water),
+            ((3, 3), 0, stone),
+            ((3, 3), 1, grass),
+            ((4, 4), 10, stone),
+            ((4, 4), 20, leaves),
+        ];
+        for ((x, z), offset, s) in edits {
+            chunk
+                .section_mut(offset / 16)
+                .unwrap()
+                .set_block(x, offset % 16, z, s);
+        }
+        assert!(chunk.heightmaps_stale());
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        assert!(!chunk.heightmaps_stale());
+        // [WORLD_SURFACE, OCEAN_FLOOR, MOTION_BLOCKING, MOTION_BLOCKING_NO_LEAVES]
+        assert_eq!(final_columns(&chunk, 1, 1), [6, 6, 6, 1]);
+        assert_eq!(final_columns(&chunk, 2, 2), [4, 1, 4, 4]);
+        assert_eq!(final_columns(&chunk, 3, 3), [2, 1, 1, 1]);
+        assert_eq!(final_columns(&chunk, 4, 4), [21, 21, 21, 11]);
+        assert_eq!(final_columns(&chunk, 0, 0), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn priming_tests_cave_air_but_never_counts_it() {
+        let stone = state("minecraft:stone");
+        let cave_air = state("minecraft:cave_air");
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 41);
+        // A gap of cave air between two stone blocks in column (0, 0), and a whole section of
+        // cave air above (only air for `hasOnlyAir`, so priming starts below it).
+        let section = chunk.section_mut(0).unwrap();
+        section.set_block(0, 0, 0, stone);
+        for y in 1..9 {
+            section.set_block(0, y, 0, cave_air);
+        }
+        section.set_block(0, 9, 0, stone);
+        for y in 10..16 {
+            section.set_block(0, y, 0, cave_air);
+        }
+        *chunk.section_mut(1).unwrap() = Section::filled(cave_air, 41);
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        assert_eq!(final_columns(&chunk, 0, 0), [10; 4]);
+        assert_eq!(final_columns(&chunk, 1, 0), [0; 4]);
+        // Removing the upper stone falls back through the cave air to the lower one.
+        chunk.set_block(0, -64 + 9, 0, cave_air);
+        assert_eq!(final_columns(&chunk, 0, 0), [1; 4]);
+        for kind in HeightmapKind::FINAL {
+            assert_eq!(
+                chunk.heightmaps().get(kind),
+                Some(&chunk.primed_heightmap(kind))
+            );
+        }
+    }
+
+    #[test]
+    fn priming_starts_at_the_highest_non_empty_section() {
+        let stone = state("minecraft:stone");
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 41);
+        chunk.set_block(7, 300, 9, stone); // offset 364, section 22
+        chunk.prime_heightmaps(&[HeightmapKind::WorldSurface]);
+        assert_eq!(column(&chunk, HeightmapKind::WorldSurface, 7, 9), 365);
+        assert_eq!(column(&chunk, HeightmapKind::WorldSurface, 8, 9), 0);
+        // The top block of the world: offset 383, value 384 still fits in 9 bits.
+        chunk.set_block(0, 319, 0, stone);
+        assert_eq!(column(&chunk, HeightmapKind::MotionBlocking, 0, 0), 384);
+        assert_eq!(
+            chunk.primed_heightmap(HeightmapKind::MotionBlocking).get(0),
+            384
+        );
+    }
+
+    #[test]
+    fn section_mut_marks_heightmaps_stale() {
+        let mut chunk = classic_flat();
+        chunk.mark_saved();
+        assert!(!chunk.heightmaps_stale());
+        chunk
+            .section_mut(2)
+            .unwrap()
+            .set_block(0, 0, 0, state("minecraft:stone"));
+        assert!(chunk.heightmaps_stale());
+        assert!(chunk.is_unsaved());
+        // The stored values are now wrong; priming on demand sees the new block.
+        assert_eq!(column(&chunk, HeightmapKind::WorldSurface, 0, 0), 4);
+        assert_eq!(
+            chunk.primed_heightmap(HeightmapKind::WorldSurface).get(0),
+            33
+        );
+        // Priming only some stored kinds keeps the flag.
+        chunk.prime_heightmaps(&[HeightmapKind::WorldSurface]);
+        assert!(chunk.heightmaps_stale());
+        assert_eq!(column(&chunk, HeightmapKind::WorldSurface, 0, 0), 33);
+        chunk.mark_saved();
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        assert!(!chunk.heightmaps_stale());
+        assert!(
+            !chunk.is_unsaved(),
+            "priming does not make the chunk unsaved"
+        );
+        assert_eq!(final_columns(&chunk, 0, 0), [33; 4]);
+        // A missing index changes nothing.
+        assert!(chunk.section_mut(24).is_none());
+        assert!(!chunk.heightmaps_stale());
+    }
+
+    #[test]
+    fn set_block_leaves_worldgen_heightmaps_untouched() {
+        let mut chunk = classic_flat();
+        let raw = vec![0x0123_4567_89AB_CDEF; 37];
+        chunk
+            .heightmaps_mut()
+            .set_raw(HeightmapKind::WorldSurfaceWg, raw.clone())
+            .unwrap();
+        chunk.set_block(3, 0, 3, state("minecraft:stone"));
+        assert_eq!(
+            chunk
+                .heightmaps()
+                .get(HeightmapKind::WorldSurfaceWg)
+                .unwrap()
+                .words(),
+            raw.as_slice()
+        );
+        assert!(
+            chunk
+                .heightmaps()
+                .get(HeightmapKind::OceanFloorWg)
+                .is_none()
+        );
+        assert_eq!(column(&chunk, HeightmapKind::WorldSurface, 3, 3), 65);
+    }
+
+    const EDIT_STATES: [(&str, &[(&str, &str)]); 8] = [
+        ("minecraft:air", &[]),
+        ("minecraft:cave_air", &[]),
+        ("minecraft:stone", &[]),
+        ("minecraft:water", &[]),
+        ("minecraft:oak_leaves", &[("waterlogged", "false")]),
+        ("minecraft:oak_leaves", &[("waterlogged", "true")]),
+        ("minecraft:short_grass", &[]),
+        ("minecraft:glass", &[]),
+    ];
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn set_block_keeps_final_heightmaps_equal_to_priming(
+            edits in proptest::collection::vec(
+                (0usize..3, prop_oneof![-66i32..-28, 300i32..322], 0usize..3, 0usize..EDIT_STATES.len()),
+                1..150,
+            )
+        ) {
+            let states: Vec<u16> = EDIT_STATES.iter().map(|(n, p)| state_with(n, p)).collect();
+            let mut chunk = classic_flat();
+            let worldgen = vec![u64::MAX; 37];
+            chunk.heightmaps_mut().set_raw(HeightmapKind::OceanFloorWg, worldgen.clone()).unwrap();
+            for (x, y, z, s) in edits {
+                chunk.set_block(x, y, z, states[s]);
+            }
+            for kind in HeightmapKind::FINAL {
+                prop_assert_eq!(chunk.heightmaps().get(kind), Some(&chunk.primed_heightmap(kind)));
+            }
+            prop_assert_eq!(
+                chunk.heightmaps().get(HeightmapKind::OceanFloorWg).map(BitStorage::words),
+                Some(worldgen.as_slice())
+            );
+            prop_assert!(!chunk.heightmaps_stale());
+        }
+    }
+
+    #[test]
+    fn adopt_proto_takes_inhabited_time_and_kept_keys() {
+        let mut chunk = classic_flat();
+        let mut root = Compound::new()
+            .with("block_ticks", Tag::List(Vec::new()))
+            .with("structures", Compound::new());
+        root.insert("PostProcessing", Tag::List(Vec::new()));
+        let mut parts = parts_of(&chunk);
+        parts.carried = CarriedData::new(root, BTreeMap::new());
+        chunk = Chunk::from_parts(parts).unwrap();
+        assert!(!chunk.is_unsaved());
+
+        let starts = Compound::new().with("minecraft:village_plains", Compound::new());
+        let structures = Compound::new()
+            .with("starts", starts)
+            .with("References", Compound::new());
+        let carry = ProtoCarry {
+            status: "minecraft:structure_starts".to_owned(),
+            inhabited_time: 1200,
+            keep: Compound::new()
+                .with("structures", structures.clone())
+                .with("ChunkBukkitValues", Compound::new().with("plugin:key", "v")),
+        };
+        let before = chunk.clone();
+        chunk.adopt_proto(&carry);
+        assert!(chunk.is_unsaved());
+        assert_eq!(chunk.inhabited_time(), 1200);
+        let keys: Vec<&str> = chunk.carried().root().iter().map(|(k, _)| k).collect();
+        // `structures` is replaced in place; new keys go last.
+        assert_eq!(
+            keys,
+            [
+                "block_ticks",
+                "structures",
+                "PostProcessing",
+                "ChunkBukkitValues"
+            ]
+        );
+        assert_eq!(
+            chunk.carried().root().get("structures"),
+            Some(&Tag::Compound(structures))
+        );
+        // Terrain, light and the snapshot taken before are untouched.
+        assert_eq!(chunk.sections(), before.sections());
+        assert_eq!(chunk.light(), before.light());
+        assert_eq!(before.inhabited_time(), 0);
+        assert!(before.carried().root().get("ChunkBukkitValues").is_none());
+    }
+
+    #[test]
+    fn simple_light_on_classic_flat_matches_paper() {
+        let chunk = classic_flat();
+        let light = chunk.light();
+        assert_eq!(light.origin(), LightOrigin::Computed);
+        assert_eq!(light.len(), 26);
+        // sky{1,2} emptySky{0} emptyBlock{0,1,2} (a0 E4).
+        assert_eq!(light.sky()[0], LightNibble::Uninit);
+        let LightNibble::Init(surface) = &light.sky()[1] else {
+            panic!("expected sky light in section 1, got {:?}", light.sky()[1]);
+        };
+        assert_eq!(surface.get(0, 3, 0), 0);
+        assert_eq!(surface.get(0, 4, 0), 15);
+        assert_eq!(light.sky()[2], LightNibble::Init(LightLayer::filled(15)));
+        assert!(light.sky()[3..].iter().all(|n| *n == LightNibble::Null));
+        assert!(light.block()[..3].iter().all(|n| *n == LightNibble::Uninit));
+        assert!(light.block()[3..].iter().all(|n| *n == LightNibble::Null));
+
+        // Without skylight: no sky data at all.
+        let mut dark = chunk.clone();
+        dark.fill_simple_light(false);
+        assert!(dark.light().sky().iter().all(|n| *n == LightNibble::Null));
+        assert_eq!(dark.light().block(), chunk.light().block());
+    }
+
+    #[test]
+    fn simple_light_scans_blocks_not_stored_heightmaps() {
+        let mut chunk = classic_flat();
+        let expected = chunk.light().clone();
+        chunk
+            .heightmaps_mut()
+            .set_raw(HeightmapKind::WorldSurface, vec![0; 37])
+            .unwrap();
+        chunk.fill_simple_light(true);
+        assert_eq!(chunk.light(), &expected);
+    }
+
+    #[test]
+    fn simple_light_for_empty_and_tall_chunks() {
+        let mut empty = Chunk::empty(ChunkPos::new(0, 0), overworld(), 41);
+        empty.fill_simple_light(true);
+        let sky = empty.light().sky();
+        assert_eq!(sky[0], LightNibble::Uninit);
+        assert_eq!(sky[1], LightNibble::Init(LightLayer::filled(15)));
+        assert!(sky[2..].iter().all(|n| *n == LightNibble::Null));
+        assert_eq!(
+            &empty.light().block()[..2],
+            &[LightNibble::Uninit, LightNibble::Uninit]
+        );
+
+        // A block in the top section lights every section, up to the one above the world.
+        let mut tall = Chunk::empty(ChunkPos::new(0, 0), overworld(), 41);
+        tall.set_block(0, 319, 0, state("minecraft:stone"));
+        tall.fill_simple_light(true);
+        assert!(
+            tall.light()
+                .block()
+                .iter()
+                .all(|n| *n == LightNibble::Uninit)
+        );
+        assert!(tall.light().sky().iter().all(|n| *n != LightNibble::Null));
+        // Light section 1 (bottom of the world) is lit everywhere except under the pillar.
+        let LightNibble::Init(bottom) = &tall.light().sky()[1] else {
+            panic!("expected sky light");
+        };
+        assert_eq!(bottom.get(0, 0, 0), 0);
+        assert_eq!(bottom.get(1, 0, 0), 15);
+    }
+
+    fn parts_of(chunk: &Chunk) -> ChunkParts {
+        ChunkParts {
+            pos: chunk.pos(),
+            dimension: overworld(),
+            sections: chunk.sections().iter().map(|s| (**s).clone()).collect(),
+            light: chunk.light().clone(),
+            heightmaps: chunk.heightmaps().clone(),
+            block_entities: chunk.block_entities().clone(),
+            inhabited_time: chunk.inhabited_time(),
+            carried: chunk.carried().clone(),
+        }
+    }
+
+    #[test]
+    fn from_parts_keeps_everything_and_starts_saved() {
+        let flat = classic_flat();
+        let mut parts = parts_of(&flat);
+        parts.light = flat.light().with_origin(LightOrigin::Trusted);
+        parts.inhabited_time = 77;
+        let mut words = vec![u64::MAX; 37];
+        words[0] = 5;
+        parts
+            .heightmaps
+            .set_raw(HeightmapKind::MotionBlocking, words.clone())
+            .unwrap();
+        parts.heightmaps.remove(HeightmapKind::OceanFloor);
+        let chunk = Chunk::from_parts(parts).unwrap();
+        assert!(!chunk.is_unsaved());
+        assert!(!chunk.heightmaps_stale());
+        assert_eq!(chunk.light().origin(), LightOrigin::Trusted);
+        assert_eq!(chunk.inhabited_time(), 77);
+        assert_eq!(chunk.sections(), flat.sections());
+        // Heightmaps are kept verbatim; missing kinds stay missing.
+        assert_eq!(
+            chunk
+                .heightmaps()
+                .get(HeightmapKind::MotionBlocking)
+                .unwrap()
+                .words(),
+            words.as_slice()
+        );
+        assert!(chunk.heightmaps().get(HeightmapKind::OceanFloor).is_none());
+        assert_eq!(chunk.min_y(), -64);
+        assert_eq!(chunk.height(), 384);
+    }
+
+    #[test]
+    fn from_parts_checks_counts() {
+        let flat = classic_flat();
+        let mut parts = parts_of(&flat);
+        parts.sections.pop();
+        assert_eq!(
+            Chunk::from_parts(parts).unwrap_err(),
+            ChunkError::SectionCount {
+                expected: 24,
+                actual: 23
+            }
+        );
+        let mut parts = parts_of(&flat);
+        parts.light = ChunkLight::null(24);
+        assert_eq!(
+            Chunk::from_parts(parts).unwrap_err(),
+            ChunkError::LightCount {
+                expected: 26,
+                actual: 24
+            }
+        );
+        assert_eq!(
+            ChunkError::LightCount {
+                expected: 26,
+                actual: 24
+            }
+            .to_string(),
+            "expected 26 light sections, got 24"
+        );
+        // Heightmaps for another height are replaced by primed FINAL kinds.
+        let mut parts = parts_of(&flat);
+        parts.heightmaps = Heightmaps::new(256);
+        let chunk = Chunk::from_parts(parts).unwrap();
+        assert_eq!(chunk.heightmaps(), flat.heightmaps());
+        assert_eq!(chunk.heightmaps().height(), 384);
+    }
+
+    #[test]
+    fn clones_are_independent_snapshots() {
+        let mut original = classic_flat();
+        original.block_entities_mut().insert(
+            LocalPos { y: -60, z: 0, x: 0 },
+            BlockEntity {
+                kind: 1,
+                nbt: Compound::new().with("id", "minecraft:chest"),
+            },
+        );
+        original.mark_saved();
+        let mut copy = original.clone();
+        // Cloning copies no section, light, block entity or carried data.
+        for (a, b) in original.sections().iter().zip(copy.sections()) {
+            assert!(Arc::ptr_eq(a, b));
+        }
+        assert!(Arc::ptr_eq(&original.block_entities, &copy.block_entities));
+
+        copy.set_block(5, 0, 5, state("minecraft:stone")); // section 4
+        copy.block_entities_mut()
+            .push_pending(Compound::new().with("keepPacked", true));
+        copy.adopt_proto(&ProtoCarry {
+            status: "minecraft:empty".to_owned(),
+            inhabited_time: 9,
+            keep: Compound::new().with("structures", Compound::new()),
+        });
+        copy.set_light(ChunkLight::null(26));
+
+        assert_eq!(original.block(5, 0, 5), 0);
+        assert_eq!(column(&copy, HeightmapKind::WorldSurface, 5, 5), 65);
+        assert_eq!(column(&original, HeightmapKind::WorldSurface, 5, 5), 4);
+        assert!(original.block_entities().pending().is_empty());
+        assert!(original.carried().is_empty());
+        assert_eq!(original.inhabited_time(), 0);
+        assert!(matches!(original.light().sky()[1], LightNibble::Init(_)));
+        assert!(!original.is_unsaved());
+        // Only the written section was copied.
+        assert!(!Arc::ptr_eq(&original.sections()[4], &copy.sections()[4]));
+        assert!(Arc::ptr_eq(&original.sections()[0], &copy.sections()[0]));
+    }
+
+    #[test]
+    fn set_block_sets_unsaved_and_computed_light() {
+        let flat = classic_flat();
+        let mut parts = parts_of(&flat);
+        parts.light = flat.light().with_origin(LightOrigin::Trusted);
+        let mut chunk = Chunk::from_parts(parts).unwrap();
+        // No change: still saved and trusted.
+        chunk.set_block(0, -64, 0, state("minecraft:bedrock"));
+        assert!(!chunk.is_unsaved());
+        assert_eq!(chunk.light().origin(), LightOrigin::Trusted);
+
+        chunk.set_block(0, -50, 0, state("minecraft:stone"));
+        assert!(chunk.is_unsaved());
+        assert_eq!(chunk.light().origin(), LightOrigin::Computed);
+        // Light values are not recomputed.
+        assert_eq!(chunk.light().sky(), flat.light().sky());
+        assert_eq!(chunk.light().block(), flat.light().block());
+
+        // `section_mut` makes the light computed too.
+        let mut parts = parts_of(&flat);
+        parts.light = flat.light().with_origin(LightOrigin::Trusted);
+        let mut chunk = Chunk::from_parts(parts).unwrap();
+        assert!(chunk.section_mut(0).is_some());
+        assert_eq!(chunk.light().origin(), LightOrigin::Computed);
     }
 
     fn saved_chunk() -> Chunk {
@@ -441,7 +1181,7 @@ mod tests {
 
     #[test]
     fn set_block_marks_unsaved_only_on_change() {
-        let dirt = blocks::default_state("minecraft:dirt").unwrap();
+        let dirt = state("minecraft:dirt");
         let mut chunk = saved_chunk();
         chunk.set_block(0, 0, 0, 0); // air over air: no change
         chunk.set_block(0, 320, 0, dirt); // outside the world: ignored
@@ -450,6 +1190,17 @@ mod tests {
         assert!(chunk.is_unsaved());
         chunk.mark_saved();
         chunk.set_block(0, 0, 0, dirt); // same state again
+        assert!(!chunk.is_unsaved());
+    }
+
+    #[test]
+    fn extreme_y_values_are_outside_the_chunk() {
+        let dirt = state("minecraft:dirt");
+        let mut chunk = saved_chunk();
+        for y in [i32::MAX, i32::MAX - 63, i32::MIN, i32::MIN + 1] {
+            assert_eq!(chunk.block(0, y, 0), 0, "y={y}");
+            chunk.set_block(0, y, 0, dirt);
+        }
         assert!(!chunk.is_unsaved());
     }
 
@@ -463,13 +1214,34 @@ mod tests {
     }
 
     #[test]
-    fn light_changes_mark_unsaved() {
+    fn mutable_accessors_mark_unsaved() {
         let mut chunk = saved_chunk();
-        chunk.set_light(vec![None; 26], vec![None; 26]);
+        chunk.set_light(ChunkLight::null(26));
         assert!(chunk.is_unsaved());
         chunk.mark_saved();
         chunk.fill_simple_light(true);
         assert!(chunk.is_unsaved());
+        chunk.mark_saved();
+        let _ = chunk.heightmaps_mut();
+        assert!(chunk.is_unsaved());
+        chunk.mark_saved();
+        let _ = chunk.block_entities_mut();
+        assert!(chunk.is_unsaved());
+    }
+
+    #[test]
+    fn set_light_is_computed_and_fits_the_section_count() {
+        let mut chunk = saved_chunk();
+        let trusted = ChunkLight::new(
+            LightOrigin::Trusted,
+            vec![LightNibble::Uninit; 30],
+            vec![LightNibble::Uninit; 30],
+        );
+        chunk.set_light(trusted);
+        assert_eq!(chunk.light().origin(), LightOrigin::Computed);
+        assert_eq!(chunk.light().len(), 26);
+        chunk.set_light(ChunkLight::null(3));
+        assert_eq!(chunk.light().len(), 26);
     }
 
     #[test]
@@ -482,39 +1254,5 @@ mod tests {
         snapshot.mark_saved();
         assert_eq!(snapshot, saved);
         assert!(unsaved.is_unsaved());
-    }
-
-    #[test]
-    fn proto_carry_holds_kept_keys_in_order() {
-        let structures = Compound::new()
-            .with("starts", Compound::new())
-            .with("References", Compound::new());
-        let bukkit = Compound::new().with("plugin:key", "value");
-        let carry = ProtoCarry {
-            status: "minecraft:structure_starts".to_owned(),
-            inhabited_time: 1200,
-            keep: Compound::new()
-                .with("structures", structures.clone())
-                .with("ChunkBukkitValues", bukkit),
-        };
-        let keys: Vec<&str> = carry.keep.iter().map(|(key, _)| key).collect();
-        assert_eq!(keys, ["structures", "ChunkBukkitValues"]);
-        assert_eq!(
-            carry.keep.get("structures"),
-            Some(&Tag::Compound(structures))
-        );
-
-        let copy = carry.clone();
-        assert_eq!(copy, carry);
-        let older = ProtoCarry {
-            inhabited_time: 0,
-            ..carry.clone()
-        };
-        assert_ne!(older, carry);
-        let without_keys = ProtoCarry {
-            keep: Compound::new(),
-            ..carry.clone()
-        };
-        assert_ne!(without_keys, carry);
     }
 }

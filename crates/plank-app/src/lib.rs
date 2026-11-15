@@ -15,6 +15,8 @@
 mod configuration;
 mod frontend;
 pub mod game;
+mod inbox;
+pub mod pregen;
 mod settings;
 
 pub use frontend::Frontend;

@@ -1,0 +1,1133 @@
+//! In-memory test doubles of the storage ports (feature `testing`).
+//!
+//! [`MemoryStorage`] honours the whole [`WorldStorage`] contract (FIFO completion,
+//! read-your-writes with clean clones, coalescing with intent merging, the never-overwrite
+//! rules of the Anvil adapter) but runs nothing on its own: a test decides when queued requests
+//! complete with [`MemoryStorage::complete_next`] or [`MemoryStorage::complete_all`], so it
+//! can exercise every interleaving of the game loop and storage deterministically.
+//! [`CollectingSink`] records completions for tests that drive storage directly.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use plank_world::Chunk;
+use uuid::Uuid;
+
+use crate::storage::now_ms;
+use crate::{
+    ChunkKey, ChunkLoadResult, ChunkSave, IoCompletion, IoCompletionSink, LevelSave, PlayerData,
+    PlayerLoadRequest, PlayerLoadResult, PlayerSave, SaveIntent, ShutdownReport, StorageBacklog,
+    StorageError, StorageErrorKind, StoredPlayer, WorldStorage,
+};
+
+/// A sink that keeps every completion until [`CollectingSink::drain`].
+#[derive(Debug, Default)]
+pub struct CollectingSink {
+    completions: Mutex<Vec<IoCompletion>>,
+}
+
+impl CollectingSink {
+    /// An empty sink, shared so it can be handed to storage and inspected by the test.
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Removes and returns the completions received so far, in arrival order.
+    pub fn drain(&self) -> Vec<IoCompletion> {
+        std::mem::take(&mut *lock(&self.completions))
+    }
+
+    /// The number of completions waiting to be drained.
+    pub fn len(&self) -> usize {
+        lock(&self.completions).len()
+    }
+
+    /// Whether no completion is waiting.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl IoCompletionSink for CollectingSink {
+    fn complete(&self, completion: IoCompletion) {
+        lock(&self.completions).push(completion);
+    }
+}
+
+/// A call received by [`MemoryStorage`], as recorded by [`MemoryStorage::requests`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Request {
+    /// [`WorldStorage::load_chunk`].
+    LoadChunk(ChunkKey),
+    /// [`WorldStorage::save_chunk`] with the intent the caller passed.
+    SaveChunk(ChunkKey, SaveIntent),
+    /// [`WorldStorage::load_player`].
+    LoadPlayer(Uuid),
+    /// [`WorldStorage::save_player`].
+    SavePlayer(Uuid),
+    /// [`WorldStorage::save_level`] with the saved game time.
+    SaveLevel(i64),
+    /// [`WorldStorage::flush`] with its token.
+    Flush(u64),
+    /// [`WorldStorage::shutdown`].
+    Shutdown,
+}
+
+/// Storage in memory, completed step by step by the test.
+///
+/// * Requests queue in submission order; each [`complete_next`](Self::complete_next) executes
+///   the oldest one and delivers its completion (if any) to the sink. Nothing completes
+///   synchronously.
+/// * A chunk load returns, in order of preference: a queued save of that chunk, a save whose
+///   write failed with `Io`, the stored chunk, the scripted result
+///   ([`script_chunk`](Self::script_chunk), default `Missing`). Loaded chunks are always clean
+///   (`mark_saved`), scripted ones included.
+/// * Saves of one chunk coalesce in place: the latest content wins and the intent becomes the
+///   maximum; a `CreateIfAbsent` never replaces a queued or failed `Update`/`ReplaceProto`.
+/// * Like the Anvil adapter, a chunk loaded as `Refused`/`Corrupt` is never overwritten (saves
+///   fail with `Refused`); a chunk loaded as `NotFull` accepts only a `ReplaceProto` save (or
+///   any save after one was accepted) until a FULL chunk is stored; a `CreateIfAbsent` save
+///   into an occupied slot (stored, or scripted as anything but `Missing`) is dropped without
+///   a completion.
+/// * A player load returns the last stored save of that player converted to stored values
+///   (a simplified version of the adapter's merge: the raw document comes back unchanged),
+///   otherwise the scripted result ([`script_player`](Self::script_player), default
+///   `NotFound`).
+/// * [`fail_saves`](Self::fail_saves) makes every write executed afterwards fail with that
+///   kind; `Io` failures of chunk saves are kept for reads and retried once at shutdown.
+/// * [`backlog`](WorldStorage::backlog) counts the queued requests unless
+///   [`set_backlog`](Self::set_backlog) overrides it.
+/// * `shutdown` drops queued loads, executes the queued writes, retries failed chunk saves
+///   once and ignores every later call (calls are still recorded by
+///   [`requests`](Self::requests)).
+pub struct MemoryStorage {
+    sink: Arc<dyn IoCompletionSink>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    jobs: VecDeque<Job>,
+    requests: Vec<Request>,
+    scripted_chunks: HashMap<ChunkKey, ChunkLoadResult>,
+    scripted_players: HashMap<Uuid, PlayerLoadResult>,
+    chunks: HashMap<ChunkKey, Box<Chunk>>,
+    players: HashMap<Uuid, PlayerSave>,
+    level: Option<LevelSave>,
+    failed: HashMap<ChunkKey, ChunkSave>,
+    refused: HashSet<ChunkKey>,
+    not_full: HashSet<ChunkKey>,
+    replace_granted: HashSet<ChunkKey>,
+    fail_saves: Option<StorageErrorKind>,
+    backlog: Option<StorageBacklog>,
+    report: ShutdownReport,
+    shut_down: bool,
+}
+
+enum Job {
+    LoadChunk(ChunkKey),
+    SaveChunk(ChunkKey, ChunkSave),
+    LoadPlayer(PlayerLoadRequest),
+    SavePlayer(Uuid, PlayerSave),
+    SaveLevel(LevelSave),
+    Flush(u64),
+}
+
+impl Job {
+    const fn is_read(&self) -> bool {
+        matches!(self, Self::LoadChunk(_) | Self::LoadPlayer(_))
+    }
+
+    const fn is_write(&self) -> bool {
+        matches!(
+            self,
+            Self::SaveChunk(..) | Self::SavePlayer(..) | Self::SaveLevel(_)
+        )
+    }
+}
+
+impl MemoryStorage {
+    /// Empty storage that reports to `sink`.
+    pub fn new(sink: Arc<dyn IoCompletionSink>) -> Self {
+        Self {
+            sink,
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    /// What loads of `key` return while nothing was saved for it (default `Missing`).
+    pub fn script_chunk(&self, key: ChunkKey, result: ChunkLoadResult) {
+        self.state().scripted_chunks.insert(key, result);
+    }
+
+    /// What loads of `uuid` return while nothing was saved for it (default `NotFound`).
+    pub fn script_player(&self, uuid: Uuid, result: PlayerLoadResult) {
+        self.state().scripted_players.insert(uuid, result);
+    }
+
+    /// Makes every write executed from now on fail with `kind` (`None` restores success).
+    pub fn fail_saves(&self, kind: Option<StorageErrorKind>) {
+        self.state().fail_saves = kind;
+    }
+
+    /// Makes [`WorldStorage::backlog`] return `backlog` instead of the queued counts.
+    pub fn set_backlog(&self, backlog: StorageBacklog) {
+        self.state().backlog = Some(backlog);
+    }
+
+    /// Makes [`WorldStorage::backlog`] count the queued requests again.
+    pub fn clear_backlog(&self) {
+        self.state().backlog = None;
+    }
+
+    /// Executes the oldest queued request and delivers its completion, if it has one.
+    /// Returns `false` when nothing was queued.
+    pub fn complete_next(&self) -> bool {
+        let (ran, completion) = {
+            let mut state = self.state();
+            match state.jobs.pop_front() {
+                Some(job) => (true, state.run(job)),
+                None => (false, None),
+            }
+        };
+        // The lock is released first: a sink may inspect this storage.
+        if let Some(completion) = completion {
+            self.sink.complete(completion);
+        }
+        ran
+    }
+
+    /// Executes queued requests until none is left (including ones queued meanwhile) and
+    /// returns how many ran.
+    pub fn complete_all(&self) -> usize {
+        let mut count = 0;
+        while self.complete_next() {
+            count += 1;
+        }
+        count
+    }
+
+    /// Every call received so far, in order.
+    pub fn requests(&self) -> Vec<Request> {
+        self.state().requests.clone()
+    }
+
+    /// Forgets the recorded calls.
+    pub fn clear_requests(&self) {
+        self.state().requests.clear();
+    }
+
+    /// The stored ("on disk") copy of a chunk: written saves only, not queued ones.
+    pub fn chunk(&self, key: ChunkKey) -> Option<Chunk> {
+        self.state().chunks.get(&key).map(|chunk| (**chunk).clone())
+    }
+
+    /// The last stored save of a player.
+    pub fn player(&self, uuid: Uuid) -> Option<PlayerSave> {
+        self.state().players.get(&uuid).cloned()
+    }
+
+    /// The last stored level save.
+    pub fn level(&self) -> Option<LevelSave> {
+        self.state().level.clone()
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+}
+
+impl std::fmt::Debug for MemoryStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.state();
+        f.debug_struct("MemoryStorage")
+            .field("queued", &state.jobs.len())
+            .field("requests", &state.requests.len())
+            .field("chunks", &state.chunks.len())
+            .field("players", &state.players.len())
+            .field("shut_down", &state.shut_down)
+            .finish_non_exhaustive()
+    }
+}
+
+impl State {
+    /// Executes one request and returns its completion, if any.
+    fn run(&mut self, job: Job) -> Option<IoCompletion> {
+        match job {
+            Job::LoadChunk(key) => Some(IoCompletion::ChunkLoaded {
+                key,
+                result: self.read_chunk(key),
+            }),
+            Job::SaveChunk(key, save) => self.write_chunk(key, save),
+            Job::LoadPlayer(request) => Some(IoCompletion::PlayerLoaded {
+                uuid: request.uuid,
+                result: self.read_player(request.uuid),
+                at_ms: now_ms(),
+            }),
+            Job::SavePlayer(uuid, save) => {
+                if let Some(kind) = self.fail_saves {
+                    return Some(IoCompletion::PlayerSaveFailed {
+                        uuid,
+                        error: injected(kind),
+                    });
+                }
+                self.players.insert(uuid, save);
+                self.report.players_written += 1;
+                None
+            }
+            Job::SaveLevel(save) => {
+                if let Some(kind) = self.fail_saves {
+                    return Some(IoCompletion::LevelSaveFailed {
+                        error: injected(kind),
+                    });
+                }
+                self.level = Some(save);
+                self.report.level_writes += 1;
+                None
+            }
+            Job::Flush(token) => Some(IoCompletion::Flushed { token }),
+        }
+    }
+
+    /// Whether a record already exists for the chunk (what `CreateIfAbsent` must not replace).
+    fn slot_occupied(&self, key: ChunkKey) -> bool {
+        self.chunks.contains_key(&key)
+            || self
+                .scripted_chunks
+                .get(&key)
+                .is_some_and(|result| !matches!(result, ChunkLoadResult::Missing))
+    }
+
+    fn queued_save(&self, key: ChunkKey) -> Option<&ChunkSave> {
+        self.jobs.iter().find_map(|job| match job {
+            Job::SaveChunk(k, save) if *k == key => Some(save),
+            _ => None,
+        })
+    }
+
+    fn queued_save_mut(&mut self, key: ChunkKey) -> Option<&mut ChunkSave> {
+        self.jobs.iter_mut().find_map(|job| match job {
+            Job::SaveChunk(k, save) if *k == key => Some(save),
+            _ => None,
+        })
+    }
+
+    fn read_chunk(&mut self, key: ChunkKey) -> ChunkLoadResult {
+        if let Some(save) = self.queued_save(key)
+            && !(save.intent == SaveIntent::CreateIfAbsent && self.slot_occupied(key))
+        {
+            return ChunkLoadResult::Loaded(Box::new(clean(&save.chunk)));
+        }
+        if let Some(save) = self.failed.get(&key) {
+            return ChunkLoadResult::Loaded(Box::new(clean(&save.chunk)));
+        }
+        if let Some(chunk) = self.chunks.get(&key) {
+            return ChunkLoadResult::Loaded(Box::new(clean(chunk)));
+        }
+        let result = match self.scripted_chunks.get(&key) {
+            Some(ChunkLoadResult::Loaded(chunk)) => ChunkLoadResult::Loaded(Box::new(clean(chunk))),
+            Some(other) => other.clone(),
+            None => ChunkLoadResult::Missing,
+        };
+        match result {
+            ChunkLoadResult::Refused { .. } | ChunkLoadResult::Corrupt { .. } => {
+                self.refused.insert(key);
+            }
+            ChunkLoadResult::NotFull(_) => {
+                self.not_full.insert(key);
+            }
+            ChunkLoadResult::Loaded(_) | ChunkLoadResult::Missing => {}
+        }
+        result
+    }
+
+    fn write_chunk(&mut self, key: ChunkKey, save: ChunkSave) -> Option<IoCompletion> {
+        let refuse = || IoCompletion::ChunkSaveFailed {
+            key,
+            error: StorageError::new(
+                StorageErrorKind::Refused,
+                format!(
+                    "Refusing to overwrite chunk {}: its saved data could not be read this session",
+                    key.pos
+                ),
+            ),
+        };
+        if self.refused.contains(&key) {
+            return Some(refuse());
+        }
+        if self.not_full.contains(&key)
+            && save.intent < SaveIntent::ReplaceProto
+            && !self.replace_granted.contains(&key)
+        {
+            return Some(refuse());
+        }
+        if let Some(kind) = self.fail_saves {
+            if kind == StorageErrorKind::Io {
+                self.failed.insert(key, save);
+            }
+            return Some(IoCompletion::ChunkSaveFailed {
+                key,
+                error: injected(kind),
+            });
+        }
+        if save.intent == SaveIntent::CreateIfAbsent && self.slot_occupied(key) {
+            return None;
+        }
+        self.chunks.insert(key, Box::new(clean(&save.chunk)));
+        self.not_full.remove(&key);
+        self.replace_granted.remove(&key);
+        self.report.chunks_written += 1;
+        None
+    }
+
+    fn read_player(&self, uuid: Uuid) -> PlayerLoadResult {
+        if let Some(save) = self.players.get(&uuid) {
+            return PlayerLoadResult::Loaded(Box::new(player_data(save)));
+        }
+        self.scripted_players
+            .get(&uuid)
+            .cloned()
+            .unwrap_or(PlayerLoadResult::NotFound)
+    }
+
+    fn absorb_save(&mut self, key: ChunkKey, save: ChunkSave) {
+        if save.intent == SaveIntent::ReplaceProto {
+            self.replace_granted.insert(key);
+        }
+        let queued_intent = self.queued_save(key).map(|s| s.intent);
+        let failed_intent = self.failed.get(&key).map(|s| s.intent);
+        let strongest = queued_intent.max(failed_intent);
+        if save.intent == SaveIntent::CreateIfAbsent
+            && strongest.is_some_and(|intent| intent >= SaveIntent::Update)
+        {
+            return;
+        }
+        if let Some(queued) = self.queued_save_mut(key) {
+            let intent = queued.intent.max(save.intent);
+            *queued = ChunkSave { intent, ..save };
+        } else {
+            let intent = failed_intent.map_or(save.intent, |failed| failed.max(save.intent));
+            self.jobs
+                .push_back(Job::SaveChunk(key, ChunkSave { intent, ..save }));
+        }
+        self.failed.remove(&key);
+    }
+
+    fn computed_backlog(&self) -> StorageBacklog {
+        StorageBacklog {
+            chunk_reads: self
+                .jobs
+                .iter()
+                .filter(|job| matches!(job, Job::LoadChunk(_)))
+                .count(),
+            writes: self.jobs.iter().filter(|job| job.is_write()).count(),
+            dead_workers: 0,
+        }
+    }
+}
+
+impl WorldStorage for MemoryStorage {
+    fn load_chunk(&self, key: ChunkKey) {
+        let mut state = self.state();
+        state.requests.push(Request::LoadChunk(key));
+        if !state.shut_down {
+            state.jobs.push_back(Job::LoadChunk(key));
+        }
+    }
+
+    fn save_chunk(&self, key: ChunkKey, save: ChunkSave) {
+        let mut state = self.state();
+        state.requests.push(Request::SaveChunk(key, save.intent));
+        if !state.shut_down {
+            state.absorb_save(key, save);
+        }
+    }
+
+    fn load_player(&self, request: PlayerLoadRequest) {
+        let mut state = self.state();
+        state.requests.push(Request::LoadPlayer(request.uuid));
+        if !state.shut_down {
+            state.jobs.push_back(Job::LoadPlayer(request));
+        }
+    }
+
+    fn save_player(&self, uuid: Uuid, save: PlayerSave) {
+        let mut state = self.state();
+        state.requests.push(Request::SavePlayer(uuid));
+        if !state.shut_down {
+            state.jobs.push_back(Job::SavePlayer(uuid, save));
+        }
+    }
+
+    fn save_level(&self, save: LevelSave) {
+        let mut state = self.state();
+        state.requests.push(Request::SaveLevel(save.game_time));
+        if !state.shut_down {
+            state.jobs.push_back(Job::SaveLevel(save));
+        }
+    }
+
+    fn flush(&self, token: u64) {
+        let mut state = self.state();
+        state.requests.push(Request::Flush(token));
+        if !state.shut_down {
+            state.jobs.push_back(Job::Flush(token));
+        }
+    }
+
+    fn backlog(&self) -> StorageBacklog {
+        let state = self.state();
+        state.backlog.unwrap_or_else(|| state.computed_backlog())
+    }
+
+    fn shutdown(&self) -> ShutdownReport {
+        let mut completions = Vec::new();
+        let report = {
+            let mut state = self.state();
+            state.requests.push(Request::Shutdown);
+            if state.shut_down {
+                return ShutdownReport::default();
+            }
+            state.shut_down = true;
+            state.jobs.retain(|job| !job.is_read());
+            while let Some(job) = state.jobs.pop_front() {
+                completions.extend(state.run(job));
+            }
+            // Retry the writes that failed with an I/O error once; what still fails is lost.
+            let failed: Vec<(ChunkKey, ChunkSave)> = state.failed.drain().collect();
+            for (key, save) in failed {
+                if let Some(completion) = state.write_chunk(key, save) {
+                    state.report.failures += 1;
+                    completions.push(completion);
+                }
+            }
+            state.failed.clear();
+            state.report
+        };
+        for completion in completions {
+            self.sink.complete(completion);
+        }
+        report
+    }
+}
+
+/// A clean (not unsaved) copy of a chunk, as every load returns.
+fn clean(chunk: &Chunk) -> Chunk {
+    let mut copy = chunk.clone();
+    copy.mark_saved();
+    copy
+}
+
+fn injected(kind: StorageErrorKind) -> StorageError {
+    StorageError::new(kind, format!("injected {kind:?} failure"))
+}
+
+/// What a stored save reads back as: the owned fields become stored values, the raw document
+/// is returned as it was handed in.
+fn player_data(save: &PlayerSave) -> PlayerData {
+    let raw = save.raw.clone().unwrap_or_default();
+    let fields = &save.fields;
+    PlayerData {
+        stored: StoredPlayer {
+            pos: Some(fields.pos),
+            rotation: Some(fields.rotation),
+            motion: Some([0.0; 3]),
+            on_ground: fields.on_ground,
+            dimension: Some("minecraft:overworld".to_owned()),
+            world_uuid: save.world_uuid,
+            game_type: Some(fields.game_type),
+            previous_game_type: fields.previous_game_type,
+            abilities: fields.abilities,
+            selected_slot: fields.selected_slot,
+            health: if fields.health_reset {
+                Some(20.0)
+            } else {
+                raw.float("Health")
+            },
+            last_death_location: None,
+            portal_cooldown: raw.int("PortalCooldown").unwrap_or(0),
+        },
+        raw,
+    }
+}
+
+/// Locks a mutex, recovering the data of a poisoned one (a panicking test thread must not
+/// hide the state from the assertions that follow).
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_data::dimension::{DimensionType, dimension_type};
+    use plank_nbt::Compound;
+    use plank_types::ChunkPos;
+    use plank_world::ProtoCarry;
+
+    use super::*;
+    use crate::{PlayerFields, StoredAbilities};
+
+    fn overworld() -> &'static DimensionType {
+        dimension_type("minecraft:overworld").unwrap()
+    }
+
+    fn key(x: i32, z: i32) -> ChunkKey {
+        ChunkKey::overworld(ChunkPos::new(x, z))
+    }
+
+    /// An unsaved chunk whose bottom block at x = z = 0 is `marker`, to tell saves apart.
+    fn chunk(key: ChunkKey, marker: u16) -> Chunk {
+        let mut chunk = Chunk::empty(key.pos, overworld(), 0);
+        let y = chunk.min_y();
+        chunk.set_block(0, y, 0, marker);
+        assert!(chunk.is_unsaved());
+        chunk
+    }
+
+    fn save(key: ChunkKey, marker: u16, intent: SaveIntent) -> ChunkSave {
+        ChunkSave {
+            chunk: Box::new(chunk(key, marker)),
+            game_time: 0,
+            intent,
+        }
+    }
+
+    fn marker(chunk: &Chunk) -> u16 {
+        chunk.block(0, chunk.min_y(), 0)
+    }
+
+    fn setup() -> (Arc<CollectingSink>, MemoryStorage) {
+        let sink = CollectingSink::new();
+        let storage = MemoryStorage::new(sink.clone());
+        (sink, storage)
+    }
+
+    /// The single completion after completing everything queued.
+    fn loaded(sink: &CollectingSink, storage: &MemoryStorage, key: ChunkKey) -> ChunkLoadResult {
+        storage.load_chunk(key);
+        storage.complete_all();
+        let mut completions = sink.drain();
+        match completions.pop() {
+            Some(IoCompletion::ChunkLoaded { key: k, result }) if k == key => result,
+            other => panic!("expected a ChunkLoaded completion, got {other:?}"),
+        }
+    }
+
+    fn loaded_marker(sink: &CollectingSink, storage: &MemoryStorage, key: ChunkKey) -> u16 {
+        match loaded(sink, storage, key) {
+            ChunkLoadResult::Loaded(chunk) => {
+                assert!(!chunk.is_unsaved(), "loads return clean chunks");
+                marker(&chunk)
+            }
+            other => panic!("expected Loaded, got {other:?}"),
+        }
+    }
+
+    fn fields() -> PlayerFields {
+        PlayerFields {
+            pos: [1.5, -60.0, 2.5],
+            rotation: [90.0, 10.0],
+            on_ground: true,
+            game_type: 1,
+            previous_game_type: None,
+            abilities: StoredAbilities::default(),
+            selected_slot: 3,
+            health_reset: false,
+        }
+    }
+
+    #[test]
+    fn collecting_sink_drains_in_order() {
+        let sink = CollectingSink::new();
+        assert!(sink.is_empty());
+        sink.complete(IoCompletion::Flushed { token: 1 });
+        sink.complete(IoCompletion::Flushed { token: 2 });
+        assert_eq!(sink.len(), 2);
+        assert_eq!(
+            sink.drain(),
+            [
+                IoCompletion::Flushed { token: 1 },
+                IoCompletion::Flushed { token: 2 }
+            ]
+        );
+        assert!(sink.drain().is_empty());
+    }
+
+    #[test]
+    fn requests_complete_one_by_one_in_fifo_order() {
+        let (sink, storage) = setup();
+        let a = key(0, 0);
+        let b = key(40, -3);
+        let uuid = Uuid::from_u128(1);
+        storage.load_chunk(a);
+        storage.save_chunk(b, save(b, 1, SaveIntent::Update));
+        storage.load_player(PlayerLoadRequest {
+            uuid,
+            name: "Alex".into(),
+            online_mode: true,
+        });
+        storage.flush(7);
+        assert!(sink.is_empty(), "nothing completes before the test says so");
+        assert_eq!(
+            storage.requests(),
+            [
+                Request::LoadChunk(a),
+                Request::SaveChunk(b, SaveIntent::Update),
+                Request::LoadPlayer(uuid),
+                Request::Flush(7)
+            ]
+        );
+        assert_eq!(
+            storage.backlog(),
+            StorageBacklog {
+                chunk_reads: 1,
+                writes: 1,
+                dead_workers: 0
+            }
+        );
+
+        assert!(storage.complete_next());
+        assert_eq!(
+            sink.drain(),
+            [IoCompletion::ChunkLoaded {
+                key: a,
+                result: ChunkLoadResult::Missing
+            }]
+        );
+        assert!(storage.complete_next()); // the save completes nothing
+        assert!(sink.is_empty());
+        assert!(storage.chunk(b).is_some_and(|c| !c.is_unsaved()));
+        assert!(storage.complete_next());
+        assert!(matches!(
+            sink.drain()[..],
+            [IoCompletion::PlayerLoaded { uuid: u, result: PlayerLoadResult::NotFound, .. }]
+                if u == uuid
+        ));
+        assert_eq!(storage.complete_all(), 1);
+        assert_eq!(sink.drain(), [IoCompletion::Flushed { token: 7 }]);
+        assert!(!storage.complete_next());
+        assert_eq!(storage.backlog(), StorageBacklog::default());
+        storage.clear_requests();
+        assert!(storage.requests().is_empty());
+    }
+
+    #[test]
+    fn scripted_results_are_returned_until_something_is_saved() {
+        let (sink, storage) = setup();
+        let proto = key(1, 1);
+        let carry = ProtoCarry {
+            status: "minecraft:features".into(),
+            inhabited_time: 12,
+            keep: Compound::new(),
+        };
+        storage.script_chunk(proto, ChunkLoadResult::NotFull(Box::new(carry.clone())));
+        assert_eq!(
+            loaded(&sink, &storage, proto),
+            ChunkLoadResult::NotFull(Box::new(carry))
+        );
+        assert_eq!(loaded(&sink, &storage, key(9, 9)), ChunkLoadResult::Missing);
+
+        // A scripted FULL chunk comes back clean even if the script built it unsaved.
+        let full = key(2, 2);
+        storage.script_chunk(full, ChunkLoadResult::Loaded(Box::new(chunk(full, 5))));
+        assert_eq!(loaded_marker(&sink, &storage, full), 5);
+
+        let uuid = Uuid::from_u128(2);
+        storage.script_player(
+            uuid,
+            PlayerLoadResult::Refused {
+                data_version: Some(4903),
+            },
+        );
+        storage.load_player(PlayerLoadRequest {
+            uuid,
+            name: "Old".into(),
+            online_mode: false,
+        });
+        storage.complete_all();
+        assert!(matches!(
+            sink.drain()[..],
+            [IoCompletion::PlayerLoaded {
+                result: PlayerLoadResult::Refused {
+                    data_version: Some(4903)
+                },
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn loads_read_their_writes_as_clean_chunks() {
+        let (sink, storage) = setup();
+        let k = key(-5, 7);
+        storage.save_chunk(k, save(k, 3, SaveIntent::Update));
+        // Served from the queued save, before it is written.
+        storage.load_chunk(k);
+        assert!(storage.complete_next() && storage.complete_next());
+        match &sink.drain()[..] {
+            [
+                IoCompletion::ChunkLoaded {
+                    result: ChunkLoadResult::Loaded(chunk),
+                    ..
+                },
+            ] => {
+                assert_eq!(marker(chunk), 3);
+                assert!(!chunk.is_unsaved());
+            }
+            other => panic!("unexpected completions {other:?}"),
+        }
+        // And from the stored copy afterwards.
+        assert_eq!(loaded_marker(&sink, &storage, k), 3);
+        assert_eq!(storage.chunk(k).map(|c| marker(&c)), Some(3));
+
+        // A save queued behind a load is visible to it as well (as from the adapter's pending
+        // writes).
+        storage.load_chunk(k);
+        storage.save_chunk(k, save(k, 4, SaveIntent::Update));
+        storage.complete_next();
+        assert!(matches!(
+            &sink.drain()[..],
+            [IoCompletion::ChunkLoaded { result: ChunkLoadResult::Loaded(c), .. }] if marker(c) == 4
+        ));
+    }
+
+    #[test]
+    fn saves_coalesce_with_the_latest_content_and_the_strongest_intent() {
+        let (sink, storage) = setup();
+        let k = key(0, 3);
+        storage.save_chunk(k, save(k, 1, SaveIntent::CreateIfAbsent));
+        storage.save_chunk(k, save(k, 2, SaveIntent::Update));
+        storage.save_chunk(k, save(k, 3, SaveIntent::Update));
+        assert_eq!(storage.backlog().writes, 1, "a coalesced save counts once");
+        assert_eq!(storage.requests().len(), 3, "every call is recorded");
+        // A CreateIfAbsent never replaces a queued Update.
+        storage.save_chunk(k, save(k, 9, SaveIntent::CreateIfAbsent));
+        assert_eq!(storage.complete_all(), 1);
+        assert_eq!(storage.chunk(k).map(|c| marker(&c)), Some(3));
+        assert!(sink.is_empty());
+
+        // The merged intent is the maximum: CreateIfAbsent then Update writes over an
+        // occupied slot.
+        let occupied = key(4, 4);
+        storage.script_chunk(
+            occupied,
+            ChunkLoadResult::Loaded(Box::new(chunk(occupied, 1))),
+        );
+        storage.save_chunk(occupied, save(occupied, 2, SaveIntent::CreateIfAbsent));
+        storage.save_chunk(occupied, save(occupied, 3, SaveIntent::Update));
+        storage.complete_all();
+        assert_eq!(storage.chunk(occupied).map(|c| marker(&c)), Some(3));
+    }
+
+    #[test]
+    fn create_if_absent_never_overwrites_an_existing_record() {
+        let (sink, storage) = setup();
+        let stored = key(1, 0);
+        storage.save_chunk(stored, save(stored, 1, SaveIntent::Update));
+        storage.complete_all();
+        storage.save_chunk(stored, save(stored, 2, SaveIntent::CreateIfAbsent));
+        // A load while that save is queued skips it: the slot is occupied.
+        assert_eq!(loaded_marker(&sink, &storage, stored), 1);
+        assert_eq!(storage.chunk(stored).map(|c| marker(&c)), Some(1));
+        assert!(sink.is_empty(), "the dropped save completes nothing");
+
+        for (k, result) in [
+            (
+                key(2, 0),
+                ChunkLoadResult::Refused {
+                    data_version: Some(4903),
+                },
+            ),
+            (
+                key(3, 0),
+                ChunkLoadResult::Corrupt {
+                    reason: "bad".into(),
+                },
+            ),
+            (
+                key(5, 0),
+                ChunkLoadResult::NotFull(Box::new(ProtoCarry {
+                    status: "minecraft:empty".into(),
+                    inhabited_time: 0,
+                    keep: Compound::new(),
+                })),
+            ),
+        ] {
+            storage.script_chunk(k, result);
+            storage.save_chunk(k, save(k, 2, SaveIntent::CreateIfAbsent));
+            storage.complete_all();
+            assert!(storage.chunk(k).is_none());
+        }
+        // An empty slot is written.
+        let empty = key(6, 0);
+        storage.save_chunk(empty, save(empty, 2, SaveIntent::CreateIfAbsent));
+        storage.complete_all();
+        assert_eq!(storage.chunk(empty).map(|c| marker(&c)), Some(2));
+        assert!(sink.is_empty());
+    }
+
+    #[test]
+    fn unreadable_chunks_are_never_overwritten() {
+        let (sink, storage) = setup();
+        for (k, result) in [
+            (key(0, 1), ChunkLoadResult::Refused { data_version: None }),
+            (
+                key(0, 2),
+                ChunkLoadResult::Corrupt {
+                    reason: "I/O: denied".into(),
+                },
+            ),
+        ] {
+            storage.script_chunk(k, result.clone());
+            assert_eq!(loaded(&sink, &storage, k), result);
+            storage.save_chunk(k, save(k, 1, SaveIntent::Update));
+            storage.complete_all();
+            assert!(matches!(
+                &sink.drain()[..],
+                [IoCompletion::ChunkSaveFailed { key: failed, error }]
+                    if *failed == k && error.kind == StorageErrorKind::Refused
+            ));
+            assert!(storage.chunk(k).is_none());
+        }
+    }
+
+    #[test]
+    fn a_proto_accepts_only_a_replacement() {
+        let (sink, storage) = setup();
+        let k = key(7, 7);
+        storage.script_chunk(
+            k,
+            ChunkLoadResult::NotFull(Box::new(ProtoCarry {
+                status: "minecraft:structure_starts".into(),
+                inhabited_time: 0,
+                keep: Compound::new(),
+            })),
+        );
+        assert!(matches!(
+            loaded(&sink, &storage, k),
+            ChunkLoadResult::NotFull(_)
+        ));
+
+        storage.save_chunk(k, save(k, 1, SaveIntent::Update));
+        storage.complete_all();
+        assert!(matches!(
+            &sink.drain()[..],
+            [IoCompletion::ChunkSaveFailed { error, .. }] if error.kind == StorageErrorKind::Refused
+        ));
+
+        // A pending ReplaceProto merged with a later Update keeps the replacement right.
+        storage.save_chunk(k, save(k, 2, SaveIntent::ReplaceProto));
+        assert_eq!(loaded_marker(&sink, &storage, k), 2);
+        storage.save_chunk(k, save(k, 3, SaveIntent::Update));
+        storage.complete_all();
+        assert!(sink.is_empty());
+        assert_eq!(storage.chunk(k).map(|c| marker(&c)), Some(3));
+
+        // Once a FULL chunk is stored, plain updates are fine.
+        storage.save_chunk(k, save(k, 4, SaveIntent::Update));
+        storage.complete_all();
+        assert!(sink.is_empty());
+        assert_eq!(storage.chunk(k).map(|c| marker(&c)), Some(4));
+    }
+
+    #[test]
+    fn a_replace_grant_outlives_the_save_that_carried_it() {
+        let (sink, storage) = setup();
+        let k = key(8, 8);
+        storage.script_chunk(
+            k,
+            ChunkLoadResult::NotFull(Box::new(ProtoCarry {
+                status: "minecraft:biomes".into(),
+                inhabited_time: 0,
+                keep: Compound::new(),
+            })),
+        );
+        let _ = loaded(&sink, &storage, k);
+        // The ReplaceProto write fails with an I/O error and is kept; a later Update inherits
+        // its intent and replaces the proto.
+        storage.fail_saves(Some(StorageErrorKind::Io));
+        storage.save_chunk(k, save(k, 1, SaveIntent::ReplaceProto));
+        storage.complete_all();
+        assert_eq!(sink.drain().len(), 1);
+        storage.fail_saves(None);
+        storage.save_chunk(k, save(k, 2, SaveIntent::Update));
+        storage.complete_all();
+        assert!(sink.is_empty());
+        assert_eq!(storage.chunk(k).map(|c| marker(&c)), Some(2));
+    }
+
+    #[test]
+    fn io_failures_are_kept_for_reads_and_retried_once_at_shutdown() {
+        let (sink, storage) = setup();
+        let k = key(3, 3);
+        storage.fail_saves(Some(StorageErrorKind::Io));
+        storage.save_chunk(k, save(k, 6, SaveIntent::Update));
+        storage.complete_all();
+        assert!(matches!(
+            &sink.drain()[..],
+            [IoCompletion::ChunkSaveFailed { error, .. }] if error.kind == StorageErrorKind::Io
+        ));
+        assert!(storage.chunk(k).is_none());
+        // The failed save, not the (missing) disk copy, answers loads.
+        assert_eq!(loaded_marker(&sink, &storage, k), 6);
+        // A CreateIfAbsent does not replace the failed Update either.
+        storage.save_chunk(k, save(k, 7, SaveIntent::CreateIfAbsent));
+        assert_eq!(storage.backlog().writes, 0);
+
+        storage.fail_saves(None);
+        let report = storage.shutdown();
+        assert_eq!(report.chunks_written, 1);
+        assert_eq!(report.failures, 0);
+        assert_eq!(storage.chunk(k).map(|c| marker(&c)), Some(6));
+
+        // Permanent failures are reported and not kept.
+        let (sink, storage) = setup();
+        storage.fail_saves(Some(StorageErrorKind::TooLarge));
+        storage.save_chunk(k, save(k, 6, SaveIntent::Update));
+        storage.complete_all();
+        assert_eq!(sink.drain().len(), 1);
+        assert_eq!(loaded(&sink, &storage, k), ChunkLoadResult::Missing);
+    }
+
+    #[test]
+    fn writes_that_keep_failing_count_as_shutdown_failures() {
+        let (sink, storage) = setup();
+        storage.fail_saves(Some(StorageErrorKind::Io));
+        storage.save_chunk(key(0, 0), save(key(0, 0), 1, SaveIntent::Update));
+        storage.complete_all();
+        let report = storage.shutdown();
+        assert_eq!(report.failures, 1);
+        assert_eq!(report.chunks_written, 0);
+        assert_eq!(
+            sink.drain().len(),
+            2,
+            "the first failure and the failed retry"
+        );
+    }
+
+    #[test]
+    fn shutdown_drops_reads_drains_writes_and_ignores_later_calls() {
+        let (sink, storage) = setup();
+        let k = key(1, 2);
+        let uuid = Uuid::from_u128(3);
+        storage.load_chunk(k);
+        storage.save_chunk(k, save(k, 1, SaveIntent::Update));
+        storage.save_player(
+            uuid,
+            PlayerSave {
+                raw: None,
+                fields: fields(),
+                name: "Alex".into(),
+                world_uuid: None,
+                login_ms: 0,
+            },
+        );
+        storage.save_level(LevelSave {
+            game_time: 600,
+            clocks: Vec::new(),
+            default_game_mode: plank_types::GameMode::Creative,
+        });
+        storage.flush(1);
+        let report = storage.shutdown();
+        assert_eq!(
+            report,
+            ShutdownReport {
+                chunks_written: 1,
+                players_written: 1,
+                level_writes: 1,
+                failures: 0,
+                lost_writes: 0
+            }
+        );
+        assert_eq!(sink.drain(), [IoCompletion::Flushed { token: 1 }]);
+        assert_eq!(storage.level().map(|l| l.game_time), Some(600));
+        assert!(storage.player(uuid).is_some());
+
+        assert_eq!(storage.shutdown(), ShutdownReport::default());
+        storage.load_chunk(k);
+        storage.save_chunk(k, save(k, 2, SaveIntent::Update));
+        storage.flush(2);
+        assert_eq!(storage.complete_all(), 0);
+        assert!(sink.is_empty());
+        assert_eq!(storage.chunk(k).map(|c| marker(&c)), Some(1));
+        assert_eq!(storage.requests().last(), Some(&Request::Flush(2)));
+    }
+
+    #[test]
+    fn backlog_can_be_overridden() {
+        let (_sink, storage) = setup();
+        storage.load_chunk(key(0, 0));
+        let busy = StorageBacklog {
+            chunk_reads: 0,
+            writes: 5000,
+            dead_workers: 1,
+        };
+        storage.set_backlog(busy);
+        assert_eq!(storage.backlog(), busy);
+        storage.clear_backlog();
+        assert_eq!(storage.backlog().chunk_reads, 1);
+    }
+
+    #[test]
+    fn a_player_load_after_a_save_observes_it() {
+        let (sink, storage) = setup();
+        let uuid = Uuid::from_u128(4);
+        let raw = Arc::new(Compound::new().with("Health", 7.0f32).with("custom", 1i8));
+        storage.save_player(
+            uuid,
+            PlayerSave {
+                raw: Some(raw.clone()),
+                fields: fields(),
+                name: "Alex".into(),
+                world_uuid: Some(Uuid::from_u128(99)),
+                login_ms: 5,
+            },
+        );
+        storage.load_player(PlayerLoadRequest {
+            uuid,
+            name: "Alex".into(),
+            online_mode: false,
+        });
+        storage.complete_all();
+        let completions = sink.drain();
+        let [
+            IoCompletion::PlayerLoaded {
+                result: PlayerLoadResult::Loaded(data),
+                ..
+            },
+        ] = &completions[..]
+        else {
+            panic!("unexpected completions {completions:?}");
+        };
+        assert_eq!(data.stored.pos, Some([1.5, -60.0, 2.5]));
+        assert_eq!(data.stored.game_type, Some(1));
+        assert_eq!(data.stored.selected_slot, 3);
+        assert_eq!(data.stored.world_uuid, Some(Uuid::from_u128(99)));
+        assert_eq!(data.stored.health, Some(7.0));
+        assert_eq!(data.raw, raw);
+
+        // A failing player save completes with the failure and stores nothing.
+        let other = Uuid::from_u128(5);
+        storage.fail_saves(Some(StorageErrorKind::Io));
+        storage.save_player(
+            other,
+            PlayerSave {
+                raw: None,
+                fields: PlayerFields {
+                    health_reset: true,
+                    ..fields()
+                },
+                name: "Bob".into(),
+                world_uuid: None,
+                login_ms: 0,
+            },
+        );
+        storage.complete_all();
+        assert!(matches!(
+            &sink.drain()[..],
+            [IoCompletion::PlayerSaveFailed { uuid: u, error }]
+                if *u == other && error.kind == StorageErrorKind::Io
+        ));
+        assert!(storage.player(other).is_none());
+    }
+}

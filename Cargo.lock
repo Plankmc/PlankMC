@@ -624,6 +624,18 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 [[package]]
 name = "plank-anvil"
 version = "0.0.1"
+dependencies = [
+ "flate2",
+ "plank-data",
+ "plank-nbt",
+ "plank-ports",
+ "plank-types",
+ "plank-world",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "plank-app"
@@ -698,9 +710,12 @@ version = "0.0.1"
 dependencies = [
  "bytes",
  "plank-data",
+ "plank-nbt",
  "plank-protocol",
  "plank-types",
  "plank-world",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -745,6 +760,7 @@ name = "plank-testkit"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "flate2",
  "plank-app",
  "plank-data",
  "plank-nbt",
@@ -753,6 +769,7 @@ dependencies = [
  "plank-server",
  "plank-types",
  "serde_json",
+ "tempfile",
  "tokio",
  "uuid",
 ]
@@ -777,6 +794,7 @@ dependencies = [
  "plank-nbt",
  "plank-types",
  "proptest",
+ "thiserror",
 ]
 
 [[package]]
@@ -1468,10 +1486,13 @@ dependencies = [
  "anyhow",
  "cargo_metadata",
  "clap",
+ "flate2",
  "indexmap",
  "serde",
  "serde_json",
  "sha1",
+ "sha2",
+ "tempfile",
  "zip",
 ]
 

@@ -4,6 +4,10 @@
 //! state ids; within it, states are ordered as the cartesian product of the block's property
 //! values with properties sorted by name and the last property varying fastest (verified by
 //! `cargo xtask extract-data`).
+//!
+//! [`BLOCKS`] is ordered by first state id, which is also the order of the `minecraft:block`
+//! registry: the index of a block in [`BLOCKS`] ([`block_index`]) is its registry network id,
+//! the id block tags refer to.
 
 /// A block property, e.g. `facing` with values `north, south, west, east`.
 #[derive(Debug)]
@@ -27,6 +31,17 @@ pub struct Block {
     pub properties: &'static [Property],
 }
 
+/// The result of [`Block::state_with_lenient`]: the state vanilla's codec would produce, and
+/// whether every given property was applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LenientState {
+    /// The resulting state id.
+    pub state: u16,
+    /// `false` when at least one property name was unknown to the block or one value was not
+    /// allowed (those were ignored). Vanilla ignores them silently; callers may log.
+    pub all_applied: bool,
+}
+
 impl Block {
     /// Number of states of this block.
     pub fn state_count(&self) -> usize {
@@ -42,11 +57,56 @@ impl Block {
             let p = self.properties.iter().position(|p| p.name == *name)?;
             indices[p] = self.properties[p].values.iter().position(|v| v == value)?;
         }
-        let mut offset = 0usize;
-        for (property, index) in self.properties.iter().zip(&indices) {
-            offset = offset * property.values.len() + index;
+        self.state_from_indices(&indices)
+    }
+
+    /// The state vanilla's block-state codec reads from saved `{id, properties}` data
+    /// (`StateDefinition.propertiesCodec`, V `StateDefinition.java:56-67,133-141`): every
+    /// property starts at its default-state value; a known property with an allowed value takes
+    /// that value; unknown property names and values that are not allowed are ignored, keeping
+    /// the default. It never fails, so a saved chunk with an odd property still loads like it
+    /// does in vanilla (R14).
+    pub fn state_with_lenient<'a>(
+        &self,
+        properties: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> LenientState {
+        let Some(mut indices) = self.value_indices(self.default_state) else {
+            return LenientState {
+                state: self.default_state,
+                all_applied: false,
+            };
+        };
+        let mut all_applied = true;
+        for (name, value) in properties {
+            let applied = self
+                .properties
+                .iter()
+                .position(|p| p.name == name)
+                .and_then(|p| {
+                    indices[p] = self.properties[p].values.iter().position(|v| *v == value)?;
+                    Some(())
+                });
+            all_applied &= applied.is_some();
         }
-        u16::try_from(usize::from(self.first_state) + offset).ok()
+        LenientState {
+            state: self
+                .state_from_indices(&indices)
+                .unwrap_or(self.default_state),
+            all_applied,
+        }
+    }
+
+    /// Every property of `state` with its value, in property (name) order, as the chunk codec
+    /// writes them. `None` if the state does not belong to this block.
+    pub fn property_values(&self, state: u16) -> Option<Vec<(&'static str, &'static str)>> {
+        let indices = self.value_indices(state)?;
+        Some(
+            self.properties
+                .iter()
+                .zip(indices)
+                .map(|(property, index)| (property.name, property.values[index]))
+                .collect(),
+        )
     }
 
     /// The value index of each property for `state` (which must belong to this block).
@@ -61,6 +121,16 @@ impl Block {
             rest /= property.values.len();
         }
         Some(indices)
+    }
+
+    /// The state id for one value index per property (the inverse of
+    /// [`Block::value_indices`]).
+    fn state_from_indices(&self, indices: &[usize]) -> Option<u16> {
+        let mut offset = 0usize;
+        for (property, index) in self.properties.iter().zip(indices) {
+            offset = offset * property.values.len() + index;
+        }
+        u16::try_from(usize::from(self.first_state) + offset).ok()
     }
 }
 
@@ -78,13 +148,28 @@ pub fn block(name: &str) -> Option<&'static Block> {
         .map(|i| &BLOCKS[usize::from(generated::BLOCKS_BY_NAME[i].1)])
 }
 
-/// The block owning state id `state`.
-pub fn block_of_state(state: u16) -> Option<&'static Block> {
+/// The index in [`BLOCKS`] of the block owning `state`, which equals its `minecraft:block`
+/// registry id (block tags list these ids). `None` for ids past the last state.
+pub fn block_index(state: u16) -> Option<usize> {
     let index = BLOCKS
         .partition_point(|b| b.first_state <= state)
         .checked_sub(1)?;
     let block = &BLOCKS[index];
-    (usize::from(state - block.first_state) < block.state_count()).then_some(block)
+    (usize::from(state - block.first_state) < block.state_count()).then_some(index)
+}
+
+/// The block owning state id `state`.
+pub fn block_of_state(state: u16) -> Option<&'static Block> {
+    block_index(state).map(|index| &BLOCKS[index])
+}
+
+/// The value of property `name` in `state`, e.g. `property_of(state, "facing")`. `None` if the
+/// state is unknown or its block has no such property.
+pub fn property_of(state: u16, name: &str) -> Option<&'static str> {
+    let block = block_of_state(state)?;
+    let position = block.properties.iter().position(|p| p.name == name)?;
+    let indices = block.value_indices(state)?;
+    Some(block.properties[position].values[indices[position]])
 }
 
 /// The default state id of the block named `name`.
@@ -123,16 +208,7 @@ pub fn has_fluid(state: u16) -> bool {
     ) {
         return true;
     }
-    let Some(index) = block
-        .properties
-        .iter()
-        .position(|p| p.name == "waterlogged")
-    else {
-        return false;
-    };
-    block
-        .value_indices(state)
-        .is_some_and(|values| block.properties[index].values[values[index]] == "true")
+    property_of(state, "waterlogged") == Some("true")
 }
 
 #[cfg(test)]
@@ -190,6 +266,117 @@ mod tests {
                 block.name
             );
         }
-        assert!(block_of_state(u16::try_from(STATE_COUNT).unwrap()).is_none());
+        let past_the_end = u16::try_from(STATE_COUNT).unwrap();
+        assert!(block_of_state(past_the_end).is_none());
+        assert!(block_index(past_the_end).is_none());
+        assert!(block_index(u16::MAX).is_none());
+    }
+
+    #[test]
+    fn block_order_matches_the_block_registry() {
+        // Block tags carry `minecraft:block` registry ids; `block_index` must produce them.
+        let registry = crate::registry::static_registry("minecraft:block").unwrap();
+        assert_eq!(registry.len(), BLOCKS.len());
+        for (index, block) in BLOCKS.iter().enumerate() {
+            assert_eq!(registry.entries[index], block.name, "registry id {index}");
+            assert_eq!(block_index(block.first_state), Some(index));
+            let last = block.first_state + u16::try_from(block.state_count() - 1).unwrap();
+            assert_eq!(block_index(last), Some(index));
+        }
+        assert_eq!(block_index(0), Some(0));
+        assert_eq!(block_index(1), Some(1));
+    }
+
+    #[test]
+    fn lenient_states_apply_known_properties_only() {
+        let chest = block("minecraft:chest").unwrap();
+        let exact = chest.state_with_lenient([("type", "left"), ("waterlogged", "true")]);
+        assert_eq!(
+            exact,
+            LenientState {
+                state: 5545,
+                all_applied: true
+            }
+        );
+        // No properties at all: the default state, nothing ignored.
+        assert_eq!(
+            chest.state_with_lenient(std::iter::empty()),
+            LenientState {
+                state: chest.default_state,
+                all_applied: true
+            }
+        );
+        // An unknown name is ignored; the other properties still apply.
+        let unknown = chest.state_with_lenient([("colour", "red"), ("type", "left")]);
+        assert!(!unknown.all_applied);
+        assert_eq!(Some(unknown.state), chest.state_with(&[("type", "left")]));
+        // A value that is not allowed keeps the default for that property only.
+        let invalid = chest.state_with_lenient([("facing", "up"), ("type", "right")]);
+        assert!(!invalid.all_applied);
+        assert_eq!(property_of(invalid.state, "facing"), Some("north"));
+        assert_eq!(property_of(invalid.state, "type"), Some("right"));
+        // Blocks without properties ignore whatever is given.
+        let stone = block("minecraft:stone").unwrap();
+        let ignored = stone.state_with_lenient([("snowy", "true")]);
+        assert_eq!(ignored.state, stone.default_state);
+        assert!(!ignored.all_applied);
+    }
+
+    #[test]
+    fn property_lookups() {
+        let grass = block("minecraft:grass_block").unwrap();
+        assert_eq!(property_of(8, "snowy"), Some("true"));
+        assert_eq!(property_of(9, "snowy"), Some("false"));
+        assert_eq!(property_of(9, "facing"), None);
+        assert_eq!(property_of(1, "snowy"), None);
+        assert_eq!(property_of(u16::MAX, "snowy"), None);
+        assert_eq!(grass.property_values(8), Some(vec![("snowy", "true")]));
+        assert_eq!(grass.property_values(1), None);
+        assert_eq!(
+            block("minecraft:stone").unwrap().property_values(1),
+            Some(Vec::new())
+        );
+
+        let chest = block("minecraft:chest").unwrap();
+        assert_eq!(
+            chest.property_values(5545),
+            Some(vec![
+                ("facing", "north"),
+                ("type", "left"),
+                ("waterlogged", "true")
+            ])
+        );
+        // Every state round-trips through its property values.
+        for block in [grass, chest, block("minecraft:trial_spawner").unwrap()] {
+            for offset in 0..block.state_count() {
+                let state = block.first_state + u16::try_from(offset).unwrap();
+                let values = block.property_values(state).unwrap();
+                let back = block.state_with_lenient(values.iter().copied());
+                assert_eq!(
+                    back,
+                    LenientState {
+                        state,
+                        all_applied: true
+                    }
+                );
+                for (name, value) in values {
+                    assert_eq!(property_of(state, name), Some(value));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trial_spawner_state_is_readable() {
+        // The update-tag rule for trial spawners depends on this property (R43).
+        let spawner = block("minecraft:trial_spawner").unwrap();
+        let active = spawner
+            .state_with(&[("trial_spawner_state", "active")])
+            .unwrap();
+        assert_eq!(property_of(active, "trial_spawner_state"), Some("active"));
+        assert_eq!(
+            property_of(spawner.default_state, "trial_spawner_state"),
+            Some("inactive")
+        );
     }
 }

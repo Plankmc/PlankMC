@@ -4,8 +4,8 @@
 //! In-process generation uses exactly what the server uses: `plank-worldgen`'s
 //! [`FlatGenerator`] (classic preset unless `generator_settings` gives layers), the overworld
 //! dimension type, light from `Chunk::fill_simple_light` (called by the generator) and the
-//! heightmaps of `Chunk::heightmap` (what Plank sends). Light layers map like Plank's packet
-//! encoder: `None` → `Null`, all zero → `Empty`, otherwise `Data`.
+//! chunk's heightmaps as Plank sends them. Light nibbles map like Plank's packet encoder:
+//! `Null` and `Hidden` → `Null`, `Uninit` → `Empty`, `Init` → `Data`.
 //!
 //! `level_type = normal` fails with "unsupported until M12 (noise worldgen)".
 //!
@@ -28,7 +28,7 @@ use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::{blocks, registry};
 use plank_ports::ChunkGenerator;
 use plank_types::ChunkPos;
-use plank_world::{Chunk, HeightmapKind, LightLayer, Palette, Section};
+use plank_world::{BitStorage, Chunk, HeightmapKind, Heightmaps, LightNibble, Palette, Section};
 use plank_worldgen::{FlatGenerator, FlatLayer};
 use serde_json::Value;
 
@@ -189,7 +189,7 @@ pub fn normalize_plank_chunk(chunk: &Chunk) -> NormalizedChunk {
     let heightmaps = HeightmapType::CLIENT
         .into_iter()
         .map(|kind| {
-            let storage = chunk.heightmap(heightmap_kind(kind));
+            let storage = sent_heightmap(chunk, heightmap_kind(kind));
             let values = (0..COLUMNS)
                 .map(|i| {
                     let offset = i32::try_from(storage.get(i)).unwrap_or(i32::MAX);
@@ -206,16 +206,8 @@ pub fn normalize_plank_chunk(chunk: &Chunk) -> NormalizedChunk {
         sections,
         heightmaps,
         light: Some(ChunkLight {
-            sky: chunk
-                .sky_light()
-                .iter()
-                .map(|l| light_state(l.as_ref()))
-                .collect(),
-            block: chunk
-                .block_light()
-                .iter()
-                .map(|l| light_state(l.as_ref()))
-                .collect(),
+            sky: chunk.light().sky().iter().map(light_state).collect(),
+            block: chunk.light().block().iter().map(light_state).collect(),
         }),
         block_entities: Vec::new(),
     }
@@ -230,12 +222,25 @@ const fn heightmap_kind(kind: HeightmapType) -> HeightmapKind {
     }
 }
 
+/// The heightmap Plank sends (`chunk_packet.rs::client_heightmap`): freshly primed while the
+/// stored ones are stale, otherwise the stored one, or zeros when the chunk has none.
+fn sent_heightmap(chunk: &Chunk, kind: HeightmapKind) -> BitStorage {
+    if chunk.heightmaps_stale() {
+        return chunk.primed_heightmap(kind);
+    }
+    chunk
+        .heightmaps()
+        .get(kind)
+        .cloned()
+        .unwrap_or_else(|| BitStorage::new(Heightmaps::bits_for_height(chunk.height()), COLUMNS))
+}
+
 /// Like Plank's packet encoder (`chunk_packet.rs::light_part`).
-fn light_state(layer: Option<&LightLayer>) -> LightState {
-    match layer {
-        None => LightState::Null,
-        Some(layer) if layer.is_zero() => LightState::Empty,
-        Some(layer) => LightState::Data(layer.bytes().into_owned()),
+fn light_state(nibble: &LightNibble) -> LightState {
+    match nibble {
+        LightNibble::Null | LightNibble::Hidden(_) => LightState::Null,
+        LightNibble::Uninit => LightState::Empty,
+        LightNibble::Init(layer) => LightState::Data(layer.bytes().into_owned()),
     }
 }
 

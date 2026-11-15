@@ -897,7 +897,7 @@ mod tests {
     use plank_protocol::{Encode, decode_exact};
     use plank_testkit::client::Captured;
     use plank_types::{ChunkPos, Identifier};
-    use plank_world::{Chunk, LightLayer};
+    use plank_world::{Chunk, LightNibble};
 
     use super::*;
     use crate::diff::diff_worlds;
@@ -934,11 +934,11 @@ mod tests {
         (bytes, decoded)
     }
 
-    fn layer_state(layer: Option<&LightLayer>) -> LightState {
-        match layer {
-            None => LightState::Null,
-            Some(layer) if layer.is_zero() => LightState::Empty,
-            Some(layer) => LightState::Data(layer.bytes().into_owned()),
+    fn layer_state(nibble: &LightNibble) -> LightState {
+        match nibble {
+            LightNibble::Null | LightNibble::Hidden(_) => LightState::Null,
+            LightNibble::Uninit => LightState::Empty,
+            LightNibble::Init(layer) => LightState::Data(layer.bytes().into_owned()),
         }
     }
 
@@ -1093,16 +1093,8 @@ mod tests {
         // Light exactly as Plank's encoder maps its layers.
         let light = normalized.light.as_ref().unwrap();
         assert_eq!(light.sky.len(), 26);
-        let expected_sky: Vec<_> = chunk
-            .sky_light()
-            .iter()
-            .map(|l| layer_state(l.as_ref()))
-            .collect();
-        let expected_block: Vec<_> = chunk
-            .block_light()
-            .iter()
-            .map(|l| layer_state(l.as_ref()))
-            .collect();
+        let expected_sky: Vec<_> = chunk.light().sky().iter().map(layer_state).collect();
+        let expected_block: Vec<_> = chunk.light().block().iter().map(layer_state).collect();
         assert_eq!(light.sky, expected_sky);
         assert_eq!(light.block, expected_block);
         assert!(light.sky.iter().any(|s| matches!(s, LightState::Data(_))));
@@ -1518,12 +1510,16 @@ mod tests {
 
         // One sky light nibble (x 65, y -48, z -16: section -3, full sky light).
         let mut changed = original.clone();
-        let mut sky = changed.sky_light().to_vec();
-        let mut layer = sky[2].clone().unwrap();
+        let mut sky = changed.light().sky().to_vec();
+        let mut layer = sky[2].layer().unwrap().clone();
         layer.set(1, 0, 0, 3);
-        sky[2] = Some(layer);
-        let block = changed.block_light().to_vec();
-        changed.set_light(sky, block);
+        sky[2] = LightNibble::Init(layer);
+        let block = changed.light().block().to_vec();
+        changed.set_light(plank_world::ChunkLight::new(
+            plank_world::LightOrigin::Computed,
+            sky,
+            block,
+        ));
         let (category, count, example) = only_category(&compare_chunks(&changed, &original));
         assert_eq!((category, count), (Category::SkyLightLevel, 1));
         assert_eq!(example.block, Some([64 + 1, -48, -16]));

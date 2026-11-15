@@ -1,0 +1,278 @@
+//! Level data exchanged with storage: what an opened world tells the application, and what the
+//! application asks storage to save.
+//!
+//! The raw level documents (`level.dat`, the saved-data files) stay inside the storage adapter,
+//! which preserves every key it does not own. The application only sees and sends the values it
+//! owns.
+
+use plank_types::{BlockPos, Difficulty, GameMode};
+use uuid::Uuid;
+
+/// Everything the application needs from an opened world.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // independent stored flags, not a state machine
+pub struct WorldInfo {
+    /// The world's `LevelName` (log text, `level.dat`).
+    pub level_name: String,
+    /// Whether this start created the world (only a freshly created world is pregenerated).
+    pub created: bool,
+    /// The world seed.
+    pub seed: i64,
+    /// The stored overworld generator.
+    pub generator: StoredGenerator,
+    /// The world spawn.
+    pub spawn: SpawnPoint,
+    /// The game time in ticks.
+    pub game_time: i64,
+    /// The world clocks, in `minecraft:world_clock` registry order.
+    pub clocks: Vec<ClockSnapshot>,
+    /// The `advance_time` game rule: whether clocks advance.
+    pub advance_time: bool,
+    /// The world difficulty.
+    pub difficulty: Difficulty,
+    /// Whether the difficulty is locked.
+    pub difficulty_locked: bool,
+    /// Whether the world is hardcore.
+    pub hardcore: bool,
+    /// The overworld's UUID (Paper's `paper/metadata`), if known; players saved with another
+    /// world UUID came from another world.
+    pub world_uuid: Option<Uuid>,
+}
+
+impl WorldInfo {
+    /// A world that exists only in memory, for servers running without persistent storage
+    /// (`NullStorage`): classic superflat, spawn and game time as given, default clocks.
+    ///
+    /// `created` is `false`: nothing exists on disk, so there is nothing to pregenerate into.
+    pub fn transient(
+        name: &str,
+        seed: i64,
+        spawn: SpawnPoint,
+        difficulty: Difficulty,
+        hardcore: bool,
+    ) -> Self {
+        Self {
+            level_name: name.to_owned(),
+            created: false,
+            seed,
+            generator: StoredGenerator::Flat(FlatSettings::classic()),
+            spawn,
+            game_time: 0,
+            clocks: default_clocks(),
+            advance_time: true,
+            difficulty,
+            difficulty_locked: false,
+            hardcore,
+            world_uuid: None,
+        }
+    }
+}
+
+/// One clock per `minecraft:world_clock` registry entry, in registry order, with vanilla's
+/// `ClockState` defaults.
+fn default_clocks() -> Vec<ClockSnapshot> {
+    plank_data::registry::synced_registry("minecraft:world_clock").map_or_else(Vec::new, |r| {
+        (0..r.len())
+            .filter_map(|i| u32::try_from(i).ok().and_then(|i| r.entry(i)))
+            .map(ClockSnapshot::new)
+            .collect()
+    })
+}
+
+/// The world spawn: a block position and the facing new players get.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SpawnPoint {
+    /// The spawn block.
+    pub pos: BlockPos,
+    /// Yaw in degrees.
+    pub yaw: f32,
+    /// Pitch in degrees.
+    pub pitch: f32,
+}
+
+/// The state of one world clock (vanilla `ClockState`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClockSnapshot {
+    /// The clock's identifier, e.g. `minecraft:overworld`.
+    pub id: String,
+    /// Whole ticks elapsed.
+    pub total_ticks: i64,
+    /// The fraction of a tick accumulated by a rate other than 1.
+    pub partial_tick: f32,
+    /// Ticks the clock advances per game tick.
+    pub rate: f32,
+    /// Whether the clock is paused.
+    pub paused: bool,
+}
+
+impl ClockSnapshot {
+    /// A clock at zero with vanilla's defaults: `partial_tick` 0, `rate` 1, not paused.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            total_ticks: 0,
+            partial_tick: 0.0,
+            rate: 1.0,
+            paused: false,
+        }
+    }
+}
+
+/// The overworld generator as stored in `world_gen_settings` (R53).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredGenerator {
+    /// `minecraft:flat` with its settings.
+    Flat(FlatSettings),
+    /// `minecraft:noise`, with its settings id; `None` when the settings are an inline
+    /// compound (the codec accepts an id or an object).
+    Noise {
+        /// The noise settings id, e.g. `minecraft:overworld`.
+        settings: Option<String>,
+    },
+    /// Any other generator type, or a malformed generator compound.
+    Other {
+        /// The stored generator `type`, or a description of what was malformed.
+        kind: String,
+    },
+}
+
+/// Stored superflat settings (`FlatLevelGeneratorSettings`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlatSettings {
+    /// Layers from the bottom of the world up.
+    pub layers: Vec<FlatLayerSpec>,
+    /// The biome of every generated chunk, e.g. `minecraft:plains`.
+    pub biome: String,
+    /// Whether biome features are enabled.
+    pub features: bool,
+    /// Whether lakes are enabled.
+    pub lakes: bool,
+    /// The structure sets used; `None` (missing or unparseable) means all of them.
+    pub structure_overrides: Option<Vec<String>>,
+    /// `world_gen_settings.generate_structures`.
+    pub generate_structures: bool,
+}
+
+impl FlatSettings {
+    /// The classic superflat preset exactly as Paper writes it for a new world (R55): bedrock,
+    /// two dirt and grass, plains, no features or lakes, strongholds and villages as structure
+    /// overrides, and structure generation off (Plank never stores settings it cannot
+    /// reproduce).
+    pub fn classic() -> Self {
+        Self {
+            layers: vec![
+                FlatLayerSpec::new("minecraft:bedrock", 1),
+                FlatLayerSpec::new("minecraft:dirt", 2),
+                FlatLayerSpec::new("minecraft:grass_block", 1),
+            ],
+            biome: "minecraft:plains".to_owned(),
+            features: false,
+            lakes: false,
+            structure_overrides: Some(vec![
+                "minecraft:strongholds".to_owned(),
+                "minecraft:villages".to_owned(),
+            ]),
+            generate_structures: false,
+        }
+    }
+}
+
+/// One superflat layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlatLayerSpec {
+    /// The block id; the layer uses its default state.
+    pub block: String,
+    /// The layer thickness in blocks.
+    pub height: u32,
+}
+
+impl FlatLayerSpec {
+    /// A layer of `height` blocks of `block`.
+    pub fn new(block: impl Into<String>, height: u32) -> Self {
+        Self {
+            block: block.into(),
+            height,
+        }
+    }
+}
+
+/// The level values the application owns, saved by [`crate::WorldStorage::save_level`].
+///
+/// Storage merges them into the documents it read, preserving everything else (R54).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LevelSave {
+    /// The game time in ticks.
+    pub game_time: i64,
+    /// The world clocks.
+    pub clocks: Vec<ClockSnapshot>,
+    /// The server's default game mode, written as `level.dat`'s `GameType`.
+    pub default_game_mode: GameMode,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classic_flat_settings_match_papers_new_world() {
+        let classic = FlatSettings::classic();
+        let layers: Vec<(&str, u32)> = classic
+            .layers
+            .iter()
+            .map(|l| (l.block.as_str(), l.height))
+            .collect();
+        assert_eq!(
+            layers,
+            [
+                ("minecraft:bedrock", 1),
+                ("minecraft:dirt", 2),
+                ("minecraft:grass_block", 1)
+            ]
+        );
+        assert_eq!(classic.biome, "minecraft:plains");
+        assert!(!classic.features);
+        assert!(!classic.lakes);
+        assert!(!classic.generate_structures);
+        assert_eq!(
+            classic.structure_overrides.as_deref(),
+            Some(
+                &[
+                    "minecraft:strongholds".to_owned(),
+                    "minecraft:villages".to_owned()
+                ][..]
+            )
+        );
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // exact defaults
+    fn transient_world_is_classic_flat_with_default_clocks() {
+        let spawn = SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let info = WorldInfo::transient("world", 42, spawn, Difficulty::Hard, true);
+        assert_eq!(info.level_name, "world");
+        assert!(!info.created);
+        assert_eq!(info.seed, 42);
+        assert_eq!(
+            info.generator,
+            StoredGenerator::Flat(FlatSettings::classic())
+        );
+        assert_eq!(info.spawn, spawn);
+        assert_eq!(info.game_time, 0);
+        assert!(info.advance_time);
+        assert_eq!(info.difficulty, Difficulty::Hard);
+        assert!(!info.difficulty_locked);
+        assert!(info.hardcore);
+        assert_eq!(info.world_uuid, None);
+        let ids: Vec<&str> = info.clocks.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["minecraft:overworld", "minecraft:the_end"]);
+        assert!(
+            info.clocks
+                .iter()
+                .all(|c| c.total_ticks == 0 && c.partial_tick == 0.0 && c.rate == 1.0 && !c.paused)
+        );
+    }
+}

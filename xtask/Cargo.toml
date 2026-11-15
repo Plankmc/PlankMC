@@ -17,6 +17,12 @@ indexmap = { workspace = true, features = ["serde"] }
 sha1 = "0.11"
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 cargo_metadata = "0.23"
+# Fixture records and manifests (`cargo xtask fixtures`).
+flate2.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

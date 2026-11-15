@@ -1,6 +1,6 @@
 [package]
 name = "plank-world"
-description = "Domain layer: chunk sections, paletted containers, heightmaps and light storage."
+description = "Domain layer: chunk sections, paletted containers, heightmaps, light, block entities and carried chunk data."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ publish.workspace = true
 plank-types.workspace = true
 plank-data.workspace = true
 plank-nbt.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

@@ -1,5 +1,19 @@
 //! Fixed-width values packed into 64-bit words (vanilla's `SimpleBitStorage`).
 
+/// [`BitStorage::from_words`] got a word count that does not match the width and size.
+///
+/// Vanilla refuses such data too (`SimpleBitStorage.InitializationException`), so a chunk
+/// section or heightmap with the wrong number of longs is never guessed at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("expected {expected} words, got {actual}")]
+pub struct WrongWordCount {
+    /// Words required for the width and size (0 for a width above 32 bits, which no storage
+    /// can have).
+    pub expected: usize,
+    /// Words supplied.
+    pub actual: usize,
+}
+
 /// `size` values of `bits` bits each, packed into `u64`s from the least significant bit.
 ///
 /// A value never spans two words: each word holds `64 / bits` values and the remaining high
@@ -22,12 +36,34 @@ impl BitStorage {
         }
     }
 
-    /// Number of `u64` words needed for `size` values of `bits` bits.
+    /// Storage over existing words, kept verbatim (padding bits included), as read from disk.
+    ///
+    /// Fails unless `words` has exactly [`BitStorage::word_count`] entries; a width above 32
+    /// bits always fails.
+    pub fn from_words(bits: u32, size: usize, words: Vec<u64>) -> Result<Self, WrongWordCount> {
+        if bits > 32 {
+            return Err(WrongWordCount {
+                expected: 0,
+                actual: words.len(),
+            });
+        }
+        let expected = Self::word_count(bits, size);
+        if words.len() != expected {
+            return Err(WrongWordCount {
+                expected,
+                actual: words.len(),
+            });
+        }
+        Ok(Self { bits, size, words })
+    }
+
+    /// Number of `u64` words needed for `size` values of `bits` bits (`bits <= 64`; wider
+    /// values are counted as one word each).
     pub fn word_count(bits: u32, size: usize) -> usize {
         if bits == 0 {
             return 0;
         }
-        let per_word = (64 / bits) as usize;
+        let per_word = (64 / bits).max(1) as usize;
         size.div_ceil(per_word)
     }
 
@@ -44,6 +80,11 @@ impl BitStorage {
     /// The packed words, as sent on the wire and stored on disk.
     pub fn words(&self) -> &[u64] {
         &self.words
+    }
+
+    /// The packed words, by value (no copy).
+    pub fn into_words(self) -> Vec<u64> {
+        self.words
     }
 
     fn locate(&self, index: usize) -> (usize, u32) {
@@ -89,6 +130,27 @@ impl BitStorage {
         self.words[word] =
             (self.words[word] & !(mask << shift)) | ((u64::from(value) & mask) << shift);
     }
+
+    /// Every value in index order, decoded word by word.
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        let bits = self.bits;
+        let per_word = 64u32.checked_div(bits).map_or(1, |n| n as usize);
+        let mask = if bits == 0 { 0 } else { self.mask() };
+        // A zero-width storage has no words: every value is 0.
+        let zeros = if bits == 0 { self.size } else { 0 };
+        self.words
+            .iter()
+            .flat_map(move |&word| {
+                (0..per_word).map(move |slot| {
+                    // `slot < 64 / bits`, so the shift is below 64; the mask keeps <= 32 bits.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let value = ((word >> (slot as u32 * bits)) & mask) as u32;
+                    value
+                })
+            })
+            .chain(std::iter::repeat_n(0, zeros))
+            .take(self.size)
+    }
 }
 
 #[cfg(test)]
@@ -102,9 +164,20 @@ mod tests {
         assert_eq!(BitStorage::word_count(4, 4096), 256);
         // 5 bits: 12 per word → 342 words (padding, no spanning).
         assert_eq!(BitStorage::word_count(5, 4096), 342);
+        // 6, 7 and 8 bits: 10, 9 and 8 per word.
+        assert_eq!(BitStorage::word_count(6, 4096), 410);
+        assert_eq!(BitStorage::word_count(7, 4096), 456);
+        assert_eq!(BitStorage::word_count(8, 4096), 512);
+        // Biomes (64 entries) at 1, 2 and 3 bits.
+        assert_eq!(BitStorage::word_count(1, 64), 1);
+        assert_eq!(BitStorage::word_count(2, 64), 2);
+        assert_eq!(BitStorage::word_count(3, 64), 4);
         // Heightmap of a 384-high world: 9 bits, 7 per word → 37 words.
         assert_eq!(BitStorage::word_count(9, 256), 37);
         assert_eq!(BitStorage::word_count(0, 4096), 0);
+        // Wider than 32 bits never panics.
+        assert_eq!(BitStorage::word_count(40, 3), 3);
+        assert_eq!(BitStorage::word_count(200, 3), 3);
     }
 
     #[test]
@@ -113,6 +186,58 @@ mod tests {
         storage.set(12, 0b11111);
         // 12 values per word: index 12 is the first value of the second word.
         assert_eq!(storage.words(), &[0, 0b11111]);
+    }
+
+    #[test]
+    fn from_words_checks_the_count_and_keeps_padding() {
+        // 5 bits: 12 values use 60 bits; the top 4 bits of each word are padding.
+        let padded = 0xF000_0000_0000_0001_u64;
+        let storage = BitStorage::from_words(5, 13, vec![padded, 2]).unwrap();
+        assert_eq!(storage.get(0), 1);
+        assert_eq!(storage.get(12), 2);
+        assert_eq!(storage.words(), &[padded, 2]);
+        assert_eq!(storage.clone().into_words(), vec![padded, 2]);
+
+        assert_eq!(
+            BitStorage::from_words(5, 13, vec![0]),
+            Err(WrongWordCount {
+                expected: 2,
+                actual: 1
+            })
+        );
+        assert_eq!(
+            BitStorage::from_words(4, 4096, vec![0; 257]),
+            Err(WrongWordCount {
+                expected: 256,
+                actual: 257
+            })
+        );
+        assert_eq!(
+            BitStorage::from_words(0, 4096, Vec::new()).map(|s| s.size()),
+            Ok(4096)
+        );
+        assert!(BitStorage::from_words(33, 1, vec![0]).is_err());
+        assert!(BitStorage::from_words(33, 0, Vec::new()).is_err());
+        assert_eq!(
+            WrongWordCount {
+                expected: 2,
+                actual: 1
+            }
+            .to_string(),
+            "expected 2 words, got 1"
+        );
+    }
+
+    #[test]
+    fn iter_matches_get() {
+        let mut storage = BitStorage::new(5, 13);
+        for i in 0..13 {
+            storage.set(i, u32::try_from(i).unwrap() * 2);
+        }
+        let values: Vec<u32> = storage.iter().collect();
+        assert_eq!(values, (0..13).map(|i| i * 2).collect::<Vec<u32>>());
+        assert_eq!(BitStorage::new(0, 7).iter().collect::<Vec<_>>(), vec![0; 7]);
+        assert_eq!(BitStorage::new(4, 0).iter().count(), 0);
     }
 
     proptest! {
@@ -125,6 +250,28 @@ mod tests {
             }
             for (i, v) in values.iter().enumerate() {
                 prop_assert_eq!(storage.get(i), v & mask);
+            }
+            let decoded: Vec<u32> = storage.iter().collect();
+            let expected: Vec<u32> = values.iter().map(|v| v & mask).collect();
+            prop_assert_eq!(decoded, expected);
+        }
+
+        #[test]
+        fn words_roundtrip(bits in 0u32..=32, size in 0usize..600, seed in any::<u64>()) {
+            let count = BitStorage::word_count(bits, size);
+            let words: Vec<u64> = (0..count)
+                .map(|i| seed.rotate_left(u32::try_from(i % 64).unwrap()) ^ (i as u64))
+                .collect();
+            let storage = BitStorage::from_words(bits, size, words.clone()).unwrap();
+            prop_assert_eq!(storage.iter().count(), size);
+            for (i, v) in storage.iter().enumerate() {
+                prop_assert_eq!(storage.get(i), v);
+            }
+            prop_assert_eq!(storage.into_words(), words.clone());
+            if count > 0 {
+                let mut short = words;
+                short.pop();
+                prop_assert!(BitStorage::from_words(bits, size, short).is_err());
             }
         }
     }

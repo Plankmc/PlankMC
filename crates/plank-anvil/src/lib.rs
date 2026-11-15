@@ -7,15 +7,47 @@
 //! opens in Plank and a world written by Plank opens in them:
 //!
 //! * region files (`region/r.<x>.<z>.mca`, plus external `.mcc` chunks) and their record
-//!   compressions;
+//!   compressions ([`region`], [`RegionCompression`]);
 //! * the chunk NBT codec between stored records and domain chunks, carrying through the data
-//!   Plank does not model yet;
-//! * `level.dat`, saved data, the world's `session.lock` and player files.
+//!   Plank does not model yet ([`codec`]);
+//! * `level.dat`, saved data, the world's `session.lock` and player files ([`level`],
+//!   [`SessionLock`], [`player`]), on top of safe whole-file NBT I/O ([`nbt_file`]) and the
+//!   Paper 26.x folder layout ([`layout`]);
+//! * the `DataVersion` gate ([`gate`]): Plank reads only 26.3 data and never overwrites what it
+//!   refused or could not read.
 //!
-//! The crate implements the storage ports with worker threads that own the files and report
-//! completions back to the application, which never blocks on disk. It refuses to overwrite
-//! anything it cannot read.
+//! [`open_world`] locks and reads (or creates) a world before the game starts; the resulting
+//! [`AnvilStorage`] implements the `WorldStorage` port with worker threads that own the files
+//! and report completions back to the application, which never blocks on disk.
 //!
-//! The crate is empty for now; the modules arrive with the Anvil worlds milestone (M3).
+//! The error types, the gate, the layout, whole-file NBT I/O and fault injection are
+//! implemented; the region, codec, level, player and engine modules have their final
+//! signatures and arrive during the Anvil worlds milestone (M3).
 
 #![forbid(unsafe_code)]
+
+pub mod codec;
+mod compression;
+mod error;
+#[doc(hidden)]
+pub mod fault;
+pub mod gate;
+pub mod inspect;
+mod io;
+pub mod layout;
+pub mod level;
+mod lz4block;
+pub mod nbt_file;
+mod open;
+pub mod player;
+pub mod region;
+mod session_lock;
+
+pub use codec::CodecContext;
+pub use compression::RegionCompression;
+pub use error::{EncodeError, LockError, NbtFileError, OpenError, RegionError};
+pub use io::AnvilStorage;
+pub use layout::{DataScope, WorldPaths};
+pub use lz4block::{lz4block_compress, lz4block_decompress_prefix};
+pub use open::{AnvilOptions, NewWorldOptions, OpenedWorld, open_world};
+pub use session_lock::SessionLock;

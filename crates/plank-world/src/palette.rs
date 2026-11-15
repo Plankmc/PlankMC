@@ -1,4 +1,7 @@
-//! Paletted containers with vanilla's palette strategies (`PalettedContainer` + `Strategy`).
+//! Paletted containers with vanilla's palette strategies (`PalettedContainer` + `Strategy`),
+//! plus their disk form (R14 on load, R22 on save).
+
+use std::collections::HashMap;
 
 use crate::{BitStorage, ceil_log2};
 
@@ -28,6 +31,18 @@ impl ContainerKind {
         }
     }
 
+    /// Bits per entry of the disk `data` array for a palette of `n` entries (vanilla
+    /// `Configuration.bitsInStorage`, V `Strategy.java:33-63`): 0 for a single entry; block
+    /// states use at least 4 bits; otherwise `ceil_log2(n)`, also past the in-memory global
+    /// threshold (the disk form keeps a palette even when memory does not).
+    pub const fn disk_bits(self, n: usize) -> u32 {
+        let bits = if n <= 1 { 0 } else { (n - 1).bit_width() };
+        match (self, bits) {
+            (Self::BlockStates, 1..=4) => 4,
+            _ => bits,
+        }
+    }
+
     /// Size of the global id space: total block states or biome registry entries.
     fn global_size(self) -> u32 {
         match self {
@@ -40,7 +55,8 @@ impl ContainerKind {
         }
     }
 
-    /// The palette and storage width vanilla picks for `palette_size` distinct values.
+    /// The palette and storage width vanilla picks in memory for `palette_size` distinct
+    /// values.
     fn configuration(self, palette_size: usize) -> (PaletteType, u32) {
         let requested = ceil_log2(u32::try_from(palette_size).unwrap_or(u32::MAX));
         match (self, requested) {
@@ -73,16 +89,60 @@ pub enum Palette {
     /// Every entry has this global id (0 bits of storage).
     Single(u32),
     /// Storage holds indices into this list of global ids (linear or hash-map palette; the
-    /// wire form is identical).
+    /// wire form is identical). Entries loaded from disk keep their disk order, including
+    /// duplicates and unused entries, because vanilla and Paper send them that way.
     Indirect(Vec<u32>),
     /// Storage holds global ids directly.
     Global,
 }
 
+/// A container in its disk form: the `palette` list (global ids, translated to and from names
+/// by the codec) and the optional `data` long array.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskContainer {
+    /// Palette entries as global ids, in disk order.
+    pub palette: Vec<u32>,
+    /// Packed palette indices; `None` for a single-entry palette.
+    pub data: Option<Vec<u64>>,
+}
+
+/// Why [`PalettedContainer::from_disk`] refused a disk container. The codec reports the chunk
+/// as corrupt (R14): guessing would silently change terrain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PaletteError {
+    /// The palette has no entries.
+    #[error("empty palette")]
+    EmptyPalette,
+    /// A palette with more than one entry came without `data`.
+    #[error("a palette of {palette_len} entries has no data")]
+    MissingData {
+        /// Number of palette entries.
+        palette_len: usize,
+    },
+    /// `data` does not have exactly the number of longs the palette size implies.
+    #[error("expected {expected} longs of data, got {actual}")]
+    WrongDataLength {
+        /// Longs required.
+        expected: usize,
+        /// Longs supplied.
+        actual: usize,
+    },
+    /// `data` refers to a palette entry that does not exist.
+    #[error("palette index {index} out of range for a palette of {palette_len} entries")]
+    IndexOutOfRange {
+        /// The offending index.
+        index: u32,
+        /// Number of palette entries.
+        palette_len: usize,
+    },
+}
+
 /// A paletted container of global ids (block states or biomes).
 ///
-/// Writes keep the representation vanilla would have: values are added to the palette in first
-/// use order and the container grows to the next configuration when the palette is full.
+/// Writes keep the representation vanilla would have: a new value is appended to the palette
+/// while there is room; when the palette is full the container grows one bit and the new
+/// palette lists the stored values in index order of first occurrence (unused entries dropped,
+/// duplicates merged), then the new value, like vanilla's `onResize` and `Data.copyFrom`.
 /// (Vanilla never shrinks a container on its own; neither does this one.)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PalettedContainer {
@@ -98,6 +158,130 @@ impl PalettedContainer {
             kind,
             palette: Palette::Single(value),
             storage: BitStorage::new(0, kind.size()),
+        }
+    }
+
+    /// Builds a container from its disk form (R14, vanilla `PalettedContainer.unpack`).
+    ///
+    /// `palette` holds global ids (the codec resolves names first). A single entry makes a
+    /// single-valued container and `data` is ignored. Otherwise `data` must hold exactly the
+    /// longs for [`ContainerKind::disk_bits`] and every index must be inside the palette.
+    ///
+    /// When the in-memory configuration has the same width as the disk (blocks up to 256
+    /// entries, biomes up to 8), the palette is kept in disk order and the longs verbatim,
+    /// padding bits included, so the wire form equals what vanilla and Paper send for the same
+    /// data. Larger palettes are repacked to global ids, as vanilla does.
+    pub fn from_disk(
+        kind: ContainerKind,
+        palette: Vec<u32>,
+        data: Option<Vec<u64>>,
+    ) -> Result<Self, PaletteError> {
+        let palette_len = palette.len();
+        match palette.as_slice() {
+            [] => return Err(PaletteError::EmptyPalette),
+            [single] => return Ok(Self::filled(kind, *single)),
+            _ => {}
+        }
+        let Some(words) = data else {
+            return Err(PaletteError::MissingData { palette_len });
+        };
+        let disk_bits = kind.disk_bits(palette_len);
+        let disk = BitStorage::from_words(disk_bits, kind.size(), words).map_err(|wrong| {
+            PaletteError::WrongDataLength {
+                expected: wrong.expected,
+                actual: wrong.actual,
+            }
+        })?;
+        if let Some(index) = disk.iter().find(|&index| index as usize >= palette_len) {
+            return Err(PaletteError::IndexOutOfRange { index, palette_len });
+        }
+
+        let (palette_type, memory_bits) = kind.configuration(palette_len);
+        if palette_type != PaletteType::Global && memory_bits == disk_bits {
+            return Ok(Self {
+                kind,
+                palette: Palette::Indirect(palette),
+                storage: disk,
+            });
+        }
+        let mut storage = BitStorage::new(memory_bits, kind.size());
+        let global = palette_type == PaletteType::Global;
+        for (i, index) in disk.iter().enumerate() {
+            // Indices were checked against the palette above.
+            let value = if global {
+                palette[index as usize]
+            } else {
+                index
+            };
+            storage.set(i, value);
+        }
+        Ok(Self {
+            kind,
+            palette: if global {
+                Palette::Global
+            } else {
+                Palette::Indirect(palette)
+            },
+            storage,
+        })
+    }
+
+    /// The disk form of the container (R22: Moonrise's `pack`, M:36860-36930).
+    ///
+    /// Used palette indices are numbered by first occurrence (U of them). A single used value
+    /// is written alone, without data. If the palette is indirect, every entry is used and the
+    /// disk width for U entries equals the storage width, the in-memory palette is written in
+    /// order and the longs verbatim; otherwise the first-occurrence palette is written,
+    /// repacked at the disk width (at least 4 bits for blocks).
+    ///
+    /// This is the only place that decides the saved palette order (concern C1): Paper keeps
+    /// the loaded order, so unedited sections re-save byte-identical.
+    pub fn to_disk(&self) -> DiskContainer {
+        let ids = match &self.palette {
+            Palette::Single(value) => {
+                return DiskContainer {
+                    palette: vec![*value],
+                    data: None,
+                };
+            }
+            Palette::Indirect(ids) if ids.len() == 1 => {
+                return DiskContainer {
+                    palette: ids.clone(),
+                    data: None,
+                };
+            }
+            Palette::Indirect(ids) => Some(ids.as_slice()),
+            Palette::Global => None,
+        };
+        let value_of = |raw: u32| match ids {
+            Some(ids) => ids.get(raw as usize).copied().unwrap_or_default(),
+            None => raw,
+        };
+
+        let (used, reencoded) = first_occurrence(&self.storage);
+        if used.len() <= 1 {
+            return DiskContainer {
+                palette: vec![value_of(used.first().copied().unwrap_or_default())],
+                data: None,
+            };
+        }
+        let bits = self.kind.disk_bits(used.len());
+        if let Some(ids) = ids
+            && used.len() == ids.len()
+            && bits == self.storage.bits()
+        {
+            return DiskContainer {
+                palette: ids.to_vec(),
+                data: Some(self.storage.words().to_vec()),
+            };
+        }
+        let mut packed = BitStorage::new(bits, self.kind.size());
+        for (i, index) in reencoded.into_iter().enumerate() {
+            packed.set(i, index);
+        }
+        DiskContainer {
+            palette: used.into_iter().map(value_of).collect(),
+            data: Some(packed.into_words()),
         }
     }
 
@@ -120,7 +304,10 @@ impl PalettedContainer {
     pub fn get(&self, index: usize) -> u32 {
         match &self.palette {
             Palette::Single(value) => *value,
-            Palette::Indirect(ids) => ids[self.storage.get(index) as usize],
+            Palette::Indirect(ids) => ids
+                .get(self.storage.get(index) as usize)
+                .copied()
+                .unwrap_or_default(),
             Palette::Global => self.storage.get(index),
         }
     }
@@ -152,49 +339,83 @@ impl PalettedContainer {
             }
             Palette::Single(_) => {}
         }
-        // Palette full (or single-valued): grow to the configuration for one more value.
-        let mut values: Vec<u32> = match &self.palette {
-            Palette::Single(v) => vec![*v],
-            Palette::Indirect(ids) => ids.clone(),
-            Palette::Global => unreachable!("global palettes never grow"),
-        };
-        values.push(value);
-        self.resize(values);
-        match &self.palette {
-            Palette::Global => value,
-            Palette::Indirect(ids) => u32::try_from(ids.len() - 1).unwrap_or_default(),
-            Palette::Single(_) => 0,
-        }
+        // The palette is full (or single-valued): grow one bit, like vanilla's
+        // `onResize(bits + 1)`. A full palette has exactly `2^bits` entries.
+        self.grow((1usize << self.storage.bits()) + 1, value)
     }
 
-    /// Rebuilds the container for `palette_values` (existing values first, in order).
-    fn resize(&mut self, palette_values: Vec<u32>) {
-        let (kind, bits) = self.kind.configuration(palette_values.len());
+    /// Rebuilds the container in the configuration for `palette_size` entries and adds
+    /// `added`, which is not in the palette; returns the storage value for `added`.
+    ///
+    /// Vanilla's `onResize` starts an empty palette and `Data.copyFrom` walks the old storage
+    /// in index order, giving each value a new id on first occurrence; `added` comes last.
+    /// Unused entries are dropped and duplicates merged, so a palette loaded in disk order
+    /// (R14) grows into the same palette vanilla and Paper build, and the wire (R41) and saved
+    /// (R22) forms match theirs.
+    fn grow(&mut self, palette_size: usize, added: u32) -> u32 {
+        let (kind, bits) = self.kind.configuration(palette_size);
         let size = self.kind.size();
-        let old: Vec<u32> = (0..size).map(|i| self.get(i)).collect();
         let mut storage = BitStorage::new(bits, size);
-        let palette = match kind {
-            PaletteType::Single => Palette::Single(palette_values[0]),
+        let (palette, id) = match kind {
+            // Growth always needs at least two entries; kept total for safety.
+            PaletteType::Single => (Palette::Single(added), 0),
             PaletteType::Linear | PaletteType::HashMap => {
-                for (i, value) in old.iter().enumerate() {
-                    let index = palette_values.iter().position(|v| v == value).unwrap_or(0);
-                    storage.set(i, u32::try_from(index).unwrap_or_default());
+                let (mut values, reencoded) = self.values_by_first_occurrence();
+                for (i, new_id) in reencoded.into_iter().enumerate() {
+                    storage.set(i, new_id);
                 }
-                Palette::Indirect(palette_values)
+                values.push(added);
+                let id = u32::try_from(values.len() - 1).unwrap_or_default();
+                (Palette::Indirect(values), id)
             }
             PaletteType::Global => {
-                for (i, value) in old.iter().enumerate() {
-                    storage.set(i, *value);
+                for i in 0..size {
+                    storage.set(i, self.get(i));
                 }
-                Palette::Global
+                (Palette::Global, added)
             }
         };
         self.palette = palette;
         self.storage = storage;
+        id
     }
 
-    /// Counts entries matching `predicate` (e.g. non-air blocks).
-    pub fn count(&self, mut predicate: impl FnMut(u32) -> bool) -> usize {
+    /// The distinct values in storage-index order of first occurrence, and every entry
+    /// re-encoded as its position in that list (vanilla `Data.copyFrom`: ids are given by
+    /// value, so two palette entries holding the same value share one id).
+    fn values_by_first_occurrence(&self) -> (Vec<u32>, Vec<u32>) {
+        let (used, reencoded) = first_occurrence(&self.storage);
+        let raw_value = |raw: u32| match &self.palette {
+            Palette::Single(value) => *value,
+            Palette::Indirect(ids) => ids.get(raw as usize).copied().unwrap_or_default(),
+            Palette::Global => raw,
+        };
+        let mut values: Vec<u32> = Vec::with_capacity(used.len() + 1);
+        // Position in `used` -> position in `values` (differs only for duplicate values).
+        let merged: Vec<u32> = used
+            .into_iter()
+            .map(|raw| {
+                let value = raw_value(raw);
+                let id = values.iter().position(|&v| v == value).unwrap_or_else(|| {
+                    values.push(value);
+                    values.len() - 1
+                });
+                u32::try_from(id).unwrap_or_default()
+            })
+            .collect();
+        let reencoded = reencoded
+            .into_iter()
+            .map(|id| merged.get(id as usize).copied().unwrap_or_default())
+            .collect();
+        (values, reencoded)
+    }
+
+    /// Counts entries whose global id matches `predicate` (e.g. non-air blocks).
+    ///
+    /// The predicate runs once per palette entry (once per distinct value for a global
+    /// palette), and a histogram over the storage does the counting, like Moonrise's block
+    /// counting: section recounts stay cheap even with expensive predicates.
+    pub fn count_matching(&self, mut predicate: impl FnMut(u32) -> bool) -> usize {
         match &self.palette {
             Palette::Single(value) => {
                 if predicate(*value) {
@@ -203,16 +424,124 @@ impl PalettedContainer {
                     0
                 }
             }
-            _ => (0..self.kind.size())
-                .filter(|&i| predicate(self.get(i)))
-                .count(),
+            Palette::Indirect(ids) => {
+                let mut histogram = vec![0usize; ids.len()];
+                for index in self.storage.iter() {
+                    if let Some(count) = histogram.get_mut(index as usize) {
+                        *count += 1;
+                    }
+                }
+                ids.iter()
+                    .zip(histogram)
+                    .filter(|&(&id, count)| count > 0 && predicate(id))
+                    .map(|(_, count)| count)
+                    .sum()
+            }
+            Palette::Global => {
+                let mut values: Vec<u32> = self.storage.iter().collect();
+                values.sort_unstable();
+                values
+                    .chunk_by(|a, b| a == b)
+                    .filter(|run| predicate(run[0]))
+                    .map(<[u32]>::len)
+                    .sum()
+            }
         }
     }
+}
+
+/// The distinct storage values in first-occurrence order, and every entry re-encoded as its
+/// position in that list (Moonrise's `PaletteReadoutCache.readout`).
+fn first_occurrence(storage: &BitStorage) -> (Vec<u32>, Vec<u32>) {
+    fn next_id(raw: u32, used: &mut Vec<u32>) -> u32 {
+        let id = u32::try_from(used.len()).unwrap_or(u32::MAX);
+        used.push(raw);
+        id
+    }
+
+    let mut used = Vec::new();
+    let mut reencoded = Vec::with_capacity(storage.size());
+    if storage.bits() <= 12 {
+        // Indirect palettes have at most 8 bits: a dense table is cheaper than hashing.
+        let mut mapping = vec![u32::MAX; 1usize << storage.bits()];
+        for raw in storage.iter() {
+            // `raw < 2^bits`, so it indexes the table.
+            let slot = &mut mapping[raw as usize];
+            if *slot == u32::MAX {
+                *slot = next_id(raw, &mut used);
+            }
+            reencoded.push(*slot);
+        }
+    } else {
+        let mut mapping: HashMap<u32, u32> = HashMap::new();
+        for raw in storage.iter() {
+            let id = if let Some(&id) = mapping.get(&raw) {
+                id
+            } else {
+                let id = next_id(raw, &mut used);
+                mapping.insert(raw, id);
+                id
+            };
+            reencoded.push(id);
+        }
+    }
+    (used, reencoded)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plank_data::blocks;
+    use proptest::prelude::*;
+
+    fn state(name: &str) -> u32 {
+        u32::from(blocks::default_state(name).unwrap())
+    }
+
+    /// Small deterministic generator for test data.
+    struct XorShift(u32);
+
+    impl XorShift {
+        fn next(&mut self) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 17;
+            self.0 ^= self.0 << 5;
+            self.0
+        }
+    }
+
+    /// Packs `indices` at `bits` and sets every padding bit, like a careless writer might.
+    fn pack_with_padding(bits: u32, indices: &[u32]) -> Vec<u64> {
+        let mut storage = BitStorage::new(bits, indices.len());
+        for (i, &index) in indices.iter().enumerate() {
+            storage.set(i, index);
+        }
+        let used_bits = (64 / bits) * bits;
+        let padding = if used_bits == 64 {
+            0
+        } else {
+            !((1u64 << used_bits) - 1)
+        };
+        storage
+            .into_words()
+            .into_iter()
+            .map(|w| w | padding)
+            .collect()
+    }
+
+    /// Indices that use every palette entry at least once, then pseudo-random ones.
+    fn indices_using_all(n: usize, size: usize, seed: u32) -> Vec<u32> {
+        let mut rng = XorShift(seed);
+        (0..size)
+            .map(|i| {
+                if i < n {
+                    u32::try_from(n - 1 - i).unwrap()
+                } else {
+                    rng.next() % u32::try_from(n).unwrap()
+                }
+            })
+            .collect()
+    }
 
     #[test]
     fn single_value_container() {
@@ -257,6 +586,63 @@ mod tests {
     }
 
     #[test]
+    fn growing_a_loaded_palette_renumbers_by_first_occurrence() {
+        // A full 16-entry disk palette whose order is not first-occurrence order: entry 0 is
+        // unused and entry 7 repeats entry 3's value.
+        let mut palette: Vec<u32> = (100..116).collect();
+        palette[7] = 103;
+        let mut rng = XorShift(0xC0FF_EE11);
+        let indices: Vec<u32> = (0..4096u32)
+            .map(|i| if i < 15 { 15 - i } else { 1 + rng.next() % 15 })
+            .collect();
+        let mut c = PalettedContainer::from_disk(
+            ContainerKind::BlockStates,
+            palette.clone(),
+            Some(pack_with_padding(4, &indices)),
+        )
+        .unwrap();
+        assert_eq!(c.palette(), &Palette::Indirect(palette.clone()));
+
+        // A 17th value grows to a 5-bit hash-map palette (vanilla `onResize(5)`).
+        let before: Vec<u32> = (0..4096).map(|i| c.get(i)).collect();
+        assert_eq!(c.set(4095, 999), before[4095]);
+        let expected = vec![
+            115, 114, 113, 112, 111, 110, 109, 108, 103, 106, 105, 104, 102, 101, 999,
+        ];
+        assert_eq!(c.palette(), &Palette::Indirect(expected.clone()));
+        assert_eq!(c.storage().bits(), 5);
+        for (i, &value) in before.iter().enumerate().take(4095) {
+            assert_eq!(c.get(i), value, "index {i}");
+        }
+        assert_eq!(c.get(4095), 999);
+        // Every entry is used but 15 entries need only 4 bits on disk: repacked, same order.
+        assert_eq!(c.to_disk().palette, expected);
+
+        // Single-valued containers still grow to [old, new].
+        let mut single = PalettedContainer::filled(ContainerKind::Biomes, 41);
+        single.set(63, 7);
+        assert_eq!(single.palette(), &Palette::Indirect(vec![41, 7]));
+        assert_eq!(single.storage().bits(), 1);
+    }
+
+    #[test]
+    fn growing_a_full_hash_map_palette_drops_unused_entries() {
+        let mut c = PalettedContainer::filled(ContainerKind::BlockStates, 0);
+        for i in 1..32u32 {
+            c.set(i as usize, 1000 + i);
+        }
+        // 32 entries at 5 bits; overwrite entry 1's only use so 1001 becomes unused.
+        assert_eq!(c.storage().bits(), 5);
+        c.set(1, 0);
+        c.set(4000, 2000);
+        assert_eq!(c.storage().bits(), 6);
+        let mut expected = vec![0];
+        expected.extend(1002..1032);
+        expected.push(2000);
+        assert_eq!(c.palette(), &Palette::Indirect(expected));
+    }
+
+    #[test]
     fn biome_palette_uses_exact_bits() {
         let mut c = PalettedContainer::filled(ContainerKind::Biomes, 41);
         c.set(0, 1);
@@ -271,5 +657,357 @@ mod tests {
         assert_eq!(ContainerKind::BlockStates.index(0, 0, 1), 16);
         assert_eq!(ContainerKind::BlockStates.index(0, 1, 0), 256);
         assert_eq!(ContainerKind::Biomes.index(0, 1, 0), 16);
+    }
+
+    #[test]
+    fn disk_bits_follow_vanilla_storage_widths() {
+        let blocks = ContainerKind::BlockStates;
+        let biomes = ContainerKind::Biomes;
+        let block_bits: Vec<u32> = [0, 1, 2, 3, 16, 17, 32, 33, 64, 65, 128, 129, 256, 257, 4096]
+            .iter()
+            .map(|&n| blocks.disk_bits(n))
+            .collect();
+        assert_eq!(block_bits, [0, 0, 4, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 12]);
+        let biome_bits: Vec<u32> = [0, 1, 2, 3, 4, 5, 8, 9, 64]
+            .iter()
+            .map(|&n| biomes.disk_bits(n))
+            .collect();
+        assert_eq!(biome_bits, [0, 0, 1, 2, 2, 3, 3, 4, 6]);
+        // Word counts for each width (acceptance: 256/342/410/456/512 and 1/2/4).
+        let block_words: Vec<usize> = [2, 17, 33, 65, 129]
+            .iter()
+            .map(|&n| BitStorage::word_count(blocks.disk_bits(n), blocks.size()))
+            .collect();
+        assert_eq!(block_words, [256, 342, 410, 456, 512]);
+        let biome_words: Vec<usize> = [2, 3, 5]
+            .iter()
+            .map(|&n| BitStorage::word_count(biomes.disk_bits(n), biomes.size()))
+            .collect();
+        assert_eq!(biome_words, [1, 2, 4]);
+    }
+
+    #[test]
+    fn from_disk_keeps_palette_order_and_longs() {
+        let cases = [
+            (ContainerKind::BlockStates, 2),
+            (ContainerKind::BlockStates, 5),
+            (ContainerKind::BlockStates, 16),
+            (ContainerKind::BlockStates, 17),
+            (ContainerKind::BlockStates, 256),
+            (ContainerKind::Biomes, 2),
+            (ContainerKind::Biomes, 8),
+        ];
+        for (kind, n) in cases {
+            // Reverse order with a duplicate and (for n > 2) an unused trailing entry, so
+            // neither sorting nor deduplication could go unnoticed.
+            let mut palette: Vec<u32> = (0..u32::try_from(n).unwrap()).rev().collect();
+            palette[0] = palette[n - 1];
+            let bits = kind.disk_bits(n);
+            let used = if n > 2 { n - 1 } else { n };
+            let indices = indices_using_all(used, kind.size(), 0x1234_5678);
+            let words = pack_with_padding(bits, &indices);
+            let container =
+                PalettedContainer::from_disk(kind, palette.clone(), Some(words.clone())).unwrap();
+            assert_eq!(container.palette(), &Palette::Indirect(palette.clone()));
+            assert_eq!(container.storage().bits(), bits, "{kind:?} n={n}");
+            assert_eq!(
+                container.storage().words(),
+                words.as_slice(),
+                "{kind:?} n={n}"
+            );
+            for (i, &index) in indices.iter().enumerate() {
+                assert_eq!(container.get(i), palette[index as usize]);
+            }
+        }
+    }
+
+    #[test]
+    fn from_disk_ignores_data_for_a_single_entry() {
+        let c = PalettedContainer::from_disk(ContainerKind::Biomes, vec![41], Some(vec![7; 3]))
+            .unwrap();
+        assert_eq!(c, PalettedContainer::filled(ContainerKind::Biomes, 41));
+        let c = PalettedContainer::from_disk(ContainerKind::BlockStates, vec![9], None).unwrap();
+        assert_eq!(c.palette(), &Palette::Single(9));
+    }
+
+    #[test]
+    fn larger_palettes_repack_to_global_ids() {
+        for (kind, n) in [
+            (ContainerKind::BlockStates, 257),
+            (ContainerKind::Biomes, 9),
+        ] {
+            let palette: Vec<u32> = (0..u32::try_from(n).unwrap()).map(|i| i * 3 % 50).collect();
+            let indices = indices_using_all(n.min(kind.size()), kind.size(), 99);
+            let words = pack_with_padding(kind.disk_bits(n), &indices);
+            let container =
+                PalettedContainer::from_disk(kind, palette.clone(), Some(words)).unwrap();
+            assert_eq!(container.palette(), &Palette::Global);
+            assert_eq!(
+                container.storage().bits(),
+                crate::ceil_log2(kind.global_size())
+            );
+            for (i, &index) in indices.iter().enumerate() {
+                assert_eq!(container.get(i), palette[index as usize]);
+            }
+        }
+    }
+
+    #[test]
+    fn from_disk_reports_every_error() {
+        let blocks = ContainerKind::BlockStates;
+        assert_eq!(
+            PalettedContainer::from_disk(blocks, Vec::new(), Some(vec![0; 256])),
+            Err(PaletteError::EmptyPalette)
+        );
+        assert_eq!(
+            PalettedContainer::from_disk(blocks, vec![0, 1], None),
+            Err(PaletteError::MissingData { palette_len: 2 })
+        );
+        assert_eq!(
+            PalettedContainer::from_disk(blocks, vec![0, 1], Some(vec![0; 255])),
+            Err(PaletteError::WrongDataLength {
+                expected: 256,
+                actual: 255
+            })
+        );
+        // Nine biome entries: 4 bits, 16 per long, 4 longs.
+        assert_eq!(
+            PalettedContainer::from_disk(ContainerKind::Biomes, vec![0; 9], Some(vec![0; 5])),
+            Err(PaletteError::WrongDataLength {
+                expected: 4,
+                actual: 5
+            })
+        );
+        // Index 3 in a 3-entry palette (4 bits leave room for it).
+        let mut words = vec![0u64; 256];
+        words[10] = 3 << 8;
+        assert_eq!(
+            PalettedContainer::from_disk(blocks, vec![0, 1, 2], Some(words)),
+            Err(PaletteError::IndexOutOfRange {
+                index: 3,
+                palette_len: 3
+            })
+        );
+        // The same rule on the repacking path.
+        let mut words = vec![0u64; 4];
+        words[0] = 9;
+        assert_eq!(
+            PalettedContainer::from_disk(ContainerKind::Biomes, vec![0; 9], Some(words)),
+            Err(PaletteError::IndexOutOfRange {
+                index: 9,
+                palette_len: 9
+            })
+        );
+        assert_eq!(
+            PaletteError::MissingData { palette_len: 2 }.to_string(),
+            "a palette of 2 entries has no data"
+        );
+    }
+
+    #[test]
+    fn moonrise_palette_round_trips_unchanged() {
+        // Paper's flat section Y=-4: [air, bedrock, dirt, grass_block], every entry used.
+        let palette = vec![
+            0,
+            state("minecraft:bedrock"),
+            state("minecraft:dirt"),
+            state("minecraft:grass_block"),
+        ];
+        let mut indices = vec![0u32; 4096];
+        for (i, index) in indices.iter_mut().enumerate() {
+            *index = match i / 256 {
+                0 => 1,
+                1 | 2 => 2,
+                3 => 3,
+                _ => 0,
+            };
+        }
+        let words = pack_with_padding(4, &indices);
+        let container = PalettedContainer::from_disk(
+            ContainerKind::BlockStates,
+            palette.clone(),
+            Some(words.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            container.to_disk(),
+            DiskContainer {
+                palette,
+                data: Some(words)
+            }
+        );
+    }
+
+    #[test]
+    fn an_unused_entry_falls_back_to_first_occurrence_order() {
+        // Air is listed first but never used: U = 3 differs from the palette length.
+        let bedrock = state("minecraft:bedrock");
+        let dirt = state("minecraft:dirt");
+        let grass = state("minecraft:grass_block");
+        let palette = vec![0, grass, dirt, bedrock];
+        let indices: Vec<u32> = (0..4096)
+            .map(|i| match i / 1024 {
+                0 => 3, // bedrock first
+                1 | 2 => 2,
+                _ => 1,
+            })
+            .collect();
+        let container = PalettedContainer::from_disk(
+            ContainerKind::BlockStates,
+            palette,
+            Some(pack_with_padding(4, &indices)),
+        )
+        .unwrap();
+        let disk = container.to_disk();
+        assert_eq!(disk.palette, vec![bedrock, dirt, grass]);
+        // Three entries still use the 4-bit minimum for blocks.
+        let expected: Vec<u32> = indices.iter().map(|&i| 3 - i).collect();
+        assert_eq!(disk.data, Some(pack_with_padding(4, &expected)));
+
+        // A 17-entry hash-map palette with one unused entry drops to 4 bits.
+        let palette: Vec<u32> = (100..117).collect();
+        let indices = indices_using_all(16, 4096, 7);
+        let container = PalettedContainer::from_disk(
+            ContainerKind::BlockStates,
+            palette,
+            Some(pack_with_padding(5, &indices)),
+        )
+        .unwrap();
+        let disk = container.to_disk();
+        assert_eq!(disk.palette.len(), 16);
+        assert_eq!(disk.data.as_ref().map(Vec::len), Some(256));
+        // First occurrence: `indices_using_all` starts with 15, 14, ... 0.
+        assert_eq!(disk.palette, (100..116).rev().collect::<Vec<u32>>());
+    }
+
+    #[test]
+    fn to_disk_writes_one_used_value_without_data() {
+        let mut c = PalettedContainer::filled(ContainerKind::BlockStates, 0);
+        c.set(0, 7);
+        c.set(0, 0); // palette [0, 7] but only 0 is used
+        assert_eq!(
+            c.to_disk(),
+            DiskContainer {
+                palette: vec![0],
+                data: None
+            }
+        );
+        assert_eq!(
+            PalettedContainer::filled(ContainerKind::Biomes, 41).to_disk(),
+            DiskContainer {
+                palette: vec![41],
+                data: None
+            }
+        );
+    }
+
+    #[test]
+    fn to_disk_keeps_duplicates_when_every_entry_is_used() {
+        let palette = vec![1, 10, 1];
+        let indices = indices_using_all(3, 4096, 3);
+        let words = pack_with_padding(4, &indices);
+        let c = PalettedContainer::from_disk(
+            ContainerKind::BlockStates,
+            palette.clone(),
+            Some(words.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            c.to_disk(),
+            DiskContainer {
+                palette,
+                data: Some(words)
+            }
+        );
+    }
+
+    #[test]
+    fn global_containers_write_a_first_occurrence_palette() {
+        let mut c = PalettedContainer::filled(ContainerKind::BlockStates, 0);
+        for i in 0..300u32 {
+            c.set(i as usize, 1000 - i);
+        }
+        assert_eq!(c.palette(), &Palette::Global);
+        let disk = c.to_disk();
+        // 301 values (300 set + air): ceil_log2(301) = 9 bits.
+        assert_eq!(disk.palette.len(), 301);
+        assert_eq!(&disk.palette[..3], &[1000, 999, 998]);
+        assert_eq!(disk.palette[300], 0);
+        assert_eq!(
+            disk.data.as_ref().map(Vec::len),
+            Some(BitStorage::word_count(9, 4096))
+        );
+        let back =
+            PalettedContainer::from_disk(ContainerKind::BlockStates, disk.palette, disk.data)
+                .unwrap();
+        for i in 0..4096 {
+            assert_eq!(back.get(i), c.get(i));
+        }
+    }
+
+    fn arbitrary_container() -> impl Strategy<Value = PalettedContainer> {
+        let kind = prop_oneof![
+            Just(ContainerKind::BlockStates),
+            Just(ContainerKind::Biomes)
+        ];
+        (kind, 1usize..=300, any::<u32>(), any::<bool>()).prop_map(|(kind, n, seed, by_set)| {
+            let limit = if kind == ContainerKind::Biomes {
+                60
+            } else {
+                35_000
+            };
+            let mut rng = XorShift(seed | 1);
+            let palette: Vec<u32> = (0..n).map(|_| rng.next() % limit).collect();
+            if by_set {
+                let mut c = PalettedContainer::filled(kind, palette[0]);
+                for i in 0..kind.size() {
+                    c.set(i, palette[rng.next() as usize % n]);
+                }
+                c
+            } else {
+                let indices: Vec<u32> = (0..kind.size())
+                    .map(|_| rng.next() % u32::try_from(n).unwrap())
+                    .collect();
+                let words = pack_with_padding(kind.disk_bits(n).max(1), &indices);
+                let data = (n > 1).then_some(words);
+                PalettedContainer::from_disk(kind, palette, data).unwrap()
+            }
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn disk_round_trip(container in arbitrary_container()) {
+            let disk = container.to_disk();
+            let back = PalettedContainer::from_disk(container.kind(), disk.palette.clone(), disk.data.clone()).unwrap();
+            for i in 0..container.kind().size() {
+                prop_assert_eq!(back.get(i), container.get(i));
+            }
+            // Saving what was loaded is stable.
+            prop_assert_eq!(back.to_disk(), disk);
+        }
+
+        #[test]
+        fn count_matching_equals_the_naive_count(container in arbitrary_container(), modulus in 1u32..7) {
+            let predicate = |v: u32| v.is_multiple_of(modulus);
+            let naive = (0..container.kind().size()).filter(|&i| predicate(container.get(i))).count();
+            prop_assert_eq!(container.count_matching(predicate), naive);
+        }
+    }
+
+    #[test]
+    fn count_matching_runs_the_predicate_once_per_entry() {
+        let mut c = PalettedContainer::filled(ContainerKind::BlockStates, 0);
+        c.set(0, 5);
+        c.set(1, 6);
+        let mut calls = 0;
+        let count = c.count_matching(|v| {
+            calls += 1;
+            v != 0
+        });
+        assert_eq!((count, calls), (2, 3));
+        let filled = PalettedContainer::filled(ContainerKind::Biomes, 3);
+        assert_eq!(filled.count_matching(|v| v == 3), 64);
+        assert_eq!(filled.count_matching(|v| v != 3), 0);
     }
 }

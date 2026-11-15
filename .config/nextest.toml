@@ -1,0 +1,13 @@
+# cargo-nextest configuration.
+#
+# Tests that start Docker containers (throwaway Paper servers, the fixture staging pull) run one
+# at a time: each throwaway needs about 1.5 GB of memory and a long, CPU-heavy startup, and
+# parallel starts make health checks time out.
+
+[test-groups]
+docker = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'package(plank-testkit) & (binary(/^differential/) | binary(paper_smoke) | binary(fixture_pull))'
+test-group = 'docker'
+slow-timeout = { period = "120s", terminate-after = 15 }

@@ -9,12 +9,17 @@
 //! * [`to_network_bytes`] / [`from_network_bytes`] use the network form: a type byte and the
 //!   payload, with **no root name** (the format since protocol 764).
 //! * [`to_file_bytes`] / [`from_file_bytes`] use the file form: a type byte, the root name and
-//!   the payload. Compression (gzip/zlib) is the caller's concern.
+//!   the payload. Compression (gzip/zlib) is the caller's concern. [`from_file_prefix`] reads
+//!   the document at the start of a buffer and ignores what follows, as vanilla does when it
+//!   loads saved files.
+//! * [`Compound`] has typed getters with vanilla's semantics: lenient numeric getters that
+//!   convert any numeric tag like Java's `NumericTag`, and strict getters for everything else.
 //! * Strings use Java's *modified UTF-8* (see [`mutf8`]).
 //!
-//! Decoding is defensive: nesting depth is capped at [`MAX_DEPTH`] (like vanilla) and every
-//! length is checked against the remaining input before allocating, so malicious payloads
-//! cannot trigger huge allocations.
+//! Decoding is defensive: nesting depth is capped at [`MAX_DEPTH`] (like vanilla) without
+//! using the thread's stack, every length is checked against the remaining input before
+//! allocating, and the estimated memory of the decoded tree is capped at [`HEAP_QUOTA`], so
+//! malicious payloads cannot trigger huge allocations or overflow the stack.
 
 #![forbid(unsafe_code)]
 
@@ -27,7 +32,7 @@ pub mod mutf8;
 mod tag;
 
 pub use compound::Compound;
-pub use decode::{from_file_bytes, from_network_bytes};
+pub use decode::{from_file_bytes, from_file_prefix, from_network_bytes};
 pub use encode::{to_file_bytes, to_network_bytes, write_network};
 #[cfg(feature = "json")]
 pub use json::from_json;
@@ -35,6 +40,14 @@ pub use tag::{Tag, TagType};
 
 /// Maximum nesting depth of lists and compounds, matching vanilla's `NbtAccounter`.
 pub const MAX_DEPTH: usize = 512;
+
+/// The estimated heap bytes one decoded document may use (1 GiB), like the quota of vanilla's
+/// `NbtAccounter`: every list element, compound entry, string and array is charged with its
+/// in-memory size, and decoding fails with [`NbtError::TooLarge`] once the total would pass
+/// the quota. Without it a `Tag` (72 bytes) per input byte lets a list of bytes expand about
+/// 72 times, so a 1 GiB decompressed file could demand far more memory than exists and abort
+/// the process. The quota equals the 1 GiB decompression limit Anvil storage applies.
+pub const HEAP_QUOTA: usize = 1 << 30;
 
 /// Errors produced while encoding or decoding NBT.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -63,4 +76,8 @@ pub enum NbtError {
     /// Bytes left over after the root value.
     #[error("{0} trailing bytes after NBT value")]
     TrailingBytes(usize),
+    /// The decoded document would use more memory than the quota (in bytes) allows; see
+    /// [`HEAP_QUOTA`].
+    #[error("NBT data too large: decoding it needs more than {0} bytes of memory")]
+    TooLarge(usize),
 }

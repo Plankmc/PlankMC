@@ -15,6 +15,14 @@
 *.png binary
 *.jar binary
 
+# Golden fixtures are byte-exact (`cargo xtask fixtures verify` checks their SHA-256): chunk
+# records have no extension and `.dat_old`, `.lz4b` or `.mcc` files would otherwise only be
+# accidentally binary. Only the JSON and Markdown that describe them are text (LF, diffable;
+# `binary` unset diff and merge, so they are set again).
+tests/fixtures/** binary
+tests/fixtures/**/*.json text diff merge
+tests/fixtures/**/*.md text diff merge
+
 # Generated code: collapse in diffs on GitHub.
 crates/*/src/generated/** linguist-generated=true
 data/** linguist-generated=true
