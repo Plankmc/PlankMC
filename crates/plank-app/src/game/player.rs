@@ -97,6 +97,9 @@ pub(crate) struct Player {
     ticket_chunk: ChunkPos,
     loaded: bool,
     disconnected: bool,
+    // --- Entity tracking state (M4 W1-A) ---
+    /// Main hand from the client information: 0 left, 1 right (synched data index 15).
+    main_hand: i32,
 }
 
 impl Player {
@@ -123,6 +126,11 @@ impl Player {
                     ChatVisibility::from_id(info.chat_visibility.0)
                 }),
         );
+        // Vanilla's `ClientInformation.createDefault` is right-handed (M4 W1-A).
+        let main_hand = request
+            .client_info
+            .as_ref()
+            .map_or(1, |info| info.main_hand.0);
         Self {
             connection: request.connection,
             entity_id,
@@ -159,6 +167,7 @@ impl Player {
             ticket_chunk: chunk_of(pos),
             loaded: false,
             disconnected: false,
+            main_hand,
         }
     }
 
@@ -253,6 +262,60 @@ impl Player {
         }
         self.ticket_chunk = current;
         Some(current)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Entity tracking accessors (M4 W1-A)
+    // -----------------------------------------------------------------------------------------
+
+    pub fn connection_id(&self) -> ConnectionId {
+        self.connection
+    }
+
+    /// Wrapped yaw in degrees.
+    pub fn yaw(&self) -> f32 {
+        self.yaw
+    }
+
+    /// Wrapped and clamped pitch in degrees.
+    pub fn pitch(&self) -> f32 {
+        self.pitch
+    }
+
+    pub fn on_ground(&self) -> bool {
+        self.on_ground
+    }
+
+    pub fn is_spectator(&self) -> bool {
+        self.game_mode == GameMode::Spectator
+    }
+
+    /// `abilities.flying` (a flying player does not crouch).
+    pub fn is_flying(&self) -> bool {
+        self.abilities.flying
+    }
+
+    pub fn skin_parts(&self) -> u8 {
+        self.skin_parts
+    }
+
+    pub fn main_hand(&self) -> i32 {
+        self.main_hand
+    }
+
+    /// Whether the client said it finished loading (`player_loaded`).
+    pub fn client_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    /// The player's chunk view (center and effective view distance).
+    pub fn view(&self) -> ViewArea {
+        self.chunks.view()
+    }
+
+    /// Whether the chunk was sent to this player (entity tracking's chunk condition).
+    pub fn is_chunk_sent(&self, pos: ChunkPos) -> bool {
+        self.chunks.is_sent(pos)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -531,6 +594,7 @@ impl Player {
                 self.skin_parts = p.0.skin_parts;
                 self.chat
                     .set_visibility(ChatVisibility::from_id(p.0.chat_visibility.0));
+                self.main_hand = p.0.main_hand.0; // synched data 15 (M4 W1-A)
                 let view = self.view_for(settings, self.chunks.view().center);
                 self.apply_view(view);
             }
@@ -555,8 +619,8 @@ impl Player {
         settings: &ServerSettings,
     ) {
         if let Some((yaw, pitch)) = rot {
-            self.yaw = yaw;
-            self.pitch = pitch;
+            // Vanilla wraps both angles and clamps the pitch (M4 W1-A, tracking packets).
+            (self.yaw, self.pitch) = super::tracking::vanilla_rotation(yaw, pitch);
         }
         // While a teleport is unconfirmed only rotation is applied (vanilla).
         if self.teleport.is_some() {

@@ -33,6 +33,17 @@ impl ViewArea {
         dx * dx + dz * dz < radius * radius
     }
 
+    /// `ChunkTrackingView.isInViewDistance`: like [`ViewArea::contains`] with a buffer of
+    /// **one** chunk per axis (`includeNeighbors = false`). The locator bar uses it to choose
+    /// between exact and chunk waypoints.
+    pub fn in_view_distance(&self, pos: ChunkPos) -> bool {
+        let axis = |d: i32| (i64::from(d).abs() - 1).max(0);
+        let dx = axis(pos.x - self.center.x);
+        let dz = axis(pos.z - self.center.z);
+        let radius = i64::from(self.radius);
+        dx * dx + dz * dz < radius * radius
+    }
+
     /// Every chunk in the view, like `ChunkTrackingView.Positioned.forEach`.
     ///
     /// Vanilla scans `|d| <= radius + 1` per axis. That covers the whole view: at
@@ -88,6 +99,14 @@ impl ChunkTracker {
     /// The current view.
     pub fn view(&self) -> ViewArea {
         self.view
+    }
+
+    /// Whether `pos` was sent to the client and not forgotten since: Paper's
+    /// `isChunkSent`, the chunk condition of entity tracking (vanilla's `isChunkTracked`,
+    /// "in the view and not pending", is the same set because Plank's pending chunks are
+    /// never in `sent`).
+    pub fn is_sent(&self, pos: ChunkPos) -> bool {
+        self.sent.contains(&pos)
     }
 
     /// Moves or resizes the view. Newly visible chunks become pending; chunks that left the

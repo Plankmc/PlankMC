@@ -35,7 +35,7 @@ impl ChunkGenerator for TestGenerator {
 
 /// Records what the game sends to one client.
 #[derive(Clone, Default)]
-struct Recorder(Arc<Mutex<Vec<Outbound>>>);
+pub(super) struct Recorder(pub(super) Arc<Mutex<Vec<Outbound>>>);
 
 impl ClientSink for Recorder {
     fn send(&self, message: Outbound) -> Result<(), SinkClosed> {
@@ -80,7 +80,7 @@ fn info() -> WorldInfo {
 
 /// The inbox ends a test keeps: the receiver it pumps, and the strong sender that keeps the
 /// channel open (the storage sink only holds a weak one).
-struct Channel {
+pub(super) struct Channel {
     rx: flume::Receiver<Inbound>,
     _tx: flume::Sender<Inbound>,
 }
@@ -91,7 +91,7 @@ fn state(view_distance: u8) -> (ServerState, Arc<MemoryStorage>, Channel) {
 }
 
 /// [`state`] with edited tuning and a given world.
-fn state_with(
+pub(super) fn state_with(
     view_distance: u8,
     tune: impl FnOnce(&mut StorageTuning),
     world: WorldInfo,
@@ -120,7 +120,7 @@ fn state_with(
 }
 
 /// Runs storage, then hands every completion to the state, like the loop does between ticks.
-fn pump(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel) {
+pub(super) fn pump(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel) {
     storage.complete_all();
     while let Ok(message) = channel.rx.try_recv() {
         state.handle(message, Instant::now());

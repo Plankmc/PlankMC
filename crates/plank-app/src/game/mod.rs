@@ -18,6 +18,7 @@ mod chunks;
 mod level;
 mod player;
 mod player_data;
+mod tracking;
 mod update_tags;
 mod world;
 
@@ -194,6 +195,8 @@ pub(crate) struct ServerState {
     next_entity_id: i32,
     /// The tab list latency broadcast timer (D14).
     latency_timer: chat::LatencyTimer,
+    /// Players seeing each other and the locator bar (M4 W1-A).
+    tracking: tracking::Tracking,
     tick_count: u64,
     started: Instant,
     tick_times: TickTimes,
@@ -222,6 +225,7 @@ impl ServerState {
             outstanding_loads: FxHashMap::default(),
             next_entity_id: 1,
             latency_timer: chat::LatencyTimer::default(),
+            tracking: tracking::Tracking::default(),
             tick_count: 0,
             started: Instant::now(),
             tick_times: TickTimes::default(),
@@ -254,13 +258,20 @@ impl ServerState {
                     return;
                 };
                 let hat = player.show_hat();
+                // M4 W1-A: what entity tracking needs from the packet, and the position before.
+                let input = tracking::PacketInput::of(&packet);
+                let before = player.pos();
                 player.handle_packet(packet, &self.world, &self.settings);
                 if let Some(center) = player.take_moved_chunk() {
                     self.world
                         .chunks
                         .move_player(connection, center, self.tick_count);
                 }
-                if player.show_hat() != hat {
+                let hat_changed = player.show_hat() != hat;
+                // M4 W1-A: sneaking, sprinting, arm swings and locator bar updates.
+                self.tracking
+                    .on_packet(connection, input, Some(before), &mut self.players);
+                if hat_changed {
                     chat::broadcast_hat(&mut self.players, connection);
                 }
             }
@@ -413,6 +424,9 @@ impl ServerState {
 
         let mut player = Player::new(request, entity_id, spawn, now);
         player.send_join_sequence(&self.settings, &self.world);
+        // M4 W1-A: the entity tracker and the locator bar learn about the new player (Paper
+        // sends the others' waypoints here, before the tab list entries).
+        self.tracking.add_player(&mut player, &self.players);
         let (pos, address, ticket_chunk) = (player.pos(), player.address(), player.ticket_chunk());
         self.players.insert(connection, player);
 
@@ -461,20 +475,14 @@ impl ServerState {
         );
         self.player_saves.left(connection);
         self.world.chunks.remove_player(connection, self.tick_count);
-        // Paper's quit order (D13): entities and waypoints first, then the tab list, then the
-        // left message.
-        self.tracking_on_quit(&player);
+        // Paper's quit order (D13): entities and waypoints first (M4 W1-A), then the tab list,
+        // then the left message.
+        self.tracking.remove_player(connection, &mut self.players);
         chat::announce_quit(&mut self.players, &player);
         if let Ok(mut players) = self.shared.players.lock() {
             players.retain(|(_, id)| *id != player.uuid());
         }
     }
-
-    /// Tracking quit hook (M4 W1-A): sends `remove_entities` for the leaver to its viewers
-    /// and untracks its waypoint, before `player_info_remove` (Paper `PlayerList.remove`).
-    /// The leaver is already out of `players`.
-    #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)] // filled by W1-A
-    fn tracking_on_quit(&mut self, _leaver: &Player) {}
 
     /// The game time from the level state (stored game time plus the ticks of this session).
     fn game_time(&self) -> i64 {
@@ -522,7 +530,11 @@ impl ServerState {
             player.send_chunks(&self.world.chunks);
         }
 
-        // 6b. Tab list latencies every 601 ticks (vanilla `PlayerList.tick`, D14).
+        // 6b. Entity tracking (M4 W1-A): viewers, pairing, movement relay, synched data. After
+        // the chunk batches, so a chunk sent this tick can pair its players at once.
+        self.tracking.tick(&mut self.players);
+
+        // 6c. Tab list latencies every 601 ticks (vanilla `PlayerList.tick`, D14).
         if self.latency_timer.tick() {
             chat::broadcast_latency(&mut self.players);
         }
