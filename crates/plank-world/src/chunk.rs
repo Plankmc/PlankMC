@@ -2,6 +2,7 @@
 
 use plank_data::blocks;
 use plank_data::dimension::DimensionType;
+use plank_nbt::Compound;
 use plank_types::ChunkPos;
 
 use crate::{BitStorage, ContainerKind, LightLayer, PalettedContainer, ceil_log2};
@@ -121,8 +122,31 @@ impl HeightmapKind {
     ];
 }
 
+/// What a stored chunk that never finished generating (a proto chunk) passes on to the chunk
+/// that replaces it.
+///
+/// Plank does not resume a proto chunk's generation: it replaces the chunk with its own
+/// terrain. Of what vanilla's proto-to-full promotion copies, the replacement keeps the parts
+/// that are not terrain: the inhabited time and the structure starts and references, which
+/// neighbouring protos look up through their `References`. Everything else in the proto
+/// (sections, light, block entities, entities, ticks, `_WG` heightmaps and so on) belongs to
+/// the replaced terrain and is dropped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProtoCarry {
+    /// The stored generation status, as written on disk (for example
+    /// `minecraft:structure_starts`).
+    pub status: String,
+    /// The proto chunk's `InhabitedTime`, in ticks.
+    pub inhabited_time: i64,
+    /// Root keys the replacement adopts verbatim, in disk order: `structures` and
+    /// `ChunkBukkitValues`, each only when present.
+    pub keep: Compound,
+}
+
 /// A chunk column: sections from the bottom of the world to the top, plus light.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It tracks whether it changed since it was last handed to storage ([`Chunk::is_unsaved`]).
+#[derive(Debug, Clone, PartialEq)]
 pub struct Chunk {
     pos: ChunkPos,
     min_section_y: i32,
@@ -131,10 +155,14 @@ pub struct Chunk {
     sky_light: Vec<Option<LightLayer>>,
     /// Block light per light section.
     block_light: Vec<Option<LightLayer>>,
+    /// The chunk has changes that are not saved yet.
+    unsaved: bool,
 }
 
 impl Chunk {
     /// An all-air chunk for a dimension, with every section in `biome`.
+    ///
+    /// The chunk is new content, so it starts unsaved.
     pub fn empty(pos: ChunkPos, dimension: &DimensionType, biome: u32) -> Self {
         let sections = (0..dimension.section_count())
             .map(|_| Section::filled(0, biome))
@@ -146,7 +174,23 @@ impl Chunk {
             sections,
             sky_light: vec![None; light_sections],
             block_light: vec![None; light_sections],
+            unsaved: true,
         }
+    }
+
+    /// Whether the chunk changed since it was last saved (a new chunk was never saved).
+    pub fn is_unsaved(&self) -> bool {
+        self.unsaved
+    }
+
+    /// Records that the chunk has changes that are not saved yet.
+    pub fn mark_unsaved(&mut self) {
+        self.unsaved = true;
+    }
+
+    /// Records that the chunk's current content was handed to storage.
+    pub fn mark_saved(&mut self) {
+        self.unsaved = false;
     }
 
     /// The chunk position.
@@ -182,9 +226,13 @@ impl Chunk {
     }
 
     /// Sets a block at local x/z (0–15) and absolute y. Ignored outside the world.
+    ///
+    /// Marks the chunk unsaved when the state changes, like vanilla.
     pub fn set_block(&mut self, x: usize, y: i32, z: usize, state: u16) {
-        if let Some((section, local_y)) = self.section_at(y) {
-            self.sections[section].set_block(x, local_y, z, state);
+        if let Some((section, local_y)) = self.section_at(y)
+            && self.sections[section].set_block(x, local_y, z, state) != state
+        {
+            self.unsaved = true;
         }
     }
 
@@ -193,9 +241,12 @@ impl Chunk {
         (offset < self.height()).then_some((offset / 16, offset % 16))
     }
 
-    /// Mutable access to a section by index (0 = bottom).
+    /// Mutable access to a section by index (0 = bottom). Marks the chunk unsaved when the
+    /// section exists.
     pub fn section_mut(&mut self, index: usize) -> Option<&mut Section> {
-        self.sections.get_mut(index)
+        let section = self.sections.get_mut(index)?;
+        self.unsaved = true;
+        Some(section)
     }
 
     /// Sky light layers, one per light section (`sections + 2`).
@@ -208,7 +259,8 @@ impl Chunk {
         &self.block_light
     }
 
-    /// Replaces the light layers. Both vectors must have `sections + 2` entries.
+    /// Replaces the light layers and marks the chunk unsaved. Both vectors must have
+    /// `sections + 2` entries.
     pub fn set_light(&mut self, sky: Vec<Option<LightLayer>>, block: Vec<Option<LightLayer>>) {
         assert_eq!(sky.len(), self.sections.len() + 2, "sky light layer count");
         assert_eq!(
@@ -218,6 +270,7 @@ impl Chunk {
         );
         self.sky_light = sky;
         self.block_light = block;
+        self.unsaved = true;
     }
 
     /// Initializes light without propagation: full sky light (15) above the highest non-air
@@ -308,6 +361,7 @@ impl Chunk {
 mod tests {
     use super::*;
     use plank_data::dimension::dimension_type;
+    use plank_nbt::Tag;
 
     fn overworld() -> &'static DimensionType {
         dimension_type("minecraft:overworld").unwrap()
@@ -358,5 +412,109 @@ mod tests {
         assert_eq!(hm.words().len(), 37);
         assert_eq!(hm.get(0), 4); // first free block at y = -60 → -60 - (-64)
         assert_eq!(hm.get(1), 0);
+    }
+
+    fn saved_chunk() -> Chunk {
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 0);
+        chunk.mark_saved();
+        chunk
+    }
+
+    #[test]
+    fn new_chunks_start_unsaved() {
+        let chunk = Chunk::empty(ChunkPos::new(3, -2), overworld(), 0);
+        assert!(chunk.is_unsaved());
+    }
+
+    #[test]
+    fn mark_saved_and_mark_unsaved_toggle_the_flag() {
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 0);
+        chunk.mark_saved();
+        assert!(!chunk.is_unsaved());
+        chunk.mark_saved();
+        assert!(!chunk.is_unsaved());
+        chunk.mark_unsaved();
+        assert!(chunk.is_unsaved());
+        chunk.mark_unsaved();
+        assert!(chunk.is_unsaved());
+    }
+
+    #[test]
+    fn set_block_marks_unsaved_only_on_change() {
+        let dirt = blocks::default_state("minecraft:dirt").unwrap();
+        let mut chunk = saved_chunk();
+        chunk.set_block(0, 0, 0, 0); // air over air: no change
+        chunk.set_block(0, 320, 0, dirt); // outside the world: ignored
+        assert!(!chunk.is_unsaved());
+        chunk.set_block(0, 0, 0, dirt);
+        assert!(chunk.is_unsaved());
+        chunk.mark_saved();
+        chunk.set_block(0, 0, 0, dirt); // same state again
+        assert!(!chunk.is_unsaved());
+    }
+
+    #[test]
+    fn section_mut_marks_unsaved_when_the_section_exists() {
+        let mut chunk = saved_chunk();
+        assert!(chunk.section_mut(24).is_none());
+        assert!(!chunk.is_unsaved());
+        assert!(chunk.section_mut(0).is_some());
+        assert!(chunk.is_unsaved());
+    }
+
+    #[test]
+    fn light_changes_mark_unsaved() {
+        let mut chunk = saved_chunk();
+        chunk.set_light(vec![None; 26], vec![None; 26]);
+        assert!(chunk.is_unsaved());
+        chunk.mark_saved();
+        chunk.fill_simple_light(true);
+        assert!(chunk.is_unsaved());
+    }
+
+    #[test]
+    fn unsaved_is_part_of_equality_and_clones() {
+        let unsaved = Chunk::empty(ChunkPos::new(0, 0), overworld(), 0);
+        let saved = saved_chunk();
+        assert_ne!(unsaved, saved);
+        let mut snapshot = unsaved.clone();
+        assert!(snapshot.is_unsaved());
+        snapshot.mark_saved();
+        assert_eq!(snapshot, saved);
+        assert!(unsaved.is_unsaved());
+    }
+
+    #[test]
+    fn proto_carry_holds_kept_keys_in_order() {
+        let structures = Compound::new()
+            .with("starts", Compound::new())
+            .with("References", Compound::new());
+        let bukkit = Compound::new().with("plugin:key", "value");
+        let carry = ProtoCarry {
+            status: "minecraft:structure_starts".to_owned(),
+            inhabited_time: 1200,
+            keep: Compound::new()
+                .with("structures", structures.clone())
+                .with("ChunkBukkitValues", bukkit),
+        };
+        let keys: Vec<&str> = carry.keep.iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["structures", "ChunkBukkitValues"]);
+        assert_eq!(
+            carry.keep.get("structures"),
+            Some(&Tag::Compound(structures))
+        );
+
+        let copy = carry.clone();
+        assert_eq!(copy, carry);
+        let older = ProtoCarry {
+            inhabited_time: 0,
+            ..carry.clone()
+        };
+        assert_ne!(older, carry);
+        let without_keys = ProtoCarry {
+            keep: Compound::new(),
+            ..carry.clone()
+        };
+        assert_ne!(without_keys, carry);
     }
 }

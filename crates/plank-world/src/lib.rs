@@ -8,7 +8,9 @@
 //! * [`BitStorage`]: fixed-width values packed into `u64`s without spanning (`SimpleBitStorage`).
 //! * [`PalettedContainer`]: block states (4096 per section) or biomes (64 per section) with
 //!   vanilla's palette strategies.
-//! * [`Section`] / [`Chunk`]: a column of sections with block counts, heightmaps and light.
+//! * [`Section`] / [`Chunk`]: a column of sections with block counts, heightmaps and light,
+//!   and whether it has unsaved changes.
+//! * [`ProtoCarry`]: what a stored, unfinished (proto) chunk passes on to its replacement.
 //! * [`LightLayer`]: 2048-byte nibble arrays (`DataLayer`).
 //!
 //! The wire encoding of these structures lives in the application layer, which reads them
@@ -22,7 +24,7 @@ mod light;
 mod palette;
 
 pub use bit_storage::BitStorage;
-pub use chunk::{Chunk, HeightmapKind, Section};
+pub use chunk::{Chunk, HeightmapKind, ProtoCarry, Section};
 pub use light::LightLayer;
 pub use palette::{ContainerKind, Palette, PalettedContainer};
 
