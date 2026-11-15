@@ -7,6 +7,7 @@
 //!   captured from Paper are independent of Plank's clientbound codecs.
 //! * [`harness`]: starts Plank in-process and the Paper reference server in Docker.
 //! * [`trace`]: helpers to normalise and compare traces.
+//! * [`session`]: a client that stays online and can be moved, for multi-position captures.
 
 #![forbid(unsafe_code)]
 // Test tooling reports progress and diffs on stdout.
@@ -14,4 +15,5 @@
 
 pub mod client;
 pub mod harness;
+pub mod session;
 pub mod trace;

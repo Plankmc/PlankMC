@@ -1,0 +1,2007 @@
+//! The differ: compares two [`NormalizedWorld`]s and counts differences per category, keeping
+//! the first N concrete examples.
+//!
+//! Left is always the reference (Paper), right the system under test (Plank); reports print
+//! the sides with [`DiffReport::left_label`] / [`DiffReport::right_label`].
+//!
+//! What is counted per category (examples carry the chunk and, where it applies, the absolute
+//! block position and the section Y):
+//!
+//! | Category | Unit | Example position |
+//! |---|---|---|
+//! | `chunk.only_left` / `chunk.only_right` | chunk FULL on one side only, absent on the other and outside [`Expectations::required`] | chunk |
+//! | `chunk.skipped` | chunk a side has but cannot compare (not FULL, unreadable, undecodable), once per side | chunk |
+//! | `chunk.missing` | chunk of [`Expectations::required`] a side lacks, or delivered late ([`Expectations::late_left`] / [`Expectations::late_right`]), once per side | chunk |
+//! | `chunk.status` | chunk | chunk |
+//! | `blocks.state` | block | the block |
+//! | `biomes.biome` | 4×4×4 cell | the cell's lowest corner |
+//! | `counts.non_air` / `counts.fluid` | section (both sides state it) | section Y |
+//! | `heightmap.*` | column (a missing heightmap differs in every column) | `[x, lower Y, z]` |
+//! | `light.{sky,block}.state` | light section (null / empty / data) | light section Y |
+//! | `light.{sky,block}.level` | block, where both sides have levels | the block |
+//! | `light.unknown` | chunk whose light is known on one side only | chunk |
+//! | `block_entities` | entry at a position/type on one side only, or whose NBT differs (only between sources of the same family; a missing tag counts as `{}`) | the block |
+//!
+//! `chunk.skipped` and `chunk.missing` are never excused by the `chunk.only_*` rows of
+//! `docs/known-differences.md`: a chunk a side could not decode, or did not send although it
+//! was required, always counts. A chunk FULL on one side and skipped on the other is listed in
+//! [`DiffReport::only_left`] / [`DiffReport::only_right`] but counted as `chunk.skipped`.
+//!
+//! Sections are matched by Y; a section present on one side only is compared against
+//! `<missing>` values. Equal values short-circuit (palettes are compared as whole
+//! vectors first, then through a palette-to-palette map), so equal radius-32 worlds compare in
+//! a fraction of a second.
+//!
+//! **Owner: WP-B.** Types are shared (report, net, run): keep their fields.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use serde::{Deserialize, Serialize};
+
+use crate::known::{KnownDifference, KnownDifferences};
+use crate::model::{
+    COLUMNS, ChunkCoord, HeightmapType, LightState, NormalizedBlockEntity, NormalizedChunk,
+    NormalizedSection, NormalizedWorld, Paletted, SECTION_BIOMES, SECTION_BLOCKS,
+};
+use crate::settings::DiffOptions;
+
+/// Value shown for a section, heightmap or block entity absent on one side.
+const MISSING: &str = "<missing>";
+/// Canonical text of an empty compound (a block entity without NBT).
+const EMPTY_NBT: &str = "{}";
+
+/// Which comparison a report belongs to (known differences are scoped).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// Anvil worlds / in-process generation.
+    Disk,
+    /// Chunk packets.
+    Net,
+}
+
+impl Scope {
+    /// `disk` or `net` (the `Scope` column of `docs/known-differences.md`).
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Disk => "disk",
+            Self::Net => "net",
+        }
+    }
+}
+
+/// A kind of difference. Serialized as its [`Category::token`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Category {
+    /// FULL on the left only.
+    OnlyLeft,
+    /// FULL on the right only.
+    OnlyRight,
+    /// A chunk a side has but cannot compare (not FULL, unreadable, undecodable).
+    ChunkSkipped,
+    /// A required chunk a side lacks, or delivered late.
+    ChunkMissing,
+    /// Different status (only when both sides keep non-full chunks).
+    Status,
+    /// Block state at a position.
+    BlockState,
+    /// Biome of a 4×4×4 cell.
+    Biome,
+    /// Section non-air count.
+    NonAirCount,
+    /// Section fluid count.
+    FluidCount,
+    /// Heightmap value of a column.
+    Heightmap(HeightmapType),
+    /// Sky light state of a light section (null / empty / data).
+    SkyLightState,
+    /// Sky light level of a block (both sides have levels).
+    SkyLightLevel,
+    /// Block light state of a light section.
+    BlockLightState,
+    /// Block light level of a block.
+    BlockLightLevel,
+    /// Light known on one side only (e.g. Paper would relight the chunk).
+    LightUnknown,
+    /// Block entity set.
+    BlockEntity,
+}
+
+impl Category {
+    /// Every category, in report order.
+    pub const ALL: [Self; 18] = [
+        Self::OnlyLeft,
+        Self::OnlyRight,
+        Self::ChunkSkipped,
+        Self::ChunkMissing,
+        Self::Status,
+        Self::BlockState,
+        Self::Biome,
+        Self::NonAirCount,
+        Self::FluidCount,
+        Self::Heightmap(HeightmapType::WorldSurface),
+        Self::Heightmap(HeightmapType::MotionBlocking),
+        Self::Heightmap(HeightmapType::MotionBlockingNoLeaves),
+        Self::SkyLightState,
+        Self::SkyLightLevel,
+        Self::BlockLightState,
+        Self::BlockLightLevel,
+        Self::LightUnknown,
+        Self::BlockEntity,
+    ];
+
+    /// The light categories (compared only with [`DiffOptions::compare_light`]).
+    pub const LIGHT: [Self; 5] = [
+        Self::SkyLightState,
+        Self::SkyLightLevel,
+        Self::BlockLightState,
+        Self::BlockLightLevel,
+        Self::LightUnknown,
+    ];
+
+    /// The categories of the acceptance check: blocks, biomes and heightmaps.
+    pub const TERRAIN: [Self; 5] = [
+        Self::BlockState,
+        Self::Biome,
+        Self::Heightmap(HeightmapType::WorldSurface),
+        Self::Heightmap(HeightmapType::MotionBlocking),
+        Self::Heightmap(HeightmapType::MotionBlockingNoLeaves),
+    ];
+
+    /// Stable token used in reports and in `docs/known-differences.md`.
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::OnlyLeft => "chunk.only_left",
+            Self::OnlyRight => "chunk.only_right",
+            Self::ChunkSkipped => "chunk.skipped",
+            Self::ChunkMissing => "chunk.missing",
+            Self::Status => "chunk.status",
+            Self::BlockState => "blocks.state",
+            Self::Biome => "biomes.biome",
+            Self::NonAirCount => "counts.non_air",
+            Self::FluidCount => "counts.fluid",
+            Self::Heightmap(HeightmapType::WorldSurface) => "heightmap.world_surface",
+            Self::Heightmap(HeightmapType::MotionBlocking) => "heightmap.motion_blocking",
+            Self::Heightmap(HeightmapType::MotionBlockingNoLeaves) => {
+                "heightmap.motion_blocking_no_leaves"
+            }
+            Self::SkyLightState => "light.sky.state",
+            Self::SkyLightLevel => "light.sky.level",
+            Self::BlockLightState => "light.block.state",
+            Self::BlockLightLevel => "light.block.level",
+            Self::LightUnknown => "light.unknown",
+            Self::BlockEntity => "block_entities",
+        }
+    }
+
+    /// The category with this token.
+    pub fn from_token(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.token() == token)
+    }
+
+    /// What one counted difference is (`block`, `chunk`, ...), for reports.
+    pub const fn unit(self) -> &'static str {
+        match self {
+            Self::OnlyLeft
+            | Self::OnlyRight
+            | Self::ChunkSkipped
+            | Self::ChunkMissing
+            | Self::Status
+            | Self::LightUnknown => "chunk",
+            Self::BlockState | Self::SkyLightLevel | Self::BlockLightLevel => "block",
+            Self::Biome => "cell",
+            Self::NonAirCount | Self::FluidCount => "section",
+            Self::Heightmap(_) => "column",
+            Self::SkyLightState | Self::BlockLightState => "light section",
+            Self::BlockEntity => "block entity",
+        }
+    }
+}
+
+impl Serialize for Category {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.token())
+    }
+}
+
+impl<'de> Deserialize<'de> for Category {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let token = String::deserialize(deserializer)?;
+        Self::from_token(&token)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown category `{token}`")))
+    }
+}
+
+/// One concrete difference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Example {
+    /// Chunk.
+    pub chunk: ChunkCoord,
+    /// Absolute block position, when the difference is about one block / cell / column.
+    pub block: Option<[i32; 3]>,
+    /// Section Y (or light section Y), when relevant.
+    pub section: Option<i32>,
+    /// Left value (Paper).
+    pub left: String,
+    /// Right value (Plank).
+    pub right: String,
+    /// Extra context.
+    pub note: Option<String>,
+}
+
+/// All differences of one category.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CategoryDiff {
+    /// Category.
+    pub category: Category,
+    /// Number of differing values (blocks, cells, columns, sections, chunks...).
+    pub count: u64,
+    /// Number of chunks with at least one difference of this category.
+    pub chunks_affected: usize,
+    /// Set when the category is listed in `docs/known-differences.md` for this scope.
+    pub known: Option<KnownDifference>,
+    /// The first [`DiffOptions::max_examples`] examples.
+    pub examples: Vec<Example>,
+}
+
+/// Overall outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// Nothing differs.
+    Equal,
+    /// Only known differences.
+    KnownOnly,
+    /// At least one unknown difference.
+    Different,
+    /// Nothing was compared (no chunk in common, nothing else to count); fails a run.
+    NotCompared,
+}
+
+impl Verdict {
+    /// `EQUAL`, `KNOWN_ONLY`, `DIFFERENT` or `NOT_COMPARED` (reports and the terminal).
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Equal => "EQUAL",
+            Self::KnownOnly => "KNOWN_ONLY",
+            Self::Different => "DIFFERENT",
+            Self::NotCompared => "NOT_COMPARED",
+        }
+    }
+}
+
+/// The result of comparing two worlds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffReport {
+    /// Title, e.g. `Disk: Paper world vs Plank generator`.
+    pub title: String,
+    /// Scope (for known differences).
+    pub scope: Scope,
+    /// Label of the left side (`paper`).
+    pub left_label: String,
+    /// Label of the right side (`plank`).
+    pub right_label: String,
+    /// Chunks compared (FULL on both sides).
+    pub chunks_compared: usize,
+    /// Chunks FULL on the left only.
+    pub only_left: Vec<ChunkCoord>,
+    /// Chunks FULL on the right only.
+    pub only_right: Vec<ChunkCoord>,
+    /// Categories that were compared (light and block entities are optional).
+    pub compared: Vec<Category>,
+    /// Categories with at least one difference, in [`Category::ALL`] order.
+    pub categories: Vec<CategoryDiff>,
+    /// Chunks per category, for the HTML chunk map: `(chunk, tokens of differing categories)`.
+    pub chunk_map: Vec<(ChunkCoord, Vec<Category>)>,
+    /// Free-form notes (capture statistics, skipped chunks, timeouts...).
+    pub notes: Vec<String>,
+}
+
+impl DiffReport {
+    /// The overall verdict.
+    pub fn verdict(&self) -> Verdict {
+        verdict_of(self.chunks_compared, self.categories.iter())
+    }
+
+    /// The verdict restricted to some categories (e.g. blocks, biomes and heightmaps for the
+    /// acceptance check).
+    pub fn verdict_for(&self, categories: &[Category]) -> Verdict {
+        verdict_of(
+            self.chunks_compared,
+            self.categories
+                .iter()
+                .filter(|c| categories.contains(&c.category)),
+        )
+    }
+
+    /// The entry of a category, if it has differences.
+    pub fn category(&self, category: Category) -> Option<&CategoryDiff> {
+        self.categories.iter().find(|c| c.category == category)
+    }
+}
+
+/// Unknown differences → `Different`; only known ones → `KnownOnly`; none → `Equal`, or
+/// `NotCompared` when no chunk was compared (one-sided chunks are categories themselves).
+fn verdict_of<'a>(compared: usize, categories: impl Iterator<Item = &'a CategoryDiff>) -> Verdict {
+    let mut any = false;
+    for category in categories.filter(|c| c.count > 0) {
+        if category.known.is_none() {
+            return Verdict::Different;
+        }
+        any = true;
+    }
+    if any {
+        Verdict::KnownOnly
+    } else if compared == 0 {
+        Verdict::NotCompared
+    } else {
+        Verdict::Equal
+    }
+}
+
+/// What a comparison expects beyond the chunks the sources hold (the network comparison: the
+/// squares awaited around each visited position).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Expectations {
+    /// Chunks both sides must have FULL. A chunk of this area that a side lacks is a
+    /// `chunk.missing` difference on that side, never a (possibly known) `chunk.only_*` one.
+    pub required: BTreeSet<ChunkCoord>,
+    /// Chunks the left side delivered late (e.g. not before the wait for their square timed
+    /// out), with why: `chunk.missing` even if they arrived afterwards.
+    pub late_left: BTreeMap<ChunkCoord, String>,
+    /// The same for the right side.
+    pub late_right: BTreeMap<ChunkCoord, String>,
+}
+
+/// What one side holds at a position (see [`DiffAccumulator::add_position`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChunkSide<'a> {
+    /// The FULL chunk, if any.
+    pub chunk: Option<&'a NormalizedChunk>,
+    /// Why the side has the chunk but cannot compare it (not FULL, unreadable, undecodable).
+    pub skipped: Option<&'a str>,
+    /// Why the chunk counts as missing although it may be there (e.g. it arrived late).
+    pub late: Option<&'a str>,
+}
+
+impl ChunkSide<'_> {
+    /// `full`, `skipped: <reason>` or `-`, for examples.
+    fn describe(&self) -> String {
+        match (self.chunk, self.skipped) {
+            (Some(_), _) => "full".to_owned(),
+            (None, Some(reason)) => format!("skipped: {reason}"),
+            (None, None) => "-".to_owned(),
+        }
+    }
+}
+
+/// Compares two worlds chunk by chunk over the chunks FULL on both sides.
+pub fn diff_worlds(
+    left: &NormalizedWorld,
+    right: &NormalizedWorld,
+    scope: Scope,
+    title: &str,
+    options: &DiffOptions,
+    known: &KnownDifferences,
+) -> DiffReport {
+    diff_worlds_expecting(
+        left,
+        right,
+        scope,
+        title,
+        options,
+        known,
+        &Expectations::default(),
+    )
+}
+
+/// [`diff_worlds`] with [`Expectations`]: every position FULL, skipped, required or late on
+/// either side is accounted for.
+pub fn diff_worlds_expecting(
+    left: &NormalizedWorld,
+    right: &NormalizedWorld,
+    scope: Scope,
+    title: &str,
+    options: &DiffOptions,
+    known: &KnownDifferences,
+    expect: &Expectations,
+) -> DiffReport {
+    let mut acc = DiffAccumulator::new(options.max_examples);
+    let compare_nbt = left.source.kind.same_family(right.source.kind);
+    let skipped_of = |world: &NormalizedWorld| -> BTreeMap<ChunkCoord, String> {
+        let mut map = BTreeMap::new();
+        for skipped in &world.skipped {
+            map.entry(skipped.pos)
+                .or_insert_with(|| skipped.reason.clone());
+        }
+        map
+    };
+    let (left_skipped, right_skipped) = (skipped_of(left), skipped_of(right));
+    let positions: BTreeSet<ChunkCoord> = left
+        .chunks
+        .keys()
+        .chain(right.chunks.keys())
+        .chain(left_skipped.keys())
+        .chain(right_skipped.keys())
+        .chain(&expect.required)
+        .chain(expect.late_left.keys())
+        .chain(expect.late_right.keys())
+        .copied()
+        .collect();
+    for pos in positions {
+        acc.add_position(
+            pos,
+            side_at(pos, left, &left_skipped, &expect.late_left),
+            side_at(pos, right, &right_skipped, &expect.late_right),
+            expect.required.contains(&pos),
+            options,
+            compare_nbt,
+        );
+    }
+    let mut report = acc.finish(
+        scope,
+        title,
+        &left.source.label,
+        &right.source.label,
+        options,
+        known,
+    );
+    report.notes.push(format!(
+        "{} ({}): {} full chunks, {} skipped; {} ({}): {} full chunks, {} skipped",
+        left.source.label,
+        left.source.kind.name(),
+        left.chunks.len(),
+        left.skipped.len(),
+        right.source.label,
+        right.source.kind.name(),
+        right.chunks.len(),
+        right.skipped.len(),
+    ));
+    if !compare_nbt && options.compare_block_entities {
+        report.notes.push(
+            "block entity NBT not compared (disk NBT and network update tags differ by design)"
+                .to_owned(),
+        );
+    }
+    report
+}
+
+/// What `world` holds at `pos`.
+fn side_at<'a>(
+    pos: ChunkCoord,
+    world: &'a NormalizedWorld,
+    skipped: &'a BTreeMap<ChunkCoord, String>,
+    late: &'a BTreeMap<ChunkCoord, String>,
+) -> ChunkSide<'a> {
+    ChunkSide {
+        chunk: world.chunks.get(&pos),
+        skipped: skipped.get(&pos).map(String::as_str),
+        late: late.get(&pos).map(String::as_str),
+    }
+}
+
+/// Differences of one category so far.
+#[derive(Debug, Default)]
+struct CategoryState {
+    count: u64,
+    chunks_affected: usize,
+    examples: Vec<Example>,
+}
+
+/// Accumulates the differences of chunks into categories (used by [`diff_worlds`]; public so
+/// the network comparison can feed chunks one at a time if it wants to).
+#[derive(Debug, Default)]
+pub struct DiffAccumulator {
+    max_examples: usize,
+    categories: BTreeMap<Category, CategoryState>,
+    chunk_map: Vec<(ChunkCoord, Vec<Category>)>,
+    chunks_compared: usize,
+    only_left: Vec<ChunkCoord>,
+    only_right: Vec<ChunkCoord>,
+    /// Compared chunks whose light is unknown on both sides (light not compared there).
+    light_unknown_both: usize,
+    /// Categories touched by the chunk being compared.
+    touched: BTreeSet<Category>,
+}
+
+impl DiffAccumulator {
+    /// An empty accumulator keeping `max_examples` examples per category.
+    pub fn new(max_examples: usize) -> Self {
+        Self {
+            max_examples,
+            ..Self::default()
+        }
+    }
+
+    /// Compares one pair of chunks at the same position.
+    pub fn add_pair(
+        &mut self,
+        left: &NormalizedChunk,
+        right: &NormalizedChunk,
+        options: &DiffOptions,
+        compare_block_entity_nbt: bool,
+    ) {
+        self.touched.clear();
+        self.compare_chunks(left, right, options, compare_block_entity_nbt);
+        self.chunks_compared += 1;
+        self.close(left.pos);
+    }
+
+    /// Accounts for one position: compares the chunks when both sides have them FULL, and
+    /// counts `chunk.skipped` / `chunk.missing` / `chunk.only_*` otherwise (see the module
+    /// docs). `required`: the position is in [`Expectations::required`].
+    pub fn add_position(
+        &mut self,
+        pos: ChunkCoord,
+        left: ChunkSide<'_>,
+        right: ChunkSide<'_>,
+        required: bool,
+        options: &DiffOptions,
+        compare_block_entity_nbt: bool,
+    ) {
+        self.touched.clear();
+        let mut compared = false;
+        match (left.chunk, right.chunk) {
+            (Some(l), Some(r)) => {
+                self.compare_chunks(l, r, options, compare_block_entity_nbt);
+                self.chunks_compared += 1;
+                compared = true;
+            }
+            (Some(_), None) => self.only_left.push(pos),
+            (None, Some(_)) => self.only_right.push(pos),
+            (None, None) => {}
+        }
+        let (left_text, right_text) = (left.describe(), right.describe());
+        for (name, side) in [("left", left), ("right", right)] {
+            let found = if side.chunk.is_none() && side.skipped.is_some() {
+                Some((
+                    Category::ChunkSkipped,
+                    format!("not comparable on the {name} side"),
+                ))
+            } else if let Some(late) = side.late {
+                Some((Category::ChunkMissing, format!("{name} side: {late}")))
+            } else if side.chunk.is_none() && required {
+                Some((
+                    Category::ChunkMissing,
+                    format!("not sent by the {name} side although required"),
+                ))
+            } else {
+                None
+            };
+            if let Some((category, note)) = found {
+                let mut e = example(pos, None, None, &left_text, &right_text);
+                e.note = Some(note);
+                self.add(category, 1, vec![e]);
+            }
+        }
+        // A chunk FULL on one side only, with nothing at all on the other and not required:
+        // the chunk sets differ (the only case a `chunk.only_*` row may excuse).
+        let nothing = |side: &ChunkSide<'_>| side.skipped.is_none() && side.late.is_none();
+        match (left.chunk, right.chunk) {
+            (Some(_), None) if !required && nothing(&right) => {
+                self.add(Category::OnlyLeft, 1, vec![one_sided(pos, "full", "-")]);
+            }
+            (None, Some(_)) if !required && nothing(&left) => {
+                self.add(Category::OnlyRight, 1, vec![one_sided(pos, "-", "full")]);
+            }
+            _ => {}
+        }
+        if compared || !self.touched.is_empty() {
+            self.close(pos);
+        }
+    }
+
+    /// Ends the current position: counts it in `chunks_affected` of every category it touched
+    /// and adds it to the chunk map.
+    fn close(&mut self, pos: ChunkCoord) {
+        let touched = std::mem::take(&mut self.touched);
+        for category in &touched {
+            if let Some(state) = self.categories.get_mut(category) {
+                state.chunks_affected += 1;
+            }
+        }
+        self.chunk_map.push((pos, touched.into_iter().collect()));
+    }
+
+    /// Every comparison of two FULL chunks (touches the current position).
+    fn compare_chunks(
+        &mut self,
+        left: &NormalizedChunk,
+        right: &NormalizedChunk,
+        options: &DiffOptions,
+        compare_block_entity_nbt: bool,
+    ) {
+        let pos = left.pos;
+        if left.status != right.status {
+            let example = Example {
+                chunk: pos,
+                block: None,
+                section: None,
+                left: left.status.clone(),
+                right: right.status.clone(),
+                note: None,
+            };
+            self.add(Category::Status, 1, vec![example]);
+        }
+        self.compare_sections(left, right);
+        self.compare_heightmaps(left, right);
+        if options.compare_light {
+            self.compare_light(left, right);
+        }
+        if options.compare_block_entities {
+            self.compare_block_entities(left, right, compare_block_entity_nbt);
+        }
+    }
+
+    /// Records a chunk FULL on the left side only.
+    pub fn add_only_left(&mut self, pos: ChunkCoord) {
+        self.touched.clear();
+        self.only_left.push(pos);
+        self.add(Category::OnlyLeft, 1, vec![one_sided(pos, "full", "-")]);
+        self.close(pos);
+    }
+
+    /// Records a chunk FULL on the right side only.
+    pub fn add_only_right(&mut self, pos: ChunkCoord) {
+        self.touched.clear();
+        self.only_right.push(pos);
+        self.add(Category::OnlyRight, 1, vec![one_sided(pos, "-", "full")]);
+        self.close(pos);
+    }
+
+    /// The report: categories with differences in [`Category::ALL`] order, labelled with
+    /// `known` for `scope`.
+    pub fn finish(
+        self,
+        scope: Scope,
+        title: &str,
+        left_label: &str,
+        right_label: &str,
+        options: &DiffOptions,
+        known: &KnownDifferences,
+    ) -> DiffReport {
+        let compared = Category::ALL
+            .into_iter()
+            .filter(|c| options.compare_light || !Category::LIGHT.contains(c))
+            .filter(|c| options.compare_block_entities || *c != Category::BlockEntity)
+            .collect();
+        let mut notes = Vec::new();
+        if options.compare_light && self.light_unknown_both > 0 {
+            // Equal "unknown" light is not evidence of equal light: say so.
+            notes.push(format!(
+                "light unknown on both sides in {} of {} compared chunks: light not compared there",
+                self.light_unknown_both, self.chunks_compared
+            ));
+        }
+        let mut states = self.categories;
+        let categories = Category::ALL
+            .into_iter()
+            .filter_map(|category| {
+                let state = states.remove(&category)?;
+                (state.count > 0).then(|| CategoryDiff {
+                    category,
+                    count: state.count,
+                    chunks_affected: state.chunks_affected,
+                    known: known.lookup(scope, category.token()).cloned(),
+                    examples: state.examples,
+                })
+            })
+            .collect();
+        DiffReport {
+            title: title.to_owned(),
+            scope,
+            left_label: left_label.to_owned(),
+            right_label: right_label.to_owned(),
+            chunks_compared: self.chunks_compared,
+            only_left: self.only_left,
+            only_right: self.only_right,
+            compared,
+            categories,
+            chunk_map: self.chunk_map,
+            notes,
+        }
+    }
+
+    /// How many more examples `category` keeps.
+    fn room(&self, category: Category) -> usize {
+        let kept = self
+            .categories
+            .get(&category)
+            .map_or(0, |s| s.examples.len());
+        self.max_examples.saturating_sub(kept)
+    }
+
+    /// Adds `count` differences with (some of) their examples to the current chunk.
+    fn add(&mut self, category: Category, count: u64, examples: Vec<Example>) {
+        if count == 0 {
+            return;
+        }
+        let max = self.max_examples;
+        let state = self.categories.entry(category).or_default();
+        state.count += count;
+        let room = max.saturating_sub(state.examples.len());
+        state.examples.extend(examples.into_iter().take(room));
+        self.touched.insert(category);
+    }
+
+    fn compare_sections(&mut self, left: &NormalizedChunk, right: &NormalizedChunk) {
+        let by_y = |chunk: &NormalizedChunk| -> BTreeMap<i32, usize> {
+            chunk
+                .sections
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.y, i))
+                .collect()
+        };
+        let (left_ys, right_ys) = (by_y(left), by_y(right));
+        let ys: BTreeSet<i32> = left_ys.keys().chain(right_ys.keys()).copied().collect();
+        for y in ys {
+            let missing = || NormalizedSection {
+                y,
+                blocks: Paletted::single(MISSING),
+                biomes: Paletted::single(MISSING),
+                non_air: None,
+                fluids: None,
+            };
+            let l = left_ys.get(&y).map(|&i| &left.sections[i]);
+            let r = right_ys.get(&y).map(|&i| &right.sections[i]);
+            let (l_owned, r_owned);
+            let l = if let Some(l) = l {
+                l
+            } else {
+                l_owned = missing();
+                &l_owned
+            };
+            let r = if let Some(r) = r {
+                r
+            } else {
+                r_owned = missing();
+                &r_owned
+            };
+            self.compare_section(left.pos, l, r);
+        }
+    }
+
+    fn compare_section(&mut self, pos: ChunkCoord, l: &NormalizedSection, r: &NormalizedSection) {
+        let y = l.y;
+        let block_pos = |i: usize| {
+            [
+                pos.x * 16 + local(i & 15),
+                y * 16 + local(i >> 8),
+                pos.z * 16 + local((i >> 4) & 15),
+            ]
+        };
+        let cell_pos = |i: usize| {
+            [
+                pos.x * 16 + local(i & 3) * 4,
+                y * 16 + local(i >> 4) * 4,
+                pos.z * 16 + local((i >> 2) & 3) * 4,
+            ]
+        };
+        let room = self.room(Category::BlockState);
+        let (count, examples) =
+            diff_paletted(&l.blocks, &r.blocks, SECTION_BLOCKS, room, |i, a, b| {
+                example(pos, Some(block_pos(i)), Some(y), a, b)
+            });
+        self.add(Category::BlockState, count, examples);
+        let room = self.room(Category::Biome);
+        let (count, examples) =
+            diff_paletted(&l.biomes, &r.biomes, SECTION_BIOMES, room, |i, a, b| {
+                example(pos, Some(cell_pos(i)), Some(y), a, b)
+            });
+        self.add(Category::Biome, count, examples);
+        for (category, a, b) in [
+            (Category::NonAirCount, l.non_air, r.non_air),
+            (Category::FluidCount, l.fluids, r.fluids),
+        ] {
+            if let (Some(a), Some(b)) = (a, b)
+                && a != b
+            {
+                let e = example(pos, None, Some(y), &a.to_string(), &b.to_string());
+                self.add(category, 1, vec![e]);
+            }
+        }
+    }
+
+    fn compare_heightmaps(&mut self, left: &NormalizedChunk, right: &NormalizedChunk) {
+        let pos = left.pos;
+        for kind in HeightmapType::CLIENT {
+            let (left_map, right_map) = (left.heightmaps.get(&kind), right.heightmaps.get(&kind));
+            if left_map == right_map {
+                continue;
+            }
+            let category = Category::Heightmap(kind);
+            let room = self.room(category);
+            let mut count = 0;
+            let mut examples = Vec::new();
+            for column in 0..COLUMNS {
+                let left_y = left_map.and_then(|v| v.get(column)).copied();
+                let right_y = right_map.and_then(|v| v.get(column)).copied();
+                if left_y == right_y {
+                    continue;
+                }
+                count += 1;
+                if examples.len() < room {
+                    let lower = left_y.into_iter().chain(right_y).min().unwrap_or_default();
+                    let block = [
+                        pos.x * 16 + local(column % 16),
+                        lower,
+                        pos.z * 16 + local(column / 16),
+                    ];
+                    examples.push(example(
+                        pos,
+                        Some(block),
+                        None,
+                        &show(left_y),
+                        &show(right_y),
+                    ));
+                }
+            }
+            self.add(category, count, examples);
+        }
+    }
+
+    fn compare_light(&mut self, left: &NormalizedChunk, right: &NormalizedChunk) {
+        let pos = left.pos;
+        match (&left.light, &right.light) {
+            (None, None) => self.light_unknown_both += 1,
+            (Some(_), None) | (None, Some(_)) => {
+                let (a, b, side) = if left.light.is_some() {
+                    ("known", "unknown", "right")
+                } else {
+                    ("unknown", "known", "left")
+                };
+                let mut e = example(pos, None, None, a, b);
+                e.note = Some(format!("light unknown on the {side} side"));
+                self.add(Category::LightUnknown, 1, vec![e]);
+            }
+            (Some(l), Some(r)) => {
+                let base = left.min_section_y - 1;
+                self.compare_light_layers(
+                    pos,
+                    base,
+                    &l.sky,
+                    &r.sky,
+                    (Category::SkyLightState, Category::SkyLightLevel),
+                );
+                self.compare_light_layers(
+                    pos,
+                    base,
+                    &l.block,
+                    &r.block,
+                    (Category::BlockLightState, Category::BlockLightLevel),
+                );
+            }
+        }
+    }
+
+    fn compare_light_layers(
+        &mut self,
+        pos: ChunkCoord,
+        base: i32,
+        left: &[LightState],
+        right: &[LightState],
+        (state_category, level_category): (Category, Category),
+    ) {
+        for i in 0..left.len().max(right.len()) {
+            let a = left.get(i).unwrap_or(&LightState::Null);
+            let b = right.get(i).unwrap_or(&LightState::Null);
+            if a == b {
+                continue;
+            }
+            let y = base + i32::try_from(i).unwrap_or(i32::MAX);
+            if a.kind_name() != b.kind_name() {
+                let e = example(pos, None, Some(y), a.kind_name(), b.kind_name());
+                self.add(state_category, 1, vec![e]);
+            }
+            if matches!(a, LightState::Null) || matches!(b, LightState::Null) {
+                continue;
+            }
+            let room = self.room(level_category);
+            let mut count = 0;
+            let mut examples = Vec::new();
+            for index in 0..SECTION_BLOCKS {
+                let (la, lb) = (a.level(index), b.level(index));
+                if la == lb {
+                    continue;
+                }
+                count += 1;
+                if examples.len() < room {
+                    let block = [
+                        pos.x * 16 + local(index & 15),
+                        y * 16 + local(index >> 8),
+                        pos.z * 16 + local((index >> 4) & 15),
+                    ];
+                    examples.push(example(pos, Some(block), Some(y), &show(la), &show(lb)));
+                }
+            }
+            self.add(level_category, count, examples);
+        }
+    }
+
+    fn compare_block_entities(
+        &mut self,
+        left: &NormalizedChunk,
+        right: &NormalizedChunk,
+        compare_nbt: bool,
+    ) {
+        if left.block_entities == right.block_entities {
+            return;
+        }
+        let (left_group, right_group) = (group_entities(left), group_entities(right));
+        let keys: BTreeSet<EntityKey<'_>> = left_group
+            .keys()
+            .chain(right_group.keys())
+            .copied()
+            .collect();
+        let pos = left.pos;
+        let room = self.room(Category::BlockEntity);
+        let mut count = 0;
+        let mut examples = Vec::new();
+        for key in keys {
+            let (x, y, z, kind) = key;
+            let on_left = left_group.get(&key).map_or(&[][..], Vec::as_slice);
+            let on_right = right_group.get(&key).map_or(&[][..], Vec::as_slice);
+            let block = [pos.x * 16 + i32::from(x), y, pos.z * 16 + i32::from(z)];
+            for i in 0..on_left.len().max(on_right.len()) {
+                let found = match (on_left.get(i), on_right.get(i)) {
+                    (Some(_), None) => Some((kind.to_owned(), MISSING.to_owned(), None)),
+                    (None, Some(_)) => Some((MISSING.to_owned(), kind.to_owned(), None)),
+                    (Some(left_entity), Some(right_entity)) if compare_nbt => {
+                        // No tag (a network `0x00`) is what the client reads as an empty
+                        // compound: `None` equals `{}` but not a tag with content.
+                        let left_nbt = left_entity.nbt.as_deref().unwrap_or(EMPTY_NBT);
+                        let right_nbt = right_entity.nbt.as_deref().unwrap_or(EMPTY_NBT);
+                        (left_nbt != right_nbt).then(|| {
+                            (
+                                left_nbt.to_owned(),
+                                right_nbt.to_owned(),
+                                Some(format!("{kind} NBT differs")),
+                            )
+                        })
+                    }
+                    // NBT not compared between families; nothing on either side.
+                    (Some(_), Some(_)) | (None, None) => None,
+                };
+                if let Some((left_value, right_value, note)) = found {
+                    count += 1;
+                    if examples.len() < room {
+                        let mut found = example(pos, Some(block), None, &left_value, &right_value);
+                        found.note = note;
+                        examples.push(found);
+                    }
+                }
+            }
+        }
+        self.add(Category::BlockEntity, count, examples);
+    }
+}
+
+/// Block entities are matched by local position and type.
+type EntityKey<'a> = (u8, i32, u8, &'a str);
+
+/// The block entities of a chunk grouped by [`EntityKey`] (duplicates kept in order).
+fn group_entities(chunk: &NormalizedChunk) -> BTreeMap<EntityKey<'_>, Vec<&NormalizedBlockEntity>> {
+    let mut map: BTreeMap<EntityKey<'_>, Vec<&NormalizedBlockEntity>> = BTreeMap::new();
+    for entity in &chunk.block_entities {
+        map.entry((entity.x, entity.y, entity.z, entity.kind.as_str()))
+            .or_default()
+            .push(entity);
+    }
+    map
+}
+
+/// Counts the differing values of two paletted containers of `size` values and builds up to
+/// `room` examples with `make(index, left, right)`.
+fn diff_paletted(
+    left: &Paletted,
+    right: &Paletted,
+    size: usize,
+    room: usize,
+    make: impl Fn(usize, &str, &str) -> Example,
+) -> (u64, Vec<Example>) {
+    if left == right {
+        return (0, Vec::new());
+    }
+    // Right palette text → its first slot, and every right slot → the first slot with the same
+    // text, so duplicate palette entries (possible in a hand-edited dump) compare by text.
+    let mut right_slots: HashMap<&str, usize> = HashMap::new();
+    let right_first: Vec<usize> = right
+        .palette
+        .iter()
+        .enumerate()
+        .map(|(i, s)| *right_slots.entry(s.as_str()).or_insert(i))
+        .collect();
+    // Left palette slot → first right slot holding the same text.
+    let same: Vec<Option<usize>> = left
+        .palette
+        .iter()
+        .map(|s| right_slots.get(s.as_str()).copied())
+        .collect();
+    let mut count = 0;
+    let mut examples = Vec::new();
+    for index in 0..size {
+        let (a, b) = (left.slot(index), right.slot(index));
+        // A slot outside its palette never matches (`get` gives "" for it).
+        if let (Some(Some(first)), Some(&b_first)) = (same.get(a), right_first.get(b))
+            && *first == b_first
+        {
+            continue;
+        }
+        count += 1;
+        if examples.len() < room {
+            examples.push(make(index, left.get(index), right.get(index)));
+        }
+    }
+    (count, examples)
+}
+
+/// The example of a chunk FULL on one side only.
+fn one_sided(pos: ChunkCoord, left: &str, right: &str) -> Example {
+    example(pos, None, None, left, right)
+}
+
+fn example(
+    chunk: ChunkCoord,
+    block: Option<[i32; 3]>,
+    section: Option<i32>,
+    left: &str,
+    right: &str,
+) -> Example {
+    Example {
+        chunk,
+        block,
+        section,
+        left: left.to_owned(),
+        right: right.to_owned(),
+        note: None,
+    }
+}
+
+/// A local coordinate (0–4095) as `i32`.
+fn local(value: usize) -> i32 {
+    i32::try_from(value).unwrap_or_default()
+}
+
+fn show<T: ToString>(value: Option<T>) -> String {
+    value.map_or_else(|| MISSING.to_owned(), |v| v.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::model::{ChunkLight, LIGHT_BYTES, SourceInfo, SourceKind};
+
+    const MIN_SECTION_Y: i32 = -4;
+    const SECTIONS: usize = 24;
+
+    fn flat_chunk(pos: ChunkCoord) -> NormalizedChunk {
+        let sections = (0..SECTIONS)
+            .map(|i| {
+                let y = MIN_SECTION_Y + i32::try_from(i).unwrap();
+                let blocks = if i == 0 {
+                    Paletted::from_values((0..SECTION_BLOCKS).map(|b| match b >> 8 {
+                        0 => "minecraft:bedrock",
+                        1 | 2 => "minecraft:dirt",
+                        3 => "minecraft:grass_block[snowy=false]",
+                        _ => "minecraft:air",
+                    }))
+                } else {
+                    Paletted::single("minecraft:air")
+                };
+                NormalizedSection {
+                    y,
+                    blocks,
+                    biomes: Paletted::single("minecraft:plains"),
+                    non_air: Some(if i == 0 { 1024 } else { 0 }),
+                    fluids: Some(0),
+                }
+            })
+            .collect();
+        let heightmaps = HeightmapType::CLIENT
+            .into_iter()
+            .map(|t| (t, vec![-60; COLUMNS]))
+            .collect();
+        let mut sky = vec![LightState::Null; SECTIONS + 2];
+        sky[0] = LightState::Empty;
+        let mut partial = vec![0u8; LIGHT_BYTES];
+        partial[512..].fill(0xFF);
+        sky[1] = LightState::Data(partial);
+        sky[2] = LightState::Data(vec![0xFF; LIGHT_BYTES]);
+        let mut block = vec![LightState::Null; SECTIONS + 2];
+        block[..3].fill(LightState::Empty);
+        NormalizedChunk {
+            pos,
+            status: "minecraft:full".to_owned(),
+            min_section_y: MIN_SECTION_Y,
+            sections,
+            heightmaps,
+            light: Some(ChunkLight { sky, block }),
+            block_entities: Vec::new(),
+        }
+    }
+
+    fn world(kind: SourceKind, label: &str, positions: &[(i32, i32)]) -> NormalizedWorld {
+        let mut world = NormalizedWorld::new(
+            SourceInfo {
+                kind,
+                label: label.to_owned(),
+                details: BTreeMap::new(),
+            },
+            "minecraft:overworld",
+            MIN_SECTION_Y,
+            SECTIONS,
+        );
+        for &(x, z) in positions {
+            let pos = ChunkCoord::new(x, z);
+            world.chunks.insert(pos, flat_chunk(pos));
+        }
+        world
+    }
+
+    fn square(radius: i32) -> Vec<(i32, i32)> {
+        (-radius..=radius)
+            .flat_map(|z| (-radius..=radius).map(move |x| (x, z)))
+            .collect()
+    }
+
+    fn diff(left: &NormalizedWorld, right: &NormalizedWorld) -> DiffReport {
+        diff_with(
+            left,
+            right,
+            &DiffOptions::default(),
+            &KnownDifferences::default(),
+        )
+    }
+
+    fn diff_with(
+        left: &NormalizedWorld,
+        right: &NormalizedWorld,
+        options: &DiffOptions,
+        known: &KnownDifferences,
+    ) -> DiffReport {
+        diff_worlds(left, right, Scope::Disk, "test", options, known)
+    }
+
+    fn set_block(chunk: &mut NormalizedChunk, index: usize, value: &str) {
+        let section = &mut chunk.sections[0];
+        let mut values: Vec<String> = (0..SECTION_BLOCKS)
+            .map(|i| section.blocks.get(i).to_owned())
+            .collect();
+        values[index] = value.to_owned();
+        section.blocks = Paletted::from_values(values);
+    }
+
+    #[test]
+    fn equal_worlds() {
+        let left = world(SourceKind::PaperDisk, "paper", &square(2));
+        let right = world(SourceKind::PlankInProcess, "plank", &square(2));
+        let report = diff(&left, &right);
+        assert_eq!(report.chunks_compared, 25);
+        assert!(report.categories.is_empty());
+        assert_eq!(report.verdict(), Verdict::Equal);
+        assert_eq!(report.verdict_for(&Category::TERRAIN), Verdict::Equal);
+        assert_eq!(report.chunk_map.len(), 25);
+        assert!(report.chunk_map.iter().all(|(_, c)| c.is_empty()));
+        assert_eq!(report.compared.len(), Category::ALL.len());
+        assert_eq!(
+            (report.left_label.as_str(), report.right_label.as_str()),
+            ("paper", "plank")
+        );
+        assert!(report.notes[0].contains("25 full chunks"));
+    }
+
+    #[test]
+    fn palette_order_does_not_matter() {
+        let left = world(SourceKind::PaperDisk, "paper", &[(0, 0)]);
+        let mut right = world(SourceKind::PlankInProcess, "plank", &[(0, 0)]);
+        let section = &mut right
+            .chunks
+            .get_mut(&ChunkCoord::new(0, 0))
+            .unwrap()
+            .sections[0];
+        // Same values, reversed palette.
+        let n = section.blocks.palette.len();
+        section.blocks.palette.reverse();
+        for index in &mut section.blocks.indices {
+            *index = u16::try_from(n - 1).unwrap() - *index;
+        }
+        assert_eq!(diff(&left, &right).verdict(), Verdict::Equal);
+    }
+
+    #[test]
+    fn one_block_difference() {
+        let left = world(SourceKind::PaperDisk, "paper", &square(1));
+        let mut right = world(SourceKind::PlankInProcess, "plank", &square(1));
+        let chunk = right.chunks.get_mut(&ChunkCoord::new(-1, 1)).unwrap();
+        // Local x 3, y 5, z 2 of section -4: index 5 << 8 | 2 << 4 | 3.
+        set_block(chunk, (5 << 8) | (2 << 4) | 3, "minecraft:stone");
+        let report = diff(&left, &right);
+        assert_eq!(report.categories.len(), 1);
+        let blocks = report.category(Category::BlockState).unwrap();
+        assert_eq!((blocks.count, blocks.chunks_affected), (1, 1));
+        let e = &blocks.examples[0];
+        assert_eq!(e.chunk, ChunkCoord::new(-1, 1));
+        assert_eq!(e.block, Some([-16 + 3, -64 + 5, 16 + 2]));
+        assert_eq!(e.section, Some(-4));
+        assert_eq!(
+            (e.left.as_str(), e.right.as_str()),
+            ("minecraft:air", "minecraft:stone")
+        );
+        assert_eq!(report.verdict(), Verdict::Different);
+        assert_eq!(report.verdict_for(&[Category::Biome]), Verdict::Equal);
+        let map: BTreeMap<_, _> = report.chunk_map.iter().cloned().collect();
+        assert_eq!(map[&ChunkCoord::new(-1, 1)], [Category::BlockState]);
+        assert!(map[&ChunkCoord::new(0, 0)].is_empty());
+    }
+
+    #[test]
+    fn one_biome_heightmap_and_count_difference() {
+        let left = world(SourceKind::PaperDisk, "paper", &[(2, 3)]);
+        let mut right = world(SourceKind::PlankInProcess, "plank", &[(2, 3)]);
+        let chunk = right.chunks.get_mut(&ChunkCoord::new(2, 3)).unwrap();
+        // Biome cell x 1, y 2, z 3 of section 0 (index 2 << 4 | 3 << 2 | 1).
+        let mut biomes = vec!["minecraft:plains"; SECTION_BIOMES];
+        biomes[(2 << 4) | (3 << 2) | 1] = "minecraft:desert";
+        chunk.sections[4].biomes = Paletted::from_values(biomes);
+        // Column x 5, z 7 of MOTION_BLOCKING one block higher.
+        chunk
+            .heightmaps
+            .get_mut(&HeightmapType::MotionBlocking)
+            .unwrap()[5 + 7 * 16] = -59;
+        chunk.sections[0].non_air = Some(1000);
+        let report = diff(&left, &right);
+        let biome = report.category(Category::Biome).unwrap();
+        assert_eq!(biome.count, 1);
+        assert_eq!(biome.examples[0].block, Some([32 + 4, 2 * 4, 48 + 12]));
+        assert_eq!(biome.examples[0].section, Some(0));
+        let hm = report
+            .category(Category::Heightmap(HeightmapType::MotionBlocking))
+            .unwrap();
+        assert_eq!(hm.count, 1);
+        assert_eq!(hm.examples[0].block, Some([32 + 5, -60, 48 + 7]));
+        assert_eq!(
+            (hm.examples[0].left.as_str(), hm.examples[0].right.as_str()),
+            ("-60", "-59")
+        );
+        let count = report.category(Category::NonAirCount).unwrap();
+        assert_eq!((count.count, count.examples[0].section), (1, Some(-4)));
+        assert!(
+            report
+                .category(Category::Heightmap(HeightmapType::WorldSurface))
+                .is_none()
+        );
+        // A missing heightmap differs in every column.
+        right
+            .chunks
+            .get_mut(&ChunkCoord::new(2, 3))
+            .unwrap()
+            .heightmaps
+            .remove(&HeightmapType::WorldSurface);
+        let report = diff(&left, &right);
+        let ws = report
+            .category(Category::Heightmap(HeightmapType::WorldSurface))
+            .unwrap();
+        assert_eq!(ws.count, 256);
+        assert_eq!(ws.examples[0].right, MISSING);
+    }
+
+    #[test]
+    fn light_differences() {
+        let left = world(SourceKind::PaperDisk, "paper", &[(0, 0)]);
+        let mut right = world(SourceKind::PlankInProcess, "plank", &[(0, 0)]);
+        let light = right
+            .chunks
+            .get_mut(&ChunkCoord::new(0, 0))
+            .unwrap()
+            .light
+            .as_mut()
+            .unwrap();
+        // Sky light section 2 (Y -3): one level different at x 1, y 0, z 0.
+        let mut bytes = vec![0xFF; LIGHT_BYTES];
+        bytes[0] = 0x0F;
+        light.sky[2] = LightState::Data(bytes);
+        // Block light section 3 (Y -2): null vs empty (state only, no levels).
+        light.block[3] = LightState::Empty;
+        // Block light section 0: empty vs all-zero data (state differs, levels equal).
+        light.block[0] = LightState::Data(vec![0; LIGHT_BYTES]);
+        let report = diff(&left, &right);
+        let level = report.category(Category::SkyLightLevel).unwrap();
+        assert_eq!(level.count, 1);
+        assert_eq!(level.examples[0].block, Some([1, -48, 0]));
+        assert_eq!(level.examples[0].section, Some(-3));
+        assert_eq!(
+            (
+                level.examples[0].left.as_str(),
+                level.examples[0].right.as_str()
+            ),
+            ("15", "0")
+        );
+        assert!(report.category(Category::SkyLightState).is_none());
+        let state = report.category(Category::BlockLightState).unwrap();
+        assert_eq!(state.count, 2);
+        assert_eq!(state.examples[0].section, Some(-5));
+        assert_eq!(
+            (
+                state.examples[0].left.as_str(),
+                state.examples[0].right.as_str()
+            ),
+            ("empty", "data")
+        );
+        assert_eq!(state.examples[1].section, Some(-2));
+        assert!(report.category(Category::BlockLightLevel).is_none());
+
+        // Light compared only when asked.
+        let options = DiffOptions {
+            compare_light: false,
+            ..DiffOptions::default()
+        };
+        let report = diff_with(&left, &right, &options, &KnownDifferences::default());
+        assert_eq!(report.verdict(), Verdict::Equal);
+        assert!(!report.compared.contains(&Category::SkyLightLevel));
+
+        // Unknown light on one side.
+        right.chunks.get_mut(&ChunkCoord::new(0, 0)).unwrap().light = None;
+        let report = diff(&left, &right);
+        let unknown = report.category(Category::LightUnknown).unwrap();
+        assert_eq!(unknown.count, 1);
+        assert_eq!(unknown.examples[0].right, "unknown");
+    }
+
+    #[test]
+    fn block_entities() {
+        let entity = |x: u8, kind: &str, nbt: Option<&str>| NormalizedBlockEntity {
+            x,
+            y: -60,
+            z: 4,
+            kind: kind.to_owned(),
+            nbt: nbt.map(str::to_owned),
+        };
+        let mut left = world(SourceKind::PaperDisk, "paper", &[(1, 0)]);
+        let mut right = world(SourceKind::PlankAnvil, "plank", &[(1, 0)]);
+        let pos = ChunkCoord::new(1, 0);
+        left.chunks.get_mut(&pos).unwrap().block_entities = vec![
+            entity(0, "minecraft:chest", Some("{Items:[]}")),
+            entity(1, "minecraft:sign", Some("{is_waxed:0b}")),
+        ];
+        right.chunks.get_mut(&pos).unwrap().block_entities = vec![
+            entity(0, "minecraft:chest", Some("{Items:[{Slot:0b}]}")),
+            entity(2, "minecraft:barrel", None),
+        ];
+        let report = diff(&left, &right);
+        let be = report.category(Category::BlockEntity).unwrap();
+        // NBT of the chest, the sign only left, the barrel only right.
+        assert_eq!(be.count, 3);
+        assert_eq!(be.examples[0].block, Some([16, -60, 4]));
+        assert!(be.examples[0].note.as_deref().unwrap().contains("NBT"));
+        assert_eq!(be.examples[1].left, "minecraft:sign");
+        assert_eq!(be.examples[2].right, "minecraft:barrel");
+        // Between families the NBT is not compared.
+        right.source.kind = SourceKind::PlankNet;
+        let report = diff(&left, &right);
+        assert_eq!(report.category(Category::BlockEntity).unwrap().count, 2);
+        assert!(report.notes.iter().any(|n| n.contains("NBT not compared")));
+        let options = DiffOptions {
+            compare_block_entities: false,
+            ..DiffOptions::default()
+        };
+        let report = diff_with(&left, &right, &options, &KnownDifferences::default());
+        assert!(report.category(Category::BlockEntity).is_none());
+        assert!(!report.compared.contains(&Category::BlockEntity));
+    }
+
+    #[test]
+    fn one_sided_chunks_and_known_labels() {
+        let left = world(SourceKind::PaperNet, "paper", &square(2));
+        let right = world(SourceKind::PlankNet, "plank", &[(0, 0), (5, 5)]);
+        let report = diff_worlds(
+            &left,
+            &right,
+            Scope::Net,
+            "net",
+            &DiffOptions::default(),
+            &KnownDifferences::default(),
+        );
+        assert_eq!(report.chunks_compared, 1);
+        assert_eq!(report.only_left.len(), 24);
+        assert_eq!(report.only_right, [ChunkCoord::new(5, 5)]);
+        let only_left = report.category(Category::OnlyLeft).unwrap();
+        assert_eq!((only_left.count, only_left.chunks_affected), (24, 24));
+        assert_eq!(only_left.examples.len(), 20);
+        assert_eq!(only_left.examples[0].chunk, ChunkCoord::new(-2, -2));
+        assert_eq!(report.verdict(), Verdict::Different);
+        assert_eq!(report.verdict_for(&Category::TERRAIN), Verdict::Equal);
+        let map: BTreeMap<_, _> = report.chunk_map.iter().cloned().collect();
+        assert_eq!(map.len(), 26);
+        assert_eq!(map[&ChunkCoord::new(5, 5)], [Category::OnlyRight]);
+
+        let known = KnownDifferences::parse(
+            "## World lab\n| Scope | Category | Reason | Status |\n|---|---|---|---|\n\
+             | net | `chunk.only_left` | loader | M3 |\n| * | `chunk.only_right` | loader | M3 |\n",
+        );
+        let report = diff_worlds(
+            &left,
+            &right,
+            Scope::Net,
+            "net",
+            &DiffOptions::default(),
+            &known,
+        );
+        assert_eq!(report.verdict(), Verdict::KnownOnly);
+        assert_eq!(
+            report
+                .category(Category::OnlyLeft)
+                .unwrap()
+                .known
+                .as_ref()
+                .unwrap()
+                .reason,
+            "loader"
+        );
+        // The same rows do not apply to another scope.
+        let disk = diff_worlds(
+            &left,
+            &right,
+            Scope::Disk,
+            "disk",
+            &DiffOptions::default(),
+            &known,
+        );
+        assert_eq!(disk.verdict(), Verdict::Different);
+        assert!(disk.category(Category::OnlyRight).unwrap().known.is_some());
+    }
+
+    #[test]
+    fn max_examples_and_counts() {
+        let left = world(SourceKind::PaperDisk, "paper", &square(1));
+        let mut right = world(SourceKind::PlankInProcess, "plank", &square(1));
+        for chunk in right.chunks.values_mut() {
+            chunk.sections[0].blocks = Paletted::single("minecraft:stone");
+        }
+        let options = DiffOptions {
+            max_examples: 3,
+            ..DiffOptions::default()
+        };
+        let report = diff_with(&left, &right, &options, &KnownDifferences::default());
+        let blocks = report.category(Category::BlockState).unwrap();
+        assert_eq!(blocks.count, 9 * 4096);
+        assert_eq!(blocks.chunks_affected, 9);
+        assert_eq!(blocks.examples.len(), 3);
+        // First found, in position order: chunk (-1, -1), indices 0, 1, 2.
+        assert_eq!(blocks.examples[2].block, Some([-16 + 2, -64, -16]));
+        let none = DiffOptions {
+            max_examples: 0,
+            ..DiffOptions::default()
+        };
+        let report = diff_with(&left, &right, &none, &KnownDifferences::default());
+        assert!(
+            report
+                .category(Category::BlockState)
+                .unwrap()
+                .examples
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn verdicts() {
+        let empty = world(SourceKind::PaperDisk, "paper", &[]);
+        let report = diff(&empty, &empty);
+        assert_eq!(report.verdict(), Verdict::NotCompared);
+        assert_eq!(report.verdict_for(&Category::TERRAIN), Verdict::NotCompared);
+        let some = world(SourceKind::PlankInProcess, "plank", &[(0, 0)]);
+        assert_eq!(diff(&empty, &some).verdict(), Verdict::Different);
+        assert_eq!(
+            diff(&empty, &some).verdict_for(&Category::TERRAIN),
+            Verdict::NotCompared
+        );
+        assert_eq!(Verdict::KnownOnly.token(), "KNOWN_ONLY");
+        assert_eq!(
+            Category::from_token("light.sky.level"),
+            Some(Category::SkyLightLevel)
+        );
+        assert_eq!(Category::from_token("nope"), None);
+        let json =
+            serde_json::to_string(&Category::Heightmap(HeightmapType::MotionBlocking)).unwrap();
+        assert_eq!(json, "\"heightmap.motion_blocking\"");
+    }
+
+    #[test]
+    fn report_round_trips_through_json() {
+        let left = world(SourceKind::PaperDisk, "paper", &square(1));
+        let mut right = world(SourceKind::PlankInProcess, "plank", &square(1));
+        right.chunks.remove(&ChunkCoord::new(0, 0));
+        let report = diff(&left, &right);
+        let json = serde_json::to_string(&report).unwrap();
+        assert_eq!(serde_json::from_str::<DiffReport>(&json).unwrap(), report);
+    }
+
+    #[test]
+    fn radius_32_is_fast() {
+        let left = world(SourceKind::PaperDisk, "paper", &square(32));
+        let right = world(SourceKind::PlankInProcess, "plank", &square(32));
+        let start = std::time::Instant::now();
+        let report = diff(&left, &right);
+        assert_eq!(report.chunks_compared, 65 * 65);
+        assert_eq!(report.verdict(), Verdict::Equal);
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    }
+
+    // --- Guards against false negatives: one changed value is always reported. ---
+
+    /// The only category of a report, with its count and first example.
+    fn single_category(report: &DiffReport) -> (Category, u64, &Example) {
+        assert_eq!(report.categories.len(), 1, "{:#?}", report.categories);
+        let diff = &report.categories[0];
+        (diff.category, diff.count, &diff.examples[0])
+    }
+
+    /// Block `index` of section `section` (0 = bottom) becomes `value`.
+    fn set_section_block(chunk: &mut NormalizedChunk, section: usize, index: usize, value: &str) {
+        let blocks = &mut chunk.sections[section].blocks;
+        let mut values: Vec<String> = (0..SECTION_BLOCKS)
+            .map(|i| blocks.get(i).to_owned())
+            .collect();
+        values[index] = value.to_owned();
+        *blocks = Paletted::from_values(values);
+    }
+
+    /// Every section, the corners and edges of a section, and both a value that already exists
+    /// in both palettes and a new one: the palette short-cuts must never hide the change.
+    #[test]
+    fn every_single_block_change_is_reported() {
+        let pos = ChunkCoord::new(3, -2);
+        let left = world(SourceKind::PaperDisk, "paper", &[(3, -2)]);
+        let indices = [
+            0x000, 0x00F, 0x0F0, 0x0FF, 0xF00, 0xF0F, 0xFF0, 0xFFF, 0x8A5, 0x2FF, 0x300,
+        ];
+        for section in 0..SECTIONS {
+            for index in indices {
+                let current = left.chunks[&pos].sections[section].blocks.get(index);
+                let present = if current == "minecraft:dirt" {
+                    "minecraft:bedrock"
+                } else {
+                    "minecraft:dirt"
+                };
+                for value in [present, "minecraft:stone"] {
+                    let mut right = world(SourceKind::PlankInProcess, "plank", &[(3, -2)]);
+                    set_section_block(right.chunks.get_mut(&pos).unwrap(), section, index, value);
+                    let report = diff(&left, &right);
+                    let (category, count, example) = single_category(&report);
+                    let y = MIN_SECTION_Y + i32::try_from(section).unwrap();
+                    assert_eq!((category, count), (Category::BlockState, 1));
+                    assert_eq!(
+                        example.block,
+                        Some([
+                            48 + local(index & 15),
+                            y * 16 + local(index >> 8),
+                            -32 + local((index >> 4) & 15)
+                        ]),
+                        "section {section}, index {index:#x}"
+                    );
+                    assert_eq!(
+                        (example.left.as_str(), example.right.as_str()),
+                        (current, value)
+                    );
+                    assert_eq!(report.verdict(), Verdict::Different);
+                }
+            }
+        }
+    }
+
+    /// Every biome cell of one section, and one cell in every section.
+    #[test]
+    fn every_single_biome_change_is_reported() {
+        let pos = ChunkCoord::new(-1, 0);
+        let left = world(SourceKind::PaperDisk, "paper", &[(-1, 0)]);
+        let cases = (0..SECTION_BIOMES)
+            .map(|cell| (7, cell))
+            .chain((0..SECTIONS).map(|section| (section, SECTION_BIOMES - 1 - section)));
+        for (section, cell) in cases {
+            let mut right = world(SourceKind::PlankInProcess, "plank", &[(-1, 0)]);
+            let mut biomes = vec!["minecraft:plains"; SECTION_BIOMES];
+            biomes[cell] = "minecraft:desert";
+            right.chunks.get_mut(&pos).unwrap().sections[section].biomes =
+                Paletted::from_values(biomes);
+            let report = diff(&left, &right);
+            let (category, count, example) = single_category(&report);
+            let y = MIN_SECTION_Y + i32::try_from(section).unwrap();
+            assert_eq!((category, count), (Category::Biome, 1));
+            assert_eq!(
+                example.block,
+                Some([
+                    -16 + local(cell & 3) * 4,
+                    y * 16 + local(cell >> 4) * 4,
+                    local((cell >> 2) & 3) * 4
+                ]),
+                "section {section}, cell {cell}"
+            );
+            assert_eq!(example.right, "minecraft:desert");
+        }
+    }
+
+    /// Each client heightmap type on its own, at corner and middle columns, up and down.
+    #[test]
+    fn every_single_heightmap_change_is_reported() {
+        let pos = ChunkCoord::new(0, 5);
+        let left = world(SourceKind::PaperDisk, "paper", &[(0, 5)]);
+        for kind in HeightmapType::CLIENT {
+            for column in [0, 1, 15, 16, 128, 255] {
+                for delta in [1, -1, 300] {
+                    let mut right = world(SourceKind::PlankInProcess, "plank", &[(0, 5)]);
+                    right
+                        .chunks
+                        .get_mut(&pos)
+                        .unwrap()
+                        .heightmaps
+                        .get_mut(&kind)
+                        .unwrap()[column] += delta;
+                    let report = diff(&left, &right);
+                    let (category, count, example) = single_category(&report);
+                    assert_eq!((category, count), (Category::Heightmap(kind), 1));
+                    assert_eq!(
+                        example.block,
+                        Some([
+                            local(column % 16),
+                            (-60 + delta).min(-60),
+                            80 + local(column / 16)
+                        ])
+                    );
+                    assert_eq!(example.right, (-60 + delta).to_string());
+                }
+            }
+        }
+    }
+
+    /// Low and high nibbles anywhere in a light section, and a single lit block in a section
+    /// the other side has as `empty`.
+    #[test]
+    fn every_single_light_nibble_change_is_reported() {
+        fn light_of(world: &mut NormalizedWorld) -> &mut ChunkLight {
+            let pos = ChunkCoord::new(0, 0);
+            world.chunks.get_mut(&pos).unwrap().light.as_mut().unwrap()
+        }
+        let left = world(SourceKind::PaperDisk, "paper", &[(0, 0)]);
+        let block_at = |index: usize, section_y: i32| {
+            [
+                local(index & 15),
+                section_y * 16 + local(index >> 8),
+                local((index >> 4) & 15),
+            ]
+        };
+        for index in [0, 1, 2, 15, 16, 255, 256, 2047, 2048, 4094, 4095] {
+            let (byte, shift) = (index >> 1, 4 * (index & 1));
+            for level in [0u8, 14] {
+                // Sky light section 2 (Y -3) is full data, level 15 everywhere.
+                let mut right = world(SourceKind::PlankInProcess, "plank", &[(0, 0)]);
+                let LightState::Data(bytes) = &mut light_of(&mut right).sky[2] else {
+                    panic!("sky section 2 is data");
+                };
+                bytes[byte] = (bytes[byte] & !(0x0F << shift)) | (level << shift);
+                let report = diff(&left, &right);
+                let (category, count, example) = single_category(&report);
+                assert_eq!((category, count), (Category::SkyLightLevel, 1));
+                assert_eq!(example.block, Some(block_at(index, -3)), "index {index}");
+                assert_eq!(
+                    (example.left.as_str(), example.right.as_str()),
+                    ("15", level.to_string().as_str())
+                );
+            }
+            // Block light section 1 (Y -4) is empty on the left; data with one lit block on
+            // the right: a state and a level difference.
+            let mut right = world(SourceKind::PlankInProcess, "plank", &[(0, 0)]);
+            let mut bytes = vec![0u8; LIGHT_BYTES];
+            bytes[byte] = 1 << shift;
+            light_of(&mut right).block[1] = LightState::Data(bytes);
+            let report = diff(&left, &right);
+            assert_eq!(report.categories.len(), 2, "{:#?}", report.categories);
+            assert_eq!(report.category(Category::BlockLightState).unwrap().count, 1);
+            let level = report.category(Category::BlockLightLevel).unwrap();
+            assert_eq!(level.count, 1);
+            assert_eq!(level.examples[0].block, Some(block_at(index, -4)));
+            assert_eq!(level.examples[0].right, "1");
+        }
+    }
+
+    /// Duplicate or unused palette entries and indices outside the palette can neither hide a
+    /// difference nor invent one.
+    #[test]
+    fn palette_quirks_neither_hide_nor_invent_differences() {
+        const AIR: &str = "minecraft:air";
+        const STONE: &str = "minecraft:stone";
+        let count = |a: &Paletted, b: &Paletted| {
+            diff_paletted(a, b, SECTION_BLOCKS, 0, |_, l, r| {
+                example(ChunkCoord::new(0, 0), None, None, l, r)
+            })
+            .0
+        };
+        let stone_at = |stones: &[usize]| {
+            Paletted::from_values(
+                (0..SECTION_BLOCKS).map(|i| if stones.contains(&i) { STONE } else { AIR }),
+            )
+        };
+        let canonical = stone_at(&[9]);
+        // The same values with duplicated entries (air in slots 0 and 2, stone in 1 and 3).
+        let duplicated = Paletted {
+            palette: vec![AIR.into(), STONE.into(), AIR.into(), STONE.into()],
+            indices: (0..SECTION_BLOCKS)
+                .map(|i| match i {
+                    9 => 3,
+                    i if i % 2 == 0 => 2,
+                    _ => 0,
+                })
+                .collect(),
+        };
+        // The same values with an unused entry.
+        let unused = Paletted {
+            palette: vec![AIR.into(), "minecraft:dirt".into(), STONE.into()],
+            indices: (0..SECTION_BLOCKS)
+                .map(|i| if i == 9 { 2 } else { 0 })
+                .collect(),
+        };
+        let same = [&canonical, &duplicated, &unused];
+        for a in same {
+            for b in same {
+                assert_eq!(count(a, b), 0, "{a:?} vs {b:?}");
+            }
+        }
+        // One more stone at 700 is found through every representation, on either side.
+        let changed = stone_at(&[9, 700]);
+        for other in same {
+            assert_eq!(count(other, &changed), 1);
+            assert_eq!(count(&changed, other), 1);
+        }
+        // An index outside its palette never equals a real value (identical containers are
+        // still equal; `dump::read` rejects such containers anyway).
+        let mut broken = canonical.clone();
+        broken.indices[9] = 7;
+        assert_eq!(count(&broken, &canonical), 1);
+        assert_eq!(count(&canonical, &broken), 1);
+        assert_eq!(count(&broken, &duplicated), 1);
+    }
+
+    #[test]
+    fn missing_sections_counts_and_status_are_reported() {
+        let pos = ChunkCoord::new(0, 0);
+        let left = world(SourceKind::PaperDisk, "paper", &[(0, 0)]);
+        let mut right = world(SourceKind::PlankInProcess, "plank", &[(0, 0)]);
+        let chunk = right.chunks.get_mut(&pos).unwrap();
+        chunk.status = "minecraft:features".to_owned();
+        chunk.sections[0].fluids = Some(3);
+        chunk.sections.remove(10);
+        let report = diff(&left, &right);
+        assert_eq!(report.category(Category::Status).unwrap().count, 1);
+        assert_eq!(report.category(Category::FluidCount).unwrap().count, 1);
+        let blocks = report.category(Category::BlockState).unwrap();
+        assert_eq!(blocks.count, 4096);
+        assert_eq!(blocks.examples[0].section, Some(MIN_SECTION_Y + 10));
+        assert_eq!(blocks.examples[0].right, MISSING);
+        assert_eq!(report.category(Category::Biome).unwrap().count, 64);
+    }
+
+    #[test]
+    fn light_unknown_on_both_sides_is_noted() {
+        let mut left = world(SourceKind::PaperDisk, "paper", &[(0, 0), (1, 0)]);
+        let mut right = world(SourceKind::PlankInProcess, "plank", &[(0, 0), (1, 0)]);
+        for side in [&mut left, &mut right] {
+            side.chunks.get_mut(&ChunkCoord::new(1, 0)).unwrap().light = None;
+        }
+        let report = diff(&left, &right);
+        assert_eq!(report.verdict(), Verdict::Equal);
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("light unknown on both sides in 1 of 2 compared chunks")),
+            "{:?}",
+            report.notes
+        );
+        let options = DiffOptions {
+            compare_light: false,
+            ..DiffOptions::default()
+        };
+        let report = diff_with(&left, &right, &options, &KnownDifferences::default());
+        assert!(!report.notes.iter().any(|n| n.contains("light unknown")));
+    }
+
+    /// The `## World lab` rows of the repository: `chunk.only_*` known for `net`.
+    fn net_known() -> KnownDifferences {
+        KnownDifferences::parse(
+            "## World lab\n| Scope | Category | Reason | Status |\n|---|---|---|---|\n\
+             | net | `chunk.only_left` | loader | M3 |\n| net | `chunk.only_right` | loader | M3 |\n",
+        )
+    }
+
+    fn skip(world: &mut NormalizedWorld, x: i32, z: i32, reason: &str) {
+        let pos = ChunkCoord::new(x, z);
+        world.chunks.remove(&pos);
+        world.skipped.push(crate::model::SkippedChunk {
+            pos,
+            reason: reason.to_owned(),
+            unfinished: false,
+        });
+    }
+
+    /// A chunk a side could not decode always fails, even where `chunk.only_*` is known, and a
+    /// chunk skipped on both sides is no longer invisible.
+    #[test]
+    fn skipped_chunks_are_never_known() {
+        let left = world(SourceKind::PaperNet, "paper", &square(1));
+        let mut right = world(SourceKind::PlankNet, "plank", &square(1));
+        skip(&mut right, 0, 0, "malformed packet");
+        let report = diff_worlds(
+            &left,
+            &right,
+            Scope::Net,
+            "net",
+            &DiffOptions::default(),
+            &net_known(),
+        );
+        assert_eq!(report.verdict(), Verdict::Different);
+        assert_eq!(report.verdict_for(&Category::TERRAIN), Verdict::Equal);
+        let skipped = report.category(Category::ChunkSkipped).unwrap();
+        assert_eq!((skipped.count, skipped.chunks_affected), (1, 1));
+        assert!(skipped.known.is_none());
+        assert_eq!(skipped.examples[0].chunk, ChunkCoord::new(0, 0));
+        assert_eq!(
+            (
+                skipped.examples[0].left.as_str(),
+                skipped.examples[0].right.as_str()
+            ),
+            ("full", "skipped: malformed packet")
+        );
+        // Listed as FULL on the left only, but not excused as `chunk.only_left`.
+        assert_eq!(report.only_left, [ChunkCoord::new(0, 0)]);
+        assert!(report.category(Category::OnlyLeft).is_none());
+        assert_eq!(report.chunks_compared, 8);
+
+        // Skipped on both sides: one count per side, nothing compared there.
+        let mut left = world(SourceKind::PaperDisk, "paper", &square(1));
+        let mut right = world(SourceKind::PlankAnvil, "plank", &square(1));
+        for side in [&mut left, &mut right] {
+            for (x, z) in square(1) {
+                skip(side, x, z, "a new field type");
+            }
+        }
+        let report = diff(&left, &right);
+        assert_eq!(report.chunks_compared, 0);
+        let skipped = report.category(Category::ChunkSkipped).unwrap();
+        assert_eq!((skipped.count, skipped.chunks_affected), (18, 9));
+        assert_eq!(report.verdict(), Verdict::Different);
+        assert_eq!(report.chunk_map.len(), 9);
+    }
+
+    /// Inside the required area (the awaited squares of compare-net) a chunk one side lacks
+    /// is `chunk.missing`, not a known `chunk.only_*`; outside it the known rows still apply.
+    #[test]
+    fn required_chunks_must_be_on_both_sides() {
+        let left = world(SourceKind::PaperNet, "paper", &square(3));
+        let mut right = world(SourceKind::PlankNet, "plank", &square(3));
+        // Plank lacks (0, 0) (required) and (3, 3) (outside the required square).
+        right.chunks.remove(&ChunkCoord::new(0, 0));
+        right.chunks.remove(&ChunkCoord::new(3, 3));
+        let mut expect = Expectations {
+            required: square(1)
+                .into_iter()
+                .map(|(x, z)| ChunkCoord::new(x, z))
+                .collect(),
+            ..Expectations::default()
+        };
+        // Neither side sent (1, 9), also required.
+        expect.required.insert(ChunkCoord::new(1, 9));
+        let report = diff_worlds_expecting(
+            &left,
+            &right,
+            Scope::Net,
+            "net",
+            &DiffOptions::default(),
+            &net_known(),
+            &expect,
+        );
+        let missing = report.category(Category::ChunkMissing).unwrap();
+        assert!(missing.known.is_none());
+        // (0, 0) on the right; (1, 9) on both sides.
+        assert_eq!((missing.count, missing.chunks_affected), (3, 2));
+        assert_eq!(missing.examples[0].chunk, ChunkCoord::new(0, 0));
+        assert_eq!(missing.examples[0].right, "-");
+        let only_left = report.category(Category::OnlyLeft).unwrap();
+        assert_eq!(only_left.count, 1);
+        assert_eq!(only_left.examples[0].chunk, ChunkCoord::new(3, 3));
+        assert!(only_left.known.is_some());
+        assert_eq!(report.verdict(), Verdict::Different);
+
+        // A chunk that arrived after its square timed out counts although it is there.
+        let right = world(SourceKind::PlankNet, "plank", &square(3));
+        let expect = Expectations {
+            late_right: BTreeMap::from([(ChunkCoord::new(2, 2), "TIMEOUT".to_owned())]),
+            ..Expectations::default()
+        };
+        let report = diff_worlds_expecting(
+            &left,
+            &right,
+            Scope::Net,
+            "net",
+            &DiffOptions::default(),
+            &net_known(),
+            &expect,
+        );
+        assert_eq!(report.chunks_compared, 49);
+        let missing = report.category(Category::ChunkMissing).unwrap();
+        assert_eq!(missing.count, 1);
+        assert_eq!(
+            missing.examples[0].note.as_deref(),
+            Some("right side: TIMEOUT")
+        );
+        assert_eq!(report.verdict(), Verdict::Different);
+        let map: BTreeMap<_, _> = report.chunk_map.iter().cloned().collect();
+        assert_eq!(map[&ChunkCoord::new(2, 2)], [Category::ChunkMissing]);
+        assert_eq!(map.len(), 49);
+
+        // Nothing missing: the same expectations change nothing.
+        let expect = Expectations {
+            required: square(3)
+                .into_iter()
+                .map(|(x, z)| ChunkCoord::new(x, z))
+                .collect(),
+            ..Expectations::default()
+        };
+        let report = diff_worlds_expecting(
+            &left,
+            &right,
+            Scope::Net,
+            "net",
+            &DiffOptions::default(),
+            &net_known(),
+            &expect,
+        );
+        assert_eq!(report.verdict(), Verdict::Equal);
+    }
+
+    /// A block entity sent without a tag on one side and with content on the other differs;
+    /// no tag and an empty compound are the same to the client.
+    #[test]
+    fn missing_block_entity_nbt_is_an_empty_compound() {
+        let entity = |nbt: Option<&str>| NormalizedBlockEntity {
+            x: 3,
+            y: -60,
+            z: 4,
+            kind: "minecraft:sign".to_owned(),
+            nbt: nbt.map(str::to_owned),
+        };
+        let pos = ChunkCoord::new(0, 0);
+        let sign = "{back_text:{},front_text:{messages:[\"a\"]},is_waxed:0b}";
+        let pair = |left_nbt: Option<&str>, right_nbt: Option<&str>, right_kind: SourceKind| {
+            let mut left = world(SourceKind::PaperNet, "paper", &[(0, 0)]);
+            let mut right = world(right_kind, "plank", &[(0, 0)]);
+            left.chunks.get_mut(&pos).unwrap().block_entities = vec![entity(left_nbt)];
+            right.chunks.get_mut(&pos).unwrap().block_entities = vec![entity(right_nbt)];
+            diff(&left, &right)
+        };
+        let report = pair(Some(sign), None, SourceKind::PlankNet);
+        let be = report.category(Category::BlockEntity).unwrap();
+        assert_eq!(be.count, 1);
+        assert_eq!(
+            (be.examples[0].left.as_str(), be.examples[0].right.as_str()),
+            (sign, "{}")
+        );
+        assert_eq!(
+            pair(None, Some(sign), SourceKind::PlankNet).verdict(),
+            Verdict::Different
+        );
+        assert_eq!(
+            pair(None, Some("{}"), SourceKind::PlankNet).verdict(),
+            Verdict::Equal
+        );
+        assert_eq!(
+            pair(None, None, SourceKind::PlankNet).verdict(),
+            Verdict::Equal
+        );
+        // Between families NBT is still not compared.
+        assert_eq!(
+            pair(Some(sign), None, SourceKind::PlankAnvil).verdict(),
+            Verdict::Equal
+        );
+    }
+}

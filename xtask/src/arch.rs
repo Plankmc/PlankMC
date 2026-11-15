@@ -31,7 +31,7 @@ fn layer_of(name: &str) -> Option<Layer> {
             Layer::Adapter
         }
         "plank-server" => Layer::Root,
-        "plank-testkit" | "xtask" => Layer::Tooling,
+        "plank-testkit" | "plank-worldlab" | "xtask" => Layer::Tooling,
         _ => return None,
     })
 }

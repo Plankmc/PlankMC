@@ -45,7 +45,7 @@ wildcards = "deny"
 allow-wildcard-paths = true
 # The async runtime belongs to adapters and the composition root only (see ADR 0001).
 deny = [
-    { crate = "tokio", wrappers = ["plank-net", "plank-server", "plank-testkit", "tokio-util", "tracing-appender"] },
+    { crate = "tokio", wrappers = ["plank-net", "plank-server", "plank-testkit", "plank-worldlab", "tokio-util", "tracing-appender"] },
     # OpenSSL is a C dependency with a GPL-incompatible license history; use rustls/ring.
     { crate = "openssl-sys" },
 ]

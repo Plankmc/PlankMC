@@ -785,6 +785,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "plank-worldlab"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "flate2",
+ "plank-app",
+ "plank-data",
+ "plank-nbt",
+ "plank-net",
+ "plank-ports",
+ "plank-protocol",
+ "plank-server",
+ "plank-testkit",
+ "plank-types",
+ "plank-world",
+ "plank-worldgen",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "powerfmt"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

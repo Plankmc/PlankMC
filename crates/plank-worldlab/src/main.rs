@@ -1,0 +1,486 @@
+//! `worldlab`: generate worlds with Plank and Paper and compare them chunk by chunk.
+//!
+//! ```text
+//! worldlab run --type flat --seed 1234567890 --radius 8
+//! worldlab paper-gen --type flat --radius 8 --out DIR
+//! worldlab plank-gen --type flat --radius 8 --out DIR
+//! worldlab compare-disk --paper DIR/world (--plank DIR | --plank-inprocess) [--report DIR]
+//! worldlab compare-net [--positions "x,z;x,z"] [--report DIR]
+//! worldlab paper-cleanup [--force]
+//! ```
+//!
+//! Exit status: 0 when everything compared is equal or a known difference, 1 when an unknown
+//! difference was found or a comparison compared nothing, 2 on errors, 130 when interrupted
+//! (after removing its containers). See `docs/testing.md` ("World lab").
+
+#![forbid(unsafe_code)]
+// A command-line tool: progress and summaries go to stdout/stderr.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use clap::{Args, Parser, Subcommand};
+use plank_worldlab::known::KnownDifferences;
+use plank_worldlab::model::ChunkCoord;
+use plank_worldlab::report::{self, RunReport};
+use plank_worldlab::settings::{
+    ColumnPos, CompareDiskOptions, CompareNetOptions, DEFAULT_IMAGE, DEFAULT_SEED, DiffOptions,
+    LevelType, OVERWORLD, PaperGenOptions, PaperOptions, PlankSource, PregenStrategy, RunOptions,
+    WorldSpec,
+};
+use plank_worldlab::util::{self, parse_chunk_coord, parse_column};
+use plank_worldlab::{disk, dump, interrupt, net, paper, plank_source, run};
+
+/// Generate worlds with Plank and Paper 26.3 and compare them chunk by chunk.
+#[derive(Debug, Parser)]
+#[command(name = "worldlab", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Pregenerate a square of chunks in a throwaway Paper container and copy its world.
+    PaperGen(PaperGenArgs),
+    /// Generate the same square with Plank's generator in-process and write a normalized dump.
+    PlankGen(PlankGenArgs),
+    /// Compare Paper's Anvil world with Plank's chunks.
+    CompareDisk(CompareDiskArgs),
+    /// Run Plank and Paper side by side and compare the chunk packets each sends.
+    CompareNet(CompareNetArgs),
+    /// paper-gen + plank-gen + compare-disk + compare-net into one report.
+    Run(RunArgs),
+    /// Remove leftover world lab containers (never the long-lived reference containers).
+    PaperCleanup(CleanupArgs),
+}
+
+#[derive(Debug, Args)]
+struct CleanupArgs {
+    /// Also remove containers whose owner process is still running.
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Debug, Args)]
+struct WorldArgs {
+    /// Level type.
+    #[arg(long = "type", value_enum, default_value_t = LevelType::Flat)]
+    level_type: LevelType,
+    /// World seed.
+    #[arg(long, default_value_t = DEFAULT_SEED, allow_negative_numbers = true)]
+    seed: i64,
+    /// Radius of the square of chunks, in chunks.
+    #[arg(long, default_value_t = 8)]
+    radius: u32,
+    /// Center chunk `x,z` of the square.
+    #[arg(long, value_parser = parse_chunk_coord, default_value = "0,0", allow_hyphen_values = true)]
+    center: ChunkCoord,
+    /// `generator-settings` JSON (flat layers), as in `server.properties`.
+    #[arg(long)]
+    generator_settings: Option<String>,
+    /// Generate structures (Paper side; Plank generates none yet).
+    #[arg(long)]
+    structures: bool,
+}
+
+impl WorldArgs {
+    fn spec(&self) -> WorldSpec {
+        WorldSpec {
+            level_type: self.level_type,
+            seed: self.seed,
+            generator_settings: self.generator_settings.clone(),
+            structures: self.structures,
+            center: self.center,
+            radius: self.radius,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct PaperArgs {
+    /// Docker image of the Paper container.
+    #[arg(long, default_value = DEFAULT_IMAGE)]
+    image: String,
+    /// Paper build (`PAPER_BUILD`); latest when omitted.
+    #[arg(long)]
+    paper_build: Option<String>,
+    /// JVM heap of the container.
+    #[arg(long, default_value = "2G")]
+    memory: String,
+    /// View and simulation distance of both servers.
+    #[arg(long, default_value_t = 6)]
+    view_distance: u8,
+    /// Keep the container and its volume for debugging.
+    #[arg(long)]
+    keep_container: bool,
+    /// Seconds to wait for the container to become healthy.
+    #[arg(long, default_value_t = 600)]
+    startup_timeout: u64,
+}
+
+impl PaperArgs {
+    fn options(&self) -> PaperOptions {
+        PaperOptions {
+            image: self.image.clone(),
+            paper_build: self.paper_build.clone(),
+            memory: self.memory.clone(),
+            view_distance: self.view_distance,
+            keep_container: self.keep_container,
+            startup_timeout: Duration::from_secs(self.startup_timeout),
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct DiffArgs {
+    /// Examples kept per difference category.
+    #[arg(long, default_value_t = 20)]
+    max_examples: usize,
+    /// Known differences document (default: docs/known-differences.md).
+    #[arg(long)]
+    known_differences: Option<PathBuf>,
+    /// Do not compare light.
+    #[arg(long)]
+    no_light: bool,
+    /// Do not compare block entities.
+    #[arg(long)]
+    no_block_entities: bool,
+}
+
+impl DiffArgs {
+    fn options(&self) -> DiffOptions {
+        DiffOptions {
+            max_examples: self.max_examples,
+            compare_light: !self.no_light,
+            compare_block_entities: !self.no_block_entities,
+        }
+    }
+
+    /// Loads the known differences; a missing or unreadable file only warns.
+    fn known(&self) -> KnownDifferences {
+        let path = self
+            .known_differences
+            .clone()
+            .unwrap_or_else(util::default_known_differences);
+        KnownDifferences::load(&path).unwrap_or_else(|e| {
+            eprintln!("warning: no known differences ({}): {e:#}", path.display());
+            KnownDifferences::default()
+        })
+    }
+}
+
+#[derive(Debug, Args)]
+struct PaperGenArgs {
+    #[command(flatten)]
+    world: WorldArgs,
+    #[command(flatten)]
+    paper: PaperArgs,
+    /// Pregeneration strategy.
+    #[arg(long, value_enum, default_value_t = PregenStrategy::Auto)]
+    pregen: PregenStrategy,
+    /// Output directory (receives `world/` and `worldlab-paper.json`).
+    #[arg(long)]
+    out: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct PlankGenArgs {
+    #[command(flatten)]
+    world: WorldArgs,
+    /// Output directory of the normalized dump.
+    #[arg(long)]
+    out: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct CompareDiskArgs {
+    /// Paper's world directory (holds `level.dat` and `dimensions/`).
+    #[arg(long)]
+    paper: PathBuf,
+    /// Plank's side: a `plank-gen` dump or an Anvil world written by Plank.
+    #[arg(
+        long,
+        required_unless_present = "plank_inprocess",
+        conflicts_with = "plank_inprocess"
+    )]
+    plank: Option<PathBuf>,
+    /// Generate Plank's side in-process with the world arguments.
+    #[arg(long)]
+    plank_inprocess: bool,
+    #[command(flatten)]
+    world: WorldArgs,
+    /// Dimension to compare.
+    #[arg(long, default_value = OVERWORLD)]
+    dimension: String,
+    #[command(flatten)]
+    diff: DiffArgs,
+    /// Report directory (default: target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    report: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct CompareNetArgs {
+    #[command(flatten)]
+    world: WorldArgs,
+    #[command(flatten)]
+    paper: PaperArgs,
+    #[command(flatten)]
+    diff: DiffArgs,
+    /// Extra block columns to visit, `x,z;x,z` (repeatable).
+    #[arg(long, value_parser = parse_column, value_delimiter = ';', allow_hyphen_values = true)]
+    positions: Vec<ColumnPos>,
+    /// Report directory (default: target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    report: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct RunArgs {
+    #[command(flatten)]
+    world: WorldArgs,
+    #[command(flatten)]
+    paper: PaperArgs,
+    #[command(flatten)]
+    diff: DiffArgs,
+    /// Pregeneration strategy.
+    #[arg(long, value_enum, default_value_t = PregenStrategy::Auto)]
+    pregen: PregenStrategy,
+    /// Skip paper-gen, plank-gen and compare-disk.
+    #[arg(long)]
+    skip_disk: bool,
+    /// Skip compare-net.
+    #[arg(long)]
+    skip_net: bool,
+    /// Extra block columns for compare-net, `x,z;x,z` (repeatable).
+    #[arg(long, value_parser = parse_column, value_delimiter = ';', allow_hyphen_values = true)]
+    positions: Vec<ColumnPos>,
+    /// Output directory (default: target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+/// Writes the report, prints the summary and maps the outcome to an exit status.
+fn finish(report: &RunReport, dir: &Path) -> Result<ExitCode> {
+    let paths = report::write_report(report, dir)
+        .with_context(|| format!("writing the report to {}", dir.display()))?;
+    println!("{}", report::render_summary(report));
+    println!("Report: {}", paths.html.display());
+    Ok(if report.has_failures() {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn paper_gen(args: PaperGenArgs) -> Result<ExitCode> {
+    let outcome = paper::paper_gen(&PaperGenOptions {
+        world: args.world.spec(),
+        paper: args.paper.options(),
+        pregen: args.pregen,
+        out: args.out,
+    })?;
+    println!(
+        "Paper world: {} ({} of {} chunks full)",
+        outcome.world_dir.display(),
+        outcome.info.chunks_full,
+        outcome.info.chunks_requested
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn plank_gen(args: &PlankGenArgs) -> Result<ExitCode> {
+    let world = plank_source::plank_gen(&args.world.spec(), &args.out)?;
+    println!(
+        "Plank dump: {} ({} chunks)",
+        args.out.display(),
+        world.chunks.len()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn compare_disk(args: CompareDiskArgs) -> Result<ExitCode> {
+    let spec = args.world.spec();
+    // With a directory, the square comes from Plank's source (dump manifest) when known, and so
+    // does the report's world line; the world arguments only apply to `--plank-inprocess`.
+    let (plank, filter, shown) = match &args.plank {
+        Some(dir) => {
+            let source = plank_source::detect(dir)?;
+            let shown = match &source {
+                PlankSource::Dump(dump_dir) => dump::read_manifest(dump_dir)?.spec,
+                PlankSource::InProcess(_) | PlankSource::AnvilWorld(_) => None,
+            };
+            (source, None, shown)
+        }
+        None => (
+            PlankSource::InProcess(spec.clone()),
+            Some(spec.clone()),
+            Some(spec),
+        ),
+    };
+    let known = args.diff.known();
+    let diff = disk::compare_disk(
+        &CompareDiskOptions {
+            paper_world: args.paper,
+            plank,
+            dimension: args.dimension,
+            filter,
+            diff: args.diff.options(),
+        },
+        &known,
+    )?;
+    let mut report = RunReport::new("World lab: compare-disk");
+    report.spec = shown;
+    report.disk = Some(diff);
+    finish(&report, &args.report.unwrap_or_else(util::default_run_dir))
+}
+
+fn compare_net(args: CompareNetArgs) -> Result<ExitCode> {
+    let known = args.diff.known();
+    let options = CompareNetOptions {
+        world: args.world.spec(),
+        positions: args.positions,
+        paper: args.paper.options(),
+        diff: args.diff.options(),
+    };
+    let diff = net::compare_net(&options, &known)?;
+    let mut report = RunReport::new("World lab: compare-net");
+    report.spec = Some(options.world);
+    report.net = Some(diff);
+    finish(&report, &args.report.unwrap_or_else(util::default_run_dir))
+}
+
+fn run_all(args: RunArgs) -> Result<ExitCode> {
+    let known = args.diff.known();
+    let world = args.world.spec();
+    let out = args.out.unwrap_or_else(util::default_run_dir);
+    let options = RunOptions {
+        world,
+        paper: args.paper.options(),
+        pregen: args.pregen,
+        diff: args.diff.options(),
+        skip_disk: args.skip_disk,
+        skip_net: args.skip_net,
+        positions: args.positions,
+        out_dir: out.clone(),
+    };
+    let report = run::run(&options, &known)?;
+    finish(&report, &out)
+}
+
+fn paper_cleanup(args: &CleanupArgs) -> Result<ExitCode> {
+    let removed = paper::cleanup(args.force)?;
+    if removed.is_empty() {
+        println!("No world lab containers removed.");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn execute(command: Command) -> Result<ExitCode> {
+    match command {
+        Command::PaperGen(args) => paper_gen(args),
+        Command::PlankGen(args) => plank_gen(&args),
+        Command::CompareDisk(args) => compare_disk(args),
+        Command::CompareNet(args) => compare_net(args),
+        Command::Run(args) => run_all(args),
+        Command::PaperCleanup(args) => paper_cleanup(&args),
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    // Ctrl+C and closing the console skip `Drop`: remove the containers first.
+    if let Err(e) = interrupt::install() {
+        eprintln!("warning: no cleanup on Ctrl+C: {e:#}");
+    }
+    match execute(cli.command) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    fn parse(args: &[&str]) -> Command {
+        Cli::try_parse_from(std::iter::once("worldlab").chain(args.iter().copied()))
+            .unwrap_or_else(|e| panic!("{args:?}: {e}"))
+            .command
+    }
+
+    #[test]
+    fn every_command_parses() {
+        let Command::Run(run) = parse(&[
+            "run",
+            "--type",
+            "flat",
+            "--seed",
+            "-5",
+            "--radius",
+            "3",
+            "--center",
+            "-2,7",
+            "--positions",
+            "-100,20;0,0",
+            "--positions",
+            "5,5",
+        ]) else {
+            panic!("not run");
+        };
+        assert_eq!(run.world.spec().seed, -5);
+        assert_eq!(run.world.spec().center, ChunkCoord::new(-2, 7));
+        assert_eq!(run.positions.len(), 3);
+        assert_eq!(run.positions[0], ColumnPos { x: -100, z: 20 });
+
+        assert!(matches!(
+            parse(&[
+                "compare-disk",
+                "--paper",
+                "p",
+                "--plank-inprocess",
+                "--radius",
+                "2"
+            ]),
+            Command::CompareDisk(_)
+        ));
+        assert!(matches!(
+            parse(&["compare-disk", "--paper", "p", "--plank", "d"]),
+            Command::CompareDisk(_)
+        ));
+        assert!(matches!(
+            parse(&["compare-net", "--positions", "1,2"]),
+            Command::CompareNet(_)
+        ));
+        assert!(matches!(
+            parse(&["paper-gen", "--pregen", "forceload", "--out", "o"]),
+            Command::PaperGen(_)
+        ));
+        assert!(matches!(
+            parse(&["plank-gen", "--out", "o"]),
+            Command::PlankGen(_)
+        ));
+        assert!(matches!(
+            parse(&["paper-cleanup"]),
+            Command::PaperCleanup(CleanupArgs { force: false })
+        ));
+        assert!(matches!(
+            parse(&["paper-cleanup", "--force"]),
+            Command::PaperCleanup(CleanupArgs { force: true })
+        ));
+    }
+}

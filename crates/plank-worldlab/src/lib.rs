@@ -1,0 +1,73 @@
+//! # plank-worldlab
+//!
+//! **Layer:** tooling (may depend on anything).
+//!
+//! The world lab generates the same world with Plank and with Paper 26.3 and compares them
+//! chunk by chunk, so "Plank generates what Paper generates" is checked on whole areas instead
+//! of one chunk:
+//!
+//! * **Disk:** a throwaway Paper container pregenerates a square of chunks; its Anvil world is
+//!   read by an *independent* region reader ([`anvil`], [`disk`]) and compared with Plank's
+//!   output ([`plank_source`]).
+//! * **Network:** Plank (in-process) and Paper (container) run at the same time; the testkit
+//!   client joins both and every `level_chunk_with_light` is compared ([`net`]).
+//!
+//! Everything is reduced to one comparison model, [`model::NormalizedChunk`], compared by
+//! [`diff`] and written as Markdown, JSON and HTML by [`report`]. The `worldlab` binary
+//! (`src/main.rs`) is the command-line front end; [`run`] chains every step.
+//!
+//! # Usage
+//!
+//! Prerequisite: Docker Desktop (the `itzg/minecraft-server:java25` image; each throwaway
+//! container downloads Paper 26.3 and starts in about 40 s).
+//!
+//! ```text
+//! # Everything: disk + network, one report under target/worldlab/YYYYMMDD-HHMMSS/
+//! cargo run --release -p plank-worldlab -- run --type flat --seed 1234567890 --radius 8
+//! cargo run --release -p plank-worldlab -- run --radius 8 --positions "200,-40"
+//!
+//! # The steps on their own
+//! worldlab paper-gen --radius 32 --out target/paper-r32        # Paper's Anvil world
+//! worldlab plank-gen --radius 32 --out target/plank-r32        # Plank's normalized dump
+//! worldlab compare-disk --paper target/paper-r32/world --plank target/plank-r32
+//! worldlab compare-net --positions "320,0;-200,96"             # both servers live
+//! worldlab paper-cleanup                                       # leftover containers
+//! ```
+//!
+//! Exit status: 0 when everything compared is equal or a known difference (the `## World lab`
+//! table of `docs/known-differences.md`), 1 on an unknown difference, a comparison that
+//! compared nothing or a failed stage, 2 when the command could not run, 130 when interrupted
+//! ([`interrupt`] removes the containers first).
+//!
+//! As a library, the entry points are [`run::run`], [`paper::paper_gen`],
+//! [`plank_source::plank_gen`], [`disk::compare_disk`] and [`net::compare_net`]; each
+//! comparison returns a [`diff::DiffReport`] and [`report::write_report`] writes the files.
+//!
+//! The comparison is guarded against false negatives by unit tests that change a single block,
+//! biome cell, heightmap column or light nibble on the disk path (chunk NBT), on the network
+//! path (chunk packet bytes) and in the differ itself, and require exactly one reported
+//! difference at the right position. Chunks that cannot be compared (`chunk.skipped`), chunks
+//! a server did not send where it had to (`chunk.missing`) and comparisons that compared
+//! nothing (`NOT_COMPARED`) fail a run instead of passing silently.
+//!
+//! See `crates/plank-worldlab/README.md` for every option and `docs/testing.md` ("World lab")
+//! for how it fits the rest of the test suite.
+
+#![forbid(unsafe_code)]
+// A command-line tool: progress and summaries go to stdout/stderr.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
+pub mod anvil;
+pub mod diff;
+pub mod disk;
+pub mod dump;
+pub mod interrupt;
+pub mod known;
+pub mod model;
+pub mod net;
+pub mod paper;
+pub mod plank_source;
+pub mod report;
+pub mod run;
+pub mod settings;
+pub mod util;

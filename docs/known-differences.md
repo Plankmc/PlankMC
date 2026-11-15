@@ -14,3 +14,15 @@ Each one is either intentional or scheduled; nothing here is unknown.
 | `login.levels` | All dimensions (overworld, nether, end) | Overworld only | Until more dimensions exist |
 | Online mode | Supported | Refused with a message | M5 |
 | Movement validation | Vanilla + Paper checks (moved too quickly, one position packet per tick) | Not validated | M4 |
+
+## World lab
+
+Difference categories that `worldlab` (`crates/plank-worldlab`, see `docs/testing.md`) labels
+"known" instead of failing a comparison. `Scope` is `disk`, `net` or `*`; `Category` is a token
+from the report (`blocks.state`, `light.sky.state`, `chunk.only_left`, ...). Rows are added only
+after a real run, and only with an explanation.
+
+| Scope | Category | Reason | Status |
+|---|---|---|---|
+| net | `chunk.only_left` | Plank's view area uses a one-chunk buffer (157 chunks at view distance 6, 385 at 10) where vanilla's `ChunkTrackingView` uses two (213 / 473); Paper's Moonrise loader also leaves out some corner chunks. Plank switches to vanilla's buffer in M3. | M3 |
+| net | `chunk.only_right` | Plank's view area uses a one-chunk buffer (157 chunks at view distance 6, 385 at 10) where vanilla's `ChunkTrackingView` uses two (213 / 473); Paper's Moonrise loader also leaves out some corner chunks. Plank switches to vanilla's buffer in M3. | M3 |
