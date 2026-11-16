@@ -226,13 +226,15 @@ fn matches_bungee_ip_pattern(text: &str) -> bool {
 /// Parses the forwarded address, mirroring Paper's empty-address quirk.
 ///
 /// `new InetSocketAddress("", port)` resolves to the loopback address, so an empty forwarded IP
-/// is accepted as `127.0.0.1`. Anything else must be an IP literal; the pattern already excludes
-/// hostnames and uppercase IPv6.
+/// is accepted as `127.0.0.1`. A host part that matches the pattern but is not an IP literal
+/// (e.g. `abc`) is a malformed payload: Paper builds an unresolved address and fails later in the
+/// internal-exception class, so `Required` stays reserved for a client that connected directly.
 fn parse_bungee_address(text: &str) -> Result<IpAddr, ForwardingError> {
     if text.is_empty() {
         return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
     }
-    IpAddr::from_str(text).map_err(|_| ForwardingError::Required)
+    IpAddr::from_str(text)
+        .map_err(|_| ForwardingError::BadPayload("forwarded address is not an IP literal"))
 }
 
 /// Parses a dashed or undashed UUID, as `UndashedUuid.fromStringLenient` does.

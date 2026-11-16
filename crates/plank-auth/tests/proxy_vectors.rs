@@ -73,16 +73,32 @@ fn both_proxies() -> ProxyForwarder {
     })
 }
 
-fn hmac(secret: &str, bytes: &[u8]) -> Vec<u8> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("hmac key");
+fn hmac_bytes(key: &[u8], bytes: &[u8]) -> Vec<u8> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("hmac key");
     mac.update(bytes);
     mac.finalize().into_bytes().to_vec()
+}
+
+fn hmac(secret: &str, bytes: &[u8]) -> Vec<u8> {
+    hmac_bytes(secret.as_bytes(), bytes)
 }
 
 fn sign(secret: &str, body: &[u8]) -> Vec<u8> {
     let mut payload = hmac(secret, body);
     payload.extend_from_slice(body);
     payload
+}
+
+#[test]
+fn test_hmac_helper_matches_rfc_4231_case_one() {
+    // RFC 4231 section 4.2: key = 0x0b repeated 20 times, data = "Hi There".
+    // The adapter uses the same hmac/sha2 wiring, but this anchors the test helper itself.
+    let expected: [u8; 32] = [
+        0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b, 0xf1,
+        0x2b, 0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7, 0x26, 0xe9, 0x37, 0x6c, 0x2e, 0x32,
+        0xcf, 0xf7,
+    ];
+    assert_eq!(hmac_bytes(&[0x0b; 20], b"Hi There"), expected);
 }
 
 /// A Velocity answer body, i.e. everything the HMAC covers.
@@ -137,6 +153,17 @@ fn expected_velocity_player() -> ForwardedPlayer {
         name: Some("ProxiedUser".to_owned()),
         properties: vec![textures()],
     }
+}
+
+/// A Velocity body that declares `count` properties and carries none of them.
+fn velocity_body_with_declared_count(count: i32) -> Vec<u8> {
+    let mut out = Vec::new();
+    VarInt(1).encode(&mut out).expect("version");
+    "203.0.113.7".encode(&mut out).expect("address");
+    uuid().encode(&mut out).expect("uuid");
+    "ProxiedUser".encode(&mut out).expect("name");
+    VarInt(count).encode(&mut out).expect("count");
+    out
 }
 
 fn bungee_host(ip: &str, uuid: &str, properties: Option<&str>) -> String {
@@ -283,6 +310,39 @@ fn velocity_checks_the_signature_before_parsing_the_body() {
 }
 
 #[test]
+fn velocity_body_byte_tamper_with_the_original_signature_is_a_bad_signature() {
+    // Flip the last body byte (inside the property signature): a prefix-only HMAC would pass.
+    let mut payload = VelocityBody::plain().signed(SECRET);
+    let last = payload.len() - 1;
+    payload[last] ^= 0x01;
+    assert_eq!(
+        velocity(SECRET).velocity_answer(Some(&payload)),
+        Err(ForwardingError::BadSignature)
+    );
+
+    // Flip an early body byte (the address length) as well.
+    let mut payload = VelocityBody::plain().signed(SECRET);
+    payload[33] ^= 0x01;
+    assert_eq!(
+        velocity(SECRET).velocity_answer(Some(&payload)),
+        Err(ForwardingError::BadSignature)
+    );
+}
+
+#[test]
+fn velocity_signature_over_a_truncated_body_is_a_bad_signature() {
+    // The HMAC must cover the whole post-signature body, not a prefix of it.
+    let body = VelocityBody::plain().encode();
+    let truncated = &body[..body.len() - 1];
+    let mut payload = hmac(SECRET, truncated);
+    payload.extend_from_slice(&body);
+    assert_eq!(
+        velocity(SECRET).velocity_answer(Some(&payload)),
+        Err(ForwardingError::BadSignature)
+    );
+}
+
+#[test]
 fn velocity_payload_shorter_than_the_signature_is_malformed() {
     for payload in [&[][..], &[0u8; 31][..]] {
         assert!(
@@ -380,6 +440,68 @@ fn velocity_property_limits_are_enforced() {
         velocity(SECRET).velocity_answer(Some(&body.signed(SECRET))),
         Err(ForwardingError::BadPayload(_))
     ));
+}
+
+#[test]
+fn velocity_negative_property_count_is_malformed() {
+    for count in [-1, i32::MIN] {
+        let payload = sign(SECRET, &velocity_body_with_declared_count(count));
+        assert!(
+            matches!(
+                velocity(SECRET).velocity_answer(Some(&payload)),
+                Err(ForwardingError::BadPayload(_))
+            ),
+            "count {count}"
+        );
+    }
+}
+
+#[test]
+fn velocity_huge_property_count_is_malformed_without_allocating() {
+    // The count is rejected against the 16-property cap before `Vec::with_capacity`.
+    let payload = sign(SECRET, &velocity_body_with_declared_count(i32::MAX));
+    assert!(matches!(
+        velocity(SECRET).velocity_answer(Some(&payload)),
+        Err(ForwardingError::BadPayload(_))
+    ));
+}
+
+#[test]
+fn velocity_sixteen_properties_are_accepted() {
+    let mut body = VelocityBody::plain();
+    body.properties = vec![textures(); 16];
+    let player = velocity(SECRET)
+        .velocity_answer(Some(&body.signed(SECRET)))
+        .expect("exactly 16 properties");
+    assert_eq!(player.properties.len(), 16);
+}
+
+#[test]
+fn velocity_name_of_exactly_sixteen_units_is_accepted() {
+    let name = "A".repeat(16);
+    let mut body = VelocityBody::plain();
+    body.name = name.clone();
+    let player = velocity(SECRET)
+        .velocity_answer(Some(&body.signed(SECRET)))
+        .expect("16-unit name");
+    assert_eq!(player.name, Some(name));
+}
+
+#[test]
+fn velocity_payload_of_exactly_one_mebibyte_is_accepted() {
+    let mut body = VelocityBody::plain();
+    let unpadded = body.encode().len();
+    let trailer_len = MAX_QUERY_PAYLOAD
+        .checked_sub(32)
+        .and_then(|rest| rest.checked_sub(unpadded))
+        .expect("room for the trailer");
+    body.trailer = vec![0x44; trailer_len];
+    let payload = body.signed(SECRET);
+    assert_eq!(payload.len(), MAX_QUERY_PAYLOAD);
+    assert_eq!(
+        velocity(SECRET).velocity_answer(Some(&payload)),
+        Ok(expected_velocity_player())
+    );
 }
 
 #[test]
@@ -644,6 +766,23 @@ fn bungee_enabled_plain_or_malformed_host_is_required() {
 }
 
 #[test]
+fn bungee_pattern_valid_non_literal_address_is_malformed() {
+    // Paper constructs an unresolved `InetSocketAddress` for these hosts and fails later in the
+    // internal-exception class. `Required` must keep meaning "the client connected directly",
+    // so a host that did carry forwarding data is a bad payload, not a missing channel.
+    for address in ["abc", "deadbeef", "1.2.3.4.5", "a.b"] {
+        let host = bungee_host(address, &undashed_uuid(), None);
+        assert!(
+            matches!(
+                bungee().bungee_host(&host),
+                Err(ForwardingError::BadPayload(_))
+            ),
+            "{address:?}"
+        );
+    }
+}
+
+#[test]
 fn bungee_empty_ip_is_the_documented_loopback_quirk() {
     let host = bungee_host("", &undashed_uuid(), None);
     let player = bungee()
@@ -730,6 +869,23 @@ fn bungee_too_many_valid_properties_is_malformed() {
         bungee().bungee_host(&host),
         Err(ForwardingError::BadPayload(_))
     ));
+}
+
+#[test]
+fn bungee_sixteen_kept_properties_are_accepted() {
+    let property = r#"{"name":"valid","value":"v"}"#;
+    let properties = format!(
+        "[{}]",
+        std::iter::repeat_n(property, 16)
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let host = bungee_host("203.0.113.7", &undashed_uuid(), Some(&properties));
+    let player = bungee()
+        .bungee_host(&host)
+        .expect("parse")
+        .expect("forwarded");
+    assert_eq!(player.properties.len(), 16);
 }
 
 #[test]
