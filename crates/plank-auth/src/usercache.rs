@@ -1,57 +1,533 @@
-//! The user-name cache skeleton.
+//! The per-server user-name cache (`usercache.json`).
 //!
-//! W0-5 provides the in-memory map and the `open` entry point; W1-A adds the JSON load and the
-//! atomic save that make the cache survive restarts. Recording a name is what lets the server
-//! later report "you last joined as ..." after a rename.
+//! Vanilla remembers the last name of every player so a rename can be reported on the next
+//! join. [`UserCacheFile`] reads the file once at startup (pruning expired entries), answers
+//! [`UserCache::previous_name`] from memory, and persists [`UserCache::record`] calls on its own
+//! thread with a temp-file + rename so a crash never leaves a half-written cache.
+//!
+//! The file is advisory: a corrupt or unreadable cache logs and starts empty, and a failed
+//! write only logs. This adapter never decides who may join and never records at login; the
+//! application calls `record` after an accepted join.
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use plank_ports::UserCache;
+use serde::Deserialize;
 use uuid::Uuid;
 
-/// A name cache backed by a map; W1-A persists it under the server directory.
-pub struct UserCacheFile {
-    names: Mutex<HashMap<Uuid, String>>,
+/// The cache file name, as in vanilla.
+const FILE_NAME: &str = "usercache.json";
+/// The temporary file used for the atomic replace; vanilla uses the same convention.
+const TEMP_NAME: &str = "usercache.json.tmp";
+/// How long a recorded name is trusted, matching vanilla's one-month entries.
+const ENTRY_LIFETIME: Duration = Duration::from_hours(24 * 30);
+/// How long [`Drop`] waits for the writer thread before detaching it.
+const STOP_TIMEOUT: Duration = Duration::from_millis(500);
+/// The writer thread name, visible in thread dumps.
+const THREAD_NAME: &str = "plank-auth-usercache";
+
+/// One remembered name and when it stops being trusted.
+struct Entry {
+    name: String,
+    expires_on: i64,
 }
 
-impl UserCacheFile {
-    /// Opens (or creates) the cache in `dir`.
-    ///
-    /// W0 ignores `dir` and returns an empty in-memory cache; W1-A adds disk persistence.
-    pub fn open(_dir: &Path) -> Arc<dyn UserCache> {
-        Self::in_memory()
-    }
+/// The name map, shared between the cache and its writer thread.
+struct Names(Mutex<HashMap<Uuid, Entry>>);
 
-    /// Creates an empty in-memory cache.
-    pub fn in_memory() -> Arc<dyn UserCache> {
-        Arc::new(Self {
-            names: Mutex::new(HashMap::new()),
-        })
-    }
-
-    fn names(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, String>> {
-        match self.names.lock() {
+impl Names {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Entry>> {
+        match self.0.lock() {
             Ok(names) => names,
             Err(poisoned) => poisoned.into_inner(),
         }
     }
 }
 
+/// A name cache backed by a map, optionally persisted under the server directory.
+pub struct UserCacheFile {
+    names: Arc<Names>,
+    writer: Option<Writer>,
+}
+
+impl UserCacheFile {
+    /// Opens the cache in `dir`, loading and pruning `usercache.json`.
+    ///
+    /// A missing or corrupt file starts empty. The returned cache persists later `record` calls
+    /// on its own thread.
+    pub fn open(dir: &Path) -> Arc<dyn UserCache> {
+        Self::open_handle(dir)
+    }
+
+    fn open_handle(dir: &Path) -> Arc<Self> {
+        let names = Arc::new(Names(Mutex::new(load(dir))));
+        let writer = Some(Writer::start(dir.to_path_buf(), Arc::clone(&names)));
+        Arc::new(Self { names, writer })
+    }
+
+    /// Creates an empty in-memory cache with no writer thread.
+    pub fn in_memory() -> Arc<dyn UserCache> {
+        Arc::new(Self {
+            names: Arc::new(Names(Mutex::new(HashMap::new()))),
+            writer: None,
+        })
+    }
+
+    /// Waits until every recorded name has been written. Tests only.
+    #[cfg(test)]
+    fn flush(&self) {
+        if let Some(writer) = &self.writer {
+            writer.flush();
+        }
+    }
+
+    /// Number of completed write attempts. Tests only.
+    #[cfg(test)]
+    fn writes(&self) -> u64 {
+        self.writer.as_ref().map_or(0, Writer::writes)
+    }
+}
+
 impl UserCache for UserCacheFile {
     fn previous_name(&self, uuid: Uuid) -> Option<String> {
-        self.names().get(&uuid).cloned()
+        self.names.lock().get(&uuid).map(|entry| entry.name.clone())
     }
 
     fn record(&self, name: &str, uuid: Uuid) {
-        self.names().insert(uuid, name.to_owned());
+        {
+            let mut names = self.names.lock();
+            if names.get(&uuid).is_some_and(|entry| entry.name == name) {
+                return;
+            }
+            names.insert(
+                uuid,
+                Entry {
+                    name: name.to_owned(),
+                    expires_on: unix_now().saturating_add(entry_lifetime_seconds()),
+                },
+            );
+        }
+        if let Some(writer) = &self.writer {
+            writer.mark_dirty();
+        }
     }
+}
+
+impl Drop for UserCacheFile {
+    fn drop(&mut self) {
+        if let Some(mut writer) = self.writer.take() {
+            writer.stop();
+        }
+    }
+}
+
+/// The background writer: one thread, coalescing every `record` between two writes.
+struct Writer {
+    inner: Arc<WriterInner>,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct WriterInner {
+    dir: PathBuf,
+    names: Arc<Names>,
+    state: Mutex<WriterState>,
+    wake: Condvar,
+    writes: AtomicU64,
+}
+
+#[derive(Default)]
+struct WriterState {
+    stop: bool,
+    dirty: bool,
+    writing: bool,
+}
+
+impl Writer {
+    fn start(dir: PathBuf, names: Arc<Names>) -> Self {
+        let inner = Arc::new(WriterInner {
+            dir,
+            names,
+            state: Mutex::new(WriterState::default()),
+            wake: Condvar::new(),
+            writes: AtomicU64::new(0),
+        });
+        let worker = Arc::clone(&inner);
+        let spawned = thread::Builder::new()
+            .name(THREAD_NAME.to_owned())
+            .spawn(move || write_loop(&worker));
+        let thread = if let Ok(thread) = spawned {
+            Some(thread)
+        } else {
+            tracing::error!("could not start the user cache writer");
+            None
+        };
+        Self { inner, thread }
+    }
+
+    fn mark_dirty(&self) {
+        let mut state = self.lock();
+        state.dirty = true;
+        self.inner.wake.notify_all();
+    }
+
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by the user cache tests"))]
+    fn flush(&self) {
+        let mut state = self.lock();
+        while (state.dirty || state.writing) && !state.stop {
+            state = match self.inner.wake.wait(state) {
+                Ok(state) => state,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code, reason = "used by the user cache tests"))]
+    fn writes(&self) -> u64 {
+        self.inner.writes.load(Ordering::Relaxed)
+    }
+
+    fn stop(&mut self) {
+        {
+            let mut state = self.lock();
+            state.stop = true;
+            self.inner.wake.notify_all();
+        }
+        if let Some(thread) = self.thread.take() {
+            let deadline = Instant::now() + STOP_TIMEOUT;
+            while !thread.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            } else {
+                tracing::warn!("the user cache writer did not stop in time");
+            }
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, WriterState> {
+        match self.inner.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+fn write_loop(inner: &WriterInner) {
+    loop {
+        {
+            let mut state = match inner.state.lock() {
+                Ok(state) => state,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            while !state.stop && !state.dirty {
+                state = match inner.wake.wait(state) {
+                    Ok(state) => state,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+            }
+            if state.stop {
+                return;
+            }
+            state.dirty = false;
+            state.writing = true;
+        }
+
+        let result = write_once(inner);
+        inner.writes.fetch_add(1, Ordering::Relaxed);
+
+        {
+            let mut state = match inner.state.lock() {
+                Ok(state) => state,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            state.writing = false;
+            inner.wake.notify_all();
+        }
+        if let Err(error) = result {
+            tracing::warn!("could not write the user cache: {error}");
+        }
+    }
+}
+
+fn write_once(inner: &WriterInner) -> io::Result<()> {
+    let bytes = {
+        let names = inner.names.lock();
+        serialize_names(&names)?
+    };
+    atomic_write(&inner.dir.join(FILE_NAME), &inner.dir, &bytes)
+}
+
+/// Builds the JSON array vanilla reads, sorted so the file is deterministic.
+fn serialize_names(names: &HashMap<Uuid, Entry>) -> io::Result<Vec<u8>> {
+    let mut entries: Vec<(&Uuid, &Entry)> = names.iter().collect();
+    entries.sort_by_key(|(uuid, _)| uuid.as_u128());
+    let document: Vec<WrittenEntry<'_>> = entries
+        .into_iter()
+        .map(|(uuid, entry)| WrittenEntry {
+            name: &entry.name,
+            uuid: uuid.as_simple().to_string(),
+            expires_on: format_timestamp(entry.expires_on),
+        })
+        .collect();
+    serde_json::to_vec(&document).map_err(io::Error::other)
+}
+
+#[derive(serde::Serialize)]
+struct WrittenEntry<'a> {
+    name: &'a str,
+    uuid: String,
+    #[serde(rename = "expiresOn")]
+    expires_on: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CacheEntry {
+    name: Option<String>,
+    uuid: Option<String>,
+    expires_on: Option<String>,
+}
+
+/// Reads and prunes the cache; every failure is advisory and starts an empty map.
+fn load(dir: &Path) -> HashMap<Uuid, Entry> {
+    let body = match std::fs::read(dir.join(FILE_NAME)) {
+        Ok(body) => body,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return HashMap::new(),
+        Err(error) => {
+            tracing::warn!("could not read the user cache: {error}");
+            return HashMap::new();
+        }
+    };
+    let Ok(rows) = serde_json::from_slice::<Vec<CacheEntry>>(&body) else {
+        tracing::warn!("ignoring a corrupt user cache");
+        return HashMap::new();
+    };
+    let now = unix_now();
+    let mut names = HashMap::with_capacity(rows.len());
+    let mut pruned = 0usize;
+    for row in rows {
+        let (Some(name), Some(uuid), Some(expires_on)) = (row.name, row.uuid, row.expires_on)
+        else {
+            continue;
+        };
+        let Ok(uuid) = Uuid::parse_str(&uuid) else {
+            continue;
+        };
+        let Some(expires_on) = parse_timestamp(&expires_on) else {
+            continue;
+        };
+        if expires_on < now {
+            pruned += 1;
+            continue;
+        }
+        names.insert(uuid, Entry { name, expires_on });
+    }
+    if pruned > 0 {
+        tracing::debug!(pruned, "pruned expired user cache entries");
+    }
+    names
+}
+
+/// Replaces `target` with `bytes`: write a temporary file, then rename over the old one.
+///
+/// A failed write leaves the previous file untouched (the rename is the commit point).
+fn atomic_write(target: &Path, dir: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temp = dir.join(TEMP_NAME);
+    {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    if let Err(error) = std::fs::rename(&temp, target) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+fn entry_lifetime_seconds() -> i64 {
+    i64::try_from(ENTRY_LIFETIME.as_secs()).unwrap_or(i64::MAX)
+}
+
+/// Formats a timestamp as vanilla's `yyyy-MM-dd HH:mm:ss +0000`.
+fn format_timestamp(unix: i64) -> String {
+    let days = unix.div_euclid(86_400);
+    let seconds = unix.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} +0000",
+        seconds / 3_600,
+        seconds % 3_600 / 60,
+        seconds % 60
+    )
+}
+
+/// Parses vanilla's timestamp, tolerating an ISO `T`/`Z` spelling and `+HH:MM` offsets.
+fn parse_timestamp(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let text = text.strip_suffix('Z').unwrap_or(text);
+    let normalized = text.replace('T', " ");
+    let mut parts = normalized.split_whitespace();
+    let date = parts.next()?;
+    let time = parts.next()?;
+    let offset = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
+
+    let mut date = date.split('-');
+    let year: i64 = date.next()?.parse().ok()?;
+    let month: u32 = date.next()?.parse().ok()?;
+    let day: u32 = date.next()?.parse().ok()?;
+    if date.next().is_some() {
+        return None;
+    }
+
+    let time = time.split('.').next()?;
+    let mut time = time.split(':');
+    let hour: i64 = time.next()?.parse().ok()?;
+    let minute: i64 = time.next()?.parse().ok()?;
+    let second: i64 = time.next()?.parse().ok()?;
+    if time.next().is_some() {
+        return None;
+    }
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    if second > 60 {
+        return None;
+    }
+
+    let offset = match offset {
+        None => 0,
+        Some(offset) => parse_offset(offset)?,
+    };
+    Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second - offset)
+}
+
+fn parse_offset(text: &str) -> Option<i64> {
+    let sign = match text.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let digits = text[1..].replace(':', "");
+    if digits.len() != 4 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let hours: i64 = digits[..2].parse().ok()?;
+    let minutes: i64 = digits[2..].parse().ok()?;
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    Some(sign * (hours * 3_600 + minutes * 60))
+}
+
+/// Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let shifted_month = if month > 2 {
+        i64::from(month - 3)
+    } else {
+        i64::from(month + 9)
+    };
+    let day_of_year = (153 * shifted_month + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// The inverse of [`days_from_civil`].
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let shifted = days + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = if month <= 2 { year + 1 } else { year };
+    (
+        year,
+        u32::try_from(month).unwrap_or(1),
+        u32::try_from(day).unwrap_or(1),
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock after the epoch")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "plank-usercache-{label}-{}-{unique}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("create test directory");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn now() -> i64 {
+        i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("system clock after the epoch")
+                .as_secs(),
+        )
+        .expect("unix seconds fit in i64")
+    }
+
+    fn write_cache(dir: &Path, body: &str) {
+        std::fs::write(dir.join(FILE_NAME), body).expect("write test cache");
+    }
 
     #[test]
     fn records_and_returns_the_last_known_name() {
@@ -68,8 +544,163 @@ mod tests {
     }
 
     #[test]
-    fn open_returns_an_empty_cache_stub() {
-        let cache = UserCacheFile::open(Path::new("unused-test-directory"));
+    fn a_corrupt_or_unreadable_file_starts_empty() {
+        let dir = TempDir::new("corrupt");
+        write_cache(dir.path(), "not a json array");
+        let cache = UserCacheFile::open_handle(dir.path());
+        assert_eq!(cache.previous_name(Uuid::from_u128(7)), None);
+
+        cache.record("Alex", Uuid::from_u128(7));
+        cache.flush();
+        assert_eq!(
+            cache.previous_name(Uuid::from_u128(7)),
+            Some("Alex".to_owned())
+        );
+
+        // A directory in place of the file is unreadable, not fatal.
+        let unreadable = TempDir::new("unreadable");
+        std::fs::create_dir_all(unreadable.path().join(FILE_NAME)).expect("create directory");
+        let cache = UserCacheFile::open_handle(unreadable.path());
+        assert_eq!(cache.previous_name(Uuid::from_u128(8)), None);
+    }
+
+    #[test]
+    fn loads_prunes_expired_entries_and_skips_malformed_rows() {
+        let dir = TempDir::new("prune");
+        let past = now() - 60;
+        let future = now() + 3_600;
+        write_cache(
+            dir.path(),
+            &format!(
+                r#"[
+                    {{"name":"Expired","uuid":"00000000000000000000000000000007",
+                      "expiresOn":"{}"}},
+                    {{"name":"Current","uuid":"00000000000000000000000000000008",
+                      "expiresOn":"{}"}},
+                    {{"name":"NoExpiry","uuid":"00000000000000000000000000000009"}},
+                    {{"name":"BadUuid","uuid":"nope","expiresOn":"{}"}},
+                    {{"name":"BadDate","uuid":"0000000000000000000000000000000a",
+                      "expiresOn":"yesterday"}}
+                ]"#,
+                format_timestamp(past),
+                format_timestamp(future),
+                format_timestamp(future)
+            ),
+        );
+        let cache = UserCacheFile::open_handle(dir.path());
+        assert_eq!(cache.previous_name(Uuid::from_u128(7)), None);
+        assert_eq!(
+            cache.previous_name(Uuid::from_u128(8)),
+            Some("Current".to_owned())
+        );
         assert_eq!(cache.previous_name(Uuid::from_u128(9)), None);
+        assert_eq!(cache.previous_name(Uuid::from_u128(10)), None);
+    }
+
+    #[test]
+    fn recording_an_unchanged_name_does_not_rewrite_the_file() {
+        let dir = TempDir::new("unchanged");
+        let uuid = Uuid::from_u128(8);
+        write_cache(
+            dir.path(),
+            &format!(
+                r#"[{{"name":"Alex","uuid":"{}","expiresOn":"{}"}}]"#,
+                uuid.as_simple(),
+                format_timestamp(now() + 3_600)
+            ),
+        );
+        let cache = UserCacheFile::open_handle(dir.path());
+        assert_eq!(cache.writes(), 0);
+
+        cache.record("Alex", uuid);
+        cache.flush();
+        assert_eq!(cache.writes(), 0, "an unchanged name must not be written");
+
+        cache.record("Alexandra", uuid);
+        cache.flush();
+        assert_eq!(cache.writes(), 1);
+    }
+
+    #[test]
+    fn a_recorded_name_survives_a_restart() {
+        let dir = TempDir::new("restart");
+        let uuid = Uuid::from_u128(8);
+        {
+            let cache = UserCacheFile::open_handle(dir.path());
+            cache.record("Alex", uuid);
+            cache.flush();
+        }
+
+        let body = std::fs::read_to_string(dir.path().join(FILE_NAME)).expect("read cache");
+        let document: serde_json::Value = serde_json::from_str(&body).expect("cache is JSON");
+        let entries = document.as_array().expect("cache is an array");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["name"], "Alex");
+        assert_eq!(
+            entries[0]["uuid"],
+            Uuid::from_u128(8).as_simple().to_string()
+        );
+        let expires = entries[0]["expiresOn"].as_str().expect("expiresOn string");
+        assert!(
+            parse_timestamp(expires).expect("parse written expiry") > now(),
+            "a written entry must not be expired: {expires}"
+        );
+
+        let reopened = UserCacheFile::open_handle(dir.path());
+        assert_eq!(reopened.previous_name(uuid), Some("Alex".to_owned()));
+    }
+
+    #[test]
+    fn a_failed_atomic_write_keeps_the_previous_file() {
+        let dir = TempDir::new("atomic");
+        let target = dir.path().join(FILE_NAME);
+        std::fs::write(&target, b"old cache").expect("write old cache");
+        // A directory where the temporary file belongs makes the write fail on every platform.
+        std::fs::create_dir_all(dir.path().join(TEMP_NAME)).expect("create blocking directory");
+
+        assert!(atomic_write(&target, dir.path(), b"new cache").is_err());
+        assert_eq!(
+            std::fs::read(&target).expect("old cache still readable"),
+            b"old cache"
+        );
+    }
+
+    #[test]
+    fn timestamps_round_trip_and_accept_vanilla_offsets() {
+        for seconds in [0, 1_700_000_000, now()] {
+            let text = format_timestamp(seconds);
+            assert_eq!(parse_timestamp(&text), Some(seconds), "text {text}");
+        }
+        assert_eq!(
+            parse_timestamp("2024-01-02 03:04:05 +0200"),
+            Some(1_704_157_445)
+        );
+        assert_eq!(parse_timestamp("2024-01-02T03:04:05Z"), Some(1_704_164_645));
+        assert_eq!(parse_timestamp("2024-13-02 03:04:05 +0000"), None);
+        assert_eq!(parse_timestamp("not a date"), None);
+    }
+
+    #[test]
+    fn writing_to_a_missing_directory_is_not_fatal() {
+        let dir = TempDir::new("missing");
+        let missing = dir.path().join("does-not-exist");
+        let cache = UserCacheFile::open_handle(&missing);
+        cache.record("Alex", Uuid::from_u128(7));
+        cache.flush();
+        assert_eq!(
+            cache.previous_name(Uuid::from_u128(7)),
+            Some("Alex".to_owned())
+        );
+        assert!(!missing.join(FILE_NAME).exists());
+    }
+
+    #[test]
+    fn open_around_an_in_memory_cache_has_no_thread() {
+        let cache = UserCacheFile::in_memory();
+        cache.record("Alex", Uuid::from_u128(7));
+        assert_eq!(
+            cache.previous_name(Uuid::from_u128(7)),
+            Some("Alex".to_owned())
+        );
     }
 }

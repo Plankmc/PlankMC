@@ -998,6 +998,8 @@ dependencies = [
  "plank-ports",
  "plank-protocol",
  "plank-types",
+ "rsa",
+ "subtle",
  "thiserror",
  "tokio",
  "tracing",

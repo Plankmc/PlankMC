@@ -16,9 +16,13 @@ plank-ports.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "time", "rt", "macros", "sync"] }
 flume = { workspace = true, features = ["async"] }
 bytes.workspace = true
+subtle.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+rsa.workspace = true
 
 [lints]
 workspace = true

@@ -39,12 +39,16 @@ use base64::Engine;
 use plank_anvil::{AnvilOptions, NewWorldOptions, RegionCompression, open_world};
 use plank_app::pregen::{PregenOutcome, PregenRequest, pregenerate};
 use plank_app::{AppPorts, GameInbox, Server, ServerSettings, StorageTuning, WorldSetup};
-use plank_auth::{ServicesKeys, UserCacheFile};
+use plank_auth::{
+    AuthClient, AuthSettings, BungeeSettings, ProxyForwarder, ProxySettings, ServicesKeys,
+    UserCacheFile, VelocitySettings,
+};
 use plank_config::{PlankConfig, ServerProperties};
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_net::{DEFAULT_LOGIN_TIMEOUT, NetPorts, NetServer, NetSettings};
 use plank_ports::{
-    ChunkGenerator, FlatSettings, IoCompletionSink, LevelId, StoredGenerator, WorldStorage,
+    Authenticator, ChunkGenerator, FlatSettings, IoCompletionSink, LevelId, ProfileKeyAuthority,
+    ProxyForwarding, StoredGenerator, UserCache, WorldStorage,
 };
 use plank_types::{ChunkPos, TextComponent};
 use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, plains_biome_id};
@@ -298,6 +302,40 @@ impl Drop for RunningServer {
     }
 }
 
+/// The world folder's parent is the server directory that holds `server.properties`,
+/// `plank.toml` and `usercache.json`.
+fn server_dir(config: &LaunchConfig) -> &Path {
+    match config.world.dir.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// Maps `plank.toml`'s `[auth]` section onto the auth adapter's settings.
+fn auth_settings(plank: &PlankConfig) -> AuthSettings {
+    AuthSettings {
+        discovery_url: plank.auth.discovery_url.clone(),
+    }
+}
+
+/// Maps `plank.toml`'s proxy sections onto the forwarding adapter's settings.
+///
+/// Velocity is passed with its **effective** switch (`enabled && !secret.is_empty()`), matching
+/// the `proxy_online_mode` computation in `plank-config` (design D5).
+fn proxy_settings(plank: &PlankConfig) -> ProxySettings {
+    ProxySettings {
+        velocity: VelocitySettings {
+            enabled: plank.effective_velocity_enabled(),
+            online_mode: plank.proxies.velocity.online_mode,
+            secret: plank.proxies.velocity.secret.clone(),
+        },
+        bungee: BungeeSettings {
+            enabled: plank.effective_bungee_enabled(),
+            online_mode: plank.proxies.bungee_cord.online_mode,
+        },
+    }
+}
+
 /// Starts a server: opens the world, pregenerates a new one, binds the socket, starts the
 /// game thread and the network runtime. Equivalent to [`launch_cancellable`] with a cancel
 /// flag that is never set.
@@ -346,14 +384,30 @@ pub fn launch_cancellable(
     let Some(world) = prepare_world(&config, inbox.io_sink(), cancel)? else {
         return Ok(None);
     };
-    // Staging defaults for the M5 ports: nothing is consumed until W1-A replaces them.
+    if config.plank.effective_velocity_enabled() && config.settings.online_mode {
+        // Paper silently ignores the forwarded identity and kicks after Mojang auth; Plank
+        // authenticates normally and says so at startup (design D9).
+        warn!(
+            "Velocity modern forwarding is enabled while online-mode=true; players are \
+             authenticated with Mojang and the forwarded identity is ignored"
+        );
+    }
+
+    // The M5 driven adapters: Mojang session checks, the services key set and the name cache.
+    let profile_keys: Arc<dyn ProfileKeyAuthority> =
+        ServicesKeys::start(auth_settings(&config.plank));
+    let user_cache: Arc<dyn UserCache> = UserCacheFile::open(server_dir(&config));
+    let authenticator: Arc<dyn Authenticator> =
+        Arc::new(AuthClient::new(auth_settings(&config.plank)));
+    let forwarding: Arc<dyn ProxyForwarding> =
+        Arc::new(ProxyForwarder::new(proxy_settings(&config.plank)));
     let (server, game) = Server::new(
         config.settings,
         world,
         inbox,
         AppPorts {
-            profile_keys: ServicesKeys::disabled(),
-            user_cache: UserCacheFile::in_memory(),
+            profile_keys,
+            user_cache,
         },
     );
     let frontend = Arc::new(server.frontend());
@@ -362,6 +416,8 @@ pub fn launch_cancellable(
         login: frontend.clone(),
         configuration: frontend.clone(),
         game: frontend,
+        authenticator,
+        forwarding,
     };
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -371,7 +427,7 @@ pub fn launch_cancellable(
         .context("creating the network runtime")?;
     let net = runtime
         .block_on(NetServer::bind(config.net.clone(), ports))
-        .with_context(|| format!("binding {}", config.net.bind))?;
+        .with_context(|| format!("starting the network on {}", config.net.bind))?;
     let addr = net.local_addr()?;
     let (net_stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let net_task = runtime.spawn(net.run(async {
@@ -589,6 +645,9 @@ mod tests {
     use super::*;
 
     fn config(dir: &Path) -> LaunchConfig {
+        let mut plank = PlankConfig::default();
+        // Keep launch tests offline: the key refresher asks this dead endpoint and backs off.
+        plank.auth.discovery_url = Some("http://127.0.0.1:1/minecraft/client".to_owned());
         LaunchConfig {
             settings: ServerSettings {
                 online_mode: false,
@@ -601,7 +660,7 @@ mod tests {
                 accepts_transfers: false,
                 login_timeout: DEFAULT_LOGIN_TIMEOUT,
             },
-            plank: PlankConfig::default(),
+            plank,
             world: WorldConfig {
                 level_type: "minecraft:flat".to_owned(),
                 pregen_radius: 0,
@@ -890,5 +949,54 @@ mod tests {
         assert_eq!(panic_message(&"boom"), "boom");
         assert_eq!(panic_message(&String::from("bang")), "bang");
         assert_eq!(panic_message(&3_u8), "unknown panic");
+    }
+
+    #[test]
+    fn auth_and_proxy_settings_map_plank_toml() {
+        let mut plank = PlankConfig::default();
+        plank.auth.discovery_url = Some("https://example.invalid/discovery".to_owned());
+        plank.proxies.velocity.enabled = true;
+        plank.proxies.velocity.secret = "forwarding-secret".to_owned();
+        plank.proxies.velocity.online_mode = false;
+        plank.proxies.bungee_cord.enabled = true;
+        plank.proxies.bungee_cord.online_mode = false;
+
+        assert_eq!(
+            auth_settings(&plank),
+            AuthSettings {
+                discovery_url: Some("https://example.invalid/discovery".to_owned()),
+            }
+        );
+        let proxy = proxy_settings(&plank);
+        assert!(proxy.velocity.enabled);
+        assert!(!proxy.velocity.online_mode);
+        assert_eq!(proxy.velocity.secret, "forwarding-secret");
+        assert!(proxy.bungee.enabled);
+        assert!(!proxy.bungee.online_mode);
+
+        // Debug is redacted through the auth adapter's settings.
+        assert!(!format!("{proxy:?}").contains("forwarding-secret"));
+
+        // An empty secret effectively disables Velocity for forwarding and proxy online mode.
+        plank.proxies.velocity.secret.clear();
+        assert!(!proxy_settings(&plank).velocity.enabled);
+        assert!(!plank.proxy_online_mode(false));
+    }
+
+    #[test]
+    fn the_user_cache_lives_in_the_server_directory() {
+        let config = config(Path::new("srv"));
+        assert_eq!(server_dir(&config), Path::new("srv"));
+        assert_eq!(
+            config.world.dir,
+            Path::new("srv").join("world"),
+            "the world folder stays server-dir/level-name"
+        );
+
+        let bare = LaunchConfig {
+            world: WorldConfig::new(PathBuf::from("world")),
+            ..config
+        };
+        assert_eq!(server_dir(&bare), Path::new("."));
     }
 }

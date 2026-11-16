@@ -6,7 +6,9 @@
 //! Accepts TCP connections and runs, per connection:
 //!
 //! 1. **Handshake → Status**: answers server list pings through [`StatusProvider`].
-//! 2. **Handshake → Login**: asks [`LoginGate`] who the player is, enables compression.
+//! 2. **Handshake → Login**: validates the name (in proxy online mode), runs the RSA
+//!    encryption handshake and the session check in online mode, or resolves the proxy-forwarded
+//!    identity offline, then enables compression.
 //! 3. **Configuration**: sends the shared [`ConfigurationPlan`](plank_ports::ConfigurationPlan)
 //!    and negotiates known packs, with keep-alives.
 //! 4. **Play**: hands the player to the game through [`GameGateway`]. A reader task forwards
@@ -16,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 mod connection;
+mod login;
 mod sink;
 
 use std::net::SocketAddr;
@@ -23,13 +26,31 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use plank_ports::{ConfigurationSource, GameGateway, LoginGate, StatusProvider};
+use plank_ports::{
+    Authenticator, ConfigurationSource, GameGateway, LoginGate, ProxyForwarding, StatusProvider,
+};
+use plank_protocol::crypto::{CryptoError, ServerKey};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 /// The default slow-login deadline (vanilla and Paper: 30 seconds).
 pub const DEFAULT_LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Concurrent session-server calls allowed, as in Paper (M5 design D4/D16).
+pub(crate) const AUTH_PERMITS: usize = 32;
+
+/// Why [`NetServer::bind`] could not start.
+#[derive(Debug, thiserror::Error)]
+pub enum NetError {
+    /// The listening socket could not be bound.
+    #[error("I/O: {0}")]
+    Io(#[from] std::io::Error),
+    /// The server key pair could not be generated or encoded.
+    #[error("crypto: {0}")]
+    Crypto(#[from] CryptoError),
+}
 
 /// Network settings (from `server.properties`; the login deadline is a Plank default).
 #[derive(Debug, Clone)]
@@ -57,6 +78,10 @@ pub struct NetPorts {
     pub configuration: Arc<dyn ConfigurationSource>,
     /// The game.
     pub game: Arc<dyn GameGateway>,
+    /// The Mojang session-server check used by online mode.
+    pub authenticator: Arc<dyn Authenticator>,
+    /// Velocity/BungeeCord forwarding, when configured.
+    pub forwarding: Arc<dyn ProxyForwarding>,
 }
 
 /// State shared by every connection.
@@ -65,6 +90,17 @@ pub(crate) struct Shared {
     pub ports: NetPorts,
     /// Random id sent in `login_finished`, shared by all connections of this server session.
     pub session_id: Uuid,
+    /// The RSA key pair for this server start; never part of settings, so test literals and
+    /// `Debug` never see it.
+    pub server_key: ServerKey,
+    /// Bounds concurrent session-server calls; permits are held inside the blocking closure.
+    pub auth_slots: Arc<Semaphore>,
+}
+
+impl Shared {
+    pub(crate) fn server_key(&self) -> &ServerKey {
+        &self.server_key
+    }
 }
 
 /// A bound listener, ready to accept connections.
@@ -76,7 +112,12 @@ pub struct NetServer {
 
 impl NetServer {
     /// Binds the listening socket.
-    pub async fn bind(settings: NetSettings, ports: NetPorts) -> std::io::Result<Self> {
+    ///
+    /// The session server key pair is generated here, before the listener binds, exactly like
+    /// vanilla: even an offline server has a key ready (`Generating keypair`).
+    pub async fn bind(settings: NetSettings, ports: NetPorts) -> Result<Self, NetError> {
+        info!("Generating keypair");
+        let server_key = ServerKey::generate()?;
         let listener = TcpListener::bind(settings.bind).await?;
         Ok(Self {
             listener,
@@ -84,6 +125,8 @@ impl NetServer {
                 settings,
                 ports,
                 session_id: Uuid::new_v4(),
+                server_key,
+                auth_slots: Arc::new(Semaphore::new(AUTH_PERMITS)),
             }),
             next_id: AtomicU64::new(1),
         })
