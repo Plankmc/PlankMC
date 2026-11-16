@@ -4,6 +4,11 @@
 //! decryption, the AES-128/CFB8 connection cipher, the signed server hash, random bytes,
 //! and SHA-1/SHA-256 signature verification (plus test-only signing helpers). It performs
 //! no I/O, needs no runtime and never touches the filesystem, the network or a clock.
+//!
+//! Behaviour follows ADR 0011 and the M5 login/chat research: the vanilla digest-data order and
+//! `BigInteger`-style signed hex for the server hash, PKCS#1 v1.5 login decryption, and
+//! SHA-1/SHA-256 profile signatures. This is a behaviour-only clean-room reimplementation; no
+//! upstream source was copied.
 
 use std::fmt;
 
@@ -125,7 +130,9 @@ impl Cfb8 {
 /// The signed hexadecimal SHA-1 used by the session server and the `key` packet.
 ///
 /// The hash covers the server id, the secret bytes and the public key DER, in that order,
-/// and is rendered as signed big-endian two's-complement hexadecimal.
+/// and is rendered as signed big-endian two's-complement hexadecimal. `server_id` is the
+/// protocol's ASCII server-id token and is hashed as its UTF-8 bytes; non-ASCII ids are outside
+/// this contract.
 pub fn server_hash(server_id: &str, secret: &[u8], public_key_der: &[u8]) -> String {
     let mut hash = Sha1::new();
     hash.update(server_id.as_bytes());
@@ -315,6 +322,19 @@ mod tests {
     }
 
     #[test]
+    fn cfb8_new_uses_iv_equal_key() {
+        // The production constructor sets IV = key. Expected value derived independently with
+        // OpenSSL's AES-128-CFB8 for key = IV = 2b7e...4f3c.
+        let key: [u8; 16] = hex("2b7e151628aed2a6abf7158809cf4f3c")
+            .try_into()
+            .expect("16-byte key");
+        let mut block = hex("6bc1bee22e409f96e93d7e117393172a");
+        Cfb8::new(&key).encrypt(&mut block);
+        let expected = hex("14118e0710eb1b4ca30ae2de24747efb");
+        assert!(block == expected, "Cfb8::new must use IV = key");
+    }
+
+    #[test]
     fn server_hash_matches_notch_jeb_simon() {
         for (name, expected) in [
             ("Notch", "4ed1f46bbe04bc756bcb17c0c7ce3e4632f06a48"),
@@ -327,6 +347,18 @@ mod tests {
                 "server hash of {name}"
             );
         }
+    }
+
+    #[test]
+    fn server_hash_uses_secret_then_public_key_der() {
+        // Non-empty inputs pin the order: id, secret, then public key DER. The expected hash
+        // was recomputed independently with SHA-1 over that exact concatenation.
+        let secret: Vec<u8> = (0..16).collect();
+        let der = hex("3082009e300d06092a864886f70d0101010500");
+        assert_eq!(
+            server_hash("plank", &secret, &der),
+            "6b21e8c568ce2eb81a1e4a7eaf8039a22ad718e8"
+        );
     }
 
     #[test]
@@ -366,6 +398,17 @@ mod tests {
         bad_sha256[0] ^= 0xff;
         assert!(!player.verify_sha256(payload, &bad_sha256));
         assert!(!player.verify_sha256(b"other payload", &sha256));
+    }
+
+    #[test]
+    fn malformed_inputs_return_typed_errors_and_false() {
+        let key = ServerKey::generate().expect("generate server key");
+        assert!(matches!(key.decrypt(&[]), Err(CryptoError::Length)));
+        assert!(matches!(PlayerKey::parse(b"junk"), Err(CryptoError::Key)));
+
+        let public_der = key.public_der();
+        assert!(!verify_sha1(b"junk", b"payload", &[0u8; 256]));
+        assert!(!verify_sha1(&public_der, b"payload", &[]));
     }
 
     #[test]
