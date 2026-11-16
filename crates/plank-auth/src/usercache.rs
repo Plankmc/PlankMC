@@ -92,6 +92,21 @@ impl UserCacheFile {
     fn writes(&self) -> u64 {
         self.writer.as_ref().map_or(0, Writer::writes)
     }
+
+    /// Pauses the next write so a test can record during it. Tests only.
+    #[cfg(test)]
+    fn gate_next_write(
+        &self,
+    ) -> (
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        match &self.writer {
+            Some(writer) => writer.gate_next_write(),
+            None => panic!("an in-memory cache has no writer to gate"),
+        }
+    }
 }
 
 impl UserCache for UserCacheFile {
@@ -139,6 +154,19 @@ struct WriterInner {
     state: Mutex<WriterState>,
     wake: Condvar,
     writes: AtomicU64,
+    /// Test-only pause between the snapshot and the rename, so shutdown drain tests are
+    /// deterministic.
+    #[cfg(test)]
+    gate: Mutex<Option<TestGate>>,
+    /// Test-only flag set by [`Writer::stop`] so a test can wait until shutdown began.
+    #[cfg(test)]
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(test)]
+struct TestGate {
+    reached: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
 }
 
 #[derive(Default)]
@@ -156,6 +184,10 @@ impl Writer {
             state: Mutex::new(WriterState::default()),
             wake: Condvar::new(),
             writes: AtomicU64::new(0),
+            #[cfg(test)]
+            gate: Mutex::new(None),
+            #[cfg(test)]
+            stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
         let worker = Arc::clone(&inner);
         let spawned = thread::Builder::new()
@@ -196,6 +228,10 @@ impl Writer {
         {
             let mut state = self.lock();
             state.stop = true;
+            #[cfg(test)]
+            self.inner
+                .stopping
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             self.inner.wake.notify_all();
         }
         if let Some(thread) = self.thread.take() {
@@ -209,6 +245,29 @@ impl Writer {
                 tracing::warn!("the user cache writer did not stop in time");
             }
         }
+    }
+
+    #[cfg(test)]
+    fn gate_next_write(
+        &self,
+    ) -> (
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let (reached, at_write) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        {
+            let mut gate = match self.inner.gate.lock() {
+                Ok(gate) => gate,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *gate = Some(TestGate {
+                reached,
+                release: released,
+            });
+        }
+        (at_write, release, Arc::clone(&self.inner.stopping))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, WriterState> {
@@ -226,13 +285,16 @@ fn write_loop(inner: &WriterInner) {
                 Ok(state) => state,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            while !state.stop && !state.dirty {
+            while !state.dirty && !state.stop {
                 state = match inner.wake.wait(state) {
                     Ok(state) => state,
                     Err(poisoned) => poisoned.into_inner(),
                 };
             }
-            if state.stop {
+            // Stop means "drain then exit": a record that was not written yet is flushed by
+            // the snapshot below, and the check after the write repeats until nothing is
+            // pending.
+            if state.stop && !state.dirty {
                 return;
             }
             state.dirty = false;
@@ -242,16 +304,20 @@ fn write_loop(inner: &WriterInner) {
         let result = write_once(inner);
         inner.writes.fetch_add(1, Ordering::Relaxed);
 
-        {
+        let stopping_done = {
             let mut state = match inner.state.lock() {
                 Ok(state) => state,
                 Err(poisoned) => poisoned.into_inner(),
             };
             state.writing = false;
             inner.wake.notify_all();
-        }
+            state.stop && !state.dirty
+        };
         if let Err(error) = result {
             tracing::warn!("could not write the user cache: {error}");
+        }
+        if stopping_done {
+            return;
         }
     }
 }
@@ -261,7 +327,26 @@ fn write_once(inner: &WriterInner) -> io::Result<()> {
         let names = inner.names.lock();
         serialize_names(&names)?
     };
+    #[cfg(test)]
+    pause_before_write(inner);
     atomic_write(&inner.dir.join(FILE_NAME), &inner.dir, &bytes)
+}
+
+/// Test-only pause after the snapshot and before the rename.
+#[cfg(test)]
+fn pause_before_write(inner: &WriterInner) {
+    let gate = {
+        let mut gate = match inner.gate.lock() {
+            Ok(gate) => gate,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        gate.take()
+    };
+    if let Some(gate) = gate {
+        let _ = gate.reached.send(());
+        // Bounded so a detached worker can never stay parked forever.
+        let _ = gate.release.recv_timeout(Duration::from_secs(2));
+    }
 }
 
 /// Builds the JSON array vanilla reads, sorted so the file is deterministic.
@@ -272,7 +357,9 @@ fn serialize_names(names: &HashMap<Uuid, Entry>) -> io::Result<Vec<u8>> {
         .into_iter()
         .map(|(uuid, entry)| WrittenEntry {
             name: &entry.name,
-            uuid: uuid.as_simple().to_string(),
+            // Vanilla's `NameAndId.fromJson` uses `UUID.fromString`, which rejects the
+            // undashed form and silently discards such entries; write the dashed spelling.
+            uuid: uuid.to_string(),
             expires_on: format_timestamp(entry.expires_on),
         })
         .collect();
@@ -397,6 +484,11 @@ fn parse_timestamp(text: &str) -> Option<i64> {
     if date.next().is_some() {
         return None;
     }
+    // Bound the year before the civil-day arithmetic; a corrupt row such as
+    // `999999999999-01-01` would otherwise overflow `days * 86_400`.
+    if !(1..=9999).contains(&year) {
+        return None;
+    }
 
     let time = time.split('.').next()?;
     let mut time = time.split(':');
@@ -417,7 +509,15 @@ fn parse_timestamp(text: &str) -> Option<i64> {
         None => 0,
         Some(offset) => parse_offset(offset)?,
     };
-    Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second - offset)
+    // The year bound already keeps this far from `i64` limits; `checked_*` makes a future
+    // loosening of the bounds fail closed instead of panicking.
+    let seconds = days_from_civil(year, month, day)
+        .checked_mul(86_400)?
+        .checked_add(hour * 3_600)?
+        .checked_add(minute * 60)?
+        .checked_add(second)?
+        .checked_sub(offset)?;
+    Some(seconds)
 }
 
 fn parse_offset(text: &str) -> Option<i64> {
@@ -638,7 +738,8 @@ mod tests {
         assert_eq!(entries[0]["name"], "Alex");
         assert_eq!(
             entries[0]["uuid"],
-            Uuid::from_u128(8).as_simple().to_string()
+            Uuid::from_u128(8).to_string(),
+            "vanilla only reads the dashed uuid form"
         );
         let expires = entries[0]["expiresOn"].as_str().expect("expiresOn string");
         assert!(
@@ -648,6 +749,88 @@ mod tests {
 
         let reopened = UserCacheFile::open_handle(dir.path());
         assert_eq!(reopened.previous_name(uuid), Some("Alex".to_owned()));
+    }
+
+    #[test]
+    fn loads_vanilla_dashed_uuids_as_well_as_legacy_undashed_ones() {
+        let dir = TempDir::new("uuid-spelling");
+        let future = format_timestamp(now() + 3_600);
+        write_cache(
+            dir.path(),
+            &format!(
+                r#"[
+                    {{"name":"Dashed","uuid":"00000000-0000-0000-0000-000000000007",
+                      "expiresOn":"{future}"}},
+                    {{"name":"Undashed","uuid":"00000000000000000000000000000008",
+                      "expiresOn":"{future}"}}
+                ]"#
+            ),
+        );
+        let cache = UserCacheFile::open_handle(dir.path());
+        assert_eq!(
+            cache.previous_name(Uuid::from_u128(7)),
+            Some("Dashed".to_owned())
+        );
+        assert_eq!(
+            cache.previous_name(Uuid::from_u128(8)),
+            Some("Undashed".to_owned())
+        );
+    }
+
+    #[test]
+    fn dropping_the_cache_drains_a_record_that_waited_for_the_writer() {
+        let dir = TempDir::new("drain");
+        let cache = UserCacheFile::open_handle(dir.path());
+        let (at_write, release, stopping) = cache.gate_next_write();
+        let first = Uuid::from_u128(7);
+        let pending = Uuid::from_u128(8);
+
+        cache.record("Alex", first);
+        at_write
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the writer reached the paused write");
+        // The snapshot of the in-flight write is already taken; this record is still pending.
+        cache.record("Bob", pending);
+
+        let dropper = std::thread::spawn(move || drop(cache));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !stopping.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "the writer never saw the stop request"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        release.send(()).expect("release the paused write");
+        dropper.join().expect("drop returns");
+
+        let reopened = UserCacheFile::open_handle(dir.path());
+        assert_eq!(reopened.previous_name(first), Some("Alex".to_owned()));
+        assert_eq!(
+            reopened.previous_name(pending),
+            Some("Bob".to_owned()),
+            "a record pending at Drop must be flushed before the writer exits"
+        );
+    }
+
+    #[test]
+    fn dropping_a_cache_whose_writer_is_stuck_returns_within_the_bound() {
+        let dir = TempDir::new("stuck");
+        let cache = UserCacheFile::open_handle(dir.path());
+        let (at_write, release, _stopping) = cache.gate_next_write();
+        cache.record("Alex", Uuid::from_u128(7));
+        at_write
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the writer reached the paused write");
+
+        let started = Instant::now();
+        drop(cache);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "Drop waited indefinitely for a stuck writer"
+        );
+        // Let the detached worker finish instead of leaving it parked.
+        drop(release);
     }
 
     #[test]
@@ -678,6 +861,22 @@ mod tests {
         assert_eq!(parse_timestamp("2024-01-02T03:04:05Z"), Some(1_704_164_645));
         assert_eq!(parse_timestamp("2024-13-02 03:04:05 +0000"), None);
         assert_eq!(parse_timestamp("not a date"), None);
+        for corrupt in [
+            "999999999999-01-01 00:00:00 +0000",
+            "9223372036854775807-12-31 23:59:59 +0000",
+            "10000-01-01 00:00:00 +0000",
+            "0000-01-01 00:00:00 +0000",
+        ] {
+            assert_eq!(
+                parse_timestamp(corrupt),
+                None,
+                "a corrupt extreme year must not overflow: {corrupt}"
+            );
+        }
+        assert!(
+            parse_timestamp("9999-12-31 23:59:59 +0000").is_some(),
+            "the last supported year must still parse"
+        );
     }
 
     #[test]
