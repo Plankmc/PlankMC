@@ -41,9 +41,7 @@ use plank_protocol::packets::play::{
     MessageSignature, PlayerLoaded, ProfilePublicKeyData, RemoteChatSessionData,
 };
 use plank_protocol::packets::status::{PingRequest, StatusRequest};
-use plank_protocol::types::{
-    BoundedByteArray, BoundedRawBytes, BoundedString, ByteArray, FixedBitSet, VarInt,
-};
+use plank_protocol::types::{BoundedByteArray, BoundedRawBytes, BoundedString, ByteArray, VarInt};
 use plank_protocol::{Decode, Encode, Packet, State, decode_exact, encode_packet};
 use rsa::pkcs8::DecodePublicKey;
 use rsa::rand_core::OsRng;
@@ -198,9 +196,11 @@ impl JoinTrace {
 /// One observation from an encrypted login, delivered **before** the client sends `key`.
 ///
 /// This is the hook W1-D uses to register the server hash with the fake session server before
-/// the server can call `hasJoined`, and to prove the encryption request/key exchange happened
-/// (the bad-challenge path must not accept a kick that arrives before this callback).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// the server can call `hasJoined`, and to observe the handshake/encryption exchange. It fires
+/// only after a real encryption request, so a successful callback proves the exchange was
+/// reached; [`TestClient::bad_challenge_login`] does not call it, because its F1 early-kick
+/// error is the structural guard on that path.
+#[derive(Clone, PartialEq, Eq)]
 pub struct LoginObservation {
     /// The signed server hash the server will send to the session server.
     pub server_hash: String,
@@ -209,7 +209,36 @@ pub struct LoginObservation {
     /// Length of the server's X.509 public key, proving an encryption request arrived.
     pub public_key_len: usize,
     /// The handshake host this login sent, including a `BungeeCord` suffix when configured.
+    ///
+    /// The full value stays available to the callback; [`Debug`] redacts the suffix.
     pub handshake_host: String,
+}
+
+impl std::fmt::Debug for LoginObservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginObservation")
+            .field("server_hash", &self.server_hash)
+            .field("server_id", &self.server_id)
+            .field("public_key_len", &self.public_key_len)
+            .field("handshake_host", &RedactedHost(&self.handshake_host))
+            .finish()
+    }
+}
+
+/// Prints only the host part of a handshake host; a Bungee suffix (IP, UUID, properties) is never
+/// shown by `Debug`.
+struct RedactedHost<'a>(&'a str);
+
+impl std::fmt::Debug for RedactedHost<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.split_once('\0') {
+            Some((host, _)) => {
+                f.write_str(host)?;
+                f.write_str("\\0<redacted>")
+            }
+            None => f.write_str(self.0),
+        }
+    }
 }
 
 /// The synthetic RSA-2048 player key used by signed-chat test clients.
@@ -264,14 +293,29 @@ impl ChatSigner {
         timestamp: i64,
         salt: i64,
     ) -> Result<Chat> {
-        self.signed_chat_with_last_seen(sender, session_id, index, content, timestamp, salt, &[])
+        self.signed_chat_with_last_seen(
+            sender,
+            session_id,
+            index,
+            content,
+            timestamp,
+            salt,
+            &[],
+            LastSeenUpdate::default(),
+        )
     }
 
     /// Builds a signed `chat` packet over the documented payload and the given last-seen list.
     ///
-    /// The caller owns the chain state: `index` must be the server's next expected link index and
-    /// `last_seen` must be the list the server's validator will reconstruct (built from the
-    /// `player_chat` packets the server sent), not the wire `LastSeenUpdate` acknowledgements.
+    /// The caller owns the client-side tracking state and provides **both** halves:
+    ///
+    /// - `last_seen`: the full signatures the server's validator will reconstruct (from
+    ///   `player_chat` packets, resolving packed ids through the caller's cache);
+    /// - `update`: the wire acknowledgement (`offset`, 20 ack bits, checksum) that makes the
+    ///   server reconstruct that same list. This helper does not invent ack bits or a checksum.
+    ///
+    /// `signed_chat` is the first/no-ack case; a multi-message caller must build a coherent
+    /// `update` for its `last_seen` list.
     #[allow(clippy::too_many_arguments)]
     pub fn signed_chat_with_last_seen(
         &self,
@@ -282,6 +326,7 @@ impl ChatSigner {
         timestamp: i64,
         salt: i64,
         last_seen: &[MessageSignature],
+        update: LastSeenUpdate,
     ) -> Result<Chat> {
         let payload = chat_signing_payload(
             sender, session_id, index, salt, timestamp, content, last_seen,
@@ -297,11 +342,7 @@ impl ChatSigner {
             timestamp,
             salt,
             signature: Some(MessageSignature(Box::new(signature))),
-            last_seen: LastSeenUpdate {
-                offset: VarInt(0),
-                acknowledged: FixedBitSet::default(),
-                checksum: 0,
-            },
+            last_seen: update,
         })
     }
 }
@@ -1012,7 +1053,7 @@ impl Responder {
 ///
 /// Returned inside the `anyhow::Error` of [`Session`] and [`TestClient::join`], so tests can
 /// check the exact reason with `error.downcast_ref::<Kicked>()`, for example the literal
-/// "unavailable" kick of a player whose file cannot be read (M3 design Â§6, data flow 3).
+/// "unavailable" kick of a player whose file cannot be read (M3 design §6, data flow 3).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kicked {
     /// Connection state the packet arrived in.
@@ -1157,7 +1198,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// An online player for the persistence and differential tests: it joins, stays connected
 /// while answering the server like a vanilla client, records every packet, can walk to a
-/// position and quits cleanly so the server saves the player (M3 design Â§5, W2-E).
+/// position and quits cleanly so the server saves the player (M3 design §5, W2-E).
 ///
 /// Nothing is read in the background: packets are only read while a method runs, so tests
 /// decide when time passes. Servers send a keep-alive every 15 s and kick after 30 s without
@@ -1438,8 +1479,11 @@ mod tests {
     use plank_protocol::packets::login::{
         CustomQuery, CustomQueryAnswer, EncryptionRequest, Key, LoginCompression, LoginFinished,
     };
+    use plank_protocol::packets::play::{
+        ChatTypeBound, FilterMask, PackedSignature, PlayerChat, SignedMessageBody,
+    };
     use plank_protocol::text::JsonText;
-    use plank_protocol::types::{BoundedRawBytes, ByteArray};
+    use plank_protocol::types::{BoundedRawBytes, ByteArray, FixedBitSet, VarInt};
     use plank_types::text::TextComponent;
     use plank_types::{GameProfile, Identifier, ProfileProperty};
     use tokio::net::TcpListener;
@@ -1585,6 +1629,165 @@ mod tests {
         assert_eq!(id, ids::play::serverbound::CHAT);
         let decoded: Chat = decode_exact(body).expect("decode chat");
         assert_eq!(decoded, chat);
+    }
+
+    #[test]
+    fn signed_chat_with_last_seen_encodes_a_coherent_update() {
+        let signer = ChatSigner::fixture();
+        let sender = Uuid::from_u128(0xC0DE_0010);
+        let session = Uuid::from_u128(0xC0DE_0011);
+        let acknowledged = MessageSignature(Box::new([0x5A; 256]));
+        let update = LastSeenUpdate {
+            offset: VarInt(0),
+            acknowledged: FixedBitSet([0b0000_0001, 0, 0]),
+            checksum: last_seen_checksum(std::slice::from_ref(&acknowledged)),
+        };
+        let chat = signer
+            .signed_chat_with_last_seen(
+                sender,
+                session,
+                1,
+                "second",
+                1_700_000_001_000,
+                9,
+                std::slice::from_ref(&acknowledged),
+                update,
+            )
+            .expect("sign second chat");
+        assert_eq!(chat.last_seen, update);
+        let payload = chat_signing_payload(
+            sender,
+            session,
+            1,
+            9,
+            1_700_000_001_000,
+            "second",
+            std::slice::from_ref(&acknowledged),
+        );
+        let signature = chat.signature.as_ref().expect("signed chat");
+        let key = PlayerKey::parse(signer.public_der()).expect("player key");
+        assert!(key.verify_sha256(&payload, signature.0.as_slice()));
+
+        let packet = encode_packet(&chat).expect("encode chat");
+        let (id, body) = split_packet_id(&packet).expect("split chat");
+        assert_eq!(id, ids::play::serverbound::CHAT);
+        let decoded: Chat = decode_exact(body).expect("decode chat");
+        assert_eq!(
+            decoded.last_seen, update,
+            "the wire keeps the acknowledgement"
+        );
+        assert_eq!(decoded.signature, chat.signature);
+    }
+
+    /// Two messages: the second signs the first signature and acknowledges it with the matching
+    /// offset/bit/checksum; the clientbound packet can carry that signature as full or packed.
+    #[test]
+    fn multi_message_last_seen_covers_full_and_packed_forms() {
+        let signer = ChatSigner::fixture();
+        let sender = Uuid::from_u128(0xC0DE_0020);
+        let session = Uuid::from_u128(0xC0DE_0021);
+        let first = signer
+            .signed_chat(sender, session, 0, "first", 1_700_000_000_000, 1)
+            .expect("sign first chat");
+        let first_signature = first.signature.clone().expect("first signature");
+        let update = LastSeenUpdate {
+            offset: VarInt(0),
+            acknowledged: FixedBitSet([0b0000_0001, 0, 0]),
+            checksum: last_seen_checksum(std::slice::from_ref(&first_signature)),
+        };
+        let second = signer
+            .signed_chat_with_last_seen(
+                sender,
+                session,
+                1,
+                "second",
+                1_700_000_001_000,
+                2,
+                std::slice::from_ref(&first_signature),
+                update,
+            )
+            .expect("sign second chat");
+        let payload = chat_signing_payload(
+            sender,
+            session,
+            1,
+            2,
+            1_700_000_001_000,
+            "second",
+            std::slice::from_ref(&first_signature),
+        );
+        let key = PlayerKey::parse(signer.public_der()).expect("player key");
+        assert!(key.verify_sha256(
+            &payload,
+            second.signature.as_ref().expect("second sig").0.as_slice()
+        ));
+
+        let body = |last_seen| SignedMessageBody {
+            content: "first".to_owned(),
+            timestamp: 1_700_000_000_000,
+            salt: 1,
+            last_seen,
+        };
+        let chat_type = ChatTypeBound {
+            chat_type: 0,
+            name: TextComponent::text("Bot"),
+            target_name: None,
+        };
+        for (last_seen, expected) in [
+            (
+                vec![PackedSignature::Full(first_signature.clone())],
+                PackedSignature::Full(first_signature.clone()),
+            ),
+            (vec![PackedSignature::Id(0)], PackedSignature::Id(0)),
+        ] {
+            let packet = PlayerChat {
+                global_index: VarInt(0),
+                sender,
+                index: VarInt(0),
+                signature: Some(first_signature.clone()),
+                body: body(last_seen),
+                unsigned_content: None,
+                filter_mask: FilterMask::PassThrough,
+                chat_type: chat_type.clone(),
+            };
+            let encoded = encode_packet(&packet).expect("encode player_chat");
+            let (id, encoded_body) = split_packet_id(&encoded).expect("split player_chat");
+            assert_eq!(id, ids::play::clientbound::PLAYER_CHAT);
+            let decoded: PlayerChat = decode_exact(encoded_body).expect("decode player_chat");
+            assert_eq!(decoded.body.last_seen, [expected]);
+        }
+    }
+
+    fn last_seen_checksum(signatures: &[MessageSignature]) -> i8 {
+        let mut checksum = 1i32;
+        for signature in signatures {
+            let mut hash = 1i32;
+            for byte in signature.0.as_slice() {
+                hash = hash
+                    .wrapping_mul(31)
+                    .wrapping_add(i32::from(i8::from_ne_bytes([*byte])));
+            }
+            checksum = checksum.wrapping_mul(31).wrapping_add(hash);
+        }
+        let low = u8::try_from(checksum & 0xFF).expect("low byte");
+        i8::from_ne_bytes([if low == 0 { 1 } else { low }])
+    }
+
+    #[test]
+    fn login_observation_debug_redacts_the_bungee_suffix() {
+        let observation = LoginObservation {
+            server_hash: "hash".to_owned(),
+            server_id: "id".to_owned(),
+            public_key_len: 162,
+            handshake_host: "example.test\0marker-ip\0marker-uuid\0marker-props".to_owned(),
+        };
+        let rendered = format!("{observation:?}");
+        assert!(rendered.contains("example.test"));
+        assert!(!rendered.contains("marker"));
+        assert_eq!(
+            observation.handshake_host, "example.test\0marker-ip\0marker-uuid\0marker-props",
+            "the callback keeps access to the full host"
+        );
     }
 
     #[test]

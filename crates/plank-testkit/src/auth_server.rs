@@ -257,9 +257,11 @@ impl FakeServices {
 
     /// Requires `hasJoined` to carry one of the registered server hashes.
     ///
-    /// Registering any hash moves the fake from permissive to strict: a different or missing
-    /// `serverId` is answered with `204` (the unknown-pair answer), not with a profile. Call
-    /// this from the encrypted-login observer
+    /// Registering any hash moves `Online`/`KeysUnavailable` from permissive to strict: a
+    /// **different** `serverId` is answered with `204` (the unknown-pair answer), not with a
+    /// profile. A **missing** `serverId` stays `400`, and fault modes (including `Timeout`) keep
+    /// their fault instead of consulting the registry; use `Online` for a strict negative case.
+    /// Call this from the encrypted-login observer
     /// ([`crate::client::LoginObservation::server_hash`]) **before** the client sends `key`; the
     /// server can only call `hasJoined` after receiving that packet, so the registration is
     /// visible in time.
