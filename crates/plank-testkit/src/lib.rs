@@ -16,11 +16,14 @@
 //!   helpers (tests never open fixtures in place).
 //! * [`compare`]: chunk, login and position comparison of captures.
 //! * [`movement_cases`]: movement validation cases run against Plank and Paper alike.
+//! * [`auth_server`]: a fake Minecraft services server (discovery, `join`, `hasJoined`,
+//!   `/publickeys`) with fault modes and a fixed test services key, for online-mode tests.
 
 #![forbid(unsafe_code)]
 // Test tooling reports progress and diffs on stdout.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod auth_server;
 pub mod client;
 pub mod compare;
 pub mod fixtures;
