@@ -258,6 +258,16 @@ impl ServerState {
     /// handled here (`game::chat`); everything else goes to the sender's [`Player`].
     fn handle_packet(&mut self, connection: ConnectionId, packet: play::Serverbound) {
         use play::Serverbound as S;
+        // A kick only closes the writer; the adapter's reader can keep delivering packets until
+        // EOF or its read timeout. Never let a kicked connection drive chat, relay, caches or
+        // sessions during that window (W1-C review F4).
+        if self
+            .players
+            .get(&connection)
+            .is_some_and(Player::is_disconnected)
+        {
+            return;
+        }
         match packet {
             S::Chat(chat) => {
                 let enforce = self.enforces_secure_chat();

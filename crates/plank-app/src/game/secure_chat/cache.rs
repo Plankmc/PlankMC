@@ -39,6 +39,12 @@ impl SignatureCache {
             .and_then(|index| self.entries.get(index)?.as_ref())
     }
 
+    /// How many slots hold a signature (post-kick mutation regression).
+    #[cfg(test)]
+    pub fn cached_count(&self) -> usize {
+        self.entries.iter().filter(|entry| entry.is_some()).count()
+    }
+
     /// Inserts the message's own signature and its last-seen signatures with vanilla's MRU
     /// semantics: newest first, duplicates collapsed, anything past the capacity dropped.
     pub fn push(&mut self, last_seen: &[MessageSignature], signature: MessageSignature) {

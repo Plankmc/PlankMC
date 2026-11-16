@@ -254,6 +254,22 @@ impl PlayerChatState {
         self.last_seen.tracked_count()
     }
 
+    /// The expected next chain index, for the post-kick mutation regression (`None` without a
+    /// session or after a broken chain).
+    #[cfg(test)]
+    pub fn next_index(&self) -> Option<i32> {
+        self.decoder
+            .as_ref()
+            .and_then(|decoder| decoder.next_link)
+            .map(|link| link.index)
+    }
+
+    /// How many signatures this receiver's cache holds, for the post-kick mutation regression.
+    #[cfg(test)]
+    pub fn cached_count(&self) -> usize {
+        self.cache.cached_count()
+    }
+
     /// Records a signed message sent to this receiver.
     pub fn track_sent(&mut self, last_seen: &[MessageSignature], signature: MessageSignature) {
         self.cache.push(last_seen, signature.clone());

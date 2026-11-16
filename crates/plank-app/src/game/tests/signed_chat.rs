@@ -986,3 +986,148 @@ fn the_play_login_flag_uses_keys_and_proxy_online_mode() {
         .expect("a play login packet");
     assert!(!login.enforces_secure_chat);
 }
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one regression covers the four chat packets a kicked connection could still send"
+)]
+fn a_kicked_player_cannot_drive_chat_state_or_relay() {
+    let authority = Arc::new(TestAuthority::new(true));
+    let cache = Arc::new(RecordingCache::default());
+    let (mut state, storage, channel) = signed_state(&authority, &cache, |_| {});
+    let alpha = join(&mut state, &storage, &channel, 1, "Alpha");
+    let bravo = join(&mut state, &storage, &channel, 2, "Bravo");
+    let player = uuid_of("Alpha");
+    let session_id = Uuid::from_u128(20);
+    let time = now_ms();
+    send_session(
+        &mut state,
+        1,
+        session(player, session_id, time + 60_000, true),
+    );
+    send_chat(
+        &mut state,
+        1,
+        chat(
+            player,
+            session_id,
+            0,
+            "before kick",
+            time,
+            &[],
+            LastSeenUpdate::default(),
+        ),
+    );
+    assert_eq!(chats(&bravo).len(), 1);
+
+    // Kick through the illegal-character path, after a valid last-seen update.
+    let mut illegal = unsigned_chat("bad\u{a7}");
+    illegal.timestamp = time;
+    send_chat(&mut state, 1, illegal);
+    assert!(super::kicked_with(
+        &alpha,
+        TextComponent::translatable("multiplayer.disconnect.illegal_characters", vec![])
+    ));
+
+    let alpha_state = |state: &ServerState| {
+        let chat = state.players[&1].signed_chat();
+        (
+            chat.tracked_count(),
+            chat.cached_count(),
+            chat.next_index(),
+            chat.session_data(now_ms())
+                .map(|session| session.session_id),
+        )
+    };
+    let bravo_state = |state: &ServerState| {
+        let chat = state.players[&2].signed_chat();
+        (chat.tracked_count(), chat.cached_count())
+    };
+    let alpha_before = alpha_state(&state);
+    let bravo_before = bravo_state(&state);
+    let chats_before = chats(&bravo).len();
+    let sessions_before = session_broadcasts(&bravo).len();
+
+    // 1. A valid signed chat after the kick.
+    send_chat(
+        &mut state,
+        1,
+        chat(
+            player,
+            session_id,
+            1,
+            "after kick",
+            time + 1,
+            &[],
+            LastSeenUpdate::default(),
+        ),
+    );
+    assert_eq!(
+        chats(&bravo).len(),
+        chats_before,
+        "a kicked player's chat must not be relayed"
+    );
+    assert_eq!(
+        alpha_state(&state),
+        alpha_before,
+        "a kicked player's chat must not touch its cache/chain/last-seen"
+    );
+    assert_eq!(
+        bravo_state(&state),
+        bravo_before,
+        "a kicked player's chat must not touch a receiver's state"
+    );
+
+    // 2. A chat acknowledgement after the kick.
+    send(
+        &mut state,
+        1,
+        play::Serverbound::ChatAck(ChatAck { offset: VarInt(1) }),
+    );
+    assert_eq!(
+        alpha_state(&state),
+        alpha_before,
+        "a kicked player's ack must not advance the last-seen window"
+    );
+    assert_eq!(bravo_state(&state), bravo_before);
+
+    // 3. A new chat session after the kick (different expiry is always a new key).
+    send_session(
+        &mut state,
+        1,
+        session(player, Uuid::from_u128(21), time + 120_000, true),
+    );
+    assert_eq!(
+        session_broadcasts(&bravo).len(),
+        sessions_before,
+        "a kicked player's session must not broadcast INITIALIZE_CHAT"
+    );
+    assert_eq!(
+        alpha_state(&state),
+        alpha_before,
+        "a kicked player's session must not replace its stored key"
+    );
+
+    // 4. A signed command after the kick.
+    send(
+        &mut state,
+        1,
+        play::Serverbound::ChatCommandSigned(ChatCommandSigned {
+            command: BoundedString("msg Alex hi".to_owned()),
+            timestamp: time + 2,
+            salt: 3,
+            argument_signatures: ArgumentSignatures(vec![ArgumentSignature {
+                name: BoundedString("Alex".to_owned()),
+                signature: signature(9),
+            }]),
+            last_seen: LastSeenUpdate::default(),
+        }),
+    );
+    assert_eq!(
+        alpha_state(&state),
+        alpha_before,
+        "a kicked player's signed command must not advance the chain"
+    );
+    assert_eq!(bravo_state(&state), bravo_before);
+}
