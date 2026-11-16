@@ -193,6 +193,14 @@ pub enum IoCompletion {
         /// The token passed to `flush`.
         token: u64,
     },
+    /// An admin list save ([`AdminListStore::save`](crate::AdminListStore::save)) failed.
+    /// Successful saves complete nothing.
+    AdminListSaveFailed {
+        /// The list whose save failed.
+        kind: crate::AdminListKind,
+        /// Why.
+        error: StorageError,
+    },
 }
 
 /// Receives storage completions (the driving side of the storage port).

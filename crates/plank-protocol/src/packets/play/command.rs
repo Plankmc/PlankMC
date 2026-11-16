@@ -1,0 +1,751 @@
+//! Command packets of the play state: the command tree and suggestions (clientbound), command
+//! execution and suggestion requests (serverbound), and the entity event that carries a
+//! player's permission level.
+//!
+//! The tree is modelled as a neutral list of nodes ([`CommandNode`]): the protocol crate knows
+//! the node layout and how long each argument parser's properties are, but not what they mean.
+//! The application builds the list from its command dispatcher.
+
+use plank_types::{Identifier, TextComponent};
+
+use crate::codec::{read_length, take};
+use crate::ids::play::{clientbound as cb, serverbound as sb};
+use crate::packets::play::chat::{LastSeenUpdate, MessageSignature};
+use crate::types::{BoundedString, VarInt, read_string, write_string};
+use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
+
+/// Paper's cap on the command string of `chat_command` and `chat_command_signed`
+/// (`paper.maxChatCommandInputSize`, default 256); vanilla allows 32767. A longer command is a
+/// decode error, as in Paper.
+pub const MAX_CHAT_COMMAND_LENGTH: usize = 256;
+
+/// The longest suggestion request vanilla decodes for a player who may use command blocks
+/// (op level 2 or more). For other players vanilla's limit is
+/// [`MAX_SUGGESTION_REQUEST_LENGTH_DEFAULT`]; the application applies it (an over-long request
+/// is skipped, not a disconnect).
+pub const MAX_SUGGESTION_REQUEST_LENGTH: usize = 32500;
+
+/// The longest suggestion request vanilla accepts from a player who cannot use command blocks.
+pub const MAX_SUGGESTION_REQUEST_LENGTH_DEFAULT: usize = 256;
+
+/// The most argument signatures a signed command carries (`ArgumentSignatures`).
+pub const MAX_ARGUMENT_SIGNATURES: usize = 8;
+
+/// The longest signed argument name.
+pub const MAX_ARGUMENT_NAME_LENGTH: usize = 16;
+
+// =============================================================================================
+// Command tree
+// =============================================================================================
+
+/// Node flag bits of the `commands` packet.
+pub mod node_flags {
+    /// Mask of the node type (0 root, 1 literal, 2 argument).
+    pub const TYPE_MASK: u8 = 0x03;
+    /// Root node type.
+    pub const TYPE_ROOT: u8 = 0;
+    /// Literal node type.
+    pub const TYPE_LITERAL: u8 = 1;
+    /// Argument node type.
+    pub const TYPE_ARGUMENT: u8 = 2;
+    /// The node has a command (input ending here is executable).
+    pub const EXECUTABLE: u8 = 0x04;
+    /// The node redirects to another node.
+    pub const REDIRECT: u8 = 0x08;
+    /// The argument node has a suggestion provider id.
+    pub const SUGGESTIONS: u8 = 0x10;
+    /// The node's requirement fails for a source without permissions.
+    pub const RESTRICTED: u8 = 0x20;
+}
+
+/// Network ids of the argument parsers whose properties are not empty
+/// (`minecraft:command_argument_type` registry order).
+pub mod parser_id {
+    /// `brigadier:float`: number bounds as `f32`.
+    pub const FLOAT: i32 = 1;
+    /// `brigadier:double`: number bounds as `f64`.
+    pub const DOUBLE: i32 = 2;
+    /// `brigadier:integer`: number bounds as `i32`.
+    pub const INTEGER: i32 = 3;
+    /// `brigadier:long`: number bounds as `i64`.
+    pub const LONG: i32 = 4;
+    /// `brigadier:string`: `VarInt` kind (0 word, 1 quotable phrase, 2 greedy).
+    pub const STRING: i32 = 5;
+    /// `minecraft:entity`: `u8` flags (0x01 single, 0x02 players only).
+    pub const ENTITY: i32 = 6;
+    /// `minecraft:score_holder`: `u8` flags (0x01 multiple).
+    pub const SCORE_HOLDER: i32 = 31;
+    /// `minecraft:time`: `i32` minimum.
+    pub const TIME: i32 = 43;
+    /// `minecraft:resource_or_tag`: registry identifier.
+    pub const RESOURCE_OR_TAG: i32 = 44;
+    /// `minecraft:resource_or_tag_key`: registry identifier.
+    pub const RESOURCE_OR_TAG_KEY: i32 = 45;
+    /// `minecraft:resource`: registry identifier.
+    pub const RESOURCE: i32 = 46;
+    /// `minecraft:resource_key`: registry identifier.
+    pub const RESOURCE_KEY: i32 = 47;
+    /// `minecraft:resource_selector`: registry identifier.
+    pub const RESOURCE_SELECTOR: i32 = 48;
+    /// The highest parser id in 26.3 (`minecraft:uuid`).
+    pub const LAST: i32 = 61;
+}
+
+/// An argument node's parser: its network id and its properties exactly as written on the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArgumentParser {
+    /// `minecraft:command_argument_type` network id (see [`parser_id`]).
+    pub id: i32,
+    /// Encoded properties (empty for most parsers).
+    pub properties: Vec<u8>,
+}
+
+impl ArgumentParser {
+    /// A parser without properties.
+    pub fn plain(id: i32) -> Self {
+        Self {
+            id,
+            properties: Vec::new(),
+        }
+    }
+
+    /// Reads the properties of parser `id` from `input`, which the layout of each parser
+    /// determines (there is no length prefix).
+    fn decode_properties(id: i32, input: &mut &[u8]) -> Result<Vec<u8>, DecodeError> {
+        let start = *input;
+        match id {
+            parser_id::FLOAT | parser_id::INTEGER => number_bounds(input, 4)?,
+            parser_id::DOUBLE | parser_id::LONG => number_bounds(input, 8)?,
+            parser_id::STRING => {
+                let kind = VarInt::decode(input)?.0;
+                if !(0..=2).contains(&kind) {
+                    return Err(DecodeError::InvalidValue {
+                        what: "string argument kind",
+                        value: kind.into(),
+                    });
+                }
+            }
+            parser_id::ENTITY | parser_id::SCORE_HOLDER => {
+                take(input, 1)?;
+            }
+            parser_id::TIME => {
+                take(input, 4)?;
+            }
+            parser_id::RESOURCE_OR_TAG..=parser_id::RESOURCE_SELECTOR => {
+                Identifier::decode(input)?;
+            }
+            0..=parser_id::LAST => {}
+            other => {
+                return Err(DecodeError::InvalidValue {
+                    what: "command argument parser id",
+                    value: other.into(),
+                });
+            }
+        }
+        let used = start.len() - input.len();
+        Ok(start[..used].to_vec())
+    }
+}
+
+/// Number bounds: `u8` flags (0x01 min, 0x02 max) then each present bound.
+fn number_bounds(input: &mut &[u8], width: usize) -> Result<(), DecodeError> {
+    let flags = u8::decode(input)?;
+    if flags & 0x01 != 0 {
+        take(input, width)?;
+    }
+    if flags & 0x02 != 0 {
+        take(input, width)?;
+    }
+    Ok(())
+}
+
+/// What kind of node a [`CommandNode`] is, with the data each kind carries.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CommandNodeKind {
+    /// The root (no name).
+    Root,
+    /// A literal word.
+    Literal {
+        /// The literal.
+        name: String,
+    },
+    /// An argument.
+    Argument {
+        /// The argument name.
+        name: String,
+        /// Its parser.
+        parser: ArgumentParser,
+        /// The suggestion provider (`minecraft:ask_server`, ...), if any.
+        suggestions: Option<Identifier>,
+    },
+}
+
+/// One node of the `commands` packet, referring to others by index.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CommandNode {
+    /// Kind and kind-specific data.
+    pub kind: CommandNodeKind,
+    /// Input ending at this node is executable.
+    pub executable: bool,
+    /// The node's requirement fails for a source without permissions.
+    pub restricted: bool,
+    /// Indices of the children, in order.
+    pub children: Vec<i32>,
+    /// Index of the redirect target.
+    pub redirect: Option<i32>,
+}
+
+impl CommandNode {
+    /// The flags byte of this node.
+    pub fn flags(&self) -> u8 {
+        let mut flags = match &self.kind {
+            CommandNodeKind::Root => node_flags::TYPE_ROOT,
+            CommandNodeKind::Literal { .. } => node_flags::TYPE_LITERAL,
+            CommandNodeKind::Argument { suggestions, .. } => {
+                node_flags::TYPE_ARGUMENT
+                    | if suggestions.is_some() {
+                        node_flags::SUGGESTIONS
+                    } else {
+                        0
+                    }
+            }
+        };
+        if self.executable {
+            flags |= node_flags::EXECUTABLE;
+        }
+        if self.redirect.is_some() {
+            flags |= node_flags::REDIRECT;
+        }
+        if self.restricted {
+            flags |= node_flags::RESTRICTED;
+        }
+        flags
+    }
+}
+
+impl Encode for CommandNode {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.flags().encode(out)?;
+        let children: Vec<VarInt> = self.children.iter().copied().map(VarInt).collect();
+        children.encode(out)?;
+        if let Some(redirect) = self.redirect {
+            VarInt(redirect).encode(out)?;
+        }
+        match &self.kind {
+            CommandNodeKind::Root => {}
+            CommandNodeKind::Literal { name } => name.encode(out)?,
+            CommandNodeKind::Argument {
+                name,
+                parser,
+                suggestions,
+            } => {
+                name.encode(out)?;
+                VarInt(parser.id).encode(out)?;
+                out.extend_from_slice(&parser.properties);
+                if let Some(id) = suggestions {
+                    id.encode(out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Decode for CommandNode {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let flags = u8::decode(input)?;
+        let children = Vec::<VarInt>::decode(input)?
+            .into_iter()
+            .map(|c| c.0)
+            .collect();
+        let redirect = if flags & node_flags::REDIRECT != 0 {
+            Some(VarInt::decode(input)?.0)
+        } else {
+            None
+        };
+        let kind = match flags & node_flags::TYPE_MASK {
+            node_flags::TYPE_ROOT => CommandNodeKind::Root,
+            node_flags::TYPE_LITERAL => CommandNodeKind::Literal {
+                name: String::decode(input)?,
+            },
+            node_flags::TYPE_ARGUMENT => {
+                let name = String::decode(input)?;
+                let id = VarInt::decode(input)?.0;
+                let properties = ArgumentParser::decode_properties(id, input)?;
+                let suggestions = if flags & node_flags::SUGGESTIONS != 0 {
+                    Some(Identifier::decode(input)?)
+                } else {
+                    None
+                };
+                CommandNodeKind::Argument {
+                    name,
+                    parser: ArgumentParser { id, properties },
+                    suggestions,
+                }
+            }
+            other => {
+                return Err(DecodeError::InvalidValue {
+                    what: "command node type",
+                    value: other.into(),
+                });
+            }
+        };
+        let node = Self {
+            kind,
+            executable: flags & node_flags::EXECUTABLE != 0,
+            restricted: flags & node_flags::RESTRICTED != 0,
+            children,
+            redirect,
+        };
+        // Only lossless layouts are accepted: unknown bits, or a suggestion flag on a node
+        // that is not an argument, would not survive a re-encode.
+        if node.flags() != flags {
+            return Err(DecodeError::InvalidValue {
+                what: "command node flags",
+                value: flags.into(),
+            });
+        }
+        Ok(node)
+    }
+}
+
+/// `minecraft:commands`: the command tree the player may use.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::COMMANDS)]
+pub struct Commands {
+    /// Every node; vanilla numbers them breadth-first from the root.
+    pub nodes: Vec<CommandNode>,
+    /// Index of the root node (0 in practice).
+    pub root_index: VarInt,
+}
+
+// =============================================================================================
+// Suggestions
+// =============================================================================================
+
+/// One suggestion of [`CommandSuggestions`].
+#[derive(Debug, Clone, PartialEq, Encode, Decode)]
+pub struct SuggestionEntry {
+    /// The text to insert.
+    pub text: String,
+    /// The tooltip, if any.
+    pub tooltip: Option<TextComponent>,
+}
+
+/// `minecraft:command_suggestions`: the answer to a [`CommandSuggestion`] request.
+///
+/// `start` and `length` are the replaced range in UTF-16 units of the request string. Empty
+/// suggestions are written as start 0, length 0 and no entries.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::COMMAND_SUGGESTIONS)]
+pub struct CommandSuggestions {
+    /// The request id, echoed.
+    pub id: VarInt,
+    /// Start of the replaced range.
+    pub start: VarInt,
+    /// Length of the replaced range.
+    pub length: VarInt,
+    /// The suggestions.
+    pub suggestions: Vec<SuggestionEntry>,
+}
+
+/// `minecraft:command_suggestion` (serverbound): the client asks for suggestions at the end of
+/// `command` (which includes the leading `/` when typed in chat).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::COMMAND_SUGGESTION)]
+pub struct CommandSuggestion {
+    /// Request id, echoed in the answer.
+    pub id: VarInt,
+    /// The partial input (see [`MAX_SUGGESTION_REQUEST_LENGTH_DEFAULT`] for the limit of
+    /// players who cannot use command blocks).
+    pub command: BoundedString<MAX_SUGGESTION_REQUEST_LENGTH>,
+}
+
+// =============================================================================================
+// Command execution
+// =============================================================================================
+
+/// `minecraft:chat_command`: an unsigned command, without the leading `/`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CHAT_COMMAND)]
+pub struct ChatCommand {
+    /// The command (at most [`MAX_CHAT_COMMAND_LENGTH`] UTF-16 units, Paper's cap).
+    pub command: BoundedString<MAX_CHAT_COMMAND_LENGTH>,
+}
+
+/// The signature of one `message` argument of a signed command (`ArgumentSignatures.Entry`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArgumentSignature {
+    /// The argument name (at most [`MAX_ARGUMENT_NAME_LENGTH`] UTF-16 units).
+    pub name: String,
+    /// Its signature.
+    pub signature: MessageSignature,
+}
+
+impl Encode for ArgumentSignature {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        write_string(&self.name, MAX_ARGUMENT_NAME_LENGTH, out)?;
+        self.signature.encode(out)
+    }
+}
+
+impl Decode for ArgumentSignature {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Ok(Self {
+            name: read_string(input, MAX_ARGUMENT_NAME_LENGTH)?,
+            signature: MessageSignature::decode(input)?,
+        })
+    }
+}
+
+/// The argument signatures of a signed command (`ArgumentSignatures`, at most
+/// [`MAX_ARGUMENT_SIGNATURES`] entries).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ArgumentSignatures(pub Vec<ArgumentSignature>);
+
+impl Encode for ArgumentSignatures {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.0.len() > MAX_ARGUMENT_SIGNATURES {
+            return Err(EncodeError::CollectionTooLarge(self.0.len()));
+        }
+        self.0.encode(out)
+    }
+}
+
+impl Decode for ArgumentSignatures {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let count = read_length(input)?;
+        if count > MAX_ARGUMENT_SIGNATURES {
+            return Err(DecodeError::InvalidLength(
+                i64::try_from(count).unwrap_or(i64::MAX),
+            ));
+        }
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            entries.push(ArgumentSignature::decode(input)?);
+        }
+        Ok(Self(entries))
+    }
+}
+
+/// `minecraft:chat_command_signed`: a command with signed `message` arguments.
+///
+/// Decoded for its layout only; the signatures are not validated yet.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CHAT_COMMAND_SIGNED)]
+pub struct ChatCommandSigned {
+    /// The command (at most [`MAX_CHAT_COMMAND_LENGTH`] UTF-16 units, Paper's cap).
+    pub command: BoundedString<MAX_CHAT_COMMAND_LENGTH>,
+    /// Client epoch milliseconds.
+    pub timestamp: i64,
+    /// Signature salt.
+    pub salt: i64,
+    /// Signatures of the `message` arguments.
+    pub argument_signatures: ArgumentSignatures,
+    /// Acknowledgements.
+    pub last_seen: LastSeenUpdate,
+}
+
+// =============================================================================================
+// Entity event
+// =============================================================================================
+
+/// Entity event ids of [`EntityEvent`] used by Plank.
+pub mod entity_event {
+    /// Permission level 0 (`EntityEvent.PERMISSION_LEVEL_ALL`); levels 1–4 follow (25–28).
+    pub const PERMISSION_LEVEL_ALL: i8 = 24;
+    /// Permission level 4 (`EntityEvent.PERMISSION_LEVEL_OWNERS`).
+    pub const PERMISSION_LEVEL_OWNERS: i8 = 28;
+
+    /// The event telling a player their permission level (0–4, clamped).
+    pub fn permission_level(level: u8) -> i8 {
+        PERMISSION_LEVEL_ALL + i8::try_from(level.min(4)).unwrap_or(4)
+    }
+}
+
+/// `minecraft:entity_event`: a status event of an entity (for a player's own entity: its
+/// permission level, see [`entity_event`]).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::ENTITY_EVENT)]
+pub struct EntityEvent {
+    /// The entity (a plain `i32`, not a `VarInt`).
+    pub entity_id: i32,
+    /// The event id.
+    pub event: i8,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::packets::play::Serverbound;
+    use crate::types::FixedBitSet;
+    use crate::{decode_exact, encode_packet};
+    use proptest::prelude::*;
+
+    fn enc<T: Encode>(value: &T) -> Vec<u8> {
+        let mut out = Vec::new();
+        value.encode(&mut out).unwrap();
+        out
+    }
+
+    fn literal(name: &str, children: Vec<i32>) -> CommandNode {
+        CommandNode {
+            kind: CommandNodeKind::Literal { name: name.into() },
+            executable: false,
+            restricted: false,
+            children,
+            redirect: None,
+        }
+    }
+
+    fn argument(name: &str, id: i32, properties: Vec<u8>) -> CommandNode {
+        CommandNode {
+            kind: CommandNodeKind::Argument {
+                name: name.into(),
+                parser: ArgumentParser { id, properties },
+                suggestions: None,
+            },
+            executable: true,
+            restricted: false,
+            children: vec![],
+            redirect: None,
+        }
+    }
+
+    /// `help [command]`, `tell -> msg`, `msg <targets>` (a hand-built tree).
+    fn sample_tree() -> Commands {
+        let root = CommandNode {
+            kind: CommandNodeKind::Root,
+            executable: false,
+            restricted: false,
+            children: vec![1, 2, 3],
+            redirect: None,
+        };
+        let mut help = literal("help", vec![4]);
+        help.executable = true;
+        let msg = literal("msg", vec![5]);
+        let mut tell = literal("tell", vec![]);
+        tell.redirect = Some(2);
+        let mut command = argument("command", parser_id::STRING, vec![2]);
+        command.kind = CommandNodeKind::Argument {
+            name: "command".into(),
+            parser: ArgumentParser {
+                id: parser_id::STRING,
+                properties: vec![2],
+            },
+            suggestions: Some(Identifier::minecraft("ask_server").unwrap()),
+        };
+        let mut targets = argument("targets", parser_id::ENTITY, vec![0x02]);
+        targets.restricted = true;
+        Commands {
+            nodes: vec![root, help, msg, tell, command, targets],
+            root_index: VarInt(0),
+        }
+    }
+
+    #[test]
+    fn commands_layout() {
+        let tree = sample_tree();
+        let bytes = enc(&tree);
+        let mut expected = vec![6];
+        expected.extend_from_slice(&[0x00, 3, 1, 2, 3]); // root
+        expected.extend_from_slice(&[0x05, 1, 4, 4, b'h', b'e', b'l', b'p']);
+        expected.extend_from_slice(&[0x01, 1, 5, 3, b'm', b's', b'g']);
+        expected.extend_from_slice(&[0x09, 0, 2, 4, b't', b'e', b'l', b'l']);
+        expected.extend_from_slice(&[0x16, 0, 7]);
+        expected.extend_from_slice(b"command");
+        expected.extend_from_slice(&[5, 2, 20]);
+        expected.extend_from_slice(b"minecraft:ask_server");
+        expected.extend_from_slice(&[0x26, 0, 7]);
+        expected.extend_from_slice(b"targets");
+        expected.extend_from_slice(&[6, 0x02]);
+        expected.push(0); // root index
+        assert_eq!(bytes, expected);
+        assert_eq!(decode_exact::<Commands>(&bytes).unwrap(), tree);
+        assert_eq!(encode_packet(&tree).unwrap()[0], 16);
+    }
+
+    #[test]
+    fn parser_properties_are_sized_by_parser() {
+        let cases: Vec<(i32, Vec<u8>)> = vec![
+            (0, vec![]),
+            (parser_id::FLOAT, vec![0]),
+            (
+                parser_id::FLOAT,
+                [vec![1], 0f32.to_be_bytes().to_vec()].concat(),
+            ),
+            (
+                parser_id::DOUBLE,
+                [vec![3], vec![0; 8], 1f64.to_be_bytes().to_vec()].concat(),
+            ),
+            (
+                parser_id::INTEGER,
+                [vec![2], 1000i32.to_be_bytes().to_vec()].concat(),
+            ),
+            (parser_id::LONG, [vec![1], vec![0; 8]].concat()),
+            (parser_id::STRING, vec![0]),
+            (parser_id::SCORE_HOLDER, vec![1]),
+            (parser_id::TIME, i32::MIN.to_be_bytes().to_vec()),
+            (
+                parser_id::RESOURCE,
+                enc(&Identifier::minecraft("entity_type").unwrap()),
+            ),
+            (parser_id::LAST, vec![]),
+        ];
+        for (id, properties) in cases {
+            let node = argument("x", id, properties);
+            let bytes = enc(&node);
+            assert_eq!(decode_exact::<CommandNode>(&bytes).unwrap(), node, "{id}");
+        }
+    }
+
+    #[test]
+    fn malformed_nodes_are_rejected() {
+        // Unknown parser id.
+        let node = argument("x", parser_id::LAST + 1, vec![]);
+        assert!(decode_exact::<CommandNode>(&enc(&node)).is_err());
+        // Node type 3.
+        assert!(decode_exact::<CommandNode>(&[0x03, 0]).is_err());
+        // Suggestion flag on a literal.
+        assert!(decode_exact::<CommandNode>(&[0x11, 0, 1, b'a']).is_err());
+        // Unknown flag bit.
+        assert!(decode_exact::<CommandNode>(&[0x40, 0]).is_err());
+        // Bad string kind.
+        assert!(decode_exact::<CommandNode>(&[0x02, 0, 1, b'a', 5, 3]).is_err());
+    }
+
+    #[test]
+    fn suggestions_layout() {
+        let packet = CommandSuggestions {
+            id: VarInt(7),
+            start: VarInt(1),
+            length: VarInt(2),
+            suggestions: vec![
+                SuggestionEntry {
+                    text: "ab".into(),
+                    tooltip: None,
+                },
+                SuggestionEntry {
+                    text: "c".into(),
+                    tooltip: Some("tip".into()),
+                },
+            ],
+        };
+        let bytes = enc(&packet);
+        assert_eq!(&bytes[..9], &[7, 1, 2, 2, 2, b'a', b'b', 0, 1]);
+        assert_eq!(decode_exact::<CommandSuggestions>(&bytes).unwrap(), packet);
+        assert_eq!(encode_packet(&packet).unwrap()[0], 15);
+    }
+
+    #[test]
+    fn serverbound_command_packets_decode() {
+        let request = CommandSuggestion {
+            id: VarInt(3),
+            command: "/tp ".into(),
+        };
+        let command = ChatCommand {
+            command: "say hi".into(),
+        };
+        let signed = ChatCommandSigned {
+            command: "msg Bravo hi".into(),
+            timestamp: 1,
+            salt: 2,
+            argument_signatures: ArgumentSignatures(vec![ArgumentSignature {
+                name: "message".into(),
+                signature: MessageSignature(Box::new([9; 256])),
+            }]),
+            last_seen: LastSeenUpdate {
+                offset: VarInt(1),
+                acknowledged: FixedBitSet([1, 0, 0]),
+                checksum: 0,
+            },
+        };
+        assert_eq!(
+            Serverbound::decode_packet(&encode_packet(&request).unwrap()).unwrap(),
+            Serverbound::CommandSuggestion(request)
+        );
+        let bytes = encode_packet(&command).unwrap();
+        assert_eq!(bytes, [7, 6, b's', b'a', b'y', b' ', b'h', b'i']);
+        assert_eq!(
+            Serverbound::decode_packet(&bytes).unwrap(),
+            Serverbound::ChatCommand(command)
+        );
+        let bytes = encode_packet(&signed).unwrap();
+        assert_eq!(bytes[0], 8);
+        assert_eq!(
+            Serverbound::decode_packet(&bytes).unwrap(),
+            Serverbound::ChatCommandSigned(signed)
+        );
+    }
+
+    #[test]
+    fn command_length_limits() {
+        // Paper's 256-unit cap on executed commands.
+        let mut bytes = Vec::new();
+        write_string(&"a".repeat(257), 1000, &mut bytes).unwrap();
+        assert!(decode_exact::<ChatCommand>(&bytes).is_err());
+        // Suggestion requests up to vanilla's command-block limit decode.
+        let mut bytes = vec![1];
+        write_string(&"a".repeat(32500), 32500, &mut bytes).unwrap();
+        assert!(decode_exact::<CommandSuggestion>(&bytes).is_ok());
+        // At most 8 argument signatures, names of at most 16 units.
+        let mut bytes = vec![9];
+        for _ in 0..9 {
+            bytes.extend_from_slice(&[1, b'm']);
+            bytes.extend_from_slice(&[0; 256]);
+        }
+        assert!(decode_exact::<ArgumentSignatures>(&bytes).is_err());
+        let mut bytes = vec![1];
+        write_string(&"m".repeat(17), 100, &mut bytes).unwrap();
+        bytes.extend_from_slice(&[0; 256]);
+        assert!(decode_exact::<ArgumentSignatures>(&bytes).is_err());
+    }
+
+    #[test]
+    fn entity_event_layout() {
+        let packet = EntityEvent {
+            entity_id: 16,
+            event: entity_event::permission_level(4),
+        };
+        // Captured from Paper: an op of level 4 joining as entity 16.
+        assert_eq!(enc(&packet), [0, 0, 0, 0x10, 0x18 + 4]);
+        assert_eq!(entity_event::permission_level(0), 24);
+        assert_eq!(entity_event::permission_level(9), 28);
+        assert_eq!(encode_packet(&packet).unwrap()[0], 34);
+    }
+
+    fn arb_kind() -> impl Strategy<Value = CommandNodeKind> {
+        prop_oneof![
+            "[a-z]{1,8}".prop_map(|name| CommandNodeKind::Literal { name }),
+            (
+                "[a-z]{1,8}",
+                prop_oneof![
+                    Just((0, vec![])),
+                    Just((parser_id::STRING, vec![1])),
+                    Just((parser_id::ENTITY, vec![3])),
+                    Just((parser_id::TIME, vec![0, 0, 0, 1])),
+                ],
+                any::<bool>(),
+            )
+                .prop_map(|(name, (id, properties), ask)| CommandNodeKind::Argument {
+                    name,
+                    parser: ArgumentParser { id, properties },
+                    suggestions: ask.then(|| Identifier::minecraft("ask_server").unwrap()),
+                }),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn command_nodes_round_trip(
+            kind in arb_kind(),
+            executable in any::<bool>(),
+            restricted in any::<bool>(),
+            children in proptest::collection::vec(0..5000i32, 0..6),
+            redirect in proptest::option::of(0..5000i32),
+        ) {
+            let node = CommandNode { kind, executable, restricted, children, redirect };
+            prop_assert_eq!(decode_exact::<CommandNode>(&enc(&node)).unwrap(), node);
+        }
+    }
+}

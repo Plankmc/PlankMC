@@ -158,6 +158,12 @@ impl LaunchConfig {
             brand: "Plank".to_owned(),
             storage: StorageTuning::default(),
             allow_flight: props.allow_flight,
+            white_list: props.white_list,
+            enforce_whitelist: props.enforce_whitelist,
+            op_permission_level: props.op_permission_level,
+            function_permission_level: props.function_permission_level,
+            broadcast_console_to_ops: props.broadcast_console_to_ops,
+            broadcast_rcon_to_ops: props.broadcast_rcon_to_ops,
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };

@@ -1,8 +1,9 @@
 //! `play` state: the packets needed to join a world, stay connected, move around, see other
 //! players and chat.
 //!
-//! Entity packets live in [`entity`], chat packets in [`chat`] and the locator bar in
-//! [`waypoint`]; all of them are re-exported here.
+//! Entity packets live in [`entity`], chat packets in [`chat`], commands in [`command`],
+//! titles and the play-state transfer in [`title`] and the locator bar in [`waypoint`]; all of
+//! them are re-exported here.
 
 use plank_types::{BlockPos, GameProfile, Identifier, TextComponent};
 use uuid::Uuid;
@@ -18,18 +19,28 @@ use crate::types::{
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 pub mod chat;
+pub mod command;
 pub mod entity;
+pub mod title;
 pub mod waypoint;
 
 pub use chat::{
     Chat, ChatAck, ChatSessionUpdate, ChatTypeBound, FilterMask, LastSeenUpdate, MessageSignature,
     PackedSignature, PlayerChat, ProfilePublicKeyData, RemoteChatSessionData, SignedMessageBody,
 };
+pub use command::{
+    ArgumentParser, ArgumentSignature, ArgumentSignatures, ChatCommand, ChatCommandSigned,
+    CommandNode, CommandNodeKind, CommandSuggestion, CommandSuggestions, Commands, EntityEvent,
+    SuggestionEntry,
+};
 pub use entity::{
     AddEntity, Animate, AttributeModifier, AttributeSnapshot, BundleDelimiter, DeltaStep,
     EntityDataItem, EntityDataValue, EntityPositionSync, MoveEntityPos, MoveEntityPosRot,
     MoveEntityRot, PositionPath, PositionStep, RemoveEntities, RotateHead, SetEntityData,
     SwingAnimation, UpdateAttributes, VecDelta, pack_degrees, unpack_degrees,
+};
+pub use title::{
+    ClearTitles, SetActionBarText, SetSubtitleText, SetTitleText, SetTitlesAnimation, Transfer,
 };
 pub use waypoint::{
     TrackedWaypoint, Waypoint, WaypointData, WaypointIcon, WaypointId, WaypointOperation,
@@ -810,10 +821,13 @@ serverbound_enum! {
         AcceptTeleportation(AcceptTeleportation),
         Chat(Chat),
         ChatAck(ChatAck),
+        ChatCommand(ChatCommand),
+        ChatCommandSigned(ChatCommandSigned),
         ChatSessionUpdate(ChatSessionUpdate),
         ChunkBatchReceived(ChunkBatchReceived),
         ClientTickEnd(ClientTickEnd),
         ClientInformation(ClientInformationPacket),
+        CommandSuggestion(CommandSuggestion),
         CustomPayload(ServerboundCustomPayload),
         KeepAlive(KeepAliveResponse),
         MovePlayerPos(MovePlayerPos),

@@ -15,6 +15,7 @@ mod chat;
 mod chunk_packet;
 mod chunk_view;
 mod chunks;
+pub mod commands;
 mod level;
 mod player;
 mod player_data;
@@ -73,6 +74,21 @@ pub enum Inbound {
     },
     /// A storage request completed.
     Io(IoCompletion),
+    /// A line typed on the server console (without the leading `/`), run as the console
+    /// source (M6 D10).
+    Console {
+        /// The command.
+        line: String,
+    },
+    /// A command received over RCON (M6 D10); its output text goes back through `reply`.
+    Rcon {
+        /// The RCON request.
+        id: commands::RconId,
+        /// The command.
+        command: String,
+        /// Receives the command's output (once).
+        reply: flume::Sender<String>,
+    },
     /// Stop the server: kick everyone, save, and return from [`GameLoop::run`].
     Shutdown,
 }
@@ -238,6 +254,15 @@ impl ServerState {
             Inbound::Packet { connection, packet } => self.handle_packet(connection, packet),
             Inbound::Leave { connection } => self.remove(connection, "Disconnected"),
             Inbound::Io(completion) => self.complete(completion, now),
+            Inbound::Console { line } => {
+                // M6 W0: no dispatcher yet, so every command is unknown.
+                info!("{}", commands::unknown_command_text(&line, 0));
+            }
+            Inbound::Rcon { id, command, reply } => {
+                let text = commands::unknown_command_text(&command, 0);
+                debug!("RCON request {id} ran `{command}`: {text}");
+                let _ = reply.send(text);
+            }
             Inbound::Shutdown => {}
         }
     }

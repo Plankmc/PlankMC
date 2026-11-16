@@ -7,7 +7,7 @@
 //! * **Driving ports** (adapters call the application): [`StatusProvider`], [`LoginGate`],
 //!   [`ConfigurationSource`], [`GameGateway`], [`IoCompletionSink`].
 //! * **Driven ports** (the application calls adapters): [`ClientSink`], [`ChunkGenerator`],
-//!   [`WorldStorage`].
+//!   [`WorldStorage`], [`AdminListStore`], [`ProfileResolver`].
 //!
 //! Everything here is synchronous and runtime-agnostic. The composition root (`plank-server`)
 //! wires concrete implementations together.
@@ -18,16 +18,26 @@
 //! carry only what the application owns ([`WorldInfo`], [`LevelSave`], [`PlayerData`],
 //! [`PlayerSave`]); the raw documents stay with the adapter, which preserves everything else.
 //! [`NullStorage`] stores nothing; the `testing` feature adds in-memory doubles
-//! (`testing::MemoryStorage`).
+//! (`testing::MemoryStorage`, `testing::MemoryAdminLists`).
+//!
+//! The admin lists (operators, whitelist, bans) follow the same pattern: [`AdminListStore`]
+//! loads them once at startup and saves changed lists off-thread, reporting failures as
+//! [`IoCompletion::AdminListSaveFailed`].
 
 #![forbid(unsafe_code)]
 
+mod admin;
 mod player_data;
 mod storage;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod world_data;
 
+pub use admin::{
+    AdminListEntries, AdminListKind, AdminListStore, AdminLists, BanInfo, IpBanEntry, NameAndId,
+    NullAdminListStore, OfflineProfileResolver, OpEntry, PlayerBanEntry, ProfileResolver,
+    WhitelistEntry,
+};
 pub use player_data::{
     PlayerData, PlayerFields, PlayerLoadResult, PlayerSave, StoredAbilities, StoredPlayer,
 };
@@ -40,7 +50,7 @@ pub use world_data::{
     ClockSnapshot, FlatLayerSpec, FlatSettings, LevelSave, SpawnPoint, StoredGenerator, WorldInfo,
 };
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -74,14 +84,27 @@ pub enum LoginDecision {
     Reject(TextComponent),
 }
 
+/// A player asking to log in, as the network adapter sees it after authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginAttempt {
+    /// The name the client sent in its hello.
+    pub name: String,
+    /// The authenticated profile (online mode, or forwarded by a proxy); `None` for an
+    /// offline login, where the application assigns the offline profile.
+    pub profile: Option<GameProfile>,
+    /// The player's address: the socket's peer address, or the address a proxy forwarded.
+    /// IP bans are checked against it.
+    pub address: IpAddr,
+}
+
 /// Decides who may log in (offline profiles, bans, whitelist, server full, ...).
 pub trait LoginGate: Send + Sync {
     /// Whether players must authenticate with Mojang (online mode).
     fn online_mode(&self) -> bool;
 
-    /// Decides the login of `name` once the network adapter has (or, offline, has not)
-    /// authenticated it. `authenticated` carries the Mojang profile in online mode.
-    fn login(&self, name: &str, authenticated: Option<GameProfile>) -> LoginDecision;
+    /// Decides a login once the network adapter has (or, offline, has not) authenticated the
+    /// player.
+    fn login(&self, attempt: &LoginAttempt) -> LoginDecision;
 }
 
 /// Pre-encoded packets (`VarInt id` + body) sent during the configuration phase.

@@ -11,6 +11,7 @@ mod arch;
 mod codegen;
 mod extract;
 mod fixtures;
+mod lang;
 mod reference;
 mod util;
 
@@ -67,6 +68,27 @@ pub const BIOME_NETWORK_FIELDS: &[&str] = &[
     "effects",
 ];
 
+/// Key prefixes of the English translations Plank keeps (`data/<version>/lang_en_us.json`,
+/// see [`lang`]): what command feedback, argument and parse errors, permission errors, chat
+/// formats, disconnect and join/quit messages, game mode and difficulty names need when they
+/// are rendered for the console or RCON. `translation.test.` pins the formatter against the
+/// vanilla test strings.
+pub const LANG_PREFIXES: &[&str] = &[
+    "argument.",
+    "arguments.",
+    "chat.",
+    "command.",
+    "commands.",
+    "disconnect.",
+    "gameMode.",
+    "multiplayer.",
+    "options.difficulty.",
+    "parsing.",
+    "permissions.",
+    "snbt.",
+    "translation.test.",
+];
+
 #[derive(Parser)]
 #[command(name = "cargo xtask", about = "Plank developer automation")]
 struct Cli {
@@ -84,6 +106,13 @@ enum Command {
         /// Re-run the data generator even if cached output exists.
         #[arg(long)]
         force: bool,
+    },
+    /// Refresh `data/<version>/lang_en_us.json` (the English translation subset) from a local
+    /// `en_us.json` (default: the decompiled reference under `reference/vanilla-src`).
+    ExtractLang {
+        /// The full `en_us.json` to read.
+        #[arg(long)]
+        from: Option<std::path::PathBuf>,
     },
     /// Generate Rust tables from `data/<version>/` into the crates' `src/generated/` folders.
     Codegen {
@@ -120,6 +149,7 @@ enum Command {
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::ExtractData { version, force } => extract::run(&version, force),
+        Command::ExtractLang { from } => lang::run(from),
         Command::Codegen { check } => codegen::run(check),
         Command::PaperRef { rev } => reference::paper(&rev),
         Command::Decompile { version } => reference::decompile(&version),

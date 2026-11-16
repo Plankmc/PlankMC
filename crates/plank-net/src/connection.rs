@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use plank_data::version;
-use plank_ports::{ConnectionId, JoinRequest, LoginDecision, Outbound};
+use plank_ports::{ConnectionId, JoinRequest, LoginAttempt, LoginDecision, Outbound};
 use plank_protocol::frame::{FrameDecoder, FrameEncoder, FrameError};
 use plank_protocol::packets::configuration::{self as cfg, ClientInformation};
 use plank_protocol::packets::handshake::{Intent, Intention};
@@ -229,7 +229,12 @@ async fn login_phase(conn: &mut Conn, shared: &Shared, peer: SocketAddr) -> Resu
         return login_disconnect(conn, reason).await;
     }
 
-    let profile = match shared.ports.login.login(&name, None) {
+    let attempt = LoginAttempt {
+        name: name.clone(),
+        profile: None,
+        address: peer.ip(),
+    };
+    let profile = match shared.ports.login.login(&attempt) {
         LoginDecision::Accept(profile) => profile,
         LoginDecision::Reject(reason) => {
             info!(

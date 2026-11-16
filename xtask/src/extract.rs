@@ -7,6 +7,7 @@
 //!    `eclipse-temurin:25-jre` container.
 //! 3. Transform the output into compact, reviewable JSON files under `data/<version>/`, verifying
 //!    every assumption the code generator relies on (contiguous ids, state ordering, ...).
+//! 4. Copy the English translation subset out of the jar (`lang_en_us.json`, see `lang`).
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,6 +47,11 @@ pub fn run(version: &str, force: bool) -> Result<()> {
     let version_json = read_jar_entry(&dir.join("server.jar"), "version.json")?;
     let version_value: Value = serde_json::from_slice(&version_json)?;
     write_json(&out.join("version.json"), &version_value)?;
+
+    // The English translation subset used to render command feedback (see `lang`).
+    let inner = extract_inner_jar(&dir, version)?;
+    let en_us: Value = serde_json::from_slice(&read_jar_entry(&inner, crate::lang::JAR_ENTRY)?)?;
+    crate::lang::write_subset(&out, &en_us)?;
 
     let reports = generated.join("reports");
     let packets = read_json(&reports.join("packets.json"))?;

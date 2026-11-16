@@ -27,6 +27,7 @@ plank-worldgen = { path = "crates/plank-worldgen" }
 plank-anvil = { path = "crates/plank-anvil" }
 plank-server = { path = "crates/plank-server" }
 plank-testkit = { path = "crates/plank-testkit" }
+plank-brigadier = { path = "crates/plank-brigadier" }
 
 # --- runtime -----------------------------------------------------------------
 tokio = { version = "1.54", default-features = false }

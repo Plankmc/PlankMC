@@ -2,7 +2,7 @@
 //!
 //! Output (all files start with an `@generated` header and are skipped by rustfmt):
 //! * `crates/plank-data/src/generated/*.rs`: version constants, blocks, static and synchronized
-//!   registries, network tags and dimension types.
+//!   registries, network tags, dimension types and the English translation subset.
 //! * `crates/plank-protocol/src/generated/packet_ids.rs`: packet ids per state and direction.
 //!
 //! Tables are plain static arrays (table-driven) rather than one enum variant per entry, which
@@ -86,6 +86,10 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
             data_out.join("registry_data.rs"),
             gen_registry_data(&read(data, "registry_data.json")?, &dynamic)?,
         ),
+        (
+            data_out.join("lang.rs"),
+            gen_lang(&read(data, crate::lang::DATA_FILE)?)?,
+        ),
     ])
 }
 
@@ -114,6 +118,41 @@ fn gen_registry_data(data: &Value, dynamic: &Value) -> Result<String> {
         out.push_str("    ]),\n");
     }
     out.push_str("];\n");
+    Ok(out)
+}
+
+/// The English translation subset as a key-sorted table (binary search by key).
+fn gen_lang(lang: &Value) -> Result<String> {
+    let entries = lang
+        .as_object()
+        .with_context(|| format!("{} must be an object", crate::lang::DATA_FILE))?;
+    let mut pairs = Vec::with_capacity(entries.len());
+    for (key, value) in entries {
+        if !crate::lang::wanted(key) {
+            bail!("{key}: not covered by LANG_PREFIXES (run `cargo xtask extract-lang`)");
+        }
+        let text = value
+            .as_str()
+            .with_context(|| format!("translation {key} is not a string"))?;
+        pairs.push((key.as_str(), text));
+    }
+    pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let mut out = header(crate::lang::DATA_FILE);
+    out.push_str(
+        "/// `(key, English text)` for every kept translation key, sorted by key (byte order).
+",
+    );
+    out.push_str(
+        "pub static EN_US: &[(&str, &str)] = &[
+",
+    );
+    for (key, text) in pairs {
+        let _ = writeln!(out, "    ({}, {}),", lit(key), lit(text));
+    }
+    out.push_str(
+        "];
+",
+    );
     Ok(out)
 }
 

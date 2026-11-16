@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 use bytes::Bytes;
 use plank_data::version;
 use plank_ports::{
-    ConfigurationPlan, ConfigurationSource, ConnectionId, GameGateway, JoinRequest, LoginDecision,
-    LoginGate, Outbound, ServerStatus, StatusProvider,
+    ConfigurationPlan, ConfigurationSource, ConnectionId, GameGateway, JoinRequest, LoginAttempt,
+    LoginDecision, LoginGate, Outbound, ServerStatus, StatusProvider,
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
@@ -78,7 +78,8 @@ impl LoginGate for Frontend {
         self.settings.online_mode
     }
 
-    fn login(&self, name: &str, authenticated: Option<GameProfile>) -> LoginDecision {
+    fn login(&self, attempt: &LoginAttempt) -> LoginDecision {
+        let name = attempt.name.as_str();
         if self.stopping() {
             return LoginDecision::Reject(server_shutdown());
         }
@@ -96,7 +97,12 @@ impl LoginGate for Frontend {
                 vec![],
             ));
         }
-        LoginDecision::Accept(authenticated.unwrap_or_else(|| GameProfile::offline(name)))
+        LoginDecision::Accept(
+            attempt
+                .profile
+                .clone()
+                .unwrap_or_else(|| GameProfile::offline(name)),
+        )
     }
 }
 
@@ -174,18 +180,38 @@ mod tests {
         }
     }
 
+    fn attempt(name: &str) -> LoginAttempt {
+        LoginAttempt {
+            name: name.to_owned(),
+            profile: None,
+            address: std::net::Ipv4Addr::LOCALHOST.into(),
+        }
+    }
+
     #[test]
     fn logins_are_rejected_while_stopping() {
         let (frontend, shared, _rx) = frontend();
-        assert!(matches!(
-            frontend.login("Steve", None),
-            LoginDecision::Accept(_)
-        ));
+        assert_eq!(
+            frontend.login(&attempt("Steve")),
+            LoginDecision::Accept(GameProfile::offline("Steve"))
+        );
         shared.stopping.store(true, Ordering::SeqCst);
         assert_eq!(
-            frontend.login("Steve", None),
+            frontend.login(&attempt("Steve")),
             LoginDecision::Reject(server_shutdown())
         );
+    }
+
+    #[test]
+    fn authenticated_profiles_are_kept() {
+        let (frontend, _shared, _rx) = frontend();
+        let mut profile = GameProfile::offline("Steve");
+        profile.id = uuid::Uuid::from_u128(7);
+        let login = LoginAttempt {
+            profile: Some(profile.clone()),
+            ..attempt("Steve")
+        };
+        assert_eq!(frontend.login(&login), LoginDecision::Accept(profile));
     }
 
     #[test]

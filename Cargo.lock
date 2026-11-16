@@ -669,11 +669,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "plank-brigadier"
+version = "0.0.1"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "plank-config"
 version = "0.0.1"
 dependencies = [
  "plank-types",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]

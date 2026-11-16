@@ -15,10 +15,10 @@ use std::fmt::Debug;
 use std::path::PathBuf;
 
 use plank_protocol::packets::play::{
-    AddEntity, BundleDelimiter, ChatTypeBound, EntityDataValue, EntityPositionSync, FilterMask,
-    MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PlayerChat, PlayerInfoRemove, PlayerInfoUpdate,
-    PositionPath, RemoveEntities, RotateHead, SetEntityData, SystemChat, UpdateAttributes,
-    VecDelta, Waypoint, WaypointData, WaypointId, WaypointOperation,
+    AddEntity, BundleDelimiter, ChatTypeBound, Commands, EntityDataValue, EntityEvent,
+    EntityPositionSync, FilterMask, MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PlayerChat,
+    PlayerInfoRemove, PlayerInfoUpdate, PositionPath, RemoveEntities, RotateHead, SetEntityData,
+    SystemChat, UpdateAttributes, VecDelta, Waypoint, WaypointData, WaypointId, WaypointOperation,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, Encode, decode_exact};
@@ -368,6 +368,10 @@ fn every_complete_capture_body_round_trips() {
             "player_chat" => drop(round_trip::<PlayerChat>(&bytes, &what)),
             "system_chat" => drop(round_trip::<SystemChat>(&bytes, &what)),
             "waypoint" => drop(round_trip::<Waypoint>(&bytes, &what)),
+            // M6: the capture's `commands` body is truncated in the listing (skipped above),
+            // its `entity_event` is complete.
+            "commands" => drop(round_trip::<Commands>(&bytes, &what)),
+            "entity_event" => drop(round_trip::<EntityEvent>(&bytes, &what)),
             _ => continue,
         }
         checked += 1;

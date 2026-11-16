@@ -8,6 +8,11 @@
 //!
 //! Plank-only keys use the `plank-` prefix and are read but never written, so a
 //! `server.properties` Plank creates or completes stays exactly what vanilla would write.
+//!
+//! One exception to vanilla defaults (M6 design D15): `white-list` defaults to `true` only in a
+//! file Plank creates. When an existing file lacks the key it is completed with
+//! `white-list=false`, the behaviour that server had before Plank read the key, and a notice is
+//! logged.
 
 #![forbid(unsafe_code)]
 
@@ -17,6 +22,7 @@ use std::fs;
 use std::path::Path;
 
 use plank_types::{Difficulty, GameMode};
+use tracing::info;
 
 pub use properties::Properties;
 
@@ -88,6 +94,26 @@ pub struct ServerProperties {
     /// `sync-chunk-writes`. Read for completeness and ignored, as in Paper (R5): region
     /// writes are synced when the file is closed, not on every write.
     pub sync_chunk_writes: bool,
+    /// `white-list`: only listed players (and ops) may join. See [`WHITE_LIST_KEY`] for the
+    /// default.
+    pub white_list: bool,
+    /// `enforce-whitelist`: players no longer listed are kicked when the whitelist changes.
+    pub enforce_whitelist: bool,
+    /// `op-permission-level` (0-4, out-of-range values clamped): the level `/op` gives.
+    pub op_permission_level: u8,
+    /// `function-permission-level` (0-4, clamped): the level of data pack functions. Read for
+    /// completeness.
+    pub function_permission_level: u8,
+    /// `broadcast-console-to-ops`: console command feedback is shown to online ops.
+    pub broadcast_console_to_ops: bool,
+    /// `broadcast-rcon-to-ops`: RCON command feedback is shown to online ops.
+    pub broadcast_rcon_to_ops: bool,
+    /// `enable-rcon`.
+    pub enable_rcon: bool,
+    /// `rcon.port`.
+    pub rcon_port: u16,
+    /// `rcon.password` (empty disables RCON, with a warning, as in vanilla).
+    pub rcon_password: String,
     /// `plank-pregen-radius`: the pregeneration radius in chunks for a newly created world
     /// (R80, R81); `None` when the key is absent, leaving the launcher's default. Never
     /// written to the file.
@@ -101,11 +127,20 @@ pub const PREGEN_RADIUS_KEY: &str = "plank-pregen-radius";
 /// from the origin (vanilla clamps positions to ±3.0E7 blocks), so a larger radius is a typo.
 pub const MAX_PREGEN_RADIUS: u32 = 1_875_000;
 
+/// The whitelist key. Its default is vanilla's (`true`) in a new file but `false` when an
+/// existing file lacks it (D15, see the crate docs).
+pub const WHITE_LIST_KEY: &str = "white-list";
+
 /// Vanilla defaults (`DedicatedServerProperties`), as written to a new `server.properties`.
 const DEFAULTS: &[(&str, &str)] = &[
     ("allow-flight", "false"),
+    ("broadcast-console-to-ops", "true"),
+    ("broadcast-rcon-to-ops", "true"),
     ("difficulty", "easy"),
+    ("enable-rcon", "false"),
     ("enforce-secure-profile", "true"),
+    ("enforce-whitelist", "false"),
+    ("function-permission-level", "2"),
     ("gamemode", "survival"),
     ("hardcore", "false"),
     ("level-name", "world"),
@@ -115,12 +150,16 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("motd", "A Minecraft Server"),
     ("network-compression-threshold", "256"),
     ("online-mode", "true"),
+    ("op-permission-level", "4"),
+    ("rcon.password", ""),
+    ("rcon.port", "25575"),
     ("region-file-compression", "deflate"),
     ("server-ip", ""),
     ("server-port", "25565"),
     ("simulation-distance", "10"),
     ("sync-chunk-writes", "true"),
     ("view-distance", "10"),
+    ("white-list", "true"),
 ];
 
 impl ServerProperties {
@@ -131,12 +170,22 @@ impl ServerProperties {
             path: path.display().to_string(),
             source,
         };
-        let mut props = match fs::read_to_string(path) {
-            Ok(text) => Properties::parse(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Properties::default(),
+        let (mut props, existed) = match fs::read_to_string(path) {
+            Ok(text) => (Properties::parse(&text), true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Properties::default(), false),
             Err(e) => return Err(io_err(e)),
         };
         let mut changed = false;
+        if existed && props.get(WHITE_LIST_KEY).is_none() {
+            // D15: keep the behaviour an existing server had (no whitelist).
+            props.set(WHITE_LIST_KEY, "false");
+            changed = true;
+            info!(
+                "{} has no {WHITE_LIST_KEY} key; added {WHITE_LIST_KEY}=false to keep the \
+                 server open (new files default to true, like vanilla)",
+                path.display()
+            );
+        }
         for (key, raw_default) in DEFAULTS {
             if props.get(key).is_none() {
                 // Defaults are written escaped; store them unescaped.
@@ -201,6 +250,12 @@ impl ServerProperties {
                     .ok_or_else(|| invalid(PREGEN_RADIUS_KEY, value))?,
             ),
         };
+        // `PermissionLevel.byId` clamps out-of-range levels.
+        let permission_level = |key: &str| -> Result<u8, ConfigError> {
+            let value = get(key);
+            let level: i32 = value.trim().parse().map_err(|_| invalid(key, &value))?;
+            Ok(u8::try_from(level.clamp(0, 4)).unwrap_or(4))
+        };
         let game_mode_raw = get("gamemode");
         let difficulty_raw = get("difficulty");
         Ok(Self {
@@ -224,6 +279,15 @@ impl ServerProperties {
             region_file_compression: get("region-file-compression"),
             allow_flight: parse_bool("allow-flight")?,
             sync_chunk_writes: java_bool("sync-chunk-writes"),
+            white_list: parse_bool(WHITE_LIST_KEY)?,
+            enforce_whitelist: parse_bool("enforce-whitelist")?,
+            op_permission_level: permission_level("op-permission-level")?,
+            function_permission_level: permission_level("function-permission-level")?,
+            broadcast_console_to_ops: parse_bool("broadcast-console-to-ops")?,
+            broadcast_rcon_to_ops: parse_bool("broadcast-rcon-to-ops")?,
+            enable_rcon: parse_bool("enable-rcon")?,
+            rcon_port: parse_num!("rcon.port"),
+            rcon_password: get("rcon.password"),
             pregen_radius,
         })
     }
@@ -456,6 +520,62 @@ region-file-compression=lz4
             .unwrap()
             .sync_chunk_writes
         );
+    }
+
+    #[test]
+    fn admin_and_rcon_keys_have_vanilla_defaults() {
+        let props = ServerProperties::from_properties(&Properties::default()).unwrap();
+        assert!(props.white_list);
+        assert!(!props.enforce_whitelist);
+        assert_eq!(props.op_permission_level, 4);
+        assert_eq!(props.function_permission_level, 2);
+        assert!(props.broadcast_console_to_ops);
+        assert!(props.broadcast_rcon_to_ops);
+        assert!(!props.enable_rcon);
+        assert_eq!(props.rcon_port, 25575);
+        assert_eq!(props.rcon_password, "");
+
+        let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
+        let props = parse(
+            "op-permission-level=9\nfunction-permission-level=-1\nenable-rcon=true\n\
+             rcon.port=25576\nrcon.password=secret\nwhite-list=false\n",
+        )
+        .unwrap();
+        assert_eq!(
+            props.op_permission_level, 4,
+            "clamped like PermissionLevel.byId"
+        );
+        assert_eq!(props.function_permission_level, 0);
+        assert!(props.enable_rcon);
+        assert_eq!(props.rcon_port, 25576);
+        assert_eq!(props.rcon_password, "secret");
+        assert!(!props.white_list);
+        assert!(parse("op-permission-level=owner\n").is_err());
+        assert!(parse("white-list=yes\n").is_err());
+    }
+
+    #[test]
+    fn white_list_is_true_only_in_new_files() {
+        let dir = TempDir::new("whitelist");
+        let path = dir.0.join("server.properties");
+        assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.lines().any(|l| l == "white-list=true"), "{text}");
+        assert!(text.lines().any(|l| l == "rcon.port=25575"), "{text}");
+        assert!(text.lines().any(|l| l == "op-permission-level=4"), "{text}");
+
+        // An existing file without the key is completed with `false`.
+        fs::write(&path, "motd=Old server\n").unwrap();
+        assert!(!ServerProperties::load_or_create(&path).unwrap().white_list);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.lines().any(|l| l == "white-list=false"), "{text}");
+        assert!(text.contains("motd=Old server"), "{text}");
+        // ... and stays as written afterwards.
+        assert!(!ServerProperties::load_or_create(&path).unwrap().white_list);
+
+        // An existing value is never touched.
+        fs::write(&path, "white-list=true\n").unwrap();
+        assert!(ServerProperties::load_or_create(&path).unwrap().white_list);
     }
 
     #[test]

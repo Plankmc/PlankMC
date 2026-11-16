@@ -562,8 +562,11 @@ impl Player {
                 self.apply_view(view);
             }
             S::CustomPayload(_) => {}
-            // Decoded since M4 W0; handled by later waves.
+            // Decoded since M4 W0 (commands since M6 W0); handled by later waves.
             ignored @ (S::Chat(_)
+            | S::ChatCommand(_)
+            | S::ChatCommandSigned(_)
+            | S::CommandSuggestion(_)
             | S::ChatAck(_)
             | S::ChatSessionUpdate(_)
             | S::PlayerCommand(_)

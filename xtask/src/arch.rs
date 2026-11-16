@@ -22,9 +22,11 @@ enum Layer {
 
 fn layer_of(name: &str) -> Option<Layer> {
     Some(match name {
-        "plank-types" | "plank-nbt" | "plank-data" | "plank-macros" => Layer::Foundation,
+        "plank-types" | "plank-nbt" | "plank-data" | "plank-macros" | "plank-brigadier" => {
+            Layer::Foundation
+        }
         "plank-protocol" => Layer::Contract,
-        "plank-world" | "plank-game" | "plank-brigadier" => Layer::Domain,
+        "plank-world" | "plank-game" => Layer::Domain,
         "plank-ports" => Layer::Ports,
         "plank-app" => Layer::App,
         "plank-net" | "plank-config" | "plank-worldgen" | "plank-anvil" | "plank-auth" => {

@@ -6,6 +6,8 @@
 //! complete with [`MemoryStorage::complete_next`] or [`MemoryStorage::complete_all`], so it
 //! can exercise every interleaving of the game loop and storage deterministically.
 //! [`CollectingSink`] records completions for tests that drive storage directly.
+//! [`MemoryAdminLists`] is the admin list store in memory: saves apply at once (or fail on
+//! demand, completing with [`IoCompletion::AdminListSaveFailed`]) and are recorded.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,9 +17,10 @@ use uuid::Uuid;
 
 use crate::storage::now_ms;
 use crate::{
-    ChunkKey, ChunkLoadResult, ChunkSave, IoCompletion, IoCompletionSink, LevelSave, PlayerData,
-    PlayerLoadRequest, PlayerLoadResult, PlayerSave, SaveIntent, ShutdownReport, StorageBacklog,
-    StorageError, StorageErrorKind, StoredPlayer, WorldStorage,
+    AdminListEntries, AdminListStore, AdminLists, ChunkKey, ChunkLoadResult, ChunkSave,
+    IoCompletion, IoCompletionSink, LevelSave, PlayerData, PlayerLoadRequest, PlayerLoadResult,
+    PlayerSave, SaveIntent, ShutdownReport, StorageBacklog, StorageError, StorageErrorKind,
+    StoredPlayer, WorldStorage,
 };
 
 /// A sink that keeps every completion until [`CollectingSink::drain`].
@@ -511,6 +514,101 @@ impl WorldStorage for MemoryStorage {
     }
 }
 
+/// Admin lists in memory.
+///
+/// `load_all` returns the current lists; `save` replaces one list at once and records the
+/// call, or, while [`fail_saves`](Self::fail_saves) is set, keeps the list unchanged and
+/// completes synchronously with [`IoCompletion::AdminListSaveFailed`].
+pub struct MemoryAdminLists {
+    sink: Arc<dyn IoCompletionSink>,
+    state: Mutex<AdminState>,
+}
+
+#[derive(Default)]
+struct AdminState {
+    lists: AdminLists,
+    saves: Vec<AdminListEntries>,
+    fail: bool,
+    shut_down: bool,
+}
+
+impl MemoryAdminLists {
+    /// A store holding `lists` that reports failures to `sink`.
+    pub fn new(lists: AdminLists, sink: Arc<dyn IoCompletionSink>) -> Self {
+        Self {
+            sink,
+            state: Mutex::new(AdminState {
+                lists,
+                ..AdminState::default()
+            }),
+        }
+    }
+
+    /// The lists as last saved.
+    pub fn lists(&self) -> AdminLists {
+        lock(&self.state).lists.clone()
+    }
+
+    /// Every save received so far, in order (including failed ones).
+    pub fn saves(&self) -> Vec<AdminListEntries> {
+        lock(&self.state).saves.clone()
+    }
+
+    /// Makes later saves fail (`true`) or succeed again (`false`).
+    pub fn fail_saves(&self, fail: bool) {
+        lock(&self.state).fail = fail;
+    }
+
+    /// Whether [`AdminListStore::shutdown`] was called.
+    pub fn is_shut_down(&self) -> bool {
+        lock(&self.state).shut_down
+    }
+}
+
+impl std::fmt::Debug for MemoryAdminLists {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryAdminLists").finish_non_exhaustive()
+    }
+}
+
+impl AdminListStore for MemoryAdminLists {
+    fn load_all(&self) -> Result<AdminLists, StorageError> {
+        Ok(lock(&self.state).lists.clone())
+    }
+
+    fn save(&self, entries: AdminListEntries) {
+        let failed = {
+            let mut state = lock(&self.state);
+            if state.shut_down {
+                return;
+            }
+            state.saves.push(entries.clone());
+            if state.fail {
+                Some(entries.kind())
+            } else {
+                let lists = &mut state.lists;
+                match entries {
+                    AdminListEntries::Ops(e) => lists.ops = e,
+                    AdminListEntries::Whitelist(e) => lists.whitelist = e,
+                    AdminListEntries::BannedPlayers(e) => lists.banned_players = e,
+                    AdminListEntries::BannedIps(e) => lists.banned_ips = e,
+                }
+                None
+            }
+        };
+        if let Some(kind) = failed {
+            self.sink.complete(IoCompletion::AdminListSaveFailed {
+                kind,
+                error: injected(StorageErrorKind::Io),
+            });
+        }
+    }
+
+    fn shutdown(&self) {
+        lock(&self.state).shut_down = true;
+    }
+}
+
 /// A clean (not unsaved) copy of a chunk, as every load returns.
 fn clean(chunk: &Chunk) -> Chunk {
     let mut copy = chunk.clone();
@@ -634,6 +732,39 @@ mod tests {
             selected_slot: 3,
             health_reset: false,
         }
+    }
+
+    #[test]
+    fn memory_admin_lists_apply_record_and_fail_saves() {
+        use crate::{AdminListKind, NameAndId, OpEntry};
+        let sink = CollectingSink::new();
+        let store = MemoryAdminLists::new(AdminLists::default(), sink.clone());
+        let op = OpEntry {
+            user: NameAndId::of(&plank_types::GameProfile::offline("Steve")),
+            level: 4,
+            bypasses_player_limit: false,
+        };
+        store.save(AdminListEntries::Ops(vec![op.clone()]));
+        assert_eq!(store.load_all().unwrap().ops, vec![op.clone()]);
+        assert!(sink.is_empty());
+
+        store.fail_saves(true);
+        store.save(AdminListEntries::Ops(vec![]));
+        assert_eq!(store.lists().ops, vec![op]);
+        assert!(matches!(
+            sink.drain().as_slice(),
+            [IoCompletion::AdminListSaveFailed {
+                kind: AdminListKind::Ops,
+                ..
+            }]
+        ));
+        assert_eq!(store.saves().len(), 2);
+        assert_eq!(store.saves()[1].kind(), AdminListKind::Ops);
+
+        store.shutdown();
+        store.save(AdminListEntries::Whitelist(vec![]));
+        assert_eq!(store.saves().len(), 2);
+        assert!(store.is_shut_down());
     }
 
     #[test]

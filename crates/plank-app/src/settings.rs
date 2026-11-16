@@ -52,6 +52,20 @@ pub struct ServerSettings {
     /// Paper's `entity-broadcast-range-percentage` (default 100), applied to the tracking
     /// range. Not read from any file yet (M4 design D2).
     pub entity_broadcast_range_percentage: u32,
+    /// `white-list` (vanilla default true; `plank-config` writes false into existing files
+    /// that lack the key, M6 D15): only whitelisted players and ops may join.
+    pub white_list: bool,
+    /// `enforce-whitelist` (default false): unlisted players are kicked when the whitelist
+    /// changes.
+    pub enforce_whitelist: bool,
+    /// `op-permission-level` (0-4, default 4): the level `/op` gives a new operator.
+    pub op_permission_level: u8,
+    /// `function-permission-level` (0-4, default 2): the level of data pack functions.
+    pub function_permission_level: u8,
+    /// `broadcast-console-to-ops` (default true): console command feedback reaches ops.
+    pub broadcast_console_to_ops: bool,
+    /// `broadcast-rcon-to-ops` (default true): RCON command feedback reaches ops.
+    pub broadcast_rcon_to_ops: bool,
 }
 
 impl Default for ServerSettings {
@@ -76,6 +90,12 @@ impl Default for ServerSettings {
             moved_wrongly_threshold: 0.0625,
             entity_tracking_range_players: 128,
             entity_broadcast_range_percentage: 100,
+            white_list: true,
+            enforce_whitelist: false,
+            op_permission_level: 4,
+            function_permission_level: 2,
+            broadcast_console_to_ops: true,
+            broadcast_rcon_to_ops: true,
         }
     }
 }
