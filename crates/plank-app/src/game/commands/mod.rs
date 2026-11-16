@@ -61,6 +61,7 @@ pub mod source;
 pub mod suggest;
 pub mod throttle;
 pub mod tree;
+pub(crate) mod world_impl;
 
 use std::sync::Arc;
 
