@@ -19,7 +19,12 @@
 //!
 //! The server handles one connection at a time: fault delays deliberately stall it, which keeps
 //! the fake's ordering deterministic for a single login flow.
+//!
+//! Profiles use [`FakeServices::profile_uuid`], a deterministic online UUID distinct from the
+//! offline fallback. [`FakeServices::expect_server_hash`] switches `hasJoined` to strict after the
+//! client's encrypted-login observer registers the hash.
 
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,7 +57,9 @@ const FAULT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// The fixed `textures` payload signed by the fake services key.
 ///
 /// It is a synthetic profile property, not a Mojang document: `value` is the base64 of these
-/// JSON bytes and `signature` is the base64 `SHA1withRSA` signature over them.
+/// JSON bytes and `signature` is the base64 `SHA1withRSA` signature over them. The `profileId`,
+/// `profileName` and skin URL are fixed placeholders, not the profile returned by `hasJoined`;
+/// only the signature is meaningful.
 const TEXTURES_JSON: &str = concat!(
     r#"{"timestamp":1700000000000,"profileId":"0123456789abcdef0123456789abcdef","#,
     r#""profileName":"FakePlayer","textures":{"SKIN":{"url":"#,
@@ -158,10 +165,10 @@ impl FakeRequest {
 /// The access token is not kept; only the selected profile and the server id are recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FakeJoin {
-    /// The `selectedProfile` UUID from the request, when it parsed.
-    pub selected_profile: Option<Uuid>,
-    /// The `serverId` from the request, when present.
-    pub server_id: Option<String>,
+    /// The `selectedProfile` UUID from the request.
+    pub selected_profile: Uuid,
+    /// The `serverId` from the request.
+    pub server_id: String,
 }
 
 /// A fake Minecraft services server on a dedicated thread.
@@ -194,6 +201,7 @@ impl FakeServices {
             mode,
             log: Mutex::new(Vec::new()),
             joins: Mutex::new(Vec::new()),
+            expected_hashes: Mutex::new(BTreeSet::new()),
             shutdown: AtomicBool::new(false),
         });
 
@@ -236,6 +244,31 @@ impl FakeServices {
     /// The discovery document URL for an in-process client.
     pub fn discovery_url(&self) -> String {
         self.url("/minecraft/client")
+    }
+
+    /// The deterministic **online** profile UUID the fake returns for `name`.
+    ///
+    /// It is derived from the offline formula with a fixed prefix, so it is stable per name and
+    /// deliberately **not** [`plank_types::offline_uuid`]`(name)`. An e2e can therefore tell a
+    /// profile taken from `hasJoined` apart from an offline fallback.
+    pub fn profile_uuid(name: &str) -> Uuid {
+        plank_types::offline_uuid(&format!("FakeOnline:{name}"))
+    }
+
+    /// Requires `hasJoined` to carry one of the registered server hashes.
+    ///
+    /// Registering any hash moves the fake from permissive to strict: a different or missing
+    /// `serverId` is answered with `204` (the unknown-pair answer), not with a profile. Call
+    /// this from the encrypted-login observer
+    /// ([`crate::client::LoginObservation::server_hash`]) **before** the client sends `key`; the
+    /// server can only call `hasJoined` after receiving that packet, so the registration is
+    /// visible in time.
+    ///
+    /// This validates the hash the server actually sent. It does not build a registry from the
+    /// client `join` endpoint (the D0 client does not post `join`); that endpoint is covered by
+    /// its own test and [`FakeServices::joins`].
+    pub fn expect_server_hash(&self, hash: impl Into<String>) {
+        lock(&self.state.expected_hashes).insert(hash.into());
     }
 
     /// Every request the fake served so far, in order.
@@ -315,7 +348,16 @@ struct State {
     mode: FakeMode,
     log: Mutex<Vec<FakeRequest>>,
     joins: Mutex<Vec<FakeJoin>>,
+    expected_hashes: Mutex<BTreeSet<String>>,
     shutdown: AtomicBool,
+}
+
+impl State {
+    /// A permissive fake accepts any hash; once a hash is registered, only that set is accepted.
+    fn accepts_server_hash(&self, server_id: &str) -> bool {
+        let expected = lock(&self.expected_hashes);
+        expected.is_empty() || expected.contains(server_id)
+    }
 }
 
 /// The fixed services key and the bytes derived from it.
@@ -454,11 +496,20 @@ fn has_joined(request: &HttpRequest, state: &State) -> Reply {
     let Some(username) = query_parameter(&request.query, "username") else {
         return empty(400);
     };
-    if query_parameter(&request.query, "serverId").is_none() {
+    if username.is_empty() {
         return empty(400);
     }
+    let Some(server_id) = query_parameter(&request.query, "serverId") else {
+        return empty(400);
+    };
     match state.mode {
-        FakeMode::Online | FakeMode::KeysUnavailable => profile_reply(&username),
+        FakeMode::Online | FakeMode::KeysUnavailable => {
+            if state.accepts_server_hash(&server_id) {
+                profile_reply(&username)
+            } else {
+                empty(204)
+            }
+        }
         FakeMode::Unverified => empty(204),
         FakeMode::ServerError => empty(500),
         FakeMode::Closed => Reply::Close,
@@ -474,30 +525,30 @@ fn has_joined(request: &HttpRequest, state: &State) -> Reply {
 }
 
 fn join(request: &HttpRequest, state: &State) -> Reply {
-    let document: Option<Value> = serde_json::from_slice(&request.body).ok();
-    let selected_profile = document
-        .as_ref()
-        .and_then(|document| document.get("selectedProfile"))
+    let Ok(document) = serde_json::from_slice::<Value>(&request.body) else {
+        return empty(400);
+    };
+    let Some(selected_profile) = document
+        .get("selectedProfile")
         .and_then(Value::as_str)
-        .and_then(|text| Uuid::parse_str(text).ok());
-    let server_id = document
-        .as_ref()
-        .and_then(|document| document.get("serverId"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+        .and_then(|text| Uuid::parse_str(text).ok())
+    else {
+        return empty(400);
+    };
+    let Some(server_id) = document.get("serverId").and_then(Value::as_str) else {
+        return empty(400);
+    };
     lock(&state.joins).push(FakeJoin {
         selected_profile,
-        server_id,
+        server_id: server_id.to_owned(),
     });
     empty(204)
 }
 
 fn profile_reply(username: &str) -> Reply {
-    // The fake uses the offline UUID formula so the profile is deterministic and distinct per
-    // requested name; a real session server would return the Mojang UUID.
     let keys = fake_keys();
     let profile = json!({
-        "id": plank_types::offline_uuid(username).simple().to_string(),
+        "id": FakeServices::profile_uuid(username).simple().to_string(),
         "name": username,
         "properties": [{
             "name": "textures",
@@ -670,7 +721,11 @@ fn percent_decode(value: &str) -> String {
             index += 3;
             continue;
         }
-        decoded.push(bytes[index]);
+        decoded.push(if bytes[index] == b'+' {
+            b' '
+        } else {
+            bytes[index]
+        });
         index += 1;
     }
     String::from_utf8_lossy(&decoded).into_owned()
@@ -792,6 +847,8 @@ fn base64_value(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
     use std::time::Instant;
 
     use plank_protocol::crypto::{PlayerKey, verify_sha1};
@@ -931,10 +988,14 @@ mod tests {
         .expect("hasJoined response");
         assert_eq!(response.0, 200);
         let document = json_body(&response);
-        assert_eq!(
-            document["id"],
-            plank_types::offline_uuid("Spike User").simple().to_string()
+        let online = FakeServices::profile_uuid("Spike User");
+        assert_eq!(document["id"], online.simple().to_string());
+        assert_ne!(
+            online,
+            plank_types::offline_uuid("Spike User"),
+            "the fake online UUID must not look like an offline fallback"
         );
+        assert_eq!(online, FakeServices::profile_uuid("Spike User"));
         assert_eq!(document["name"], "Spike User");
         assert_eq!(document["properties"][0]["name"], "textures");
         assert!(verify_sha1(
@@ -989,15 +1050,31 @@ mod tests {
         assert_eq!(
             services.joins(),
             [FakeJoin {
-                selected_profile: Some(
-                    Uuid::parse_str("069a79f444e94726a5befca90e38aaf5").expect("uuid")
-                ),
-                server_id: Some("-1234abcd".to_owned()),
+                selected_profile: Uuid::parse_str("069a79f444e94726a5befca90e38aaf5")
+                    .expect("uuid"),
+                server_id: "-1234abcd".to_owned(),
             }]
         );
         let rendered = format!("{:?} {:?}", services.requests(), services.joins());
         assert!(!rendered.contains("super-secret-token"));
         assert!(!rendered.contains("accessToken"));
+    }
+
+    #[test]
+    fn invalid_join_documents_are_rejected_without_record() {
+        let services = start(FakeMode::Online);
+        for body in [
+            "",
+            "not json",
+            "{}",
+            r#"{"accessToken":"x","serverId":"-1"}"#,
+            r#"{"accessToken":"x","selectedProfile":"not-a-uuid","serverId":"-1"}"#,
+            r#"{"accessToken":"x","selectedProfile":"069a79f444e94726a5befca90e38aaf5"}"#,
+        ] {
+            let response = post(&services, "/session/minecraft/join", body).expect("join response");
+            assert_eq!(response.0, 400, "accepted invalid body {body:?}");
+        }
+        assert!(services.joins().is_empty());
     }
 
     #[test]
@@ -1053,6 +1130,107 @@ mod tests {
         )
         .expect("hasJoined response");
         assert_eq!(response.0, 500);
+    }
+
+    #[test]
+    fn online_profile_uuids_are_distinct_from_offline_for_the_same_name() {
+        for name in ["Alex", "Spike_User", "a"] {
+            let online = FakeServices::profile_uuid(name);
+            assert_ne!(
+                online,
+                plank_types::offline_uuid(name),
+                "online and offline UUIDs collide for {name}"
+            );
+            assert_eq!(
+                online,
+                FakeServices::profile_uuid(name),
+                "stable UUID for {name}"
+            );
+        }
+        assert_ne!(
+            FakeServices::profile_uuid("Alex"),
+            FakeServices::profile_uuid("Steve")
+        );
+    }
+
+    #[test]
+    fn strict_mode_requires_the_registered_server_hash() {
+        let services = start(FakeMode::Online);
+        services.expect_server_hash("registered-hash");
+        let accepted = get(
+            &services,
+            "/session/minecraft/hasJoined?username=Alex&serverId=registered-hash",
+            None,
+        )
+        .expect("hasJoined response");
+        assert_eq!(accepted.0, 200);
+        let rejected = get(
+            &services,
+            "/session/minecraft/hasJoined?username=Alex&serverId=other-hash",
+            None,
+        )
+        .expect("hasJoined response");
+        assert_eq!(rejected.0, 204);
+    }
+
+    #[test]
+    fn an_empty_username_is_rejected_and_plus_decodes_as_space() {
+        let services = start(FakeMode::Online);
+        assert_eq!(
+            get(
+                &services,
+                "/session/minecraft/hasJoined?username=&serverId=hash",
+                None
+            )
+            .expect("response")
+            .0,
+            400
+        );
+        assert_eq!(percent_decode("Spike+User%2FA"), "Spike User/A");
+    }
+
+    #[test]
+    fn a_wildcard_bind_serves_discovery_on_loopback() {
+        let services = FakeServices::start(
+            "0.0.0.0:0".parse().expect("wildcard address"),
+            FakeMode::Online,
+        )
+        .expect("start the wildcard fake");
+        let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), services.address().port());
+        let host = connect_host(target);
+        let response = send(
+            target,
+            &format!("GET /minecraft/client HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+            b"",
+        )
+        .expect("discovery response");
+        assert_eq!(response.0, 200);
+        let document = json_body(&response);
+        assert_eq!(
+            document["discovery"]["session"]["endpoints"]["verify"]["uri"],
+            format!("http://{host}/session/minecraft/hasJoined")
+        );
+    }
+
+    #[test]
+    fn faults_only_affect_has_joined() {
+        for mode in [
+            FakeMode::Unverified,
+            FakeMode::ServerError,
+            FakeMode::Closed,
+            FakeMode::Timeout(Duration::from_millis(10)),
+        ] {
+            let services = start(mode);
+            let discovery = get(&services, "/minecraft/client", None).expect("discovery");
+            assert_eq!(discovery.0, 200, "discovery in {mode:?}");
+            let join = post(
+                &services,
+                "/session/minecraft/join",
+                r#"{"selectedProfile":"069a79f444e94726a5befca90e38aaf5","serverId":"-1"}"#,
+            )
+            .expect("join response");
+            assert_eq!(join.0, 204, "join in {mode:?}");
+        }
     }
 
     #[test]
@@ -1190,5 +1368,8 @@ mod tests {
         stream.write_all(head.as_bytes()).expect("write head");
         let mut response = Vec::new();
         assert_eq!(stream.read_to_end(&mut response).expect("read"), 0);
+        // The fake is still usable after rejecting one oversized request.
+        let alive = get(&services, "/minecraft/client", None).expect("discovery response");
+        assert_eq!(alive.0, 200);
     }
 }
