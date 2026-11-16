@@ -562,6 +562,10 @@ impl Player {
                 self.apply_view(view);
             }
             S::CustomPayload(_) => {}
+            // Signed commands carry argument signatures; never `Debug`-print the packet.
+            S::ChatCommandSigned(_) => {
+                trace!("{}: ignoring chat_command_signed", self.profile.name)
+            }
             // Decoded since M4 W0; handled by later waves.
             ignored @ (S::Chat(_)
             | S::ChatAck(_)

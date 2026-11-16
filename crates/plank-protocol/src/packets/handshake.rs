@@ -46,8 +46,8 @@ impl Decode for Intent {
 pub struct Intention {
     /// Client protocol version.
     pub protocol_version: VarInt,
-    /// Host name the client connected to.
-    pub host: BoundedString<255>,
+    /// Host name the client connected to (Paper caps it at 32767 UTF-16 units).
+    pub host: BoundedString<32767>,
     /// Port the client connected to.
     pub port: u16,
     /// Next state.
@@ -79,5 +79,41 @@ mod tests {
     #[test]
     fn rejects_unknown_intent() {
         assert!(decode_exact::<Intent>(&[4]).is_err());
+    }
+
+    #[test]
+    fn handshake_host_accepts_32767_and_rejects_32768() {
+        let host = "a".repeat(32_767);
+        let packet = Intention {
+            protocol_version: VarInt(777),
+            host: host.as_str().into(),
+            port: 25565,
+            intent: Intent::Login,
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(decode_exact::<Intention>(&bytes[1..]).unwrap(), packet);
+
+        let too_long = Intention {
+            host: "a".repeat(32_768).as_str().into(),
+            ..packet
+        };
+        assert_eq!(
+            encode_packet(&too_long),
+            Err(EncodeError::StringTooLong {
+                len: 32_768,
+                max: 32_767
+            })
+        );
+
+        // The same length hand-encoded (as a legacy client would send it) must fail decode.
+        let mut body = Vec::new();
+        VarInt(777).encode(&mut body).unwrap();
+        crate::types::write_string(&"a".repeat(32_768), 32_768, &mut body).unwrap();
+        25565u16.encode(&mut body).unwrap();
+        Intent::Login.encode(&mut body).unwrap();
+        assert_eq!(
+            decode_exact::<Intention>(&body),
+            Err(DecodeError::StringTooLong(32_767))
+        );
     }
 }
