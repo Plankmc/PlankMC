@@ -3,10 +3,12 @@
 //! These types deliberately mirror the `plank.toml` shape without depending on `plank-config`:
 //! adapters never depend on each other. `plank-server` maps the launch configuration onto them.
 
-/// Authentication endpoints. `None` means the production Minecraft services discovery document.
+/// Authentication endpoints. `None` (or an empty URL) means the production Minecraft services
+/// discovery document.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AuthSettings {
-    /// A full discovery document URL, or `None` for [`PRODUCTION_DISCOVERY`](crate::PRODUCTION_DISCOVERY).
+    /// A full discovery document URL, or `None`/empty for
+    /// [`PRODUCTION_DISCOVERY`](crate::PRODUCTION_DISCOVERY).
     pub discovery_url: Option<String>,
 }
 

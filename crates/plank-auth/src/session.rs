@@ -4,6 +4,10 @@
 //! and maps the `hasJoined` answer onto [`AuthOutcome`]. The profile name is deliberately not
 //! taken from the response: the port returns only the UUID and the signed properties, and the
 //! caller keeps the name the client asked for.
+//!
+//! The UUID must be the undashed 32-hex form the session server sends, and properties follow
+//! the D16 limits (16 entries; name 64, value 32767, signature 1024 bytes): anything beyond
+//! them is `Unverified`, never silently truncated.
 
 use std::sync::Mutex;
 
@@ -17,6 +21,12 @@ use crate::discovery::Discovery;
 
 /// The maximum number of profile properties accepted from the session server.
 const MAX_PROFILE_PROPERTIES: usize = 16;
+/// Longest profile property name accepted (D16).
+const MAX_PROPERTY_NAME: usize = 64;
+/// Longest profile property value accepted (D16).
+const MAX_PROPERTY_VALUE: usize = 32_767;
+/// Longest profile property signature accepted (D16).
+const MAX_PROPERTY_SIGNATURE: usize = 1_024;
 
 /// Authenticates players against the Minecraft session server over a shared blocking agent.
 pub struct AuthClient {
@@ -119,26 +129,48 @@ fn profile_from_body(body: &[u8]) -> AuthOutcome {
     let Some(id) = document.id else {
         return AuthOutcome::Unverified;
     };
-    let Ok(id) = Uuid::parse_str(&id) else {
+    // The session server sends the undashed 32-hex form; accept exactly that (W0-5 review F2)
+    // instead of every spelling `Uuid::parse_str` tolerates.
+    let Some(id) = parse_profile_id(&id) else {
         return AuthOutcome::Unverified;
     };
-    let mut properties = Vec::new();
-    for property in document
-        .properties
-        .unwrap_or_default()
-        .into_iter()
-        .take(MAX_PROFILE_PROPERTIES)
-    {
+    let properties = document.properties.unwrap_or_default();
+    if properties.len() > MAX_PROFILE_PROPERTIES {
+        return AuthOutcome::Unverified;
+    }
+    let mut accepted = Vec::with_capacity(properties.len());
+    for property in properties {
         let (Some(name), Some(value)) = (property.name, property.value) else {
             return AuthOutcome::Unverified;
         };
-        properties.push(ProfileProperty {
+        if name.len() > MAX_PROPERTY_NAME
+            || value.len() > MAX_PROPERTY_VALUE
+            || property
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.len() > MAX_PROPERTY_SIGNATURE)
+        {
+            return AuthOutcome::Unverified;
+        }
+        accepted.push(ProfileProperty {
             name,
             value,
             signature: property.signature,
         });
     }
-    AuthOutcome::Profile(AuthenticatedProfile { id, properties })
+    AuthOutcome::Profile(AuthenticatedProfile {
+        id,
+        properties: accepted,
+    })
+}
+
+/// Parses the undashed 32-hex profile id Mojang sends.
+fn parse_profile_id(value: &str) -> Option<Uuid> {
+    if value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Uuid::parse_str(value).ok()
+    } else {
+        None
+    }
 }
 
 #[derive(Deserialize)]
@@ -187,6 +219,7 @@ pub(crate) mod fake_http {
         body: Vec<u8>,
         delay: Duration,
         close: bool,
+        gzip: bool,
     }
 
     impl FakeResponse {
@@ -196,11 +229,20 @@ pub(crate) mod fake_http {
                 body: body.into(),
                 delay: Duration::ZERO,
                 close: false,
+                gzip: false,
             }
         }
 
         pub(crate) fn json(body: &str) -> Self {
             Self::new(200, body.as_bytes())
+        }
+
+        /// A response whose body is already gzip-compressed.
+        pub(crate) fn gzip(body: impl Into<Vec<u8>>) -> Self {
+            Self {
+                gzip: true,
+                ..Self::new(200, body)
+            }
         }
 
         pub(crate) fn delayed(mut self, delay: Duration) -> Self {
@@ -214,6 +256,7 @@ pub(crate) mod fake_http {
                 body: Vec::new(),
                 delay: Duration::ZERO,
                 close: true,
+                gzip: false,
             }
         }
     }
@@ -349,8 +392,13 @@ pub(crate) mod fake_http {
             503 => "Service Unavailable",
             _ => "Status",
         };
+        let encoding = if response.gzip {
+            "Content-Encoding: gzip\r\n"
+        } else {
+            ""
+        };
         let head = format!(
-            "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\n{encoding}Connection: close\r\n\r\n",
             response.status,
             response.body.len()
         );
@@ -364,6 +412,8 @@ pub(crate) mod fake_http {
 mod tests {
     use std::net::IpAddr;
     use std::time::Duration;
+
+    use base64::Engine as _;
 
     use super::fake_http::{FakeResponse, FakeServer};
     use super::*;
@@ -502,9 +552,26 @@ mod tests {
     }
 
     #[test]
-    fn caps_profile_properties_at_sixteen() {
+    fn rejects_more_than_sixteen_profile_properties() {
         let mut properties = Vec::new();
-        for index in 0..20 {
+        for index in 0..17 {
+            properties.push(format!(r#"{{"name":"p{index}","value":"dg=="}}"#));
+        }
+        let body = format!(
+            r#"{{"id":"069a79f444e94726a5befca90e38aaf5","properties":[{}]}}"#,
+            properties.join(",")
+        );
+        let target = FakeServer::start(move |_| FakeResponse::json(&body));
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(settings(&discovery));
+
+        assert_eq!(client.has_joined(&query(None)), AuthOutcome::Unverified);
+    }
+
+    #[test]
+    fn accepts_exactly_sixteen_profile_properties() {
+        let mut properties = Vec::new();
+        for index in 0..16 {
             properties.push(format!(r#"{{"name":"p{index}","value":"dg=="}}"#));
         }
         let body = format!(
@@ -520,6 +587,152 @@ mod tests {
         };
         assert_eq!(profile.properties.len(), 16);
         assert_eq!(profile.properties[15].name, "p15");
+    }
+
+    #[test]
+    fn rejects_properties_beyond_the_length_limits() {
+        let cases = [
+            format!(r#"{{"name":"{}","value":"dg=="}}"#, "n".repeat(65)),
+            format!(r#"{{"name":"textures","value":"{}"}}"#, "v".repeat(32_768)),
+            format!(
+                r#"{{"name":"textures","value":"dg==","signature":"{}"}}"#,
+                "s".repeat(1_025)
+            ),
+        ];
+        for property in cases {
+            let body =
+                format!(r#"{{"id":"069a79f444e94726a5befca90e38aaf5","properties":[{property}]}}"#);
+            let target = FakeServer::start(move |_| FakeResponse::json(&body));
+            let discovery = discovery_for(&target);
+            let client = AuthClient::new(settings(&discovery));
+            assert_eq!(
+                client.has_joined(&query(None)),
+                AuthOutcome::Unverified,
+                "property {property:.40}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_properties_at_the_length_limits() {
+        let value = "v".repeat(32_767);
+        let signature = "s".repeat(1_024);
+        let name = "n".repeat(64);
+        let body = format!(
+            r#"{{"id":"069a79f444e94726a5befca90e38aaf5","properties":[
+                {{"name":"{name}","value":"{value}","signature":"{signature}"}}
+            ]}}"#
+        );
+        let target = FakeServer::start(move |_| FakeResponse::json(&body));
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(settings(&discovery));
+
+        let AuthOutcome::Profile(profile) = client.has_joined(&query(None)) else {
+            panic!("expected a profile");
+        };
+        assert_eq!(profile.properties.len(), 1);
+        assert_eq!(profile.properties[0].name.len(), 64);
+        assert_eq!(profile.properties[0].value.len(), 32_767);
+        assert_eq!(
+            profile.properties[0].signature.as_deref().map(str::len),
+            Some(1_024)
+        );
+    }
+
+    #[test]
+    fn only_the_undashed_uuid_form_is_accepted() {
+        for id in [
+            "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+            "{069a79f444e94726a5befca90e38aaf5}",
+            "urn:uuid:069a79f444e94726a5befca90e38aaf5",
+            "069a79f444e94726a5befca90e38aaf",
+            "069a79f444e94726a5befca90e38aaf5ff",
+            "zz9a79f444e94726a5befca90e38aaf5",
+        ] {
+            let body = format!(r#"{{"id":"{id}"}}"#);
+            let target = FakeServer::start(move |_| FakeResponse::json(&body));
+            let discovery = discovery_for(&target);
+            let client = AuthClient::new(settings(&discovery));
+            assert_eq!(
+                client.has_joined(&query(None)),
+                AuthOutcome::Unverified,
+                "id {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_query_percent_encodes_reserved_and_non_ascii_bytes() {
+        let target = profile_server(PROFILE);
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(settings(&discovery));
+
+        let outcome = client.has_joined(&SessionQuery {
+            username: "A&= b%ñ".to_owned(),
+            server_hash: "a&b".to_owned(),
+            ip: Some("2001:db8::1".parse().expect("IPv6 literal")),
+        });
+        assert!(matches!(outcome, AuthOutcome::Profile(_)));
+
+        let requests = target.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].query,
+            "username=A%26%3D%20b%25%C3%B1&serverId=a%26b&ip=2001%3Adb8%3A%3A1"
+        );
+    }
+
+    #[test]
+    fn a_gzip_profile_body_is_decoded() {
+        const GZIP_PROFILE: &str = concat!(
+            "H4sIAAAAAAAEAKtWykxRslIyMLNMNLdMMzExSbU0MTcySzRNSk1LTrQ0SDW2SExMM1XSUSooyi9ILSrJ",
+            "TC1WsoqOrQUAnv3b1TkAAAA="
+        );
+        let body = base64::engine::general_purpose::STANDARD
+            .decode(GZIP_PROFILE)
+            .expect("decode gzip fixture");
+        let target = FakeServer::start(move |_| FakeResponse::gzip(body.clone()));
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(settings(&discovery));
+
+        let AuthOutcome::Profile(profile) = client.has_joined(&query(None)) else {
+            panic!("expected a profile");
+        };
+        assert_eq!(
+            profile.id,
+            Uuid::parse_str("069a79f444e94726a5befca90e38aaf5").expect("uuid")
+        );
+    }
+
+    #[test]
+    fn a_gzip_body_that_expands_over_one_mib_is_rejected() {
+        // gzip of 1 MiB + 1 byte of 'a': tiny on the wire, above the limit once decoded.
+        const GZIP_OVERSIZED: &str = concat!(
+            "H4sIAAAAAAAEAO3BMQEAAADCoKzrX8IQvkABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJwGBWNrVgEAEAA=",
+        );
+        let body = base64::engine::general_purpose::STANDARD
+            .decode(GZIP_OVERSIZED)
+            .expect("decode gzip fixture");
+        let target = FakeServer::start(move |_| FakeResponse::gzip(body.clone()));
+        let discovery = discovery_for(&target);
+        let client = AuthClient::new(settings(&discovery));
+
+        assert_eq!(client.has_joined(&query(None)), AuthOutcome::Unavailable);
     }
 
     #[test]
