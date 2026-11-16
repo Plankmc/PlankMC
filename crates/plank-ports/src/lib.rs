@@ -5,9 +5,14 @@
 //! The boundary of the hexagon. Adapters depend on this crate, never on `plank-app`:
 //!
 //! * **Driving ports** (adapters call the application): [`StatusProvider`], [`LoginGate`],
-//!   [`ConfigurationSource`], [`GameGateway`], [`IoCompletionSink`].
+//!   [`ConfigurationSource`], [`GameGateway`], [`IoCompletionSink`], [`Authenticator`],
+//!   [`ProxyForwarding`].
 //! * **Driven ports** (the application calls adapters): [`ClientSink`], [`ChunkGenerator`],
-//!   [`WorldStorage`].
+//!   [`WorldStorage`], [`ProfileKeyAuthority`], [`UserCache`].
+//!
+//! Authentication and proxy forwarding stay wire-neutral: [`Authenticator`] and
+//! [`ProxyForwarding`] exchange plain DTOs, and [`ProfileKeyAuthority`] treats keys and
+//! signatures as opaque bytes, so no crypto implementation enters this crate.
 //!
 //! Everything here is synchronous and runtime-agnostic. The composition root (`plank-server`)
 //! wires concrete implementations together.
@@ -22,15 +27,21 @@
 
 #![forbid(unsafe_code)]
 
+mod auth;
 mod player_data;
+mod proxy;
 mod storage;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod world_data;
 
+pub use auth::{
+    AuthOutcome, AuthenticatedProfile, Authenticator, ProfileKeyAuthority, SessionQuery, UserCache,
+};
 pub use player_data::{
     PlayerData, PlayerFields, PlayerLoadResult, PlayerSave, StoredAbilities, StoredPlayer,
 };
+pub use proxy::{ForwardedPlayer, ForwardingError, ProxyForwarding};
 pub use storage::{
     ChunkKey, ChunkLoadResult, ChunkSave, IoCompletion, IoCompletionSink, LevelId, NullStorage,
     PlayerLoadRequest, SaveIntent, ShutdownReport, StorageBacklog, StorageError, StorageErrorKind,
@@ -82,6 +93,20 @@ pub trait LoginGate: Send + Sync {
     /// Decides the login of `name` once the network adapter has (or, offline, has not)
     /// authenticated it. `authenticated` carries the Mojang profile in online mode.
     fn login(&self, name: &str, authenticated: Option<GameProfile>) -> LoginDecision;
+}
+
+/// One login attempt, after proxy forwarding has been resolved.
+///
+/// The name is borrowed and the profile is owned; the profile is cloned only when a caller
+/// must keep it. This is the value `LoginGate` receives once the M5 signature change lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginAttempt<'a> {
+    /// The final profile name: after forwarding, not the raw hello name.
+    pub name: &'a str,
+    /// The client's socket address.
+    pub address: SocketAddr,
+    /// The authenticated Mojang profile in online mode; `None` when the login is offline.
+    pub profile: Option<GameProfile>,
 }
 
 /// Pre-encoded packets (`VarInt id` + body) sent during the configuration phase.
@@ -193,5 +218,48 @@ pub trait ChunkGenerator: Send + Sync {
     /// own generator would not have made (D10).
     fn persistent(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn address() -> SocketAddr {
+        "127.0.0.1:25565".parse().unwrap()
+    }
+
+    #[test]
+    fn login_attempt_carries_name_address_and_profile() {
+        let profile = GameProfile::offline("Alex");
+        let attempt = LoginAttempt {
+            name: "Alex",
+            address: address(),
+            profile: Some(profile.clone()),
+        };
+        assert_eq!(attempt.name, "Alex");
+        assert_eq!(attempt.address, address());
+        assert_eq!(attempt.profile, Some(profile));
+        assert_eq!(attempt.clone(), attempt);
+
+        let unauthenticated = LoginAttempt {
+            name: "Alex",
+            address: address(),
+            profile: None,
+        };
+        assert_eq!(unauthenticated.profile, None);
+        assert_ne!(unauthenticated, attempt);
+    }
+
+    #[test]
+    fn ports_are_send_sync() {
+        fn assert_send_sync<T: Send + Sync + ?Sized>() {}
+
+        assert_send_sync::<Arc<dyn Authenticator>>();
+        assert_send_sync::<Arc<dyn ProxyForwarding>>();
+        assert_send_sync::<Arc<dyn ProfileKeyAuthority>>();
+        assert_send_sync::<Arc<dyn UserCache>>();
     }
 }
