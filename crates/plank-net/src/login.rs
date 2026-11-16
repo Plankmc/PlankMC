@@ -58,6 +58,16 @@ pub(crate) fn internal_exception(reason: &str) -> TextComponent {
     )
 }
 
+/// The single reason for every malformed `key`/challenge failure.
+///
+/// Paper throws `IllegalStateException("Protocol error")` for a bad key ciphertext, a secret AES
+/// cannot accept and a bad challenge. Using distinct texts here would expose a remote PKCS#1
+/// v1.5 padding oracle before the auth semaphore; every variant must therefore be byte-identical
+/// on the wire (it is sent before the cipher is installed).
+pub(crate) fn protocol_error() -> TextComponent {
+    internal_exception("Protocol error")
+}
+
 /// The client answered a login query with an unknown transaction id.
 pub(crate) fn unexpected_query_response() -> TextComponent {
     TextComponent::translatable("multiplayer.disconnect.unexpected_query_response", vec![])
@@ -888,7 +898,7 @@ mod tests {
         answer_key(&mut client, &request, &secret, &[9, 9, 9, 9]).await;
 
         client
-            .expect_disconnect_containing("Internal Exception: ")
+            .expect_disconnect_containing("Internal Exception: Protocol error")
             .await;
         assert_eq!(auth.state().calls, 0, "the challenge is checked first");
         server.stop();
@@ -912,7 +922,7 @@ mod tests {
         answer_key(&mut client, &request, &short, &request.challenge.0).await;
 
         client
-            .expect_disconnect_containing("Internal Exception: ")
+            .expect_disconnect_containing("Internal Exception: Protocol error")
             .await;
         assert_eq!(auth.state().calls, 0);
         server.stop();
@@ -940,9 +950,87 @@ mod tests {
             .await;
 
         client
-            .expect_disconnect_containing("Internal Exception: ")
+            .expect_disconnect_containing("Internal Exception: Protocol error")
             .await;
         assert_eq!(auth.state().calls, 0);
+        server.stop();
+    }
+
+    /// Sends one `key` packet that fails a specific stage and returns the raw plaintext
+    /// disconnect (no cipher is installed for any key/challenge failure).
+    async fn key_failure_packet(address: SocketAddr, case: &str) -> Vec<u8> {
+        let mut client = TestClient::begin(address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let public =
+            RsaPublicKey::from_public_key_der(&request.public_key.0).expect("server public key");
+        let encrypt = |bytes: &[u8]| {
+            public
+                .encrypt(&mut OsRng, Pkcs1v15Encrypt, bytes)
+                .expect("RSA encrypt")
+        };
+        let secret = [7u8; 16];
+        let valid_secret = encrypt(&secret);
+        let valid_challenge = encrypt(&request.challenge.0);
+        let (key_bytes, encrypted_challenge) = match case {
+            "invalid key padding" => (vec![0xAB; 128], valid_challenge),
+            "short decrypted secret" => (encrypt(&[7u8; 15]), valid_challenge),
+            "short encrypted challenge" => (valid_secret, vec![0xCD; 127]),
+            "wrong challenge" => (valid_secret, encrypt(&[9, 9, 9, 9])),
+            "empty encrypted secret" => (Vec::new(), valid_challenge),
+            "invalid challenge padding" => (valid_secret, vec![0xEE; 128]),
+            other => panic!("unknown key failure case {other}"),
+        };
+        client
+            .send(&login::Key {
+                key_bytes: ByteArray(key_bytes),
+                encrypted_challenge: ByteArray(encrypted_challenge),
+            })
+            .await;
+        client.read_packet().await
+    }
+
+    #[tokio::test]
+    async fn all_key_exchange_failures_are_one_protocol_error_packet() {
+        let auth = TestAuth::new(authenticated_profile(1_000));
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            Arc::clone(&auth),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let cases = [
+            "invalid key padding",
+            "short decrypted secret",
+            "short encrypted challenge",
+            "wrong challenge",
+            "empty encrypted secret",
+            "invalid challenge padding",
+        ];
+        let mut packets = Vec::new();
+        for case in cases {
+            packets.push(key_failure_packet(server.address, case).await);
+        }
+
+        for (case, packet) in cases.iter().zip(&packets) {
+            assert_eq!(
+                packet, &packets[0],
+                "case {case} produced a distinguishable key/challenge disconnect"
+            );
+            let text = String::from_utf8_lossy(packet);
+            assert!(
+                text.contains("Internal Exception: Protocol error"),
+                "case {case} did not use the uniform reason: {text}"
+            );
+            for leak in ["invalid key", "invalid secret length", "challenge mismatch"] {
+                assert!(
+                    !text.contains(leak),
+                    "case {case} leaked the failure stage {leak:?}: {text}"
+                );
+            }
+        }
+        assert_eq!(auth.state().calls, 0, "no failure may reach the auth call");
         server.stop();
     }
 

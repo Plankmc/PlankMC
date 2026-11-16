@@ -113,8 +113,19 @@ impl Conn {
     }
 
     /// Reads the next whole packet (`VarInt id` + body), decrypting it once a cipher is set.
+    ///
+    /// The absolute login deadline is checked **before** consuming buffered data and before
+    /// waiting for more bytes: a client that keeps sending well-formed but ignored packets keeps
+    /// the socket readable, so relying on `tokio::time::timeout` alone would never fire (tokio
+    /// polls the I/O future before the timer).
     async fn read_packet(&mut self) -> Result<Vec<u8>> {
         loop {
+            if self
+                .deadline
+                .is_some_and(|deadline| TokioInstant::now() >= deadline)
+            {
+                return Err(ConnectionError::Timeout);
+            }
             if let Some(packet) = self.decoder.next_packet()? {
                 return Ok(packet);
             }
@@ -444,27 +455,19 @@ async fn authenticate(
 
     let server_key = shared.server_key();
     let Ok(secret) = server_key.decrypt(&key.key_bytes.0) else {
-        return login_disconnect(conn, login_flow::internal_exception("invalid key")).await;
+        return login_disconnect(conn, login_flow::protocol_error()).await;
     };
     if secret.len() != login_flow::SECRET_LEN {
-        return login_disconnect(
-            conn,
-            login_flow::internal_exception("invalid secret length"),
-        )
-        .await;
+        return login_disconnect(conn, login_flow::protocol_error()).await;
     }
     let Ok(decrypted_challenge) = server_key.decrypt(&key.encrypted_challenge.0) else {
-        return login_disconnect(conn, login_flow::internal_exception("invalid key")).await;
+        return login_disconnect(conn, login_flow::protocol_error()).await;
     };
     if !login_flow::challenge_matches(&challenge, &decrypted_challenge) {
-        return login_disconnect(conn, login_flow::internal_exception("challenge mismatch")).await;
+        return login_disconnect(conn, login_flow::protocol_error()).await;
     }
     let Ok(secret): std::result::Result<[u8; 16], _> = secret.try_into() else {
-        return login_disconnect(
-            conn,
-            login_flow::internal_exception("invalid secret length"),
-        )
-        .await;
+        return login_disconnect(conn, login_flow::protocol_error()).await;
     };
 
     conn.enable_cipher(&secret);
@@ -496,6 +499,12 @@ async fn auth_call(
     query: SessionQuery,
     deadline: TokioInstant,
 ) -> Result<AuthOutcome> {
+    // The deadline may already have passed while a stream of ignored packets kept the read path
+    // busy; never schedule an HTTP call (or wait for a permit) after expiry.
+    if TokioInstant::now() >= deadline {
+        debug!("login deadline expired before scheduling the session check");
+        return login_disconnect(conn, login_flow::slow_login()).await;
+    }
     let permit: tokio::sync::OwnedSemaphorePermit =
         match tokio::time::timeout_at(deadline, Arc::clone(&shared.auth_slots).acquire_owned())
             .await
@@ -510,6 +519,11 @@ async fn auth_call(
                 return login_disconnect(conn, login_flow::slow_login()).await;
             }
         };
+    if TokioInstant::now() >= deadline {
+        drop(permit);
+        debug!("login deadline expired before the session check was spawned");
+        return login_disconnect(conn, login_flow::slow_login()).await;
+    }
     let authenticator = Arc::clone(&shared.ports.authenticator);
     let task = tokio::task::spawn_blocking(move || {
         let _permit: tokio::sync::OwnedSemaphorePermit = permit;
@@ -796,4 +810,59 @@ fn encode_into(
     buffer: &mut Vec<u8>,
 ) -> std::result::Result<(), FrameError> {
     encoder.encode(packet, buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    async fn loopback_conn() -> (Conn, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let peer = TcpStream::connect(address).await.expect("connect");
+        let accepted = listener.accept().await.expect("accept").0;
+        (Conn::new(accepted), peer)
+    }
+
+    fn ignored_packet_frame() -> Vec<u8> {
+        let mut frame = Vec::new();
+        FrameEncoder::new()
+            .encode(&[0x00, 0x00], &mut frame)
+            .expect("frame");
+        frame
+    }
+
+    #[tokio::test]
+    async fn buffered_packets_do_not_bypass_the_login_deadline() {
+        let (mut conn, _peer) = loopback_conn().await;
+        // Two complete packets are already in the decoder: the exact state a client that keeps
+        // streaming ignored packets produces.
+        conn.decoder.queue(&ignored_packet_frame());
+        conn.decoder.queue(&ignored_packet_frame());
+        conn.set_deadline(Some(TokioInstant::now() - Duration::from_millis(1)));
+
+        let result = conn.read_packet().await;
+        assert!(
+            matches!(result, Err(ConnectionError::Timeout)),
+            "a buffered packet evaded the login deadline: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_ready_socket_read_does_not_bypass_the_login_deadline() {
+        let (mut conn, mut peer) = loopback_conn().await;
+        conn.set_deadline(Some(TokioInstant::now() - Duration::from_millis(1)));
+        // The peer keeps the socket readable; a read would succeed immediately if the deadline
+        // were only enforced through `tokio::time::timeout`.
+        peer.write_all(&ignored_packet_frame())
+            .await
+            .expect("write");
+
+        let result = conn.read_packet().await;
+        assert!(
+            matches!(result, Err(ConnectionError::Timeout)),
+            "a read-ready socket evaded the login deadline: {result:?}"
+        );
+    }
 }
