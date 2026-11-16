@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use plank_data::version;
-use plank_ports::{ConnectionId, JoinRequest, LoginDecision, Outbound};
+use plank_ports::{ConnectionId, JoinRequest, LoginAttempt, LoginDecision, Outbound};
 use plank_protocol::frame::{FrameDecoder, FrameEncoder, FrameError};
 use plank_protocol::packets::configuration::{self as cfg, ClientInformation};
 use plank_protocol::packets::handshake::{Intent, Intention};
@@ -229,7 +229,13 @@ async fn login_phase(conn: &mut Conn, shared: &Shared, peer: SocketAddr) -> Resu
         return login_disconnect(conn, reason).await;
     }
 
-    let profile = match shared.ports.login.login(&name, None) {
+    // Offline staging: W1-A passes the authenticated profile once the encryption and session
+    // check exist. The attempt already carries the name and the peer.
+    let profile = match shared.ports.login.login(LoginAttempt {
+        name: &name,
+        address: peer,
+        profile: None,
+    }) {
         LoginDecision::Accept(profile) => profile,
         LoginDecision::Reject(reason) => {
             info!(

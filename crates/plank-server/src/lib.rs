@@ -38,7 +38,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use plank_anvil::{AnvilOptions, NewWorldOptions, RegionCompression, open_world};
 use plank_app::pregen::{PregenOutcome, PregenRequest, pregenerate};
-use plank_app::{GameInbox, Server, ServerSettings, StorageTuning, WorldSetup};
+use plank_app::{AppPorts, GameInbox, Server, ServerSettings, StorageTuning, WorldSetup};
+use plank_auth::{ServicesKeys, UserCacheFile};
 use plank_config::{PlankConfig, ServerProperties};
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_net::{DEFAULT_LOGIN_TIMEOUT, NetPorts, NetServer, NetSettings};
@@ -345,7 +346,16 @@ pub fn launch_cancellable(
     let Some(world) = prepare_world(&config, inbox.io_sink(), cancel)? else {
         return Ok(None);
     };
-    let (server, game) = Server::new(config.settings, world, inbox);
+    // Staging defaults for the M5 ports: nothing is consumed until W1-A replaces them.
+    let (server, game) = Server::new(
+        config.settings,
+        world,
+        inbox,
+        AppPorts {
+            profile_keys: ServicesKeys::disabled(),
+            user_cache: UserCacheFile::in_memory(),
+        },
+    );
     let frontend = Arc::new(server.frontend());
     let ports = NetPorts {
         status: frontend.clone(),

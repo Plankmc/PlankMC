@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 
 use bytes::Bytes;
-use plank_ports::testing::{MemoryStorage, Request};
+use plank_ports::testing::{EmptyUserCache, MemoryStorage, NoKeys, Request};
 use plank_ports::{
     ChunkGenerator, ClientSink, NullStorage, Outbound, SinkClosed, SpawnPoint, WorldInfo,
 };
@@ -14,10 +14,18 @@ use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile};
 use plank_world::Chunk;
 
 use super::*;
-use crate::{GameInbox, Server, StorageTuning};
+use crate::{AppPorts, GameInbox, Server, StorageTuning};
 
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
+
+/// The auth ports for tests: no keys and no cached names.
+pub(super) fn test_ports() -> AppPorts {
+    AppPorts {
+        profile_keys: Arc::new(NoKeys),
+        user_cache: Arc::new(EmptyUserCache),
+    }
+}
 
 /// Flat-ish test terrain: empty chunks (the generator itself is not under test).
 struct TestGenerator;
@@ -118,7 +126,12 @@ pub(super) fn state_with(
         storage: storage.clone(),
     };
     let GameInbox { tx, rx } = inbox;
-    let state = ServerState::new(settings, Arc::new(SharedState::default()), setup);
+    let state = ServerState::new(
+        settings,
+        Arc::new(SharedState::default()),
+        setup,
+        test_ports(),
+    );
     (state, storage, Channel { rx, _tx: tx })
 }
 
@@ -278,7 +291,7 @@ fn dropping_the_server_ends_the_loop_with_its_shutdown() {
         generator: Arc::new(TestGenerator),
         storage,
     };
-    let (server, game) = Server::new(ServerSettings::default(), world, inbox);
+    let (server, game) = Server::new(ServerSettings::default(), world, inbox, test_ports());
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
         game.run();
@@ -301,7 +314,7 @@ fn server_shutdown_sets_stopping_before_the_loop_stops() {
         generator: Arc::new(TestGenerator),
         storage,
     };
-    let (server, game) = Server::new(ServerSettings::default(), world, inbox);
+    let (server, game) = Server::new(ServerSettings::default(), world, inbox, test_ports());
     let thread = std::thread::spawn(move || game.run());
     assert!(!server.is_stopping());
     server.shutdown();

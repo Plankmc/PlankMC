@@ -90,15 +90,20 @@ pub trait LoginGate: Send + Sync {
     /// Whether players must authenticate with Mojang (online mode).
     fn online_mode(&self) -> bool;
 
-    /// Decides the login of `name` once the network adapter has (or, offline, has not)
-    /// authenticated it. `authenticated` carries the Mojang profile in online mode.
-    fn login(&self, name: &str, authenticated: Option<GameProfile>) -> LoginDecision;
+    /// Whether the effective (proxy-aware) online mode applies: username validation and
+    /// duplicate-name checks (D9).
+    fn proxy_online_mode(&self) -> bool;
+
+    /// Decides the login of one attempt once the network adapter has (or, offline, has not)
+    /// authenticated it. The attempt carries the final profile name, the peer address and the
+    /// Mojang profile in online mode.
+    fn login(&self, attempt: LoginAttempt<'_>) -> LoginDecision;
 }
 
 /// One login attempt, after proxy forwarding has been resolved.
 ///
 /// The name is borrowed and the profile is owned; the profile is cloned only when a caller
-/// must keep it. This is the value `LoginGate` receives once the M5 signature change lands.
+/// must keep it. This is the value `LoginGate::login` receives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginAttempt<'a> {
     /// The final profile name: after forwarding, not the raw hello name.

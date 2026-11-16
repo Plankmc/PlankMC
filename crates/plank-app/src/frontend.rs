@@ -6,15 +6,15 @@ use std::sync::atomic::Ordering;
 use bytes::Bytes;
 use plank_data::version;
 use plank_ports::{
-    ConfigurationPlan, ConfigurationSource, ConnectionId, GameGateway, JoinRequest, LoginDecision,
-    LoginGate, Outbound, ServerStatus, StatusProvider,
+    ConfigurationPlan, ConfigurationSource, ConnectionId, GameGateway, JoinRequest, LoginAttempt,
+    LoginDecision, LoginGate, Outbound, ServerStatus, StatusProvider,
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
 use plank_types::{GameProfile, TextComponent};
 
 use crate::configuration::build_plan;
-use crate::{Inbound, ServerSettings, SharedState};
+use crate::{AppPorts, Inbound, ServerSettings, SharedState};
 
 /// The application as seen by adapters. Cheap to clone; all methods are non-blocking.
 #[derive(Clone)]
@@ -23,6 +23,9 @@ pub struct Frontend {
     shared: Arc<SharedState>,
     inbox: flume::Sender<Inbound>,
     plan: Arc<ConfigurationPlan>,
+    /// The auth adapters, stored for W1-C.
+    #[allow(dead_code, reason = "W1-C consumes the auth ports")]
+    ports: AppPorts,
 }
 
 impl Frontend {
@@ -30,6 +33,7 @@ impl Frontend {
         settings: Arc<ServerSettings>,
         shared: Arc<SharedState>,
         inbox: flume::Sender<Inbound>,
+        ports: AppPorts,
     ) -> Self {
         // Every packet in the plan is built from generated data and bounded strings; failure
         // would be a bug in code generation, not a runtime condition.
@@ -40,6 +44,7 @@ impl Frontend {
             shared,
             inbox,
             plan: Arc::new(plan),
+            ports,
         }
     }
 
@@ -78,10 +83,15 @@ impl LoginGate for Frontend {
         self.settings.online_mode
     }
 
-    fn login(&self, name: &str, authenticated: Option<GameProfile>) -> LoginDecision {
+    fn proxy_online_mode(&self) -> bool {
+        self.settings.proxy_online_mode
+    }
+
+    fn login(&self, attempt: LoginAttempt<'_>) -> LoginDecision {
         if self.stopping() {
             return LoginDecision::Reject(server_shutdown());
         }
+        let name = attempt.name;
         // Vanilla `StringUtil.isValidPlayerName`: at most 16 chars in the printable ASCII range.
         if name.is_empty() || name.len() > 16 || !name.bytes().all(|b| (33..=126).contains(&b)) {
             return LoginDecision::Reject(TextComponent::translatable(
@@ -96,7 +106,11 @@ impl LoginGate for Frontend {
                 vec![],
             ));
         }
-        LoginDecision::Accept(authenticated.unwrap_or_else(|| GameProfile::offline(name)))
+        LoginDecision::Accept(
+            attempt
+                .profile
+                .unwrap_or_else(|| GameProfile::offline(name)),
+        )
     }
 }
 
@@ -142,6 +156,7 @@ fn server_shutdown() -> TextComponent {
 mod tests {
     use std::sync::Mutex;
 
+    use plank_ports::testing::{EmptyUserCache, NoKeys};
     use plank_ports::{ClientSink, SinkClosed};
     use plank_protocol::Decode;
 
@@ -157,11 +172,30 @@ mod tests {
         }
     }
 
+    fn test_ports() -> AppPorts {
+        AppPorts {
+            profile_keys: Arc::new(NoKeys),
+            user_cache: Arc::new(EmptyUserCache),
+        }
+    }
+
     fn frontend() -> (Frontend, Arc<SharedState>, flume::Receiver<Inbound>) {
         let settings = Arc::new(ServerSettings::default());
         let shared = Arc::new(SharedState::default());
         let (tx, rx) = flume::unbounded();
-        (Frontend::new(settings, Arc::clone(&shared), tx), shared, rx)
+        (
+            Frontend::new(settings, Arc::clone(&shared), tx, test_ports()),
+            shared,
+            rx,
+        )
+    }
+
+    fn attempt(name: &str) -> LoginAttempt<'_> {
+        LoginAttempt {
+            name,
+            address: "127.0.0.1:25565".parse().unwrap(),
+            profile: None,
+        }
     }
 
     fn request(sink: Recorder) -> JoinRequest {
@@ -178,12 +212,12 @@ mod tests {
     fn logins_are_rejected_while_stopping() {
         let (frontend, shared, _rx) = frontend();
         assert!(matches!(
-            frontend.login("Steve", None),
+            frontend.login(attempt("Steve")),
             LoginDecision::Accept(_)
         ));
         shared.stopping.store(true, Ordering::SeqCst);
         assert_eq!(
-            frontend.login("Steve", None),
+            frontend.login(attempt("Steve")),
             LoginDecision::Reject(server_shutdown())
         );
     }

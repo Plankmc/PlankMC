@@ -38,7 +38,7 @@ use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-use crate::{ServerSettings, SharedState, WorldSetup};
+use crate::{AppPorts, ServerSettings, SharedState, WorldSetup};
 use chunks::ChunkCtx;
 use player::Player;
 use player_data::{PlayerSaveSchedule, SpawnContext, SpawnRejection, resolve_spawn};
@@ -120,9 +120,10 @@ impl GameLoop {
         shared: Arc<SharedState>,
         world: WorldSetup,
         inbox: flume::Receiver<Inbound>,
+        ports: AppPorts,
     ) -> Self {
         Self {
-            state: ServerState::new(settings, shared, world),
+            state: ServerState::new(settings, shared, world, ports),
             inbox,
         }
     }
@@ -183,6 +184,9 @@ pub(crate) struct ServerState {
     shared: Arc<SharedState>,
     world: World,
     storage: Arc<dyn WorldStorage>,
+    /// The auth adapters, stored for W1-C.
+    #[allow(dead_code, reason = "W1-C consumes the auth ports")]
+    ports: AppPorts,
     players: FxHashMap<ConnectionId, Player>,
     /// Joins waiting for their player data, by UUID (at most one per UUID).
     pending: FxHashMap<Uuid, PendingJoin>,
@@ -203,7 +207,12 @@ pub(crate) struct ServerState {
 }
 
 impl ServerState {
-    fn new(settings: Arc<ServerSettings>, shared: Arc<SharedState>, setup: WorldSetup) -> Self {
+    fn new(
+        settings: Arc<ServerSettings>,
+        shared: Arc<SharedState>,
+        setup: WorldSetup,
+        ports: AppPorts,
+    ) -> Self {
         let WorldSetup {
             info,
             generator,
@@ -219,6 +228,7 @@ impl ServerState {
             storage,
             settings,
             shared,
+            ports,
             players: FxHashMap::default(),
             pending: FxHashMap::default(),
             pending_by_conn: FxHashMap::default(),
