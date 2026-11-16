@@ -69,11 +69,17 @@ tokio and therefore needs no `deny.toml` tokio wrapper.
 ### Advisory RUSTSEC-2023-0071
 
 `rsa` 0.9.10 is affected by RUSTSEC-2023-0071: its PKCS#1 v1.5 decryption is not constant time,
-so timing information about the private key is observable (Marvin attack). The advisory names
-the 0.10 series as the fix. M5 deliberately remains on 0.9.10 because the design and the spike
-pin the digest-0.10-compatible stack and the 0.10 migration is outside the approved M5 scope.
-The risk is accepted with a named `deny.toml` exception, and the exception must be removed when
-the crypto stack moves to 0.10.
+so timing information about the private key is observable (Marvin attack). The advisory's fix
+line is 0.10, and **`rsa 0.10.0` is a published stable release (2026-11-08)**. M5 nevertheless
+keeps the spike-validated 0.9.10 stack because adopting 0.10 is a crypto-line migration, not a
+version bump: it moves the workspace to digest 0.11, `sha2 0.11`, `hmac 0.13`, `pkcs8 0.11` and
+`signature 3`, and rewrites the `plank-protocol::crypto` API and its test vectors. Upstream's
+0.10.0 documentation still warns that PKCS#1 v1.5 is vulnerable to the 2023 Marvin attack;
+implicit rejection is a strong mitigation, not a proof that the residual risk is gone. M5
+accepts the 0.9.10 risk with a named `deny.toml` exception and schedules the 0.10 migration as a
+separate change, to be evaluated on its own evidence. The exception must be removed when the
+crypto stack moves to 0.10; neither the exception nor the migration is a claim of absolute
+security.
 
 Why the exposure is bounded:
 

@@ -9,6 +9,8 @@
 //!   the vanilla data generator ([`ids`]).
 //! * [`frame`]: length-prefixed framing and zlib compression, as a sans-IO state machine that
 //!   the network adapter drives.
+//! * [`crypto`]: RSA key generation/decryption, AES-128/CFB8, the signed server hash and
+//!   signature verification for login, proxies and signed chat.
 //!
 //! Nothing here performs I/O or knows about async runtimes, so everything is unit-testable and
 //! reusable by test clients.
@@ -19,6 +21,7 @@
 extern crate self as plank_protocol;
 
 mod codec;
+pub mod crypto;
 pub mod frame;
 pub mod packets;
 pub mod text;
