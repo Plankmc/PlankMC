@@ -18,6 +18,7 @@ mod chunks;
 mod level;
 mod player;
 mod player_data;
+mod secure_chat;
 mod tracking;
 mod update_tags;
 mod world;
@@ -169,6 +170,8 @@ impl GameLoop {
 /// A join waiting for the player's stored data.
 struct PendingJoin {
     request: JoinRequest,
+    /// The cached name this UUID had before this join, read at the start of the join path.
+    previous_name: Option<String>,
     /// The tick the load was requested, for the timeout.
     since_tick: u64,
     /// Player loads of the same UUID requested before this join's own and still outstanding
@@ -184,8 +187,7 @@ pub(crate) struct ServerState {
     shared: Arc<SharedState>,
     world: World,
     storage: Arc<dyn WorldStorage>,
-    /// The auth adapters, stored for W1-C.
-    #[allow(dead_code, reason = "W1-C consumes the auth ports")]
+    /// The auth adapters (profile-key set and name cache).
     ports: AppPorts,
     players: FxHashMap<ConnectionId, Player>,
     /// Joins waiting for their player data, by UUID (at most one per UUID).
@@ -252,16 +254,27 @@ impl ServerState {
         }
     }
 
-    /// Dispatches a play packet. Chat reaches every player, so it is handled here
-    /// (`game::chat`); everything else goes to the sender's [`Player`].
+    /// Dispatches a play packet. Chat reaches every player (and needs the auth ports), so it is
+    /// handled here (`game::chat`); everything else goes to the sender's [`Player`].
     fn handle_packet(&mut self, connection: ConnectionId, packet: play::Serverbound) {
         use play::Serverbound as S;
         match packet {
-            S::Chat(chat) => chat::handle_chat(&mut self.players, connection, &chat, now_ms()),
-            ignored @ (S::ChatAck(_) | S::ChatSessionUpdate(_)) => {
-                if let Some(player) = self.players.get(&connection) {
-                    chat::ignore(player, &ignored);
-                }
+            S::Chat(chat) => {
+                let enforce = self.enforces_secure_chat();
+                chat::handle_chat(&mut self.players, connection, &chat, now_ms(), enforce);
+            }
+            S::ChatAck(ack) => chat::handle_ack(&mut self.players, connection, &ack),
+            S::ChatSessionUpdate(update) => {
+                let authority = Arc::clone(&self.ports.profile_keys);
+                chat::handle_session_update(
+                    &mut self.players,
+                    connection,
+                    &update,
+                    authority.as_ref(),
+                );
+            }
+            S::ChatCommandSigned(command) => {
+                chat::handle_command_signed(&mut self.players, connection, &command);
             }
             packet => {
                 let Some(player) = self.players.get_mut(&connection) else {
@@ -319,14 +332,21 @@ impl ServerState {
             return;
         }
         let uuid = request.profile.id;
+        // Read before any duplicate handling: the cache is advisory and only consulted here.
+        let previous_name = self.ports.user_cache.previous_name(uuid);
 
         // Vanilla `PlayerList.disconnectAllPlayersWithProfile`: an online player with the
-        // same profile is kicked. Its quit save is submitted here, before the new load, so
-        // the per-UUID FIFO makes the new session read it (G2).
+        // same profile is kicked (and, in proxy online mode, also one with the same name
+        // ignoring case, D9). Its quit save is submitted here, before the new load, so the
+        // per-UUID FIFO makes the new session read it (G2).
+        let same_name = self.settings.proxy_online_mode;
         let mut duplicates: Vec<ConnectionId> = self
             .players
             .iter()
-            .filter(|(_, player)| player.uuid() == uuid)
+            .filter(|(_, player)| {
+                player.uuid() == uuid
+                    || (same_name && player.name().eq_ignore_ascii_case(&request.profile.name))
+            })
             .map(|(connection, _)| *connection)
             .collect();
         duplicates.sort_unstable();
@@ -358,6 +378,7 @@ impl ServerState {
             uuid,
             PendingJoin {
                 request,
+                previous_name,
                 since_tick: self.tick_count,
                 skip,
             },
@@ -393,7 +414,12 @@ impl ServerState {
             name: pending.request.profile.name.clone(),
         };
         match resolve_spawn(result, at_ms, &ctx) {
-            Ok(spawn) => self.place_player(pending.request, spawn, now),
+            Ok(spawn) => self.place_player(
+                pending.request,
+                spawn,
+                now,
+                pending.previous_name.as_deref(),
+            ),
             Err(SpawnRejection::InvalidPlayerData(detail)) => {
                 // Vanilla `PlayerList.placeNewPlayer` failure path; nothing is saved.
                 error!(
@@ -425,15 +451,17 @@ impl ServerState {
         request: JoinRequest,
         spawn: player_data::PlayerSpawn,
         now: Instant,
+        previous_name: Option<&str>,
     ) {
         let entity_id = self.next_entity_id;
         self.next_entity_id += 1;
         let name = request.profile.name.clone();
         let id = request.profile.id;
         let connection = request.connection;
+        let enforces_secure_chat = self.enforces_secure_chat();
 
         let mut player = Player::new(request, entity_id, spawn, now);
-        player.send_join_sequence(&self.settings, &self.world);
+        player.send_join_sequence(&self.settings, &self.world, enforces_secure_chat);
         // M4 W1-A: the entity tracker and the locator bar learn about the new player (Paper
         // sends the others' waypoints here, before the tab list entries).
         self.tracking.add_player(&mut player, &self.players);
@@ -443,10 +471,13 @@ impl ServerState {
         // Join message to everyone (the newcomer included), the newcomer's tab list entry to
         // everyone, then the others' entries to the newcomer. Entity tracking pairs the
         // newcomer with its viewers afterwards (Paper `ChunkSource.addEntity`).
-        chat::announce_join(&mut self.players, connection);
+        chat::announce_join(&mut self.players, connection, previous_name);
         if let Some(player) = self.players.get_mut(&connection) {
             player.flush();
         }
+        // Record only after the join is accepted (design D12); a failed/abandoned join records
+        // nothing.
+        self.ports.user_cache.record(&name, id);
 
         info!(
             "{}",
@@ -492,6 +523,14 @@ impl ServerState {
         if let Ok(mut players) = self.shared.players.lock() {
             players.retain(|(_, id)| *id != player.uuid());
         }
+    }
+
+    /// The effective secure-chat flag (design D6): the property, proxy online mode and a usable
+    /// services key set, evaluated at the moment the flag is needed.
+    fn enforces_secure_chat(&self) -> bool {
+        self.settings.enforce_secure_profile
+            && self.settings.proxy_online_mode
+            && self.ports.profile_keys.available()
     }
 
     /// The game time from the level state (stored game time plus the ticks of this session).

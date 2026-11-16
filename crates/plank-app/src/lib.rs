@@ -32,8 +32,9 @@ use plank_ports::{ChunkGenerator, ProfileKeyAuthority, UserCache, WorldInfo, Wor
 
 /// The driven authentication adapters the application consumes (frozen for M5).
 ///
-/// Built by the composition root and stored by [`Server`]; W1-C consumes them. No ambient
-/// defaults: every caller supplies both ports explicitly.
+/// Built by the composition root and stored by [`Server`]; the game loop uses them for signed
+/// chat and renames and the frontend for the secure-chat status flag. No ambient defaults:
+/// every caller supplies both ports explicitly.
 #[derive(Clone)]
 pub struct AppPorts {
     /// The services profile-key set (chat signing).

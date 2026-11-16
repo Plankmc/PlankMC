@@ -7,11 +7,11 @@
 use std::net::SocketAddr;
 
 use bytes::Bytes;
-use plank_ports::ConnectionId;
+use plank_ports::{ConnectionId, ProfileKeyAuthority};
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::{
-    self, ChatTypeBound, FilterMask, PlayerChat, PlayerInfoEntry, PlayerInfoRemove,
-    PlayerInfoUpdate, SignedMessageBody, SystemChat, player_info_action,
+    self, ChatTypeBound, FilterMask, PackedSignature, PlayerChat, PlayerInfoEntry,
+    PlayerInfoRemove, PlayerInfoUpdate, SignedMessageBody, SystemChat, player_info_action,
 };
 use plank_protocol::types::VarInt;
 use plank_types::text::{ClickEvent, HoverEvent, NamedColor, TextColor};
@@ -21,6 +21,7 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use super::player::Player;
+use super::secure_chat::{Decoded, SessionFailure, SessionUpdate, TRACKED_CAP};
 
 /// Vanilla's `PlayerList.tick` sends latencies when its counter exceeds this value, then
 /// resets it to 0: one broadcast every 601 ticks.
@@ -137,6 +138,15 @@ fn player_type() -> Identifier {
 pub(crate) fn joined_message(name: &str, uuid: Uuid) -> TextComponent {
     TextComponent::translatable("multiplayer.player.joined", vec![display_name(name, uuid)])
         .color(TextColor::Named(NamedColor::Yellow))
+}
+
+/// The yellow `multiplayer.player.joined.renamed` message (new display name, old name).
+pub(crate) fn joined_renamed_message(name: &str, uuid: Uuid, previous: &str) -> TextComponent {
+    TextComponent::translatable(
+        "multiplayer.player.joined.renamed",
+        vec![display_name(name, uuid), TextComponent::text(previous)],
+    )
+    .color(TextColor::Named(NamedColor::Yellow))
 }
 
 /// The yellow `multiplayer.player.left` message.
@@ -269,7 +279,11 @@ fn broadcast_system(
 /// is in `players`: the join message to everyone (the newcomer included), the newcomer's
 /// entry to everyone, then the other players' entries to the newcomer (only if there are
 /// any, in join order).
-pub(crate) fn announce_join(players: &mut FxHashMap<ConnectionId, Player>, newcomer: ConnectionId) {
+pub(crate) fn announce_join(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    newcomer: ConnectionId,
+    previous_name: Option<&str>,
+) {
     let Some(player) = players.get(&newcomer) else {
         return;
     };
@@ -277,11 +291,13 @@ pub(crate) fn announce_join(players: &mut FxHashMap<ConnectionId, Player>, newco
     let uuid = player.uuid();
     let own_entry = player.info_packet();
 
-    broadcast_system(
-        players,
-        joined_message(&name, uuid),
-        &format!("{name} joined the game"),
-    );
+    let message = match previous_name {
+        Some(previous) if !previous.eq_ignore_ascii_case(&name) => {
+            joined_renamed_message(&name, uuid, previous)
+        }
+        _ => joined_message(&name, uuid),
+    };
+    broadcast_system(players, message, &format!("{name} joined the game"));
 
     for player in players.values_mut() {
         player.send_bytes(&own_entry);
@@ -374,29 +390,11 @@ fn is_allowed_chat_character(c: char) -> bool {
     c != '\u{a7}' && c >= ' ' && c != '\u{7f}'
 }
 
-/// Vanilla's `LastSeenMessagesValidator.applyUpdate` for a client that was never sent a
-/// signed message (Plank relays chat unsigned): the offset must be 0, nothing may be
-/// acknowledged, and the checksum must be 0 ("unchecked") or 1 (the empty list's checksum).
-fn last_seen_is_valid(update: play::LastSeenUpdate) -> bool {
-    update.offset.0 == 0
-        && update.acknowledged.0.iter().all(|byte| *byte == 0)
-        && matches!(update.checksum, 0 | 1)
-}
+/// Vanilla's cap on tracked signed messages sent to one client.
+const MAX_PENDING_CHATS: usize = TRACKED_CAP;
 
-/// `ServerGamePacketListenerImpl.handleChat` for offline mode, with Paper's additions (D15):
-/// validate, then relay the message unsigned as `player_chat` to every player with full chat
-/// visibility, the sender included. `now_ms` is the server's clock (the body's timestamp).
-pub(crate) fn handle_chat(
-    players: &mut FxHashMap<ConnectionId, Player>,
-    sender: ConnectionId,
-    packet: &play::Chat,
-    now_ms: i64,
-) {
-    let Some(player) = players.get_mut(&sender) else {
-        return;
-    };
-    let message = packet.message.0.as_str();
-    if !last_seen_is_valid(packet.last_seen) {
+fn kick_chat_validation(players: &mut FxHashMap<ConnectionId, Player>, connection: ConnectionId) {
+    if let Some(player) = players.get_mut(&connection) {
         error!(
             "Failed to validate message acknowledgements from {}",
             player.name()
@@ -405,8 +403,31 @@ pub(crate) fn handle_chat(
             "multiplayer.disconnect.chat_validation_failed",
             vec![],
         ));
-        return;
     }
+}
+
+/// `ServerGamePacketListenerImpl.handleChat` with Paper's additions (D15): apply the last-seen
+/// update first, then validate, decode and relay per receiver. `enforce` is the effective secure
+/// chat flag for this packet.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one handler mirrors vanilla's ordered checks; splitting would hide that order"
+)]
+pub(crate) fn handle_chat(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    sender: ConnectionId,
+    packet: &play::Chat,
+    now_ms: i64,
+    enforce: bool,
+) {
+    let Some(player) = players.get_mut(&sender) else {
+        return;
+    };
+    let Ok(last_seen) = player.signed_chat_mut().apply_last_seen(packet.last_seen) else {
+        kick_chat_validation(players, sender);
+        return;
+    };
+    let message = packet.message.0.as_str();
     if !message.chars().all(is_allowed_chat_character) {
         player.kick(TextComponent::translatable(
             "multiplayer.disconnect.illegal_characters",
@@ -421,6 +442,24 @@ pub(crate) fn handle_chat(
         });
         return;
     }
+    let decoded = match player
+        .signed_chat_mut()
+        .decode(packet, &last_seen, now_ms, enforce)
+    {
+        Ok(decoded) => decoded,
+        Err(failure) => {
+            warn!(
+                "Failed to update secure chat state for {}: '{}'",
+                player.name(),
+                TextComponent::translatable(failure.component(), vec![]).to_plain_string()
+            );
+            player.send(&SystemChat {
+                content: red(failure.component()),
+                overlay: false,
+            });
+            return;
+        }
+    };
     // Paper's `broadcastChatMessage`: empty messages and "commands only" senders.
     if message.is_empty() {
         warn!("{} tried to send an empty message", player.name());
@@ -436,16 +475,37 @@ pub(crate) fn handle_chat(
 
     let name = player.name().to_owned();
     let uuid = player.uuid();
-    info!("[Not Secure] <{name}> {message}");
+    let (signature, index, timestamp, salt) = match decoded {
+        Decoded::Unsigned => (None, 0, now_ms, 0),
+        Decoded::Signed {
+            link,
+            signature,
+            older_than_five_minutes,
+        } => {
+            if older_than_five_minutes {
+                warn!(
+                    "Received expired chat: '{message}'. Is the client/server system time \
+                     unsynchronized?"
+                );
+            }
+            (Some(signature), link.index, packet.timestamp, packet.salt)
+        }
+    };
+    if signature.is_some() {
+        info!("<{name}> {message}");
+    } else {
+        info!("[Not Secure] <{name}> {message}");
+    }
+
     let mut chat = PlayerChat {
         global_index: VarInt(0),
         sender: uuid,
-        index: VarInt(0),
-        signature: None,
+        index: VarInt(index),
+        signature: signature.clone(),
         body: SignedMessageBody {
             content: message.to_owned(),
-            timestamp: now_ms,
-            salt: 0,
+            timestamp,
+            salt,
             last_seen: Vec::new(),
         },
         unsigned_content: None,
@@ -461,16 +521,134 @@ pub(crate) fn handle_chat(
         if !receiver.chat().accepts_chat_messages() {
             continue;
         }
+        // Pack before pushing: the ids refer to the cache state before this message.
+        chat.body.last_seen = match &signature {
+            Some(_) => last_seen
+                .iter()
+                .map(|packed| {
+                    receiver.signed_chat().cache().pack(packed).map_or_else(
+                        || PackedSignature::Full(packed.clone()),
+                        PackedSignature::Id,
+                    )
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         chat.global_index = VarInt(receiver.chat_mut().take_index());
         receiver.send(&chat);
+        if let Some(signature) = &signature {
+            receiver
+                .signed_chat_mut()
+                .track_sent(&last_seen, signature.clone());
+            if receiver.signed_chat().tracked_count() > MAX_PENDING_CHATS {
+                receiver.kick(TextComponent::translatable(
+                    "multiplayer.disconnect.too_many_pending_chats",
+                    vec![],
+                ));
+            }
+        }
     }
 }
 
-/// `chat_ack` and `chat_session_update` are decoded and ignored until signed chat (M5): no
-/// signed message is ever relayed, and the session is not validated.
-pub(crate) fn ignore(player: &Player, packet: &play::Serverbound) {
+/// `chat_ack` applies only the pending offset; failure kicks (`chat_validation_failed`).
+pub(crate) fn handle_ack(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    sender: ConnectionId,
+    packet: &play::ChatAck,
+) {
+    let Some(player) = players.get_mut(&sender) else {
+        return;
+    };
+    if player.signed_chat_mut().apply_ack(packet.offset.0).is_err() {
+        kick_chat_validation(players, sender);
+    }
+}
+
+/// `chat_session_update` in vanilla's order (D7): same session ignored, earlier expiry kicked,
+/// unavailable keys ignored, Mojang signature validated, then a fresh chain and an
+/// `INITIALIZE_CHAT` broadcast to everyone (the sender included).
+pub(crate) fn handle_session_update(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    sender: ConnectionId,
+    packet: &play::ChatSessionUpdate,
+    authority: &dyn ProfileKeyAuthority,
+) {
+    let Some(uuid) = players.get(&sender).map(Player::uuid) else {
+        return;
+    };
+    let Some(player) = players.get_mut(&sender) else {
+        return;
+    };
+    let outcome = player
+        .signed_chat_mut()
+        .update_session(packet.0.clone(), uuid, authority);
+    match outcome {
+        Ok(SessionUpdate::Unchanged) => {}
+        Ok(SessionUpdate::IgnoredKeys) => {
+            warn!(
+                "Ignoring chat session from {} due to missing Services public key",
+                player.name()
+            );
+        }
+        Ok(SessionUpdate::Accepted) => broadcast_chat_session(players, sender),
+        Err(SessionFailure::ExpiredKey) => player.kick(TextComponent::translatable(
+            "multiplayer.disconnect.expired_public_key",
+            vec![],
+        )),
+        Err(SessionFailure::InvalidSignature) => {
+            warn!("Failed to validate profile key for {}", player.name());
+            player.kick(TextComponent::translatable(
+                "multiplayer.disconnect.invalid_public_key_signature",
+                vec![],
+            ));
+        }
+        Err(SessionFailure::MalformedKey) => player.kick(TextComponent::translatable(
+            "disconnect.genericReason",
+            vec![TextComponent::text(
+                "Internal Exception: malformed profile public key",
+            )],
+        )),
+    }
+}
+
+/// `PlayerList.broadcastAll(INITIALIZE_CHAT)` for one accepted session.
+fn broadcast_chat_session(players: &mut FxHashMap<ConnectionId, Player>, sender: ConnectionId) {
+    let Some(entry) = players.get(&sender).map(Player::info_entry) else {
+        return;
+    };
+    let Some(packet) = encode(&PlayerInfoUpdate {
+        actions: 1 << player_info_action::INITIALIZE_CHAT,
+        entries: vec![entry],
+    }) else {
+        return;
+    };
+    for player in players.values_mut() {
+        player.send_bytes(&packet);
+    }
+}
+
+/// `chat_command_signed`: inert until M6, but it still applies its last-seen update and consumes
+/// one chain index per argument signature, so a later signed chat keeps verifying (D8).
+pub(crate) fn handle_command_signed(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    sender: ConnectionId,
+    packet: &play::ChatCommandSigned,
+) {
+    let Some(player) = players.get_mut(&sender) else {
+        return;
+    };
+    if player
+        .signed_chat_mut()
+        .apply_last_seen(packet.last_seen)
+        .is_err()
+    {
+        kick_chat_validation(players, sender);
+        return;
+    }
+    let arguments = packet.argument_signatures.0.len();
+    player.signed_chat_mut().advance_unverified(arguments);
     debug!(
-        "{}: ignoring {packet:?} (signed chat is not supported)",
+        "{}: ignoring chat_command_signed with {arguments} argument signatures",
         player.name()
     );
 }
@@ -544,22 +722,6 @@ mod tests {
         let mut timer = LatencyTimer::default();
         let ticks: Vec<u32> = (1..=1202u32).filter(|_| timer.tick()).collect();
         assert_eq!(ticks, vec![601, 1202]);
-    }
-
-    #[test]
-    fn last_seen_validation() {
-        let mut update = play::LastSeenUpdate::default();
-        assert!(last_seen_is_valid(update));
-        update.checksum = 1;
-        assert!(last_seen_is_valid(update));
-        update.checksum = 2;
-        assert!(!last_seen_is_valid(update));
-        update.checksum = 0;
-        update.offset = VarInt(1);
-        assert!(!last_seen_is_valid(update));
-        update.offset = VarInt(0);
-        update.acknowledged.set(21);
-        assert!(!last_seen_is_valid(update));
     }
 
     #[test]

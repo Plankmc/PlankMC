@@ -19,6 +19,9 @@ use crate::{AppPorts, GameInbox, Server, StorageTuning};
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
 
+/// Signed chat through the game loop and the relay (M5 W1-C).
+mod signed_chat;
+
 /// The auth ports for tests: no keys and no cached names.
 pub(super) fn test_ports() -> AppPorts {
     AppPorts {
@@ -107,6 +110,17 @@ pub(super) fn state_with(
     tune: impl FnOnce(&mut StorageTuning),
     world: WorldInfo,
 ) -> (ServerState, Arc<MemoryStorage>, Channel) {
+    state_full(view_distance, tune, world, |_| {}, test_ports())
+}
+
+/// [`state_with`] with edited settings and explicit auth ports.
+pub(super) fn state_full(
+    view_distance: u8,
+    tune: impl FnOnce(&mut StorageTuning),
+    world: WorldInfo,
+    configure: impl FnOnce(&mut ServerSettings),
+    ports: AppPorts,
+) -> (ServerState, Arc<MemoryStorage>, Channel) {
     let inbox = GameInbox::new();
     let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
     let mut tuning = StorageTuning {
@@ -115,23 +129,20 @@ pub(super) fn state_with(
         ..StorageTuning::default()
     };
     tune(&mut tuning);
-    let settings = Arc::new(ServerSettings {
+    let mut settings = ServerSettings {
         view_distance,
         storage: tuning,
         ..ServerSettings::default()
-    });
+    };
+    configure(&mut settings);
+    let settings = Arc::new(settings);
     let setup = WorldSetup {
         info: world,
         generator: Arc::new(TestGenerator),
         storage: storage.clone(),
     };
     let GameInbox { tx, rx } = inbox;
-    let state = ServerState::new(
-        settings,
-        Arc::new(SharedState::default()),
-        setup,
-        test_ports(),
-    );
+    let state = ServerState::new(settings, Arc::new(SharedState::default()), setup, ports);
     (state, storage, Channel { rx, _tx: tx })
 }
 

@@ -23,8 +23,7 @@ pub struct Frontend {
     shared: Arc<SharedState>,
     inbox: flume::Sender<Inbound>,
     plan: Arc<ConfigurationPlan>,
-    /// The auth adapters, stored for W1-C.
-    #[allow(dead_code, reason = "W1-C consumes the auth ports")]
+    /// The auth adapters (the profile-key set feeds the secure-chat status flag).
     ports: AppPorts,
 }
 
@@ -73,7 +72,9 @@ impl StatusProvider for Frontend {
             sample: players.into_iter().take(12).collect(),
             description: self.settings.motd.clone(),
             favicon: self.settings.favicon.clone(),
-            enforces_secure_chat: self.settings.enforce_secure_profile && self.settings.online_mode,
+            enforces_secure_chat: self.settings.enforce_secure_profile
+                && self.settings.proxy_online_mode
+                && self.ports.profile_keys.available(),
         }
     }
 }
@@ -92,13 +93,6 @@ impl LoginGate for Frontend {
             return LoginDecision::Reject(server_shutdown());
         }
         let name = attempt.name;
-        // Vanilla `StringUtil.isValidPlayerName`: at most 16 chars in the printable ASCII range.
-        if name.is_empty() || name.len() > 16 || !name.bytes().all(|b| (33..=126).contains(&b)) {
-            return LoginDecision::Reject(TextComponent::translatable(
-                "multiplayer.disconnect.invalid_player_data",
-                vec![],
-            ));
-        }
         let players = self.online_players();
         if players.len() >= self.settings.max_players as usize {
             return LoginDecision::Reject(TextComponent::translatable(
@@ -156,7 +150,7 @@ fn server_shutdown() -> TextComponent {
 mod tests {
     use std::sync::Mutex;
 
-    use plank_ports::testing::{EmptyUserCache, NoKeys};
+    use plank_ports::testing::{AlwaysValidKeys, EmptyUserCache, NoKeys};
     use plank_ports::{ClientSink, SinkClosed};
     use plank_protocol::Decode;
 
@@ -190,6 +184,15 @@ mod tests {
         )
     }
 
+    fn frontend_with(
+        settings: ServerSettings,
+        ports: AppPorts,
+    ) -> (Frontend, flume::Receiver<Inbound>) {
+        let shared = Arc::new(SharedState::default());
+        let (tx, rx) = flume::unbounded();
+        (Frontend::new(Arc::new(settings), shared, tx, ports), rx)
+    }
+
     fn attempt(name: &str) -> LoginAttempt<'_> {
         LoginAttempt {
             name,
@@ -220,6 +223,45 @@ mod tests {
             frontend.login(attempt("Steve")),
             LoginDecision::Reject(server_shutdown())
         );
+    }
+
+    #[test]
+    fn the_app_no_longer_validates_the_hello_name() {
+        // Since M5, Paper's `isReasonablePlayerName` check runs on the `hello` name in
+        // `plank-net`, and only in proxy online mode. The app must accept whatever profile the
+        // login gate produced.
+        let (frontend, _shared, _rx) = frontend();
+        for name in ["a".repeat(17), "bad name!".to_owned(), String::new()] {
+            assert!(
+                matches!(frontend.login(attempt(&name)), LoginDecision::Accept(_)),
+                "{name:?} reached the app and must not be re-validated"
+            );
+        }
+    }
+
+    #[test]
+    fn the_secure_chat_status_flag_needs_keys_and_proxy_online_mode() {
+        let ports = |keys: Arc<dyn plank_ports::ProfileKeyAuthority>| AppPorts {
+            profile_keys: keys,
+            user_cache: Arc::new(EmptyUserCache),
+        };
+        let settings = ServerSettings {
+            enforce_secure_profile: true,
+            proxy_online_mode: true,
+            ..ServerSettings::default()
+        };
+        let (frontend, _rx) = frontend_with(settings.clone(), ports(Arc::new(AlwaysValidKeys)));
+        assert!(frontend.status().enforces_secure_chat);
+
+        let (frontend, _rx) = frontend_with(settings, ports(Arc::new(NoKeys)));
+        assert!(!frontend.status().enforces_secure_chat);
+
+        let offline = ServerSettings {
+            proxy_online_mode: false,
+            ..ServerSettings::default()
+        };
+        let (frontend, _rx) = frontend_with(offline, ports(Arc::new(AlwaysValidKeys)));
+        assert!(!frontend.status().enforces_secure_chat);
     }
 
     #[test]
