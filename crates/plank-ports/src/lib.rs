@@ -5,14 +5,15 @@
 //! The boundary of the hexagon. Adapters depend on this crate, never on `plank-app`:
 //!
 //! * **Driving ports** (adapters call the application): [`StatusProvider`], [`LoginGate`],
-//!   [`ConfigurationSource`], [`GameGateway`], [`IoCompletionSink`], [`Authenticator`],
-//!   [`ProxyForwarding`].
+//!   [`ConfigurationSource`], [`GameGateway`], [`IoCompletionSink`].
+//! * **Network-side ports** (exchanged between adapters, never called by the application):
+//!   [`Authenticator`], [`ProxyForwarding`].
 //! * **Driven ports** (the application calls adapters): [`ClientSink`], [`ChunkGenerator`],
 //!   [`WorldStorage`], [`ProfileKeyAuthority`], [`UserCache`].
 //!
 //! Authentication and proxy forwarding stay wire-neutral: [`Authenticator`] and
 //! [`ProxyForwarding`] exchange plain DTOs, and [`ProfileKeyAuthority`] treats keys and
-//! signatures as opaque bytes, so no crypto implementation enters this crate.
+//! signatures as opaque bytes, so this crate's API exposes no crypto type.
 //!
 //! Everything here is synchronous and runtime-agnostic. The composition root (`plank-server`)
 //! wires concrete implementations together.

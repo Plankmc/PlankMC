@@ -6,7 +6,9 @@
 //! zlib-compressed packet (data length = uncompressed size).
 //!
 //! Encryption (AES/CFB8) is a pure byte-stream transform applied *outside* framing, by the
-//! network adapter, before bytes are queued into the decoder and after frames are encoded.
+//! network adapter, before bytes are queued into the decoder and after frames are encoded, with
+//! one handover exception: [`FrameDecoder::decrypt_buffered`] transforms bytes queued before the
+//! cipher switch, exactly once; every later read is decrypted by the caller.
 
 use std::io::{Read, Write};
 
@@ -380,6 +382,11 @@ mod tests {
         let mut wire = Vec::new();
         encoder.encode(&[0x09, 0xCC], &mut wire).unwrap();
         decoder.queue(&wire);
+        let queued = decoder.buffered();
+        // The empty first call must still mark the switch: a second call can neither decrypt
+        // the plaintext frame queued above nor advance the cipher stream.
+        decoder.decrypt_buffered(&mut cipher);
+        assert_eq!(decoder.buffered(), queued);
         assert_eq!(decoder.next_packet().unwrap().unwrap(), [0x09, 0xCC]);
     }
 

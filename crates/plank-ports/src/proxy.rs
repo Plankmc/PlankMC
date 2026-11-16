@@ -64,6 +64,8 @@ pub trait ProxyForwarding: Send + Sync {
 mod tests {
     use super::*;
 
+    // `BadPayload` holds only a `&'static str`, so this error type cannot embed payload bytes;
+    // the test is a regression guard for the messages, not proof of that structural property.
     #[test]
     fn forwarding_error_messages_have_no_payload() {
         let signature: &[u8] = b"do-not-log-this-signature";

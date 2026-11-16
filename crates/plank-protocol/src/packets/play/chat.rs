@@ -474,6 +474,15 @@ mod tests {
     }
 
     #[test]
+    fn argument_signatures_reject_negative_count() {
+        // VarInt -1: `read_length` rejects it before the 8-entry cap and any allocation.
+        assert_eq!(
+            decode_exact::<ArgumentSignatures>(&[0xff, 0xff, 0xff, 0xff, 0x0f]),
+            Err(DecodeError::InvalidLength(-1))
+        );
+    }
+
+    #[test]
     fn argument_name_accepts_16_rejects_17() {
         let valid = argument_signature(&"a".repeat(16));
         assert_eq!(
