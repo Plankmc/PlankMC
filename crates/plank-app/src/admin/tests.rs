@@ -58,6 +58,7 @@ fn fixture(lists: AdminLists, settings: &ServerSettings) -> Fixture {
             lists,
             store: store.clone(),
             zone: TimeZone::UTC,
+            ..AdminSetup::default()
         },
     );
     Fixture {

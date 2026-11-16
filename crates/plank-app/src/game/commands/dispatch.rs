@@ -342,10 +342,6 @@ impl ServerState {
 
     /// Finishes a pending command (D18) with the value its completion produced. Unknown
     /// tokens (already finished, or from before a restart of the registry) are ignored.
-    #[allow(
-        dead_code,
-        reason = "called by the first completion users (save-all flush, W2)"
-    )]
     pub(crate) fn complete_command(&mut self, token: PendingToken, completion: Completion) {
         let Some(pending) = self.pending_commands.entries.remove(&token) else {
             debug!("no command waits for {token:?}");

@@ -25,7 +25,8 @@ use std::sync::{Arc, PoisonError};
 pub use jiff::tz::TimeZone;
 use plank_ports::{
     AdminListEntries, AdminListKind, AdminListStore, AdminLists, BanInfo, IpBanEntry, NameAndId,
-    NullAdminListStore, OpEntry, PlayerBanEntry, StorageError, WhitelistEntry,
+    NullAdminListStore, NullServerPropertiesStore, OfflineProfileResolver, OpEntry, PlayerBanEntry,
+    ProfileResolver, ServerPropertiesStore, StorageError, WhitelistEntry,
 };
 use plank_types::{GameProfile, TextComponent};
 use uuid::Uuid;
@@ -35,7 +36,8 @@ pub use snapshot::AdminSnapshot;
 use crate::{ServerSettings, SharedState};
 
 /// What the composition root hands the application: the lists loaded at startup, the store
-/// that saves them and the time zone of dates shown to players.
+/// that saves them, the time zone of dates shown to players, the name resolver of the admin
+/// commands and the `server.properties` updater of `/whitelist on|off`.
 pub struct AdminSetup {
     /// The lists as loaded ([`AdminListStore::load_all`]).
     pub lists: AdminLists,
@@ -43,15 +45,22 @@ pub struct AdminSetup {
     pub store: Arc<dyn AdminListStore>,
     /// The zone of ban expiry dates in refusals (vanilla uses the JVM's default zone).
     pub zone: TimeZone,
+    /// Resolves typed names of players who are not online (`/op`, `/ban`, ...).
+    pub profiles: Arc<dyn ProfileResolver>,
+    /// Persists `white-list` when `/whitelist on|off` changes it.
+    pub properties: Arc<dyn ServerPropertiesStore>,
 }
 
 impl Default for AdminSetup {
-    /// Empty lists that are never written, dates in UTC.
+    /// Empty lists that are never written, dates in UTC, offline name resolution and a
+    /// `server.properties` that is never written.
     fn default() -> Self {
         Self {
             lists: AdminLists::default(),
             store: Arc::new(NullAdminListStore::new()),
             zone: TimeZone::UTC,
+            profiles: Arc::new(OfflineProfileResolver),
+            properties: Arc::new(NullServerPropertiesStore),
         }
     }
 }
@@ -63,6 +72,9 @@ impl std::fmt::Debug for AdminSetup {
             .finish_non_exhaustive()
     }
 }
+
+/// The `server.properties` key `/whitelist on|off` rewrites.
+pub const WHITE_LIST_KEY: &str = "white-list";
 
 /// An online player, as the admin checks need them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -109,6 +121,8 @@ impl Outcome {
 pub struct AdminState {
     current: Arc<AdminSnapshot>,
     store: Arc<dyn AdminListStore>,
+    profiles: Arc<dyn ProfileResolver>,
+    properties: Arc<dyn ServerPropertiesStore>,
     shared: Arc<SharedState>,
     /// The level `/op` gives (`op-permission-level`).
     op_permission_level: u8,
@@ -134,6 +148,8 @@ impl AdminState {
                 setup.zone,
             )),
             store: setup.store,
+            profiles: setup.profiles,
+            properties: setup.properties,
             shared,
             op_permission_level: settings.op_permission_level.min(4),
             enforce_whitelist: settings.enforce_whitelist,
@@ -155,6 +171,12 @@ impl AdminState {
     /// Whether `white-list` is on.
     pub fn white_list(&self) -> bool {
         self.current.white_list()
+    }
+
+    /// The profile of a typed name (`ProfileResolver`; Paper's offline policy keeps the name
+    /// as typed). Callers look at online players first, whose profiles are already known.
+    pub fn resolve_profile(&self, name: &str) -> Option<GameProfile> {
+        self.profiles.resolve(name)
     }
 
     /// Whether `enforce-whitelist` is on.
@@ -242,14 +264,16 @@ impl AdminState {
     /// enforced; turning it off kicks nobody. Unchanged when it already was in that state
     /// (`commands.whitelist.alreadyOn|alreadyOff`).
     ///
-    /// The caller persists the new `white-list` value in `server.properties` (vanilla rewrites
-    /// the file).
+    /// A change is persisted as `white-list` in `server.properties` (vanilla rewrites the
+    /// file), off the game thread.
     pub fn set_white_list(&mut self, enabled: bool, online: &[OnlinePlayer]) -> Outcome {
         if self.current.white_list == enabled {
             return Outcome::unchanged();
         }
         self.edit().white_list = enabled;
         self.publish();
+        self.properties
+            .set(WHITE_LIST_KEY, if enabled { "true" } else { "false" });
         let kicks = if enabled {
             self.kick_unlisted(online)
         } else {

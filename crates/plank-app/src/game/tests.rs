@@ -811,3 +811,8 @@ mod chat;
 
 /// Commands through the game loop (M6 W1-A).
 mod commands;
+
+/// The admin commands (M6 W2-a).
+mod commands_admin;
+/// The world commands (M6 W2-c).
+mod commands_world;

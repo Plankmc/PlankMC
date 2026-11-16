@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 
 use plank_protocol::packets::play::{TickingState, TickingStep};
 use plank_protocol::types::VarInt;
-use tracing::info;
 
 use super::ServerState;
 
@@ -588,18 +587,31 @@ impl ServerState {
             }
         }
         for report in self.tick_rate.take_reports() {
-            Self::sprint_finished(&report);
+            self.sprint_finished(&report);
         }
         self.world.ticking = self.tick_rate.view();
     }
 
-    /// A finished sprint. Vanilla sends the report from the server source with
-    /// `broadcast = true`: the console logs it and ops get `[Server: ...]`. Until the command
-    /// feedback layer offers a server-source broadcast, only the console line is produced.
-    fn sprint_finished(report: &SprintReport) {
-        info!(
-            "{}",
-            plank_data::lang::translate(SprintReport::KEY, &report.args())
+    /// A finished sprint: vanilla sends the report from the server source with
+    /// `broadcast = true`, so the console logs it and online ops get `[Server: ...]` (while
+    /// `broadcast-console-to-ops` is on).
+    fn sprint_finished(&mut self, report: &SprintReport) {
+        let source = self.console_source();
+        let message = plank_types::TextComponent::translatable(
+            SprintReport::KEY,
+            report
+                .args()
+                .into_iter()
+                .map(plank_types::TextComponent::text)
+                .collect(),
+        );
+        self.deliver_feedback(
+            &source,
+            super::commands::Feedback::Success {
+                message,
+                broadcast: true,
+            },
+            &mut String::new(),
         );
     }
 }

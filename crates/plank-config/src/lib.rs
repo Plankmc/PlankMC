@@ -13,10 +13,14 @@
 //! file Plank creates. When an existing file lacks the key it is completed with
 //! `white-list=false`, the behaviour that server had before Plank read the key, and a notice is
 //! logged.
+//!
+//! Runtime changes (`/whitelist on|off` rewrites `white-list`) go through [`set_property`],
+//! run off the game thread by [`PropertiesWriter`] (the `ServerPropertiesStore` port).
 
 #![forbid(unsafe_code)]
 
 mod properties;
+mod writer;
 
 use std::fs;
 use std::path::Path;
@@ -25,6 +29,7 @@ use plank_types::{Difficulty, GameMode};
 use tracing::info;
 
 pub use properties::Properties;
+pub use writer::{PropertiesWriter, set_property};
 
 /// Errors while loading configuration.
 #[derive(Debug, thiserror::Error)]
@@ -600,5 +605,43 @@ region-file-compression=lz4
         assert_eq!(props.seed(|| 0), 106_748_514);
         props.level_seed = String::new();
         assert_eq!(props.seed(|| 42), 42);
+    }
+
+    #[test]
+    fn runtime_updates_keep_the_other_keys() {
+        use plank_ports::ServerPropertiesStore;
+
+        let dir = TempDir::new("update");
+        let path = dir.0.join("server.properties");
+        fs::write(
+            &path,
+            "motd=Hello
+white-list=false
+",
+        )
+        .unwrap();
+        set_property(&path, WHITE_LIST_KEY, "true").unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.lines().any(|l| l == "white-list=true"), "{text}");
+        assert!(text.lines().any(|l| l == "motd=Hello"), "{text}");
+
+        // The writer applies updates in order and finishes them when dropped.
+        let writer = PropertiesWriter::new(path.clone());
+        writer.set(WHITE_LIST_KEY, "false");
+        writer.set(WHITE_LIST_KEY, "true");
+        writer.set(WHITE_LIST_KEY, "false");
+        drop(writer);
+        let props = Properties::parse(&fs::read_to_string(&path).unwrap());
+        assert_eq!(props.get(WHITE_LIST_KEY), Some("false"));
+        assert_eq!(props.get("motd"), Some("Hello"));
+
+        // A missing file is created.
+        let fresh = dir.0.join("new.properties");
+        set_property(&fresh, WHITE_LIST_KEY, "true").unwrap();
+        assert!(
+            fs::read_to_string(&fresh)
+                .unwrap()
+                .contains("white-list=true")
+        );
     }
 }

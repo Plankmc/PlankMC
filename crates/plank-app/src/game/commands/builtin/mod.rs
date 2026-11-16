@@ -4,14 +4,58 @@
 
 use super::CommandRegistry;
 
+pub(crate) mod admin_common;
+mod ban;
+mod ban_ip;
+mod banlist;
+mod deop;
+mod difficulty;
+mod gamerule;
 mod help;
+mod kick;
 mod list;
+mod op;
+mod pardon;
+mod pardon_ip;
+mod save_all;
+mod save_off;
+mod save_on;
+mod seed;
+mod setworldspawn;
 mod stop;
+mod tick;
+mod time;
+mod transfer;
+mod version;
+mod weather;
+mod whitelist;
 
 /// Registers every built-in command. Keep vanilla's registration order: it is the order of
 /// the root's children in the `commands` packet and in `help`.
 pub fn register_all(registry: &mut CommandRegistry) {
+    difficulty::register(registry);
+    gamerule::register(registry);
     help::register(registry);
+    kick::register(registry);
     list::register(registry);
+    seed::register(registry);
+    version::register(registry);
+    setworldspawn::register(registry);
+    tick::register(registry);
+    time::register(registry);
+    weather::register(registry);
+    // Dedicated server only (`commandSelection.includeDedicated`).
+    ban_ip::register(registry);
+    banlist::register(registry);
+    ban::register(registry);
+    deop::register(registry);
+    op::register(registry);
+    pardon::register(registry);
+    pardon_ip::register(registry);
+    save_all::register(registry);
+    save_off::register(registry);
+    save_on::register(registry);
     stop::register(registry);
+    transfer::register(registry);
+    whitelist::register(registry);
 }

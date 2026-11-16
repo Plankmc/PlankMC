@@ -242,7 +242,12 @@ impl ServerState {
         let Some(source) = self.player_source(connection) else {
             return;
         };
-        let Some(answer) = suggest(self.commands.dispatcher(), source, id, command) else {
+        // Custom suggestion providers (e.g. `/op` suggests online non-ops) read the online
+        // players and the admin lists from this snapshot.
+        let answer = super::builtin::admin_common::with_suggestion_data(self, || {
+            suggest(self.commands.dispatcher(), source, id, command)
+        });
+        let Some(answer) = answer else {
             return;
         };
         if let Some(player) = self.players.get_mut(&connection) {

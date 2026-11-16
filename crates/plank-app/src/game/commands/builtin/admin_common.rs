@@ -1,0 +1,211 @@
+//! Plumbing shared by the admin commands (M6 W2-a): the online players as the admin lists see
+//! them, kicks, `game_profile` and `message` evaluation, and the snapshot that custom
+//! suggestion providers read.
+//!
+//! # Suggestions with game data
+//!
+//! Brigadier's suggestion providers only get the parsed context, but vanilla's `/op`,
+//! `/deop`, `/pardon`, `/pardon-ip` and `/whitelist add|remove` suggest online players or list
+//! contents. [`ServerState::answer_suggestion`](crate::game) computes suggestions inside
+//! [`with_suggestion_data`], which makes a snapshot of the online players and the admin lists
+//! available to the providers made by [`suggest_from`] for the duration of the call (a
+//! thread-local: suggestions are computed on the game thread, synchronously).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use plank_brigadier::{CommandSyntaxError, SuggestionProvider};
+use plank_ports::{ConnectionId, NameAndId};
+use plank_types::TextComponent;
+use uuid::Uuid;
+
+use crate::admin::{AdminSnapshot, Kick, OnlinePlayer};
+use crate::game::ServerState;
+use crate::game::commands::arguments::world::{CommandWorld, PlayerView};
+use crate::game::commands::arguments::{
+    EntitySelector, GameProfileTarget, ParsedMessage, suggest_strings, unknown_player,
+};
+use crate::game::commands::world_impl::StateWorld;
+use crate::game::commands::{CommandSource, Context, Exec};
+
+/// What custom suggestion providers may read: the online players (name and UUID, in join
+/// order), the admin lists and the time for ban expiry checks.
+pub(crate) struct SuggestionData {
+    /// Online players in join order.
+    pub online: Vec<(String, Uuid)>,
+    /// The admin lists.
+    pub admin: Arc<AdminSnapshot>,
+    /// The current time in epoch milliseconds.
+    pub now_ms: i64,
+}
+
+thread_local! {
+    static SUGGESTION_DATA: RefCell<Option<Rc<SuggestionData>>> = const { RefCell::new(None) };
+}
+
+/// Runs `compute` (suggestion computation) with a snapshot of `state` available to the
+/// providers made by [`suggest_from`].
+pub(crate) fn with_suggestion_data<R>(state: &ServerState, compute: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Rc<SuggestionData>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            SUGGESTION_DATA.with(|slot| *slot.borrow_mut() = previous);
+        }
+    }
+    let data = Rc::new(SuggestionData {
+        online: players_in_join_order(state)
+            .into_iter()
+            .map(|(_, name, id)| (name, id))
+            .collect(),
+        admin: Arc::clone(state.admin.snapshot()),
+        now_ms: crate::game::now_ms(),
+    });
+    let previous = SUGGESTION_DATA.with(|slot| slot.borrow_mut().replace(data));
+    let _restore = Restore(previous);
+    compute()
+}
+
+/// A suggestion provider offering `names(snapshot)` like `SharedSuggestionProvider.suggest`
+/// (nothing outside [`with_suggestion_data`]).
+pub(super) fn suggest_from(
+    names: fn(&SuggestionData) -> Vec<String>,
+) -> SuggestionProvider<CommandSource> {
+    Arc::new(move |_, mut builder| {
+        if let Some(data) = SUGGESTION_DATA.with(|slot| slot.borrow().clone()) {
+            suggest_strings(names(&data), &mut builder);
+        }
+        Ok(builder.build())
+    })
+}
+
+/// The online players as `(connection, name, uuid)`, in join order (entity ids grow with each
+/// join).
+fn players_in_join_order(state: &ServerState) -> Vec<(ConnectionId, String, Uuid)> {
+    let mut players: Vec<_> = state.players.iter().collect();
+    players.sort_by_key(|(_, player)| player.entity_id());
+    players
+        .into_iter()
+        .map(|(connection, player)| (*connection, player.name().to_owned(), player.uuid()))
+        .collect()
+}
+
+/// The online players as the admin lists see them (UUID and address), in join order.
+pub(super) fn online(state: &ServerState) -> Vec<OnlinePlayer> {
+    let mut players: Vec<_> = state.players.values().collect();
+    players.sort_by_key(|player| player.entity_id());
+    players
+        .into_iter()
+        .map(|player| OnlinePlayer {
+            id: player.uuid(),
+            address: player.address().map(|address| address.ip()),
+        })
+        .collect()
+}
+
+/// The connection of the online player with profile UUID `id`.
+pub(super) fn connection_of(state: &ServerState, id: Uuid) -> Option<ConnectionId> {
+    state
+        .players
+        .iter()
+        .find(|(_, player)| player.uuid() == id)
+        .map(|(connection, _)| *connection)
+}
+
+/// Disconnects every kicked player that is still online.
+pub(super) fn apply_kicks(state: &mut ServerState, kicks: Vec<Kick>) {
+    for kick in kicks {
+        if let Some(connection) = connection_of(state, kick.player)
+            && let Some(player) = state.players.get_mut(&connection)
+        {
+            player.kick(kick.reason);
+        }
+    }
+}
+
+/// Re-sends the op level and command tree of `id` if they are online (`PlayerList.op` and
+/// `deop` call `sendPlayerPermissionLevel`).
+pub(super) fn refresh_permissions(state: &mut ServerState, id: Uuid) {
+    if let Some(connection) = connection_of(state, id) {
+        state.send_permission_level(connection);
+    }
+}
+
+/// The profiles of `game_profile` argument `name` (`GameProfileArgument.getGameProfiles`):
+/// a selector's online players, or one typed name. A name is looked up among the online
+/// players first (ignoring case, like the user cache that holds every player who joined),
+/// then through the profile resolver (offline mode: the name as typed);
+/// `argument.player.unknown` when it does not resolve.
+pub(super) fn game_profiles(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+) -> Result<Vec<NameAndId>, CommandSyntaxError> {
+    let target = context.argument::<GameProfileTarget>(name)?.clone();
+    let source = exec.source().clone();
+    let state = exec.state();
+    let world = StateWorld::new(state);
+    if let Some(selected) = target.selected_players(&source, &world) {
+        return Ok(selected?
+            .into_iter()
+            .map(|(name, id)| NameAndId { id, name })
+            .collect());
+    }
+    let GameProfileTarget::Name(typed) = target else {
+        return Err(unknown_player());
+    };
+    if let Some(player) = world.player_by_name(&typed) {
+        return Ok(vec![NameAndId {
+            id: player.uuid,
+            name: player.name,
+        }]);
+    }
+    state
+        .admin
+        .resolve_profile(&typed)
+        .map(|profile| vec![NameAndId::of(&profile)])
+        .ok_or_else(unknown_player)
+}
+
+/// The resolved `message` argument `name` (`MessageArgument.getMessage`): selectors expanded
+/// when the source may use them.
+pub(super) fn message(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+) -> Result<TextComponent, CommandSyntaxError> {
+    let message = context.argument::<ParsedMessage>(name)?.clone();
+    let source = exec.source().clone();
+    let state = exec.state();
+    message.resolve(&source, &StateWorld::new(state))
+}
+
+/// The online players of `entity` argument `name` (`EntityArgument.getPlayers`:
+/// `argument.entity.notfound.player` when none).
+pub(super) fn players(
+    context: &Context,
+    exec: &mut Exec<'_>,
+    name: &str,
+) -> Result<Vec<PlayerView>, CommandSyntaxError> {
+    let selector = context.argument::<EntitySelector>(name)?.clone();
+    let source = exec.source().clone();
+    let state = exec.state();
+    selector.players(&source, &StateWorld::new(state))
+}
+
+/// Whether `text` is an IP address literal (Guava's `InetAddresses.isInetAddress`).
+pub(super) fn is_ip_literal(text: &str) -> bool {
+    text.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// A translatable component without arguments.
+pub(super) fn tr(key: &str) -> TextComponent {
+    TextComponent::translatable(key, vec![])
+}
+
+/// A plain text translation argument (vanilla passes strings and numbers; Plank sends them as
+/// text components, which render the same).
+pub(super) fn arg(value: impl Into<String>) -> TextComponent {
+    TextComponent::text(value)
+}

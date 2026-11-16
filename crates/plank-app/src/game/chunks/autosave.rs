@@ -35,7 +35,7 @@ impl ChunkManager {
         ctx: &ChunkCtx<'_>,
         stats: &mut ChunkTickStats,
     ) {
-        if ctx.storage.backlog().writes > self.tuning.max_pending_writes {
+        if !self.autosave || ctx.storage.backlog().writes > self.tuning.max_pending_writes {
             return;
         }
         let key_level = self.level;

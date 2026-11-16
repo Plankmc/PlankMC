@@ -7,7 +7,8 @@
 //! * **Driving ports** (adapters call the application): [`StatusProvider`], [`LoginGate`],
 //!   [`ConfigurationSource`], [`GameGateway`], [`RconGateway`], [`IoCompletionSink`].
 //! * **Driven ports** (the application calls adapters): [`ClientSink`], [`ChunkGenerator`],
-//!   [`WorldStorage`], [`AdminListStore`], [`ProfileResolver`].
+//!   [`WorldStorage`], [`AdminListStore`], [`ProfileResolver`],
+//!   [`ServerPropertiesStore`].
 //!
 //! Everything here is synchronous and runtime-agnostic. The composition root (`plank-server`)
 //! wires concrete implementations together.
@@ -35,8 +36,8 @@ mod world_data;
 
 pub use admin::{
     AdminListEntries, AdminListKind, AdminListStore, AdminLists, BanInfo, IpBanEntry, NameAndId,
-    NullAdminListStore, OfflineProfileResolver, OpEntry, PlayerBanEntry, ProfileResolver,
-    WhitelistEntry,
+    NullAdminListStore, NullServerPropertiesStore, OfflineProfileResolver, OpEntry, PlayerBanEntry,
+    ProfileResolver, ServerPropertiesStore, WhitelistEntry,
 };
 pub use player_data::{
     PlayerData, PlayerFields, PlayerLoadResult, PlayerSave, StoredAbilities, StoredPlayer,

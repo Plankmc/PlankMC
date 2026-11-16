@@ -100,6 +100,8 @@ pub(crate) struct ChunkManager {
     generation: VecDeque<ChunkPos>,
     /// The player who issues first in the next tick's round-robin.
     next_player: Option<ConnectionId>,
+    /// `/save-off` clears it (vanilla's `ServerLevel.noSave`): autosave skips chunks.
+    autosave: bool,
 }
 
 impl ChunkManager {
@@ -124,6 +126,7 @@ impl ChunkManager {
             autosaves: VecDeque::new(),
             generation: VecDeque::new(),
             next_player: None,
+            autosave: true,
         }
     }
 
@@ -293,6 +296,44 @@ impl ChunkManager {
             stats.generated += 1;
             self.schedule_autosave(pos, now);
         }
+    }
+
+    /// Turns chunk autosave on or off (`MinecraftServer.setAutoSave`); `false` when it already
+    /// was in that state. Chunks due meanwhile are saved by the first autosave after it is
+    /// turned back on.
+    pub fn set_autosave(&mut self, enabled: bool) -> bool {
+        let changed = self.autosave != enabled;
+        self.autosave = enabled;
+        changed
+    }
+
+    /// Hands every dirty persistent chunk to storage, keeping it loaded (`/save-all`, which
+    /// saves even while autosave is off). Returns how many were saved.
+    pub fn save_dirty(&mut self, ctx: &ChunkCtx<'_>) -> usize {
+        let level = self.level;
+        let mut dirty: Vec<ChunkPos> = self
+            .holders
+            .iter()
+            .filter(|(_, h)| needs_save(&h.state))
+            .map(|(pos, _)| *pos)
+            .collect();
+        dirty.sort_unstable();
+        for pos in &dirty {
+            if let Some(HolderState::Ready { chunk, intent, .. }) =
+                self.holders.get_mut(pos).map(|h| &mut h.state)
+            {
+                ctx.storage.save_chunk(
+                    ChunkKey::new(level, *pos),
+                    ChunkSave {
+                        chunk: chunk.clone(),
+                        game_time: ctx.game_time,
+                        intent: *intent,
+                    },
+                );
+                chunk.mark_saved();
+            }
+        }
+        dirty.len()
     }
 
     /// Hands every dirty persistent chunk to storage, moving it out of its holder (the

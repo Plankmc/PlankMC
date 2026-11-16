@@ -398,6 +398,10 @@ impl ServerState {
                 result,
                 at_ms,
             } => self.finish_join(uuid, result, at_ms, now),
+            // M6 D18: `/save-all flush` waits for this (the flush token is its pending token).
+            IoCompletion::Flushed { token } => {
+                self.complete_command(commands::PendingToken(token), Box::new(()));
+            }
             _ => {}
         }
     }

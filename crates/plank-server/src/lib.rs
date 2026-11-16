@@ -43,14 +43,15 @@ use plank_anvil::{AnvilOptions, NewWorldOptions, RegionCompression, open_world};
 use plank_app::admin::AdminSetup;
 use plank_app::pregen::{PregenOutcome, PregenRequest, pregenerate};
 use plank_app::{GameInbox, Server, ServerSettings, StorageTuning, WorldSetup};
-use plank_config::ServerProperties;
+use plank_config::{PropertiesWriter, ServerProperties};
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_net::{NetPorts, NetServer, NetSettings, RconServer, RconSettings};
 use plank_ports::{
     AdminListStore, AdminLists, ChunkGenerator, FlatSettings, IoCompletionSink, LevelId,
-    NullAdminListStore, RconGateway, StoredGenerator, WorldStorage,
+    NullAdminListStore, NullServerPropertiesStore, OfflineProfileResolver, ProfileResolver,
+    RconGateway, ServerPropertiesStore, StoredGenerator, WorldStorage,
 };
-use plank_types::{ChunkPos, TextComponent};
+use plank_types::{ChunkPos, GameProfile, TextComponent};
 use plank_userfiles::UserFiles;
 use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, plains_biome_id};
 use tracing::{error, info, warn};
@@ -372,10 +373,21 @@ pub fn launch_cancellable(
             return Err(e);
         }
     };
+    let profiles: Arc<dyn ProfileResolver> = if config.settings.online_mode {
+        Arc::new(NoProfileLookup)
+    } else {
+        Arc::new(OfflineProfileResolver)
+    };
+    let properties: Arc<dyn ServerPropertiesStore> = match &config.admin_dir {
+        Some(dir) => Arc::new(PropertiesWriter::new(dir.join("server.properties"))),
+        None => Arc::new(NullServerPropertiesStore),
+    };
     let admin = AdminSetup {
         lists,
         store: Arc::clone(&admin_store),
         zone: plank_userfiles::system_time_zone(),
+        profiles,
+        properties,
     };
     let (server, game) = Server::with_admin(config.settings, world, admin, inbox);
     let frontend = Arc::new(server.frontend());
@@ -430,6 +442,16 @@ pub fn launch_cancellable(
         rcon_task,
         runtime: Some(runtime),
     }))
+}
+
+/// Name resolution in online mode until the profile API lookup exists (M5 integration): only
+/// online players resolve (the admin commands look at them first); other names are unknown.
+struct NoProfileLookup;
+
+impl ProfileResolver for NoProfileLookup {
+    fn resolve(&self, _name: &str) -> Option<GameProfile> {
+        None
+    }
 }
 
 /// Loads the admin lists from the server folder (step 5); without a folder they are empty

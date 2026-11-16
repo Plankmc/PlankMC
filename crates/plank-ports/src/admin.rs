@@ -14,6 +14,9 @@
 //!
 //! [`ProfileResolver`] turns a typed player name into a profile for commands that accept
 //! players who are not online (`/op`, `/whitelist add`, `/ban`, ...).
+//!
+//! [`ServerPropertiesStore`] changes `server.properties` at runtime (`/whitelist on|off`
+//! rewrites `white-list`, like vanilla's `DedicatedServerSettings.update`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -259,6 +262,29 @@ impl ProfileResolver for OfflineProfileResolver {
     fn resolve(&self, name: &str) -> Option<GameProfile> {
         (!name.trim().is_empty()).then(|| GameProfile::offline(name))
     }
+}
+
+// =============================================================================================
+// server.properties updates
+// =============================================================================================
+
+/// Changes keys of `server.properties` while the server runs (vanilla's
+/// `DedicatedServerSettings.update`, used by `/whitelist on|off`).
+///
+/// [`ServerPropertiesStore::set`] returns at once; the adapter rewrites the file off-thread,
+/// in submission order, keeping every other key. Failures are logged by the adapter (the
+/// running server keeps the new value either way, as vanilla does).
+pub trait ServerPropertiesStore: Send + Sync {
+    /// Sets `key` to `value` (unescaped text) in the file.
+    fn set(&self, key: &str, value: &str);
+}
+
+/// A `server.properties` that is never written (servers and tests without a server folder).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NullServerPropertiesStore;
+
+impl ServerPropertiesStore for NullServerPropertiesStore {
+    fn set(&self, _key: &str, _value: &str) {}
 }
 
 #[cfg(test)]
