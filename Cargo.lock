@@ -1083,6 +1083,7 @@ dependencies = [
  "plank-types",
  "plank-world",
  "plank-worldgen",
+ "rsa",
  "serde_json",
  "tempfile",
  "tokio",
