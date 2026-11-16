@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use plank_anvil::RegionCompression;
 use plank_app::ServerSettings;
-use plank_net::NetSettings;
+use plank_config::PlankConfig;
+use plank_net::{DEFAULT_LOGIN_TIMEOUT, NetSettings};
 use plank_server::{LaunchConfig, RunningServer, WorldConfig, launch};
 use plank_types::GameMode;
 use tempfile::TempDir;
@@ -127,20 +128,41 @@ impl PlankUnderTest {
 }
 
 /// The launch configuration [`start_plank_in`] uses: `config` with its folder replaced by
-/// `world`'s, bound to an ephemeral port on 127.0.0.1. For tests that call
-/// [`plank_server::launch_cancellable`] or expect [`launch`] to fail.
+/// `world`'s, bound to an ephemeral port on 127.0.0.1, with the default `plank.toml` values.
+/// For tests that call [`plank_server::launch_cancellable`] or expect [`launch`] to fail.
 pub fn launch_config(
     world: &TempWorld,
     settings: ServerSettings,
     config: WorldConfig,
     compression_threshold: Option<usize>,
 ) -> Result<LaunchConfig> {
+    launch_config_with(
+        world,
+        settings,
+        config,
+        compression_threshold,
+        PlankConfig::default(),
+    )
+}
+
+/// Like [`launch_config`], but with an explicit `plank.toml` configuration.
+pub fn launch_config_with(
+    world: &TempWorld,
+    settings: ServerSettings,
+    config: WorldConfig,
+    compression_threshold: Option<usize>,
+    plank: PlankConfig,
+) -> Result<LaunchConfig> {
     Ok(LaunchConfig {
         settings,
         net: NetSettings {
             bind: "127.0.0.1:0".parse()?,
             compression_threshold,
+            prevent_proxy_connections: false,
+            accepts_transfers: false,
+            login_timeout: DEFAULT_LOGIN_TIMEOUT,
         },
+        plank,
         world: WorldConfig {
             dir: world.path().to_path_buf(),
             ..config
@@ -149,18 +171,36 @@ pub fn launch_config(
 }
 
 /// Starts Plank in-process on `world` with `settings` and `config` (whose `dir` is replaced
-/// by the world's folder), on an ephemeral port.
+/// by the world's folder), on an ephemeral port, with the default `plank.toml` values.
 pub fn start_plank_in(
     world: TempWorld,
     settings: ServerSettings,
     config: WorldConfig,
     compression_threshold: Option<usize>,
 ) -> Result<PlankUnderTest> {
-    let server = launch(launch_config(
+    start_plank_with(
+        world,
+        settings,
+        config,
+        compression_threshold,
+        PlankConfig::default(),
+    )
+}
+
+/// Like [`start_plank_in`], but with an explicit `plank.toml` configuration.
+pub fn start_plank_with(
+    world: TempWorld,
+    settings: ServerSettings,
+    config: WorldConfig,
+    compression_threshold: Option<usize>,
+    plank: PlankConfig,
+) -> Result<PlankUnderTest> {
+    let server = launch(launch_config_with(
         &world,
         settings,
         config,
         compression_threshold,
+        plank,
     )?)?;
     Ok(PlankUnderTest { server, world })
 }
@@ -258,5 +298,31 @@ mod tests {
         assert_eq!(config.world.dir, world.path());
         assert_eq!(config.net.compression_threshold, Some(256));
         assert_eq!(config.net.bind.port(), 0);
+    }
+
+    #[test]
+    fn launch_config_with_carries_plank_and_net_settings() {
+        let world = TempWorld::empty().unwrap();
+        let plank = PlankConfig {
+            auth: plank_config::AuthConfig {
+                discovery_url: Some("https://example.invalid/discovery".to_owned()),
+            },
+            ..PlankConfig::default()
+        };
+        let config = launch_config_with(
+            &world,
+            reference_settings(),
+            reference_world(Path::new("elsewhere")),
+            Some(128),
+            plank.clone(),
+        )
+        .unwrap();
+        assert_eq!(config.plank, plank);
+        assert_eq!(config.net.login_timeout, DEFAULT_LOGIN_TIMEOUT);
+        assert_eq!(config.net.login_timeout, Duration::from_secs(30));
+        assert!(!config.net.prevent_proxy_connections);
+        assert!(!config.net.accepts_transfers);
+        assert_eq!(config.world.dir, world.path());
+        assert_eq!(config.net.compression_threshold, Some(128));
     }
 }

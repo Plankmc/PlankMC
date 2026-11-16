@@ -21,19 +21,29 @@ mod sink;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use plank_ports::{ConfigurationSource, GameGateway, LoginGate, StatusProvider};
 use tokio::net::TcpListener;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-/// Network settings (from `server.properties`).
+/// The default slow-login deadline (vanilla and Paper: 30 seconds).
+pub const DEFAULT_LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Network settings (from `server.properties`; the login deadline is a Plank default).
 #[derive(Debug, Clone)]
 pub struct NetSettings {
     /// Address to listen on.
     pub bind: SocketAddr,
     /// Compression threshold in bytes; `None` disables compression.
     pub compression_threshold: Option<usize>,
+    /// `prevent-proxy-connections`: send the client's IP to `hasJoined`.
+    pub prevent_proxy_connections: bool,
+    /// `accepts-transfers`: accept login intents with `Transfer`.
+    pub accepts_transfers: bool,
+    /// The slow-login deadline covering the login exchange.
+    pub login_timeout: Duration,
 }
 
 /// The application ports the network adapter drives.

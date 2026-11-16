@@ -15,6 +15,9 @@ pub struct ServerSettings {
     pub max_players: u32,
     /// Whether players authenticate with Mojang.
     pub online_mode: bool,
+    /// Whether the login pipeline authenticates players: vanilla `online-mode` or an
+    /// effectively enabled proxy that does (design D5; frozen for W1).
+    pub proxy_online_mode: bool,
     /// Whether the server enforces secure (signed) chat.
     pub enforce_secure_profile: bool,
     /// View distance in chunks. It also sizes the loaded area around each player (R70).
@@ -61,6 +64,7 @@ impl Default for ServerSettings {
             motd: TextComponent::text("A Minecraft Server"),
             max_players: 20,
             online_mode: true,
+            proxy_online_mode: false,
             enforce_secure_profile: true,
             view_distance: 10,
             simulation_distance: 10,

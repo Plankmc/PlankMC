@@ -39,9 +39,9 @@ use base64::Engine;
 use plank_anvil::{AnvilOptions, NewWorldOptions, RegionCompression, open_world};
 use plank_app::pregen::{PregenOutcome, PregenRequest, pregenerate};
 use plank_app::{GameInbox, Server, ServerSettings, StorageTuning, WorldSetup};
-use plank_config::ServerProperties;
+use plank_config::{PlankConfig, ServerProperties};
 use plank_data::dimension::{DimensionType, dimension_type};
-use plank_net::{NetPorts, NetServer, NetSettings};
+use plank_net::{DEFAULT_LOGIN_TIMEOUT, NetPorts, NetServer, NetSettings};
 use plank_ports::{
     ChunkGenerator, FlatSettings, IoCompletionSink, LevelId, StoredGenerator, WorldStorage,
 };
@@ -57,6 +57,8 @@ pub struct LaunchConfig {
     pub settings: ServerSettings,
     /// Network settings.
     pub net: NetSettings,
+    /// `plank.toml`: proxy forwarding and authentication discovery.
+    pub plank: PlankConfig,
     /// Where the world lives and how it is stored.
     pub world: WorldConfig,
 }
@@ -119,13 +121,25 @@ fn available_cpus() -> usize {
 }
 
 impl LaunchConfig {
-    /// Maps vanilla `server.properties` onto Plank's settings. `icon` is the PNG bytes of
-    /// `server-icon.png`, if present; `server_dir` is the folder the world folder
-    /// (`level-name`) is relative to.
+    /// Maps vanilla `server.properties` and the defaults of `plank.toml` onto Plank's
+    /// settings. Kept for callers that have no `plank.toml` (tests and tooling); production
+    /// uses [`LaunchConfig::load`] or [`LaunchConfig::from_parts`].
     pub fn from_properties(
         props: &ServerProperties,
         icon: Option<&[u8]>,
         server_dir: &Path,
+    ) -> Self {
+        Self::from_parts(props, icon, server_dir, PlankConfig::default())
+    }
+
+    /// Maps vanilla `server.properties` and `plank.toml` onto Plank's settings. `icon` is the
+    /// PNG bytes of `server-icon.png`, if present; `server_dir` is the folder the world folder
+    /// (`level-name`) is relative to.
+    pub fn from_parts(
+        props: &ServerProperties,
+        icon: Option<&[u8]>,
+        server_dir: &Path,
+        plank: PlankConfig,
     ) -> Self {
         let seed = props.seed(|| {
             // A random seed: 64 bits of a v4 UUID are as good as any other source here.
@@ -142,6 +156,7 @@ impl LaunchConfig {
             motd: TextComponent::text(props.motd.clone()),
             max_players: props.max_players,
             online_mode: props.online_mode,
+            proxy_online_mode: plank.proxy_online_mode(props.online_mode),
             enforce_secure_profile: props.enforce_secure_profile,
             view_distance: props.view_distance.clamp(2, 32),
             simulation_distance: props.simulation_distance.clamp(2, 32),
@@ -164,6 +179,9 @@ impl LaunchConfig {
         let net = NetSettings {
             bind: SocketAddr::new(ip, props.server_port),
             compression_threshold: usize::try_from(props.network_compression_threshold).ok(),
+            prevent_proxy_connections: props.prevent_proxy_connections,
+            accepts_transfers: props.accepts_transfers,
+            login_timeout: DEFAULT_LOGIN_TIMEOUT,
         };
         let world = WorldConfig {
             level_name: props.level_name.clone(),
@@ -178,15 +196,18 @@ impl LaunchConfig {
         Self {
             settings,
             net,
+            plank,
             world,
         }
     }
 
-    /// Loads `server.properties` (creating it with defaults) and `server-icon.png` from `dir`.
+    /// Loads `server.properties` (creating it with defaults), `server-icon.png` and
+    /// `plank.toml` (missing = defaults) from `dir`.
     pub fn load(dir: &Path) -> Result<Self> {
         let props = ServerProperties::load_or_create(&dir.join("server.properties"))?;
         let icon = std::fs::read(dir.join("server-icon.png")).ok();
-        Ok(Self::from_properties(&props, icon.as_deref(), dir))
+        let plank = PlankConfig::load_with_env(dir, |key| std::env::var(key).ok())?;
+        Ok(Self::from_parts(&props, icon.as_deref(), dir, plank))
     }
 }
 
@@ -304,6 +325,14 @@ pub fn launch_cancellable(
     if !config.settings.online_mode {
         warn!("**** SERVER IS RUNNING IN OFFLINE/INSECURE MODE!");
         warn!("The server will make no attempt to authenticate usernames. Beware.");
+    }
+    // Paper's message and behaviour: an enabled Velocity without a secret is effectively
+    // disabled, so forwarding is skipped and `proxy_online_mode` uses the false value.
+    if config.plank.proxies.velocity.enabled && !config.plank.effective_velocity_enabled() {
+        error!(
+            "Velocity is enabled, but no secret key was specified. A secret key is required. \
+             Disabling velocity..."
+        );
     }
 
     let inbox = GameInbox::new();
@@ -538,7 +567,7 @@ fn panic_message(panic: &(dyn Any + Send)) -> String {
 mod tests {
     use std::net::TcpStream;
 
-    use plank_config::Properties;
+    use plank_config::{BungeeConfig, PlankConfig, Properties, ProxiesConfig, VelocityConfig};
     use plank_ports::FlatLayerSpec;
 
     use super::*;
@@ -552,7 +581,11 @@ mod tests {
             net: NetSettings {
                 bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
                 compression_threshold: None,
+                prevent_proxy_connections: false,
+                accepts_transfers: false,
+                login_timeout: DEFAULT_LOGIN_TIMEOUT,
             },
+            plank: PlankConfig::default(),
             world: WorldConfig {
                 level_type: "minecraft:flat".to_owned(),
                 pregen_radius: 0,
@@ -625,6 +658,121 @@ mod tests {
         let config = LaunchConfig::from_properties(&parsed, None, server_dir);
         assert_eq!(config.world.pregen_radius, 4);
         assert_eq!(config.world.compression, RegionCompression::Zlib);
+    }
+
+    fn plank_config(velocity: (bool, bool, &str), bungee: (bool, bool)) -> PlankConfig {
+        PlankConfig {
+            proxies: ProxiesConfig {
+                velocity: VelocityConfig {
+                    enabled: velocity.0,
+                    online_mode: velocity.1,
+                    secret: velocity.2.to_owned(),
+                },
+                bungee_cord: BungeeConfig {
+                    enabled: bungee.0,
+                    online_mode: bungee.1,
+                },
+            },
+            auth: plank_config::AuthConfig::default(),
+        }
+    }
+
+    #[test]
+    fn from_properties_uses_the_default_plank_config() {
+        let parsed = ServerProperties::from_properties(&Properties::default()).unwrap();
+        let config = LaunchConfig::from_properties(&parsed, None, Path::new("srv"));
+        assert_eq!(config.plank, PlankConfig::default());
+        assert_eq!(config.settings.proxy_online_mode, parsed.online_mode);
+    }
+
+    #[test]
+    fn from_parts_maps_plank_transfer_keys_and_login_timeout() {
+        let mut props = Properties::default();
+        props.set("prevent-proxy-connections", "true");
+        props.set("accepts-transfers", "TRUE");
+        let parsed = ServerProperties::from_properties(&props).unwrap();
+        let plank = plank_config((true, false, "secret"), (true, false));
+        let config = LaunchConfig::from_parts(&parsed, None, Path::new("srv"), plank.clone());
+        assert_eq!(config.plank, plank);
+        assert!(config.net.prevent_proxy_connections);
+        assert!(config.net.accepts_transfers);
+        assert_eq!(config.net.login_timeout, Duration::from_secs(30));
+        assert_eq!(config.net.login_timeout, DEFAULT_LOGIN_TIMEOUT);
+        assert_eq!(config.settings.online_mode, parsed.online_mode);
+        assert!(config.settings.proxy_online_mode);
+    }
+
+    #[test]
+    fn proxy_online_mode_covers_online_and_proxy_combinations() {
+        for online_mode in [false, true] {
+            for bungee_enabled in [false, true] {
+                for bungee_online in [false, true] {
+                    for velocity_enabled in [false, true] {
+                        for velocity_online in [false, true] {
+                            for secret in ["", "secret"] {
+                                let mut props = Properties::default();
+                                props
+                                    .set("online-mode", if online_mode { "true" } else { "false" });
+                                let parsed = ServerProperties::from_properties(&props).unwrap();
+                                let plank = plank_config(
+                                    (velocity_enabled, velocity_online, secret),
+                                    (bungee_enabled, bungee_online),
+                                );
+                                let config = LaunchConfig::from_parts(
+                                    &parsed,
+                                    None,
+                                    Path::new("srv"),
+                                    plank,
+                                );
+                                let effective_velocity = velocity_enabled && !secret.is_empty();
+                                let expected = online_mode
+                                    || (bungee_enabled && bungee_online)
+                                    || (effective_velocity && velocity_online);
+                                assert_eq!(
+                                    config.settings.proxy_online_mode,
+                                    expected,
+                                    "online={online_mode} bungee=({bungee_enabled},{bungee_online}) \
+                                     velocity=({velocity_enabled},{velocity_online},secret={})",
+                                    !secret.is_empty()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn load_reads_plank_toml_and_refuses_a_malformed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = LaunchConfig::load(dir.path()).unwrap();
+        assert_eq!(config.plank, PlankConfig::default());
+        assert!(
+            !dir.path().join("plank.toml").exists(),
+            "a missing plank.toml must stay missing"
+        );
+
+        std::fs::write(
+            dir.path().join("plank.toml"),
+            "[proxies.velocity]\nenabled = true\nsecret = \"file-secret\"\n[auth]\n\
+             discovery-url = \"https://example.invalid/discovery\"\n",
+        )
+        .unwrap();
+        let config = LaunchConfig::load(dir.path()).unwrap();
+        assert!(config.plank.proxies.velocity.enabled);
+        assert_eq!(config.plank.proxies.velocity.secret, "file-secret");
+        assert_eq!(
+            config.plank.auth.discovery_url.as_deref(),
+            Some("https://example.invalid/discovery")
+        );
+
+        std::fs::write(
+            dir.path().join("plank.toml"),
+            "[proxies.velocity]\nsurprise = true\n",
+        )
+        .unwrap();
+        assert!(LaunchConfig::load(dir.path()).is_err());
     }
 
     #[test]

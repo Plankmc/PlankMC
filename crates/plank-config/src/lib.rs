@@ -8,9 +8,13 @@
 //!
 //! Plank-only keys use the `plank-` prefix and are read but never written, so a
 //! `server.properties` Plank creates or completes stays exactly what vanilla would write.
+//!
+//! `plank.toml` holds Plank-only settings (proxy forwarding and the auth discovery URL). It is
+//! read when present and never created, so a server folder Plank did not configure stays clean.
 
 #![forbid(unsafe_code)]
 
+mod plank_toml;
 mod properties;
 
 use std::fs;
@@ -18,6 +22,7 @@ use std::path::Path;
 
 use plank_types::{Difficulty, GameMode};
 
+pub use plank_toml::{AuthConfig, BungeeConfig, PlankConfig, ProxiesConfig, VelocityConfig};
 pub use properties::Properties;
 
 /// Errors while loading configuration.
@@ -39,6 +44,15 @@ pub enum ConfigError {
         /// The raw value.
         value: String,
     },
+    /// `plank.toml` is malformed or does not match the configuration schema.
+    #[error("{path}: {source}")]
+    Toml {
+        /// The file.
+        path: String,
+        /// The TOML parse error.
+        #[source]
+        source: toml::de::Error,
+    },
 }
 
 /// The subset of `server.properties` Plank uses, with vanilla defaults.
@@ -58,8 +72,12 @@ pub struct ServerProperties {
     pub max_players: u32,
     /// `online-mode`.
     pub online_mode: bool,
+    /// `prevent-proxy-connections`: the client's IP is sent to `hasJoined`.
+    pub prevent_proxy_connections: bool,
     /// `enforce-secure-profile`.
     pub enforce_secure_profile: bool,
+    /// `accepts-transfers`: login intents with `Transfer` are accepted.
+    pub accepts_transfers: bool,
     /// `view-distance`.
     pub view_distance: u8,
     /// `simulation-distance`.
@@ -103,6 +121,7 @@ pub const MAX_PREGEN_RADIUS: u32 = 1_875_000;
 
 /// Vanilla defaults (`DedicatedServerProperties`), as written to a new `server.properties`.
 const DEFAULTS: &[(&str, &str)] = &[
+    ("accepts-transfers", "false"),
     ("allow-flight", "false"),
     ("difficulty", "easy"),
     ("enforce-secure-profile", "true"),
@@ -115,6 +134,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("motd", "A Minecraft Server"),
     ("network-compression-threshold", "256"),
     ("online-mode", "true"),
+    ("prevent-proxy-connections", "false"),
     ("region-file-compression", "deflate"),
     ("server-ip", ""),
     ("server-port", "25565"),
@@ -187,8 +207,9 @@ impl ServerProperties {
             }};
         }
         // Vanilla reads booleans with `Boolean.valueOf`: any text other than a
-        // case-insensitive "true" is false. Used for the ignored key, so a typo there never
-        // stops the server; the keys Plank acts on stay strict.
+        // case-insensitive "true" is false. Used for keys whose typo is not fatal
+        // (`sync-chunk-writes`, `prevent-proxy-connections`, `accepts-transfers`); the keys
+        // Plank's core behaviour depends on stay strict.
         let java_bool = |key: &str| get(key).eq_ignore_ascii_case("true");
         let pregen_radius = match props.get(PREGEN_RADIUS_KEY) {
             None => None,
@@ -209,7 +230,9 @@ impl ServerProperties {
             motd: get("motd"),
             max_players: parse_num!("max-players"),
             online_mode: parse_bool("online-mode")?,
+            prevent_proxy_connections: java_bool("prevent-proxy-connections"),
             enforce_secure_profile: parse_bool("enforce-secure-profile")?,
+            accepts_transfers: java_bool("accepts-transfers"),
             view_distance: parse_num!("view-distance"),
             simulation_distance: parse_num!("simulation-distance"),
             game_mode: GameMode::from_name(&game_mode_raw)
@@ -266,6 +289,8 @@ mod tests {
         assert!(props.sync_chunk_writes);
         assert_eq!(props.pregen_radius, None);
         assert!(!props.allow_flight);
+        assert!(!props.prevent_proxy_connections);
+        assert!(!props.accepts_transfers);
     }
 
     #[test]
@@ -329,7 +354,41 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines.contains(&"region-file-compression=deflate"), "{text}");
         assert!(lines.contains(&"sync-chunk-writes=true"), "{text}");
+        assert!(lines.contains(&"prevent-proxy-connections=false"), "{text}");
+        assert!(lines.contains(&"accepts-transfers=false"), "{text}");
         assert!(!text.contains("plank-"), "{text}");
+    }
+
+    #[test]
+    fn transfer_keys_parse_like_vanilla_booleans() {
+        let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
+        for (text, expected) in [
+            (
+                "prevent-proxy-connections=true\naccepts-transfers=true\n",
+                (true, true),
+            ),
+            (
+                "prevent-proxy-connections=TRUE\naccepts-transfers=TrUe\n",
+                (true, true),
+            ),
+            // `Boolean.valueOf`: any other text is false, never a configuration error.
+            (
+                "prevent-proxy-connections=yes\naccepts-transfers=garbage\n",
+                (false, false),
+            ),
+            (
+                "prevent-proxy-connections=false\naccepts-transfers=false\n",
+                (false, false),
+            ),
+            ("", (false, false)),
+        ] {
+            let props = parse(text).unwrap();
+            assert_eq!(
+                (props.prevent_proxy_connections, props.accepts_transfers),
+                expected,
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

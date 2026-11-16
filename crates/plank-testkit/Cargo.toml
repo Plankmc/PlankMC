@@ -20,6 +20,7 @@ plank-protocol.workspace = true
 plank-app.workspace = true
 plank-server.workspace = true
 plank-net.workspace = true
+plank-config.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "time", "rt-multi-thread", "macros"] }
 serde_json.workspace = true
 anyhow.workspace = true
