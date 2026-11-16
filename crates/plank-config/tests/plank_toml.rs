@@ -133,6 +133,15 @@ fn unknown_keys_wrong_types_and_malformed_toml_are_toml_errors_with_the_path() {
                 .contains(&dir.toml_path().display().to_string()),
             "{tag}: {error}"
         );
+        let category = match tag {
+            "unknown" => "unknown configuration key",
+            "wrong-type" => "invalid configuration value",
+            _ => "invalid TOML syntax",
+        };
+        assert!(
+            error.to_string().contains(category),
+            "{tag}: expected `{category}` in {error}"
+        );
     }
 }
 
@@ -189,4 +198,44 @@ fn a_disabled_velocity_does_not_read_the_environment() {
     .unwrap();
     assert_eq!(config.proxies.velocity.secret, "file-secret");
     assert_eq!(reads.get(), 0);
+}
+
+#[test]
+fn a_malformed_secret_line_never_appears_in_public_error_formats() {
+    const MARKER: &str = "W0-6-SECRET-MARKER-12345";
+    let dir = TempDir::new("secret-redaction");
+    fs::write(
+        dir.toml_path(),
+        format!("[proxies.velocity]\nsecret = \"{MARKER}\n"),
+    )
+    .unwrap();
+    let error = toml_error(&dir, |_| None);
+    assert!(matches!(error, ConfigError::Toml { .. }));
+    let display = error.to_string();
+    assert!(
+        !display.contains(MARKER),
+        "the public error leaked the secret: {display}"
+    );
+    assert!(
+        display.contains(&dir.toml_path().display().to_string()),
+        "the full path must stay diagnosable: {display}"
+    );
+    assert!(
+        display.contains("line 2"),
+        "the location must stay diagnosable: {display}"
+    );
+    assert!(
+        display.contains("invalid TOML syntax"),
+        "the category must stay diagnosable: {display}"
+    );
+    let debug = format!("{error:?}");
+    assert!(!debug.contains(MARKER), "Debug leaked the secret: {debug}");
+    assert!(
+        debug.contains("plank.toml") && debug.contains("line 2") && debug.contains("Syntax"),
+        "Debug must stay diagnosable: {debug}"
+    );
+    assert!(
+        std::error::Error::source(&error).is_none(),
+        "the raw toml error must not be in the source chain"
+    );
 }

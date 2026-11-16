@@ -7,10 +7,48 @@
 
 use std::path::Path;
 
-use crate::ConfigError;
+use crate::{ConfigError, TomlErrorKind};
 
 /// The environment variable Paper's start scripts use for the Velocity secret.
 const VELOCITY_SECRET_ENV: &str = "PAPER_VELOCITY_SECRET";
+
+/// A safe `line N, column M` for a TOML error, computed from its byte span and the input.
+///
+/// The raw `toml::de::Error` display includes the offending source line, which may contain
+/// the Velocity secret, so only its span and message category are used.
+fn toml_error_location(text: &str, source: &toml::de::Error) -> String {
+    source.span().map_or_else(
+        || "unknown location".to_owned(),
+        |span| {
+            let offset = span.start.min(text.len());
+            let prefix = text.get(..offset).unwrap_or_default();
+            let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+            let line_start = prefix.rfind('\n').map_or(0, |newline| newline + 1);
+            let column = text
+                .get(line_start..offset)
+                .map_or(1, |line_text| line_text.chars().count() + 1);
+            format!("line {line}, column {column}")
+        },
+    )
+}
+
+impl TomlErrorKind {
+    /// The safe category of a `toml::de::Error` message. Only known prefixes are inspected;
+    /// the message itself is never stored or printed.
+    fn classify(message: &str) -> Self {
+        if message.contains("unknown field") {
+            Self::UnknownKey
+        } else if message.contains("missing field") {
+            Self::MissingKey
+        } else if message.contains("invalid type") || message.contains("invalid value") {
+            Self::InvalidValue
+        } else if message.contains("duplicate key") || message.contains("duplicate field") {
+            Self::DuplicateKey
+        } else {
+            Self::Syntax
+        }
+    }
+}
 
 /// The whole `plank.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
@@ -115,7 +153,8 @@ impl PlankConfig {
         };
         let mut config: Self = toml::from_str(&text).map_err(|source| ConfigError::Toml {
             path: path.display().to_string(),
-            source,
+            location: toml_error_location(&text, &source),
+            kind: TomlErrorKind::classify(source.message()),
         })?;
         // An empty value means production discovery, exactly like an absent key.
         if config.auth.discovery_url.as_deref() == Some("") {

@@ -204,9 +204,15 @@ impl LaunchConfig {
     /// Loads `server.properties` (creating it with defaults), `server-icon.png` and
     /// `plank.toml` (missing = defaults) from `dir`.
     pub fn load(dir: &Path) -> Result<Self> {
+        Self::load_with_env(dir, |key| std::env::var(key).ok())
+    }
+
+    /// [`LaunchConfig::load`] with an injected environment lookup, so tests never depend on
+    /// (or mutate) the process environment.
+    fn load_with_env(dir: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let props = ServerProperties::load_or_create(&dir.join("server.properties"))?;
         let icon = std::fs::read(dir.join("server-icon.png")).ok();
-        let plank = PlankConfig::load_with_env(dir, |key| std::env::var(key).ok())?;
+        let plank = PlankConfig::load_with_env(dir, env)?;
         Ok(Self::from_parts(&props, icon.as_deref(), dir, plank))
     }
 }
@@ -759,7 +765,7 @@ mod tests {
              discovery-url = \"https://example.invalid/discovery\"\n",
         )
         .unwrap();
-        let config = LaunchConfig::load(dir.path()).unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
         assert!(config.plank.proxies.velocity.enabled);
         assert_eq!(config.plank.proxies.velocity.secret, "file-secret");
         assert_eq!(
@@ -772,7 +778,38 @@ mod tests {
             "[proxies.velocity]\nsurprise = true\n",
         )
         .unwrap();
-        assert!(LaunchConfig::load(dir.path()).is_err());
+        assert!(LaunchConfig::load_with_env(dir.path(), |_| None).is_err());
+    }
+
+    #[test]
+    fn a_malformed_plank_toml_never_reaches_the_startup_log_chain() {
+        const MARKER: &str = "W0-6-SECRET-MARKER-12345";
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("plank.toml"),
+            format!("[proxies.velocity]\nsecret = \"{MARKER}\n"),
+        )
+        .unwrap();
+        let error = LaunchConfig::load(dir.path()).unwrap_err();
+        // `main` logs `{e:#}`; debug output is checked too so a future handler cannot expose it.
+        for rendered in [
+            format!("{error}"),
+            format!("{error:#}"),
+            format!("{error:?}"),
+        ] {
+            assert!(
+                !rendered.contains(MARKER),
+                "the startup error chain leaked the secret: {rendered}"
+            );
+            assert!(
+                rendered.contains("plank.toml"),
+                "the file must stay diagnosable: {rendered}"
+            );
+            assert!(
+                rendered.contains("line 2"),
+                "the location must stay diagnosable: {rendered}"
+            );
+        }
     }
 
     #[test]

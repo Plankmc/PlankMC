@@ -45,14 +45,49 @@ pub enum ConfigError {
         value: String,
     },
     /// `plank.toml` is malformed or does not match the configuration schema.
-    #[error("{path}: {source}")]
+    ///
+    /// Only the path, a safe location and a category are kept. The raw
+    /// [`toml::de::Error`] renders the offending source line, which may contain a secret.
+    #[error("{path}: {location}: {kind}")]
     Toml {
         /// The file.
         path: String,
-        /// The TOML parse error.
-        #[source]
-        source: toml::de::Error,
+        /// `line N, column M`, or `unknown location` when the parser has no span.
+        location: String,
+        /// The safe error category.
+        kind: TomlErrorKind,
     },
+}
+
+/// A redacted category for a `plank.toml` parse or schema error.
+///
+/// This never contains source text, key values or parser messages, so formatting an error
+/// cannot leak the Velocity secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TomlErrorKind {
+    /// Malformed TOML syntax.
+    Syntax,
+    /// A key the configuration schema does not define.
+    UnknownKey,
+    /// A key the schema requires is absent.
+    MissingKey,
+    /// A value with the wrong type or an invalid value.
+    InvalidValue,
+    /// A key defined more than once.
+    DuplicateKey,
+}
+
+impl std::fmt::Display for TomlErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::Syntax => "invalid TOML syntax",
+            Self::UnknownKey => "unknown configuration key",
+            Self::MissingKey => "missing configuration key",
+            Self::InvalidValue => "invalid configuration value",
+            Self::DuplicateKey => "duplicate configuration key",
+        };
+        f.write_str(text)
+    }
 }
 
 /// The subset of `server.properties` Plank uses, with vanilla defaults.
