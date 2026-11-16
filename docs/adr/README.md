@@ -15,3 +15,4 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0008](0008-storage-and-io-threads.md) | Storage ports and IO threads | Accepted |
 | [0009](0009-persistence-safety.md) | Persistence safety | Accepted |
 | [0010](0010-entities-and-poi.md) | Entities and POI storage | Accepted |
+| [0011](0011-auth-crypto-and-proxies.md) | Authentication crypto, advisories and proxies | Accepted |

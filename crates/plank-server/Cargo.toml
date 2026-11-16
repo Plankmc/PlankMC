@@ -19,6 +19,7 @@ plank-ports.workspace = true
 plank-app.workspace = true
 plank-net.workspace = true
 plank-config.workspace = true
+plank-auth.workspace = true
 plank-worldgen.workspace = true
 plank-anvil.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }

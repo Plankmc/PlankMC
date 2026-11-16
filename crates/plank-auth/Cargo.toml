@@ -1,0 +1,26 @@
+[package]
+name = "plank-auth"
+description = "Adapter: Mojang session authentication, services keys and proxy forwarding."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+plank-types.workspace = true
+plank-protocol.workspace = true
+plank-ports.workspace = true
+base64.workspace = true
+hmac.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

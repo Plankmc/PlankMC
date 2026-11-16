@@ -10,7 +10,9 @@ publish.workspace = true
 
 [dependencies]
 plank-types.workspace = true
+serde.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true
