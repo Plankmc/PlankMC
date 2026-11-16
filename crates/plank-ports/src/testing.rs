@@ -1153,11 +1153,11 @@ mod tests {
                 login_ms: 0,
             },
         );
-        storage.save_level(LevelSave {
-            game_time: 600,
-            clocks: Vec::new(),
-            default_game_mode: plank_types::GameMode::Creative,
-        });
+        storage.save_level(LevelSave::new(
+            600,
+            Vec::new(),
+            plank_types::GameMode::Creative,
+        ));
         storage.flush(1);
         let report = storage.shutdown();
         assert_eq!(

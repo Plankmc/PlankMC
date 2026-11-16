@@ -19,9 +19,17 @@ pub mod commands;
 mod level;
 mod player;
 mod player_data;
+// The `/tick` API is called by the W2 world commands.
+#[allow(
+    dead_code,
+    reason = "the /tick command (M6 W2) calls the rest of this API"
+)]
+mod tick_rate;
 mod tracking;
 mod update_tags;
 mod world;
+#[allow(dead_code, reason = "the world commands (M6 W2) call this API")]
+mod world_state;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -39,16 +47,25 @@ use rustc_hash::FxHashMap;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
+use crate::admin::AdminState;
 use crate::{ServerSettings, SharedState, WorldSetup};
 use chunks::ChunkCtx;
 use player::Player;
 use player_data::{PlayerSaveSchedule, SpawnContext, SpawnRejection, resolve_spawn};
+use tick_rate::{TickRateManager, TickSamples};
 use world::World;
 
 pub use chunk_packet::encode_chunk;
 
-/// Vanilla's tick length.
+/// Vanilla's tick length at the default rate (`/tick rate` changes the loop's period).
 pub const TICK: Duration = Duration::from_millis(50);
+
+/// `MinecraftServer.OVERLOADED_THRESHOLD_NANOS`: how far behind (plus 20 ticks) the loop may
+/// fall before it warns and skips ticks.
+const OVERLOADED_THRESHOLD: Duration = Duration::from_secs(1);
+
+/// `MinecraftServer.OVERLOADED_WARNING_INTERVAL_NANOS` (plus 100 ticks) between warnings.
+const OVERLOADED_WARNING_INTERVAL: Duration = Duration::from_secs(10);
 
 /// The kick text for a player whose data file exists but cannot be read (R61). It is a
 /// literal, not a translation key: no vanilla key says "try again later".
@@ -135,10 +152,11 @@ impl GameLoop {
         settings: Arc<ServerSettings>,
         shared: Arc<SharedState>,
         world: WorldSetup,
+        admin: AdminState,
         inbox: flume::Receiver<Inbound>,
     ) -> Self {
         Self {
-            state: ServerState::new(settings, shared, world),
+            state: ServerState::with_admin(settings, shared, world, admin),
             inbox,
         }
     }
@@ -146,10 +164,17 @@ impl GameLoop {
     /// Runs the loop until [`Inbound::Shutdown`] or until every sender is dropped (the
     /// storage completion sink holds only a weak sender, so it never keeps the loop alive).
     /// Both ways end with the shutdown sequence, which saves the world.
+    ///
+    /// The period comes from the tick rate manager (`/tick rate`). A sprinting tick
+    /// (`/tick sprint`) takes no time budget: the loop only handles the messages already
+    /// waiting and ticks again at once (vanilla `MinecraftServer.runServer`).
     pub fn run(mut self) {
-        let mut next_tick = Instant::now() + TICK;
+        let mut next_tick = Instant::now() + self.state.tick_rate.period();
+        let mut last_warning = Instant::now();
+        let mut sprint_work = false;
         loop {
-            // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`).
+            // Handle messages until the next tick is due (vanilla's `waitUntilNextTick`); when
+            // the tick is already due, only the messages waiting now.
             loop {
                 match self.inbox.recv_deadline(next_tick) {
                     Ok(Inbound::Shutdown) | Err(flume::RecvTimeoutError::Disconnected) => {
@@ -160,23 +185,43 @@ impl GameLoop {
                     Err(flume::RecvTimeoutError::Timeout) => break,
                 }
             }
+            if sprint_work {
+                self.state.tick_rate.end_tick_work(Instant::now());
+            }
+
+            let now = Instant::now();
+            let sprinting = self.state.check_sprint_tick(now);
+            let period = if sprinting {
+                next_tick = now;
+                last_warning = now;
+                Duration::ZERO
+            } else {
+                let period = self.state.tick_rate.period();
+                let behind = now.saturating_duration_since(next_tick);
+                if behind > OVERLOADED_THRESHOLD + period * 20
+                    && next_tick.saturating_duration_since(last_warning)
+                        >= OVERLOADED_WARNING_INTERVAL + period * 100
+                {
+                    let ticks = behind.as_nanos() / period.as_nanos().max(1);
+                    warn!(
+                        "Can't keep up! Is the server overloaded? Running {}ms or {ticks} ticks behind",
+                        behind.as_millis()
+                    );
+                    next_tick += period * u32::try_from(ticks).unwrap_or(u32::MAX);
+                    last_warning = next_tick;
+                }
+                period
+            };
+            next_tick += period;
+            sprint_work = sprinting;
 
             let start = Instant::now();
             self.state.tick(start);
             let elapsed = start.elapsed();
             self.state.tick_times.record(elapsed);
-
-            next_tick += TICK;
-            let now = Instant::now();
-            if now > next_tick + Duration::from_secs(2) {
-                let behind = now - next_tick;
-                warn!(
-                    "Can't keep up! Is the server overloaded? Running {}ms or {} ticks behind",
-                    behind.as_millis(),
-                    behind.as_millis() / TICK.as_millis()
-                );
-                next_tick = now;
-            }
+            self.state
+                .tick_samples
+                .record(self.state.tick_count, elapsed);
         }
     }
 }
@@ -216,10 +261,38 @@ pub(crate) struct ServerState {
     tick_count: u64,
     started: Instant,
     tick_times: TickTimes,
+    /// The command registry and its encoded trees (M6 W1-A), shared with running commands.
+    commands: Arc<commands::CommandRegistry>,
+    /// Per-player command throttles and suggestion queues (M6 D9).
+    command_players: FxHashMap<ConnectionId, commands::suggest::PlayerCommandState>,
+    /// Commands waiting for an asynchronous completion (M6 D18).
+    pending_commands: commands::dispatch::PendingCommands,
+    /// Operators, whitelist and bans (M6 W1-C).
+    admin: AdminState,
+    /// `/tick`: rate, freeze, step and sprint (M6 D16).
+    tick_rate: TickRateManager,
+    /// The last 100 tick durations for `/tick query`.
+    tick_samples: TickSamples,
 }
 
 impl ServerState {
+    /// A state with no admin lists (tests).
+    #[cfg(test)]
     fn new(settings: Arc<ServerSettings>, shared: Arc<SharedState>, setup: WorldSetup) -> Self {
+        let admin = AdminState::new(
+            &settings,
+            Arc::clone(&shared),
+            crate::admin::AdminSetup::default(),
+        );
+        Self::with_admin(settings, shared, setup, admin)
+    }
+
+    fn with_admin(
+        settings: Arc<ServerSettings>,
+        shared: Arc<SharedState>,
+        setup: WorldSetup,
+        admin: AdminState,
+    ) -> Self {
         let WorldSetup {
             info,
             generator,
@@ -245,6 +318,12 @@ impl ServerState {
             tick_count: 0,
             started: Instant::now(),
             tick_times: TickTimes::default(),
+            commands: Arc::new(commands::CommandRegistry::vanilla()),
+            command_players: FxHashMap::default(),
+            pending_commands: commands::dispatch::PendingCommands::default(),
+            admin,
+            tick_rate: TickRateManager::default(),
+            tick_samples: TickSamples::default(),
         }
     }
 
@@ -254,15 +333,8 @@ impl ServerState {
             Inbound::Packet { connection, packet } => self.handle_packet(connection, packet),
             Inbound::Leave { connection } => self.remove(connection, "Disconnected"),
             Inbound::Io(completion) => self.complete(completion, now),
-            Inbound::Console { line } => {
-                // M6 W0: no dispatcher yet, so every command is unknown.
-                info!("{}", commands::unknown_command_text(&line, 0));
-            }
-            Inbound::Rcon { id, command, reply } => {
-                let text = commands::unknown_command_text(&command, 0);
-                debug!("RCON request {id} ran `{command}`: {text}");
-                let _ = reply.send(text);
-            }
+            Inbound::Console { line } => self.console_command(&line),
+            Inbound::Rcon { id, command, reply } => self.rcon_command(id, &command, reply),
             Inbound::Shutdown => {}
         }
     }
@@ -273,6 +345,12 @@ impl ServerState {
         use play::Serverbound as S;
         match packet {
             S::Chat(chat) => chat::handle_chat(&mut self.players, connection, &chat, now_ms()),
+            // M6 W1-A: commands and suggestions.
+            S::ChatCommand(command) => self.player_command(connection, &command.command.0),
+            S::ChatCommandSigned(command) => self.player_signed_command(connection, &command),
+            S::CommandSuggestion(request) => {
+                self.suggestion_request(connection, request.id.0, request.command.0);
+            }
             ignored @ (S::ChatAck(_) | S::ChatSessionUpdate(_)) => {
                 if let Some(player) = self.players.get(&connection) {
                     chat::ignore(player, &ignored);
@@ -334,6 +412,32 @@ impl ServerState {
             return;
         }
         let uuid = request.profile.id;
+
+        // M6 D12: the login checks again, with the authoritative lists (vanilla repeats
+        // `canPlayerLogin` when configuration finishes: a ban, the whitelist or a full server
+        // may have changed since the login). Sessions of the same player are replaced below,
+        // so they do not count towards the player limit; joins waiting for their data do.
+        let online = self.players.values().filter(|p| p.uuid() != uuid).count()
+            + self.pending.keys().filter(|id| **id != uuid).count();
+        let address = request.address.map(|address| address.ip());
+        if let Some(reason) = self.admin.check_login(
+            &request.profile,
+            address,
+            online,
+            self.settings.max_players,
+            now_ms(),
+        ) {
+            info!(
+                "Disconnecting {} ({}): {}",
+                request.profile.name,
+                request
+                    .address
+                    .map_or_else(|| "local".to_owned(), |a| a.to_string()),
+                reason.to_plain_string()
+            );
+            kick_request(&request, reason);
+            return;
+        }
 
         // Vanilla `PlayerList.disconnectAllPlayersWithProfile`: an online player with the
         // same profile is kicked. Its quit save is submitted here, before the new load, so
@@ -448,7 +552,10 @@ impl ServerState {
         let connection = request.connection;
 
         let mut player = Player::new(request, entity_id, spawn, now);
-        player.send_join_sequence(&self.settings, &self.world);
+        // M6 W1-A: the op level and the command tree for that level (D5).
+        let op_level = self.op_level(id);
+        let tree = self.commands.tree_packet(op_level);
+        player.send_join_sequence(&self.settings, &self.world, op_level, &tree);
         // M4 W1-A: the entity tracker and the locator bar learn about the new player (Paper
         // sends the others' waypoints here, before the tab list entries).
         self.tracking.add_player(&mut player, &self.players);
@@ -493,6 +600,7 @@ impl ServerState {
             return;
         };
         info!("{} lost connection: {reason}", player.name());
+        self.command_players.remove(&connection);
         save_player(
             self.storage.as_ref(),
             self.world.level_state.world_uuid(),
@@ -516,9 +624,12 @@ impl ServerState {
 
     /// One tick, in the order of §4.2.
     fn tick(&mut self, now: Instant) {
-        // 1. Time.
+        // 1. Time: the tick rate manager first, then game time, clocks and weather while the
+        // game runs normally (M6 D16).
         self.tick_count += 1;
-        self.world.level_state.tick();
+        self.tick_rate.tick();
+        self.world.ticking = self.tick_rate.view();
+        self.tick_world_state();
         let millis =
             u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
 
@@ -526,6 +637,8 @@ impl ServerState {
         for player in self.players.values_mut() {
             player.tick(now, millis);
         }
+        // 2b. Command throttles and queued suggestion requests (M6 D9).
+        self.tick_commands();
 
         // 3. Drop players whose connection is gone or who were kicked (the quit path saves).
         let mut gone: Vec<ConnectionId> = self
@@ -643,6 +756,7 @@ impl ServerState {
             player.kick(reason.clone());
         }
         self.players.clear();
+        self.command_players.clear();
         for (_, pending) in self.pending.drain() {
             kick_request(&pending.request, reason.clone());
         }

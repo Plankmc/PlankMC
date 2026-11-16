@@ -16,6 +16,7 @@
 //! | `lz4/` | `xtask/fixtures/Lz4Gen.java gen` in a throwaway `eclipse-temurin:25-jdk` |
 //! | `lz4-research/`, `probe/` | `reference/m3-research/{anvil-region/lz4test, be-update-tags/out}` |
 //! | `m4/` | `reference/m4-research/paper-capture.txt` (two-player packet capture) |
+//! | `m6/` | `tests/paper_commands.rs` `stage_m6_command_fixtures` (command packets, M6) |
 //!
 //! `PLANK_REFERENCE_DIR` points at the gitignored `reference/` folder when it is not in the
 //! workspace (for example in a git worktree).

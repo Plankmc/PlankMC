@@ -202,10 +202,10 @@ fn a_visit_leaves_stored_chunks_and_foreign_files_untouched() {
     }
     let after = world_scan::snapshot(world.path()).unwrap();
     let mut kept = FOREIGN.to_vec();
+    // `game_rules` and `weather` are owned since M6 (rewritten on save, like the overworld's
+    // `world_clocks`), so they are not in the list.
     kept.extend([
         "dimensions/minecraft/overworld/entities/**",
-        "dimensions/minecraft/overworld/data/minecraft/game_rules.dat",
-        "dimensions/minecraft/overworld/data/minecraft/weather.dat",
         "data/minecraft/world_clocks.dat",
     ]);
     world_scan::assert_untouched(&before, &after, &kept).unwrap();

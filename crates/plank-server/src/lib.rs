@@ -15,7 +15,10 @@
 //!    generate get an [`EmptyGenerator`] whose chunks are never saved.
 //! 3. The storage engine starts, reporting to the game loop's inbox.
 //! 4. A world created by this start is pregenerated around the spawn (cancellable).
-//! 5. The game loop, the network and the game thread start; `Done` is logged.
+//! 5. The admin lists (`ops.json`, `whitelist.json`, `banned-players.json`,
+//!    `banned-ips.json`) are loaded from the server folder.
+//! 6. The game loop, the network and the game thread start; `Done` is logged; then the remote
+//!    console (RCON) starts when `enable-rcon` is on, as in vanilla.
 //!
 //! Steps 1-4 run on one dedicated thread with an 8 MiB stack (lead amendment 3): decoding and
 //! cloning untrusted NBT can recurse deeply, and the platform default stack (1 MiB on
@@ -37,15 +40,18 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use plank_anvil::{AnvilOptions, NewWorldOptions, RegionCompression, open_world};
+use plank_app::admin::AdminSetup;
 use plank_app::pregen::{PregenOutcome, PregenRequest, pregenerate};
 use plank_app::{GameInbox, Server, ServerSettings, StorageTuning, WorldSetup};
 use plank_config::ServerProperties;
 use plank_data::dimension::{DimensionType, dimension_type};
-use plank_net::{NetPorts, NetServer, NetSettings};
+use plank_net::{NetPorts, NetServer, NetSettings, RconServer, RconSettings};
 use plank_ports::{
-    ChunkGenerator, FlatSettings, IoCompletionSink, LevelId, StoredGenerator, WorldStorage,
+    AdminListStore, AdminLists, ChunkGenerator, FlatSettings, IoCompletionSink, LevelId,
+    NullAdminListStore, RconGateway, StoredGenerator, WorldStorage,
 };
 use plank_types::{ChunkPos, TextComponent};
+use plank_userfiles::UserFiles;
 use plank_worldgen::{EmptyGenerator, FlatGenerator, FlatSettingsError, plains_biome_id};
 use tracing::{error, info, warn};
 
@@ -59,6 +65,12 @@ pub struct LaunchConfig {
     pub net: NetSettings,
     /// Where the world lives and how it is stored.
     pub world: WorldConfig,
+    /// The server folder holding `ops.json`, `whitelist.json`, `banned-players.json` and
+    /// `banned-ips.json`; `None` keeps the admin lists in memory only (empty at start, never
+    /// written).
+    pub admin_dir: Option<PathBuf>,
+    /// The remote console (`enable-rcon`); `None` when it is off.
+    pub rcon: Option<RconSettings>,
 }
 
 /// The world part of a [`LaunchConfig`].
@@ -171,6 +183,19 @@ impl LaunchConfig {
             bind: SocketAddr::new(ip, props.server_port),
             compression_threshold: usize::try_from(props.network_compression_threshold).ok(),
         };
+        // Vanilla listens on `server-ip` (0.0.0.0 when empty) and refuses port 0; an empty
+        // password is refused when the listener starts.
+        let rcon = match (props.enable_rcon, props.rcon_port) {
+            (false, _) => None,
+            (true, 0) => {
+                warn!("Invalid rcon port 0 found in server.properties, rcon disabled!");
+                None
+            }
+            (true, port) => Some(RconSettings {
+                bind: SocketAddr::new(ip, port),
+                password: props.rcon_password.clone(),
+            }),
+        };
         let world = WorldConfig {
             level_name: props.level_name.clone(),
             level_type: props.level_type.clone(),
@@ -185,6 +210,8 @@ impl LaunchConfig {
             settings,
             net,
             world,
+            admin_dir: Some(server_dir.to_path_buf()),
+            rcon,
         }
     }
 
@@ -215,10 +242,14 @@ const ACCEPT_LOOP_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// A running server. Dropping it without calling [`RunningServer::shutdown`] stops it too.
 pub struct RunningServer {
     addr: SocketAddr,
+    rcon_addr: Option<SocketAddr>,
     server: Server,
+    admin_store: Arc<dyn AdminListStore>,
     game_thread: Option<JoinHandle<()>>,
     net_stop: Option<tokio::sync::oneshot::Sender<()>>,
     net_task: Option<tokio::task::JoinHandle<()>>,
+    rcon_stop: Option<tokio::sync::oneshot::Sender<()>>,
+    rcon_task: Option<tokio::task::JoinHandle<()>>,
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -226,6 +257,16 @@ impl RunningServer {
     /// The address the server listens on.
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// The application core (console input, stop requests from commands).
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+
+    /// The address the remote console listens on, when it runs.
+    pub fn rcon_addr(&self) -> Option<SocketAddr> {
+        self.rcon_addr
     }
 
     /// Stops accepting connections, kicks every player, saves the world, stops the game loop
@@ -241,7 +282,8 @@ impl RunningServer {
     ///    once stopping starts (existing connections keep running, so kicks are delivered);
     /// 2. [`Server::shutdown`] sets `stopping` (late logins and joins are refused) and asks
     ///    the game loop to run its shutdown sequence;
-    /// 3. join the game thread, which returns once storage has shut down;
+    /// 3. join the game thread, which returns once storage has shut down, then write the
+    ///    admin list saves still pending;
     /// 4. stop the runtime, closing the remaining connections.
     fn stop(&mut self) {
         self.stop_accepting();
@@ -249,6 +291,7 @@ impl RunningServer {
         if let Some(game) = self.game_thread.take() {
             let _ = game.join();
         }
+        self.admin_store.shutdown();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(Duration::from_secs(2));
         }
@@ -257,13 +300,19 @@ impl RunningServer {
     /// Step 1 of [`RunningServer::stop`]: ends the accept loop and waits (bounded) until the
     /// listener is closed.
     fn stop_accepting(&mut self) {
-        if let Some(stop) = self.net_stop.take() {
+        for stop in [self.net_stop.take(), self.rcon_stop.take()]
+            .into_iter()
+            .flatten()
+        {
             let _ = stop.send(());
         }
-        if let (Some(task), Some(runtime)) = (self.net_task.take(), self.runtime.as_ref()) {
-            // The timer must be created inside the runtime, hence the async block.
-            let _ = runtime
-                .block_on(async { tokio::time::timeout(ACCEPT_LOOP_STOP_TIMEOUT, task).await });
+        let tasks = [self.net_task.take(), self.rcon_task.take()];
+        if let Some(runtime) = self.runtime.as_ref() {
+            for task in tasks.into_iter().flatten() {
+                // The timer must be created inside the runtime, hence the async block.
+                let _ = runtime
+                    .block_on(async { tokio::time::timeout(ACCEPT_LOOP_STOP_TIMEOUT, task).await });
+            }
         }
     }
 }
@@ -316,8 +365,21 @@ pub fn launch_cancellable(
     let Some(world) = prepare_world(&config, inbox.io_sink(), cancel)? else {
         return Ok(None);
     };
-    let (server, game) = Server::new(config.settings, world, inbox);
+    let (admin_store, lists) = match load_admin_lists(&config, inbox.io_sink()) {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            stop_storage(world.storage.as_ref());
+            return Err(e);
+        }
+    };
+    let admin = AdminSetup {
+        lists,
+        store: Arc::clone(&admin_store),
+        zone: plank_userfiles::system_time_zone(),
+    };
+    let (server, game) = Server::with_admin(config.settings, world, admin, inbox);
     let frontend = Arc::new(server.frontend());
+    let rcon_gateway: Arc<dyn RconGateway> = frontend.clone();
     let ports = NetPorts {
         status: frontend.clone(),
         login: frontend.clone(),
@@ -352,14 +414,73 @@ pub fn launch_cancellable(
         "Done ({:.3}s)! For help, type \"help\"",
         started.elapsed().as_secs_f64()
     );
+    let (rcon_addr, rcon_stop, rcon_task) = match config.rcon.clone() {
+        Some(settings) => start_rcon(&runtime, settings, rcon_gateway),
+        None => (None, None, None),
+    };
     Ok(Some(RunningServer {
         addr,
+        rcon_addr,
         server,
+        admin_store,
         game_thread: Some(game_thread),
         net_stop: Some(net_stop),
         net_task: Some(net_task),
+        rcon_stop,
+        rcon_task,
         runtime: Some(runtime),
     }))
+}
+
+/// Loads the admin lists from the server folder (step 5); without a folder they are empty
+/// and never written.
+fn load_admin_lists(
+    config: &LaunchConfig,
+    sink: Arc<dyn IoCompletionSink>,
+) -> Result<(Arc<dyn AdminListStore>, AdminLists)> {
+    let Some(dir) = &config.admin_dir else {
+        return Ok((Arc::new(NullAdminListStore::new()), AdminLists::default()));
+    };
+    let store = Arc::new(UserFiles::open(dir.clone(), sink));
+    let lists = store
+        .load_all()
+        .with_context(|| format!("loading the admin lists in {}", dir.display()))?;
+    Ok((store, lists))
+}
+
+/// The handles of a running RCON listener: its address, its stop signal and its task.
+type RconHandles = (
+    Option<SocketAddr>,
+    Option<tokio::sync::oneshot::Sender<()>>,
+    Option<tokio::task::JoinHandle<()>>,
+);
+
+/// Starts the remote console (vanilla logs a failure and runs on without it).
+fn start_rcon(
+    runtime: &tokio::runtime::Runtime,
+    settings: RconSettings,
+    gateway: Arc<dyn RconGateway>,
+) -> RconHandles {
+    info!("Starting remote control listener");
+    let bind = settings.bind;
+    let rcon = match runtime.block_on(RconServer::bind(settings, gateway)) {
+        Ok(Some(rcon)) => rcon,
+        Ok(None) => return (None, None, None),
+        Err(e) => {
+            warn!(
+                "Unable to initialise RCON on {}:{}: {e}",
+                bind.ip(),
+                bind.port()
+            );
+            return (None, None, None);
+        }
+    };
+    let addr = rcon.local_addr().ok();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let task = runtime.spawn(rcon.run(async {
+        let _ = stopped.await;
+    }));
+    (addr, Some(stop), Some(task))
 }
 
 /// Steps 1-4 of the startup on a dedicated 8 MiB thread that is joined before the network
@@ -564,7 +685,78 @@ mod tests {
                 pregen_radius: 0,
                 ..WorldConfig::new(dir.join("world"))
             },
+            admin_dir: Some(dir.to_path_buf()),
+            rcon: None,
         }
+    }
+
+    /// One RCON request and its single response packet.
+    fn rcon_request(stream: &mut TcpStream, id: i32, kind: i32, body: &str) -> (i32, String) {
+        use std::io::{Read, Write};
+        stream
+            .write_all(&plank_net::rcon::encode(id, kind, body))
+            .unwrap();
+        let mut header = [0u8; 4];
+        stream.read_exact(&mut header).unwrap();
+        let mut rest = vec![0u8; usize::try_from(i32::from_le_bytes(header)).unwrap()];
+        stream.read_exact(&mut rest).unwrap();
+        let reply_id = i32::from_le_bytes(rest[0..4].try_into().unwrap());
+        let text = String::from_utf8(rest[8..rest.len() - 2].to_vec()).unwrap();
+        (reply_id, text)
+    }
+
+    #[test]
+    fn rcon_commands_reach_the_game_and_admin_files_are_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = LaunchConfig {
+            rcon: Some(RconSettings {
+                bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                password: "pw".to_owned(),
+            }),
+            ..config(dir.path())
+        };
+        let running = launch(config).expect("launch");
+        let addr = running.rcon_addr().expect("RCON runs");
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        assert_eq!(rcon_request(&mut stream, 1, 3, "pw"), (1, String::new()));
+        let (id, text) = rcon_request(&mut stream, 2, 2, "list");
+        assert_eq!(id, 2);
+        assert!(!text.is_empty(), "the game loop answers every command");
+        running.shutdown();
+        for name in [
+            "ops.json",
+            "whitelist.json",
+            "banned-players.json",
+            "banned-ips.json",
+        ] {
+            let text = std::fs::read_to_string(dir.path().join(name)).unwrap();
+            assert_eq!(text, "[]", "{name}");
+        }
+    }
+
+    #[test]
+    fn rcon_properties() {
+        let mut props = Properties::default();
+        let parse = |props: &Properties| {
+            LaunchConfig::from_properties(
+                &ServerProperties::from_properties(props).unwrap(),
+                None,
+                Path::new("srv"),
+            )
+        };
+        assert!(parse(&props).rcon.is_none());
+        assert_eq!(parse(&props).admin_dir.as_deref(), Some(Path::new("srv")));
+        props.set("enable-rcon", "true");
+        props.set("rcon.password", "pw");
+        props.set("rcon.port", "25580");
+        let rcon = parse(&props).rcon.expect("enabled");
+        assert_eq!(rcon.bind, SocketAddr::from((Ipv4Addr::UNSPECIFIED, 25580)));
+        assert_eq!(rcon.password, "pw");
+        props.set("rcon.port", "0");
+        assert!(parse(&props).rcon.is_none());
     }
 
     fn overworld() -> &'static DimensionType {

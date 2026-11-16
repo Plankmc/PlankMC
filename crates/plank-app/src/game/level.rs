@@ -1,5 +1,5 @@
-//! The running level's state: seed, spawn, game time and world clocks, and what is saved
-//! back to the level data.
+//! The running level's state: seed, spawn, game time, world clocks, game rules, weather and
+//! difficulty, and what is saved back to the level data.
 //!
 //! [`LevelState`] is built from the [`WorldInfo`] storage returned when the world was opened
 //! and owns every level value the game loop changes. Storage keeps the raw documents and
@@ -10,13 +10,23 @@
 //! unpaused clock accumulates `rate` into an IEEE `f32` partial tick and moves its whole part
 //! into `total_ticks`, only while the `advance_time` game rule is on. The arithmetic is done
 //! in `f32` on purpose so long-running clocks drift exactly like Java's.
+//!
+//! The operations `/time`, `/difficulty` and `/setworldspawn` need live here and return the
+//! packet vanilla broadcasts; [`ServerState`](super::ServerState) sends it (see
+//! `world_state`).
 
 use plank_data::registry::synced_registry;
-use plank_ports::{ClockSnapshot, LevelSave, SpawnPoint, WorldInfo};
-use plank_protocol::packets::play::{ClockState, SetTime};
+use plank_ports::{ClockSnapshot, DifficultySetting, LevelSave, SpawnPoint, WorldInfo};
+use plank_protocol::packets::play::{
+    ChangeDifficulty, ClockState, GameEvent, SetDefaultSpawnPosition, SetTime,
+};
 use plank_protocol::types::{VarInt, VarLong};
-use plank_types::{Difficulty, GameMode};
+use plank_types::{BlockPos, Difficulty, GameMode, Identifier};
 use uuid::Uuid;
+
+use super::world_state::game_rules::GameRules;
+use super::world_state::timelines;
+use super::world_state::weather::Weather;
 
 /// The clock registry whose entries the client knows by network id.
 const CLOCK_REGISTRY: &str = "minecraft:world_clock";
@@ -65,6 +75,21 @@ impl ClockInstance {
         self.total_ticks = self.total_ticks.wrapping_add(i64::from(whole));
     }
 
+    /// The clock's state in `set_time` (`packNetworkState`): rate 0 while paused or while
+    /// time does not advance.
+    fn network_state(&self, network_id: u32, advance_time: bool) -> ClockState {
+        ClockState {
+            clock: VarInt(i32::try_from(network_id).unwrap_or(i32::MAX)),
+            total_ticks: VarLong(self.total_ticks),
+            partial_tick: self.partial_tick,
+            rate: if self.paused || !advance_time {
+                0.0
+            } else {
+                self.rate
+            },
+        }
+    }
+
     fn snapshot(&self) -> ClockSnapshot {
         ClockSnapshot {
             id: self.id.clone(),
@@ -74,6 +99,47 @@ impl ClockInstance {
             paused: self.paused,
         }
     }
+}
+
+/// The overworld's dimension id.
+fn overworld_id() -> Identifier {
+    Identifier::parse("minecraft:overworld").unwrap_or_else(|_| unreachable!("a valid id"))
+}
+
+#[allow(dead_code, reason = "the /time command (M6 W2) calls it")]
+/// `TimeCommand.wrapTime`: the command result of a tick count (`ticks % Integer.MAX_VALUE`).
+pub(crate) fn wrap_time(ticks: i64) -> i32 {
+    i32::try_from(ticks % i64::from(i32::MAX)).unwrap_or_default()
+}
+
+#[allow(dead_code, reason = "the /time command (M6 W2) calls it")]
+/// The default clock of a dimension type (`DimensionType.defaultClock`), from the registry
+/// data; `None` when it has none (`commands.time.no_default_clock`).
+pub(crate) fn default_clock(dimension_type: &str) -> Option<String> {
+    let entries = plank_data::registry::registry_data("minecraft:dimension_type")?;
+    let (_, json) = entries.iter().find(|(id, _)| *id == dimension_type)?;
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    value.get("default_clock")?.as_str().map(str::to_owned)
+}
+
+fn qualified(id: &str) -> String {
+    if id.contains(':') {
+        id.to_owned()
+    } else {
+        format!("minecraft:{id}")
+    }
+}
+
+/// Vanilla's `Mth.wrapDegrees(float)`: the angle in [-180, 180).
+fn wrap_degrees(degrees: f32) -> f32 {
+    let mut wrapped = degrees % 360.0;
+    if wrapped >= 180.0 {
+        wrapped -= 360.0;
+    }
+    if wrapped < -180.0 {
+        wrapped += 360.0;
+    }
+    wrapped
 }
 
 /// Vanilla's `Mth.floor(float)`: truncate (saturating, NaN to 0, like Java's `(int)` cast),
@@ -90,15 +156,27 @@ fn java_floor(value: f32) -> i32 {
     }
 }
 
+#[allow(dead_code, reason = "the /time command (M6 W2) reads it")]
+/// The result of moving a clock to a time marker (`ServerClockManager.MoveResult`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveResult {
+    /// The clock has no such marker (`commands.time.no_time_marker_found`).
+    NoTimeMarkerFound,
+    /// The clock is already at the marker (`commands.time.set.already_at_time_marker`).
+    NotMoved,
+    /// The clock moved to the marker's next occurrence.
+    Moved,
+}
+
 /// The level values the game loop owns while the server runs.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools)] // independent level flags, not a state machine
 pub(crate) struct LevelState {
     seed: i64,
     spawn: SpawnPoint,
     game_time: i64,
     clocks: Vec<ClockInstance>,
-    advance_time: bool,
+    rules: GameRules,
+    weather: Weather,
     difficulty: Difficulty,
     difficulty_locked: bool,
     hardcore: bool,
@@ -136,7 +214,8 @@ impl LevelState {
             spawn: info.spawn,
             game_time: info.game_time,
             clocks,
-            advance_time: info.advance_time,
+            rules: GameRules::from_stored(&info.game_rules),
+            weather: Weather::new(info.weather),
             difficulty: info.difficulty,
             difficulty_locked: info.difficulty_locked,
             hardcore: info.hardcore,
@@ -144,15 +223,19 @@ impl LevelState {
         }
     }
 
-    /// One game tick: the game time always advances (`ServerLevel.tickTime`); the clocks only
-    /// while `advance_time` is on (`ServerClockManager.tick`).
-    pub fn tick(&mut self) {
-        self.game_time = self.game_time.wrapping_add(1);
-        if self.advance_time {
+    /// One game tick while the game runs normally (the caller skips it while `/tick` freezes
+    /// the game): the clocks while `advance_time` is on (`ServerClockManager.tick`), the
+    /// weather (`ServerLevel.advanceWeatherCycle`), then the game time
+    /// (`ServerLevel.tickTime`). Returns the weather events to send to every player.
+    pub fn tick(&mut self) -> Vec<GameEvent> {
+        if self.advance_time() {
             for clock in &mut self.clocks {
                 clock.tick();
             }
         }
+        let events = self.weather.tick(self.rules.get_bool("advance_weather"));
+        self.game_time = self.game_time.wrapping_add(1);
+        events
     }
 
     /// The full `SetTime` sync sent on join (`createFullSyncPacket`).
@@ -169,18 +252,10 @@ impl LevelState {
             .filter_map(|c| c.network_id.map(|id| (id, c)))
             .collect();
         synced.sort_by_key(|(id, _)| *id);
+        let advance_time = self.advance_time();
         let clocks = synced
             .into_iter()
-            .map(|(id, clock)| ClockState {
-                clock: VarInt(i32::try_from(id).unwrap_or(i32::MAX)),
-                total_ticks: VarLong(clock.total_ticks),
-                partial_tick: clock.partial_tick,
-                rate: if clock.paused || !self.advance_time {
-                    0.0
-                } else {
-                    clock.rate
-                },
-            })
+            .map(|(id, clock)| clock.network_state(id, advance_time))
             .collect();
         SetTime {
             game_time: self.game_time,
@@ -194,6 +269,13 @@ impl LevelState {
             game_time: self.game_time,
             clocks: self.clocks.iter().map(ClockInstance::snapshot).collect(),
             default_game_mode: default_mode,
+            game_rules: Some(self.rules.to_stored()),
+            weather: Some(self.weather.snapshot()),
+            difficulty: Some(DifficultySetting {
+                difficulty: self.difficulty,
+                locked: self.difficulty_locked,
+            }),
+            spawn: Some(self.spawn),
         }
     }
 
@@ -232,10 +314,203 @@ impl LevelState {
         self.hardcore
     }
 
-    /// The `advance_time` game rule (inspected by tests; the game only needs it in `tick`).
-    #[cfg(test)]
+    /// The `advance_time` game rule.
     pub fn advance_time(&self) -> bool {
-        self.advance_time
+        self.rules.get_bool("advance_time")
+    }
+
+    /// The game rules.
+    pub fn rules(&self) -> &GameRules {
+        &self.rules
+    }
+
+    /// The game rules, to change (the caller applies `onGameRuleChanged`).
+    pub fn rules_mut(&mut self) -> &mut GameRules {
+        &mut self.rules
+    }
+
+    /// The weather.
+    pub fn weather(&self) -> &Weather {
+        &self.weather
+    }
+
+    /// The weather, to change (`/weather`); clients follow on the next ticks.
+    pub fn weather_mut(&mut self) -> &mut Weather {
+        &mut self.weather
+    }
+}
+
+/// The operations of the world commands (`/difficulty`, `/setworldspawn`, `/time`).
+#[allow(dead_code, reason = "the world commands (M6 W2) call these")]
+impl LevelState {
+    // --- difficulty and spawn -----------------------------------------------------------------
+
+    /// The `change_difficulty` packet of the current settings.
+    pub fn difficulty_packet(&self) -> ChangeDifficulty {
+        ChangeDifficulty {
+            difficulty: VarInt(i32::from(self.difficulty.id())),
+            locked: self.difficulty_locked,
+        }
+    }
+
+    /// `MinecraftServer.setDifficulty(difficulty, ignoreLock)`: unless locked (and the lock
+    /// is not ignored), sets the difficulty (always hard in hardcore) and returns the packet
+    /// to send to every player (sent even when the value did not change).
+    pub fn set_difficulty(
+        &mut self,
+        difficulty: Difficulty,
+        ignore_lock: bool,
+    ) -> Option<ChangeDifficulty> {
+        if !ignore_lock && self.difficulty_locked {
+            return None;
+        }
+        self.difficulty = if self.hardcore {
+            Difficulty::Hard
+        } else {
+            difficulty
+        };
+        Some(self.difficulty_packet())
+    }
+
+    /// `MinecraftServer.setDifficultyLocked`; returns the packet to send to every player.
+    pub fn set_difficulty_locked(&mut self, locked: bool) -> ChangeDifficulty {
+        self.difficulty_locked = locked;
+        self.difficulty_packet()
+    }
+
+    /// `MinecraftServer.setRespawnData` for the overworld: the angles are normalized like
+    /// `RespawnData.of` (yaw wrapped to [-180, 180), pitch clamped to [-90, 90]). Returns the
+    /// stored spawn and, when it changed, the packet to send to every player.
+    pub fn set_spawn(
+        &mut self,
+        pos: BlockPos,
+        yaw: f32,
+        pitch: f32,
+    ) -> (SpawnPoint, Option<SetDefaultSpawnPosition>) {
+        let spawn = SpawnPoint {
+            pos,
+            yaw: wrap_degrees(yaw),
+            pitch: pitch.clamp(-90.0, 90.0),
+        };
+        if spawn == self.spawn {
+            return (spawn, None);
+        }
+        self.spawn = spawn;
+        (spawn, Some(self.spawn_packet()))
+    }
+
+    /// The `set_default_spawn_position` packet of the world spawn.
+    pub fn spawn_packet(&self) -> SetDefaultSpawnPosition {
+        SetDefaultSpawnPosition {
+            dimension: overworld_id(),
+            pos: self.spawn.pos,
+            yaw: self.spawn.yaw,
+            pitch: self.spawn.pitch,
+        }
+    }
+
+    // --- clocks (`/time`) ---------------------------------------------------------------------
+
+    /// A registry clock by id (`minecraft:` optional); stored clocks the registry does not
+    /// know cannot be named.
+    pub fn clock(&self, id: &str) -> Option<&ClockInstance> {
+        let id = qualified(id);
+        self.clocks
+            .iter()
+            .find(|c| c.network_id.is_some() && c.id == id)
+    }
+
+    /// The ids of the registry clocks, in network order (the `world_clock` argument).
+    pub fn clock_ids(&self) -> Vec<&str> {
+        self.clocks
+            .iter()
+            .filter(|c| c.network_id.is_some())
+            .map(|c| c.id.as_str())
+            .collect()
+    }
+
+    /// `ServerClockManager.setTotalTicks`: the partial tick resets. Returns the `set_time`
+    /// update for every player, `None` for an unknown clock.
+    pub fn set_clock_total_ticks(&mut self, clock: &str, total_ticks: i64) -> Option<SetTime> {
+        self.modify_clock(clock, |c| {
+            c.total_ticks = total_ticks;
+            c.partial_tick = 0.0;
+        })
+    }
+
+    /// `ServerClockManager.addTicks`: never below 0. Returns the update.
+    pub fn add_clock_ticks(&mut self, clock: &str, ticks: i32) -> Option<SetTime> {
+        self.modify_clock(clock, |c| {
+            c.total_ticks = c.total_ticks.wrapping_add(i64::from(ticks)).max(0);
+        })
+    }
+
+    /// `ServerClockManager.moveToTimeMarker`: to the marker's next occurrence (partial tick
+    /// reset). The update is returned whatever the result, as vanilla broadcasts it.
+    pub fn move_clock_to_time_marker(
+        &mut self,
+        clock: &str,
+        marker: &str,
+    ) -> Option<(MoveResult, SetTime)> {
+        let id = self.clock(clock)?.id.clone();
+        let marker = timelines::time_marker(&id, marker);
+        let mut result = MoveResult::NoTimeMarkerFound;
+        let update = self.modify_clock(&id, |c| {
+            result = match marker {
+                None => MoveResult::NoTimeMarkerFound,
+                Some(marker) if marker.occurs_at(c.total_ticks) => MoveResult::NotMoved,
+                Some(marker) => {
+                    c.total_ticks = marker.resolve_time_to_move_to(c.total_ticks);
+                    c.partial_tick = 0.0;
+                    MoveResult::Moved
+                }
+            };
+        })?;
+        Some((result, update))
+    }
+
+    /// `ServerClockManager.setPaused`. Returns the update.
+    pub fn set_clock_paused(&mut self, clock: &str, paused: bool) -> Option<SetTime> {
+        self.modify_clock(clock, |c| c.paused = paused)
+    }
+
+    /// `ServerClockManager.setRate`. Returns the update.
+    pub fn set_clock_rate(&mut self, clock: &str, rate: f32) -> Option<SetTime> {
+        self.modify_clock(clock, |c| c.rate = rate)
+    }
+
+    /// `/time query <timeline>`: the clock's tick within the timeline's period
+    /// (`Timeline.getCurrentTicks`); `None` for an unknown timeline or clock.
+    pub fn timeline_ticks(&self, timeline: &str) -> Option<i64> {
+        let timeline = timelines::timeline(timeline)?;
+        Some(timeline.current_ticks(self.clock(&timeline.clock)?.total_ticks))
+    }
+
+    /// `/time query <timeline> repetition`: completed periods (`getPeriodCount`).
+    pub fn timeline_repetitions(&self, timeline: &str) -> Option<i32> {
+        let timeline = timelines::timeline(timeline)?;
+        Some(timeline.period_count(self.clock(&timeline.clock)?.total_ticks))
+    }
+
+    /// `ServerClockManager.modifyClock`: changes one clock and returns the `set_time` packet
+    /// carrying only that clock.
+    fn modify_clock(
+        &mut self,
+        clock: &str,
+        action: impl FnOnce(&mut ClockInstance),
+    ) -> Option<SetTime> {
+        let id = qualified(clock);
+        let advance_time = self.advance_time();
+        let instance = self
+            .clocks
+            .iter_mut()
+            .find(|c| c.network_id.is_some() && c.id == id)?;
+        action(instance);
+        let network_id = instance.network_id?;
+        Some(SetTime {
+            game_time: self.game_time,
+            clocks: vec![instance.network_state(network_id, advance_time)],
+        })
     }
 
     /// The clocks: registry clocks in network id order, then unknown stored clocks
@@ -260,7 +535,10 @@ mod tests {
         };
         let mut info = WorldInfo::transient("world", 1234, spawn, Difficulty::Hard, false);
         info.clocks = clocks;
-        info.advance_time = advance_time;
+        info.game_rules = vec![(
+            "advance_time".to_owned(),
+            plank_ports::GameRuleSetting::Bool(advance_time),
+        )];
         info.game_time = 100;
         info
     }
@@ -451,6 +729,19 @@ mod tests {
         state.tick();
         let save = state.save_request(GameMode::Creative);
         assert_eq!(save.game_time, 101);
+        assert_eq!(save.spawn, Some(world.spawn));
+        assert_eq!(
+            save.difficulty,
+            Some(DifficultySetting {
+                difficulty: Difficulty::Hard,
+                locked: false
+            })
+        );
+        assert!(save.weather.is_some());
+        assert!(save.game_rules.unwrap().contains(&(
+            "advance_time".to_owned(),
+            plank_ports::GameRuleSetting::Bool(true)
+        )));
         assert_eq!(save.default_game_mode, GameMode::Creative);
         assert_eq!(
             save.clocks[0],

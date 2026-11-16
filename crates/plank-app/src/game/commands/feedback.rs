@@ -1,0 +1,462 @@
+//! Feedback delivery (M6 D7): vanilla's rules for what a command reports, in one place.
+//!
+//! [`plan_feedback`] is pure: it turns one [`Feedback`] of a source into [`Delivery`]s
+//! following `CommandSourceStack.sendSuccess` / `broadcastToAdmins` / `sendFailure` and the
+//! sender rules of `CommandSource` (research `arguments-commands.md` §1.3, §1.5):
+//!
+//! * success reaches the sender if it accepts success (players only while the game rule
+//!   `send_command_feedback` is on; console and RCON always) and the source is not silent;
+//! * a broadcast success is wrapped as grey italic `chat.type.admin` (`[Name: message]`) and,
+//!   if the sender informs admins (players always, console with `broadcast-console-to-ops`,
+//!   RCON with `broadcast-rcon-to-ops`), sent to every online op except the sender while
+//!   `send_command_feedback` is on, and logged as `System chat: ...` while
+//!   `log_admin_commands` is on unless the sender is the console itself;
+//! * failures reach senders that accept failures, wrapped red (`empty().append(msg)` red);
+//! * system messages go to one player regardless of the source.
+//!
+//! [`ServerState::deliver`] applies the deliveries: players get `system_chat` (when their chat
+//! visibility accepts system messages, like `ServerPlayer.sendSystemMessage`), the console
+//! logs `System chat: <English text>`, RCON appends the English text to its response.
+
+use bytes::Bytes;
+use plank_ports::ConnectionId;
+use plank_protocol::encode_packet;
+use plank_protocol::packets::play::SystemChat;
+use plank_types::TextComponent;
+use plank_types::text::{Content, NamedColor, TextColor};
+use tracing::{info, warn};
+
+use super::{CommandSource, Feedback, Sender};
+use crate::game::ServerState;
+
+/// The settings and game rules feedback delivery depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // four independent switches
+pub struct FeedbackRules {
+    /// Game rule `send_command_feedback` of the source's level.
+    pub send_command_feedback: bool,
+    /// Game rule `log_admin_commands` of the source's level.
+    pub log_admin_commands: bool,
+    /// `broadcast-console-to-ops`.
+    pub broadcast_console_to_ops: bool,
+    /// `broadcast-rcon-to-ops`.
+    pub broadcast_rcon_to_ops: bool,
+}
+
+impl Default for FeedbackRules {
+    /// Vanilla's defaults: everything on.
+    fn default() -> Self {
+        Self {
+            send_command_feedback: true,
+            log_admin_commands: true,
+            broadcast_console_to_ops: true,
+            broadcast_rcon_to_ops: true,
+        }
+    }
+}
+
+/// One message to one receiver.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Delivery {
+    /// `system_chat` to a player.
+    Player(ConnectionId, TextComponent),
+    /// The server's `sendSystemMessage`: logs `System chat: <text>`.
+    Console(TextComponent),
+    /// Appended to an RCON response.
+    Rcon(TextComponent),
+}
+
+/// Where a sender's own messages go (`CommandSource.sendSystemMessage`).
+fn to_sender(sender: Sender, message: TextComponent) -> Option<Delivery> {
+    match sender {
+        Sender::Player(connection) => Some(Delivery::Player(connection, message)),
+        Sender::Console => Some(Delivery::Console(message)),
+        Sender::Rcon(_) => Some(Delivery::Rcon(message)),
+        Sender::Null => None,
+    }
+}
+
+/// `CommandSource.acceptsSuccess()`.
+fn accepts_success(sender: Sender, rules: FeedbackRules) -> bool {
+    match sender {
+        Sender::Player(_) => rules.send_command_feedback,
+        Sender::Console | Sender::Rcon(_) => true,
+        Sender::Null => false,
+    }
+}
+
+/// `CommandSource.acceptsFailure()`.
+fn accepts_failure(sender: Sender) -> bool {
+    !matches!(sender, Sender::Null)
+}
+
+/// `CommandSource.shouldInformAdmins()`.
+fn informs_admins(sender: Sender, rules: FeedbackRules) -> bool {
+    match sender {
+        Sender::Player(_) => true,
+        Sender::Console => rules.broadcast_console_to_ops,
+        Sender::Rcon(_) => rules.broadcast_rcon_to_ops,
+        Sender::Null => false,
+    }
+}
+
+/// The grey italic `[Name: message]` ops see (`chat.type.admin`).
+pub fn admin_broadcast(display_name: &TextComponent, message: TextComponent) -> TextComponent {
+    let mut broadcast =
+        TextComponent::translatable("chat.type.admin", vec![display_name.clone(), message])
+            .color(TextColor::Named(NamedColor::Gray));
+    broadcast.style.italic = Some(true);
+    broadcast
+}
+
+/// `Component.empty().append(message).withStyle(RED)`: how `sendFailure` styles a failure.
+pub fn red_failure(message: TextComponent) -> TextComponent {
+    TextComponent::text("")
+        .append(message)
+        .color(TextColor::Named(NamedColor::Red))
+}
+
+/// The deliveries of one feedback item from `source` (see the module docs). `online_ops`
+/// lists the connections of every online op.
+pub fn plan_feedback(
+    source: &CommandSource,
+    feedback: Feedback,
+    rules: &FeedbackRules,
+    online_ops: &[ConnectionId],
+) -> Vec<Delivery> {
+    let mut out = Vec::new();
+    match feedback {
+        Feedback::Success { message, broadcast } => {
+            let to_self = accepts_success(source.sender, *rules) && !source.silent;
+            let to_admins = broadcast && informs_admins(source.sender, *rules) && !source.silent;
+            if to_admins {
+                if to_self {
+                    out.extend(to_sender(source.sender, message.clone()));
+                }
+                let broadcast = admin_broadcast(&source.display_name, message);
+                if rules.send_command_feedback {
+                    for &op in online_ops {
+                        if source.sender != Sender::Player(op) {
+                            out.push(Delivery::Player(op, broadcast.clone()));
+                        }
+                    }
+                }
+                if source.sender != Sender::Console && rules.log_admin_commands {
+                    out.push(Delivery::Console(broadcast));
+                }
+            } else if to_self {
+                out.extend(to_sender(source.sender, message));
+            }
+        }
+        Feedback::Failure(message) => {
+            out.extend(plan_raw_failure(source, red_failure(message)));
+        }
+        Feedback::System { to, message } => out.push(Delivery::Player(to, message)),
+    }
+    out
+}
+
+/// A failure sent as is, without the red wrapping (Paper's `sendFailure(message, false)`, used
+/// for the merged parse error).
+pub fn plan_raw_failure(source: &CommandSource, message: TextComponent) -> Option<Delivery> {
+    if accepts_failure(source.sender) && !source.silent {
+        to_sender(source.sender, message)
+    } else {
+        None
+    }
+}
+
+/// Renders a component as plain English text, like vanilla's `Component.getString()` with the
+/// server's `en_us` table: literal text as is, translatable text from [`plank_data::lang`]
+/// (the fallback, then the key itself when unknown) with its arguments rendered recursively,
+/// then the children. Styles are dropped.
+pub fn render_english(component: &TextComponent) -> String {
+    let mut out = String::new();
+    write_english(component, &mut out);
+    out
+}
+
+fn write_english(component: &TextComponent, out: &mut String) {
+    match &component.content {
+        Content::Text(text) => out.push_str(text),
+        Content::Translatable {
+            key,
+            args,
+            fallback,
+        } => {
+            let template = plank_data::lang::get(key)
+                .or(fallback.as_deref())
+                .unwrap_or(key);
+            let args: Vec<String> = args.iter().map(render_english).collect();
+            out.push_str(&plank_data::lang::format(template, &args));
+        }
+    }
+    for child in &component.extra {
+        write_english(child, out);
+    }
+}
+
+impl ServerState {
+    /// The feedback rules of the overworld and the server settings.
+    pub(crate) fn feedback_rules(&self) -> FeedbackRules {
+        FeedbackRules {
+            send_command_feedback: self.game_rule_send_command_feedback(),
+            log_admin_commands: self.game_rule_log_admin_commands(),
+            broadcast_console_to_ops: self.settings.broadcast_console_to_ops,
+            broadcast_rcon_to_ops: self.settings.broadcast_rcon_to_ops,
+        }
+    }
+
+    /// Game rule `send_command_feedback`.
+    fn game_rule_send_command_feedback(&self) -> bool {
+        self.game_rule_bool("send_command_feedback")
+    }
+
+    /// Game rule `log_admin_commands`.
+    fn game_rule_log_admin_commands(&self) -> bool {
+        self.game_rule_bool("log_admin_commands")
+    }
+
+    /// The connections of every online op.
+    pub(crate) fn online_ops(&self) -> Vec<ConnectionId> {
+        let mut ops: Vec<ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(_, player)| self.is_op(player.uuid()))
+            .map(|(connection, _)| *connection)
+            .collect();
+        ops.sort_unstable();
+        ops
+    }
+
+    /// Delivers one feedback item of `source`; RCON text is appended to `rcon`.
+    pub(crate) fn deliver_feedback(
+        &mut self,
+        source: &CommandSource,
+        feedback: Feedback,
+        rcon: &mut String,
+    ) {
+        let rules = self.feedback_rules();
+        let ops = if matches!(
+            feedback,
+            Feedback::Success {
+                broadcast: true,
+                ..
+            }
+        ) {
+            self.online_ops()
+        } else {
+            Vec::new()
+        };
+        for delivery in plan_feedback(source, feedback, &rules, &ops) {
+            self.deliver(delivery, rcon);
+        }
+    }
+
+    /// Applies one delivery.
+    pub(crate) fn deliver(&mut self, delivery: Delivery, rcon: &mut String) {
+        match delivery {
+            Delivery::Player(connection, content) => {
+                let Some(player) = self.players.get_mut(&connection) else {
+                    return;
+                };
+                if !player.chat().accepts_system_messages() {
+                    return;
+                }
+                match encode_packet(&SystemChat {
+                    content,
+                    overlay: false,
+                }) {
+                    Ok(bytes) => player.send_bytes(&Bytes::from(bytes)),
+                    Err(e) => warn!("failed to encode command feedback: {e}"),
+                }
+            }
+            Delivery::Console(message) => info!("System chat: {}", render_english(&message)),
+            Delivery::Rcon(message) => rcon.push_str(&render_english(&message)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_ports::LevelId;
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::game::commands::PermissionSet;
+
+    fn player(connection: ConnectionId) -> CommandSource {
+        CommandSource::player(
+            connection,
+            "Alex",
+            TextComponent::text("Alex"),
+            Vec3::new(0.0, 0.0, 0.0),
+            (0.0, 0.0),
+            LevelId::OVERWORLD,
+            PermissionSet::OWNER,
+        )
+    }
+
+    fn console() -> CommandSource {
+        CommandSource::console(LevelId::OVERWORLD, Vec3::new(0.0, 0.0, 0.0))
+    }
+
+    fn success(text: &str, broadcast: bool) -> Feedback {
+        Feedback::Success {
+            message: TextComponent::text(text),
+            broadcast,
+        }
+    }
+
+    fn admin(name: &str, text: &str) -> TextComponent {
+        admin_broadcast(&TextComponent::text(name), TextComponent::text(text))
+    }
+
+    #[test]
+    fn success_goes_to_the_sender_only_unless_broadcast() {
+        let rules = FeedbackRules::default();
+        let plan = plan_feedback(&player(1), success("hi", false), &rules, &[1, 2]);
+        assert_eq!(plan, vec![Delivery::Player(1, TextComponent::text("hi"))]);
+    }
+
+    #[test]
+    fn broadcasts_reach_other_ops_and_the_log() {
+        let rules = FeedbackRules::default();
+        let plan = plan_feedback(&player(1), success("done", true), &rules, &[1, 2, 3]);
+        assert_eq!(
+            plan,
+            vec![
+                Delivery::Player(1, TextComponent::text("done")),
+                Delivery::Player(2, admin("Alex", "done")),
+                Delivery::Player(3, admin("Alex", "done")),
+                Delivery::Console(admin("Alex", "done")),
+            ]
+        );
+        assert_eq!(render_english(&admin("Alex", "done")), "[Alex: done]");
+        let broadcast = admin("Alex", "done");
+        assert_eq!(broadcast.style.italic, Some(true));
+        assert_eq!(
+            broadcast.style.color,
+            Some(TextColor::Named(NamedColor::Gray))
+        );
+    }
+
+    #[test]
+    fn send_command_feedback_off_silences_players_but_not_the_log() {
+        let rules = FeedbackRules {
+            send_command_feedback: false,
+            ..FeedbackRules::default()
+        };
+        let plan = plan_feedback(&player(1), success("done", true), &rules, &[1, 2]);
+        assert_eq!(plan, vec![Delivery::Console(admin("Alex", "done"))]);
+        // The console still accepts its own success.
+        let plan = plan_feedback(&console(), success("done", false), &rules, &[2]);
+        assert_eq!(plan, vec![Delivery::Console(TextComponent::text("done"))]);
+    }
+
+    #[test]
+    fn the_console_never_logs_its_own_broadcast() {
+        let rules = FeedbackRules::default();
+        let plan = plan_feedback(&console(), success("Stopping", true), &rules, &[2]);
+        assert_eq!(
+            plan,
+            vec![
+                Delivery::Console(TextComponent::text("Stopping")),
+                Delivery::Player(2, admin("Server", "Stopping")),
+            ]
+        );
+        let quiet = FeedbackRules {
+            broadcast_console_to_ops: false,
+            ..rules
+        };
+        let plan = plan_feedback(&console(), success("Stopping", true), &quiet, &[2]);
+        assert_eq!(
+            plan,
+            vec![Delivery::Console(TextComponent::text("Stopping"))]
+        );
+    }
+
+    #[test]
+    fn rcon_collects_and_logs_admin_broadcasts() {
+        let rules = FeedbackRules::default();
+        let source = CommandSource::rcon(7, Vec3::new(0.0, 0.0, 0.0));
+        let plan = plan_feedback(&source, success("Saved", true), &rules, &[]);
+        assert_eq!(
+            plan,
+            vec![
+                Delivery::Rcon(TextComponent::text("Saved")),
+                Delivery::Console(admin("Rcon", "Saved")),
+            ]
+        );
+        let no_log = FeedbackRules {
+            log_admin_commands: false,
+            broadcast_rcon_to_ops: false,
+            ..rules
+        };
+        let plan = plan_feedback(&source, success("Saved", true), &no_log, &[4]);
+        assert_eq!(plan, vec![Delivery::Rcon(TextComponent::text("Saved"))]);
+    }
+
+    #[test]
+    fn failures_are_red_and_silent_sources_get_nothing() {
+        let rules = FeedbackRules::default();
+        let plan = plan_feedback(
+            &player(1),
+            Feedback::Failure(TextComponent::text("no")),
+            &rules,
+            &[],
+        );
+        let red = red_failure(TextComponent::text("no"));
+        assert_eq!(plan, vec![Delivery::Player(1, red.clone())]);
+        assert_eq!(red.style.color, Some(TextColor::Named(NamedColor::Red)));
+        let mut silent = player(1);
+        silent.silent = true;
+        assert!(plan_feedback(&silent, success("x", true), &rules, &[2]).is_empty());
+        assert!(
+            plan_feedback(
+                &silent,
+                Feedback::Failure(TextComponent::text("x")),
+                &rules,
+                &[]
+            )
+            .is_empty()
+        );
+        let mut null = console();
+        null.sender = Sender::Null;
+        assert!(plan_feedback(&null, success("x", true), &rules, &[2]).is_empty());
+    }
+
+    #[test]
+    fn system_messages_ignore_the_source() {
+        let mut silent = console();
+        silent.silent = true;
+        let plan = plan_feedback(
+            &silent,
+            Feedback::System {
+                to: 5,
+                message: TextComponent::text("mode"),
+            },
+            &FeedbackRules::default(),
+            &[],
+        );
+        assert_eq!(plan, vec![Delivery::Player(5, TextComponent::text("mode"))]);
+    }
+
+    #[test]
+    fn english_rendering() {
+        let list = TextComponent::translatable(
+            "commands.list.players",
+            vec![
+                TextComponent::text("2"),
+                TextComponent::text("20"),
+                TextComponent::text("A").append(TextComponent::text(", ")),
+            ],
+        );
+        assert_eq!(
+            render_english(&list),
+            "There are 2 of a max of 20 players online: A, "
+        );
+        let unknown = TextComponent::translatable("no.such.key", vec![]);
+        assert_eq!(render_english(&unknown), "no.such.key");
+    }
+}

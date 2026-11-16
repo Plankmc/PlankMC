@@ -17,7 +17,7 @@ use crate::gate::{self, DATA_VERSION, DataKind, Gate};
 use crate::layout::WorldPaths;
 use crate::nbt_file;
 
-use super::saved_data::{DifficultySettings, version_text};
+use super::saved_data::{DifficultySettings, spawn_compound, spawn_dimension, version_text};
 
 /// The `level.dat` storage format Plank writes (Anvil, `PrimaryLevelData`).
 pub(super) const LEVEL_VERSION: i32 = 19133;
@@ -225,6 +225,35 @@ pub(super) fn apply_save(root: &mut Compound, save: &LevelSave, level_name: &str
     }
 }
 
+/// Writes the world values a save carries into `level.dat`'s `Data` (Paper keeps the
+/// overworld's root data in sync): the difficulty settings (hardcore as `stored`) and the
+/// spawn, the latter only while the stored spawn is in the overworld or does not decode.
+pub(super) fn apply_world_values(
+    data: &mut Compound,
+    save: &LevelSave,
+    stored: DifficultySettings,
+) {
+    if let Some(setting) = save.difficulty {
+        let settings = DifficultySettings {
+            difficulty: setting.difficulty,
+            locked: setting.locked,
+            ..stored
+        };
+        data.insert("difficulty_settings", settings.to_compound());
+    }
+    if let Some(spawn) = save.spawn {
+        let dimension = data.compound("spawn").and_then(spawn_dimension);
+        if dimension.is_none_or(|d| d == OVERWORLD) {
+            // Vanilla's `RespawnData` field order: dimension first.
+            let mut compound = Compound::new().with("dimension", OVERWORLD);
+            for (key, value) in spawn_compound(spawn).iter() {
+                compound.insert(key, value.clone());
+            }
+            data.insert("spawn", compound);
+        }
+    }
+}
+
 /// `DataVersion`, `version` and `Version` as vanilla 26.3 writes them.
 fn write_version_keys(data: &mut Compound) {
     data.insert("DataVersion", DATA_VERSION);
@@ -392,11 +421,7 @@ mod tests {
                 .with("custom", 1i8),
         );
         let mut root = original.clone().with("RootKey", 2i32);
-        let save = LevelSave {
-            game_time: 1234,
-            clocks: Vec::new(),
-            default_game_mode: GameMode::Adventure,
-        };
+        let save = LevelSave::new(1234, Vec::new(), GameMode::Adventure);
         apply_save(&mut root, &save, "lobby", 1_700_000_000_000);
         let data = root.compound("Data").unwrap();
         assert_eq!(data.get("Time"), Some(&Tag::Long(1234)));

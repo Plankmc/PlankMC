@@ -1,0 +1,401 @@
+//! World state through the game loop (M6 W1-D): `/tick` gating and packets, the real ticking
+//! state on join, game rules, weather, difficulty, clocks, spawn and the level save.
+
+#![allow(clippy::float_cmp)] // packet values are copied or exactly representable
+
+use plank_ports::{DifficultySetting, GameRuleSetting};
+use plank_protocol::Packet;
+use plank_protocol::packets::play::{
+    ChangeDifficulty, EntityEvent, GameEvent, SetDefaultSpawnPosition, SetTime, TickingState,
+    TickingStep, game_event,
+};
+
+use super::*;
+use crate::game::level::MoveResult;
+use crate::game::world_state::game_rules::{GameRuleError, RuleValue};
+
+/// Every packet of type `P` sent to `client` so far, decoded.
+fn sent<P: Packet + Decode>(client: &Recorder) -> Vec<P> {
+    client
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::Packet(bytes) if packet_id(bytes) == Some(P::ID) => {
+                let mut body: &[u8] = bytes;
+                VarInt::decode(&mut body).ok()?;
+                plank_protocol::decode_exact::<P>(body).ok()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn overworld_ticks(state: &ServerState) -> i64 {
+    state.clock_total_ticks("minecraft:overworld").unwrap()
+}
+
+#[test]
+fn join_sends_the_real_ticking_state() {
+    let (mut state, storage, rx) = state(2);
+    let first = join(&mut state, &storage, &rx, 1, "Alex");
+    assert_eq!(
+        sent::<TickingState>(&first),
+        [TickingState {
+            tick_rate: 20.0,
+            frozen: false
+        }]
+    );
+    assert_eq!(
+        sent::<TickingStep>(&first),
+        [TickingStep { steps: VarInt(0) }]
+    );
+
+    state.set_tick_rate(40.0);
+    state.tick_freeze(true);
+    state.tick_step(5);
+    // The joined player saw every change.
+    assert_eq!(sent::<TickingState>(&first).len(), 3);
+    assert_eq!(
+        sent::<TickingStep>(&first).last(),
+        Some(&TickingStep { steps: VarInt(5) })
+    );
+
+    let second = join(&mut state, &storage, &rx, 2, "Steve");
+    assert_eq!(
+        sent::<TickingState>(&second),
+        [TickingState {
+            tick_rate: 40.0,
+            frozen: true
+        }]
+    );
+    assert_eq!(
+        sent::<TickingStep>(&second),
+        [TickingStep { steps: VarInt(5) }]
+    );
+}
+
+#[test]
+fn freezing_stops_game_time_clocks_and_weather_and_steps_run_them() {
+    let (mut state, _storage, _rx) = state(2);
+    state.tick(Instant::now());
+    let (time, clock) = (state.current_game_time(), overworld_ticks(&state));
+    state.tick_freeze(true);
+    state.set_weather_rain(Some(1000));
+    // The freeze takes effect when the next tick starts.
+    for _ in 0..5 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(state.current_game_time(), time);
+    assert_eq!(overworld_ticks(&state), clock);
+    assert_eq!(state.weather().rain_level(), 0.0);
+    assert!(!state.world.ticking.runs_normally);
+
+    assert!(state.tick_step(3));
+    for _ in 0..10 {
+        state.tick(Instant::now());
+    }
+    assert_eq!(state.current_game_time(), time + 3);
+    assert_eq!(overworld_ticks(&state), clock + 3);
+    assert!(!state.tick_stop_stepping(), "the step is over");
+
+    state.tick_freeze(false);
+    state.tick(Instant::now());
+    assert_eq!(state.current_game_time(), time + 4);
+    assert!(state.world.ticking.runs_normally);
+    assert!(!state.tick_step(1), "not frozen");
+}
+
+#[test]
+fn sprinting_ticks_without_waiting_and_restores_the_frozen_state() {
+    let (mut state, _storage, _rx) = state(2);
+    state.tick_freeze(true);
+    state.tick(Instant::now());
+    let time = state.current_game_time();
+    assert!(!state.tick_sprint(4));
+    let mut sprints = 0;
+    for _ in 0..10 {
+        if state.check_sprint_tick(Instant::now()) {
+            sprints += 1;
+        }
+        state.tick(Instant::now());
+        state.tick_rate.end_tick_work(Instant::now());
+    }
+    assert_eq!(sprints, 4);
+    assert!(!state.tick_rate().is_sprinting());
+    assert!(state.tick_rate().is_frozen());
+    // The first tick after the request is not a sprint tick (`runGameElements` is still false
+    // from the frozen tick when it is checked) but runs the game; then the four sprint ticks.
+    assert_eq!(state.current_game_time(), time + 5);
+    assert!(!state.tick_stop_sprinting());
+    assert_eq!(
+        state.tick_query().status,
+        crate::game::tick_rate::TickStatus::Frozen
+    );
+}
+
+#[test]
+fn difficulty_changes_are_broadcast_and_saved() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    assert_eq!(state.difficulty(), Difficulty::Easy);
+    assert!(state.set_difficulty(Difficulty::Hard, true));
+    state.set_difficulty_locked(true);
+    assert!(!state.set_difficulty(Difficulty::Peaceful, false), "locked");
+    assert_eq!(state.difficulty(), Difficulty::Hard);
+    let packets = sent::<ChangeDifficulty>(&client);
+    assert_eq!(
+        packets[1..],
+        [
+            ChangeDifficulty {
+                difficulty: VarInt(3),
+                locked: false
+            },
+            ChangeDifficulty {
+                difficulty: VarInt(3),
+                locked: true
+            }
+        ]
+    );
+    let save = state
+        .world
+        .level_state
+        .save_request(plank_types::GameMode::Survival);
+    assert_eq!(
+        save.difficulty,
+        Some(DifficultySetting {
+            difficulty: Difficulty::Hard,
+            locked: true
+        })
+    );
+}
+
+#[test]
+fn hardcore_worlds_stay_hard() {
+    let mut world = info();
+    world.hardcore = true;
+    let (mut state, _storage, _rx) = state_with(2, |_| {}, world);
+    assert!(state.set_difficulty(Difficulty::Peaceful, true));
+    assert_eq!(state.difficulty(), Difficulty::Hard);
+}
+
+#[test]
+fn game_rules_load_set_with_side_effects_and_save() {
+    let mut world = info();
+    world.game_rules = vec![
+        ("keep_inventory".to_owned(), GameRuleSetting::Bool(true)),
+        ("random_tick_speed".to_owned(), GameRuleSetting::Int(9)),
+    ];
+    let (mut state, storage, rx) = state_with(2, |_| {}, world);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    assert!(state.game_rule_bool("keep_inventory"));
+    assert!(state.game_rule_bool("minecraft:send_command_feedback"));
+    assert_eq!(state.game_rule_int("random_tick_speed"), Some(9));
+
+    assert_eq!(
+        state.set_game_rule("keep_inventory", RuleValue::Bool(true)),
+        Err(GameRuleError::NotSet {
+            rule: "keep_inventory",
+            value: RuleValue::Bool(true)
+        })
+    );
+    state
+        .set_game_rule("reduced_debug_info", RuleValue::Bool(true))
+        .unwrap();
+    let entity_id = state.players[&1].entity_id();
+    // The join's op-level event (24-28) is not part of this check.
+    let events: Vec<EntityEvent> = sent::<EntityEvent>(&client)
+        .into_iter()
+        .filter(|e| !(24..=28).contains(&e.event))
+        .collect();
+    assert_eq!(
+        events,
+        [EntityEvent {
+            entity_id,
+            event: 22
+        }]
+    );
+    state
+        .set_game_rule("immediate_respawn", RuleValue::Bool(true))
+        .unwrap();
+    assert!(sent::<GameEvent>(&client).contains(&GameEvent {
+        event: game_event::IMMEDIATE_RESPAWN,
+        param: 1.0
+    }));
+    // advance_time off: every clock is resent with rate 0.
+    let before = sent::<SetTime>(&client).len();
+    state
+        .set_game_rule("advance_time", RuleValue::Bool(false))
+        .unwrap();
+    let resync = sent::<SetTime>(&client);
+    assert_eq!(resync.len(), before + 1);
+    assert!(resync.last().unwrap().clocks.iter().all(|c| c.rate == 0.0));
+
+    let save = state
+        .world
+        .level_state
+        .save_request(plank_types::GameMode::Survival);
+    let rules = save.game_rules.unwrap();
+    assert!(rules.contains(&("keep_inventory".to_owned(), GameRuleSetting::Bool(true))));
+    assert!(rules.contains(&("advance_time".to_owned(), GameRuleSetting::Bool(false))));
+    assert!(rules.contains(&("random_tick_speed".to_owned(), GameRuleSetting::Int(9))));
+}
+
+#[test]
+fn the_join_reflects_rules_and_weather() {
+    let mut world = info();
+    world.game_rules = vec![("reduced_debug_info".to_owned(), GameRuleSetting::Bool(true))];
+    world.weather = plank_ports::WeatherSnapshot {
+        raining: true,
+        rain_time: 500,
+        thunder_time: 500,
+        ..plank_ports::WeatherSnapshot::default()
+    };
+    let (mut state, storage, rx) = state_with(2, |_| {}, world);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    let login = sent::<plank_protocol::packets::play::Login>(&client);
+    assert!(login[0].reduced_debug_info);
+    assert!(login[0].show_death_screen);
+    let events = sent::<GameEvent>(&client);
+    assert_eq!(
+        events[..4],
+        [
+            GameEvent {
+                event: game_event::START_RAINING,
+                param: 0.0
+            },
+            GameEvent {
+                event: game_event::RAIN_LEVEL_CHANGE,
+                param: 1.0
+            },
+            GameEvent {
+                event: game_event::THUNDER_LEVEL_CHANGE,
+                param: 0.0
+            },
+            GameEvent {
+                event: game_event::LEVEL_CHUNKS_LOAD_START,
+                param: 0.0
+            },
+        ]
+    );
+}
+
+#[test]
+fn weather_commands_reach_players_through_the_cycle() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    assert_eq!(state.set_weather_thunder(Some(6000)), 6000);
+    for _ in 0..30 {
+        state.tick(Instant::now());
+    }
+    assert!(state.weather().is_raining());
+    let events = sent::<GameEvent>(&client);
+    assert!(events.contains(&GameEvent {
+        event: game_event::START_RAINING,
+        param: 0.0
+    }));
+    assert!(
+        events
+            .iter()
+            .any(|e| e.event == game_event::THUNDER_LEVEL_CHANGE && e.param > 0.0)
+    );
+    let save = state
+        .world
+        .level_state
+        .save_request(plank_types::GameMode::Survival);
+    let weather = save.weather.unwrap();
+    assert!(weather.raining && weather.thundering);
+    assert_eq!(weather.rain_time, 6000 - 30);
+}
+
+#[test]
+fn time_operations_follow_the_clock_manager() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    assert_eq!(
+        state.default_clock().as_deref(),
+        Some("minecraft:overworld")
+    );
+    assert_eq!(
+        state.clock_ids(),
+        ["minecraft:overworld", "minecraft:the_end"]
+    );
+    let before = sent::<SetTime>(&client).len();
+
+    assert!(state.set_clock_total_ticks("overworld", 1000));
+    assert_eq!(overworld_ticks(&state), 1000);
+    assert_eq!(state.add_clock_ticks("minecraft:overworld", -5000), Some(0));
+    assert_eq!(
+        state.add_clock_ticks("minecraft:overworld", 7000),
+        Some(7000)
+    );
+    assert_eq!(
+        state.move_clock_to_time_marker("minecraft:overworld", "minecraft:noon"),
+        Some(MoveResult::Moved)
+    );
+    assert_eq!(overworld_ticks(&state), 30_000, "the next noon");
+    assert_eq!(
+        state.move_clock_to_time_marker("minecraft:overworld", "noon"),
+        Some(MoveResult::NotMoved)
+    );
+    assert_eq!(
+        state.move_clock_to_time_marker("minecraft:overworld", "teatime"),
+        Some(MoveResult::NoTimeMarkerFound)
+    );
+    assert_eq!(
+        state.move_clock_to_time_marker("example:moon", "noon"),
+        None
+    );
+    assert!(state.set_clock_paused("minecraft:overworld", true));
+    assert!(state.set_clock_rate("minecraft:overworld", 2.5));
+    assert_eq!(
+        state.clock_rate_and_paused("minecraft:overworld"),
+        Some((2.5, true))
+    );
+    assert!(!state.set_clock_total_ticks("example:moon", 1));
+    assert_eq!(state.timeline_ticks("minecraft:day"), Some(6000));
+    assert_eq!(state.timeline_repetitions("minecraft:day"), Some(1));
+    assert_eq!(state.timeline_ticks("minecraft:nope"), None);
+    assert_eq!(
+        state.command_time_markers("overworld"),
+        [
+            "minecraft:day",
+            "minecraft:midnight",
+            "minecraft:night",
+            "minecraft:noon"
+        ]
+    );
+
+    // One `set_time` per change (markers broadcast whatever the result), each carrying
+    // only the changed clock.
+    let updates = &sent::<SetTime>(&client)[before..];
+    assert_eq!(updates.len(), 8);
+    assert!(updates.iter().all(|u| u.clocks.len() == 1));
+    let last = updates.last().unwrap();
+    assert_eq!(
+        (last.clocks[0].total_ticks.0, last.clocks[0].rate),
+        (30_000, 0.0)
+    );
+    assert_eq!(crate::game::level::wrap_time(i64::from(i32::MAX) + 5), 5);
+}
+
+#[test]
+fn world_spawn_is_normalized_broadcast_and_saved() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    let before = sent::<SetDefaultSpawnPosition>(&client).len();
+    let spawn = state.set_world_spawn(BlockPos::new(5, 70, -3), 270.0, 100.0);
+    assert_eq!((spawn.yaw, spawn.pitch), (-90.0, 90.0));
+    assert_eq!(state.world_spawn(), spawn);
+    // Unchanged: nothing is sent.
+    state.set_world_spawn(BlockPos::new(5, 70, -3), -90.0, 90.0);
+    let packets = sent::<SetDefaultSpawnPosition>(&client);
+    assert_eq!(packets.len(), before + 1);
+    assert_eq!(packets.last().unwrap().pos, BlockPos::new(5, 70, -3));
+    assert_eq!(state.seed(), 5);
+    state.save_level();
+    storage.complete_all();
+    let saved = storage.level().unwrap();
+    assert_eq!(saved.spawn, Some(spawn));
+}

@@ -1,0 +1,378 @@
+//! World state the commands change (M6 W1-D, D16/D17): game rules, weather, difficulty, the
+//! world spawn, the world clocks and the tick rate.
+//!
+//! The models live in [`game_rules`], [`weather`], [`timelines`], the level state
+//! (`game/level.rs`) and the tick rate manager (`game/tick_rate.rs`). This module is the API
+//! the world commands (`/difficulty`, `/time`, `/weather`, `/gamerule`, `/seed`,
+//! `/setworldspawn`, `/tick`) call: methods on [`ServerState`] that apply a change, send the
+//! packets vanilla broadcasts, and return what the command reports. Command checks that only
+//! compare values (`commands.difficulty.failure`, `commands.time.set.already_at_time`, ...)
+//! are left to the command, which reads the current value first, exactly like vanilla.
+
+pub(crate) mod game_rules;
+pub(crate) mod timelines;
+pub(crate) mod weather;
+
+use bytes::Bytes;
+use plank_ports::{ConnectionId, SpawnPoint};
+use plank_protocol::packets::play::{self, GameEvent, game_event};
+use plank_protocol::{Encode, Packet, encode_packet};
+use plank_types::{BlockPos, Difficulty};
+use rustc_hash::FxHashMap;
+use tracing::warn;
+
+use super::ServerState;
+use super::level::MoveResult;
+use super::player::Player;
+use super::tick_rate::{TickQuery, TickRateManager};
+use game_rules::{GameRuleError, GameRules, RuleValue};
+use weather::Weather;
+
+/// `EntityEvent.REDUCED_DEBUG_INFO`: sent to each player about itself when the
+/// `reduced_debug_info` rule turns on.
+const REDUCED_DEBUG_INFO: i8 = 22;
+/// `EntityEvent.FULL_DEBUG_INFO`: when it turns off.
+const FULL_DEBUG_INFO: i8 = 23;
+
+/// Encodes `packet` once and queues it for every player.
+pub(crate) fn broadcast<P: Packet + Encode>(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    packet: &P,
+) {
+    if players.is_empty() {
+        return;
+    }
+    match encode_packet(packet) {
+        Ok(bytes) => {
+            let bytes = Bytes::from(bytes);
+            for player in players.values_mut() {
+                player.send_bytes(&bytes);
+            }
+        }
+        Err(e) => warn!("failed to encode {}: {e}", P::NAME),
+    }
+}
+
+impl ServerState {
+    // --- game rules ---------------------------------------------------------------------------
+
+    /// The game rules (`/gamerule <rule>` reads a value with [`GameRules::get`]).
+    pub(crate) fn game_rules(&self) -> &GameRules {
+        self.world.level_state.rules()
+    }
+
+    /// The boolean rule `name` (`minecraft:` optional), e.g. `send_command_feedback`,
+    /// `log_admin_commands`, `command_block_output`, `reduced_debug_info`; `false` for an
+    /// unknown or integer rule.
+    pub(crate) fn game_rule_bool(&self, name: &str) -> bool {
+        self.world.level_state.rules().get_bool(name)
+    }
+
+    /// The integer rule `name`, e.g. `max_command_sequence_length`.
+    pub(crate) fn game_rule_int(&self, name: &str) -> Option<i32> {
+        self.world.level_state.rules().get_int(name)
+    }
+
+    /// `/gamerule <rule> <value>`: sets the rule (refusing an unchanged value with
+    /// [`GameRuleError::NotSet`]) and applies vanilla's side effects
+    /// (`MinecraftServer.onGameRuleChanged`): `reduced_debug_info` sends each player entity
+    /// event 22/23, `limited_crafting` and `immediate_respawn` send game events 12/11, and
+    /// `advance_time` resends every clock. Returns the value set; the command reports
+    /// `commands.gamerule.set` with the rule's path and [`RuleValue::serialize`] and returns
+    /// [`RuleValue::command_result`].
+    pub(crate) fn set_game_rule(
+        &mut self,
+        name: &str,
+        value: RuleValue,
+    ) -> Result<RuleValue, GameRuleError> {
+        let rule = self.world.level_state.rules_mut().set(name, value)?;
+        match (rule.name, value) {
+            ("reduced_debug_info", RuleValue::Bool(on)) => {
+                let event = if on {
+                    REDUCED_DEBUG_INFO
+                } else {
+                    FULL_DEBUG_INFO
+                };
+                for player in self.players.values_mut() {
+                    let entity_id = player.entity_id();
+                    player.send(&play::EntityEvent { entity_id, event });
+                }
+            }
+            ("limited_crafting" | "immediate_respawn", RuleValue::Bool(on)) => {
+                let event = if rule.name == "limited_crafting" {
+                    game_event::LIMITED_CRAFTING
+                } else {
+                    game_event::IMMEDIATE_RESPAWN
+                };
+                broadcast(
+                    &mut self.players,
+                    &GameEvent {
+                        event,
+                        param: if on { 1.0 } else { 0.0 },
+                    },
+                );
+            }
+            ("advance_time", _) => {
+                let packet = self.world.level_state.set_time_packet();
+                broadcast(&mut self.players, &packet);
+            }
+            _ => {}
+        }
+        Ok(value)
+    }
+
+    // --- difficulty ---------------------------------------------------------------------------
+
+    /// The world difficulty (`/difficulty` query; `commands.difficulty.query` takes the
+    /// difficulty's display name and the command returns its id).
+    pub(crate) fn difficulty(&self) -> Difficulty {
+        self.world.level_state.difficulty()
+    }
+
+    /// `MinecraftServer.setDifficulty(difficulty, ignore_lock)`; `/difficulty <d>` passes
+    /// `ignore_lock = true` after checking the value differs. Hardcore worlds stay hard.
+    /// Every player gets `change_difficulty`. Returns whether the change was applied (false
+    /// when locked and the lock is not ignored).
+    pub(crate) fn set_difficulty(&mut self, difficulty: Difficulty, ignore_lock: bool) -> bool {
+        let Some(packet) = self
+            .world
+            .level_state
+            .set_difficulty(difficulty, ignore_lock)
+        else {
+            return false;
+        };
+        broadcast(&mut self.players, &packet);
+        true
+    }
+
+    /// `MinecraftServer.setDifficultyLocked`; every player gets `change_difficulty`.
+    pub(crate) fn set_difficulty_locked(&mut self, locked: bool) {
+        let packet = self.world.level_state.set_difficulty_locked(locked);
+        broadcast(&mut self.players, &packet);
+    }
+
+    // --- weather ------------------------------------------------------------------------------
+
+    /// The weather state.
+    pub(crate) fn weather(&self) -> &Weather {
+        self.world.level_state.weather()
+    }
+
+    /// `/weather clear [duration]` (`None`: vanilla's random delay). Returns the duration
+    /// used. Clients see the change as the levels move on the next ticks (frozen: not at
+    /// all), like vanilla.
+    pub(crate) fn set_weather_clear(&mut self, duration: Option<i32>) -> i32 {
+        self.world.level_state.weather_mut().set_clear(duration)
+    }
+
+    /// `/weather rain [duration]`. Returns the duration used.
+    pub(crate) fn set_weather_rain(&mut self, duration: Option<i32>) -> i32 {
+        self.world.level_state.weather_mut().set_rain(duration)
+    }
+
+    /// `/weather thunder [duration]`. Returns the duration used.
+    pub(crate) fn set_weather_thunder(&mut self, duration: Option<i32>) -> i32 {
+        self.world.level_state.weather_mut().set_thunder(duration)
+    }
+
+    // --- time ---------------------------------------------------------------------------------
+
+    /// The default clock of the overworld (`minecraft:overworld`), the clock `/time`
+    /// without `of <clock>` uses for sources in the overworld (Plank's only dimension).
+    pub(crate) fn default_clock(&self) -> Option<String> {
+        super::level::default_clock(self.world.dimension().name)
+    }
+
+    /// The registry clocks (`world_clock` ids), in network order.
+    pub(crate) fn clock_ids(&self) -> Vec<&str> {
+        self.world.level_state.clock_ids()
+    }
+
+    /// A clock's total ticks (`/time query time`; `commands.time.query.absolute`). `None`
+    /// for an unknown clock. The command returns [`wrap_time`](super::level::wrap_time).
+    pub(crate) fn clock_total_ticks(&self, clock: &str) -> Option<i64> {
+        self.world.level_state.clock(clock).map(|c| c.total_ticks)
+    }
+
+    /// A clock's rate and paused flag (`/time rate`, `/time pause` checks).
+    pub(crate) fn clock_rate_and_paused(&self, clock: &str) -> Option<(f32, bool)> {
+        self.world
+            .level_state
+            .clock(clock)
+            .map(|c| (c.rate, c.paused))
+    }
+
+    /// The game time (`/time query gametime`; `commands.time.query.gametime`).
+    pub(crate) fn current_game_time(&self) -> i64 {
+        self.world.level_state.game_time()
+    }
+
+    /// `/time set <ticks>` (`setTotalTicks`); every player gets the clock's `set_time`.
+    /// Returns false for an unknown clock.
+    pub(crate) fn set_clock_total_ticks(&mut self, clock: &str, ticks: i64) -> bool {
+        let update = self.world.level_state.set_clock_total_ticks(clock, ticks);
+        self.send_clock_update(update)
+    }
+
+    /// `/time add <ticks>` (`addTicks`, never below 0); returns the new total ticks.
+    pub(crate) fn add_clock_ticks(&mut self, clock: &str, ticks: i32) -> Option<i64> {
+        let update = self.world.level_state.add_clock_ticks(clock, ticks);
+        self.send_clock_update(update)
+            .then(|| self.clock_total_ticks(clock))
+            .flatten()
+    }
+
+    /// `/time set <marker>` (`moveToTimeMarker`); every player gets the clock's `set_time`
+    /// whatever the result, as in vanilla. `None` for an unknown clock.
+    pub(crate) fn move_clock_to_time_marker(
+        &mut self,
+        clock: &str,
+        marker: &str,
+    ) -> Option<MoveResult> {
+        let (result, update) = self
+            .world
+            .level_state
+            .move_clock_to_time_marker(clock, marker)?;
+        broadcast(&mut self.players, &update);
+        Some(result)
+    }
+
+    /// The markers `/time set` suggests for `clock`.
+    #[allow(clippy::unused_self, reason = "one API surface for the commands")]
+    pub(crate) fn command_time_markers(&self, clock: &str) -> Vec<&'static str> {
+        timelines::command_time_markers(&qualified(clock))
+    }
+
+    /// `/time pause` / `/time resume`; returns false for an unknown clock.
+    pub(crate) fn set_clock_paused(&mut self, clock: &str, paused: bool) -> bool {
+        let update = self.world.level_state.set_clock_paused(clock, paused);
+        self.send_clock_update(update)
+    }
+
+    /// `/time rate <rate>`; returns false for an unknown clock.
+    pub(crate) fn set_clock_rate(&mut self, clock: &str, rate: f32) -> bool {
+        let update = self.world.level_state.set_clock_rate(clock, rate);
+        self.send_clock_update(update)
+    }
+
+    /// `/time query <timeline>`: the timeline's current tick; `None` for an unknown
+    /// timeline. The command checks the timeline's clock first
+    /// (`commands.time.wrong_timeline_for_clock`, see [`timelines::timeline`]).
+    pub(crate) fn timeline_ticks(&self, timeline: &str) -> Option<i64> {
+        self.world.level_state.timeline_ticks(timeline)
+    }
+
+    /// `/time query <timeline> repetition`.
+    pub(crate) fn timeline_repetitions(&self, timeline: &str) -> Option<i32> {
+        self.world.level_state.timeline_repetitions(timeline)
+    }
+
+    fn send_clock_update(&mut self, update: Option<play::SetTime>) -> bool {
+        let Some(update) = update else {
+            return false;
+        };
+        broadcast(&mut self.players, &update);
+        true
+    }
+
+    // --- spawn and seed -----------------------------------------------------------------------
+
+    /// The world spawn.
+    pub(crate) fn world_spawn(&self) -> SpawnPoint {
+        self.world.level_state.spawn()
+    }
+
+    /// `/setworldspawn` (`setRespawnData`): stores the spawn with normalized angles and, when
+    /// it changed, sends every player `set_default_spawn_position`. Returns the stored spawn
+    /// (its yaw and pitch are what `commands.setworldspawn.success` shows).
+    pub(crate) fn set_world_spawn(&mut self, pos: BlockPos, yaw: f32, pitch: f32) -> SpawnPoint {
+        let (spawn, packet) = self.world.level_state.set_spawn(pos, yaw, pitch);
+        if let Some(packet) = packet {
+            broadcast(&mut self.players, &packet);
+        }
+        spawn
+    }
+
+    /// The world seed (`/seed`).
+    pub(crate) fn seed(&self) -> i64 {
+        self.world.level_state.seed()
+    }
+
+    // --- tick rate ----------------------------------------------------------------------------
+
+    /// The tick rate manager (`/tick` reads its state).
+    pub(crate) fn tick_rate(&self) -> &TickRateManager {
+        &self.tick_rate
+    }
+
+    /// `/tick query`.
+    pub(crate) fn tick_query(&self) -> TickQuery {
+        self.tick_rate.query(&self.tick_samples, self.tick_count)
+    }
+
+    /// `/tick rate <rate>`: every player gets `ticking_state`. The command reports
+    /// `commands.tick.rate.success` with [`format_rate`](super::tick_rate::format_rate) of
+    /// the requested rate.
+    pub(crate) fn set_tick_rate(&mut self, rate: f32) {
+        self.tick_rate.set_tick_rate(rate);
+        self.flush_tick_rate();
+    }
+
+    /// `/tick freeze` (`true`) and `/tick unfreeze` (`false`); freezing stops a sprint (its
+    /// report is delivered) and a step first.
+    pub(crate) fn tick_freeze(&mut self, freeze: bool) {
+        self.tick_rate.freeze_command(freeze);
+        self.flush_tick_rate();
+    }
+
+    /// `/tick step [ticks]`: false when the game is not frozen (`commands.tick.step.fail`).
+    pub(crate) fn tick_step(&mut self, ticks: i32) -> bool {
+        let stepped = self.tick_rate.step_game_if_paused(ticks);
+        self.flush_tick_rate();
+        stepped
+    }
+
+    /// `/tick step stop`: false when not stepping (`commands.tick.step.stop.fail`).
+    pub(crate) fn tick_stop_stepping(&mut self) -> bool {
+        let stopped = self.tick_rate.stop_stepping();
+        self.flush_tick_rate();
+        stopped
+    }
+
+    /// `/tick sprint <ticks>`: returns whether a running sprint was interrupted (the command
+    /// then also reports `commands.tick.sprint.stop.success`).
+    pub(crate) fn tick_sprint(&mut self, ticks: i32) -> bool {
+        let interrupted = self.tick_rate.request_game_to_sprint(ticks);
+        self.flush_tick_rate();
+        interrupted
+    }
+
+    /// `/tick sprint stop`: false when not sprinting (`commands.tick.sprint.stop.fail`).
+    pub(crate) fn tick_stop_sprinting(&mut self) -> bool {
+        let stopped = self.tick_rate.stop_sprinting();
+        self.flush_tick_rate();
+        stopped
+    }
+
+    // --- the tick -----------------------------------------------------------------------------
+
+    /// The world part of a tick: game time, clocks and weather, only while the game runs
+    /// normally (`/tick freeze` stops them); weather events go to every player.
+    pub(super) fn tick_world_state(&mut self) {
+        if !self.tick_rate.runs_normally() {
+            return;
+        }
+        let events = self.world.level_state.tick();
+        for event in &events {
+            broadcast(&mut self.players, event);
+        }
+    }
+}
+
+fn qualified(id: &str) -> String {
+    if id.contains(':') {
+        id.to_owned()
+    } else {
+        format!("minecraft:{id}")
+    }
+}

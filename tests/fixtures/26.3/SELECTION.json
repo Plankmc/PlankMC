@@ -237,6 +237,126 @@
       "out": "worlds/terrain/dimensions/minecraft/overworld/data/paper/level_overrides.dat",
       "from": "S/dimensions/minecraft/overworld/data/paper/level_overrides.dat",
       "reason": "level overrides of S (spawn, game time, difficulty)"
+    },
+    {
+      "out": "m6/commands.op0.bin",
+      "from": "m6/commands.op0.bin",
+      "kind": "packet",
+      "reason": "commands tree on join of non-op Alpha (level 0, after entity_event 24): 47 nodes, 30 roots including Paper's minecraft:/bukkit: copies and Bukkit commands; no list"
+    },
+    {
+      "out": "m6/commands.op2.bin",
+      "from": "m6/commands.op2.bin",
+      "kind": "packet",
+      "reason": "commands tree on join of Bravo, listed in ops.json with level 2 (after entity_event 26): 2535 nodes, 213 roots, 163 restricted"
+    },
+    {
+      "out": "m6/commands.op4.bin",
+      "from": "m6/commands.op4.bin",
+      "kind": "packet",
+      "reason": "commands tree resent to Alpha after RCON `op Alpha` (level 4, right after entity_event 28): 2540 nodes, same roots as level 2, 165 restricted"
+    },
+    {
+      "out": "m6/entity_event.op4.bin",
+      "from": "m6/entity_event.op4.bin",
+      "kind": "packet",
+      "reason": "entity_event 28 (permission level 4) for Alpha (entity 1) after RCON `op Alpha`"
+    },
+    {
+      "out": "m6/command_suggestions.gamemode.bin",
+      "from": "m6/command_suggestions.gamemode.bin",
+      "kind": "packet",
+      "reason": "command_suggestions for \"/gamemode \" (id 1): start 10, length 0, adventure/creative/spectator/survival, no tooltips"
+    },
+    {
+      "out": "m6/command_suggestions.tp.bin",
+      "from": "m6/command_suggestions.tp.bin",
+      "kind": "packet",
+      "reason": "command_suggestions for \"/tp \" (id 2): start 4, selectors with tooltips, player names, then ~, ~ ~, ~ ~ ~"
+    },
+    {
+      "out": "m6/command_suggestions.time_set.bin",
+      "from": "m6/command_suggestions.time_set.bin",
+      "kind": "packet",
+      "reason": "command_suggestions for \"/time set \" (id 3): the four time markers as namespaced ids"
+    },
+    {
+      "out": "m6/command_suggestions.weather.bin",
+      "from": "m6/command_suggestions.weather.bin",
+      "kind": "packet",
+      "reason": "command_suggestions for \"/weather \" (id 7): clear, rain, thunder"
+    },
+    {
+      "out": "m6/system_chat.unknown_command.bin",
+      "from": "m6/system_chat.unknown_command.bin",
+      "kind": "packet",
+      "reason": "Paper's merged parse error for `/foo`: command.unknown.command, newline, context with the underlined input and command.context.here"
+    },
+    {
+      "out": "m6/system_chat.incomplete_command.bin",
+      "from": "m6/system_chat.incomplete_command.bin",
+      "kind": "packet",
+      "reason": "Paper's merged parse error for `/gamemode` (incomplete): command.unknown.command with a plain-text context"
+    },
+    {
+      "out": "m6/system_chat.bad_argument.bin",
+      "from": "m6/system_chat.bad_argument.bin",
+      "kind": "packet",
+      "reason": "Paper's merged parse error for `/gamemode bogus`: argument.gamemode.invalid with the \"...\" context prefix"
+    },
+    {
+      "out": "m6/system_chat.trailing_data.bin",
+      "from": "m6/system_chat.trailing_data.bin",
+      "kind": "packet",
+      "reason": "Paper's merged parse error for `/tp ~ ~ ~ extra`: command.unknown.argument, underlined trailing input"
+    },
+    {
+      "out": "m6/system_chat.long_input.bin",
+      "from": "m6/system_chat.long_input.bin",
+      "kind": "packet",
+      "reason": "Paper's merged parse error for `/gamemode creative Alpha extra_word_here`: \"...\" prefix, 10-character context window"
+    },
+    {
+      "out": "m6/system_chat.level0_kick.bin",
+      "from": "m6/system_chat.level0_kick.bin",
+      "kind": "packet",
+      "reason": "parse error for non-op Alpha running `/kick Alpha` (not in the level-0 tree): command.unknown.command, whole input underlined"
+    },
+    {
+      "out": "m6/system_chat.setworldspawn.bin",
+      "from": "m6/system_chat.setworldspawn.bin",
+      "kind": "packet",
+      "reason": "feedback of `/setworldspawn 1 64 2`: commands.setworldspawn.success with six arguments (x, y, z as ints, yaw and pitch as floats, dimension id)"
+    },
+    {
+      "out": "m6/system_chat.spawnpoint.bin",
+      "from": "m6/system_chat.spawnpoint.bin",
+      "kind": "packet",
+      "reason": "feedback of `/spawnpoint Alpha 3 64 4`: commands.spawnpoint.success.single with seven arguments (the player display name last)"
+    },
+    {
+      "out": "m6/system_chat.gamemode_self.bin",
+      "from": "m6/system_chat.gamemode_self.bin",
+      "kind": "packet",
+      "reason": "feedback of `/gamemode creative`: commands.gamemode.success.self with the translatable game mode name"
+    },
+    {
+      "out": "m6/admin_broadcast.setworldspawn.bin",
+      "from": "m6/admin_broadcast.setworldspawn.bin",
+      "kind": "packet",
+      "reason": "what op Bravo received for Alpha's `/setworldspawn 1 64 2`: grey italic chat.type.admin with Alpha's display name"
+    },
+    {
+      "out": "m6/admin_broadcast.spawnpoint.bin",
+      "from": "m6/admin_broadcast.spawnpoint.bin",
+      "kind": "packet",
+      "reason": "what op Bravo received for Alpha's `/spawnpoint Alpha 3 64 4` (chat.type.admin)"
+    },
+    {
+      "out": "m6/admin_broadcast.gamemode_self.bin",
+      "from": "m6/admin_broadcast.gamemode_self.bin",
+      "kind": "packet",
+      "reason": "what op Bravo received for Alpha's `/gamemode creative` (chat.type.admin)"
     }
   ],
   "derived": [

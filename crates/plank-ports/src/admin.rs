@@ -184,6 +184,19 @@ pub trait AdminListStore: Send + Sync {
     /// Saves one list (all its entries).
     fn save(&self, entries: AdminListEntries);
 
+    /// Reads one list again (`/whitelist reload`), after every save of it accepted so far has
+    /// been written. Synchronous, like vanilla's reload on the main thread. The default reads
+    /// every list with [`AdminListStore::load_all`] and keeps the one asked for.
+    fn load(&self, kind: AdminListKind) -> Result<AdminListEntries, StorageError> {
+        let lists = self.load_all()?;
+        Ok(match kind {
+            AdminListKind::Ops => AdminListEntries::Ops(lists.ops),
+            AdminListKind::Whitelist => AdminListEntries::Whitelist(lists.whitelist),
+            AdminListKind::BannedPlayers => AdminListEntries::BannedPlayers(lists.banned_players),
+            AdminListKind::BannedIps => AdminListEntries::BannedIps(lists.banned_ips),
+        })
+    }
+
     /// Drains pending saves. Idempotent.
     fn shutdown(&self);
 }

@@ -54,6 +54,7 @@ fn floor_state(settings: ServerSettings) -> (ServerState, Arc<MemoryStorage>, Ch
             max_generations_per_tick: 10_000,
             ..StorageTuning::default()
         },
+        white_list: false,
         ..settings
     });
     let setup = WorldSetup {
@@ -213,6 +214,19 @@ fn eleven_blocks_in_one_tick_are_corrected() {
     p.move_tick(p.offset(5.0, 0.0, 0.0));
     assert_eq!(p.positions().len(), 2);
     assert_eq!(p.pos(), p.offset(5.0, 0.0, 0.0));
+}
+
+#[test]
+fn while_frozen_moves_are_not_speed_checked() {
+    // `/tick freeze` (M6 D16): vanilla neither counts nor checks moves while the game does
+    // not run normally.
+    let mut p = Joined::new(ServerSettings::default());
+    p.state.tick_freeze(true);
+    p.tick();
+    let target = p.offset(11.0, 0.0, 0.0);
+    p.move_tick(target);
+    assert_eq!(p.positions().len(), 1, "no correction");
+    assert_eq!(p.pos(), target);
 }
 
 #[test]

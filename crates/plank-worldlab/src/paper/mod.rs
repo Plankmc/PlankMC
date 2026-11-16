@@ -34,7 +34,12 @@
 //! **Owner: WP-A.** Private fields and child modules are yours; the public API is shared.
 
 pub mod pregen;
-pub mod rcon;
+
+/// The synchronous Source RCON client, shared with the test kit (it lives in
+/// [`plank_testkit::rcon`] so differential tests can drive Paper and Plank with it too).
+pub mod rcon {
+    pub use plank_testkit::rcon::*;
+}
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;

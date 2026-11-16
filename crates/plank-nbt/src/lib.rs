@@ -15,6 +15,7 @@
 //! * [`Compound`] has typed getters with vanilla's semantics: lenient numeric getters that
 //!   convert any numeric tag like Java's `NumericTag`, and strict getters for everything else.
 //! * Strings use Java's *modified UTF-8* (see [`mutf8`]).
+//! * [`snbt`] parses the text form (SNBT) that commands accept, with the 26.3 grammar.
 //!
 //! Decoding is defensive: nesting depth is capped at [`MAX_DEPTH`] (like vanilla) without
 //! using the thread's stack, every length is checked against the remaining input before
@@ -29,6 +30,7 @@ mod encode;
 #[cfg(feature = "json")]
 mod json;
 pub mod mutf8;
+pub mod snbt;
 mod tag;
 
 pub use compound::Compound;

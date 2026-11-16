@@ -10,8 +10,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use plank_data::game_rules::{GAME_RULES as RULE_TABLE, GameRuleValue};
 use plank_nbt::{Compound, Tag};
-use plank_ports::{ClockSnapshot, LevelId, SpawnPoint};
+use plank_ports::{ClockSnapshot, GameRuleSetting, LevelId, SpawnPoint, WeatherSnapshot};
 use plank_types::{BlockPos, Difficulty, Identifier};
 use tracing::warn;
 use uuid::Uuid;
@@ -37,9 +38,6 @@ pub(super) const WANDERING_TRADER: &str = "minecraft:wandering_trader";
 pub(super) const METADATA: &str = "paper:metadata";
 /// Paper's per-level spawn, game time, game type and difficulty.
 pub(super) const LEVEL_OVERRIDES: &str = "paper:level_overrides";
-
-/// The game rule that makes clocks advance.
-const ADVANCE_TIME: &str = "minecraft:advance_time";
 
 /// What reading one saved-data file found.
 #[derive(Debug, Clone, PartialEq)]
@@ -242,14 +240,88 @@ pub(super) fn new_world_clocks() -> Compound {
     data
 }
 
-// --- other values ---------------------------------------------------------------------------
+// --- game rules -----------------------------------------------------------------------------
 
-/// The `advance_time` game rule from a `game_rules` `data` compound; true when unknown.
-pub(super) fn advance_time(game_rules: Option<&Compound>) -> bool {
-    game_rules
-        .and_then(|rules| rules.boolean(ADVANCE_TIME))
-        .unwrap_or(true)
+/// The stored values of every rule in the `minecraft:game_rule` registry, read from a
+/// `game_rules` `data` compound (R53). Keys are `minecraft:<name>` (vanilla's `byNameCodec`
+/// also accepts the bare name). Booleans are read like `Codec.BOOL` on NBT (any number,
+/// `byte != 0`); integers must be numeric and within the rule's bounds
+/// (`Codec.intRange`). A missing or undecodable value is left out, so the rule starts at its
+/// default; keys of rules the registry does not know are ignored here and kept in the
+/// document on save.
+pub(super) fn read_game_rules(data: Option<&Compound>) -> Vec<(String, GameRuleSetting)> {
+    let Some(data) = data else {
+        return Vec::new();
+    };
+    RULE_TABLE
+        .iter()
+        .filter_map(|rule| {
+            let tag = data
+                .get(&format!("minecraft:{}", rule.name))
+                .or_else(|| data.get(rule.name))?;
+            let value = match rule.value {
+                GameRuleValue::Bool(_) => GameRuleSetting::Bool(tag.to_bool()?),
+                GameRuleValue::Int { min, max, .. } => {
+                    // Only integral tags: `Codec.INT` reads `intValue()` of any number, and
+                    // the range check then applies.
+                    let value = tag.to_int()?;
+                    if !(min..=max).contains(&value) {
+                        return None;
+                    }
+                    GameRuleSetting::Int(value)
+                }
+            };
+            Some((rule.name.to_owned(), value))
+        })
+        .collect()
 }
+
+/// Writes rules into a `game_rules` `data` compound (R54) as vanilla stores them
+/// (`minecraft:<name>`, bytes for booleans, ints for integers). A bare-name key of the same
+/// rule is replaced; every other key is kept.
+pub(super) fn write_game_rules(data: &mut Compound, rules: &[(String, GameRuleSetting)]) {
+    for (name, value) in rules {
+        let path = name.strip_prefix("minecraft:").unwrap_or(name);
+        data.remove(path);
+        let key = format!("minecraft:{path}");
+        match *value {
+            GameRuleSetting::Bool(value) => {
+                data.insert(&key, value);
+            }
+            GameRuleSetting::Int(value) => {
+                data.insert(&key, value);
+            }
+        }
+    }
+}
+
+// --- weather --------------------------------------------------------------------------------
+
+/// The weather of a `weather` `data` compound (vanilla `WeatherData.CODEC`): all five fields
+/// are required; anything that does not decode means vanilla's defaults (all zero / false).
+pub(super) fn read_weather(data: Option<&Compound>) -> WeatherSnapshot {
+    data.and_then(|data| {
+        Some(WeatherSnapshot {
+            clear_weather_time: data.int("clear_weather_time")?,
+            rain_time: data.int("rain_time")?,
+            thunder_time: data.int("thunder_time")?,
+            raining: data.boolean("raining")?,
+            thundering: data.boolean("thundering")?,
+        })
+    })
+    .unwrap_or_default()
+}
+
+/// Writes the weather into a `weather` `data` compound, keeping unknown keys.
+pub(super) fn write_weather(data: &mut Compound, weather: &WeatherSnapshot) {
+    data.insert("clear_weather_time", weather.clear_weather_time);
+    data.insert("rain_time", weather.rain_time);
+    data.insert("thunder_time", weather.thunder_time);
+    data.insert("raining", weather.raining);
+    data.insert("thundering", weather.thundering);
+}
+
+// --- other values ---------------------------------------------------------------------------
 
 /// The world UUID of a `paper:metadata` `data` compound (`uuid` as four ints, vanilla
 /// `UUIDUtil.CODEC`).
@@ -616,13 +688,70 @@ mod tests {
     }
 
     #[test]
-    fn advance_time_rule() {
-        assert!(advance_time(None));
-        assert!(advance_time(Some(&Compound::new())));
-        let off = Compound::new().with(ADVANCE_TIME, 0i8);
-        assert!(!advance_time(Some(&off)));
-        let on = Compound::new().with(ADVANCE_TIME, 1i8);
-        assert!(advance_time(Some(&on)));
+    fn game_rules_read_known_rules_with_vanilla_codecs() {
+        assert!(read_game_rules(None).is_empty());
+        assert!(read_game_rules(Some(&Compound::new())).is_empty());
+        let data = Compound::new()
+            .with("minecraft:advance_time", 0i8)
+            .with("pvp", 1i32)
+            .with("minecraft:random_tick_speed", 10i32)
+            // Below the minimum of 0: left out (default).
+            .with("minecraft:max_entity_cramming", -1i32)
+            // Not numeric: left out.
+            .with("minecraft:keep_inventory", "true")
+            .with("example:custom", 1i8);
+        let rules = read_game_rules(Some(&data));
+        assert_eq!(
+            rules,
+            [
+                ("advance_time".to_owned(), GameRuleSetting::Bool(false)),
+                ("pvp".to_owned(), GameRuleSetting::Bool(true)),
+                ("random_tick_speed".to_owned(), GameRuleSetting::Int(10)),
+            ]
+        );
+    }
+
+    #[test]
+    fn game_rules_write_keeps_unknown_keys_and_replaces_bare_names() {
+        let mut data = Compound::new()
+            .with("example:custom", 7i32)
+            .with("pvp", 0i8)
+            .with("minecraft:advance_time", 1i8);
+        write_game_rules(
+            &mut data,
+            &[
+                ("advance_time".to_owned(), GameRuleSetting::Bool(false)),
+                ("pvp".to_owned(), GameRuleSetting::Bool(true)),
+                ("random_tick_speed".to_owned(), GameRuleSetting::Int(5)),
+            ],
+        );
+        assert_eq!(
+            data,
+            Compound::new()
+                .with("example:custom", 7i32)
+                .with("minecraft:advance_time", false)
+                .with("minecraft:pvp", true)
+                .with("minecraft:random_tick_speed", 5i32)
+        );
+        assert_eq!(read_game_rules(Some(&data)).len(), 3);
+    }
+
+    #[test]
+    fn weather_needs_every_field() {
+        let weather = WeatherSnapshot {
+            clear_weather_time: 5,
+            rain_time: 6,
+            thunder_time: 7,
+            raining: true,
+            thundering: false,
+        };
+        let mut data = Compound::new().with("extra", 1i8);
+        write_weather(&mut data, &weather);
+        assert_eq!(read_weather(Some(&data)), weather);
+        assert_eq!(data.get("extra"), Some(&Tag::Byte(1)));
+        data.remove("thundering");
+        assert_eq!(read_weather(Some(&data)), WeatherSnapshot::default());
+        assert_eq!(read_weather(None), WeatherSnapshot::default());
     }
 
     #[test]

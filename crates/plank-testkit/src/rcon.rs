@@ -14,7 +14,10 @@
 //!   that is the last one, so the quiet period is only waited for after a full fragment;
 //! * every command gets at least one (possibly empty) response packet.
 //!
-//! **Owner: WP-A.**
+//! [`RconTarget`] names a server (address and password) and runs commands on it: a
+//! [`ThrowawayPaper`](crate::paper::ThrowawayPaper) (see `ThrowawayPaper::rcon_target`) or Plank
+//! once its RCON listener is enabled. The world lab uses [`Rcon`] directly (it re-exports this
+//! module as `plank_worldlab::paper::rcon`).
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -40,6 +43,70 @@ pub const QUIET_PERIOD: Duration = Duration::from_millis(150);
 const MAX_PACKET: usize = 64 * 1024;
 /// Request id the server uses to refuse a login.
 const AUTH_FAILURE_ID: i32 = -1;
+
+/// The timeout [`RconTarget::run`] uses for the connection and each reply.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// An RCON server: where it listens and its password (`rcon.port`, `rcon.password`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RconTarget {
+    /// The RCON address (host and port).
+    pub addr: SocketAddr,
+    /// The RCON password.
+    pub password: String,
+}
+
+impl RconTarget {
+    /// A target at `addr` with `password`.
+    pub fn new(addr: SocketAddr, password: impl Into<String>) -> Self {
+        Self {
+            addr,
+            password: password.into(),
+        }
+    }
+
+    /// Connects and logs in (timeout [`DEFAULT_TIMEOUT`]).
+    pub fn connect(&self) -> Result<Rcon> {
+        Rcon::connect(self.addr, &self.password, DEFAULT_TIMEOUT)
+    }
+
+    /// Connects, retrying refused or failed logins until `timeout` elapses (a server that is
+    /// still starting opens its RCON port last).
+    pub fn wait_ready(&self, timeout: Duration) -> Result<Rcon> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match Rcon::connect(self.addr, &self.password, Duration::from_secs(5)) {
+                Ok(mut rcon) => {
+                    rcon.set_timeout(DEFAULT_TIMEOUT)?;
+                    return Ok(rcon);
+                }
+                Err(e) if Instant::now() >= deadline => {
+                    return Err(e.context(format!("RCON at {} not ready", self.addr)));
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(250)),
+            }
+        }
+    }
+
+    /// Runs one command on a fresh connection and returns the reply (colour codes removed).
+    pub fn run(&self, command: &str) -> Result<String> {
+        self.connect()?
+            .command(command)
+            .with_context(|| format!("RCON `{command}` at {}", self.addr))
+    }
+
+    /// Runs several commands in order on one connection and returns their replies.
+    pub fn run_all(&self, commands: &[&str]) -> Result<Vec<String>> {
+        let mut rcon = self.connect()?;
+        commands
+            .iter()
+            .map(|command| {
+                rcon.command(command)
+                    .with_context(|| format!("RCON `{command}` at {}", self.addr))
+            })
+            .collect()
+    }
+}
 
 /// An authenticated RCON connection.
 #[derive(Debug)]
@@ -248,6 +315,8 @@ pub fn strip_colours(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
     use std::net::TcpListener;
     use std::thread;
 
@@ -374,6 +443,20 @@ mod tests {
         assert!(long.ends_with("bend"));
         assert_eq!(rcon.command("echo after").unwrap(), "after");
         assert!(rcon.command(&"x".repeat(MAX_REQUEST_BODY + 1)).is_err());
+
+        let target = RconTarget::new(addr, "secret");
+        assert_eq!(target.run("echo one").unwrap(), "one");
+        assert_eq!(
+            target.run_all(&["echo a", "list", "echo b"]).unwrap(),
+            ["a", "", "b"]
+        );
+        let mut ready = target.wait_ready(timeout).unwrap();
+        assert_eq!(ready.command("echo ready").unwrap(), "ready");
+        assert!(
+            RconTarget::new(addr, "wrong")
+                .wait_ready(Duration::from_millis(300))
+                .is_err()
+        );
 
         let refused = Rcon::connect(addr, "wrong", timeout).unwrap_err();
         assert!(

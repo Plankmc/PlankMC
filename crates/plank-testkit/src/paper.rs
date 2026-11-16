@@ -23,6 +23,7 @@ use anyhow::{Context, Result, bail};
 use plank_types::GameMode;
 
 use crate::fixtures::{copy_tree_filtered, target_dir};
+use crate::rcon::RconTarget;
 
 /// The long-lived flat reference container (`docker/paper/compose.yml`, service `paper`). It is
 /// only read: the runtime cache is copied out of it.
@@ -55,6 +56,10 @@ pub const CLEAN_STOP_LINE: &str = "All RegionFile I/O tasks to complete";
 
 /// The line that starts each server run in `latest.log`.
 const START_LINE: &str = "Starting minecraft server";
+
+/// The RCON password of every throwaway (`RCON_PASSWORD`). The RCON port is only published on
+/// the loopback interface, so a fixed password is enough.
+pub const THROWAWAY_RCON_PASSWORD: &str = "plank-throwaway";
 
 /// Runtime files and folders copied from the reference container besides the server jar.
 const RUNTIME_DIRS: [&str; 4] = ["libraries", "cache", "versions", "config"];
@@ -116,6 +121,7 @@ impl PaperProps {
             ("ONLINE_MODE", "FALSE"),
             ("ENFORCE_SECURE_PROFILE", "FALSE"),
             ("ENABLE_RCON", "TRUE"),
+            ("RCON_PASSWORD", THROWAWAY_RCON_PASSWORD),
             ("ALLOW_NETHER", "FALSE"),
             ("MEMORY", "1500M"),
             ("TZ", "UTC"),
@@ -146,6 +152,35 @@ impl PaperProps {
     }
 }
 
+/// Extra inputs of [`ThrowawayPaper::start_with`]: files put into `/data` before the first
+/// start and further container environment variables.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThrowawayExtras {
+    /// Files written before the first start, as `(path relative to /data, contents)`, for example
+    /// `("ops.json", ...)`. They are copied after the runtime and the world, so they win.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// Further `-e KEY=VALUE` variables, for example `("CREATE_CONSOLE_IN_PIPE", "true")`
+    /// (needed by [`ThrowawayPaper::console`]). A key that [`PaperProps`] also sets is passed
+    /// twice; Docker keeps the last one, so these win.
+    pub env: Vec<(String, String)>,
+}
+
+impl ThrowawayExtras {
+    /// Adds a file written to `/data/<path>` before the first start.
+    #[must_use]
+    pub fn file(mut self, path: &str, contents: impl Into<Vec<u8>>) -> Self {
+        self.files.push((path.to_owned(), contents.into()));
+        self
+    }
+
+    /// Adds an environment variable.
+    #[must_use]
+    pub fn env(mut self, key: &str, value: &str) -> Self {
+        self.env.push((key.to_owned(), value.to_owned()));
+        self
+    }
+}
+
 /// The `bukkit.yml` copied into every throwaway: no connection throttle (tests reconnect within
 /// seconds) and no End, so `login.levels` holds only the overworld (D1; Bukkit fills in every
 /// other default when it loads the file).
@@ -159,6 +194,7 @@ pub struct ThrowawayPaper {
     id: String,
     name: String,
     addr: SocketAddr,
+    rcon_addr: SocketAddr,
     frozen: bool,
     running: bool,
 }
@@ -168,6 +204,12 @@ impl ThrowawayPaper {
     /// `session.lock`; a missing or empty directory starts a new world) and waits until it is
     /// healthy (at most 10 minutes).
     pub fn start(world: &Path, props: &PaperProps) -> Result<Self> {
+        Self::start_with(world, props, &ThrowawayExtras::default())
+    }
+
+    /// Like [`ThrowawayPaper::start`], with extra files in `/data` (for example an `ops.json`
+    /// with levels) and extra environment variables.
+    pub fn start_with(world: &Path, props: &PaperProps, extras: &ThrowawayExtras) -> Result<Self> {
         let cache = RuntimeCache::ensure()?;
         let name = unique_name();
         let image = format!(
@@ -186,6 +228,8 @@ impl ThrowawayPaper {
             &STOP_TIMEOUT_SECS.to_string(),
             "-p",
             "127.0.0.1::25565",
+            "-p",
+            "127.0.0.1::25575",
             "--health-cmd",
             "mc-health",
             "--health-interval",
@@ -196,7 +240,7 @@ impl ThrowawayPaper {
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-        for (key, value) in props.environment(&cache.jar) {
+        for (key, value) in props.environment(&cache.jar).iter().chain(&extras.env) {
             args.push("-e".to_owned());
             args.push(format!("{key}={value}"));
         }
@@ -213,10 +257,20 @@ impl ThrowawayPaper {
             id,
             name,
             addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            rcon_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
             frozen: false,
             running: false,
         };
         paper.provision(&cache, world)?;
+        if !extras.files.is_empty() {
+            let staging = tempfile::tempdir()?;
+            for (index, (path, contents)) in extras.files.iter().enumerate() {
+                let local = staging.path().join(index.to_string());
+                fs::write(&local, contents)?;
+                docker_cp_in(&local, &paper.id, &format!("/data/{path}"))
+                    .with_context(|| format!("copying {path} into the throwaway"))?;
+            }
+        }
         paper.boot()?;
         Ok(paper)
     }
@@ -260,6 +314,7 @@ impl ThrowawayPaper {
         self.running = true;
         self.wait_healthy()?;
         self.addr = self.read_addr()?;
+        self.rcon_addr = self.read_published("25575")?;
         Ok(())
     }
 
@@ -278,6 +333,33 @@ impl ThrowawayPaper {
     /// ephemeral port each time.
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// The RCON address on the host (`127.0.0.1:<ephemeral port>`, re-read after every start).
+    pub fn rcon_addr(&self) -> SocketAddr {
+        self.rcon_addr
+    }
+
+    /// The RCON address and password, for the native client ([`crate::rcon`]).
+    pub fn rcon_target(&self) -> RconTarget {
+        RconTarget::new(self.rcon_addr, THROWAWAY_RCON_PASSWORD)
+    }
+
+    /// Sends a line to the server console (`docker exec <id> mc-send-to-console <line>`), as if
+    /// typed in the terminal. Needs `CREATE_CONSOLE_IN_PIPE=true` (see [`ThrowawayExtras`]).
+    /// Nothing is returned: the console output only goes to the log.
+    pub fn console(&self, line: &str) -> Result<()> {
+        if !self.running {
+            bail!("console `{line}`: throwaway {} is stopped", self.name);
+        }
+        docker(["exec", self.id.as_str(), "mc-send-to-console", line])
+            .with_context(|| format!("console `{line}` in {}", self.name))
+            .map(drop)
+    }
+
+    /// Copies a host file or directory into the container (`docker cp`), running or stopped.
+    pub fn copy_in(&self, source: &Path, container_path: &str) -> Result<()> {
+        docker_cp_in(source, &self.id, container_path)
     }
 
     /// Runs a console command through RCON (`docker exec <id> rcon-cli <cmd>`) and returns its
@@ -434,7 +516,12 @@ impl ThrowawayPaper {
 
     /// Reads the published game port with `docker port <id> 25565`.
     fn read_addr(&self) -> Result<SocketAddr> {
-        let out = docker(["port", self.id.as_str(), "25565"])?;
+        self.read_published("25565")
+    }
+
+    /// Reads the host address a container port is published on (`docker port <id> <port>`).
+    fn read_published(&self, port: &str) -> Result<SocketAddr> {
+        let out = docker(["port", self.id.as_str(), port])?;
         parse_port_line(&out)
             .with_context(|| format!("unexpected `docker port` output {out:?} for {}", self.name))
     }
@@ -758,6 +845,7 @@ mod tests {
         assert_eq!(get("ALLOW_NETHER"), Some("FALSE"));
         assert_eq!(get("MEMORY"), Some("1500M"));
         assert_eq!(get("JVM_DD_OPTS"), Some("paper.disableMigrationDelay=true"));
+        assert_eq!(get("RCON_PASSWORD"), Some(THROWAWAY_RCON_PASSWORD));
         assert_eq!(
             get("CUSTOM_SERVER_PROPERTIES"),
             Some("region-file-compression=lz4")

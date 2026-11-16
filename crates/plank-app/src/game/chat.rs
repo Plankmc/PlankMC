@@ -370,14 +370,14 @@ pub(crate) fn broadcast_hat(players: &mut FxHashMap<ConnectionId, Player>, chang
 // ---------------------------------------------------------------------------------------------
 
 /// `StringUtil.isAllowedChatCharacter`: no section sign, no control characters, no DEL.
-fn is_allowed_chat_character(c: char) -> bool {
+pub(super) fn is_allowed_chat_character(c: char) -> bool {
     c != '\u{a7}' && c >= ' ' && c != '\u{7f}'
 }
 
 /// Vanilla's `LastSeenMessagesValidator.applyUpdate` for a client that was never sent a
 /// signed message (Plank relays chat unsigned): the offset must be 0, nothing may be
 /// acknowledged, and the checksum must be 0 ("unchecked") or 1 (the empty list's checksum).
-fn last_seen_is_valid(update: play::LastSeenUpdate) -> bool {
+pub(super) fn last_seen_is_valid(update: play::LastSeenUpdate) -> bool {
     update.offset.0 == 0
         && update.acknowledged.0.iter().all(|byte| *byte == 0)
         && matches!(update.checksum, 0 | 1)

@@ -1,13 +1,14 @@
 //! Implementation of the driving ports, handed to adapters by the composition root.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use plank_data::version;
 use plank_ports::{
     ConfigurationPlan, ConfigurationSource, ConnectionId, GameGateway, JoinRequest, LoginAttempt,
-    LoginDecision, LoginGate, Outbound, ServerStatus, StatusProvider,
+    LoginDecision, LoginGate, Outbound, RconGateway, ServerStatus, StatusProvider,
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
@@ -46,6 +47,17 @@ impl Frontend {
     /// Whether the server is stopping (no new player may enter, G12).
     fn stopping(&self) -> bool {
         self.shared.stopping.load(Ordering::SeqCst)
+    }
+
+    /// The admin lists as last published by the game thread.
+    fn admin(&self) -> Arc<crate::admin::AdminSnapshot> {
+        Arc::clone(
+            &self
+                .shared
+                .admin
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
     }
 
     fn online_players(&self) -> Vec<(String, uuid::Uuid)> {
@@ -90,19 +102,23 @@ impl LoginGate for Frontend {
                 vec![],
             ));
         }
-        let players = self.online_players();
-        if players.len() >= self.settings.max_players as usize {
-            return LoginDecision::Reject(TextComponent::translatable(
-                "multiplayer.disconnect.server_full",
-                vec![],
-            ));
+        let profile = attempt
+            .profile
+            .clone()
+            .unwrap_or_else(|| GameProfile::offline(name));
+        // M6 D12: ban, whitelist, IP ban, full, in vanilla's order (the game thread checks
+        // again when the player joins).
+        let online = self.online_players().len();
+        match self.admin().check_login(
+            &profile,
+            Some(attempt.address),
+            online,
+            self.settings.max_players,
+            now_ms(),
+        ) {
+            Some(reason) => LoginDecision::Reject(reason),
+            None => LoginDecision::Accept(profile),
         }
-        LoginDecision::Accept(
-            attempt
-                .profile
-                .clone()
-                .unwrap_or_else(|| GameProfile::offline(name)),
-        )
     }
 }
 
@@ -137,6 +153,20 @@ impl GameGateway for Frontend {
     fn leave(&self, connection: ConnectionId) {
         let _ = self.inbox.send(Inbound::Leave { connection });
     }
+}
+
+impl RconGateway for Frontend {
+    fn command(&self, id: u64, command: String, reply: flume::Sender<String>) {
+        // When the loop is gone the message (and `reply`) is dropped: the RCON client gets an
+        // empty answer.
+        let _ = self.inbox.send(Inbound::Rcon { id, command, reply });
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Vanilla's reason for players kicked or refused because the server is stopping.
@@ -212,6 +242,73 @@ mod tests {
             ..attempt("Steve")
         };
         assert_eq!(frontend.login(&login), LoginDecision::Accept(profile));
+    }
+
+    #[test]
+    fn logins_are_checked_against_the_published_lists() {
+        use plank_ports::{AdminLists, BanInfo, IpBanEntry, NameAndId, PlayerBanEntry};
+
+        use crate::admin::{AdminSnapshot, TimeZone};
+
+        let (frontend, shared, _rx) = frontend();
+        let ban = BanInfo {
+            created_ms: 0,
+            source: "Server".to_owned(),
+            expires_ms: None,
+            reason: None,
+        };
+        let lists = AdminLists {
+            banned_players: vec![PlayerBanEntry {
+                user: NameAndId::of(&GameProfile::offline("Banned")),
+                ban: ban.clone(),
+            }],
+            banned_ips: vec![IpBanEntry {
+                ip: "127.0.0.1".to_owned(),
+                ban,
+            }],
+            ..AdminLists::default()
+        };
+        *shared.admin.write().unwrap() =
+            Arc::new(AdminSnapshot::new(lists.clone(), true, TimeZone::UTC));
+        let key = |decision: LoginDecision| match decision {
+            LoginDecision::Reject(reason) => match reason.content {
+                plank_types::text::Content::Translatable { key, .. } => key,
+                plank_types::text::Content::Text(text) => text,
+            },
+            LoginDecision::Accept(profile) => format!("accepted {}", profile.name),
+        };
+        assert_eq!(
+            key(frontend.login(&attempt("Banned"))),
+            "multiplayer.disconnect.banned.reason"
+        );
+        // The whitelist comes before the IP ban.
+        assert_eq!(
+            key(frontend.login(&attempt("Steve"))),
+            "You are not whitelisted on this server!"
+        );
+        *shared.admin.write().unwrap() = Arc::new(AdminSnapshot::new(lists, false, TimeZone::UTC));
+        assert_eq!(
+            key(frontend.login(&attempt("Steve"))),
+            "multiplayer.disconnect.banned_ip.reason"
+        );
+        let elsewhere = LoginAttempt {
+            address: std::net::Ipv4Addr::new(10, 0, 0, 1).into(),
+            ..attempt("Steve")
+        };
+        assert_eq!(key(frontend.login(&elsewhere)), "accepted Steve");
+    }
+
+    #[test]
+    fn rcon_commands_reach_the_game_loop() {
+        let (frontend, _shared, rx) = frontend();
+        let (reply, answer) = flume::bounded(1);
+        RconGateway::command(&frontend, 9, "list".to_owned(), reply);
+        let Ok(Inbound::Rcon { id, command, reply }) = rx.try_recv() else {
+            panic!("expected an RCON message");
+        };
+        assert_eq!((id, command.as_str()), (9, "list"));
+        reply.send("ok".to_owned()).unwrap();
+        assert_eq!(answer.recv().unwrap(), "ok");
     }
 
     #[test]

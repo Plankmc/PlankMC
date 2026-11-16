@@ -28,6 +28,7 @@ plank-anvil = { path = "crates/plank-anvil" }
 plank-server = { path = "crates/plank-server" }
 plank-testkit = { path = "crates/plank-testkit" }
 plank-brigadier = { path = "crates/plank-brigadier" }
+plank-userfiles = { path = "crates/plank-userfiles" }
 
 # --- runtime -----------------------------------------------------------------
 tokio = { version = "1.54", default-features = false }
@@ -48,6 +49,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "time",
 tracing-appender = "0.2"
 clap = { version = "4.6", features = ["derive"] }
 base64 = "0.23"
+# Dates of the admin lists and ban expiry texts in the local time zone (system tz database).
+jiff = { version = "0.2.24", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 # --- storage -----------------------------------------------------------------
 lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"] }

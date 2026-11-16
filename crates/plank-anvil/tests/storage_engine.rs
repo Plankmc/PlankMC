@@ -1031,11 +1031,9 @@ fn level_saves_rotate_level_dat_into_level_dat_old() {
             .unwrap()
     };
     for (token, game_time) in [(1, 100), (2, 200)] {
-        engine.storage.save_level(LevelSave {
-            game_time,
-            clocks: Vec::new(),
-            default_game_mode: GameMode::Creative,
-        });
+        engine
+            .storage
+            .save_level(LevelSave::new(game_time, Vec::new(), GameMode::Creative));
         engine.flush(token);
     }
     engine.assert_no_failures();

@@ -1,0 +1,473 @@
+//! The remote console (RCON) listener: vanilla's Source RCON server.
+//!
+//! Packets are little-endian: `i32 length` (of the rest), `i32 request id`, `i32 type`, the
+//! body (UTF-8) and two NUL bytes. Vanilla's rules, which clients depend on:
+//!
+//! * each request is read with **one** read of at most 1460 bytes; the connection is closed
+//!   unless that read holds exactly one whole packet of at least 10 bytes (so requests are
+//!   never pipelined);
+//! * type 3 logs in: a non-empty body equal to `rcon.password` is answered with an empty
+//!   type-2 packet carrying the request id; anything else with id -1 (and logs out);
+//! * type 2 runs a command (unauthenticated: the id -1 answer); the output comes back as type-0
+//!   packets of at most 4096 UTF-16 units each, always at least one;
+//! * any other type is answered `Unknown request <hex type>`.
+//!
+//! Commands run on the game thread through [`RconGateway`]; this module only frames them.
+//! Paper answers a blank command with an empty response without running anything; so does
+//! Plank. The password is never logged.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use plank_ports::RconGateway;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tracing::{error, info, warn};
+
+/// The size of vanilla's single read per request.
+pub const MAX_REQUEST: usize = 1460;
+/// UTF-16 units per response packet.
+pub const FRAGMENT_UNITS: usize = 4096;
+/// Packet type: log in.
+pub const TYPE_AUTH: i32 = 3;
+/// Packet type: run a command (also the type of the login answer).
+pub const TYPE_COMMAND: i32 = 2;
+/// Packet type: command output.
+pub const TYPE_RESPONSE: i32 = 0;
+/// The request id of a refused login or an unauthenticated command.
+pub const AUTH_FAILURE_ID: i32 = -1;
+
+/// RCON settings (`enable-rcon`, `rcon.port`, `rcon.password`; the address is `server-ip`).
+#[derive(Clone)]
+pub struct RconSettings {
+    /// Where to listen.
+    pub bind: SocketAddr,
+    /// The password clients must send; an empty one disables RCON (vanilla warns).
+    pub password: String,
+}
+
+impl std::fmt::Debug for RconSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RconSettings")
+            .field("bind", &self.bind)
+            .field("password", &"<hidden>")
+            .finish()
+    }
+}
+
+/// A bound RCON listener.
+pub struct RconServer {
+    listener: TcpListener,
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    password: String,
+    gateway: Arc<dyn RconGateway>,
+    next_request: AtomicU64,
+}
+
+impl RconServer {
+    /// Binds the listener. Returns `Ok(None)` (with vanilla's warning) when the password is
+    /// empty.
+    pub async fn bind(
+        settings: RconSettings,
+        gateway: Arc<dyn RconGateway>,
+    ) -> std::io::Result<Option<Self>> {
+        if settings.password.is_empty() {
+            warn!("No rcon password set in server.properties, rcon disabled!");
+            return Ok(None);
+        }
+        let listener = TcpListener::bind(settings.bind).await?;
+        info!(
+            "RCON running on {}:{}",
+            settings.bind.ip(),
+            settings.bind.port()
+        );
+        Ok(Some(Self {
+            listener,
+            shared: Arc::new(Shared {
+                password: settings.password,
+                gateway,
+                next_request: AtomicU64::new(1),
+            }),
+        }))
+    }
+
+    /// The address actually bound (useful with port 0 in tests).
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+
+    /// Accepts clients until `shutdown` completes. Clients still connected then are closed
+    /// when the runtime stops.
+    pub async fn run(self, shutdown: impl std::future::Future<Output = ()>) {
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                () = &mut shutdown => break,
+                accepted = self.listener.accept() => match accepted {
+                    Ok((stream, peer)) => {
+                        let shared = Arc::clone(&self.shared);
+                        tokio::spawn(async move {
+                            let name = format!("RCON Client /{}", peer.ip());
+                            info!("Thread {name} started");
+                            if let Err(e) = client(stream, &shared).await
+                                && e.kind() == std::io::ErrorKind::InvalidData
+                            {
+                                error!("Exception whilst parsing RCON input: {e}");
+                            }
+                            info!("Thread {name} shutting down");
+                        });
+                    }
+                    Err(e) => info!("IO exception: {e}"),
+                },
+            }
+        }
+    }
+}
+
+/// One client: requests until the client closes or breaks the rules.
+async fn client(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
+    let _ = stream.set_nodelay(true);
+    // Vanilla reuses one buffer: fields past the end of a short read come from earlier ones.
+    let mut buf = [0u8; MAX_REQUEST];
+    let mut authed = false;
+    loop {
+        let read = stream.read(&mut buf).await?;
+        if read < 10 {
+            return Ok(());
+        }
+        let size = int_at(&buf, 0);
+        if usize::try_from(size).ok() != Some(read - 4) {
+            return Ok(());
+        }
+        let id = int_at(&buf, 4);
+        let kind = int_at(&buf, 8);
+        match kind {
+            TYPE_COMMAND => {
+                if !authed {
+                    send(&mut stream, AUTH_FAILURE_ID, TYPE_COMMAND, "").await?;
+                    continue;
+                }
+                let command = body(&buf, read)?;
+                let output = run(shared, command).await;
+                send_response(&mut stream, id, &output).await?;
+            }
+            TYPE_AUTH => {
+                let password = body(&buf, read)?;
+                if !password.is_empty() && password == shared.password {
+                    authed = true;
+                    send(&mut stream, id, TYPE_COMMAND, "").await?;
+                } else {
+                    authed = false;
+                    send(&mut stream, AUTH_FAILURE_ID, TYPE_COMMAND, "").await?;
+                }
+            }
+            other => {
+                // Java's `Integer.toHexString`: the two's complement of negative types.
+                let text = format!("Unknown request {:x}", other.cast_unsigned());
+                send_response(&mut stream, id, &text).await?;
+            }
+        }
+    }
+}
+
+/// Runs a command on the game thread and waits for its output (empty when the server stops
+/// first, or for a blank command, which Paper does not run).
+async fn run(shared: &Shared, command: String) -> String {
+    if command.trim().is_empty() {
+        return String::new();
+    }
+    let id = shared.next_request.fetch_add(1, Ordering::Relaxed);
+    let (reply, answer) = flume::bounded(1);
+    shared.gateway.command(id, command, reply);
+    answer.recv_async().await.unwrap_or_default()
+}
+
+/// A little-endian `i32` at `offset` of the buffer.
+fn int_at(buf: &[u8; MAX_REQUEST], offset: usize) -> i32 {
+    let mut bytes = [0u8; 4];
+    bytes.copy_from_slice(&buf[offset..offset + 4]);
+    i32::from_le_bytes(bytes)
+}
+
+/// The body: from offset 12 up to the first NUL, never including the last byte read
+/// (vanilla's `PktUtils.stringFromByteArray`), decoded as UTF-8 with replacement characters.
+/// A read too short to hold a body is a parse error, which closes the connection.
+fn body(buf: &[u8; MAX_REQUEST], read: usize) -> std::io::Result<String> {
+    const OFFSET: usize = 12;
+    let max = read - 1;
+    let mut end = OFFSET.min(max);
+    while buf[end] != 0 && end < max {
+        end += 1;
+    }
+    if end < OFFSET {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "request too short for a body",
+        ));
+    }
+    Ok(String::from_utf8_lossy(&buf[OFFSET..end]).into_owned())
+}
+
+/// Sends a command's output in fragments of at most [`FRAGMENT_UNITS`] UTF-16 units (at
+/// least one packet). A surrogate pair is never split (vanilla would send two `?`).
+async fn send_response(stream: &mut TcpStream, id: i32, text: &str) -> std::io::Result<()> {
+    for fragment in fragments(text) {
+        send(stream, id, TYPE_RESPONSE, fragment).await?;
+    }
+    Ok(())
+}
+
+/// Splits `text` into pieces of at most [`FRAGMENT_UNITS`] UTF-16 units; one empty piece for
+/// an empty text.
+pub fn fragments(text: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut units = 0;
+    for (index, c) in text.char_indices() {
+        let width = c.len_utf16();
+        if units + width > FRAGMENT_UNITS {
+            pieces.push(&text[start..index]);
+            start = index;
+            units = 0;
+        }
+        units += width;
+    }
+    if start < text.len() || pieces.is_empty() {
+        pieces.push(&text[start..]);
+    }
+    pieces
+}
+
+/// Sends one packet.
+async fn send(stream: &mut TcpStream, id: i32, kind: i32, body: &str) -> std::io::Result<()> {
+    stream.write_all(&encode(id, kind, body)).await
+}
+
+/// One packet's bytes.
+pub fn encode(id: i32, kind: i32, body: &str) -> Vec<u8> {
+    let body = body.as_bytes();
+    let length = i32::try_from(body.len() + 10).unwrap_or(i32::MAX);
+    let mut packet = Vec::with_capacity(body.len() + 14);
+    packet.extend_from_slice(&length.to_le_bytes());
+    packet.extend_from_slice(&id.to_le_bytes());
+    packet.extend_from_slice(&kind.to_le_bytes());
+    packet.extend_from_slice(body);
+    packet.extend_from_slice(&[0, 0]);
+    packet
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Answers every command with a fixed text and records what it ran.
+    struct Echo {
+        answer: String,
+        seen: Mutex<Vec<(u64, String)>>,
+    }
+
+    impl RconGateway for Echo {
+        fn command(&self, id: u64, command: String, reply: flume::Sender<String>) {
+            self.seen.lock().unwrap().push((id, command.clone()));
+            let _ = reply.send(if self.answer.is_empty() {
+                format!("ran {command}")
+            } else {
+                self.answer.clone()
+            });
+        }
+    }
+
+    async fn start(answer: &str) -> (SocketAddr, Arc<Echo>) {
+        let gateway = Arc::new(Echo {
+            answer: answer.to_owned(),
+            seen: Mutex::new(Vec::new()),
+        });
+        let server = RconServer::bind(
+            RconSettings {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                password: "secret".to_owned(),
+            },
+            gateway.clone(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(server.run(std::future::pending()));
+        (addr, gateway)
+    }
+
+    async fn read_packet(stream: &mut TcpStream) -> (i32, i32, String) {
+        let mut header = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut header))
+            .await
+            .unwrap()
+            .unwrap();
+        let length = usize::try_from(i32::from_le_bytes(header)).unwrap();
+        let mut rest = vec![0u8; length];
+        stream.read_exact(&mut rest).await.unwrap();
+        let id = i32::from_le_bytes(rest[0..4].try_into().unwrap());
+        let kind = i32::from_le_bytes(rest[4..8].try_into().unwrap());
+        assert_eq!(&rest[length - 2..], &[0, 0]);
+        let body = String::from_utf8(rest[8..length - 2].to_vec()).unwrap();
+        (id, kind, body)
+    }
+
+    async fn request(stream: &mut TcpStream, id: i32, kind: i32, body: &str) {
+        stream.write_all(&encode(id, kind, body)).await.unwrap();
+    }
+
+    async fn closed(stream: &mut TcpStream) -> bool {
+        let mut byte = [0u8; 1];
+        matches!(
+            tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await,
+            Ok(Ok(0) | Err(_))
+        )
+    }
+
+    #[tokio::test]
+    async fn login_and_commands() {
+        let (addr, gateway) = start("").await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+
+        // Unauthenticated commands get the failure answer and run nothing.
+        request(&mut stream, 5, TYPE_COMMAND, "list").await;
+        assert_eq!(
+            read_packet(&mut stream).await,
+            (-1, TYPE_COMMAND, String::new())
+        );
+
+        request(&mut stream, 6, TYPE_AUTH, "wrong").await;
+        assert_eq!(
+            read_packet(&mut stream).await,
+            (-1, TYPE_COMMAND, String::new())
+        );
+        request(&mut stream, 7, TYPE_AUTH, "secret").await;
+        assert_eq!(
+            read_packet(&mut stream).await,
+            (7, TYPE_COMMAND, String::new())
+        );
+
+        request(&mut stream, 8, TYPE_COMMAND, "list").await;
+        assert_eq!(
+            read_packet(&mut stream).await,
+            (8, TYPE_RESPONSE, "ran list".to_owned())
+        );
+        // Blank commands are answered empty without running.
+        request(&mut stream, 9, TYPE_COMMAND, "  ").await;
+        assert_eq!(
+            read_packet(&mut stream).await,
+            (9, TYPE_RESPONSE, String::new())
+        );
+        request(&mut stream, 10, 7, "").await;
+        assert_eq!(
+            read_packet(&mut stream).await,
+            (10, TYPE_RESPONSE, "Unknown request 7".to_owned())
+        );
+        request(&mut stream, 11, -2, "").await;
+        assert_eq!(
+            read_packet(&mut stream).await,
+            (11, TYPE_RESPONSE, "Unknown request fffffffe".to_owned())
+        );
+
+        let seen = gateway.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].1, "list");
+    }
+
+    #[tokio::test]
+    async fn a_wrong_password_logs_out() {
+        let (addr, gateway) = start("").await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        request(&mut stream, 1, TYPE_AUTH, "secret").await;
+        read_packet(&mut stream).await;
+        request(&mut stream, 2, TYPE_AUTH, "").await;
+        assert_eq!(read_packet(&mut stream).await.0, -1);
+        request(&mut stream, 3, TYPE_COMMAND, "list").await;
+        assert_eq!(read_packet(&mut stream).await.0, -1);
+        assert!(gateway.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn long_output_is_split_into_4096_unit_fragments() {
+        let answer = "é".repeat(FRAGMENT_UNITS) + "tail";
+        let (addr, _) = start(&answer).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        request(&mut stream, 1, TYPE_AUTH, "secret").await;
+        read_packet(&mut stream).await;
+        request(&mut stream, 2, TYPE_COMMAND, "big").await;
+        let (id, kind, first) = read_packet(&mut stream).await;
+        assert_eq!((id, kind), (2, TYPE_RESPONSE));
+        assert_eq!(first, "é".repeat(FRAGMENT_UNITS));
+        assert_eq!(read_packet(&mut stream).await.2, "tail");
+    }
+
+    #[tokio::test]
+    async fn malformed_reads_close_the_connection() {
+        let (addr, _) = start("").await;
+        // A length that does not match the read.
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut packet = encode(1, TYPE_AUTH, "secret");
+        packet[0] = 99;
+        stream.write_all(&packet).await.unwrap();
+        assert!(closed(&mut stream).await);
+        // Two packets in one read.
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut both = encode(1, TYPE_AUTH, "secret");
+        both.extend(encode(2, TYPE_COMMAND, "list"));
+        stream.write_all(&both).await.unwrap();
+        assert!(closed(&mut stream).await);
+        // Fewer than 10 bytes.
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(&[5, 0, 0, 0, 1]).await.unwrap();
+        assert!(closed(&mut stream).await);
+    }
+
+    #[test]
+    fn fragments_respect_utf16_units() {
+        assert_eq!(fragments(""), vec![""]);
+        assert_eq!(fragments("abc"), vec!["abc"]);
+        let exact = "a".repeat(FRAGMENT_UNITS);
+        assert_eq!(fragments(&exact), vec![exact.as_str()]);
+        let over = "a".repeat(FRAGMENT_UNITS + 1);
+        assert_eq!(fragments(&over).len(), 2);
+        // A surrogate pair at the boundary moves to the next fragment.
+        let pair = "a".repeat(FRAGMENT_UNITS - 1) + "\u{1F600}";
+        let pieces = fragments(&pair);
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(pieces[1], "\u{1F600}");
+    }
+
+    #[test]
+    fn packets_are_little_endian_with_two_nuls() {
+        assert_eq!(
+            encode(7, TYPE_COMMAND, "ab"),
+            vec![12, 0, 0, 0, 7, 0, 0, 0, 2, 0, 0, 0, b'a', b'b', 0, 0]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_password_disables_rcon() {
+        let gateway = Arc::new(Echo {
+            answer: String::new(),
+            seen: Mutex::new(Vec::new()),
+        });
+        let server = RconServer::bind(
+            RconSettings {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                password: String::new(),
+            },
+            gateway,
+        )
+        .await
+        .unwrap();
+        assert!(server.is_none());
+    }
+}

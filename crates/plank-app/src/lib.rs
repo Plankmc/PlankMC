@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod admin;
 mod configuration;
 mod frontend;
 pub mod game;
@@ -26,7 +27,7 @@ pub use inbox::GameInbox;
 pub use settings::{ServerSettings, StorageTuning};
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use plank_ports::{ChunkGenerator, WorldInfo, WorldStorage};
 
@@ -38,6 +39,59 @@ pub struct SharedState {
     /// Set once the server starts stopping: logins are rejected and late joins kicked, so no
     /// player enters the game after the shutdown sequence started (G12).
     pub stopping: AtomicBool,
+    /// The admin lists logins are checked against, replaced by the game thread after every
+    /// change (M6 D12).
+    pub admin: RwLock<Arc<admin::AdminSnapshot>>,
+    /// What the game calls when a command (`/stop`) asks the server to stop.
+    pub stop_handler: StopHandler,
+}
+
+impl SharedState {
+    /// Asks the composition root to stop the server; `false` if no handler is installed.
+    pub fn request_stop(&self) -> bool {
+        self.stop_handler.call()
+    }
+}
+
+/// A stop callback installed by the composition root (vanilla's `MinecraftServer.halt`).
+#[derive(Default)]
+pub struct StopHandler(Mutex<Option<Box<dyn Fn() + Send>>>);
+
+impl StopHandler {
+    /// Installs the callback, replacing any previous one.
+    pub fn set(&self, handler: impl Fn() + Send + 'static) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some(Box::new(handler));
+        }
+    }
+
+    /// Calls the callback; `false` if none is installed.
+    pub fn call(&self) -> bool {
+        match self.0.lock() {
+            Ok(slot) => slot.as_ref().map(|handler| handler()).is_some(),
+            Err(_) => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for StopHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let installed = self.0.lock().is_ok_and(|slot| slot.is_some());
+        f.debug_struct("StopHandler")
+            .field("installed", &installed)
+            .finish()
+    }
+}
+
+/// Sends console lines into the game loop (M6 D10).
+#[derive(Debug, Clone)]
+pub struct ConsoleInput(flume::Sender<Inbound>);
+
+impl ConsoleInput {
+    /// Queues one console line for the game loop; `false` once the loop is gone.
+    pub fn submit(&self, line: impl Into<String>) -> bool {
+        self.0.send(Inbound::Console { line: line.into() }).is_ok()
+    }
 }
 
 /// The world the server runs: what was opened, how missing chunks are made and where
@@ -74,10 +128,22 @@ impl Server {
     /// besides the frontends, so dropping the server and every frontend ends the loop (with
     /// its shutdown sequence).
     pub fn new(settings: ServerSettings, world: WorldSetup, inbox: GameInbox) -> (Self, GameLoop) {
+        Self::with_admin(settings, world, admin::AdminSetup::default(), inbox)
+    }
+
+    /// Like [`Server::new`], with the admin lists loaded at startup and the store that saves
+    /// them.
+    pub fn with_admin(
+        settings: ServerSettings,
+        world: WorldSetup,
+        admin: admin::AdminSetup,
+        inbox: GameInbox,
+    ) -> (Self, GameLoop) {
         let settings = Arc::new(settings);
         let shared = Arc::new(SharedState::default());
+        let admin = admin::AdminState::new(&settings, Arc::clone(&shared), admin);
         let GameInbox { tx, rx } = inbox;
-        let game = GameLoop::new(Arc::clone(&settings), Arc::clone(&shared), world, rx);
+        let game = GameLoop::new(Arc::clone(&settings), Arc::clone(&shared), world, admin, rx);
         (
             Self {
                 settings,
@@ -105,6 +171,17 @@ impl Server {
     pub fn shutdown(&self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
         let _ = self.inbox.send(Inbound::Shutdown);
+    }
+
+    /// The handle that feeds console lines to the game loop.
+    pub fn console_input(&self) -> ConsoleInput {
+        ConsoleInput(self.inbox.clone())
+    }
+
+    /// Installs what runs when a command asks the server to stop (`/stop` from a player or
+    /// RCON): the composition root then stops like for a console `stop`.
+    pub fn on_stop_request(&self, handler: impl Fn() + Send + 'static) {
+        self.shared.stop_handler.set(handler);
     }
 
     /// Whether [`Server::shutdown`] was called.

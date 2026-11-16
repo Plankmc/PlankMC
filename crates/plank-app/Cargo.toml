@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 plank-types.workspace = true
+plank-brigadier.workspace = true
 plank-nbt = { workspace = true, features = ["json"] }
 plank-data.workspace = true
 plank-protocol.workspace = true
@@ -22,6 +23,9 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 sha2.workspace = true
 rustc-hash.workspace = true
+indexmap.workspace = true
+# Ban expiry texts in the server's time zone (vanilla formats them with the JVM's zone).
+jiff.workspace = true
 
 [dev-dependencies]
 # In-memory storage doubles (`plank_ports::testing`) for the persistence tests.

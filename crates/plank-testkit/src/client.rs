@@ -9,6 +9,15 @@
 //! towards Paper and Plank: keep-alives, teleport confirmations, chunk batch acknowledgements
 //! and `player_loaded`. Only what must be answered is decoded, so traces captured from Paper
 //! stay independent of Plank's clientbound codecs.
+//!
+//! Command helpers (M6): [`Session::send_command`], [`Session::send_signed_command`],
+//! [`Session::suggest`] and [`Session::run_command`] drive the server; [`JoinTrace`] reads back
+//! what arrived ([`JoinTrace::system_chats_since`], [`JoinTrace::commands_trees`],
+//! [`JoinTrace::entity_events`], [`JoinTrace::permission_level`], [`JoinTrace::ticking_states`],
+//! [`JoinTrace::ticking_steps`], [`JoinTrace::suggestions`], [`JoinTrace::disconnect`]).
+//! System chat stays raw network NBT ([`SystemMessage`]); the tree and suggestions are decoded
+//! with `plank-protocol`'s neutral structs, which keep every byte (they re-encode losslessly).
+//! A refused login is a [`Kicked`] error in the login state, with the JSON reason.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -23,7 +32,11 @@ use plank_protocol::packets::configuration::{
 };
 use plank_protocol::packets::handshake::{Intent, Intention};
 use plank_protocol::packets::login::{self, Hello, LoginAcknowledged};
-use plank_protocol::packets::play::{self, AcceptTeleportation, ChunkBatchReceived, PlayerLoaded};
+use plank_protocol::packets::play::{
+    self, AcceptTeleportation, ArgumentSignatures, ChatCommand, ChatCommandSigned,
+    ChunkBatchReceived, CommandSuggestion, CommandSuggestions, Commands, EntityEvent,
+    LastSeenUpdate, PlayerLoaded, TickingState, TickingStep,
+};
 use plank_protocol::packets::status::{PingRequest, StatusRequest};
 use plank_protocol::types::{BoundedString, VarInt};
 use plank_protocol::{Decode, Encode, Packet, State, decode_exact, encode_packet};
@@ -98,6 +111,149 @@ impl JoinTrace {
     /// The first packet with the given state and id.
     pub fn first(&self, state: State, id: i32) -> Option<&Captured> {
         self.packets.iter().find(|p| p.state == state && p.id == id)
+    }
+
+    /// Play packets with the given id received at or after index `from` of
+    /// [`JoinTrace::packets`] (use `packets.len()` before an action as the mark).
+    pub fn play_since(&self, from: usize, id: i32) -> impl Iterator<Item = &Captured> {
+        self.packets
+            .iter()
+            .skip(from)
+            .filter(move |p| p.state == State::Play && p.id == id)
+    }
+
+    /// The player's own entity id, from the play `login` packet (its first field).
+    pub fn own_entity_id(&self) -> Option<i32> {
+        let login = self.first(State::Play, ids::play::clientbound::LOGIN)?;
+        Some(i32::from_be_bytes(login.body.get(0..4)?.try_into().ok()?))
+    }
+
+    /// Every `system_chat` received at or after index `from`, in order.
+    pub fn system_chats_since(&self, from: usize) -> Result<Vec<SystemMessage>> {
+        self.play_since(from, ids::play::clientbound::SYSTEM_CHAT)
+            .map(|p| SystemMessage::from_body(&p.body))
+            .collect()
+    }
+
+    /// Every `system_chat` received in play.
+    pub fn system_chats(&self) -> Result<Vec<SystemMessage>> {
+        self.system_chats_since(0)
+    }
+
+    /// Every `commands` tree received, in order (one per join, op change, respawn...).
+    pub fn commands_trees(&self) -> Result<Vec<Commands>> {
+        self.decode_all(ids::play::clientbound::COMMANDS)
+    }
+
+    /// The last `commands` tree received, if any.
+    pub fn last_commands(&self) -> Result<Option<Commands>> {
+        Ok(self.commands_trees()?.pop())
+    }
+
+    /// Every `entity_event` received (any entity), in order.
+    pub fn entity_events(&self) -> Result<Vec<EntityEvent>> {
+        self.decode_all(ids::play::clientbound::ENTITY_EVENT)
+    }
+
+    /// The permission level (0-4) of the last permission entity event (24-28) about the
+    /// player's own entity.
+    pub fn permission_level(&self) -> Result<Option<u8>> {
+        let Some(own) = self.own_entity_id() else {
+            return Ok(None);
+        };
+        Ok(self
+            .entity_events()?
+            .iter()
+            .rev()
+            .filter(|e| e.entity_id == own)
+            .find_map(|e| {
+                let level = e
+                    .event
+                    .checked_sub(play::command::entity_event::PERMISSION_LEVEL_ALL)?;
+                u8::try_from(level).ok().filter(|l| *l <= 4)
+            }))
+    }
+
+    /// Every `ticking_state` received, in order.
+    pub fn ticking_states(&self) -> Result<Vec<TickingState>> {
+        self.decode_all(ids::play::clientbound::TICKING_STATE)
+    }
+
+    /// Every `ticking_step` received, in order.
+    pub fn ticking_steps(&self) -> Result<Vec<TickingStep>> {
+        self.decode_all(ids::play::clientbound::TICKING_STEP)
+    }
+
+    /// Every `command_suggestions` answer received, in order.
+    pub fn suggestions(&self) -> Result<Vec<CommandSuggestions>> {
+        self.decode_all(ids::play::clientbound::COMMAND_SUGGESTIONS)
+    }
+
+    /// The answer to suggestion request `id`, if it arrived.
+    pub fn suggestions_for(&self, id: i32) -> Result<Option<CommandSuggestions>> {
+        Ok(self.suggestions()?.into_iter().find(|s| s.id.0 == id))
+    }
+
+    /// The play `disconnect` received, if any (a kick).
+    pub fn disconnect(&self) -> Option<Kicked> {
+        self.first(State::Play, ids::play::clientbound::DISCONNECT)
+            .map(|p| Kicked::from_body(State::Play, &p.body))
+    }
+
+    fn decode_all<T: Decode>(&self, id: i32) -> Result<Vec<T>> {
+        self.play_since(0, id)
+            .map(|p| decode_exact(&p.body).with_context(|| format!("decoding {}", p.name())))
+            .collect()
+    }
+}
+
+/// A `system_chat` as received: the component stays raw network NBT, so assertions do not
+/// depend on Plank's text codec.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SystemMessage {
+    /// The content component.
+    pub component: plank_nbt::Tag,
+    /// Shown above the hotbar instead of in chat.
+    pub overlay: bool,
+    /// The packet body exactly as received.
+    pub body: Vec<u8>,
+}
+
+impl SystemMessage {
+    /// Reads a `system_chat` body (network NBT component, then the overlay flag).
+    pub fn from_body(body: &[u8]) -> Result<Self> {
+        let (component, used) =
+            plank_nbt::from_network_bytes(body).context("system_chat component")?;
+        let component = component.context("system_chat without a component")?;
+        let overlay = match &body[used..] {
+            [0] => false,
+            [1] => true,
+            rest => bail!(
+                "system_chat: {} unexpected bytes after the component",
+                rest.len()
+            ),
+        };
+        Ok(Self {
+            component,
+            overlay,
+            body: body.to_vec(),
+        })
+    }
+
+    /// The plain text of the component (see [`plain_text`]: keys are not translated).
+    pub fn plain(&self) -> String {
+        plain_text(&self.component)
+    }
+
+    /// The `translate` key of the root component, if it is a translatable.
+    pub fn translate_key(&self) -> Option<&str> {
+        match &self.component {
+            plank_nbt::Tag::Compound(c) => match c.get("translate") {
+                Some(plank_nbt::Tag::String(key)) => Some(key),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }
 
@@ -293,8 +449,7 @@ impl TestClient {
                     return Ok(());
                 }
                 ids::login::clientbound::LOGIN_DISCONNECT => {
-                    let reason: login::LoginDisconnect = decode_exact(&body)?;
-                    bail!("login refused: {}", reason.reason.0.to_plain_string());
+                    return Err(Kicked::from_login_body(&body).into());
                 }
                 other => bail!("unexpected login packet {other:#04x}"),
             }
@@ -511,8 +666,11 @@ pub struct Kicked {
     pub state: State,
     /// Plain text of the reason (see [`plain_text`]).
     pub reason: String,
-    /// The reason component as sent (network NBT), when it could be decoded.
+    /// The reason component as sent (network NBT), when it could be decoded. For a
+    /// `login_disconnect` it is converted from the JSON text ([`plank_nbt::from_json`]).
     pub component: Option<plank_nbt::Tag>,
+    /// The reason as sent in the login state (JSON text); `None` in configuration and play.
+    pub json: Option<String>,
 }
 
 impl Kicked {
@@ -528,6 +686,25 @@ impl Kicked {
             state,
             reason,
             component,
+            json: None,
+        }
+    }
+
+    /// Reads a `login_disconnect` body (a JSON text component in a string).
+    pub fn from_login_body(body: &[u8]) -> Self {
+        let json = decode_exact::<String>(body).ok();
+        let component = json
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .and_then(|value| plank_nbt::from_json(&value));
+        let reason = component
+            .as_ref()
+            .map_or_else(|| "<undecodable reason>".to_owned(), plain_text);
+        Self {
+            state: State::Login,
+            reason,
+            component,
+            json,
         }
     }
 }
@@ -649,7 +826,14 @@ pub struct Session {
     client: TestClient,
     trace: JoinTrace,
     responder: Responder,
+    next_suggestion_id: i32,
 }
+
+/// How long [`Session::run_command`] waits for the server to go quiet after a command.
+pub const COMMAND_QUIET: Duration = Duration::from_millis(500);
+
+/// The longest [`Session::run_command`] reads after a command, even if packets keep coming.
+const COMMAND_MAX_WAIT: Duration = Duration::from_secs(10);
 
 impl Session {
     /// Logs in offline as `name`, completes configuration (echoing the offered known packs)
@@ -669,6 +853,7 @@ impl Session {
             client,
             trace,
             responder: Responder::default(),
+            next_suggestion_id: 1,
         };
         let login = ids::play::clientbound::LOGIN;
         let logged_in = session
@@ -737,6 +922,115 @@ impl Session {
     pub async fn pump_for(&mut self, duration: Duration) -> Result<()> {
         self.pump_until(duration, &mut |_| false).await?;
         Ok(())
+    }
+
+    /// Reads and answers packets until none arrived for `quiet`, or `max` elapsed ("drain until
+    /// quiet"). Returns whether the connection went quiet before `max`.
+    pub async fn pump_until_quiet(&mut self, quiet: Duration, max: Duration) -> Result<bool> {
+        let deadline = tokio::time::Instant::now() + max;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Ok(false);
+            }
+            let wait = quiet.min(deadline - now);
+            let (id, body) = match tokio::time::timeout(wait, self.client.read()).await {
+                Err(_) => return Ok(wait == quiet),
+                Ok(Err(e)) if is_read_timeout(&e) => continue,
+                Ok(Err(e)) => return Err(e),
+                Ok(Ok(packet)) => packet,
+            };
+            self.responder
+                .answer(&mut self.client, &mut self.trace, id, body)
+                .await?;
+        }
+    }
+
+    /// The current length of the trace: pass it to the `*_since` readers of [`JoinTrace`] to
+    /// see only what arrives after this point.
+    pub fn mark(&self) -> usize {
+        self.trace.packets.len()
+    }
+
+    /// Sends `chat_command` (unsigned). A leading `/` is removed, as the vanilla client does.
+    pub async fn send_command(&mut self, command: &str) -> Result<()> {
+        let command = command.strip_prefix('/').unwrap_or(command);
+        self.client
+            .send(&ChatCommand {
+                command: BoundedString(command.to_owned()),
+            })
+            .await
+    }
+
+    /// Sends `chat_command_signed` with no argument signatures, salt 0, the current time and an
+    /// empty last-seen update (what a client without a chat session would send for a command
+    /// with `message` arguments). A leading `/` is removed.
+    pub async fn send_signed_command(&mut self, command: &str) -> Result<()> {
+        let command = command.strip_prefix('/').unwrap_or(command);
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        self.client
+            .send(&ChatCommandSigned {
+                command: BoundedString(command.to_owned()),
+                timestamp,
+                salt: 0,
+                argument_signatures: ArgumentSignatures::default(),
+                last_seen: LastSeenUpdate {
+                    offset: VarInt(0),
+                    acknowledged: plank_protocol::types::FixedBitSet::default(),
+                    checksum: 0,
+                },
+            })
+            .await
+    }
+
+    /// Sends `chat_command`, reads until the server is quiet for [`COMMAND_QUIET`] (at most
+    /// 10 s) and returns the `system_chat` messages that arrived meanwhile.
+    pub async fn run_command(&mut self, command: &str) -> Result<Vec<SystemMessage>> {
+        let mark = self.mark();
+        self.send_command(command).await?;
+        self.pump_until_quiet(COMMAND_QUIET, COMMAND_MAX_WAIT)
+            .await?;
+        self.trace.system_chats_since(mark)
+    }
+
+    /// Sends a `command_suggestion` request for `text` (typed in chat, so usually starting with
+    /// `/`) and returns its id, without waiting.
+    pub async fn request_suggestions(&mut self, text: &str) -> Result<i32> {
+        let id = self.next_suggestion_id;
+        self.next_suggestion_id += 1;
+        self.client
+            .send(&CommandSuggestion {
+                id: VarInt(id),
+                command: BoundedString(text.to_owned()),
+            })
+            .await?;
+        Ok(id)
+    }
+
+    /// Requests suggestions for `text` and waits up to `timeout` for the answer with the same
+    /// id. `None` means no answer arrived (Paper sends none when there is nothing to suggest).
+    pub async fn suggest(
+        &mut self,
+        text: &str,
+        timeout: Duration,
+    ) -> Result<Option<CommandSuggestions>> {
+        let mark = self.mark();
+        let id = self.request_suggestions(text).await?;
+        let answer = ids::play::clientbound::COMMAND_SUGGESTIONS;
+        let mut found = None;
+        self.pump_until(timeout, &mut |t| {
+            found = t
+                .play_since(mark, answer)
+                .find(|p| first_varint(&p.body) == Some(id))
+                .cloned();
+            found.is_some()
+        })
+        .await?;
+        found
+            .map(|p| decode(&p).context("decoding command_suggestions"))
+            .transpose()
     }
 
     /// Moves to `(x, y, z)` in one client tick: one `move_player_pos` (on ground) and
@@ -862,6 +1156,12 @@ pub fn chunk_positions(trace: &JoinTrace) -> BTreeSet<(i32, i32)> {
         .collect()
 }
 
+/// The leading `VarInt` of a body (the request id of `command_suggestions`).
+fn first_varint(body: &[u8]) -> Option<i32> {
+    let mut input = body;
+    VarInt::decode(&mut input).ok().map(|v| v.0)
+}
+
 /// Whether an error is the client's own read timeout (no packet for 20 s).
 fn is_read_timeout(error: &anyhow::Error) -> bool {
     error
@@ -973,6 +1273,87 @@ mod tests {
             chunks: 2,
         };
         assert_eq!(chunk_positions(&trace), BTreeSet::from([(-3, 20)]));
+    }
+
+    fn play(id: i32, body: Vec<u8>) -> Captured {
+        Captured {
+            state: State::Play,
+            id,
+            body,
+        }
+    }
+
+    #[test]
+    fn command_readers_decode_the_trace() {
+        use ids::play::clientbound as cb;
+        let mut login = 7i32.to_be_bytes().to_vec();
+        login.push(0);
+        let mut chat = Vec::new();
+        plank_nbt::write_network(&Tag::String("hi".into()), &mut chat).unwrap();
+        chat.push(1);
+        let trace = JoinTrace {
+            packets: vec![
+                play(cb::LOGIN, login),
+                play(cb::ENTITY_EVENT, vec![0, 0, 0, 7, 24]),
+                play(cb::ENTITY_EVENT, vec![0, 0, 0, 9, 28]),
+                play(cb::SYSTEM_CHAT, chat),
+                play(cb::ENTITY_EVENT, vec![0, 0, 0, 7, 26]),
+                play(
+                    cb::TICKING_STATE,
+                    [20f32.to_be_bytes().to_vec(), vec![1]].concat(),
+                ),
+                play(cb::TICKING_STEP, vec![5]),
+                play(cb::COMMAND_SUGGESTIONS, vec![3, 1, 0, 0]),
+            ],
+            uuid: None,
+            chunks: 0,
+        };
+        assert_eq!(trace.own_entity_id(), Some(7));
+        assert_eq!(trace.permission_level().unwrap(), Some(2));
+        assert_eq!(trace.entity_events().unwrap().len(), 3);
+        let chats = trace.system_chats_since(2).unwrap();
+        assert_eq!(chats.len(), 1);
+        assert!(chats[0].overlay);
+        assert_eq!(chats[0].plain(), "hi");
+        assert!(trace.system_chats_since(4).unwrap().is_empty());
+        assert_eq!(
+            trace.ticking_states().unwrap(),
+            [TickingState {
+                tick_rate: 20.0,
+                frozen: true
+            }]
+        );
+        assert_eq!(trace.ticking_steps().unwrap()[0].steps, VarInt(5));
+        assert_eq!(trace.suggestions_for(3).unwrap().unwrap().start, VarInt(1));
+        assert!(trace.suggestions_for(4).unwrap().is_none());
+        assert!(trace.last_commands().unwrap().is_none());
+        assert!(trace.disconnect().is_none());
+        assert_eq!(first_varint(&[0x80, 0x01]), Some(128));
+    }
+
+    #[test]
+    fn system_messages_and_login_refusals() {
+        let mut body = Vec::new();
+        let component = compound(vec![("translate", Tag::String("k".into()))]);
+        plank_nbt::write_network(&component, &mut body).unwrap();
+        body.push(0);
+        let message = SystemMessage::from_body(&body).unwrap();
+        assert_eq!(message.translate_key(), Some("k"));
+        assert!(!message.overlay);
+        body.push(0);
+        assert!(SystemMessage::from_body(&body).is_err());
+
+        let mut login = Vec::new();
+        plank_protocol::types::write_string(
+            r#"{"text":"You are not whitelisted on this server!"}"#,
+            32767,
+            &mut login,
+        )
+        .unwrap();
+        let kicked = Kicked::from_login_body(&login);
+        assert_eq!(kicked.state, State::Login);
+        assert_eq!(kicked.reason, "You are not whitelisted on this server!");
+        assert!(kicked.json.unwrap().contains("whitelisted"));
     }
 
     /// `Session` against Plank in-process: join, wait for the spawn chunks, walk so new chunks

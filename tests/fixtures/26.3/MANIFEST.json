@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "paper_build": "26.3-251-da964e3",
-  "created": "2026-11-15",
+  "created": "2026-11-16",
   "files": [
     {
       "path": "block_entities/probe_be.rcon.txt",
@@ -386,6 +386,166 @@
       "kind": "packet",
       "source": "m4/paper-capture.txt#A:541",
       "note": "waypoint UPDATE of Bravo with a VEC3I position"
+    },
+    {
+      "path": "m6/admin_broadcast.gamemode_self.bin",
+      "bytes": 357,
+      "sha256": "80683deed77bca6d0ae9498184ad783662739030aa4f9207d16ca7c1ae9eed50",
+      "kind": "packet",
+      "source": "m6/admin_broadcast.gamemode_self.bin",
+      "note": "what op Bravo received for Alpha's `/gamemode creative` (chat.type.admin)"
+    },
+    {
+      "path": "m6/admin_broadcast.setworldspawn.bin",
+      "bytes": 390,
+      "sha256": "764dfa34b11397c9a9ed1f4cc8a3f885c4449746df252056c541ae8f9e53c76b",
+      "kind": "packet",
+      "source": "m6/admin_broadcast.setworldspawn.bin",
+      "note": "what op Bravo received for Alpha's `/setworldspawn 1 64 2`: grey italic chat.type.admin with Alpha's display name"
+    },
+    {
+      "path": "m6/admin_broadcast.spawnpoint.bin",
+      "bytes": 594,
+      "sha256": "e99931b23487f9ebb40693b8fe73c029d4248b56a94a15ec4d6c941fe94f249c",
+      "kind": "packet",
+      "source": "m6/admin_broadcast.spawnpoint.bin",
+      "note": "what op Bravo received for Alpha's `/spawnpoint Alpha 3 64 4` (chat.type.admin)"
+    },
+    {
+      "path": "m6/command_suggestions.gamemode.bin",
+      "bytes": 46,
+      "sha256": "806bcbe55a08653e2d20e27badfd4fe15b73b714d4ab6c00cac1f77321381b26",
+      "kind": "packet",
+      "source": "m6/command_suggestions.gamemode.bin",
+      "note": "command_suggestions for \"/gamemode \" (id 1): start 10, length 0, adventure/creative/spectator/survival, no tooltips"
+    },
+    {
+      "path": "m6/command_suggestions.time_set.bin",
+      "bytes": 72,
+      "sha256": "89b989fecb52f48ad01f2a2cc469371cf0937b932542986c0ccb0a391c91b80b",
+      "kind": "packet",
+      "source": "m6/command_suggestions.time_set.bin",
+      "note": "command_suggestions for \"/time set \" (id 3): the four time markers as namespaced ids"
+    },
+    {
+      "path": "m6/command_suggestions.tp.bin",
+      "bytes": 366,
+      "sha256": "2e9b97950c265014059e1f01773de00ec9a9e0455f5c3ed26a6100744f4ede8c",
+      "kind": "packet",
+      "source": "m6/command_suggestions.tp.bin",
+      "note": "command_suggestions for \"/tp \" (id 2): start 4, selectors with tooltips, player names, then ~, ~ ~, ~ ~ ~"
+    },
+    {
+      "path": "m6/command_suggestions.weather.bin",
+      "bytes": 26,
+      "sha256": "626bf168720f051c4deacb24a3b396585eb4af6117985249e01f90a28e7c6d49",
+      "kind": "packet",
+      "source": "m6/command_suggestions.weather.bin",
+      "note": "command_suggestions for \"/weather \" (id 7): clear, rain, thunder"
+    },
+    {
+      "path": "m6/commands.op0.bin",
+      "bytes": 715,
+      "sha256": "707d6344782f050b69762443fbcb6ae92513128a782bc26b568e3c8ef76b4ee7",
+      "kind": "packet",
+      "source": "m6/commands.op0.bin",
+      "note": "commands tree on join of non-op Alpha (level 0, after entity_event 24): 47 nodes, 30 roots including Paper's minecraft:/bukkit: copies and Bukkit commands; no list"
+    },
+    {
+      "path": "m6/commands.op2.bin",
+      "bytes": 38787,
+      "sha256": "cf5689715d5d243c0e8e119fb75701ecf44394235464ac20c6d4290de0da13d7",
+      "kind": "packet",
+      "source": "m6/commands.op2.bin",
+      "note": "commands tree on join of Bravo, listed in ops.json with level 2 (after entity_event 26): 2535 nodes, 213 roots, 163 restricted"
+    },
+    {
+      "path": "m6/commands.op4.bin",
+      "bytes": 38872,
+      "sha256": "1f7a84e799aa1a4f25b70240a27d0747b6f36f1d82b903a82a8a202ea77b883c",
+      "kind": "packet",
+      "source": "m6/commands.op4.bin",
+      "note": "commands tree resent to Alpha after RCON `op Alpha` (level 4, right after entity_event 28): 2540 nodes, same roots as level 2, 165 restricted"
+    },
+    {
+      "path": "m6/entity_event.op4.bin",
+      "bytes": 5,
+      "sha256": "a78bff8c5c60ed195c545dfb2819b834fe344f3cfe0dbf3e6c639e720cac2793",
+      "kind": "packet",
+      "source": "m6/entity_event.op4.bin",
+      "note": "entity_event 28 (permission level 4) for Alpha (entity 1) after RCON `op Alpha`"
+    },
+    {
+      "path": "m6/system_chat.bad_argument.bin",
+      "bytes": 292,
+      "sha256": "d4c6837fd1e4c9ec75918d6a47bd896e3b3f7da127ba617205e85268106fe383",
+      "kind": "packet",
+      "source": "m6/system_chat.bad_argument.bin",
+      "note": "Paper's merged parse error for `/gamemode bogus`: argument.gamemode.invalid with the \"...\" context prefix"
+    },
+    {
+      "path": "m6/system_chat.gamemode_self.bin",
+      "bytes": 91,
+      "sha256": "c50ddc96b56f2ded742a7495eb33f852e979dfc79313a4d7aeeb622886e81abd",
+      "kind": "packet",
+      "source": "m6/system_chat.gamemode_self.bin",
+      "note": "feedback of `/gamemode creative`: commands.gamemode.success.self with the translatable game mode name"
+    },
+    {
+      "path": "m6/system_chat.incomplete_command.bin",
+      "bytes": 254,
+      "sha256": "04f43726dc671498021d906c5118dd9b475f173e7cf7d97cf3594dad6923d7da",
+      "kind": "packet",
+      "source": "m6/system_chat.incomplete_command.bin",
+      "note": "Paper's merged parse error for `/gamemode` (incomplete): command.unknown.command with a plain-text context"
+    },
+    {
+      "path": "m6/system_chat.level0_kick.bin",
+      "bytes": 289,
+      "sha256": "67c56beb130a1222fc74e91a6b7a00aa103ac1dd8c7c66c3dc73dc8fbc0dfd3b",
+      "kind": "packet",
+      "source": "m6/system_chat.level0_kick.bin",
+      "note": "parse error for non-op Alpha running `/kick Alpha` (not in the level-0 tree): command.unknown.command, whole input underlined"
+    },
+    {
+      "path": "m6/system_chat.long_input.bin",
+      "bytes": 349,
+      "sha256": "dcc0758fca544fa86cad3c1f48618d48d4ee889226f09bd36b807791247a6e94",
+      "kind": "packet",
+      "source": "m6/system_chat.long_input.bin",
+      "note": "Paper's merged parse error for `/gamemode creative Alpha extra_word_here`: \"...\" prefix, 10-character context window"
+    },
+    {
+      "path": "m6/system_chat.setworldspawn.bin",
+      "bytes": 124,
+      "sha256": "811fabc11d97b32e5fdb9b13ca138c2b57399ba7a89eef5e9c91eb10652f3974",
+      "kind": "packet",
+      "source": "m6/system_chat.setworldspawn.bin",
+      "note": "feedback of `/setworldspawn 1 64 2`: commands.setworldspawn.success with six arguments (x, y, z as ints, yaw and pitch as floats, dimension id)"
+    },
+    {
+      "path": "m6/system_chat.spawnpoint.bin",
+      "bytes": 328,
+      "sha256": "520bc172f25861f582ac8f3fb72601163fb581bd95680396c80d6a214f18ecbb",
+      "kind": "packet",
+      "source": "m6/system_chat.spawnpoint.bin",
+      "note": "feedback of `/spawnpoint Alpha 3 64 4`: commands.spawnpoint.success.single with seven arguments (the player display name last)"
+    },
+    {
+      "path": "m6/system_chat.trailing_data.bin",
+      "bytes": 304,
+      "sha256": "ae9e7f9e3bb17510f56cfd891234cd9d1611937073c82de558b04e56ecfc298a",
+      "kind": "packet",
+      "source": "m6/system_chat.trailing_data.bin",
+      "note": "Paper's merged parse error for `/tp ~ ~ ~ extra`: command.unknown.argument, underlined trailing input"
+    },
+    {
+      "path": "m6/system_chat.unknown_command.bin",
+      "bytes": 275,
+      "sha256": "7e39127cc08b7e89e0b0af2c5dbda9d26a64c0ca33ea783d18408bdb56da10bb",
+      "kind": "packet",
+      "source": "m6/system_chat.unknown_command.bin",
+      "note": "Paper's merged parse error for `/foo`: command.unknown.command, newline, context with the underlined input and command.context.here"
     },
     {
       "path": "region/entities.r.0.0.mca",

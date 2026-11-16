@@ -27,13 +27,15 @@ pub const PAPER_ADDR: &str = "127.0.0.1:25566";
 /// The seed of the Paper reference worlds.
 pub const REFERENCE_SEED: i64 = 1_234_567_890;
 
-/// The settings the Paper reference container uses, applied to Plank.
+/// The settings the Paper reference container uses, applied to Plank. The whitelist is
+/// off, as in the container (its image disables it unless asked).
 pub fn reference_settings() -> ServerSettings {
     ServerSettings {
         online_mode: false,
         enforce_secure_profile: false,
         game_mode: GameMode::Survival,
         seed: REFERENCE_SEED,
+        white_list: false,
         ..ServerSettings::default()
     }
 }
@@ -145,6 +147,8 @@ pub fn launch_config(
             dir: world.path().to_path_buf(),
             ..config
         },
+        admin_dir: Some(world.server_dir().to_path_buf()),
+        rcon: None,
     })
 }
 

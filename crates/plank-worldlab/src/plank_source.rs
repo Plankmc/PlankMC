@@ -92,6 +92,7 @@ pub fn plank_server_gen(spec: &WorldSpec, out: &Path) -> Result<std::path::PathB
         settings: plank_app::ServerSettings {
             online_mode: false,
             seed: spec.seed,
+            white_list: false,
             ..plank_app::ServerSettings::default()
         },
         net: plank_net::NetSettings {
@@ -104,6 +105,8 @@ pub fn plank_server_gen(spec: &WorldSpec, out: &Path) -> Result<std::path::PathB
             pregen_radius,
             ..plank_server::WorldConfig::new(world.clone())
         },
+        admin_dir: None,
+        rcon: None,
     };
     plank_server::launch(config)
         .context("starting Plank")?

@@ -182,6 +182,14 @@ pub mod game_event {
     pub const STOP_RAINING: u8 = 2;
     /// Change game mode (param = mode id).
     pub const CHANGE_GAME_MODE: u8 = 3;
+    /// The rain level changed (param = level, 0 to 1).
+    pub const RAIN_LEVEL_CHANGE: u8 = 7;
+    /// The thunder level changed (param = level, 0 to 1).
+    pub const THUNDER_LEVEL_CHANGE: u8 = 8;
+    /// The `immediate_respawn` game rule changed (param = 1 on, 0 off).
+    pub const IMMEDIATE_RESPAWN: u8 = 11;
+    /// The `limited_crafting` game rule changed (param = 1 on, 0 off).
+    pub const LIMITED_CRAFTING: u8 = 12;
     /// Tells the client chunks are coming; required to leave the loading screen.
     pub const LEVEL_CHUNKS_LOAD_START: u8 = 13;
 }

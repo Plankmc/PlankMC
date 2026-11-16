@@ -20,6 +20,7 @@ plank-data.workspace = true
 plank-protocol.workspace = true
 plank-world.workspace = true
 bytes.workspace = true
+flume.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
 

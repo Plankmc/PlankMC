@@ -7,6 +7,7 @@ use plank_ports::{ChunkGenerator, LevelId, WorldInfo};
 
 use super::chunks::ChunkManager;
 use super::level::LevelState;
+use super::tick_rate::TickingView;
 use crate::StorageTuning;
 
 /// One dimension with its loaded chunks.
@@ -25,6 +26,10 @@ pub(crate) struct World {
     /// ones it reads (seed, spawn, difficulty). Built from the opened [`WorldInfo`] and saved
     /// back through [`LevelState::save_request`], so the opened info is not kept.
     pub level_state: LevelState,
+    /// The server's tick rate state as of the last change or tick start (kept by the server
+    /// state, which owns the manager): the join sequence sends it and movement validation
+    /// reads `runs_normally`.
+    pub ticking: TickingView,
 }
 
 impl World {
@@ -45,6 +50,7 @@ impl World {
             generator,
             chunks: ChunkManager::new(LevelId::OVERWORLD, dimension, view_distance, tuning),
             level_state: LevelState::new(info),
+            ticking: TickingView::default(),
         }
     }
 

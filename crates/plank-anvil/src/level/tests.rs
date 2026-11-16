@@ -155,11 +155,7 @@ fn clocks_at(ticks: i64) -> Vec<ClockSnapshot> {
 }
 
 fn save(game_time: i64) -> LevelSave {
-    LevelSave {
-        game_time,
-        clocks: clocks_at(game_time),
-        default_game_mode: GameMode::Creative,
-    }
+    LevelSave::new(game_time, clocks_at(game_time), GameMode::Creative)
 }
 
 fn new_world_options() -> NewWorldOptions {
@@ -250,7 +246,7 @@ fn the_flat_world_reads_like_paper_sees_it() {
     assert_eq!(info.game_time, FLAT_TIME);
     // The per-dimension clocks, not the stale root copy (total_ticks 0).
     assert_eq!(info.clocks, clocks_at(FLAT_TIME));
-    assert!(info.advance_time);
+    assert!(info.advance_time());
     assert_eq!(info.difficulty, Difficulty::Easy);
     assert!(!info.difficulty_locked);
     assert!(!info.hardcore);
@@ -332,7 +328,7 @@ fn the_terrain_world_is_a_noise_world() {
     assert_eq!(info.game_time, 294_091);
     assert_eq!(info.clocks, clocks_at(294_091));
     // No game_rules file: the rule's default.
-    assert!(info.advance_time);
+    assert!(info.advance_time());
     assert_eq!(
         info.world_uuid,
         Some(uuid_from_ints([
@@ -863,7 +859,7 @@ fn refused_saved_data_falls_back_to_defaults_and_is_never_rewritten() {
     let (mut documents, info) = world.read();
     assert_eq!(info.clocks, clocks_at(0), "clocks rebuilt in memory");
     assert_eq!(info.world_uuid, None);
-    assert!(info.advance_time, "the rule's default");
+    assert!(info.advance_time(), "the rule's default");
     // has_paper_data still holds (the files exist), so nothing is imported.
     assert_eq!(world.snapshot(), before);
 
@@ -888,7 +884,7 @@ fn an_accepted_game_rule_stops_the_clocks() {
         root.compound_entry("data")
             .insert("minecraft:advance_time", false);
     });
-    assert!(!world.read().1.advance_time);
+    assert!(!world.read().1.advance_time());
 }
 
 #[test]
@@ -1064,7 +1060,7 @@ fn the_import_never_replaces_an_existing_file() {
     assert_eq!(fs::read(&weather).unwrap(), weather_bytes);
     assert!(rules.is_dir());
     // The unreadable overworld game_rules is ignored, not replaced by the root copy.
-    assert!(info.advance_time);
+    assert!(info.advance_time());
     assert!(world.overworld(saved_data::WORLD_GEN_SETTINGS).is_file());
 }
 
@@ -1330,4 +1326,127 @@ fn random_uuids_are_version_4_and_distinct() {
     assert_ne!(a, b);
     assert_eq!(a.get_version_num(), 4);
     assert_eq!(a.get_variant(), uuid::Variant::RFC4122);
+}
+
+// --- game rules, weather, difficulty and spawn (M6 W1-D) --------------------------------------
+
+#[test]
+fn papers_game_rules_and_weather_decode() {
+    let world = World::copy_of("flat");
+    let (_, info) = world.read();
+    // Paper writes every rule available without experiments.
+    let enabled = plank_data::game_rules::GAME_RULES
+        .iter()
+        .filter(|rule| rule.is_enabled_by_default())
+        .count();
+    assert_eq!(info.game_rules.len(), enabled);
+    let weather = data_of(&world.overworld(saved_data::WEATHER));
+    assert_eq!(
+        info.weather.raining,
+        weather.boolean("raining").unwrap(),
+        "{weather:?}"
+    );
+    assert_eq!(
+        info.weather.clear_weather_time,
+        weather.int("clear_weather_time").unwrap()
+    );
+}
+
+#[test]
+fn game_rules_weather_difficulty_and_spawn_round_trip() {
+    use plank_ports::{DifficultySetting, GameRuleSetting, WeatherSnapshot};
+
+    let world = World::copy_of("flat");
+    let rules_path = world.overworld(saved_data::GAME_RULES);
+    edit_doc(&rules_path, |root| {
+        root.compound_entry("data").insert("example:custom", 3i32);
+    });
+    let (mut documents, info) = world.read();
+
+    let weather = WeatherSnapshot {
+        clear_weather_time: 0,
+        rain_time: 1234,
+        thunder_time: 1234,
+        raining: true,
+        thundering: true,
+    };
+    let spawn = SpawnPoint {
+        pos: BlockPos::new(5, 70, -3),
+        yaw: 45.0,
+        pitch: 10.0,
+    };
+    let mut level_save = save(10);
+    level_save.game_rules = Some(vec![
+        ("advance_time".to_owned(), GameRuleSetting::Bool(false)),
+        ("random_tick_speed".to_owned(), GameRuleSetting::Int(7)),
+    ]);
+    level_save.weather = Some(weather);
+    level_save.difficulty = Some(DifficultySetting {
+        difficulty: Difficulty::Peaceful,
+        locked: true,
+    });
+    level_save.spawn = Some(spawn);
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+
+    let (_, again) = world.read();
+    assert!(!again.advance_time());
+    assert_eq!(
+        again.game_rule("random_tick_speed"),
+        Some(GameRuleSetting::Int(7))
+    );
+    // Rules the save did not list keep their stored values.
+    assert_eq!(again.game_rules.len(), info.game_rules.len());
+    assert_eq!(again.weather, weather);
+    assert_eq!(again.difficulty, Difficulty::Peaceful);
+    assert!(again.difficulty_locked);
+    assert_eq!(again.hardcore, info.hardcore);
+    assert_eq!(again.spawn, spawn);
+
+    let rules = data_of(&rules_path);
+    assert_eq!(rules.int("example:custom"), Some(3));
+    assert_eq!(rules.get("minecraft:advance_time"), Some(&Tag::Byte(0)));
+    // level.dat follows the overworld's values, as Paper syncs them.
+    let level_data = doc(&world.paths.level_dat())
+        .compound("Data")
+        .unwrap()
+        .clone();
+    let settings = level_data.compound("difficulty_settings").unwrap();
+    assert_eq!(settings.string("difficulty"), Some("peaceful"));
+    assert_eq!(settings.boolean("locked"), Some(true));
+    let stored_spawn = level_data.compound("spawn").unwrap();
+    assert_eq!(
+        stored_spawn.string("dimension"),
+        Some("minecraft:overworld")
+    );
+    assert_eq!(saved_data::read_spawn(stored_spawn, true), Some(spawn));
+}
+
+#[test]
+fn absent_rules_and_weather_are_created_only_by_a_save_carrying_them() {
+    use plank_ports::WeatherSnapshot;
+
+    let world = World::copy_of("flat");
+    let weather_path = world.overworld(saved_data::WEATHER);
+    let rules_path = world.overworld(saved_data::GAME_RULES);
+    fs::remove_file(&weather_path).unwrap();
+    fs::remove_file(&rules_path).unwrap();
+    let (mut documents, info) = world.read();
+    assert_eq!(info.weather, WeatherSnapshot::default());
+    assert!(info.game_rules.is_empty());
+
+    documents.apply_save(&save(1), 0);
+    documents.write().unwrap();
+    assert!(!weather_path.exists());
+    assert!(!rules_path.exists());
+
+    let mut level_save = save(2);
+    level_save.weather = Some(WeatherSnapshot {
+        rain_time: 9,
+        ..WeatherSnapshot::default()
+    });
+    documents.apply_save(&level_save, 0);
+    documents.write().unwrap();
+    assert_eq!(world.read().1.weather.rain_time, 9);
+    assert!(!rules_path.exists());
 }

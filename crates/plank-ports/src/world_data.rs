@@ -26,8 +26,13 @@ pub struct WorldInfo {
     pub game_time: i64,
     /// The world clocks, in `minecraft:world_clock` registry order.
     pub clocks: Vec<ClockSnapshot>,
-    /// The `advance_time` game rule: whether clocks advance.
-    pub advance_time: bool,
+    /// The stored values of the game rules Plank knows, keyed by registry path (e.g.
+    /// `advance_time`), in `minecraft:game_rule` registry order. Rules that are missing or
+    /// whose stored value does not decode are absent (they start at their default); rules the
+    /// registry does not know are not listed but stay in the stored document.
+    pub game_rules: Vec<(String, GameRuleSetting)>,
+    /// The stored weather (vanilla `WeatherData`).
+    pub weather: WeatherSnapshot,
     /// The world difficulty.
     pub difficulty: Difficulty,
     /// Whether the difficulty is locked.
@@ -59,13 +64,65 @@ impl WorldInfo {
             spawn,
             game_time: 0,
             clocks: default_clocks(),
-            advance_time: true,
+            game_rules: Vec::new(),
+            weather: WeatherSnapshot::default(),
             difficulty,
             difficulty_locked: false,
             hardcore,
             world_uuid: None,
         }
     }
+}
+
+impl WorldInfo {
+    /// The stored value of the game rule `name` (registry path, e.g. `advance_time`).
+    pub fn game_rule(&self, name: &str) -> Option<GameRuleSetting> {
+        self.game_rules
+            .iter()
+            .find(|(stored, _)| stored == name)
+            .map(|(_, value)| *value)
+    }
+
+    /// The `advance_time` game rule: whether clocks advance (default on).
+    pub fn advance_time(&self) -> bool {
+        !matches!(
+            self.game_rule("advance_time"),
+            Some(GameRuleSetting::Bool(false))
+        )
+    }
+}
+
+/// A stored game rule value (vanilla stores booleans as bytes and integers as ints).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GameRuleSetting {
+    /// A boolean rule's value.
+    Bool(bool),
+    /// An integer rule's value.
+    Int(i32),
+}
+
+/// The `minecraft:weather` saved data (vanilla `WeatherData`): the cycle timers and flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WeatherSnapshot {
+    /// Ticks of forced clear weather left (`/weather clear`).
+    pub clear_weather_time: i32,
+    /// Ticks until the raining flag flips.
+    pub rain_time: i32,
+    /// Ticks until the thundering flag flips.
+    pub thunder_time: i32,
+    /// Whether it is raining.
+    pub raining: bool,
+    /// Whether it is thundering.
+    pub thundering: bool,
+}
+
+/// The difficulty values the application owns (hardcore is fixed at world creation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DifficultySetting {
+    /// The world difficulty.
+    pub difficulty: Difficulty,
+    /// Whether the difficulty is locked.
+    pub locked: bool,
 }
 
 /// One clock per `minecraft:world_clock` registry entry, in registry order, with vanilla's
@@ -207,6 +264,31 @@ pub struct LevelSave {
     pub clocks: Vec<ClockSnapshot>,
     /// The server's default game mode, written as `level.dat`'s `GameType`.
     pub default_game_mode: GameMode,
+    /// Every available game rule with its value, keyed by registry path; `None` leaves the
+    /// stored rules untouched. Stored rules missing from the list are kept.
+    pub game_rules: Option<Vec<(String, GameRuleSetting)>>,
+    /// The weather; `None` leaves the stored weather untouched.
+    pub weather: Option<WeatherSnapshot>,
+    /// The difficulty and its lock; `None` leaves the stored settings untouched.
+    pub difficulty: Option<DifficultySetting>,
+    /// The world spawn; `None` leaves the stored spawn untouched.
+    pub spawn: Option<SpawnPoint>,
+}
+
+impl LevelSave {
+    /// A save of the game time, the clocks and the default game mode only: every other value
+    /// stays as stored.
+    pub fn new(game_time: i64, clocks: Vec<ClockSnapshot>, default_game_mode: GameMode) -> Self {
+        Self {
+            game_time,
+            clocks,
+            default_game_mode,
+            game_rules: None,
+            weather: None,
+            difficulty: None,
+            spawn: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -245,6 +327,20 @@ mod tests {
     }
 
     #[test]
+    fn advance_time_reads_the_stored_rule() {
+        let mut info = WorldInfo::transient("w", 0, SpawnPoint::default(), Difficulty::Easy, false);
+        assert!(info.advance_time());
+        info.game_rules
+            .push(("advance_time".to_owned(), GameRuleSetting::Bool(false)));
+        assert!(!info.advance_time());
+        assert_eq!(
+            info.game_rule("advance_time"),
+            Some(GameRuleSetting::Bool(false))
+        );
+        assert_eq!(info.game_rule("pvp"), None);
+    }
+
+    #[test]
     #[allow(clippy::float_cmp)] // exact defaults
     fn transient_world_is_classic_flat_with_default_clocks() {
         let spawn = SpawnPoint {
@@ -262,7 +358,9 @@ mod tests {
         );
         assert_eq!(info.spawn, spawn);
         assert_eq!(info.game_time, 0);
-        assert!(info.advance_time);
+        assert!(info.advance_time());
+        assert!(info.game_rules.is_empty());
+        assert_eq!(info.weather, WeatherSnapshot::default());
         assert_eq!(info.difficulty, Difficulty::Hard);
         assert!(!info.difficulty_locked);
         assert!(info.hardcore);

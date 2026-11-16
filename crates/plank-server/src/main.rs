@@ -2,12 +2,13 @@
 
 use std::io::BufRead;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use clap::Parser;
+use plank_app::ConsoleInput;
 use plank_server::{LaunchConfig, launch_cancellable, logging};
 use tracing::{error, info};
 
@@ -47,8 +48,9 @@ fn main() -> Result<()> {
     // starting is still queued once the server runs, so it then stops right away.
     let cancel = Arc::new(AtomicBool::new(false));
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<&'static str>();
-    console_handler(stop_tx.clone(), Arc::clone(&cancel))?;
-    ctrlc_handler(stop_tx, Arc::clone(&cancel))?;
+    let console = Arc::new(Mutex::new(ConsoleRelay::default()));
+    console_handler(stop_tx.clone(), Arc::clone(&cancel), Arc::clone(&console))?;
+    ctrlc_handler(stop_tx.clone(), Arc::clone(&cancel))?;
 
     let server = match launch_cancellable(config, cancel) {
         Ok(Some(server)) => server,
@@ -62,6 +64,15 @@ fn main() -> Result<()> {
         }
     };
 
+    // Console lines now reach the game loop (lines typed while starting run first), and a
+    // `/stop` from a player or RCON stops the server like a console `stop` (M6 D10).
+    if let Ok(mut relay) = console.lock() {
+        relay.connect(server.server().console_input());
+    }
+    server.server().on_stop_request(move || {
+        let _ = stop_tx.send("stop command");
+    });
+
     let reason = stop_rx.recv().unwrap_or("console");
     info!("Stopping the server ({reason})");
     server.shutdown();
@@ -69,9 +80,42 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Reads console commands (only `stop` for now). `stop` sets the cancel flag, which ends a
-/// running pregeneration, and sends the stop request.
-fn console_handler(stop: Sender<&'static str>, cancel: Arc<AtomicBool>) -> Result<()> {
+/// Where console lines go: queued until the game loop runs, then straight into it.
+#[derive(Default)]
+struct ConsoleRelay {
+    input: Option<ConsoleInput>,
+    queued: Vec<String>,
+}
+
+impl ConsoleRelay {
+    /// Hands a line to the game loop, or queues it while the server is starting.
+    fn submit(&mut self, line: String) {
+        match &self.input {
+            Some(input) => {
+                let _ = input.submit(line);
+            }
+            None => self.queued.push(line),
+        }
+    }
+
+    /// Connects the game loop and runs the lines typed while starting.
+    fn connect(&mut self, input: ConsoleInput) {
+        for line in self.queued.drain(..) {
+            let _ = input.submit(line);
+        }
+        self.input = Some(input);
+    }
+}
+
+/// Reads console lines and runs them as console commands in the game loop (M6 D10). `stop`
+/// keeps its fast path: it sets the cancel flag, which ends a running pregeneration, and sends
+/// the stop request at once; once the server runs it also goes to the game loop first, so its
+/// feedback is logged and broadcast to ops before the shutdown sequence.
+fn console_handler(
+    stop: Sender<&'static str>,
+    cancel: Arc<AtomicBool>,
+    console: Arc<Mutex<ConsoleRelay>>,
+) -> Result<()> {
     std::thread::Builder::new()
         .name("Server console handler".into())
         .spawn(move || {
@@ -79,15 +123,23 @@ fn console_handler(stop: Sender<&'static str>, cancel: Arc<AtomicBool>) -> Resul
                 let Ok(line) = line else { break };
                 // Some shells (Windows PowerShell redirecting stdin) send a UTF-8 byte order
                 // mark before the first line.
-                match line.trim_start_matches('\u{feff}').trim() {
-                    "stop" => {
-                        cancel.store(true, Ordering::SeqCst);
-                        let _ = stop.send("console");
-                        break;
+                let line = line.trim_start_matches('\u{feff}');
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.strip_prefix('/').unwrap_or(trimmed) == "stop" {
+                    if let Ok(relay) = console.lock()
+                        && let Some(input) = &relay.input
+                    {
+                        let _ = input.submit(line);
                     }
-                    "" => {}
-                    "help" => info!("Available commands: stop"),
-                    other => info!("Unknown command \"{other}\". Type \"help\" for help."),
+                    cancel.store(true, Ordering::SeqCst);
+                    let _ = stop.send("console");
+                    break;
+                }
+                if let Ok(mut relay) = console.lock() {
+                    relay.submit(line.to_owned());
                 }
             }
         })?;

@@ -479,6 +479,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jiff"
+version = "0.2.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f00b5dbd620d61dfdcb6007c9c1f6054ebd75319f163d886a9055cec1155073d"
+dependencies = [
+ "jiff-static",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+ "windows-sys",
+]
+
+[[package]]
+name = "jiff-static"
+version = "0.2.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e000de030ff8022ea1da3f466fbb0f3a809f5e51ed31f6dd931c35181ad8e6d7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -653,6 +678,9 @@ version = "0.0.1"
 dependencies = [
  "bytes",
  "flume",
+ "indexmap",
+ "jiff",
+ "plank-brigadier",
  "plank-data",
  "plank-nbt",
  "plank-ports",
@@ -728,6 +756,7 @@ name = "plank-ports"
 version = "0.0.1"
 dependencies = [
  "bytes",
+ "flume",
  "plank-data",
  "plank-nbt",
  "plank-protocol",
@@ -766,6 +795,7 @@ dependencies = [
  "plank-net",
  "plank-ports",
  "plank-types",
+ "plank-userfiles",
  "plank-worldgen",
  "tempfile",
  "time",
@@ -814,6 +844,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "plank-userfiles"
+version = "0.0.1"
+dependencies = [
+ "jiff",
+ "plank-ports",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "plank-world"
 version = "0.0.1"
 dependencies = [
@@ -856,6 +898,21 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "portable-atomic"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
 ]
 
 [[package]]

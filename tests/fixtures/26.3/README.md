@@ -1,7 +1,8 @@
 # Golden fixtures for Minecraft 26.3
 
 Real data written by **Paper 26.3-251-da964e3** (protocol 777, DataVersion 5023), cut down to
-what the M3 (Anvil worlds) and M4 (multiplayer packets) tests need. The whole folder stays under 450 KiB
+what the M3 (Anvil worlds) and M4 (multiplayer packets) tests need; the M6 command packets (`m6/`)
+come from **Paper 26.3-252** (same protocol). The whole folder stays under 450 KiB
 (`cargo xtask fixtures verify` enforces it).
 
 Rules:
@@ -20,7 +21,9 @@ Making fixtures is a one-off; checking them runs in CI.
 
 1. **Stage** raw inputs in `target/fixture-staging/` (needs Docker):
    `cargo nextest run -p plank-testkit --features docker --test fixture_pull --run-ignored only`
-   (set `PLANK_REFERENCE_DIR` when the gitignored `reference/` folder is not in the workspace).
+   (set `PLANK_REFERENCE_DIR` when the gitignored `reference/` folder is not in the workspace);
+   the M6 command packets are staged by
+   `cargo nextest run -p plank-testkit --features docker --test paper_commands --run-ignored only -j 1 stage_m6`.
 2. **Select** chunks by hand in `SELECTION.json`: exact coordinates and a reason per entry.
 3. **Cut** with `cargo xtask fixtures extract` (records, copies, derived files) and
    `cargo xtask fixtures repack` (small regions); both rewrite `MANIFEST.json`.
@@ -41,6 +44,7 @@ fixtures never depend on the code they test.
 | `lz4-research/` | `reference/m3-research/anvil-region/lz4test/out.lz4b`, made by the research Lz4Gen; the regenerated `lz4/lz4java_200000.lz4b` is byte-identical |
 | `probe/` | `reference/m3-research/be-update-tags/out`: a throwaway superflat Paper server where 15 block entities were placed in chunk (0,0) with RCON, a client joined and captured the chunk packets, the same 15 were placed at x+16 while connected, then two sherd pots; `save-all flush` |
 | `m4/` | `reference/m4-research/paper-capture.txt`: a throwaway flat Paper 26.3 (view distance 4) where Alpha was online, Bravo joined, walked 4 × 0.3 blocks with `client_tick_end`, chatted "hello" and quit; every clientbound play packet listed as `<index> <name> <body length> <hex of the first 400 body bytes>`, section `A` (what Alpha received from index 262 on) and section `B` (Bravo's whole play phase) |
+| `m6/` | `plank-testkit` `tests/paper_commands.rs` `stage_m6_command_fixtures`: a throwaway flat Paper 26.3-252 (offline, view distance 2, no mobs) with `ops.json` listing Bravo at level 2; non-op Alpha joined, Bravo joined, RCON `op Alpha`, then Alpha requested suggestions and ran commands while Bravo stayed online. Every staged body is a file of its own plus `capture.txt` (hex and decoded summary of each) and `analysis.txt` (tree structure) |
 
 A throwaway's clean stop is detected by Paper's `All RegionFile I/O tasks to complete` line:
 26.3 no longer logs vanilla's `ThreadedAnvilChunkStorage: All dimensions are saved`.
@@ -145,6 +149,37 @@ and re-encode to the same bytes (`crates/plank-protocol/tests/packet_golden.rs`)
 Paper writes NBT compounds in the iteration order of a fastutil `Object2ObjectOpenHashMap`
 (capacity 8, load factor 0.8), not in codec order; the text component encoder reproduces it, so
 the system chat bodies are compared byte for byte.
+
+### Command packets (`m6/`)
+
+Each file is one clientbound play packet body exactly as Paper 26.3-252 sent it, without the
+packet id or length prefix, copied from the staging folder `m6/`. Every one must decode into its
+Plank packet struct and re-encode to the same bytes (`crates/plank-protocol/tests/packet_golden.rs`).
+The trees are Paper's: they hold the `minecraft:` copies, Bukkit/Spigot/Paper commands and Bukkit's
+`help`; tests compare the vanilla subtree (M6 design D4).
+
+| Fixture | Why |
+|---|---|
+| `m6/commands.op0.bin` | level-0 tree on join (47 nodes, 30 roots; Paper does not grant `list` to non-ops) |
+| `m6/commands.op2.bin` | level-2 tree on join from an `ops.json` entry (2535 nodes, 213 roots, 163 restricted) |
+| `m6/commands.op4.bin` | level-4 tree resent after `op` while online (2540 nodes, same roots as level 2) |
+| `m6/entity_event.op4.bin` | permission event 28 sent right before the resent tree |
+| `m6/command_suggestions.gamemode.bin` | `/gamemode `: start 10, length 0, four modes, no tooltips |
+| `m6/command_suggestions.tp.bin` | `/tp `: selectors (with tooltips), player names, `~` forms |
+| `m6/command_suggestions.time_set.bin` | `/time set `: the four time markers as namespaced ids |
+| `m6/command_suggestions.weather.bin` | `/weather `: clear, rain, thunder |
+| `m6/system_chat.unknown_command.bin` | merged parse error for `/foo` (`command.unknown.command`, underlined input) |
+| `m6/system_chat.incomplete_command.bin` | merged parse error for `/gamemode` (plain context, nothing underlined) |
+| `m6/system_chat.bad_argument.bin` | merged parse error for `/gamemode bogus` (`argument.gamemode.invalid`, `...` prefix) |
+| `m6/system_chat.trailing_data.bin` | merged parse error for `/tp ~ ~ ~ extra` (`command.unknown.argument`) |
+| `m6/system_chat.long_input.bin` | merged parse error with a 10-character context window and `...` |
+| `m6/system_chat.level0_kick.bin` | non-op running `/kick Alpha`: unknown command, whole input underlined |
+| `m6/system_chat.setworldspawn.bin` | `commands.setworldspawn.success` with six arguments (ints x, y, z; floats yaw, pitch; dimension) |
+| `m6/system_chat.spawnpoint.bin` | `commands.spawnpoint.success.single` with seven arguments (display name last) |
+| `m6/system_chat.gamemode_self.bin` | `commands.gamemode.success.self` |
+| `m6/admin_broadcast.setworldspawn.bin` | the grey italic `chat.type.admin` another op receives |
+| `m6/admin_broadcast.spawnpoint.bin` | the same for `/spawnpoint` |
+| `m6/admin_broadcast.gamemode_self.bin` | the same for `/gamemode creative` |
 
 ### Worlds (`worlds/`)
 

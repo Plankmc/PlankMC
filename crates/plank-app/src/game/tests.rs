@@ -18,6 +18,8 @@ use crate::{GameInbox, Server, StorageTuning};
 
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
+/// Tick rate, game rules, weather, difficulty, clocks and spawn (M6 W1-D).
+mod world_state;
 
 /// Flat-ish test terrain: empty chunks (the generator itself is not under test).
 struct TestGenerator;
@@ -110,6 +112,7 @@ pub(super) fn state_with(
     let settings = Arc::new(ServerSettings {
         view_distance,
         storage: tuning,
+        white_list: false,
         ..ServerSettings::default()
     });
     let setup = WorldSetup {
@@ -805,3 +808,6 @@ fn shutdown_saves_players_then_chunks_then_the_level_then_stops_storage() {
 }
 
 mod chat;
+
+/// Commands through the game loop (M6 W1-A).
+mod commands;

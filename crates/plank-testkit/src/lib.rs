@@ -16,6 +16,8 @@
 //!   helpers (tests never open fixtures in place).
 //! * [`compare`]: chunk, login and position comparison of captures.
 //! * [`movement_cases`]: movement validation cases run against Plank and Paper alike.
+//! * [`rcon`]: a synchronous Source RCON client and [`rcon::RconTarget`] (address and password)
+//!   for running commands on Paper throwaways and on Plank (M6).
 
 #![forbid(unsafe_code)]
 // Test tooling reports progress and diffs on stdout.
@@ -27,6 +29,7 @@ pub mod fixtures;
 pub mod harness;
 pub mod movement_cases;
 pub mod paper;
+pub mod rcon;
 pub mod session;
 pub mod trace;
 pub mod world_scan;

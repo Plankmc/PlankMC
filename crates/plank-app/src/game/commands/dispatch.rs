@@ -1,0 +1,604 @@
+//! Running commands: the one entry point ([`ServerState::dispatch_command`]), the execution
+//! context handed to game commands ([`Exec`]), Paper's merged parse errors and pending
+//! commands (M6 D18).
+//!
+//! # How a command reaches the game
+//!
+//! Brigadier commands only see the parsed context. Game commands are installed in the
+//! [`CommandRegistry`] next to a marker Brigadier command; the dispatcher parses with
+//! Brigadier, flattens the result into a [`ContextChain`] (vanilla's `Commands.finishParsing`),
+//! runs the redirect stages with Brigadier and then calls the executor of the marker with the
+//! context and an [`Exec`], which holds `&mut ServerState` for the duration of the command.
+//! No interior mutability is involved: the registry is shared as `Arc` and cloned out of the
+//! state before the command runs.
+//!
+//! Feedback pushed through [`Exec`] is delivered at once by
+//! [`ServerState::deliver_feedback`], so messages keep their order relative to the packets a
+//! command sends.
+
+use std::any::Any;
+use std::sync::Arc;
+
+use plank_brigadier::{CommandSyntaxError, ContextChain, ParseResults, Stage, built_in, java};
+use plank_ports::ConnectionId;
+use plank_types::TextComponent;
+use plank_types::text::{ClickEvent, NamedColor, TextColor};
+use rustc_hash::FxHashMap;
+use tracing::{debug, info};
+
+use super::{
+    CommandRegistry, CommandResult, CommandSource, Context, Feedback, PendingToken, RconId,
+    error_component,
+};
+use crate::game::{ServerState, chat};
+
+/// What a game command returns: its result, or the error that ends it (sent in red).
+pub type CommandOutcome = Result<CommandResult, CommandSyntaxError>;
+
+/// A command with game access (see the module docs).
+pub(crate) type GameCommand = Arc<dyn Fn(&Context, &mut Exec<'_>) -> CommandOutcome + Send + Sync>;
+
+/// The value an asynchronous completion hands to a pending command (D18); the continuation
+/// downcasts it to what it expects (for example a flush result or a looked-up profile).
+pub type Completion = Box<dyn Any + Send>;
+
+/// The rest of a pending command, run when its completion arrives.
+pub(crate) type Continuation = Box<dyn FnOnce(&mut Exec<'_>, Completion) -> CommandOutcome + Send>;
+
+/// How many UTF-16 units of input precede `<--[HERE]` in a parse error.
+const CONTEXT_AMOUNT: usize = 10;
+
+/// What a running command can do: read its source, reach the game state, report feedback and
+/// suspend itself until an asynchronous completion arrives.
+pub struct Exec<'a> {
+    state: &'a mut ServerState,
+    registry: Arc<CommandRegistry>,
+    source: CommandSource,
+    /// The RCON response collected so far (only used for RCON sources).
+    rcon: String,
+    pending: Option<(PendingToken, Continuation)>,
+}
+
+impl<'a> Exec<'a> {
+    fn new(
+        state: &'a mut ServerState,
+        registry: Arc<CommandRegistry>,
+        source: CommandSource,
+    ) -> Self {
+        Self {
+            state,
+            registry,
+            source,
+            rcon: String::new(),
+            pending: None,
+        }
+    }
+
+    /// The source the command runs as (after redirects, the stage's source).
+    pub fn source(&self) -> &CommandSource {
+        &self.source
+    }
+
+    /// The game state.
+    pub(crate) fn state(&mut self) -> &mut ServerState {
+        self.state
+    }
+
+    /// The command registry (for usage texts and nested parsing, like `help`).
+    pub fn registry(&self) -> &CommandRegistry {
+        &self.registry
+    }
+
+    /// Reports one feedback item; it is delivered at once (vanilla's rules, see
+    /// [`feedback`](super::feedback)).
+    pub fn feedback(&mut self, feedback: Feedback) {
+        let source = self.source.clone();
+        self.state
+            .deliver_feedback(&source, feedback, &mut self.rcon);
+    }
+
+    /// `sendSuccess(message, broadcast)`.
+    pub fn success(&mut self, message: TextComponent, broadcast: bool) {
+        self.feedback(Feedback::Success { message, broadcast });
+    }
+
+    /// `sendFailure(message)` without ending the command (return an error to end it).
+    pub fn failure(&mut self, message: TextComponent) {
+        self.feedback(Feedback::Failure(message));
+    }
+
+    /// A system message to one player regardless of the source.
+    pub fn system(&mut self, to: ConnectionId, message: TextComponent) {
+        self.feedback(Feedback::System { to, message });
+    }
+
+    /// Suspends the command until [`ServerState::complete_command`] is called with the
+    /// returned token (D18); `continuation` then finishes it with the same source (and RCON
+    /// response). Return the result from the executor.
+    pub fn pending(
+        &mut self,
+        continuation: impl FnOnce(&mut Exec<'_>, Completion) -> CommandOutcome + Send + 'static,
+    ) -> CommandResult {
+        let token = self.state.pending_commands.next_token();
+        self.pending = Some((token, Box::new(continuation)));
+        CommandResult::Pending(token)
+    }
+
+    /// Asks the composition root to stop the server, like `MinecraftServer.halt(false)`.
+    pub fn request_stop(&mut self) {
+        self.state.request_stop();
+    }
+}
+
+/// An RCON request waiting for its response.
+struct RconReply {
+    id: RconId,
+    reply: flume::Sender<String>,
+}
+
+/// A command waiting for an asynchronous completion.
+struct PendingCommand {
+    source: CommandSource,
+    registry: Arc<CommandRegistry>,
+    rcon_text: String,
+    reply: Option<RconReply>,
+    continuation: Continuation,
+}
+
+/// The commands waiting for completions, by token.
+#[derive(Default)]
+pub struct PendingCommands {
+    next: u64,
+    entries: FxHashMap<PendingToken, PendingCommand>,
+}
+
+impl std::fmt::Debug for PendingCommands {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingCommands")
+            .field("next", &self.next)
+            .field("waiting", &self.entries.len())
+            .finish()
+    }
+}
+
+impl PendingCommands {
+    fn next_token(&mut self) -> PendingToken {
+        self.next += 1;
+        PendingToken(self.next)
+    }
+
+    /// How many commands are waiting.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no command is waiting.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Vanilla's `Commands.getParseException`: none when the input was consumed, the only branch
+/// error if exactly one branch failed, else "unknown command" (nothing matched) or "incorrect
+/// argument" (a prefix matched), at the reader's cursor.
+pub fn parse_error(parse: &ParseResults<CommandSource>) -> Option<CommandSyntaxError> {
+    if !parse.reader().can_read() {
+        return None;
+    }
+    if let [(_, error)] = parse.exceptions() {
+        return Some(error.clone());
+    }
+    let error = if parse.context().range().is_empty() {
+        built_in::dispatcher_unknown_command()
+    } else {
+        built_in::dispatcher_unknown_argument()
+    };
+    Some(error.with_context(parse.reader()))
+}
+
+/// `Commands.finishParsing` without the output: the executable chain, or the error.
+pub fn finish_parsing(
+    parse: &ParseResults<CommandSource>,
+) -> Result<ContextChain<CommandSource>, CommandSyntaxError> {
+    if let Some(error) = parse_error(parse) {
+        return Err(error);
+    }
+    ContextChain::try_flatten(&parse.context().build(parse.reader().string()))
+        .ok_or_else(|| built_in::dispatcher_unknown_command().with_context(parse.reader()))
+}
+
+/// Paper's merged parse error (M6 D3): one component, red, holding the error text, a newline
+/// and vanilla's grey context line (`...`, up to ten units before the cursor, the rest of the
+/// input red and underlined, then `command.context.here` red and italic), which suggests
+/// `/<command>` when clicked. Sent without further styling.
+pub fn parse_error_component(error: &CommandSyntaxError, command: &str) -> TextComponent {
+    let mut message = TextComponent::text("")
+        .color(TextColor::Named(NamedColor::Red))
+        .append(error_component(error));
+    if let (Some(input), Some(cursor)) = (error.input(), error.cursor()) {
+        let units = java::to_utf16(input);
+        let cursor = cursor.min(units.len());
+        let filtered: String = command
+            .chars()
+            .filter(|&c| chat::is_allowed_chat_character(c))
+            .collect();
+        let mut context = TextComponent::text("")
+            .color(TextColor::Named(NamedColor::Gray))
+            .click(ClickEvent::SuggestCommand(format!("/{filtered}")));
+        if cursor > CONTEXT_AMOUNT {
+            context = context.append(TextComponent::text("..."));
+        }
+        context = context.append(TextComponent::text(java::utf16_substring(
+            &units,
+            cursor.saturating_sub(CONTEXT_AMOUNT),
+            cursor,
+        )));
+        if cursor < units.len() {
+            let mut remaining =
+                TextComponent::text(java::utf16_substring(&units, cursor, units.len()))
+                    .color(TextColor::Named(NamedColor::Red));
+            remaining.style.underlined = Some(true);
+            context = context.append(remaining);
+        }
+        let mut here = TextComponent::translatable("command.context.here", vec![])
+            .color(TextColor::Named(NamedColor::Red));
+        here.style.italic = Some(true);
+        context = context.append(here);
+        message = message.append(TextComponent::text("\n")).append(context);
+    }
+    message
+}
+
+/// `ContextChain.executeAll` with game executors: redirect stages run their Brigadier
+/// modifiers; the executable runs its game executor (or the plain Brigadier command). Once a
+/// forking stage was passed, failures are swallowed and the result counts successes.
+fn run_chain(
+    chain: &ContextChain<CommandSource>,
+    exec: &mut Exec<'_>,
+) -> Result<i32, CommandSyntaxError> {
+    let ignore = |_: &Context, _: bool, _: i32| {};
+    let mut forked = false;
+    let mut sources = vec![exec.source.clone()];
+    let mut stage = chain.clone();
+    while stage.stage() == Stage::Modify {
+        let modifier = stage.top_context();
+        forked |= modifier.is_forked();
+        let mut next = Vec::new();
+        for source in sources {
+            next.extend(ContextChain::run_modifier(
+                modifier, source, &ignore, forked,
+            )?);
+        }
+        if next.is_empty() {
+            return Ok(0);
+        }
+        sources = next;
+        let Some(following) = stage.next_stage() else {
+            break;
+        };
+        stage = following;
+    }
+    let mut result = 0i32;
+    for source in sources {
+        let context = stage.executable().copy_for(source.clone());
+        exec.source = source;
+        let registry = Arc::clone(&exec.registry);
+        let outcome = match registry.executor(stage.command()) {
+            Some(executor) => executor(&context, exec),
+            None => (stage.command())(&context).map(CommandResult::Value),
+        };
+        let value = match outcome {
+            Ok(CommandResult::Value(value)) => {
+                if forked {
+                    1
+                } else {
+                    value
+                }
+            }
+            Ok(CommandResult::Pending(_)) => i32::from(forked),
+            Err(error) => {
+                if forked {
+                    0
+                } else {
+                    return Err(error);
+                }
+            }
+        };
+        result = result.wrapping_add(value);
+    }
+    Ok(result)
+}
+
+impl ServerState {
+    /// The one entry point for commands (M6 D9): parses `input` (without a leading `/`) as
+    /// `source`, reports a parse error as Paper does, runs the command and delivers its
+    /// feedback. For RCON sources, `reply` receives the collected response once the command
+    /// has finished (possibly later, for pending commands).
+    pub(crate) fn dispatch_command(
+        &mut self,
+        source: CommandSource,
+        input: &str,
+        reply: Option<flume::Sender<String>>,
+    ) {
+        let registry = Arc::clone(&self.commands);
+        let parse = registry.dispatcher().parse(input, source.clone());
+        let mut exec = Exec::new(self, Arc::clone(&registry), source);
+        match finish_parsing(&parse) {
+            Err(error) => {
+                let message = parse_error_component(&error, input);
+                let source = exec.source.clone();
+                if let Some(delivery) = super::feedback::plan_raw_failure(&source, message) {
+                    exec.state.deliver(delivery, &mut exec.rcon);
+                }
+            }
+            Ok(chain) => {
+                if let Err(error) = run_chain(&chain, &mut exec) {
+                    exec.failure(error_component(&error));
+                }
+            }
+        }
+        exec.finish(reply);
+    }
+
+    /// Finishes a pending command (D18) with the value its completion produced. Unknown
+    /// tokens (already finished, or from before a restart of the registry) are ignored.
+    #[allow(
+        dead_code,
+        reason = "called by the first completion users (save-all flush, W2)"
+    )]
+    pub(crate) fn complete_command(&mut self, token: PendingToken, completion: Completion) {
+        let Some(pending) = self.pending_commands.entries.remove(&token) else {
+            debug!("no command waits for {token:?}");
+            return;
+        };
+        let PendingCommand {
+            source,
+            registry,
+            rcon_text,
+            reply,
+            continuation,
+        } = pending;
+        let mut exec = Exec::new(self, registry, source);
+        exec.rcon = rcon_text;
+        if let Err(error) = continuation(&mut exec, completion) {
+            exec.failure(error_component(&error));
+        }
+        exec.finish_with(reply);
+    }
+
+    /// A command typed by a player (`chat_command`, and `chat_command_signed` after its
+    /// checks): illegal characters disconnect, Paper's `issued server command` log line, the
+    /// command itself, then the command spam throttle (M6 D8, D9).
+    pub(crate) fn player_command(&mut self, connection: ConnectionId, command: &str) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if player.is_disconnected() {
+            return;
+        }
+        if !command.chars().all(chat::is_allowed_chat_character) {
+            player.kick(TextComponent::translatable(
+                "multiplayer.disconnect.illegal_characters",
+                vec![],
+            ));
+            return;
+        }
+        info!("{} issued server command: /{command}", player.name());
+        let uuid = player.uuid();
+        if let Some(source) = self.player_source(connection) {
+            self.dispatch_command(source, command, None);
+        }
+        let under = self
+            .command_players
+            .entry(connection)
+            .or_default()
+            .commands
+            .increment_and_under_threshold();
+        if !under
+            && !self.is_op(uuid)
+            && let Some(player) = self.players.get_mut(&connection)
+        {
+            player.kick(TextComponent::translatable("disconnect.spam", vec![]));
+        }
+    }
+
+    /// `chat_command_signed`: the last-seen update must be valid (signed chat is M5's; Plank
+    /// never sends signed messages, so the empty acknowledgement is the only valid one), then
+    /// it runs like an unsigned command. Argument signatures are ignored until M5.
+    pub(crate) fn player_signed_command(
+        &mut self,
+        connection: ConnectionId,
+        packet: &plank_protocol::packets::play::command::ChatCommandSigned,
+    ) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if !chat::last_seen_is_valid(packet.last_seen) {
+            tracing::error!(
+                "Failed to validate message acknowledgements from {}",
+                player.name()
+            );
+            player.kick(TextComponent::translatable(
+                "multiplayer.disconnect.chat_validation_failed",
+                vec![],
+            ));
+            return;
+        }
+        self.player_command(connection, &packet.command.0);
+    }
+
+    /// A console line (vanilla `performPrefixedCommand`: one leading `/` is optional).
+    pub(crate) fn console_command(&mut self, line: &str) {
+        let source = self.console_source();
+        self.dispatch_command(source, trim_prefix(line), None);
+    }
+
+    /// An RCON command; the response goes to `reply` once the command finishes.
+    pub(crate) fn rcon_command(&mut self, id: RconId, command: &str, reply: flume::Sender<String>) {
+        let source = self.rcon_source(id);
+        self.dispatch_command(source, trim_prefix(command), Some(reply));
+    }
+
+    /// Asks the composition root to stop the server.
+    pub(crate) fn request_stop(&mut self) {
+        if !self.shared.request_stop() {
+            debug!("stop requested, but no stop handler is installed");
+        }
+    }
+}
+
+impl Exec<'_> {
+    /// Ends a top-level dispatch: a suspended command is parked with its RCON request; a
+    /// finished one sends its RCON response.
+    fn finish(self, reply: Option<flume::Sender<String>>) {
+        let id = match &self.source.sender {
+            super::Sender::Rcon(id) => *id,
+            _ => 0,
+        };
+        self.finish_with(reply.map(|reply| RconReply { id, reply }));
+    }
+
+    fn finish_with(self, reply: Option<RconReply>) {
+        let Self {
+            state,
+            registry,
+            source,
+            rcon,
+            pending,
+        } = self;
+        match pending {
+            Some((token, continuation)) => {
+                state.pending_commands.entries.insert(
+                    token,
+                    PendingCommand {
+                        source,
+                        registry,
+                        rcon_text: rcon,
+                        reply,
+                        continuation,
+                    },
+                );
+            }
+            None => {
+                if let Some(RconReply { id, reply }) = reply {
+                    debug!("RCON request {id} answered");
+                    let _ = reply.send(rcon);
+                }
+            }
+        }
+    }
+}
+
+/// Strips one leading `/` (`Commands.trimOptionalPrefix`).
+fn trim_prefix(command: &str) -> &str {
+    command.strip_prefix('/').unwrap_or(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_brigadier::{argument, arguments::integer, literal};
+    use plank_ports::LevelId;
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::game::commands::render_english;
+
+    fn console() -> CommandSource {
+        CommandSource::console(LevelId::OVERWORLD, Vec3::new(0.0, 0.0, 0.0))
+    }
+
+    fn registry() -> CommandRegistry {
+        let mut registry = CommandRegistry::new();
+        registry.register(
+            literal("gamemode")
+                .then(literal("creative").then(argument("n", integer()).executes(|_| Ok(1)))),
+        );
+        registry.register(literal("nothing"));
+        registry
+    }
+
+    fn error_for(registry: &CommandRegistry, input: &str) -> CommandSyntaxError {
+        let parse = registry.dispatcher().parse(input, console());
+        finish_parsing(&parse).expect_err("an error")
+    }
+
+    #[test]
+    fn unknown_command_merged_like_paper() {
+        let registry = registry();
+        let error = error_for(&registry, "foo bar");
+        assert_eq!(
+            error.error_type().translation_key(),
+            "command.unknown.command"
+        );
+        let message = parse_error_component(&error, "foo bar");
+        assert_eq!(
+            render_english(&message),
+            "Unknown or incomplete command. See below for error\nfoo bar<--[HERE]"
+        );
+        assert_eq!(message.style.color, Some(TextColor::Named(NamedColor::Red)));
+        let context = &message.extra[2];
+        assert_eq!(
+            context.style.color,
+            Some(TextColor::Named(NamedColor::Gray))
+        );
+        assert_eq!(
+            context.style.click_event,
+            Some(ClickEvent::SuggestCommand("/foo bar".into()))
+        );
+        // Empty text before the cursor, then the rest red and underlined, then the marker.
+        assert_eq!(context.extra[0], TextComponent::text(""));
+        assert_eq!(context.extra[1].style.underlined, Some(true));
+        assert_eq!(context.extra[2].style.italic, Some(true));
+    }
+
+    #[test]
+    fn incorrect_argument_and_ellipsis() {
+        let registry = registry();
+        let error = error_for(&registry, "gamemode creative x");
+        // One branch (`n`) failed: its own error.
+        assert_eq!(error.error_type().translation_key(), "parsing.int.expected");
+        let text = render_english(&parse_error_component(&error, "gamemode creative x"));
+        assert_eq!(text, "Expected integer\n... creative x<--[HERE]");
+
+        let error = error_for(&registry, "gamemode survival");
+        assert_eq!(
+            error.error_type().translation_key(),
+            "command.unknown.argument"
+        );
+        let text = render_english(&parse_error_component(&error, "gamemode survival"));
+        assert_eq!(
+            text,
+            "Incorrect argument for command\ngamemode survival<--[HERE]"
+        );
+
+        // Fully parsed but not executable.
+        let error = error_for(&registry, "nothing");
+        assert_eq!(
+            error.error_type().translation_key(),
+            "command.unknown.command"
+        );
+        let text = render_english(&parse_error_component(&error, "nothing"));
+        assert_eq!(
+            text,
+            "Unknown or incomplete command. See below for error\nnothing<--[HERE]"
+        );
+    }
+
+    #[test]
+    fn disallowed_characters_are_filtered_from_the_click_command() {
+        let registry = registry();
+        let error = error_for(&registry, "foo\u{7f}");
+        let message = parse_error_component(&error, "foo\u{7f}");
+        assert_eq!(
+            message.extra[2].style.click_event,
+            Some(ClickEvent::SuggestCommand("/foo".into()))
+        );
+    }
+
+    #[test]
+    fn prefixes_are_trimmed_once() {
+        assert_eq!(trim_prefix("/list"), "list");
+        assert_eq!(trim_prefix("//list"), "/list");
+        assert_eq!(trim_prefix("list"), "list");
+    }
+}

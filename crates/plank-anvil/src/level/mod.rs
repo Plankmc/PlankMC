@@ -66,28 +66,76 @@ pub(crate) struct LevelDocuments {
     /// The overworld's `paper/level_overrides` document and where it lives.
     level_overrides: Option<Compound>,
     level_overrides_path: PathBuf,
+    /// The overworld's `game_rules` document, where it lives, and whether a save has carried
+    /// rules this session (only then is the file written).
+    game_rules: Option<Compound>,
+    game_rules_path: PathBuf,
+    game_rules_saved: bool,
+    /// The overworld's `weather` document, where it lives, and whether a save has carried the
+    /// weather this session.
+    weather: Option<Compound>,
+    weather_path: PathBuf,
+    weather_saved: bool,
 }
 
 impl LevelDocuments {
     /// Merges a level save into the documents (R54): `level.dat`'s owned keys; every clock of
-    /// the per-dimension `world_clocks` (the root copy is never written); and
-    /// `level_overrides.game_time`. `now_ms` becomes `LastPlayed`.
+    /// the per-dimension `world_clocks` (the root copy is never written);
+    /// `level_overrides.game_time`; and, when the save carries them, the game rules, the
+    /// weather, the difficulty settings and the spawn. `now_ms` becomes `LastPlayed`.
+    ///
+    /// Like Paper for the overworld, the difficulty settings go to both `level_overrides` and
+    /// `level.dat` (hardcore stays as stored); the spawn goes to `level_overrides` and, while
+    /// `level.dat`'s spawn is in the overworld (or does not decode), to `level.dat` too.
     pub(crate) fn apply_save(&mut self, save: &LevelSave, now_ms: i64) {
         level_dat::apply_save(&mut self.level_dat, save, &self.level_name, now_ms);
         if let Some(clocks) = &mut self.world_clocks {
             clocks.insert("DataVersion", DATA_VERSION);
             saved_data::write_clocks(clocks.compound_entry("data"), &save.clocks);
         }
+        let empty = Compound::new();
+        let stored_difficulty = difficulty(
+            self.level_overrides
+                .as_ref()
+                .and_then(|o| o.compound("data")),
+            self.level_dat.compound("Data").unwrap_or(&empty),
+        );
         if let Some(overrides) = &mut self.level_overrides {
             overrides.insert("DataVersion", DATA_VERSION);
-            overrides
-                .compound_entry("data")
-                .insert("game_time", save.game_time);
+            let data = overrides.compound_entry("data");
+            data.insert("game_time", save.game_time);
+            if let Some(setting) = save.difficulty {
+                let settings = DifficultySettings {
+                    difficulty: setting.difficulty,
+                    locked: setting.locked,
+                    ..stored_difficulty
+                };
+                data.insert("difficulty_settings", settings.to_compound());
+            }
+            if let Some(spawn) = save.spawn {
+                data.insert("spawn", saved_data::spawn_compound(spawn));
+            }
+        }
+        level_dat::apply_world_values(
+            self.level_dat.compound_entry("Data"),
+            save,
+            stored_difficulty,
+        );
+        if let (Some(rules), Some(document)) = (&save.game_rules, &mut self.game_rules) {
+            document.insert("DataVersion", DATA_VERSION);
+            saved_data::write_game_rules(document.compound_entry("data"), rules);
+            self.game_rules_saved = true;
+        }
+        if let (Some(weather), Some(document)) = (&save.weather, &mut self.weather) {
+            document.insert("DataVersion", DATA_VERSION);
+            saved_data::write_weather(document.compound_entry("data"), weather);
+            self.weather_saved = true;
         }
     }
 
-    /// Writes the documents in the order `level_overrides`, `world_clocks`, `level.dat`
-    /// (R54, R56). Saved data is replaced atomically; `level.dat` with vanilla's
+    /// Writes the documents in the order `level_overrides`, `world_clocks`, `game_rules`,
+    /// `weather`, `level.dat` (R54, R56); `game_rules` and `weather` only once a save carried
+    /// their values. Saved data is replaced atomically; `level.dat` with vanilla's
     /// `safeReplaceFile`, which keeps the previous file as `level.dat_old`.
     ///
     /// Every file is attempted even if an earlier one fails (one unwritable file must not stop
@@ -104,6 +152,12 @@ impl LevelDocuments {
         }
         if let Some(clocks) = &self.world_clocks {
             record(write_saved_data(&self.world_clocks_path, clocks));
+        }
+        if let Some(rules) = self.game_rules.as_ref().filter(|_| self.game_rules_saved) {
+            record(write_saved_data(&self.game_rules_path, rules));
+        }
+        if let Some(weather) = self.weather.as_ref().filter(|_| self.weather_saved) {
+            record(write_saved_data(&self.weather_path, weather));
         }
         record(write_level_dat(&self.paths, &self.level_dat));
         first_error.map_or(Ok(()), Err)
@@ -162,6 +216,7 @@ pub(crate) fn read_level(
     // overworld); they are always saved per dimension, never to the root (R54).
     let (_, clocks) = lookup(paths, WORLD_CLOCKS, fallback)?;
     let (_, game_rules) = lookup(paths, GAME_RULES, fallback)?;
+    let (_, weather) = lookup(paths, WEATHER, fallback)?;
     let overrides_path = saved_data::overworld_file(paths, LEVEL_OVERRIDES)?;
     let mut overrides = SavedDoc::read(&overrides_path, LEVEL_OVERRIDES);
     overrides.warn_if_ignored(&overrides_path);
@@ -200,7 +255,8 @@ pub(crate) fn read_level(
             .or_else(|| level_data.long("Time"))
             .unwrap_or(0),
         clocks: saved_data::read_clocks(clocks.data()),
-        advance_time: saved_data::advance_time(game_rules.data()),
+        game_rules: saved_data::read_game_rules(game_rules.data()),
+        weather: saved_data::read_weather(weather.data()),
         difficulty: settings.difficulty,
         difficulty_locked: settings.locked,
         hardcore: settings.hardcore,
@@ -214,6 +270,12 @@ pub(crate) fn read_level(
         world_clocks_path: saved_data::overworld_file(paths, WORLD_CLOCKS)?,
         level_overrides: writable(overrides),
         level_overrides_path: overrides_path,
+        game_rules: writable(game_rules),
+        game_rules_path: saved_data::overworld_file(paths, GAME_RULES)?,
+        game_rules_saved: false,
+        weather: writable(weather),
+        weather_path: saved_data::overworld_file(paths, WEATHER)?,
+        weather_saved: false,
     };
     Ok(Some((documents, info)))
 }

@@ -21,6 +21,7 @@ plank-net.workspace = true
 plank-config.workspace = true
 plank-worldgen.workspace = true
 plank-anvil.workspace = true
+plank-userfiles.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 anyhow.workspace = true
 clap.workspace = true

@@ -78,6 +78,10 @@ pub(super) struct Movement {
     allowed_player_ticks: i32,
     /// Paper's `lastTick`: wall-clock milliseconds / 50 at the last checked move.
     last_tick: i32,
+    /// `tickRateManager().runsNormally()` when the packet arrived (set by the packet
+    /// dispatch from the world's tick state): while `/tick` freezes the game, move packets
+    /// are neither counted nor speed-checked.
+    pub(in crate::game) runs_normally: bool,
 }
 
 impl Movement {
@@ -102,6 +106,7 @@ impl Movement {
             // allowance. 0 reproduces that quirk closely enough: the allowance only decides
             // whether more than five moves in one tick are counted.
             last_tick: 0,
+            runs_normally: true,
         }
     }
 
@@ -268,26 +273,29 @@ impl Player {
             .max(target.distance_squared(start) - 1.0)
             .max(target.distance_squared(self.movement.last_good) - 1.0);
 
-        // `tickRateManager().runsNormally()`: Plank cannot freeze ticks.
-        #[allow(clippy::float_cmp, reason = "Java compares the rotations exactly")]
-        let changed = self.yaw != target_yaw || self.pitch != target_pitch || moved > 0.0;
-        let delta_packets = self.movement.count_move_packet(wall_ticks(), changed);
-        let speed = if self.abilities.flying {
-            self.abilities.fly_speed * 20.0
-        } else {
-            self.abilities.walk_speed * 10.0
-        };
-        // `shouldCheckPlayerMovement`: the `player_movement_check` gamerule is hard-coded true
-        // (M4 design D3); Plank has no singleplayer owner and no dimension changes.
-        if moved_too_quickly(
-            moved - expected,
-            delta_packets,
-            f64::from(speed),
-            settings.moved_too_quickly_multiplier,
-        ) {
-            warn!("{}", too_quickly_message(&self.profile.name, dx, dy, dz));
-            self.teleport_to(self.pos, self.yaw, self.pitch);
-            return;
+        // `tickRateManager().runsNormally()`: while `/tick` freezes the game, moves are
+        // neither counted nor speed-checked.
+        if self.movement.runs_normally {
+            #[allow(clippy::float_cmp, reason = "Java compares the rotations exactly")]
+            let changed = self.yaw != target_yaw || self.pitch != target_pitch || moved > 0.0;
+            let delta_packets = self.movement.count_move_packet(wall_ticks(), changed);
+            let speed = if self.abilities.flying {
+                self.abilities.fly_speed * 20.0
+            } else {
+                self.abilities.walk_speed * 10.0
+            };
+            // `shouldCheckPlayerMovement`: the `player_movement_check` gamerule is hard-coded
+            // true (M4 design D3); Plank has no singleplayer owner and no dimension changes.
+            if moved_too_quickly(
+                moved - expected,
+                delta_packets,
+                f64::from(speed),
+                settings.moved_too_quickly_multiplier,
+            ) {
+                warn!("{}", too_quickly_message(&self.profile.name, dx, dy, dz));
+                self.teleport_to(self.pos, self.yaw, self.pitch);
+                return;
+            }
         }
 
         // The move is accepted (no collisions yet).

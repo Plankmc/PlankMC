@@ -201,6 +201,7 @@ pub fn start_plank(spec: &WorldSpec, view_distance: u8) -> Result<PlankUnderTest
             view_distance: distance,
             simulation_distance: distance,
             game_mode: GameMode::Survival,
+            white_list: false,
             ..ServerSettings::default()
         },
         config,

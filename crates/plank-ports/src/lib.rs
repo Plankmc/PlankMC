@@ -5,7 +5,7 @@
 //! The boundary of the hexagon. Adapters depend on this crate, never on `plank-app`:
 //!
 //! * **Driving ports** (adapters call the application): [`StatusProvider`], [`LoginGate`],
-//!   [`ConfigurationSource`], [`GameGateway`], [`IoCompletionSink`].
+//!   [`ConfigurationSource`], [`GameGateway`], [`RconGateway`], [`IoCompletionSink`].
 //! * **Driven ports** (the application calls adapters): [`ClientSink`], [`ChunkGenerator`],
 //!   [`WorldStorage`], [`AdminListStore`], [`ProfileResolver`].
 //!
@@ -47,7 +47,8 @@ pub use storage::{
     WorldStorage,
 };
 pub use world_data::{
-    ClockSnapshot, FlatLayerSpec, FlatSettings, LevelSave, SpawnPoint, StoredGenerator, WorldInfo,
+    ClockSnapshot, DifficultySetting, FlatLayerSpec, FlatSettings, GameRuleSetting, LevelSave,
+    SpawnPoint, StoredGenerator, WeatherSnapshot, WorldInfo,
 };
 
 use std::net::{IpAddr, SocketAddr};
@@ -163,6 +164,14 @@ pub trait GameGateway: Send + Sync {
     fn packet(&self, connection: ConnectionId, packet: play::Serverbound);
     /// The connection closed (for any reason).
     fn leave(&self, connection: ConnectionId);
+}
+
+/// Commands from a remote console (RCON), as seen from the RCON adapter.
+pub trait RconGateway: Send + Sync {
+    /// Runs `command` as the RCON command source (level 4, named `Rcon`) between ticks. The
+    /// command's output text is sent once on `reply`; if the server stops first, `reply` is
+    /// dropped unanswered. `id` identifies the request (unique per server session).
+    fn command(&self, id: u64, command: String, reply: flume::Sender<String>);
 }
 
 // =============================================================================================

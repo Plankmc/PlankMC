@@ -1,0 +1,198 @@
+//! `component` and `style` tests.
+
+use plank_brigadier::{ArgumentType, SuggestionsBuilder};
+use plank_ports::LevelId;
+use plank_types::Vec3;
+use plank_types::text::{ClickEvent, Content, NamedColor, Style, TextColor, TextComponent};
+use uuid::Uuid;
+
+use super::super::parser_id;
+use super::super::test_support::{failure, parse_with, player_source, value};
+use super::super::world::{PlayerView, TestWorld};
+use super::*;
+use crate::game::commands::CommandSource;
+
+fn component(input: &str) -> ParsedComponent {
+    value::<ParsedComponent, _>(&ComponentArgument, input)
+}
+
+fn world() -> TestWorld {
+    TestWorld::with_players(vec![
+        PlayerView::new(1, Uuid::from_u128(1), "Alice", Vec3::ZERO),
+        PlayerView::new(2, Uuid::from_u128(2), "Bob", Vec3::new(3.0, 0.0, 0.0)),
+    ])
+}
+
+fn console() -> CommandSource {
+    CommandSource::console(LevelId::OVERWORLD, Vec3::ZERO)
+}
+
+#[test]
+fn snbt_and_json_forms() {
+    assert_eq!(
+        component("\"hello world\"").raw(),
+        TextComponent::text("hello world")
+    );
+    assert_eq!(
+        component("'hello world'").raw(),
+        TextComponent::text("hello world")
+    );
+    assert_eq!(component("hello").raw(), TextComponent::text("hello"));
+    let styled = component("{text:\"hi\",color:red,bold:true}").raw();
+    assert_eq!(
+        styled,
+        TextComponent::text("hi")
+            .color(TextColor::Named(NamedColor::Red))
+            .bold_for_test()
+    );
+    let json = component(r#"{"text":"hi","color":"red","bold":true}"#).raw();
+    assert_eq!(json, styled);
+    let list = component("[\"a\",{text:\"b\"}]").raw();
+    assert_eq!(list.to_plain_string(), "ab");
+    let translated = component("{translate:\"chat.type.text\",with:[\"A\",1,{text:\"B\"}]}").raw();
+    let Content::Translatable { key, args, .. } = &translated.content else {
+        panic!("{translated:?}")
+    };
+    assert_eq!(key, "chat.type.text");
+    assert_eq!(args.len(), 3);
+    assert_eq!(args[1], TextComponent::text("1"));
+    let clickable = component(
+        "{text:\"x\",click_event:{action:\"suggest_command\",command:\"/help\"},extra:[\"y\"]}",
+    )
+    .raw();
+    assert_eq!(
+        clickable.style.click_event,
+        Some(ClickEvent::SuggestCommand("/help".into()))
+    );
+    assert_eq!(clickable.extra, [TextComponent::text("y")]);
+    let typed = component("{type:\"text\",text:\"t\"}").raw();
+    assert_eq!(typed, TextComponent::text("t"));
+    for example in ArgumentType::<CommandSource>::examples(&ComponentArgument) {
+        component(&example);
+    }
+}
+
+trait BoldForTest {
+    fn bold_for_test(self) -> Self;
+}
+
+impl BoldForTest for TextComponent {
+    fn bold_for_test(mut self) -> Self {
+        self.style.bold = Some(true);
+        self
+    }
+}
+
+#[test]
+fn invalid_components() {
+    let cases = [
+        "[]",
+        "1",
+        "{}",
+        "{text:\"a\",extra:[]}",
+        "{keybind:\"key.jump\"}",
+        "{type:\"nope\",text:\"a\"}",
+        "{selector:\"@q\"}",
+        "{selector:\"@a extra\"}",
+        "{text:\"a\",color:\"nocolor\"}",
+    ];
+    for input in cases {
+        let (key, args, cursor) = failure(&ComponentArgument, input);
+        assert_eq!(key, "argument.component.invalid", "{input}");
+        assert_eq!(args.len(), 1, "{input}");
+        assert_eq!(cursor, Some(0), "{input}");
+    }
+    let (_, args, _) = failure(&ComponentArgument, "{selector:\"@q\"}");
+    assert!(
+        args[0].starts_with("Invalid selector component: @q: "),
+        "{args:?}"
+    );
+    // SNBT errors keep their own keys and positions.
+    let (key, _, cursor) = failure(&ComponentArgument, "\"abc");
+    assert_eq!(
+        (key.as_str(), cursor),
+        ("snbt.parser.invalid_string_contents", Some(4))
+    );
+    let (key, args, cursor) = failure(&ComponentArgument, "{text:\"a\"");
+    assert_eq!(
+        (key.as_str(), cursor),
+        ("argument.literal.incorrect", Some(9))
+    );
+    assert_eq!(args, [","]);
+}
+
+#[test]
+fn the_component_ends_where_the_snbt_value_ends() {
+    let (_, cursor) = parse_with(&ComponentArgument, &console(), "\"a\" rest").unwrap();
+    assert_eq!(cursor, 3);
+}
+
+#[test]
+fn selectors_resolve_to_names() {
+    let world = world();
+    let parsed = component("[\"Hi \",{selector:\"@a\"},\"!\"]");
+    assert_eq!(parsed.raw().to_plain_string(), "Hi @a!");
+    let resolved = parsed.resolve(&console(), &world).unwrap();
+    assert_eq!(resolved.to_plain_string(), "Hi Alice, Bob!");
+    let custom = component("{selector:\"@a\",separator:\" & \",color:gold}");
+    let resolved = custom.resolve(&console(), &world).unwrap();
+    assert_eq!(resolved.to_plain_string(), "Alice & Bob");
+    assert_eq!(
+        resolved.style.color,
+        Some(TextColor::Named(NamedColor::Gold))
+    );
+    let none = component("{selector:\"@a[name=Zed]\"}");
+    assert_eq!(
+        none.resolve(&console(), &world).unwrap().to_plain_string(),
+        ""
+    );
+    // Selector contents need the selector permission when resolved.
+    let error = parsed
+        .resolve(&player_source(0, Vec3::ZERO), &world)
+        .unwrap_err();
+    assert_eq!(
+        error.error_type().translation_key(),
+        "argument.entity.selector.not_allowed"
+    );
+    // Unresolvable contents become empty text.
+    let score = component("{score:{name:\"x\",objective:\"y\"},extra:[\"z\"]}");
+    assert_eq!(
+        score.resolve(&console(), &world).unwrap().to_plain_string(),
+        "z"
+    );
+}
+
+#[test]
+fn styles() {
+    let style = value::<Style, _>(&StyleArgument, "{bold: true, color: 'red'}");
+    assert_eq!(style.bold, Some(true));
+    assert_eq!(style.color, Some(TextColor::Named(NamedColor::Red)));
+    assert_eq!(value::<Style, _>(&StyleArgument, "{}"), Style::default());
+    let (key, _, cursor) = failure(&StyleArgument, "\"x\"");
+    assert_eq!((key.as_str(), cursor), ("argument.style.invalid", Some(0)));
+    for example in ArgumentType::<CommandSource>::examples(&StyleArgument) {
+        value::<Style, _>(&StyleArgument, &example);
+    }
+}
+
+#[test]
+fn suggestions_come_from_the_grammar() {
+    let builder = SuggestionsBuilder::new("{text:\"a\"", 0);
+    let texts: Vec<String> = snbt_suggestions(&builder)
+        .list()
+        .iter()
+        .map(|s| s.text().to_owned())
+        .collect();
+    assert!(
+        texts.contains(&"}".to_owned()) && texts.contains(&",".to_owned()),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn wire_names() {
+    let wire = ArgumentType::<CommandSource>::wire(&ComponentArgument).unwrap();
+    assert_eq!(parser_id(&wire.parser), Some(18));
+    let wire = ArgumentType::<CommandSource>::wire(&StyleArgument).unwrap();
+    assert_eq!(parser_id(&wire.parser), Some(19));
+}

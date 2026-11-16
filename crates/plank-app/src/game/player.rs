@@ -11,11 +11,11 @@ use plank_nbt::Compound;
 use plank_ports::{
     ClientSink, ConnectionId, JoinRequest, Outbound, PlayerFields, PlayerSave, StoredAbilities,
 };
+use plank_protocol::packets::play::command::{EntityEvent, entity_event};
 use plank_protocol::packets::play::{
     self, ChangeDifficulty, ChunkBatchFinished, ChunkBatchStart, GameEvent, GlobalPos,
     InitializeBorder, Login, PlayerAbilities, PlayerInfoEntry, PlayerInfoUpdate,
-    SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SpawnInfo, TickingState,
-    TickingStep, game_event,
+    SetChunkCacheCenter, SetDefaultSpawnPosition, SetHeldSlot, SpawnInfo, game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_protocol::{Encode, Packet, encode_packet};
@@ -278,6 +278,10 @@ impl Player {
         self.on_ground
     }
 
+    pub fn game_mode(&self) -> GameMode {
+        self.game_mode
+    }
+
     pub fn is_spectator(&self) -> bool {
         self.game_mode == GameMode::Spectator
     }
@@ -370,7 +374,16 @@ impl Player {
     /// Plank implements so far). Level values come from the running level state, player
     /// values from the player's stored data. The join message and the tab list follow from
     /// the caller (`ServerState::place_player`), after this sequence, like Paper.
-    pub fn send_join_sequence(&mut self, settings: &ServerSettings, world: &World) {
+    ///
+    /// `op_level` and `commands` (the encoded `commands` packet for that level) are sent where
+    /// vanilla's `sendPlayerPermissionLevel` does: right after the held slot (M6 D5).
+    pub fn send_join_sequence(
+        &mut self,
+        settings: &ServerSettings,
+        world: &World,
+        op_level: u8,
+        commands: &Bytes,
+    ) {
         let level = &world.level_state;
         let overworld = id("minecraft:overworld");
         let dimension_type = synced_registry("minecraft:dimension_type")
@@ -394,9 +407,9 @@ impl Player {
             max_players: VarInt(i32::try_from(settings.max_players).unwrap_or(i32::MAX)),
             view_distance: VarInt(i32::from(settings.view_distance)),
             simulation_distance: VarInt(i32::from(settings.simulation_distance)),
-            reduced_debug_info: false,
-            show_death_screen: true,
-            do_limited_crafting: false,
+            reduced_debug_info: level.rules().get_bool("reduced_debug_info"),
+            show_death_screen: !level.rules().get_bool("immediate_respawn"),
+            do_limited_crafting: level.rules().get_bool("limited_crafting"),
             spawn: SpawnInfo {
                 dimension_type: VarInt(i32::try_from(dimension_type).unwrap_or_default()),
                 dimension: id(world.name()),
@@ -426,6 +439,7 @@ impl Player {
         self.send(&SetHeldSlot {
             slot: VarInt(i32::from(self.selected_slot)),
         });
+        self.send_permission_level(op_level, commands);
 
         self.teleport_to(self.pos, self.yaw, self.pitch);
 
@@ -448,15 +462,16 @@ impl Player {
             yaw: spawn.yaw,
             pitch: spawn.pitch,
         });
+        for event in level.weather().join_events() {
+            self.send(&event);
+        }
         self.send(&GameEvent {
             event: game_event::LEVEL_CHUNKS_LOAD_START,
             param: 0.0,
         });
-        self.send(&TickingState {
-            tick_rate: 20.0,
-            frozen: false,
-        });
-        self.send(&TickingStep { steps: VarInt(0) });
+        // `ServerTickRateManager.updateJoiningPlayer`.
+        self.send(&world.ticking.state_packet());
+        self.send(&world.ticking.step_packet());
 
         // `ChunkMap.updatePlayerStatus` → tracking view → center; chunks follow in batches.
         let view = self.view_for(settings, chunk_of(self.pos));
@@ -465,6 +480,18 @@ impl Player {
             x: VarInt(view.center.x),
             z: VarInt(view.center.z),
         });
+    }
+
+    /// `PlayerList.sendPlayerPermissionLevel`: the entity event `24 + level` on the player's
+    /// own entity, then the command tree for that level.
+    pub fn send_permission_level(&mut self, op_level: u8, commands: &Bytes) {
+        self.send(&EntityEvent {
+            entity_id: self.entity_id,
+            event: entity_event::permission_level(op_level),
+        });
+        if !commands.is_empty() {
+            self.send_bytes(commands);
+        }
     }
 
     fn view_for(&self, settings: &ServerSettings, center: ChunkPos) -> ViewArea {
@@ -517,6 +544,7 @@ impl Player {
             return;
         }
         let chunks = &world.chunks;
+        self.movement.runs_normally = world.ticking.runs_normally;
         match packet {
             // Movement (see `movement`).
             S::AcceptTeleportation(p) => self.handle_accept_teleport(&p, chunks, settings),
@@ -562,7 +590,7 @@ impl Player {
                 self.apply_view(view);
             }
             S::CustomPayload(_) => {}
-            // Decoded since M4 W0 (commands since M6 W0); handled by later waves.
+            // Decoded since M4 W0; chat and commands are handled by `ServerState` before this.
             ignored @ (S::Chat(_)
             | S::ChatCommand(_)
             | S::ChatCommandSigned(_)

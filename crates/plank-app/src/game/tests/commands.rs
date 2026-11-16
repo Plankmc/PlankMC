@@ -1,0 +1,343 @@
+//! Commands through the game loop (M6 W1-A): the join sequence, player, console and RCON
+//! commands, feedback, suggestions, spam and pending commands.
+
+use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+use plank_brigadier::literal;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::command::{
+    ChatCommand, CommandSuggestion, CommandSuggestions, Commands, EntityEvent,
+};
+use plank_protocol::packets::play::{Disconnect, Serverbound, SystemChat};
+use plank_protocol::types::BoundedString;
+use tracing_subscriber::fmt::MakeWriter;
+
+use super::*;
+use crate::game::commands::dispatch::Completion;
+use crate::game::commands::{BuilderExt, CommandRegistry, render_english};
+
+/// Every packet sent so far as `(id, body)`.
+fn packets(recorder: &Recorder) -> Vec<(i32, Vec<u8>)> {
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::Packet(bytes) => {
+                let mut body: &[u8] = bytes;
+                let id = VarInt::decode(&mut body).ok()?.0;
+                Some((id, body.to_vec()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The English text of every `system_chat` sent so far.
+fn chat_lines(recorder: &Recorder) -> Vec<String> {
+    packets(recorder)
+        .into_iter()
+        .filter(|(id, _)| *id == cb::SYSTEM_CHAT)
+        .map(|(_, body)| {
+            let chat = SystemChat::decode(&mut body.as_slice()).unwrap();
+            render_english(&chat.content)
+        })
+        .collect()
+}
+
+fn clear(recorder: &Recorder) {
+    recorder.0.lock().unwrap().clear();
+}
+
+fn command(state: &mut ServerState, connection: ConnectionId, text: &str) {
+    state.handle(
+        Inbound::Packet {
+            connection,
+            packet: Serverbound::ChatCommand(ChatCommand {
+                command: BoundedString(text.to_owned()),
+            }),
+        },
+        Instant::now(),
+    );
+}
+
+fn rcon(state: &mut ServerState, command: &str) -> flume::Receiver<String> {
+    let (reply, answer) = flume::bounded(1);
+    state.handle(
+        Inbound::Rcon {
+            id: 1,
+            command: command.to_owned(),
+            reply,
+        },
+        Instant::now(),
+    );
+    answer
+}
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for Logs {
+    type Writer = Logs;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Runs `body` capturing the console lines it logs.
+fn with_logs(body: impl FnOnce()) -> Vec<String> {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_level(false)
+        .with_target(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, body);
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    text.lines().map(|line| line.trim().to_owned()).collect()
+}
+
+#[test]
+fn the_join_sends_the_op_level_and_the_tree_after_the_held_slot() {
+    let (mut state, storage, rx) = state(2);
+    let client = join(&mut state, &storage, &rx, 1, "Alex");
+    let sent = packets(&client);
+    let ids: Vec<i32> = sent.iter().map(|(id, _)| *id).collect();
+    let held = ids.iter().position(|id| *id == cb::SET_HELD_SLOT).unwrap();
+    assert_eq!(ids[held + 1], cb::ENTITY_EVENT);
+    assert_eq!(ids[held + 2], cb::COMMANDS);
+    let event = EntityEvent::decode(&mut sent[held + 1].1.as_slice()).unwrap();
+    let entity_id = state.players[&1].entity_id();
+    assert_eq!(
+        event,
+        EntityEvent {
+            entity_id,
+            event: 24
+        }
+    );
+    let tree = Commands::decode(&mut sent[held + 2].1.as_slice()).unwrap();
+    let expected = crate::game::commands::tree::commands_packet(state.commands.dispatcher(), 0);
+    assert_eq!(tree, expected);
+}
+
+#[test]
+fn list_from_a_player_and_from_the_console() {
+    let (mut state, storage, rx) = state(2);
+    let alpha = join(&mut state, &storage, &rx, 1, "Alpha");
+    let bravo = join(&mut state, &storage, &rx, 2, "Bravo");
+    clear(&alpha);
+    clear(&bravo);
+    let logs = with_logs(|| {
+        command(&mut state, 1, "list");
+        command(&mut state, 1, "list uuids");
+        state.handle(
+            Inbound::Console {
+                line: "/list".into(),
+            },
+            Instant::now(),
+        );
+    });
+    let alpha_id = GameProfile::offline("Alpha").id;
+    let bravo_id = GameProfile::offline("Bravo").id;
+    assert_eq!(
+        chat_lines(&alpha),
+        [
+            "There are 2 of a max of 20 players online: Alpha, Bravo".to_owned(),
+            format!(
+                "There are 2 of a max of 20 players online: Alpha ({alpha_id}), Bravo ({bravo_id})"
+            ),
+        ]
+    );
+    assert!(chat_lines(&bravo).is_empty(), "list is not broadcast");
+    assert_eq!(
+        logs,
+        [
+            "Alpha issued server command: /list",
+            "Alpha issued server command: /list uuids",
+            "System chat: There are 2 of a max of 20 players online: Alpha, Bravo",
+        ]
+    );
+}
+
+#[test]
+fn rcon_collects_the_response() {
+    let (mut state, _storage, _rx) = state(2);
+    let answer = rcon(&mut state, "list");
+    assert_eq!(
+        answer.try_recv().unwrap(),
+        "There are 0 of a max of 20 players online: "
+    );
+    let answer = rcon(&mut state, "/help list");
+    assert_eq!(answer.try_recv().unwrap(), "/list [uuids]");
+    let answer = rcon(&mut state, "nope");
+    assert_eq!(
+        answer.try_recv().unwrap(),
+        "Unknown or incomplete command. See below for error\nnope<--[HERE]"
+    );
+}
+
+#[test]
+fn errors_and_permissions_for_players() {
+    let (mut state, storage, rx) = state(2);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    clear(&alex);
+    // `stop` needs level 4: for a non-op it does not exist.
+    command(&mut state, 1, "stop");
+    command(&mut state, 1, "help nosuch");
+    command(&mut state, 1, "help");
+    let lines = chat_lines(&alex);
+    assert_eq!(
+        lines[0],
+        "Unknown or incomplete command. See below for error\nstop<--[HERE]"
+    );
+    assert_eq!(lines[1], "Unknown command or insufficient permissions");
+    assert_eq!(&lines[2..], ["/help [<command>]", "/list [uuids]"]);
+    // The merged parse error is one red message.
+    let first = packets(&alex)
+        .into_iter()
+        .find(|(id, _)| *id == cb::SYSTEM_CHAT)
+        .unwrap();
+    let chat = SystemChat::decode(&mut first.1.as_slice()).unwrap();
+    assert_eq!(
+        chat.content.style.color,
+        Some(plank_types::text::TextColor::Named(
+            plank_types::text::NamedColor::Red
+        ))
+    );
+}
+
+#[test]
+fn console_stop_broadcasts_and_requests_the_stop() {
+    let (mut state, _storage, _rx) = state(2);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    state.shared.stop_handler.set(move || {
+        counter.fetch_add(1, AtomicOrdering::SeqCst);
+    });
+    let logs = with_logs(|| {
+        state.handle(
+            Inbound::Console {
+                line: "stop".into(),
+            },
+            Instant::now(),
+        );
+    });
+    assert_eq!(logs, ["System chat: Stopping the server"]);
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
+    let answer = rcon(&mut state, "stop");
+    assert_eq!(answer.try_recv().unwrap(), "Stopping the server");
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 2);
+}
+
+#[test]
+fn suggestions_are_answered_through_the_queue() {
+    let (mut state, storage, rx) = state(2);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    clear(&alex);
+    let request = |state: &mut ServerState, id: i32, text: &str| {
+        state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet: Serverbound::CommandSuggestion(CommandSuggestion {
+                    id: VarInt(id),
+                    command: BoundedString(text.to_owned()),
+                }),
+            },
+            Instant::now(),
+        );
+    };
+    let answers = |recorder: &Recorder| -> Vec<CommandSuggestions> {
+        packets(recorder)
+            .into_iter()
+            .filter(|(id, _)| *id == cb::COMMAND_SUGGESTIONS)
+            .map(|(_, body)| CommandSuggestions::decode(&mut body.as_slice()).unwrap())
+            .collect()
+    };
+    // The first is answered at once; the next two coalesce until the tick.
+    request(&mut state, 1, "/he");
+    request(&mut state, 2, "/l");
+    request(&mut state, 3, "/li");
+    assert_eq!(answers(&alex).len(), 1);
+    state.tick(Instant::now());
+    let got = answers(&alex);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].id.0, 1);
+    assert_eq!(got[0].suggestions[0].text, "help");
+    assert_eq!((got[1].id.0, got[1].start.0, got[1].length.0), (3, 1, 2));
+    assert_eq!(got[1].suggestions[0].text, "list");
+    // Nothing to suggest: no answer (Paper).
+    state.tick(Instant::now());
+    request(&mut state, 4, "/zzz");
+    assert_eq!(answers(&alex).len(), 2);
+}
+
+#[test]
+fn command_spam_kicks_non_ops() {
+    let (mut state, storage, rx) = state(2);
+    let alex = join(&mut state, &storage, &rx, 1, "Alex");
+    for _ in 0..9 {
+        command(&mut state, 1, "list");
+    }
+    assert!(!state.players[&1].is_disconnected());
+    command(&mut state, 1, "list");
+    assert!(state.players[&1].is_disconnected());
+    let kick = packets(&alex)
+        .into_iter()
+        .find(|(id, _)| *id == cb::DISCONNECT)
+        .unwrap();
+    let reason = Disconnect::decode(&mut kick.1.as_slice()).unwrap().reason;
+    assert_eq!(
+        reason,
+        TextComponent::translatable("disconnect.spam", vec![])
+    );
+}
+
+#[test]
+fn illegal_characters_disconnect() {
+    let (mut state, storage, rx) = state(2);
+    join(&mut state, &storage, &rx, 1, "Alex");
+    command(&mut state, 1, "list\u{a7}");
+    assert!(state.players[&1].is_disconnected());
+}
+
+#[test]
+fn pending_commands_finish_on_completion() {
+    let (mut state, _storage, _rx) = state(2);
+    let mut registry = CommandRegistry::new();
+    let node = literal("wait").runs(&mut registry, |_, exec| {
+        exec.success(TextComponent::text("started "), false);
+        Ok(exec.pending(|exec, completion: Completion| {
+            let value = *completion.downcast::<i32>().unwrap();
+            exec.success(TextComponent::text(format!("finished {value}")), false);
+            Ok(value.into())
+        }))
+    });
+    registry.register(node);
+    registry.finish();
+    state.commands = Arc::new(registry);
+
+    let answer = rcon(&mut state, "wait");
+    assert!(answer.try_recv().is_err(), "no answer while pending");
+    assert_eq!(state.pending_commands.len(), 1);
+    state.complete_command(crate::game::commands::PendingToken(1), Box::new(7_i32));
+    assert_eq!(answer.try_recv().unwrap(), "started finished 7");
+    assert!(state.pending_commands.is_empty());
+    // A second completion for the same token is ignored.
+    state.complete_command(crate::game::commands::PendingToken(1), Box::new(8_i32));
+}

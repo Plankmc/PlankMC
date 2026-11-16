@@ -1,0 +1,17 @@
+[
+  {
+    "uuid": "7a1c8d0e-6f2b-3b5e-9c55-2c1d1b8f3e10",
+    "name": "Griefer",
+    "created": "2026-11-15 18:20:00 +0000",
+    "source": "Rcon",
+    "expires": "forever",
+    "reason": "Griefing \u003cspawn\u003e"
+  },
+  {
+    "uuid": "0f8f2a4b-1c3d-3e5f-8a7b-9c0d1e2f3a4b",
+    "name": "Temp",
+    "created": "2026-11-15 18:21:30 +0000",
+    "source": "Server",
+    "expires": "2099-01-01 00:00:00 +0000"
+  }
+]

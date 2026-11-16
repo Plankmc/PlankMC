@@ -1,0 +1,231 @@
+//! [`CommandWorld`]: what argument evaluation needs from the server (players, levels and a
+//! random source), so that selectors, coordinates and selector parts of messages and
+//! components can be resolved without borrowing the whole game state.
+
+use plank_ports::{ConnectionId, LevelId};
+use plank_types::text::TextComponent;
+use plank_types::{GameMode, Identifier, Vec3};
+use uuid::Uuid;
+
+use super::selector::Aabb;
+
+/// Half the width of a player's bounding box (players are 0.6 wide).
+pub const PLAYER_HALF_WIDTH: f64 = 0.3;
+/// A standing player's bounding box height.
+pub const PLAYER_HEIGHT: f64 = 1.8;
+/// A standing player's eye height.
+pub const PLAYER_EYE_HEIGHT: f64 = 1.62;
+
+/// An online player as argument evaluation sees it (a snapshot).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerView {
+    /// The connection that identifies the player in the game state.
+    pub connection: ConnectionId,
+    /// Profile UUID.
+    pub uuid: Uuid,
+    /// Profile name (vanilla's plain-text name).
+    pub name: String,
+    /// Display name (vanilla's `getDisplayName()`: name with insertion, `/tell` click and
+    /// entity hover), used when selectors are rendered into text.
+    pub display_name: TextComponent,
+    /// Feet position.
+    pub pos: Vec3,
+    /// Rotation as `(pitch, yaw)` in degrees (vanilla's `x_rot`, `y_rot`).
+    pub rot: (f32, f32),
+    /// Current game mode.
+    pub game_mode: GameMode,
+    /// The level the player is in.
+    pub level: LevelId,
+    /// Experience level (0 until experience is simulated).
+    pub experience_level: i32,
+    /// Whether the player is alive (vanilla's `isAlive`).
+    pub alive: bool,
+    /// Eye height above the feet (1.62 standing).
+    pub eye_height: f64,
+    /// Bounding box height (1.8 standing); the box is 0.6 wide.
+    pub height: f64,
+}
+
+impl PlayerView {
+    /// A standing, alive survival player in the overworld at `pos` with rotation `0, 0`,
+    /// experience level 0 and a plain display name.
+    pub fn new(connection: ConnectionId, uuid: Uuid, name: &str, pos: Vec3) -> Self {
+        Self {
+            connection,
+            uuid,
+            name: name.to_owned(),
+            display_name: TextComponent::text(name),
+            pos,
+            rot: (0.0, 0.0),
+            game_mode: GameMode::Survival,
+            level: LevelId::OVERWORLD,
+            experience_level: 0,
+            alive: true,
+            eye_height: PLAYER_EYE_HEIGHT,
+            height: PLAYER_HEIGHT,
+        }
+    }
+
+    /// The player's bounding box.
+    pub fn bounding_box(&self) -> Aabb {
+        Aabb {
+            min: Vec3::new(
+                self.pos.x - PLAYER_HALF_WIDTH,
+                self.pos.y,
+                self.pos.z - PLAYER_HALF_WIDTH,
+            ),
+            max: Vec3::new(
+                self.pos.x + PLAYER_HALF_WIDTH,
+                self.pos.y + self.height,
+                self.pos.z + PLAYER_HALF_WIDTH,
+            ),
+        }
+    }
+}
+
+/// Java's `String.equalsIgnoreCase` (character by character, upper then lower case).
+pub(crate) fn equals_ignore_case(a: &str, b: &str) -> bool {
+    let (mut left, mut right) = (a.chars(), b.chars());
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) => {
+                if x == y {
+                    continue;
+                }
+                let upper = |c: char| c.to_uppercase().next().unwrap_or(c);
+                let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+                if upper(x) != upper(y) && lower(upper(x)) != lower(upper(y)) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// The server as command arguments need it. The game state implements it; evaluation only
+/// reads (the random source aside).
+pub trait CommandWorld {
+    /// The online players in join order (vanilla's player list order).
+    fn players(&self) -> Vec<PlayerView>;
+
+    /// A uniformly random index below `bound` (`bound > 0`), for `@r` and `sort=random`
+    /// (implementations may keep their generator in a `Cell`).
+    fn random_below(&self, bound: usize) -> usize;
+
+    /// The loaded levels with their dimension identifiers, overworld first.
+    fn levels(&self) -> Vec<(Identifier, LevelId)>;
+
+    /// The online player on `connection`.
+    fn player(&self, connection: ConnectionId) -> Option<PlayerView> {
+        self.players()
+            .into_iter()
+            .find(|player| player.connection == connection)
+    }
+
+    /// The first online player whose name equals `name` ignoring case (vanilla's
+    /// `PlayerList.getPlayerByName`).
+    fn player_by_name(&self, name: &str) -> Option<PlayerView> {
+        self.players()
+            .into_iter()
+            .find(|player| equals_ignore_case(&player.name, name))
+    }
+
+    /// The online player with profile UUID `uuid`.
+    fn player_by_uuid(&self, uuid: Uuid) -> Option<PlayerView> {
+        self.players()
+            .into_iter()
+            .find(|player| player.uuid == uuid)
+    }
+
+    /// The loaded level with dimension identifier `id`.
+    fn level_by_id(&self, id: &Identifier) -> Option<LevelId> {
+        self.levels()
+            .into_iter()
+            .find(|(level, _)| level == id)
+            .map(|(_, level)| level)
+    }
+}
+
+/// A [`CommandWorld`] for tests: a fixed player list, the overworld (and optionally more
+/// levels) and a deterministic random source.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub struct TestWorld {
+    /// The online players in join order.
+    pub players: Vec<PlayerView>,
+    /// Extra levels besides the overworld.
+    pub extra_levels: Vec<(Identifier, LevelId)>,
+    /// State of the random source (a linear congruential generator).
+    pub seed: std::cell::Cell<u64>,
+}
+
+#[cfg(test)]
+impl TestWorld {
+    /// A world with these players.
+    pub fn with_players(players: Vec<PlayerView>) -> Self {
+        Self {
+            players,
+            ..Self::default()
+        }
+    }
+}
+
+#[cfg(test)]
+impl CommandWorld for TestWorld {
+    fn players(&self) -> Vec<PlayerView> {
+        self.players.clone()
+    }
+
+    fn random_below(&self, bound: usize) -> usize {
+        let next = self
+            .seed
+            .get()
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.seed.set(next);
+        usize::try_from(next >> 33).unwrap_or(0) % bound.max(1)
+    }
+
+    fn levels(&self) -> Vec<(Identifier, LevelId)> {
+        let mut levels = vec![(
+            Identifier::minecraft("overworld").expect("static identifier"),
+            LevelId::OVERWORLD,
+        )];
+        levels.extend(self.extra_levels.iter().cloned());
+        levels
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_compare_like_java_equals_ignore_case() {
+        assert!(equals_ignore_case("Steve", "sTEVE"));
+        assert!(!equals_ignore_case("Steve", "Steve2"));
+        assert!(equals_ignore_case("", ""));
+    }
+
+    #[test]
+    fn default_lookups_use_the_player_list() {
+        let world = TestWorld::with_players(vec![
+            PlayerView::new(1, Uuid::from_u128(1), "Alice", Vec3::ZERO),
+            PlayerView::new(2, Uuid::from_u128(2), "Bob", Vec3::ZERO),
+        ]);
+        assert_eq!(world.player(2).map(|p| p.name), Some("Bob".to_owned()));
+        assert_eq!(world.player_by_name("alice").map(|p| p.connection), Some(1));
+        assert_eq!(
+            world
+                .player_by_uuid(Uuid::from_u128(2))
+                .map(|p| p.connection),
+            Some(2)
+        );
+        let overworld = Identifier::minecraft("overworld").unwrap();
+        assert_eq!(world.level_by_id(&overworld), Some(LevelId::OVERWORLD));
+        let bbox = world.players[0].bounding_box();
+        assert!((bbox.max.y - 1.8).abs() < 1e-9);
+    }
+}

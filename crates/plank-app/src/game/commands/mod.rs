@@ -12,11 +12,76 @@
 //! * [`CommandResult`] is a command's outcome, including [`CommandResult::Pending`] for
 //!   commands that finish when an asynchronous completion arrives (D18).
 //!
-//! Dispatch is not implemented yet: console and RCON input is answered with vanilla's
-//! "unknown command" error ([`unknown_command_text`]).
+//! The command core (M6 W1-A) is split into:
+//!
+//! * [`source`]: `impl plank_brigadier::Source for CommandSource` and the sources the game
+//!   builds (player, console, RCON);
+//! * [`CommandRegistry`]: the dispatcher plus the game-side executors, built once at startup
+//!   from [`builtin::register_all`];
+//! * [`dispatch`]: the one entry point that parses and runs a command (`Exec` gives a running
+//!   command mutable access to the game), Paper's merged parse errors and pending commands
+//!   (D18);
+//! * [`feedback`]: vanilla's delivery rules for [`Feedback`] and the English renderer for the
+//!   console and RCON;
+//! * [`tree`]: the per-op-level `commands` packet cache (D5);
+//! * [`suggest`]: `command_suggestion` coalescing and Paper's limits;
+//! * [`throttle`]: vanilla's `TickThrottler` (command and tab-completion spam).
+//!
+//! # Writing a command
+//!
+//! A command lives in `builtin/<name>.rs` and exposes `register(&mut CommandRegistry)`, called
+//! from [`builtin::register_all`]. It builds its tree with the Brigadier builders
+//! ([`literal`](plank_brigadier::literal), [`argument`](plank_brigadier::argument)) and attaches
+//! game code with `BuilderExt::runs`:
+//!
+//! ```ignore
+//! pub(crate) fn register(registry: &mut CommandRegistry) {
+//!     let node = literal("seed")
+//!         .requires(Requirement::Level(2))
+//!         .runs(registry, |_context, exec| {
+//!             let seed = exec.state().world.level_state.seed();
+//!             exec.success(TextComponent::text(seed.to_string()), false);
+//!             Ok(1.into())
+//!         });
+//!     registry.register(node);
+//! }
+//! ```
+//!
+//! The closure gets the parsed [`Context`] (arguments, input) and an `Exec`: the source,
+//! `&mut ServerState` through `Exec::state`, feedback (`Exec::success`, `Exec::failure`,
+//! `Exec::system`) and `Exec::pending` for commands that finish on an asynchronous
+//! completion. Failures that end the command are returned as [`CommandSyntaxError`]s
+//! ([`command_error`], [`command_error_key`]), which the dispatcher sends in red like vanilla.
 
+pub mod arguments;
+pub mod builtin;
+pub mod dispatch;
+pub mod feedback;
+pub mod source;
+pub mod suggest;
+pub mod throttle;
+pub mod tree;
+
+use std::sync::Arc;
+
+use plank_brigadier::{
+    ArgumentBuilder, CommandContext, CommandDispatcher, CommandSyntaxError, ErrorType, Message,
+    MessageContent,
+};
 use plank_ports::{ConnectionId, LevelId};
 use plank_types::{Identifier, TextComponent, Vec3};
+use rustc_hash::FxHashMap;
+use uuid::Uuid;
+
+pub(crate) use dispatch::{CommandOutcome, Exec, GameCommand};
+pub use feedback::render_english;
+
+/// The dispatcher type of the game.
+pub type Dispatcher = CommandDispatcher<CommandSource>;
+/// A parsed command as a running command sees it.
+pub type Context = CommandContext<CommandSource>;
+/// A Brigadier builder for game commands.
+pub type Builder = ArgumentBuilder<CommandSource>;
 
 /// Identifies one RCON request (assigned by the RCON adapter).
 pub type RconId = u64;
@@ -225,6 +290,209 @@ pub enum CommandResult {
     /// Finishes later, when the completion for this token arrives (D18): `/save-all flush`
     /// waits for storage, name lookups for the profile API.
     Pending(PendingToken),
+}
+
+impl From<i32> for CommandResult {
+    fn from(value: i32) -> Self {
+        Self::Value(value)
+    }
+}
+
+/// A text component carried by a Brigadier [`Message`] (error texts and suggestion tooltips;
+/// vanilla passes its components through Brigadier the same way). Its plain text is the
+/// English rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComponentMessage(pub TextComponent);
+
+impl MessageContent for ComponentMessage {
+    fn string(&self) -> String {
+        render_english(&self.0)
+    }
+}
+
+/// A [`Message`] holding `component`.
+pub fn component_message(component: TextComponent) -> Message {
+    Message::new(ComponentMessage(component))
+}
+
+/// The component of a Brigadier message: the component itself for a [`ComponentMessage`],
+/// otherwise its text as a literal (vanilla's `ComponentUtils.fromMessage`).
+pub fn message_component(message: &Message) -> TextComponent {
+    match message.downcast_ref::<ComponentMessage>() {
+        Some(ComponentMessage(component)) => component.clone(),
+        None => TextComponent::text(message.string()),
+    }
+}
+
+/// The failure text of `error` as vanilla builds it (`ComponentUtils.fromMessage` of the raw
+/// message): Brigadier's built-in errors become their translatable keys with the error's
+/// arguments (vanilla's `BrigadierExceptions`); application errors carry their own component.
+///
+/// Arguments are sent as text components; vanilla keeps numbers as primitives (same rendering,
+/// different bytes).
+pub fn error_component(error: &CommandSyntaxError) -> TextComponent {
+    match error.error_type() {
+        ErrorType::BuiltIn(kind) => TextComponent::translatable(
+            kind.translation_key(),
+            error
+                .args()
+                .iter()
+                .map(|arg| TextComponent::text(arg.to_string()))
+                .collect(),
+        ),
+        ErrorType::Custom(_) => message_component(error.raw_message()),
+    }
+}
+
+/// A command failure with this text, of the kind `id` (usually the translation key; vanilla's
+/// `SimpleCommandExceptionType.create()`).
+pub fn command_error_with_id(id: &'static str, component: TextComponent) -> CommandSyntaxError {
+    CommandSyntaxError::new(ErrorType::Custom(id), component_message(component))
+}
+
+/// A command failure with this text, of an anonymous kind.
+pub fn command_error(component: TextComponent) -> CommandSyntaxError {
+    command_error_with_id("command", component)
+}
+
+/// A command failure with the translatable text `key` and `args`.
+pub fn command_error_key(key: &'static str, args: Vec<TextComponent>) -> CommandSyntaxError {
+    command_error_with_id(key, TextComponent::translatable(key, args))
+}
+
+/// The command registry: Brigadier's tree plus the executors that run with game access, keyed
+/// by the identity of the marker command each one installs in the tree.
+///
+/// Built once at startup ([`CommandRegistry::vanilla`]) and shared as `Arc` by the game state;
+/// the per-level `commands` packets are encoded by [`CommandRegistry::finish`].
+pub struct CommandRegistry {
+    dispatcher: Dispatcher,
+    executors: FxHashMap<usize, GameCommand>,
+    trees: tree::TreeCache,
+}
+
+impl std::fmt::Debug for CommandRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandRegistry")
+            .field("dispatcher", &self.dispatcher)
+            .field("executors", &self.executors.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for CommandRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CommandRegistry {
+    /// An empty registry.
+    pub fn new() -> Self {
+        Self {
+            dispatcher: Dispatcher::new(),
+            executors: FxHashMap::default(),
+            trees: tree::TreeCache::default(),
+        }
+    }
+
+    /// The registry with every built-in command, its trees encoded.
+    pub fn vanilla() -> Self {
+        let mut registry = Self::new();
+        builtin::register_all(&mut registry);
+        registry.finish();
+        registry
+    }
+
+    /// Registers a root command (`dispatcher.register`). The encoded trees are stale until
+    /// [`CommandRegistry::finish`].
+    pub fn register(&mut self, command: Builder) -> plank_brigadier::NodeId {
+        self.dispatcher.register(command)
+    }
+
+    /// The dispatcher (parsing, usage, suggestions).
+    pub fn dispatcher(&self) -> &Dispatcher {
+        &self.dispatcher
+    }
+
+    /// Mutable access to the dispatcher, e.g. to build a node for `then_node` or a redirect.
+    pub fn dispatcher_mut(&mut self) -> &mut Dispatcher {
+        &mut self.dispatcher
+    }
+
+    /// Installs `executor` and returns the Brigadier command to attach with
+    /// [`ArgumentBuilder::executes_command`] (see `BuilderExt::runs`).
+    pub(crate) fn command(
+        &mut self,
+        executor: impl Fn(&Context, &mut Exec<'_>) -> CommandOutcome + Send + Sync + 'static,
+    ) -> plank_brigadier::Command<CommandSource> {
+        // The dispatcher finds the executor by the marker's identity; the marker itself only
+        // runs if something executes the tree as a plain Brigadier tree.
+        let marker: plank_brigadier::Command<CommandSource> = Arc::new(|_| Ok(0));
+        self.executors
+            .insert(marker_key(&marker), Arc::new(executor));
+        marker
+    }
+
+    /// The executor installed for a Brigadier command, if it was made by
+    /// [`CommandRegistry::command`].
+    pub(crate) fn executor(
+        &self,
+        command: &plank_brigadier::Command<CommandSource>,
+    ) -> Option<&GameCommand> {
+        self.executors.get(&marker_key(command))
+    }
+
+    /// Encodes the `commands` packet for every op level (call after the last registration).
+    pub fn finish(&mut self) {
+        self.trees = tree::TreeCache::build(&self.dispatcher);
+    }
+
+    /// The encoded `commands` packet for a player with this op level (0-4).
+    pub fn tree_packet(&self, level: u8) -> bytes::Bytes {
+        self.trees.packet(level)
+    }
+}
+
+/// The identity of a Brigadier command (its allocation), the executor table's key.
+fn marker_key(command: &plank_brigadier::Command<CommandSource>) -> usize {
+    Arc::as_ptr(command).cast::<()>() as usize
+}
+
+/// Attaches game code to a builder.
+pub(crate) trait BuilderExt {
+    /// Sets the node's command to `executor`, installed in `registry` (vanilla's `executes`
+    /// for game commands).
+    #[must_use]
+    fn runs(
+        self,
+        registry: &mut CommandRegistry,
+        executor: impl Fn(&Context, &mut Exec<'_>) -> CommandOutcome + Send + Sync + 'static,
+    ) -> Self;
+}
+
+impl BuilderExt for Builder {
+    fn runs(
+        self,
+        registry: &mut CommandRegistry,
+        executor: impl Fn(&Context, &mut Exec<'_>) -> CommandOutcome + Send + Sync + 'static,
+    ) -> Self {
+        self.executes_command(registry.command(executor))
+    }
+}
+
+impl super::ServerState {
+    /// The op level (0-4) of a player profile: the level of their `ops.json` entry, 0 when
+    /// they are not an op.
+    pub(crate) fn op_level(&self, uuid: Uuid) -> u8 {
+        self.admin.op_level(uuid)
+    }
+
+    /// Whether a player profile is in the ops list (vanilla `PlayerList.isOp`); an entry with
+    /// level 0 still counts.
+    pub(crate) fn is_op(&self, uuid: Uuid) -> bool {
+        self.admin.snapshot().is_op(uuid)
+    }
 }
 
 /// How many characters of input vanilla shows before the error cursor.

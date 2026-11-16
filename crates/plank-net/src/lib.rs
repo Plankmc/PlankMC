@@ -12,10 +12,14 @@
 //! 4. **Play**: hands the player to the game through [`GameGateway`]. A reader task forwards
 //!    decoded packets; a writer task drains the player's outbound queue, frames and compresses
 //!    packets, and writes once per flush.
+//!
+//! [`rcon`] is the remote console listener (Source RCON), driving
+//! [`RconGateway`](plank_ports::RconGateway).
 
 #![forbid(unsafe_code)]
 
 mod connection;
+pub mod rcon;
 mod sink;
 
 use std::net::SocketAddr;
@@ -23,6 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use plank_ports::{ConfigurationSource, GameGateway, LoginGate, StatusProvider};
+pub use rcon::{RconServer, RconSettings};
 use tokio::net::TcpListener;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
