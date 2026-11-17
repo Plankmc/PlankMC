@@ -1,0 +1,434 @@
+//! M5 W2-2: Velocity modern forwarding and `BungeeCord` legacy forwarding on Plank and on a
+//! throwaway Paper 26.3 configured the same way (M5 design D9-D13).
+//!
+//! The test client impersonates the proxy: it answers Velocity's `velocity:player_info` query
+//! with precomputed bodies (the same vectors as `proxy_e2e.rs`, HMAC-SHA256 with the shared test
+//! secret) or writes the `BungeeCord` suffix into the handshake host. Every case runs against
+//! one Paper and one in-process Plank per proxy and the outcomes are compared: the
+//! `login_finished` profile, or the exact login kick text. The forwarded address is compared
+//! through each server's `logged in` line. The Paper build is printed.
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure is the point, and the HMAC vectors are fixed.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use plank_config::PlankConfig;
+use plank_protocol::State;
+use plank_protocol::ids::login::clientbound as login_cb;
+use plank_protocol::packets::login;
+use plank_testkit::client::{JoinTrace, LoginOptions, TestClient, VelocityAnswer, decode};
+use plank_testkit::harness::{
+    PlankUnderTest, TempWorld, reference_settings, reference_world, start_plank_with,
+};
+use plank_testkit::paper::{PaperProps, ThrowawayPaper};
+use plank_types::{GameProfile, ProfileProperty, offline_uuid};
+use tracing_subscriber::fmt::MakeWriter;
+use uuid::Uuid;
+
+const VIEW_DISTANCE: u8 = 4;
+const VELOCITY_SECRET: &str = "plank-proxy-e2e-secret";
+const VELOCITY_NAME: &str = "VelocityUser";
+const VELOCITY_ADDRESS: &str = "203.0.113.7";
+const BUNGEE_ADDRESS: &str = "203.0.113.9";
+const BUNGEE_HELLO: &str = "BungeeHello";
+const BUNGEE_UUID: &str = "22222222222242228222222222222222";
+/// One valid property and one whose name fails Spigot's `\w{0,16}` filter.
+const BUNGEE_PROPERTIES_JSON: &str = concat!(
+    r#"[{"name":"textures","value":"bungee-textures-value","#,
+    r#""signature":"bungee-textures-signature"},{"name":"bad-name","value":"dropped"}]"#
+);
+
+// Velocity bodies (copied from `proxy_e2e.rs`; the testkit has no HMAC dependency). Layout:
+//   VarInt(version) || String("203.0.113.7") || UUID(11111111-1111-4111-8111-111111111111)
+//   || String("VelocityUser") || VarInt(1)
+//   || String("textures") || String("velocity-textures-value")
+//   || true || String("velocity-textures-signature")
+// The prefix is HMAC-SHA256(key = "plank-proxy-e2e-secret", body).
+const VELOCITY_V1_PAYLOAD: &[u8] = &[
+    0xa2, 0xa7, 0xea, 0xb6, 0x67, 0x63, 0x5c, 0xb5, 0xcd, 0x8d, 0x51, 0x75, 0x80, 0x12, 0x63, 0x2b,
+    0x15, 0xe4, 0x96, 0x83, 0x03, 0xd9, 0xce, 0x1d, 0x49, 0x06, 0x9a, 0x7c, 0x4c, 0x3d, 0xe7, 0xd6,
+    0x01, 0x0b, 0x32, 0x30, 0x33, 0x2e, 0x30, 0x2e, 0x31, 0x31, 0x33, 0x2e, 0x37, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x41, 0x11, 0x81, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0c, 0x56, 0x65,
+    0x6c, 0x6f, 0x63, 0x69, 0x74, 0x79, 0x55, 0x73, 0x65, 0x72, 0x01, 0x08, 0x74, 0x65, 0x78, 0x74,
+    0x75, 0x72, 0x65, 0x73, 0x17, 0x76, 0x65, 0x6c, 0x6f, 0x63, 0x69, 0x74, 0x79, 0x2d, 0x74, 0x65,
+    0x78, 0x74, 0x75, 0x72, 0x65, 0x73, 0x2d, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x01, 0x1b, 0x76, 0x65,
+    0x6c, 0x6f, 0x63, 0x69, 0x74, 0x79, 0x2d, 0x74, 0x65, 0x78, 0x74, 0x75, 0x72, 0x65, 0x73, 0x2d,
+    0x73, 0x69, 0x67, 0x6e, 0x61, 0x74, 0x75, 0x72, 0x65,
+];
+
+const VELOCITY_V4_PAYLOAD: &[u8] = &[
+    0xc1, 0xcb, 0x20, 0x40, 0x1e, 0xd0, 0x27, 0xac, 0xa0, 0xae, 0x60, 0x25, 0x4e, 0x92, 0xfd, 0x9c,
+    0x72, 0xca, 0x21, 0xef, 0x1b, 0x50, 0x08, 0x80, 0xd9, 0xa6, 0xd3, 0x98, 0x9e, 0xe2, 0x30, 0xc4,
+    0x04, 0x0b, 0x32, 0x30, 0x33, 0x2e, 0x30, 0x2e, 0x31, 0x31, 0x33, 0x2e, 0x37, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x41, 0x11, 0x81, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0c, 0x56, 0x65,
+    0x6c, 0x6f, 0x63, 0x69, 0x74, 0x79, 0x55, 0x73, 0x65, 0x72, 0x01, 0x08, 0x74, 0x65, 0x78, 0x74,
+    0x75, 0x72, 0x65, 0x73, 0x17, 0x76, 0x65, 0x6c, 0x6f, 0x63, 0x69, 0x74, 0x79, 0x2d, 0x74, 0x65,
+    0x78, 0x74, 0x75, 0x72, 0x65, 0x73, 0x2d, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x01, 0x1b, 0x76, 0x65,
+    0x6c, 0x6f, 0x63, 0x69, 0x74, 0x79, 0x2d, 0x74, 0x65, 0x78, 0x74, 0x75, 0x72, 0x65, 0x73, 0x2d,
+    0x73, 0x69, 0x67, 0x6e, 0x61, 0x74, 0x75, 0x72, 0x65,
+];
+
+const VELOCITY_V5_PAYLOAD: &[u8] = &[
+    0xa6, 0xbe, 0x45, 0x51, 0xf4, 0x3a, 0x5c, 0x30, 0xfa, 0x1c, 0x1d, 0x1f, 0x17, 0x1e, 0x54, 0x8d,
+    0xd2, 0x4a, 0x20, 0x42, 0x49, 0xb1, 0xd5, 0xd4, 0xfc, 0x02, 0xd3, 0x94, 0x95, 0x3e, 0x36, 0x41,
+    0x05, 0x0b, 0x32, 0x30, 0x33, 0x2e, 0x30, 0x2e, 0x31, 0x31, 0x33, 0x2e, 0x37, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x41, 0x11, 0x81, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0c, 0x56, 0x65,
+    0x6c, 0x6f, 0x63, 0x69, 0x74, 0x79, 0x55, 0x73, 0x65, 0x72, 0x01, 0x08, 0x74, 0x65, 0x78, 0x74,
+    0x75, 0x72, 0x65, 0x73, 0x17, 0x76, 0x65, 0x6c, 0x6f, 0x63, 0x69, 0x74, 0x79, 0x2d, 0x74, 0x65,
+    0x78, 0x74, 0x75, 0x72, 0x65, 0x73, 0x2d, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x01, 0x1b, 0x76, 0x65,
+    0x6c, 0x6f, 0x63, 0x69, 0x74, 0x79, 0x2d, 0x74, 0x65, 0x78, 0x74, 0x75, 0x72, 0x65, 0x73, 0x2d,
+    0x73, 0x69, 0x67, 0x6e, 0x61, 0x74, 0x75, 0x72, 0x65,
+];
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cases
+// ---------------------------------------------------------------------------------------------
+
+/// One login: a label, the hello name and the client's login options.
+struct Case {
+    label: &'static str,
+    name: &'static str,
+    login: LoginOptions,
+}
+
+fn velocity(label: &'static str, name: &'static str, answer: VelocityAnswer) -> Case {
+    Case {
+        label,
+        name,
+        login: LoginOptions {
+            host: "proxy.example.org".to_owned(),
+            velocity: Some(answer),
+            ..LoginOptions::default()
+        },
+    }
+}
+
+fn bungee(label: &'static str, name: &'static str, suffix: Option<String>) -> Case {
+    Case {
+        label,
+        name,
+        login: LoginOptions {
+            host: "play.example.org".to_owned(),
+            bungee: suffix,
+            ..LoginOptions::default()
+        },
+    }
+}
+
+fn velocity_cases() -> Vec<Case> {
+    let mut bad_hmac = VELOCITY_V4_PAYLOAD.to_vec();
+    bad_hmac[0] ^= 0x01;
+    vec![
+        velocity(
+            "v4",
+            "HelloVelocity",
+            VelocityAnswer::Payload(VELOCITY_V4_PAYLOAD.to_vec()),
+        ),
+        velocity(
+            "v1",
+            "HelloVelocity",
+            VelocityAnswer::Payload(VELOCITY_V1_PAYLOAD.to_vec()),
+        ),
+        // Paper throws `IllegalStateException("Unsupported forwarding version 5, wanted upto
+        // 4")`; the client sees the `disconnect.genericReason` key, and the class name inside
+        // the argument is a known difference.
+        velocity(
+            "v5",
+            "HelloVelocity",
+            VelocityAnswer::Payload(VELOCITY_V5_PAYLOAD.to_vec()),
+        ),
+        velocity(
+            "bad hmac",
+            "HelloVelocity",
+            VelocityAnswer::Payload(bad_hmac),
+        ),
+        velocity(
+            "missing payload",
+            "HelloVelocity",
+            VelocityAnswer::NoPayload,
+        ),
+        velocity(
+            "wrong transaction",
+            "HelloVelocity",
+            VelocityAnswer::WrongTransaction {
+                payload: Some(VELOCITY_V4_PAYLOAD.to_vec()),
+            },
+        ),
+        // `proxies.velocity.online-mode: true` validates the hello name.
+        velocity(
+            "invalid hello name",
+            "Bad-Name",
+            VelocityAnswer::Payload(VELOCITY_V4_PAYLOAD.to_vec()),
+        ),
+    ]
+}
+
+fn bungee_cases() -> Vec<Case> {
+    vec![
+        bungee(
+            "four parts",
+            BUNGEE_HELLO,
+            Some(format!(
+                "{BUNGEE_ADDRESS}\0{BUNGEE_UUID}\0{BUNGEE_PROPERTIES_JSON}"
+            )),
+        ),
+        bungee(
+            "three parts",
+            "BungeeThree",
+            Some(format!("{BUNGEE_ADDRESS}\0{BUNGEE_UUID}")),
+        ),
+        bungee("plain host", BUNGEE_HELLO, None),
+        bungee(
+            "hostname instead of an address",
+            BUNGEE_HELLO,
+            Some(format!("abc\0{BUNGEE_UUID}")),
+        ),
+        // `proxies.bungee-cord.online-mode: true` validates the hello name.
+        bungee(
+            "invalid hello name",
+            "Bad-Name",
+            Some(format!("{BUNGEE_ADDRESS}\0{BUNGEE_UUID}")),
+        ),
+    ]
+}
+
+/// The `login_finished` profile, or the error text (`login refused: <reason>` for a kick).
+fn outcome(result: anyhow::Result<JoinTrace>) -> Result<GameProfile, String> {
+    let trace = result.map_err(|e| format!("{e}"))?;
+    let packet = trace
+        .first(State::Login, login_cb::LOGIN_FINISHED)
+        .ok_or("no login_finished")?;
+    Ok(decode::<login::LoginFinished>(packet)
+        .map_err(|e| format!("{e}"))?
+        .profile)
+}
+
+fn run_cases(addr: SocketAddr, cases: &[Case]) -> Vec<Result<GameProfile, String>> {
+    cases
+        .iter()
+        .map(|case| {
+            outcome(runtime().block_on(TestClient::join_login(addr, case.name, 1, &case.login)))
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Servers
+// ---------------------------------------------------------------------------------------------
+
+/// Runs `cases` on a throwaway Paper with `props`, returning the outcomes and `latest.log`.
+fn on_paper(props: &PaperProps, cases: &[Case]) -> (Vec<Result<GameProfile, String>>, String) {
+    let empty = tempfile::tempdir().unwrap();
+    let paper = ThrowawayPaper::start(&empty.path().join("new"), props).unwrap();
+    println!("Paper build: {}", paper.build());
+    paper.rcon("gamerule spawn_monsters false").unwrap();
+    let outcomes = run_cases(paper.addr(), cases);
+    // Paper writes its log asynchronously.
+    std::thread::sleep(Duration::from_secs(1));
+    let log = paper.log().unwrap();
+    (outcomes, log)
+}
+
+/// Runs `cases` on an in-process Plank with `plank`, returning the outcomes and its log.
+fn on_plank(plank: PlankConfig, cases: &[Case]) -> (Vec<Result<GameProfile, String>>, String) {
+    capture(|| {
+        let server = start(plank);
+        let outcomes = run_cases(server.local_addr(), cases);
+        server.shutdown();
+        outcomes
+    })
+}
+
+fn start(plank: PlankConfig) -> PlankUnderTest {
+    // `LaunchConfig::from_parts` computes this in production; the harness stores the settings
+    // verbatim.
+    let mut settings = reference_settings();
+    settings.view_distance = VIEW_DISTANCE;
+    settings.simulation_distance = VIEW_DISTANCE;
+    settings.proxy_online_mode = plank.proxy_online_mode(settings.online_mode);
+    start_plank_with(
+        TempWorld::empty().unwrap(),
+        settings,
+        reference_world(Path::new("unused")),
+        None,
+        plank,
+    )
+    .unwrap()
+}
+
+fn compare(
+    cases: &[Case],
+    paper: &[Result<GameProfile, String>],
+    plank: &[Result<GameProfile, String>],
+) {
+    for ((case, paper), plank) in cases.iter().zip(paper).zip(plank) {
+        assert_eq!(paper, plank, "case {:?}: Paper vs Plank", case.label);
+    }
+}
+
+fn kick(reason: &str) -> Result<GameProfile, String> {
+    Err(format!("login refused: {reason}"))
+}
+
+/// Whether a server log has the `logged in` line of `name` with the forwarded address.
+fn logged_in_from(log: &str, name: &str, ip: &str) -> bool {
+    log.contains(&format!("{name}[/{ip}:"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+#[ignore = "starts a throwaway Paper in Docker; run with --run-ignored all"]
+fn velocity_forwarding_matches_paper() {
+    let cases = velocity_cases();
+    let (paper, paper_log) = on_paper(
+        &PaperProps::flat(VIEW_DISTANCE).with_velocity(VELOCITY_SECRET, true),
+        &cases,
+    );
+    let mut config = PlankConfig::default();
+    config.proxies.velocity.enabled = true;
+    config.proxies.velocity.online_mode = true;
+    VELOCITY_SECRET.clone_into(&mut config.proxies.velocity.secret);
+    let (plank, plank_log) = on_plank(config, &cases);
+
+    compare(&cases, &paper, &plank);
+
+    let forwarded = GameProfile {
+        id: Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap(),
+        name: VELOCITY_NAME.to_owned(),
+        properties: vec![ProfileProperty {
+            name: "textures".to_owned(),
+            value: "velocity-textures-value".to_owned(),
+            signature: Some("velocity-textures-signature".to_owned()),
+        }],
+    };
+    assert_eq!(
+        paper,
+        [
+            Ok(forwarded.clone()),
+            Ok(forwarded),
+            kick("disconnect.genericReason"),
+            kick("Unable to verify player details"),
+            kick("This server requires you to connect with Velocity."),
+            kick("multiplayer.disconnect.unexpected_query_response"),
+            kick("disconnect.genericReason"),
+        ]
+    );
+    for (server, log) in [("Paper", &paper_log), ("Plank", &plank_log)] {
+        assert!(
+            logged_in_from(log, VELOCITY_NAME, VELOCITY_ADDRESS),
+            "{server} did not log the forwarded Velocity address:\n{log}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "starts a throwaway Paper in Docker; run with --run-ignored all"]
+fn bungee_forwarding_matches_paper() {
+    let cases = bungee_cases();
+    let (paper, paper_log) = on_paper(&PaperProps::flat(VIEW_DISTANCE).with_bungee(true), &cases);
+    let mut config = PlankConfig::default();
+    config.proxies.bungee_cord.enabled = true;
+    config.proxies.bungee_cord.online_mode = true;
+    let (plank, plank_log) = on_plank(config, &cases);
+
+    compare(&cases, &paper, &plank);
+
+    let uuid = Uuid::parse_str(BUNGEE_UUID).unwrap();
+    assert_eq!(
+        paper,
+        [
+            // The name comes from hello; `bad-name` fails the property filter.
+            Ok(GameProfile {
+                id: uuid,
+                name: BUNGEE_HELLO.to_owned(),
+                properties: vec![ProfileProperty {
+                    name: "textures".to_owned(),
+                    value: "bungee-textures-value".to_owned(),
+                    signature: Some("bungee-textures-signature".to_owned()),
+                }],
+            }),
+            Ok(GameProfile {
+                id: uuid,
+                name: "BungeeThree".to_owned(),
+                properties: Vec::new(),
+            }),
+            kick(
+                "If you wish to use IP forwarding, please enable it in your BungeeCord config \
+                 as well!"
+            ),
+            kick("disconnect.genericReason"),
+            kick("disconnect.genericReason"),
+        ]
+    );
+    assert_ne!(uuid, offline_uuid(BUNGEE_HELLO));
+    for (server, log) in [("Paper", &paper_log), ("Plank", &plank_log)] {
+        assert!(
+            logged_in_from(log, BUNGEE_HELLO, BUNGEE_ADDRESS),
+            "{server} did not log the forwarded BungeeCord address:\n{log}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Log capture
+// ---------------------------------------------------------------------------------------------
+
+/// Log output shared between the capturing subscriber and the test.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner)).into_owned()
+    }
+}
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> MakeWriter<'a> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Runs `f` with a subscriber capturing INFO and above on this thread (and on the server
+/// threads that inherit its dispatcher). Returns `f`'s result and the captured text.
+fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let out = tracing::subscriber::with_default(subscriber, f);
+    (out, logs.text())
+}
