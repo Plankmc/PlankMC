@@ -48,3 +48,9 @@ observed behaviour and reading, never copied.
 | `world.clock.ServerClockManager` | `plank-app::game::level` | Clock ticking in IEEE `f32`, `set_time` rate rule |
 | `server.network.config.PrepareSpawnTask`, `Entity.load`/`snapTo`, `Inventory` slot checks | `plank-app::game::player_data` | Sanitising, world selection, no spawn finder |
 | Paper/vanilla spawn preparation logs (`Preparing spawn area: N%`) | `plank-app::pregen` | Pregeneration of new worlds (D18), region-major, cancellable |
+| `util.Crypt` (RSA key pair, server hash, CFB8 cipher) | `plank-protocol::crypto` | Signed hex SHA-1 like `BigInteger.toString(16)` |
+| `server.network.ServerLoginPacketListenerImpl` (online mode) | `plank-net::login`, `connection` | Encryption request, key, `hasJoined`, login deadline |
+| authlib `YggdrasilMinecraftSessionService`, services key set, endpoint discovery | `plank-auth::{session, discovery, keys}` | One shared HTTP client (reqwest + rustls/ring) |
+| Paper `VelocityProxy`, Spigot BungeeCord handshake | `plank-auth::proxy` | Velocity modern forwarding v1-v4 (HMAC-SHA256), BungeeCord `\0`-split host |
+| `network.chat.SignedMessageChain`, `LastSeenMessagesValidator`, `MessageSignatureCache`, `RemoteChatSession` | `plank-app::game::secure_chat` | |
+| `server.players.GameProfileCache` (`usercache.json`) | `plank-auth::usercache` | Renamed join message |
