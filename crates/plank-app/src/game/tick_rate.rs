@@ -55,9 +55,13 @@ impl SprintReport {
     /// The translation key.
     pub const KEY: &'static str = "commands.tick.sprint.report";
 
-    /// The translation arguments, in order.
-    pub fn args(&self) -> [String; 2] {
-        [self.ticks_per_second.to_string(), self.ms_per_tick.clone()]
+    /// The translation arguments, in order: the ticks per second as an int (vanilla passes
+    /// the Java `int`), the milliseconds per tick as text.
+    pub fn args(&self) -> Vec<plank_types::text::TranslationArg> {
+        vec![
+            self.ticks_per_second.into(),
+            self.ms_per_tick.clone().into(),
+        ]
     }
 }
 
@@ -568,6 +572,10 @@ impl ServerState {
     /// Broadcasts the queued `ticking_state` / `ticking_step` updates, delivers finished
     /// sprint reports and refreshes the world's copy of the state. Called after every change.
     pub(super) fn flush_tick_rate(&mut self) {
+        // Vanilla reports a finished sprint before it restores (and sends) the tick state.
+        for report in self.tick_rate.take_reports() {
+            self.sprint_finished(&report);
+        }
         for update in self.tick_rate.take_updates() {
             match update {
                 TickUpdate::State { tick_rate, frozen } => {
@@ -586,9 +594,6 @@ impl ServerState {
                 }
             }
         }
-        for report in self.tick_rate.take_reports() {
-            self.sprint_finished(&report);
-        }
         self.world.ticking = self.tick_rate.view();
     }
 
@@ -597,14 +602,8 @@ impl ServerState {
     /// `broadcast-console-to-ops` is on).
     fn sprint_finished(&mut self, report: &SprintReport) {
         let source = self.console_source();
-        let message = plank_types::TextComponent::translatable(
-            SprintReport::KEY,
-            report
-                .args()
-                .into_iter()
-                .map(plank_types::TextComponent::text)
-                .collect(),
-        );
+        let message =
+            plank_types::TextComponent::translatable_with(SprintReport::KEY, report.args());
         self.deliver_feedback(
             &source,
             super::commands::Feedback::Success {

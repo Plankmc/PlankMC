@@ -176,10 +176,12 @@ pub struct SetHeldSlot {
 
 /// Game event ids of [`GameEvent`].
 pub mod game_event {
-    /// Start raining.
-    pub const START_RAINING: u8 = 1;
-    /// Stop raining.
-    pub const STOP_RAINING: u8 = 2;
+    /// Rain starts. The wire value is 2: CraftBukkit's player weather sends id 2 (Mojang's
+    /// `STOP_RAINING` name) for downfall, on join and when rain begins, where vanilla sends 1.
+    /// Plank follows Paper (M6 W3 differential).
+    pub const START_RAINING: u8 = 2;
+    /// Rain stops (wire value 1, sent by Paper when the weather clears).
+    pub const STOP_RAINING: u8 = 1;
     /// Change game mode (param = mode id).
     pub const CHANGE_GAME_MODE: u8 = 3;
     /// The rain level changed (param = level, 0 to 1).

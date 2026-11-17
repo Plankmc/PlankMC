@@ -327,6 +327,12 @@ pub fn component_message(component: TextComponent) -> Message {
 /// The component of a Brigadier message: the component itself for a [`ComponentMessage`],
 /// otherwise its text as a literal (vanilla's `ComponentUtils.fromMessage`).
 pub fn message_component(message: &Message) -> TextComponent {
+    // The argument parsers carry their errors and tooltips in their own message type.
+    if let Some(arguments::ComponentMessage(component)) =
+        message.downcast_ref::<arguments::ComponentMessage>()
+    {
+        return component.clone();
+    }
     match message.downcast_ref::<ComponentMessage>() {
         Some(ComponentMessage(component)) => component.clone(),
         None => TextComponent::text(message.string()),

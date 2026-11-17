@@ -265,7 +265,7 @@ fn set_total_ticks(exec: &mut Exec<'_>, clock: &str, ticks: i32) -> CommandOutco
     exec.success(
         TextComponent::translatable_with(
             "commands.time.set.absolute",
-            vec![clock.into(), ticks.into()],
+            vec![clock.into(), i64::from(ticks).into()],
         ),
         true,
     );

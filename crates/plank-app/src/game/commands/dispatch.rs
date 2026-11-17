@@ -228,11 +228,14 @@ pub fn parse_error_component(error: &CommandSyntaxError, command: &str) -> TextC
         if cursor > CONTEXT_AMOUNT {
             context = context.append(TextComponent::text("..."));
         }
-        context = context.append(TextComponent::text(java::utf16_substring(
-            &units,
-            cursor.saturating_sub(CONTEXT_AMOUNT),
-            cursor,
-        )));
+        // Paper sends no part at all when nothing precedes the cursor.
+        if cursor > 0 {
+            context = context.append(TextComponent::text(java::utf16_substring(
+                &units,
+                cursor.saturating_sub(CONTEXT_AMOUNT),
+                cursor,
+            )));
+        }
         if cursor < units.len() {
             let mut remaining =
                 TextComponent::text(java::utf16_substring(&units, cursor, units.len()))
@@ -537,10 +540,11 @@ mod tests {
             context.style.click_event,
             Some(ClickEvent::SuggestCommand("/foo bar".into()))
         );
-        // Empty text before the cursor, then the rest red and underlined, then the marker.
-        assert_eq!(context.extra[0], TextComponent::text(""));
-        assert_eq!(context.extra[1].style.underlined, Some(true));
-        assert_eq!(context.extra[2].style.italic, Some(true));
+        // Nothing before the cursor (Paper sends no empty part), the rest red and underlined,
+        // then the marker.
+        assert_eq!(context.extra.len(), 2);
+        assert_eq!(context.extra[0].style.underlined, Some(true));
+        assert_eq!(context.extra[1].style.italic, Some(true));
     }
 
     #[test]
