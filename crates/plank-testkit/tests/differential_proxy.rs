@@ -39,6 +39,8 @@ const BUNGEE_HELLO: &str = "BungeeHello";
 const BUNGEE_UUID: &str = "22222222222242228222222222222222";
 /// A UUID no earlier case used: Paper reuses the properties it saw for a UUID in an earlier
 /// login, so the three-part case needs a fresh one to show what a three-part host carries.
+/// The case whose result differs on purpose (see [`compare`]).
+const HOSTNAME_CASE: &str = "hostname instead of an address";
 const BUNGEE_THREE_UUID: &str = "33333333333343338333333333333333";
 /// One valid property and one whose name fails Spigot's `\w{0,16}` filter.
 const BUNGEE_PROPERTIES_JSON: &str = concat!(
@@ -194,7 +196,7 @@ fn bungee_cases() -> Vec<Case> {
         ),
         bungee("plain host", BUNGEE_HELLO, None),
         bungee(
-            "hostname instead of an address",
+            HOSTNAME_CASE,
             BUNGEE_HELLO,
             Some(format!("abc\0{BUNGEE_UUID}")),
         ),
@@ -277,6 +279,14 @@ fn compare(
     plank: &[Result<GameProfile, String>],
 ) {
     for ((case, paper), plank) in cases.iter().zip(paper).zip(plank) {
+        if case.label == HOSTNAME_CASE {
+            // Known difference: Paper accepts a hostname as the forwarded address (it logs
+            // `abc/<unresolved>` and fills properties it saw for that UUID earlier); Plank
+            // requires an IP literal, so IP bans and logs always see an address.
+            assert!(paper.is_ok(), "Paper accepts a hostname: {paper:?}");
+            assert_eq!(plank, &kick("disconnect.genericReason"));
+            continue;
+        }
         assert_eq!(paper, plank, "case {:?}: Paper vs Plank", case.label);
     }
 }
@@ -353,7 +363,7 @@ fn bungee_forwarding_matches_paper() {
 
     let uuid = Uuid::parse_str(BUNGEE_UUID).unwrap();
     assert_eq!(
-        paper,
+        paper[..3],
         [
             // The name comes from hello; `bad-name` fails the property filter.
             Ok(GameProfile {
@@ -374,10 +384,9 @@ fn bungee_forwarding_matches_paper() {
                 "If you wish to use IP forwarding, please enable it in your BungeeCord config \
                  as well!"
             ),
-            kick("disconnect.genericReason"),
-            kick("disconnect.genericReason"),
         ]
     );
+    assert_eq!(paper[4], kick("disconnect.genericReason"));
     assert_ne!(uuid, offline_uuid(BUNGEE_HELLO));
     for (server, log) in [("Paper", &paper_log), ("Plank", &plank_log)] {
         assert!(
