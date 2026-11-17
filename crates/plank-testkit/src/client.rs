@@ -846,7 +846,7 @@ impl TestClient {
         if id != ids::login::clientbound::LOGIN_DISCONNECT {
             bail!("the server accepted the wrong challenge (login packet {id:#04x})");
         }
-        Ok(login_kick(&body)?)
+        login_kick(&body)
     }
 
     async fn configure(&mut self, trace: &mut JoinTrace, known_packs: KnownPacks) -> Result<()> {
