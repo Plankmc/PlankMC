@@ -176,7 +176,7 @@ pub struct SetHeldSlot {
 
 /// Game event ids of [`GameEvent`].
 pub mod game_event {
-    /// Rain starts. The wire value is 2: CraftBukkit's player weather sends id 2 (Mojang's
+    /// Rain starts. The wire value is 2: Paper's player weather sends id 2 (Mojang's
     /// `STOP_RAINING` name) for downfall, on join and when rain begins, where vanilla sends 1.
     /// Plank follows Paper (M6 W3 differential).
     pub const START_RAINING: u8 = 2;
