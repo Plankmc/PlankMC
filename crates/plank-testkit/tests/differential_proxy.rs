@@ -37,6 +37,9 @@ const VELOCITY_ADDRESS: &str = "203.0.113.7";
 const BUNGEE_ADDRESS: &str = "203.0.113.9";
 const BUNGEE_HELLO: &str = "BungeeHello";
 const BUNGEE_UUID: &str = "22222222222242228222222222222222";
+/// A UUID no earlier case used: Paper reuses the properties it saw for a UUID in an earlier
+/// login, so the three-part case needs a fresh one to show what a three-part host carries.
+const BUNGEE_THREE_UUID: &str = "33333333333343338333333333333333";
 /// One valid property and one whose name fails Spigot's `\w{0,16}` filter.
 const BUNGEE_PROPERTIES_JSON: &str = concat!(
     r#"[{"name":"textures","value":"bungee-textures-value","#,
@@ -187,7 +190,7 @@ fn bungee_cases() -> Vec<Case> {
         bungee(
             "three parts",
             "BungeeThree",
-            Some(format!("{BUNGEE_ADDRESS}\0{BUNGEE_UUID}")),
+            Some(format!("{BUNGEE_ADDRESS}\0{BUNGEE_THREE_UUID}")),
         ),
         bungee("plain host", BUNGEE_HELLO, None),
         bungee(
@@ -363,7 +366,7 @@ fn bungee_forwarding_matches_paper() {
                 }],
             }),
             Ok(GameProfile {
-                id: uuid,
+                id: Uuid::parse_str(BUNGEE_THREE_UUID).unwrap(),
                 name: "BungeeThree".to_owned(),
                 properties: Vec::new(),
             }),

@@ -10,7 +10,8 @@
 //! One script runs on each server and records what the clients saw; the records are compared:
 //! `INITIALIZE_CHAT` before the first chat, the signed relay (signature, index, packed last-seen
 //! signatures of an acknowledging reply), a tampered signature (red system message, no relay, no
-//! kick), a last-seen acknowledgement failure (kick), and expired keys (kick).
+//! kick), a last-seen acknowledgement failure (kick), an already-expired key (no kick) and a shorter
+//! key (kick).
 //!
 //! Paper applies `chat_session_update` on the server thread but decodes `chat` on the network
 //! thread, so a chat pipelined right after the session update is decoded without the session
@@ -337,7 +338,7 @@ async fn script(addr: SocketAddr, paper: bool) -> Result<Report> {
         .await?;
     report.ack_kick = kick_within(&mut bravo, WAIT).await;
 
-    // A key that already expired: a kick.
+    // A key that already expired: accepted, no kick (vanilla has no expiry check here).
     let mut charlie = Session::join(addr, "Charlie").await?;
     charlie.wait_ready().await?;
     send_session(
@@ -462,10 +463,11 @@ fn signed_chat_matches_paper() {
         paper.ack_kick.as_deref(),
         Some("multiplayer.disconnect.chat_validation_failed")
     );
-    for kick in [&paper.expired_kick, &paper.shorter_kick] {
-        assert_eq!(
-            kick.as_deref(),
-            Some("multiplayer.disconnect.expired_public_key")
-        );
-    }
+    // An already-expired key is accepted like vanilla (Paper only logs "Player profile key
+    // for <name> has expired!"); a key that expires before the current one is a kick.
+    assert_eq!(paper.expired_kick, None);
+    assert_eq!(
+        paper.shorter_kick.as_deref(),
+        Some("multiplayer.disconnect.expired_public_key")
+    );
 }
