@@ -230,11 +230,12 @@ pub(crate) async fn handle(
             if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
                 return login_disconnect(&mut conn, login_flow::transfers_disabled()).await;
             }
-            let profile =
+            // The address is the forwarded one behind a proxy (design D13).
+            let (profile, address) =
                 login_phase(&mut conn, &shared, peer, &intention.host.0, deadline).await?;
             conn.set_deadline(None);
             let client_info = configuration_phase(&mut conn, &shared).await?;
-            play_phase(id, conn, &shared, profile, client_info, peer).await
+            play_phase(id, conn, &shared, profile, client_info, address).await
         }
     }
 }
@@ -319,7 +320,7 @@ async fn login_phase(
     peer: SocketAddr,
     host: &str,
     deadline: TokioInstant,
-) -> Result<GameProfile> {
+) -> Result<(GameProfile, SocketAddr)> {
     let hello = loop {
         let packet = read_login_packet(conn).await?;
         match login::Serverbound::decode_packet(&packet) {
@@ -394,7 +395,7 @@ async fn login_phase(
     loop {
         let packet = read_login_packet(conn).await?;
         match login::Serverbound::decode_packet(&packet) {
-            Ok(login::Serverbound::LoginAcknowledged(_)) => return Ok(profile),
+            Ok(login::Serverbound::LoginAcknowledged(_)) => return Ok((profile, address)),
             Ok(_) => log_ignored_login(&packet, "waiting for login_acknowledged"),
             Err(_) => {
                 return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
