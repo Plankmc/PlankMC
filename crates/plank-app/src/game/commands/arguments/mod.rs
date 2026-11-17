@@ -123,7 +123,7 @@ fn write_english(component: &TextComponent, out: &mut String) {
             args,
             fallback,
         } => {
-            let args: Vec<String> = args.iter().map(english).collect();
+            let args: Vec<String> = args.iter().map(super::feedback::render_arg).collect();
             match (plank_data::lang::get(key), fallback) {
                 (Some(_), _) | (None, None) => {
                     out.push_str(&plank_data::lang::translate(key, &args));
@@ -139,11 +139,10 @@ fn write_english(component: &TextComponent, out: &mut String) {
 
 /// A message holding `translatable(key, args)`.
 pub(crate) fn translatable_message(key: &str, args: &[MessageArg]) -> Message {
-    let args = args
-        .iter()
-        .map(|arg| TextComponent::text(arg.to_string()))
-        .collect();
-    Message::new(ComponentMessage(TextComponent::translatable(key, args)))
+    let args = args.iter().map(super::translation_arg).collect();
+    Message::new(ComponentMessage(TextComponent::translatable_with(
+        key, args,
+    )))
 }
 
 /// A vanilla command error (`SimpleCommandExceptionType` / `Dynamic*CommandExceptionType`)

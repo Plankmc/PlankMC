@@ -29,10 +29,138 @@ pub enum Content {
         /// Translation key, e.g. `disconnect.timeout`.
         key: String,
         /// Arguments substituted into the translation.
-        args: Vec<TextComponent>,
+        args: Vec<TranslationArg>,
         /// Text shown when the client does not know the key.
         fallback: Option<String>,
     },
+}
+
+/// An argument of a translatable component (vanilla `TranslatableContents.args`): a component
+/// or a primitive number, which vanilla keeps as is and sends as a number (NBT numeric tag,
+/// JSON number). String arguments are plain text components: both have the same wire form.
+#[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "almost every argument is a component; boxing would allocate for each one"
+)]
+pub enum TranslationArg {
+    /// A component (or a string, as plain text).
+    Component(TextComponent),
+    /// A Java `Byte` (also what a `Boolean` becomes in NBT).
+    Byte(i8),
+    /// A Java `Short`.
+    Short(i16),
+    /// A Java `Integer`.
+    Int(i32),
+    /// A Java `Long`.
+    Long(i64),
+    /// A Java `Float`.
+    Float(f32),
+    /// A Java `Double`.
+    Double(f64),
+}
+
+impl TranslationArg {
+    /// The component, if this argument is one.
+    pub fn as_component(&self) -> Option<&TextComponent> {
+        match self {
+            Self::Component(component) => Some(component),
+            _ => None,
+        }
+    }
+
+    /// The plain text of the argument: a component's [`TextComponent::to_plain_string`], a
+    /// number's Rust display form (logs only; not Java's `Float.toString`).
+    pub fn to_plain_string(&self) -> String {
+        match self {
+            Self::Component(component) => component.to_plain_string(),
+            Self::Byte(v) => v.to_string(),
+            Self::Short(v) => v.to_string(),
+            Self::Int(v) => v.to_string(),
+            Self::Long(v) => v.to_string(),
+            Self::Float(v) => v.to_string(),
+            Self::Double(v) => v.to_string(),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        // Floats go through their shortest decimal form, like Gson prints a Java `Float`.
+        let float = |text: String| {
+            text.parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map_or(Value::Null, Value::Number)
+        };
+        match self {
+            Self::Component(component) => component.to_json(),
+            Self::Byte(v) => Value::from(*v),
+            Self::Short(v) => Value::from(*v),
+            Self::Int(v) => Value::from(*v),
+            Self::Long(v) => Value::from(*v),
+            Self::Float(v) => float(v.to_string()),
+            Self::Double(v) => float(v.to_string()),
+        }
+    }
+}
+
+/// Numbers compare by bit pattern, so equality is reflexive (and `Eq` holds).
+impl PartialEq for TranslationArg {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Component(a), Self::Component(b)) => a == b,
+            (Self::Byte(a), Self::Byte(b)) => a == b,
+            (Self::Short(a), Self::Short(b)) => a == b,
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Long(a), Self::Long(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
+            (Self::Double(a), Self::Double(b)) => a.to_bits() == b.to_bits(),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for TranslationArg {}
+
+impl From<TextComponent> for TranslationArg {
+    fn from(component: TextComponent) -> Self {
+        Self::Component(component)
+    }
+}
+
+impl From<&str> for TranslationArg {
+    fn from(text: &str) -> Self {
+        Self::Component(TextComponent::text(text))
+    }
+}
+
+impl From<String> for TranslationArg {
+    fn from(text: String) -> Self {
+        Self::Component(TextComponent::text(text))
+    }
+}
+
+impl From<i32> for TranslationArg {
+    fn from(value: i32) -> Self {
+        Self::Int(value)
+    }
+}
+
+impl From<i64> for TranslationArg {
+    fn from(value: i64) -> Self {
+        Self::Long(value)
+    }
+}
+
+impl From<f32> for TranslationArg {
+    fn from(value: f32) -> Self {
+        Self::Float(value)
+    }
+}
+
+impl From<f64> for TranslationArg {
+    fn from(value: f64) -> Self {
+        Self::Double(value)
+    }
 }
 
 impl Default for Content {
@@ -258,8 +386,14 @@ impl TextComponent {
         }
     }
 
-    /// A translatable component with arguments.
+    /// A translatable component with component arguments.
     pub fn translatable(key: impl Into<String>, args: Vec<TextComponent>) -> Self {
+        Self::translatable_with(key, args.into_iter().map(TranslationArg::from).collect())
+    }
+
+    /// A translatable component with arguments that may be numbers (vanilla passes ints,
+    /// floats... as is, e.g. `commands.list.players`).
+    pub fn translatable_with(key: impl Into<String>, args: Vec<TranslationArg>) -> Self {
         Self {
             content: Content::Translatable {
                 key: key.into(),
@@ -352,7 +486,7 @@ impl TextComponent {
                 if !args.is_empty() {
                     map.insert(
                         "with".into(),
-                        Value::Array(args.iter().map(Self::to_json).collect()),
+                        Value::Array(args.iter().map(TranslationArg::to_json).collect()),
                     );
                 }
             }
@@ -482,6 +616,29 @@ mod tests {
             c.to_json(),
             json!({"translate": "multiplayer.disconnect.kicked"})
         );
+    }
+
+    #[test]
+    fn numeric_arguments_are_numbers() {
+        let c = TextComponent::translatable_with(
+            "commands.setworldspawn.success",
+            vec![
+                1.into(),
+                0.5f32.into(),
+                0.1f32.into(),
+                "minecraft:overworld".into(),
+            ],
+        );
+        assert_eq!(
+            c.to_json(),
+            json!({"translate": "commands.setworldspawn.success",
+                   "with": [1, 0.5, 0.1, "minecraft:overworld"]})
+        );
+        assert_eq!(
+            TranslationArg::Float(f32::NAN),
+            TranslationArg::Float(f32::NAN)
+        );
+        assert_ne!(TranslationArg::Int(1), TranslationArg::Long(1));
     }
 
     #[test]

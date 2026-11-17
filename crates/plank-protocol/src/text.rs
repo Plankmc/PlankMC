@@ -18,7 +18,8 @@
 use plank_nbt::{Compound, Tag};
 use plank_types::Identifier;
 use plank_types::text::{
-    ClickEvent, Content, HoverEvent, TextColor, TextComponent, uuid_from_ints, uuid_to_ints,
+    ClickEvent, Content, HoverEvent, TextColor, TextComponent, TranslationArg, uuid_from_ints,
+    uuid_to_ints,
 };
 
 use crate::types::{BoundedString, Nbt};
@@ -118,24 +119,26 @@ pub fn to_nbt(component: &TextComponent) -> Tag {
     Tag::Compound(to_compound(component))
 }
 
-/// An NBT list of components the way vanilla's `NbtOps` builds it: a list of strings when every
-/// element collapsed to a string, a list of compounds when none did, and otherwise a list of
-/// compounds where each string is wrapped as `{"": <string>}` (a heterogeneous list).
+/// An NBT list of components. Like vanilla's `NbtOps`, the list keeps each element's own tag
+/// (strings for plain text, compounds otherwise), so it may mix types; the NBT writer turns a
+/// mixed list into a compound list and wraps the non-compound elements as `{"": <element>}`
+/// (`ListTag.wrapIfNeeded`). Wrapping here as well would wrap them twice.
 fn component_list(components: &[TextComponent]) -> Tag {
-    let tags: Vec<Tag> = components.iter().map(to_nbt).collect();
-    if tags.iter().all(|t| matches!(t, Tag::String(_)))
-        || tags.iter().all(|t| matches!(t, Tag::Compound(_)))
-    {
-        return Tag::List(tags);
+    Tag::List(components.iter().map(to_nbt).collect())
+}
+
+/// A translation argument: a component, or a number as its numeric tag (vanilla's
+/// `TranslatableContents.ARG_CODEC` writes primitives as they are).
+fn argument_tag(arg: &TranslationArg) -> Tag {
+    match arg {
+        TranslationArg::Component(component) => to_nbt(component),
+        TranslationArg::Byte(v) => Tag::Byte(*v),
+        TranslationArg::Short(v) => Tag::Short(*v),
+        TranslationArg::Int(v) => Tag::Int(*v),
+        TranslationArg::Long(v) => Tag::Long(*v),
+        TranslationArg::Float(v) => Tag::Float(*v),
+        TranslationArg::Double(v) => Tag::Double(*v),
     }
-    Tag::List(
-        tags.into_iter()
-            .map(|tag| match tag {
-                Tag::Compound(_) => tag,
-                other => Tag::Compound(Compound::new().with("", other)),
-            })
-            .collect(),
-    )
 }
 
 /// The compound form, with keys in Paper's order.
@@ -154,7 +157,7 @@ fn to_compound(component: &TextComponent) -> Compound {
                 entries.push(("fallback", Tag::String(fallback.clone())));
             }
             if !args.is_empty() {
-                entries.push(("with", component_list(args)));
+                entries.push(("with", Tag::List(args.iter().map(argument_tag).collect())));
             }
         }
     }
@@ -338,19 +341,17 @@ fn from_compound(compound: &Compound, depth: usize) -> Result<TextComponent, Dec
     Ok(component)
 }
 
-/// A translation argument: a component, or a primitive that vanilla keeps as an object (shown
-/// with its string form; modelled as literal text).
-fn argument(tag: &Tag, depth: usize) -> Result<TextComponent, DecodeError> {
-    let primitive = match tag {
-        Tag::Byte(v) => v.to_string(),
-        Tag::Short(v) => v.to_string(),
-        Tag::Int(v) => v.to_string(),
-        Tag::Long(v) => v.to_string(),
-        Tag::Float(v) => v.to_string(),
-        Tag::Double(v) => v.to_string(),
-        _ => return from_nbt_at(tag, depth),
-    };
-    Ok(TextComponent::text(primitive))
+/// A translation argument: a component, or a number that vanilla keeps as a primitive.
+fn argument(tag: &Tag, depth: usize) -> Result<TranslationArg, DecodeError> {
+    Ok(match tag {
+        Tag::Byte(v) => TranslationArg::Byte(*v),
+        Tag::Short(v) => TranslationArg::Short(*v),
+        Tag::Int(v) => TranslationArg::Int(*v),
+        Tag::Long(v) => TranslationArg::Long(*v),
+        Tag::Float(v) => TranslationArg::Float(*v),
+        Tag::Double(v) => TranslationArg::Double(*v),
+        _ => TranslationArg::Component(from_nbt_at(tag, depth)?),
+    })
 }
 
 fn string_field(compound: &Compound, key: &'static str) -> Result<String, DecodeError> {
@@ -552,11 +553,16 @@ mod tests {
         );
         let tag = to_nbt(&c);
         let with = tag.as_compound().unwrap().list("with").unwrap();
-        assert_eq!(
-            with[0].as_compound().unwrap().get(""),
-            Some(&Tag::from("a"))
+        // The tag keeps the mixed list; the writer wraps the string once.
+        assert_eq!(with[0], Tag::from("a"));
+        let bytes = enc(&c);
+        // A compound list of two; the first is `{"": "a"}`.
+        let wrapped = [10, 0, 0, 0, 2, 8, 0, 0, 0, 1, b'a', 0];
+        assert!(
+            bytes.windows(wrapped.len()).any(|w| w == wrapped),
+            "{bytes:?}"
         );
-        assert_eq!(decode_exact::<TextComponent>(&enc(&c)).unwrap(), c);
+        assert_eq!(decode_exact::<TextComponent>(&bytes).unwrap(), c);
         // All strings: a list of strings.
         let plain = TextComponent::translatable("k", vec!["a".into(), "b".into()]);
         let tag = to_nbt(&plain);
@@ -567,17 +573,23 @@ mod tests {
     }
 
     #[test]
-    fn primitive_arguments_become_text() {
+    fn primitive_arguments_stay_numbers() {
         let tag = Tag::Compound(
             Compound::new()
                 .with("translate", "k")
-                .with("with", Tag::List(vec![Tag::Int(5), Tag::Int(6)])),
+                .with("with", Tag::List(vec![Tag::Int(5), Tag::Float(0.5)])),
         );
         let c = from_nbt(&tag).unwrap();
         assert_eq!(
             c,
-            TextComponent::translatable("k", vec!["5".into(), "6".into()])
+            TextComponent::translatable_with("k", vec![5.into(), 0.5f32.into()])
         );
+        assert_eq!(to_nbt(&c), tag);
+        // Mixed with a string: one compound list, numbers and string wrapped once.
+        let c = TextComponent::translatable_with("k", vec![1.into(), "x".into()]);
+        let bytes = enc(&c);
+        assert_eq!(decode_exact::<TextComponent>(&bytes).unwrap(), c);
+        assert_eq!(enc(&decode_exact::<TextComponent>(&bytes).unwrap()), bytes);
     }
 
     #[test]
@@ -641,6 +653,18 @@ mod tests {
             )
     }
 
+    fn arb_arg(
+        inner: impl Strategy<Value = TextComponent> + Clone + 'static,
+    ) -> impl Strategy<Value = TranslationArg> {
+        prop_oneof![
+            inner.prop_map(TranslationArg::Component),
+            any::<i32>().prop_map(TranslationArg::Int),
+            any::<i64>().prop_map(TranslationArg::Long),
+            any::<f32>().prop_map(TranslationArg::Float),
+            any::<i8>().prop_map(TranslationArg::Byte),
+        ]
+    }
+
     fn arb_component() -> impl Strategy<Value = TextComponent> {
         arb_leaf().prop_recursive(3, 16, 3, |inner| {
             prop_oneof![
@@ -652,7 +676,7 @@ mod tests {
                 ),
                 (
                     "[a-z.]{1,12}",
-                    proptest::collection::vec(inner, 0..3),
+                    proptest::collection::vec(arb_arg(inner), 0..3),
                     proptest::option::of("[a-z]{0,4}")
                 )
                     .prop_map(|(key, args, fallback)| TextComponent {

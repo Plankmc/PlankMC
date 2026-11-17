@@ -42,12 +42,12 @@ fn list(exec: &mut Exec<'_>, uuids: bool) -> CommandResult {
         .collect();
     let count = i32::try_from(names.len()).unwrap_or(i32::MAX);
     let max = state.settings.max_players;
-    let message = TextComponent::translatable(
+    let message = TextComponent::translatable_with(
         "commands.list.players",
         vec![
-            TextComponent::text(count.to_string()),
-            TextComponent::text(max.to_string()),
-            format_list(names),
+            count.into(),
+            i32::try_from(max).unwrap_or(i32::MAX).into(),
+            format_list(names).into(),
         ],
     );
     exec.success(message, false);

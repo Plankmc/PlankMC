@@ -67,9 +67,10 @@ use std::sync::Arc;
 
 use plank_brigadier::{
     ArgumentBuilder, CommandContext, CommandDispatcher, CommandSyntaxError, ErrorType, Message,
-    MessageContent,
+    MessageArg, MessageContent,
 };
 use plank_ports::{ConnectionId, LevelId};
+use plank_types::text::TranslationArg;
 use plank_types::{Identifier, TextComponent, Vec3};
 use rustc_hash::FxHashMap;
 use uuid::Uuid;
@@ -202,6 +203,11 @@ pub struct CommandSource {
     pub silent: bool,
     /// Origin of local coordinates.
     pub anchor: Anchor,
+    /// Whether the command arrived as `chat_command_signed` (vanilla's
+    /// `CommandSigningContext.SignedArguments`): its `message` arguments are then relayed as
+    /// player chat from the sender instead of disguised chat. Argument signatures are not
+    /// verified yet, so the relayed messages carry no signature.
+    pub signed_command: bool,
 }
 
 impl CommandSource {
@@ -238,6 +244,7 @@ impl CommandSource {
             entity: Some(connection),
             silent: false,
             anchor: Anchor::Feet,
+            signed_command: false,
         }
     }
 
@@ -253,6 +260,7 @@ impl CommandSource {
             entity: None,
             silent: false,
             anchor: Anchor::Feet,
+            signed_command: false,
         }
     }
 }
@@ -328,20 +336,27 @@ pub fn message_component(message: &Message) -> TextComponent {
 /// The failure text of `error` as vanilla builds it (`ComponentUtils.fromMessage` of the raw
 /// message): Brigadier's built-in errors become their translatable keys with the error's
 /// arguments (vanilla's `BrigadierExceptions`); application errors carry their own component.
-///
-/// Arguments are sent as text components; vanilla keeps numbers as primitives (same rendering,
-/// different bytes).
+/// Numbers stay numbers, like vanilla's primitive arguments.
 pub fn error_component(error: &CommandSyntaxError) -> TextComponent {
     match error.error_type() {
-        ErrorType::BuiltIn(kind) => TextComponent::translatable(
+        ErrorType::BuiltIn(kind) => TextComponent::translatable_with(
             kind.translation_key(),
-            error
-                .args()
-                .iter()
-                .map(|arg| TextComponent::text(arg.to_string()))
-                .collect(),
+            error.args().iter().map(translation_arg).collect(),
         ),
         ErrorType::Custom(_) => message_component(error.raw_message()),
+    }
+}
+
+/// A Brigadier message argument as a translation argument: numbers as numbers (a boolean as
+/// the byte NBT makes of it), anything else as text.
+pub(crate) fn translation_arg(arg: &MessageArg) -> TranslationArg {
+    match arg {
+        MessageArg::Int(v) => TranslationArg::Int(*v),
+        MessageArg::Long(v) => TranslationArg::Long(*v),
+        MessageArg::Float(v) => TranslationArg::Float(*v),
+        MessageArg::Double(v) => TranslationArg::Double(*v),
+        MessageArg::Bool(v) => TranslationArg::Byte(i8::from(*v)),
+        MessageArg::Text(v) => TranslationArg::Component(TextComponent::text(v.clone())),
     }
 }
 
@@ -359,6 +374,12 @@ pub fn command_error(component: TextComponent) -> CommandSyntaxError {
 /// A command failure with the translatable text `key` and `args`.
 pub fn command_error_key(key: &'static str, args: Vec<TextComponent>) -> CommandSyntaxError {
     command_error_with_id(key, TextComponent::translatable(key, args))
+}
+
+/// A command failure with the translatable text `key` and `args` that may be numbers
+/// (vanilla's `Dynamic*CommandExceptionType` with primitive arguments).
+pub fn command_error_key_with(key: &'static str, args: Vec<TranslationArg>) -> CommandSyntaxError {
+    command_error_with_id(key, TextComponent::translatable_with(key, args))
 }
 
 /// The command registry: Brigadier's tree plus the executors that run with game access, keyed

@@ -357,6 +357,92 @@ impl Player {
         });
     }
 
+    /// A command teleport in the player's level (`TeleportCommand.performTeleport` →
+    /// `ServerPlayer.teleportTo` → `ServerGamePacketListenerImpl.teleport(destination,
+    /// relatives)`): `change` and the angles are absolute values or, for the axes in
+    /// `relatives` ([`play::relative`] bits), offsets from the current ones. The player is
+    /// placed at once (`PositionMoveRotation.calculateAbsolute`; Plank has no velocity, so the
+    /// delta is zero), the position awaits the client's confirmation, `player_position` is sent
+    /// with the next id, the speed check restarts from here (`resetPosition`), the flying
+    /// counter is reset (`resetFlyingTicks`) and the player is on the ground (`setOnGround`).
+    pub(in crate::game) fn command_teleport(
+        &mut self,
+        change: Vec3,
+        yaw: f32,
+        pitch: f32,
+        relatives: i32,
+    ) {
+        use play::relative;
+        let has = |flag: i32| relatives & flag != 0;
+        let offset = |flag: i32, value: f64| if has(flag) { value } else { 0.0 };
+        self.movement.awaiting_time = self.movement.tick_count;
+        self.movement.awaiting_id = self.movement.awaiting_id.wrapping_add(1);
+        if self.movement.awaiting_id == i32::MAX {
+            self.movement.awaiting_id = 0;
+        }
+        let target = Vec3::new(
+            offset(relative::X, self.pos.x) + change.x,
+            offset(relative::Y, self.pos.y) + change.y,
+            offset(relative::Z, self.pos.z) + change.z,
+        );
+        let base_yaw = if has(relative::Y_ROT) { self.yaw } else { 0.0 };
+        let base_pitch = if has(relative::X_ROT) {
+            self.pitch
+        } else {
+            0.0
+        };
+        let new_yaw = base_yaw + yaw;
+        let new_pitch = (base_pitch + pitch).clamp(-90.0, 90.0);
+        self.pos = target;
+        // `setYRot` / `setXRot`: non-finite values are discarded; the pitch is clamped again.
+        if new_yaw.is_finite() {
+            self.yaw = new_yaw;
+        }
+        if new_pitch.is_finite() {
+            self.pitch = (new_pitch % 360.0).clamp(-90.0, 90.0);
+        }
+        self.movement.awaiting = Some(self.pos);
+        self.send(&PlayerPosition {
+            teleport_id: VarInt(self.movement.awaiting_id),
+            x: change.x,
+            y: change.y,
+            z: change.z,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta_z: 0.0,
+            yaw,
+            pitch,
+            relative: relatives,
+        });
+        self.reset_position();
+        self.movement.above_ground_ticks = 0;
+        self.on_ground = true;
+    }
+
+    /// `Entity.lookAt(anchor, target)`: turns the player towards `target` from its feet or
+    /// eyes (`eye_height` above the feet). Plank uses the exact `atan2` where vanilla uses
+    /// `Mth.atan2`'s table approximation (differences far below the wire's 1/256 turn).
+    pub(in crate::game) fn turn_towards(&mut self, eye_height: f64, target: Vec3) {
+        let from_y = self.pos.y + eye_height;
+        let (dx, dy, dz) = (
+            target.x - self.pos.x,
+            target.y - from_y,
+            target.z - self.pos.z,
+        );
+        let horizontal = (dx * dx + dz * dz).sqrt();
+        // Vanilla computes in double and narrows to float before wrapping.
+        #[allow(clippy::cast_possible_truncation)]
+        let pitch = wrap_degrees(-(dy.atan2(horizontal) * 180.0 / std::f64::consts::PI) as f32);
+        #[allow(clippy::cast_possible_truncation)]
+        let yaw = wrap_degrees((dz.atan2(dx) * 180.0 / std::f64::consts::PI) as f32 - 90.0);
+        if pitch.is_finite() {
+            self.pitch = (pitch % 360.0).clamp(-90.0, 90.0);
+        }
+        if yaw.is_finite() {
+            self.yaw = yaw;
+        }
+    }
+
     // -----------------------------------------------------------------------------------------
     // Movement: tick
     // -----------------------------------------------------------------------------------------

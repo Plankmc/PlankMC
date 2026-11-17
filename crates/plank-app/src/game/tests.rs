@@ -838,5 +838,7 @@ mod commands;
 
 /// The admin commands (M6 W2-a).
 mod commands_admin;
+/// The player and chat commands (M6 W2-b).
+mod commands_players;
 /// The world commands (M6 W2-c).
 mod commands_world;

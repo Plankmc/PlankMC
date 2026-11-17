@@ -5,14 +5,9 @@
 //! must be within the spawnable bounds (`argument.pos.outofbounds`). The rotation defaults to
 //! the absolute `0, 0` (`WorldCoordinates.ZERO_ROTATION`). The spawn is stored with vanilla's
 //! normalized angles (`RespawnData.of`) and `commands.setworldspawn.success` is broadcast
-//! with six arguments: x, y, z, the stored yaw and pitch, and the dimension id (spikes.md
-//! (c)). The result is 1.
-//!
-//! The arguments are sent as text: Plank's `TextComponent` has no numeric translation
-//! arguments yet, so x/y/z and the angles are not NBT `Int`/`Float` on the wire (same
-//! rendering, different bytes).
+//! with six arguments: x, y, z (`Int`), the stored yaw and pitch (`Float`), and the dimension
+//! id (spikes.md (c)). The result is 1.
 
-use plank_brigadier::java::format_float;
 use plank_brigadier::{Requirement, argument, literal};
 use plank_types::{BlockPos, TextComponent};
 
@@ -82,15 +77,15 @@ fn set_spawn(exec: &mut Exec<'_>, pos: BlockPos, rotation: (f32, f32)) -> Comman
     let (pitch, yaw) = rotation;
     let spawn = exec.state().set_world_spawn(pos, yaw, pitch);
     exec.success(
-        TextComponent::translatable(
+        TextComponent::translatable_with(
             "commands.setworldspawn.success",
             vec![
-                TextComponent::text(pos.x.to_string()),
-                TextComponent::text(pos.y.to_string()),
-                TextComponent::text(pos.z.to_string()),
-                TextComponent::text(format_float(spawn.yaw)),
-                TextComponent::text(format_float(spawn.pitch)),
-                TextComponent::text(OVERWORLD),
+                pos.x.into(),
+                pos.y.into(),
+                pos.z.into(),
+                spawn.yaw.into(),
+                spawn.pitch.into(),
+                OVERWORLD.into(),
             ],
         ),
         true,

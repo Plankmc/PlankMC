@@ -61,7 +61,7 @@ fn show(exec: &mut Exec<'_>, lists: Lists) -> CommandResult {
     }
     let count = i32::try_from(entries.len()).unwrap_or(i32::MAX);
     exec.success(
-        TextComponent::translatable("commands.banlist.list", vec![arg(count.to_string())]),
+        TextComponent::translatable_with("commands.banlist.list", vec![count.into()]),
         false,
     );
     for (name, ban) in entries {

@@ -26,8 +26,8 @@ pub mod waypoint;
 
 pub use chat::{
     ArgumentSignature, ArgumentSignatures, Chat, ChatAck, ChatCommandSigned, ChatSessionUpdate,
-    ChatTypeBound, FilterMask, LastSeenUpdate, MessageSignature, PackedSignature, PlayerChat,
-    ProfilePublicKeyData, RemoteChatSessionData, SignedMessageBody,
+    ChatTypeBound, DisguisedChat, FilterMask, LastSeenUpdate, MessageSignature, PackedSignature,
+    PlayerChat, ProfilePublicKeyData, RemoteChatSessionData, SignedMessageBody,
 };
 pub use command::{
     ArgumentParser, ChatCommand, CommandNode, CommandNodeKind, CommandSuggestion,
@@ -304,6 +304,14 @@ pub mod relative {
     pub const Y_ROT: i32 = 1 << 3;
     /// Pitch is relative.
     pub const X_ROT: i32 = 1 << 4;
+    /// Velocity X is kept (the packet's delta is added to it).
+    pub const DELTA_X: i32 = 1 << 5;
+    /// Velocity Y is kept.
+    pub const DELTA_Y: i32 = 1 << 6;
+    /// Velocity Z is kept.
+    pub const DELTA_Z: i32 = 1 << 7;
+    /// The kept velocity is rotated with the rotation change.
+    pub const ROTATE_DELTA: i32 = 1 << 8;
 }
 
 /// `minecraft:player_position`: teleports the player; the client must confirm the id.
@@ -330,6 +338,32 @@ pub struct PlayerPosition {
     pub pitch: f32,
     /// Relative flags (see [`relative`]).
     pub relative: i32,
+}
+
+/// The entity a [`PlayerLookAt`] faces.
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode)]
+pub struct LookAtEntity {
+    /// The entity id.
+    pub entity_id: VarInt,
+    /// The anchor on that entity (`EntityAnchorArgument.Anchor` ordinal: 0 feet, 1 eyes).
+    pub to_anchor: VarInt,
+}
+
+/// `minecraft:player_look_at`: turns the player towards a position or an entity
+/// (`ClientboundPlayerLookAtPacket`).
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::PLAYER_LOOK_AT)]
+pub struct PlayerLookAt {
+    /// The anchor on the player (0 feet, 1 eyes).
+    pub from_anchor: VarInt,
+    /// Target X.
+    pub x: f64,
+    /// Target Y.
+    pub y: f64,
+    /// Target Z.
+    pub z: f64,
+    /// The entity to keep facing, if any.
+    pub entity: Option<LookAtEntity>,
 }
 
 /// `minecraft:set_default_spawn_position` (now `RespawnData`).

@@ -92,7 +92,7 @@ impl ParsedComponent {
                 fallback,
             } => Content::Translatable {
                 key: key.clone(),
-                args: args.iter().map(Self::raw).collect(),
+                args: args.iter().map(|arg| Self::raw(arg).into()).collect(),
                 fallback: fallback.clone(),
             },
             ParsedContent::Selector { pattern, .. } => Content::Text(pattern.clone()),
@@ -137,7 +137,7 @@ impl ParsedComponent {
                     key: key.clone(),
                     args: args
                         .iter()
-                        .map(|arg| arg.resolve_at(source, world, depth + 1))
+                        .map(|arg| arg.resolve_at(source, world, depth + 1).map(Into::into))
                         .collect::<Result<_, _>>()?,
                     fallback: fallback.clone(),
                 },

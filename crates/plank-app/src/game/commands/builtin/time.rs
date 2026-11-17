@@ -21,12 +21,11 @@
 //!   `commands.time.query.timeline.repetitions` (timeline, count), source only.
 //!
 //! Only the default form has `query gametime` (`commands.time.query.gametime`). Query results
-//! are `wrapTime` of the value (`ticks % Integer.MAX_VALUE`). Numbers are sent as text
-//! arguments (Plank's components have no numeric arguments yet); floats are rendered like
-//! Java's `Float.toString`.
+//! are `wrapTime` of the value (`ticks % Integer.MAX_VALUE`). Numbers are sent as numeric
+//! arguments like vanilla's: totals and timeline values as `Long`, a tick argument as `Int`,
+//! the rate as `Float`.
 
 use plank_brigadier::arguments::{float_range, get_float};
-use plank_brigadier::java::format_float;
 use plank_brigadier::{
     CommandSyntaxError, Requirement, Suggestions, SuggestionsBuilder, argument, literal,
 };
@@ -38,7 +37,7 @@ use crate::game::commands::arguments::{
 };
 use crate::game::commands::{
     Builder, BuilderExt, CommandOutcome, CommandRegistry, CommandResult, CommandSource, Context,
-    Exec, command_error_key,
+    Exec, command_error_key, command_error_key_with,
 };
 use crate::game::level::{MoveResult, default_clock, wrap_time};
 use crate::game::world_state::timelines;
@@ -206,7 +205,7 @@ fn total_ticks(exec: &mut Exec<'_>, clock: &str) -> i64 {
 fn query_game_time(exec: &mut Exec<'_>) -> CommandResult {
     let game_time = exec.state().current_game_time();
     exec.success(
-        TextComponent::translatable("commands.time.query.gametime", vec![text(game_time)]),
+        TextComponent::translatable_with("commands.time.query.gametime", vec![game_time.into()]),
         false,
     );
     wrap_time(game_time).into()
@@ -215,9 +214,9 @@ fn query_game_time(exec: &mut Exec<'_>) -> CommandResult {
 fn query_time(exec: &mut Exec<'_>, clock: &str) -> CommandResult {
     let total = total_ticks(exec, clock);
     exec.success(
-        TextComponent::translatable(
+        TextComponent::translatable_with(
             "commands.time.query.absolute",
-            vec![text(clock), text(total)],
+            vec![clock.into(), total.into()],
         ),
         false,
     );
@@ -249,7 +248,7 @@ fn query_timeline(
         ("commands.time.query.timeline", ticks)
     };
     exec.success(
-        TextComponent::translatable(key, vec![text(&timeline), text(value)]),
+        TextComponent::translatable_with(key, vec![timeline.clone().into(), value.into()]),
         false,
     );
     Ok(wrap_time(value).into())
@@ -257,14 +256,17 @@ fn query_timeline(
 
 fn set_total_ticks(exec: &mut Exec<'_>, clock: &str, ticks: i32) -> CommandOutcome {
     if total_ticks(exec, clock) == i64::from(ticks) {
-        return Err(command_error_key(
+        return Err(command_error_key_with(
             "commands.time.set.already_at_time",
-            vec![text(clock), text(ticks)],
+            vec![clock.into(), ticks.into()],
         ));
     }
     exec.state().set_clock_total_ticks(clock, i64::from(ticks));
     exec.success(
-        TextComponent::translatable("commands.time.set.absolute", vec![text(clock), text(ticks)]),
+        TextComponent::translatable_with(
+            "commands.time.set.absolute",
+            vec![clock.into(), ticks.into()],
+        ),
         true,
     );
     Ok(ticks.into())
@@ -274,7 +276,10 @@ fn add_time(exec: &mut Exec<'_>, clock: &str, ticks: i32) -> CommandResult {
     exec.state().add_clock_ticks(clock, ticks);
     let total = total_ticks(exec, clock);
     exec.success(
-        TextComponent::translatable("commands.time.set.absolute", vec![text(clock), text(total)]),
+        TextComponent::translatable_with(
+            "commands.time.set.absolute",
+            vec![clock.into(), total.into()],
+        ),
         true,
     );
     wrap_time(total).into()
@@ -338,17 +343,14 @@ fn set_rate(exec: &mut Exec<'_>, clock: &str, rate: f32) -> CommandOutcome {
     #[allow(clippy::float_cmp, reason = "vanilla compares the floats exactly")]
     let same = current == rate;
     if same {
-        return Err(command_error_key(
+        return Err(command_error_key_with(
             "commands.time.rate.already_same",
-            vec![text(clock), text(format_float(rate))],
+            vec![clock.into(), rate.into()],
         ));
     }
     exec.state().set_clock_rate(clock, rate);
     exec.success(
-        TextComponent::translatable(
-            "commands.time.rate",
-            vec![text(clock), text(format_float(rate))],
-        ),
+        TextComponent::translatable_with("commands.time.rate", vec![clock.into(), rate.into()]),
         true,
     );
     Ok(1.into())

@@ -20,6 +20,7 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use super::*;
 use crate::game::commands::arguments::parser_id;
+use crate::game::commands::feedback::render_arg;
 use crate::game::commands::render_english;
 use crate::game::commands::tree::commands_packet;
 use crate::game::world_state::game_rules::RuleValue;
@@ -156,7 +157,7 @@ fn with_logs(body: impl FnOnce()) -> Vec<String> {
 fn key_and_args(component: &TextComponent) -> (String, Vec<String>) {
     match &component.content {
         Content::Translatable { key, args, .. } => {
-            (key.clone(), args.iter().map(render_english).collect())
+            (key.clone(), args.iter().map(render_arg).collect())
         }
         Content::Text(text) => panic!("not translatable: {text:?}"),
     }
@@ -421,7 +422,7 @@ fn difficulty_queries_sets_and_refuses_the_same_value() {
     match &query.content {
         Content::Translatable { args, .. } => assert_eq!(
             args[0],
-            TextComponent::translatable("options.difficulty.easy", vec![])
+            TextComponent::translatable("options.difficulty.easy", vec![]).into()
         ),
         Content::Text(_) => unreachable!(),
     }
@@ -572,11 +573,11 @@ fn seed_is_a_copy_to_clipboard_text() {
         panic!("not translatable");
     };
     assert_eq!(key, "commands.seed.success");
-    let Content::Translatable { key, args, .. } = &args[0].content else {
+    let Content::Translatable { key, args, .. } = &args[0].as_component().unwrap().content else {
         panic!("not wrapped in brackets");
     };
     assert_eq!(key, "chat.square_brackets");
-    let seed = &args[0];
+    let seed = args[0].as_component().unwrap();
     assert_eq!(seed.content, Content::Text("5".into()));
     assert_eq!(seed.style.color, Some(TextColor::Named(NamedColor::Green)));
     assert_eq!(

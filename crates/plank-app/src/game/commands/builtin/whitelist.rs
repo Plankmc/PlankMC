@@ -88,9 +88,9 @@ fn show(exec: &mut Exec<'_>) -> CommandResult {
         exec.success(tr("commands.whitelist.none"), false);
     } else {
         exec.success(
-            TextComponent::translatable(
+            TextComponent::translatable_with(
                 "commands.whitelist.list",
-                vec![arg(count.to_string()), arg(names.join(", "))],
+                vec![count.into(), names.join(", ").into()],
             ),
             false,
         );

@@ -121,9 +121,14 @@ fn query(exec: &mut Exec<'_>) -> i32 {
     }
     let [p50, p95, p99] = query.percentiles.clone();
     exec.success(
-        translatable(
+        TextComponent::translatable_with(
             "commands.tick.query.percentiles",
-            vec![p50, p95, p99, query.sample_count.to_string()],
+            vec![
+                p50.into(),
+                p95.into(),
+                p99.into(),
+                i32::try_from(query.sample_count).unwrap_or(i32::MAX).into(),
+            ],
         ),
         false,
     );
@@ -157,7 +162,7 @@ fn step(exec: &mut Exec<'_>, ticks: i32) -> CommandOutcome {
         return Err(command_error_key("commands.tick.step.fail", vec![]));
     }
     exec.success(
-        translatable("commands.tick.step.success", vec![ticks.to_string()]),
+        TextComponent::translatable_with("commands.tick.step.success", vec![ticks.into()]),
         true,
     );
     Ok(1.into())

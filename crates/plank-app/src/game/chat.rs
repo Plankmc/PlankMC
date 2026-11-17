@@ -10,7 +10,7 @@ use bytes::Bytes;
 use plank_ports::{ConnectionId, ProfileKeyAuthority};
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::{
-    self, ChatTypeBound, FilterMask, PackedSignature, PlayerChat, PlayerInfoEntry,
+    self, ChatTypeBound, DisguisedChat, FilterMask, PackedSignature, PlayerChat, PlayerInfoEntry,
     PlayerInfoRemove, PlayerInfoUpdate, SignedMessageBody, SystemChat, player_info_action,
 };
 use plank_protocol::types::VarInt;
@@ -655,6 +655,115 @@ pub(crate) fn handle_command_signed(
     true
 }
 
+// ---------------------------------------------------------------------------------------------
+// Chat from commands (`/msg`, `/say`, `/me`)
+// ---------------------------------------------------------------------------------------------
+
+/// The `minecraft:chat_type` registry id of `name` (e.g. `minecraft:say_command`), from the
+/// synced registry order; 0 (`minecraft:chat`) for an unknown name.
+pub(crate) fn chat_type_id(name: &str) -> i32 {
+    plank_data::registry::synced_registry("minecraft:chat_type")
+        .and_then(|registry| registry.id_of(name))
+        .and_then(|id| i32::try_from(id).ok())
+        .unwrap_or(CHAT_TYPE_CHAT)
+}
+
+/// A `message` argument ready to relay (the `PlayerChatMessage` vanilla's
+/// `MessageArgument.resolveChatMessage` hands to `/msg`, `/say` and `/me`).
+///
+/// A signed command's argument belongs to the sender's chain and is relayed as `player_chat`;
+/// Plank does not verify argument signatures yet, so it is relayed like an unsigned message
+/// (index 0, no signature, salt 0). Any other argument (unsigned `chat_command`, console,
+/// RCON) is a system message, relayed as `disguised_chat`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CommandMessage {
+    /// The player whose message this is (`Some` for a signed command).
+    pub sender: Option<Uuid>,
+    /// The raw argument text (the signed body content).
+    pub text: String,
+    /// The argument with its selectors resolved (`Message.resolveComponent`).
+    pub content: TextComponent,
+    /// The body timestamp in epoch milliseconds (`SignedMessageBody.unsigned`: now).
+    pub timestamp: i64,
+}
+
+impl CommandMessage {
+    /// `withUnsignedContent(content)`: kept only when it differs from the literal text.
+    fn unsigned_content(&self) -> Option<TextComponent> {
+        (self.content != TextComponent::text(self.text.clone())).then(|| self.content.clone())
+    }
+
+    /// `decoratedContent()`: the unsigned content, else the literal text.
+    pub fn decorated(&self) -> TextComponent {
+        self.unsigned_content()
+            .unwrap_or_else(|| TextComponent::text(self.text.clone()))
+    }
+}
+
+/// `ServerPlayer.sendChatMessage(OutgoingChatMessage.create(message), false, chat_type)`:
+/// `player_chat` for a player's message, `disguised_chat` for a system one; nothing when the
+/// receiver hides chat.
+pub(crate) fn send_command_chat(
+    receiver: &mut Player,
+    message: &CommandMessage,
+    chat_type: &ChatTypeBound,
+) {
+    if !receiver.chat().accepts_chat_messages() {
+        return;
+    }
+    match message.sender {
+        Some(sender) => {
+            let packet = PlayerChat {
+                global_index: VarInt(receiver.chat_mut().take_index()),
+                sender,
+                index: VarInt(0),
+                signature: None,
+                body: SignedMessageBody {
+                    content: message.text.clone(),
+                    timestamp: message.timestamp,
+                    salt: 0,
+                    last_seen: Vec::new(),
+                },
+                unsigned_content: message.unsigned_content(),
+                filter_mask: FilterMask::PassThrough,
+                chat_type: chat_type.clone(),
+            };
+            receiver.send(&packet);
+        }
+        None => receiver.send(&DisguisedChat {
+            message: message.decorated(),
+            chat_type: chat_type.clone(),
+        }),
+    }
+}
+
+/// `PlayerList.broadcastChatMessage(message, source, chat_type)` for `/say` and `/me`: logs
+/// the decorated text (`chat_key` with the sender name and the content) tagged `Not Secure`
+/// (the message has no signature), then sends it to every player in join order.
+pub(crate) fn broadcast_command_chat(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    message: &CommandMessage,
+    chat_type: &ChatTypeBound,
+    chat_key: &str,
+) {
+    let decorated =
+        TextComponent::translatable(chat_key, vec![chat_type.name.clone(), message.decorated()]);
+    info!(
+        "[Not Secure] {}",
+        super::commands::render_english(&decorated)
+    );
+    let mut order: Vec<(i32, ConnectionId)> = players
+        .iter()
+        .map(|(connection, player)| (player.entity_id(), *connection))
+        .collect();
+    order.sort_unstable();
+    for (_, connection) in order {
+        if let Some(player) = players.get_mut(&connection) {
+            send_command_chat(player, message, chat_type);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,6 +833,15 @@ mod tests {
         let mut timer = LatencyTimer::default();
         let ticks: Vec<u32> = (1..=1202u32).filter(|_| timer.tick()).collect();
         assert_eq!(ticks, vec![601, 1202]);
+    }
+
+    #[test]
+    fn command_chat_types_follow_the_registry() {
+        assert_eq!(chat_type_id("minecraft:chat"), 0);
+        assert_eq!(chat_type_id("minecraft:emote_command"), 1);
+        assert_eq!(chat_type_id("minecraft:msg_command_incoming"), 2);
+        assert_eq!(chat_type_id("minecraft:msg_command_outgoing"), 3);
+        assert_eq!(chat_type_id("minecraft:say_command"), 4);
     }
 
     #[test]

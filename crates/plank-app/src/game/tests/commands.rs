@@ -207,7 +207,17 @@ fn errors_and_permissions_for_players() {
         "Unknown or incomplete command. See below for error\nstop<--[HERE]"
     );
     assert_eq!(lines[1], "Unknown command or insufficient permissions");
-    assert_eq!(&lines[2..], ["/help [<command>]", "/list [uuids]"]);
+    assert_eq!(
+        &lines[2..],
+        [
+            "/me <action>",
+            "/help [<command>]",
+            "/list [uuids]",
+            "/msg <targets> <message>",
+            "/tell -> msg",
+            "/w -> msg",
+        ]
+    );
     // The merged parse error is one red message.
     let first = packets(&alex)
         .into_iter()

@@ -222,6 +222,18 @@ pub struct PlayerChat {
     pub chat_type: ChatTypeBound,
 }
 
+/// `minecraft:disguised_chat`: a chat message without a sender chain (vanilla's
+/// `OutgoingChatMessage.Disguised`), e.g. `/say` from the console or an unsigned command
+/// argument. The client decorates `message` with the bound chat type.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::DISGUISED_CHAT)]
+pub struct DisguisedChat {
+    /// The message content.
+    pub message: TextComponent,
+    /// Chat type and names.
+    pub chat_type: ChatTypeBound,
+}
+
 /// Acknowledged last-seen messages sent with chat (`LastSeenMessages.Update`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Encode, Decode)]
 pub struct LastSeenUpdate {

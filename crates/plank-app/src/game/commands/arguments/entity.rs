@@ -116,14 +116,16 @@ impl ArgumentType<CommandSource> for EntityArgument {
             .map(ArgumentValue::new)
     }
 
-    /// Selector syntax only: player names are not known here (the vanilla client completes
-    /// this argument itself; [`EntityArgument::suggest`] takes the names).
+    /// Selector syntax and the online player names (`SharedSuggestionProvider
+    /// .getOnlinePlayerNames`) while the game computes suggestions; selector syntax only
+    /// elsewhere.
     fn list_suggestions(
         &self,
         context: &CommandContext<CommandSource>,
         builder: SuggestionsBuilder,
     ) -> Result<Suggestions, CommandSyntaxError> {
-        Ok(Self::suggest(&builder, context.source(), &[]))
+        let names = crate::game::commands::builtin::admin_common::online_names();
+        Ok(Self::suggest(&builder, context.source(), &names))
     }
 
     fn examples(&self) -> Vec<String> {

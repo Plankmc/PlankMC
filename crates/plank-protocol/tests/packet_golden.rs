@@ -735,16 +735,70 @@ fn command_feedback_text_codec() {
     let _: SystemChat = golden_m6("admin_broadcast.gamemode_self.bin");
 }
 
-/// Known gaps of Plank's text codec (`plank-protocol/src/text.rs`) shown by these fixtures:
-/// a mixed `extra` list (the merged error's bare `"\n"` between compounds) is wrapped twice
-/// (`{"": {"": "\n"}}` instead of `{"": "\n"}`), and numeric translation arguments
-/// (`setworldspawn`/`spawnpoint` send ints and floats) become strings. Un-ignore once fixed.
+/// Every M6 system chat goes through Plank's text codec unchanged: mixed `extra` lists (the
+/// merged error's bare `"\n"` between compounds) are wrapped once, and numeric translation
+/// arguments (`setworldspawn`/`spawnpoint` send ints and floats) stay numbers.
 #[test]
-#[ignore = "known text codec gaps: double-wrapped mixed lists, numeric translation arguments"]
 fn system_chat_text_codec_round_trip() {
     for name in M6_SYSTEM_CHATS {
         let _: SystemChat = golden_m6(name);
     }
+}
+
+/// Built from scratch with the `plank-types` builders, numeric feedback arguments give Paper's
+/// exact bytes.
+#[test]
+fn setworldspawn_feedback_matches_plank_text_encoding() {
+    let bytes = fixture_m6("system_chat.setworldspawn.bin");
+    let expected = SystemChat {
+        content: TextComponent::translatable_with(
+            "commands.setworldspawn.success",
+            vec![
+                1.into(),
+                64.into(),
+                2.into(),
+                0.0f32.into(),
+                0.0f32.into(),
+                "minecraft:overworld".into(),
+            ],
+        ),
+        overlay: false,
+    };
+    assert_eq!(round_trip::<SystemChat>(&bytes, "setworldspawn"), expected);
+    assert_eq!(encode(&expected), bytes);
+}
+
+/// The merged parse error rebuilt with Plank's builders: the bare `"\n"` in the mixed `extra`
+/// list is wrapped once.
+#[test]
+fn merged_error_matches_plank_text_encoding() {
+    let bytes = fixture_m6("system_chat.unknown_command.bin");
+    let red = TextColor::Named(NamedColor::Red);
+    let mut underlined = TextComponent::text("foo").color(red);
+    underlined.style.underlined = Some(true);
+    let mut here = TextComponent::translatable("command.context.here", vec![]).color(red);
+    here.style.italic = Some(true);
+    let context = TextComponent::text("")
+        .color(TextColor::Named(NamedColor::Gray))
+        .click(ClickEvent::SuggestCommand("/foo".into()))
+        .append(underlined)
+        .append(here);
+    let expected = SystemChat {
+        content: TextComponent::text("")
+            .color(red)
+            .append(TextComponent::translatable(
+                "command.unknown.command",
+                vec![],
+            ))
+            .append(TextComponent::text("\n"))
+            .append(context),
+        overlay: false,
+    };
+    assert_eq!(
+        round_trip::<SystemChat>(&bytes, "unknown_command"),
+        expected
+    );
+    assert_eq!(encode(&expected), bytes);
 }
 
 /// The `with` arguments of a translatable root component, as raw NBT.

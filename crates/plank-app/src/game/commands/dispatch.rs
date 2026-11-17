@@ -366,6 +366,12 @@ impl ServerState {
     /// checks): illegal characters disconnect, Paper's `issued server command` log line, the
     /// command itself, then the command spam throttle (M6 D8, D9).
     pub(crate) fn player_command(&mut self, connection: ConnectionId, command: &str) {
+        self.run_player_command(connection, command, false);
+    }
+
+    /// [`ServerState::player_command`]; `signed` marks the source as a signed command's
+    /// (`CommandSource::signed_command`).
+    fn run_player_command(&mut self, connection: ConnectionId, command: &str, signed: bool) {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
@@ -381,7 +387,8 @@ impl ServerState {
         }
         info!("{} issued server command: /{command}", player.name());
         let uuid = player.uuid();
-        if let Some(source) = self.player_source(connection) {
+        if let Some(mut source) = self.player_source(connection) {
+            source.signed_command = signed;
             self.dispatch_command(source, command, None);
         }
         let under = self
@@ -400,14 +407,15 @@ impl ServerState {
 
     /// `chat_command_signed`: the signed chat state validates the acknowledgements and
     /// consumes the argument signatures (M5; a failure kicks), then the command runs like an
-    /// unsigned one. Signed `message` arguments are relayed unsigned for now.
+    /// unsigned one, its `message` arguments relayed as player chat (without signatures for
+    /// now).
     pub(crate) fn player_signed_command(
         &mut self,
         connection: ConnectionId,
         packet: &plank_protocol::packets::play::ChatCommandSigned,
     ) {
         if chat::handle_command_signed(&mut self.players, connection, packet) {
-            self.player_command(connection, &packet.command.0);
+            self.run_player_command(connection, &packet.command.0, true);
         }
     }
 

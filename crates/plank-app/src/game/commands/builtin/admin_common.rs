@@ -80,6 +80,16 @@ pub(super) fn suggest_from(
     })
 }
 
+/// The online player names of the current suggestion snapshot, in join order (none outside
+/// [`with_suggestion_data`]): what `entity` arguments suggest besides selectors.
+pub(crate) fn online_names() -> Vec<String> {
+    SUGGESTION_DATA.with(|slot| {
+        slot.borrow().as_ref().map_or_else(Vec::new, |data| {
+            data.online.iter().map(|(name, _)| name.clone()).collect()
+        })
+    })
+}
+
 /// The online players as `(connection, name, uuid)`, in join order (entity ids grow with each
 /// join).
 fn players_in_join_order(state: &ServerState) -> Vec<(ConnectionId, String, Uuid)> {
@@ -204,8 +214,8 @@ pub(super) fn tr(key: &str) -> TextComponent {
     TextComponent::translatable(key, vec![])
 }
 
-/// A plain text translation argument (vanilla passes strings and numbers; Plank sends them as
-/// text components, which render the same).
+/// A plain text translation argument (a Java string argument; numbers are passed as
+/// [`TranslationArg`](plank_types::text::TranslationArg) numbers instead).
 pub(super) fn arg(value: impl Into<String>) -> TextComponent {
     TextComponent::text(value)
 }

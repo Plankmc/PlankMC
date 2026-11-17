@@ -23,7 +23,7 @@ use plank_ports::ConnectionId;
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::SystemChat;
 use plank_types::TextComponent;
-use plank_types::text::{Content, NamedColor, TextColor};
+use plank_types::text::{Content, NamedColor, TextColor, TranslationArg};
 use tracing::{info, warn};
 
 use super::{CommandSource, Feedback, Sender};
@@ -187,12 +187,26 @@ fn write_english(component: &TextComponent, out: &mut String) {
             let template = plank_data::lang::get(key)
                 .or(fallback.as_deref())
                 .unwrap_or(key);
-            let args: Vec<String> = args.iter().map(render_english).collect();
+            let args: Vec<String> = args.iter().map(render_arg).collect();
             out.push_str(&plank_data::lang::format(template, &args));
         }
     }
     for child in &component.extra {
         write_english(child, out);
+    }
+}
+
+/// Renders a translation argument as plain English text: a component like
+/// [`render_english`], a number like Java's `String.valueOf`.
+pub fn render_arg(arg: &TranslationArg) -> String {
+    match arg {
+        TranslationArg::Component(component) => render_english(component),
+        TranslationArg::Byte(v) => v.to_string(),
+        TranslationArg::Short(v) => v.to_string(),
+        TranslationArg::Int(v) => v.to_string(),
+        TranslationArg::Long(v) => v.to_string(),
+        TranslationArg::Float(v) => plank_brigadier::java::format_float(*v),
+        TranslationArg::Double(v) => plank_brigadier::java::format_double(*v),
     }
 }
 

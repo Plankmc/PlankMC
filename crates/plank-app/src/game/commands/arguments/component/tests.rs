@@ -55,7 +55,7 @@ fn snbt_and_json_forms() {
     };
     assert_eq!(key, "chat.type.text");
     assert_eq!(args.len(), 3);
-    assert_eq!(args[1], TextComponent::text("1"));
+    assert_eq!(args[1], TextComponent::text("1").into());
     let clickable = component(
         "{text:\"x\",click_event:{action:\"suggest_command\",command:\"/help\"},extra:[\"y\"]}",
     )

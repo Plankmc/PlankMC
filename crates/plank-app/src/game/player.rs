@@ -305,6 +305,44 @@ impl Player {
         self.abilities.flying
     }
 
+    /// The first half of `ServerPlayer.setGameMode` (`changeGameModeForPlayer`): `false` when
+    /// the player already has `mode`; otherwise the mode and the previous mode are stored, the
+    /// abilities follow the mode (`GameType.updatePlayerAbilities`) and are sent. The caller
+    /// then broadcasts the tab list game mode and calls
+    /// [`Player::finish_game_mode_change`].
+    ///
+    /// Vanilla also stops a creative player flying when ground is within a block below
+    /// (`isInRangeOfGround`); Plank has no collisions yet and keeps the flag.
+    pub fn change_game_mode(&mut self, mode: GameMode) -> bool {
+        if mode == self.game_mode {
+            return false;
+        }
+        self.previous_game_mode = Some(self.game_mode);
+        self.game_mode = mode;
+        self.abilities = super::player_data::abilities_for(mode, self.abilities);
+        self.send_abilities();
+        true
+    }
+
+    /// The rest of `ServerPlayer.setGameMode`: `game_event` `CHANGE_GAME_MODE` with the mode
+    /// id, then the abilities again (`onUpdateAbilities`).
+    pub fn finish_game_mode_change(&mut self) {
+        self.send(&GameEvent {
+            event: game_event::CHANGE_GAME_MODE,
+            param: f32::from(self.game_mode.id()),
+        });
+        self.send_abilities();
+    }
+
+    /// `onUpdateAbilities`: the `player_abilities` packet.
+    fn send_abilities(&mut self) {
+        self.send(&PlayerAbilities {
+            flags: abilities_flags(&self.abilities),
+            fly_speed: self.abilities.fly_speed,
+            walk_speed: self.abilities.walk_speed,
+        });
+    }
+
     pub fn skin_parts(&self) -> u8 {
         self.skin_parts
     }

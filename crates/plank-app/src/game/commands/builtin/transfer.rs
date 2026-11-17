@@ -12,7 +12,7 @@ use plank_protocol::packets::play::Transfer;
 use plank_protocol::types::VarInt;
 use plank_types::TextComponent;
 
-use super::admin_common::{arg, players};
+use super::admin_common::players;
 use crate::game::commands::arguments::EntityArgument;
 use crate::game::commands::arguments::world::{CommandWorld, PlayerView};
 use crate::game::commands::world_impl::StateWorld;
@@ -83,13 +83,13 @@ fn transfer(
                 vec![],
             ));
         }
-        [only] => TextComponent::translatable(
+        [only] => TextComponent::translatable_with(
             "commands.transfer.success.single",
-            vec![only.display_name.clone(), arg(&host), arg(port.to_string())],
+            vec![only.display_name.clone().into(), host.into(), port.into()],
         ),
-        _ => TextComponent::translatable(
+        _ => TextComponent::translatable_with(
             "commands.transfer.success.multiple",
-            vec![arg(count.to_string()), arg(&host), arg(port.to_string())],
+            vec![count.into(), host.into(), port.into()],
         ),
     };
     exec.success(message, true);
