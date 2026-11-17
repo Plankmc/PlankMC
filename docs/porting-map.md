@@ -54,3 +54,13 @@ observed behaviour and reading, never copied.
 | Paper `VelocityProxy`, Spigot BungeeCord handshake | `plank-auth::proxy` | Velocity modern forwarding v1-v4 (HMAC-SHA256), BungeeCord `\0`-split host |
 | `network.chat.SignedMessageChain`, `LastSeenMessagesValidator`, `MessageSignatureCache`, `RemoteChatSession` | `plank-app::game::secure_chat` | |
 | `server.players.GameProfileCache` (`usercache.json`) | `plank-auth::usercache` | Renamed join message |
+| Brigadier 1.3.11 (`CommandDispatcher`, `StringReader`, tree, suggestions, built-in arguments) | `plank-brigadier` | MIT port with the upstream tests; UTF-16 positions |
+| `commands.Commands` (registration, `sendCommands`), `CommandSourceStack` | `plank-app::game::commands::{mod, source, tree, dispatch, feedback}` | One encoded tree per op level; feedback as data |
+| `commands.arguments.*` (selectors, coordinates, components, game profiles, resources, time, game mode) | `plank-app::game::commands::arguments` | Players-only selectors |
+| `nbt.TagParser` / SNBT grammar | `plank-nbt::snbt` | |
+| `server.commands.*` (the M6 set) | `plank-app::game::commands::builtin` | One file per command |
+| `server.players.{ServerOpList, UserWhiteList, UserBanList, IpBanList, StoredUserList}`, `PlayerList.canPlayerLogin` | `plank-userfiles`, `plank-app::admin` | Gson-style JSON, Paper's semantics |
+| `server.rcon.thread.RconThread`, `RconClient` | `plank-net::rcon` | |
+| `server.ServerTickRateManager`, `world.TickRateManager` | `plank-app::game::tick_rate` | |
+| `world.level.gamerules.GameRules` | `plank-data::game_rules`, `plank-app::game::world_state` | Typed rules, stored in the `game_rules` saved data |
+

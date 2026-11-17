@@ -77,6 +77,15 @@ online-mode = true
 
 Unknown keys and malformed values stop the server at startup; the Velocity secret is never logged.
 
+## Commands, operators and RCON
+
+Plank runs vanilla's commands (the list is in `docs/known-differences.md`) from players, the
+console and RCON. Operators, the whitelist and bans use vanilla's files next to
+`server.properties` (`ops.json`, `whitelist.json`, `banned-players.json`, `banned-ips.json`),
+which Paper's files load into unchanged. RCON uses the vanilla keys: `enable-rcon`, `rcon.port`
+and `rcon.password`. A new `server.properties` has `white-list=true`, as in vanilla; add
+yourself with `whitelist add <name>` from the console.
+
 ## Development
 
 ```sh

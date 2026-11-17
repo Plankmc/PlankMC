@@ -22,13 +22,34 @@ Each one is either intentional or scheduled; nothing here is unknown.
 | Flying kick: partial blocks and poses | Real collision shapes and the current pose's box | Every non-air block is a full cube; the standing box for every pose; blocks in unloaded chunks count as solid | Physics milestone (M10) |
 | Velocity in the speed check | Expected movement from the player's velocity | Velocity is always zero (no knockback, no elytra yet) | M10 |
 | Entity pushing | Overlapping players push each other (motion packets, odd-tick tracker updates) | No pushing | M10 |
-| Game rules | `player_movement_check`, `elytra_movement_check`, `locator_bar`, `spawn_*` read from the world | Hard-coded to their defaults | M6 (commands) |
+| Game rules | Every rule is simulated | Every rule is stored, typed, settable with `/gamerule` and saved; `send_command_feedback`, `log_admin_commands`, `reduced_debug_info`, `advance_time` and `advance_weather` take effect. `player_movement_check`, `elytra_movement_check`, `locator_bar` and `spawn_*` are still hard-coded to their defaults, and rules for systems Plank lacks have no effect | Later milestones |
 | Spigot/Paper settings | `spigot.yml`, `paper-*.yml` (tracking range, movement thresholds, chat spam) | Defaults compiled into `ServerSettings`; only `allow-flight` is read (`server.properties`) | Until a Plank config file needs them |
-| Chat | Signed chat with chat sessions; spam throttling; commands; chat reports | Signed chat: sessions validated against the services keys, signature chains, last-seen acknowledgements and the per-receiver signature cache; an already-expired key is accepted like vanilla (messages then get `chat.disabled.expiredProfileKey`). No spam throttle yet; chat reports are client-side only | M6 (spam, commands) |
+| Chat | Signed chat with chat sessions; spam throttling; commands; chat reports | Signed chat: sessions validated against the services keys, signature chains, last-seen acknowledgements and the per-receiver signature cache; an already-expired key is accepted like vanilla (messages then get `chat.disabled.expiredProfileKey`). Commands have Paper's spam throttle; chat messages do not yet. Chat reports are client-side only | Later (chat spam) |
 | Join message after a rename | `multiplayer.player.joined.renamed` with the previous name | The same, from Plank's `usercache.json` | Equivalent |
 | Kick log line | Logs the kick reason | Kicks are logged as `lost connection: Disconnected` | Later |
 | Shutdown | Players get quit messages and tab list removals while the server stops | Players are disconnected without quit broadcasts | Later |
 | `plank-pregen-radius` | No such key (Paper pregenerates nothing; plugins such as Chunky do) | Plank-only `server.properties` key, read but never written: the pregeneration radius for a newly created world (default 32, 0 disables). A value that is not a number from 0 to 1 875 000 (`MAX_PREGEN_RADIUS`, the world's edge in chunks) is a configuration error and the server refuses to start | Intentional (D18) |
+
+## Commands
+
+| Area | Paper | Plank | Status |
+|---|---|---|---|
+| Available commands | Every vanilla command plus Bukkit/Paper commands (`version`, `plugins`, `paper`, `tps`, ...) | 32 vanilla commands: `help`, `list`, `kick`, `ban`, `ban-ip`, `pardon`, `pardon-ip`, `banlist`, `op`, `deop`, `whitelist`, `stop`, `save-all`, `save-on`, `save-off`, `transfer`, `say`, `me`, `msg`/`tell`/`w`, `teleport`/`tp`, `gamemode`, `defaultgamemode`, `title`, `tellraw`, `difficulty`, `time`, `weather`, `gamerule`, `seed`, `setworldspawn`, `tick`, `version` (vanilla's). Others are unknown commands | Later milestones (`kill`, `spawnpoint`, `execute`, inventories, entities, scoreboard) |
+| Namespaced copies | `minecraft:tp` etc. are in the tree | Not registered | Intentional for now |
+| Parse errors | One red message (error, newline, context with `<--[HERE]`) | The same | Equivalent (vanilla sends two messages) |
+| Signed command arguments | `/msg`, `/say`, `/me` arguments are verified and relayed signed | Parsed; the signatures are not verified, so the messages are relayed unsigned (`disguised_chat`) | Later |
+| Unsigned commands that need signing | Refused under `enforce-secure-profile` | Run | Later |
+| `/save-off` | Stops all world saving | Stops chunk autosave; chunks unloaded meanwhile are still saved | Intentional (never lose data) |
+| `/save-all flush` | Blocks the main thread until the flush ends | Answers when the storage reports the flush done; the game keeps ticking | Intentional |
+| `/setworldspawn` console text | `... [0.0, 0.0] in minecraft:overworld` | The packet sent to players is the same; the console/RCON text uses the older four-placeholder English string | Later (English table) |
+| `/gamerule` literal order | Hash order of the rule map (varies) | Registry order | Equivalent (unordered in Paper) |
+| `facing` in `/tp` | Vanilla's `atan2` lookup table | Exact `atan2` | Equivalent within rounding |
+| IP bans | IPv6 addresses compared by their first group (vanilla bug) | Full address | Intentional |
+| Ban dates | JVM default time zone | Local time zone on Linux; UTC on Windows (no tz database) | Intentional |
+| Legacy list files (`ops.txt`, `banned-players.txt`) | Converted once | Ignored with a warning | Intentional |
+| `white-list` default | `true` in a new `server.properties` | `true` in a new file; `false` (with a notice) when an existing file lacks the key | Intentional (no lock-out on upgrade) |
+| `rcon.ip` | Read | Not read; RCON binds to `server-ip` | Later |
+| Console completion | JLine tab completion | None | Later |
 
 ## World data
 
@@ -51,7 +72,7 @@ are in [ADR 0009](adr/0009-persistence-safety.md).
 | Backup file names | `level.dat_corrupted_<date>`, `<uuid>_corrupted_<date>.dat` in local time | The same names, with the date in UTC (`yyyy-MM-dd_HH-mm-ss`) | Intentional (deterministic) |
 | `Bukkit.Version` in `level.dat` | Written by Paper | Not written by Plank (kept when present) | Intentional (Plank is not Paper) |
 | Vanilla-layout import | `VanillaWorldMigration` moves files, migrates a legacy `level.dat` PDC and deletes `uid.dat` | Copies the per-dimension files and creates `paper/metadata` and `paper/level_overrides` only where missing, never deletes or migrates anything (`uid.dat` seeds the world UUID and stays) | Intentional |
-| Forced chunks | `forceload` chunks stay loaded | Not kept loaded (no commands yet) | M6 |
+| Forced chunks | `forceload` chunks stay loaded | Not kept loaded (no `forceload` command yet) | Later |
 | Weather, game rules, world border | Simulated and saved | Read where needed (`advance_time`) and left untouched on disk | Later milestones |
 | Stopping | A JVM shutdown hook saves on SIGINT, SIGTERM and SIGHUP and on console close | `stop`, Ctrl-C, SIGTERM and SIGHUP (Unix) and console close, Ctrl-Break and system shutdown (Windows) run the full save (players, chunks, `level.dat`, IO drain). The save can take longer than the default grace periods: use `docker stop -t 60` (or `stop_grace_period`) and a systemd `TimeoutStopSec` of a minute or more. Windows kills a process about 5 s after its console window is closed, so stop with `stop` or Ctrl-C there. SIGKILL loses everything since the last autosave | Equivalent |
 | Pregeneration | None built in | A new world is pregenerated before the network binds; an interrupted run is **not** resumed on a later start | Intentional (D18) |
@@ -68,7 +89,7 @@ are in [ADR 0009](adr/0009-persistence-safety.md).
 | Corrupt `.dat_old` | Not backed up | Backed up too (Plank's next save would rotate it away) | Intentional |
 | `RootVehicle` | Respawns the vehicle at its saved position and remounts the player | The vehicle is kept; when the player's position changed, the vehicle's `Pos` follows it | Until entities exist |
 | When player data loads | During configuration, with a 7×7 chunk preload | After configuration (a problem kicks in the play state); no preload | Intentional |
-| `force-gamemode` | Applied | Ignored | M6 |
+| `force-gamemode` | Applied | Not read; `/defaultgamemode` changes only new players | Later |
 
 ## Block entities and entities
 
