@@ -71,6 +71,18 @@ Paper: Paper retries discovery only after five minutes. Against Paper only, wait
 `chat_session_update` before the first `chat`. The `ip` sent to `hasJoined` is the Docker
 gateway for Paper and `127.0.0.1` for Plank, so only its presence is compared.
 
+## Commands, operators and RCON (M6)
+
+| Suite | File | What it checks |
+|---|---|---|
+| Unit (no Docker) | `plank-brigadier` (upstream Brigadier tests, ported), `plank-app` `game::commands`, `plank-userfiles` | Parsing, suggestions and errors with UTF-16 positions, argument types, every command's feedback, list file round trips |
+| End to end (no Docker) | `commands_e2e.rs` | An in-process Plank with RCON on: `/op` resends the permission level and tree and tells other operators, bans kick, refuse logins and are written to the files |
+| Differential (Docker) | `differential_commands.rs` (`paper_commands.rs` holds the one-off capture runs) | `commands_differential`: command trees at op levels 0, 2 and 4 (against Paper's `minecraft:` copies), feedback and parse errors for every command group, selectors, suggestions, operator broadcasts, `/op`/`/deop`, `/tick` packets, RCON answers, runtime `/kick` and `/ban`. `admin_files_differential`: the admin files each server writes, each server loading and re-saving the other's files (edge entries included), and login refusals and their order |
+
+Known differences are pinned in `KNOWN` and `KNOWN_ADMIN`: a pinned row fails when either side
+changes, and an unpinned difference fails as usual. Both tests use a throwaway Paper with RCON
+enabled (`RCON_PASSWORD=plank-throwaway`).
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary

@@ -36,6 +36,11 @@ Each one is either intentional or scheduled; nothing here is unknown.
 |---|---|---|---|
 | Available commands | Every vanilla command plus Bukkit/Paper commands (`version`, `plugins`, `paper`, `tps`, ...) | 32 vanilla commands: `help`, `list`, `kick`, `ban`, `ban-ip`, `pardon`, `pardon-ip`, `banlist`, `op`, `deop`, `whitelist`, `stop`, `save-all`, `save-on`, `save-off`, `transfer`, `say`, `me`, `msg`/`tell`/`w`, `teleport`/`tp`, `gamemode`, `defaultgamemode`, `title`, `tellraw`, `difficulty`, `time`, `weather`, `gamerule`, `seed`, `setworldspawn`, `tick`, `version` (vanilla's). Others are unknown commands | Later milestones (`kill`, `spawnpoint`, `execute`, inventories, entities, scoreboard) |
 | Namespaced copies | `minecraft:tp` etc. are in the tree | Not registered | Intentional for now |
+| Tree by op level | Level 0 does not get `list`; a level-2 op gets every vanilla command (Bukkit permissions) | Vanilla's requirements: `list` at level 0, only level ≤2 commands at level 2 | Intentional (vanilla) |
+| `/op` and `/deop` order | The new tree is sent after the admin broadcast | The tree is sent before it | Equivalent |
+| Leave message after `/kick` | The player's plain name | The display name | Later |
+| Chat type registry | An extra `paper:raw` entry, so the network ids of later entries shift | Vanilla's entries only | Equivalent (each id matches its own registry) |
+| `/banlist` order | Java `HashMap` order | Insertion order | Equivalent (unordered in Paper) |
 | Parse errors | One red message (error, newline, context with `<--[HERE]`) | The same | Equivalent (vanilla sends two messages) |
 | Signed command arguments | `/msg`, `/say`, `/me` arguments are verified and relayed signed | Parsed; the signatures are not verified, so the messages are relayed unsigned (`disguised_chat`) | Later |
 | Unsigned commands that need signing | Refused under `enforce-secure-profile` | Run | Later |

@@ -120,6 +120,17 @@ impl PlankUnderTest {
         self.world.path()
     }
 
+    /// The server folder (it holds the world folder and the admin list files).
+    pub fn server_dir(&self) -> &Path {
+        self.world.server_dir()
+    }
+
+    /// The address of the remote console, when it was enabled ([`start_plank_launch`] with
+    /// `rcon` set).
+    pub fn rcon_addr(&self) -> Option<SocketAddr> {
+        self.server.rcon_addr()
+    }
+
     /// Stops the server cleanly (players saved, chunks and level written, lock released) and
     /// returns its world, for inspection or another start.
     pub fn shutdown(self) -> TempWorld {
@@ -206,6 +217,14 @@ pub fn start_plank_with(
         compression_threshold,
         plank,
     )?)?;
+    Ok(PlankUnderTest { server, world })
+}
+
+/// Starts Plank in-process on `world` with a complete launch configuration, for example one
+/// from [`launch_config_with`] with the remote console enabled. The configuration's world and
+/// admin folders should be `world`'s.
+pub fn start_plank_launch(world: TempWorld, config: LaunchConfig) -> Result<PlankUnderTest> {
+    let server = launch(config)?;
     Ok(PlankUnderTest { server, world })
 }
 

@@ -1,0 +1,1796 @@
+//! M6 W3: commands on Plank and on a throwaway Paper 26.3, driven by the same inputs.
+//!
+//! Each test runs one script against an in-process Plank (RCON enabled) and against a
+//! throwaway Paper (flat, offline), records what the RCON client and the test clients
+//! observed as `(label, value)` rows, and compares the rows. Values are normalised so only
+//! meaning is compared: text components are rendered as canonical SNBT (sorted keys), admin
+//! files as sets of entries, command trees as canonical subtrees, and volatile values (ids,
+//! timestamps, timings, dates) are masked where a row says so.
+//!
+//! Where Paper and Plank differ on purpose (or Plank is not there yet), [`KNOWN`] pins both
+//! values with the reason, so a change on either side is noticed. Everything else must be
+//! equal.
+//!
+//! * [`commands_differential`]: trees per op level (vanilla subtree of Paper's tree: its
+//!   `minecraft:` copies, without Bukkit/Paper commands), feedback and errors of every
+//!   command group, selectors, suggestions, op broadcasts (`[Rcon: ...]`, `[Name: ...]`),
+//!   `/op` and `/deop` (entity event and tree), `/tick` packets, RCON answers and runtime
+//!   kicks (`/kick`, `/ban`, `/ban-ip`).
+//! * [`admin_files_differential`]: the four admin list files written by each server for the
+//!   same RCON commands (set comparison), each server loading the other's files (plus edge
+//!   entries) and saving them again, and the login refusals (ban with reason and expiry, not
+//!   whitelisted, IP ban, full server, check order).
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --test differential_commands \
+//!     --run-ignored all -j 1
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Each test is one linear script.
+#![allow(clippy::too_many_lines)]
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Write as _;
+use std::fs;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use plank_config::PlankConfig;
+use plank_nbt::Tag;
+use plank_net::RconSettings;
+use plank_protocol::State;
+use plank_protocol::decode_exact;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::configuration::RegistryData;
+use plank_protocol::packets::play::{
+    CommandNodeKind, Commands, DisguisedChat, EntityEvent, PlayerChat, PlayerPosition,
+    TickingState, TickingStep,
+};
+use plank_testkit::client::{JoinTrace, Kicked, Session, SystemMessage};
+use plank_testkit::harness::{
+    PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
+    start_plank_launch,
+};
+use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
+use plank_testkit::rcon::{Rcon, RconTarget};
+use plank_types::offline_uuid;
+
+const VIEW_DISTANCE: u8 = 2;
+/// Quiet period after an action before its packets count as complete.
+const QUIET: Duration = Duration::from_millis(800);
+/// Upper bound of one drain.
+const MAX: Duration = Duration::from_secs(5);
+/// How long a suggestion request may stay unanswered before it counts as "no answer".
+const SUGGEST_WAIT: Duration = Duration::from_secs(3);
+
+/// Prints the in-process server's log with the test output (once per test binary).
+fn log_to_stdout() {
+    let _ = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .with_test_writer()
+        .try_init();
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The servers
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Paper,
+    Plank,
+}
+
+/// What a server starts with.
+#[derive(Debug, Clone, Default)]
+struct Setup {
+    /// Files in the server folder before the first start (admin lists).
+    files: Vec<(String, String)>,
+    /// `max-players`, when not the default.
+    max_players: Option<u32>,
+}
+
+enum Server {
+    Paper(ThrowawayPaper),
+    Plank(PlankUnderTest),
+}
+
+impl Server {
+    fn start(kind: Kind, setup: &Setup) -> Self {
+        let server = match kind {
+            Kind::Paper => {
+                let world = tempfile::tempdir().unwrap();
+                let mut props = PaperProps::flat(VIEW_DISTANCE);
+                if let Some(max) = setup.max_players {
+                    props = props.with_env("MAX_PLAYERS", &max.to_string());
+                }
+                let extras = setup
+                    .files
+                    .iter()
+                    .fold(ThrowawayExtras::default(), |extras, (name, text)| {
+                        extras.file(name, text.as_bytes())
+                    });
+                let paper =
+                    ThrowawayPaper::start_with(&world.path().join("new"), &props, &extras).unwrap();
+                println!("Paper build: {}", paper.build());
+                Self::Paper(paper)
+            }
+            Kind::Plank => {
+                let world = TempWorld::empty().unwrap();
+                for (name, text) in &setup.files {
+                    fs::write(world.server_dir().join(name), text).unwrap();
+                }
+                let mut settings = reference_settings();
+                settings.view_distance = VIEW_DISTANCE;
+                settings.simulation_distance = VIEW_DISTANCE;
+                if let Some(max) = setup.max_players {
+                    settings.max_players = max;
+                }
+                let config = reference_world(world.path());
+                let mut launch =
+                    launch_config_with(&world, settings, config, None, PlankConfig::default())
+                        .unwrap();
+                launch.rcon = Some(RconSettings {
+                    bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    password: THROWAWAY_RCON_PASSWORD.to_owned(),
+                });
+                Self::Plank(start_plank_launch(world, launch).unwrap())
+            }
+        };
+        // Same world rules on both (Plank stores the rules it does not simulate); Paper's
+        // flat world also starts with animals, which keep the connections busy.
+        let mut rcon = server.connect();
+        for rule in [
+            "gamerule spawn_mobs false",
+            "gamerule spawn_monsters false",
+            "gamerule mob_drops false",
+            "gamerule respawn_radius 0",
+        ] {
+            rcon.command(rule).unwrap();
+        }
+        if server.kind() == Kind::Paper {
+            rcon.command("kill @e[type=!minecraft:player]").unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            rcon.command("kill @e[type=!minecraft:player]").unwrap();
+        }
+        server
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Paper(_) => Kind::Paper,
+            Self::Plank(_) => Kind::Plank,
+        }
+    }
+
+    fn addr(&self) -> SocketAddr {
+        match self {
+            Self::Paper(paper) => paper.addr(),
+            Self::Plank(plank) => plank.local_addr(),
+        }
+    }
+
+    fn rcon_target(&self) -> RconTarget {
+        match self {
+            Self::Paper(paper) => paper.rcon_target(),
+            Self::Plank(plank) => {
+                RconTarget::new(plank.rcon_addr().unwrap(), THROWAWAY_RCON_PASSWORD)
+            }
+        }
+    }
+
+    fn connect(&self) -> Rcon {
+        self.rcon_target()
+            .wait_ready(Duration::from_secs(60))
+            .unwrap()
+    }
+
+    /// A file of the server folder (`""` when it does not exist).
+    fn read_file(&self, name: &str) -> String {
+        match self {
+            Self::Paper(paper) => {
+                let dir = tempfile::tempdir().unwrap();
+                let dest = dir.path().join(name);
+                match paper.copy_out(&format!("/data/{name}"), &dest) {
+                    Ok(()) => fs::read_to_string(&dest).unwrap(),
+                    Err(_) => String::new(),
+                }
+            }
+            Self::Plank(plank) => {
+                fs::read_to_string(plank.server_dir().join(name)).unwrap_or_default()
+            }
+        }
+    }
+
+    /// The input as typed on this server: Paper's `help` is Bukkit's, so the vanilla one is
+    /// reached through its `minecraft:` name (the only input that differs).
+    fn input(&self, command: &str) -> String {
+        match (self.kind(), command.strip_prefix("help")) {
+            (Kind::Paper, Some(rest)) if rest.is_empty() || rest.starts_with(' ') => {
+                format!("minecraft:help{rest}")
+            }
+            _ => command.to_owned(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Canonical renderings
+// ---------------------------------------------------------------------------------------------
+
+/// A text component (network NBT) as canonical SNBT: compound keys sorted, `{text: "x"}` and
+/// the `{"": x}` wrapper of mixed lists written as their content.
+fn canon(tag: &Tag) -> String {
+    match tag {
+        Tag::Byte(v) => format!("{v}b"),
+        Tag::Short(v) => format!("{v}s"),
+        Tag::Int(v) => v.to_string(),
+        Tag::Long(v) => format!("{v}L"),
+        Tag::Float(v) => format!("{v}f"),
+        Tag::Double(v) => format!("{v}d"),
+        Tag::String(s) => format!("{s:?}"),
+        Tag::List(items) => format!(
+            "[{}]",
+            items.iter().map(canon).collect::<Vec<_>>().join(", ")
+        ),
+        Tag::Compound(c) => {
+            if c.len() == 1 {
+                if let Some(inner) = c.get("") {
+                    return canon(inner);
+                }
+                if let Some(text @ Tag::String(_)) = c.get("text") {
+                    return canon(text);
+                }
+            }
+            let mut entries: Vec<(&str, &Tag)> = c.iter().collect();
+            entries.sort_by_key(|(k, _)| *k);
+            format!(
+                "{{{}}}",
+                entries
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {}", canon(v)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+/// A JSON text component (login refusals) in the same canonical form as [`canon`].
+fn canon_json(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => format!("{s:?}"),
+        Value::Bool(b) => format!("{}b", u8::from(*b)),
+        Value::Number(n) => n.to_string(),
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(canon_json).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Object(map) => {
+            if let (1, Some(text @ Value::String(_))) = (map.len(), map.get("text")) {
+                return canon_json(text);
+            }
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by_key(|(k, _)| *k);
+            format!(
+                "{{{}}}",
+                entries
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {}", canon_json(v)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+        Value::Null => "null".to_owned(),
+    }
+}
+
+/// Every run of ASCII digits replaced by `#`.
+fn mask_digits(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_digits = false;
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            if !in_digits {
+                out.push('#');
+            }
+            in_digits = true;
+        } else {
+            out.push(c);
+            in_digits = false;
+        }
+    }
+    out
+}
+
+/// A login refusal: the reason component in canonical form, with expiry dates (in the
+/// server's time zone) replaced by `<date>`.
+fn refusal_text(kicked: &Kicked) -> String {
+    let rendered = kicked
+        .json
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+        .map_or_else(
+            || format!("<undecodable: {:?}>", kicked.json),
+            |v| canon_json(&v),
+        );
+    mask_dates(&rendered)
+}
+
+/// Replaces `yyyy-MM-dd at HH:mm:ss <zone>` (inside a quoted string) by `<date>`.
+fn mask_dates(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(" at ") {
+        let start = at.saturating_sub(10);
+        let date = &rest[start..at];
+        let looks_like_date = date.len() == 10
+            && date.chars().enumerate().all(|(i, c)| {
+                if i == 4 || i == 7 {
+                    c == '-'
+                } else {
+                    c.is_ascii_digit()
+                }
+            });
+        if !looks_like_date {
+            out.push_str(&rest[..at + 4]);
+            rest = &rest[at + 4..];
+            continue;
+        }
+        out.push_str(&rest[..start]);
+        out.push_str("<date>");
+        let tail = &rest[at..];
+        let end = tail.find('"').unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// The `minecraft:chat_type` entries the server sent in configuration, in network id order.
+fn chat_types(trace: &JoinTrace) -> Vec<String> {
+    trace
+        .in_state(State::Configuration)
+        .filter(|p| p.id == plank_protocol::ids::configuration::clientbound::REGISTRY_DATA)
+        .filter_map(|p| decode_exact::<RegistryData>(&p.body).ok())
+        .find(|r| r.registry.to_string() == "minecraft:chat_type")
+        .map_or_else(Vec::new, |r| {
+            r.entries.iter().map(|e| e.id.to_string()).collect()
+        })
+}
+
+/// A chat type id as the name it has in the server's own registry.
+fn chat_type(types: &[String], id: i32) -> String {
+    usize::try_from(id)
+        .ok()
+        .and_then(|i| types.get(i))
+        .cloned()
+        .unwrap_or_else(|| format!("#{id}"))
+}
+
+/// The packets of a step that matter for commands, one line each, in order.
+fn events(trace: &JoinTrace, from: usize) -> Vec<String> {
+    let own = trace.own_entity_id();
+    let types = chat_types(trace);
+    let mut out = Vec::new();
+    for packet in trace.packets.iter().skip(from) {
+        if packet.state != State::Play {
+            continue;
+        }
+        let body = &packet.body;
+        let line = match packet.id {
+            cb::SYSTEM_CHAT => match SystemMessage::from_body(body) {
+                Ok(m) => format!(
+                    "system{} {}",
+                    if m.overlay { "(overlay)" } else { "" },
+                    canon(&m.component)
+                ),
+                Err(e) => format!("system <{e}>"),
+            },
+            cb::PLAYER_CHAT => match decode_exact::<PlayerChat>(body) {
+                Ok(chat) => format!(
+                    "player_chat type {} {:?} unsigned {:?} name {:?} target {:?}",
+                    chat_type(&types, chat.chat_type.chat_type),
+                    chat.body.content,
+                    chat.unsigned_content,
+                    chat.chat_type.name,
+                    chat.chat_type.target_name
+                ),
+                Err(e) => format!("player_chat <{e}>"),
+            },
+            cb::DISGUISED_CHAT => match decode_exact::<DisguisedChat>(body) {
+                Ok(chat) => format!(
+                    "disguised_chat type {} {:?} name {:?} target {:?}",
+                    chat_type(&types, chat.chat_type.chat_type),
+                    chat.message,
+                    chat.chat_type.name,
+                    chat.chat_type.target_name
+                ),
+                Err(e) => format!("disguised_chat <{e}>"),
+            },
+            cb::ENTITY_EVENT => match decode_exact::<EntityEvent>(body) {
+                Ok(e) if Some(e.entity_id) == own && (24..=28).contains(&e.event) => {
+                    format!("entity_event {}", e.event)
+                }
+                _ => continue,
+            },
+            cb::COMMANDS => "commands".to_owned(),
+            cb::TICKING_STATE => match decode_exact::<TickingState>(body) {
+                Ok(t) => format!("ticking_state rate {} frozen {}", t.tick_rate, t.frozen),
+                Err(e) => format!("ticking_state <{e}>"),
+            },
+            cb::TICKING_STEP => match decode_exact::<TickingStep>(body) {
+                Ok(t) => format!("ticking_step {}", t.steps.0),
+                Err(e) => format!("ticking_step <{e}>"),
+            },
+            cb::PLAYER_POSITION => match decode_exact::<PlayerPosition>(body) {
+                Ok(p) => format!(
+                    "player_position {} {} {} rot {} {} relative {:#x}",
+                    p.x, p.y, p.z, p.yaw, p.pitch, p.relative
+                ),
+                Err(e) => format!("player_position <{e}>"),
+            },
+            cb::SET_TITLE_TEXT
+            | cb::SET_SUBTITLE_TEXT
+            | cb::SET_ACTION_BAR_TEXT
+            | cb::DISCONNECT => {
+                let text = plank_nbt::from_network_bytes(body)
+                    .ok()
+                    .and_then(|(tag, _)| tag)
+                    .map_or_else(|| format!("<{}>", hex(body)), |tag| canon(&tag));
+                format!("{} {text}", packet.name())
+            }
+            // Rain and thunder levels fade one step per tick: how many arrive depends on
+            // timing, so only the other game events count.
+            cb::GAME_EVENT if matches!(body.first(), Some(7 | 8)) => continue,
+            cb::GAME_EVENT
+            | cb::CHANGE_DIFFICULTY
+            | cb::SET_DEFAULT_SPAWN_POSITION
+            | cb::SET_TITLES_ANIMATION
+            | cb::CLEAR_TITLES
+            | cb::TRANSFER => format!("{} {}", packet.name(), hex(body)),
+            // Only game mode updates (not the periodic latency updates).
+            cb::PLAYER_INFO_UPDATE if body.first() == Some(&0x04) => {
+                format!("player_info_update {}", hex(body))
+            }
+            _ => continue,
+        };
+        out.push(line);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Command trees
+// ---------------------------------------------------------------------------------------------
+
+/// The root literals of a tree: name and node index.
+fn roots(tree: &Commands) -> Vec<(String, usize)> {
+    let root = &tree.nodes[usize::try_from(tree.root_index.0).unwrap()];
+    root.children
+        .iter()
+        .filter_map(|&c| {
+            let index = usize::try_from(c).unwrap();
+            match &tree.nodes[index].kind {
+                CommandNodeKind::Literal { name } => Some((name.clone(), index)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The vanilla commands of a tree as `name -> node`. On Paper a vanilla command is one with a
+/// `minecraft:` copy, and the copy is used (the plain name may be Bukkit's, like `help`).
+fn vanilla_roots(kind: Kind, tree: &Commands) -> BTreeMap<String, usize> {
+    let all = roots(tree);
+    match kind {
+        Kind::Plank => all.into_iter().collect(),
+        Kind::Paper => all
+            .iter()
+            .filter_map(|(name, index)| {
+                name.strip_prefix("minecraft:")
+                    .map(|plain| (plain.to_owned(), *index))
+            })
+            .collect(),
+    }
+}
+
+/// The first breadth-first path (names from the root) of every node, `minecraft:` removed
+/// from the command name.
+fn paths(tree: &Commands) -> Vec<Option<String>> {
+    let mut out = vec![None; tree.nodes.len()];
+    let root = usize::try_from(tree.root_index.0).unwrap();
+    out[root] = Some(String::new());
+    let mut queue = VecDeque::from([root]);
+    while let Some(index) = queue.pop_front() {
+        let base = out[index].clone().unwrap();
+        for &child in &tree.nodes[index].children {
+            let child = usize::try_from(child).unwrap();
+            if out[child].is_some() {
+                continue;
+            }
+            let name = match &tree.nodes[child].kind {
+                CommandNodeKind::Literal { name } => {
+                    name.strip_prefix("minecraft:").unwrap_or(name).to_owned()
+                }
+                CommandNodeKind::Argument { name, .. } => format!("<{name}>"),
+                CommandNodeKind::Root => String::new(),
+            };
+            out[child] = Some(if base.is_empty() {
+                name
+            } else {
+                format!("{base} {name}")
+            });
+            queue.push_back(child);
+        }
+    }
+    out
+}
+
+/// A subtree in canonical form: `name[*][!] [-> path] {children sorted}`, where `*` marks an
+/// executable node, `!` a restricted one, and arguments show parser id, properties and
+/// suggestion provider.
+fn render(tree: &Commands, index: usize, name: Option<&str>, paths: &[Option<String>]) -> String {
+    let node = &tree.nodes[index];
+    let mut out = match (&node.kind, name) {
+        (_, Some(name)) => name.to_owned(),
+        (CommandNodeKind::Literal { name }, None) => name.clone(),
+        (
+            CommandNodeKind::Argument {
+                name,
+                parser,
+                suggestions,
+            },
+            None,
+        ) => {
+            let mut text = format!("<{name} {}", parser.id);
+            if !parser.properties.is_empty() {
+                let _ = write!(text, " {}", hex(&parser.properties));
+            }
+            if let Some(provider) = suggestions {
+                let _ = write!(text, " ?{provider}");
+            }
+            text.push('>');
+            text
+        }
+        (CommandNodeKind::Root, None) => "/".to_owned(),
+    };
+    if node.executable {
+        out.push('*');
+    }
+    if node.restricted {
+        out.push('!');
+    }
+    if let Some(target) = node.redirect {
+        let target = usize::try_from(target).unwrap();
+        let _ = write!(
+            out,
+            " -> /{}",
+            paths[target].as_deref().unwrap_or("<unreachable>")
+        );
+    }
+    let mut children: Vec<String> = node
+        .children
+        .iter()
+        .map(|&c| render(tree, usize::try_from(c).unwrap(), None, paths))
+        .collect();
+    children.sort();
+    if !children.is_empty() {
+        let _ = write!(out, " {{{}}}", children.join(", "));
+    }
+    out
+}
+
+/// The comparison rows of one op level: Plank-only roots, commands Plank implements but does
+/// not give at this level, and the canonical subtree of every command both have.
+fn tree_rows(
+    level: u8,
+    paper: &Commands,
+    plank: &Commands,
+    plank_all: &BTreeSet<String>,
+) -> Vec<Row> {
+    let paper_roots = vanilla_roots(Kind::Paper, paper);
+    let plank_roots = vanilla_roots(Kind::Plank, plank);
+    let mut rows = Vec::new();
+    let extra: Vec<&str> = plank_roots
+        .keys()
+        .filter(|n| !paper_roots.contains_key(*n))
+        .map(String::as_str)
+        .collect();
+    rows.push(Row::new(
+        format!("tree op{level}: roots only Plank gives"),
+        String::new(),
+        extra.join(" "),
+    ));
+    let held_back: Vec<&str> = paper_roots
+        .keys()
+        .filter(|n| plank_all.contains(*n) && !plank_roots.contains_key(*n))
+        .map(String::as_str)
+        .collect();
+    rows.push(Row::new(
+        format!("tree op{level}: implemented roots Plank holds back"),
+        String::new(),
+        held_back.join(" "),
+    ));
+    let not_implemented: Vec<&str> = paper_roots
+        .keys()
+        .filter(|n| !plank_all.contains(*n))
+        .map(String::as_str)
+        .collect();
+    println!(
+        "tree op{level}: {} vanilla roots on Paper, {} on Plank; not implemented in Plank: {}",
+        paper_roots.len(),
+        plank_roots.len(),
+        not_implemented.join(" ")
+    );
+    let (paper_paths, plank_paths) = (paths(paper), paths(plank));
+    for (name, &plank_index) in &plank_roots {
+        let Some(&paper_index) = paper_roots.get(name) else {
+            continue;
+        };
+        rows.push(Row::new(
+            format!("tree op{level}: /{name}"),
+            render(paper, paper_index, Some(name), &paper_paths),
+            render(plank, plank_index, Some(name), &plank_paths),
+        ));
+    }
+    rows
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reports and comparison
+// ---------------------------------------------------------------------------------------------
+
+/// What one script observed on one server, in order.
+#[derive(Debug, Default)]
+struct Report {
+    rows: Vec<(String, String)>,
+    /// Command trees by name (`op0`, `op2`, `op4`, `deop`).
+    trees: BTreeMap<String, Commands>,
+}
+
+impl Report {
+    /// Adds a row; a label used before gets a ` #n` suffix (both servers run the same script,
+    /// so the suffixes line up).
+    fn put(&mut self, label: impl Into<String>, value: impl Into<String>) {
+        let base = label.into();
+        let mut label = base.clone();
+        let mut n = 1;
+        while self.rows.iter().any(|(l, _)| *l == label) {
+            n += 1;
+            label = format!("{base} #{n}");
+        }
+        self.rows.push((label, value.into()));
+    }
+}
+
+/// One compared value.
+#[derive(Debug)]
+struct Row {
+    label: String,
+    paper: String,
+    plank: String,
+}
+
+impl Row {
+    fn new(label: impl Into<String>, paper: impl Into<String>, plank: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            paper: paper.into(),
+            plank: plank.into(),
+        }
+    }
+}
+
+/// The rows of two reports, matched by label (in the order of the Paper report, then labels
+/// only Plank has).
+fn rows(paper: &Report, plank: &Report) -> Vec<Row> {
+    let plank_map: BTreeMap<&str, &str> = plank
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let paper_map: BTreeMap<&str, &str> = paper
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let mut out: Vec<Row> = paper
+        .rows
+        .iter()
+        .map(|(label, value)| {
+            Row::new(
+                label.clone(),
+                value.clone(),
+                plank_map.get(label.as_str()).copied().unwrap_or("<absent>"),
+            )
+        })
+        .collect();
+    out.extend(
+        plank
+            .rows
+            .iter()
+            .filter(|(l, _)| !paper_map.contains_key(l.as_str()))
+            .map(|(l, v)| Row::new(l.clone(), "<absent>", v.clone())),
+    );
+    out
+}
+
+/// How a known difference pins one side's value.
+#[derive(Debug, Clone, Copy)]
+enum Expect {
+    /// Exactly this value.
+    Is(&'static str),
+    /// A value containing this text.
+    Has(&'static str),
+}
+
+impl Expect {
+    fn matches(self, value: &str) -> bool {
+        match self {
+            Self::Is(expected) => value == expected,
+            Self::Has(part) => value.contains(part),
+        }
+    }
+}
+
+/// A recorded difference between Paper and Plank: the row label, what each side shows and
+/// why.
+struct Known {
+    label: &'static str,
+    paper: Expect,
+    plank: Expect,
+    #[allow(dead_code, reason = "documentation of the difference, printed nowhere")]
+    why: &'static str,
+}
+
+/// Compares the rows: equal values pass; a row listed in `known` must show the pinned value
+/// on each side. Every failure is collected before panicking.
+fn compare(test: &str, rows: &[Row], known: &[Known]) {
+    let mut failures = Vec::new();
+    let mut used = BTreeSet::new();
+    for row in rows {
+        match known.iter().find(|k| k.label == row.label) {
+            Some(k) => {
+                used.insert(k.label);
+                if !(k.paper.matches(&row.paper) && k.plank.matches(&row.plank)) {
+                    failures.push(format!(
+                        "KNOWN DIFFERENCE CHANGED {}\n  Paper: {}\n  Plank: {}",
+                        row.label, row.paper, row.plank
+                    ));
+                }
+            }
+            None if row.paper == row.plank => {}
+            None => failures.push(format!(
+                "DIFFERENT {}\n  Paper: {}\n  Plank: {}",
+                row.label, row.paper, row.plank
+            )),
+        }
+    }
+    for k in known {
+        if !used.contains(k.label) {
+            failures.push(format!("KNOWN DIFFERENCE WITHOUT A ROW {}", k.label));
+        }
+    }
+    println!("{test}: {} rows compared", rows.len());
+    assert!(
+        failures.is_empty(),
+        "{test}: {} problems\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Players and steps
+// ---------------------------------------------------------------------------------------------
+
+struct Player {
+    name: &'static str,
+    session: Option<Session>,
+    /// Still connected (a kicked player's session is kept for its trace).
+    online: bool,
+}
+
+/// The players of a script, the RCON connection and the report.
+struct Script<'a> {
+    server: &'a Server,
+    rcon: Rcon,
+    players: Vec<Player>,
+    report: Report,
+}
+
+impl<'a> Script<'a> {
+    fn new(server: &'a Server, names: &[&'static str]) -> Self {
+        Self {
+            server,
+            rcon: server.connect(),
+            players: names
+                .iter()
+                .map(|&name| Player {
+                    name,
+                    session: None,
+                    online: false,
+                })
+                .collect(),
+            report: Report::default(),
+        }
+    }
+
+    fn index(&self, name: &str) -> usize {
+        self.players.iter().position(|p| p.name == name).unwrap()
+    }
+
+    fn session(&mut self, name: &str) -> &mut Session {
+        let index = self.index(name);
+        self.players[index].session.as_mut().unwrap()
+    }
+
+    /// Drains every online session until quiet; a kick marks the player offline.
+    async fn settle(&mut self) {
+        for player in &mut self.players {
+            if !player.online {
+                continue;
+            }
+            let session = player.session.as_mut().unwrap();
+            if let Err(e) = session.pump_until_quiet(QUIET, MAX).await {
+                assert!(
+                    e.downcast_ref::<Kicked>().is_some(),
+                    "{} lost its connection: {e:#}",
+                    player.name
+                );
+                player.online = false;
+            }
+        }
+    }
+
+    fn marks(&self) -> Vec<Option<usize>> {
+        self.players
+            .iter()
+            .map(|p| p.online.then(|| p.session.as_ref().unwrap().mark()))
+            .collect()
+    }
+
+    /// Records what each player that was online at `marks` received since.
+    fn record(&mut self, label: &str, marks: &[Option<usize>], mask: bool) {
+        for (player, mark) in self.players.iter().zip(marks) {
+            let Some(mark) = mark else { continue };
+            let lines = events(player.session.as_ref().unwrap().trace(), *mark);
+            let value = if lines.is_empty() {
+                "-".to_owned()
+            } else {
+                lines.join(" | ")
+            };
+            let value = if mask { mask_digits(&value) } else { value };
+            self.report.put(format!("{label} @{}", player.name), value);
+        }
+    }
+
+    /// `name` runs `command` (unsigned `chat_command`); records what everyone received.
+    async fn run(&mut self, name: &str, command: &str) {
+        self.run_masked(name, command, false).await;
+    }
+
+    async fn run_masked(&mut self, name: &str, command: &str, mask: bool) {
+        let input = self.server.input(command);
+        let marks = self.marks();
+        self.session(name).send_command(&input).await.unwrap();
+        self.settle().await;
+        self.record(&format!("{name}: /{command}"), &marks, mask);
+    }
+
+    /// Runs `command` through RCON; records the answer and what every player received.
+    async fn rcon(&mut self, command: &str) -> String {
+        self.rcon_masked(command, false).await
+    }
+
+    async fn rcon_masked(&mut self, command: &str, mask: bool) -> String {
+        let input = self.server.input(command);
+        let marks = self.marks();
+        let answer = self.rcon.command(&input).unwrap();
+        self.settle().await;
+        let label = format!("rcon: {command}");
+        let shown = if mask {
+            mask_digits(&answer)
+        } else {
+            answer.clone()
+        };
+        self.report.put(format!("{label} answer"), shown);
+        self.record(&label, &marks, mask);
+        answer
+    }
+
+    /// Runs `command` through RCON without recording anything (setup).
+    fn quietly(&mut self, command: &str) -> String {
+        self.rcon.command(command).unwrap()
+    }
+
+    /// `name` joins: records the permission level, or the refusal.
+    async fn join(&mut self, name: &str) {
+        let index = self.index(name);
+        let addr = self.server.addr();
+        let result = Session::join(addr, name).await;
+        let label = format!("join {name}");
+        match result {
+            Ok(mut session) => {
+                session.wait_ready().await.unwrap();
+                self.players[index].session = Some(session);
+                self.players[index].online = true;
+                self.settle().await;
+                let level = self.players[index]
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .trace()
+                    .permission_level()
+                    .unwrap();
+                self.report
+                    .put(label, format!("joined, permission level {level:?}"));
+            }
+            Err(e) => {
+                let kicked = e
+                    .downcast_ref::<Kicked>()
+                    .unwrap_or_else(|| panic!("{name} could not join: {e:#}"));
+                self.report
+                    .put(label, format!("refused {}", refusal_text(kicked)));
+                self.settle().await;
+            }
+        }
+    }
+
+    /// `name` quits cleanly.
+    async fn quit(&mut self, name: &str) {
+        let index = self.index(name);
+        let player = &mut self.players[index];
+        if let (Some(session), true) = (player.session.take(), player.online) {
+            session.disconnect().await.unwrap();
+        }
+        player.online = false;
+        self.settle().await;
+    }
+
+    /// Requests suggestions for `text` as `name`; records the answer (or its absence).
+    async fn suggest(&mut self, name: &str, text: &str) {
+        let answer = self
+            .session(name)
+            .suggest(text, SUGGEST_WAIT)
+            .await
+            .unwrap();
+        let value = match answer {
+            None => "no answer".to_owned(),
+            Some(answer) => format!(
+                "start {} length {}: {}",
+                answer.start.0,
+                answer.length.0,
+                answer
+                    .suggestions
+                    .iter()
+                    .map(|s| match &s.tooltip {
+                        Some(tooltip) => format!("{} ({tooltip:?})", s.text),
+                        None => s.text.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        };
+        self.report.put(format!("{name}: suggest {text:?}"), value);
+        self.settle().await;
+    }
+
+    /// Stores the last tree `name` received under `key`.
+    fn keep_tree(&mut self, name: &str, key: &str) {
+        let tree = self.session(name).trace().last_commands().unwrap().unwrap();
+        self.report.trees.insert(key.to_owned(), tree);
+    }
+
+    async fn finish(mut self) -> Report {
+        let names: Vec<&'static str> = self.players.iter().map(|p| p.name).collect();
+        for name in names {
+            self.quit(name).await;
+        }
+        self.report
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test 1: trees, feedback, errors, selectors, suggestions, broadcasts, /tick, RCON, kicks
+// ---------------------------------------------------------------------------------------------
+
+/// `ops.json` with Bravo at level 2.
+fn bravo_level_2() -> String {
+    serde_json::to_string_pretty(&serde_json::json!([{
+        "uuid": offline_uuid("Bravo").to_string(),
+        "name": "Bravo",
+        "level": 2,
+        "bypassesPlayerLimit": false,
+    }]))
+    .unwrap()
+}
+
+async fn feedback_script(server: &Server) -> Report {
+    let mut s = Script::new(server, &["Alpha", "Bravo"]);
+
+    // Level 0 and level 2 trees.
+    s.join("Alpha").await;
+    s.keep_tree("Alpha", "op0");
+    s.join("Bravo").await;
+    s.keep_tree("Bravo", "op2");
+    let types = chat_types(s.session("Alpha").trace()).join(" ");
+    s.report.put("chat_type registry", types);
+
+    // A player without permissions.
+    for command in [
+        "foo",
+        "kick Bravo",
+        "gamemode creative",
+        "msg @a hi",
+        "msg Bravo hi",
+        "tell Bravo psst",
+        "me waves",
+        "list",
+        "help msg",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    s.suggest("Alpha", "/msg ").await;
+    s.suggest("Alpha", "/gamemode ").await;
+
+    // A level-2 operator: Paper gives it every vanilla command.
+    s.run("Bravo", "deop NeverJoined").await;
+    s.run("Bravo", "gamemode creative").await;
+    s.run("Bravo", "gamemode survival").await;
+
+    // `op` while online: entity event, tree, broadcast to the other operator.
+    s.rcon("op Alpha").await;
+    s.keep_tree("Alpha", "op4");
+
+    // Game mode feedback and the operator broadcast.
+    for command in [
+        "gamemode creative",
+        "gamemode creative",
+        "gamemode survival",
+        "gamemode adventure Bravo",
+        "gamemode survival @a",
+        "gamemode creative @a[name=Bravo]",
+        "gamemode survival @e[type=player]",
+        "gamemode creative @p",
+        "gamemode survival @s",
+        "gamemode adventure @r[name=Alpha]",
+        "gamemode survival @a[gamemode=adventure]",
+        "gamemode survival @a[limit=1,sort=furthest]",
+        "gamemode survival @e[type=!player]",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // Parse errors.
+    for command in [
+        "gamemode",
+        "gamemode bogus",
+        "tp ~ ~ ~ extra",
+        "gamemode creative Alpha extra_word_here",
+        "gamemode survival @x",
+        "gamemode survival @",
+        "gamemode survival @a[",
+        "gamemode survival @a[foo=1]",
+        "gamemode survival @a[limit=0]",
+        "gamemode survival @a[sort=bad]",
+        "gamemode survival @s[limit=1]",
+        "gamemode survival Nobody",
+        "weather rain 1x",
+        "tellraw @a {bad",
+        "tp 1 2",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // Teleports (absolute positions only: spawn points differ), onto the flat ground so
+    // nobody is kicked for floating.
+    for command in [
+        "tp 10 -60 10",
+        "tp 10.0 -60 10.0",
+        "tp Bravo Alpha",
+        "tp @a 0 -60 0",
+        "teleport Bravo 5 -60 5 90 0",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // World commands.
+    for command in [
+        "time set day",
+        "time set 1000",
+        "weather rain 1d",
+        "weather thunder",
+        "weather clear",
+        "difficulty",
+        "difficulty hard",
+        "difficulty hard",
+        "difficulty easy",
+        "gamerule keep_inventory",
+        "gamerule keep_inventory true",
+        "gamerule keep_inventory false",
+        "gamerule nosuch true",
+        "seed",
+        "setworldspawn 1 64 2",
+        "defaultgamemode adventure",
+        "defaultgamemode survival",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    // The clock runs between commands, so the totals are masked.
+    for command in [
+        "time add 100",
+        "time query daytime",
+        "time query gametime",
+        "time query day",
+    ] {
+        s.run_masked("Alpha", command, true).await;
+    }
+
+    // Players and chat.
+    for command in [
+        "say hello @a",
+        "me waves",
+        "msg Bravo hi",
+        "tellraw @a \"hi\"",
+        "tellraw @a {\"text\":\"red\",\"color\":\"red\"}",
+        "tellraw Bravo [{\"selector\":\"@a\"}]",
+        "title Bravo title \"Hi\"",
+        "title Bravo subtitle {\"text\":\"sub\"}",
+        "title Bravo actionbar \"bar\"",
+        "title Bravo times 10 20 30",
+        "title Bravo clear",
+        "title Bravo reset",
+        "list",
+        "list uuids",
+        "help kick",
+        "help nosuch",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // Admin feedback as a player.
+    for command in [
+        "banlist",
+        "whitelist list",
+        "whitelist add Charlie",
+        "whitelist remove Charlie",
+        "op Bravo",
+        "deop Bravo",
+        "save-off",
+        "save-on",
+    ] {
+        s.run("Alpha", command).await;
+    }
+
+    // Suggestions (level 4).
+    for text in [
+        "/gamemode ",
+        "/gamemode c",
+        "/gamemode zzz",
+        "/tp ",
+        "/time set ",
+        "/weather ",
+        "/difficulty ",
+        "/nosuchcommand ",
+        "/gamerule keep",
+        "/kick ",
+    ] {
+        s.suggest("Alpha", text).await;
+    }
+
+    // `/tick`: packets reach every player.
+    s.run_masked("Alpha", "tick query", true).await;
+    for command in [
+        "tick freeze",
+        "tick step 5",
+        "tick step stop",
+        "tick rate 40",
+        "tick unfreeze",
+        "tick rate 20",
+    ] {
+        s.run("Alpha", command).await;
+    }
+    s.run_masked("Alpha", "tick sprint 20", true).await;
+
+    // RCON answers and broadcasts to operators.
+    for command in [
+        "list",
+        "say hi from rcon",
+        "nosuchcommand",
+        "gamemode",
+        "gamemode creative",
+        "gamemode creative Bravo",
+        "setworldspawn 1 64 2",
+        "difficulty normal",
+        "weather clear",
+        "whitelist list",
+        "help tp",
+    ] {
+        s.rcon(command).await;
+    }
+    s.rcon_masked("time query gametime", true).await;
+    s.rcon_masked("tick query", true).await;
+
+    // `deop` while online: level 0 again, same tree as on join.
+    s.rcon("deop Alpha").await;
+    s.keep_tree("Alpha", "deop");
+
+    // Runtime kicks.
+    s.rcon("kick Bravo Bye").await;
+    s.join("Bravo").await;
+    s.rcon("kick Bravo").await;
+    s.join("Bravo").await;
+    s.rcon("ban Bravo Griefing").await;
+    s.join("Bravo").await;
+    s.rcon("pardon Bravo").await;
+    s.join("Bravo").await;
+    s.finish().await
+}
+
+/// Paper and Plank differences of [`commands_differential`] (see the module docs).
+const KNOWN: &[Known] = &[
+    Known {
+        label: "Alpha: /list @Alpha",
+        paper: Expect::Has("command.unknown.command"),
+        plank: Expect::Has("commands.list.players"),
+        why: "Bukkit gives `list` to operators only; vanilla (Plank) to everyone",
+    },
+    Known {
+        label: "Bravo: /deop NeverJoined @Bravo",
+        paper: Expect::Has("commands.deop.failed"),
+        plank: Expect::Has("command.unknown.command"),
+        why: "Paper's Bukkit permissions give every operator all vanilla commands; Plank \
+              follows the vanilla levels (deop needs 3)",
+    },
+    Known {
+        label: "tree op0: roots only Plank gives",
+        paper: Expect::Is(""),
+        plank: Expect::Is("list"),
+        why: "Bukkit gives `list` to operators only",
+    },
+    Known {
+        label: "tree op2: implemented roots Plank holds back",
+        paper: Expect::Is(""),
+        plank: Expect::Is(
+            "ban ban-ip banlist deop kick op pardon pardon-ip save-all save-off save-on stop \
+             tick transfer whitelist",
+        ),
+        why: "a level-2 operator gets every vanilla command on Paper (Bukkit permissions), \
+              only the level <= 2 ones on Plank (vanilla)",
+    },
+    Known {
+        label: "rcon: op Alpha @Alpha",
+        paper: Expect::Has("entity_event 28 | system "),
+        plank: Expect::Has("entity_event 28 | commands | system "),
+        why: "Paper sends the new tree after the broadcast (it builds trees asynchronously); \
+              Plank sends the event and the tree together, before the broadcast",
+    },
+    Known {
+        label: "rcon: setworldspawn 1 64 2 answer",
+        paper: Expect::Is(
+            "Set the world spawn point to 1, 64, 2 [0.0, 0.0] in minecraft:overworld",
+        ),
+        plank: Expect::Is("Set the world spawn point to 1, 64, 2 [0.0]"),
+        why: "Plank's generated English table has the older text of \
+              `commands.setworldspawn.success` (one angle, no dimension)",
+    },
+    Known {
+        label: "rcon: kick Bravo Bye @Alpha",
+        paper: Expect::Is(LEFT_PLAIN),
+        plank: Expect::Has(LEFT_DISPLAY),
+        why: "after a kick Paper's leave message carries the plain name; Plank always sends \
+              the display name (as on a normal quit)",
+    },
+    Known {
+        label: "chat_type registry",
+        paper: Expect::Is(
+            "minecraft:chat minecraft:emote_command minecraft:msg_command_incoming \
+             minecraft:msg_command_outgoing paper:raw minecraft:say_command \
+             minecraft:team_msg_command_incoming minecraft:team_msg_command_outgoing",
+        ),
+        plank: Expect::Is(
+            "minecraft:chat minecraft:emote_command minecraft:msg_command_incoming \
+             minecraft:msg_command_outgoing minecraft:say_command \
+             minecraft:team_msg_command_incoming minecraft:team_msg_command_outgoing",
+        ),
+        why: "Paper registers its own `paper:raw` chat type, which shifts the network ids of \
+              the later types (each server's ids match its own registry, so clients agree)",
+    },
+    Known {
+        label: "rcon: kick Bravo @Alpha",
+        paper: Expect::Is(LEFT_PLAIN),
+        plank: Expect::Has(LEFT_DISPLAY),
+        why: "as above",
+    },
+    Known {
+        label: "rcon: ban Bravo Griefing @Alpha",
+        paper: Expect::Is(LEFT_PLAIN),
+        plank: Expect::Has(LEFT_DISPLAY),
+        why: "as above",
+    },
+];
+
+/// The leave message of a kicked player on Paper.
+const LEFT_PLAIN: &str =
+    r#"system {color: "yellow", translate: "multiplayer.player.left", with: ["Bravo"]}"#;
+/// The start of Plank's leave message (the name as a display name).
+const LEFT_DISPLAY: &str = r#"translate: "multiplayer.player.left", with: [{click_event"#;
+
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn commands_differential() {
+    log_to_stdout();
+    let setup = Setup {
+        files: vec![("ops.json".to_owned(), bravo_level_2())],
+        ..Setup::default()
+    };
+    let plank_report = {
+        let server = Server::start(Kind::Plank, &setup);
+        runtime().block_on(feedback_script(&server))
+    };
+    let paper_report = {
+        let server = Server::start(Kind::Paper, &setup);
+        runtime().block_on(feedback_script(&server))
+    };
+
+    let mut all = rows(&paper_report, &plank_report);
+    let plank_all: BTreeSet<String> = vanilla_roots(Kind::Plank, &plank_report.trees["op4"])
+        .into_keys()
+        .collect();
+    for (level, key) in [(0, "op0"), (2, "op2"), (4, "op4")] {
+        all.extend(tree_rows(
+            level,
+            &paper_report.trees[key],
+            &plank_report.trees[key],
+            &plank_all,
+        ));
+    }
+    let same = |report: &Report| (report.trees["deop"] == report.trees["op0"]).to_string();
+    all.push(Row::new(
+        "tree after deop equals the level-0 tree",
+        same(&paper_report),
+        same(&plank_report),
+    ));
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("commands_differential", &all, KNOWN);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test 2: admin list files both ways and login refusals
+// ---------------------------------------------------------------------------------------------
+
+const ADMIN_FILES: [&str; 4] = [
+    "ops.json",
+    "whitelist.json",
+    "banned-players.json",
+    "banned-ips.json",
+];
+
+/// Days since 1970-01-01 of a civil date (proleptic Gregorian).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// A Gson admin-list date (`yyyy-MM-dd HH:mm:ss Z`) as `@<unix seconds>`, so dates written
+/// in different time zones compare; anything else is returned as is.
+fn instant(text: &str) -> String {
+    let parse = || -> Option<i64> {
+        let (date, rest) = text.split_once(' ')?;
+        let (time, zone) = rest.split_once(' ')?;
+        let mut ymd = date.split('-').map(|part| part.parse::<i64>().ok());
+        let (year, month, day) = (ymd.next()??, ymd.next()??, ymd.next()??);
+        let mut hms = time.split(':').map(|part| part.parse::<i64>().ok());
+        let (hour, minute, second) = (hms.next()??, hms.next()??, hms.next()??);
+        let sign = match zone.as_bytes().first()? {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return None,
+        };
+        let digits = zone.get(1..5)?;
+        let offset = digits.get(0..2)?.parse::<i64>().ok()? * 3600
+            + digits.get(2..4)?.parse::<i64>().ok()? * 60;
+        Some(
+            days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second
+                - sign * offset,
+        )
+    };
+    parse().map_or_else(|| text.to_owned(), |secs| format!("@{secs}"))
+}
+
+/// The entries of an admin file as a sorted set of canonical lines (keys sorted, dates as
+/// instants; `created` replaced by `<created>` when `mask_created`).
+fn entry_set(text: &str, mask_created: bool) -> BTreeSet<String> {
+    let Ok(serde_json::Value::Array(entries)) = serde_json::from_str::<serde_json::Value>(text)
+    else {
+        return BTreeSet::from([format!("<not a JSON array: {text:?}>")]);
+    };
+    entries
+        .iter()
+        .map(|entry| {
+            let Some(map) = entry.as_object() else {
+                return format!("<not an object: {entry}>");
+            };
+            let mut fields: Vec<(String, String)> = map
+                .iter()
+                .map(|(k, v)| {
+                    let value = match (k.as_str(), v) {
+                        ("created", _) if mask_created => "<created>".to_owned(),
+                        ("created" | "expires", serde_json::Value::String(s)) => instant(s),
+                        _ => v.to_string(),
+                    };
+                    (k.clone(), value)
+                })
+                .collect();
+            fields.sort();
+            fields
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+/// The field order of an admin file: the keys of its longest entry, in written order (entries
+/// without an optional field, like a ban without a reason, just leave it out).
+fn key_order(text: &str) -> String {
+    let mut longest: Vec<String> = Vec::new();
+    let mut keys = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('}') {
+            if keys.len() > longest.len() {
+                longest = std::mem::take(&mut keys);
+            }
+            keys.clear();
+        } else if let Some(key) = line
+            .strip_prefix('"')
+            .and_then(|l| l.split_once("\":"))
+            .map(|(k, _)| k)
+        {
+            keys.push(key.to_owned());
+        }
+    }
+    longest.join(",")
+}
+
+fn set_text(set: &BTreeSet<String>) -> String {
+    set.iter().cloned().collect::<Vec<_>>().join(" ; ")
+}
+
+/// The RCON commands both servers run to write their admin lists.
+const WRITE_COMMANDS: &[&str] = &[
+    "op Opal",
+    "op Opal",
+    "op Neo",
+    "deop Neo",
+    "deop Neo",
+    "whitelist add Wanda",
+    "whitelist add Wanda",
+    "whitelist add Carl",
+    "whitelist remove Carl",
+    "whitelist remove Carl",
+    "ban Carl Griefing",
+    "ban Carl Again",
+    "ban Dave",
+    "ban Eve",
+    "pardon Eve",
+    "pardon Eve",
+    "ban-ip 203.0.113.7 spam",
+    "ban-ip 198.51.100.1",
+    "ban-ip 203.0.113.7",
+    "ban-ip not-an-address",
+    "pardon-ip 192.0.2.1",
+    "pardon-ip not-an-address",
+    "banlist",
+    "banlist players",
+    "banlist ips",
+    "whitelist list",
+];
+
+/// Writes the admin lists through RCON; returns the four files.
+fn write_lists(server: &Server, report: &mut Report) -> Vec<(String, String)> {
+    let mut rcon = server.connect();
+    for command in WRITE_COMMANDS {
+        let answer = rcon.command(command).unwrap();
+        report.put(format!("write: {command}"), answer);
+    }
+    // Paper writes each change at once; Plank's writer is asynchronous.
+    std::thread::sleep(Duration::from_secs(2));
+    ADMIN_FILES
+        .iter()
+        .map(|name| {
+            let text = server.read_file(name);
+            report.put(format!("written {name}"), set_text(&entry_set(&text, true)));
+            report.put(format!("written {name} field order"), key_order(&text));
+            ((*name).to_owned(), text)
+        })
+        .collect()
+}
+
+/// The other server's files plus hand-made entries: an operator who bypasses the player
+/// limit, out-of-range and missing levels, a ban with an expiry, an expired ban.
+fn with_edge_entries(files: &[(String, String)]) -> Vec<(String, String)> {
+    let uuid = |name: &str| offline_uuid(name).to_string();
+    files
+        .iter()
+        .map(|(name, text)| {
+            let mut entries: Vec<serde_json::Value> = serde_json::from_str(text).unwrap();
+            match name.as_str() {
+                "ops.json" => {
+                    entries.push(serde_json::json!({
+                        "uuid": uuid("Boss"), "name": "Boss", "level": 4,
+                        "bypassesPlayerLimit": true,
+                    }));
+                    entries.push(serde_json::json!({
+                        "uuid": uuid("Lvl9"), "name": "Lvl9", "level": 9,
+                        "bypassesPlayerLimit": false,
+                    }));
+                    entries.push(serde_json::json!({
+                        "uuid": uuid("NoLvl"), "name": "NoLvl",
+                    }));
+                }
+                "banned-players.json" => {
+                    entries.push(serde_json::json!({
+                        "uuid": uuid("Tim"), "name": "Tim",
+                        "created": "2026-01-01 00:00:00 +0000", "source": "Server",
+                        "expires": "2099-01-01 00:00:00 +0000", "reason": "Timed",
+                    }));
+                    entries.push(serde_json::json!({
+                        "uuid": uuid("Old"), "name": "Old",
+                        "created": "1999-01-01 00:00:00 +0000", "source": "Server",
+                        "expires": "2000-01-01 00:00:00 +0000", "reason": "Expired",
+                    }));
+                }
+                _ => {}
+            }
+            (
+                name.clone(),
+                serde_json::to_string_pretty(&entries).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Commands that make a server save every list without changing it.
+const TOUCH_COMMANDS: &[&str] = &[
+    "op Tmp",
+    "deop Tmp",
+    "whitelist add Tmp",
+    "whitelist remove Tmp",
+    "ban Tmp",
+    "pardon Tmp",
+    "ban-ip 192.0.2.99",
+    "pardon-ip 192.0.2.99",
+];
+
+/// Loads `files` (another server's lists plus edge entries), saves them again and checks the
+/// login refusals. `files` is what the server started with.
+async fn load_and_login_script(server: &Server, files: &[(String, String)]) -> Report {
+    let mut s = Script::new(
+        server,
+        &["Carl", "Tim", "Old", "Zed", "Wanda", "Opal", "Boss"],
+    );
+    for command in [
+        "banlist",
+        "banlist players",
+        "banlist ips",
+        "whitelist list",
+    ] {
+        let answer = s.quietly(command);
+        s.report.put(format!("loaded: {command}"), answer);
+    }
+    for command in TOUCH_COMMANDS {
+        s.quietly(command);
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    for (name, input) in files {
+        let saved = server.read_file(name);
+        let (before, after) = (entry_set(input, false), entry_set(&saved, false));
+        let lost: Vec<&String> = before.difference(&after).collect();
+        let gained: Vec<&String> = after.difference(&before).collect();
+        s.report.put(
+            format!("resaved {name}"),
+            format!("lost {lost:?}; gained {gained:?}"),
+        );
+    }
+
+    // Refusals (max-players is 1).
+    s.join("Carl").await; // banned with a reason
+    s.join("Tim").await; // banned until 2099
+    s.join("Old").await; // the ban expired: joins
+    s.quit("Old").await;
+    s.rcon("whitelist on").await;
+    s.join("Zed").await; // not whitelisted
+    s.join("Carl").await; // banned and not whitelisted: the ban wins
+    s.join("Wanda").await; // whitelisted: joins and fills the server
+    s.join("Opal").await; // operator without the bypass: full
+    s.join("Boss").await; // operator with the bypass: joins
+    s.quit("Boss").await;
+    s.rcon("whitelist off").await;
+    // An IP ban covers every test client (they all connect from the same address), so it
+    // comes last.
+    s.rcon_masked("ban-ip Wanda Spam", true).await;
+    s.join("Wanda").await; // IP-banned
+    s.rcon("whitelist on").await;
+    s.join("Zed").await; // IP-banned and not whitelisted: the whitelist wins
+    s.rcon_masked("banlist ips", true).await;
+    s.finish().await
+}
+
+/// Paper and Plank differences of [`admin_files_differential`].
+const KNOWN_ADMIN: &[Known] = &[
+    Known {
+        label: "write: banlist",
+        paper: Expect::Is(
+            "There are 4 ban(s):Carl was banned by Rcon: GriefingDave was banned by Rcon: Banned \
+             by an operator.198.51.100.1 was banned by Rcon: Banned by an operator.203.0.113.7 \
+             was banned by Rcon: spam",
+        ),
+        plank: Expect::Is(
+            "There are 4 ban(s):Carl was banned by Rcon: GriefingDave was banned by Rcon: Banned \
+             by an operator.203.0.113.7 was banned by Rcon: spam198.51.100.1 was banned by Rcon: \
+             Banned by an operator.",
+        ),
+        why: "Paper lists (and writes) bans in Java HashMap order of the key; Plank in \
+              insertion order (the files compare as sets)",
+    },
+    Known {
+        label: "write: banlist ips",
+        paper: Expect::Is(
+            "There are 2 ban(s):198.51.100.1 was banned by Rcon: Banned by an operator.\
+             203.0.113.7 was banned by Rcon: spam",
+        ),
+        plank: Expect::Is(
+            "There are 2 ban(s):203.0.113.7 was banned by Rcon: spam198.51.100.1 was banned by \
+             Rcon: Banned by an operator.",
+        ),
+        why: "as above",
+    },
+    Known {
+        label: "rcon: banlist ips answer",
+        paper: Expect::Is(
+            "There are # ban(s):#.#.#.# was banned by Rcon: Banned by an operator.#.#.#.# was \
+             banned by Rcon: Spam#.#.#.# was banned by Rcon: spam",
+        ),
+        plank: Expect::Is(
+            "There are # ban(s):#.#.#.# was banned by Rcon: Banned by an operator.#.#.#.# was \
+             banned by Rcon: spam#.#.#.# was banned by Rcon: Spam",
+        ),
+        why: "as above (the address the server sees differs too: masked)",
+    },
+];
+
+#[test]
+#[ignore = "differential: needs Docker (two throwaway Papers)"]
+fn admin_files_differential() {
+    log_to_stdout();
+    // 1. Each server writes the lists for the same RCON commands.
+    let mut plank_report = Report::default();
+    let plank_files = {
+        let server = Server::start(Kind::Plank, &Setup::default());
+        write_lists(&server, &mut plank_report)
+    };
+    let mut paper_report = Report::default();
+    let paper_files = {
+        let server = Server::start(Kind::Paper, &Setup::default());
+        write_lists(&server, &mut paper_report)
+    };
+
+    // 2. Each loads the other's files (plus edge entries), saves them again, and refuses
+    //    logins with them.
+    let plank_input = with_edge_entries(&paper_files);
+    let paper_input = with_edge_entries(&plank_files);
+    let plank_load = {
+        let setup = Setup {
+            files: plank_input.clone(),
+            max_players: Some(1),
+        };
+        let server = Server::start(Kind::Plank, &setup);
+        runtime().block_on(load_and_login_script(&server, &plank_input))
+    };
+    let paper_load = {
+        let setup = Setup {
+            files: paper_input.clone(),
+            max_players: Some(1),
+        };
+        let server = Server::start(Kind::Paper, &setup);
+        runtime().block_on(load_and_login_script(&server, &paper_input))
+    };
+    paper_report.rows.extend(paper_load.rows);
+    plank_report.rows.extend(plank_load.rows);
+
+    let all = rows(&paper_report, &plank_report);
+    for row in &all {
+        println!(
+            "{}\n  Paper: {}\n  Plank: {}",
+            row.label, row.paper, row.plank
+        );
+    }
+    compare("admin_files_differential", &all, KNOWN_ADMIN);
+}
+
+#[test]
+fn canonical_forms() {
+    let tag = Tag::Compound(
+        plank_nbt::Compound::new()
+            .with("translate", "a.b")
+            .with("color", "red")
+            .with(
+                "with",
+                Tag::List(vec![
+                    Tag::Compound(plank_nbt::Compound::new().with("text", "x")),
+                    Tag::Compound(plank_nbt::Compound::new().with("", "\n")),
+                ]),
+            ),
+    );
+    assert_eq!(
+        canon(&tag),
+        "{color: \"red\", translate: \"a.b\", with: [\"x\", \"\\n\"]}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(r#"{"translate":"a.b","with":[{"text":"x"}],"bold":true}"#).unwrap();
+    assert_eq!(
+        canon_json(&json),
+        "{bold: 1b, translate: \"a.b\", with: [\"x\"]}"
+    );
+    assert_eq!(mask_digits("rate 20.0 at 12ms"), "rate #.# at #ms");
+    assert_eq!(
+        mask_dates(r#"{with: ["2099-01-01 at 00:00:00 UTC"]} 2 at 3"#),
+        r#"{with: ["<date>"]} 2 at 3"#
+    );
+    assert_eq!(instant("1970-01-02 00:00:00 +0000"), "@86400");
+    assert_eq!(instant("1970-01-01 19:00:00 -0500"), "@86400");
+    assert_eq!(instant("forever"), "forever");
+    let set = entry_set(
+        r#"[{"uuid":"u","name":"n","created":"1970-01-01 00:00:01 +0000","expires":"forever"}]"#,
+        false,
+    );
+    assert_eq!(
+        set_text(&set),
+        r#"created=@1 expires=forever name="n" uuid="u""#
+    );
+    assert_eq!(
+        key_order("[\n  {\n    \"uuid\": \"u\",\n    \"name\": \"n\"\n  }\n]"),
+        "uuid,name"
+    );
+    assert_eq!(
+        key_order(
+            "[\n  {\n    \"ip\": \"a\"\n  },\n  {\n    \"ip\": \"b\",\n    \"reason\": \"r\"\n  }\n]"
+        ),
+        "ip,reason"
+    );
+}
