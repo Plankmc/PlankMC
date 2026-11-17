@@ -846,8 +846,7 @@ impl TestClient {
         if id != ids::login::clientbound::LOGIN_DISCONNECT {
             bail!("the server accepted the wrong challenge (login packet {id:#04x})");
         }
-        let reason: login::LoginDisconnect = decode_exact(&body)?;
-        Ok(login_kick(&reason))
+        Ok(login_kick(&body)?)
     }
 
     async fn configure(&mut self, trace: &mut JoinTrace, known_packs: KnownPacks) -> Result<()> {
@@ -1082,11 +1081,52 @@ impl Kicked {
 }
 
 /// A login-state reject: the reason is JSON text, so no network-NBT component is available.
-fn login_kick(reason: &login::LoginDisconnect) -> Kicked {
-    Kicked {
+///
+/// The reason is rendered like [`plain_text`]: a translation key keeps its `with` arguments in
+/// brackets, so a test can pin `disconnect.genericReason[Internal Exception: ...]` exactly.
+fn login_kick(body: &[u8]) -> Result<Kicked> {
+    // The protocol's `JsonText` decoder keeps only literal text, so the raw JSON is read here.
+    let raw: BoundedString<262_144> = decode_exact(body)?;
+    let json: serde_json::Value =
+        serde_json::from_str(&raw.0).context("login disconnect reason is not JSON")?;
+    let mut text = String::new();
+    write_plain_json(&json, &mut text);
+    Ok(Kicked {
         state: State::Login,
-        reason: reason.reason.0.to_plain_string(),
+        reason: text,
         component: None,
+    })
+}
+
+/// [`plain_text`] for a JSON text component (login reasons).
+fn write_plain_json(component: &serde_json::Value, out: &mut String) {
+    use serde_json::Value;
+    match component {
+        Value::String(text) => out.push_str(text),
+        Value::Array(parts) => parts.iter().for_each(|part| write_plain_json(part, out)),
+        Value::Object(map) => {
+            if let Some(Value::String(text)) = map.get("text") {
+                out.push_str(text);
+            } else if let Some(Value::String(key)) = map.get("translate") {
+                out.push_str(key);
+                if let Some(Value::Array(args)) = map.get("with") {
+                    out.push('[');
+                    for (i, arg) in args.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        write_plain_json(arg, out);
+                    }
+                    out.push(']');
+                }
+            }
+            if let Some(Value::Array(extra)) = map.get("extra") {
+                for part in extra {
+                    write_plain_json(part, out);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
