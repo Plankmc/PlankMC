@@ -18,12 +18,23 @@
 //! System chat stays raw network NBT ([`SystemMessage`]); the tree and suggestions are decoded
 //! with `plank-protocol`'s neutral structs, which keep every byte (they re-encode losslessly).
 //! A refused login is a [`Kicked`] error in the login state, with the JSON reason.
+//!
+//! [`LoginOptions`] selects the login shape: online-mode encryption (RSA key exchange plus
+//! CFB8 on every read and write), a Velocity `velocity:player_info` answer, and/or a
+//! `BungeeCord` forwarding suffix in the handshake host. The offline constructors keep their old
+//! behaviour. [`TestClient::bad_challenge_login`] deliberately sends a wrong challenge and
+//! never installs the cipher, so the server's plaintext kick stays readable.
+//!
+//! [`TestClient::join_with_login_observed`] reports the signed server hash before `key` (for an
+//! opt-in strict fake registry), and [`ChatSigner`] builds `chat_session_update` plus signed
+//! `chat` packets from the testkit-owned player-key fixture.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use plank_protocol::crypto::{Cfb8, random_bytes, server_hash, sign_sha256};
 use plank_protocol::frame::{FrameDecoder, FrameEncoder, split_packet_id};
 use plank_protocol::ids;
 use plank_protocol::packets::configuration::{
@@ -31,15 +42,21 @@ use plank_protocol::packets::configuration::{
     SelectKnownPacksRequest, SelectKnownPacksResponse,
 };
 use plank_protocol::packets::handshake::{Intent, Intention};
-use plank_protocol::packets::login::{self, Hello, LoginAcknowledged};
+use plank_protocol::packets::login::{
+    self, CustomQuery, CustomQueryAnswer, EncryptionRequest, Hello, Key, LoginAcknowledged,
+};
 use plank_protocol::packets::play::{
-    self, AcceptTeleportation, ArgumentSignatures, ChatCommand, ChatCommandSigned,
-    ChunkBatchReceived, CommandSuggestion, CommandSuggestions, Commands, EntityEvent,
-    LastSeenUpdate, PlayerLoaded, TickingState, TickingStep,
+    self, AcceptTeleportation, ArgumentSignatures, Chat, ChatCommand, ChatCommandSigned,
+    ChatSessionUpdate, ChunkBatchReceived, CommandSuggestion, CommandSuggestions, Commands,
+    EntityEvent, LastSeenUpdate, MessageSignature, PlayerLoaded, ProfilePublicKeyData,
+    RemoteChatSessionData, TickingState, TickingStep,
 };
 use plank_protocol::packets::status::{PingRequest, StatusRequest};
-use plank_protocol::types::{BoundedString, VarInt};
+use plank_protocol::types::{BoundedByteArray, BoundedRawBytes, BoundedString, ByteArray, VarInt};
 use plank_protocol::{Decode, Encode, Packet, State, decode_exact, encode_packet};
+use rsa::pkcs8::DecodePublicKey;
+use rsa::rand_core::OsRng;
+use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use uuid::Uuid;
@@ -80,6 +97,79 @@ pub enum KnownPacks {
     /// Claim to know no pack, like some modded or third-party clients; the server must then
     /// send every registry entry with its data.
     None,
+}
+
+/// How a test client answers the server's Velocity `velocity:player_info` query.
+///
+/// The forwarding body (the bytes after the HMAC) is built by the proxy caller, not by the
+/// client: proxy tests own the wire format and can send malformed/unknown-version bodies
+/// through [`VelocityAnswer::Payload`]. The client only owns the transaction id and the
+/// `custom_query_answer` envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VelocityAnswer {
+    /// The exact answer payload (`HMAC-SHA256 || forwarding body`) to send.
+    Payload(Vec<u8>),
+    /// Answer with a null payload, like a client that does not understand the channel.
+    NoPayload,
+    /// Send the payload with `transaction_id + 1`, so the server's transaction validation
+    /// (owned by `plank-net`) can reject it. `None` sends both the wrong id and no payload.
+    WrongTransaction {
+        /// Payload to send, if any.
+        payload: Option<Vec<u8>>,
+    },
+    /// Do not answer at all; the server's login deadline decides.
+    Silent,
+}
+
+/// Login knobs for [`TestClient`] and [`Session`].
+///
+/// The existing offline constructors ([`TestClient::join`], [`Session::join`], ...) use
+/// [`LoginOptions::for_addr`] and are unchanged. Encrypted, Velocity and `BungeeCord` logins use
+/// the `*_with_login` variants.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LoginOptions {
+    /// Handshake host string. In `BungeeCord` mode this is the part before the first NUL.
+    pub host: String,
+    /// Answer an encryption request and put CFB8 on every later read and write. When false,
+    /// an encryption request is an error (offline servers never send one).
+    pub encryption: bool,
+    /// How to answer a Velocity `velocity:player_info` query, if the server asks.
+    pub velocity: Option<VelocityAnswer>,
+    /// `BungeeCord` forwarding suffix. When set, the handshake host becomes
+    /// `"{host}\0{bungee}"`; the suffix carries the forwarded address, UUID and properties
+    /// (including malformed variants) exactly as the caller wrote them.
+    pub bungee: Option<String>,
+}
+
+impl LoginOptions {
+    /// Offline options for a direct connection to `addr` (its IP as the handshake host).
+    pub fn for_addr(addr: SocketAddr) -> Self {
+        Self::offline(addr.ip().to_string())
+    }
+
+    /// Offline options with an explicit handshake host.
+    pub fn offline(host: impl Into<String>) -> Self {
+        Self {
+            host: host.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Online-mode options with an explicit handshake host.
+    pub fn encrypted(host: impl Into<String>) -> Self {
+        Self {
+            encryption: true,
+            ..Self::offline(host)
+        }
+    }
+
+    /// The host string written to the handshake, including the `BungeeCord` suffix.
+    pub fn handshake_host(&self) -> String {
+        self.bungee.as_ref().map_or_else(
+            || self.host.clone(),
+            |suffix| format!("{}\0{suffix}", self.host),
+        )
+    }
 }
 
 /// Result of a server list ping.
@@ -257,11 +347,213 @@ impl SystemMessage {
     }
 }
 
+/// One observation from an encrypted login, delivered **before** the client sends `key`.
+///
+/// This is the hook W1-D uses to register the server hash with the fake session server before
+/// the server can call `hasJoined`, and to observe the handshake/encryption exchange. It fires
+/// only after a real encryption request, so a successful callback proves the exchange was
+/// reached; [`TestClient::bad_challenge_login`] does not call it, because its F1 early-kick
+/// error is the structural guard on that path.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LoginObservation {
+    /// The signed server hash the server will send to the session server.
+    pub server_hash: String,
+    /// The `server_id` from the encryption request (empty for a vanilla Plank server).
+    pub server_id: String,
+    /// Length of the server's X.509 public key, proving an encryption request arrived.
+    pub public_key_len: usize,
+    /// The handshake host this login sent, including a `BungeeCord` suffix when configured.
+    ///
+    /// The full value stays available to the callback; [`Debug`] redacts the suffix.
+    pub handshake_host: String,
+}
+
+impl std::fmt::Debug for LoginObservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginObservation")
+            .field("server_hash", &self.server_hash)
+            .field("server_id", &self.server_id)
+            .field("public_key_len", &self.public_key_len)
+            .field("handshake_host", &RedactedHost(&self.handshake_host))
+            .finish()
+    }
+}
+
+/// Prints only the host part of a handshake host; a Bungee suffix (IP, UUID, properties) is never
+/// shown by `Debug`.
+struct RedactedHost<'a>(&'a str);
+
+impl std::fmt::Debug for RedactedHost<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.split_once('\0') {
+            Some((host, _)) => {
+                f.write_str(host)?;
+                f.write_str("\\0<redacted>")
+            }
+            None => f.write_str(self.0),
+        }
+    }
+}
+
+/// The synthetic RSA-2048 player key used by signed-chat test clients.
+///
+/// The pair is a throwaway M5 spike fixture (see `tests/fixtures/m5/keys/README.md`), not a
+/// Mojang or production key. It deliberately implements no `Debug`: chat signatures are
+/// test-only material and the private half is never printed.
+pub struct ChatSigner {
+    private_der: &'static [u8],
+    public_der: &'static [u8],
+}
+
+impl ChatSigner {
+    /// The shared test player key pair.
+    pub fn fixture() -> Self {
+        Self {
+            private_der: PLAYER_PRIVATE_KEY_DER,
+            public_der: PLAYER_PUBLIC_KEY_DER,
+        }
+    }
+
+    /// The player's public key as X.509 SPKI DER (RSA-2048, 294 bytes).
+    pub fn public_der(&self) -> &'static [u8] {
+        self.public_der
+    }
+
+    /// Builds `chat_session_update` for `session_id`, with Mojang's profile-key signature
+    /// supplied by the caller (the fake services key in tests).
+    pub fn session_update(
+        &self,
+        session_id: Uuid,
+        expires_at: i64,
+        services_signature: &[u8],
+    ) -> ChatSessionUpdate {
+        ChatSessionUpdate(RemoteChatSessionData {
+            session_id,
+            public_key: ProfilePublicKeyData {
+                expires_at,
+                key: BoundedByteArray(self.public_der.to_vec()),
+                key_signature: BoundedByteArray(services_signature.to_vec()),
+            },
+        })
+    }
+
+    /// Builds a signed `chat` packet with no last-seen entries (the first message of a chain).
+    pub fn signed_chat(
+        &self,
+        sender: Uuid,
+        session_id: Uuid,
+        index: i32,
+        content: &str,
+        timestamp: i64,
+        salt: i64,
+    ) -> Result<Chat> {
+        self.signed_chat_with_last_seen(
+            sender,
+            session_id,
+            index,
+            content,
+            timestamp,
+            salt,
+            &[],
+            LastSeenUpdate::default(),
+        )
+    }
+
+    /// Builds a signed `chat` packet over the documented payload and the given last-seen list.
+    ///
+    /// The caller owns the client-side tracking state and provides **both** halves:
+    ///
+    /// - `last_seen`: the full signatures the server's validator will reconstruct (from
+    ///   `player_chat` packets, resolving packed ids through the caller's cache);
+    /// - `update`: the wire acknowledgement (`offset`, 20 ack bits, checksum) that makes the
+    ///   server reconstruct that same list. This helper does not invent ack bits or a checksum.
+    ///
+    /// `signed_chat` is the first/no-ack case; a multi-message caller must build a coherent
+    /// `update` for its `last_seen` list.
+    #[allow(clippy::too_many_arguments)]
+    pub fn signed_chat_with_last_seen(
+        &self,
+        sender: Uuid,
+        session_id: Uuid,
+        index: i32,
+        content: &str,
+        timestamp: i64,
+        salt: i64,
+        last_seen: &[MessageSignature],
+        update: LastSeenUpdate,
+    ) -> Result<Chat> {
+        let payload = chat_signing_payload(
+            sender, session_id, index, salt, timestamp, content, last_seen,
+        );
+        let signature = sign_sha256(self.private_der, &payload)
+            .context("signing the chat payload with the test player key")?;
+        let signature: [u8; 256] = signature
+            .as_slice()
+            .try_into()
+            .context("the player key did not produce a 256-byte signature")?;
+        Ok(Chat {
+            message: BoundedString(content.to_owned()),
+            timestamp,
+            salt,
+            signature: Some(MessageSignature(Box::new(signature))),
+            last_seen: update,
+        })
+    }
+}
+
+/// The exact `SHA256withRSA` payload of a signed chat message.
+///
+/// `version=1`, link (`sender`, `session`, `index`), `salt`, timestamp **seconds**,
+/// content and the last-seen signatures, in that order. This mirrors the server's verifier and
+/// is public so an e2e can pin the bytes it signs.
+#[allow(clippy::too_many_arguments)]
+pub fn chat_signing_payload(
+    sender: Uuid,
+    session_id: Uuid,
+    index: i32,
+    salt: i64,
+    timestamp: i64,
+    content: &str,
+    last_seen: &[MessageSignature],
+) -> Vec<u8> {
+    let content = content.as_bytes();
+    let mut payload =
+        Vec::with_capacity(4 + 16 + 16 + 4 + 8 + 8 + 4 + content.len() + 4 + last_seen.len() * 256);
+    payload.extend_from_slice(&1i32.to_be_bytes());
+    payload.extend_from_slice(sender.as_bytes());
+    payload.extend_from_slice(session_id.as_bytes());
+    payload.extend_from_slice(&index.to_be_bytes());
+    payload.extend_from_slice(&salt.to_be_bytes());
+    payload.extend_from_slice(&timestamp.div_euclid(1000).to_be_bytes());
+    payload.extend_from_slice(
+        &i32::try_from(content.len())
+            .unwrap_or(i32::MAX)
+            .to_be_bytes(),
+    );
+    payload.extend_from_slice(content);
+    payload.extend_from_slice(
+        &i32::try_from(last_seen.len())
+            .unwrap_or(i32::MAX)
+            .to_be_bytes(),
+    );
+    for signature in last_seen {
+        payload.extend_from_slice(signature.0.as_slice());
+    }
+    payload
+}
+
+/// The test player key pair, included from the testkit-owned fixture directory.
+const PLAYER_PRIVATE_KEY_DER: &[u8] = include_bytes!("../tests/fixtures/m5/keys/player_priv.der");
+const PLAYER_PUBLIC_KEY_DER: &[u8] = include_bytes!("../tests/fixtures/m5/keys/player_pub.der");
+
 /// A connected client.
 pub struct TestClient {
     stream: TcpStream,
     decoder: FrameDecoder,
     encoder: FrameEncoder,
+    /// Installed only after a successful `key` exchange; `None` on offline and rejected
+    /// connections.
+    cipher: Option<Cfb8>,
     addr: SocketAddr,
     buf: Vec<u8>,
 }
@@ -284,16 +576,25 @@ impl TestClient {
             stream,
             decoder: FrameDecoder::new(),
             encoder: FrameEncoder::new(),
+            cipher: None,
             addr,
             buf: vec![0; 16 * 1024],
         })
     }
 
+    /// Writes one encoded frame, encrypting it first when the connection cipher is installed.
+    async fn write_frame(&mut self, mut frame: Vec<u8>) -> Result<()> {
+        if let Some(cipher) = &mut self.cipher {
+            cipher.encrypt(&mut frame);
+        }
+        self.stream.write_all(&frame).await?;
+        Ok(())
+    }
+
     pub(crate) async fn send<P: Packet + Encode>(&mut self, packet: &P) -> Result<()> {
         let mut frame = Vec::new();
         self.encoder.encode(&encode_packet(packet)?, &mut frame)?;
-        self.stream.write_all(&frame).await?;
-        Ok(())
+        self.write_frame(frame).await
     }
 
     /// Sends a packet given as its id and body bytes, for the serverbound packets
@@ -313,8 +614,7 @@ impl TestClient {
         packet.extend_from_slice(body);
         let mut frame = Vec::new();
         self.encoder.encode(&packet, &mut frame)?;
-        self.stream.write_all(&frame).await?;
-        Ok(())
+        self.write_frame(frame).await
     }
 
     /// Reads the next packet as `(id, body)`.
@@ -333,15 +633,20 @@ impl TestClient {
             if n == 0 {
                 bail!("server closed the connection");
             }
-            self.decoder.queue(&self.buf[..n]);
+            let (head, _) = self.buf.split_at_mut(n);
+            // Decrypt each socket read before queueing: CFB8 state persists across chunks, so
+            // this handles frames split anywhere, including inside the length prefix.
+            if let Some(cipher) = &mut self.cipher {
+                cipher.decrypt(head);
+            }
+            self.decoder.queue(head);
         }
     }
 
-    async fn handshake(&mut self, intent: Intent) -> Result<()> {
-        let host = self.addr.ip().to_string();
+    async fn handshake_with(&mut self, intent: Intent, login: &LoginOptions) -> Result<()> {
         self.send(&Intention {
             protocol_version: VarInt(plank_data::version::PROTOCOL),
-            host: BoundedString(host),
+            host: BoundedString(login.handshake_host()),
             port: self.addr.port(),
             intent,
         })
@@ -350,8 +655,15 @@ impl TestClient {
 
     /// Performs a server list ping.
     pub async fn status(addr: SocketAddr) -> Result<StatusResult> {
+        Self::status_with(addr, &LoginOptions::for_addr(addr)).await
+    }
+
+    /// Like [`TestClient::status`], with a configurable handshake host (for example a
+    /// `BungeeCord`-forwarded status ping). Status is never encrypted, so `encryption` is
+    /// ignored.
+    pub async fn status_with(addr: SocketAddr, login: &LoginOptions) -> Result<StatusResult> {
         let mut client = Self::connect(addr).await?;
-        client.handshake(Intent::Status).await?;
+        client.handshake_with(Intent::Status, login).await?;
         client.send(&StatusRequest).await?;
         let (id, body) = client.read().await?;
         if id != ids::status::clientbound::STATUS_RESPONSE {
@@ -385,10 +697,57 @@ impl TestClient {
         chunks: usize,
         known_packs: KnownPacks,
     ) -> Result<JoinTrace> {
+        let login = LoginOptions::for_addr(addr);
+        Self::join_with_login(addr, name, chunks, known_packs, &login).await
+    }
+
+    /// Joins with explicit [`LoginOptions`] (online-mode encryption, Velocity/`BungeeCord`
+    /// forwarding) and a known-packs choice.
+    pub async fn join_with_login(
+        addr: SocketAddr,
+        name: &str,
+        chunks: usize,
+        known_packs: KnownPacks,
+        login: &LoginOptions,
+    ) -> Result<JoinTrace> {
+        Self::join_with_login_observed(addr, name, chunks, known_packs, login, |_| {}).await
+    }
+
+    /// Like [`TestClient::join_with_login`], reporting the encrypted login
+    /// [`LoginObservation`] **before** the `key` packet is sent.
+    ///
+    /// The callback runs before the server can call `hasJoined`, which makes an opt-in fake
+    /// hash registry deterministic. Offline logins never call it.
+    pub async fn join_with_login_observed(
+        addr: SocketAddr,
+        name: &str,
+        chunks: usize,
+        known_packs: KnownPacks,
+        login: &LoginOptions,
+        mut observer: impl FnMut(&LoginObservation) + Send,
+    ) -> Result<JoinTrace> {
         let mut trace = JoinTrace::default();
-        let mut client = Self::login_and_configure(addr, name, &mut trace, known_packs).await?;
+        let mut client = Self::login_and_configure_with_observer(
+            addr,
+            name,
+            &mut trace,
+            known_packs,
+            login,
+            &mut observer,
+        )
+        .await?;
         client.play(&mut trace, chunks, None).await?;
         Ok(trace)
+    }
+
+    /// Like [`TestClient::join_with_login`], echoing the offered known packs.
+    pub async fn join_login(
+        addr: SocketAddr,
+        name: &str,
+        chunks: usize,
+        login: &LoginOptions,
+    ) -> Result<JoinTrace> {
+        Self::join_with_login(addr, name, chunks, KnownPacks::Echo, login).await
     }
 
     /// Like [`TestClient::join`], then stays online for `idle` answering keep-alives (for
@@ -400,33 +759,69 @@ impl TestClient {
         idle: Duration,
     ) -> Result<usize> {
         let mut trace = JoinTrace::default();
+        let login = LoginOptions::for_addr(addr);
         let mut client =
-            Self::login_and_configure(addr, name, &mut trace, KnownPacks::Echo).await?;
+            Self::login_and_configure_with(addr, name, &mut trace, KnownPacks::Echo, &login)
+                .await?;
         let until = tokio::time::Instant::now() + idle;
         client.play(&mut trace, chunks, Some(until)).await?;
         Ok(trace.chunks)
     }
 
+    /// The offline-compatible form: connects with [`LoginOptions::for_addr`].
     pub(crate) async fn login_and_configure(
         addr: SocketAddr,
         name: &str,
         trace: &mut JoinTrace,
         known_packs: KnownPacks,
     ) -> Result<Self> {
+        let login = LoginOptions::for_addr(addr);
+        Self::login_and_configure_with(addr, name, trace, known_packs, &login).await
+    }
+
+    pub(crate) async fn login_and_configure_with(
+        addr: SocketAddr,
+        name: &str,
+        trace: &mut JoinTrace,
+        known_packs: KnownPacks,
+        login: &LoginOptions,
+    ) -> Result<Self> {
+        Self::login_and_configure_with_observer(addr, name, trace, known_packs, login, &mut |_| {})
+            .await
+    }
+
+    async fn login_and_configure_with_observer(
+        addr: SocketAddr,
+        name: &str,
+        trace: &mut JoinTrace,
+        known_packs: KnownPacks,
+        login: &LoginOptions,
+        observer: &mut (dyn FnMut(&LoginObservation) + Send),
+    ) -> Result<Self> {
         let mut client = Self::connect(addr).await?;
-        client.handshake(Intent::Login).await?;
+        client.handshake_with(Intent::Login, login).await?;
         client
             .send(&Hello {
                 name: BoundedString(name.to_owned()),
                 profile_id: Uuid::nil(),
             })
             .await?;
-        client.login(trace).await?;
+        client.login_with_observer(trace, login, observer).await?;
         client.configure(trace, known_packs).await?;
         Ok(client)
     }
 
-    async fn login(&mut self, trace: &mut JoinTrace) -> Result<()> {
+    #[cfg(test)]
+    async fn login_with(&mut self, trace: &mut JoinTrace, login: &LoginOptions) -> Result<()> {
+        self.login_with_observer(trace, login, &mut |_| {}).await
+    }
+
+    async fn login_with_observer(
+        &mut self,
+        trace: &mut JoinTrace,
+        login: &LoginOptions,
+        observer: &mut (dyn FnMut(&LoginObservation) + Send),
+    ) -> Result<()> {
         let client = self;
         loop {
             let (id, body) = client.read().await?;
@@ -436,6 +831,23 @@ impl TestClient {
                 body: body.clone(),
             });
             match id {
+                ids::login::clientbound::HELLO => {
+                    if !login.encryption {
+                        bail!(
+                            "the server asked for encryption but LoginOptions.encryption is false"
+                        );
+                    }
+                    let request: EncryptionRequest = decode_exact(&body)?;
+                    let handshake_host = login.handshake_host();
+                    let secret = client
+                        .answer_encryption(&request, &handshake_host, observer)
+                        .await?;
+                    client.enable_encryption(&secret)?;
+                }
+                ids::login::clientbound::CUSTOM_QUERY => {
+                    let query: CustomQuery = decode_exact(&body)?;
+                    client.answer_custom_query(login, &query).await?;
+                }
                 ids::login::clientbound::LOGIN_COMPRESSION => {
                     let threshold = decode_exact::<VarInt>(&body)?.0;
                     let threshold = usize::try_from(threshold).ok();
@@ -454,6 +866,140 @@ impl TestClient {
                 other => bail!("unexpected login packet {other:#04x}"),
             }
         }
+    }
+
+    /// Answers a login custom query (Velocity's `velocity:player_info` and any other channel).
+    async fn answer_custom_query(
+        &mut self,
+        login: &LoginOptions,
+        query: &CustomQuery,
+    ) -> Result<()> {
+        let transaction_id = query.transaction_id;
+        let payload = match (
+            login.velocity.as_ref(),
+            query.channel.as_str() == "velocity:player_info",
+        ) {
+            (Some(VelocityAnswer::Payload(bytes)), true) => Some(bytes.clone()),
+            (Some(VelocityAnswer::WrongTransaction { payload }), true) => {
+                return self
+                    .send(&CustomQueryAnswer {
+                        transaction_id: VarInt(transaction_id.0.wrapping_add(1)),
+                        payload: payload.clone().map(BoundedRawBytes),
+                    })
+                    .await;
+            }
+            (Some(VelocityAnswer::Silent), true) => return Ok(()),
+            // Unknown channels, and Velocity queries on a client not configured as a proxy, get
+            // the vanilla client's null answer with the request's transaction id.
+            _ => None,
+        };
+        self.send(&CustomQueryAnswer {
+            transaction_id,
+            payload: payload.map(BoundedRawBytes),
+        })
+        .await
+    }
+
+    /// Encrypts a fresh 16-byte secret and the challenge with the server's public key, reports
+    /// the signed server hash to `observer`, sends `key`, and returns the secret for
+    /// [`TestClient::enable_encryption`].
+    ///
+    /// The observation happens before `key`, so a fake session server can register the hash
+    /// before the server calls `hasJoined`. Callers that deliberately send a wrong challenge
+    /// (the bad-challenge test) skip the second step: the server rejects the packet and sends
+    /// its kick unencrypted.
+    async fn answer_encryption(
+        &mut self,
+        request: &EncryptionRequest,
+        handshake_host: &str,
+        observer: &mut (dyn FnMut(&LoginObservation) + Send),
+    ) -> Result<[u8; 16]> {
+        let public = RsaPublicKey::from_public_key_der(&request.public_key.0)
+            .context("parsing the server's X.509 public key")?;
+        let secret = random_bytes::<16>().context("generating the shared secret")?;
+        observer(&LoginObservation {
+            server_hash: server_hash(&request.server_id.0, &secret, &request.public_key.0),
+            server_id: request.server_id.0.clone(),
+            public_key_len: request.public_key.0.len(),
+            handshake_host: handshake_host.to_owned(),
+        });
+        let key_bytes = public
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, &secret)
+            .context("encrypting the shared secret")?;
+        let encrypted_challenge = public
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, &request.challenge.0)
+            .context("encrypting the challenge")?;
+        self.send(&Key {
+            key_bytes: ByteArray(key_bytes),
+            encrypted_challenge: ByteArray(encrypted_challenge),
+        })
+        .await?;
+        Ok(secret)
+    }
+
+    /// Installs CFB8 after a successful `key` exchange.
+    ///
+    /// Nothing may be buffered here: a correct server sends no plaintext after accepting the
+    /// key, and a rejected key is kicked in the clear (which the bad-challenge path reads
+    /// without ever installing the cipher).
+    fn enable_encryption(&mut self, secret: &[u8; 16]) -> Result<()> {
+        if self.decoder.buffered() != 0 {
+            bail!(
+                "the server sent {} plaintext bytes after the encryption request",
+                self.decoder.buffered()
+            );
+        }
+        self.cipher = Some(Cfb8::new(secret));
+        Ok(())
+    }
+
+    /// Answers a server that rejects the challenge, exactly like the spike negative: the key
+    /// packet carries the real secret and a deliberately wrong challenge, the client does
+    /// **not** install CFB8, and the plaintext `login_disconnect` is returned as a [`Kicked`].
+    pub async fn bad_challenge_login(addr: SocketAddr, name: &str) -> Result<Kicked> {
+        let mut client = Self::connect(addr).await?;
+        let login = LoginOptions::for_addr(addr);
+        client.handshake_with(Intent::Login, &login).await?;
+        client
+            .send(&Hello {
+                name: BoundedString(name.to_owned()),
+                profile_id: Uuid::nil(),
+            })
+            .await?;
+        let (id, body) = client.read().await?;
+        let request: EncryptionRequest = match id {
+            ids::login::clientbound::HELLO => decode_exact(&body)?,
+            ids::login::clientbound::LOGIN_DISCONNECT => {
+                let reason: login::LoginDisconnect = decode_exact(&body)?;
+                bail!(
+                    "the server rejected the login before the encryption request: {}",
+                    reason.reason.0.to_plain_string()
+                );
+            }
+            other => bail!("expected an encryption request, got login packet {other:#04x}"),
+        };
+        // The secret is real; only the challenge is wrong, which is what the server validates.
+        let public = RsaPublicKey::from_public_key_der(&request.public_key.0)
+            .context("parsing the server's X.509 public key")?;
+        let secret = random_bytes::<16>().context("generating the shared secret")?;
+        let key_bytes = public
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, &secret)
+            .context("encrypting the shared secret")?;
+        let encrypted_challenge = public
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, &[0, 1, 2, 3])
+            .context("encrypting the wrong challenge")?;
+        client
+            .send(&Key {
+                key_bytes: ByteArray(key_bytes),
+                encrypted_challenge: ByteArray(encrypted_challenge),
+            })
+            .await?;
+        // No `enable_encryption`: the kick for a bad challenge is plaintext.
+        let (id, body) = client.read().await?;
+        if id != ids::login::clientbound::LOGIN_DISCONNECT {
+            bail!("the server accepted the wrong challenge (login packet {id:#04x})");
+        }
+        login_kick(&body)
     }
 
     async fn configure(&mut self, trace: &mut JoinTrace, known_packs: KnownPacks) -> Result<()> {
@@ -709,8 +1255,65 @@ impl Kicked {
     }
 }
 
+/// A login-state reject: the reason is JSON text, so no network-NBT component is available.
+///
+/// The reason is rendered like [`plain_text`]: a translation key keeps its `with` arguments in
+/// brackets, so a test can pin `disconnect.genericReason[Internal Exception: ...]` exactly.
+fn login_kick(body: &[u8]) -> Result<Kicked> {
+    // The protocol's `JsonText` decoder keeps only literal text, so the raw JSON is read here.
+    let raw: BoundedString<262_144> = decode_exact(body)?;
+    let json: serde_json::Value =
+        serde_json::from_str(&raw.0).context("login disconnect reason is not JSON")?;
+    let mut text = String::new();
+    write_plain_json(&json, &mut text);
+    Ok(Kicked {
+        state: State::Login,
+        reason: text,
+        component: None,
+        json: Some(raw.0),
+    })
+}
+
+/// [`plain_text`] for a JSON text component (login reasons).
+fn write_plain_json(component: &serde_json::Value, out: &mut String) {
+    use serde_json::Value;
+    match component {
+        Value::String(text) => out.push_str(text),
+        Value::Array(parts) => parts.iter().for_each(|part| write_plain_json(part, out)),
+        Value::Object(map) => {
+            if let Some(Value::String(text)) = map.get("text") {
+                out.push_str(text);
+            } else if let Some(Value::String(key)) = map.get("translate") {
+                out.push_str(key);
+                if let Some(Value::Array(args)) = map.get("with") {
+                    out.push('[');
+                    for (i, arg) in args.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        write_plain_json(arg, out);
+                    }
+                    out.push(']');
+                }
+            }
+            if let Some(Value::Array(extra)) = map.get("extra") {
+                for part in extra {
+                    write_plain_json(part, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl std::fmt::Display for Kicked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.state == State::Login {
+            // Login refusals print like the M5 suites expect: the reason without the
+            // translation arguments (the full text stays in `reason`).
+            let reason = self.reason.split('[').next().unwrap_or(&self.reason);
+            return write!(f, "login refused: {reason}");
+        }
         write!(f, "kicked during {:?}: {}", self.state, self.reason)
     }
 }
@@ -847,24 +1450,62 @@ impl Session {
 
     /// Like [`Session::join`], choosing how to answer the known-packs request.
     pub async fn join_with(addr: SocketAddr, name: &str, known_packs: KnownPacks) -> Result<Self> {
+        let login = LoginOptions::for_addr(addr);
+        Self::join_with_login(addr, name, known_packs, &login).await
+    }
+
+    /// Joins with explicit [`LoginOptions`] (online-mode encryption, Velocity/`BungeeCord`
+    /// forwarding) and a known-packs choice. The session's reads and writes go through the
+    /// same encrypted [`TestClient`] paths.
+    pub async fn join_with_login(
+        addr: SocketAddr,
+        name: &str,
+        known_packs: KnownPacks,
+        login: &LoginOptions,
+    ) -> Result<Self> {
+        Self::join_with_login_observed(addr, name, known_packs, login, |_| {}).await
+    }
+
+    /// Like [`Session::join_with_login`], reporting the encrypted [`LoginObservation`] before
+    /// the `key` packet is sent (see [`TestClient::join_with_login_observed`]).
+    pub async fn join_with_login_observed(
+        addr: SocketAddr,
+        name: &str,
+        known_packs: KnownPacks,
+        login: &LoginOptions,
+        mut observer: impl FnMut(&LoginObservation) + Send,
+    ) -> Result<Self> {
         let mut trace = JoinTrace::default();
-        let client = TestClient::login_and_configure(addr, name, &mut trace, known_packs).await?;
+        let client = TestClient::login_and_configure_with_observer(
+            addr,
+            name,
+            &mut trace,
+            known_packs,
+            login,
+            &mut observer,
+        )
+        .await?;
         let mut session = Self {
             client,
             trace,
             responder: Responder::default(),
             next_suggestion_id: 1,
         };
-        let login = ids::play::clientbound::LOGIN;
+        let play_login = ids::play::clientbound::LOGIN;
         let logged_in = session
             .pump_until(LOGIN_TIMEOUT, &mut |t| {
-                t.first(State::Play, login).is_some()
+                t.first(State::Play, play_login).is_some()
             })
             .await?;
         if !logged_in {
             bail!("no play login packet within {LOGIN_TIMEOUT:?}");
         }
         Ok(session)
+    }
+
+    /// Like [`Session::join_with_login`], echoing the offered known packs.
+    pub async fn join_login(addr: SocketAddr, name: &str, login: &LoginOptions) -> Result<Self> {
+        Self::join_with_login(addr, name, KnownPacks::Echo, login).await
     }
 
     /// Reads and answers packets until at least `chunks` chunk packets were received in
@@ -1179,6 +1820,18 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use plank_nbt::{Compound, Tag};
+    use plank_protocol::crypto::{Cfb8, PlayerKey, ServerKey, verify_sha1};
+    use plank_protocol::packets::login::{
+        CustomQuery, CustomQueryAnswer, EncryptionRequest, Key, LoginCompression, LoginFinished,
+    };
+    use plank_protocol::packets::play::{
+        ChatTypeBound, FilterMask, PackedSignature, PlayerChat, SignedMessageBody,
+    };
+    use plank_protocol::text::JsonText;
+    use plank_protocol::types::{BoundedRawBytes, ByteArray, FixedBitSet, VarInt};
+    use plank_types::text::TextComponent;
+    use plank_types::{GameProfile, Identifier, ProfileProperty};
+    use tokio::net::TcpListener;
 
     use super::*;
     use crate::harness::start_plank;
@@ -1356,6 +2009,248 @@ mod tests {
         assert!(kicked.json.unwrap().contains("whitelisted"));
     }
 
+    #[test]
+    fn chat_signing_payload_has_the_documented_order() {
+        let sender = Uuid::from_u128(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
+        let session = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        let last_seen = [MessageSignature(Box::new([7u8; 256]))];
+        let payload =
+            chat_signing_payload(sender, session, 3, -7, 1_700_000_000_999, "hi", &last_seen);
+
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&1i32.to_be_bytes());
+        expected.extend_from_slice(sender.as_bytes());
+        expected.extend_from_slice(session.as_bytes());
+        expected.extend_from_slice(&3i32.to_be_bytes());
+        expected.extend_from_slice(&(-7i64).to_be_bytes());
+        expected.extend_from_slice(&1_700_000_000i64.to_be_bytes());
+        expected.extend_from_slice(&2i32.to_be_bytes());
+        expected.extend_from_slice(b"hi");
+        expected.extend_from_slice(&1i32.to_be_bytes());
+        expected.extend_from_slice(&[7u8; 256]);
+        assert_eq!(payload, expected);
+    }
+
+    #[test]
+    fn signed_chat_verifies_with_the_player_key() {
+        let signer = ChatSigner::fixture();
+        assert_eq!(signer.public_der().len(), 294);
+        let sender = Uuid::from_u128(0xC0DE_0001);
+        let session = Uuid::from_u128(0xC0DE_0002);
+        let chat = signer
+            .signed_chat(sender, session, 0, "hello", 1_700_000_000_999, 42)
+            .expect("sign chat");
+        let signature = chat
+            .signature
+            .as_ref()
+            .expect("signed chat has a signature");
+        let payload = chat_signing_payload(sender, session, 0, 42, 1_700_000_000_999, "hello", &[]);
+        let key = PlayerKey::parse(signer.public_der()).expect("player public key");
+        assert!(key.verify_sha256(&payload, signature.0.as_slice()));
+        assert!(!key.verify_sha256(b"tampered", signature.0.as_slice()));
+        assert_eq!(chat.message.0, "hello");
+        assert_eq!(chat.timestamp, 1_700_000_000_999);
+        let packet = encode_packet(&chat).expect("encode chat");
+        let (id, body) = split_packet_id(&packet).expect("split chat");
+        assert_eq!(id, ids::play::serverbound::CHAT);
+        let decoded: Chat = decode_exact(body).expect("decode chat");
+        assert_eq!(decoded, chat);
+    }
+
+    #[test]
+    fn signed_chat_with_last_seen_encodes_a_coherent_update() {
+        let signer = ChatSigner::fixture();
+        let sender = Uuid::from_u128(0xC0DE_0010);
+        let session = Uuid::from_u128(0xC0DE_0011);
+        let acknowledged = MessageSignature(Box::new([0x5A; 256]));
+        let update = LastSeenUpdate {
+            offset: VarInt(0),
+            acknowledged: FixedBitSet([0b0000_0001, 0, 0]),
+            checksum: last_seen_checksum(std::slice::from_ref(&acknowledged)),
+        };
+        let chat = signer
+            .signed_chat_with_last_seen(
+                sender,
+                session,
+                1,
+                "second",
+                1_700_000_001_000,
+                9,
+                std::slice::from_ref(&acknowledged),
+                update,
+            )
+            .expect("sign second chat");
+        assert_eq!(chat.last_seen, update);
+        let payload = chat_signing_payload(
+            sender,
+            session,
+            1,
+            9,
+            1_700_000_001_000,
+            "second",
+            std::slice::from_ref(&acknowledged),
+        );
+        let signature = chat.signature.as_ref().expect("signed chat");
+        let key = PlayerKey::parse(signer.public_der()).expect("player key");
+        assert!(key.verify_sha256(&payload, signature.0.as_slice()));
+
+        let packet = encode_packet(&chat).expect("encode chat");
+        let (id, body) = split_packet_id(&packet).expect("split chat");
+        assert_eq!(id, ids::play::serverbound::CHAT);
+        let decoded: Chat = decode_exact(body).expect("decode chat");
+        assert_eq!(
+            decoded.last_seen, update,
+            "the wire keeps the acknowledgement"
+        );
+        assert_eq!(decoded.signature, chat.signature);
+    }
+
+    /// Two messages: the second signs the first signature and acknowledges it with the matching
+    /// offset/bit/checksum; the clientbound packet can carry that signature as full or packed.
+    #[test]
+    fn multi_message_last_seen_covers_full_and_packed_forms() {
+        let signer = ChatSigner::fixture();
+        let sender = Uuid::from_u128(0xC0DE_0020);
+        let session = Uuid::from_u128(0xC0DE_0021);
+        let first = signer
+            .signed_chat(sender, session, 0, "first", 1_700_000_000_000, 1)
+            .expect("sign first chat");
+        let first_signature = first.signature.clone().expect("first signature");
+        let update = LastSeenUpdate {
+            offset: VarInt(0),
+            acknowledged: FixedBitSet([0b0000_0001, 0, 0]),
+            checksum: last_seen_checksum(std::slice::from_ref(&first_signature)),
+        };
+        let second = signer
+            .signed_chat_with_last_seen(
+                sender,
+                session,
+                1,
+                "second",
+                1_700_000_001_000,
+                2,
+                std::slice::from_ref(&first_signature),
+                update,
+            )
+            .expect("sign second chat");
+        let payload = chat_signing_payload(
+            sender,
+            session,
+            1,
+            2,
+            1_700_000_001_000,
+            "second",
+            std::slice::from_ref(&first_signature),
+        );
+        let key = PlayerKey::parse(signer.public_der()).expect("player key");
+        assert!(key.verify_sha256(
+            &payload,
+            second.signature.as_ref().expect("second sig").0.as_slice()
+        ));
+
+        let body = |last_seen| SignedMessageBody {
+            content: "first".to_owned(),
+            timestamp: 1_700_000_000_000,
+            salt: 1,
+            last_seen,
+        };
+        let chat_type = ChatTypeBound {
+            chat_type: 0,
+            name: TextComponent::text("Bot"),
+            target_name: None,
+        };
+        for (last_seen, expected) in [
+            (
+                vec![PackedSignature::Full(first_signature.clone())],
+                PackedSignature::Full(first_signature.clone()),
+            ),
+            (vec![PackedSignature::Id(0)], PackedSignature::Id(0)),
+        ] {
+            let packet = PlayerChat {
+                global_index: VarInt(0),
+                sender,
+                index: VarInt(0),
+                signature: Some(first_signature.clone()),
+                body: body(last_seen),
+                unsigned_content: None,
+                filter_mask: FilterMask::PassThrough,
+                chat_type: chat_type.clone(),
+            };
+            let encoded = encode_packet(&packet).expect("encode player_chat");
+            let (id, encoded_body) = split_packet_id(&encoded).expect("split player_chat");
+            assert_eq!(id, ids::play::clientbound::PLAYER_CHAT);
+            let decoded: PlayerChat = decode_exact(encoded_body).expect("decode player_chat");
+            assert_eq!(decoded.body.last_seen, [expected]);
+        }
+    }
+
+    fn last_seen_checksum(signatures: &[MessageSignature]) -> i8 {
+        let mut checksum = 1i32;
+        for signature in signatures {
+            let mut hash = 1i32;
+            for byte in signature.0.as_slice() {
+                hash = hash
+                    .wrapping_mul(31)
+                    .wrapping_add(i32::from(i8::from_ne_bytes([*byte])));
+            }
+            checksum = checksum.wrapping_mul(31).wrapping_add(hash);
+        }
+        let low = u8::try_from(checksum & 0xFF).expect("low byte");
+        i8::from_ne_bytes([if low == 0 { 1 } else { low }])
+    }
+
+    #[test]
+    fn login_observation_debug_redacts_the_bungee_suffix() {
+        let observation = LoginObservation {
+            server_hash: "hash".to_owned(),
+            server_id: "id".to_owned(),
+            public_key_len: 162,
+            handshake_host: "example.test\0marker-ip\0marker-uuid\0marker-props".to_owned(),
+        };
+        let rendered = format!("{observation:?}");
+        assert!(rendered.contains("example.test"));
+        assert!(!rendered.contains("marker"));
+        assert_eq!(
+            observation.handshake_host, "example.test\0marker-ip\0marker-uuid\0marker-props",
+            "the callback keeps access to the full host"
+        );
+    }
+
+    #[test]
+    fn chat_session_update_carries_the_player_and_services_signature() {
+        let signer = ChatSigner::fixture();
+        let player = Uuid::from_u128(0xC0DE_0003);
+        let session = Uuid::from_u128(0xC0DE_0004);
+        let expires = 1_700_000_000_000i64;
+        let services = crate::auth_server::FakeServices::profile_key_signature(
+            player,
+            expires,
+            signer.public_der(),
+        )
+        .expect("sign the profile key");
+        let update = signer.session_update(session, expires, &services);
+        assert_eq!(update.0.session_id, session);
+        assert_eq!(update.0.public_key.expires_at, expires);
+        assert_eq!(update.0.public_key.key.0, signer.public_der());
+        assert_eq!(update.0.public_key.key_signature.0, services);
+        assert_eq!(services.len(), 512);
+        let payload = crate::auth_server::FakeServices::profile_key_payload(
+            player,
+            expires,
+            signer.public_der(),
+        );
+        assert!(verify_sha1(
+            &crate::auth_server::FakeServices::services_key_der(),
+            &payload,
+            &services
+        ));
+        let packet = encode_packet(&update).expect("encode session update");
+        let (id, body) = split_packet_id(&packet).expect("split session update");
+        assert_eq!(id, ids::play::serverbound::CHAT_SESSION_UPDATE);
+        let decoded: ChatSessionUpdate = decode_exact(body).expect("decode session update");
+        assert_eq!(decoded, update);
+    }
+
     /// `Session` against Plank in-process: join, wait for the spawn chunks, walk so new chunks
     /// arrive, then quit; the server must see the quit (status drops back to 0 players).
     #[test]
@@ -1414,5 +2309,751 @@ mod tests {
             .unwrap();
         server.shutdown();
         assert!(trace.chunks >= 49);
+    }
+
+    /// The server half of the loopback mock tests: the same framing and CFB8 primitives, but
+    /// with its own (deliberately simple) read/write loop instead of [`TestClient`].
+    struct MockConn {
+        stream: TcpStream,
+        decoder: FrameDecoder,
+        encoder: FrameEncoder,
+        cipher: Option<Cfb8>,
+        buf: Vec<u8>,
+    }
+
+    impl MockConn {
+        fn new(stream: TcpStream) -> Self {
+            Self {
+                stream,
+                decoder: FrameDecoder::new(),
+                encoder: FrameEncoder::new(),
+                cipher: None,
+                buf: vec![0; 16 * 1024],
+            }
+        }
+
+        fn frame<P: Packet + Encode>(&self, packet: &P) -> Result<Vec<u8>> {
+            let mut frame = Vec::new();
+            self.encoder.encode(&encode_packet(packet)?, &mut frame)?;
+            Ok(frame)
+        }
+
+        fn encrypt(&mut self, frame: &mut [u8]) {
+            if let Some(cipher) = &mut self.cipher {
+                cipher.encrypt(frame);
+            }
+        }
+
+        fn enable(&mut self, secret: &[u8; 16]) {
+            self.cipher = Some(Cfb8::new(secret));
+        }
+
+        async fn send<P: Packet + Encode>(&mut self, packet: &P) -> Result<()> {
+            let mut frame = self.frame(packet)?;
+            self.encrypt(&mut frame);
+            self.stream.write_all(&frame).await?;
+            Ok(())
+        }
+
+        /// Sends one frame in writes of at most `chunk` bytes, splitting the length prefix,
+        /// the body and (once installed) the ciphertext at arbitrary boundaries.
+        async fn send_split<P: Packet + Encode>(&mut self, packet: &P, chunk: usize) -> Result<()> {
+            let mut frame = self.frame(packet)?;
+            self.encrypt(&mut frame);
+            for part in frame.chunks(chunk.max(1)) {
+                self.stream.write_all(part).await?;
+            }
+            Ok(())
+        }
+
+        async fn read(&mut self) -> Result<(i32, Vec<u8>)> {
+            loop {
+                if let Some(packet) = self.decoder.next_packet()? {
+                    let (id, body) = split_packet_id(&packet)?;
+                    return Ok((id, body.to_vec()));
+                }
+                let n = self.stream.read(&mut self.buf).await?;
+                if n == 0 {
+                    bail!("client closed the connection");
+                }
+                let (head, _) = self.buf.split_at_mut(n);
+                if let Some(cipher) = &mut self.cipher {
+                    cipher.decrypt(head);
+                }
+                self.decoder.queue(head);
+            }
+        }
+    }
+
+    async fn read_login_start(conn: &mut MockConn) -> Result<Intention> {
+        let (id, body) = conn.read().await?;
+        anyhow::ensure!(
+            id == ids::handshake::serverbound::INTENTION,
+            "expected intention, got {id:#04x}"
+        );
+        let intention: Intention = decode_exact(&body)?;
+        let (id, body) = conn.read().await?;
+        anyhow::ensure!(
+            id == ids::login::serverbound::HELLO,
+            "expected hello, got {id:#04x}"
+        );
+        let _hello: Hello = decode_exact(&body)?;
+        Ok(intention)
+    }
+
+    fn mock_profile(id: u128, name: &str) -> GameProfile {
+        GameProfile {
+            id: Uuid::from_u128(id),
+            name: name.to_owned(),
+            properties: vec![ProfileProperty {
+                name: "textures".into(),
+                value: "dGVzdA==".into(),
+                signature: Some("c2ln".into()),
+            }],
+        }
+    }
+
+    async fn mock_listener() -> (TcpListener, SocketAddr) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        (listener, addr)
+    }
+
+    /// An online-mode login against a loopback server: the response to `key` is encrypted and
+    /// the server splits the compression frame and coalesces its tail with `login_finished`.
+    #[test]
+    fn encrypted_login_survives_split_and_coalesced_reads() {
+        runtime()
+            .block_on(async {
+                let (listener, addr) = mock_listener().await;
+                let port = addr.port();
+                let server_profile =
+                    mock_profile(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef, "Encrypted");
+                let profile = server_profile.clone();
+                let server = tokio::spawn(async move {
+                    let (stream, _) = listener.accept().await?;
+                    stream.set_nodelay(true)?;
+                    let mut conn = MockConn::new(stream);
+                    let intention = read_login_start(&mut conn).await?;
+                    anyhow::ensure!(intention.host.0 == "127.0.0.1");
+                    anyhow::ensure!(intention.port == port);
+                    anyhow::ensure!(intention.intent == Intent::Login);
+
+                    let challenge = vec![0x11, 0x22, 0x33, 0x44];
+                    let key = ServerKey::generate()?;
+                    conn.send_split(
+                        &EncryptionRequest {
+                            server_id: BoundedString(String::new()),
+                            public_key: ByteArray(key.public_der()),
+                            challenge: ByteArray(challenge.clone()),
+                            should_authenticate: true,
+                        },
+                        3,
+                    )
+                    .await?;
+
+                    let (id, body) = conn.read().await?;
+                    anyhow::ensure!(id == ids::login::serverbound::KEY);
+                    let answer: Key = decode_exact(&body)?;
+                    let secret = key.decrypt(&answer.key_bytes.0)?;
+                    anyhow::ensure!(secret.len() == 16, "the secret is not 16 bytes");
+                    anyhow::ensure!(key.decrypt(&answer.encrypted_challenge.0)? == challenge);
+                    let secret: [u8; 16] = secret.as_slice().try_into()?;
+                    conn.enable(&secret);
+
+                    let mut compression = conn.frame(&LoginCompression {
+                        threshold: VarInt(64),
+                    })?;
+                    conn.encrypt(&mut compression);
+                    conn.encoder.set_compression(Some(64));
+                    conn.decoder.set_compression(Some(64));
+                    let mut finished = conn.frame(&LoginFinished {
+                        profile: server_profile,
+                        session_id: Uuid::from_u128(7),
+                    })?;
+                    conn.encrypt(&mut finished);
+
+                    // The first two encrypted bytes arrive alone, so the client must keep CFB8
+                    // state across reads; the rest and the finished frame share one write.
+                    conn.stream.write_all(&compression[..2]).await?;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    let mut rest = compression[2..].to_vec();
+                    rest.extend_from_slice(&finished);
+                    conn.stream.write_all(&rest).await?;
+
+                    let (id, _) = conn.read().await?;
+                    anyhow::ensure!(id == ids::login::serverbound::LOGIN_ACKNOWLEDGED);
+                    Ok::<(), anyhow::Error>(())
+                });
+
+                let options = LoginOptions::encrypted("127.0.0.1");
+                let mut client = TestClient::connect(addr).await?;
+                client.handshake_with(Intent::Login, &options).await?;
+                client
+                    .send(&Hello {
+                        name: BoundedString("Encrypted".into()),
+                        profile_id: Uuid::nil(),
+                    })
+                    .await?;
+                let mut trace = JoinTrace::default();
+                client.login_with(&mut trace, &options).await?;
+                anyhow::ensure!(trace.uuid == Some(profile.id));
+                anyhow::ensure!(
+                    trace
+                        .first(State::Login, ids::login::clientbound::HELLO)
+                        .is_some()
+                );
+                anyhow::ensure!(
+                    trace
+                        .first(State::Login, ids::login::clientbound::LOGIN_COMPRESSION)
+                        .is_some()
+                );
+                anyhow::ensure!(
+                    trace
+                        .first(State::Login, ids::login::clientbound::LOGIN_FINISHED)
+                        .is_some()
+                );
+                client.send(&LoginAcknowledged).await?;
+                server.await??;
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
+    }
+
+    /// The encrypted-login observer must report the exact signed server hash before `key`, so a
+    /// strict fake session server can register it before the server calls `hasJoined`.
+    #[test]
+    fn encrypted_login_observes_the_signed_server_hash_before_key() {
+        runtime()
+            .block_on(async {
+                let (listener, addr) = mock_listener().await;
+                let expected = std::sync::Arc::new(std::sync::Mutex::new(None));
+                let server_expected = std::sync::Arc::clone(&expected);
+                let server = tokio::spawn(async move {
+                    let (stream, _) = listener.accept().await?;
+                    let mut conn = MockConn::new(stream);
+                    read_login_start(&mut conn).await?;
+
+                    let challenge = vec![0x0A, 0x0B, 0x0C, 0x0D];
+                    let key = ServerKey::generate()?;
+                    let public_der = key.public_der();
+                    conn.send(&EncryptionRequest {
+                        server_id: BoundedString("plank".into()),
+                        public_key: ByteArray(public_der.clone()),
+                        challenge: ByteArray(challenge.clone()),
+                        should_authenticate: true,
+                    })
+                    .await?;
+
+                    let (id, body) = conn.read().await?;
+                    anyhow::ensure!(id == ids::login::serverbound::KEY);
+                    let answer: Key = decode_exact(&body)?;
+                    let secret = key.decrypt(&answer.key_bytes.0)?;
+                    anyhow::ensure!(secret.len() == 16);
+                    anyhow::ensure!(key.decrypt(&answer.encrypted_challenge.0)? == challenge);
+                    *server_expected.lock().expect("expected hash lock") =
+                        Some(server_hash("plank", &secret, &public_der));
+
+                    let secret: [u8; 16] = secret.as_slice().try_into()?;
+                    conn.enable(&secret);
+                    let mut compression = conn.frame(&LoginCompression {
+                        threshold: VarInt(64),
+                    })?;
+                    conn.encrypt(&mut compression);
+                    conn.encoder.set_compression(Some(64));
+                    conn.decoder.set_compression(Some(64));
+                    let mut finished = conn.frame(&LoginFinished {
+                        profile: mock_profile(0x0BAD_CAFE, "Observed"),
+                        session_id: Uuid::from_u128(8),
+                    })?;
+                    conn.encrypt(&mut finished);
+                    conn.stream.write_all(&compression).await?;
+                    conn.stream.write_all(&finished).await?;
+                    let (id, _) = conn.read().await?;
+                    anyhow::ensure!(id == ids::login::serverbound::LOGIN_ACKNOWLEDGED);
+                    Ok::<(), anyhow::Error>(())
+                });
+
+                let observed = std::sync::Arc::new(std::sync::Mutex::new(None));
+                let client_observed = std::sync::Arc::clone(&observed);
+                let options = LoginOptions::encrypted("127.0.0.1");
+                let mut client = TestClient::connect(addr).await?;
+                client.handshake_with(Intent::Login, &options).await?;
+                client
+                    .send(&Hello {
+                        name: BoundedString("Observed".into()),
+                        profile_id: Uuid::nil(),
+                    })
+                    .await?;
+                let mut trace = JoinTrace::default();
+                client
+                    .login_with_observer(&mut trace, &options, &mut |observation| {
+                        *client_observed.lock().expect("observation lock") =
+                            Some(observation.clone());
+                    })
+                    .await?;
+                server.await??;
+
+                let observation = observed
+                    .lock()
+                    .expect("observation lock")
+                    .clone()
+                    .expect("the observer ran");
+                assert_eq!(observation.server_id, "plank");
+                assert_eq!(observation.public_key_len, 162);
+                assert_eq!(observation.handshake_host, "127.0.0.1");
+                assert_eq!(
+                    Some(observation.server_hash),
+                    expected.lock().expect("expected hash lock").clone()
+                );
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
+    }
+
+    /// The observer registers the hash before `key`, and a mock server's `hasJoined` request
+    /// with the independently computed hash is accepted by the strict fake. This is the client
+    /// half of the F4/M1 hash check without W1-A.
+    #[test]
+    fn strict_fake_accepts_the_hash_observed_before_key() {
+        fn has_joined_status(
+            fake: &crate::auth_server::FakeServices,
+            username: &str,
+            server_id: &str,
+        ) -> Option<u16> {
+            use std::io::{Read, Write};
+            let address = fake.address();
+            let mut stream =
+                std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).ok()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+            let request = format!(
+                "GET /session/minecraft/hasJoined?username={username}&serverId={server_id} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(request.as_bytes()).ok()?;
+            let mut response = String::new();
+            stream.read_to_string(&mut response).ok()?;
+            response
+                .lines()
+                .next()?
+                .split_whitespace()
+                .nth(1)?
+                .parse()
+                .ok()
+        }
+
+        runtime()
+            .block_on(async {
+                let fake = std::sync::Arc::new(
+                    crate::auth_server::FakeServices::start(
+                        "127.0.0.1:0".parse().expect("loopback address"),
+                        crate::auth_server::FakeMode::Online,
+                    )
+                    .expect("start fake services"),
+                );
+                let fake_for_server = std::sync::Arc::clone(&fake);
+                let fake_for_client = std::sync::Arc::clone(&fake);
+                let (listener, addr) = mock_listener().await;
+                let server = tokio::spawn(async move {
+                    let (stream, _) = listener.accept().await?;
+                    let mut conn = MockConn::new(stream);
+                    read_login_start(&mut conn).await?;
+
+                    let challenge = vec![1, 2, 3, 4];
+                    let key = ServerKey::generate()?;
+                    let public_der = key.public_der();
+                    conn.send(&EncryptionRequest {
+                        server_id: BoundedString("plank".into()),
+                        public_key: ByteArray(public_der.clone()),
+                        challenge: ByteArray(challenge.clone()),
+                        should_authenticate: true,
+                    })
+                    .await?;
+
+                    let (id, body) = conn.read().await?;
+                    anyhow::ensure!(id == ids::login::serverbound::KEY);
+                    let answer: Key = decode_exact(&body)?;
+                    let secret = key.decrypt(&answer.key_bytes.0)?;
+                    anyhow::ensure!(secret.len() == 16);
+                    anyhow::ensure!(key.decrypt(&answer.encrypted_challenge.0)? == challenge);
+                    let hash = server_hash("plank", &secret, &public_der);
+                    anyhow::ensure!(
+                        has_joined_status(&fake_for_server, "StrictUser", &hash) == Some(200),
+                        "the strict fake rejected the observed server hash"
+                    );
+
+                    let secret: [u8; 16] = secret.as_slice().try_into()?;
+                    conn.enable(&secret);
+                    let mut compression = conn.frame(&LoginCompression {
+                        threshold: VarInt(64),
+                    })?;
+                    conn.encrypt(&mut compression);
+                    conn.encoder.set_compression(Some(64));
+                    conn.decoder.set_compression(Some(64));
+                    let mut finished = conn.frame(&LoginFinished {
+                        profile: mock_profile(0x57_7C, "StrictUser"),
+                        session_id: Uuid::from_u128(9),
+                    })?;
+                    conn.encrypt(&mut finished);
+                    conn.stream.write_all(&compression).await?;
+                    conn.stream.write_all(&finished).await?;
+                    let (id, _) = conn.read().await?;
+                    anyhow::ensure!(id == ids::login::serverbound::LOGIN_ACKNOWLEDGED);
+                    Ok::<(), anyhow::Error>(())
+                });
+
+                let options = LoginOptions::encrypted("127.0.0.1");
+                let mut client = TestClient::connect(addr).await?;
+                client.handshake_with(Intent::Login, &options).await?;
+                client
+                    .send(&Hello {
+                        name: BoundedString("StrictUser".into()),
+                        profile_id: Uuid::nil(),
+                    })
+                    .await?;
+                let mut trace = JoinTrace::default();
+                client
+                    .login_with_observer(&mut trace, &options, &mut |observation| {
+                        fake_for_client.expect_server_hash(&observation.server_hash);
+                    })
+                    .await?;
+                server.await??;
+                anyhow::ensure!(fake.requests_for("/session/minecraft/hasJoined") == 1);
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
+    }
+
+    /// A server that rejects the challenge kicks in the clear; the bad-challenge client must
+    /// not install its cipher, so the plaintext `login_disconnect` stays readable.
+    #[test]
+    fn bad_challenge_kick_is_plaintext_and_never_installs_the_cipher() {
+        runtime()
+            .block_on(async {
+                let (listener, addr) = mock_listener().await;
+                let server = tokio::spawn(async move {
+                    let (stream, _) = listener.accept().await?;
+                    let mut conn = MockConn::new(stream);
+                    read_login_start(&mut conn).await?;
+
+                    let challenge = vec![0xDE, 0xAD, 0xBE, 0xEF];
+                    let key = ServerKey::generate()?;
+                    conn.send(&EncryptionRequest {
+                        server_id: BoundedString(String::new()),
+                        public_key: ByteArray(key.public_der()),
+                        challenge: ByteArray(challenge.clone()),
+                        should_authenticate: true,
+                    })
+                    .await?;
+
+                    let (id, body) = conn.read().await?;
+                    anyhow::ensure!(id == ids::login::serverbound::KEY);
+                    let answer: Key = decode_exact(&body)?;
+                    anyhow::ensure!(key.decrypt(&answer.key_bytes.0)?.len() == 16);
+                    anyhow::ensure!(
+                        key.decrypt(&answer.encrypted_challenge.0)? != challenge,
+                        "the bad-challenge client sent the real challenge"
+                    );
+                    // No cipher is installed on this side either: the kick is plaintext.
+                    conn.send(&login::LoginDisconnect {
+                        reason: JsonText(TextComponent::text("Internal Exception: Protocol error")),
+                    })
+                    .await?;
+                    Ok::<(), anyhow::Error>(())
+                });
+
+                let kicked = TestClient::bad_challenge_login(addr, "BadChallenge").await?;
+                server.await??;
+                assert_eq!(kicked.state, State::Login);
+                assert!(
+                    kicked.reason.contains("Protocol error"),
+                    "{}",
+                    kicked.reason
+                );
+                assert_eq!(kicked.component, None);
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
+    }
+
+    /// D0 F1: a kick before any encryption request is not proof of the bad-challenge path.
+    /// [`TestClient::bad_challenge_login`] must return an error, not a `Kicked` success.
+    #[test]
+    fn bad_challenge_login_errors_when_the_server_kicks_before_the_encryption_request() {
+        runtime()
+            .block_on(async {
+                let (listener, addr) = mock_listener().await;
+                let server = tokio::spawn(async move {
+                    let (stream, _) = listener.accept().await?;
+                    let mut conn = MockConn::new(stream);
+                    read_login_start(&mut conn).await?;
+                    conn.send(&login::LoginDisconnect {
+                        reason: JsonText(TextComponent::text("proxy required")),
+                    })
+                    .await?;
+                    Ok::<(), anyhow::Error>(())
+                });
+
+                let error = TestClient::bad_challenge_login(addr, "EarlyKick")
+                    .await
+                    .expect_err("a pre-key kick must not look like a bad-challenge kick");
+                assert!(
+                    error.to_string().contains("before the encryption request"),
+                    "{error}"
+                );
+                server.await??;
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn encryption_request_without_encryption_enabled_is_an_error() {
+        runtime()
+            .block_on(async {
+                let (listener, addr) = mock_listener().await;
+                let server = tokio::spawn(async move {
+                    let (stream, _) = listener.accept().await?;
+                    let mut conn = MockConn::new(stream);
+                    read_login_start(&mut conn).await?;
+                    let key = ServerKey::generate()?;
+                    conn.send(&EncryptionRequest {
+                        server_id: BoundedString(String::new()),
+                        public_key: ByteArray(key.public_der()),
+                        challenge: ByteArray(vec![1, 2, 3, 4]),
+                        should_authenticate: true,
+                    })
+                    .await?;
+                    Ok::<(), anyhow::Error>(())
+                });
+
+                let options = LoginOptions::offline("127.0.0.1");
+                let mut client = TestClient::connect(addr).await?;
+                client.handshake_with(Intent::Login, &options).await?;
+                client
+                    .send(&Hello {
+                        name: BoundedString("NoEncryption".into()),
+                        profile_id: Uuid::nil(),
+                    })
+                    .await?;
+                let mut trace = JoinTrace::default();
+                let error = client.login_with(&mut trace, &options).await.unwrap_err();
+                assert!(error.to_string().contains("encryption"), "{error}");
+                server.await??;
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
+    }
+
+    enum VelocityMode {
+        Answer,
+        Silent,
+    }
+
+    /// Runs a login against a mock Velocity-aware server and returns the answer the server
+    /// observed (`None` when the client was supposed to stay silent).
+    async fn velocity_exchange(
+        answer: VelocityAnswer,
+        channel: &str,
+        mode: VelocityMode,
+    ) -> Result<Option<CustomQueryAnswer>> {
+        let (listener, addr) = mock_listener().await;
+        let profile = mock_profile(0x5678, "Velocity");
+        let profile_id = profile.id;
+        let channel = channel.to_owned();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let mut conn = MockConn::new(stream);
+            read_login_start(&mut conn).await?;
+            conn.send(&CustomQuery {
+                transaction_id: VarInt(42),
+                channel: Identifier::parse(&channel)?,
+                payload: BoundedRawBytes(vec![0x04]),
+            })
+            .await?;
+            let observed = match mode {
+                VelocityMode::Answer => {
+                    let (id, body) = conn.read().await?;
+                    anyhow::ensure!(
+                        id == ids::login::serverbound::CUSTOM_QUERY_ANSWER,
+                        "expected custom_query_answer, got {id:#04x}"
+                    );
+                    Some(decode_exact::<CustomQueryAnswer>(&body)?)
+                }
+                VelocityMode::Silent => {
+                    match tokio::time::timeout(Duration::from_millis(200), conn.read()).await {
+                        Err(_) => None,
+                        Ok(result) => bail!("a silent client answered: {result:?}"),
+                    }
+                }
+            };
+            conn.send(&LoginFinished {
+                profile,
+                session_id: Uuid::from_u128(9),
+            })
+            .await?;
+            Ok::<_, anyhow::Error>(observed)
+        });
+
+        let options = LoginOptions {
+            host: "127.0.0.1".into(),
+            encryption: false,
+            velocity: Some(answer),
+            bungee: None,
+        };
+        let mut client = TestClient::connect(addr).await?;
+        client.handshake_with(Intent::Login, &options).await?;
+        client
+            .send(&Hello {
+                name: BoundedString("Velocity".into()),
+                profile_id: Uuid::nil(),
+            })
+            .await?;
+        let mut trace = JoinTrace::default();
+        client.login_with(&mut trace, &options).await?;
+        anyhow::ensure!(trace.uuid == Some(profile_id));
+        server.await?
+    }
+
+    #[test]
+    fn velocity_payload_echoes_the_request_transaction_id() {
+        runtime()
+            .block_on(async {
+                let observed = velocity_exchange(
+                    VelocityAnswer::Payload(vec![0xAA, 0xBB]),
+                    "velocity:player_info",
+                    VelocityMode::Answer,
+                )
+                .await?;
+                let answer = observed.expect("the client must answer the query");
+                anyhow::ensure!(answer.transaction_id == VarInt(42));
+                anyhow::ensure!(answer.payload == Some(BoundedRawBytes(vec![0xAA, 0xBB])));
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn velocity_no_payload_sends_a_null_answer() {
+        runtime()
+            .block_on(async {
+                let observed = velocity_exchange(
+                    VelocityAnswer::NoPayload,
+                    "velocity:player_info",
+                    VelocityMode::Answer,
+                )
+                .await?;
+                let answer = observed.expect("the client must answer the query");
+                anyhow::ensure!(answer.transaction_id == VarInt(42));
+                anyhow::ensure!(answer.payload.is_none());
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn velocity_wrong_transaction_echoes_a_different_id() {
+        runtime()
+            .block_on(async {
+                let observed = velocity_exchange(
+                    VelocityAnswer::WrongTransaction {
+                        payload: Some(vec![1, 2, 3]),
+                    },
+                    "velocity:player_info",
+                    VelocityMode::Answer,
+                )
+                .await?;
+                let answer = observed.expect("the client must answer the query");
+                anyhow::ensure!(answer.transaction_id == VarInt(43));
+                anyhow::ensure!(answer.payload == Some(BoundedRawBytes(vec![1, 2, 3])));
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn velocity_silent_sends_no_answer() {
+        runtime()
+            .block_on(async {
+                let observed = velocity_exchange(
+                    VelocityAnswer::Silent,
+                    "velocity:player_info",
+                    VelocityMode::Silent,
+                )
+                .await?;
+                anyhow::ensure!(observed.is_none());
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn non_velocity_queries_are_answered_with_a_null_payload() {
+        runtime()
+            .block_on(async {
+                let observed = velocity_exchange(
+                    VelocityAnswer::Payload(vec![0xAA]),
+                    "plank:other",
+                    VelocityMode::Answer,
+                )
+                .await?;
+                let answer = observed.expect("unknown queries must still be answered");
+                anyhow::ensure!(answer.transaction_id == VarInt(42));
+                anyhow::ensure!(answer.payload.is_none());
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
+    }
+
+    async fn handshake_host(options: LoginOptions) -> Result<String> {
+        let (listener, addr) = mock_listener().await;
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await?;
+            let mut conn = MockConn::new(stream);
+            let intention = read_login_start(&mut conn).await?;
+            conn.send(&LoginFinished {
+                profile: mock_profile(0x9012, "Host"),
+                session_id: Uuid::from_u128(10),
+            })
+            .await?;
+            Ok::<_, anyhow::Error>(intention.host.0)
+        });
+        let mut client = TestClient::connect(addr).await?;
+        client.handshake_with(Intent::Login, &options).await?;
+        client
+            .send(&Hello {
+                name: BoundedString("Host".into()),
+                profile_id: Uuid::nil(),
+            })
+            .await?;
+        let mut trace = JoinTrace::default();
+        client.login_with(&mut trace, &options).await?;
+        server.await?
+    }
+
+    #[test]
+    fn bungee_forwarding_is_appended_after_the_configured_host() {
+        runtime()
+            .block_on(async {
+                let plain = handshake_host(LoginOptions {
+                    host: "example.test".into(),
+                    encryption: false,
+                    velocity: None,
+                    bungee: None,
+                })
+                .await?;
+                anyhow::ensure!(plain == "example.test");
+
+                let suffix = "203.0.113.7\u{0}123e4567-e89b-12d3-a456-426614174000\u{0}[]";
+                let forwarded = handshake_host(LoginOptions {
+                    host: "example.test".into(),
+                    encryption: false,
+                    velocity: None,
+                    bungee: Some(suffix.into()),
+                })
+                .await?;
+                anyhow::ensure!(forwarded == format!("example.test\0{suffix}"));
+                Ok::<(), anyhow::Error>(())
+            })
+            .unwrap();
     }
 }

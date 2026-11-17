@@ -1,4 +1,4 @@
-//! In-memory test doubles of the storage ports (feature `testing`).
+//! In-memory test doubles of the ports (feature `testing`).
 //!
 //! [`MemoryStorage`] honours the whole [`WorldStorage`] contract (FIFO completion,
 //! read-your-writes with clean clones, coalescing with intent merging, the never-overwrite
@@ -8,6 +8,10 @@
 //! [`CollectingSink`] records completions for tests that drive storage directly.
 //! [`MemoryAdminLists`] is the admin list store in memory: saves apply at once (or fail on
 //! demand, completing with [`IoCompletion::AdminListSaveFailed`]) and are recorded.
+//!
+//! The auth and proxy doubles ([`NeverAuthenticates`], [`AlwaysValidKeys`], [`NoKeys`],
+//! [`NoProxy`], [`EmptyUserCache`]) are fixed answers for tests; they read no configuration
+//! and hold no state.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -17,11 +21,82 @@ use uuid::Uuid;
 
 use crate::storage::now_ms;
 use crate::{
-    AdminListEntries, AdminListStore, AdminLists, ChunkKey, ChunkLoadResult, ChunkSave,
-    IoCompletion, IoCompletionSink, LevelSave, PlayerData, PlayerLoadRequest, PlayerLoadResult,
-    PlayerSave, SaveIntent, ShutdownReport, StorageBacklog, StorageError, StorageErrorKind,
-    StoredPlayer, WorldStorage,
+    AdminListEntries, AdminListStore, AdminLists, AuthOutcome, Authenticator, ChunkKey,
+    ChunkLoadResult, ChunkSave, ForwardedPlayer, ForwardingError, IoCompletion, IoCompletionSink,
+    LevelSave, PlayerData, PlayerLoadRequest, PlayerLoadResult, PlayerSave, ProfileKeyAuthority,
+    ProxyForwarding, SaveIntent, SessionQuery, ShutdownReport, StorageBacklog, StorageError,
+    StorageErrorKind, StoredPlayer, UserCache, WorldStorage,
 };
+
+/// An authenticator that never confirms an account (offline-mode tests).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NeverAuthenticates;
+
+impl Authenticator for NeverAuthenticates {
+    fn has_joined(&self, _query: &SessionQuery) -> AuthOutcome {
+        AuthOutcome::Unverified
+    }
+}
+
+/// Profile keys that are always available and accept every signature.
+///
+/// Tests only: it verifies nothing, so it must never reach production configuration.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AlwaysValidKeys;
+
+impl ProfileKeyAuthority for AlwaysValidKeys {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn verify_profile_key(&self, _payload: &[u8], _signature: &[u8]) -> bool {
+        true
+    }
+}
+
+/// Profile keys that are never available, so every verification fails.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoKeys;
+
+impl ProfileKeyAuthority for NoKeys {
+    fn available(&self) -> bool {
+        false
+    }
+
+    fn verify_profile_key(&self, _payload: &[u8], _signature: &[u8]) -> bool {
+        false
+    }
+}
+
+/// Proxy forwarding that is disabled: no Velocity request, no forwarded player.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoProxy;
+
+impl ProxyForwarding for NoProxy {
+    fn velocity_request(&self) -> Option<u8> {
+        None
+    }
+
+    fn velocity_answer(&self, _payload: Option<&[u8]>) -> Result<ForwardedPlayer, ForwardingError> {
+        Err(ForwardingError::NotConfigured)
+    }
+
+    fn bungee_host(&self, _host: &str) -> Result<Option<ForwardedPlayer>, ForwardingError> {
+        Ok(None)
+    }
+}
+
+/// A user cache that remembers nothing.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct EmptyUserCache;
+
+impl UserCache for EmptyUserCache {
+    fn previous_name(&self, _uuid: Uuid) -> Option<String> {
+        None
+    }
+
+    fn record(&self, _name: &str, _uuid: Uuid) {}
+}
 
 /// A sink that keeps every completion until [`CollectingSink::drain`].
 #[derive(Debug, Default)]
@@ -732,6 +807,52 @@ mod tests {
             selected_slot: 3,
             health_reset: false,
         }
+    }
+
+    fn query() -> SessionQuery {
+        SessionQuery {
+            username: "Alex".into(),
+            server_hash: "-".into(),
+            ip: None,
+        }
+    }
+
+    #[test]
+    fn never_authenticates_is_unverified() {
+        assert_eq!(
+            NeverAuthenticates.has_joined(&query()),
+            AuthOutcome::Unverified
+        );
+    }
+
+    #[test]
+    fn always_valid_keys_verify() {
+        assert!(AlwaysValidKeys.available());
+        assert!(AlwaysValidKeys.verify_profile_key(b"payload", b"signature"));
+    }
+
+    #[test]
+    fn no_keys_never_verify() {
+        assert!(!NoKeys.available());
+        assert!(!NoKeys.verify_profile_key(b"payload", b"signature"));
+    }
+
+    #[test]
+    fn no_proxy_is_not_configured() {
+        assert_eq!(NoProxy.velocity_request(), None);
+        assert_eq!(
+            NoProxy.velocity_answer(Some(b"payload")),
+            Err(ForwardingError::NotConfigured)
+        );
+        assert_eq!(NoProxy.bungee_host("play.example.com"), Ok(None));
+    }
+
+    #[test]
+    fn empty_user_cache_has_no_previous_name() {
+        let uuid = Uuid::from_u128(1);
+        assert_eq!(EmptyUserCache.previous_name(uuid), None);
+        EmptyUserCache.record("Alex", uuid);
+        assert_eq!(EmptyUserCache.previous_name(uuid), None);
     }
 
     #[test]

@@ -20,10 +20,15 @@ plank-protocol.workspace = true
 plank-app.workspace = true
 plank-server.workspace = true
 plank-net.workspace = true
+plank-config.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "time", "rt-multi-thread", "macros"] }
 serde_json.workspace = true
 anyhow.workspace = true
 uuid.workspace = true
+# Client half of the online-mode key exchange (`LoginOptions`/`bad_challenge_login`): the
+# server decrypts with `plank-protocol::crypto::ServerKey`, so the test client must encrypt with
+# the advertised public key. Workspace dependency, already vetted in W0-1/M5 ADR 0011.
+rsa.workspace = true
 # Independent record decoding in `world_scan` and temporary fixture copies.
 flate2.workspace = true
 tempfile.workspace = true

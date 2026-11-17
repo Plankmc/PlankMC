@@ -29,7 +29,20 @@ pub use settings::{ServerSettings, StorageTuning};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use plank_ports::{ChunkGenerator, WorldInfo, WorldStorage};
+use plank_ports::{ChunkGenerator, ProfileKeyAuthority, UserCache, WorldInfo, WorldStorage};
+
+/// The driven authentication adapters the application consumes (frozen for M5).
+///
+/// Built by the composition root and stored by [`Server`]; the game loop uses them for signed
+/// chat and renames and the frontend for the secure-chat status flag. No ambient defaults:
+/// every caller supplies both ports explicitly.
+#[derive(Clone)]
+pub struct AppPorts {
+    /// The services profile-key set (chat signing).
+    pub profile_keys: Arc<dyn ProfileKeyAuthority>,
+    /// The per-player name cache.
+    pub user_cache: Arc<dyn UserCache>,
+}
 
 /// Shared, read-mostly state visible outside the game thread (status pings, login checks).
 #[derive(Debug, Default)]
@@ -118,6 +131,7 @@ pub struct Server {
     settings: Arc<ServerSettings>,
     shared: Arc<SharedState>,
     inbox: flume::Sender<Inbound>,
+    ports: AppPorts,
 }
 
 impl Server {
@@ -126,9 +140,14 @@ impl Server {
     /// `inbox` must be the inbox whose [`GameInbox::io_sink`] the storage in `world` reports
     /// to: storage completions then reach this loop. The server keeps the only strong sender
     /// besides the frontends, so dropping the server and every frontend ends the loop (with
-    /// its shutdown sequence).
-    pub fn new(settings: ServerSettings, world: WorldSetup, inbox: GameInbox) -> (Self, GameLoop) {
-        Self::with_admin(settings, world, admin::AdminSetup::default(), inbox)
+    /// its shutdown sequence). `ports` are the auth adapters the frontend hands to the game.
+    pub fn new(
+        settings: ServerSettings,
+        world: WorldSetup,
+        inbox: GameInbox,
+        ports: AppPorts,
+    ) -> (Self, GameLoop) {
+        Self::with_admin(settings, world, admin::AdminSetup::default(), inbox, ports)
     }
 
     /// Like [`Server::new`], with the admin lists loaded at startup and the store that saves
@@ -138,17 +157,26 @@ impl Server {
         world: WorldSetup,
         admin: admin::AdminSetup,
         inbox: GameInbox,
+        ports: AppPorts,
     ) -> (Self, GameLoop) {
         let settings = Arc::new(settings);
         let shared = Arc::new(SharedState::default());
         let admin = admin::AdminState::new(&settings, Arc::clone(&shared), admin);
         let GameInbox { tx, rx } = inbox;
-        let game = GameLoop::new(Arc::clone(&settings), Arc::clone(&shared), world, admin, rx);
+        let game = GameLoop::new(
+            Arc::clone(&settings),
+            Arc::clone(&shared),
+            world,
+            admin,
+            rx,
+            ports.clone(),
+        );
         (
             Self {
                 settings,
                 shared,
                 inbox: tx,
+                ports,
             },
             game,
         )
@@ -160,6 +188,7 @@ impl Server {
             Arc::clone(&self.settings),
             Arc::clone(&self.shared),
             self.inbox.clone(),
+            self.ports.clone(),
         )
     }
 

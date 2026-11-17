@@ -4,7 +4,9 @@
 //!
 //! * [`client`]: a scripted headless Minecraft client that records every packet it receives.
 //!   It decodes only what it must answer (keep-alives, teleports, chunk batches), so traces
-//!   captured from Paper are independent of Plank's clientbound codecs.
+//!   captured from Paper are independent of Plank's clientbound codecs. Online logins expose the
+//!   signed server hash before `key`, and a fixture-backed [`client::ChatSigner`] builds signed
+//!   chat packets for the e2e tests.
 //! * [`harness`]: starts Plank in-process and the Paper reference server in Docker.
 //! * [`trace`]: helpers to normalise and compare traces.
 //! * [`session`]: a client that stays online and can be moved, for multi-position captures.
@@ -18,11 +20,14 @@
 //! * [`movement_cases`]: movement validation cases run against Plank and Paper alike.
 //! * [`rcon`]: a synchronous Source RCON client and [`rcon::RconTarget`] (address and password)
 //!   for running commands on Paper throwaways and on Plank (M6).
+//! * [`auth_server`]: a fake Minecraft services server (discovery, `join`, `hasJoined`,
+//!   `/publickeys`) with fault modes and a fixed test services key, for online-mode tests.
 
 #![forbid(unsafe_code)]
 // Test tooling reports progress and diffs on stdout.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod auth_server;
 pub mod client;
 pub mod compare;
 pub mod fixtures;

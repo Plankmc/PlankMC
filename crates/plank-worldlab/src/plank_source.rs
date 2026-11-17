@@ -98,7 +98,11 @@ pub fn plank_server_gen(spec: &WorldSpec, out: &Path) -> Result<std::path::PathB
         net: plank_net::NetSettings {
             bind: "127.0.0.1:0".parse()?,
             compression_threshold: None,
+            prevent_proxy_connections: false,
+            accepts_transfers: false,
+            login_timeout: plank_net::DEFAULT_LOGIN_TIMEOUT,
         },
+        plank: plank_config::PlankConfig::default(),
         world: plank_server::WorldConfig {
             level_name: "world".to_owned(),
             level_type: "minecraft:flat".to_owned(),

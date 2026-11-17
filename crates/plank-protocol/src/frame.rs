@@ -6,7 +6,9 @@
 //! zlib-compressed packet (data length = uncompressed size).
 //!
 //! Encryption (AES/CFB8) is a pure byte-stream transform applied *outside* framing, by the
-//! network adapter, before bytes are queued into the decoder and after frames are encoded.
+//! network adapter, before bytes are queued into the decoder and after frames are encoded, with
+//! one handover exception: [`FrameDecoder::decrypt_buffered`] transforms bytes queued before the
+//! cipher switch, exactly once; every later read is decrypted by the caller.
 
 use std::io::{Read, Write};
 
@@ -68,6 +70,7 @@ pub fn split_packet_id(mut packet: &[u8]) -> Result<(i32, &[u8]), DecodeError> {
 pub struct FrameDecoder {
     buf: BytesMut,
     threshold: Option<usize>,
+    cipher_applied: bool,
 }
 
 impl FrameDecoder {
@@ -89,6 +92,22 @@ impl FrameDecoder {
     /// Number of buffered bytes not yet returned as packets.
     pub fn buffered(&self) -> usize {
         self.buf.len()
+    }
+
+    /// Applies the connection cipher to bytes already queued, exactly once.
+    ///
+    /// Call it only after the `key` packet has been returned by [`Self::next_packet`]. Bytes
+    /// queued afterwards must already be decrypted by the caller. The second call is a no-op,
+    /// including when the buffer was empty on the first call, so the cipher stream is never
+    /// advanced twice.
+    pub fn decrypt_buffered(&mut self, cipher: &mut crate::crypto::Cfb8) {
+        if self.cipher_applied {
+            return;
+        }
+        self.cipher_applied = true;
+        if !self.buf.is_empty() {
+            cipher.decrypt(&mut self.buf[..]);
+        }
     }
 
     /// Returns the next complete packet (`VarInt id` + body, decompressed), or `None` if more
@@ -199,6 +218,7 @@ impl FrameEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::Cfb8;
 
     fn roundtrip(threshold: Option<usize>, packet: &[u8]) -> Vec<u8> {
         let mut encoder = FrameEncoder::new();
@@ -288,5 +308,107 @@ mod tests {
         assert_eq!(decoder.next_packet().unwrap().unwrap(), [1, 0xAA]);
         assert_eq!(decoder.next_packet().unwrap().unwrap(), [2, 0xBB]);
         assert!(decoder.next_packet().unwrap().is_none());
+    }
+
+    const SECRET: [u8; 16] = [7; 16];
+
+    fn encrypted_frame(encoder: &FrameEncoder, packet: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::new();
+        encoder.encode(packet, &mut frame).unwrap();
+        Cfb8::new(&SECRET).encrypt(&mut frame);
+        frame
+    }
+
+    #[test]
+    fn decrypts_coalesced_key_and_encrypted_frame_once() {
+        let encoder = FrameEncoder::new();
+        let mut wire = Vec::new();
+        // Stand-in for the `key` packet: it is returned before the cipher is enabled.
+        encoder.encode(&[0x00, 0x4B], &mut wire).unwrap();
+        wire.extend(encrypted_frame(&encoder, &[0x02, 0xAA]));
+
+        let mut decoder = FrameDecoder::new();
+        decoder.queue(&wire);
+        assert_eq!(decoder.next_packet().unwrap().unwrap(), [0x00, 0x4B]);
+
+        let mut cipher = Cfb8::new(&SECRET);
+        decoder.decrypt_buffered(&mut cipher);
+        assert_eq!(decoder.next_packet().unwrap().unwrap(), [0x02, 0xAA]);
+        assert!(decoder.next_packet().unwrap().is_none());
+
+        // A second call must not touch bytes queued later (already plaintext).
+        let mut plaintext = Vec::new();
+        encoder.encode(&[0x03, 0xBB], &mut plaintext).unwrap();
+        decoder.queue(&plaintext);
+        decoder.decrypt_buffered(&mut cipher);
+        assert_eq!(decoder.next_packet().unwrap().unwrap(), [0x03, 0xBB]);
+    }
+
+    #[test]
+    fn decrypts_partial_buffered_frame() {
+        let encoder = FrameEncoder::new();
+        let frame = encrypted_frame(&encoder, &[0x02, 0xAA, 0xBB, 0xCC]);
+        let (head, tail) = frame.split_at(frame.len() / 2);
+
+        let mut wire = Vec::new();
+        encoder.encode(&[0x00, 0x4B], &mut wire).unwrap();
+        wire.extend_from_slice(head);
+
+        let mut decoder = FrameDecoder::new();
+        decoder.queue(&wire);
+        assert_eq!(decoder.next_packet().unwrap().unwrap(), [0x00, 0x4B]);
+
+        let mut cipher = Cfb8::new(&SECRET);
+        decoder.decrypt_buffered(&mut cipher);
+        assert!(decoder.next_packet().unwrap().is_none());
+
+        // `plank-net` decrypts later reads before queueing them.
+        let mut tail = tail.to_vec();
+        cipher.decrypt(&mut tail);
+        decoder.queue(&tail);
+        assert_eq!(
+            decoder.next_packet().unwrap().unwrap(),
+            [0x02, 0xAA, 0xBB, 0xCC]
+        );
+    }
+
+    #[test]
+    fn decrypt_buffered_on_empty_is_a_noop() {
+        let mut decoder = FrameDecoder::new();
+        let mut cipher = Cfb8::new(&SECRET);
+        decoder.decrypt_buffered(&mut cipher);
+
+        let encoder = FrameEncoder::new();
+        let mut wire = Vec::new();
+        encoder.encode(&[0x09, 0xCC], &mut wire).unwrap();
+        decoder.queue(&wire);
+        let queued = decoder.buffered();
+        // The empty first call must still mark the switch: a second call can neither decrypt
+        // the plaintext frame queued above nor advance the cipher stream.
+        decoder.decrypt_buffered(&mut cipher);
+        assert_eq!(decoder.buffered(), queued);
+        assert_eq!(decoder.next_packet().unwrap().unwrap(), [0x09, 0xCC]);
+    }
+
+    #[test]
+    fn decrypts_buffered_compressed_frame() {
+        let mut encoder = FrameEncoder::new();
+        encoder.set_compression(Some(256));
+        let mut wire = Vec::new();
+        // Below the threshold: the key stand-in is a raw frame body.
+        encoder.encode(&[0x00, 0x4B], &mut wire).unwrap();
+        // Above the threshold: the second frame is zlib-compressed inside the cipher.
+        let mut packet = vec![0x05];
+        packet.extend_from_slice(&[0x42; 1_000]);
+        wire.extend(encrypted_frame(&encoder, &packet));
+
+        let mut decoder = FrameDecoder::new();
+        decoder.set_compression(Some(256));
+        decoder.queue(&wire);
+        assert_eq!(decoder.next_packet().unwrap().unwrap(), [0x00, 0x4B]);
+
+        let mut cipher = Cfb8::new(&SECRET);
+        decoder.decrypt_buffered(&mut cipher);
+        assert_eq!(decoder.next_packet().unwrap().unwrap(), packet);
     }
 }

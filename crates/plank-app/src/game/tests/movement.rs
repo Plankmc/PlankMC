@@ -63,7 +63,12 @@ fn floor_state(settings: ServerSettings) -> (ServerState, Arc<MemoryStorage>, Ch
         storage: storage.clone(),
     };
     let GameInbox { tx, rx } = inbox;
-    let state = ServerState::new(settings, Arc::new(SharedState::default()), setup);
+    let state = ServerState::new(
+        settings,
+        Arc::new(SharedState::default()),
+        setup,
+        test_ports(),
+    );
     (state, storage, Channel { rx, _tx: tx })
 }
 

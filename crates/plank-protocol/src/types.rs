@@ -240,6 +240,36 @@ impl Decode for RawBytes {
     }
 }
 
+/// All remaining bytes of the packet, without a length prefix, limited to `MAX` bytes.
+///
+/// This is the bounded form of [`RawBytes`] for fields such as the login custom-query payload,
+/// where a peer could otherwise send an arbitrarily large body inside one frame.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BoundedRawBytes<const MAX: usize>(pub Vec<u8>);
+
+impl<const MAX: usize> Encode for BoundedRawBytes<MAX> {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.0.len() > MAX {
+            return Err(EncodeError::CollectionTooLarge(self.0.len()));
+        }
+        out.extend_from_slice(&self.0);
+        Ok(())
+    }
+}
+
+impl<const MAX: usize> Decode for BoundedRawBytes<MAX> {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        if input.len() > MAX {
+            return Err(DecodeError::InvalidLength(
+                i64::try_from(input.len()).unwrap_or(i64::MAX),
+            ));
+        }
+        let all = input.to_vec();
+        *input = &[];
+        Ok(Self(all))
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Bit sets
 // ---------------------------------------------------------------------------------------------
@@ -671,6 +701,24 @@ mod tests {
     fn uuid_is_two_big_endian_longs() {
         let id = Uuid::from_u128(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
         assert_eq!(enc(&id), id.as_bytes());
+    }
+
+    #[test]
+    fn bounded_raw_bytes_consume_the_rest_and_enforce_the_cap() {
+        let value = BoundedRawBytes::<4>(vec![1, 2, 3, 4]);
+        let bytes = enc(&value);
+        assert_eq!(bytes, [1, 2, 3, 4]);
+        assert_eq!(decode_exact::<BoundedRawBytes<4>>(&bytes).unwrap(), value);
+
+        let mut out = Vec::new();
+        assert_eq!(
+            BoundedRawBytes::<4>(vec![1, 2, 3, 4, 5]).encode(&mut out),
+            Err(EncodeError::CollectionTooLarge(5))
+        );
+        assert_eq!(
+            decode_exact::<BoundedRawBytes<4>>(&[1, 2, 3, 4, 5]),
+            Err(DecodeError::InvalidLength(5))
+        );
     }
 
     #[test]

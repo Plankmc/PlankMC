@@ -15,7 +15,7 @@ use plank_protocol::packets::play;
 use plank_types::{GameProfile, TextComponent};
 
 use crate::configuration::build_plan;
-use crate::{Inbound, ServerSettings, SharedState};
+use crate::{AppPorts, Inbound, ServerSettings, SharedState};
 
 /// The application as seen by adapters. Cheap to clone; all methods are non-blocking.
 #[derive(Clone)]
@@ -24,6 +24,8 @@ pub struct Frontend {
     shared: Arc<SharedState>,
     inbox: flume::Sender<Inbound>,
     plan: Arc<ConfigurationPlan>,
+    /// The auth adapters (the profile-key set feeds the secure-chat status flag).
+    ports: AppPorts,
 }
 
 impl Frontend {
@@ -31,6 +33,7 @@ impl Frontend {
         settings: Arc<ServerSettings>,
         shared: Arc<SharedState>,
         inbox: flume::Sender<Inbound>,
+        ports: AppPorts,
     ) -> Self {
         // Every packet in the plan is built from generated data and bounded strings; failure
         // would be a bug in code generation, not a runtime condition.
@@ -41,6 +44,7 @@ impl Frontend {
             shared,
             inbox,
             plan: Arc::new(plan),
+            ports,
         }
     }
 
@@ -80,7 +84,9 @@ impl StatusProvider for Frontend {
             sample: players.into_iter().take(12).collect(),
             description: self.settings.motd.clone(),
             favicon: self.settings.favicon.clone(),
-            enforces_secure_chat: self.settings.enforce_secure_profile && self.settings.online_mode,
+            enforces_secure_chat: self.settings.enforce_secure_profile
+                && self.settings.proxy_online_mode
+                && self.ports.profile_keys.available(),
         }
     }
 }
@@ -90,28 +96,25 @@ impl LoginGate for Frontend {
         self.settings.online_mode
     }
 
-    fn login(&self, attempt: &LoginAttempt) -> LoginDecision {
-        let name = attempt.name.as_str();
+    fn proxy_online_mode(&self) -> bool {
+        self.settings.proxy_online_mode
+    }
+
+    fn login(&self, attempt: LoginAttempt<'_>) -> LoginDecision {
         if self.stopping() {
             return LoginDecision::Reject(server_shutdown());
         }
-        // Vanilla `StringUtil.isValidPlayerName`: at most 16 chars in the printable ASCII range.
-        if name.is_empty() || name.len() > 16 || !name.bytes().all(|b| (33..=126).contains(&b)) {
-            return LoginDecision::Reject(TextComponent::translatable(
-                "multiplayer.disconnect.invalid_player_data",
-                vec![],
-            ));
-        }
+        // Since M5 the hello name is validated in `plank-net` (Paper's rules), so the app takes
+        // the profile the network adapter produced.
         let profile = attempt
             .profile
-            .clone()
-            .unwrap_or_else(|| GameProfile::offline(name));
+            .unwrap_or_else(|| GameProfile::offline(attempt.name));
         // M6 D12: ban, whitelist, IP ban, full, in vanilla's order (the game thread checks
-        // again when the player joins).
+        // again when the player joins). The address is the forwarded one behind a proxy.
         let online = self.online_players().len();
         match self.admin().check_login(
             &profile,
-            Some(attempt.address),
+            Some(attempt.address.ip()),
             online,
             self.settings.max_players,
             now_ms(),
@@ -178,6 +181,7 @@ fn server_shutdown() -> TextComponent {
 mod tests {
     use std::sync::Mutex;
 
+    use plank_ports::testing::{AlwaysValidKeys, EmptyUserCache, NoKeys};
     use plank_ports::{ClientSink, SinkClosed};
     use plank_protocol::Decode;
 
@@ -193,11 +197,39 @@ mod tests {
         }
     }
 
+    fn test_ports() -> AppPorts {
+        AppPorts {
+            profile_keys: Arc::new(NoKeys),
+            user_cache: Arc::new(EmptyUserCache),
+        }
+    }
+
     fn frontend() -> (Frontend, Arc<SharedState>, flume::Receiver<Inbound>) {
         let settings = Arc::new(ServerSettings::default());
         let shared = Arc::new(SharedState::default());
         let (tx, rx) = flume::unbounded();
-        (Frontend::new(settings, Arc::clone(&shared), tx), shared, rx)
+        (
+            Frontend::new(settings, Arc::clone(&shared), tx, test_ports()),
+            shared,
+            rx,
+        )
+    }
+
+    fn frontend_with(
+        settings: ServerSettings,
+        ports: AppPorts,
+    ) -> (Frontend, flume::Receiver<Inbound>) {
+        let shared = Arc::new(SharedState::default());
+        let (tx, rx) = flume::unbounded();
+        (Frontend::new(Arc::new(settings), shared, tx, ports), rx)
+    }
+
+    fn attempt(name: &str) -> LoginAttempt<'_> {
+        LoginAttempt {
+            name,
+            address: "127.0.0.1:25565".parse().unwrap(),
+            profile: None,
+        }
     }
 
     fn request(sink: Recorder) -> JoinRequest {
@@ -210,24 +242,16 @@ mod tests {
         }
     }
 
-    fn attempt(name: &str) -> LoginAttempt {
-        LoginAttempt {
-            name: name.to_owned(),
-            profile: None,
-            address: std::net::Ipv4Addr::LOCALHOST.into(),
-        }
-    }
-
     #[test]
     fn logins_are_rejected_while_stopping() {
         let (frontend, shared, _rx) = frontend();
-        assert_eq!(
-            frontend.login(&attempt("Steve")),
-            LoginDecision::Accept(GameProfile::offline("Steve"))
-        );
+        assert!(matches!(
+            frontend.login(attempt("Steve")),
+            LoginDecision::Accept(_)
+        ));
         shared.stopping.store(true, Ordering::SeqCst);
         assert_eq!(
-            frontend.login(&attempt("Steve")),
+            frontend.login(attempt("Steve")),
             LoginDecision::Reject(server_shutdown())
         );
     }
@@ -241,7 +265,7 @@ mod tests {
             profile: Some(profile.clone()),
             ..attempt("Steve")
         };
-        assert_eq!(frontend.login(&login), LoginDecision::Accept(profile));
+        assert_eq!(frontend.login(login), LoginDecision::Accept(profile));
     }
 
     #[test]
@@ -278,24 +302,24 @@ mod tests {
             LoginDecision::Accept(profile) => format!("accepted {}", profile.name),
         };
         assert_eq!(
-            key(frontend.login(&attempt("Banned"))),
+            key(frontend.login(attempt("Banned"))),
             "multiplayer.disconnect.banned.reason"
         );
         // The whitelist comes before the IP ban.
         assert_eq!(
-            key(frontend.login(&attempt("Steve"))),
+            key(frontend.login(attempt("Steve"))),
             "You are not whitelisted on this server!"
         );
         *shared.admin.write().unwrap() = Arc::new(AdminSnapshot::new(lists, false, TimeZone::UTC));
         assert_eq!(
-            key(frontend.login(&attempt("Steve"))),
+            key(frontend.login(attempt("Steve"))),
             "multiplayer.disconnect.banned_ip.reason"
         );
         let elsewhere = LoginAttempt {
-            address: std::net::Ipv4Addr::new(10, 0, 0, 1).into(),
+            address: std::net::SocketAddr::from(([10, 0, 0, 1], 25565)),
             ..attempt("Steve")
         };
-        assert_eq!(key(frontend.login(&elsewhere)), "accepted Steve");
+        assert_eq!(key(frontend.login(elsewhere)), "accepted Steve");
     }
 
     #[test]
@@ -309,6 +333,45 @@ mod tests {
         assert_eq!((id, command.as_str()), (9, "list"));
         reply.send("ok".to_owned()).unwrap();
         assert_eq!(answer.recv().unwrap(), "ok");
+    }
+
+    #[test]
+    fn the_app_no_longer_validates_the_hello_name() {
+        // Since M5, Paper's `isReasonablePlayerName` check runs on the `hello` name in
+        // `plank-net`, and only in proxy online mode. The app must accept whatever profile the
+        // login gate produced.
+        let (frontend, _shared, _rx) = frontend();
+        for name in ["a".repeat(17), "bad name!".to_owned(), String::new()] {
+            assert!(
+                matches!(frontend.login(attempt(&name)), LoginDecision::Accept(_)),
+                "{name:?} reached the app and must not be re-validated"
+            );
+        }
+    }
+
+    #[test]
+    fn the_secure_chat_status_flag_needs_keys_and_proxy_online_mode() {
+        let ports = |keys: Arc<dyn plank_ports::ProfileKeyAuthority>| AppPorts {
+            profile_keys: keys,
+            user_cache: Arc::new(EmptyUserCache),
+        };
+        let settings = ServerSettings {
+            enforce_secure_profile: true,
+            proxy_online_mode: true,
+            ..ServerSettings::default()
+        };
+        let (frontend, _rx) = frontend_with(settings.clone(), ports(Arc::new(AlwaysValidKeys)));
+        assert!(frontend.status().enforces_secure_chat);
+
+        let (frontend, _rx) = frontend_with(settings, ports(Arc::new(NoKeys)));
+        assert!(!frontend.status().enforces_secure_chat);
+
+        let offline = ServerSettings {
+            proxy_online_mode: false,
+            ..ServerSettings::default()
+        };
+        let (frontend, _rx) = frontend_with(offline, ports(Arc::new(AlwaysValidKeys)));
+        assert!(!frontend.status().enforces_secure_chat);
     }
 
     #[test]

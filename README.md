@@ -55,6 +55,28 @@ cargo run --release -p plank-server
 
 Then add `localhost:25565` to the server list of a Minecraft 26.3 client.
 
+## Online mode and proxies
+
+`online-mode` in `server.properties` works as in vanilla (Mojang session authentication, skins,
+signed chat with `enforce-secure-profile`). Proxy forwarding and the services host live in
+`plank.toml` next to `server.properties`, with Paper's key names:
+
+```toml
+[proxies.velocity]
+enabled = true
+online-mode = true
+secret = "..."          # or the PAPER_VELOCITY_SECRET environment variable
+
+[proxies.bungee-cord]
+enabled = false
+online-mode = true
+
+[auth]
+# discovery-url = "..."  # like Paper's minecraft.api.discovery.host (tests, private services)
+```
+
+Unknown keys and malformed values stop the server at startup; the Velocity secret is never logged.
+
 ## Development
 
 ```sh

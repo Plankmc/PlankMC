@@ -29,6 +29,7 @@ use super::chunk_packet::encode_chunk;
 use super::chunk_view::{ChunkTracker, ViewArea};
 use super::chunks::ChunkManager;
 use super::player_data::{PlayerPersistence, PlayerSpawn, abilities_flags};
+use super::secure_chat::PlayerChatState;
 use super::world::World;
 use crate::ServerSettings;
 
@@ -85,6 +86,8 @@ pub(crate) struct Player {
     skin_parts: u8,
     /// Chat visibility and the per-receiver chat index (`game::chat`).
     chat: ChatState,
+    /// Signed chat: profile-key session, decoder, last-seen window and signature cache.
+    signed_chat: PlayerChatState,
     chunks: ChunkTracker,
     /// The chunk the player's load tickets are centred on (see [`Player::take_moved_chunk`]).
     ticket_chunk: ChunkPos,
@@ -151,6 +154,7 @@ impl Player {
             address: request.address,
             skin_parts,
             chat,
+            signed_chat: PlayerChatState::default(),
             // Replaced in `send_join_sequence` once the server view distance is known.
             chunks: ChunkTracker::new(ViewArea {
                 center: chunk_of(pos),
@@ -200,6 +204,16 @@ impl Player {
 
     pub fn chat_mut(&mut self) -> &mut ChatState {
         &mut self.chat
+    }
+
+    /// Signed chat state (session, decoder, acknowledgements, cache).
+    pub fn signed_chat(&self) -> &PlayerChatState {
+        &self.signed_chat
+    }
+
+    /// Mutable signed chat state.
+    pub fn signed_chat_mut(&mut self) -> &mut PlayerChatState {
+        &mut self.signed_chat
     }
 
     pub fn is_disconnected(&self) -> bool {
@@ -383,6 +397,7 @@ impl Player {
         world: &World,
         op_level: u8,
         commands: &Bytes,
+        enforces_secure_chat: bool,
     ) {
         let level = &world.level_state;
         let overworld = id("minecraft:overworld");
@@ -425,7 +440,7 @@ impl Player {
                 sea_level: VarInt(world.generator().sea_level()),
             },
             online_mode: settings.online_mode,
-            enforces_secure_chat: settings.enforce_secure_profile && settings.online_mode,
+            enforces_secure_chat,
         });
         self.send(&ChangeDifficulty {
             difficulty: VarInt(i32::from(level.difficulty().id())),
@@ -509,7 +524,7 @@ impl Player {
     pub fn info_entry(&self) -> PlayerInfoEntry {
         PlayerInfoEntry {
             profile: self.profile.clone(),
-            chat_session: None,
+            chat_session: self.signed_chat.session_data(super::now_ms()).cloned(),
             game_mode: i32::from(self.game_mode.id()),
             listed: true,
             latency: self.latency_ms,
@@ -590,16 +605,23 @@ impl Player {
                 self.apply_view(view);
             }
             S::CustomPayload(_) => {}
-            // Decoded since M4 W0; chat and commands are handled by `ServerState` before this.
-            ignored @ (S::Chat(_)
-            | S::ChatCommand(_)
-            | S::ChatCommandSigned(_)
-            | S::CommandSuggestion(_)
+            // Chat, commands and suggestions are dispatched by the game loop, which owns the
+            // player map and ports. Never `Debug`-print the signed packets: they carry
+            // signatures and session keys.
+            S::Chat(_)
             | S::ChatAck(_)
             | S::ChatSessionUpdate(_)
-            | S::PlayerCommand(_)
-            | S::PlayerInput(_)
-            | S::Punch(_)) => trace!("{}: ignoring {ignored:?}", self.profile.name),
+            | S::ChatCommand(_)
+            | S::ChatCommandSigned(_)
+            | S::CommandSuggestion(_) => {
+                trace!(
+                    "{}: chat or command packet handled by the game loop",
+                    self.profile.name
+                );
+            }
+            ignored @ (S::PlayerCommand(_) | S::PlayerInput(_) | S::Punch(_)) => {
+                trace!("{}: ignoring {ignored:?}", self.profile.name);
+            }
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
         }
     }

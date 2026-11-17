@@ -23,6 +23,7 @@ plank-ports = { path = "crates/plank-ports" }
 plank-app = { path = "crates/plank-app" }
 plank-net = { path = "crates/plank-net" }
 plank-config = { path = "crates/plank-config" }
+plank-auth = { path = "crates/plank-auth" }
 plank-worldgen = { path = "crates/plank-worldgen" }
 plank-anvil = { path = "crates/plank-anvil" }
 plank-server = { path = "crates/plank-server" }
@@ -36,7 +37,7 @@ bytes = "1.12"
 flume = "0.12"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 md-5 = "0.11"
-sha2 = "0.11"
+sha2 = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 uuid = { version = "1.29", features = ["serde"] }
@@ -51,6 +52,17 @@ clap = { version = "4.6", features = ["derive"] }
 base64 = "0.23"
 # Dates of the admin lists and ban expiry texts in the local time zone (system tz database).
 jiff = { version = "0.2.24", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+
+# --- crypto and HTTP (M5) ------------------------------------------------------
+rsa = { version = "0.9", features = ["sha1", "sha2", "getrandom"] }
+aes = "0.9"
+cfb8 = "0.9"
+sha1 = { version = "0.10", features = ["oid"] }
+hmac = "0.12"
+getrandom = "0.4"
+subtle = "2"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+toml = "1"
 
 # --- storage -----------------------------------------------------------------
 lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"] }

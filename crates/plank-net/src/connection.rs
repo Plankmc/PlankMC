@@ -6,21 +6,27 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use plank_data::version;
-use plank_ports::{ConnectionId, JoinRequest, LoginAttempt, LoginDecision, Outbound};
-use plank_protocol::frame::{FrameDecoder, FrameEncoder, FrameError};
+use plank_ports::{
+    AuthOutcome, AuthenticatedProfile, ConnectionId, ForwardedPlayer, JoinRequest, LoginAttempt,
+    LoginDecision, Outbound, SessionQuery,
+};
+use plank_protocol::crypto::{self, Cfb8};
+use plank_protocol::frame::{FrameDecoder, FrameEncoder, FrameError, split_packet_id};
 use plank_protocol::packets::configuration::{self as cfg, ClientInformation};
 use plank_protocol::packets::handshake::{Intent, Intention};
 use plank_protocol::packets::{login, play, status};
 use plank_protocol::text::JsonText;
-use plank_protocol::types::VarInt;
+use plank_protocol::types::{BoundedRawBytes, BoundedString, ByteArray, VarInt};
 use plank_protocol::{DecodeError, Encode, EncodeError, Packet, decode_exact, encode_packet};
-use plank_types::{GameProfile, TextComponent};
+use plank_types::{GameProfile, Identifier, TextComponent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::time::Instant as TokioInstant;
 use tracing::{debug, info, trace, warn};
 
 use crate::Shared;
+use crate::login as login_flow;
 use crate::sink::{QUEUE_CAPACITY, QueueSink};
 
 /// Vanilla's `ReadTimeoutHandler(30)`.
@@ -29,6 +35,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
 /// Flush the writer buffer early once it grows past this size.
 const WRITE_BUFFER_SOFT_LIMIT: usize = 256 * 1024;
+/// The channel of Velocity's modern-forwarding login query.
+const VELOCITY_CHANNEL: &str = "velocity:player_info";
 
 /// Why a connection ended.
 #[derive(Debug, thiserror::Error)]
@@ -45,7 +53,7 @@ pub enum ConnectionError {
     /// A packet could not be encoded.
     #[error("encode: {0}")]
     Encode(#[from] EncodeError),
-    /// No data for [`READ_TIMEOUT`].
+    /// No data for [`READ_TIMEOUT`] or the login deadline expired.
     #[error("timed out")]
     Timeout,
     /// The peer closed the connection.
@@ -58,13 +66,32 @@ pub enum ConnectionError {
 
 type Result<T> = std::result::Result<T, ConnectionError>;
 
-/// Socket halves plus framing state.
+/// The two cipher streams of one connection. Reads and writes are independent, so they are
+/// separate CFB8 states created from the same secret.
+struct CipherPair {
+    read: Cfb8,
+    write: Cfb8,
+}
+
+impl CipherPair {
+    fn new(secret: &[u8; 16]) -> Self {
+        Self {
+            read: Cfb8::new(secret),
+            write: Cfb8::new(secret),
+        }
+    }
+}
+
+/// Socket halves plus framing and cipher state.
 struct Conn {
     reader: OwnedReadHalf,
     writer: OwnedWriteHalf,
     decoder: FrameDecoder,
     encoder: FrameEncoder,
     read_buf: Vec<u8>,
+    cipher: Option<CipherPair>,
+    /// Absolute login deadline; no login read may wait past it.
+    deadline: Option<TokioInstant>,
 }
 
 impl Conn {
@@ -76,12 +103,29 @@ impl Conn {
             decoder: FrameDecoder::new(),
             encoder: FrameEncoder::new(),
             read_buf: vec![0; 16 * 1024],
+            cipher: None,
+            deadline: None,
         }
     }
 
-    /// Reads the next whole packet (`VarInt id` + body).
+    fn set_deadline(&mut self, deadline: Option<TokioInstant>) {
+        self.deadline = deadline;
+    }
+
+    /// Reads the next whole packet (`VarInt id` + body), decrypting it once a cipher is set.
+    ///
+    /// The absolute login deadline is checked **before** consuming buffered data and before
+    /// waiting for more bytes: a client that keeps sending well-formed but ignored packets keeps
+    /// the socket readable, so relying on `tokio::time::timeout` alone would never fire (tokio
+    /// polls the I/O future before the timer).
     async fn read_packet(&mut self) -> Result<Vec<u8>> {
         loop {
+            if self
+                .deadline
+                .is_some_and(|deadline| TokioInstant::now() >= deadline)
+            {
+                return Err(ConnectionError::Timeout);
+            }
             if let Some(packet) = self.decoder.next_packet()? {
                 return Ok(packet);
             }
@@ -91,13 +135,22 @@ impl Conn {
 
     /// Reads more bytes from the socket into the decoder. Cancel-safe.
     async fn fill(&mut self) -> Result<()> {
-        let n = tokio::time::timeout(READ_TIMEOUT, self.reader.read(&mut self.read_buf))
+        let now = TokioInstant::now();
+        let wait = match self.deadline {
+            Some(deadline) => READ_TIMEOUT.min(deadline.saturating_duration_since(now)),
+            None => READ_TIMEOUT,
+        };
+        let n = tokio::time::timeout(wait, self.reader.read(&mut self.read_buf))
             .await
             .map_err(|_| ConnectionError::Timeout)??;
         if n == 0 {
             return Err(ConnectionError::Closed);
         }
-        self.decoder.queue(&self.read_buf[..n]);
+        let chunk = &mut self.read_buf[..n];
+        if let Some(cipher) = &mut self.cipher {
+            cipher.read.decrypt(chunk);
+        }
+        self.decoder.queue(chunk);
         Ok(())
     }
 
@@ -108,6 +161,9 @@ impl Conn {
     async fn send_raw(&mut self, packet: &[u8]) -> Result<()> {
         let mut frame = Vec::with_capacity(packet.len() + 5);
         self.encoder.encode(packet, &mut frame)?;
+        if let Some(cipher) = &mut self.cipher {
+            cipher.write.encrypt(&mut frame);
+        }
         self.writer.write_all(&frame).await?;
         Ok(())
     }
@@ -115,6 +171,16 @@ impl Conn {
     fn set_compression(&mut self, threshold: Option<usize>) {
         self.encoder.set_compression(threshold);
         self.decoder.set_compression(threshold);
+    }
+
+    /// Installs the connection cipher after a valid `key`.
+    ///
+    /// Bytes the decoder buffered before the switch are decrypted exactly once; everything
+    /// read afterwards is decrypted by [`Conn::fill`] before it enters the decoder.
+    fn enable_cipher(&mut self, secret: &[u8; 16]) {
+        let mut pair = CipherPair::new(secret);
+        self.decoder.decrypt_buffered(&mut pair.read);
+        self.cipher = Some(pair);
     }
 }
 
@@ -126,20 +192,30 @@ pub(crate) async fn handle(
     shared: Arc<Shared>,
 ) -> Result<()> {
     stream.set_nodelay(true)?;
+    let deadline = TokioInstant::now() + shared.settings.login_timeout;
     let mut conn = Conn::new(stream);
+    conn.set_deadline(Some(deadline));
 
     let packet = conn.read_packet().await?;
-    let (packet_id, body) = plank_protocol::frame::split_packet_id(&packet)?;
+    let (packet_id, body) = split_packet_id(&packet)?;
     if packet_id != Intention::ID {
         return Err(ConnectionError::Disconnected(format!(
             "unexpected first packet {packet_id:#04x}"
         )));
     }
     let intention: Intention = decode_exact(body)?;
-    trace!("connection {id} ({peer}): {intention:?}");
+    trace!(
+        "connection {id} ({peer}): protocol={} intent={:?} host_len={}",
+        intention.protocol_version.0,
+        intention.intent,
+        intention.host.0.len()
+    );
 
     match intention.intent {
-        Intent::Status => status_phase(&mut conn, &shared).await,
+        Intent::Status => {
+            conn.set_deadline(None);
+            status_phase(&mut conn, &shared).await
+        }
         Intent::Login | Intent::Transfer => {
             if intention.protocol_version.0 != version::PROTOCOL {
                 let key = if intention.protocol_version.0 < version::PROTOCOL {
@@ -151,16 +227,15 @@ pub(crate) async fn handle(
                     TextComponent::translatable(key, vec![TextComponent::text(version::NAME)]);
                 return login_disconnect(&mut conn, reason).await;
             }
-            if intention.intent == Intent::Transfer {
-                let reason = TextComponent::translatable(
-                    "multiplayer.disconnect.transfers_disabled",
-                    vec![],
-                );
-                return login_disconnect(&mut conn, reason).await;
+            if intention.intent == Intent::Transfer && !shared.settings.accepts_transfers {
+                return login_disconnect(&mut conn, login_flow::transfers_disabled()).await;
             }
-            let profile = login_phase(&mut conn, &shared, peer).await?;
+            // The address is the forwarded one behind a proxy (design D13).
+            let (profile, address) =
+                login_phase(&mut conn, &shared, peer, &intention.host.0, deadline).await?;
+            conn.set_deadline(None);
             let client_info = configuration_phase(&mut conn, &shared).await?;
-            play_phase(id, conn, &shared, profile, client_info, peer).await
+            play_phase(id, conn, &shared, profile, client_info, address).await
         }
     }
 }
@@ -209,36 +284,94 @@ async fn login_disconnect<T>(conn: &mut Conn, reason: TextComponent) -> Result<T
     Err(ConnectionError::Disconnected(text))
 }
 
-async fn login_phase(conn: &mut Conn, shared: &Shared, peer: SocketAddr) -> Result<GameProfile> {
+/// Reads one login packet, turning the total deadline and framing errors into kicks.
+async fn read_login_packet(conn: &mut Conn) -> Result<Vec<u8>> {
+    match conn.read_packet().await {
+        Ok(packet) => Ok(packet),
+        Err(ConnectionError::Timeout) => {
+            debug!("login deadline expired while waiting for the client");
+            login_disconnect(conn, login_flow::slow_login()).await
+        }
+        Err(ConnectionError::Frame(_)) => {
+            login_disconnect(conn, login_flow::internal_exception("malformed packet")).await
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Logs an ignored login packet by id and body length only: `Key` and `CustomQueryAnswer`
+/// carry ciphertext or proxy payloads that must never reach a log.
+fn log_ignored_login(packet: &[u8], state: &str) {
+    if let Ok((id, body)) = split_packet_id(packet) {
+        trace!(
+            "ignoring login packet {id:#04x} ({} bytes) while {state}",
+            body.len()
+        );
+    } else {
+        trace!("ignoring a malformed login packet while {state}");
+    }
+}
+
+/// Decides the identity of this login: encryption + `hasJoined` in online mode, the proxy
+/// answer or an offline profile otherwise.
+async fn login_phase(
+    conn: &mut Conn,
+    shared: &Shared,
+    peer: SocketAddr,
+    host: &str,
+    deadline: TokioInstant,
+) -> Result<(GameProfile, SocketAddr)> {
     let hello = loop {
-        let packet = conn.read_packet().await?;
-        match login::Serverbound::decode_packet(&packet)? {
-            login::Serverbound::Hello(hello) => break hello,
-            other => trace!("ignoring {other:?} before hello"),
+        let packet = read_login_packet(conn).await?;
+        match login::Serverbound::decode_packet(&packet) {
+            Ok(login::Serverbound::Hello(hello)) => break hello,
+            Ok(_) => log_ignored_login(&packet, "waiting for hello"),
+            Err(_) => {
+                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
+                    .await;
+            }
         }
     };
-    let name = hello.name.0;
-
-    if shared.ports.login.online_mode() {
-        // Encryption and Mojang authentication arrive in roadmap phase M5.
-        warn!("{name} ({peer}) tried to join, but online mode is not implemented yet");
-        let reason = TextComponent::text(
-            "This Plank server has online-mode=true, which is not supported yet. \
-             Set online-mode=false in server.properties.",
+    let hello_name = hello.name.0;
+    if shared.ports.login.proxy_online_mode() && !login_flow::is_reasonable_player_name(&hello_name)
+    {
+        debug!(
+            "rejecting a login with an invalid name ({} characters)",
+            hello_name.len()
         );
-        return login_disconnect(conn, reason).await;
+        return login_disconnect(conn, login_flow::internal_exception("Invalid player name")).await;
     }
 
-    let attempt = LoginAttempt {
-        name: name.clone(),
-        profile: None,
-        address: peer.ip(),
+    let online_mode = shared.ports.login.online_mode();
+    let (profile, attempt_profile, address) = if online_mode {
+        let authenticated = authenticate(conn, shared, peer, &hello_name, deadline).await?;
+        let profile = profile_from_auth(authenticated, &hello_name);
+        let attempt = Some(profile.clone());
+        (profile, attempt, peer)
+    } else {
+        let forwarded = forwarded_identity(conn, shared, host).await?;
+        match forwarded {
+            Some(forwarded) => {
+                let address = SocketAddr::new(forwarded.address, peer.port());
+                let profile = profile_from_forward(forwarded, &hello_name);
+                let attempt = Some(profile.clone());
+                (profile, attempt, address)
+            }
+            None => (GameProfile::offline(&hello_name), None, peer),
+        }
     };
-    let profile = match shared.ports.login.login(&attempt) {
+
+    let attempt = LoginAttempt {
+        name: &profile.name,
+        address,
+        profile: attempt_profile,
+    };
+    let profile = match shared.ports.login.login(attempt) {
         LoginDecision::Accept(profile) => profile,
         LoginDecision::Reject(reason) => {
             info!(
-                "Disconnecting {name} ({peer}): {}",
+                "Disconnecting {} ({address}): {}",
+                profile.name,
                 reason.to_plain_string()
             );
             return login_disconnect(conn, reason).await;
@@ -260,10 +393,208 @@ async fn login_phase(conn: &mut Conn, shared: &Shared, peer: SocketAddr) -> Resu
     .await?;
 
     loop {
-        let packet = conn.read_packet().await?;
-        match login::Serverbound::decode_packet(&packet)? {
-            login::Serverbound::LoginAcknowledged(_) => return Ok(profile),
-            other => trace!("ignoring {other:?} while waiting for login_acknowledged"),
+        let packet = read_login_packet(conn).await?;
+        match login::Serverbound::decode_packet(&packet) {
+            Ok(login::Serverbound::LoginAcknowledged(_)) => return Ok((profile, address)),
+            Ok(_) => log_ignored_login(&packet, "waiting for login_acknowledged"),
+            Err(_) => {
+                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
+                    .await;
+            }
+        }
+    }
+}
+
+fn profile_from_auth(authenticated: AuthenticatedProfile, name: &str) -> GameProfile {
+    GameProfile {
+        id: authenticated.id,
+        name: name.to_owned(),
+        properties: authenticated.properties,
+    }
+}
+
+fn profile_from_forward(forwarded: ForwardedPlayer, hello_name: &str) -> GameProfile {
+    GameProfile {
+        id: forwarded.uuid,
+        // Velocity forwards the name; BungeeCord only sends a UUID, so `hello` is the name.
+        name: forwarded.name.unwrap_or_else(|| hello_name.to_owned()),
+        properties: forwarded.properties,
+    }
+}
+
+/// Runs the encryption request and the `hasJoined` check, mapping every failure to a kick.
+async fn authenticate(
+    conn: &mut Conn,
+    shared: &Shared,
+    peer: SocketAddr,
+    name: &str,
+    deadline: TokioInstant,
+) -> Result<AuthenticatedProfile> {
+    let Ok(challenge) = crypto::random_bytes::<{ login_flow::CHALLENGE_LEN }>() else {
+        return login_disconnect(conn, login_flow::internal_exception("random source")).await;
+    };
+    let public_key = shared.server_key().public_der();
+    conn.send(&login::EncryptionRequest {
+        server_id: BoundedString::from(""),
+        public_key: ByteArray(public_key.clone()),
+        challenge: ByteArray(challenge.to_vec()),
+        should_authenticate: true,
+    })
+    .await?;
+
+    let key = loop {
+        let packet = read_login_packet(conn).await?;
+        match login::Serverbound::decode_packet(&packet) {
+            Ok(login::Serverbound::Key(key)) => break key,
+            Ok(_) => log_ignored_login(&packet, "waiting for key"),
+            Err(_) => {
+                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
+                    .await;
+            }
+        }
+    };
+
+    let server_key = shared.server_key();
+    let Ok(secret) = server_key.decrypt(&key.key_bytes.0) else {
+        return login_disconnect(conn, login_flow::protocol_error()).await;
+    };
+    if secret.len() != login_flow::SECRET_LEN {
+        return login_disconnect(conn, login_flow::protocol_error()).await;
+    }
+    let Ok(decrypted_challenge) = server_key.decrypt(&key.encrypted_challenge.0) else {
+        return login_disconnect(conn, login_flow::protocol_error()).await;
+    };
+    if !login_flow::challenge_matches(&challenge, &decrypted_challenge) {
+        return login_disconnect(conn, login_flow::protocol_error()).await;
+    }
+    let Ok(secret): std::result::Result<[u8; 16], _> = secret.try_into() else {
+        return login_disconnect(conn, login_flow::protocol_error()).await;
+    };
+
+    conn.enable_cipher(&secret);
+    let hash = crypto::server_hash("", &secret, &public_key);
+    let query = SessionQuery {
+        username: name.to_owned(),
+        server_hash: hash,
+        ip: shared.settings.prevent_proxy_connections.then(|| peer.ip()),
+    };
+    match auth_call(conn, shared, query, deadline).await? {
+        AuthOutcome::Profile(profile) => Ok(profile),
+        AuthOutcome::Unverified => {
+            info!("Username '{name}' tried to join with an invalid session");
+            login_disconnect(conn, login_flow::unverified_username()).await
+        }
+        AuthOutcome::Unavailable => {
+            warn!("Couldn't verify username because servers are unavailable");
+            login_disconnect(conn, login_flow::authservers_down()).await
+        }
+    }
+}
+
+/// Calls the blocking authenticator with one of the 32 permits held **inside** the blocking
+/// closure: a login that hits the deadline is kicked but keeps its slot until the HTTP call
+/// returns.
+async fn auth_call(
+    conn: &mut Conn,
+    shared: &Shared,
+    query: SessionQuery,
+    deadline: TokioInstant,
+) -> Result<AuthOutcome> {
+    // The deadline may already have passed while a stream of ignored packets kept the read path
+    // busy; never schedule an HTTP call (or wait for a permit) after expiry.
+    if TokioInstant::now() >= deadline {
+        debug!("login deadline expired before scheduling the session check");
+        return login_disconnect(conn, login_flow::slow_login()).await;
+    }
+    let permit: tokio::sync::OwnedSemaphorePermit =
+        match tokio::time::timeout_at(deadline, Arc::clone(&shared.auth_slots).acquire_owned())
+            .await
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) => {
+                return login_disconnect(conn, login_flow::internal_exception("auth unavailable"))
+                    .await;
+            }
+            Err(_) => {
+                debug!("login deadline expired while waiting for an auth slot");
+                return login_disconnect(conn, login_flow::slow_login()).await;
+            }
+        };
+    if TokioInstant::now() >= deadline {
+        drop(permit);
+        debug!("login deadline expired before the session check was spawned");
+        return login_disconnect(conn, login_flow::slow_login()).await;
+    }
+    let authenticator = Arc::clone(&shared.ports.authenticator);
+    let task = tokio::task::spawn_blocking(move || {
+        let _permit: tokio::sync::OwnedSemaphorePermit = permit;
+        authenticator.has_joined(&query)
+    });
+    match tokio::time::timeout_at(deadline, task).await {
+        Ok(Ok(outcome)) => Ok(outcome),
+        Ok(Err(_)) => Ok(AuthOutcome::Unavailable),
+        Err(_) => {
+            debug!("login deadline expired while the session server was being asked");
+            login_disconnect(conn, login_flow::slow_login()).await
+        }
+    }
+}
+
+/// Resolves the proxy identity in offline mode: `BungeeCord` parses the handshake host first,
+/// then Velocity's answer (when requested) overwrites address and profile (design D13).
+async fn forwarded_identity(
+    conn: &mut Conn,
+    shared: &Shared,
+    host: &str,
+) -> Result<Option<ForwardedPlayer>> {
+    let mut forwarded = match shared.ports.forwarding.bungee_host(host) {
+        Ok(forwarded) => forwarded,
+        Err(error) => return login_disconnect(conn, login_flow::bungee_error(&error)).await,
+    };
+    if let Some(protocol) = shared.ports.forwarding.velocity_request() {
+        let payload = velocity_query(conn, protocol).await?;
+        match shared.ports.forwarding.velocity_answer(payload.as_deref()) {
+            Ok(player) => forwarded = Some(player),
+            Err(error) => return login_disconnect(conn, login_flow::velocity_error(&error)).await,
+        }
+    }
+    Ok(forwarded)
+}
+
+/// Sends the Velocity login query and waits for the answer with the right transaction id.
+async fn velocity_query(conn: &mut Conn, protocol: u8) -> Result<Option<Vec<u8>>> {
+    let Ok(channel) = Identifier::parse(VELOCITY_CHANNEL) else {
+        return login_disconnect(
+            conn,
+            login_flow::internal_exception("invalid query channel"),
+        )
+        .await;
+    };
+    let Ok(bytes) = crypto::random_bytes::<4>() else {
+        return login_disconnect(conn, login_flow::internal_exception("random source")).await;
+    };
+    let transaction_id = i32::from_le_bytes(bytes);
+    conn.send(&login::CustomQuery {
+        transaction_id: VarInt(transaction_id),
+        channel,
+        payload: BoundedRawBytes(vec![protocol]),
+    })
+    .await?;
+
+    loop {
+        let packet = read_login_packet(conn).await?;
+        match login::Serverbound::decode_packet(&packet) {
+            Ok(login::Serverbound::CustomQueryAnswer(answer)) => {
+                if answer.transaction_id.0 != transaction_id {
+                    return login_disconnect(conn, login_flow::unexpected_query_response()).await;
+                }
+                return Ok(answer.payload.map(|payload| payload.0));
+            }
+            Ok(_) => log_ignored_login(&packet, "waiting for custom_query_answer"),
+            Err(_) => {
+                return login_disconnect(conn, login_flow::internal_exception("malformed packet"))
+                    .await;
+            }
         }
     }
 }
@@ -374,7 +705,13 @@ async fn play_phase(
         mut decoder,
         encoder,
         mut read_buf,
+        cipher,
+        ..
     } = conn;
+    let (read_cipher, write_cipher) = match cipher {
+        Some(pair) => (Some(pair.read), Some(pair.write)),
+        None => (None, None),
+    };
 
     let (tx, rx) = flume::bounded(QUEUE_CAPACITY);
     let name = profile.name.clone();
@@ -385,8 +722,9 @@ async fn play_phase(
         address: Some(peer),
         sink: Box::new(QueueSink(tx)),
     });
-    let writer_task = tokio::spawn(write_loop(writer, encoder, rx));
+    let writer_task = tokio::spawn(write_loop(writer, encoder, rx, write_cipher));
 
+    let mut read_cipher = read_cipher;
     let result = async {
         loop {
             while let Some(packet) = decoder.next_packet()? {
@@ -399,7 +737,11 @@ async fn play_phase(
             if n == 0 {
                 return Err::<(), _>(ConnectionError::Closed);
             }
-            decoder.queue(&read_buf[..n]);
+            let chunk = &mut read_buf[..n];
+            if let Some(cipher) = &mut read_cipher {
+                cipher.decrypt(chunk);
+            }
+            decoder.queue(chunk);
         }
     }
     .await;
@@ -415,6 +757,7 @@ async fn write_loop(
     mut writer: OwnedWriteHalf,
     encoder: FrameEncoder,
     rx: flume::Receiver<Outbound>,
+    mut cipher: Option<Cfb8>,
 ) {
     let mut buffer = Vec::with_capacity(64 * 1024);
     while let Ok(message) = rx.recv_async().await {
@@ -423,7 +766,7 @@ async fn write_loop(
             Outbound::Packet(packet) => encode_into(&encoder, &packet, &mut buffer),
             Outbound::Flush => Ok(()),
             Outbound::Close => {
-                let _ = writer.write_all(&buffer).await;
+                let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;
                 let _ = writer.shutdown().await;
                 return;
             }
@@ -433,14 +776,33 @@ async fn write_loop(
         }
         // Write on explicit flushes (once per tick) or when the buffer grows large.
         let flush_now = result.is_ok() && (is_flush || buffer.len() >= WRITE_BUFFER_SOFT_LIMIT);
-        if flush_now && !buffer.is_empty() {
-            if writer.write_all(&buffer).await.is_err() {
-                return;
-            }
-            buffer.clear();
+        if flush_now
+            && !buffer.is_empty()
+            && flush_writer(&mut writer, &mut buffer, &mut cipher)
+                .await
+                .is_err()
+        {
+            return;
         }
     }
-    let _ = writer.write_all(&buffer).await;
+    let _ = flush_writer(&mut writer, &mut buffer, &mut cipher).await;
+}
+
+/// Encrypts and writes everything buffered, including the play writer's `Close` and tail paths.
+async fn flush_writer(
+    writer: &mut OwnedWriteHalf,
+    buffer: &mut Vec<u8>,
+    cipher: &mut Option<Cfb8>,
+) -> std::io::Result<()> {
+    if buffer.is_empty() {
+        return Ok(());
+    }
+    if let Some(cipher) = cipher {
+        cipher.encrypt(buffer);
+    }
+    writer.write_all(buffer).await?;
+    buffer.clear();
+    Ok(())
 }
 
 fn encode_into(
@@ -449,4 +811,59 @@ fn encode_into(
     buffer: &mut Vec<u8>,
 ) -> std::result::Result<(), FrameError> {
     encoder.encode(packet, buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    async fn loopback_conn() -> (Conn, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let peer = TcpStream::connect(address).await.expect("connect");
+        let accepted = listener.accept().await.expect("accept").0;
+        (Conn::new(accepted), peer)
+    }
+
+    fn ignored_packet_frame() -> Vec<u8> {
+        let mut frame = Vec::new();
+        FrameEncoder::new()
+            .encode(&[0x00, 0x00], &mut frame)
+            .expect("frame");
+        frame
+    }
+
+    #[tokio::test]
+    async fn buffered_packets_do_not_bypass_the_login_deadline() {
+        let (mut conn, _peer) = loopback_conn().await;
+        // Two complete packets are already in the decoder: the exact state a client that keeps
+        // streaming ignored packets produces.
+        conn.decoder.queue(&ignored_packet_frame());
+        conn.decoder.queue(&ignored_packet_frame());
+        conn.set_deadline(Some(TokioInstant::now() - Duration::from_millis(1)));
+
+        let result = conn.read_packet().await;
+        assert!(
+            matches!(result, Err(ConnectionError::Timeout)),
+            "a buffered packet evaded the login deadline: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_ready_socket_read_does_not_bypass_the_login_deadline() {
+        let (mut conn, mut peer) = loopback_conn().await;
+        conn.set_deadline(Some(TokioInstant::now() - Duration::from_millis(1)));
+        // The peer keeps the socket readable; a read would succeed immediately if the deadline
+        // were only enforced through `tokio::time::timeout`.
+        peer.write_all(&ignored_packet_frame())
+            .await
+            .expect("write");
+
+        let result = conn.read_packet().await;
+        assert!(
+            matches!(result, Err(ConnectionError::Timeout)),
+            "a read-ready socket evaded the login deadline: {result:?}"
+        );
+    }
 }

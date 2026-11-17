@@ -398,29 +398,17 @@ impl ServerState {
         }
     }
 
-    /// `chat_command_signed`: the last-seen update must be valid (signed chat is M5's; Plank
-    /// never sends signed messages, so the empty acknowledgement is the only valid one), then
-    /// it runs like an unsigned command. Argument signatures are ignored until M5.
+    /// `chat_command_signed`: the signed chat state validates the acknowledgements and
+    /// consumes the argument signatures (M5; a failure kicks), then the command runs like an
+    /// unsigned one. Signed `message` arguments are relayed unsigned for now.
     pub(crate) fn player_signed_command(
         &mut self,
         connection: ConnectionId,
-        packet: &plank_protocol::packets::play::command::ChatCommandSigned,
+        packet: &plank_protocol::packets::play::ChatCommandSigned,
     ) {
-        let Some(player) = self.players.get_mut(&connection) else {
-            return;
-        };
-        if !chat::last_seen_is_valid(packet.last_seen) {
-            tracing::error!(
-                "Failed to validate message acknowledgements from {}",
-                player.name()
-            );
-            player.kick(TextComponent::translatable(
-                "multiplayer.disconnect.chat_validation_failed",
-                vec![],
-            ));
-            return;
+        if chat::handle_command_signed(&mut self.players, connection, packet) {
+            self.player_command(connection, &packet.command.0);
         }
-        self.player_command(connection, &packet.command.0);
     }
 
     /// A console line (vanilla `performPrefixedCommand`: one leading `/` is optional).

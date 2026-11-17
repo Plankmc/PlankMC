@@ -8,10 +8,9 @@
 
 use plank_types::{Identifier, TextComponent};
 
-use crate::codec::{read_length, take};
+use crate::codec::take;
 use crate::ids::play::{clientbound as cb, serverbound as sb};
-use crate::packets::play::chat::{LastSeenUpdate, MessageSignature};
-use crate::types::{BoundedString, VarInt, read_string, write_string};
+use crate::types::{BoundedString, VarInt};
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 /// Paper's cap on the command string of `chat_command` and `chat_command_signed`
@@ -373,79 +372,6 @@ pub struct ChatCommand {
     pub command: BoundedString<MAX_CHAT_COMMAND_LENGTH>,
 }
 
-/// The signature of one `message` argument of a signed command (`ArgumentSignatures.Entry`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArgumentSignature {
-    /// The argument name (at most [`MAX_ARGUMENT_NAME_LENGTH`] UTF-16 units).
-    pub name: String,
-    /// Its signature.
-    pub signature: MessageSignature,
-}
-
-impl Encode for ArgumentSignature {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        write_string(&self.name, MAX_ARGUMENT_NAME_LENGTH, out)?;
-        self.signature.encode(out)
-    }
-}
-
-impl Decode for ArgumentSignature {
-    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
-        Ok(Self {
-            name: read_string(input, MAX_ARGUMENT_NAME_LENGTH)?,
-            signature: MessageSignature::decode(input)?,
-        })
-    }
-}
-
-/// The argument signatures of a signed command (`ArgumentSignatures`, at most
-/// [`MAX_ARGUMENT_SIGNATURES`] entries).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ArgumentSignatures(pub Vec<ArgumentSignature>);
-
-impl Encode for ArgumentSignatures {
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        if self.0.len() > MAX_ARGUMENT_SIGNATURES {
-            return Err(EncodeError::CollectionTooLarge(self.0.len()));
-        }
-        self.0.encode(out)
-    }
-}
-
-impl Decode for ArgumentSignatures {
-    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
-        let count = read_length(input)?;
-        if count > MAX_ARGUMENT_SIGNATURES {
-            return Err(DecodeError::InvalidLength(
-                i64::try_from(count).unwrap_or(i64::MAX),
-            ));
-        }
-        let mut entries = Vec::with_capacity(count);
-        for _ in 0..count {
-            entries.push(ArgumentSignature::decode(input)?);
-        }
-        Ok(Self(entries))
-    }
-}
-
-/// `minecraft:chat_command_signed`: a command with signed `message` arguments.
-///
-/// Decoded for its layout only; the signatures are not validated yet.
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
-#[packet(id = sb::CHAT_COMMAND_SIGNED)]
-pub struct ChatCommandSigned {
-    /// The command (at most [`MAX_CHAT_COMMAND_LENGTH`] UTF-16 units, Paper's cap).
-    pub command: BoundedString<MAX_CHAT_COMMAND_LENGTH>,
-    /// Client epoch milliseconds.
-    pub timestamp: i64,
-    /// Signature salt.
-    pub salt: i64,
-    /// Signatures of the `message` arguments.
-    pub argument_signatures: ArgumentSignatures,
-    /// Acknowledgements.
-    pub last_seen: LastSeenUpdate,
-}
-
 // =============================================================================================
 // Entity event
 // =============================================================================================
@@ -478,7 +404,10 @@ pub struct EntityEvent {
 mod tests {
     use super::*;
     use crate::packets::play::Serverbound;
-    use crate::types::FixedBitSet;
+    use crate::packets::play::chat::{
+        ArgumentSignature, ArgumentSignatures, ChatCommandSigned, LastSeenUpdate, MessageSignature,
+    };
+    use crate::types::{FixedBitSet, write_string};
     use crate::{decode_exact, encode_packet};
     use proptest::prelude::*;
 

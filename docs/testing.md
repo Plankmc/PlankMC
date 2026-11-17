@@ -56,6 +56,21 @@ kill leftover entities before joining; set `respawn_radius 0` so both servers sp
 the same block; keep players apart (Paper pushes overlapping players, Plank does not yet); send
 `client_tick_end` after every position packet and space moves more than a tick apart.
 
+## Online mode, proxies and signed chat (M5)
+
+| Suite | File | What it checks |
+|---|---|---|
+| Unit and vectors (no Docker) | `plank-protocol` `crypto`, `plank-auth` (`tests/proxy_vectors.rs`), `plank-app` `game::secure_chat` | CFB8, server hash, RSA, Velocity HMAC and BungeeCord host vectors, chain and last-seen validation |
+| End to end (no Docker) | `online_e2e.rs`, `proxy_e2e.rs` | An in-process Plank in online mode against `plank_testkit::auth_server::FakeServices` (discovery, `hasJoined`, `/publickeys`, faults: 204, 500, closed, slow), and logins through a simulated Velocity or BungeeCord |
+| Differential (Docker) | `differential_online.rs`, `differential_proxy.rs`, `differential_signed_chat.rs` | The same cases on a throwaway Paper and on Plank: online login with fake services, proxy forwarding, signed chat with fake services keys |
+
+Paper is pointed at the fake services with `PaperProps::with_discovery` (a JVM property passed as
+`JVM_DD_OPTS` with `key:value` pairs) and reaches the host through
+`host.docker.internal:host-gateway`; the fake listens on `0.0.0.0`. Start the fake before
+Paper: Paper retries discovery only after five minutes. Against Paper only, wait one tick after
+`chat_session_update` before the first `chat`. The `ip` sent to `hasJoined` is the Docker
+gateway for Paper and `127.0.0.1` for Plank, so only its presence is compared.
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary

@@ -1,0 +1,1585 @@
+//! Login-state helpers: Paper's name validation, the constant-time challenge check and the
+//! disconnect texts of the D15 kick table.
+//!
+//! The state machine itself lives in [`crate::connection`]; everything here is pure so the
+//! texts and edge conditions can be tested without a socket.
+
+use plank_ports::ForwardingError;
+use plank_types::TextComponent;
+use subtle::ConstantTimeEq;
+
+/// Length of the RSA challenge (vanilla sends four random bytes).
+pub(crate) const CHALLENGE_LEN: usize = 4;
+/// Length of the AES-128 shared secret; any other length is a protocol error.
+pub(crate) const SECRET_LEN: usize = 16;
+
+/// Paper's `StringUtil.isReasonablePlayerName`: `[a-zA-Z0-9_.]{1,16}`.
+///
+/// It validates the raw `hello` name only in proxy online mode (design D10); offline mode and
+/// a direct connection validate no characters here.
+pub(crate) fn is_reasonable_player_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 16
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.')
+}
+
+/// Compares the decrypted challenge with the one sent, in constant time.
+pub(crate) fn challenge_matches(expected: &[u8], actual: &[u8]) -> bool {
+    !expected.is_empty() && expected.len() == actual.len() && bool::from(expected.ct_eq(actual))
+}
+
+/// The session server did not confirm the account.
+pub(crate) fn unverified_username() -> TextComponent {
+    TextComponent::translatable("multiplayer.disconnect.unverified_username", vec![])
+}
+
+/// The session server could not be asked (down, timeout, 5xx, discovery failure).
+pub(crate) fn authservers_down() -> TextComponent {
+    TextComponent::translatable("multiplayer.disconnect.authservers_down", vec![])
+}
+
+/// The 30 s total login deadline expired, including waiting for an auth slot.
+pub(crate) fn slow_login() -> TextComponent {
+    TextComponent::translatable("multiplayer.disconnect.slow_login", vec![])
+}
+
+/// The intent was `Transfer` and `accepts-transfers` is false.
+pub(crate) fn transfers_disabled() -> TextComponent {
+    TextComponent::translatable("multiplayer.disconnect.transfers_disabled", vec![])
+}
+
+/// A protocol/login error, reported like Java's internal exception without a class name.
+pub(crate) fn internal_exception(reason: &str) -> TextComponent {
+    TextComponent::translatable(
+        "disconnect.genericReason",
+        vec![TextComponent::text(format!("Internal Exception: {reason}"))],
+    )
+}
+
+/// The single reason for every malformed `key`/challenge failure.
+///
+/// Paper throws `IllegalStateException("Protocol error")` for a bad key ciphertext, a secret AES
+/// cannot accept and a bad challenge. Using distinct texts here would expose a remote PKCS#1
+/// v1.5 padding oracle before the auth semaphore; every variant must therefore be byte-identical
+/// on the wire (it is sent before the cipher is installed).
+pub(crate) fn protocol_error() -> TextComponent {
+    internal_exception("Protocol error")
+}
+
+/// The client answered a login query with an unknown transaction id.
+pub(crate) fn unexpected_query_response() -> TextComponent {
+    TextComponent::translatable("multiplayer.disconnect.unexpected_query_response", vec![])
+}
+
+/// Paper's text for a missing Velocity answer.
+pub(crate) const VELOCITY_REQUIRED: &str = "This server requires you to connect with Velocity.";
+/// Paper's text for a bad Velocity HMAC.
+pub(crate) const VELOCITY_BAD_SIGNATURE: &str = "Unable to verify player details";
+/// Paper's text when `BungeeCord` is enabled but the client did not forward an address.
+pub(crate) const BUNGEE_REQUIRED: &str =
+    "If you wish to use IP forwarding, please enable it in your BungeeCord config as well!";
+/// Paper's text when a client sends `BungeeCord` data to a server without `bungeecord: true`.
+pub(crate) const BUNGEE_UNKNOWN_DATA: &str =
+    "Unknown data in login hostname, did you forget to enable BungeeCord in spigot.yml?";
+
+/// Maps a Velocity forwarding failure to Paper's kick.
+///
+/// `NotConfigured` cannot come from a query the server did not send; treating it as a protocol
+/// error keeps a future adapter mistake fail-closed.
+pub(crate) fn velocity_error(error: &ForwardingError) -> TextComponent {
+    match error {
+        ForwardingError::Required => TextComponent::text(VELOCITY_REQUIRED),
+        ForwardingError::BadSignature => TextComponent::text(VELOCITY_BAD_SIGNATURE),
+        ForwardingError::UnsupportedVersion(version) => internal_exception(&format!(
+            "Unsupported forwarding version {version}, wanted upto 4"
+        )),
+        ForwardingError::BadPayload(reason) => internal_exception(reason),
+        ForwardingError::NotConfigured => internal_exception(&error.to_string()),
+    }
+}
+
+/// Maps a `BungeeCord` host-parsing failure to Paper's kick.
+///
+/// The port signals "data present but forwarding disabled" as `NotConfigured` and "forwarding
+/// enabled but the host is plain/short" as `Required`; those are the two distinct Paper texts.
+pub(crate) fn bungee_error(error: &ForwardingError) -> TextComponent {
+    match error {
+        ForwardingError::NotConfigured => TextComponent::text(BUNGEE_UNKNOWN_DATA),
+        ForwardingError::Required => TextComponent::text(BUNGEE_REQUIRED),
+        ForwardingError::BadPayload(reason) => internal_exception(reason),
+        other => internal_exception(&other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use bytes::Bytes;
+    use plank_data::version;
+    use plank_ports::{
+        AuthOutcome, AuthenticatedProfile, Authenticator, ConfigurationPlan, ConfigurationSource,
+        ForwardedPlayer, ForwardingError, GameGateway, JoinRequest, LoginAttempt, LoginDecision,
+        LoginGate, Outbound, ProxyForwarding, ServerStatus, SessionQuery, StatusProvider,
+    };
+    use plank_protocol::crypto::{self, Cfb8};
+    use plank_protocol::frame::{FrameDecoder, FrameEncoder};
+    use plank_protocol::packets::handshake::{Intent, Intention};
+    use plank_protocol::packets::login;
+    use plank_protocol::packets::{configuration as cfg, play};
+    use plank_protocol::types::{BoundedRawBytes, BoundedString, ByteArray, VarInt};
+    use plank_protocol::{Encode, Packet, encode_packet};
+    use plank_types::{GameProfile, ProfileProperty, TextComponent};
+    use rsa::pkcs8::DecodePublicKey;
+    use rsa::rand_core::OsRng;
+    use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::{NetPorts, NetServer, NetSettings};
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    // =========================================================================================
+    // Port doubles
+    // =========================================================================================
+
+    struct TestStatus;
+
+    impl StatusProvider for TestStatus {
+        fn status(&self) -> ServerStatus {
+            ServerStatus {
+                version_name: "test".to_owned(),
+                protocol: version::PROTOCOL,
+                max_players: 20,
+                online_players: 0,
+                sample: Vec::new(),
+                description: TextComponent::text("test"),
+                favicon: None,
+                enforces_secure_chat: false,
+            }
+        }
+    }
+
+    struct TestConfiguration {
+        initial: Vec<Bytes>,
+    }
+
+    impl TestConfiguration {
+        fn empty() -> Arc<Self> {
+            Arc::new(Self {
+                initial: Vec::new(),
+            })
+        }
+    }
+
+    impl ConfigurationSource for TestConfiguration {
+        fn plan(&self) -> Arc<ConfigurationPlan> {
+            Arc::new(ConfigurationPlan {
+                initial: self.initial.clone(),
+                known_packs: Vec::new(),
+                registries: Vec::new(),
+                registries_with_data: Vec::new(),
+                finish: Bytes::new(),
+            })
+        }
+    }
+
+    struct TestGame {
+        close_after_packet: bool,
+        packets: Mutex<Vec<plank_protocol::packets::play::Serverbound>>,
+    }
+
+    impl TestGame {
+        fn new(close_after_packet: bool) -> Arc<Self> {
+            Arc::new(Self {
+                close_after_packet,
+                packets: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn packets(&self) -> Vec<plank_protocol::packets::play::Serverbound> {
+            match self.packets.lock() {
+                Ok(packets) => packets.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            }
+        }
+    }
+
+    impl GameGateway for TestGame {
+        fn join(&self, request: JoinRequest) {
+            // Exercised by the play tests: both a clientbound packet and (optionally) the
+            // writer's `Close` tail, which must leave through the connection cipher.
+            let packet = Bytes::from(
+                encode_packet(&plank_protocol::packets::play::KeepAlive { id: 77 })
+                    .expect("encode play keep-alive"),
+            );
+            let _ = request.sink.send(Outbound::Packet(packet));
+            if self.close_after_packet {
+                let _ = request.sink.send(Outbound::Close);
+            } else {
+                let _ = request.sink.send(Outbound::Flush);
+            }
+        }
+
+        fn packet(&self, _connection: u64, packet: plank_protocol::packets::play::Serverbound) {
+            match self.packets.lock() {
+                Ok(mut packets) => packets.push(packet),
+                Err(poisoned) => poisoned.into_inner().push(packet),
+            }
+        }
+
+        fn leave(&self, _connection: u64) {}
+    }
+
+    struct TestLogin {
+        online: bool,
+        proxy_online: bool,
+        attempts: Mutex<Vec<(String, SocketAddr, Option<GameProfile>)>>,
+    }
+
+    impl TestLogin {
+        fn new(online: bool, proxy_online: bool) -> Arc<Self> {
+            Arc::new(Self {
+                online,
+                proxy_online,
+                attempts: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn attempts(&self) -> Vec<(String, SocketAddr, Option<GameProfile>)> {
+            match self.attempts.lock() {
+                Ok(attempts) => attempts.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            }
+        }
+    }
+
+    impl LoginGate for TestLogin {
+        fn online_mode(&self) -> bool {
+            self.online
+        }
+
+        fn proxy_online_mode(&self) -> bool {
+            self.proxy_online
+        }
+
+        fn login(&self, attempt: LoginAttempt<'_>) -> LoginDecision {
+            let profile = attempt
+                .profile
+                .clone()
+                .unwrap_or_else(|| GameProfile::offline(attempt.name));
+            match self.attempts.lock() {
+                Ok(mut attempts) => attempts.push((
+                    attempt.name.to_owned(),
+                    attempt.address,
+                    attempt.profile.clone(),
+                )),
+                Err(poisoned) => poisoned.into_inner().push((
+                    attempt.name.to_owned(),
+                    attempt.address,
+                    attempt.profile.clone(),
+                )),
+            }
+            LoginDecision::Accept(profile)
+        }
+    }
+
+    #[derive(Default)]
+    struct AuthState {
+        active: usize,
+        max_active: usize,
+        calls: usize,
+        queries: Vec<SessionQuery>,
+    }
+
+    struct TestAuth {
+        outcome: AuthOutcome,
+        delay: Duration,
+        state: Mutex<AuthState>,
+    }
+
+    impl TestAuth {
+        fn new(outcome: AuthOutcome) -> Arc<Self> {
+            Arc::new(Self {
+                outcome,
+                delay: Duration::ZERO,
+                state: Mutex::new(AuthState::default()),
+            })
+        }
+
+        fn slow(outcome: AuthOutcome, delay: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                outcome,
+                delay,
+                state: Mutex::new(AuthState::default()),
+            })
+        }
+
+        fn state(&self) -> std::sync::MutexGuard<'_, AuthState> {
+            match self.state.lock() {
+                Ok(state) => state,
+                Err(poisoned) => poisoned.into_inner(),
+            }
+        }
+    }
+
+    impl Authenticator for TestAuth {
+        fn has_joined(&self, query: &SessionQuery) -> AuthOutcome {
+            {
+                let mut state = self.state();
+                state.active += 1;
+                state.max_active = state.max_active.max(state.active);
+                state.calls += 1;
+            }
+            std::thread::sleep(self.delay);
+            {
+                let mut state = self.state();
+                state.active -= 1;
+                state.queries.push(query.clone());
+            }
+            self.outcome.clone()
+        }
+    }
+
+    #[derive(Default)]
+    struct TestForwarding {
+        velocity: Option<u8>,
+        velocity_answer: Option<Result<ForwardedPlayer, ForwardingError>>,
+        bungee: Option<Result<Option<ForwardedPlayer>, ForwardingError>>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl TestForwarding {
+        fn velocity(answer: Result<ForwardedPlayer, ForwardingError>) -> Arc<Self> {
+            Arc::new(Self {
+                velocity: Some(4),
+                velocity_answer: Some(answer),
+                bungee: None,
+                calls: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn bungee(answer: Result<Option<ForwardedPlayer>, ForwardingError>) -> Arc<Self> {
+            Arc::new(Self {
+                velocity: None,
+                velocity_answer: None,
+                bungee: Some(answer),
+                calls: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn calls(&self) -> Vec<String> {
+            match self.calls.lock() {
+                Ok(calls) => calls.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            }
+        }
+
+        fn record(&self, call: String) {
+            match self.calls.lock() {
+                Ok(mut calls) => calls.push(call),
+                Err(poisoned) => poisoned.into_inner().push(call),
+            }
+        }
+    }
+
+    impl ProxyForwarding for TestForwarding {
+        fn velocity_request(&self) -> Option<u8> {
+            self.velocity
+        }
+
+        fn velocity_answer(
+            &self,
+            payload: Option<&[u8]>,
+        ) -> Result<ForwardedPlayer, ForwardingError> {
+            self.record(format!(
+                "velocity:{}:{}",
+                payload.is_some(),
+                payload.map_or(0, <[u8]>::len)
+            ));
+            match &self.velocity_answer {
+                Some(answer) => answer.clone(),
+                None => Err(ForwardingError::Required),
+            }
+        }
+
+        fn bungee_host(&self, host: &str) -> Result<Option<ForwardedPlayer>, ForwardingError> {
+            self.record(format!("bungee:{}", host.split('\0').count()));
+            match &self.bungee {
+                Some(answer) => answer.clone(),
+                None => Ok(None),
+            }
+        }
+    }
+
+    // =========================================================================================
+    // Server and client harness
+    // =========================================================================================
+
+    struct TestServer {
+        address: SocketAddr,
+        stop: tokio::sync::oneshot::Sender<()>,
+        game: Arc<TestGame>,
+    }
+
+    impl TestServer {
+        async fn start(
+            settings: NetSettings,
+            login: Arc<TestLogin>,
+            auth: Arc<TestAuth>,
+            forwarding: Arc<TestForwarding>,
+        ) -> Self {
+            Self::start_with(
+                settings,
+                login,
+                auth,
+                forwarding,
+                TestConfiguration::empty(),
+                TestGame::new(false),
+            )
+            .await
+        }
+
+        async fn start_with(
+            settings: NetSettings,
+            login: Arc<TestLogin>,
+            auth: Arc<TestAuth>,
+            forwarding: Arc<TestForwarding>,
+            configuration: Arc<dyn ConfigurationSource>,
+            game: Arc<TestGame>,
+        ) -> Self {
+            let server = NetServer::bind(
+                settings,
+                NetPorts {
+                    status: Arc::new(TestStatus),
+                    login,
+                    configuration,
+                    game: Arc::clone(&game) as Arc<dyn GameGateway>,
+                    authenticator: auth,
+                    forwarding,
+                },
+            )
+            .await
+            .expect("bind");
+            let address = server.local_addr().expect("local address");
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            tokio::spawn(server.run(async {
+                let _ = stopped.await;
+            }));
+            Self {
+                address,
+                stop,
+                game,
+            }
+        }
+
+        fn packets(&self) -> Vec<plank_protocol::packets::play::Serverbound> {
+            self.game.packets()
+        }
+
+        fn stop(self) {
+            let _ = self.stop.send(());
+        }
+    }
+
+    fn settings(timeout: Duration) -> NetSettings {
+        NetSettings {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            compression_threshold: None,
+            prevent_proxy_connections: false,
+            accepts_transfers: false,
+            login_timeout: timeout,
+        }
+    }
+
+    struct TestClient {
+        stream: TcpStream,
+        decoder: FrameDecoder,
+        encoder: FrameEncoder,
+        cipher: Option<Cfb8>,
+    }
+
+    impl TestClient {
+        async fn connect(address: SocketAddr) -> Self {
+            let stream = TcpStream::connect(address).await.expect("connect");
+            Self {
+                stream,
+                decoder: FrameDecoder::new(),
+                encoder: FrameEncoder::new(),
+                cipher: None,
+            }
+        }
+
+        async fn begin(address: SocketAddr, intent: Intent, host: &str, name: &str) -> Self {
+            let mut client = Self::connect(address).await;
+            client
+                .send(&Intention {
+                    protocol_version: VarInt(version::PROTOCOL),
+                    host: BoundedString::from(host),
+                    port: 25565,
+                    intent,
+                })
+                .await;
+            client
+                .send(&login::Hello {
+                    name: BoundedString::from(name),
+                    profile_id: Uuid::nil(),
+                })
+                .await;
+            client
+        }
+
+        async fn send<P: Packet + Encode>(&mut self, packet: &P) {
+            self.send_packet(&encode_packet(packet).expect("encode"))
+                .await;
+        }
+
+        async fn send_packet(&mut self, packet: &[u8]) {
+            let mut frame = Vec::new();
+            self.encoder.encode(packet, &mut frame).expect("frame");
+            if let Some(cipher) = &mut self.cipher {
+                cipher.encrypt(&mut frame);
+            }
+            self.write(&frame).await;
+        }
+
+        async fn write(&mut self, bytes: &[u8]) {
+            self.stream.write_all(bytes).await.expect("write");
+            self.stream.flush().await.expect("flush");
+        }
+
+        fn enable_cipher(&mut self, secret: &[u8; 16]) {
+            self.cipher = Some(Cfb8::new(secret));
+        }
+
+        async fn read_packet(&mut self) -> Vec<u8> {
+            loop {
+                if let Some(packet) = self.decoder.next_packet().expect("decode frame") {
+                    return packet;
+                }
+                let mut buffer = [0u8; 8192];
+                let read = tokio::time::timeout(TIMEOUT, self.stream.read(&mut buffer))
+                    .await
+                    .expect("read timed out")
+                    .expect("read");
+                assert!(read > 0, "server closed the connection");
+                let chunk = &mut buffer[..read];
+                if let Some(cipher) = &mut self.cipher {
+                    cipher.decrypt(chunk);
+                }
+                self.decoder.queue(chunk);
+            }
+        }
+
+        async fn read_login(&mut self) -> login::Clientbound {
+            login::Clientbound::decode_packet(&self.read_packet().await).expect("login packet")
+        }
+
+        async fn expect_disconnect(&mut self) -> String {
+            match self.read_login().await {
+                login::Clientbound::LoginDisconnect(disconnect) => {
+                    disconnect.reason.0.to_plain_string()
+                }
+                other => panic!("expected a disconnect, got {other:?}"),
+            }
+        }
+
+        async fn expect_disconnect_containing(&mut self, needle: &str) -> String {
+            let packet = self.read_packet().await;
+            let text = String::from_utf8_lossy(&packet).into_owned();
+            assert!(
+                text.contains(needle),
+                "disconnect does not contain {needle:?}: {text}"
+            );
+            text
+        }
+
+        async fn expect_eof(&mut self) {
+            assert!(
+                self.decoder.next_packet().expect("decode frame").is_none(),
+                "unexpected buffered packet"
+            );
+            let mut buffer = [0u8; 64];
+            let read = tokio::time::timeout(TIMEOUT, self.stream.read(&mut buffer))
+                .await
+                .expect("waiting for EOF timed out")
+                .expect("read");
+            assert_eq!(read, 0, "expected the server to close the connection");
+        }
+    }
+
+    fn encryption_request(packet: login::Clientbound) -> login::EncryptionRequest {
+        match packet {
+            login::Clientbound::EncryptionRequest(request) => request,
+            other => panic!("expected an encryption request, got {other:?}"),
+        }
+    }
+
+    /// Encrypts `secret` and `challenge` with the request's public key and sends `key`.
+    async fn answer_key(
+        client: &mut TestClient,
+        request: &login::EncryptionRequest,
+        secret: &[u8],
+        challenge: &[u8],
+    ) {
+        let public =
+            RsaPublicKey::from_public_key_der(&request.public_key.0).expect("server public key");
+        let key = public
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, secret)
+            .expect("encrypt secret");
+        let challenge = public
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, challenge)
+            .expect("encrypt challenge");
+        client
+            .send(&login::Key {
+                key_bytes: ByteArray(key),
+                encrypted_challenge: ByteArray(challenge),
+            })
+            .await;
+    }
+
+    /// Runs the encrypted half of a login after the encryption request was received.
+    async fn complete_online_login(
+        client: &mut TestClient,
+        request: login::EncryptionRequest,
+        secret: [u8; 16],
+    ) -> login::LoginFinished {
+        answer_key(client, &request, &secret, &request.challenge.0).await;
+        client.enable_cipher(&secret);
+        match client.read_login().await {
+            login::Clientbound::LoginFinished(finished) => finished,
+            other => panic!("expected login_finished, got {other:?}"),
+        }
+    }
+
+    fn authenticated_profile(id: u128) -> AuthOutcome {
+        AuthOutcome::Profile(AuthenticatedProfile {
+            id: Uuid::from_u128(id),
+            properties: vec![ProfileProperty {
+                name: "textures".to_owned(),
+                value: "dGV4dHVyZXM=".to_owned(),
+                signature: Some("c2ln".to_owned()),
+            }],
+        })
+    }
+
+    fn forwarded(address: &str, uuid: u128, name: &str) -> ForwardedPlayer {
+        ForwardedPlayer {
+            address: address.parse().expect("forwarded address"),
+            uuid: Uuid::from_u128(uuid),
+            name: Some(name.to_owned()),
+            properties: vec![ProfileProperty {
+                name: "textures".to_owned(),
+                value: "Zndk".to_owned(),
+                signature: None,
+            }],
+        }
+    }
+
+    // =========================================================================================
+    // Pure helpers
+    // =========================================================================================
+
+    #[test]
+    fn reasonable_names_follow_papers_pattern() {
+        for name in ["Alex", "a", "a_b.c", &"a".repeat(16), "Player_123"] {
+            assert!(is_reasonable_player_name(name), "{name}");
+        }
+        for name in ["", "a-b", "a b", "a!", "ñandu", &"a".repeat(17), "\u{0}"] {
+            assert!(!is_reasonable_player_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_challenge_comparison_rejects_different_bytes_and_lengths() {
+        assert!(challenge_matches(&[1, 2, 3, 4], &[1, 2, 3, 4]));
+        assert!(!challenge_matches(&[1, 2, 3, 4], &[1, 2, 3, 5]));
+        assert!(!challenge_matches(&[1, 2, 3, 4], &[1, 2, 3]));
+        assert!(!challenge_matches(&[], &[]));
+    }
+
+    #[test]
+    fn kick_texts_match_the_kick_table() {
+        let cases = [
+            (
+                unverified_username(),
+                "multiplayer.disconnect.unverified_username",
+            ),
+            (
+                authservers_down(),
+                "multiplayer.disconnect.authservers_down",
+            ),
+            (slow_login(), "multiplayer.disconnect.slow_login"),
+            (
+                transfers_disabled(),
+                "multiplayer.disconnect.transfers_disabled",
+            ),
+            (
+                unexpected_query_response(),
+                "multiplayer.disconnect.unexpected_query_response",
+            ),
+        ];
+        for (text, key) in cases {
+            assert_eq!(text.to_plain_string(), key);
+        }
+        assert_eq!(
+            TextComponent::text(VELOCITY_REQUIRED).to_plain_string(),
+            VELOCITY_REQUIRED
+        );
+        assert_eq!(
+            TextComponent::text(VELOCITY_BAD_SIGNATURE).to_plain_string(),
+            VELOCITY_BAD_SIGNATURE
+        );
+        assert_eq!(
+            TextComponent::text(BUNGEE_REQUIRED).to_plain_string(),
+            BUNGEE_REQUIRED
+        );
+        assert_eq!(
+            TextComponent::text(BUNGEE_UNKNOWN_DATA).to_plain_string(),
+            BUNGEE_UNKNOWN_DATA
+        );
+        assert_eq!(
+            internal_exception("boom").to_plain_string(),
+            "disconnect.genericReason"
+        );
+        assert_eq!(
+            velocity_error(&ForwardingError::Required).to_plain_string(),
+            VELOCITY_REQUIRED
+        );
+        assert_eq!(
+            velocity_error(&ForwardingError::BadSignature).to_plain_string(),
+            VELOCITY_BAD_SIGNATURE
+        );
+        assert_eq!(
+            bungee_error(&ForwardingError::NotConfigured).to_plain_string(),
+            BUNGEE_UNKNOWN_DATA
+        );
+        assert_eq!(
+            bungee_error(&ForwardingError::Required).to_plain_string(),
+            BUNGEE_REQUIRED
+        );
+    }
+
+    // =========================================================================================
+    // Loopback login tests
+    // =========================================================================================
+
+    #[tokio::test]
+    async fn offline_login_without_forwarding_is_direct() {
+        let login = TestLogin::new(false, false);
+        let auth = TestAuth::new(AuthOutcome::Unavailable);
+        let forwarding = Arc::new(TestForwarding::default());
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            Arc::clone(&login),
+            Arc::clone(&auth),
+            Arc::clone(&forwarding),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let login::Clientbound::LoginFinished(finished) = client.read_login().await else {
+            panic!("expected login_finished");
+        };
+        assert_eq!(finished.profile, GameProfile::offline("Alex"));
+        assert!(!finished.session_id.is_nil());
+
+        let attempts = login.attempts();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].0, "Alex");
+        assert_eq!(attempts[0].2, None);
+        assert_eq!(auth.state().calls, 0, "offline login must not call Mojang");
+        assert_eq!(
+            forwarding.calls(),
+            ["bungee:1".to_owned()],
+            "a direct host asks only the bungee parser"
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn online_login_encrypts_and_authenticates_the_session() {
+        let login = TestLogin::new(true, false);
+        let auth = TestAuth::new(authenticated_profile(1_000));
+        let forwarding = Arc::new(TestForwarding::default());
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            Arc::clone(&login),
+            Arc::clone(&auth),
+            Arc::clone(&forwarding),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        assert!(request.should_authenticate);
+        assert_eq!(request.server_id.0, "");
+        assert_eq!(request.challenge.0.len(), 4);
+        assert_eq!(request.public_key.0.len(), 162, "RSA-1024 SPKI");
+
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let expected_hash = crypto::server_hash("", &secret, &request.public_key.0);
+        let finished = complete_online_login(&mut client, request, secret).await;
+        assert_eq!(finished.profile.id, Uuid::from_u128(1_000));
+        assert_eq!(finished.profile.name, "Alex");
+        assert_eq!(finished.profile.properties[0].name, "textures");
+
+        let state = auth.state();
+        assert_eq!(state.calls, 1);
+        assert_eq!(state.queries.len(), 1);
+        assert_eq!(state.queries[0].username, "Alex");
+        assert_eq!(state.queries[0].server_hash, expected_hash);
+        assert_eq!(
+            state.queries[0].ip, None,
+            "prevent-proxy-connections is off"
+        );
+
+        let attempts = login.attempts();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            attempts[0].2.as_ref().map(|profile| profile.id),
+            Some(Uuid::from_u128(1_000))
+        );
+        assert!(forwarding.calls().is_empty());
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn prevent_proxy_connections_sends_the_client_ip() {
+        let auth = TestAuth::new(authenticated_profile(1_000));
+        let mut net = settings(TIMEOUT);
+        net.prevent_proxy_connections = true;
+        let server = TestServer::start(
+            net,
+            TestLogin::new(true, false),
+            Arc::clone(&auth),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let _ = complete_online_login(&mut client, request, secret).await;
+
+        assert_eq!(
+            auth.state().queries[0].ip,
+            Some("127.0.0.1".parse().expect("IPv4 literal"))
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_wrong_challenge_is_a_plaintext_internal_exception() {
+        let auth = TestAuth::new(authenticated_profile(1_000));
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            Arc::clone(&auth),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = [7u8; 16];
+        // Same length, different bytes: the comparison is the only thing that can reject this.
+        answer_key(&mut client, &request, &secret, &[9, 9, 9, 9]).await;
+
+        client
+            .expect_disconnect_containing("Internal Exception: Protocol error")
+            .await;
+        assert_eq!(auth.state().calls, 0, "the challenge is checked first");
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_secret_that_is_not_sixteen_bytes_is_rejected() {
+        let auth = TestAuth::new(authenticated_profile(1_000));
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            Arc::clone(&auth),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let short = [1u8; 15];
+        answer_key(&mut client, &request, &short, &request.challenge.0).await;
+
+        client
+            .expect_disconnect_containing("Internal Exception: Protocol error")
+            .await;
+        assert_eq!(auth.state().calls, 0);
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_key_that_does_not_decrypt_is_rejected() {
+        let auth = TestAuth::new(authenticated_profile(1_000));
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            Arc::clone(&auth),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let _request = encryption_request(client.read_login().await);
+        client
+            .send(&login::Key {
+                key_bytes: ByteArray(vec![0x41; 128]),
+                encrypted_challenge: ByteArray(vec![0x41; 128]),
+            })
+            .await;
+
+        client
+            .expect_disconnect_containing("Internal Exception: Protocol error")
+            .await;
+        assert_eq!(auth.state().calls, 0);
+        server.stop();
+    }
+
+    /// Sends one `key` packet that fails a specific stage and returns the raw plaintext
+    /// disconnect (no cipher is installed for any key/challenge failure).
+    async fn key_failure_packet(address: SocketAddr, case: &str) -> Vec<u8> {
+        let mut client = TestClient::begin(address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let public =
+            RsaPublicKey::from_public_key_der(&request.public_key.0).expect("server public key");
+        let encrypt = |bytes: &[u8]| {
+            public
+                .encrypt(&mut OsRng, Pkcs1v15Encrypt, bytes)
+                .expect("RSA encrypt")
+        };
+        let secret = [7u8; 16];
+        let valid_secret = encrypt(&secret);
+        let valid_challenge = encrypt(&request.challenge.0);
+        let (key_bytes, encrypted_challenge) = match case {
+            "invalid key padding" => (vec![0xAB; 128], valid_challenge),
+            "short decrypted secret" => (encrypt(&[7u8; 15]), valid_challenge),
+            "short encrypted challenge" => (valid_secret, vec![0xCD; 127]),
+            "wrong challenge" => (valid_secret, encrypt(&[9, 9, 9, 9])),
+            "empty encrypted secret" => (Vec::new(), valid_challenge),
+            "invalid challenge padding" => (valid_secret, vec![0xEE; 128]),
+            other => panic!("unknown key failure case {other}"),
+        };
+        client
+            .send(&login::Key {
+                key_bytes: ByteArray(key_bytes),
+                encrypted_challenge: ByteArray(encrypted_challenge),
+            })
+            .await;
+        client.read_packet().await
+    }
+
+    #[tokio::test]
+    async fn all_key_exchange_failures_are_one_protocol_error_packet() {
+        let auth = TestAuth::new(authenticated_profile(1_000));
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            Arc::clone(&auth),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let cases = [
+            "invalid key padding",
+            "short decrypted secret",
+            "short encrypted challenge",
+            "wrong challenge",
+            "empty encrypted secret",
+            "invalid challenge padding",
+        ];
+        let mut packets = Vec::new();
+        for case in cases {
+            packets.push(key_failure_packet(server.address, case).await);
+        }
+
+        for (case, packet) in cases.iter().zip(&packets) {
+            assert_eq!(
+                packet, &packets[0],
+                "case {case} produced a distinguishable key/challenge disconnect"
+            );
+            let text = String::from_utf8_lossy(packet);
+            assert!(
+                text.contains("Internal Exception: Protocol error"),
+                "case {case} did not use the uniform reason: {text}"
+            );
+            for leak in ["invalid key", "invalid secret length", "challenge mismatch"] {
+                assert!(
+                    !text.contains(leak),
+                    "case {case} leaked the failure stage {leak:?}: {text}"
+                );
+            }
+        }
+        assert_eq!(auth.state().calls, 0, "no failure may reach the auth call");
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn key_and_login_acknowledged_pipelined_are_decrypted_from_the_buffer() {
+        let auth = TestAuth::new(authenticated_profile(1_000));
+        let keep_alive = Bytes::from(
+            encode_packet(&plank_protocol::packets::configuration::KeepAlive { id: 99 })
+                .expect("encode keep-alive"),
+        );
+        let configuration = Arc::new(TestConfiguration {
+            initial: vec![keep_alive],
+        });
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            Arc::clone(&auth),
+            Arc::new(TestForwarding::default()),
+            configuration,
+            TestGame::new(false),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let public = RsaPublicKey::from_public_key_der(&request.public_key.0).expect("public key");
+        let encrypted_secret = public
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, &secret)
+            .expect("encrypt secret");
+        let encrypted_challenge = public
+            .encrypt(&mut OsRng, Pkcs1v15Encrypt, &request.challenge.0)
+            .expect("encrypt challenge");
+
+        let mut wire = Vec::new();
+        let encoder = FrameEncoder::new();
+        encoder
+            .encode(
+                &encode_packet(&login::Key {
+                    key_bytes: ByteArray(encrypted_secret),
+                    encrypted_challenge: ByteArray(encrypted_challenge),
+                })
+                .expect("encode key"),
+                &mut wire,
+            )
+            .expect("frame key");
+        let mut last_frame = Vec::new();
+        encoder
+            .encode(
+                &encode_packet(&login::LoginAcknowledged).expect("encode acknowledged"),
+                &mut last_frame,
+            )
+            .expect("frame acknowledged");
+        let mut cipher = Cfb8::new(&secret);
+        cipher.encrypt(&mut last_frame);
+        wire.extend(last_frame);
+        client.write(&wire).await;
+        client.cipher = Some(cipher);
+
+        let login::Clientbound::LoginFinished(finished) = client.read_login().await else {
+            panic!("expected login_finished");
+        };
+        assert_eq!(finished.profile.id, Uuid::from_u128(1_000));
+
+        // The buffered `login_acknowledged` was consumed and configuration started.
+        let packet = client.read_packet().await;
+        let (id, body) = plank_protocol::frame::split_packet_id(&packet).expect("packet id");
+        assert_eq!(id, plank_protocol::packets::configuration::KeepAlive::ID);
+        let keep_alive: plank_protocol::packets::configuration::KeepAlive =
+            plank_protocol::decode_exact(body).expect("keep-alive");
+        assert_eq!(keep_alive.id, 99);
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn unverified_and_unavailable_map_to_their_kicks() {
+        for (outcome, key) in [
+            (
+                AuthOutcome::Unverified,
+                "multiplayer.disconnect.unverified_username",
+            ),
+            (
+                AuthOutcome::Unavailable,
+                "multiplayer.disconnect.authservers_down",
+            ),
+        ] {
+            let auth = TestAuth::new(outcome);
+            let server = TestServer::start(
+                settings(TIMEOUT),
+                TestLogin::new(true, false),
+                Arc::clone(&auth),
+                Arc::new(TestForwarding::default()),
+            )
+            .await;
+
+            let mut client =
+                TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+            let request = encryption_request(client.read_login().await);
+            let secret = crypto::random_bytes::<16>().expect("random secret");
+            answer_key(&mut client, &request, &secret, &request.challenge.0).await;
+            client.enable_cipher(&secret);
+            assert_eq!(client.expect_disconnect().await, key);
+            server.stop();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_auth_call_past_the_deadline_is_a_slow_login_and_keeps_its_slot() {
+        let auth = TestAuth::slow(AuthOutcome::Unavailable, Duration::from_millis(400));
+        let server = TestServer::start(
+            settings(Duration::from_millis(120)),
+            TestLogin::new(true, false),
+            Arc::clone(&auth),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        answer_key(&mut client, &request, &secret, &request.challenge.0).await;
+        client.enable_cipher(&secret);
+
+        assert_eq!(
+            client.expect_disconnect().await,
+            "multiplayer.disconnect.slow_login"
+        );
+        assert_eq!(
+            auth.state().active,
+            1,
+            "the permit is held inside the blocking closure after the kick"
+        );
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(auth.state().active, 0);
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn the_auth_semaphore_bounds_concurrency_and_holds_permits_on_timeout() {
+        let auth = TestAuth::slow(authenticated_profile(1_000), Duration::from_millis(1_500));
+        let server = TestServer::start(
+            settings(Duration::from_millis(600)),
+            TestLogin::new(true, false),
+            Arc::clone(&auth),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+
+        let mut tasks = Vec::new();
+        for _ in 0..33 {
+            let address = server.address;
+            tasks.push(tokio::spawn(async move {
+                let mut client =
+                    TestClient::begin(address, Intent::Login, "localhost", "Alex").await;
+                let request = encryption_request(client.read_login().await);
+                let secret = crypto::random_bytes::<16>().expect("random secret");
+                answer_key(&mut client, &request, &secret, &request.challenge.0).await;
+                client.enable_cipher(&secret);
+                client.expect_disconnect().await
+            }));
+        }
+        for task in tasks {
+            assert_eq!(
+                task.await.expect("client task"),
+                "multiplayer.disconnect.slow_login"
+            );
+        }
+
+        let state = auth.state();
+        assert!(
+            state.max_active <= crate::AUTH_PERMITS,
+            "{} concurrent auth calls exceeded the {} permits",
+            state.max_active,
+            crate::AUTH_PERMITS
+        );
+        assert!(
+            state.max_active >= 30,
+            "only {} auth calls overlapped; the semaphore test is not exercising the limit",
+            state.max_active
+        );
+        assert!(
+            state.active > 0,
+            "kicked logins released their permits before the blocking calls returned"
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_velocity_answer_supplies_the_profile() {
+        let auth = TestAuth::new(authenticated_profile(1_000));
+        let forwarding = TestForwarding::velocity(Ok(forwarded("203.0.113.7", 42, "Proxied")));
+        let login = TestLogin::new(false, true);
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            Arc::clone(&login),
+            Arc::clone(&auth),
+            Arc::clone(&forwarding),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "HelloName").await;
+        let query = match client.read_login().await {
+            login::Clientbound::CustomQuery(query) => query,
+            other => panic!("expected a custom query, got {other:?}"),
+        };
+        assert_eq!(query.channel.as_str(), "velocity:player_info");
+        assert_eq!(query.payload.0, [4]);
+        client
+            .send(&login::CustomQueryAnswer {
+                transaction_id: query.transaction_id,
+                payload: Some(BoundedRawBytes(b"forwarded".to_vec())),
+            })
+            .await;
+
+        let login::Clientbound::LoginFinished(finished) = client.read_login().await else {
+            panic!("expected login_finished");
+        };
+        assert_eq!(finished.profile.id, Uuid::from_u128(42));
+        assert_eq!(finished.profile.name, "Proxied");
+        assert_eq!(finished.profile.properties[0].value, "Zndk");
+        assert_eq!(auth.state().calls, 0);
+        assert_eq!(login.attempts()[0].0, "Proxied");
+        assert_eq!(
+            login.attempts()[0].2.as_ref().map(|profile| profile.id),
+            Some(Uuid::from_u128(42))
+        );
+        assert_eq!(
+            forwarding.calls(),
+            ["bungee:1".to_owned(), "velocity:true:9".to_owned()],
+            "the adapter receives only the payload"
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn a_wrong_velocity_transaction_id_is_rejected_in_net() {
+        let forwarding = TestForwarding::velocity(Ok(forwarded("203.0.113.7", 42, "Proxied")));
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, true),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::clone(&forwarding),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let query = match client.read_login().await {
+            login::Clientbound::CustomQuery(query) => query,
+            other => panic!("expected a custom query, got {other:?}"),
+        };
+        client
+            .send(&login::CustomQueryAnswer {
+                transaction_id: VarInt(query.transaction_id.0 + 1),
+                payload: Some(BoundedRawBytes(b"forwarded".to_vec())),
+            })
+            .await;
+
+        assert_eq!(
+            client.expect_disconnect().await,
+            "multiplayer.disconnect.unexpected_query_response"
+        );
+        assert!(
+            forwarding
+                .calls()
+                .iter()
+                .all(|call| !call.starts_with("velocity:")),
+            "an unexpected id must never reach the forwarding adapter"
+        );
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn velocity_failures_map_to_papers_kicks() {
+        let cases: [(Option<Vec<u8>>, ForwardingError, &str, bool); 3] = [
+            (None, ForwardingError::Required, VELOCITY_REQUIRED, false),
+            (
+                Some(b"payload".to_vec()),
+                ForwardingError::BadSignature,
+                VELOCITY_BAD_SIGNATURE,
+                false,
+            ),
+            (
+                Some(b"payload".to_vec()),
+                ForwardingError::UnsupportedVersion(5),
+                "Internal Exception: Unsupported forwarding version 5",
+                true,
+            ),
+        ];
+        for (payload, error, expected, internal) in cases {
+            let forwarding = TestForwarding::velocity(Err(error));
+            let server = TestServer::start(
+                settings(TIMEOUT),
+                TestLogin::new(false, true),
+                TestAuth::new(authenticated_profile(1_000)),
+                Arc::clone(&forwarding),
+            )
+            .await;
+
+            let mut client =
+                TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+            let query = match client.read_login().await {
+                login::Clientbound::CustomQuery(query) => query,
+                other => panic!("expected a custom query, got {other:?}"),
+            };
+            client
+                .send(&login::CustomQueryAnswer {
+                    transaction_id: query.transaction_id,
+                    payload: payload.map(BoundedRawBytes),
+                })
+                .await;
+            if internal {
+                client.expect_disconnect_containing(expected).await;
+            } else {
+                assert_eq!(client.expect_disconnect().await, expected);
+            }
+            server.stop();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bungee_host_supplies_the_profile_and_keeps_the_hello_name() {
+        let forwarded = forwarded("203.0.113.7", 42, "Ignored");
+        let forwarded = ForwardedPlayer {
+            name: None,
+            ..forwarded
+        };
+        let forwarding = TestForwarding::bungee(Ok(Some(forwarded)));
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, true),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::clone(&forwarding),
+        )
+        .await;
+
+        let host = "localhost\u{0}203.0.113.7\u{0}000000000000000000000000000000002a\u{0}[]";
+        let mut client = TestClient::begin(server.address, Intent::Login, host, "Alex").await;
+        let login::Clientbound::LoginFinished(finished) = client.read_login().await else {
+            panic!("expected login_finished");
+        };
+        assert_eq!(finished.profile.id, Uuid::from_u128(42));
+        assert_eq!(finished.profile.name, "Alex");
+        assert_eq!(forwarding.calls(), ["bungee:4".to_owned()]);
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn bungee_failures_map_to_papers_kicks() {
+        for (error, expected) in [
+            (ForwardingError::Required, BUNGEE_REQUIRED),
+            (ForwardingError::NotConfigured, BUNGEE_UNKNOWN_DATA),
+        ] {
+            let forwarding = TestForwarding::bungee(Err(error));
+            let server = TestServer::start(
+                settings(TIMEOUT),
+                TestLogin::new(false, true),
+                TestAuth::new(authenticated_profile(1_000)),
+                Arc::clone(&forwarding),
+            )
+            .await;
+
+            let mut client =
+                TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+            assert_eq!(client.expect_disconnect().await, expected);
+            server.stop();
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_online_mode_validates_the_hello_name() {
+        let login = TestLogin::new(false, true);
+        let auth = TestAuth::new(authenticated_profile(1_000));
+        let forwarding = Arc::new(TestForwarding::default());
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            Arc::clone(&login),
+            Arc::clone(&auth),
+            Arc::clone(&forwarding),
+        )
+        .await;
+
+        let mut invalid =
+            TestClient::begin(server.address, Intent::Login, "localhost", "bad-name!").await;
+        invalid
+            .expect_disconnect_containing("Internal Exception: ")
+            .await;
+        assert_eq!(auth.state().calls, 0);
+        assert!(login.attempts().is_empty());
+        assert!(forwarding.calls().is_empty());
+
+        // The same name is accepted when proxy online mode is off.
+        let plain = TestLogin::new(false, false);
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            Arc::clone(&plain),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut direct =
+            TestClient::begin(server.address, Intent::Login, "localhost", "bad-name!").await;
+        let login::Clientbound::LoginFinished(finished) = direct.read_login().await else {
+            panic!("expected login_finished");
+        };
+        assert_eq!(finished.profile.name, "bad-name!");
+        assert_eq!(plain.attempts().len(), 1);
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn transfers_follow_the_login_only_when_accepted() {
+        let disabled = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut refused =
+            TestClient::begin(disabled.address, Intent::Transfer, "localhost", "Alex").await;
+        assert_eq!(
+            refused.expect_disconnect().await,
+            "multiplayer.disconnect.transfers_disabled"
+        );
+        disabled.stop();
+
+        let mut net = settings(TIMEOUT);
+        net.accepts_transfers = true;
+        let accepted = TestServer::start(
+            net,
+            TestLogin::new(false, false),
+            TestAuth::new(AuthOutcome::Unavailable),
+            Arc::new(TestForwarding::default()),
+        )
+        .await;
+        let mut transferred =
+            TestClient::begin(accepted.address, Intent::Transfer, "localhost", "Alex").await;
+        let login::Clientbound::LoginFinished(finished) = transferred.read_login().await else {
+            panic!("expected login_finished");
+        };
+        assert_eq!(finished.profile, GameProfile::offline("Alex"));
+        accepted.stop();
+    }
+
+    #[tokio::test]
+    async fn online_mode_ignores_forwarded_identity() {
+        let forwarding = TestForwarding::velocity(Ok(forwarded("203.0.113.7", 42, "Proxied")));
+        let auth = TestAuth::new(authenticated_profile(1_000));
+        let server = TestServer::start(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            Arc::clone(&auth),
+            Arc::clone(&forwarding),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let finished = complete_online_login(&mut client, request, secret).await;
+        assert_eq!(finished.profile.id, Uuid::from_u128(1_000));
+        assert!(forwarding.calls().is_empty());
+        assert_eq!(auth.state().calls, 1);
+        server.stop();
+    }
+
+    async fn enter_play(
+        client: &mut TestClient,
+        request: login::EncryptionRequest,
+        secret: [u8; 16],
+    ) -> login::LoginFinished {
+        let finished = complete_online_login(client, request, secret).await;
+        client.send(&login::LoginAcknowledged).await;
+        client.send(&cfg::FinishConfigurationAck).await;
+        finished
+    }
+
+    #[tokio::test]
+    async fn play_reader_and_writer_use_the_connection_cipher() {
+        let game = TestGame::new(false);
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::new(TestForwarding::default()),
+            TestConfiguration::empty(),
+            Arc::clone(&game),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let _ = enter_play(&mut client, request, secret).await;
+
+        // The game's clientbound keep-alive travels through the play writer's cipher.
+        let packet = client.read_packet().await;
+        let (id, body) = plank_protocol::frame::split_packet_id(&packet).expect("packet id");
+        assert_eq!(id, play::KeepAlive::ID);
+        let keep_alive: play::KeepAlive = plank_protocol::decode_exact(body).expect("keep-alive");
+        assert_eq!(keep_alive.id, 77);
+
+        // A serverbound play packet is decrypted by the play reader.
+        client.send(&play::KeepAliveResponse { id: 77 }).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if server.packets().iter().any(
+                |packet| matches!(packet, play::Serverbound::KeepAlive(reply) if reply.id == 77),
+            ) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the play reader never delivered the keep-alive response"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        server.stop();
+    }
+
+    #[tokio::test]
+    async fn the_play_writer_encrypts_the_close_tail() {
+        let server = TestServer::start_with(
+            settings(TIMEOUT),
+            TestLogin::new(true, false),
+            TestAuth::new(authenticated_profile(1_000)),
+            Arc::new(TestForwarding::default()),
+            TestConfiguration::empty(),
+            TestGame::new(true),
+        )
+        .await;
+
+        let mut client =
+            TestClient::begin(server.address, Intent::Login, "localhost", "Alex").await;
+        let request = encryption_request(client.read_login().await);
+        let secret = crypto::random_bytes::<16>().expect("random secret");
+        let _ = enter_play(&mut client, request, secret).await;
+
+        // `Close` must encrypt the buffered packet before shutting the socket down.
+        let packet = client.read_packet().await;
+        let (id, _body) = plank_protocol::frame::split_packet_id(&packet).expect("packet id");
+        assert_eq!(id, play::KeepAlive::ID);
+        client.expect_eof().await;
+        server.stop();
+    }
+}

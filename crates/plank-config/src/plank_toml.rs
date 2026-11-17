@@ -1,0 +1,272 @@
+//! `plank.toml`: Plank's own configuration next to `server.properties`.
+//!
+//! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
+//! malformed TOML are startup errors, so a typo never silently disables a setting.
+//! `PAPER_VELOCITY_SECRET` is injected by the composition root and overrides the file secret
+//! only while Velocity forwarding is enabled.
+
+use std::path::Path;
+
+use crate::{ConfigError, TomlErrorKind};
+
+/// The environment variable Paper's start scripts use for the Velocity secret.
+const VELOCITY_SECRET_ENV: &str = "PAPER_VELOCITY_SECRET";
+
+/// A safe `line N, column M` for a TOML error, computed from its byte span and the input.
+///
+/// The raw `toml::de::Error` display includes the offending source line, which may contain
+/// the Velocity secret, so only its span and message category are used.
+fn toml_error_location(text: &str, source: &toml::de::Error) -> String {
+    source.span().map_or_else(
+        || "unknown location".to_owned(),
+        |span| {
+            let offset = span.start.min(text.len());
+            let prefix = text.get(..offset).unwrap_or_default();
+            let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+            let line_start = prefix.rfind('\n').map_or(0, |newline| newline + 1);
+            let column = text
+                .get(line_start..offset)
+                .map_or(1, |line_text| line_text.chars().count() + 1);
+            format!("line {line}, column {column}")
+        },
+    )
+}
+
+impl TomlErrorKind {
+    /// The safe category of a `toml::de::Error` message. Only known prefixes are inspected;
+    /// the message itself is never stored or printed.
+    fn classify(message: &str) -> Self {
+        if message.contains("unknown field") {
+            Self::UnknownKey
+        } else if message.contains("missing field") {
+            Self::MissingKey
+        } else if message.contains("invalid type") || message.contains("invalid value") {
+            Self::InvalidValue
+        } else if message.contains("duplicate key") || message.contains("duplicate field") {
+            Self::DuplicateKey
+        } else {
+            Self::Syntax
+        }
+    }
+}
+
+/// The whole `plank.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct PlankConfig {
+    /// Proxy forwarding settings.
+    pub proxies: ProxiesConfig,
+    /// Authentication settings.
+    pub auth: AuthConfig,
+}
+
+/// Proxy forwarding settings for both supported proxies.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct ProxiesConfig {
+    /// Velocity modern forwarding.
+    pub velocity: VelocityConfig,
+    /// `BungeeCord` legacy forwarding.
+    pub bungee_cord: BungeeConfig,
+}
+
+/// Velocity modern forwarding settings.
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct VelocityConfig {
+    /// Whether modern forwarding is enabled.
+    pub enabled: bool,
+    /// Whether the proxy authenticates players.
+    pub online_mode: bool,
+    /// The shared forwarding secret. Never printed by [`std::fmt::Debug`].
+    pub secret: String,
+}
+
+impl Default for VelocityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            online_mode: true,
+            secret: String::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for VelocityConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VelocityConfig")
+            .field("enabled", &self.enabled)
+            .field("online_mode", &self.online_mode)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
+/// `BungeeCord` legacy forwarding settings.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct BungeeConfig {
+    /// Whether legacy forwarding is enabled.
+    pub enabled: bool,
+    /// Whether the proxy authenticates players.
+    pub online_mode: bool,
+}
+
+impl Default for BungeeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            online_mode: true,
+        }
+    }
+}
+
+/// Authentication settings.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct AuthConfig {
+    /// A full discovery URL; `None` (or an empty file value) means production.
+    pub discovery_url: Option<String>,
+}
+
+impl PlankConfig {
+    /// Loads `<dir>/plank.toml`, using defaults when it does not exist (and never creating it).
+    ///
+    /// `env` is the environment lookup, so tests can inject `PAPER_VELOCITY_SECRET` without
+    /// touching the process environment.
+    pub fn load_with_env(
+        dir: &Path,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let path = dir.join("plank.toml");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(source) => {
+                return Err(ConfigError::Io {
+                    path: path.display().to_string(),
+                    source,
+                });
+            }
+        };
+        let mut config: Self = toml::from_str(&text).map_err(|source| ConfigError::Toml {
+            path: path.display().to_string(),
+            location: toml_error_location(&text, &source),
+            kind: TomlErrorKind::classify(source.message()),
+        })?;
+        // An empty value means production discovery, exactly like an absent key.
+        if config.auth.discovery_url.as_deref() == Some("") {
+            config.auth.discovery_url = None;
+        }
+        if config.proxies.velocity.enabled {
+            // Precedence: a non-empty environment secret > file > default.
+            if let Some(secret) = env(VELOCITY_SECRET_ENV)
+                && !secret.is_empty()
+            {
+                config.proxies.velocity.secret = secret;
+            }
+        }
+        Ok(config)
+    }
+
+    /// Whether Velocity forwarding is effectively enabled: enabled in the file **and** a
+    /// non-empty secret (file or environment) is configured.
+    pub fn effective_velocity_enabled(&self) -> bool {
+        self.proxies.velocity.enabled && !self.proxies.velocity.secret.is_empty()
+    }
+
+    /// Whether `BungeeCord` forwarding is effectively enabled (its own switch only).
+    pub fn effective_bungee_enabled(&self) -> bool {
+        self.proxies.bungee_cord.enabled
+    }
+
+    /// The online mode the login pipeline uses: vanilla `online-mode` or an effectively
+    /// enabled proxy that authenticates players.
+    pub fn proxy_online_mode(&self, online_mode: bool) -> bool {
+        online_mode
+            || (self.effective_bungee_enabled() && self.proxies.bungee_cord.online_mode)
+            || (self.effective_velocity_enabled() && self.proxies.velocity.online_mode)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_the_contract() {
+        let config = PlankConfig::default();
+        assert_eq!(
+            config.proxies.velocity,
+            VelocityConfig {
+                enabled: false,
+                online_mode: true,
+                secret: String::new(),
+            }
+        );
+        assert_eq!(
+            config.proxies.bungee_cord,
+            BungeeConfig {
+                enabled: false,
+                online_mode: true,
+            }
+        );
+        assert_eq!(config.auth.discovery_url, None);
+        assert!(!config.effective_velocity_enabled());
+        assert!(!config.effective_bungee_enabled());
+        assert!(!config.proxy_online_mode(false));
+        assert!(config.proxy_online_mode(true));
+    }
+
+    #[test]
+    fn debug_redacts_the_velocity_secret() {
+        let secret = "super-secret-forwarding-key";
+        let config = PlankConfig {
+            proxies: ProxiesConfig {
+                velocity: VelocityConfig {
+                    enabled: true,
+                    online_mode: true,
+                    secret: secret.to_owned(),
+                },
+                bungee_cord: BungeeConfig::default(),
+            },
+            auth: AuthConfig::default(),
+        };
+
+        for rendered in [
+            format!("{:?}", config.proxies.velocity),
+            format!("{config:?}"),
+        ] {
+            assert!(
+                !rendered.contains(secret),
+                "Debug leaked the forwarding secret: {rendered}"
+            );
+            assert!(rendered.contains("<redacted>"));
+        }
+    }
+
+    #[test]
+    fn proxy_online_mode_uses_only_effective_proxies() {
+        let mut config = PlankConfig::default();
+
+        config.proxies.bungee_cord.enabled = true;
+        assert!(config.proxy_online_mode(false));
+        assert!(config.proxy_online_mode(true));
+        config.proxies.bungee_cord.online_mode = false;
+        assert!(!config.proxy_online_mode(false));
+        config.proxies.bungee_cord.enabled = false;
+
+        config.proxies.velocity.enabled = true;
+        // No secret yet: Velocity is effectively disabled.
+        assert!(!config.effective_velocity_enabled());
+        assert!(!config.proxy_online_mode(false));
+        config.proxies.velocity.secret = "secret".to_owned();
+        assert!(config.effective_velocity_enabled());
+        assert!(config.proxy_online_mode(false));
+        config.proxies.velocity.online_mode = false;
+        assert!(!config.proxy_online_mode(false));
+        assert!(config.proxy_online_mode(true));
+    }
+}

@@ -233,6 +233,66 @@ pub struct LastSeenUpdate {
     pub checksum: i8,
 }
 
+/// Maximum number of argument signatures in a signed command (`ArgumentSignatures`).
+pub const MAX_ARGUMENT_SIGNATURES: usize = 8;
+
+/// One signed argument of a command (`ArgumentSignatures.Entry`).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct ArgumentSignature {
+    /// Argument name, at most 16 UTF-16 units.
+    pub name: BoundedString<16>,
+    /// Signature over the argument.
+    pub signature: MessageSignature,
+}
+
+/// The signed arguments of a command (`ArgumentSignatures`).
+///
+/// This is a newtype with a manual codec because a plain `Vec` has no element cap: vanilla
+/// reads the `VarInt` count and rejects more than [`MAX_ARGUMENT_SIGNATURES`] entries.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ArgumentSignatures(pub Vec<ArgumentSignature>);
+
+impl Encode for ArgumentSignatures {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.0.len() > MAX_ARGUMENT_SIGNATURES {
+            return Err(EncodeError::CollectionTooLarge(self.0.len()));
+        }
+        self.0.encode(out)
+    }
+}
+
+impl Decode for ArgumentSignatures {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let count = read_length(input)?;
+        if count > MAX_ARGUMENT_SIGNATURES {
+            return Err(DecodeError::InvalidLength(
+                i64::try_from(count).unwrap_or(i64::MAX),
+            ));
+        }
+        let mut signatures = Vec::with_capacity(count);
+        for _ in 0..count {
+            signatures.push(ArgumentSignature::decode(input)?);
+        }
+        Ok(Self(signatures))
+    }
+}
+
+/// `minecraft:chat_command_signed` (serverbound): a signed command such as `/msg`.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CHAT_COMMAND_SIGNED)]
+pub struct ChatCommandSigned {
+    /// Command text, without the leading slash (at most 32767 UTF-16 units).
+    pub command: BoundedString<32767>,
+    /// Client epoch milliseconds.
+    pub timestamp: i64,
+    /// Signature salt.
+    pub salt: i64,
+    /// One signature per signed argument (at most [`MAX_ARGUMENT_SIGNATURES`]).
+    pub argument_signatures: ArgumentSignatures,
+    /// Acknowledgements.
+    pub last_seen: LastSeenUpdate,
+}
+
 /// `minecraft:chat` (serverbound): a chat message.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
 #[packet(id = sb::CHAT)]
@@ -287,12 +347,20 @@ pub struct ChatSessionUpdate(pub RemoteChatSessionData);
 mod tests {
     use super::*;
     use crate::decode_exact;
+    use crate::packets::play::Serverbound;
+    use crate::{EncodeError, encode_packet};
     use proptest::prelude::*;
 
     fn enc<T: Encode>(value: &T) -> Vec<u8> {
         let mut out = Vec::new();
         value.encode(&mut out).unwrap();
         out
+    }
+
+    fn try_enc<T: Encode>(value: &T) -> Result<Vec<u8>, EncodeError> {
+        let mut out = Vec::new();
+        value.encode(&mut out)?;
+        Ok(out)
     }
 
     #[test]
@@ -362,6 +430,149 @@ mod tests {
             .unwrap();
         crate::types::ByteArray(vec![]).encode(&mut bytes).unwrap();
         assert!(decode_exact::<ChatSessionUpdate>(&bytes).is_err());
+    }
+
+    fn signature() -> MessageSignature {
+        MessageSignature(Box::new([0x5A; 256]))
+    }
+
+    fn argument_signature(name: &str) -> ArgumentSignature {
+        ArgumentSignature {
+            name: name.into(),
+            signature: signature(),
+        }
+    }
+
+    #[test]
+    fn argument_signatures_accept_8_reject_9() {
+        let eight = ArgumentSignatures(
+            (0..8)
+                .map(|i| argument_signature(&format!("arg{i}")))
+                .collect(),
+        );
+        let bytes = enc(&eight);
+        assert_eq!(bytes[0], 8);
+        assert_eq!(decode_exact::<ArgumentSignatures>(&bytes).unwrap(), eight);
+
+        let nine = ArgumentSignatures(
+            (0..9)
+                .map(|i| argument_signature(&format!("arg{i}")))
+                .collect(),
+        );
+        assert_eq!(
+            try_enc(&nine),
+            Err(EncodeError::CollectionTooLarge(9)),
+            "encode must reject 9 argument signatures"
+        );
+
+        // A peer can still put 9 valid entries on the wire; decode enforces the cap.
+        let bytes = enc(&nine.0);
+        assert_eq!(
+            decode_exact::<ArgumentSignatures>(&bytes),
+            Err(DecodeError::InvalidLength(9))
+        );
+    }
+
+    #[test]
+    fn argument_signatures_reject_negative_count() {
+        // VarInt -1: `read_length` rejects it before the 8-entry cap and any allocation.
+        assert_eq!(
+            decode_exact::<ArgumentSignatures>(&[0xff, 0xff, 0xff, 0xff, 0x0f]),
+            Err(DecodeError::InvalidLength(-1))
+        );
+    }
+
+    #[test]
+    fn argument_name_accepts_16_rejects_17() {
+        let valid = argument_signature(&"a".repeat(16));
+        assert_eq!(
+            decode_exact::<ArgumentSignature>(&enc(&valid)).unwrap(),
+            valid
+        );
+
+        let long_name = "a".repeat(17);
+        assert_eq!(
+            try_enc(&ArgumentSignature {
+                name: long_name.as_str().into(),
+                signature: signature(),
+            }),
+            Err(EncodeError::StringTooLong { len: 17, max: 16 })
+        );
+
+        let mut bytes = Vec::new();
+        crate::types::write_string(&long_name, 17, &mut bytes).unwrap();
+        bytes.extend_from_slice(&[0; 256]);
+        assert_eq!(
+            decode_exact::<ArgumentSignature>(&bytes),
+            Err(DecodeError::StringTooLong(16))
+        );
+    }
+
+    #[test]
+    fn chat_command_signed_round_trip() {
+        let packet = ChatCommandSigned {
+            command: "msg Alex hi".into(),
+            timestamp: 1_700_000_000_000,
+            salt: -7,
+            argument_signatures: ArgumentSignatures(vec![argument_signature("Alex")]),
+            last_seen: LastSeenUpdate {
+                offset: VarInt(2),
+                acknowledged: FixedBitSet([0b0000_0101, 0, 0]),
+                checksum: -1,
+            },
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(i32::from(bytes[0]), sb::CHAT_COMMAND_SIGNED);
+        assert_eq!(bytes[0], 8);
+        assert_eq!(
+            decode_exact::<ChatCommandSigned>(&bytes[1..]).unwrap(),
+            packet
+        );
+        assert_eq!(
+            Serverbound::decode_packet(&bytes).unwrap(),
+            Serverbound::ChatCommandSigned(packet)
+        );
+    }
+
+    #[test]
+    fn chat_command_signed_command_limit_is_32767_utf16_units() {
+        let command = "a".repeat(32_767);
+        let packet = ChatCommandSigned {
+            command: command.as_str().into(),
+            timestamp: 0,
+            salt: 0,
+            argument_signatures: ArgumentSignatures(Vec::new()),
+            last_seen: LastSeenUpdate::default(),
+        };
+        let bytes = encode_packet(&packet).unwrap();
+        assert_eq!(
+            decode_exact::<ChatCommandSigned>(&bytes[1..]).unwrap(),
+            packet
+        );
+
+        let too_long = ChatCommandSigned {
+            command: "a".repeat(32_768).as_str().into(),
+            ..packet
+        };
+        assert_eq!(
+            encode_packet(&too_long),
+            Err(EncodeError::StringTooLong {
+                len: 32_768,
+                max: 32_767
+            })
+        );
+
+        let mut bytes = Vec::new();
+        VarInt(sb::CHAT_COMMAND_SIGNED).encode(&mut bytes).unwrap();
+        crate::types::write_string(&"a".repeat(32_768), 32_768, &mut bytes).unwrap();
+        0i64.encode(&mut bytes).unwrap();
+        0i64.encode(&mut bytes).unwrap();
+        VarInt(0).encode(&mut bytes).unwrap(); // argument signatures
+        bytes.extend_from_slice(&[0; 5]); // offset, acknowledged, checksum
+        assert_eq!(
+            Serverbound::decode_packet(&bytes),
+            Err(DecodeError::StringTooLong(32_767))
+        );
     }
 
     fn arb_signature() -> impl Strategy<Value = MessageSignature> {

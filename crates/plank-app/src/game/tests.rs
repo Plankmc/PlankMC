@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 
 use bytes::Bytes;
-use plank_ports::testing::{MemoryStorage, Request};
+use plank_ports::testing::{EmptyUserCache, MemoryStorage, NoKeys, Request};
 use plank_ports::{
     ChunkGenerator, ClientSink, NullStorage, Outbound, SinkClosed, SpawnPoint, WorldInfo,
 };
@@ -14,12 +14,23 @@ use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile};
 use plank_world::Chunk;
 
 use super::*;
-use crate::{GameInbox, Server, StorageTuning};
+use crate::{AppPorts, GameInbox, Server, StorageTuning};
 
 /// Movement validation through the game loop (M4 W1-B).
 mod movement;
 /// Tick rate, game rules, weather, difficulty, clocks and spawn (M6 W1-D).
 mod world_state;
+
+/// Signed chat through the game loop and the relay (M5 W1-C).
+mod signed_chat;
+
+/// The auth ports for tests: no keys and no cached names.
+pub(super) fn test_ports() -> AppPorts {
+    AppPorts {
+        profile_keys: Arc::new(NoKeys),
+        user_cache: Arc::new(EmptyUserCache),
+    }
+}
 
 /// Flat-ish test terrain: empty chunks (the generator itself is not under test).
 struct TestGenerator;
@@ -101,6 +112,17 @@ pub(super) fn state_with(
     tune: impl FnOnce(&mut StorageTuning),
     world: WorldInfo,
 ) -> (ServerState, Arc<MemoryStorage>, Channel) {
+    state_full(view_distance, tune, world, |_| {}, test_ports())
+}
+
+/// [`state_with`] with edited settings and explicit auth ports.
+pub(super) fn state_full(
+    view_distance: u8,
+    tune: impl FnOnce(&mut StorageTuning),
+    world: WorldInfo,
+    configure: impl FnOnce(&mut ServerSettings),
+    ports: AppPorts,
+) -> (ServerState, Arc<MemoryStorage>, Channel) {
     let inbox = GameInbox::new();
     let storage = Arc::new(MemoryStorage::new(inbox.io_sink()));
     let mut tuning = StorageTuning {
@@ -109,19 +131,21 @@ pub(super) fn state_with(
         ..StorageTuning::default()
     };
     tune(&mut tuning);
-    let settings = Arc::new(ServerSettings {
+    let mut settings = ServerSettings {
         view_distance,
         storage: tuning,
         white_list: false,
         ..ServerSettings::default()
-    });
+    };
+    configure(&mut settings);
+    let settings = Arc::new(settings);
     let setup = WorldSetup {
         info: world,
         generator: Arc::new(TestGenerator),
         storage: storage.clone(),
     };
     let GameInbox { tx, rx } = inbox;
-    let state = ServerState::new(settings, Arc::new(SharedState::default()), setup);
+    let state = ServerState::new(settings, Arc::new(SharedState::default()), setup, ports);
     (state, storage, Channel { rx, _tx: tx })
 }
 
@@ -281,7 +305,7 @@ fn dropping_the_server_ends_the_loop_with_its_shutdown() {
         generator: Arc::new(TestGenerator),
         storage,
     };
-    let (server, game) = Server::new(ServerSettings::default(), world, inbox);
+    let (server, game) = Server::new(ServerSettings::default(), world, inbox, test_ports());
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
         game.run();
@@ -304,7 +328,7 @@ fn server_shutdown_sets_stopping_before_the_loop_stops() {
         generator: Arc::new(TestGenerator),
         storage,
     };
-    let (server, game) = Server::new(ServerSettings::default(), world, inbox);
+    let (server, game) = Server::new(ServerSettings::default(), world, inbox, test_ports());
     let thread = std::thread::spawn(move || game.run());
     assert!(!server.is_stopping());
     server.shutdown();

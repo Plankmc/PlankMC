@@ -9,7 +9,7 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 | **M2** | Join a flat world: offline login, configuration (known packs), play join, chunks, keep-alive | High | ✅ Done in tests; manual check with a real client pending |
 | **M3** | Worlds: Anvil load/save, chunk tickets, view-distance streaming, level.dat/playerdata | High | ✅ Done: Paper 26.3 worlds load and save (overworld), 473-chunk view, unload and autosave, player data, pregeneration of new worlds |
 | **M4** | Multiplayer basics: entity tracking, movement checks (Paper thresholds), system chat, tab list | High | ✅ Done: players see each other (tracking, movement relay, pose, arm swings, locator bar), join/quit messages, tab list with latency, offline chat, Paper's arithmetic movement checks; two-player differential tests green |
-| M5 | Online mode and proxies: encryption, session auth, skins, Velocity/Bungee; signed chat | High (signed chat: Medium) | |
+| **M5** | Online mode and proxies: encryption, session auth, skins, Velocity/Bungee; signed chat | High (signed chat: Medium) | ✅ Done: online login against Mojang's session service (endpoint discovery, skins, user cache), Velocity modern and BungeeCord legacy forwarding, signed chat with sessions, chains and last-seen acknowledgements; differential tests against Paper with fake services green. Manual check with a premium account pending |
 | M6 | Commands: Brigadier port, argument parsers, core vanilla commands, `/tick`, ops/whitelist/bans | High | |
 | ★ **v0.1 "Lobby"** | Production-usable for hubs and minigames on pre-built worlds | — | |
 | M7 | Interaction: break/place, block updates, inventories, containers, data components, recipes | Medium (large) | |
@@ -27,11 +27,12 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 M13 can move earlier (for example right after v0.1) because game state is already owned by the
 loop and addressed by ids.
 
-## Known gaps after M4
+## Known gaps after M5
 
 Details and the Paper behaviour for each item are in [`known-differences.md`](known-differences.md).
 
-- `online-mode=true` is refused with a clear message (encryption and session auth are M5).
+- Online mode, proxies and signed chat work; the remaining differences (Java exception texts in
+  kick reasons, BungeeCord hostnames, chat reports) are listed in the known differences.
 - Overworld only: the nether and the end are neither loaded nor written, and players saved there
   join the overworld at the same coordinates.
 - Only superflat terrain is generated. Noise worlds made by Paper are served from disk; chunks

@@ -493,7 +493,7 @@ fn illegal_characters_and_bad_acknowledgements_kick() {
 }
 
 #[test]
-fn acknowledgements_and_sessions_are_ignored() {
+fn a_valid_chat_ack_is_applied_without_sending_anything() {
     let (mut state, storage, rx) = state(2);
     let alpha = join_full(&mut state, &storage, &rx, 1, "Alpha");
     let seen = packets(&alpha).len();

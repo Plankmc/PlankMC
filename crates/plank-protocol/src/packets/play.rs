@@ -25,13 +25,13 @@ pub mod title;
 pub mod waypoint;
 
 pub use chat::{
-    Chat, ChatAck, ChatSessionUpdate, ChatTypeBound, FilterMask, LastSeenUpdate, MessageSignature,
-    PackedSignature, PlayerChat, ProfilePublicKeyData, RemoteChatSessionData, SignedMessageBody,
+    ArgumentSignature, ArgumentSignatures, Chat, ChatAck, ChatCommandSigned, ChatSessionUpdate,
+    ChatTypeBound, FilterMask, LastSeenUpdate, MessageSignature, PackedSignature, PlayerChat,
+    ProfilePublicKeyData, RemoteChatSessionData, SignedMessageBody,
 };
 pub use command::{
-    ArgumentParser, ArgumentSignature, ArgumentSignatures, ChatCommand, ChatCommandSigned,
-    CommandNode, CommandNodeKind, CommandSuggestion, CommandSuggestions, Commands, EntityEvent,
-    SuggestionEntry,
+    ArgumentParser, ChatCommand, CommandNode, CommandNodeKind, CommandSuggestion,
+    CommandSuggestions, Commands, EntityEvent, SuggestionEntry,
 };
 pub use entity::{
     AddEntity, Animate, AttributeModifier, AttributeSnapshot, BundleDelimiter, DeltaStep,
@@ -965,9 +965,20 @@ mod tests {
             signature: None,
             last_seen: LastSeenUpdate::default(),
         };
+        let command = ChatCommandSigned {
+            command: "msg Alex hi".into(),
+            timestamp: 7,
+            salt: 8,
+            argument_signatures: ArgumentSignatures(vec![ArgumentSignature {
+                name: "Alex".into(),
+                signature: MessageSignature(Box::new([0x11; 256])),
+            }]),
+            last_seen: LastSeenUpdate::default(),
+        };
         let cases = [
             Serverbound::Chat(chat.clone()),
             Serverbound::ChatAck(ChatAck { offset: VarInt(3) }),
+            Serverbound::ChatCommandSigned(command.clone()),
             Serverbound::PlayerCommand(PlayerCommand {
                 entity_id: VarInt(1),
                 action: VarInt(player_command_action::START_SPRINTING),
@@ -985,6 +996,7 @@ mod tests {
             let bytes = match &case {
                 Serverbound::Chat(p) => encode_packet(p),
                 Serverbound::ChatAck(p) => encode_packet(p),
+                Serverbound::ChatCommandSigned(p) => encode_packet(p),
                 Serverbound::PlayerCommand(p) => encode_packet(p),
                 Serverbound::PlayerInput(p) => encode_packet(p),
                 Serverbound::PlayerAbilities(p) => encode_packet(p),
@@ -997,6 +1009,7 @@ mod tests {
             assert_eq!(Serverbound::decode_packet(&bytes).unwrap(), case);
         }
         assert_eq!(encode_packet(&chat).unwrap()[0], 9);
+        assert_eq!(encode_packet(&command).unwrap()[0], 8);
         assert_eq!(encode_packet(&Punch).unwrap(), [46]);
         assert!(ServerboundPlayerAbilities { flags: 2 }.is_flying());
         assert!(!ServerboundPlayerAbilities { flags: 4 }.is_flying());

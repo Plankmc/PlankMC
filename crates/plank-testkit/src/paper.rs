@@ -64,8 +64,31 @@ pub const THROWAWAY_RCON_PASSWORD: &str = "plank-throwaway";
 /// Runtime files and folders copied from the reference container besides the server jar.
 const RUNTIME_DIRS: [&str; 4] = ["libraries", "cache", "versions", "config"];
 
+/// The system property that points Paper's authlib at a discovery document (M5 spike A). The
+/// value is the full discovery URL, for example
+/// `http://host.docker.internal:18080/minecraft/client`.
+pub const DISCOVERY_HOST_PROPERTY: &str = "minecraft.api.discovery.host";
+
+/// The host name a throwaway uses to reach services on the Docker host; pair it with
+/// [`PaperProps::with_add_host`]`(DOCKER_HOST, "host-gateway")` so it also resolves on Linux.
+pub const DOCKER_HOST: &str = "host.docker.internal";
+
+/// Paper's Velocity modern forwarding settings (`paper-global.yml`, `proxies.velocity`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaperVelocity {
+    /// `proxies.velocity.online-mode`.
+    pub online_mode: bool,
+    /// `proxies.velocity.secret` (test-only secrets; never a real one).
+    pub secret: String,
+}
+
 /// `server.properties` settings of a throwaway. The defaults of every other property are the
 /// image's (`itzg/minecraft-server`).
+///
+/// The M5 builders ([`PaperProps::with_env`], [`PaperProps::with_jvm_prop`],
+/// [`PaperProps::with_add_host`], [`PaperProps::with_velocity`], [`PaperProps::with_bungee`])
+/// are opt-in: without them the container environment, the `docker create` arguments and the
+/// copied configuration files are exactly the M3/M4 ones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaperProps {
     /// `view-distance`.
@@ -81,6 +104,20 @@ pub struct PaperProps {
     /// Further `server.properties` entries (passed as `CUSTOM_SERVER_PROPERTIES`), for example
     /// `("region-file-compression", "lz4")`.
     pub extra: Vec<(String, String)>,
+    /// Container environment overrides and additions (`-e KEY=VALUE`), applied after the
+    /// defaults: an existing key is replaced in place, a new key is appended.
+    pub env: Vec<(String, String)>,
+    /// Extra JVM system properties, appended to `JVM_DD_OPTS` as `key:value`. The image turns
+    /// the first colon of each entry into `=`, so only that form survives a value with colons,
+    /// such as a URL (M5 spike finding).
+    pub jvm_props: Vec<(String, String)>,
+    /// `--add-host HOST:TARGET` entries for `docker create`.
+    pub add_hosts: Vec<(String, String)>,
+    /// Velocity modern forwarding, patched into `paper-global.yml` before the first boot.
+    pub velocity: Option<PaperVelocity>,
+    /// `BungeeCord` forwarding with this `proxies.bungee-cord.online-mode`; also writes a
+    /// `spigot.yml` with `settings.bungeecord: true` before the first boot.
+    pub bungee: Option<bool>,
 }
 
 impl PaperProps {
@@ -94,6 +131,11 @@ impl PaperProps {
             seed: 1_234_567_890,
             game_mode: GameMode::Survival,
             extra: Vec::new(),
+            env: Vec::new(),
+            jvm_props: Vec::new(),
+            add_hosts: Vec::new(),
+            velocity: None,
+            bungee: None,
         }
     }
 
@@ -113,8 +155,86 @@ impl PaperProps {
         self
     }
 
+    /// Sets a container environment variable, replacing a default with the same key (for
+    /// example `ONLINE_MODE=TRUE`).
+    #[must_use]
+    pub fn with_env(mut self, key: &str, value: &str) -> Self {
+        self.env.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// Adds a JVM system property (`-Dkey=value`, passed through `JVM_DD_OPTS` as `key:value`).
+    /// Neither part may contain whitespace and the key may not contain a colon;
+    /// [`ThrowawayPaper::start`] fails otherwise.
+    #[must_use]
+    pub fn with_jvm_prop(mut self, key: &str, value: &str) -> Self {
+        self.jvm_props.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// Adds `--add-host host:target` (for example `host.docker.internal:host-gateway`).
+    #[must_use]
+    pub fn with_add_host(mut self, host: &str, target: &str) -> Self {
+        self.add_hosts.push((host.to_owned(), target.to_owned()));
+        self
+    }
+
+    /// Enables Velocity modern forwarding with `secret` and `proxies.velocity.online-mode`.
+    #[must_use]
+    pub fn with_velocity(mut self, secret: &str, online_mode: bool) -> Self {
+        self.velocity = Some(PaperVelocity {
+            online_mode,
+            secret: secret.to_owned(),
+        });
+        self
+    }
+
+    /// Enables `BungeeCord` forwarding (`spigot.yml`) with `proxies.bungee-cord.online-mode`.
+    #[must_use]
+    pub fn with_bungee(mut self, online_mode: bool) -> Self {
+        self.bungee = Some(online_mode);
+        self
+    }
+
+    /// Points Paper's authlib at a fake discovery document on the Docker host:
+    /// [`DISCOVERY_HOST_PROPERTY`] goes into `JVM_DD_OPTS` and [`DOCKER_HOST`] resolves to the
+    /// host gateway (deterministic on Docker Desktop, required on Linux).
+    #[must_use]
+    pub fn with_discovery(self, discovery_url: &str) -> Self {
+        self.with_jvm_prop(DISCOVERY_HOST_PROPERTY, discovery_url)
+            .with_add_host(DOCKER_HOST, "host-gateway")
+    }
+
+    /// The `docker create` arguments these settings add before the image (`--add-host`).
+    fn create_args(&self) -> Vec<String> {
+        self.add_hosts
+            .iter()
+            .flat_map(|(host, target)| ["--add-host".to_owned(), format!("{host}:{target}")])
+            .collect()
+    }
+
+    /// `JVM_DD_OPTS`: the default entry, then each extra property as `key:value`.
+    fn jvm_dd_opts(&self) -> Result<String> {
+        let mut opts = "paper.disableMigrationDelay=true".to_owned();
+        for (key, value) in &self.jvm_props {
+            if key.is_empty()
+                || key.contains(':')
+                || key.chars().any(char::is_whitespace)
+                || value.chars().any(char::is_whitespace)
+            {
+                bail!("JVM property {key:?}={value:?} cannot be passed through JVM_DD_OPTS");
+            }
+            opts.push(' ');
+            opts.push_str(key);
+            opts.push(':');
+            opts.push_str(value);
+        }
+        Ok(opts)
+    }
+
     /// The environment of the container (`-e KEY=VALUE`), in a stable order.
-    fn environment(&self, jar: &str) -> Vec<(String, String)> {
+    fn environment(&self, jar: &str) -> Result<Vec<(String, String)>> {
+        let jvm_dd_opts = self.jvm_dd_opts()?;
         let mut env: Vec<(String, String)> = [
             ("EULA", "TRUE"),
             ("TYPE", "CUSTOM"),
@@ -125,7 +245,7 @@ impl PaperProps {
             ("ALLOW_NETHER", "FALSE"),
             ("MEMORY", "1500M"),
             ("TZ", "UTC"),
-            ("JVM_DD_OPTS", "paper.disableMigrationDelay=true"),
+            ("JVM_DD_OPTS", jvm_dd_opts.as_str()),
             // `docker cp` creates root-owned files and the image only re-owns /data when /data
             // itself has the wrong owner, so a copied world would be read-only for the default
             // uid 1000 (Paper then fails to create `session.lock`). The server runs as root.
@@ -148,7 +268,74 @@ impl PaperProps {
             let lines: Vec<String> = self.extra.iter().map(|(k, v)| format!("{k}={v}")).collect();
             env.push(("CUSTOM_SERVER_PROPERTIES".to_owned(), lines.join("\n")));
         }
-        env
+        for (key, value) in &self.env {
+            if key.is_empty() || key.contains('=') {
+                bail!("invalid container environment key {key:?}");
+            }
+            match env.iter_mut().find(|(k, _)| k == key) {
+                Some(entry) => entry.1.clone_from(value),
+                None => env.push((key.clone(), value.clone())),
+            }
+        }
+        Ok(env)
+    }
+
+    /// `paper-global.yml` for this throwaway: the cached file with the Nether disabled and,
+    /// when configured, the proxy sections patched. Each replaced block must occur exactly
+    /// once, so a changed cached layout fails loudly instead of booting an unpatched server.
+    fn paper_global(&self, cached: &str) -> Result<String> {
+        if !cached.contains("enable-nether: true") && !cached.contains("enable-nether: false") {
+            bail!("the cached paper-global.yml has no misc.enable-nether setting");
+        }
+        let mut global = cached.replace("enable-nether: true", "enable-nether: false");
+        if let Some(velocity) = &self.velocity {
+            if velocity.secret.is_empty() || velocity.secret.contains(['\'', '\n', '\r']) {
+                bail!("the Velocity test secret must be non-empty and fit a quoted YAML scalar");
+            }
+            global = replace_once(
+                &global,
+                VELOCITY_DEFAULT_YML,
+                &format!(
+                    "  velocity:\n    enabled: true\n    online-mode: {}\n    secret: '{}'\n",
+                    velocity.online_mode, velocity.secret
+                ),
+            )
+            .context("patching proxies.velocity in paper-global.yml")?;
+        }
+        if let Some(online_mode) = self.bungee {
+            global = replace_once(
+                &global,
+                BUNGEE_DEFAULT_YML,
+                &format!("  bungee-cord:\n    online-mode: {online_mode}\n"),
+            )
+            .context("patching proxies.bungee-cord in paper-global.yml")?;
+        }
+        Ok(global)
+    }
+
+    /// The `spigot.yml` to copy before the first boot, if any (Spigot fills in every other
+    /// default when it loads the file).
+    fn spigot_yml(&self) -> Option<&'static str> {
+        self.bungee.map(|_| SPIGOT_BUNGEE_YML)
+    }
+}
+
+/// The default `proxies.velocity` block of Paper 26.3's `paper-global.yml`.
+const VELOCITY_DEFAULT_YML: &str =
+    "  velocity:\n    enabled: false\n    online-mode: true\n    secret: ''\n";
+
+/// The default `proxies.bungee-cord` block of Paper 26.3's `paper-global.yml`.
+const BUNGEE_DEFAULT_YML: &str = "  bungee-cord:\n    online-mode: true\n";
+
+/// `spigot.yml` with `BungeeCord` forwarding on.
+const SPIGOT_BUNGEE_YML: &str = "settings:\n  bungeecord: true\n";
+
+/// Replaces the single occurrence of `from` in `text`, failing when it occurs zero or several
+/// times.
+fn replace_once(text: &str, from: &str, to: &str) -> Result<String> {
+    match text.matches(from).count() {
+        1 => Ok(text.replacen(from, to, 1)),
+        n => bail!("expected exactly one {from:?}, found {n}"),
     }
 }
 
@@ -195,6 +382,7 @@ pub struct ThrowawayPaper {
     name: String,
     addr: SocketAddr,
     rcon_addr: SocketAddr,
+    jar: String,
     frozen: bool,
     running: bool,
 }
@@ -240,7 +428,13 @@ impl ThrowawayPaper {
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-        for (key, value) in props.environment(&cache.jar).iter().chain(&extras.env) {
+        // Validate and build everything before the container exists.
+        let environment = props.environment(&cache.jar)?;
+        let cached_global = fs::read_to_string(cache.dir.join("config/paper-global.yml"))
+            .context("reading the cached paper-global.yml")?;
+        let global = props.paper_global(&cached_global)?;
+        args.extend(props.create_args());
+        for (key, value) in environment.iter().chain(&extras.env) {
             args.push("-e".to_owned());
             args.push(format!("{key}={value}"));
         }
@@ -257,11 +451,12 @@ impl ThrowawayPaper {
             id,
             name,
             addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            jar: cache.jar.clone(),
             rcon_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
             frozen: false,
             running: false,
         };
-        paper.provision(&cache, world)?;
+        paper.provision(&cache, world, &global, props.spigot_yml())?;
         if !extras.files.is_empty() {
             let staging = tempfile::tempdir()?;
             for (index, (path, contents)) in extras.files.iter().enumerate() {
@@ -275,9 +470,15 @@ impl ThrowawayPaper {
         Ok(paper)
     }
 
-    /// Copies the runtime, the world and `bukkit.yml` into the created (not yet started)
-    /// container.
-    fn provision(&self, cache: &RuntimeCache, world: &Path) -> Result<()> {
+    /// Copies the runtime, the world, `bukkit.yml`, the patched `paper-global.yml` and the
+    /// optional `spigot.yml` into the created (not yet started) container.
+    fn provision(
+        &self,
+        cache: &RuntimeCache,
+        world: &Path,
+        global: &str,
+        spigot: Option<&str>,
+    ) -> Result<()> {
         docker_cp_in(&cache.dir.join("."), &self.id, "/data")
             .context("copying the Paper runtime into the throwaway")?;
         let staging = tempfile::tempdir()?;
@@ -292,19 +493,16 @@ impl ThrowawayPaper {
         docker_cp_in(&bukkit, &self.id, "/data/bukkit.yml")?;
         // Paper 26.3 reads the nether switch from `paper-global.yml` (`misc.enable-nether`); the
         // `allow-nether` property (`ALLOW_NETHER`) is only migrated into it from configs older
-        // than version 31, and the cached config is already current. Disable it here so
-        // `login.levels` holds only the overworld (D1).
-        let global = fs::read_to_string(cache.dir.join("config/paper-global.yml"))
-            .context("reading the cached paper-global.yml")?;
-        if !global.contains("enable-nether: true") && !global.contains("enable-nether: false") {
-            bail!("the cached paper-global.yml has no misc.enable-nether setting");
-        }
+        // than version 31, and the cached config is already current. `PaperProps::paper_global`
+        // disables it so `login.levels` holds only the overworld (D1), and patches the proxies.
         let patched = staging.path().join("paper-global.yml");
-        fs::write(
-            &patched,
-            global.replace("enable-nether: true", "enable-nether: false"),
-        )?;
+        fs::write(&patched, global)?;
         docker_cp_in(&patched, &self.id, "/data/config/paper-global.yml")?;
+        if let Some(spigot) = spigot {
+            let file = staging.path().join("spigot.yml");
+            fs::write(&file, spigot)?;
+            docker_cp_in(&file, &self.id, "/data/spigot.yml")?;
+        }
         Ok(())
     }
 
@@ -321,6 +519,13 @@ impl ThrowawayPaper {
     /// The container id.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// The Paper build this throwaway runs, from the runtime cache's jar name (for example
+    /// `paper-26.3-252`). Differential tests print it so each run records what it compared
+    /// against.
+    pub fn build(&self) -> &str {
+        self.jar.trim_end_matches(".jar")
     }
 
     /// The container name (`plank-throwaway-...`).
@@ -833,7 +1038,7 @@ mod tests {
     #[test]
     fn environment_has_the_specified_settings() {
         let props = PaperProps::flat(10).with("region-file-compression", "lz4");
-        let env = props.environment("paper-26.3-251.jar");
+        let env = props.environment("paper-26.3-251.jar").unwrap();
         let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         assert_eq!(get("TYPE"), Some("CUSTOM"));
         assert_eq!(get("CUSTOM_SERVER"), Some("/data/paper-26.3-251.jar"));
@@ -851,11 +1056,160 @@ mod tests {
             Some("region-file-compression=lz4")
         );
         assert_eq!(
-            PaperProps::flat(6).environment("x.jar").len() + 1,
+            PaperProps::flat(6).environment("x.jar").unwrap().len() + 1,
             env.len(),
             "CUSTOM_SERVER_PROPERTIES only when extras exist"
         );
         assert_eq!(PaperProps::normal(6).level_type, "minecraft:normal");
+    }
+
+    /// The exact pre-M5 environment, `docker create` extras and copied files: the M5 builders
+    /// are opt-in and must not change any existing suite's container.
+    #[test]
+    fn defaults_are_unchanged_by_the_m5_builders() {
+        let props = PaperProps::flat(4);
+        let env: Vec<String> = props
+            .environment("paper-26.3-252.jar")
+            .unwrap()
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        assert_eq!(
+            env,
+            [
+                "EULA=TRUE",
+                "TYPE=CUSTOM",
+                "ONLINE_MODE=FALSE",
+                "ENFORCE_SECURE_PROFILE=FALSE",
+                "ENABLE_RCON=TRUE",
+                "RCON_PASSWORD=plank-throwaway",
+                "ALLOW_NETHER=FALSE",
+                "MEMORY=1500M",
+                "TZ=UTC",
+                "JVM_DD_OPTS=paper.disableMigrationDelay=true",
+                "UID=0",
+                "GID=0",
+                "CUSTOM_SERVER=/data/paper-26.3-252.jar",
+                "VIEW_DISTANCE=4",
+                "SIMULATION_DISTANCE=4",
+                "LEVEL_TYPE=minecraft:flat",
+                "SEED=1234567890",
+                "MODE=survival",
+            ]
+        );
+        assert!(props.create_args().is_empty());
+        assert_eq!(props.spigot_yml(), None);
+        let cached = format!(
+            "misc:\n  enable-nether: true\nproxies:\n{BUNGEE_DEFAULT_YML}{VELOCITY_DEFAULT_YML}"
+        );
+        assert_eq!(
+            props.paper_global(&cached).unwrap(),
+            cached.replace("enable-nether: true", "enable-nether: false")
+        );
+    }
+
+    #[test]
+    fn env_overrides_replace_in_place_and_additions_append() {
+        let props = PaperProps::flat(4)
+            .with_env("ONLINE_MODE", "TRUE")
+            .with_env("ENFORCE_SECURE_PROFILE", "TRUE")
+            .with_env("EXTRA_FLAG", "1");
+        let base = PaperProps::flat(4).environment("x.jar").unwrap();
+        let env = props.environment("x.jar").unwrap();
+        assert_eq!(env.len(), base.len() + 1);
+        assert_eq!(env[2], ("ONLINE_MODE".to_owned(), "TRUE".to_owned()));
+        assert_eq!(
+            env[3],
+            ("ENFORCE_SECURE_PROFILE".to_owned(), "TRUE".to_owned())
+        );
+        assert_eq!(
+            env.last().unwrap(),
+            &("EXTRA_FLAG".to_owned(), "1".to_owned())
+        );
+        assert!(
+            PaperProps::flat(4)
+                .with_env("BAD=KEY", "x")
+                .environment("x.jar")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn jvm_props_use_colon_separators() {
+        let url = "http://host.docker.internal:18080/minecraft/client";
+        let props = PaperProps::flat(4).with_discovery(url);
+        let env = props.environment("x.jar").unwrap();
+        let opts = &env.iter().find(|(k, _)| k == "JVM_DD_OPTS").unwrap().1;
+        // The spike's exact value: the image maps only the first colon of an entry to `=`.
+        assert_eq!(
+            opts,
+            "paper.disableMigrationDelay=true \
+             minecraft.api.discovery.host:http://host.docker.internal:18080/minecraft/client"
+        );
+        assert_eq!(
+            props.create_args(),
+            ["--add-host", "host.docker.internal:host-gateway"]
+        );
+        for (key, value) in [("a:b", "1"), ("a b", "1"), ("a", "1 2"), ("", "1")] {
+            assert!(
+                PaperProps::flat(4)
+                    .with_jvm_prop(key, value)
+                    .environment("x.jar")
+                    .is_err(),
+                "{key:?}={value:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn proxies_patch_paper_global_and_spigot() {
+        let cached = format!(
+            "misc:\n  enable-nether: true\nproxies:\n{BUNGEE_DEFAULT_YML}  proxy-protocol: false\n\
+             {VELOCITY_DEFAULT_YML}scoreboards:\n"
+        );
+        let velocity = PaperProps::flat(4).with_velocity("s3cret", false);
+        let global = velocity.paper_global(&cached).unwrap();
+        assert!(global.contains(
+            "  velocity:\n    enabled: true\n    online-mode: false\n    secret: 's3cret'\n"
+        ));
+        assert!(global.contains(BUNGEE_DEFAULT_YML));
+        assert!(global.contains("enable-nether: false"));
+        assert_eq!(velocity.spigot_yml(), None);
+
+        let bungee = PaperProps::flat(4).with_bungee(false);
+        let global = bungee.paper_global(&cached).unwrap();
+        assert!(global.contains("  bungee-cord:\n    online-mode: false\n"));
+        assert!(global.contains(VELOCITY_DEFAULT_YML));
+        assert_eq!(bungee.spigot_yml(), Some("settings:\n  bungeecord: true\n"));
+        assert_eq!(
+            PaperProps::flat(4)
+                .with_bungee(true)
+                .paper_global(&cached)
+                .unwrap(),
+            cached.replace("enable-nether: true", "enable-nether: false")
+        );
+
+        // A changed layout or an unquotable secret fails instead of booting unpatched.
+        assert!(
+            velocity
+                .paper_global("misc:\n  enable-nether: true\n")
+                .is_err()
+        );
+        assert!(
+            PaperProps::flat(4)
+                .with_velocity("it's", true)
+                .paper_global(&cached)
+                .is_err()
+        );
+        assert!(
+            PaperProps::flat(4)
+                .with_velocity("", true)
+                .paper_global(&cached)
+                .is_err()
+        );
+        let twice = format!("{cached}{VELOCITY_DEFAULT_YML}");
+        assert!(velocity.paper_global(&twice).is_err());
+        assert!(PaperProps::flat(4).paper_global("no nether").is_err());
     }
 
     #[test]
