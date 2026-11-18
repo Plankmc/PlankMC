@@ -13,6 +13,7 @@ plank-types.workspace = true
 plank-nbt.workspace = true
 plank-data.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

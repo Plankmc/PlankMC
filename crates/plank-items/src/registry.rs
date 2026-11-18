@@ -1,0 +1,465 @@
+//! Registry references used by component values: reference holders ([`Ref`]), holders that may
+//! be inline ([`Holder`]) and holder sets ([`HolderSet`]), typed by a registry marker.
+//!
+//! A reference is stored as the entry's network id in its registry (the order of
+//! `data/<version>/registries.json` for built-in registries, and the order Plank sends for the
+//! synchronized data-driven ones). Persistent codecs write the entry's identifier and refuse
+//! unknown entries, like vanilla's registry codecs; stream codecs write the id.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::hash::Hash;
+use std::marker::PhantomData;
+use std::sync::OnceLock;
+
+use plank_data::Registry;
+use plank_types::Identifier;
+
+use crate::codec::{Codec, Error, Result};
+use crate::ops::Ops;
+use crate::wire::{Reader, Wire, Writer};
+
+/// A registry known at compile time.
+pub trait RegistryKind: 'static {
+    /// The registry identifier, e.g. `minecraft:sound_event`.
+    const NAME: &'static str;
+}
+
+/// The registry table of `name` (built-in or synchronized).
+pub fn registry(name: &str) -> Option<&'static Registry> {
+    plank_data::registry::static_registry(name)
+        .or_else(|| plank_data::registry::synced_registry(name))
+}
+
+/// `name -> network id` for every entry of every registry, built on first use.
+fn index() -> &'static HashMap<&'static str, HashMap<&'static str, u32>> {
+    static INDEX: OnceLock<HashMap<&'static str, HashMap<&'static str, u32>>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        plank_data::registry::STATIC_REGISTRIES
+            .iter()
+            .chain(plank_data::registry::SYNCED_REGISTRIES)
+            .map(|registry| {
+                let entries = registry
+                    .entries
+                    .iter()
+                    .zip(0u32..)
+                    .map(|(name, id)| (*name, id))
+                    .collect();
+                (registry.name, entries)
+            })
+            .collect()
+    })
+}
+
+/// The network id of `entry` (a full identifier) in registry `registry`.
+pub fn id_of(registry: &str, entry: &str) -> Option<u32> {
+    index().get(registry)?.get(entry).copied()
+}
+
+/// The identifier of entry `id` of registry `name`.
+pub fn entry_of(name: &str, id: u32) -> Option<&'static str> {
+    registry(name)?.entry(id)
+}
+
+macro_rules! registries {
+    ($($(#[$meta:meta])* $marker:ident = $name:literal;)*) => {$(
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub struct $marker;
+
+        impl RegistryKind for $marker {
+            const NAME: &'static str = $name;
+        }
+    )*};
+}
+
+registries! {
+    /// `minecraft:item`.
+    Items = "minecraft:item";
+    /// `minecraft:block`.
+    Blocks = "minecraft:block";
+    /// `minecraft:entity_type`.
+    EntityTypes = "minecraft:entity_type";
+    /// `minecraft:block_entity_type`.
+    BlockEntityTypes = "minecraft:block_entity_type";
+    /// `minecraft:sound_event`.
+    SoundEvents = "minecraft:sound_event";
+    /// `minecraft:mob_effect`.
+    MobEffects = "minecraft:mob_effect";
+    /// `minecraft:attribute`.
+    Attributes = "minecraft:attribute";
+    /// `minecraft:potion`.
+    Potions = "minecraft:potion";
+    /// `minecraft:villager_type`.
+    VillagerTypes = "minecraft:villager_type";
+    /// `minecraft:map_decoration_type`.
+    MapDecorationTypes = "minecraft:map_decoration_type";
+    /// `minecraft:enchantment`.
+    Enchantments = "minecraft:enchantment";
+    /// `minecraft:damage_type`.
+    DamageTypes = "minecraft:damage_type";
+    /// `minecraft:trim_material`.
+    TrimMaterials = "minecraft:trim_material";
+    /// `minecraft:trim_pattern`.
+    TrimPatterns = "minecraft:trim_pattern";
+    /// `minecraft:jukebox_song`.
+    JukeboxSongs = "minecraft:jukebox_song";
+    /// `minecraft:instrument`.
+    Instruments = "minecraft:instrument";
+    /// `minecraft:banner_pattern`.
+    BannerPatterns = "minecraft:banner_pattern";
+    /// `minecraft:decorated_pot_pattern`.
+    DecoratedPotPatterns = "minecraft:decorated_pot_pattern";
+    /// `minecraft:painting_variant`.
+    PaintingVariants = "minecraft:painting_variant";
+    /// `minecraft:block_transformer`.
+    BlockTransformers = "minecraft:block_transformer";
+    /// `minecraft:wolf_variant`.
+    WolfVariants = "minecraft:wolf_variant";
+    /// `minecraft:wolf_sound_variant`.
+    WolfSoundVariants = "minecraft:wolf_sound_variant";
+    /// `minecraft:pig_variant`.
+    PigVariants = "minecraft:pig_variant";
+    /// `minecraft:pig_sound_variant`.
+    PigSoundVariants = "minecraft:pig_sound_variant";
+    /// `minecraft:cow_variant`.
+    CowVariants = "minecraft:cow_variant";
+    /// `minecraft:cow_sound_variant`.
+    CowSoundVariants = "minecraft:cow_sound_variant";
+    /// `minecraft:chicken_variant`.
+    ChickenVariants = "minecraft:chicken_variant";
+    /// `minecraft:chicken_sound_variant`.
+    ChickenSoundVariants = "minecraft:chicken_sound_variant";
+    /// `minecraft:zombie_nautilus_variant`.
+    ZombieNautilusVariants = "minecraft:zombie_nautilus_variant";
+    /// `minecraft:frog_variant`.
+    FrogVariants = "minecraft:frog_variant";
+    /// `minecraft:cat_variant`.
+    CatVariants = "minecraft:cat_variant";
+    /// `minecraft:cat_sound_variant`.
+    CatSoundVariants = "minecraft:cat_sound_variant";
+}
+
+// =============================================================================================
+// Reference holders
+// =============================================================================================
+
+/// A reference to an entry of registry `R` (vanilla `RegistryFixedCodec` /
+/// `holderByNameCodec` persistent form, `holderRegistry` stream form).
+pub struct Ref<R> {
+    id: u32,
+    marker: PhantomData<R>,
+}
+
+impl<R> Clone for Ref<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R> Copy for Ref<R> {}
+
+impl<R> PartialEq for Ref<R> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl<R> Eq for Ref<R> {}
+
+impl<R> Hash for Ref<R> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+impl<R> PartialOrd for Ref<R> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<R> Ord for Ref<R> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.id.cmp(&other.id)
+    }
+}
+
+impl<R: RegistryKind> fmt::Debug for Ref<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl<R: RegistryKind> Ref<R> {
+    /// The entry with network id `id`, if it exists.
+    pub fn from_id(id: u32) -> Option<Self> {
+        entry_of(R::NAME, id).map(|_| Self {
+            id,
+            marker: PhantomData,
+        })
+    }
+
+    /// The entry named `name` (`namespace:path`, or a bare path for `minecraft:`).
+    pub fn from_name(name: &str) -> Option<Self> {
+        let id = Identifier::parse(name).ok()?;
+        id_of(R::NAME, id.as_str()).map(|id| Self {
+            id,
+            marker: PhantomData,
+        })
+    }
+
+    /// The network id.
+    pub const fn id(self) -> u32 {
+        self.id
+    }
+
+    /// The entry's identifier.
+    pub fn name(self) -> &'static str {
+        entry_of(R::NAME, self.id).unwrap_or("minecraft:unknown")
+    }
+
+    fn parse(name: &str) -> Result<Self> {
+        Self::from_name(name)
+            .ok_or_else(|| Error::invalid(format!("unknown element {name} of {}", R::NAME)))
+    }
+}
+
+impl<R: RegistryKind> Codec for Ref<R> {
+    fn encode<O: Ops>(&self, ops: &O) -> Result<O::Value> {
+        Ok(ops.create_string(self.name()))
+    }
+
+    fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
+        let name = ops
+            .get_string(value)
+            .ok_or_else(|| Error::invalid(format!("expected an element of {}", R::NAME)))?;
+        Self::parse(name)
+    }
+}
+
+impl<R: RegistryKind> Wire for Ref<R> {
+    fn write(&self, w: &mut Writer<'_>) -> Result<()> {
+        w.var_int(self.id.cast_signed());
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let id = r.var_int()?;
+        u32::try_from(id)
+            .ok()
+            .and_then(Self::from_id)
+            .ok_or_else(|| Error::invalid(format!("unknown id {id} of {}", R::NAME)))
+    }
+}
+
+// =============================================================================================
+// Holders that may be inline
+// =============================================================================================
+
+/// A holder that is either a registry reference or an inline value (vanilla
+/// `RegistryFileCodec` persistent form: an identifier string or the direct value; `holder`
+/// stream form: `VarInt id + 1`, or `0` followed by the direct value).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Holder<R: RegistryKind, D> {
+    /// A registry entry.
+    Reference(Ref<R>),
+    /// An inline value.
+    Direct(Box<D>),
+}
+
+impl<R: RegistryKind, D: Codec> Codec for Holder<R, D> {
+    fn encode<O: Ops>(&self, ops: &O) -> Result<O::Value> {
+        match self {
+            Self::Reference(r) => r.encode(ops),
+            Self::Direct(d) => d.encode(ops),
+        }
+    }
+
+    fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
+        if ops.get_string(value).is_some() {
+            Ref::decode(ops, value).map(Self::Reference)
+        } else {
+            D::decode(ops, value).map(|d| Self::Direct(Box::new(d)))
+        }
+    }
+}
+
+impl<R: RegistryKind, D: Wire> Wire for Holder<R, D> {
+    fn write(&self, w: &mut Writer<'_>) -> Result<()> {
+        match self {
+            Self::Reference(r) => w.var_int(r.id().cast_signed() + 1),
+            Self::Direct(d) => {
+                w.var_int(0);
+                d.write(w)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let id = r.var_int()?;
+        if id == 0 {
+            return Ok(Self::Direct(Box::new(D::read(r)?)));
+        }
+        u32::try_from(id - 1)
+            .ok()
+            .and_then(Ref::from_id)
+            .map(Self::Reference)
+            .ok_or_else(|| Error::invalid(format!("unknown id {} of {}", id - 1, R::NAME)))
+    }
+}
+
+/// A registry whose stream codec allows inline values but whose persistent codec does not
+/// (`painting/variant`, `jukebox_playable`): no direct form is modelled, so an inline value on
+/// the wire is unsupported (it could not be saved either).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoDirect;
+
+impl Codec for NoDirect {
+    fn encode<O: Ops>(&self, _ops: &O) -> Result<O::Value> {
+        Err(Error::invalid("inline registry values cannot be saved"))
+    }
+
+    fn decode<O: Ops>(_ops: &O, _value: &O::Value) -> Result<Self> {
+        Err(Error::invalid("expected a registry element identifier"))
+    }
+}
+
+impl Wire for NoDirect {
+    fn write(&self, _w: &mut Writer<'_>) -> Result<()> {
+        Err(Error::invalid("inline registry values cannot be sent"))
+    }
+
+    fn read(_r: &mut Reader<'_>) -> Result<Self> {
+        Err(Error::unsupported(
+            "inline registry values are not supported",
+        ))
+    }
+}
+
+// =============================================================================================
+// Holder sets
+// =============================================================================================
+
+/// A set of entries of registry `R`: a tag or a direct list (vanilla `HolderSetCodec`:
+/// `"#tag"`, a list of identifiers, or one identifier for a single entry; stream form
+/// `VarInt 0` + tag identifier, or `VarInt n + 1` and `n` ids).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HolderSet<R: RegistryKind> {
+    /// A tag, e.g. `#minecraft:planks` (stored without `#`).
+    Tag(Identifier),
+    /// Explicit entries, in order.
+    Direct(Vec<Ref<R>>),
+}
+
+impl<R: RegistryKind> HolderSet<R> {
+    /// Whether `id` is in a direct set. Tags are resolved by the caller (`plank-data` tags).
+    pub fn contains_direct(&self, id: u32) -> bool {
+        matches!(self, Self::Direct(entries) if entries.iter().any(|e| e.id() == id))
+    }
+}
+
+impl<R: RegistryKind> Codec for HolderSet<R> {
+    fn encode<O: Ops>(&self, ops: &O) -> Result<O::Value> {
+        match self {
+            Self::Tag(tag) => Ok(ops.create_string(&format!("#{tag}"))),
+            // `compactListCodec`: a single element is written bare.
+            Self::Direct(entries) if entries.len() == 1 => entries[0].encode(ops),
+            Self::Direct(entries) => entries.encode(ops),
+        }
+    }
+
+    fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
+        if let Some(text) = ops.get_string(value) {
+            if let Some(tag) = text.strip_prefix('#') {
+                // Vanilla also refuses tags missing from the registry; Plank does not have every
+                // registry's tags offline, so unknown tags are kept (they match nothing).
+                return Identifier::parse(tag)
+                    .map(Self::Tag)
+                    .map_err(|e| Error::invalid(e.to_string()));
+            }
+            return Ref::parse(text).map(|r| Self::Direct(vec![r]));
+        }
+        Vec::<Ref<R>>::decode(ops, value).map(Self::Direct)
+    }
+}
+
+impl<R: RegistryKind> Wire for HolderSet<R> {
+    fn write(&self, w: &mut Writer<'_>) -> Result<()> {
+        match self {
+            Self::Tag(tag) => {
+                w.var_int(0);
+                w.identifier(tag)
+            }
+            Self::Direct(entries) => {
+                w.length(entries.len() + 1)?;
+                for entry in entries {
+                    entry.write(w)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let n = r.length()?;
+        if n == 0 {
+            return r.identifier().map(Self::Tag);
+        }
+        let mut entries = Vec::with_capacity((n - 1).min(65_536));
+        for _ in 1..n {
+            entries.push(Ref::read(r)?);
+        }
+        Ok(Self::Direct(entries))
+    }
+}
+
+/// A resource key of a registry Plank does not validate against (`ResourceKey.codec`: loot
+/// tables, recipes, dimensions, context providers): an identifier on disk and on the wire.
+pub type Key = Identifier;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::JsonOps;
+    use serde_json::json;
+
+    #[test]
+    fn references_round_trip_by_name_and_id() {
+        let sound = Ref::<SoundEvents>::from_name("entity.item.break");
+        assert!(sound.is_some());
+        let sound = sound.unwrap_or_else(|| unreachable!());
+        assert_eq!(sound.name(), "minecraft:entity.item.break");
+        assert_eq!(
+            sound.encode(&JsonOps).ok(),
+            Some(json!("minecraft:entity.item.break"))
+        );
+        let mut out = Vec::new();
+        assert!(sound.write(&mut Writer::new(&mut out)).is_ok());
+        assert_eq!(
+            Ref::<SoundEvents>::read(&mut Reader::new(&out)).ok(),
+            Some(sound)
+        );
+        assert!(Ref::<SoundEvents>::decode(&JsonOps, &json!("minecraft:nope")).is_err());
+    }
+
+    #[test]
+    fn holder_sets_use_the_compact_forms() {
+        let tag = HolderSet::<Items>::decode(&JsonOps, &json!("#minecraft:planks"));
+        assert_eq!(
+            tag.ok().and_then(|t| t.encode(&JsonOps).ok()),
+            Some(json!("#minecraft:planks"))
+        );
+        let single = HolderSet::<Items>::decode(&JsonOps, &json!("minecraft:stone"));
+        assert_eq!(
+            single.ok().and_then(|t| t.encode(&JsonOps).ok()),
+            Some(json!("minecraft:stone"))
+        );
+        let list = HolderSet::<Items>::decode(&JsonOps, &json!(["stone", "dirt"]));
+        assert_eq!(
+            list.ok().and_then(|t| t.encode(&JsonOps).ok()),
+            Some(json!(["minecraft:stone", "minecraft:dirt"]))
+        );
+    }
+}

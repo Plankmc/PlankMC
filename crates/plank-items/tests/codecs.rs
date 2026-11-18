@@ -1,0 +1,417 @@
+//! Codec round trips over the default components of every item, plus stacks, patches,
+//! normalisation, creative validation, hashed stacks and slot lists.
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use plank_items::codec::ErrorKind;
+use plank_items::components::text::Text;
+use plank_items::components::{ComponentType, ComponentValue};
+use plank_items::hash::{HashCache, HashedStackRef, component_hash, hash_stack, matches_hashed};
+use plank_items::ops::{JsonOps, NbtOps};
+use plank_items::slot::{ItemSlot, decode_slot_list, encode_slot_list};
+use plank_items::wire::{
+    DelimitedStackRef, Reader, Writer, decode_delimited_stack, decode_optional_stack,
+    encode_optional_stack,
+};
+use plank_items::{Codec, ComponentPatch, ItemId, ItemStack, defaults};
+use plank_nbt::{Compound, Tag};
+use plank_types::TextComponent;
+
+fn item(name: &str) -> ItemId {
+    ItemId::from_name(name).unwrap_or_else(|| panic!("unknown item {name}"))
+}
+
+fn every_default() -> Vec<(ItemId, ComponentType, ComponentValue)> {
+    let mut out = Vec::new();
+    for raw in 0u32.. {
+        let Some(id) = ItemId::from_raw(raw) else {
+            break;
+        };
+        for (ty, value) in defaults::of(id).iter() {
+            out.push((id, ty, value.clone()));
+        }
+    }
+    out
+}
+
+#[test]
+fn defaults_decode_and_round_trip_json() {
+    let loaded = defaults::load();
+    assert!(
+        loaded.is_ok(),
+        "defaults failed to decode: {:?}",
+        loaded.err()
+    );
+    let raw = defaults::raw_json();
+    assert!(raw.is_ok());
+    let raw = raw.unwrap_or_default();
+    assert_eq!(raw.len(), 1658);
+    let mut checked = 0;
+    for (index, (name, components)) in raw.iter().enumerate() {
+        let id = item(name);
+        assert_eq!(usize::from(id.raw()), index);
+        let item_defaults = defaults::of(id);
+        assert_eq!(item_defaults.len(), components.len(), "{name}");
+        for (key, json) in components {
+            let ty = ComponentType::from_name(key).unwrap_or_else(|| panic!("{key}"));
+            let value = item_defaults
+                .get(ty)
+                .unwrap_or_else(|| panic!("{name} {key}"));
+            let encoded = value.encode(ty, &JsonOps);
+            assert_eq!(
+                encoded.as_ref().ok(),
+                Some(json),
+                "{name} {key}: {encoded:?}"
+            );
+            // Only the types of wave W2-E may be kept raw.
+            assert_eq!(
+                matches!(value, ComponentValue::Raw(_)),
+                !ty.is_modelled(),
+                "{name} {key}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 20_000, "only {checked} values checked");
+}
+
+#[test]
+fn nbt_round_trip() {
+    for (id, ty, value) in every_default() {
+        if !ty.is_modelled() {
+            continue;
+        }
+        let nbt = value.encode(ty, &NbtOps);
+        assert!(nbt.is_ok(), "{id} {ty}: {nbt:?}");
+        let nbt = nbt.unwrap_or(Tag::Byte(0));
+        let back = ComponentValue::decode(ty, &NbtOps, &nbt);
+        assert_eq!(back.as_ref().ok(), Some(&value), "{id} {ty}: {back:?}");
+        // Through the binary form too.
+        let bytes = plank_nbt::to_network_bytes(&nbt).unwrap_or_default();
+        let (tag, _) = plank_nbt::from_network_bytes(&bytes).unwrap_or((None, 0));
+        assert_eq!(tag.as_ref(), Some(&nbt), "{id} {ty}");
+    }
+
+    let stack = sample_stack();
+    let nbt = stack.to_nbt();
+    assert!(nbt.is_ok(), "{nbt:?}");
+    let nbt = nbt.unwrap_or_default();
+    assert_eq!(nbt.string("id"), Some("minecraft:diamond_sword"));
+    assert_eq!(nbt.int("count"), Some(1));
+    assert!(nbt.compound("components").is_some());
+    assert_eq!(ItemStack::from_nbt(&nbt).ok(), Some(stack));
+
+    // `count` is always written; `components` only when the patch is not empty.
+    let plain = ItemStack::of(item("stone"), 64)
+        .to_nbt()
+        .unwrap_or_default();
+    assert_eq!(
+        plain,
+        Compound::new()
+            .with("id", "minecraft:stone")
+            .with("count", Tag::Int(64))
+    );
+    assert!(ItemStack::from_nbt(&Compound::new().with("id", "minecraft:air")).is_err());
+    assert!(
+        ItemStack::from_nbt(
+            &Compound::new()
+                .with("id", "minecraft:stone")
+                .with("count", Tag::Int(100))
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn wire_round_trip() {
+    for (id, ty, value) in every_default() {
+        if !ty.is_modelled() {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        let written = value.write_wire(ty, &mut Writer::new(&mut bytes));
+        assert!(written.is_ok(), "{id} {ty}: {written:?}");
+        let mut r = Reader::new(&bytes);
+        let back = ComponentValue::read_wire(ty, &mut r);
+        assert_eq!(back.as_ref().ok(), Some(&value), "{id} {ty}: {back:?}");
+        assert!(r.is_empty(), "{id} {ty}: bytes left");
+    }
+
+    let stack = sample_stack();
+    let bytes = encode_optional_stack(&stack);
+    assert!(bytes.is_ok(), "{bytes:?}");
+    let bytes = bytes.unwrap_or_default();
+    assert_eq!(decode_optional_stack(&bytes).ok(), Some(stack.clone()));
+    assert_eq!(encode_optional_stack(&ItemStack::EMPTY).ok(), Some(vec![0]));
+    assert_eq!(decode_optional_stack(&[0]).ok(), Some(ItemStack::EMPTY));
+    // Trailing bytes are an error.
+    let mut long = bytes.clone();
+    long.push(0);
+    assert!(decode_optional_stack(&long).is_err());
+
+    // The delimited form decodes to the same stack.
+    let delimited = delimited_parts(&stack);
+    let added: Vec<(i32, &[u8])> = delimited.0.iter().map(|(t, b)| (*t, &b[..])).collect();
+    let decoded = decode_delimited_stack(&DelimitedStackRef {
+        count: stack.count(),
+        item: i32::from(stack.item().raw()),
+        added: &added,
+        removed: &delimited.1,
+    });
+    assert_eq!(decoded.ok(), Some(stack));
+}
+
+#[test]
+fn normalise_drops_default_values() {
+    let stone = item("stone");
+    let mut patch = ComponentPatch::new();
+    // Equal to the default: dropped.
+    patch.set(ComponentType::MAX_STACK_SIZE, ComponentValue::Int(64));
+    // Removing a type stone does not have: dropped.
+    patch.remove(ComponentType::DAMAGE);
+    let stack = ItemStack::new(stone, 1, patch);
+    assert!(stack.patch().is_empty(), "{:?}", stack.patch());
+
+    let mut patch = ComponentPatch::new();
+    patch.set(ComponentType::MAX_STACK_SIZE, ComponentValue::Int(16));
+    patch.remove(ComponentType::ITEM_NAME);
+    let stack = ItemStack::new(stone, 1, patch);
+    assert_eq!(stack.patch().len(), 2);
+    assert_eq!(stack.max_stack_size(), 16);
+    assert!(!stack.has(ComponentType::ITEM_NAME));
+
+    // `set` and `remove` normalise too.
+    let mut stack = ItemStack::of(stone, 1);
+    stack.set(ComponentType::MAX_STACK_SIZE, ComponentValue::Int(64));
+    stack.remove(ComponentType::FOOD);
+    assert!(stack.patch().is_empty());
+
+    // Equality of stacks is item and patch equality, regardless of entry order.
+    let mut a = ComponentPatch::new();
+    a.set(ComponentType::DAMAGE, ComponentValue::Int(3));
+    a.set(ComponentType::REPAIR_COST, ComponentValue::Int(1));
+    let mut b = ComponentPatch::new();
+    b.set(ComponentType::REPAIR_COST, ComponentValue::Int(1));
+    b.set(ComponentType::DAMAGE, ComponentValue::Int(3));
+    let sword = item("diamond_sword");
+    assert!(ItemStack::new(sword, 1, a).is_same_item_same_components(&ItemStack::new(sword, 1, b)));
+}
+
+#[test]
+fn creative_validation() {
+    use plank_items::creative::validate_creative_stack;
+    let stone = i32::from(item("stone").raw());
+    let ok = validate_creative_stack(&DelimitedStackRef {
+        count: 64,
+        item: stone,
+        added: &[],
+        removed: &[],
+    });
+    assert_eq!(ok.ok(), Some(ItemStack::of(item("stone"), 64)));
+    // Count above 99 fails the persistent re-encode.
+    assert!(
+        validate_creative_stack(&DelimitedStackRef {
+            count: 100,
+            item: stone,
+            added: &[],
+            removed: &[]
+        })
+        .is_err()
+    );
+    // Air with a positive count.
+    assert!(
+        validate_creative_stack(&DelimitedStackRef {
+            count: 1,
+            item: 0,
+            added: &[],
+            removed: &[]
+        })
+        .is_err()
+    );
+    // A value that does not consume its bytes.
+    let damage = i32::from(ComponentType::DAMAGE.raw());
+    let extra: &[(i32, &[u8])] = &[(damage, &[1, 0])];
+    assert!(
+        validate_creative_stack(&DelimitedStackRef {
+            count: 1,
+            item: stone,
+            added: extra,
+            removed: &[]
+        })
+        .is_err()
+    );
+    // A negative damage is out of range.
+    let negative: &[(i32, &[u8])] = &[(damage, &[0xFF, 0xFF, 0xFF, 0xFF, 0x0F])];
+    assert!(
+        validate_creative_stack(&DelimitedStackRef {
+            count: 1,
+            item: stone,
+            added: negative,
+            removed: &[]
+        })
+        .is_err()
+    );
+    // A type not modelled yet is unsupported.
+    let food = i32::from(ComponentType::FOOD.raw());
+    let unmodelled: &[(i32, &[u8])] = &[(food, &[1, 0, 0, 0, 0, 0])];
+    let error = validate_creative_stack(&DelimitedStackRef {
+        count: 1,
+        item: stone,
+        added: unmodelled,
+        removed: &[],
+    });
+    assert_eq!(error.err().map(|e| e.kind()), Some(ErrorKind::Unsupported));
+    // An empty stack is fine.
+    assert_eq!(
+        validate_creative_stack(&DelimitedStackRef::default()).ok(),
+        Some(ItemStack::EMPTY)
+    );
+}
+
+#[test]
+fn hashed_stacks_match_their_own_hashes() {
+    let stack = sample_stack();
+    let hashed = hash_stack(&stack);
+    assert!(hashed.is_some());
+    let hashed = hashed.unwrap_or_default();
+    let mut cache = HashCache::new();
+    assert!(matches_hashed(&stack, &hashed, &mut cache));
+    let mut wrong = hashed.clone();
+    wrong.count += 1;
+    assert!(!matches_hashed(&stack, &wrong, &mut cache));
+    let mut wrong = hashed;
+    wrong.added = Cow::Owned(
+        wrong
+            .added
+            .iter()
+            .map(|(t, h)| (*t, h.wrapping_add(1)))
+            .collect(),
+    );
+    assert!(!matches_hashed(&stack, &wrong, &mut cache));
+    assert!(matches_hashed(
+        &ItemStack::EMPTY,
+        &HashedStackRef::default(),
+        &mut cache
+    ));
+
+    // Every modelled default value hashes.
+    for (id, ty, value) in every_default() {
+        if ty.is_modelled()
+            && !matches!(value, ComponentValue::Text(ref t) if matches!(**t, Text::Raw(_)))
+        {
+            assert!(component_hash(ty, &value).is_some(), "{id} {ty}");
+        }
+    }
+}
+
+#[test]
+fn slot_lists_keep_undecodable_entries() {
+    let good = Compound::new()
+        .with("Slot", Tag::Byte(0))
+        .with("id", "minecraft:stone")
+        .with("count", Tag::Int(3));
+    let unknown_item = Compound::new()
+        .with("Slot", Tag::Byte(1))
+        .with("id", "minecraft:not_an_item")
+        .with("count", Tag::Int(1));
+    let unmodelled = Compound::new()
+        .with("Slot", Tag::Byte(2))
+        .with("id", "minecraft:apple")
+        .with("count", Tag::Int(2))
+        .with(
+            "components",
+            Compound::new().with(
+                "minecraft:food",
+                Compound::new()
+                    .with("nutrition", Tag::Int(1))
+                    .with("saturation", Tag::Float(1.0)),
+            ),
+        );
+    let out_of_range = Compound::new()
+        .with("Slot", Tag::Byte(9))
+        .with("id", "minecraft:stone")
+        .with("count", Tag::Int(1));
+    let list = vec![
+        Tag::Compound(good),
+        Tag::Compound(unknown_item.clone()),
+        Tag::Compound(unmodelled.clone()),
+        Tag::Compound(out_of_range),
+    ];
+    let (slots, locked) = decode_slot_list(&list, 4);
+    assert_eq!(locked, 2);
+    assert_eq!(slots[0], ItemSlot::Stack(ItemStack::of(item("stone"), 3)));
+    assert!(slots[1].is_locked());
+    assert!(slots[2].is_locked());
+    assert!(slots[3].is_empty());
+    // The client sees the bare item, or nothing for an unknown id.
+    assert_eq!(slots[1].client_view(), ItemStack::EMPTY);
+    assert_eq!(slots[2].client_view(), ItemStack::of(item("apple"), 2));
+    // Locked entries are written back unchanged.
+    let encoded = encode_slot_list(&slots).unwrap_or_default();
+    assert_eq!(encoded[0], list[0]);
+    assert_eq!(encoded[1], Tag::Compound(unknown_item));
+    assert_eq!(encoded[2], Tag::Compound(unmodelled));
+    assert_eq!(encoded.len(), 3);
+}
+
+/// A sword with a name, lore, enchantments, damage, custom data and a removed component.
+fn sample_stack() -> ItemStack {
+    let mut patch = ComponentPatch::new();
+    patch.set(
+        ComponentType::CUSTOM_NAME,
+        ComponentValue::Text(Arc::new(Text::Component(
+            TextComponent::text("Edge").color(plank_types::text::TextColor::Rgb(0x12_3456)),
+        ))),
+    );
+    patch.set(
+        ComponentType::LORE,
+        ComponentValue::Lore(Arc::new(vec![Text::literal("one"), Text::literal("two")])),
+    );
+    let enchantments = <plank_items::components::records::Enchantments as Codec>::decode(
+        &JsonOps,
+        &serde_json::json!({"minecraft:sharpness": 5, "minecraft:unbreaking": 3}),
+    )
+    .unwrap_or_default();
+    assert_eq!(enchantments.levels.len(), 2);
+    patch.set(
+        ComponentType::ENCHANTMENTS,
+        ComponentValue::Enchantments(Arc::new(enchantments)),
+    );
+    patch.set(ComponentType::DAMAGE, ComponentValue::Int(17));
+    patch.set(ComponentType::UNBREAKABLE, ComponentValue::Unit);
+    patch.set(
+        ComponentType::CUSTOM_DATA,
+        ComponentValue::Nbt(Arc::new(plank_items::components::nbt::CustomData(
+            Compound::new()
+                .with("flag", Tag::Byte(1))
+                .with("list", Tag::IntArray(vec![1, 2])),
+        ))),
+    );
+    patch.remove(ComponentType::TOOLTIP_DISPLAY);
+    ItemStack::new(item("diamond_sword"), 1, patch)
+}
+
+/// Splits a stack's patch into the delimited structure a protocol decoder produces.
+fn delimited_parts(stack: &ItemStack) -> (Vec<(i32, Vec<u8>)>, Vec<i32>) {
+    let mut bytes = Vec::new();
+    assert!(
+        stack
+            .patch()
+            .write_delimited(&mut Writer::new(&mut bytes))
+            .is_ok()
+    );
+    let mut r = Reader::new(&bytes);
+    let added = r.length().unwrap_or(0);
+    let removed = r.length().unwrap_or(0);
+    let mut out = (Vec::new(), Vec::new());
+    for _ in 0..added {
+        let ty = r.var_int().unwrap_or(-1);
+        let len = r.length().unwrap_or(0);
+        out.0.push((ty, r.bytes(len).unwrap_or_default().to_vec()));
+    }
+    for _ in 0..removed {
+        out.1.push(r.var_int().unwrap_or(-1));
+    }
+    out
+}

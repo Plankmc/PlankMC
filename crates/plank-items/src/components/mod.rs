@@ -1,4 +1,44 @@
 //! Data component values: one schema per type drives the NBT, JSON, wire and hash codecs (D17).
+//!
+//! * [`ComponentType`] is a `minecraft:data_component_type` registry id (122 types; the
+//!   registry order is the network id).
+//! * [`ComponentValue`] holds a decoded value. Scalars are stored inline; structured values are
+//!   `Arc`-shared, so cloning a stack or a default map is cheap and equality short-circuits on
+//!   shared values.
+//! * Each type has a [`Spec`] (its codec family). Structured types dispatch on the value's
+//!   variant to the record's own [`Codec`] and [`Wire`] implementations.
+//!
+//! # Types not modelled yet (W2-E)
+//!
+//! 25 types are modelled in wave W2-E (`attribute.rs`, `consume.rs`, `container.rs`,
+//! `deep.rs`, `equippable.rs`, `firework.rs`, `potion.rs`, `predicate.rs`, `profile.rs`,
+//! `tool.rs`, `book.rs`). Until then their [`Spec`] is [`Spec::Raw`]: the item defaults keep
+//! them as [`ComponentValue::Raw`] (a [`Dyn`] tree, so every default still decodes and
+//! re-encodes to JSON), while a stack read from disk or the network that carries one fails with
+//! an [`ErrorKind::Unsupported`](crate::codec::ErrorKind) error, which the caller turns into a
+//! locked slot (D19). To model one of them, W2-E:
+//!
+//! 1. adds the value type with its [`Codec`] and [`Wire`] in its own file;
+//! 2. adds a `ComponentValue` variant holding `Arc<ThatType>`;
+//! 3. changes the type's arm in [`spec`] from `Spec::Raw` to `Spec::Structured`, and adds one
+//!    arm to each of `decode_structured`, `read_structured`, `encode_structured` and
+//!    `write_structured` below.
+//!
+//! [`ComponentType::is_modelled`] then returns true and stacks carrying the type decode.
+
+use std::fmt;
+use std::sync::Arc;
+
+use plank_types::Identifier;
+
+use crate::codec::{Codec, Error, Result, Rgb, check_float, check_int, sized_list};
+use crate::ops::{NbtOps, Ops};
+use crate::raw::Dyn;
+use crate::registry::{
+    BannerPatterns, BlockEntityTypes, EntityTypes, Holder, HolderSet, Instruments, TrimMaterials,
+};
+use crate::stack::ItemStackTemplate;
+use crate::wire::{List, Reader, Same, Wire, WireAs, Writer};
 
 pub mod attribute;
 pub mod book;
@@ -7,7 +47,927 @@ pub mod container;
 pub mod deep;
 pub mod equippable;
 pub mod firework;
+pub mod nbt;
 pub mod potion;
 pub mod predicate;
 pub mod profile;
+pub mod records;
+pub mod scalar;
+pub mod text;
 pub mod tool;
+
+use nbt::{
+    BeeOccupant, ContainerLoot, CustomData, DebugStickState, MapDecorations, TypedData,
+    read_as_nbt, write_as_nbt,
+};
+use records::{
+    AttackRange, BlockStateProperties, BrewingFuel, Compostable, CookingFuel, CustomModelData,
+    DamageResistant, Enchantable, Enchantments, InstrumentDirect, LodestoneTracker, MobVisibility,
+    PotDecorations, Repairable, SignText, SoundHolder, SwingAnimation, TooltipDisplay,
+    TrimMaterialDirect, UseCooldown, UseEffects, VillagerFood,
+};
+use scalar::{
+    AxolotlVariant, DyeColor, EnumTable, FoxVariant, HorseVariant, LlamaVariant, MapPostProcessing,
+    MooshroomVariant, ParrotVariant, RabbitVariant, Rarity, SalmonSize, TropicalFishPattern,
+};
+use text::Text;
+
+// =============================================================================================
+// Component types
+// =============================================================================================
+
+/// A data component type: its `minecraft:data_component_type` network id.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ComponentType(u8);
+
+/// Number of component types in 26.3.
+pub const COMPONENT_TYPE_COUNT: usize = 122;
+
+macro_rules! component_types {
+    ($($name:ident = $id:literal, $key:literal;)*) => {
+        impl ComponentType {
+            $(
+                #[doc = concat!("`", $key, "`.")]
+                pub const $name: Self = Self($id);
+            )*
+        }
+
+        /// Identifiers in network id order.
+        const NAMES: [&str; COMPONENT_TYPE_COUNT] = [$($key),*];
+    };
+}
+
+component_types! {
+    CUSTOM_DATA = 0, "minecraft:custom_data";
+    MAX_STACK_SIZE = 1, "minecraft:max_stack_size";
+    MAX_DAMAGE = 2, "minecraft:max_damage";
+    DAMAGE = 3, "minecraft:damage";
+    UNBREAKABLE = 4, "minecraft:unbreakable";
+    USE_EFFECTS = 5, "minecraft:use_effects";
+    CUSTOM_NAME = 6, "minecraft:custom_name";
+    MINIMUM_ATTACK_CHARGE = 7, "minecraft:minimum_attack_charge";
+    DAMAGE_TYPE = 8, "minecraft:damage_type";
+    ITEM_NAME = 9, "minecraft:item_name";
+    ITEM_MODEL = 10, "minecraft:item_model";
+    LORE = 11, "minecraft:lore";
+    RARITY = 12, "minecraft:rarity";
+    ENCHANTMENTS = 13, "minecraft:enchantments";
+    CAN_PLACE_ON = 14, "minecraft:can_place_on";
+    CAN_BREAK = 15, "minecraft:can_break";
+    ATTRIBUTE_MODIFIERS = 16, "minecraft:attribute_modifiers";
+    CUSTOM_MODEL_DATA = 17, "minecraft:custom_model_data";
+    TOOLTIP_DISPLAY = 18, "minecraft:tooltip_display";
+    REPAIR_COST = 19, "minecraft:repair_cost";
+    CREATIVE_SLOT_LOCK = 20, "minecraft:creative_slot_lock";
+    ENCHANTMENT_GLINT_OVERRIDE = 21, "minecraft:enchantment_glint_override";
+    INTANGIBLE_PROJECTILE = 22, "minecraft:intangible_projectile";
+    FOOD = 23, "minecraft:food";
+    CONSUMABLE = 24, "minecraft:consumable";
+    USE_REMAINDER = 25, "minecraft:use_remainder";
+    USE_COOLDOWN = 26, "minecraft:use_cooldown";
+    DAMAGE_RESISTANT = 27, "minecraft:damage_resistant";
+    TOOL = 28, "minecraft:tool";
+    WEAPON = 29, "minecraft:weapon";
+    ATTACK_RANGE = 30, "minecraft:attack_range";
+    ENCHANTABLE = 31, "minecraft:enchantable";
+    EQUIPPABLE = 32, "minecraft:equippable";
+    REPAIRABLE = 33, "minecraft:repairable";
+    GLIDER = 34, "minecraft:glider";
+    TOOLTIP_STYLE = 35, "minecraft:tooltip_style";
+    DEATH_PROTECTION = 36, "minecraft:death_protection";
+    BLOCKS_ATTACKS = 37, "minecraft:blocks_attacks";
+    PIERCING_WEAPON = 38, "minecraft:piercing_weapon";
+    KINETIC_WEAPON = 39, "minecraft:kinetic_weapon";
+    ATTACK_ANIMATION = 40, "minecraft:attack_animation";
+    INTERACT_ANIMATION = 41, "minecraft:interact_animation";
+    ADDITIONAL_TRADE_COST = 42, "minecraft:additional_trade_cost";
+    BLOCK_TRANSFORMER = 43, "minecraft:block_transformer";
+    VILLAGER_FOOD = 44, "minecraft:villager_food";
+    STORED_ENCHANTMENTS = 45, "minecraft:stored_enchantments";
+    DYE = 46, "minecraft:dye";
+    DYED_COLOR = 47, "minecraft:dyed_color";
+    MAP_ID = 48, "minecraft:map_id";
+    MAP_DECORATIONS = 49, "minecraft:map_decorations";
+    MAP_POST_PROCESSING = 50, "minecraft:map_post_processing";
+    CHARGED_PROJECTILES = 51, "minecraft:charged_projectiles";
+    BUNDLE_CONTENTS = 52, "minecraft:bundle_contents";
+    POTION_CONTENTS = 53, "minecraft:potion_contents";
+    POTION_DURATION_SCALE = 54, "minecraft:potion_duration_scale";
+    SUSPICIOUS_STEW_EFFECTS = 55, "minecraft:suspicious_stew_effects";
+    WRITABLE_BOOK_CONTENT = 56, "minecraft:writable_book_content";
+    WRITTEN_BOOK_CONTENT = 57, "minecraft:written_book_content";
+    TRIM = 58, "minecraft:trim";
+    DEBUG_STICK_STATE = 59, "minecraft:debug_stick_state";
+    ENTITY_DATA = 60, "minecraft:entity_data";
+    BUCKET_ENTITY_DATA = 61, "minecraft:bucket_entity_data";
+    BLOCK_ENTITY_DATA = 62, "minecraft:block_entity_data";
+    INSTRUMENT = 63, "minecraft:instrument";
+    PROVIDES_TRIM_MATERIAL = 64, "minecraft:provides_trim_material";
+    OMINOUS_BOTTLE_AMPLIFIER = 65, "minecraft:ominous_bottle_amplifier";
+    JUKEBOX_PLAYABLE = 66, "minecraft:jukebox_playable";
+    PROVIDES_BANNER_PATTERNS = 67, "minecraft:provides_banner_patterns";
+    RECIPES = 68, "minecraft:recipes";
+    LODESTONE_TRACKER = 69, "minecraft:lodestone_tracker";
+    FIREWORK_EXPLOSION = 70, "minecraft:firework_explosion";
+    FIREWORKS = 71, "minecraft:fireworks";
+    PROFILE = 72, "minecraft:profile";
+    NOTE_BLOCK_SOUND = 73, "minecraft:note_block_sound";
+    BANNER_PATTERNS = 74, "minecraft:banner_patterns";
+    BASE_COLOR = 75, "minecraft:base_color";
+    POT_DECORATIONS = 76, "minecraft:pot_decorations";
+    CONTAINER = 77, "minecraft:container";
+    BLOCK_STATE = 78, "minecraft:block_state";
+    BEES = 79, "minecraft:bees";
+    SULFUR_CUBE_CONTENT = 80, "minecraft:sulfur_cube_content";
+    LOCK = 81, "minecraft:lock";
+    CONTAINER_LOOT = 82, "minecraft:container_loot";
+    BREAK_SOUND = 83, "minecraft:break_sound";
+    COMPOSTABLE = 84, "minecraft:compostable";
+    COOKING_FUEL = 85, "minecraft:cooking_fuel";
+    BREWING_FUEL = 86, "minecraft:brewing_fuel";
+    MOB_VISIBILITY = 87, "minecraft:mob_visibility";
+    VILLAGER_VARIANT = 88, "minecraft:villager/variant";
+    WOLF_VARIANT = 89, "minecraft:wolf/variant";
+    WOLF_SOUND_VARIANT = 90, "minecraft:wolf/sound_variant";
+    WOLF_COLLAR = 91, "minecraft:wolf/collar";
+    FOX_VARIANT = 92, "minecraft:fox/variant";
+    SALMON_SIZE = 93, "minecraft:salmon/size";
+    PARROT_VARIANT = 94, "minecraft:parrot/variant";
+    TROPICAL_FISH_PATTERN = 95, "minecraft:tropical_fish/pattern";
+    TROPICAL_FISH_BASE_COLOR = 96, "minecraft:tropical_fish/base_color";
+    TROPICAL_FISH_PATTERN_COLOR = 97, "minecraft:tropical_fish/pattern_color";
+    MOOSHROOM_VARIANT = 98, "minecraft:mooshroom/variant";
+    RABBIT_VARIANT = 99, "minecraft:rabbit/variant";
+    PIG_VARIANT = 100, "minecraft:pig/variant";
+    PIG_SOUND_VARIANT = 101, "minecraft:pig/sound_variant";
+    COW_VARIANT = 102, "minecraft:cow/variant";
+    COW_SOUND_VARIANT = 103, "minecraft:cow/sound_variant";
+    CHICKEN_VARIANT = 104, "minecraft:chicken/variant";
+    CHICKEN_SOUND_VARIANT = 105, "minecraft:chicken/sound_variant";
+    ZOMBIE_NAUTILUS_VARIANT = 106, "minecraft:zombie_nautilus/variant";
+    FROG_VARIANT = 107, "minecraft:frog/variant";
+    HORSE_VARIANT = 108, "minecraft:horse/variant";
+    PAINTING_VARIANT = 109, "minecraft:painting/variant";
+    LLAMA_VARIANT = 110, "minecraft:llama/variant";
+    AXOLOTL_VARIANT = 111, "minecraft:axolotl/variant";
+    CAT_VARIANT = 112, "minecraft:cat/variant";
+    CAT_SOUND_VARIANT = 113, "minecraft:cat/sound_variant";
+    CAT_COLLAR = 114, "minecraft:cat/collar";
+    SHEEP_COLOR = 115, "minecraft:sheep/color";
+    SHULKER_COLOR = 116, "minecraft:shulker/color";
+    PROVIDES_POTTERY_PATTERN = 117, "minecraft:provides_pottery_pattern";
+    SIGN_TEXT_FRONT = 118, "minecraft:sign_text_front";
+    SIGN_TEXT_BACK = 119, "minecraft:sign_text_back";
+    WAXED = 120, "minecraft:waxed";
+    CUSHION_COLOR = 121, "minecraft:cushion/color";
+}
+
+impl ComponentType {
+    /// The type with network id `id`.
+    pub fn from_raw(id: u32) -> Option<Self> {
+        u8::try_from(id)
+            .ok()
+            .filter(|id| usize::from(*id) < COMPONENT_TYPE_COUNT)
+            .map(Self)
+    }
+
+    /// The type named `name` (`minecraft:` may be omitted).
+    pub fn from_name(name: &str) -> Option<Self> {
+        let id = Identifier::parse(name).ok()?;
+        NAMES
+            .iter()
+            .position(|n| *n == id.as_str())
+            .and_then(|i| u8::try_from(i).ok())
+            .map(Self)
+    }
+
+    /// Every type in network id order.
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..COMPONENT_TYPE_COUNT).filter_map(|i| u8::try_from(i).ok().map(Self))
+    }
+
+    /// The network id.
+    pub const fn raw(self) -> u8 {
+        self.0
+    }
+
+    /// The identifier, e.g. `minecraft:max_stack_size`.
+    pub fn name(self) -> &'static str {
+        NAMES[usize::from(self.0)]
+    }
+
+    /// Whether the type has no persistent form (never saved, never in a creative patch,
+    /// never hashed).
+    pub const fn is_transient(self) -> bool {
+        matches!(
+            self,
+            Self::CREATIVE_SLOT_LOCK | Self::ADDITIONAL_TRADE_COST | Self::MAP_POST_PROCESSING
+        )
+    }
+
+    /// Whether the type has no stream codec of its own and travels as the network NBT of its
+    /// persistent form.
+    pub const fn is_nbt_on_wire(self) -> bool {
+        matches!(
+            self,
+            Self::CUSTOM_DATA
+                | Self::INTANGIBLE_PROJECTILE
+                | Self::MAP_DECORATIONS
+                | Self::DEBUG_STICK_STATE
+                | Self::RECIPES
+                | Self::LOCK
+                | Self::CONTAINER_LOOT
+        )
+    }
+
+    /// Whether Plank has a schema for the type, so stacks carrying it can be decoded, sent and
+    /// hashed. False for the types of wave W2-E until they land.
+    pub fn is_modelled(self) -> bool {
+        !matches!(spec(self), Spec::Raw)
+    }
+}
+
+impl fmt::Debug for ComponentType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl fmt::Display for ComponentType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// `DataComponentType.CODEC`: the identifier.
+impl Codec for ComponentType {
+    fn encode<O: Ops>(&self, ops: &O) -> Result<O::Value> {
+        Ok(ops.create_string(self.name()))
+    }
+
+    fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
+        let name = ops
+            .get_string(value)
+            .ok_or_else(|| Error::invalid("expected a component type"))?;
+        Self::from_name(name)
+            .ok_or_else(|| Error::invalid(format!("no component with type {name}")))
+    }
+}
+
+/// `DataComponentType.STREAM_CODEC`: the network id.
+impl Wire for ComponentType {
+    fn write(&self, w: &mut Writer<'_>) -> Result<()> {
+        w.var_int(i32::from(self.0));
+        Ok(())
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let id = r.var_int()?;
+        u32::try_from(id)
+            .ok()
+            .and_then(Self::from_raw)
+            .ok_or_else(|| Error::invalid(format!("unknown component type id {id}")))
+    }
+}
+
+// =============================================================================================
+// Specs
+// =============================================================================================
+
+/// How an `Int` component is written on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntWire {
+    /// `VAR_INT`.
+    VarInt,
+    /// `INT`.
+    Int,
+}
+
+/// How a registry reference component is written on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefWire {
+    /// `holderRegistry`: the id.
+    Id,
+    /// `holder` with an inline form Plank does not accept: the id plus one.
+    IdPlusOne,
+}
+
+/// The codec family of a component type.
+#[derive(Debug, Clone, Copy)]
+pub enum Spec {
+    /// `Unit`: `{}` on disk, nothing on the wire.
+    Unit,
+    /// An int in `min..=max`.
+    Int(i32, i32, IntWire),
+    /// An RGB int (`dyed_color`): also read from three floats, `INT` on the wire.
+    Rgb,
+    /// A float in `min..=max`, `FLOAT` on the wire.
+    Float(f32, f32),
+    /// A boolean.
+    Bool,
+    /// An identifier.
+    Id,
+    /// An enumeration (name on disk, id on the wire).
+    Enum(&'static EnumTable),
+    /// A reference into a registry.
+    Ref(&'static str, RefWire),
+    /// A structured value with its own codecs.
+    Structured,
+    /// A type not modelled yet: kept raw in the item defaults only (W2-E).
+    Raw,
+}
+
+/// The codec family of `ty`.
+#[allow(clippy::too_many_lines)] // one arm per component type
+pub fn spec(ty: ComponentType) -> Spec {
+    use ComponentType as T;
+    match ty {
+        T::UNBREAKABLE
+        | T::CREATIVE_SLOT_LOCK
+        | T::INTANGIBLE_PROJECTILE
+        | T::GLIDER
+        | T::WAXED => Spec::Unit,
+        T::MAX_STACK_SIZE => Spec::Int(1, 99, IntWire::VarInt),
+        T::MAX_DAMAGE => Spec::Int(1, i32::MAX, IntWire::VarInt),
+        T::DAMAGE | T::REPAIR_COST => Spec::Int(0, i32::MAX, IntWire::VarInt),
+        T::ADDITIONAL_TRADE_COST | T::MAP_ID => Spec::Int(i32::MIN, i32::MAX, IntWire::VarInt),
+        T::OMINOUS_BOTTLE_AMPLIFIER => Spec::Int(0, 4, IntWire::VarInt),
+        T::DYED_COLOR => Spec::Rgb,
+        T::MINIMUM_ATTACK_CHARGE => Spec::Float(0.0, 1.0),
+        T::POTION_DURATION_SCALE => Spec::Float(0.0, f32::MAX),
+        T::ENCHANTMENT_GLINT_OVERRIDE => Spec::Bool,
+        T::ITEM_MODEL | T::TOOLTIP_STYLE | T::NOTE_BLOCK_SOUND => Spec::Id,
+        T::RARITY => Spec::Enum(&Rarity::TABLE),
+        T::DYE
+        | T::BASE_COLOR
+        | T::WOLF_COLLAR
+        | T::TROPICAL_FISH_BASE_COLOR
+        | T::TROPICAL_FISH_PATTERN_COLOR
+        | T::CAT_COLLAR
+        | T::SHEEP_COLOR
+        | T::SHULKER_COLOR
+        | T::CUSHION_COLOR => Spec::Enum(&DyeColor::TABLE),
+        T::MAP_POST_PROCESSING => Spec::Enum(&MapPostProcessing::TABLE),
+        T::FOX_VARIANT => Spec::Enum(&FoxVariant::TABLE),
+        T::SALMON_SIZE => Spec::Enum(&SalmonSize::TABLE),
+        T::PARROT_VARIANT => Spec::Enum(&ParrotVariant::TABLE),
+        T::TROPICAL_FISH_PATTERN => Spec::Enum(&TropicalFishPattern::TABLE),
+        T::MOOSHROOM_VARIANT => Spec::Enum(&MooshroomVariant::TABLE),
+        T::RABBIT_VARIANT => Spec::Enum(&RabbitVariant::TABLE),
+        T::HORSE_VARIANT => Spec::Enum(&HorseVariant::TABLE),
+        T::LLAMA_VARIANT => Spec::Enum(&LlamaVariant::TABLE),
+        T::AXOLOTL_VARIANT => Spec::Enum(&AxolotlVariant::TABLE),
+        T::DAMAGE_TYPE => Spec::Ref("minecraft:damage_type", RefWire::Id),
+        T::BLOCK_TRANSFORMER => Spec::Ref("minecraft:block_transformer", RefWire::Id),
+        T::VILLAGER_VARIANT => Spec::Ref("minecraft:villager_type", RefWire::Id),
+        T::WOLF_VARIANT => Spec::Ref("minecraft:wolf_variant", RefWire::Id),
+        T::WOLF_SOUND_VARIANT => Spec::Ref("minecraft:wolf_sound_variant", RefWire::Id),
+        T::PIG_VARIANT => Spec::Ref("minecraft:pig_variant", RefWire::Id),
+        T::PIG_SOUND_VARIANT => Spec::Ref("minecraft:pig_sound_variant", RefWire::Id),
+        T::COW_VARIANT => Spec::Ref("minecraft:cow_variant", RefWire::Id),
+        T::COW_SOUND_VARIANT => Spec::Ref("minecraft:cow_sound_variant", RefWire::Id),
+        T::CHICKEN_VARIANT => Spec::Ref("minecraft:chicken_variant", RefWire::Id),
+        T::CHICKEN_SOUND_VARIANT => Spec::Ref("minecraft:chicken_sound_variant", RefWire::Id),
+        T::ZOMBIE_NAUTILUS_VARIANT => Spec::Ref("minecraft:zombie_nautilus_variant", RefWire::Id),
+        T::FROG_VARIANT => Spec::Ref("minecraft:frog_variant", RefWire::Id),
+        T::CAT_VARIANT => Spec::Ref("minecraft:cat_variant", RefWire::Id),
+        T::CAT_SOUND_VARIANT => Spec::Ref("minecraft:cat_sound_variant", RefWire::Id),
+        T::PROVIDES_POTTERY_PATTERN => Spec::Ref("minecraft:decorated_pot_pattern", RefWire::Id),
+        T::PAINTING_VARIANT => Spec::Ref("minecraft:painting_variant", RefWire::IdPlusOne),
+        T::JUKEBOX_PLAYABLE => Spec::Ref("minecraft:jukebox_song", RefWire::IdPlusOne),
+        T::CUSTOM_DATA
+        | T::USE_EFFECTS
+        | T::CUSTOM_NAME
+        | T::ITEM_NAME
+        | T::LORE
+        | T::ENCHANTMENTS
+        | T::CUSTOM_MODEL_DATA
+        | T::TOOLTIP_DISPLAY
+        | T::USE_COOLDOWN
+        | T::DAMAGE_RESISTANT
+        | T::ATTACK_RANGE
+        | T::ENCHANTABLE
+        | T::REPAIRABLE
+        | T::ATTACK_ANIMATION
+        | T::INTERACT_ANIMATION
+        | T::VILLAGER_FOOD
+        | T::STORED_ENCHANTMENTS
+        | T::MAP_DECORATIONS
+        | T::DEBUG_STICK_STATE
+        | T::ENTITY_DATA
+        | T::BUCKET_ENTITY_DATA
+        | T::BLOCK_ENTITY_DATA
+        | T::INSTRUMENT
+        | T::PROVIDES_TRIM_MATERIAL
+        | T::PROVIDES_BANNER_PATTERNS
+        | T::RECIPES
+        | T::LODESTONE_TRACKER
+        | T::POT_DECORATIONS
+        | T::BLOCK_STATE
+        | T::BEES
+        | T::SULFUR_CUBE_CONTENT
+        | T::LOCK
+        | T::CONTAINER_LOOT
+        | T::BREAK_SOUND
+        | T::COMPOSTABLE
+        | T::COOKING_FUEL
+        | T::BREWING_FUEL
+        | T::MOB_VISIBILITY
+        | T::SIGN_TEXT_FRONT
+        | T::SIGN_TEXT_BACK => Spec::Structured,
+        // W2-E: attribute_modifiers, can_place_on, can_break, food, consumable, use_remainder,
+        // tool, weapon, equippable, death_protection, blocks_attacks, piercing_weapon,
+        // kinetic_weapon, charged_projectiles, bundle_contents, potion_contents,
+        // suspicious_stew_effects, writable_book_content, written_book_content, trim,
+        // firework_explosion, fireworks, profile, banner_patterns, container.
+        _ => Spec::Raw,
+    }
+}
+
+// =============================================================================================
+// Values
+// =============================================================================================
+
+/// A decoded component value. Which variant a type uses follows from its [`Spec`].
+#[derive(Debug, Clone, PartialEq)]
+#[allow(missing_docs)] // variants are named after the value they hold
+pub enum ComponentValue {
+    /// [`Spec::Unit`].
+    Unit,
+    /// [`Spec::Int`] and [`Spec::Rgb`].
+    Int(i32),
+    /// [`Spec::Float`].
+    Float(f32),
+    /// [`Spec::Bool`].
+    Bool(bool),
+    /// [`Spec::Id`].
+    Id(Identifier),
+    /// [`Spec::Enum`]: the index in the type's [`EnumTable`].
+    Enum(u8),
+    /// [`Spec::Ref`]: the entry's network id in the type's registry.
+    Ref(u32),
+    /// `custom_name`, `item_name`.
+    Text(Arc<Text>),
+    /// `lore`.
+    Lore(Arc<Vec<Text>>),
+    /// `custom_data`, `bucket_entity_data`.
+    Nbt(Arc<CustomData>),
+    /// `entity_data`.
+    EntityData(Arc<TypedData<EntityTypes>>),
+    /// `block_entity_data`.
+    BlockEntityData(Arc<TypedData<BlockEntityTypes>>),
+    /// `bees`.
+    Bees(Arc<Vec<BeeOccupant>>),
+    UseEffects(Arc<UseEffects>),
+    /// `enchantments`, `stored_enchantments`.
+    Enchantments(Arc<Enchantments>),
+    CustomModelData(Arc<CustomModelData>),
+    TooltipDisplay(Arc<TooltipDisplay>),
+    UseCooldown(Arc<UseCooldown>),
+    DamageResistant(Arc<DamageResistant>),
+    AttackRange(Arc<AttackRange>),
+    Enchantable(Enchantable),
+    Repairable(Arc<Repairable>),
+    /// `attack_animation`, `interact_animation`.
+    Swing(SwingAnimation),
+    VillagerFood(VillagerFood),
+    Compostable(Arc<Compostable>),
+    CookingFuel(Arc<CookingFuel>),
+    BrewingFuel(Arc<BrewingFuel>),
+    MobVisibility(Arc<MobVisibility>),
+    LodestoneTracker(Arc<LodestoneTracker>),
+    BlockState(Arc<BlockStateProperties>),
+    PotDecorations(Arc<PotDecorations>),
+    /// `sulfur_cube_content`.
+    SulfurCubeContent(Arc<ItemStackTemplate>),
+    /// `sign_text_front`, `sign_text_back`.
+    SignText(Arc<SignText>),
+    MapDecorations(Arc<MapDecorations>),
+    DebugStickState(Arc<DebugStickState>),
+    /// `recipes`.
+    Recipes(Arc<Vec<Identifier>>),
+    ContainerLoot(Arc<ContainerLoot>),
+    /// `lock` (an item predicate, kept raw: written back exactly, never hashed).
+    Lock(Arc<Dyn>),
+    /// `break_sound`.
+    Sound(Arc<SoundHolder>),
+    Instrument(Arc<Holder<Instruments, InstrumentDirect>>),
+    /// `provides_trim_material`.
+    TrimMaterial(Arc<Holder<TrimMaterials, TrimMaterialDirect>>),
+    /// `provides_banner_patterns`.
+    BannerPatternSet(Arc<HolderSet<BannerPatterns>>),
+    /// [`Spec::Raw`]: a default value of a type not modelled yet.
+    Raw(Arc<Dyn>),
+}
+
+fn mismatch(ty: ComponentType) -> Error {
+    Error::invalid(format!("value does not match component type {ty}"))
+}
+
+fn not_modelled(ty: ComponentType) -> Error {
+    Error::unsupported(format!("component type {ty} is not modelled yet"))
+}
+
+/// `fixedSizeList`-free `list(256)` of texts (`lore`).
+type LoreWire = List<Same, 256>;
+
+impl ComponentValue {
+    /// The int of [`Spec::Int`]/[`Spec::Rgb`] values.
+    pub const fn as_int(&self) -> Option<i32> {
+        match self {
+            Self::Int(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// The float of [`Spec::Float`] values.
+    pub const fn as_float(&self) -> Option<f32> {
+        match self {
+            Self::Float(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    /// The text of `custom_name`/`item_name`.
+    pub fn as_text(&self) -> Option<&Text> {
+        match self {
+            Self::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// Encodes the value of a component of type `ty` with its persistent codec.
+    pub fn encode<O: Ops>(&self, ty: ComponentType, ops: &O) -> Result<O::Value> {
+        if ty.is_transient() {
+            return Err(Error::invalid(format!(
+                "{ty} is not a persistent component"
+            )));
+        }
+        match (spec(ty), self) {
+            (Spec::Unit, Self::Unit) => Ok(ops.create_empty_map()),
+            (Spec::Int(min, max, _), Self::Int(v)) => {
+                check_int(*v, min, max)?;
+                Ok(ops.create_int(*v))
+            }
+            (Spec::Rgb, Self::Int(v)) => Rgb(*v).encode(ops),
+            (Spec::Float(min, max), Self::Float(v)) => {
+                check_float(*v, min, max)?;
+                Ok(ops.create_float(*v))
+            }
+            (Spec::Bool, Self::Bool(v)) => Ok(ops.create_bool(*v)),
+            (Spec::Id, Self::Id(id)) => id.encode(ops),
+            (Spec::Enum(table), Self::Enum(i)) => table.encode(usize::from(*i), ops),
+            (Spec::Ref(registry, _), Self::Ref(id)) => crate::registry::entry_of(registry, *id)
+                .map(|name| ops.create_string(name))
+                .ok_or_else(|| mismatch(ty)),
+            (Spec::Structured, value) => value.encode_structured(ty, ops),
+            (Spec::Raw, Self::Raw(raw)) => raw.write(ops),
+            _ => Err(mismatch(ty)),
+        }
+    }
+
+    /// Decodes the value of a component of type `ty` with its persistent codec. Types not
+    /// modelled yet decode to [`ComponentValue::Raw`] (see the module docs for who may accept
+    /// that).
+    pub fn decode<O: Ops>(ty: ComponentType, ops: &O, value: &O::Value) -> Result<Self> {
+        if ty.is_transient() {
+            return Err(Error::invalid(format!(
+                "{ty} is not a persistent component"
+            )));
+        }
+        Ok(match spec(ty) {
+            Spec::Unit => {
+                <()>::decode(ops, value)?;
+                Self::Unit
+            }
+            Spec::Int(min, max, _) => {
+                let v = i32::decode(ops, value)?;
+                check_int(v, min, max)?;
+                Self::Int(v)
+            }
+            Spec::Rgb => Self::Int(Rgb::decode(ops, value)?.0),
+            Spec::Float(min, max) => {
+                let v = f32::decode(ops, value)?;
+                check_float(v, min, max)?;
+                Self::Float(v)
+            }
+            Spec::Bool => Self::Bool(bool::decode(ops, value)?),
+            Spec::Id => Self::Id(Identifier::decode(ops, value)?),
+            Spec::Enum(table) => Self::Enum(enum_index(table.decode(ops, value)?)?),
+            Spec::Ref(registry, _) => {
+                let name = ops
+                    .get_string(value)
+                    .ok_or_else(|| Error::invalid(format!("expected an element of {registry}")))?;
+                Self::Ref(registry_id(registry, name)?)
+            }
+            Spec::Structured => Self::decode_structured(ty, ops, value)?,
+            Spec::Raw => Self::Raw(Arc::new(Dyn::read(ops, value)?)),
+        })
+    }
+
+    /// Writes the value with the type's stream codec.
+    pub fn write_wire(&self, ty: ComponentType, w: &mut Writer<'_>) -> Result<()> {
+        if ty.is_nbt_on_wire() {
+            let tag = self.encode(ty, &NbtOps)?;
+            return w.nbt(&tag);
+        }
+        match (spec(ty), self) {
+            (Spec::Unit, Self::Unit) => Ok(()),
+            (Spec::Int(_, _, IntWire::VarInt), Self::Int(v)) => {
+                w.var_int(*v);
+                Ok(())
+            }
+            (Spec::Int(_, _, IntWire::Int) | Spec::Rgb, Self::Int(v)) => {
+                w.i32(*v);
+                Ok(())
+            }
+            (Spec::Float(..), Self::Float(v)) => {
+                w.f32(*v);
+                Ok(())
+            }
+            (Spec::Bool, Self::Bool(v)) => {
+                w.bool(*v);
+                Ok(())
+            }
+            (Spec::Id, Self::Id(id)) => w.identifier(id),
+            (Spec::Enum(table), Self::Enum(i)) => table.write(usize::from(*i), w),
+            (Spec::Ref(_, wire), Self::Ref(id)) => {
+                let id = id.cast_signed() + i32::from(wire == RefWire::IdPlusOne);
+                w.var_int(id);
+                Ok(())
+            }
+            (Spec::Structured, value) => value.write_structured(ty, w),
+            (Spec::Raw, _) => Err(not_modelled(ty)),
+            _ => Err(mismatch(ty)),
+        }
+    }
+
+    /// Reads a value with the type's stream codec. Types not modelled yet fail with an
+    /// unsupported error.
+    pub fn read_wire(ty: ComponentType, r: &mut Reader<'_>) -> Result<Self> {
+        if ty.is_nbt_on_wire() {
+            let tag = r
+                .nested(Reader::nbt)?
+                .ok_or_else(|| Error::invalid("empty NBT component value"))?;
+            return Self::decode(ty, &NbtOps, &tag);
+        }
+        Ok(match spec(ty) {
+            Spec::Unit => Self::Unit,
+            Spec::Int(_, _, IntWire::VarInt) => Self::Int(r.var_int()?),
+            Spec::Int(_, _, IntWire::Int) | Spec::Rgb => Self::Int(r.i32()?),
+            Spec::Float(..) => Self::Float(r.f32()?),
+            Spec::Bool => Self::Bool(r.bool()?),
+            Spec::Id => Self::Id(r.identifier()?),
+            Spec::Enum(table) => Self::Enum(enum_index(table.read(r)?)?),
+            Spec::Ref(registry, wire) => {
+                let raw = r.var_int()?;
+                let id = match wire {
+                    RefWire::Id => raw,
+                    RefWire::IdPlusOne if raw == 0 => {
+                        return Err(Error::unsupported(format!(
+                            "inline {registry} values are not supported"
+                        )));
+                    }
+                    RefWire::IdPlusOne => raw - 1,
+                };
+                let id = u32::try_from(id)
+                    .ok()
+                    .filter(|id| crate::registry::entry_of(registry, *id).is_some())
+                    .ok_or_else(|| Error::invalid(format!("unknown id {id} of {registry}")))?;
+                Self::Ref(id)
+            }
+            Spec::Structured => Self::read_structured(ty, r)?,
+            Spec::Raw => return Err(not_modelled(ty)),
+        })
+    }
+
+    #[allow(clippy::too_many_lines)] // one arm per structured type
+    fn decode_structured<O: Ops>(ty: ComponentType, ops: &O, v: &O::Value) -> Result<Self> {
+        use ComponentType as T;
+        Ok(match ty {
+            T::CUSTOM_DATA | T::BUCKET_ENTITY_DATA => Self::Nbt(Arc::decode(ops, v)?),
+            T::USE_EFFECTS => Self::UseEffects(Arc::decode(ops, v)?),
+            T::CUSTOM_NAME | T::ITEM_NAME => Self::Text(Arc::decode(ops, v)?),
+            T::LORE => Self::Lore(Arc::new(sized_list(ops, v, 0, 256)?)),
+            T::ENCHANTMENTS | T::STORED_ENCHANTMENTS => Self::Enchantments(Arc::decode(ops, v)?),
+            T::CUSTOM_MODEL_DATA => Self::CustomModelData(Arc::decode(ops, v)?),
+            T::TOOLTIP_DISPLAY => Self::TooltipDisplay(Arc::decode(ops, v)?),
+            T::USE_COOLDOWN => Self::UseCooldown(Arc::decode(ops, v)?),
+            T::DAMAGE_RESISTANT => Self::DamageResistant(Arc::decode(ops, v)?),
+            T::ATTACK_RANGE => Self::AttackRange(Arc::decode(ops, v)?),
+            T::ENCHANTABLE => Self::Enchantable(Codec::decode(ops, v)?),
+            T::REPAIRABLE => Self::Repairable(Arc::decode(ops, v)?),
+            T::ATTACK_ANIMATION | T::INTERACT_ANIMATION => Self::Swing(Codec::decode(ops, v)?),
+            T::VILLAGER_FOOD => Self::VillagerFood(Codec::decode(ops, v)?),
+            T::MAP_DECORATIONS => Self::MapDecorations(Arc::decode(ops, v)?),
+            T::DEBUG_STICK_STATE => Self::DebugStickState(Arc::decode(ops, v)?),
+            T::ENTITY_DATA => Self::EntityData(Arc::decode(ops, v)?),
+            T::BLOCK_ENTITY_DATA => Self::BlockEntityData(Arc::decode(ops, v)?),
+            T::INSTRUMENT => Self::Instrument(Arc::decode(ops, v)?),
+            T::PROVIDES_TRIM_MATERIAL => Self::TrimMaterial(Arc::decode(ops, v)?),
+            T::PROVIDES_BANNER_PATTERNS => Self::BannerPatternSet(Arc::decode(ops, v)?),
+            T::RECIPES => Self::Recipes(Arc::decode(ops, v)?),
+            T::LODESTONE_TRACKER => Self::LodestoneTracker(Arc::decode(ops, v)?),
+            T::POT_DECORATIONS => Self::PotDecorations(Arc::decode(ops, v)?),
+            T::BLOCK_STATE => Self::BlockState(Arc::decode(ops, v)?),
+            T::BEES => Self::Bees(Arc::decode(ops, v)?),
+            T::SULFUR_CUBE_CONTENT => Self::SulfurCubeContent(Arc::decode(ops, v)?),
+            T::LOCK => Self::Lock(Arc::new(Dyn::read(ops, v)?)),
+            T::CONTAINER_LOOT => Self::ContainerLoot(Arc::decode(ops, v)?),
+            T::BREAK_SOUND => Self::Sound(Arc::decode(ops, v)?),
+            T::COMPOSTABLE => Self::Compostable(Arc::decode(ops, v)?),
+            T::COOKING_FUEL => Self::CookingFuel(Arc::decode(ops, v)?),
+            T::BREWING_FUEL => Self::BrewingFuel(Arc::decode(ops, v)?),
+            T::MOB_VISIBILITY => Self::MobVisibility(Arc::decode(ops, v)?),
+            T::SIGN_TEXT_FRONT | T::SIGN_TEXT_BACK => Self::SignText(Arc::decode(ops, v)?),
+            _ => return Err(mismatch(ty)),
+        })
+    }
+
+    fn encode_structured<O: Ops>(&self, ty: ComponentType, ops: &O) -> Result<O::Value> {
+        match self {
+            Self::Nbt(v) => v.encode(ops),
+            Self::UseEffects(v) => v.encode(ops),
+            Self::Text(v) => v.encode(ops),
+            Self::Lore(v) => {
+                crate::codec::check_list_size(v.len(), 0, 256)?;
+                v.encode(ops)
+            }
+            Self::Enchantments(v) => v.encode(ops),
+            Self::CustomModelData(v) => v.encode(ops),
+            Self::TooltipDisplay(v) => v.encode(ops),
+            Self::UseCooldown(v) => v.encode(ops),
+            Self::DamageResistant(v) => v.encode(ops),
+            Self::AttackRange(v) => v.encode(ops),
+            Self::Enchantable(v) => v.encode(ops),
+            Self::Repairable(v) => v.encode(ops),
+            Self::Swing(v) => v.encode(ops),
+            Self::VillagerFood(v) => v.encode(ops),
+            Self::MapDecorations(v) => v.encode(ops),
+            Self::DebugStickState(v) => v.encode(ops),
+            Self::EntityData(v) => v.encode(ops),
+            Self::BlockEntityData(v) => v.encode(ops),
+            Self::Instrument(v) => v.encode(ops),
+            Self::TrimMaterial(v) => v.encode(ops),
+            Self::BannerPatternSet(v) => v.encode(ops),
+            Self::Recipes(v) => v.encode(ops),
+            Self::LodestoneTracker(v) => v.encode(ops),
+            Self::PotDecorations(v) => v.encode(ops),
+            Self::BlockState(v) => v.encode(ops),
+            Self::Bees(v) => v.encode(ops),
+            Self::SulfurCubeContent(v) => v.encode(ops),
+            Self::Lock(v) => v.write(ops),
+            Self::ContainerLoot(v) => v.encode(ops),
+            Self::Sound(v) => v.encode(ops),
+            Self::Compostable(v) => v.encode(ops),
+            Self::CookingFuel(v) => v.encode(ops),
+            Self::BrewingFuel(v) => v.encode(ops),
+            Self::MobVisibility(v) => v.encode(ops),
+            Self::SignText(v) => v.encode(ops),
+            _ => Err(mismatch(ty)),
+        }
+    }
+
+    fn read_structured(ty: ComponentType, r: &mut Reader<'_>) -> Result<Self> {
+        use ComponentType as T;
+        Ok(match ty {
+            T::BUCKET_ENTITY_DATA => Self::Nbt(Arc::new(CustomData::read(r)?)),
+            T::USE_EFFECTS => Self::UseEffects(Arc::new(Wire::read(r)?)),
+            T::CUSTOM_NAME | T::ITEM_NAME => Self::Text(Arc::new(Text::read(r)?)),
+            T::LORE => Self::Lore(Arc::new(<LoreWire as WireAs<Vec<Text>>>::read(r)?)),
+            T::ENCHANTMENTS | T::STORED_ENCHANTMENTS => {
+                Self::Enchantments(Arc::new(Wire::read(r)?))
+            }
+            T::CUSTOM_MODEL_DATA => Self::CustomModelData(Arc::new(Wire::read(r)?)),
+            T::TOOLTIP_DISPLAY => Self::TooltipDisplay(Arc::new(Wire::read(r)?)),
+            T::USE_COOLDOWN => Self::UseCooldown(Arc::new(Wire::read(r)?)),
+            T::DAMAGE_RESISTANT => Self::DamageResistant(Arc::new(Wire::read(r)?)),
+            T::ATTACK_RANGE => Self::AttackRange(Arc::new(Wire::read(r)?)),
+            T::ENCHANTABLE => Self::Enchantable(Wire::read(r)?),
+            T::REPAIRABLE => Self::Repairable(Arc::new(Wire::read(r)?)),
+            T::ATTACK_ANIMATION | T::INTERACT_ANIMATION => Self::Swing(Wire::read(r)?),
+            T::VILLAGER_FOOD => Self::VillagerFood(Wire::read(r)?),
+            T::ENTITY_DATA => Self::EntityData(Arc::new(Wire::read(r)?)),
+            T::BLOCK_ENTITY_DATA => Self::BlockEntityData(Arc::new(Wire::read(r)?)),
+            T::INSTRUMENT => Self::Instrument(Arc::new(Wire::read(r)?)),
+            T::PROVIDES_TRIM_MATERIAL => Self::TrimMaterial(Arc::new(Wire::read(r)?)),
+            T::PROVIDES_BANNER_PATTERNS => Self::BannerPatternSet(Arc::new(Wire::read(r)?)),
+            T::LODESTONE_TRACKER => Self::LodestoneTracker(Arc::new(Wire::read(r)?)),
+            T::POT_DECORATIONS => Self::PotDecorations(Arc::new(Wire::read(r)?)),
+            T::BLOCK_STATE => Self::BlockState(Arc::new(Wire::read(r)?)),
+            T::BEES => Self::Bees(Arc::new(<List<Same> as WireAs<Vec<BeeOccupant>>>::read(r)?)),
+            T::SULFUR_CUBE_CONTENT => Self::SulfurCubeContent(Arc::new(Wire::read(r)?)),
+            T::BREAK_SOUND => Self::Sound(Arc::new(Wire::read(r)?)),
+            T::COMPOSTABLE => Self::Compostable(Arc::new(Wire::read(r)?)),
+            T::COOKING_FUEL => Self::CookingFuel(Arc::new(Wire::read(r)?)),
+            T::BREWING_FUEL => Self::BrewingFuel(Arc::new(Wire::read(r)?)),
+            T::MOB_VISIBILITY => Self::MobVisibility(Arc::new(Wire::read(r)?)),
+            T::SIGN_TEXT_FRONT | T::SIGN_TEXT_BACK => Self::SignText(Arc::new(Wire::read(r)?)),
+            // The NBT-on-wire types are handled by `read_wire`; reaching here is a bug.
+            T::CUSTOM_DATA
+            | T::MAP_DECORATIONS
+            | T::DEBUG_STICK_STATE
+            | T::RECIPES
+            | T::LOCK
+            | T::CONTAINER_LOOT => read_nbt_structured(ty, r)?,
+            _ => return Err(mismatch(ty)),
+        })
+    }
+
+    fn write_structured(&self, ty: ComponentType, w: &mut Writer<'_>) -> Result<()> {
+        match self {
+            Self::Nbt(v) => v.write(w),
+            Self::UseEffects(v) => v.write(w),
+            Self::Text(v) => v.write(w),
+            Self::Lore(v) => <LoreWire as WireAs<Vec<Text>>>::write(v, w),
+            Self::Enchantments(v) => v.write(w),
+            Self::CustomModelData(v) => v.write(w),
+            Self::TooltipDisplay(v) => v.write(w),
+            Self::UseCooldown(v) => v.write(w),
+            Self::DamageResistant(v) => v.write(w),
+            Self::AttackRange(v) => v.write(w),
+            Self::Enchantable(v) => v.write(w),
+            Self::Repairable(v) => v.write(w),
+            Self::Swing(v) => v.write(w),
+            Self::VillagerFood(v) => v.write(w),
+            Self::EntityData(v) => v.write(w),
+            Self::BlockEntityData(v) => v.write(w),
+            Self::Instrument(v) => v.write(w),
+            Self::TrimMaterial(v) => v.write(w),
+            Self::BannerPatternSet(v) => v.write(w),
+            Self::LodestoneTracker(v) => v.write(w),
+            Self::PotDecorations(v) => v.write(w),
+            Self::BlockState(v) => v.write(w),
+            Self::Bees(v) => <List<Same> as WireAs<Vec<BeeOccupant>>>::write(v, w),
+            Self::SulfurCubeContent(v) => v.write(w),
+            Self::Sound(v) => v.write(w),
+            Self::Compostable(v) => v.write(w),
+            Self::CookingFuel(v) => v.write(w),
+            Self::BrewingFuel(v) => v.write(w),
+            Self::MobVisibility(v) => v.write(w),
+            Self::SignText(v) => v.write(w),
+            Self::MapDecorations(v) => write_as_nbt(&**v, w),
+            Self::DebugStickState(v) => write_as_nbt(&**v, w),
+            Self::Recipes(v) => write_as_nbt(&**v, w),
+            Self::ContainerLoot(v) => write_as_nbt(&**v, w),
+            _ => Err(mismatch(ty)),
+        }
+    }
+}
+
+fn read_nbt_structured(ty: ComponentType, r: &mut Reader<'_>) -> Result<ComponentValue> {
+    use ComponentType as T;
+    Ok(match ty {
+        T::MAP_DECORATIONS => ComponentValue::MapDecorations(Arc::new(read_as_nbt(r)?)),
+        T::DEBUG_STICK_STATE => ComponentValue::DebugStickState(Arc::new(read_as_nbt(r)?)),
+        T::RECIPES => ComponentValue::Recipes(Arc::new(read_as_nbt(r)?)),
+        T::CONTAINER_LOOT => ComponentValue::ContainerLoot(Arc::new(read_as_nbt(r)?)),
+        _ => {
+            let tag = r
+                .nested(Reader::nbt)?
+                .ok_or_else(|| Error::invalid("empty NBT component value"))?;
+            ComponentValue::decode(ty, &NbtOps, &tag)?
+        }
+    })
+}
+
+fn enum_index(index: usize) -> Result<u8> {
+    u8::try_from(index).map_err(|_| Error::invalid("enum index out of range"))
+}
+
+fn registry_id(registry: &str, name: &str) -> Result<u32> {
+    let id = Identifier::parse(name).map_err(|e| Error::invalid(e.to_string()))?;
+    crate::registry::id_of(registry, id.as_str())
+        .ok_or_else(|| Error::invalid(format!("unknown element {name} of {registry}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn component_types_match_the_registry() {
+        let registry = crate::registry::registry("minecraft:data_component_type");
+        let entries = registry.map_or(&[][..], |r| r.entries);
+        assert_eq!(entries.len(), COMPONENT_TYPE_COUNT);
+        for (i, name) in entries.iter().enumerate() {
+            assert_eq!(NAMES[i], *name);
+        }
+        assert_eq!(
+            ComponentType::from_name("max_stack_size"),
+            Some(ComponentType::MAX_STACK_SIZE)
+        );
+        assert_eq!(ComponentType::CUSHION_COLOR.raw(), 121);
+    }
+
+    #[test]
+    fn spec_families_cover_every_type() {
+        let raw = ComponentType::all().filter(|t| !t.is_modelled()).count();
+        // The types of wave W2-E.
+        assert_eq!(raw, 25);
+        let transient = ComponentType::all().filter(|t| t.is_transient()).count();
+        assert_eq!(transient, 3);
+        let nbt = ComponentType::all().filter(|t| t.is_nbt_on_wire()).count();
+        assert_eq!(nbt, 7);
+    }
+}

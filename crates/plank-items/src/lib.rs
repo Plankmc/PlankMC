@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod codec;
 pub mod components;
 pub mod creative;
 pub mod defaults;
@@ -24,6 +25,14 @@ pub mod embedded;
 pub mod hash;
 pub mod ops;
 pub mod patch;
+pub mod raw;
+pub mod registry;
 pub mod slot;
 pub mod stack;
 pub mod wire;
+
+pub use codec::{Codec, Error, ErrorKind};
+pub use components::{ComponentType, ComponentValue};
+pub use patch::ComponentPatch;
+pub use slot::{ItemSlot, RawStack};
+pub use stack::{ItemId, ItemStack, ItemStackTemplate};
