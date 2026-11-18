@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use plank_game::inventory::persist::{LoadedItems, decode_items};
 use plank_nbt::Compound;
 use plank_ports::{ConnectionId, PlayerLoadResult, SpawnPoint, StoredAbilities, StoredPlayer};
 use plank_types::{GameMode, Vec3};
@@ -98,6 +99,8 @@ pub(crate) struct PlayerSpawn {
     pub raw: Option<Arc<Compound>>,
     /// When the player logged in, in milliseconds since the Unix epoch.
     pub login_ms: i64,
+    /// The decoded inventory, equipment and ender chest (M7 D19).
+    pub items: LoadedItems,
 }
 
 /// Places a joining player from the result of loading their data (R61-R63).
@@ -145,6 +148,7 @@ fn fresh(ctx: &SpawnContext, at_ms: i64, persistence: PlayerPersistence) -> Play
         persistence,
         raw: None,
         login_ms: at_ms,
+        items: LoadedItems::default(),
     }
 }
 
@@ -185,6 +189,7 @@ fn loaded(
         persistence: PlayerPersistence::Normal,
         raw: Some(raw),
         login_ms: at_ms,
+        items: load_items(stored, selected_slot, &ctx.name),
     };
     (spawn.yaw, spawn.pitch) = sanitize_rotation(stored.rotation, &ctx.spawn);
 
@@ -201,6 +206,25 @@ fn loaded(
         spawn.on_ground = false;
     }
     Ok(spawn)
+}
+
+/// Decodes the stored items (D19). Entries that cannot be decoded stay locked in their slot
+/// and are written back unchanged; they are reported once per load.
+fn load_items(stored: &StoredPlayer, selected_slot: u8, name: &str) -> LoadedItems {
+    let mut items = decode_items(
+        &stored.inventory,
+        &stored.ender_items,
+        stored.equipment.as_ref(),
+        selected_slot,
+    );
+    items.inventory.set_selected(selected_slot);
+    if items.locked > 0 {
+        warn!(
+            "Player {name}: kept {} item stack(s) that could not be read; they stay in their slots and cannot be moved",
+            items.locked
+        );
+    }
+    items
 }
 
 /// R63: Plank runs only the overworld, so every player lands there with their stored

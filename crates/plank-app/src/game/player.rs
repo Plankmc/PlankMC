@@ -28,6 +28,7 @@ use super::chat::{ChatState, ChatVisibility};
 use super::chunk_packet::{encode_chunk, excess_block_entities};
 use super::chunk_view::{ChunkTracker, ViewArea};
 use super::chunks::ChunkManager;
+use super::inventory::InventoryState;
 use super::player_data::{PlayerPersistence, PlayerSpawn, abilities_flags};
 use super::secure_chat::PlayerChatState;
 use super::world::World;
@@ -54,8 +55,8 @@ pub(crate) struct Player {
     previous_game_mode: Option<GameMode>,
     /// The abilities, already adjusted to the game mode (`GameType.updatePlayerAbilities`).
     abilities: StoredAbilities,
-    /// The selected hotbar slot, 0..=8.
-    selected_slot: u8,
+    /// Inventory, ender chest and menus (M7 W3-I); the selected hotbar slot lives here.
+    inventory: InventoryState,
     /// Where the player last died, sent in `Login` and kept for the save (via `raw`).
     last_death: Option<(String, [i32; 3])>,
     /// Ticks before the player can use a portal again, sent in `Login`.
@@ -127,6 +128,9 @@ impl Player {
             .client_info
             .as_ref()
             .map_or(1, |info| info.main_hand.0);
+        // Drop velocities only need a per-player random source.
+        let (high, low) = request.profile.id.as_u64_pair();
+        let seed = high ^ low ^ u64::from(entity_id.cast_unsigned());
         Self {
             connection: request.connection,
             entity_id,
@@ -135,7 +139,11 @@ impl Player {
             game_mode: spawn.game_mode,
             previous_game_mode: spawn.previous_game_mode,
             abilities: spawn.abilities,
-            selected_slot: spawn.selected_slot,
+            inventory: {
+                let mut items = spawn.items;
+                items.inventory.set_selected(spawn.selected_slot);
+                InventoryState::new(items, seed)
+            },
             last_death: spawn.last_death,
             portal_cooldown: spawn.portal_cooldown,
             health_reset: spawn.health_reset,
@@ -250,9 +258,9 @@ impl Player {
                 game_type: i32::from(self.game_mode.id()),
                 previous_game_type: self.previous_game_mode.map(|mode| i32::from(mode.id())),
                 abilities: self.abilities,
-                selected_slot: i32::from(self.selected_slot),
+                selected_slot: i32::from(self.inventory.items.selected()),
                 health_reset: self.health_reset,
-                items: None,
+                items: self.inventory.save(&self.profile.name),
                 recipe_book: None,
             },
             name: self.profile.name.clone(),
@@ -343,6 +351,38 @@ impl Player {
             fly_speed: self.abilities.fly_speed,
             walk_speed: self.abilities.walk_speed,
         });
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Items (M7 W3-I)
+    // -----------------------------------------------------------------------------------------
+
+    /// Inventory, ender chest and menus.
+    pub fn inventory(&self) -> &InventoryState {
+        &self.inventory
+    }
+
+    /// Inventory, ender chest and menus, mutably.
+    pub fn inventory_mut(&mut self) -> &mut InventoryState {
+        &mut self.inventory
+    }
+
+    /// The selected hotbar slot, 0..=8.
+    #[allow(dead_code, reason = "used by breaking and placement (W3-J, W4-L)")]
+    pub fn selected_slot(&self) -> u8 {
+        self.inventory.items.selected()
+    }
+
+    /// The main-hand stack for game rules (a locked stack counts as empty).
+    #[allow(dead_code, reason = "used by breaking and placement (W3-J, W4-L)")]
+    pub fn main_hand_stack(&self) -> plank_items::ItemStack {
+        self.inventory.items.main_hand_stack()
+    }
+
+    /// The off-hand stack for game rules (a locked stack counts as empty).
+    #[allow(dead_code, reason = "used by placement (W4-L)")]
+    pub fn off_hand_stack(&self) -> plank_items::ItemStack {
+        self.inventory.items.off_hand_stack()
     }
 
     pub fn skin_parts(&self) -> u8 {
@@ -492,7 +532,7 @@ impl Player {
             walk_speed: self.abilities.walk_speed,
         });
         self.send(&SetHeldSlot {
-            slot: VarInt(i32::from(self.selected_slot)),
+            slot: VarInt(i32::from(self.inventory.items.selected())),
         });
         self.send_permission_level(op_level, commands);
 
@@ -535,6 +575,20 @@ impl Player {
             x: VarInt(view.center.x),
             z: VarInt(view.center.z),
         });
+
+        // `initInventoryMenu`: window 0's content (state id 1) and Paper's off-hand slot (2).
+        // Paper's join sends window 0 a second time (state ids 3 and 4, spike S4/S7), from
+        // its second level-info burst; Plank sends both here so the state ids match.
+        self.send_inventory_menu();
+        self.send_inventory_menu();
+    }
+
+    /// `inventoryMenu.sendAllDataToRemote()` with Paper's off-hand slot after it.
+    fn send_inventory_menu(&mut self) {
+        let mut out = plank_game::menu::MenuOutput::default();
+        let inv = &mut self.inventory;
+        inv.menus.send_all_data(&mut inv.items, None, &mut out);
+        super::inventory::send_packets(self, out.packets);
     }
 
     /// `PlayerList.sendPlayerPermissionLevel`: the entity event `24 + level` on the player's
@@ -662,21 +716,28 @@ impl Player {
             ignored @ (S::PlayerCommand(_) | S::PlayerInput(_) | S::Punch(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
-            // M7 packets: decoded since M7 W1 (protocol), handled by later waves; until then
-            // they are ignored like unknown packets.
+            // Inventory packets are dispatched by the game loop (`game::inventory`), which
+            // also owns the world outbox their drops go to.
             S::BundleItemSelected(_)
-            | S::ContainerButtonClick(_)
             | S::ContainerClick(_)
             | S::ContainerClose(_)
-            | S::ContainerSlotStateChanged(_)
             | S::PickItemFromBlock(_)
             | S::PickItemFromEntity(_)
+            | S::SetCarriedItem(_)
+            | S::SetCreativeModeSlot(_) => {
+                trace!(
+                    "{}: inventory packet handled by the game loop",
+                    self.profile.name
+                );
+            }
+            // M7 packets: decoded since M7 W1 (protocol), handled by later waves; until then
+            // they are ignored like unknown packets.
+            S::ContainerButtonClick(_)
+            | S::ContainerSlotStateChanged(_)
             | S::PlaceRecipe(_)
             | S::PlayerAction(_)
             | S::RecipeBookChangeSettings(_)
             | S::RecipeBookSeenRecipe(_)
-            | S::SetCarriedItem(_)
-            | S::SetCreativeModeSlot(_)
             | S::SignUpdate(_)
             | S::UseItem(_)
             | S::UseItemOn(_) => {

@@ -1,1 +1,242 @@
-//! Menu slots and their placement limits.
+//! Menu slots: where a slot's stack lives and the rules for placing and taking stacks
+//! (vanilla `Slot`, `ArmorSlot`, the off-hand slot of `InventoryMenu`, `ResultSlot` and
+//! `ShulkerBoxSlot`).
+
+use std::sync::OnceLock;
+
+use plank_items::components::equippable::{EquipmentSlot, Equippable};
+use plank_items::registry::{Enchantments, EntityTypes, HolderSet, Ref};
+use plank_items::{ComponentType, ComponentValue, ItemStack};
+
+use super::PlayerState;
+
+/// `Container.MAX_STACK`: the default slot limit.
+pub const CONTAINER_MAX_STACK: i32 = 99;
+
+/// Which storage a slot reads and writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// The player's inventory (vanilla `Inventory` indices: 0–35 items, 36–39 feet, legs,
+    /// chest, head, 40 off-hand).
+    Inventory,
+    /// Slots the menu owns (the 2x2 crafting grid and result of window 0, a crafting table's
+    /// grid); they live in [`super::Menu::local`].
+    Local,
+    /// A storage outside the player and the menu (a chest's items), lent for each operation.
+    External,
+}
+
+/// The behaviour of a slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotKind {
+    /// A plain container slot.
+    Plain,
+    /// An armor slot of the inventory menu (`ArmorSlot`): one item, only stacks a player can
+    /// wear in that slot, binding-cursed items stay unless the player is in creative mode.
+    Armor(EquipmentSlot),
+    /// The off-hand slot of the inventory menu: a plain slot whose changes are equipment
+    /// changes.
+    Offhand,
+    /// An output slot (`ResultSlot`): nothing may be placed, taking removes the whole stack.
+    Result,
+    /// A shulker box slot (`ShulkerBoxSlot`): refuses items that cannot go inside container
+    /// items.
+    Shulker,
+}
+
+/// One menu slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slot {
+    /// Where the stack lives.
+    pub source: Source,
+    /// The index in that storage (`getContainerSlot`).
+    pub index: usize,
+    /// The slot's rules.
+    pub kind: SlotKind,
+}
+
+impl Slot {
+    /// A slot of `source` at `index` with `kind` rules.
+    pub const fn new(source: Source, index: usize, kind: SlotKind) -> Self {
+        Self {
+            source,
+            index,
+            kind,
+        }
+    }
+
+    /// `getMaxStackSize()`: 1 for armor slots, 99 otherwise.
+    pub const fn max_stack_size(&self) -> i32 {
+        match self.kind {
+            SlotKind::Armor(_) => 1,
+            _ => CONTAINER_MAX_STACK,
+        }
+    }
+
+    /// `getMaxStackSize(stack)`: the slot limit capped by the stack's own maximum.
+    pub fn max_stack_size_for(&self, stack: &ItemStack) -> i32 {
+        self.max_stack_size().min(stack.max_stack_size())
+    }
+
+    /// `mayPlace`.
+    pub fn may_place(&self, stack: &ItemStack) -> bool {
+        match self.kind {
+            SlotKind::Plain | SlotKind::Offhand => true,
+            SlotKind::Armor(slot) => is_equippable_in(stack, slot),
+            SlotKind::Result => false,
+            SlotKind::Shulker => fits_inside_container_items(stack),
+        }
+    }
+
+    /// `mayPickup`: an armor slot holding a binding-cursed item refuses unless the player is in
+    /// creative mode.
+    pub fn may_pickup(&self, item: &ItemStack, player: &PlayerState) -> bool {
+        match self.kind {
+            SlotKind::Armor(_) => {
+                item.is_empty() || player.creative || !prevents_armor_change(item)
+            }
+            _ => true,
+        }
+    }
+
+    /// `allowModification`: pickup and placing back are both allowed.
+    pub fn allow_modification(&self, item: &ItemStack, player: &PlayerState) -> bool {
+        self.may_pickup(item, player) && self.may_place(item)
+    }
+
+    /// The equipment slot whose `onEquipItem` runs when this slot is set by the player.
+    pub const fn equipment_slot(&self) -> Option<EquipmentSlot> {
+        match self.kind {
+            SlotKind::Armor(slot) => Some(slot),
+            SlotKind::Offhand => Some(EquipmentSlot::Offhand),
+            _ => None,
+        }
+    }
+}
+
+/// `ItemStack.matches`: same count, item and components (two empty stacks match).
+pub fn stacks_match(a: &ItemStack, b: &ItemStack) -> bool {
+    a.count() == b.count() && a.is_same_item_same_components(b)
+}
+
+/// The `equippable` component of a stack.
+pub fn equippable(stack: &ItemStack) -> Option<&Equippable> {
+    match stack.get(ComponentType::EQUIPPABLE)? {
+        ComponentValue::Equippable(equippable) => Some(equippable),
+        _ => None,
+    }
+}
+
+/// `LivingEntity.getEquipmentSlotForItem` for a player: the `equippable` slot when a player
+/// can use that slot, else the main hand.
+pub fn equipment_slot_for_item(stack: &ItemStack) -> EquipmentSlot {
+    match equippable(stack) {
+        Some(equippable) if can_player_use_slot(equippable.slot) => equippable.slot,
+        _ => EquipmentSlot::Mainhand,
+    }
+}
+
+/// `LivingEntity.isEquippableInSlot` for a player.
+pub fn is_equippable_in(stack: &ItemStack, slot: EquipmentSlot) -> bool {
+    match equippable(stack) {
+        None => slot == EquipmentSlot::Mainhand,
+        Some(equippable) => {
+            equippable.slot == slot
+                && can_player_use_slot(slot)
+                && equippable
+                    .allowed_entities
+                    .as_ref()
+                    .is_none_or(allows_player)
+        }
+    }
+}
+
+/// `Player.canUseSlot`: players have no body armor or saddle slot.
+const fn can_player_use_slot(slot: EquipmentSlot) -> bool {
+    !matches!(slot, EquipmentSlot::Body | EquipmentSlot::Saddle)
+}
+
+/// `Equippable.canBeEquippedBy(EntityType.PLAYER)`.
+fn allows_player(set: &HolderSet<EntityTypes>) -> bool {
+    let Some(player) = player_entity_type() else {
+        return false;
+    };
+    match set {
+        HolderSet::Direct(_) => set.contains_direct(player),
+        HolderSet::Tag(tag) => {
+            plank_data::tags::registry_tag("minecraft:entity_type", tag.as_str())
+                .is_some_and(|tag| tag.contains(player))
+        }
+    }
+}
+
+fn player_entity_type() -> Option<u32> {
+    static ID: OnceLock<Option<u32>> = OnceLock::new();
+    *ID.get_or_init(|| Ref::<EntityTypes>::from_name("minecraft:player").map(Ref::id))
+}
+
+/// `EnchantmentHelper.has(stack, PREVENT_ARMOR_CHANGE)`: only the curse of binding has that
+/// effect in vanilla.
+pub fn prevents_armor_change(stack: &ItemStack) -> bool {
+    static BINDING: OnceLock<Option<Ref<Enchantments>>> = OnceLock::new();
+    let Some(binding) = *BINDING.get_or_init(|| Ref::from_name("minecraft:binding_curse")) else {
+        return false;
+    };
+    match stack.get(ComponentType::ENCHANTMENTS) {
+        Some(ComponentValue::Enchantments(enchantments)) => {
+            enchantments.levels.contains_key(&binding)
+        }
+        _ => false,
+    }
+}
+
+/// `ItemStack.isEnchanted`: a non-empty `enchantments` component.
+pub fn is_enchanted(stack: &ItemStack) -> bool {
+    matches!(
+        stack.get(ComponentType::ENCHANTMENTS),
+        Some(ComponentValue::Enchantments(enchantments)) if !enchantments.levels.is_empty()
+    )
+}
+
+/// `Item.canFitInsideContainerItems` (false for shulker boxes), from the probe's item table.
+pub fn fits_inside_container_items(stack: &ItemStack) -> bool {
+    plank_data::items::item(stack.item().raw()).is_none_or(|info| info.fits_inside_container_items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plank_items::ItemId;
+
+    fn stack(name: &str, count: i32) -> ItemStack {
+        ItemStack::of(ItemId::from_name(name).expect(name), count)
+    }
+
+    #[test]
+    fn armor_slot_rules() {
+        let head = Slot::new(Source::Inventory, 39, SlotKind::Armor(EquipmentSlot::Head));
+        assert!(head.may_place(&stack("minecraft:iron_helmet", 1)));
+        assert!(head.may_place(&stack("minecraft:carved_pumpkin", 1)));
+        assert!(!head.may_place(&stack("minecraft:iron_boots", 1)));
+        assert!(!head.may_place(&stack("minecraft:stone", 1)));
+        assert_eq!(
+            head.max_stack_size_for(&stack("minecraft:carved_pumpkin", 1)),
+            1
+        );
+        assert_eq!(
+            equipment_slot_for_item(&stack("minecraft:shield", 1)),
+            EquipmentSlot::Offhand
+        );
+        assert_eq!(
+            equipment_slot_for_item(&stack("minecraft:stone", 1)),
+            EquipmentSlot::Mainhand
+        );
+    }
+
+    #[test]
+    fn shulker_slot_refuses_shulker_boxes() {
+        let slot = Slot::new(Source::External, 0, SlotKind::Shulker);
+        assert!(!slot.may_place(&stack("minecraft:shulker_box", 1)));
+        assert!(slot.may_place(&stack("minecraft:stone", 1)));
+    }
+}

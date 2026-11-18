@@ -24,6 +24,7 @@ mod chunks;
 pub mod commands;
 mod entities;
 mod interaction;
+mod inventory;
 mod level;
 mod player;
 mod player_data;
@@ -407,6 +408,21 @@ impl ServerState {
             S::CommandSuggestion(request) => {
                 self.suggestion_request(connection, request.id.0, request.command.0);
             }
+            // M7 W3-I: inventory packets (their drops go to the world outbox).
+            S::SetCarriedItem(_)
+            | S::SetCreativeModeSlot(_)
+            | S::ContainerClick(_)
+            | S::ContainerClose(_)
+            | S::PickItemFromBlock(_)
+            | S::PickItemFromEntity(_)
+            | S::BundleItemSelected(_) => {
+                inventory::handlers::handle_packet(self, connection, packet);
+            }
+            S::PlayerAction(ref action)
+                if action.action == play::block::PlayerActionKind::SwapItemWithOffhand =>
+            {
+                inventory::handlers::handle_packet(self, connection, packet);
+            }
             // M7 W3-K: drop one item or the whole stack from the hand (`entities::drops`).
             S::PlayerAction(action)
                 if matches!(
@@ -697,17 +713,21 @@ impl ServerState {
             }
             return;
         }
-        let Some(player) = self.players.remove(&connection) else {
+        let Some(mut player) = self.players.remove(&connection) else {
             return;
         };
         info!("{} lost connection: {reason}", player.name());
         self.command_players.remove(&connection);
         self.entities.remove_player(connection);
+        // Paper closes the open menu and drops the carried stack before the save (M7 D21).
+        let events = &mut self.block_changes.context.events;
+        inventory::before_quit_save(events, &mut player);
         save_player(
             self.storage.as_ref(),
             self.world.level_state.world_uuid(),
             &player,
         );
+        inventory::after_quit_save(&mut self.block_changes.context.events, &mut player);
         self.player_saves.left(connection);
         self.world.chunks.remove_player(connection, self.tick_count);
         // Paper's quit order (D13): entities and waypoints first (M4 W1-A), then the tab list,
@@ -800,6 +820,8 @@ impl ServerState {
         // 6b. Entity tracking (M4 W1-A): viewers, pairing, movement relay, synched data. After
         // the chunk batches, so a chunk sent this tick can pair its players at once.
         self.tracking.tick(&mut self.players);
+        // 6b. Open menus and equipment changes (M7 D7, D24).
+        inventory::tick(self);
         // Item entity removals and trackers (M7 D26).
         self.sync_items();
 
@@ -878,7 +900,8 @@ impl ServerState {
         let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
         connections.sort_unstable();
         for connection in &connections {
-            if let Some(player) = self.players.get(connection) {
+            if let Some(player) = self.players.get_mut(connection) {
+                inventory::before_shutdown_save(player);
                 save_player(self.storage.as_ref(), world_uuid, player);
             }
         }
