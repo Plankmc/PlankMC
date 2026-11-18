@@ -4,6 +4,9 @@
 //! * `crates/plank-data/src/generated/*.rs`: version constants, blocks, static and synchronized
 //!   registries, network tags, dimension types and the English translation subset.
 //! * `crates/plank-protocol/src/generated/packet_ids.rs`: packet ids per state and direction.
+//! * Structured game data as minified JSON next to the crate that decodes it with its own codecs
+//!   (`plank-items`: item component defaults; `plank-game`: recipes, recipe unlocks and block
+//!   loot tables). JSON has no comments, so these copies carry no header.
 //!
 //! Tables are plain static arrays (table-driven) rather than one enum variant per entry, which
 //! keeps compile times low. With `--check`, nothing is written and any drift is an error.
@@ -53,13 +56,15 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
     let root = workspace_root();
     let data_out = root.join("crates/plank-data/src/generated");
     let protocol_out = root.join("crates/plank-protocol/src/generated");
+    let items_out = root.join("crates/plank-items/src/generated");
+    let game_out = root.join("crates/plank-game/src/generated");
 
     let version = read(data, "version.json")?;
     let static_registries = read(data, "registries.json")?;
     let dynamic = read(data, "dynamic_registries.json")?;
     let tags = read(data, "tags.json")?;
 
-    Ok(vec![
+    let mut files = vec![
         (data_out.join("version.rs"), gen_version(&version)?),
         (
             data_out.join("blocks.rs"),
@@ -90,7 +95,21 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
             data_out.join("lang.rs"),
             gen_lang(&read(data, crate::lang::DATA_FILE)?)?,
         ),
-    ])
+    ];
+    for (out, name) in [
+        (&items_out, "item_components.json"),
+        (&game_out, "recipes.json"),
+        (&game_out, "recipe_unlocks.json"),
+        (&game_out, "loot_blocks.json"),
+    ] {
+        files.push((out.join(name), minified(&read(data, name)?)?));
+    }
+    Ok(files)
+}
+
+/// A data file as minified JSON with a trailing newline (decoded at startup by the crate).
+fn minified(value: &Value) -> Result<String> {
+    Ok(serde_json::to_string(value)? + "\n")
 }
 
 /// Entry data (minified JSON) of every synchronized registry, in send order.

@@ -1007,6 +1007,28 @@ name = "plank-data"
 version = "0.0.1"
 
 [[package]]
+name = "plank-game"
+version = "0.0.1"
+dependencies = [
+ "plank-data",
+ "plank-items",
+ "plank-nbt",
+ "plank-types",
+ "plank-world",
+ "serde_json",
+]
+
+[[package]]
+name = "plank-items"
+version = "0.0.1"
+dependencies = [
+ "plank-data",
+ "plank-nbt",
+ "plank-types",
+ "serde_json",
+]
+
+[[package]]
 name = "plank-macros"
 version = "0.0.1"
 dependencies = [

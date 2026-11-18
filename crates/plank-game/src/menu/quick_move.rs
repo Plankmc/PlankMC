@@ -1,0 +1,1 @@
+//! `quickMoveStack` rules per menu.

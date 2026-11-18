@@ -1,0 +1,18 @@
+[package]
+name = "plank-items"
+description = "Domain layer: item stacks, data component values and their NBT, JSON, wire and hash codecs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+plank-types.workspace = true
+plank-nbt.workspace = true
+plank-data.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

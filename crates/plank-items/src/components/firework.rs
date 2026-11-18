@@ -1,0 +1,1 @@
+//! Fireworks and firework explosions.

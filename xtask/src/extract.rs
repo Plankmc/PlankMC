@@ -8,6 +8,8 @@
 //! 3. Transform the output into compact, reviewable JSON files under `data/<version>/`, verifying
 //!    every assumption the code generator relies on (contiguous ids, state ordering, ...).
 //! 4. Copy the English translation subset out of the jar (`lang_en_us.json`, see `lang`).
+//! 5. Game data read by the domain crates (item component defaults, recipes, recipe unlocks and
+//!    block loot tables), verified and written as minified JSON (see `extract_game`).
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,7 +121,20 @@ pub fn run(version: &str, force: bool) -> Result<()> {
         registry_entries.insert(name.clone(), registry.entries.iter().cloned().collect());
     }
     let tags = resolve_all_tags(&pack.join("tags"), &registry_entries)?;
-    write_json(&out.join("tags.json"), &serde_json::to_value(tags)?)?;
+    write_json(&out.join("tags.json"), &serde_json::to_value(&tags)?)?;
+
+    let items = &static_registries
+        .get("minecraft:item")
+        .context("no item registry in registries.json")?
+        .entries;
+    crate::extract_game::run(&crate::extract_game::Inputs {
+        reports: &reports,
+        pack: &pack,
+        out: &out,
+        items,
+        registries: &registry_entries,
+        tags: &tags,
+    })?;
 
     println!("Extracted vanilla {version} data into {}", out.display());
     println!("Next: cargo xtask codegen");
@@ -375,7 +390,11 @@ fn read_registry_dir(dir: &Path) -> Result<DynamicRegistry> {
     })
 }
 
-fn collect_json_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+pub(crate) fn collect_json_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -391,7 +410,7 @@ fn collect_json_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>)
 }
 
 /// Vanilla's `Identifier.compareTo` order: path first, then namespace.
-fn vanilla_identifier_order(a: &str, b: &str) -> Ordering {
+pub(crate) fn vanilla_identifier_order(a: &str, b: &str) -> Ordering {
     let (ns_a, path_a) = a.split_once(':').unwrap_or(("minecraft", a));
     let (ns_b, path_b) = b.split_once(':').unwrap_or(("minecraft", b));
     path_a.cmp(path_b).then_with(|| ns_a.cmp(ns_b))
@@ -471,9 +490,17 @@ fn resolve_tag(
 // JSON helpers
 // ---------------------------------------------------------------------------------------------
 
-fn read_json(path: &Path) -> Result<Value> {
+pub(crate) fn read_json(path: &Path) -> Result<Value> {
     let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+}
+
+/// Writes minified JSON with a trailing newline (large tables read only by code).
+pub(crate) fn write_json_minified(path: &Path, value: &Value) -> Result<()> {
+    let mut text = serde_json::to_string(value)?;
+    text.push('\n');
+    util::write_if_changed(path, &text)?;
+    Ok(())
 }
 
 /// Writes pretty JSON with a trailing newline (stable, reviewable diffs).

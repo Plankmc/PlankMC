@@ -30,6 +30,7 @@ plank-server = { path = "crates/plank-server" }
 plank-testkit = { path = "crates/plank-testkit" }
 plank-brigadier = { path = "crates/plank-brigadier" }
 plank-userfiles = { path = "crates/plank-userfiles" }
+plank-items = { path = "crates/plank-items" }
 
 # --- runtime -----------------------------------------------------------------
 tokio = { version = "1.54", default-features = false }

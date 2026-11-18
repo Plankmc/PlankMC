@@ -10,6 +10,7 @@
 mod arch;
 mod codegen;
 mod extract;
+mod extract_game;
 mod fixtures;
 mod lang;
 mod reference;

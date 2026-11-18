@@ -1,0 +1,20 @@
+[package]
+name = "plank-game"
+description = "Domain layer: block behaviour, interaction rules, block updates, menus, recipes, loot and item entities."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+plank-types.workspace = true
+plank-nbt.workspace = true
+plank-data.workspace = true
+plank-world.workspace = true
+plank-items.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
