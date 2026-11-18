@@ -7,10 +7,38 @@ use plank_types::ChunkPos;
 
 use crate::block_flags::{FLUID, NOT_AIR};
 use crate::heightmap::{self, HeightmapKind, Heightmaps};
+use crate::scheduled_ticks::ScheduledTicks;
 use crate::{
     BitStorage, BlockEntities, CarriedData, ChunkLight, ContainerKind, LightLayer, LightNibble,
     LightOrigin, PalettedContainer, ProtoCarry, block_flags,
 };
+
+/// What [`Chunk::set_block_state`] changed, for the caller's light and update bookkeeping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockWrite {
+    /// The state that was there before.
+    pub old: u16,
+    /// The section's new "only air" value when the write flipped it (vanilla then calls
+    /// `updateSectionStatus` on the light engine), else `None`.
+    pub emptiness: Option<bool>,
+    /// The old and new states differ in light properties (`hasDifferentLightProperties`), so
+    /// the light engine must check the block (`checkBlock`).
+    pub light_changed: bool,
+}
+
+/// `LightEngine.hasDifferentLightProperties`: different dampening or emission, or either
+/// state uses its shape for light occlusion.
+fn different_light_properties(old: u16, new: u16) -> bool {
+    use plank_data::light;
+    if old == new {
+        return false;
+    }
+    let shape = |state| light::flags(state) & light::USE_SHAPE_FOR_LIGHT_OCCLUSION != 0;
+    light::dampening(old) != light::dampening(new)
+        || light::emission(old) != light::emission(new)
+        || shape(old)
+        || shape(new)
+}
 
 /// Flags of a container value (container values are block state ids).
 fn flags_of(value: u32) -> u8 {
@@ -168,6 +196,8 @@ pub struct Chunk {
     /// Section edits made the stored FINAL heightmaps unreliable (R26).
     heightmaps_stale: bool,
     block_entities: Arc<BlockEntities>,
+    /// Scheduled block and fluid ticks (recorded, never run, D9).
+    ticks: Arc<ScheduledTicks>,
     inhabited_time: i64,
     carried: CarriedData,
     /// The chunk has changes that are not saved yet.
@@ -196,6 +226,7 @@ impl Chunk {
             heightmaps,
             heightmaps_stale: false,
             block_entities: Arc::default(),
+            ticks: Arc::default(),
             inhabited_time: 0,
             carried: CarriedData::default(),
             unsaved: true,
@@ -236,6 +267,7 @@ impl Chunk {
             },
             heightmaps_stale: false,
             block_entities: Arc::new(parts.block_entities),
+            ticks: Arc::default(),
             inhabited_time: parts.inhabited_time,
             carried: parts.carried,
             unsaved: false,
@@ -323,6 +355,43 @@ impl Chunk {
         self.touched();
     }
 
+    /// Writes a block like the storage part of vanilla's `LevelChunk.setBlockState`, at
+    /// local x/z (0–15) and absolute y, and reports what changed. `None` (nothing written)
+    /// outside the chunk, when the state is already there, or when an air state is written
+    /// into a section with only air.
+    ///
+    /// Like [`Chunk::set_block`] it updates the FINAL heightmaps, makes the chunk unsaved and
+    /// its light origin [`LightOrigin::Computed`]. Block entities, neighbour effects and light
+    /// work are the caller's: the result says whether the section's emptiness flipped and
+    /// whether the light properties differ.
+    pub fn set_block_state(
+        &mut self,
+        x: usize,
+        y: i32,
+        z: usize,
+        state: u16,
+    ) -> Option<BlockWrite> {
+        if x >= 16 || z >= 16 {
+            return None;
+        }
+        let (index, local_y) = self.section_at(y)?;
+        let was_empty = self.sections[index].is_empty();
+        if was_empty && block_flags(state) & NOT_AIR == 0 {
+            return None;
+        }
+        let old = self.sections[index].block(x, local_y, z);
+        if old == state {
+            return None;
+        }
+        self.set_block(x, y, z, state);
+        let is_empty = self.sections[index].is_empty();
+        Some(BlockWrite {
+            old,
+            emptiness: (was_empty != is_empty).then_some(is_empty),
+            light_changed: different_light_properties(old, state),
+        })
+    }
+
     fn section_at(&self, y: i32) -> Option<(usize, usize)> {
         // `y` can come from disk (block-entity positions are read leniently, R17), so the
         // subtraction must not overflow for any i32.
@@ -394,6 +463,27 @@ impl Chunk {
     /// The light.
     pub fn light(&self) -> &ChunkLight {
         &self.light
+    }
+
+    /// Mutable light, origin included: the light engine works on it in place. Nothing else
+    /// changes (the chunk does not become unsaved and the origin stays as it is); the caller
+    /// marks the chunk unsaved when the light data changed.
+    pub fn light_mut(&mut self) -> &mut ChunkLight {
+        &mut self.light
+    }
+
+    /// Moves the light out (origin and emptiness maps included) for the light engine's working
+    /// set, leaving light without sections until [`Chunk::put_light`] puts it back. Unlike
+    /// [`Chunk::set_light`], neither call changes the origin or the unsaved flag.
+    pub fn take_light(&mut self) -> ChunkLight {
+        std::mem::replace(&mut self.light, ChunkLight::null(0))
+    }
+
+    /// Puts back light taken by [`Chunk::take_light`], as it is (origin included). Light for
+    /// another section count is padded with [`LightNibble::Null`] or truncated, keeping its
+    /// origin.
+    pub fn put_light(&mut self, light: ChunkLight) {
+        self.light = light.resized(self.sections.len() + 2);
     }
 
     /// Replaces the light. The chunk becomes unsaved and the origin is
@@ -494,6 +584,25 @@ impl Chunk {
     pub fn block_entities_mut(&mut self) -> &mut BlockEntities {
         self.unsaved = true;
         Arc::make_mut(&mut self.block_entities)
+    }
+
+    /// The scheduled block and fluid ticks.
+    pub fn scheduled_ticks(&self) -> &ScheduledTicks {
+        &self.ticks
+    }
+
+    /// Mutable scheduled ticks (unshared on first write). The chunk becomes unsaved.
+    pub fn scheduled_ticks_mut(&mut self) -> &mut ScheduledTicks {
+        self.unsaved = true;
+        Arc::make_mut(&mut self.ticks)
+    }
+
+    /// The same chunk with the given scheduled ticks, unsaved flag untouched: the chunk codec
+    /// attaches the stored ticks after [`Chunk::from_parts`].
+    #[must_use]
+    pub fn with_scheduled_ticks(mut self, ticks: ScheduledTicks) -> Self {
+        self.ticks = Arc::new(ticks);
+        self
     }
 
     /// `InhabitedTime`, in ticks (kept as loaded; Plank does not advance it yet).
@@ -1254,5 +1363,112 @@ mod tests {
         snapshot.mark_saved();
         assert_eq!(snapshot, saved);
         assert!(unsaved.is_unsaved());
+    }
+
+    #[test]
+    fn set_block_state_reports_old_state_emptiness_and_light() {
+        let stone = state("minecraft:stone");
+        let dirt = state("minecraft:dirt");
+        let torch = state("minecraft:torch");
+        let mut chunk = saved_chunk();
+        // Air into an all-air section writes nothing.
+        assert_eq!(chunk.set_block_state(1, 70, 1, 0), None);
+        assert_eq!(
+            chunk.set_block_state(1, 70, 1, state("minecraft:cave_air")),
+            None
+        );
+        assert!(!chunk.is_unsaved());
+        let first = chunk.set_block_state(1, 70, 1, stone).unwrap();
+        assert_eq!(
+            first,
+            BlockWrite {
+                old: 0,
+                emptiness: Some(false),
+                light_changed: true,
+            }
+        );
+        assert!(chunk.is_unsaved());
+        // Same state: nothing.
+        assert_eq!(chunk.set_block_state(1, 70, 1, stone), None);
+        // Stone to dirt: same light properties, section stays non-empty.
+        assert_eq!(
+            chunk.set_block_state(1, 70, 1, dirt),
+            Some(BlockWrite {
+                old: stone,
+                emptiness: None,
+                light_changed: false,
+            })
+        );
+        // Dirt to a torch: emission differs.
+        assert!(
+            chunk
+                .set_block_state(1, 70, 1, torch)
+                .unwrap()
+                .light_changed
+        );
+        // Removing the only block empties the section again.
+        assert_eq!(
+            chunk.set_block_state(1, 70, 1, 0).unwrap().emptiness,
+            Some(true)
+        );
+        assert_eq!(chunk.set_block_state(16, 70, 1, stone), None);
+        assert_eq!(chunk.set_block_state(1, 400, 1, stone), None);
+        // Heightmaps follow, as with `set_block`.
+        chunk.set_block_state(2, -64, 2, stone);
+        assert_eq!(column(&chunk, HeightmapKind::WorldSurface, 2, 2), 1);
+    }
+
+    #[test]
+    fn slabs_always_change_light() {
+        let mut chunk = saved_chunk();
+        let slab = state("minecraft:stone_slab");
+        chunk.set_block_state(0, 0, 0, state("minecraft:stone"));
+        assert!(chunk.set_block_state(0, 0, 0, slab).unwrap().light_changed);
+    }
+
+    #[test]
+    fn take_and_put_light_keep_the_origin() {
+        let mut chunk = saved_chunk();
+        let trusted = ChunkLight::new(
+            LightOrigin::Trusted,
+            vec![LightNibble::Uninit; 26],
+            vec![LightNibble::Uninit; 26],
+        );
+        // Only a codec-built chunk has trusted light; emulate it through the parts.
+        let mut parts = parts_of(&chunk);
+        parts.light = trusted.clone();
+        chunk = Chunk::from_parts(parts).unwrap();
+        let light = chunk.take_light();
+        assert_eq!(light, trusted);
+        assert!(chunk.light().is_empty());
+        chunk.put_light(light);
+        assert_eq!(chunk.light().origin(), LightOrigin::Trusted);
+        assert_eq!(chunk.light().len(), 26);
+        assert!(!chunk.is_unsaved());
+        let _ = chunk.light_mut();
+        assert_eq!(chunk.light().origin(), LightOrigin::Trusted);
+        assert!(!chunk.is_unsaved());
+    }
+
+    #[test]
+    fn scheduled_ticks_are_shared_and_mark_unsaved() {
+        use crate::scheduled_ticks::{SavedTick, TickList};
+        use plank_types::BlockPos;
+        let ticks = ScheduledTicks {
+            blocks: TickList::from_saved(vec![SavedTick {
+                kind: "minecraft:sand".into(),
+                pos: BlockPos::new(1, 70, 1),
+                delay: 2,
+                priority: 0,
+            }]),
+            fluids: TickList::new(),
+        };
+        let chunk = saved_chunk().with_scheduled_ticks(ticks.clone());
+        assert!(!chunk.is_unsaved());
+        assert_eq!(chunk.scheduled_ticks(), &ticks);
+        let mut copy = chunk.clone();
+        copy.scheduled_ticks_mut().fluids = TickList::new();
+        assert!(copy.is_unsaved());
+        assert_eq!(chunk.scheduled_ticks(), &ticks);
     }
 }

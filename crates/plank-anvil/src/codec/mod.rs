@@ -130,7 +130,7 @@ pub fn encode_chunk(
 ) -> Result<Compound, EncodeError> {
     let mut root = encode::encode(chunk, game_time, ctx)?;
     let pos = chunk.pos();
-    let (block, fluid) = scheduled_ticks(chunk);
+    let (block, fluid) = scheduled_ticks(chunk, game_time);
     for (kind, scheduled) in [
         (ticks::TickKind::Block, block),
         (ticks::TickKind::Fluid, fluid),
@@ -147,10 +147,35 @@ pub fn encode_chunk(
 /// The block and fluid ticks scheduled in `chunk` since it was loaded, merged after the loaded
 /// lists when the chunk is saved (D9).
 ///
-/// Integration point with the world's scheduled-tick record (`plank-world`, M7 W2-F): until
-/// the chunk carries one, nothing is scheduled and the loaded lists are written as loaded.
-fn scheduled_ticks(_chunk: &Chunk) -> (Vec<ticks::SavedTick>, Vec<ticks::SavedTick>) {
-    (Vec::new(), Vec::new())
+/// Only the ticks scheduled since the load come from the chunk's record; the loaded ones are
+/// read back from the carried lists, so they keep their disk form. Each is written with
+/// `delay = trigger - game_time`, by sub-tick order, like vanilla's `pack`.
+fn scheduled_ticks(
+    chunk: &Chunk,
+    game_time: i64,
+) -> (Vec<ticks::SavedTick>, Vec<ticks::SavedTick>) {
+    let saved = |list: &plank_world::scheduled_ticks::TickList| {
+        let mut scheduled: Vec<_> = list.scheduled().iter().collect();
+        scheduled.sort_by_key(|tick| tick.sub_tick_order);
+        scheduled
+            .into_iter()
+            .map(|tick| {
+                let delay = tick.trigger_tick.saturating_sub(game_time);
+                ticks::SavedTick {
+                    id: tick.kind.clone(),
+                    pos: tick.pos,
+                    delay: i32::try_from(delay).unwrap_or(if delay < 0 {
+                        i32::MIN
+                    } else {
+                        i32::MAX
+                    }),
+                    priority: tick.priority,
+                }
+            })
+            .collect()
+    };
+    let lists = chunk.scheduled_ticks();
+    (saved(&lists.blocks), saved(&lists.fluids))
 }
 
 /// Parses a vanilla identifier (`Identifier.parse`): `namespace:path`, with the namespace

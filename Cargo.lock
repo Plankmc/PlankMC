@@ -951,6 +951,7 @@ dependencies = [
  "jiff",
  "plank-brigadier",
  "plank-data",
+ "plank-game",
  "plank-nbt",
  "plank-ports",
  "plank-protocol",

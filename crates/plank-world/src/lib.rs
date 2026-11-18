@@ -16,6 +16,7 @@
 //! * [`LightLayer`] / [`LightNibble`]: 2048-byte nibble arrays (`DataLayer`) and the light
 //!   states Paper's Starlight engine keeps per section.
 //! * [`light`]: the light engine, a port of Starlight ([`light::LightEngine`]).
+//! * [`ScheduledTicks`]: a chunk's scheduled block and fluid ticks, recorded but not run.
 //! * [`block_flags()`]: per-state facts (air, fluid, heightmap tags) precomputed for hot paths.
 //!
 //! The wire encoding of these structures lives in the application layer and the NBT encoding
@@ -31,15 +32,19 @@ mod chunk;
 mod heightmap;
 pub mod light;
 mod palette;
+pub mod scheduled_ticks;
 
 pub use bit_storage::{BitStorage, WrongWordCount};
-pub use block_entity::{BlockEntities, BlockEntity, LocalPos};
+pub use block_entity::{
+    BlockEntities, BlockEntity, LocalPos, expected_block_entity, is_valid_for, sends_update_packet,
+};
 pub use block_flags::block_flags;
 pub use carried::{CarriedData, ProtoCarry};
-pub use chunk::{Chunk, ChunkError, ChunkParts, Section};
+pub use chunk::{BlockWrite, Chunk, ChunkError, ChunkParts, Section};
 pub use heightmap::{HeightmapKind, Heightmaps, WrongLength};
 pub use light::{ChunkLight, LAYER_BYTES, LightLayer, LightNibble, LightOrigin};
 pub use palette::{ContainerKind, DiskContainer, Palette, PaletteError, PalettedContainer};
+pub use scheduled_ticks::{SavedTick, ScheduledTick, ScheduledTicks, TickList};
 
 /// Smallest `n` such that `2^n >= value` (vanilla's `Mth.ceillog2`); 0 for 0 and 1.
 pub const fn ceil_log2(value: u32) -> u32 {

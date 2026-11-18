@@ -5,16 +5,22 @@ use std::borrow::Cow;
 
 use plank_nbt::Tag;
 use plank_protocol::packets::play::{
-    ChunkBlockEntity, ChunkData, Heightmap, LevelChunkWithLight, LightData,
+    BlockEntityData, ChunkBlockEntity, ChunkData, Heightmap, LevelChunkWithLight, LightData,
 };
 use plank_protocol::types::{BitSet, ByteArray, Nbt, VarInt};
 use plank_protocol::{Encode, EncodeError};
+use plank_types::BlockPos;
 use plank_world::{
-    BitStorage, Chunk, HeightmapKind, Heightmaps, LightNibble, Palette, PalettedContainer,
+    BitStorage, BlockEntity, Chunk, HeightmapKind, Heightmaps, LightNibble, LocalPos, Palette,
+    PalettedContainer, sends_update_packet,
 };
 use tracing::debug;
 
 use super::update_tags::update_tag;
+
+/// Block entities a chunk packet carries before the rest move to separate packets (Paper's
+/// `Paper.excessiveTELimit` default).
+pub const BLOCK_ENTITY_LIMIT: usize = 750;
 
 /// Builds the chunk packet for `chunk`: the client heightmaps (R40), every section (R41), the
 /// live block entities with their update tags (R42, R43) and the light (R32).
@@ -61,15 +67,17 @@ pub fn encode_chunk(chunk: &Chunk) -> Result<LevelChunkWithLight, EncodeError> {
 /// Pending entities (`keepPacked` or an unknown type, R17) are never sent.
 ///
 /// Each entry is the packed column, the absolute Y, the type id and the update tag; an empty
-/// tag is an empty optional, a single `0x00`. Paper moves the block entities past the 750th of
-/// a chunk into separate `block_entity_data` packets (`Paper.excessiveTELimit`); Plank sends
-/// them all in the chunk packet (D7: a documented difference, not ported).
+/// tag is an empty optional, a single `0x00`. Like Paper (`Paper.excessiveTELimit`), past the
+/// [`BLOCK_ENTITY_LIMIT`]th block entity of a chunk those whose type has an update packet are
+/// left out and sent after the chunk packet ([`excess_block_entities`]); the others stay.
 fn block_entities(chunk: &Chunk) -> Vec<ChunkBlockEntity> {
     chunk
         .block_entities()
         .live()
         .iter()
-        .filter_map(|(pos, entity)| {
+        .enumerate()
+        .filter(|(index, (_, entity))| !is_excess(*index, entity))
+        .filter_map(|(_, (pos, entity))| {
             // A Y outside the i16 range lies far outside any dimension: the client could not
             // place it, so it is skipped rather than sent with a wrapped coordinate.
             let (Ok(y), Ok(kind)) = (i16::try_from(pos.y), i32::try_from(entity.kind)) else {
@@ -91,6 +99,35 @@ fn block_entities(chunk: &Chunk) -> Vec<ChunkBlockEntity> {
                 kind: VarInt(kind),
                 data: Nbt(update_tag(entity.kind, state, &entity.nbt).map(Tag::Compound)),
             })
+        })
+        .collect()
+}
+
+/// Whether the block entity at `index` (0-based, in sending order) is sent in its own packet.
+fn is_excess(index: usize, entity: &BlockEntity) -> bool {
+    index >= BLOCK_ENTITY_LIMIT && sends_update_packet(entity.kind)
+}
+
+/// The `block_entity_data` packets sent right after the chunk packet for the block entities it
+/// leaves out (Paper's extra packets of an oversized chunk), in sending order. Empty for
+/// chunks with at most [`BLOCK_ENTITY_LIMIT`] block entities.
+pub fn excess_block_entities(chunk: &Chunk) -> Vec<BlockEntityData> {
+    let base_x = chunk.pos().min_block_x();
+    let base_z = chunk.pos().min_block_z();
+    chunk
+        .block_entities()
+        .live()
+        .iter()
+        .enumerate()
+        .filter(|(index, (_, entity))| is_excess(*index, entity))
+        .map(|(_, (pos, entity)): (usize, (&LocalPos, &BlockEntity))| {
+            let state = chunk.block(usize::from(pos.x), pos.y, usize::from(pos.z));
+            let tag = update_tag(entity.kind, state, &entity.nbt).unwrap_or_default();
+            BlockEntityData {
+                pos: BlockPos::new(base_x + i32::from(pos.x), pos.y, base_z + i32::from(pos.z)),
+                kind: VarInt(i32::try_from(entity.kind).unwrap_or(i32::MAX)),
+                data: Nbt(Some(Tag::Compound(tag))),
+            }
         })
         .collect()
 }
@@ -411,5 +448,66 @@ mod tests {
             let entities = encode_chunk(&chunk).unwrap().chunk.block_entities;
             assert_eq!(entities[0].data.0.is_some(), expected, "{value}");
         }
+    }
+
+    /// A chunk with `signs` signs and `chests` chests, signs first in sending order.
+    fn crowded_chunk(signs: i32, chests: i32) -> Chunk {
+        use plank_nbt::Compound;
+        use plank_world::{BlockEntity, LocalPos};
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let mut chunk = Chunk::empty(ChunkPos::new(2, 3), overworld, 41);
+        let sign_state = plank_data::blocks::default_state("minecraft:oak_sign").unwrap();
+        let chest_state = plank_data::blocks::default_state("minecraft:chest").unwrap();
+        for i in 0..signs + chests {
+            let (x, z, y) = (i % 16, (i / 16) % 16, -64 + i / 256);
+            let (state, name) = if i < signs {
+                (sign_state, "minecraft:sign")
+            } else {
+                (chest_state, "minecraft:chest")
+            };
+            chunk.set_block(
+                usize::try_from(x).unwrap(),
+                y,
+                usize::try_from(z).unwrap(),
+                state,
+            );
+            chunk.block_entities_mut().insert(
+                LocalPos::from_block(x, y, z),
+                BlockEntity {
+                    kind: type_id(name),
+                    nbt: Compound::new().with("id", name),
+                },
+            );
+        }
+        chunk
+    }
+
+    #[test]
+    fn up_to_750_block_entities_stay_in_the_chunk_packet() {
+        let chunk = crowded_chunk(750, 0);
+        assert_eq!(
+            encode_chunk(&chunk).unwrap().chunk.block_entities.len(),
+            750
+        );
+        assert!(excess_block_entities(&chunk).is_empty());
+    }
+
+    #[test]
+    fn block_entities_past_750_with_update_packets_are_sent_apart() {
+        // 752 signs then 3 chests: the 751st and 752nd signs move out; the chests (no update
+        // packet) stay in the chunk packet even past the limit.
+        let chunk = crowded_chunk(752, 3);
+        let inside = encode_chunk(&chunk).unwrap().chunk.block_entities;
+        assert_eq!(inside.len(), 753);
+        let extra = excess_block_entities(&chunk);
+        assert_eq!(extra.len(), 2);
+        // Index 750 is local (14, 14, -62) of chunk (2, 3).
+        assert_eq!(extra[0].pos, BlockPos::new(32 + 14, -62, 48 + 14));
+        assert_eq!(
+            extra[0].kind.0,
+            i32::try_from(type_id("minecraft:sign")).unwrap()
+        );
+        assert!(matches!(extra[0].data.0, Some(Tag::Compound(_))));
+        assert_eq!(extra[1].pos, BlockPos::new(32 + 15, -62, 48 + 14));
     }
 }

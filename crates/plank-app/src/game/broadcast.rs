@@ -1,0 +1,316 @@
+//! Sending block changes to players (design D7 steps 6a and 9a) and the world outbox's
+//! packet side effects.
+//!
+//! * [`broadcast_block_changes`] is vanilla's `ChunkHolder.broadcastChanges` for every chunk
+//!   with changes, in the order the chunks first changed: per section with changes, bottom
+//!   first, one `block_update` when exactly one block changed, else a
+//!   `section_blocks_update` with the positions in Paper's set order; each followed by the
+//!   `block_entity_data` of the changed blocks whose block entity has an update packet. The
+//!   packets go to every player the chunk was sent to. (The holder's `light_update`, sent
+//!   before the block updates, is W4-H's.)
+//! * [`send_acks`] sends each player's `block_changed_ack` with the highest sequence seen
+//!   since the last one (vanilla's connection tick).
+//! * [`dispatch_events`] turns the outbox's level events, sounds, block events and crack
+//!   overlays into packets for the players in range, in push order, and logs the updater
+//!   cap and mismatched block entities. Drops and item spawns are left for the item entity
+//!   code (W3); until then they are discarded with a debug line.
+
+use bytes::Bytes;
+use plank_game::world::events::{WorldEvent, relative_to_block};
+use plank_nbt::Tag;
+use plank_ports::ConnectionId;
+use plank_protocol::packets::play::block::sound_coord;
+use plank_protocol::packets::play::{
+    BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, LevelEvent,
+    SectionBlockChange, SectionBlocksUpdate, Sound, SoundEventRef,
+};
+use plank_protocol::types::{Nbt, VarInt};
+use plank_protocol::{Encode, Packet, encode_packet};
+use plank_types::{BlockPos, SectionPos, Vec3};
+use plank_world::{Chunk, LocalPos, sends_update_packet};
+use rustc_hash::FxHashMap;
+use tracing::{debug, error, warn};
+
+use super::block_world::BlockChanges;
+use super::chunks::ChunkManager;
+use super::player::Player;
+use super::update_tags::update_tag;
+
+/// Range of level events and block events (blocks).
+const LEVEL_EVENT_RANGE: f64 = 64.0;
+/// Range of `block_destruction` overlays (blocks).
+const DESTRUCTION_RANGE: f64 = 32.0;
+
+fn encode<P: Packet + Encode>(packet: &P) -> Option<Bytes> {
+    match encode_packet(packet) {
+        Ok(bytes) => Some(Bytes::from(bytes)),
+        Err(e) => {
+            warn!("failed to encode {}: {e}", P::NAME);
+            None
+        }
+    }
+}
+
+fn to_var(value: impl TryInto<i32>) -> VarInt {
+    VarInt(value.try_into().unwrap_or(i32::MAX))
+}
+
+/// The `block_entity_data` packet of the block entity at `pos` in `chunk`, if its block
+/// (`state`) has one with an update packet (`broadcastBlockEntityIfNeeded`). The tag is the
+/// type's update tag, an empty compound when it has no fields.
+pub(crate) fn block_entity_packet(
+    chunk: &Chunk,
+    pos: BlockPos,
+    state: u16,
+) -> Option<BlockEntityData> {
+    plank_world::expected_block_entity(state)?;
+    let entity = chunk
+        .block_entities()
+        .get(LocalPos::from_block(pos.x, pos.y, pos.z))?;
+    if !sends_update_packet(entity.kind) {
+        return None;
+    }
+    let tag = update_tag(entity.kind, state, &entity.nbt).unwrap_or_default();
+    Some(BlockEntityData {
+        pos,
+        kind: to_var(entity.kind),
+        data: Nbt(Some(Tag::Compound(tag))),
+    })
+}
+
+/// D7 step 6a: block updates for every chunk with changes (see the module documentation).
+pub(crate) fn broadcast_block_changes(
+    changes: &mut BlockChanges,
+    chunks: &ChunkManager,
+    players: &mut FxHashMap<ConnectionId, Player>,
+) {
+    if changes.changed.is_empty() {
+        return;
+    }
+    let mut connections: Vec<ConnectionId> = players.keys().copied().collect();
+    connections.sort_unstable();
+    for (chunk_pos, mut changed) in changes.changed.drain(..) {
+        let sections = changed.take();
+        // A chunk unloaded since its change has no viewers left.
+        let Some(chunk) = chunks.get(chunk_pos) else {
+            continue;
+        };
+        let viewers: Vec<ConnectionId> = connections
+            .iter()
+            .copied()
+            .filter(|id| players.get(id).is_some_and(|p| p.is_chunk_sent(chunk_pos)))
+            .collect();
+        if viewers.is_empty() {
+            continue;
+        }
+        let mut packets: Vec<Bytes> = Vec::new();
+        for (section_y, positions) in sections {
+            let section = SectionPos::new(chunk_pos.x, section_y, chunk_pos.z);
+            let blocks: Vec<(BlockPos, u16)> = positions
+                .iter()
+                .map(|&packed| {
+                    let pos = relative_to_block(section, packed);
+                    let state = chunk.block(local(pos.x), pos.y, local(pos.z));
+                    (pos, state)
+                })
+                .collect();
+            if let [(pos, state)] = blocks.as_slice() {
+                packets.extend(encode(&BlockUpdate {
+                    pos: *pos,
+                    state: to_var(*state),
+                }));
+            } else {
+                let packed = blocks
+                    .iter()
+                    .map(|(pos, state)| SectionBlockChange {
+                        x: local_u8(pos.x),
+                        y: local_u8(pos.y),
+                        z: local_u8(pos.z),
+                        state: i32::from(*state),
+                    })
+                    .collect();
+                packets.extend(encode(&SectionBlocksUpdate {
+                    section,
+                    changes: packed,
+                }));
+            }
+            for (pos, state) in &blocks {
+                if let Some(packet) = block_entity_packet(chunk, *pos, *state) {
+                    packets.extend(encode(&packet));
+                }
+            }
+        }
+        for id in viewers {
+            if let Some(player) = players.get_mut(&id) {
+                for packet in &packets {
+                    player.send_bytes(packet);
+                }
+            }
+        }
+    }
+}
+
+fn local(coord: i32) -> usize {
+    // `& 15` keeps 0..=15.
+    #[allow(clippy::cast_sign_loss)]
+    let local = (coord & 15) as usize;
+    local
+}
+
+fn local_u8(coord: i32) -> u8 {
+    // `& 15` keeps 0..=15.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let local = (coord & 15) as u8;
+    local
+}
+
+/// D7 step 9a: each player's `block_changed_ack`, right before the flush.
+pub(crate) fn send_acks(changes: &mut BlockChanges, players: &mut FxHashMap<ConnectionId, Player>) {
+    for (id, sequence) in changes.take_acks() {
+        if let Some(player) = players.get_mut(&id) {
+            player.send(&BlockChangedAck {
+                sequence: VarInt(sequence),
+            });
+        }
+    }
+}
+
+fn distance_squared(a: Vec3, b: [f64; 3]) -> f64 {
+    let (dx, dy, dz) = (a.x - b[0], a.y - b[1], a.z - b[2]);
+    dx * dx + dy * dy + dz * dz
+}
+
+fn corner(pos: BlockPos) -> [f64; 3] {
+    [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)]
+}
+
+/// `PlayerList.broadcast(except, x, y, z, range, ...)`: every player but `except` (an entity
+/// id) strictly within `range` of `at`, in connection order.
+fn broadcast_near(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    except: Option<i32>,
+    at: [f64; 3],
+    range: f64,
+    packet: &Bytes,
+) {
+    let mut ids: Vec<ConnectionId> = players
+        .iter()
+        .filter(|(_, p)| Some(p.entity_id()) != except)
+        .filter(|(_, p)| distance_squared(p.pos(), at) < range * range)
+        .map(|(id, _)| *id)
+        .collect();
+    ids.sort_unstable();
+    for id in ids {
+        if let Some(player) = players.get_mut(&id) {
+            player.send_bytes(packet);
+        }
+    }
+}
+
+/// Sends the outbox's packet side effects, in push order (see the module documentation).
+pub(crate) fn dispatch_events(
+    changes: &mut BlockChanges,
+    players: &mut FxHashMap<ConnectionId, Player>,
+) {
+    let events: Vec<WorldEvent> = changes.context.events.drain().collect();
+    for event in events {
+        match event {
+            WorldEvent::LevelEvent {
+                event,
+                pos,
+                data,
+                global,
+                except,
+            } => {
+                let Some(packet) = encode(&LevelEvent {
+                    event,
+                    pos,
+                    data,
+                    global,
+                }) else {
+                    continue;
+                };
+                let range = if global {
+                    f64::INFINITY
+                } else {
+                    LEVEL_EVENT_RANGE
+                };
+                broadcast_near(players, except, corner(pos), range, &packet);
+            }
+            WorldEvent::Sound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except,
+            } => {
+                let seed = changes.next_seed();
+                let Some(packet) = encode(&Sound {
+                    sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+                    source: VarInt(source as i32),
+                    x: sound_coord(pos[0]),
+                    y: sound_coord(pos[1]),
+                    z: sound_coord(pos[2]),
+                    volume,
+                    pitch,
+                    seed,
+                }) else {
+                    continue;
+                };
+                // `SoundEvent.getRange`: 16 blocks, more for louder sounds.
+                let range = 16.0 * f64::from(volume.max(1.0));
+                broadcast_near(players, except, pos, range, &packet);
+            }
+            WorldEvent::BlockEvent { pos, block, b0, b1 } => {
+                if let Some(packet) = encode(&BlockEvent {
+                    pos,
+                    b0,
+                    b1,
+                    block: to_var(block),
+                }) {
+                    broadcast_near(players, None, corner(pos), LEVEL_EVENT_RANGE, &packet);
+                }
+            }
+            WorldEvent::BlockDestruction {
+                breaker,
+                pos,
+                progress,
+            } => {
+                // Stages outside 0..=9 remove the overlay; vanilla writes −1 as 255.
+                let progress = u8::try_from(progress).unwrap_or(u8::MAX);
+                if let Some(packet) = encode(&BlockDestruction {
+                    entity_id: VarInt(breaker),
+                    pos,
+                    progress,
+                }) {
+                    // `destroyBlockProgress` measures from the player to the block corner.
+                    broadcast_near(
+                        players,
+                        Some(breaker),
+                        corner(pos),
+                        DESTRUCTION_RANGE,
+                        &packet,
+                    );
+                }
+            }
+            WorldEvent::ChainedUpdatesCapped { pos } => {
+                error!(
+                    "Too many chained neighbor updates. Skipping the rest. First skipped position: {pos}"
+                );
+            }
+            WorldEvent::MismatchedBlockEntity { pos, kind, state } => {
+                warn!("Found mismatched block entity @ {pos}: type = {kind}, state = {state}");
+            }
+            WorldEvent::DropResources { pos, .. } => {
+                debug!("drops at {pos} discarded: item entities are not wired yet");
+            }
+            WorldEvent::SpawnItem { pos, .. } => {
+                debug!("item spawn at {pos:?} discarded: item entities are not wired yet");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

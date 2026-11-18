@@ -1,0 +1,213 @@
+//! Chunk broadcast, outbox dispatch and acknowledgements through the game loop.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use plank_data::blocks::default_state;
+use plank_game::world::BlockWorld;
+use plank_game::world::events::{ShortSet, WorldEvent, section_relative};
+use plank_game::world::flags::UpdateFlags;
+use plank_ports::testing::MemoryStorage;
+use plank_ports::{JoinRequest, Outbound, SpawnPoint, WorldInfo};
+use plank_protocol::Decode;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::{
+    BlockChangedAck, BlockEntityData, BlockUpdate, LevelEvent, SectionBlocksUpdate,
+};
+use plank_protocol::types::VarInt;
+use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile};
+
+use super::super::tests::{Channel, Recorder, pump, state_with};
+use super::super::{Inbound, ServerState};
+
+fn info() -> WorldInfo {
+    WorldInfo::transient(
+        "world",
+        5,
+        SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        Difficulty::Easy,
+        false,
+    )
+}
+
+/// A server with one player (connection 1) who received the chunks around spawn.
+fn ready() -> (ServerState, Arc<MemoryStorage>, Channel, Recorder) {
+    let (mut state, storage, channel) = state_with(2, |_| {}, info());
+    let recorder = Recorder::default();
+    state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 1,
+            profile: GameProfile::offline("Alex"),
+            client_info: None,
+            address: None,
+            sink: Box::new(recorder.clone()),
+        }),
+        Instant::now(),
+    );
+    pump(&mut state, &storage, &channel);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    state.tick(Instant::now());
+    assert!(state.players[&1].is_chunk_sent(ChunkPos::new(0, 0)));
+    recorder.0.lock().unwrap().clear();
+    (state, storage, channel, recorder)
+}
+
+/// Packets sent since the last clear, as (id, body).
+fn packets(recorder: &Recorder) -> Vec<(i32, Vec<u8>)> {
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::Packet(bytes) => {
+                let mut body: &[u8] = bytes;
+                let id = VarInt::decode(&mut body).ok()?.0;
+                Some((id, body.to_vec()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn decode<P: Decode>(body: &[u8]) -> P {
+    let mut input = body;
+    P::decode(&mut input).unwrap()
+}
+
+fn only(packets: &[(i32, Vec<u8>)], ids: &[i32]) -> Vec<(i32, Vec<u8>)> {
+    packets
+        .iter()
+        .filter(|(id, _)| ids.contains(id))
+        .cloned()
+        .collect()
+}
+
+fn ids(packets: &[(i32, Vec<u8>)]) -> Vec<i32> {
+    packets.iter().map(|(id, _)| *id).collect()
+}
+
+const BLOCK_IDS: [i32; 4] = [
+    cb::BLOCK_UPDATE,
+    cb::SECTION_BLOCKS_UPDATE,
+    cb::BLOCK_ENTITY_DATA,
+    cb::BLOCK_CHANGED_ACK,
+];
+
+#[test]
+fn one_change_sends_block_update_before_the_ack() {
+    let (mut state, _storage, _channel, recorder) = ready();
+    let stone = default_state("minecraft:stone").unwrap();
+    let pos = BlockPos::new(3, -60, 4);
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(pos, stone, UpdateFlags::ALL)
+    );
+    assert!(state.block_changes.ack(1, 7));
+    assert!(state.block_changes.ack(1, 6));
+    // Nothing is sent before the tick.
+    assert!(only(&packets(&recorder), &BLOCK_IDS).is_empty());
+    state.tick(Instant::now());
+    let sent = only(&packets(&recorder), &BLOCK_IDS);
+    assert_eq!(ids(&sent), [cb::BLOCK_UPDATE, cb::BLOCK_CHANGED_ACK]);
+    let update: BlockUpdate = decode(&sent[0].1);
+    assert_eq!((update.pos, update.state.0), (pos, i32::from(stone)));
+    let ack: BlockChangedAck = decode(&sent[1].1);
+    assert_eq!(ack.sequence.0, 7);
+    // The next tick sends nothing new.
+    recorder.0.lock().unwrap().clear();
+    state.tick(Instant::now());
+    assert!(only(&packets(&recorder), &BLOCK_IDS).is_empty());
+}
+
+#[test]
+fn several_changes_in_a_section_send_one_section_update_in_set_order() {
+    let (mut state, _storage, _channel, recorder) = ready();
+    let stone = default_state("minecraft:stone").unwrap();
+    let dirt = default_state("minecraft:dirt").unwrap();
+    let low = [
+        BlockPos::new(1, -60, 1),
+        BlockPos::new(2, -60, 1),
+        BlockPos::new(1, -59, 5),
+    ];
+    let high = BlockPos::new(1, 20, 1);
+    {
+        let mut world = state.level_blocks();
+        // The higher section changes first; sections still go out bottom first.
+        world.set_block_default(high, dirt, UpdateFlags::ALL);
+        for pos in low {
+            world.set_block_default(pos, stone, UpdateFlags::ALL);
+        }
+    }
+    state.tick(Instant::now());
+    let sent = only(&packets(&recorder), &BLOCK_IDS);
+    assert_eq!(ids(&sent), [cb::SECTION_BLOCKS_UPDATE, cb::BLOCK_UPDATE]);
+    let section: SectionBlocksUpdate = decode(&sent[0].1);
+    assert_eq!(section.section, low[0].section());
+    let mut set = ShortSet::new();
+    for pos in low {
+        set.insert(section_relative(pos));
+    }
+    let order: Vec<i16> = section
+        .changes
+        .iter()
+        .map(|c| (i16::from(c.x) << 8) | (i16::from(c.z) << 4) | i16::from(c.y))
+        .collect();
+    assert_eq!(order, set.iter().collect::<Vec<_>>());
+    assert!(section.changes.iter().all(|c| c.state == i32::from(stone)));
+    let update: BlockUpdate = decode(&sent[1].1);
+    assert_eq!(update.pos, high);
+}
+
+#[test]
+fn block_entities_with_update_packets_follow_their_block_update() {
+    let (mut state, _storage, _channel, recorder) = ready();
+    let sign = default_state("minecraft:oak_sign").unwrap();
+    let chest = default_state("minecraft:chest").unwrap();
+    let sign_pos = BlockPos::new(5, -60, 5);
+    {
+        let mut world = state.level_blocks();
+        world.set_block_default(sign_pos, sign, UpdateFlags::ALL);
+        // A chest in another section: no block entity data (containers have no update packet).
+        world.set_block_default(BlockPos::new(5, 0, 5), chest, UpdateFlags::ALL);
+    }
+    state.tick(Instant::now());
+    let sent = only(&packets(&recorder), &BLOCK_IDS);
+    assert_eq!(
+        ids(&sent),
+        [cb::BLOCK_UPDATE, cb::BLOCK_ENTITY_DATA, cb::BLOCK_UPDATE]
+    );
+    let data: BlockEntityData = decode(&sent[1].1);
+    assert_eq!(data.pos, sign_pos);
+    assert!(data.data.0.is_some());
+}
+
+#[test]
+fn level_events_reach_players_in_range_except_the_source() {
+    let (mut state, _storage, _channel, recorder) = ready();
+    let near = BlockPos::new(0, -60, 10);
+    let far = BlockPos::new(0, -60, 100);
+    let me = state.players[&1].entity_id();
+    let events = &mut state.block_changes.context.events;
+    for (pos, except) in [(near, None), (far, None), (near, Some(me))] {
+        events.push(WorldEvent::LevelEvent {
+            event: 2001,
+            pos,
+            data: 1,
+            global: false,
+            except,
+        });
+    }
+    state.tick(Instant::now());
+    let sent = only(&packets(&recorder), &[cb::LEVEL_EVENT]);
+    assert_eq!(sent.len(), 1);
+    let event: LevelEvent = decode(&sent[0].1);
+    assert_eq!(event.pos, near);
+    assert!(state.block_changes.context.events.events().is_empty());
+}

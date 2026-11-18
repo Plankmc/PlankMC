@@ -25,7 +25,7 @@ use tracing::{debug, trace, warn};
 use uuid::Uuid;
 
 use super::chat::{ChatState, ChatVisibility};
-use super::chunk_packet::encode_chunk;
+use super::chunk_packet::{encode_chunk, excess_block_entities};
 use super::chunk_view::{ChunkTracker, ViewArea};
 use super::chunks::ChunkManager;
 use super::player_data::{PlayerPersistence, PlayerSpawn, abilities_flags};
@@ -751,7 +751,13 @@ impl Player {
                 continue;
             };
             match encode_chunk(chunk) {
-                Ok(packet) => self.send(&packet),
+                Ok(packet) => {
+                    self.send(&packet);
+                    // Paper's extra packets of a chunk with more than 750 block entities.
+                    for extra in excess_block_entities(chunk) {
+                        self.send(&extra);
+                    }
+                }
                 Err(e) => warn!("failed to encode chunk {pos}: {e}"),
             }
         }

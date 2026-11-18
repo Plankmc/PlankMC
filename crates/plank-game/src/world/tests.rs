@@ -1,0 +1,335 @@
+//! `set_block` semantics over [`MemoryWorld`].
+
+use std::sync::Mutex;
+
+use plank_data::blocks::{block, default_state};
+use plank_types::BlockPos;
+use plank_world::BlockEntity;
+
+use super::events::{LightWork, WorldEvent};
+use super::flags::{UPDATE_LIMIT, UpdateFlags};
+use super::memory::MemoryWorld;
+use super::*;
+use crate::blocks::{BlockBehaviour, ShapeUpdate};
+
+fn state(name: &str) -> u16 {
+    default_state(name).unwrap()
+}
+
+fn state_with(name: &str, properties: &[(&str, &str)]) -> u16 {
+    block(name).unwrap().state_with(properties).unwrap()
+}
+
+fn kind(name: &str) -> u32 {
+    plank_data::registry::static_registry("minecraft:block_entity_type")
+        .unwrap()
+        .id_of(name)
+        .unwrap()
+}
+
+/// Records every hook call; optionally turns the block at `remove_at` into air on its shape
+/// updates.
+#[derive(Debug, Default)]
+struct Recorder {
+    trace: Mutex<Vec<String>>,
+    remove_at: Option<BlockPos>,
+}
+
+impl Recorder {
+    fn leak(remove_at: Option<BlockPos>) -> &'static Recorder {
+        Box::leak(Box::new(Recorder {
+            trace: Mutex::new(Vec::new()),
+            remove_at,
+        }))
+    }
+
+    fn log(&self, line: String) {
+        self.trace.lock().unwrap().push(line);
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.trace.lock().unwrap())
+    }
+}
+
+impl BlockBehaviour for Recorder {
+    fn update_shape(&self, _world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
+        self.log(format!("shape {}", update.pos));
+        if Some(update.pos) == self.remove_at {
+            0
+        } else {
+            update.state
+        }
+    }
+
+    fn on_place(&self, _: &mut dyn BlockWorld, state: u16, pos: BlockPos, old: u16, _: bool) {
+        self.log(format!("place {pos} {state} over {old}"));
+    }
+
+    fn affect_neighbors_after_removal(
+        &self,
+        _: &mut dyn BlockWorld,
+        old: u16,
+        pos: BlockPos,
+        _: bool,
+    ) {
+        self.log(format!("removed {pos} {old}"));
+    }
+
+    fn pre_remove_side_effects(
+        &self,
+        _: &mut dyn BlockWorld,
+        pos: BlockPos,
+        _: u16,
+        entity: &BlockEntity,
+    ) {
+        self.log(format!("pre-remove {pos} {}", entity.kind));
+    }
+}
+
+const P: BlockPos = BlockPos::new(5, 70, -3);
+
+#[test]
+fn set_block_writes_and_queues_client_update_light_and_poi() {
+    let mut world = MemoryWorld::new();
+    let stone = state("minecraft:stone");
+    assert!(world.set_block_default(P, stone, UpdateFlags::ALL));
+    assert_eq!(world.state(P), stone);
+    assert_eq!(world.changed(), [P]);
+    assert_eq!(
+        world.context().events.light_work(),
+        [
+            LightWork::SectionEmptiness {
+                section: P.section(),
+                empty: false
+            },
+            LightWork::CheckBlock(P)
+        ]
+    );
+    assert_eq!(world.context().events.poi_sections(), [P.section()]);
+    // The same state again writes nothing.
+    assert!(!world.set_block_default(P, stone, UpdateFlags::ALL));
+    assert_eq!(world.changed().len(), 1);
+}
+
+#[test]
+fn flags_select_side_effects() {
+    let recorder = Recorder::leak(None);
+    let mut world = MemoryWorld::with_behaviour(recorder);
+    let stone = state("minecraft:stone");
+    // No CLIENTS: no client update. KNOWN_SHAPE: no shape updates. SKIP_POI: no POI record.
+    let flags = UpdateFlags::KNOWN_SHAPE | UpdateFlags::SKIP_POI;
+    assert!(world.set_block_default(P, stone, flags));
+    assert!(world.changed().is_empty());
+    assert!(world.context().events.poi_sections().is_empty());
+    assert_eq!(recorder.take(), [format!("place {P} {stone} over 0")]);
+    // SKIP_ON_PLACE: no onPlace; without KNOWN_SHAPE the six neighbours get shape updates.
+    let granite = state("minecraft:granite");
+    assert!(world.set_block_default(P, granite, UpdateFlags::SKIP_ON_PLACE));
+    let trace = recorder.take();
+    assert_eq!(trace.len(), 6, "{trace:?}");
+    assert_eq!(trace[0], format!("shape {}", relative(P, Direction::West)));
+    assert_eq!(trace[5], format!("shape {}", relative(P, Direction::Up)));
+    // Limit 0: the block is written but no neighbour shape is updated.
+    assert!(world.set_block(P, stone, UpdateFlags::ALL, 0));
+    assert!(
+        recorder
+            .take()
+            .iter()
+            .all(|line| !line.starts_with("shape"))
+    );
+}
+
+#[test]
+fn neighbour_removal_runs_only_with_neighbors_flag_or_piston() {
+    let recorder = Recorder::leak(None);
+    let mut world = MemoryWorld::with_behaviour(recorder);
+    let stone = state("minecraft:stone");
+    let dirt = state("minecraft:dirt");
+    world.set_block_default(P, stone, UpdateFlags::KNOWN_SHAPE);
+    recorder.take();
+    world.set_block_default(P, dirt, UpdateFlags::CLIENTS | UpdateFlags::KNOWN_SHAPE);
+    assert!(recorder.take().iter().all(|l| !l.starts_with("removed")));
+    world.set_block_default(P, stone, UpdateFlags::ALL | UpdateFlags::KNOWN_SHAPE);
+    assert!(recorder.take().contains(&format!("removed {P} {dirt}")));
+    world.set_block_default(
+        P,
+        dirt,
+        UpdateFlags::MOVE_BY_PISTON | UpdateFlags::KNOWN_SHAPE,
+    );
+    assert!(recorder.take().contains(&format!("removed {P} {stone}")));
+    // A state change of the same block is not a removal.
+    let slab = state_with("minecraft:stone_slab", &[("type", "bottom")]);
+    let top = state_with("minecraft:stone_slab", &[("type", "top")]);
+    world.set_block_default(P, slab, UpdateFlags::KNOWN_SHAPE);
+    recorder.take();
+    world.set_block_default(P, top, UpdateFlags::ALL | UpdateFlags::KNOWN_SHAPE);
+    assert!(recorder.take().iter().all(|l| !l.starts_with("removed")));
+}
+
+#[test]
+fn bounds_and_unloaded_chunks_refuse_writes() {
+    let mut world = MemoryWorld::new();
+    let stone = state("minecraft:stone");
+    assert!(!world.set_block_default(BlockPos::new(0, 320, 0), stone, UpdateFlags::ALL));
+    assert!(!world.set_block_default(BlockPos::new(0, -65, 0), stone, UpdateFlags::ALL));
+    assert!(!world.set_block_default(BlockPos::new(30_000_000, 0, 0), stone, UpdateFlags::ALL));
+    assert!(world.set_block_default(BlockPos::new(29_999_999, 0, 0), stone, UpdateFlags::ALL));
+    world.unload(P.chunk());
+    assert!(!world.set_block_default(P, stone, UpdateFlags::ALL));
+    assert_eq!(world.state(P), 0);
+}
+
+#[test]
+fn block_entities_are_created_kept_and_removed() {
+    let recorder = Recorder::leak(None);
+    let mut world = MemoryWorld::with_behaviour(recorder);
+    let chest = state("minecraft:chest");
+    world.set_block_default(P, chest, UpdateFlags::ALL);
+    let entity = world.block_entity(P).unwrap();
+    assert_eq!(entity.kind, kind("minecraft:chest"));
+    assert_eq!(entity.nbt.int("y"), Some(70));
+    // A state change of the same block keeps the block entity (and its data).
+    world
+        .block_entity_mut(P)
+        .unwrap()
+        .nbt
+        .insert("CustomName", "kept");
+    let facing = state_with("minecraft:chest", &[("facing", "east")]);
+    world.set_block_default(P, facing, UpdateFlags::ALL);
+    assert!(
+        world
+            .block_entity(P)
+            .unwrap()
+            .nbt
+            .get("CustomName")
+            .is_some()
+    );
+    recorder.take();
+    // Another block removes it, after its side effects.
+    world.set_block_default(P, state("minecraft:stone"), UpdateFlags::ALL);
+    assert!(world.block_entity(P).is_none());
+    assert_eq!(
+        recorder.take()[0],
+        format!("pre-remove {P} {}", kind("minecraft:chest"))
+    );
+    // Flag 256 skips the side effects but still removes the block entity.
+    world.set_block_default(P, chest, UpdateFlags::ALL);
+    recorder.take();
+    world.set_block_default(P, 0, UpdateFlags::NONE);
+    assert!(world.block_entity(P).is_none());
+    assert!(recorder.take().iter().all(|l| !l.starts_with("pre-remove")));
+}
+
+#[test]
+fn mismatched_block_entities_are_replaced() {
+    let mut world = MemoryWorld::new();
+    let sign = BlockEntity::new_at(kind("minecraft:sign"), P.x, P.y, P.z).unwrap();
+    world.put_block_entity(P, sign);
+    world.set_block_default(P, state("minecraft:chest"), UpdateFlags::ALL);
+    assert_eq!(world.block_entity(P).unwrap().kind, kind("minecraft:chest"));
+    assert_eq!(
+        world.context().events.events(),
+        [WorldEvent::MismatchedBlockEntity {
+            pos: P,
+            kind: kind("minecraft:sign"),
+            state: state("minecraft:chest"),
+        }]
+    );
+}
+
+#[test]
+fn copper_chests_keep_their_block_entity_when_oxidising() {
+    let mut world = MemoryWorld::new();
+    world.set_block_default(P, state("minecraft:copper_chest"), UpdateFlags::ALL);
+    world
+        .block_entity_mut(P)
+        .unwrap()
+        .nbt
+        .insert("CustomName", "box");
+    world.set_block_default(P, state("minecraft:exposed_copper_chest"), UpdateFlags::ALL);
+    assert!(
+        world
+            .block_entity(P)
+            .unwrap()
+            .nbt
+            .get("CustomName")
+            .is_some()
+    );
+}
+
+#[test]
+fn shape_update_to_air_destroys_with_particles_and_drops() {
+    let above = relative(P, Direction::Up);
+    let recorder = Recorder::leak(Some(above));
+    let mut world = MemoryWorld::with_behaviour(recorder);
+    let torch = state("minecraft:torch");
+    world.put(above, torch);
+    world.set_block_default(P, state("minecraft:stone"), UpdateFlags::ALL);
+    assert_eq!(world.state(above), 0);
+    let events = world.context().events.events().to_vec();
+    assert_eq!(
+        events,
+        [
+            WorldEvent::LevelEvent {
+                event: 2001,
+                pos: above,
+                data: i32::from(torch),
+                global: false,
+                except: None,
+            },
+            WorldEvent::DropResources {
+                pos: above,
+                state: torch,
+                block_entity: None,
+                breaker: None,
+            },
+        ]
+    );
+    // A shape update carrying SUPPRESS_DROPS removes without drops. (`set_block` strips the
+    // flag from the shape updates it starts, like vanilla.)
+    world.context().events.drain();
+    world.put(above, torch);
+    update_or_destroy(
+        &mut world,
+        torch,
+        0,
+        above,
+        UpdateFlags::CLIENTS | UpdateFlags::SUPPRESS_DROPS,
+        UPDATE_LIMIT,
+    );
+    assert_eq!(world.state(above), 0);
+    assert_eq!(world.context().events.events().len(), 1);
+}
+
+#[test]
+fn removed_blocks_leave_their_fluid() {
+    let mut world = MemoryWorld::new();
+    let water = state("minecraft:water");
+    let waterlogged = state_with("minecraft:oak_slab", &[("waterlogged", "true")]);
+    world.set_block_default(P, waterlogged, UpdateFlags::ALL);
+    assert!(remove_block(&mut world, P, false));
+    assert_eq!(world.state(P), water);
+    assert!(!destroy_block(
+        &mut world,
+        BlockPos::new(0, 100, 0),
+        true,
+        None,
+        UPDATE_LIMIT
+    ));
+    world.set_block_default(P, state("minecraft:stone"), UpdateFlags::ALL);
+    assert!(destroy_block(&mut world, P, false, Some(7), UPDATE_LIMIT));
+    assert_eq!(world.state(P), 0);
+    assert_eq!(fluid_block(state("minecraft:kelp")), water);
+    let flowing = state_with("minecraft:lava", &[("level", "3")]);
+    assert_eq!(fluid_block(flowing), flowing);
+    assert_eq!(fluid_block(state("minecraft:stone")), 0);
+}
+
+#[test]
+fn obstruction_uses_the_given_boxes() {
+    let mut world = MemoryWorld::new();
+    world.add_obstacle([0.2, 64.0, 0.2, 0.8, 65.8, 0.8]);
+    assert!(world.obstructing(&[0.0, 64.0, 0.0, 1.0, 65.0, 1.0]));
+    assert!(!world.obstructing(&[1.0, 64.0, 0.0, 2.0, 65.0, 1.0]));
+}

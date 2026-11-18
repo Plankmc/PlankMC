@@ -373,6 +373,27 @@ impl ChunkManager {
         self.holders.get(&pos).and_then(ChunkHolder::chunk)
     }
 
+    /// The chunk at `pos`, mutable, when it is `Ready` (block edits through `BlockWorld`).
+    #[allow(
+        dead_code,
+        reason = "used by the block-editing handlers of M7 W3 and W4"
+    )]
+    pub fn get_mut(&mut self, pos: ChunkPos) -> Option<&mut Chunk> {
+        match &mut self.holders.get_mut(&pos)?.state {
+            HolderState::Ready { chunk, .. } => Some(chunk),
+            _ => None,
+        }
+    }
+
+    /// The level's dimension type.
+    #[allow(
+        dead_code,
+        reason = "used by the block-editing handlers of M7 W3 and W4"
+    )]
+    pub fn dimension(&self) -> &'static DimensionType {
+        self.dimension
+    }
+
     /// Whether the chunk at `pos` may be sent: it and its 8 neighbours are `Ready` (R72).
     pub fn is_sendable(&self, pos: ChunkPos) -> bool {
         (-1..=1).all(|dx| {

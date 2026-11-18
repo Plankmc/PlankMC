@@ -3,9 +3,16 @@
 //! Plank simulates no block entity yet. It only needs to send them (the app derives each
 //! update tag from the saved compound, R43) and to write them back unchanged (D5), so a block
 //! entity is its type id plus the full compound as loaded.
+//!
+//! The helpers at the end answer which block entity type a block state needs
+//! ([`expected_block_entity`]), whether a block entity fits its block ([`is_valid_for`]),
+//! whether its type has an update packet ([`sends_update_packet`]) and build a new one
+//! ([`BlockEntity::new_at`]); placement, breaking and the codec's validation (design D15) use
+//! them.
 
 use std::collections::BTreeMap;
 
+use plank_data::registry::static_registry;
 use plank_nbt::Compound;
 
 /// A position inside a chunk: absolute `y`, local `x` and `z` (0–15).
@@ -50,6 +57,71 @@ pub struct BlockEntity {
     pub nbt: Compound,
 }
 
+impl BlockEntity {
+    /// A new block entity of type `kind` at absolute block coordinates `(x, y, z)`: the
+    /// metadata keys vanilla writes after the custom fields (`id`, `x`, `y`, `z`), nothing
+    /// else. Types whose saved form always carries fields (signs, ...) get them from their
+    /// placement code. `None` when `kind` is not a block entity type.
+    pub fn new_at(kind: u32, x: i32, y: i32, z: i32) -> Option<Self> {
+        let id = static_registry("minecraft:block_entity_type")?.entry(kind)?;
+        let nbt = Compound::new()
+            .with("id", id)
+            .with("x", x)
+            .with("y", y)
+            .with("z", z);
+        Some(Self { kind, nbt })
+    }
+}
+
+/// The `minecraft:block_entity_type` id a block state needs (`EntityBlock.newBlockEntity`),
+/// from the data probe; `None` for blocks without a block entity.
+pub fn expected_block_entity(state: u16) -> Option<u32> {
+    plank_data::physics::block_of_state(state)?
+        .block_entity
+        .map(u32::from)
+}
+
+/// Whether a block entity of type `kind` is valid for `state` (`BlockEntityType.isValid`):
+/// the state's block has a block entity of exactly that type.
+pub fn is_valid_for(kind: u32, state: u16) -> bool {
+    expected_block_entity(state) == Some(kind)
+}
+
+/// Block entity types whose class overrides `getUpdatePacket`: only these send a
+/// `block_entity_data` packet when their block changes (chunk broadcast) or past the 750th
+/// block entity of a chunk packet. Containers and the rest are created by the client from the
+/// block state alone.
+const UPDATE_PACKET_TYPES: [&str; 20] = [
+    "minecraft:banner",
+    "minecraft:beacon",
+    "minecraft:brushable_block",
+    "minecraft:campfire",
+    "minecraft:conduit",
+    "minecraft:copper_golem_statue",
+    "minecraft:creaking_heart",
+    "minecraft:decorated_pot",
+    "minecraft:end_gateway",
+    "minecraft:hanging_sign",
+    "minecraft:jigsaw",
+    "minecraft:mob_spawner",
+    "minecraft:shelf",
+    "minecraft:sign",
+    "minecraft:skull",
+    "minecraft:structure_block",
+    "minecraft:test_block",
+    "minecraft:test_instance_block",
+    "minecraft:trial_spawner",
+    "minecraft:vault",
+];
+
+/// Whether block entities of type `kind` have an update packet (`getUpdatePacket` is not
+/// null); unknown ids have none.
+pub fn sends_update_packet(kind: u32) -> bool {
+    static_registry("minecraft:block_entity_type")
+        .and_then(|registry| registry.entry(kind))
+        .is_some_and(|name| UPDATE_PACKET_TYPES.contains(&name))
+}
+
 /// The block entities of a chunk.
 ///
 /// *Live* entities have a known type and are sent to clients; *pending* ones are compounds
@@ -77,6 +149,11 @@ impl BlockEntities {
     /// The live block entity at `pos`.
     pub fn get(&self, pos: LocalPos) -> Option<&BlockEntity> {
         self.live.get(&pos)
+    }
+
+    /// The live block entity at `pos`, mutable.
+    pub fn get_mut(&mut self, pos: LocalPos) -> Option<&mut BlockEntity> {
+        self.live.get_mut(&pos)
     }
 
     /// Removes and returns the live block entity at `pos`.
@@ -108,6 +185,61 @@ impl BlockEntities {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plank_data::blocks::default_state;
+
+    fn type_id(name: &str) -> u32 {
+        static_registry("minecraft:block_entity_type")
+            .unwrap()
+            .id_of(name)
+            .unwrap()
+    }
+
+    #[test]
+    fn expected_types_and_validity() {
+        let chest = default_state("minecraft:chest").unwrap();
+        let sign = default_state("minecraft:oak_sign").unwrap();
+        let wall_sign = default_state("minecraft:oak_wall_sign").unwrap();
+        let stone = default_state("minecraft:stone").unwrap();
+        assert_eq!(
+            expected_block_entity(chest),
+            Some(type_id("minecraft:chest"))
+        );
+        assert_eq!(expected_block_entity(sign), Some(type_id("minecraft:sign")));
+        assert_eq!(
+            expected_block_entity(wall_sign),
+            Some(type_id("minecraft:sign"))
+        );
+        assert_eq!(expected_block_entity(stone), None);
+        assert!(is_valid_for(type_id("minecraft:sign"), wall_sign));
+        assert!(!is_valid_for(type_id("minecraft:chest"), wall_sign));
+        assert!(!is_valid_for(type_id("minecraft:chest"), stone));
+    }
+
+    #[test]
+    fn update_packet_types() {
+        assert!(sends_update_packet(type_id("minecraft:sign")));
+        assert!(sends_update_packet(type_id("minecraft:skull")));
+        assert!(!sends_update_packet(type_id("minecraft:chest")));
+        assert!(!sends_update_packet(type_id("minecraft:furnace")));
+        assert!(!sends_update_packet(u32::MAX));
+        for name in UPDATE_PACKET_TYPES {
+            let _ = type_id(name); // every listed type exists
+        }
+    }
+
+    #[test]
+    fn new_block_entities_carry_metadata_only() {
+        let sign = BlockEntity::new_at(type_id("minecraft:sign"), -3, 70, 18).unwrap();
+        assert_eq!(sign.kind, type_id("minecraft:sign"));
+        let keys: Vec<&str> = sign.nbt.iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, ["id", "x", "y", "z"]);
+        assert_eq!(
+            sign.nbt.get("id").and_then(plank_nbt::Tag::as_str),
+            Some("minecraft:sign")
+        );
+        assert_eq!(sign.nbt.int("x"), Some(-3));
+        assert!(BlockEntity::new_at(u32::MAX, 0, 0, 0).is_none());
+    }
 
     #[test]
     fn local_positions_order_by_y_then_z_then_x() {

@@ -11,6 +11,12 @@
 //! autosave, the level autosave and the shutdown sequence hand their saves to storage, which
 //! keeps them in submission order per player (G2).
 
+#[allow(
+    dead_code,
+    reason = "the block-editing handlers arrive in M7 W3 (breaking, commands) and W4 (placement)"
+)]
+mod block_world;
+mod broadcast;
 mod chat;
 mod chunk_packet;
 mod chunk_view;
@@ -279,6 +285,8 @@ pub(crate) struct ServerState {
     tick_rate: TickRateManager,
     /// The last 100 tick durations for `/tick query`.
     tick_samples: TickSamples,
+    /// Block changes waiting for the broadcast, the rules' outbox and the acks (M7 D6, D7).
+    block_changes: block_world::BlockChanges,
 }
 
 impl ServerState {
@@ -337,6 +345,7 @@ impl ServerState {
             admin,
             tick_rate: TickRateManager::default(),
             tick_samples: TickSamples::default(),
+            block_changes: block_world::BlockChanges::default(),
         }
     }
 
@@ -731,6 +740,17 @@ impl ServerState {
         };
         self.world.chunks.tick(self.tick_count, &ctx);
 
+        // 6a. Chunk broadcast (M7 D7): the outbox's packet side effects, then each changed
+        // chunk's block updates and block entity data. Light work is W4-H's (step 6d); until
+        // then it is dropped here.
+        broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
+        broadcast::broadcast_block_changes(
+            &mut self.block_changes,
+            &self.world.chunks,
+            &mut self.players,
+        );
+        self.block_changes.context.events.take_light_work();
+
         // 6. Chunk batches.
         for player in self.players.values_mut() {
             player.send_chunks(&self.world.chunks);
@@ -758,6 +778,9 @@ impl ServerState {
         if period > 0 && self.tick_count.is_multiple_of(period) {
             self.save_level();
         }
+
+        // 9a. Block change acknowledgements (M7 D7), after everything else of the tick.
+        broadcast::send_acks(&mut self.block_changes, &mut self.players);
 
         // 9. Flush.
         for player in self.players.values_mut() {
