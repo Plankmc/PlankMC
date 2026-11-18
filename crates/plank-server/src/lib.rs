@@ -986,6 +986,7 @@ mod tests {
                 },
             },
             auth: plank_config::AuthConfig::default(),
+            light: plank_config::LightConfig::default(),
         }
     }
 

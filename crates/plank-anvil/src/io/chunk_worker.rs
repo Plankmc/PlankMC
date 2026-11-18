@@ -15,6 +15,18 @@
 //!   by a `ReplaceProto`, R25) and chunks a `ReplaceProto` was accepted for;
 //! * the open regions ([`RegionCache`]) and the flush barriers.
 //!
+//! The worker also owns the chunks' other two slots, in the `entities` and `poi` region
+//! folders of the same regions (ADR 0010):
+//!
+//! * a load reads the entity slot right after the terrain slot and delivers both in one
+//!   completion (D27), from a pending or failed entity save when there is one;
+//! * entity saves (`entity_writes`, `failed_entities`) coalesce like chunk saves and share the
+//!   write queue's order; an empty save clears the slot once and never creates a region file;
+//!   a slot that could not be read (`refused_entities`) is never written;
+//! * POI invalidations (`poi_writes`, D11) accumulate per chunk and rewrite the stored record
+//!   with the edited sections marked `Valid:0b`; a record that cannot be read is left alone.
+//!   A chunk written by a `ReplaceProto` save also loses its POI record (ADR 0010).
+//!
 //! The loop alternates reads and writes, at least one write per 8 reads (G9). Every job runs
 //! under `catch_unwind`, so a bug while handling one chunk costs that chunk, never the worker.
 
@@ -26,11 +38,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use plank_nbt::Compound;
 use plank_ports::{
-    ChunkKey, ChunkLoadResult, ChunkSave, IoCompletion, SaveIntent, StorageError, StorageErrorKind,
+    ChunkKey, ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, IoCompletion,
+    PoiInvalidation, SaveIntent, StorageError, StorageErrorKind,
 };
-use plank_types::ChunkPos;
-use tracing::{debug, error};
+use plank_types::{BlockPos, ChunkPos};
+use tracing::{debug, error, warn};
 
 use super::region_cache::RegionCache;
 use super::{
@@ -41,9 +55,10 @@ use crate::codec::{self, CodecContext};
 use crate::compression::RegionCompression;
 use crate::error::{EncodeError, RegionError};
 use crate::fault::{self, FaultPoint};
-use crate::gate::{DATA_VERSION, MIN_DATA_VERSION};
+use crate::gate::{self, DATA_VERSION, DataKind, Gate, MIN_DATA_VERSION};
 use crate::layout::WorldPaths;
 use crate::region::{MAX_DECOMPRESSED_BYTES, RawRecord, RegionFile, SlotState, region_file_name};
+use crate::{entities, poi};
 
 /// At most this many reads run in a row while writes are pending (G9).
 const READS_PER_WRITE: u32 = 8;
@@ -54,6 +69,43 @@ struct Pending {
     /// The sequence number the chunk got when it became pending; it orders the queue and
     /// decides which flush barriers it holds.
     first_seq: u64,
+}
+
+/// An entity save waiting to be written.
+struct PendingEntities {
+    save: EntitySave,
+    first_seq: u64,
+}
+
+/// Changed blocks waiting to invalidate a POI record.
+struct PendingPoi {
+    changed: Vec<BlockPos>,
+    first_seq: u64,
+}
+
+/// What a queued write is for: one of the three slots of a chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteSlot {
+    Terrain(ChunkKey),
+    Entities(ChunkKey),
+    Poi(ChunkKey),
+}
+
+/// What reading a record's NBT root from a region slot found.
+enum RootRead {
+    Missing,
+    Root {
+        root: Compound,
+        /// The slot is protected (overlapping): readable, never relocated.
+        protected: bool,
+    },
+    Unreadable {
+        reason: String,
+        /// The region itself found the record unreadable (the caller protects the slot).
+        region_found_it: bool,
+        /// An I/O error, not damage: the data may be fine once it clears.
+        io: bool,
+    },
 }
 
 /// What a write did when it did not fail.
@@ -72,8 +124,14 @@ pub(crate) struct ChunkWorker {
     cache: RegionCache,
     reads: VecDeque<ChunkKey>,
     writes: HashMap<ChunkKey, Pending>,
-    order: BTreeMap<u64, ChunkKey>,
+    entity_writes: HashMap<ChunkKey, PendingEntities>,
+    poi_writes: HashMap<ChunkKey, PendingPoi>,
+    order: BTreeMap<u64, WriteSlot>,
     failed: HashMap<ChunkKey, (u64, ChunkSave)>,
+    failed_entities: HashMap<ChunkKey, (u64, EntitySave)>,
+    failed_poi: HashMap<ChunkKey, (u64, Vec<BlockPos>)>,
+    /// Chunks whose entity slot could not be read or was refused: never written.
+    refused_entities: HashSet<ChunkKey>,
     refused: HashSet<ChunkKey>,
     not_full: HashSet<ChunkKey>,
     replace_granted: HashSet<ChunkKey>,
@@ -100,8 +158,13 @@ impl ChunkWorker {
             cache: RegionCache::new(region_cache),
             reads: VecDeque::new(),
             writes: HashMap::new(),
+            entity_writes: HashMap::new(),
+            poi_writes: HashMap::new(),
             order: BTreeMap::new(),
             failed: HashMap::new(),
+            failed_entities: HashMap::new(),
+            failed_poi: HashMap::new(),
+            refused_entities: HashSet::new(),
             refused: HashSet::new(),
             not_full: HashSet::new(),
             replace_granted: HashSet::new(),
@@ -144,21 +207,21 @@ impl ChunkWorker {
                     Err(TryRecvError::Disconnected) => return Exit::Died,
                 }
             }
-            if self.shutting_down && self.writes.is_empty() {
+            if self.shutting_down && self.order.is_empty() {
                 self.finish_shutdown();
                 return Exit::Shutdown;
             }
             if !self.reads.is_empty()
-                && (self.writes.is_empty() || self.reads_since_write < READS_PER_WRITE)
+                && (self.order.is_empty() || self.reads_since_write < READS_PER_WRITE)
             {
                 self.read_next();
                 self.reads_since_write += 1;
-            } else if !self.writes.is_empty() {
+            } else if !self.order.is_empty() {
                 self.write_next();
                 self.reads_since_write = 0;
             }
             self.complete_barriers();
-            if self.reads.is_empty() && self.writes.is_empty() && !self.shutting_down {
+            if self.reads.is_empty() && self.order.is_empty() && !self.shutting_down {
                 match rx.recv() {
                     Ok(job) => {
                         if let Some(exit) = self.absorb(job) {
@@ -182,6 +245,8 @@ impl ChunkWorker {
                 }
             }
             ChunkJob::Save(key, save) => self.absorb_save(key, save),
+            ChunkJob::SaveEntities(key, save) => self.absorb_entities(key, save),
+            ChunkJob::InvalidatePoi(key, changed) => self.absorb_poi(key, changed),
             ChunkJob::Flush(barrier) => self.barriers.push((self.seq, barrier)),
             ChunkJob::Shutdown => {
                 self.shutting_down = true;
@@ -225,7 +290,7 @@ impl ChunkWorker {
                 save.intent = save.intent.max(intent);
             }
             self.seq += 1;
-            self.order.insert(self.seq, key);
+            self.order.insert(self.seq, WriteSlot::Terrain(key));
             self.writes.insert(
                 key,
                 Pending {
@@ -235,6 +300,50 @@ impl ChunkWorker {
             );
         }
         self.failed.remove(&key);
+    }
+
+    /// Coalesces an entity save into the queue: the latest list wins, in the place the chunk's
+    /// entities first became pending.
+    fn absorb_entities(&mut self, key: ChunkKey, save: EntitySave) {
+        if let Some(pending) = self.entity_writes.get_mut(&key) {
+            pending.save = save;
+            saturating_dec(&self.env.me().writes);
+        } else {
+            self.seq += 1;
+            self.order.insert(self.seq, WriteSlot::Entities(key));
+            self.entity_writes.insert(
+                key,
+                PendingEntities {
+                    save,
+                    first_seq: self.seq,
+                },
+            );
+        }
+        self.failed_entities.remove(&key);
+    }
+
+    /// Accumulates the changed blocks of a chunk's POI record (with any failed invalidation
+    /// of the same chunk, which this write retries).
+    fn absorb_poi(&mut self, key: ChunkKey, invalidation: PoiInvalidation) {
+        if let Some(pending) = self.poi_writes.get_mut(&key) {
+            pending.changed.extend(invalidation.changed);
+            saturating_dec(&self.env.me().writes);
+            return;
+        }
+        let mut changed = self
+            .failed_poi
+            .remove(&key)
+            .map_or_else(Vec::new, |(_, changed)| changed);
+        changed.extend(invalidation.changed);
+        self.seq += 1;
+        self.order.insert(self.seq, WriteSlot::Poi(key));
+        self.poi_writes.insert(
+            key,
+            PendingPoi {
+                changed,
+                first_seq: self.seq,
+            },
+        );
     }
 
     /// Completes the flush barriers that no pending write is older than, after syncing the
@@ -269,10 +378,107 @@ impl ChunkWorker {
                 }
             }
         };
+        let entities = match catch_unwind(AssertUnwindSafe(|| self.read_entities(key))) {
+            Ok(entities) => entities,
+            Err(payload) => {
+                let job = format!(
+                    "loading the entities of chunk [{}, {}]",
+                    key.pos.x, key.pos.z
+                );
+                self.env.log_panic(&job, payload.as_ref());
+                self.refused_entities.insert(key);
+                EntityLoadResult::Corrupt {
+                    reason: format!("panic while loading: {}", panic_message(payload.as_ref())),
+                }
+            }
+        };
         saturating_dec(&self.env.me().reads);
-        self.env
-            .sink
-            .complete(IoCompletion::ChunkLoaded { key, result });
+        self.env.sink.complete(IoCompletion::ChunkLoaded {
+            key,
+            result,
+            entities,
+        });
+    }
+
+    /// Loads a chunk's entity slot: from a pending or failed entity save (no disk access),
+    /// else from its entity region. A slot that cannot be read is never written afterwards.
+    fn read_entities(&mut self, key: ChunkKey) -> EntityLoadResult {
+        if let Some(save) = self
+            .entity_writes
+            .get(&key)
+            .map(|p| &p.save)
+            .or_else(|| self.failed_entities.get(&key).map(|(_, s)| s))
+        {
+            return entities::loaded_from_save(save);
+        }
+        let result = self.read_entities_disk(key);
+        if !result.is_writable() {
+            self.refused_entities.insert(key);
+        }
+        result
+    }
+
+    /// Reads and decodes a chunk's entity record, logging an unusable one.
+    fn read_entities_disk(&mut self, key: ChunkKey) -> EntityLoadResult {
+        let path = self.slot_path(entities::FOLDER, key);
+        if dimension_of(key.level).is_none() {
+            let reason = format!("unknown level {}", key.level.0);
+            log_corrupt_entities(key, &path, &reason);
+            return EntityLoadResult::Corrupt { reason };
+        }
+        let region = match self.cache.for_read(&path) {
+            Ok(None) => return EntityLoadResult::Missing,
+            Ok(Some(region)) => region,
+            Err(e) => {
+                let reason = io_reason(&e);
+                if self.unreadable_regions.insert(path.clone()) {
+                    error!(
+                        "Cannot open entity region file {}: {e}; its chunks' entities are not \
+                         loaded and never saved this session",
+                        path.display()
+                    );
+                }
+                return EntityLoadResult::Corrupt { reason };
+            }
+        };
+        let result = match read_root(region, key.pos) {
+            RootRead::Missing => EntityLoadResult::Missing,
+            RootRead::Unreadable {
+                reason,
+                region_found_it,
+                ..
+            } => {
+                if region_found_it {
+                    region.mark_corrupt(key.pos);
+                }
+                EntityLoadResult::Corrupt { reason }
+            }
+            RootRead::Root { root, protected } => {
+                let stored = root.get(entities::POSITION).cloned();
+                if protected && stored != Some(plank_nbt::Tag::IntArray(vec![key.pos.x, key.pos.z]))
+                {
+                    EntityLoadResult::Corrupt {
+                        reason: "the protected region slot holds another chunk's entities"
+                            .to_owned(),
+                    }
+                } else {
+                    entities::decode(root, key.pos, &path)
+                }
+            }
+        };
+        match &result {
+            EntityLoadResult::Refused { data_version } => error!(
+                "The entities of chunk [{}, {}] have DataVersion {} (supported \
+                 {MIN_DATA_VERSION}-{DATA_VERSION}); kept on disk untouched and not loaded until \
+                 restart",
+                key.pos.x,
+                key.pos.z,
+                data_version.map_or_else(|| "none".to_owned(), |v| v.to_string())
+            ),
+            EntityLoadResult::Corrupt { reason } => log_corrupt_entities(key, &path, reason),
+            EntityLoadResult::Missing | EntityLoadResult::Loaded(_) => {}
+        }
+        result
     }
 
     /// Loads a chunk: from a pending or failed save (no disk access), else from its region.
@@ -357,9 +563,244 @@ impl ChunkWorker {
     }
 
     fn write_next(&mut self) {
-        let Some((_, key)) = self.order.pop_first() else {
+        let Some((_, slot)) = self.order.pop_first() else {
             return;
         };
+        match slot {
+            WriteSlot::Terrain(key) => self.write_next_terrain(key),
+            WriteSlot::Entities(key) => self.write_next_entities(key),
+            WriteSlot::Poi(key) => self.write_next_poi(key),
+        }
+    }
+
+    fn write_next_entities(&mut self, key: ChunkKey) {
+        let Some(PendingEntities { save, first_seq }) = self.entity_writes.remove(&key) else {
+            return;
+        };
+        let path = self.slot_path(entities::FOLDER, key);
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.write_entities(key, &save, &path)));
+        saturating_dec(&self.env.me().writes);
+        let error = match outcome {
+            Ok(Ok(())) => return,
+            Ok(Err(error)) => {
+                if error.kind == StorageErrorKind::Io {
+                    self.failed_entities.insert(key, (first_seq, save));
+                }
+                error
+            }
+            Err(payload) => self.slot_write_panicked("entities", key, &path, payload.as_ref()),
+        };
+        self.env
+            .sink
+            .complete(IoCompletion::EntitySaveFailed { key, error });
+    }
+
+    fn write_next_poi(&mut self, key: ChunkKey) {
+        let Some(PendingPoi { changed, first_seq }) = self.poi_writes.remove(&key) else {
+            return;
+        };
+        let path = self.slot_path(poi::FOLDER, key);
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.write_poi(key, &changed, &path)));
+        saturating_dec(&self.env.me().writes);
+        let error = match outcome {
+            Ok(Ok(())) => return,
+            Ok(Err(error)) => {
+                if error.kind == StorageErrorKind::Io {
+                    self.failed_poi.insert(key, (first_seq, changed));
+                }
+                error
+            }
+            Err(payload) => self.slot_write_panicked("POI", key, &path, payload.as_ref()),
+        };
+        self.env
+            .sink
+            .complete(IoCompletion::PoiSaveFailed { key, error });
+    }
+
+    /// After a panic while writing an entity or POI record: like [`Self::write_panicked`].
+    fn slot_write_panicked(
+        &mut self,
+        what: &str,
+        key: ChunkKey,
+        path: &Path,
+        payload: &(dyn std::any::Any + Send),
+    ) -> StorageError {
+        let job = format!("saving the {what} of chunk [{}, {}]", key.pos.x, key.pos.z);
+        self.env.log_panic(&job, payload);
+        self.cache.discard(path);
+        StorageError::new(
+            StorageErrorKind::Encode,
+            format!("panic while saving: {}", panic_message(payload)),
+        )
+    }
+
+    /// Writes (or, for an empty list, clears) a chunk's entity record, logging any failure.
+    fn write_entities(
+        &mut self,
+        key: ChunkKey,
+        save: &EntitySave,
+        path: &Path,
+    ) -> Result<(), StorageError> {
+        const WHAT: &str = "entities";
+        let pos = key.pos;
+        if self.refused_entities.contains(&key) {
+            return Err(slot_refused(
+                WHAT,
+                pos,
+                "they could not be read this session",
+            ));
+        }
+        if dimension_of(key.level).is_none() {
+            return Err(slot_refused(
+                WHAT,
+                pos,
+                &format!("level {} is not stored", key.level.0),
+            ));
+        }
+        if save.clears() {
+            // One clear (ADR 0010): an empty slot, or a missing region, stays as it is.
+            match self.cache.for_read(path) {
+                Ok(None) => return Ok(()),
+                Ok(Some(region)) if region.slot_state(pos) == SlotState::Empty => return Ok(()),
+                Ok(Some(_)) => {}
+                Err(e) => return Err(slot_io_failure(WHAT, pos, path, &e)),
+            }
+            let region = match self.cache.for_write(path) {
+                Ok(region) => region,
+                Err(e) => return Err(slot_io_failure(WHAT, pos, path, &e)),
+            };
+            return match region.clear(pos, now_secs()) {
+                Ok(()) => Ok(()),
+                Err(RegionError::ProtectedSlot { .. }) => Err(slot_refused(
+                    WHAT,
+                    pos,
+                    "its region slot is protected and never overwritten",
+                )),
+                Err(e) => Err(slot_io_failure(WHAT, pos, path, &e)),
+            };
+        }
+        let root = entities::encode(save, pos);
+        self.write_root(WHAT, pos, &root, path)
+    }
+
+    /// Rewrites a chunk's POI record with the sections holding `changed` blocks invalidated
+    /// (D11). A missing record, or one Plank cannot read or refuses, is left alone.
+    fn write_poi(
+        &mut self,
+        key: ChunkKey,
+        changed: &[BlockPos],
+        path: &Path,
+    ) -> Result<(), StorageError> {
+        const WHAT: &str = "POI";
+        let pos = key.pos;
+        if dimension_of(key.level).is_none() {
+            return Ok(());
+        }
+        let region = match self.cache.for_read(path) {
+            Ok(None) => return Ok(()),
+            Ok(Some(region)) => region,
+            Err(e) => return Err(slot_io_failure(WHAT, pos, path, &e)),
+        };
+        let mut root = match read_root(region, pos) {
+            RootRead::Missing => return Ok(()),
+            RootRead::Unreadable {
+                reason, io: true, ..
+            } => return Err(slot_io_failure(WHAT, pos, path, &reason)),
+            RootRead::Unreadable {
+                reason,
+                region_found_it,
+                ..
+            } => {
+                if region_found_it {
+                    region.mark_corrupt(pos);
+                }
+                warn!(
+                    "The POI data of chunk [{}, {}] in {} is unreadable ({reason}); it is left \
+                     as it is, so blocks Plank changed there are not invalidated",
+                    pos.x,
+                    pos.z,
+                    path.display()
+                );
+                return Ok(());
+            }
+            RootRead::Root { root, .. } => root,
+        };
+        if let Gate::Refuse { found } = gate::gate(DataKind::Chunk, gate::data_version(&root)) {
+            warn!(
+                "The POI data of chunk [{}, {}] has DataVersion {}; it is left as it is",
+                pos.x,
+                pos.z,
+                found.map_or_else(|| "none".to_owned(), |v| v.to_string())
+            );
+            return Ok(());
+        }
+        if !poi::invalidate(&mut root, pos, changed) {
+            return Ok(());
+        }
+        self.write_root(WHAT, pos, &root, path)
+    }
+
+    /// Serialises, compresses and writes a record root into `path`'s slot of `pos`.
+    fn write_root(
+        &mut self,
+        what: &str,
+        pos: ChunkPos,
+        root: &Compound,
+        path: &Path,
+    ) -> Result<(), StorageError> {
+        let compression = self.compression;
+        let bytes = plank_nbt::to_file_bytes("", root)
+            .map_err(|e| EncodeError::from(e).to_string())
+            .and_then(|raw| {
+                compression
+                    .compress(&raw)
+                    .map_err(|e| format!("compression failed: {e}"))
+            })
+            .map_err(|e| slot_unencodable(what, pos, &e, StorageErrorKind::Encode))?;
+        let region = match self.cache.for_write(path) {
+            Ok(region) => region,
+            Err(e) => return Err(slot_io_failure(what, pos, path, &e)),
+        };
+        match region.write(pos, compression, &bytes, now_secs()) {
+            Ok(()) => Ok(()),
+            Err(e @ RegionError::TooLarge { .. }) => Err(slot_unencodable(
+                what,
+                pos,
+                &e.to_string(),
+                StorageErrorKind::TooLarge,
+            )),
+            Err(RegionError::ProtectedSlot { .. }) => Err(slot_refused(
+                what,
+                pos,
+                "its region slot is protected and never overwritten",
+            )),
+            Err(e) => Err(slot_io_failure(what, pos, path, &e)),
+        }
+    }
+
+    /// Deletes the POI record of a chunk Plank just regenerated over a proto chunk (ADR 0010);
+    /// failures are only logged: the record is a cache vanilla rebuilds when it is invalid.
+    fn delete_poi(&mut self, key: ChunkKey) {
+        let path = self.slot_path(poi::FOLDER, key);
+        match self.cache.for_read(&path) {
+            Ok(Some(region)) if region.slot_state(key.pos) == SlotState::Present => {}
+            _ => return,
+        }
+        let cleared = self
+            .cache
+            .for_write(&path)
+            .and_then(|region| region.clear(key.pos, now_secs()));
+        if let Err(e) = cleared {
+            warn!(
+                "Failed to delete the POI data of regenerated chunk [{}, {}] in {}: {e}",
+                key.pos.x,
+                key.pos.z,
+                path.display()
+            );
+        }
+    }
+
+    fn write_next_terrain(&mut self, key: ChunkKey) {
         let Some(Pending { save, first_seq }) = self.writes.remove(&key) else {
             return;
         };
@@ -372,6 +813,9 @@ impl ChunkWorker {
                     .counters
                     .chunks_written
                     .fetch_add(1, Ordering::SeqCst);
+                if save.intent == SaveIntent::ReplaceProto {
+                    self.delete_poi(key);
+                }
                 return;
             }
             Ok(Ok(Written::Skipped)) => return,
@@ -523,6 +967,38 @@ impl ChunkWorker {
                 }
             }
         }
+        let mut failed: Vec<(ChunkKey, (u64, EntitySave))> = self.failed_entities.drain().collect();
+        failed.sort_by_key(|(_, (seq, _))| *seq);
+        for (key, (_, save)) in failed {
+            let path = self.slot_path(entities::FOLDER, key);
+            let outcome = catch_unwind(AssertUnwindSafe(|| self.write_entities(key, &save, &path)));
+            let succeeded = match outcome {
+                Ok(result) => result.is_ok(),
+                Err(payload) => {
+                    self.slot_write_panicked("entities", key, &path, payload.as_ref());
+                    false
+                }
+            };
+            if !succeeded {
+                self.env.counters.failures.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let mut failed: Vec<(ChunkKey, (u64, Vec<BlockPos>))> = self.failed_poi.drain().collect();
+        failed.sort_by_key(|(_, (seq, _))| *seq);
+        for (key, (_, changed)) in failed {
+            let path = self.slot_path(poi::FOLDER, key);
+            let outcome = catch_unwind(AssertUnwindSafe(|| self.write_poi(key, &changed, &path)));
+            let succeeded = match outcome {
+                Ok(result) => result.is_ok(),
+                Err(payload) => {
+                    self.slot_write_panicked("POI", key, &path, payload.as_ref());
+                    false
+                }
+            };
+            if !succeeded {
+                self.env.counters.failures.fetch_add(1, Ordering::SeqCst);
+            }
+        }
         self.cache.close_all();
         for (_, barrier) in self.barriers.drain(..) {
             barrier.arrive();
@@ -534,8 +1010,11 @@ impl ChunkWorker {
     /// and every load and flush it still holds or was sent is answered, so no completion is
     /// lost (G11). Marking it dead closes its channel to new jobs, so the drain is final.
     fn die(&mut self, rx: &Receiver<ChunkJob>) {
-        self.env.die(self.failed.len());
+        self.env
+            .die(self.failed.len() + self.failed_entities.len() + self.failed_poi.len());
         self.failed.clear();
+        self.failed_entities.clear();
+        self.failed_poi.clear();
         for key in self.reads.drain(..) {
             self.env.sink.complete(stopped_load(key));
         }
@@ -546,13 +1025,25 @@ impl ChunkWorker {
         drain_dead(rx, |job| match job {
             ChunkJob::Load(key) => sink.complete(stopped_load(key)),
             ChunkJob::Flush(barrier) => barrier.arrive(),
-            ChunkJob::Save(..) | ChunkJob::Shutdown | ChunkJob::Die => {}
+            ChunkJob::Save(..)
+            | ChunkJob::SaveEntities(..)
+            | ChunkJob::InvalidatePoi(..)
+            | ChunkJob::Shutdown
+            | ChunkJob::Die => {}
         });
     }
 
     fn region_path(&self, key: ChunkKey) -> PathBuf {
         self.paths
             .region_dir(key.level)
+            .join(region_file_name(key.pos))
+    }
+
+    /// The region file of `key` in the level's `folder` (`entities` or `poi`).
+    fn slot_path(&self, folder: &str, key: ChunkKey) -> PathBuf {
+        self.paths
+            .dimension_dir(key.level)
+            .join(folder)
             .join(region_file_name(key.pos))
     }
 }
@@ -582,6 +1073,50 @@ pub(crate) fn load_from_region(
             },
             true,
         ),
+    }
+}
+
+/// Reads, decompresses and parses the NBT root of the record at `pos` (R3's rules, shared by
+/// the entity and POI slots).
+fn read_root(region: &mut RegionFile, pos: ChunkPos) -> RootRead {
+    let protected = region.slot_state(pos) == SlotState::Protected;
+    let record = match region.read(pos) {
+        Ok(None) => return RootRead::Missing,
+        Ok(Some(record)) => record,
+        Err(e @ RegionError::Io(_)) => {
+            return RootRead::Unreadable {
+                reason: io_reason(&e),
+                region_found_it: false,
+                io: true,
+            };
+        }
+        Err(e) => {
+            return RootRead::Unreadable {
+                reason: e.to_string(),
+                region_found_it: true,
+                io: false,
+            };
+        }
+    };
+    let (bytes, error) = record.decompress_prefix(MAX_DECOMPRESSED_BYTES);
+    let damaged = |reason: String| RootRead::Unreadable {
+        reason,
+        region_found_it: false,
+        io: false,
+    };
+    if let Some(e) = &error
+        && e.kind() == io::ErrorKind::FileTooLarge
+    {
+        return damaged(format!(
+            "the record decompresses to more than {MAX_DECOMPRESSED_BYTES} bytes"
+        ));
+    }
+    match plank_nbt::from_file_prefix(&bytes) {
+        Ok((_, root, _)) => RootRead::Root { root, protected },
+        Err(parse) => damaged(match error {
+            Some(e) => format!("invalid NBT ({parse}) after a decompression error: {e}"),
+            None => format!("invalid NBT: {parse}"),
+        }),
     }
 }
 
@@ -686,6 +1221,73 @@ fn io_reason(error: &RegionError) -> String {
         RegionError::Io(e) => format!("I/O: {e}"),
         other => format!("I/O: {other}"),
     }
+}
+
+fn log_corrupt_entities(key: ChunkKey, path: &Path, reason: &str) {
+    error!(
+        "Failed to read the entities of chunk [{}, {}] from {}: {reason}; kept on disk untouched \
+         and not saved this session",
+        key.pos.x,
+        key.pos.z,
+        path.display()
+    );
+}
+
+fn slot_refused(what: &str, pos: ChunkPos, why: &str) -> StorageError {
+    error!(
+        "Refusing to overwrite the {what} of chunk [{}, {}]: {why}",
+        pos.x, pos.z
+    );
+    StorageError::new(
+        StorageErrorKind::Refused,
+        format!(
+            "the {what} of chunk [{}, {}] were not saved: {why}",
+            pos.x, pos.z
+        ),
+    )
+}
+
+fn slot_unencodable(
+    what: &str,
+    pos: ChunkPos,
+    reason: &str,
+    kind: StorageErrorKind,
+) -> StorageError {
+    error!(
+        "The {what} of chunk [{}, {}] cannot be saved ({reason}); the previous copy on disk is \
+         kept",
+        pos.x, pos.z
+    );
+    StorageError::new(
+        kind,
+        format!(
+            "the {what} of chunk [{}, {}] cannot be saved: {reason}",
+            pos.x, pos.z
+        ),
+    )
+}
+
+fn slot_io_failure(
+    what: &str,
+    pos: ChunkPos,
+    path: &Path,
+    error: &dyn std::fmt::Display,
+) -> StorageError {
+    error!(
+        "Failed to save the {what} of chunk [{}, {}] to {}: {error}",
+        pos.x,
+        pos.z,
+        path.display()
+    );
+    StorageError::new(
+        StorageErrorKind::Io,
+        format!(
+            "failed to save the {what} of chunk [{}, {}] to {}: {error}",
+            pos.x,
+            pos.z,
+            path.display()
+        ),
+    )
 }
 
 fn refused(pos: ChunkPos, why: &str) -> StorageError {

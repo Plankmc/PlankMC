@@ -596,6 +596,10 @@ mod tests {
             }
         }
 
+        fn save_entities(&self, _key: ChunkKey, _save: plank_ports::EntitySave) {}
+
+        fn invalidate_poi(&self, _key: ChunkKey, _changed: plank_ports::PoiInvalidation) {}
+
         fn load_player(&self, _request: PlayerLoadRequest) {}
 
         fn save_player(&self, _uuid: Uuid, _save: PlayerSave) {}

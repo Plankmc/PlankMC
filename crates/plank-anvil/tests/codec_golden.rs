@@ -1090,7 +1090,7 @@ fn heightmaps_of_the_wrong_length_are_reprimed() {
 // --- mutations: block entities --------------------------------------------------------------
 
 #[test]
-fn block_entities_are_relocated_and_unknown_ones_kept() {
+fn block_entities_are_relocated_validated_and_packed_ones_kept() {
     let chest = |x: i32, y: i32, z: i32, name: &str| {
         Compound::new()
             .with("id", "minecraft:chest")
@@ -1112,16 +1112,32 @@ fn block_entities_are_relocated_and_unknown_ones_kept() {
     let packed = chest(3, -60, 3, "packed").with("keepPacked", true);
     let list = vec![
         Tag::Compound(chest(20, -60, 3, "moved")),
-        Tag::Compound(unknown.clone()),
+        Tag::Compound(unknown),
         Tag::Compound(chest(4, -59, 3, "first")),
         Tag::Compound(chest(4, -59, 3, "second")),
-        Tag::Compound(no_id.clone()),
+        Tag::Compound(no_id),
         Tag::Compound(packed.clone()),
         Tag::Compound(chest(0, -60, 0, "short id").with("id", "chest")),
+        // A chest on a barrel and a chest in the air: their blocks have no chest entity.
+        Tag::Compound(chest(5, -60, 5, "on a barrel")),
+        Tag::Compound(chest(6, -60, 6, "in the air")),
         Tag::Int(9),
     ];
-    let root = flat_root().with("block_entities", Tag::List(list));
+    // The flat chunk with chests (and one barrel) where the live entities are.
+    let mut chunk = classic_flat(ChunkPos::new(0, 0));
+    for (x, y, z) in [
+        (4, -60, 3),
+        (4, -59, 3),
+        (0, -60, 0),
+        (1, -60, 1),
+        (2, -60, 2),
+    ] {
+        chunk.set_block(x, y, z, state("minecraft:chest"));
+    }
+    chunk.set_block(5, -60, 5, state("minecraft:barrel"));
+    let root = encode(&chunk, 0, overworld()).with("block_entities", Tag::List(list));
     let chunk = loaded(decode_flat(root));
+    assert!(!chunk.is_unsaved(), "validation is what every load does");
     let entities = chunk.block_entities();
     assert_eq!(entities.live().len(), 3);
     let moved = entities.get(LocalPos { y: -60, z: 3, x: 4 }).unwrap();
@@ -1129,10 +1145,8 @@ fn block_entities_are_relocated_and_unknown_ones_kept() {
     let duplicate = entities.get(LocalPos { y: -59, z: 3, x: 4 }).unwrap();
     assert_eq!(duplicate.nbt.string("CustomName"), Some("second"));
     assert!(entities.get(LocalPos { y: -60, z: 0, x: 0 }).is_some());
-    assert_eq!(
-        entities.pending(),
-        &[unknown.clone(), no_id.clone(), packed.clone()]
-    );
+    // Unknown and missing ids are dropped, like vanilla; packed compounds stay pending.
+    assert_eq!(entities.pending(), std::slice::from_ref(&packed));
 
     let encoded = encode(&chunk, 0, overworld());
     let written: Vec<&Compound> = encoded
@@ -1141,7 +1155,7 @@ fn block_entities_are_relocated_and_unknown_ones_kept() {
         .iter()
         .map(|t| t.as_compound().unwrap())
         .collect();
-    assert_eq!(written.len(), 6);
+    assert_eq!(written.len(), 4);
     // Live first, in (y, z, x) order, with absolute coordinates in this chunk.
     let positions: Vec<(i32, i32, i32)> = written[..3]
         .iter()
@@ -1164,10 +1178,25 @@ fn block_entities_are_relocated_and_unknown_ones_kept() {
             .iter()
             .all(|c| c.string("id") == Some("minecraft:chest"))
     );
-    // Then the pending ones, verbatim.
-    assert_eq!(written[3], &unknown);
-    assert_eq!(written[4], &no_id);
-    assert_eq!(written[5], &packed);
+    // Then the pending one, verbatim.
+    assert_eq!(written[3], &packed);
+}
+
+#[test]
+fn paper_block_entities_all_pass_validation() {
+    // Every block entity Paper saved sits on a block that has one of its type.
+    for fixture in [
+        "probe_be.full.0.0",
+        "probe_be.full.1.0",
+        "terrain.full.0.-8",
+    ] {
+        let root = fixture_root(fixture);
+        let stored = root.list("block_entities").map_or(0, <[Tag]>::len);
+        let chunk = load(fixture);
+        let kept = chunk.block_entities().live().len() + chunk.block_entities().pending().len();
+        assert_eq!(kept, stored, "{fixture}");
+        assert!(stored > 0, "{fixture}");
+    }
 }
 
 // --- mutations: light ------------------------------------------------------------------------

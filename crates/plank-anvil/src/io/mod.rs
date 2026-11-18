@@ -1,7 +1,7 @@
 //! The storage engine behind the [`WorldStorage`] port (§3.4 of the M3 design).
 //!
 //! * **Chunk workers** (`Plank Chunk IO #i`): each owns the region files of the regions routed
-//!   to it ([`route`]), so files need no locks. A worker coalesces saves per chunk, serves
+//!   to it ([`route`]), in the `region`, `entities` and `poi` folders, so files need no locks. A worker coalesces saves per chunk, serves
 //!   loads from pending and failed saves (read-your-writes), and does the decompression, NBT
 //!   decoding and domain building off the game thread ([`chunk_worker`]).
 //! * **The meta worker** (`Plank Meta IO`): one FIFO for player files and the level documents,
@@ -30,9 +30,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_ports::{
-    ChunkKey, ChunkLoadResult, ChunkSave, IoCompletion, IoCompletionSink, LevelId, LevelSave,
-    PlayerLoadRequest, PlayerLoadResult, PlayerSave, ShutdownReport, StorageBacklog, StorageError,
-    StorageErrorKind, WorldStorage,
+    ChunkKey, ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, IoCompletion,
+    IoCompletionSink, LevelId, LevelSave, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
+    PoiInvalidation, ShutdownReport, StorageBacklog, StorageError, StorageErrorKind, WorldStorage,
 };
 use tracing::{error, info};
 use uuid::Uuid;
@@ -230,6 +230,34 @@ impl WorldStorage for AnvilStorage {
         }
     }
 
+    fn save_entities(&self, key: ChunkKey, save: EntitySave) {
+        if self.is_shut_down() {
+            return;
+        }
+        let index = route::worker_for(key, self.chunk_senders.len());
+        let job = ChunkJob::SaveEntities(key, save);
+        if !self.send_write(index, &self.chunk_senders[index], job) {
+            self.sink.complete(IoCompletion::EntitySaveFailed {
+                key,
+                error: stopped_error(),
+            });
+        }
+    }
+
+    fn invalidate_poi(&self, key: ChunkKey, changed: PoiInvalidation) {
+        if self.is_shut_down() {
+            return;
+        }
+        let index = route::worker_for(key, self.chunk_senders.len());
+        let job = ChunkJob::InvalidatePoi(key, changed);
+        if !self.send_write(index, &self.chunk_senders[index], job) {
+            self.sink.complete(IoCompletion::PoiSaveFailed {
+                key,
+                error: stopped_error(),
+            });
+        }
+    }
+
     fn load_player(&self, request: PlayerLoadRequest) {
         if self.is_shut_down() {
             return;
@@ -372,6 +400,8 @@ fn spawn(
 pub(crate) enum ChunkJob {
     Load(ChunkKey),
     Save(ChunkKey, ChunkSave),
+    SaveEntities(ChunkKey, EntitySave),
+    InvalidatePoi(ChunkKey, PoiInvalidation),
     Flush(Arc<FlushBarrier>),
     Shutdown,
     /// Stop as if crashed (tests only).
@@ -564,6 +594,9 @@ pub(crate) fn stopped_load(key: ChunkKey) -> IoCompletion {
     IoCompletion::ChunkLoaded {
         key,
         result: ChunkLoadResult::Corrupt {
+            reason: WORKER_STOPPED.to_owned(),
+        },
+        entities: EntityLoadResult::Corrupt {
             reason: WORKER_STOPPED.to_owned(),
         },
     }

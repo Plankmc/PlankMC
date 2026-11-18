@@ -836,7 +836,10 @@ fn a_dead_worker_completes_synchronously_and_counts_lost_writes() {
                 key: a,
                 result: ChunkLoadResult::Corrupt {
                     reason: "storage worker stopped".to_owned()
-                }
+                },
+                entities: plank_ports::EntityLoadResult::Corrupt {
+                    reason: "storage worker stopped".to_owned()
+                },
             },
             IoCompletion::ChunkSaveFailed {
                 key: a,
@@ -943,6 +946,8 @@ fn a_player_save_is_seen_by_the_next_load() {
         abilities: StoredAbilities::default(),
         selected_slot: 3,
         health_reset: false,
+        items: None,
+        recipe_book: None,
     };
     engine.storage.save_player(
         uuid,
@@ -981,6 +986,8 @@ fn a_failed_player_save_is_served_and_retried() {
         abilities: StoredAbilities::default(),
         selected_slot: 0,
         health_reset: false,
+        items: None,
+        recipe_book: None,
     };
     engine.storage.save_player(
         uuid,

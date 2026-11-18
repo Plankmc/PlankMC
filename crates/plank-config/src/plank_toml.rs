@@ -1,5 +1,7 @@
 //! `plank.toml`: Plank's own configuration next to `server.properties`.
 //!
+//! Tables: `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]` and `[light]`.
+//!
 //! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
 //! malformed TOML are startup errors, so a typo never silently disables a setting.
 //! `PAPER_VELOCITY_SECRET` is injected by the composition root and overrides the file secret
@@ -58,6 +60,32 @@ pub struct PlankConfig {
     pub proxies: ProxiesConfig,
     /// Authentication settings.
     pub auth: AuthConfig,
+    /// Light engine settings (M8).
+    pub light: LightConfig,
+}
+
+/// The default of `[light] chunks-per-tick` (M7/M8 design D34).
+pub const DEFAULT_LIGHT_CHUNKS_PER_TICK: u32 = 32;
+
+/// Light engine settings: `[light]`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct LightConfig {
+    /// `chunks-per-tick`: how many chunks the lighting step may light per tick (D34).
+    pub chunks_per_tick: u32,
+    /// `write-trusted`: whether light Plank computed is written in Starlight form and trusted
+    /// again on reload (D36). Off by default: computed light is written untrusted, so Paper
+    /// and vanilla relight those chunks.
+    pub write_trusted: bool,
+}
+
+impl Default for LightConfig {
+    fn default() -> Self {
+        Self {
+            chunks_per_tick: DEFAULT_LIGHT_CHUNKS_PER_TICK,
+            write_trusted: false,
+        }
+    }
 }
 
 /// Proxy forwarding settings for both supported proxies.
@@ -214,6 +242,8 @@ mod tests {
             }
         );
         assert_eq!(config.auth.discovery_url, None);
+        assert_eq!(config.light.chunks_per_tick, 32);
+        assert!(!config.light.write_trusted);
         assert!(!config.effective_velocity_enabled());
         assert!(!config.effective_bungee_enabled());
         assert!(!config.proxy_online_mode(false));
@@ -233,6 +263,7 @@ mod tests {
                 bungee_cord: BungeeConfig::default(),
             },
             auth: AuthConfig::default(),
+            light: LightConfig::default(),
         };
 
         for rendered in [
@@ -268,5 +299,42 @@ mod tests {
         config.proxies.velocity.online_mode = false;
         assert!(!config.proxy_online_mode(false));
         assert!(config.proxy_online_mode(true));
+    }
+
+    fn load_text(text: &str) -> Result<PlankConfig, ConfigError> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("plank-toml-light-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plank.toml"), text).unwrap();
+        let result = PlankConfig::load_with_env(&dir, |_| None);
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
+    #[test]
+    fn light_table_is_read_with_defaults() {
+        let config = load_text("[light]\nchunks-per-tick = 8\nwrite-trusted = true\n").unwrap();
+        assert_eq!(
+            config.light,
+            LightConfig {
+                chunks_per_tick: 8,
+                write_trusted: true,
+            }
+        );
+        let partial = load_text("[light]\nwrite-trusted = true\n").unwrap();
+        assert_eq!(partial.light.chunks_per_tick, DEFAULT_LIGHT_CHUNKS_PER_TICK);
+        assert!(partial.light.write_trusted);
+        assert_eq!(load_text("").unwrap().light, LightConfig::default());
+        assert!(matches!(
+            load_text("[light]\nchunks-per-tik = 8\n"),
+            Err(ConfigError::Toml {
+                kind: TomlErrorKind::UnknownKey,
+                ..
+            })
+        ));
+        assert!(load_text("[light]\nchunks-per-tick = -1\n").is_err());
     }
 }

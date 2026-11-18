@@ -16,16 +16,19 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use plank_nbt::Compound;
+use plank_types::BlockPos;
 use plank_world::Chunk;
 use uuid::Uuid;
 
 use crate::storage::now_ms;
 use crate::{
     AdminListEntries, AdminListStore, AdminLists, AuthOutcome, Authenticator, ChunkKey,
-    ChunkLoadResult, ChunkSave, ForwardedPlayer, ForwardingError, IoCompletion, IoCompletionSink,
-    LevelSave, PlayerData, PlayerLoadRequest, PlayerLoadResult, PlayerSave, ProfileKeyAuthority,
-    ProxyForwarding, SaveIntent, SessionQuery, ShutdownReport, StorageBacklog, StorageError,
-    StorageErrorKind, StoredPlayer, UserCache, WorldStorage,
+    ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, ForwardedPlayer, ForwardingError,
+    IoCompletion, IoCompletionSink, LevelSave, PlayerData, PlayerLoadRequest, PlayerLoadResult,
+    PlayerSave, PoiInvalidation, ProfileKeyAuthority, ProxyForwarding, SaveIntent, SessionQuery,
+    ShutdownReport, StorageBacklog, StorageError, StorageErrorKind, StoredEntities, StoredPlayer,
+    UserCache, WorldStorage,
 };
 
 /// An authenticator that never confirms an account (offline-mode tests).
@@ -139,6 +142,10 @@ pub enum Request {
     LoadChunk(ChunkKey),
     /// [`WorldStorage::save_chunk`] with the intent the caller passed.
     SaveChunk(ChunkKey, SaveIntent),
+    /// [`WorldStorage::save_entities`] with the number of entities saved.
+    SaveEntities(ChunkKey, usize),
+    /// [`WorldStorage::invalidate_poi`].
+    InvalidatePoi(ChunkKey),
     /// [`WorldStorage::load_player`].
     LoadPlayer(Uuid),
     /// [`WorldStorage::save_player`].
@@ -167,6 +174,13 @@ pub enum Request {
 ///   any save after one was accepted) until a FULL chunk is stored; a `CreateIfAbsent` save
 ///   into an occupied slot (stored, or scripted as anything but `Missing`) is dropped without
 ///   a completion.
+/// * The entity slot of a chunk load is, in order of preference: a queued entity save, one
+///   whose write failed with `Io`, the stored one, the scripted result
+///   ([`script_entities`](Self::script_entities), default `Missing`). A stored empty save
+///   reads as `Missing` (the slot was cleared). A slot loaded as `Refused`/`Corrupt` is never
+///   written (entity saves fail with `Refused`). Entity saves of one chunk coalesce in place.
+/// * POI invalidations of one chunk accumulate in a queued job and are stored when it runs
+///   ([`poi_invalidations`](Self::poi_invalidations)).
 /// * A player load returns the last stored save of that player converted to stored values
 ///   (a simplified version of the adapter's merge: the raw document comes back unchanged),
 ///   otherwise the scripted result ([`script_player`](Self::script_player), default
@@ -189,7 +203,12 @@ struct State {
     requests: Vec<Request>,
     scripted_chunks: HashMap<ChunkKey, ChunkLoadResult>,
     scripted_players: HashMap<Uuid, PlayerLoadResult>,
+    scripted_entities: HashMap<ChunkKey, EntityLoadResult>,
     chunks: HashMap<ChunkKey, Box<Chunk>>,
+    entities: HashMap<ChunkKey, EntitySave>,
+    failed_entities: HashMap<ChunkKey, EntitySave>,
+    refused_entities: HashSet<ChunkKey>,
+    poi: HashMap<ChunkKey, Vec<BlockPos>>,
     players: HashMap<Uuid, PlayerSave>,
     level: Option<LevelSave>,
     failed: HashMap<ChunkKey, ChunkSave>,
@@ -205,8 +224,10 @@ struct State {
 enum Job {
     LoadChunk(ChunkKey),
     SaveChunk(ChunkKey, ChunkSave),
+    SaveEntities(ChunkKey, EntitySave),
+    InvalidatePoi(ChunkKey, PoiInvalidation),
     LoadPlayer(PlayerLoadRequest),
-    SavePlayer(Uuid, PlayerSave),
+    SavePlayer(Uuid, Box<PlayerSave>),
     SaveLevel(LevelSave),
     Flush(u64),
 }
@@ -219,7 +240,11 @@ impl Job {
     const fn is_write(&self) -> bool {
         matches!(
             self,
-            Self::SaveChunk(..) | Self::SavePlayer(..) | Self::SaveLevel(_)
+            Self::SaveChunk(..)
+                | Self::SaveEntities(..)
+                | Self::InvalidatePoi(..)
+                | Self::SavePlayer(..)
+                | Self::SaveLevel(_)
         )
     }
 }
@@ -236,6 +261,12 @@ impl MemoryStorage {
     /// What loads of `key` return while nothing was saved for it (default `Missing`).
     pub fn script_chunk(&self, key: ChunkKey, result: ChunkLoadResult) {
         self.state().scripted_chunks.insert(key, result);
+    }
+
+    /// The entity slot loads of `key` return while no entity save was stored for it (default
+    /// `Missing`).
+    pub fn script_entities(&self, key: ChunkKey, result: EntityLoadResult) {
+        self.state().scripted_entities.insert(key, result);
     }
 
     /// What loads of `uuid` return while nothing was saved for it (default `NotFound`).
@@ -300,6 +331,17 @@ impl MemoryStorage {
         self.state().chunks.get(&key).map(|chunk| (**chunk).clone())
     }
 
+    /// The stored ("on disk") entity save of a chunk: written saves only, not queued ones. A
+    /// stored empty save is a cleared slot.
+    pub fn entities(&self, key: ChunkKey) -> Option<EntitySave> {
+        self.state().entities.get(&key).cloned()
+    }
+
+    /// Every changed position written as a POI invalidation of a chunk, in arrival order.
+    pub fn poi_invalidations(&self, key: ChunkKey) -> Vec<BlockPos> {
+        self.state().poi.get(&key).cloned().unwrap_or_default()
+    }
+
     /// The last stored save of a player.
     pub fn player(&self, uuid: Uuid) -> Option<PlayerSave> {
         self.state().players.get(&uuid).cloned()
@@ -335,8 +377,20 @@ impl State {
             Job::LoadChunk(key) => Some(IoCompletion::ChunkLoaded {
                 key,
                 result: self.read_chunk(key),
+                entities: self.read_entities(key),
             }),
             Job::SaveChunk(key, save) => self.write_chunk(key, save),
+            Job::SaveEntities(key, save) => self.write_entities(key, save),
+            Job::InvalidatePoi(key, changed) => {
+                if let Some(kind) = self.fail_saves {
+                    return Some(IoCompletion::PoiSaveFailed {
+                        key,
+                        error: injected(kind),
+                    });
+                }
+                self.poi.entry(key).or_default().extend(changed.changed);
+                None
+            }
             Job::LoadPlayer(request) => Some(IoCompletion::PlayerLoaded {
                 uuid: request.uuid,
                 result: self.read_player(request.uuid),
@@ -349,7 +403,7 @@ impl State {
                         error: injected(kind),
                     });
                 }
-                self.players.insert(uuid, save);
+                self.players.insert(uuid, *save);
                 self.report.players_written += 1;
                 None
             }
@@ -458,6 +512,80 @@ impl State {
         None
     }
 
+    fn read_entities(&mut self, key: ChunkKey) -> EntityLoadResult {
+        let queued = self.jobs.iter().find_map(|job| match job {
+            Job::SaveEntities(k, save) if *k == key => Some(save),
+            _ => None,
+        });
+        if let Some(save) = queued
+            .or_else(|| self.failed_entities.get(&key))
+            .or_else(|| self.entities.get(&key))
+        {
+            return stored_entities(save);
+        }
+        let result = self
+            .scripted_entities
+            .get(&key)
+            .cloned()
+            .unwrap_or(EntityLoadResult::Missing);
+        if !result.is_writable() {
+            self.refused_entities.insert(key);
+        }
+        result
+    }
+
+    fn write_entities(&mut self, key: ChunkKey, save: EntitySave) -> Option<IoCompletion> {
+        if self.refused_entities.contains(&key) {
+            return Some(IoCompletion::EntitySaveFailed {
+                key,
+                error: StorageError::new(
+                    StorageErrorKind::Refused,
+                    format!(
+                        "Refusing to overwrite the entities of chunk {}: they could not be read \
+                         this session",
+                        key.pos
+                    ),
+                ),
+            });
+        }
+        if let Some(kind) = self.fail_saves {
+            if kind == StorageErrorKind::Io {
+                self.failed_entities.insert(key, save);
+            }
+            return Some(IoCompletion::EntitySaveFailed {
+                key,
+                error: injected(kind),
+            });
+        }
+        self.entities.insert(key, save);
+        None
+    }
+
+    fn absorb_entities(&mut self, key: ChunkKey, save: EntitySave) {
+        let queued = self.jobs.iter_mut().find_map(|job| match job {
+            Job::SaveEntities(k, queued) if *k == key => Some(queued),
+            _ => None,
+        });
+        if let Some(queued) = queued {
+            *queued = save;
+        } else {
+            self.jobs.push_back(Job::SaveEntities(key, save));
+        }
+        self.failed_entities.remove(&key);
+    }
+
+    fn absorb_poi(&mut self, key: ChunkKey, changed: PoiInvalidation) {
+        let queued = self.jobs.iter_mut().find_map(|job| match job {
+            Job::InvalidatePoi(k, queued) if *k == key => Some(queued),
+            _ => None,
+        });
+        if let Some(queued) = queued {
+            queued.changed.extend(changed.changed);
+        } else {
+            self.jobs.push_back(Job::InvalidatePoi(key, changed));
+        }
+    }
+
     fn read_player(&self, uuid: Uuid) -> PlayerLoadResult {
         if let Some(save) = self.players.get(&uuid) {
             return PlayerLoadResult::Loaded(Box::new(player_data(save)));
@@ -521,6 +649,24 @@ impl WorldStorage for MemoryStorage {
         }
     }
 
+    fn save_entities(&self, key: ChunkKey, save: EntitySave) {
+        let mut state = self.state();
+        state
+            .requests
+            .push(Request::SaveEntities(key, save.entities.len()));
+        if !state.shut_down {
+            state.absorb_entities(key, save);
+        }
+    }
+
+    fn invalidate_poi(&self, key: ChunkKey, changed: PoiInvalidation) {
+        let mut state = self.state();
+        state.requests.push(Request::InvalidatePoi(key));
+        if !state.shut_down {
+            state.absorb_poi(key, changed);
+        }
+    }
+
     fn load_player(&self, request: PlayerLoadRequest) {
         let mut state = self.state();
         state.requests.push(Request::LoadPlayer(request.uuid));
@@ -533,7 +679,7 @@ impl WorldStorage for MemoryStorage {
         let mut state = self.state();
         state.requests.push(Request::SavePlayer(uuid));
         if !state.shut_down {
-            state.jobs.push_back(Job::SavePlayer(uuid, save));
+            state.jobs.push_back(Job::SavePlayer(uuid, Box::new(save)));
         }
     }
 
@@ -580,6 +726,14 @@ impl WorldStorage for MemoryStorage {
                 }
             }
             state.failed.clear();
+            let failed: Vec<(ChunkKey, EntitySave)> = state.failed_entities.drain().collect();
+            for (key, save) in failed {
+                if let Some(completion) = state.write_entities(key, save) {
+                    state.report.failures += 1;
+                    completions.push(completion);
+                }
+            }
+            state.failed_entities.clear();
             state.report
         };
         for completion in completions {
@@ -691,12 +845,25 @@ fn clean(chunk: &Chunk) -> Chunk {
     copy
 }
 
+/// What a load of an entity slot holding `save` finds: an empty save is a cleared slot.
+fn stored_entities(save: &EntitySave) -> EntityLoadResult {
+    if save.clears() {
+        return EntityLoadResult::Missing;
+    }
+    let mut raw = save.raw.as_deref().cloned().unwrap_or_default();
+    raw.insert("Entities", plank_nbt::Tag::List(Vec::new()));
+    EntityLoadResult::Loaded(Box::new(StoredEntities {
+        entities: save.entities.clone(),
+        raw: Arc::new(raw),
+    }))
+}
+
 fn injected(kind: StorageErrorKind) -> StorageError {
     StorageError::new(kind, format!("injected {kind:?} failure"))
 }
 
-/// What a stored save reads back as: the owned fields become stored values, the raw document
-/// is returned as it was handed in.
+/// What a stored save reads back as: the owned fields become stored values (items given in
+/// the save, else the raw document's), the raw document is returned as it was handed in.
 fn player_data(save: &PlayerSave) -> PlayerData {
     let raw = save.raw.clone().unwrap_or_default();
     let fields = &save.fields;
@@ -719,9 +886,34 @@ fn player_data(save: &PlayerSave) -> PlayerData {
             },
             last_death_location: None,
             portal_cooldown: raw.int("PortalCooldown").unwrap_or(0),
+            inventory: fields.items.as_ref().map_or_else(
+                || raw_compounds(&raw, "Inventory"),
+                |items| items.inventory.clone(),
+            ),
+            ender_items: fields.items.as_ref().map_or_else(
+                || raw_compounds(&raw, "EnderItems"),
+                |items| items.ender_items.clone(),
+            ),
+            equipment: fields.items.as_ref().map_or_else(
+                || raw.compound("equipment").cloned(),
+                |items| items.equipment.clone().filter(|e| !e.is_empty()),
+            ),
+            recipe_book: fields
+                .recipe_book
+                .clone()
+                .or_else(|| raw.compound("recipeBook").cloned()),
         },
         raw,
     }
+}
+
+/// The compound elements of the list `key` of a raw player document.
+fn raw_compounds(raw: &Compound, key: &str) -> Vec<Compound> {
+    raw.list(key)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|tag| tag.as_compound().cloned())
+        .collect()
 }
 
 /// Locks a mutex, recovering the data of a poisoned one (a panicking test thread must not
@@ -781,7 +973,7 @@ mod tests {
         storage.complete_all();
         let mut completions = sink.drain();
         match completions.pop() {
-            Some(IoCompletion::ChunkLoaded { key: k, result }) if k == key => result,
+            Some(IoCompletion::ChunkLoaded { key: k, result, .. }) if k == key => result,
             other => panic!("expected a ChunkLoaded completion, got {other:?}"),
         }
     }
@@ -806,6 +998,8 @@ mod tests {
             abilities: StoredAbilities::default(),
             selected_slot: 3,
             health_reset: false,
+            items: None,
+            recipe_book: None,
         }
     }
 
@@ -943,7 +1137,8 @@ mod tests {
             sink.drain(),
             [IoCompletion::ChunkLoaded {
                 key: a,
-                result: ChunkLoadResult::Missing
+                result: ChunkLoadResult::Missing,
+                entities: EntityLoadResult::Missing,
             }]
         );
         assert!(storage.complete_next()); // the save completes nothing
@@ -1381,5 +1576,139 @@ mod tests {
                 if *u == other && error.kind == StorageErrorKind::Io
         ));
         assert!(storage.player(other).is_none());
+    }
+
+    fn entity_slot(
+        sink: &CollectingSink,
+        storage: &MemoryStorage,
+        key: ChunkKey,
+    ) -> EntityLoadResult {
+        storage.load_chunk(key);
+        storage.complete_all();
+        match sink.drain().pop() {
+            Some(IoCompletion::ChunkLoaded {
+                key: k, entities, ..
+            }) if k == key => entities,
+            other => panic!("expected a ChunkLoaded completion, got {other:?}"),
+        }
+    }
+
+    fn item(age: i16) -> Compound {
+        Compound::new()
+            .with("id", "minecraft:item")
+            .with("Age", age)
+    }
+
+    #[test]
+    fn entity_saves_are_read_back_and_cleared() {
+        let (sink, storage) = setup();
+        let a = key(0, 0);
+        assert_eq!(entity_slot(&sink, &storage, a), EntityLoadResult::Missing);
+        storage.save_entities(
+            a,
+            EntitySave {
+                entities: vec![item(1)],
+                raw: None,
+            },
+        );
+        storage.save_entities(
+            a,
+            EntitySave {
+                entities: vec![item(1), item(2)],
+                raw: None,
+            },
+        );
+        // Coalesced: one queued write.
+        assert_eq!(storage.backlog().writes, 1);
+        storage.complete_all();
+        assert_eq!(storage.entities(a).unwrap().entities.len(), 2);
+        assert_eq!(
+            entity_slot(&sink, &storage, a).entities(),
+            [item(1), item(2)]
+        );
+
+        storage.save_entities(a, EntitySave::clear());
+        storage.complete_all();
+        assert!(storage.entities(a).unwrap().clears());
+        assert_eq!(entity_slot(&sink, &storage, a), EntityLoadResult::Missing);
+        assert!(storage.requests().contains(&Request::SaveEntities(a, 0)));
+    }
+
+    #[test]
+    fn unreadable_entity_slots_are_never_written() {
+        let (sink, storage) = setup();
+        let a = key(1, 0);
+        storage.script_entities(
+            a,
+            EntityLoadResult::Corrupt {
+                reason: "bad".into(),
+            },
+        );
+        assert!(!entity_slot(&sink, &storage, a).is_writable());
+        storage.save_entities(
+            a,
+            EntitySave {
+                entities: vec![item(3)],
+                raw: None,
+            },
+        );
+        storage.complete_all();
+        assert!(matches!(
+            &sink.drain()[..],
+            [IoCompletion::EntitySaveFailed { key: k, error }]
+                if *k == a && error.kind == StorageErrorKind::Refused
+        ));
+        assert!(storage.entities(a).is_none());
+    }
+
+    #[test]
+    fn io_failed_entity_saves_are_kept_and_retried_at_shutdown() {
+        let (sink, storage) = setup();
+        let a = key(2, 0);
+        storage.fail_saves(Some(StorageErrorKind::Io));
+        storage.save_entities(
+            a,
+            EntitySave {
+                entities: vec![item(4)],
+                raw: None,
+            },
+        );
+        storage.complete_all();
+        assert!(matches!(
+            &sink.drain()[..],
+            [IoCompletion::EntitySaveFailed { error, .. }] if error.kind == StorageErrorKind::Io
+        ));
+        assert_eq!(entity_slot(&sink, &storage, a).entities(), [item(4)]);
+        storage.fail_saves(None);
+        assert_eq!(storage.shutdown().failures, 0);
+        assert_eq!(storage.entities(a).unwrap().entities, [item(4)]);
+    }
+
+    #[test]
+    fn poi_invalidations_accumulate() {
+        let (sink, storage) = setup();
+        let a = key(0, 0);
+        storage.invalidate_poi(
+            a,
+            PoiInvalidation {
+                changed: vec![BlockPos::new(1, 2, 3)],
+            },
+        );
+        storage.invalidate_poi(
+            a,
+            PoiInvalidation {
+                changed: vec![BlockPos::new(4, 5, 6)],
+            },
+        );
+        assert_eq!(storage.complete_all(), 1);
+        assert!(sink.is_empty());
+        assert_eq!(
+            storage.poi_invalidations(a),
+            [BlockPos::new(1, 2, 3), BlockPos::new(4, 5, 6)]
+        );
+        assert_eq!(
+            storage.requests(),
+            [Request::InvalidatePoi(a), Request::InvalidatePoi(a)]
+        );
     }
 }

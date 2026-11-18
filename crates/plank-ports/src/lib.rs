@@ -35,6 +35,7 @@
 
 mod admin;
 mod auth;
+mod entities;
 mod player_data;
 mod proxy;
 mod storage;
@@ -50,14 +51,16 @@ pub use admin::{
 pub use auth::{
     AuthOutcome, AuthenticatedProfile, Authenticator, ProfileKeyAuthority, SessionQuery, UserCache,
 };
+pub use entities::{EntityLoadResult, EntitySave, StoredEntities};
 pub use player_data::{
-    PlayerData, PlayerFields, PlayerLoadResult, PlayerSave, StoredAbilities, StoredPlayer,
+    PlayerData, PlayerFields, PlayerItems, PlayerLoadResult, PlayerSave, StoredAbilities,
+    StoredPlayer,
 };
 pub use proxy::{ForwardedPlayer, ForwardingError, ProxyForwarding};
 pub use storage::{
     ChunkKey, ChunkLoadResult, ChunkSave, IoCompletion, IoCompletionSink, LevelId, NullStorage,
-    PlayerLoadRequest, SaveIntent, ShutdownReport, StorageBacklog, StorageError, StorageErrorKind,
-    WorldStorage,
+    PlayerLoadRequest, PoiInvalidation, SaveIntent, ShutdownReport, StorageBacklog, StorageError,
+    StorageErrorKind, WorldStorage,
 };
 pub use world_data::{
     ClockSnapshot, DifficultySetting, FlatLayerSpec, FlatSettings, GameRuleSetting, LevelSave,

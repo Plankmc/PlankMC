@@ -68,9 +68,10 @@ mod tests {
         sink.complete(IoCompletion::ChunkLoaded {
             key,
             result: ChunkLoadResult::Missing,
+            entities: plank_ports::EntityLoadResult::Missing,
         });
         match inbox.rx.try_recv() {
-            Ok(Inbound::Io(IoCompletion::ChunkLoaded { key: k, result })) => {
+            Ok(Inbound::Io(IoCompletion::ChunkLoaded { key: k, result, .. })) => {
                 assert_eq!(k, key);
                 assert_eq!(result, ChunkLoadResult::Missing);
             }

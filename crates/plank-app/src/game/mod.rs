@@ -417,7 +417,7 @@ impl ServerState {
     /// nothing is logged again here.
     fn complete(&mut self, completion: IoCompletion, now: Instant) {
         match completion {
-            IoCompletion::ChunkLoaded { key, result } if key.level == self.world.level => {
+            IoCompletion::ChunkLoaded { key, result, .. } if key.level == self.world.level => {
                 self.world
                     .chunks
                     .on_loaded(key.pos, result, self.tick_count);

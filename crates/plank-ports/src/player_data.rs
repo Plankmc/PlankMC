@@ -4,6 +4,11 @@
 //! sanitises them the way vanilla does when it places the player (R62, R63). The whole stored
 //! document travels along as an opaque [`Compound`] so a later save can preserve every key the
 //! application does not own (R64).
+//!
+//! Stored items stay raw NBT at this boundary (M7 design D19): storage hands the application
+//! the `Inventory`, `EnderItems`, `equipment` and `recipeBook` tags as stored, and the
+//! application decodes them with its item codecs and hands encoded entries back in
+//! [`PlayerItems`]. Storage never interprets an item, so it needs no item rules.
 
 use std::sync::Arc;
 
@@ -77,6 +82,17 @@ pub struct StoredPlayer {
     pub last_death_location: Option<(String, [i32; 3])>,
     /// `PortalCooldown`.
     pub portal_cooldown: i32,
+    /// `Inventory`: the stored entries (`ItemStackWithSlot` compounds, each with its `Slot`
+    /// byte), verbatim and in disk order. Empty when the key is absent or not a list;
+    /// elements that are not compounds are skipped, as vanilla's list codec does.
+    pub inventory: Vec<Compound>,
+    /// `EnderItems`: like [`Self::inventory`].
+    pub ender_items: Vec<Compound>,
+    /// `equipment` (`feet`, `legs`, `chest`, `head`, `offhand`, `body`, `saddle`), verbatim;
+    /// `None` when absent or not a compound.
+    pub equipment: Option<Compound>,
+    /// `recipeBook`, verbatim; `None` when absent or not a compound.
+    pub recipe_book: Option<Compound>,
 }
 
 /// A player's `abilities` compound.
@@ -134,6 +150,26 @@ pub struct PlayerFields {
     /// Whether the player was reset to full health this session (D12), which writes
     /// `Health 20f` and `DeathTime 0s`.
     pub health_reset: bool,
+    /// The player's items. `None` leaves the loaded `Inventory`, `EnderItems` and
+    /// `equipment` keys exactly as they were (an application that does not manage items yet);
+    /// `Some` owns the three keys.
+    pub items: Option<PlayerItems>,
+    /// The recipe book. `None` leaves the loaded `recipeBook` as it was; `Some` replaces it.
+    pub recipe_book: Option<Compound>,
+}
+
+/// The item keys a save owns when [`PlayerFields::items`] is `Some` (M7 design D19).
+///
+/// Entries are `ItemStackWithSlot` compounds as the application encoded them, including any
+/// entry it could not decode (a locked slot), written back unchanged in its slot.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PlayerItems {
+    /// `Inventory` entries (`Slot` 0-35), only non-empty stacks; written even when empty.
+    pub inventory: Vec<Compound>,
+    /// `EnderItems` entries (`Slot` 0-26); written even when empty.
+    pub ender_items: Vec<Compound>,
+    /// `equipment`; the key is removed when `None` or empty, as vanilla omits it.
+    pub equipment: Option<Compound>,
 }
 
 /// A player save request.
@@ -165,5 +201,8 @@ mod tests {
         assert_eq!(abilities.fly_speed, 0.05);
         assert_eq!(abilities.walk_speed, 0.1);
         assert_eq!(StoredPlayer::default().abilities, abilities);
+        let stored = StoredPlayer::default();
+        assert!(stored.inventory.is_empty() && stored.ender_items.is_empty());
+        assert_eq!((stored.equipment, stored.recipe_book), (None, None));
     }
 }

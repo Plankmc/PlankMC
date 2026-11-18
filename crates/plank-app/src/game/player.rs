@@ -252,6 +252,8 @@ impl Player {
                 abilities: self.abilities,
                 selected_slot: i32::from(self.selected_slot),
                 health_reset: self.health_reset,
+                items: None,
+                recipe_book: None,
             },
             name: self.profile.name.clone(),
             world_uuid,

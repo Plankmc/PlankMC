@@ -52,6 +52,18 @@ const OFFLINE_READ: &str = ".offline-read";
 /// The only dimension Plank runs (D1); every saved player is in it.
 const OVERWORLD: &str = "minecraft:overworld";
 
+/// The player's main inventory (`ItemStackWithSlot` list).
+const INVENTORY: &str = "Inventory";
+
+/// The player's ender chest (`ItemStackWithSlot` list).
+const ENDER_ITEMS: &str = "EnderItems";
+
+/// Armour, off-hand, body and saddle (`EntityEquipment` compound).
+const EQUIPMENT: &str = "equipment";
+
+/// The recipe book (`ServerRecipeBook` compound).
+const RECIPE_BOOK: &str = "recipeBook";
+
 /// Loads, gates and extracts a player's data (R60, R61); `now` names corruption backups.
 ///
 /// 1. For each suffix, `.dat` then `.dat_old`, the candidate is `<uuid><suffix>`; in online
@@ -116,6 +128,9 @@ pub fn load_player(
 ///   defaults, and a key of the wrong type makes the whole compound fall back to the defaults.
 /// * `WorldUUIDMost` and `WorldUUIDLeast` (Paper) give the world UUID only when both are
 ///   numeric.
+/// * `Inventory`, `EnderItems`, `equipment` and `recipeBook` are copied raw (M7 D19): the
+///   application decodes items with its own codecs. List elements that are not compounds are
+///   skipped, as vanilla's list codec drops them.
 pub fn extract_stored(raw: &Compound) -> StoredPlayer {
     StoredPlayer {
         pos: exactly(raw.numbers("Pos")),
@@ -131,6 +146,10 @@ pub fn extract_stored(raw: &Compound) -> StoredPlayer {
         health: raw.float("Health"),
         last_death_location: last_death_location(raw),
         portal_cooldown: raw.int("PortalCooldown").unwrap_or(0),
+        inventory: compounds(raw, INVENTORY),
+        ender_items: compounds(raw, ENDER_ITEMS),
+        equipment: raw.compound(EQUIPMENT).cloned(),
+        recipe_book: raw.compound(RECIPE_BOOK).cloned(),
     }
 }
 
@@ -153,7 +172,11 @@ pub fn extract_stored(raw: &Compound) -> StoredPlayer {
 /// * `Health 20f` and `DeathTime 0s` when the player was reset to full health (D12);
 /// * `RootVehicle.Entity.Pos`, set to the saved position when it differs from the loaded one.
 ///   Paper respawns the vehicle from its stored position and remounts the player, which would
-///   otherwise teleport the player back to where the vehicle was left.
+///   otherwise teleport the player back to where the vehicle was left;
+/// * only when `fields.items` is `Some` (M7 D19): `Inventory` and `EnderItems` (written even
+///   when empty, as vanilla does) and `equipment` (removed when absent or empty, as vanilla
+///   omits it). With `None` the three loaded keys are kept unchanged;
+/// * only when `fields.recipe_book` is `Some`: `recipeBook`.
 ///
 /// Keys that already exist keep their position; new keys are appended in vanilla's save order.
 /// The loaded document is deep-cloned, which recurses once per nesting level: call this on a
@@ -184,14 +207,33 @@ pub fn merge_player(save: &PlayerSave, uuid: Uuid, now_ms: i64) -> Compound {
         doc.insert("Health", 20.0f32);
         doc.insert("DeathTime", 0i16);
     }
+    if let Some(items) = &fields.items {
+        match &items.equipment {
+            Some(equipment) if !equipment.is_empty() => {
+                doc.insert(EQUIPMENT, equipment.clone());
+            }
+            _ => {
+                doc.remove(EQUIPMENT);
+            }
+        }
+    }
     doc.insert("DataVersion", DATA_VERSION);
+    if let Some(items) = &fields.items {
+        doc.insert(INVENTORY, compound_list(&items.inventory));
+    }
     doc.insert("SelectedItemSlot", fields.selected_slot);
     write_abilities(doc.compound_entry("abilities"), &fields.abilities);
+    if let Some(items) = &fields.items {
+        doc.insert(ENDER_ITEMS, compound_list(&items.ender_items));
+    }
     doc.insert("playerGameType", fields.game_type);
     if let Some(previous) = fields.previous_game_type {
         doc.insert("previousPlayerGameType", previous);
     } else {
         doc.remove("previousPlayerGameType");
+    }
+    if let Some(recipe_book) = &fields.recipe_book {
+        doc.insert(RECIPE_BOOK, recipe_book.clone());
     }
     doc.insert("Dimension", OVERWORLD);
 
@@ -389,6 +431,21 @@ fn mark_offline_read(path: &Path) {
     }
 }
 
+/// The compound elements of the list `key` (other elements are skipped); empty when the key is
+/// absent or not a list.
+fn compounds(raw: &Compound, key: &str) -> Vec<Compound> {
+    raw.list(key)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|tag| tag.as_compound().cloned())
+        .collect()
+}
+
+/// A list tag of compounds.
+fn compound_list(entries: &[Compound]) -> Tag {
+    Tag::List(entries.iter().cloned().map(Tag::Compound).collect())
+}
+
 /// `values` as an array, only when it has exactly `N` elements (vanilla `Util.fixedSize`).
 fn exactly<T, const N: usize>(values: Option<Vec<T>>) -> Option<[T; N]> {
     values?.try_into().ok()
@@ -541,7 +598,7 @@ fn uuid_ints(uuid: Uuid) -> Vec<i32> {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use plank_ports::PlayerFields;
+    use plank_ports::{PlayerFields, PlayerItems};
 
     use super::*;
 
@@ -567,6 +624,8 @@ mod tests {
             },
             selected_slot: 4,
             health_reset: false,
+            items: None,
+            recipe_book: None,
         }
     }
 
@@ -883,6 +942,100 @@ mod tests {
         assert_eq!(back.selected_slot, 4);
         assert_eq!(back.world_uuid, None);
         assert_eq!(back.health, None);
+    }
+
+    fn stack(slot: i8, id: &str) -> Compound {
+        Compound::new()
+            .with("Slot", slot)
+            .with("id", id)
+            .with("count", 1i32)
+    }
+
+    #[test]
+    fn items_are_extracted_raw() {
+        let doc = Compound::new()
+            .with(
+                INVENTORY,
+                Tag::List(vec![
+                    Tag::Compound(stack(0, "minecraft:stone")),
+                    Tag::Int(7),
+                    Tag::Compound(stack(9, "plugin:unknown")),
+                ]),
+            )
+            .with(ENDER_ITEMS, Tag::Int(3))
+            .with(
+                EQUIPMENT,
+                Compound::new().with("head", stack(0, "minecraft:diamond_helmet")),
+            )
+            .with(RECIPE_BOOK, Compound::new().with("isGuiOpen", true));
+        let player = stored(&doc);
+        assert_eq!(
+            player.inventory,
+            [stack(0, "minecraft:stone"), stack(9, "plugin:unknown")]
+        );
+        assert!(player.ender_items.is_empty(), "not a list");
+        assert_eq!(player.equipment.as_ref(), doc.compound(EQUIPMENT));
+        assert_eq!(player.recipe_book.as_ref(), doc.compound(RECIPE_BOOK));
+    }
+
+    #[test]
+    fn items_are_owned_only_when_given() {
+        let loaded = Compound::new()
+            .with(INVENTORY, Tag::List(vec![Tag::Compound(stack(0, "a:b"))]))
+            .with(ENDER_ITEMS, Tag::List(Vec::new()))
+            .with(EQUIPMENT, Compound::new().with("feet", stack(0, "c:d")))
+            .with(
+                RECIPE_BOOK,
+                Compound::new().with("recipes", Tag::List(Vec::new())),
+            );
+        let mut save = new_player_save();
+        save.raw = Some(Arc::new(loaded.clone()));
+        let kept = merge_player(&save, Uuid::from_u128(1), 5);
+        for key in [INVENTORY, ENDER_ITEMS, EQUIPMENT, RECIPE_BOOK] {
+            assert_eq!(kept.get(key), loaded.get(key), "{key} kept without items");
+        }
+
+        save.fields.items = Some(PlayerItems {
+            inventory: vec![stack(3, "minecraft:dirt")],
+            ender_items: Vec::new(),
+            equipment: Some(Compound::new()),
+        });
+        save.fields.recipe_book = Some(Compound::new().with("isGuiOpen", false));
+        let owned = merge_player(&save, Uuid::from_u128(1), 5);
+        assert_eq!(
+            owned.get(INVENTORY),
+            Some(&Tag::List(vec![Tag::Compound(stack(3, "minecraft:dirt"))]))
+        );
+        assert_eq!(owned.get(ENDER_ITEMS), Some(&Tag::List(Vec::new())));
+        assert_eq!(owned.get(EQUIPMENT), None, "empty equipment is omitted");
+        assert_eq!(
+            owned.compound(RECIPE_BOOK),
+            Some(&Compound::new().with("isGuiOpen", false))
+        );
+        // Keys that existed keep their place.
+        let order = |doc: &Compound| -> Vec<String> {
+            doc.iter()
+                .map(|(k, _)| k.to_owned())
+                .filter(|k| [INVENTORY, ENDER_ITEMS, RECIPE_BOOK].contains(&k.as_str()))
+                .collect()
+        };
+        assert_eq!(order(&owned), order(&loaded));
+
+        // A new player gets vanilla's item keys, in vanilla's order among the owned ones.
+        let mut fresh = new_player_save();
+        fresh.fields.items = Some(PlayerItems {
+            equipment: Some(Compound::new().with("head", stack(0, "minecraft:carved_pumpkin"))),
+            ..PlayerItems::default()
+        });
+        let doc = merge_player(&fresh, Uuid::from_u128(2), 5);
+        let keys: Vec<&str> = doc.iter().map(|(k, _)| k).collect();
+        let at = |key: &str| keys.iter().position(|k| *k == key).unwrap();
+        assert!(at(EQUIPMENT) < at("DataVersion"));
+        assert!(at("DataVersion") < at(INVENTORY) && at(INVENTORY) < at("SelectedItemSlot"));
+        assert!(at("abilities") < at(ENDER_ITEMS) && at(ENDER_ITEMS) < at("playerGameType"));
+        let back = extract_stored(&doc);
+        assert!(back.inventory.is_empty() && back.ender_items.is_empty());
+        assert_eq!(back.equipment, fresh.fields.items.unwrap().equipment);
     }
 
     #[test]

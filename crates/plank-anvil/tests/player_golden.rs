@@ -27,7 +27,8 @@ use plank_anvil::player::{extract_stored, load_player, merge_player, save_player
 use plank_anvil::{NbtFileError, WorldPaths};
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
-    PlayerData, PlayerFields, PlayerLoadRequest, PlayerLoadResult, PlayerSave, StoredAbilities,
+    PlayerData, PlayerFields, PlayerItems, PlayerLoadRequest, PlayerLoadResult, PlayerSave,
+    StoredAbilities,
 };
 use plank_types::offline_uuid;
 use tempfile::TempDir;
@@ -168,6 +169,8 @@ fn creative_fields() -> PlayerFields {
         },
         selected_slot: 3,
         health_reset: false,
+        items: None,
+        recipe_book: None,
     }
 }
 
@@ -426,6 +429,115 @@ fn a_health_reset_writes_full_health_and_keeps_every_key() {
     let merged = merge_player(&save_of(&data, "Bot04", fields), uuid(BOT04), 7);
     assert_eq!(merged.get("Health"), Some(&Tag::Float(0.0)));
     assert_eq!(merged.get("DeathTime"), Some(&Tag::Short(20)));
+}
+
+/// The item keys a save owns when it carries items (M7 D19).
+const ITEM_KEYS: [&str; 4] = ["Inventory", "EnderItems", "equipment", "recipeBook"];
+
+/// The item fields of a save that hands back exactly what was loaded.
+fn items_as_loaded(data: &PlayerData) -> PlayerItems {
+    PlayerItems {
+        inventory: data.stored.inventory.clone(),
+        ender_items: data.stored.ender_items.clone(),
+        equipment: data.stored.equipment.clone(),
+    }
+}
+
+#[test]
+fn stored_items_are_the_raw_entries() {
+    for name in ["DiffJoin", "Bot04"] {
+        let (_temp, paths) = flat_world();
+        let data = loaded(load_player(&paths, &offline(name), now()));
+        let raw_list = |key: &str| -> Vec<Compound> {
+            data.raw
+                .list(key)
+                .unwrap_or_default()
+                .iter()
+                .map(|tag| tag.as_compound().unwrap().clone())
+                .collect()
+        };
+        assert_eq!(data.stored.inventory, raw_list("Inventory"), "{name}");
+        assert_eq!(data.stored.ender_items, raw_list("EnderItems"), "{name}");
+        assert_eq!(
+            data.stored.equipment.as_ref(),
+            data.raw.compound("equipment"),
+            "{name}"
+        );
+        assert_eq!(
+            data.stored.recipe_book.as_ref(),
+            data.raw.compound("recipeBook"),
+            "{name}"
+        );
+        // Paper writes both lists (even empty) and the recipe book for every player.
+        assert!(data.raw.list("Inventory").is_some(), "{name}");
+        assert!(data.raw.list("EnderItems").is_some(), "{name}");
+        assert!(data.stored.recipe_book.is_some(), "{name}");
+    }
+}
+
+#[test]
+fn owned_items_handed_back_unchanged_keep_every_key() {
+    // GP5 with the item keys owned: a save that carries the loaded items back writes the same
+    // values, and every key it does not own is kept.
+    for (name, id) in [("DiffJoin", DIFFJOIN), ("Bot04", BOT04)] {
+        let (_temp, paths) = flat_world();
+        let data = loaded(load_player(&paths, &offline(name), now()));
+        let mut fields = creative_fields();
+        fields.items = Some(items_as_loaded(&data));
+        fields.recipe_book = data.stored.recipe_book.clone();
+        let merged = merge_player(&save_of(&data, name, fields), uuid(id), 9);
+        assert_non_owned_kept(&data.raw, &merged);
+        for key in ITEM_KEYS {
+            assert_eq!(merged.get(key), data.raw.get(key), "{name}: {key}");
+        }
+        let original_keys = keys(&data.raw);
+        assert_eq!(keys(&merged)[..original_keys.len()], original_keys[..]);
+    }
+}
+
+#[test]
+fn owned_items_replace_the_loaded_ones() {
+    let (_temp, paths) = flat_world();
+    let data = loaded(load_player(&paths, &offline("DiffJoin"), now()));
+    let stack = |slot: i8, id: &str, count: i32| {
+        Compound::new()
+            .with("Slot", slot)
+            .with("id", id)
+            .with("count", count)
+    };
+    let mut fields = creative_fields();
+    fields.items = Some(PlayerItems {
+        inventory: vec![
+            stack(0, "minecraft:stone", 64),
+            stack(35, "minecraft:dirt", 3),
+        ],
+        ender_items: vec![stack(26, "minecraft:diamond", 1)],
+        equipment: Some(Compound::new().with("offhand", stack(0, "minecraft:shield", 1))),
+    });
+    let merged = merge_player(&save_of(&data, "DiffJoin", fields), uuid(DIFFJOIN), 9);
+    let without_items = |doc: &Compound| {
+        let mut doc = doc.clone();
+        for key in &ITEM_KEYS[..3] {
+            doc.remove(key);
+        }
+        doc
+    };
+    assert_non_owned_kept(&without_items(&data.raw), &without_items(&merged));
+    let back = extract_stored(&merged);
+    assert_eq!(back.inventory.len(), 2);
+    assert_eq!(back.inventory[1].string("id"), Some("minecraft:dirt"));
+    assert_eq!(back.ender_items[0].byte("Slot"), Some(26));
+    assert!(back.equipment.unwrap().contains_key("offhand"));
+    // The recipe book was not handed over: it stays as loaded.
+    assert_eq!(merged.get("recipeBook"), data.raw.get("recipeBook"));
+
+    // Emptied items: lists are written empty, equipment is removed.
+    let mut fields = creative_fields();
+    fields.items = Some(PlayerItems::default());
+    let merged = merge_player(&save_of(&data, "DiffJoin", fields), uuid(DIFFJOIN), 9);
+    assert_eq!(merged.get("Inventory"), Some(&Tag::List(Vec::new())));
+    assert_eq!(merged.get("EnderItems"), Some(&Tag::List(Vec::new())));
+    assert_eq!(merged.get("equipment"), None);
 }
 
 #[test]

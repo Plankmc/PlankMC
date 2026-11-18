@@ -14,7 +14,9 @@
 //!   [`SessionLock`], [`player`]), on top of safe whole-file NBT I/O ([`nbt_file`]) and the
 //!   Paper 26.x folder layout ([`layout`]);
 //! * the `DataVersion` gate ([`gate`]): Plank reads only 26.3 data and never overwrites what it
-//!   refused or could not read.
+//!   refused or could not read;
+//! * entity chunks (`entities/`, [`entities`]) kept as raw entity compounds, and the `Valid:0b`
+//!   invalidation of edited POI sections (`poi/`, [`poi`]), as ADR 0010 sets out.
 //!
 //! [`open_world`] locks and reads (or creates) a world before the game starts; the resulting
 //! [`AnvilStorage`] implements the `WorldStorage` port with worker threads that own the files
@@ -30,6 +32,7 @@
 
 pub mod codec;
 mod compression;
+pub mod entities;
 mod error;
 #[doc(hidden)]
 pub mod fault;
@@ -42,6 +45,7 @@ mod lz4block;
 pub mod nbt_file;
 mod open;
 pub mod player;
+pub mod poi;
 pub mod region;
 mod session_lock;
 

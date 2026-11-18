@@ -17,7 +17,7 @@
 //! Runtime changes (`/whitelist on|off` rewrites `white-list`) go through [`set_property`],
 //! run off the game thread by [`PropertiesWriter`] (the `ServerPropertiesStore` port).
 //!
-//! `plank.toml` holds Plank-only settings (proxy forwarding and the auth discovery URL). It is
+//! `plank.toml` holds Plank-only settings (proxy forwarding, the auth discovery URL and light). It is
 //! read when present and never created, so a server folder Plank did not configure stays clean.
 
 #![forbid(unsafe_code)]
@@ -32,7 +32,10 @@ use std::path::Path;
 use plank_types::{Difficulty, GameMode};
 use tracing::info;
 
-pub use plank_toml::{AuthConfig, BungeeConfig, PlankConfig, ProxiesConfig, VelocityConfig};
+pub use plank_toml::{
+    AuthConfig, BungeeConfig, DEFAULT_LIGHT_CHUNKS_PER_TICK, LightConfig, PlankConfig,
+    ProxiesConfig, VelocityConfig,
+};
 pub use properties::Properties;
 pub use writer::{PropertiesWriter, set_property};
 
@@ -172,6 +175,13 @@ pub struct ServerProperties {
     pub rcon_port: u16,
     /// `rcon.password` (empty disables RCON, with a warning, as in vanilla).
     pub rcon_password: String,
+    /// `spawn-protection`: the square radius around the world spawn where only operators may
+    /// break or place blocks (vanilla `isUnderSpawnProtection`). Zero or less disables it;
+    /// it also applies only while the operator list is not empty. Kept raw, like vanilla.
+    pub spawn_protection: i32,
+    /// `max-chained-neighbor-updates`: the most neighbour updates one chain may run before
+    /// the rest are dropped (vanilla `CollectingNeighborUpdater`). Negative means no limit.
+    pub max_chained_neighbor_updates: i32,
     /// `plank-pregen-radius`: the pregeneration radius in chunks for a newly created world
     /// (R80, R81); `None` when the key is absent, leaving the launcher's default. Never
     /// written to the file.
@@ -205,6 +215,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("level-name", "world"),
     ("level-seed", ""),
     ("level-type", "minecraft\\:normal"),
+    ("max-chained-neighbor-updates", "1000000"),
     ("max-players", "20"),
     ("motd", "A Minecraft Server"),
     ("network-compression-threshold", "256"),
@@ -217,6 +228,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("server-ip", ""),
     ("server-port", "25565"),
     ("simulation-distance", "10"),
+    ("spawn-protection", "16"),
     ("sync-chunk-writes", "true"),
     ("view-distance", "10"),
     ("white-list", "true"),
@@ -351,6 +363,8 @@ impl ServerProperties {
             enable_rcon: parse_bool("enable-rcon")?,
             rcon_port: parse_num!("rcon.port"),
             rcon_password: get("rcon.password"),
+            spawn_protection: parse_num!("spawn-protection"),
+            max_chained_neighbor_updates: parse_num!("max-chained-neighbor-updates"),
             pregen_radius,
         })
     }
@@ -395,6 +409,32 @@ mod tests {
         assert!(!props.allow_flight);
         assert!(!props.prevent_proxy_connections);
         assert!(!props.accepts_transfers);
+        assert_eq!(props.spawn_protection, 16);
+        assert_eq!(props.max_chained_neighbor_updates, 1_000_000);
+    }
+
+    #[test]
+    fn interaction_keys_are_read_and_written_with_vanilla_defaults() {
+        let parse = |text: &str| ServerProperties::from_properties(&Properties::parse(text));
+        let props = parse("spawn-protection=0\nmax-chained-neighbor-updates=-1\n").unwrap();
+        assert_eq!(props.spawn_protection, 0);
+        assert_eq!(props.max_chained_neighbor_updates, -1);
+        assert_eq!(parse("spawn-protection= 4\n").unwrap().spawn_protection, 4);
+        assert!(parse("spawn-protection=far\n").is_err());
+        assert!(parse("max-chained-neighbor-updates=lots\n").is_err());
+
+        let dir = TempDir::new("interaction");
+        let path = dir.0.join("server.properties");
+        let props = ServerProperties::load_or_create(&path).unwrap();
+        assert_eq!(props.spawn_protection, 16);
+        assert_eq!(props.max_chained_neighbor_updates, 1_000_000);
+        let text = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.contains(&"spawn-protection=16"), "{text}");
+        assert!(
+            lines.contains(&"max-chained-neighbor-updates=1000000"),
+            "{text}"
+        );
     }
 
     #[test]

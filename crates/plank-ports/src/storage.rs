@@ -6,16 +6,20 @@
 //! [`IoCompletionSink`]. The application implements the sink by pushing the completion into the
 //! game loop's inbox, so completions are handled between ticks in arrival order, like any other
 //! message.
+//!
+//! A chunk has three slots on disk, all keyed by [`ChunkKey`]: its terrain (`region/`), its
+//! entities (`entities/`, [`crate::EntitySave`]) and its points of interest (`poi/`, only ever
+//! invalidated, [`PoiInvalidation`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use plank_types::ChunkPos;
+use plank_types::{BlockPos, ChunkPos};
 use plank_world::{Chunk, ProtoCarry};
 use uuid::Uuid;
 
-use crate::{LevelSave, PlayerLoadResult, PlayerSave};
+use crate::{EntityLoadResult, EntitySave, LevelSave, PlayerLoadResult, PlayerSave};
 
 /// Identifies a level (dimension) of the world.
 ///
@@ -104,6 +108,19 @@ pub enum ChunkLoadResult {
     },
 }
 
+/// Blocks Plank changed in one chunk, for its points of interest (`poi/`, ADR 0010, M7 D11).
+///
+/// Storage rewrites every section of the chunk's POI record that holds one of the positions
+/// with `Valid:0b`, keeping the records at positions that did not change and dropping the ones
+/// that did, so vanilla and Paper rebuild the section from its blocks the next time the chunk
+/// becomes FULL. Sections without a stored POI entry need nothing (vanilla builds them from
+/// the palette), and a chunk without a POI record is left alone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct PoiInvalidation {
+    /// Absolute positions of the changed blocks; positions outside the chunk are ignored.
+    pub changed: Vec<BlockPos>,
+}
+
 /// The kind of a storage failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StorageErrorKind {
@@ -157,10 +174,27 @@ pub enum IoCompletion {
         key: ChunkKey,
         /// What was found.
         result: ChunkLoadResult,
+        /// The chunk's entity slot, read in the same job as the terrain (D27), whatever the
+        /// terrain result.
+        entities: EntityLoadResult,
     },
     /// A chunk save failed. Successful saves complete nothing.
     ChunkSaveFailed {
         /// The chunk whose save failed.
+        key: ChunkKey,
+        /// Why.
+        error: StorageError,
+    },
+    /// An entity chunk save failed. Successful saves complete nothing.
+    EntitySaveFailed {
+        /// The chunk whose entities were not saved.
+        key: ChunkKey,
+        /// Why.
+        error: StorageError,
+    },
+    /// A POI invalidation could not be written. Successful ones complete nothing.
+    PoiSaveFailed {
+        /// The chunk whose POI record was not rewritten.
         key: ChunkKey,
         /// Why.
         error: StorageError,
@@ -269,12 +303,25 @@ pub struct PlayerLoadRequest {
 ///   replace the proto until a FULL record is written.
 /// * Per player UUID, requests run in submission order (FIFO), so a load after a save
 ///   observes it.
+/// * Entity saves ([`WorldStorage::save_entities`]) follow the chunk rules on their own slot:
+///   the latest save of a key wins, loads read their writes (an empty pending save loads as
+///   `Missing`), `Io` failures are kept until close, and a slot loaded as `Refused` or
+///   `Corrupt` is never written (`Refused`).
+/// * POI invalidations of one key accumulate until written; nothing reads them back.
 pub trait WorldStorage: Send + Sync {
     /// Loads a chunk; completes with [`IoCompletion::ChunkLoaded`].
     fn load_chunk(&self, key: ChunkKey);
 
     /// Saves a chunk; completes only on failure ([`IoCompletion::ChunkSaveFailed`]).
     fn save_chunk(&self, key: ChunkKey, save: ChunkSave);
+
+    /// Saves a chunk's entities (an empty list clears the slot); completes only on failure
+    /// ([`IoCompletion::EntitySaveFailed`]).
+    fn save_entities(&self, key: ChunkKey, save: EntitySave);
+
+    /// Marks the POI sections holding `changed` blocks for a rebuild; completes only on
+    /// failure ([`IoCompletion::PoiSaveFailed`]).
+    fn invalidate_poi(&self, key: ChunkKey, changed: PoiInvalidation);
 
     /// Loads a player's data; completes with [`IoCompletion::PlayerLoaded`].
     fn load_player(&self, request: PlayerLoadRequest);
@@ -336,11 +383,16 @@ impl WorldStorage for NullStorage {
             self.sink.complete(IoCompletion::ChunkLoaded {
                 key,
                 result: ChunkLoadResult::Missing,
+                entities: EntityLoadResult::Missing,
             });
         }
     }
 
     fn save_chunk(&self, _key: ChunkKey, _save: ChunkSave) {}
+
+    fn save_entities(&self, _key: ChunkKey, _save: EntitySave) {}
+
+    fn invalidate_poi(&self, _key: ChunkKey, _changed: PoiInvalidation) {}
 
     fn load_player(&self, request: PlayerLoadRequest) {
         if self.running() {
@@ -417,6 +469,10 @@ mod tests {
         key::<ShutdownReport>();
         plain::<PlayerLoadRequest>();
         ordered::<SaveIntent>();
+        plain::<PoiInvalidation>();
+        value::<EntityLoadResult>();
+        value::<EntitySave>();
+        value::<crate::StoredEntities>();
         value::<StorageError>();
         value::<ChunkSave>();
         value::<ChunkLoadResult>();
@@ -483,7 +539,8 @@ mod tests {
             completions[0],
             IoCompletion::ChunkLoaded {
                 key,
-                result: ChunkLoadResult::Missing
+                result: ChunkLoadResult::Missing,
+                entities: EntityLoadResult::Missing,
             }
         );
         assert!(matches!(

@@ -10,9 +10,10 @@
 //! 2. the `Status` (R11): FULL chunks are decoded, the nine proto statuses give `NotFull` with
 //!    what a replacement must adopt (R19), anything else is `Corrupt`;
 //! 3. the position (R12): a chunk stored in the wrong slot is relocated, as vanilla does;
-//! 4. sections, containers and counts (R13-R15), heightmaps (R16), block entities (R17), light
-//!    (R30-R31; untrusted light is replaced by simple light, R34) and every key Plank does not
-//!    own, carried verbatim and in order (R18).
+//! 4. sections, containers and counts (R13-R15), heightmaps (R16), block entities (R17,
+//!    validated against their blocks, M7 D15), light (R30-R31; untrusted light is replaced by
+//!    simple light, R34), scheduled ticks read like vanilla (M7 D9, [`ticks`]) and every key
+//!    Plank does not own, carried verbatim and in order (R18).
 //!
 //! Decoding never panics: every value comes from disk and is checked. Problems vanilla fixes
 //! while loading (an unknown block, a heightmap of the wrong length, a misplaced chunk or block
@@ -36,6 +37,7 @@ mod encode;
 mod heightmaps;
 mod light;
 mod sections;
+pub mod ticks;
 
 use std::path::Path;
 
@@ -99,8 +101,16 @@ pub struct CodecContext<'a> {
 ///   light), because those are recomputed identically on every load.
 ///
 /// The root is taken by value so carried tags are moved into the chunk, not copied.
-pub fn decode_chunk(root: Compound, slot: ChunkPos, ctx: &CodecContext<'_>) -> ChunkLoadResult {
-    decode::decode(root, slot, ctx)
+pub fn decode_chunk(mut root: Compound, slot: ChunkPos, ctx: &CodecContext<'_>) -> ChunkLoadResult {
+    ticks::normalise(&mut root, slot);
+    match decode::decode(root, slot, ctx) {
+        ChunkLoadResult::Loaded(mut chunk) => {
+            block_entities::validate(&mut chunk, ctx);
+            chunk.mark_saved();
+            ChunkLoadResult::Loaded(chunk)
+        }
+        other => other,
+    }
 }
 
 /// Encodes a chunk as a stored FULL chunk compound with `LastUpdate = game_time` (R20-R26,
@@ -118,7 +128,29 @@ pub fn encode_chunk(
     game_time: i64,
     ctx: &CodecContext<'_>,
 ) -> Result<Compound, EncodeError> {
-    encode::encode(chunk, game_time, ctx)
+    let mut root = encode::encode(chunk, game_time, ctx)?;
+    let pos = chunk.pos();
+    let (block, fluid) = scheduled_ticks(chunk);
+    for (kind, scheduled) in [
+        (ticks::TickKind::Block, block),
+        (ticks::TickKind::Fluid, fluid),
+    ] {
+        if scheduled.is_empty() {
+            continue;
+        }
+        let loaded = ticks::read(root.get(kind.key()), pos, kind);
+        root.insert(kind.key(), ticks::write(&ticks::merge(loaded, scheduled)));
+    }
+    Ok(root)
+}
+
+/// The block and fluid ticks scheduled in `chunk` since it was loaded, merged after the loaded
+/// lists when the chunk is saved (D9).
+///
+/// Integration point with the world's scheduled-tick record (`plank-world`, M7 W2-F): until
+/// the chunk carries one, nothing is scheduled and the loaded lists are written as loaded.
+fn scheduled_ticks(_chunk: &Chunk) -> (Vec<ticks::SavedTick>, Vec<ticks::SavedTick>) {
+    (Vec::new(), Vec::new())
 }
 
 /// Parses a vanilla identifier (`Identifier.parse`): `namespace:path`, with the namespace
