@@ -190,6 +190,7 @@ fn write_english(component: &TextComponent, out: &mut String) {
             let args: Vec<String> = args.iter().map(render_arg).collect();
             out.push_str(&plank_data::lang::format(template, &args));
         }
+        other => other.write_plain(out),
     }
     for child in &component.extra {
         write_english(child, out);

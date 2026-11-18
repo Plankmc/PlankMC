@@ -90,6 +90,7 @@ fn check(snapshot: &AdminSnapshot, name: &str, address: &str, online: usize) -> 
         .map(|reason| match &reason.content {
             plank_types::text::Content::Translatable { key, .. } => key.clone(),
             plank_types::text::Content::Text(text) => text.clone(),
+            other => panic!("unexpected content {other:?}"),
         })
 }
 

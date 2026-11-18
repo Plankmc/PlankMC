@@ -17,9 +17,10 @@
 
 use plank_nbt::{Compound, Tag};
 use plank_types::Identifier;
+use plank_types::ResolvableProfile;
 use plank_types::text::{
-    ClickEvent, Content, HoverEvent, TextColor, TextComponent, TranslationArg, uuid_from_ints,
-    uuid_to_ints,
+    ClickEvent, Content, DataSource, DialogRef, HoverEvent, NbtContent, NbtValue, ObjectContent,
+    ObjectInfo, TextColor, TextComponent, TranslationArg, uuid_from_ints, uuid_to_ints,
 };
 
 use crate::types::{BoundedString, Nbt};
@@ -94,17 +95,79 @@ pub fn paper_compound_order(keys: &[&str]) -> Vec<usize> {
 }
 
 /// Builds a compound from entries in vanilla codec order, reordered like Paper writes them.
-fn paper_compound(entries: Vec<(&'static str, Tag)>) -> Compound {
-    let keys: Vec<&str> = entries.iter().map(|(k, _)| *k).collect();
+fn paper_compound<K: AsRef<str>>(entries: Vec<(K, Tag)>) -> Compound {
+    let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_ref()).collect();
     let order = paper_compound_order(&keys);
-    let mut slots: Vec<Option<(&'static str, Tag)>> = entries.into_iter().map(Some).collect();
+    let mut slots: Vec<Option<(K, Tag)>> = entries.into_iter().map(Some).collect();
     let mut compound = Compound::new();
     for index in order {
         if let Some((key, value)) = slots[index].take() {
-            compound.insert(key, value);
+            compound.insert(key.as_ref(), value);
         }
     }
     compound
+}
+
+/// An [`NbtValue`] as a tag (compound entries keep their order).
+pub fn nbt_value_to_tag(value: &NbtValue) -> Tag {
+    match value {
+        NbtValue::Byte(v) => Tag::Byte(*v),
+        NbtValue::Short(v) => Tag::Short(*v),
+        NbtValue::Int(v) => Tag::Int(*v),
+        NbtValue::Long(v) => Tag::Long(*v),
+        NbtValue::Float(v) => Tag::Float(*v),
+        NbtValue::Double(v) => Tag::Double(*v),
+        NbtValue::String(s) => Tag::String(s.clone()),
+        NbtValue::List(items) => Tag::List(items.iter().map(nbt_value_to_tag).collect()),
+        NbtValue::Compound(entries) => Tag::Compound(
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), nbt_value_to_tag(v)))
+                .collect(),
+        ),
+        NbtValue::ByteArray(a) => Tag::ByteArray(a.clone()),
+        NbtValue::IntArray(a) => Tag::IntArray(a.clone()),
+        NbtValue::LongArray(a) => Tag::LongArray(a.clone()),
+    }
+}
+
+/// A tag as an [`NbtValue`].
+pub fn tag_to_nbt_value(tag: &Tag) -> NbtValue {
+    match tag {
+        Tag::Byte(v) => NbtValue::Byte(*v),
+        Tag::Short(v) => NbtValue::Short(*v),
+        Tag::Int(v) => NbtValue::Int(*v),
+        Tag::Long(v) => NbtValue::Long(*v),
+        Tag::Float(v) => NbtValue::Float(*v),
+        Tag::Double(v) => NbtValue::Double(*v),
+        Tag::String(s) => NbtValue::String(s.clone()),
+        Tag::List(items) => NbtValue::List(items.iter().map(tag_to_nbt_value).collect()),
+        Tag::Compound(c) => NbtValue::Compound(
+            c.iter()
+                .map(|(k, v)| (k.to_owned(), tag_to_nbt_value(v)))
+                .collect(),
+        ),
+        Tag::ByteArray(a) => NbtValue::ByteArray(a.clone()),
+        Tag::IntArray(a) => NbtValue::IntArray(a.clone()),
+        Tag::LongArray(a) => NbtValue::LongArray(a.clone()),
+    }
+}
+
+/// A profile's map form with keys in Paper's order (nested property compounds too).
+fn profile_tag(profile: &ResolvableProfile) -> Tag {
+    fn reorder(value: &NbtValue) -> Tag {
+        match value {
+            NbtValue::Compound(entries) => Tag::Compound(paper_compound(
+                entries
+                    .iter()
+                    .map(|(k, v)| (k.clone(), reorder(v)))
+                    .collect(),
+            )),
+            NbtValue::List(items) => Tag::List(items.iter().map(reorder).collect()),
+            other => nbt_value_to_tag(other),
+        }
+    }
+    reorder(&profile.to_nbt_value())
 }
 
 // =============================================================================================
@@ -160,6 +223,56 @@ fn to_compound(component: &TextComponent) -> Compound {
                 entries.push(("with", Tag::List(args.iter().map(argument_tag).collect())));
             }
         }
+        Content::Keybind(key) => entries.push(("keybind", Tag::String(key.clone()))),
+        Content::Score { name, objective } => {
+            let score = paper_compound(vec![
+                ("name", Tag::String(name.clone())),
+                ("objective", Tag::String(objective.clone())),
+            ]);
+            entries.push(("score", Tag::Compound(score)));
+        }
+        Content::Selector { pattern, separator } => {
+            entries.push(("selector", Tag::String(pattern.clone())));
+            if let Some(separator) = separator {
+                entries.push(("separator", to_nbt(separator)));
+            }
+        }
+        Content::Nbt(nbt) => {
+            entries.push(("nbt", Tag::String(nbt.path.clone())));
+            if nbt.interpret {
+                entries.push(("interpret", Tag::Byte(1)));
+            }
+            if nbt.plain {
+                entries.push(("plain", Tag::Byte(1)));
+            }
+            if let Some(separator) = &nbt.separator {
+                entries.push(("separator", to_nbt(separator)));
+            }
+            let value = match &nbt.source {
+                DataSource::Entity(s) | DataSource::Block(s) => s.clone(),
+                DataSource::Storage(id) => id.to_string(),
+            };
+            entries.push((nbt.source.kind(), Tag::String(value)));
+        }
+        Content::Object(object) => {
+            match &object.info {
+                ObjectInfo::Atlas { atlas, sprite } => {
+                    if *atlas != ObjectInfo::default_atlas() {
+                        entries.push(("atlas", Tag::String(atlas.to_string())));
+                    }
+                    entries.push(("sprite", Tag::String(sprite.to_string())));
+                }
+                ObjectInfo::Player { player, hat } => {
+                    entries.push(("player", profile_tag(player)));
+                    if !hat {
+                        entries.push(("hat", Tag::Byte(0)));
+                    }
+                }
+            }
+            if let Some(fallback) = &object.fallback {
+                entries.push(("fallback", to_nbt(fallback)));
+            }
+        }
     }
     if !component.extra.is_empty() {
         entries.push(("extra", component_list(&component.extra)));
@@ -167,6 +280,9 @@ fn to_compound(component: &TextComponent) -> Compound {
     let style = &component.style;
     if let Some(color) = style.color {
         entries.push(("color", Tag::String(color.serialized())));
+    }
+    if let Some(shadow) = style.shadow_color {
+        entries.push(("shadow_color", Tag::Int(shadow)));
     }
     for (name, value) in style.flags() {
         if let Some(value) = value {
@@ -182,21 +298,39 @@ fn to_compound(component: &TextComponent) -> Compound {
     if let Some(insertion) = &style.insertion {
         entries.push(("insertion", Tag::String(insertion.clone())));
     }
+    if let Some(font) = &style.font {
+        entries.push(("font", Tag::String(font.to_string())));
+    }
     paper_compound(entries)
 }
 
 /// A click event: the action's fields, then `action` (vanilla's dispatch codec appends the
 /// type key last).
 fn click_event_compound(event: &ClickEvent) -> Compound {
-    let field = match event {
-        ClickEvent::OpenUrl(url) => ("url", Tag::String(url.clone())),
+    let mut entries = Vec::new();
+    match event {
+        ClickEvent::OpenUrl(url) => entries.push(("url", Tag::String(url.clone()))),
         ClickEvent::RunCommand(command) | ClickEvent::SuggestCommand(command) => {
-            ("command", Tag::String(command.clone()))
+            entries.push(("command", Tag::String(command.clone())));
         }
-        ClickEvent::ChangePage(page) => ("page", Tag::Int(*page)),
-        ClickEvent::CopyToClipboard(value) => ("value", Tag::String(value.clone())),
-    };
-    paper_compound(vec![field, ("action", Tag::String(event.action().into()))])
+        ClickEvent::ChangePage(page) => entries.push(("page", Tag::Int(*page))),
+        ClickEvent::CopyToClipboard(value) => entries.push(("value", Tag::String(value.clone()))),
+        ClickEvent::ShowDialog(dialog) => {
+            let dialog = match dialog {
+                DialogRef::Reference(id) => Tag::String(id.to_string()),
+                DialogRef::Inline(value) => nbt_value_to_tag(value),
+            };
+            entries.push(("dialog", dialog));
+        }
+        ClickEvent::Custom { id, payload } => {
+            entries.push(("id", Tag::String(id.to_string())));
+            if let Some(payload) = payload {
+                entries.push(("payload", nbt_value_to_tag(payload)));
+            }
+        }
+    }
+    entries.push(("action", Tag::String(event.action().into())));
+    paper_compound(entries)
 }
 
 /// A hover event: the action's fields, then `action`.
@@ -204,6 +338,19 @@ fn hover_event_compound(event: &HoverEvent) -> Compound {
     let mut entries = Vec::new();
     match event {
         HoverEvent::ShowText(text) => entries.push(("value", to_nbt(text))),
+        HoverEvent::ShowItem {
+            id,
+            count,
+            components,
+        } => {
+            entries.push(("id", Tag::String(id.to_string())));
+            if *count != 1 {
+                entries.push(("count", Tag::Int(*count)));
+            }
+            if let Some(components) = components {
+                entries.push(("components", nbt_value_to_tag(components)));
+            }
+        }
         HoverEvent::ShowEntity {
             entity_type,
             uuid,
@@ -236,11 +383,10 @@ fn invalid(what: &'static str) -> DecodeError {
 
 /// Converts the NBT form of a component back to a [`TextComponent`].
 ///
-/// Accepts what vanilla's component codec accepts for the modelled parts: a bare string, a
-/// list (the first element with the others as children), a compound with `text` or `translate`
-/// content (with or without `type`), and wrapped heterogeneous list elements. Unmodelled style
-/// keys (`shadow_color`, `font`) are ignored; unmodelled contents (keybind, score, selector,
-/// nbt, object), click actions and hover actions are errors.
+/// Accepts what vanilla's component codec accepts: a bare string, a list (the first element
+/// with the others as children), a compound with any content type (by its `type` key or by its
+/// fields, in vanilla's order), and wrapped heterogeneous list elements. Selector, NBT path and
+/// coordinate strings are not parsed (vanilla refuses invalid ones).
 pub fn from_nbt(tag: &Tag) -> Result<TextComponent, DecodeError> {
     from_nbt_at(tag, 0)
 }
@@ -274,30 +420,151 @@ fn from_nbt_at(tag: &Tag, depth: usize) -> Result<TextComponent, DecodeError> {
     }
 }
 
-fn from_compound(compound: &Compound, depth: usize) -> Result<TextComponent, DecodeError> {
-    let content = if let Some(text) = compound.get("text") {
-        Content::Text(text.as_str().ok_or(invalid("text"))?.to_owned())
-    } else if let Some(key) = compound.get("translate") {
-        let key = key.as_str().ok_or(invalid("translate"))?.to_owned();
-        let fallback = match compound.get("fallback") {
-            Some(tag) => Some(tag.as_str().ok_or(invalid("fallback"))?.to_owned()),
-            None => None,
-        };
-        let args = match compound.get("with") {
-            Some(Tag::List(items)) => items
-                .iter()
-                .map(|item| argument(item, depth + 1))
-                .collect::<Result<_, _>>()?,
-            Some(_) => return Err(invalid("with")),
-            None => Vec::new(),
-        };
-        Content::Translatable {
-            key,
-            args,
-            fallback,
+/// The content kinds in vanilla's fuzzy decoding order.
+const CONTENT_KINDS: [&str; 7] = [
+    "text",
+    "translatable",
+    "keybind",
+    "score",
+    "selector",
+    "nbt",
+    "object",
+];
+
+fn optional_component(
+    compound: &Compound,
+    key: &'static str,
+    depth: usize,
+) -> Result<Option<Box<TextComponent>>, DecodeError> {
+    compound
+        .get(key)
+        .map(|tag| from_nbt_at(tag, depth + 1).map(Box::new))
+        .transpose()
+}
+
+fn identifier_field(compound: &Compound, key: &'static str) -> Result<Identifier, DecodeError> {
+    Ok(Identifier::parse(&string_field(compound, key)?)?)
+}
+
+fn content_of(compound: &Compound, kind: &str, depth: usize) -> Result<Content, DecodeError> {
+    Ok(match kind {
+        "text" => Content::Text(string_field(compound, "text")?),
+        "translatable" => {
+            let key = string_field(compound, "translate")?;
+            let fallback = match compound.get("fallback") {
+                Some(tag) => Some(tag.as_str().ok_or(invalid("fallback"))?.to_owned()),
+                None => None,
+            };
+            let args = match compound.get("with") {
+                Some(Tag::List(items)) => items
+                    .iter()
+                    .map(|item| argument(item, depth + 1))
+                    .collect::<Result<_, _>>()?,
+                Some(_) => return Err(invalid("with")),
+                None => Vec::new(),
+            };
+            Content::Translatable {
+                key,
+                args,
+                fallback,
+            }
         }
-    } else {
-        return Err(invalid("text component content"));
+        "keybind" => Content::Keybind(string_field(compound, "keybind")?),
+        "score" => {
+            let score = compound.compound("score").ok_or(invalid("score"))?;
+            Content::Score {
+                name: string_field(score, "name")?,
+                objective: string_field(score, "objective")?,
+            }
+        }
+        "selector" => Content::Selector {
+            pattern: string_field(compound, "selector")?,
+            separator: optional_component(compound, "separator", depth)?,
+        },
+        "nbt" => {
+            let path = string_field(compound, "nbt")?;
+            // `lenientOptionalFieldOf`: an invalid value reads as the default.
+            let flag = |key| compound.get(key).and_then(Tag::to_bool).unwrap_or(false);
+            let separator = compound
+                .get("separator")
+                .and_then(|tag| from_nbt_at(tag, depth + 1).ok())
+                .map(Box::new);
+            let source = data_source(compound)?;
+            Content::Nbt(Box::new(NbtContent {
+                path,
+                interpret: flag("interpret"),
+                plain: flag("plain"),
+                separator,
+                source,
+            }))
+        }
+        "object" => Content::Object(Box::new(ObjectContent {
+            info: object_info(compound)?,
+            fallback: optional_component(compound, "fallback", depth)?,
+        })),
+        _ => return Err(invalid("text component type")),
+    })
+}
+
+/// `DataSources.CODEC`: by the `source` key, or the first source whose field is present.
+fn data_source(compound: &Compound) -> Result<DataSource, DecodeError> {
+    let read = |kind: &str| -> Result<DataSource, DecodeError> {
+        Ok(match kind {
+            "entity" => DataSource::Entity(string_field(compound, "entity")?),
+            "block" => DataSource::Block(string_field(compound, "block")?),
+            "storage" => DataSource::Storage(identifier_field(compound, "storage")?),
+            _ => return Err(invalid("nbt source")),
+        })
+    };
+    match compound.get("source") {
+        Some(kind) => read(kind.as_str().ok_or(invalid("source"))?),
+        None => ["entity", "block", "storage"]
+            .into_iter()
+            .find_map(|kind| read(kind).ok())
+            .ok_or(invalid("nbt source")),
+    }
+}
+
+/// `ObjectInfos.CODEC`: by the `object` key, or the first kind that decodes.
+fn object_info(compound: &Compound) -> Result<ObjectInfo, DecodeError> {
+    let read = |kind: &str| -> Result<ObjectInfo, DecodeError> {
+        Ok(match kind {
+            "atlas" => ObjectInfo::Atlas {
+                atlas: match compound.get("atlas") {
+                    Some(_) => identifier_field(compound, "atlas")?,
+                    None => ObjectInfo::default_atlas(),
+                },
+                sprite: identifier_field(compound, "sprite")?,
+            },
+            "player" => ObjectInfo::Player {
+                player: ResolvableProfile::from_nbt_value(&tag_to_nbt_value(
+                    compound.get("player").ok_or(invalid("player"))?,
+                ))
+                .ok_or(invalid("player"))?,
+                hat: match compound.get("hat") {
+                    Some(tag) => tag.to_bool().ok_or(invalid("hat"))?,
+                    None => true,
+                },
+            },
+            _ => return Err(invalid("object type")),
+        })
+    };
+    match compound.get("object") {
+        Some(kind) => read(kind.as_str().ok_or(invalid("object"))?),
+        None => ["atlas", "player"]
+            .into_iter()
+            .find_map(|kind| read(kind).ok())
+            .ok_or(invalid("object contents")),
+    }
+}
+
+fn from_compound(compound: &Compound, depth: usize) -> Result<TextComponent, DecodeError> {
+    let content = match compound.get("type") {
+        Some(kind) => content_of(compound, kind.as_str().ok_or(invalid("type"))?, depth)?,
+        None => CONTENT_KINDS
+            .into_iter()
+            .find_map(|kind| content_of(compound, kind, depth).ok())
+            .ok_or(invalid("text component content"))?,
     };
     let mut component = TextComponent {
         content,
@@ -317,6 +584,9 @@ fn from_compound(compound: &Compound, depth: usize) -> Result<TextComponent, Dec
         style.color = Some(
             TextColor::parse(color.as_str().ok_or(invalid("color"))?).ok_or(invalid("color"))?,
         );
+    }
+    if let Some(shadow) = compound.get("shadow_color") {
+        style.shadow_color = Some(argb(shadow).ok_or(invalid("shadow_color"))?);
     }
     let flag = |name: &str| -> Result<Option<bool>, DecodeError> {
         compound
@@ -338,7 +608,25 @@ fn from_compound(compound: &Compound, depth: usize) -> Result<TextComponent, Dec
     if let Some(insertion) = compound.get("insertion") {
         style.insertion = Some(insertion.as_str().ok_or(invalid("insertion"))?.to_owned());
     }
+    if compound.get("font").is_some() {
+        style.font = Some(identifier_field(compound, "font")?);
+    }
     Ok(component)
+}
+
+/// `ExtraCodecs.ARGB_COLOR_CODEC`: an int, or four floats `[r, g, b, a]` in 0..=1.
+fn argb(tag: &Tag) -> Option<i32> {
+    let channels: Vec<f32> = match tag {
+        Tag::List(items) => items.iter().map(Tag::to_float).collect::<Option<_>>()?,
+        other => return other.to_int(),
+    };
+    let [r, g, b, a] = channels[..] else {
+        return None;
+    };
+    // `ARGB.colorFromFloat`: each channel `floor(c * 255)`.
+    #[allow(clippy::cast_possible_truncation)]
+    let channel = |c: f32| ((c * 255.0).floor() as i32) & 0xFF;
+    Some(channel(a) << 24 | channel(r) << 16 | channel(g) << 8 | channel(b))
 }
 
 /// A translation argument: a component, or a number that vanilla keeps as a primitive.
@@ -373,6 +661,19 @@ fn click_event(tag: &Tag) -> Result<ClickEvent, DecodeError> {
                 .ok_or(invalid("page"))?,
         ),
         Some("copy_to_clipboard") => ClickEvent::CopyToClipboard(string_field(compound, "value")?),
+        Some("show_dialog") => ClickEvent::ShowDialog(match compound.get("dialog") {
+            Some(Tag::String(id)) => DialogRef::Reference(Identifier::parse(id)?),
+            Some(dialog @ Tag::Compound(_)) => {
+                DialogRef::Inline(Box::new(tag_to_nbt_value(dialog)))
+            }
+            _ => return Err(invalid("dialog")),
+        }),
+        Some("custom") => ClickEvent::Custom {
+            id: identifier_field(compound, "id")?,
+            payload: compound
+                .get("payload")
+                .map(|t| Box::new(tag_to_nbt_value(t))),
+        },
         _ => return Err(invalid("click_event action")),
     })
 }
@@ -406,6 +707,16 @@ fn hover_event(tag: &Tag, depth: usize) -> Result<HoverEvent, DecodeError> {
                 name,
             }
         }
+        Some("show_item") => HoverEvent::ShowItem {
+            id: identifier_field(compound, "id")?,
+            count: match compound.get("count") {
+                Some(tag) => tag.to_int().ok_or(invalid("count"))?,
+                None => 1,
+            },
+            components: compound
+                .get("components")
+                .map(|t| Box::new(tag_to_nbt_value(t))),
+        },
         _ => return Err(invalid("hover_event action")),
     })
 }
@@ -593,12 +904,103 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unmodelled_content() {
-        let tag = Tag::Compound(Compound::new().with("keybind", "key.jump"));
-        assert!(from_nbt(&tag).is_err());
+    fn every_content_type_round_trips() {
+        let player = ResolvableProfile::named("Notch");
+        let content = |content: Content| TextComponent {
+            content,
+            ..TextComponent::default()
+        };
+        let cases = vec![
+            content(Content::Keybind("key.jump".into())),
+            content(Content::Score {
+                name: "*".into(),
+                objective: "kills".into(),
+            }),
+            content(Content::Selector {
+                pattern: "@a".into(),
+                separator: Some(Box::new(TextComponent::text("|"))),
+            }),
+            content(Content::Nbt(Box::new(NbtContent {
+                path: "Items[0]".into(),
+                interpret: true,
+                plain: false,
+                separator: None,
+                source: DataSource::Storage(Identifier::minecraft("x").unwrap()),
+            }))),
+            content(Content::Object(Box::new(ObjectContent {
+                info: ObjectInfo::Player { player, hat: false },
+                fallback: Some(Box::new(TextComponent::text("head"))),
+            }))),
+            content(Content::Object(Box::new(ObjectContent {
+                info: ObjectInfo::Atlas {
+                    atlas: ObjectInfo::default_atlas(),
+                    sprite: Identifier::minecraft("block/stone").unwrap(),
+                },
+                fallback: None,
+            }))),
+        ];
+        for component in cases {
+            let bytes = enc(&component);
+            assert_eq!(decode_exact::<TextComponent>(&bytes).unwrap(), component);
+        }
+        // Content by `type`, and an unknown type is refused.
+        let typed = Tag::Compound(
+            Compound::new()
+                .with("type", "keybind")
+                .with("keybind", "key.use"),
+        );
+        assert_eq!(
+            from_nbt(&typed).unwrap().content,
+            Content::Keybind("key.use".into())
+        );
+        let unknown = Tag::Compound(Compound::new().with("type", "nope").with("text", "a"));
+        assert!(from_nbt(&unknown).is_err());
+        assert!(from_nbt(&Tag::Compound(Compound::new().with("color", "red"))).is_err());
+    }
+
+    #[test]
+    fn new_style_fields_and_events_round_trip() {
+        let mut component = TextComponent::text("a").click(ClickEvent::ShowDialog(
+            DialogRef::Reference(Identifier::minecraft("server_links").unwrap()),
+        ));
+        component.style.shadow_color = Some(0x7F00_FF00);
+        component.style.font = Some(Identifier::minecraft("alt").unwrap());
+        component.style.hover_event = Some(HoverEvent::ShowItem {
+            id: Identifier::minecraft("stone").unwrap(),
+            count: 3,
+            components: Some(Box::new(NbtValue::Compound(vec![(
+                "minecraft:damage".into(),
+                NbtValue::Int(2),
+            )]))),
+        });
+        let bytes = enc(&component);
+        assert_eq!(decode_exact::<TextComponent>(&bytes).unwrap(), component);
+        let custom = TextComponent::text("b").click(ClickEvent::Custom {
+            id: Identifier::minecraft("ping").unwrap(),
+            payload: Some(Box::new(NbtValue::Byte(1))),
+        });
+        assert_eq!(
+            decode_exact::<TextComponent>(&enc(&custom)).unwrap(),
+            custom
+        );
+        // Shadow colors may be four floats.
+        let floats = Tag::Compound(Compound::new().with("text", "c").with(
+            "shadow_color",
+            Tag::List(vec![
+                Tag::Float(1.0),
+                Tag::Float(0.0),
+                Tag::Float(0.0),
+                Tag::Float(1.0),
+            ]),
+        ));
+        assert_eq!(
+            from_nbt(&floats).unwrap().style.shadow_color,
+            Some(0xFFFF_0000_u32.cast_signed())
+        );
+        // `open_file` is client-only.
         let click = Compound::new()
-            .with("action", "show_dialog")
-            .with("dialog", "x");
+            .with("action", "open_file")
+            .with("path", "x");
         let tag = Tag::Compound(Compound::new().with("text", "a").with("click_event", click));
         assert!(from_nbt(&tag).is_err());
     }

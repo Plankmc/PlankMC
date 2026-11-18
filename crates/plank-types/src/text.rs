@@ -1,12 +1,101 @@
-//! Chat/text components: the rich text model used for chat, MOTDs, disconnect reasons, etc.
+//! Chat/text components: the rich text model used for chat, MOTDs, disconnect reasons, item
+//! names, books and signs.
+//!
+//! The model covers every content type, style field and event of vanilla 26.3's
+//! `ComponentSerialization`: literal, translatable, keybind, score, selector, NBT and object
+//! contents; color, shadow color, the five flags, click and hover events, insertion and font.
+//! Values the model cannot type without a domain schema are kept as [`NbtValue`] trees in
+//! their NBT form: the `custom` click payload, inline `show_dialog` dialogs and the components
+//! of a `show_item` hover.
 //!
 //! This module only models components and their JSON form. The NBT form used in-game is
-//! produced by `plank-protocol`, which owns wire formats.
+//! produced by `plank-protocol`, which owns wire formats; the schema-driven codecs of
+//! `plank-items` (NBT, JSON and hashing) cover item text.
 
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::Identifier;
+use crate::profile::ResolvableProfile;
+
+/// An NBT value kept inside a text component (a `custom` click payload, an inline dialog, the
+/// components of a `show_item` hover). Mirrors the NBT tag kinds; floats compare by bit
+/// pattern so equality is reflexive, and compounds compare as maps.
+#[derive(Debug, Clone)]
+#[allow(missing_docs)] // one variant per NBT tag type
+pub enum NbtValue {
+    Byte(i8),
+    Short(i16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    String(String),
+    List(Vec<NbtValue>),
+    /// Entries in stored order.
+    Compound(Vec<(String, NbtValue)>),
+    ByteArray(Vec<i8>),
+    IntArray(Vec<i32>),
+    LongArray(Vec<i64>),
+}
+
+impl PartialEq for NbtValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Byte(a), Self::Byte(b)) => a == b,
+            (Self::Short(a), Self::Short(b)) => a == b,
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Long(a), Self::Long(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => a.to_bits() == b.to_bits(),
+            (Self::Double(a), Self::Double(b)) => a.to_bits() == b.to_bits(),
+            (Self::String(a), Self::String(b)) => a == b,
+            (Self::List(a), Self::List(b)) => a == b,
+            (Self::Compound(a), Self::Compound(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .all(|(k, v)| b.iter().any(|(k2, v2)| k == k2 && v == v2))
+            }
+            (Self::ByteArray(a), Self::ByteArray(b)) => a == b,
+            (Self::IntArray(a), Self::IntArray(b)) => a == b,
+            (Self::LongArray(a), Self::LongArray(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for NbtValue {}
+
+impl NbtValue {
+    /// The JSON form (vanilla's NBT to JSON conversion: numbers stay numbers, arrays become
+    /// lists).
+    pub fn to_json(&self) -> Value {
+        let float = |text: String| {
+            text.parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map_or(Value::Null, Value::Number)
+        };
+        match self {
+            Self::Byte(v) => Value::from(*v),
+            Self::Short(v) => Value::from(*v),
+            Self::Int(v) => Value::from(*v),
+            Self::Long(v) => Value::from(*v),
+            Self::Float(v) => float(v.to_string()),
+            Self::Double(v) => float(v.to_string()),
+            Self::String(s) => Value::String(s.clone()),
+            Self::List(items) => Value::Array(items.iter().map(Self::to_json).collect()),
+            Self::Compound(entries) => Value::Object(
+                entries
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.to_json()))
+                    .collect(),
+            ),
+            Self::ByteArray(a) => Value::Array(a.iter().map(|v| Value::from(*v)).collect()),
+            Self::IntArray(a) => Value::Array(a.iter().map(|v| Value::from(*v)).collect()),
+            Self::LongArray(a) => Value::Array(a.iter().map(|v| Value::from(*v)).collect()),
+        }
+    }
+}
 
 /// A text component: some content, an optional style and child components (`extra`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -33,6 +122,106 @@ pub enum Content {
         /// Text shown when the client does not know the key.
         fallback: Option<String>,
     },
+    /// The key bound to an action, e.g. `key.jump`, shown by the client.
+    Keybind(String),
+    /// An entity's score (resolved by the server before sending).
+    Score {
+        /// The score holder: a selector or a name (`*` for the viewer).
+        name: String,
+        /// The objective.
+        objective: String,
+    },
+    /// The names of the entities an entity selector matches (resolved by the server).
+    Selector {
+        /// The selector, e.g. `@a[distance=..5]`.
+        pattern: String,
+        /// Separator between names (`, ` in gray when absent).
+        separator: Option<Box<TextComponent>>,
+    },
+    /// Values read from NBT data (resolved by the server).
+    Nbt(Box<NbtContent>),
+    /// An inline sprite: an atlas sprite or a player head.
+    Object(Box<ObjectContent>),
+}
+
+/// The contents of an NBT text component (vanilla `NbtContents`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NbtContent {
+    /// The NBT path.
+    pub path: String,
+    /// Whether each value is read as a text component.
+    pub interpret: bool,
+    /// Whether values are shown without SNBT formatting.
+    pub plain: bool,
+    /// Separator between values.
+    pub separator: Option<Box<TextComponent>>,
+    /// Where the data comes from.
+    pub source: DataSource,
+}
+
+/// The data source of an [`NbtContent`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataSource {
+    /// `entity`: an entity selector.
+    Entity(String),
+    /// `block`: block coordinates, e.g. `~ ~1 ~`.
+    Block(String),
+    /// `storage`: a command storage id.
+    Storage(Identifier),
+}
+
+impl DataSource {
+    /// The serialized source type (also the key of its field).
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Entity(_) => "entity",
+            Self::Block(_) => "block",
+            Self::Storage(_) => "storage",
+        }
+    }
+}
+
+/// The contents of an object text component (vanilla `ObjectContents`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectContent {
+    /// What is drawn.
+    pub info: ObjectInfo,
+    /// Text shown by clients that cannot draw it.
+    pub fallback: Option<Box<TextComponent>>,
+}
+
+/// What an object text component draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObjectInfo {
+    /// `atlas`: a sprite of a texture atlas.
+    Atlas {
+        /// The atlas (default `minecraft:blocks`).
+        atlas: Identifier,
+        /// The sprite.
+        sprite: Identifier,
+    },
+    /// `player`: a player's head.
+    Player {
+        /// The player.
+        player: ResolvableProfile,
+        /// Whether the hat layer is drawn (default true).
+        hat: bool,
+    },
+}
+
+impl ObjectInfo {
+    /// The serialized object type.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Atlas { .. } => "atlas",
+            Self::Player { .. } => "player",
+        }
+    }
+
+    /// The default atlas of [`ObjectInfo::Atlas`].
+    pub fn default_atlas() -> Identifier {
+        Identifier::minecraft("blocks").unwrap_or_else(|_| unreachable!("valid identifier"))
+    }
 }
 
 /// An argument of a translatable component (vanilla `TranslatableContents.args`): a component
@@ -169,13 +358,34 @@ impl Default for Content {
     }
 }
 
+impl Content {
+    /// Appends a plain-text approximation of the content (logs and consoles): literal text,
+    /// the translation key, the keybind name, the selector pattern, the object's fallback;
+    /// nothing for scores and NBT values, which need resolving.
+    pub fn write_plain(&self, out: &mut String) {
+        match self {
+            Self::Text(text) => out.push_str(text),
+            Self::Translatable { key, .. } | Self::Keybind(key) => out.push_str(key),
+            Self::Selector { pattern, .. } => out.push_str(pattern),
+            Self::Score { .. } | Self::Nbt(_) => {}
+            Self::Object(object) => {
+                if let Some(fallback) = &object.fallback {
+                    fallback.write_plain(out);
+                }
+            }
+        }
+    }
+}
+
 /// Formatting and interactivity of a [`TextComponent`]. `None` means "inherit from the parent".
 ///
-/// Fields follow vanilla's `Style` codec order. `shadow_color` and `font` are not modelled yet.
+/// Fields follow vanilla's `Style` codec order (`font` comes last).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Style {
     /// Text color.
     pub color: Option<TextColor>,
+    /// Shadow color as ARGB.
+    pub shadow_color: Option<i32>,
     /// Bold.
     pub bold: Option<bool>,
     /// Italic.
@@ -192,6 +402,8 @@ pub struct Style {
     pub hover_event: Option<HoverEvent>,
     /// Text inserted into the chat input when the text is shift-clicked.
     pub insertion: Option<String>,
+    /// The font, e.g. `minecraft:alt`.
+    pub font: Option<Identifier>,
 }
 
 impl Style {
@@ -201,11 +413,19 @@ impl Style {
     }
 }
 
-/// A click action of a [`Style`] (vanilla `ClickEvent`). Only the actions a server may send
-/// with plain values are modelled; `show_dialog` and `custom` (registry or NBT payloads) are not
-/// yet, and `open_file` is client-only.
+/// A click action of a [`Style`] (vanilla `ClickEvent`): every action a server may send
+/// (`open_file` is client-only and refused by vanilla's codec).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClickEvent {
+    /// `show_dialog`: opens a dialog.
+    ShowDialog(DialogRef),
+    /// `custom`: sends a `custom_click_action` packet back to the server.
+    Custom {
+        /// The action id.
+        id: Identifier,
+        /// An optional payload.
+        payload: Option<Box<NbtValue>>,
+    },
     /// `open_url`: opens a URL after confirmation.
     OpenUrl(String),
     /// `run_command`: runs a command (or sends a chat message) as the clicking player.
@@ -227,16 +447,36 @@ impl ClickEvent {
             Self::SuggestCommand(_) => "suggest_command",
             Self::ChangePage(_) => "change_page",
             Self::CopyToClipboard(_) => "copy_to_clipboard",
+            Self::ShowDialog(_) => "show_dialog",
+            Self::Custom { .. } => "custom",
         }
     }
 }
 
-/// A hover action of a [`Style`] (vanilla `HoverEvent`). `show_item` (an item stack) is not
-/// modelled yet.
+/// The dialog of a `show_dialog` click event: a `minecraft:dialog` entry or an inline dialog
+/// (kept in its NBT form).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogRef {
+    /// A registered dialog.
+    Reference(Identifier),
+    /// An inline dialog definition.
+    Inline(Box<NbtValue>),
+}
+
+/// A hover action of a [`Style`] (vanilla `HoverEvent`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoverEvent {
     /// `show_text`: shows a component.
     ShowText(Box<TextComponent>),
+    /// `show_item`: shows an item's tooltip (vanilla `ItemStackTemplate` fields).
+    ShowItem {
+        /// The item id.
+        id: Identifier,
+        /// The count (1..=99).
+        count: i32,
+        /// The component patch in its NBT form (a compound keyed by component id), if any.
+        components: Option<Box<NbtValue>>,
+    },
     /// `show_entity`: shows an entity's name, type and UUID.
     ShowEntity {
         /// Entity type, e.g. `minecraft:player`.
@@ -253,6 +493,7 @@ impl HoverEvent {
     pub const fn action(&self) -> &'static str {
         match self {
             Self::ShowText(_) => "show_text",
+            Self::ShowItem { .. } => "show_item",
             Self::ShowEntity { .. } => "show_entity",
         }
     }
@@ -455,10 +696,7 @@ impl TextComponent {
     }
 
     fn write_plain(&self, out: &mut String) {
-        match &self.content {
-            Content::Text(text) => out.push_str(text),
-            Content::Translatable { key, .. } => out.push_str(key),
-        }
+        self.content.write_plain(out);
         for child in &self.extra {
             child.write_plain(out);
         }
@@ -490,6 +728,57 @@ impl TextComponent {
                     );
                 }
             }
+            Content::Keybind(key) => {
+                map.insert("keybind".into(), Value::String(key.clone()));
+            }
+            Content::Score { name, objective } => {
+                let mut score = Map::new();
+                score.insert("name".into(), Value::String(name.clone()));
+                score.insert("objective".into(), Value::String(objective.clone()));
+                map.insert("score".into(), Value::Object(score));
+            }
+            Content::Selector { pattern, separator } => {
+                map.insert("selector".into(), Value::String(pattern.clone()));
+                if let Some(separator) = separator {
+                    map.insert("separator".into(), separator.to_json());
+                }
+            }
+            Content::Nbt(nbt) => {
+                map.insert("nbt".into(), Value::String(nbt.path.clone()));
+                if nbt.interpret {
+                    map.insert("interpret".into(), Value::Bool(true));
+                }
+                if nbt.plain {
+                    map.insert("plain".into(), Value::Bool(true));
+                }
+                if let Some(separator) = &nbt.separator {
+                    map.insert("separator".into(), separator.to_json());
+                }
+                let value = match &nbt.source {
+                    DataSource::Entity(s) | DataSource::Block(s) => s.clone(),
+                    DataSource::Storage(id) => id.to_string(),
+                };
+                map.insert(nbt.source.kind().into(), Value::String(value));
+            }
+            Content::Object(object) => {
+                match &object.info {
+                    ObjectInfo::Atlas { atlas, sprite } => {
+                        if *atlas != ObjectInfo::default_atlas() {
+                            map.insert("atlas".into(), Value::String(atlas.to_string()));
+                        }
+                        map.insert("sprite".into(), Value::String(sprite.to_string()));
+                    }
+                    ObjectInfo::Player { player, hat } => {
+                        map.insert("player".into(), player.to_nbt_value().to_json());
+                        if !hat {
+                            map.insert("hat".into(), Value::Bool(false));
+                        }
+                    }
+                }
+                if let Some(fallback) = &object.fallback {
+                    map.insert("fallback".into(), fallback.to_json());
+                }
+            }
         }
         self.style.write_json(&mut map);
         if !self.extra.is_empty() {
@@ -506,6 +795,9 @@ impl Style {
     fn write_json(&self, map: &mut Map<String, Value>) {
         if let Some(color) = self.color {
             map.insert("color".into(), Value::String(color.serialized()));
+        }
+        if let Some(shadow) = self.shadow_color {
+            map.insert("shadow_color".into(), Value::from(shadow));
         }
         for (name, value) in self.flags() {
             if let Some(value) = value {
@@ -528,6 +820,19 @@ impl Style {
                 ClickEvent::CopyToClipboard(value) => {
                     click.insert("value".into(), Value::String(value.clone()));
                 }
+                ClickEvent::ShowDialog(dialog) => {
+                    let dialog = match dialog {
+                        DialogRef::Reference(id) => Value::String(id.to_string()),
+                        DialogRef::Inline(value) => value.to_json(),
+                    };
+                    click.insert("dialog".into(), dialog);
+                }
+                ClickEvent::Custom { id, payload } => {
+                    click.insert("id".into(), Value::String(id.to_string()));
+                    if let Some(payload) = payload {
+                        click.insert("payload".into(), payload.to_json());
+                    }
+                }
             }
             map.insert("click_event".into(), Value::Object(click));
         }
@@ -537,6 +842,19 @@ impl Style {
             match event {
                 HoverEvent::ShowText(text) => {
                     hover.insert("value".into(), text.to_json());
+                }
+                HoverEvent::ShowItem {
+                    id,
+                    count,
+                    components,
+                } => {
+                    hover.insert("id".into(), Value::String(id.to_string()));
+                    if *count != 1 {
+                        hover.insert("count".into(), Value::from(*count));
+                    }
+                    if let Some(components) = components {
+                        hover.insert("components".into(), components.to_json());
+                    }
                 }
                 HoverEvent::ShowEntity {
                     entity_type,
@@ -557,6 +875,9 @@ impl Style {
         }
         if let Some(insertion) = &self.insertion {
             map.insert("insertion".into(), Value::String(insertion.clone()));
+        }
+        if let Some(font) = &self.font {
+            map.insert("font".into(), Value::String(font.to_string()));
         }
     }
 
@@ -693,6 +1014,102 @@ mod tests {
                                 "uuid": [0, 0, 0, 1], "name": "Bravo"},
                 "insertion": "Bravo",
             })
+        );
+    }
+
+    #[test]
+    fn every_content_type_has_a_json_form() {
+        let content = |content: Content| TextComponent {
+            content,
+            ..TextComponent::default()
+        };
+        assert_eq!(
+            content(Content::Keybind("key.jump".into())).to_json(),
+            json!({"keybind": "key.jump"})
+        );
+        assert_eq!(
+            content(Content::Score {
+                name: "*".into(),
+                objective: "o".into()
+            })
+            .to_json(),
+            json!({"score": {"name": "*", "objective": "o"}})
+        );
+        let nbt = content(Content::Nbt(Box::new(NbtContent {
+            path: "a".into(),
+            interpret: true,
+            plain: false,
+            separator: None,
+            source: DataSource::Block("~ ~ ~".into()),
+        })));
+        assert_eq!(
+            nbt.to_json(),
+            json!({"nbt": "a", "interpret": true, "block": "~ ~ ~"})
+        );
+        assert_eq!(nbt.to_plain_string(), "");
+        let head = content(Content::Object(Box::new(ObjectContent {
+            info: ObjectInfo::Player {
+                player: ResolvableProfile::named("Notch"),
+                hat: true,
+            },
+            fallback: Some(Box::new(TextComponent::text("Notch"))),
+        })));
+        assert_eq!(
+            head.to_json(),
+            json!({"player": {"name": "Notch"}, "fallback": "Notch"})
+        );
+        assert_eq!(head.to_plain_string(), "Notch");
+        let mut styled = TextComponent::text("x").click(ClickEvent::Custom {
+            id: Identifier::minecraft("ping").unwrap(),
+            payload: Some(Box::new(NbtValue::Compound(vec![(
+                "a".into(),
+                NbtValue::Int(1),
+            )]))),
+        });
+        styled.style.font = Some(Identifier::minecraft("alt").unwrap());
+        styled.style.shadow_color = Some(-1);
+        assert_eq!(
+            styled.to_json(),
+            json!({"text": "x", "shadow_color": -1, "font": "minecraft:alt",
+                   "click_event": {"action": "custom", "id": "minecraft:ping", "payload": {"a": 1}}})
+        );
+    }
+
+    #[test]
+    fn nbt_values_compare_compounds_as_maps() {
+        let a = NbtValue::Compound(vec![
+            ("x".into(), NbtValue::Int(1)),
+            ("y".into(), NbtValue::Float(f32::NAN)),
+        ]);
+        let b = NbtValue::Compound(vec![
+            ("y".into(), NbtValue::Float(f32::NAN)),
+            ("x".into(), NbtValue::Int(1)),
+        ]);
+        assert_eq!(a, b);
+        assert_ne!(NbtValue::Int(1), NbtValue::Long(1));
+    }
+
+    #[test]
+    fn profiles_convert_to_and_from_nbt_trees() {
+        let named = ResolvableProfile::named("Notch");
+        assert_eq!(
+            ResolvableProfile::from_nbt_value(&named.to_nbt_value()),
+            Some(named)
+        );
+        let complete = ResolvableProfile {
+            body: crate::profile::ProfileBody::Complete(crate::GameProfile::offline("Steve")),
+            skin: crate::SkinPatch {
+                slim: Some(true),
+                ..crate::SkinPatch::default()
+            },
+        };
+        assert_eq!(
+            ResolvableProfile::from_nbt_value(&complete.to_nbt_value()),
+            Some(complete)
+        );
+        assert_eq!(
+            ResolvableProfile::from_nbt_value(&NbtValue::String("Alex".into())),
+            Some(ResolvableProfile::named("Alex"))
         );
     }
 }

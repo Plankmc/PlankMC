@@ -131,6 +131,7 @@ fn write_english(component: &TextComponent, out: &mut String) {
                 (None, Some(fallback)) => out.push_str(&plank_data::lang::format(fallback, &args)),
             }
         }
+        other => other.write_plain(out),
     }
     for child in &component.extra {
         write_english(child, out);

@@ -159,7 +159,7 @@ fn key_and_args(component: &TextComponent) -> (String, Vec<String>) {
         Content::Translatable { key, args, .. } => {
             (key.clone(), args.iter().map(render_arg).collect())
         }
-        Content::Text(text) => panic!("not translatable: {text:?}"),
+        other => panic!("not translatable: {other:?}"),
     }
 }
 
@@ -424,7 +424,7 @@ fn difficulty_queries_sets_and_refuses_the_same_value() {
             args[0],
             TextComponent::translatable("options.difficulty.easy", vec![]).into()
         ),
-        Content::Text(_) => unreachable!(),
+        _ => unreachable!(),
     }
     let failure = &chats(&alpha)[2];
     assert_eq!(failure.style.color, Some(TextColor::Named(NamedColor::Red)));

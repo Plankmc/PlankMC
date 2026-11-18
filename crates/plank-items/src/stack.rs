@@ -321,9 +321,9 @@ impl ItemStack {
         self.item() == other.item() && (self.is_empty() || self.patch == other.patch)
     }
 
-    /// Vanilla `validateStrict`: a damageable item cannot stack, and the count must not exceed
-    /// the max stack size. (The nested-stack checks of `container` and `bundle_contents` come
-    /// with those types in W2-E.)
+    /// Vanilla `validateStrict`: a damageable item cannot stack, the stacks inside `container`,
+    /// `bundle_contents` and `charged_projectiles` must respect their own max stack sizes (and
+    /// a bundle's weight must be computable), and the count must not exceed the max stack size.
     pub fn validate_strict(&self) -> Result<()> {
         if self.is_empty() {
             return Ok(());
@@ -333,6 +333,7 @@ impl ItemStack {
                 "Item cannot be both damageable and stackable",
             ));
         }
+        crate::components::container::validate_contents(self)?;
         if self.count > self.max_stack_size() {
             return Err(Error::invalid(format!(
                 "Item stack with stack size of {} was larger than maximum: {}",

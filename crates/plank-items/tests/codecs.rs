@@ -252,9 +252,20 @@ fn creative_validation() {
         })
         .is_err()
     );
-    // A type not modelled yet is unsupported.
+    // Every component type decodes: `food` {nutrition 1, saturation 0, can_always_eat false}.
     let food = i32::from(ComponentType::FOOD.raw());
-    let unmodelled: &[(i32, &[u8])] = &[(food, &[1, 0, 0, 0, 0, 0])];
+    let modelled: &[(i32, &[u8])] = &[(food, &[1, 0, 0, 0, 0, 0])];
+    let decoded = validate_creative_stack(&DelimitedStackRef {
+        count: 1,
+        item: stone,
+        added: modelled,
+        removed: &[],
+    });
+    assert!(decoded.is_ok_and(|stack| stack.has(ComponentType::FOOD)));
+    // What Plank does not model is unsupported: a `can_break` block predicate with item
+    // sub-predicates (one predicate, no blocks/state/nbt, no exact components, one partial).
+    let can_break = i32::from(ComponentType::CAN_BREAK.raw());
+    let unmodelled: &[(i32, &[u8])] = &[(can_break, &[1, 0, 0, 0, 0, 1])];
     let error = validate_creative_stack(&DelimitedStackRef {
         count: 1,
         item: stone,
@@ -321,11 +332,13 @@ fn slot_lists_keep_undecodable_entries() {
         .with("count", Tag::Int(2))
         .with(
             "components",
+            // A block predicate with item sub-predicates, which Plank does not model.
             Compound::new().with(
-                "minecraft:food",
-                Compound::new()
-                    .with("nutrition", Tag::Int(1))
-                    .with("saturation", Tag::Float(1.0)),
+                "minecraft:can_break",
+                Compound::new().with(
+                    "predicates",
+                    Compound::new().with("minecraft:damage", Compound::new()),
+                ),
             ),
         );
     let out_of_range = Compound::new()

@@ -8,23 +8,20 @@
 //! * Each type has a [`Spec`] (its codec family). Structured types dispatch on the value's
 //!   variant to the record's own [`Codec`] and [`Wire`] implementations.
 //!
-//! # Types not modelled yet (W2-E)
+//! # Adding a type
 //!
-//! 25 types are modelled in wave W2-E (`attribute.rs`, `consume.rs`, `container.rs`,
-//! `deep.rs`, `equippable.rs`, `firework.rs`, `potion.rs`, `predicate.rs`, `profile.rs`,
-//! `tool.rs`, `book.rs`). Until then their [`Spec`] is [`Spec::Raw`]: the item defaults keep
-//! them as [`ComponentValue::Raw`] (a [`Dyn`] tree, so every default still decodes and
-//! re-encodes to JSON), while a stack read from disk or the network that carries one fails with
-//! an [`ErrorKind::Unsupported`](crate::codec::ErrorKind) error, which the caller turns into a
-//! locked slot (D19). To model one of them, W2-E:
+//! Every one of the 122 types has a schema. To model a new or changed type:
 //!
-//! 1. adds the value type with its [`Codec`] and [`Wire`] in its own file;
-//! 2. adds a `ComponentValue` variant holding `Arc<ThatType>`;
-//! 3. changes the type's arm in [`spec`] from `Spec::Raw` to `Spec::Structured`, and adds one
-//!    arm to each of `decode_structured`, `read_structured`, `encode_structured` and
-//!    `write_structured` below.
+//! 1. add the value type with its [`Codec`] and [`Wire`] in its own file;
+//! 2. add a `ComponentValue` variant holding `Arc<ThatType>`;
+//! 3. set the type's arm in [`spec`] to `Spec::Structured`, and add one arm to each of
+//!    `decode_structured`, `read_structured`, `encode_structured` and `write_structured` below.
 //!
-//! [`ComponentType::is_modelled`] then returns true and stacks carrying the type decode.
+//! [`Spec::Raw`] remains for a type without a schema: its item defaults would be kept as
+//! [`ComponentValue::Raw`] (a [`Dyn`] tree, so every default still decodes and re-encodes to
+//! JSON), while a stack read from disk or the network that carries one fails with an
+//! [`ErrorKind::Unsupported`](crate::codec::ErrorKind) error, which the caller turns into a
+//! locked slot (D19). No 26.3 type uses it.
 
 use std::fmt;
 use std::sync::Arc;
@@ -56,10 +53,19 @@ pub mod scalar;
 pub mod text;
 pub mod tool;
 
+use attribute::ItemAttributeModifiers;
+use book::{WritableBookContent, WrittenBookContent};
+use consume::{Consumable, DeathProtection, FoodProperties};
+use container::{BundleWire, ContainerContents, ProjectilesWire};
+use deep::{ArmorTrim, BannerLayer, BlocksAttacks, KineticWeapon, PiercingWeapon, Weapon};
+use equippable::Equippable;
+use firework::{FireworkExplosion, Fireworks};
 use nbt::{
     BeeOccupant, ContainerLoot, CustomData, DebugStickState, MapDecorations, TypedData,
     read_as_nbt, write_as_nbt,
 };
+use potion::{PotionContents, StewEffect};
+use predicate::AdventurePredicate;
 use records::{
     AttackRange, BlockStateProperties, BrewingFuel, Compostable, CookingFuel, CustomModelData,
     DamageResistant, Enchantable, Enchantments, InstrumentDirect, LodestoneTracker, MobVisibility,
@@ -71,6 +77,7 @@ use scalar::{
     MooshroomVariant, ParrotVariant, RabbitVariant, Rarity, SalmonSize, TropicalFishPattern,
 };
 use text::Text;
+use tool::Tool;
 
 // =============================================================================================
 // Component types
@@ -281,7 +288,7 @@ impl ComponentType {
     }
 
     /// Whether Plank has a schema for the type, so stacks carrying it can be decoded, sent and
-    /// hashed. False for the types of wave W2-E until they land.
+    /// hashed (every 26.3 type).
     pub fn is_modelled(self) -> bool {
         !matches!(spec(self), Spec::Raw)
     }
@@ -373,7 +380,7 @@ pub enum Spec {
     Ref(&'static str, RefWire),
     /// A structured value with its own codecs.
     Structured,
-    /// A type not modelled yet: kept raw in the item defaults only (W2-E).
+    /// A type without a schema: kept raw in the item defaults only (unused in 26.3).
     Raw,
 }
 
@@ -474,12 +481,32 @@ pub fn spec(ty: ComponentType) -> Spec {
         | T::BREWING_FUEL
         | T::MOB_VISIBILITY
         | T::SIGN_TEXT_FRONT
-        | T::SIGN_TEXT_BACK => Spec::Structured,
-        // W2-E: attribute_modifiers, can_place_on, can_break, food, consumable, use_remainder,
-        // tool, weapon, equippable, death_protection, blocks_attacks, piercing_weapon,
-        // kinetic_weapon, charged_projectiles, bundle_contents, potion_contents,
-        // suspicious_stew_effects, writable_book_content, written_book_content, trim,
-        // firework_explosion, fireworks, profile, banner_patterns, container.
+        | T::SIGN_TEXT_BACK
+        | T::ATTRIBUTE_MODIFIERS
+        | T::CAN_PLACE_ON
+        | T::CAN_BREAK
+        | T::FOOD
+        | T::CONSUMABLE
+        | T::USE_REMAINDER
+        | T::TOOL
+        | T::WEAPON
+        | T::EQUIPPABLE
+        | T::DEATH_PROTECTION
+        | T::BLOCKS_ATTACKS
+        | T::PIERCING_WEAPON
+        | T::KINETIC_WEAPON
+        | T::CHARGED_PROJECTILES
+        | T::BUNDLE_CONTENTS
+        | T::POTION_CONTENTS
+        | T::SUSPICIOUS_STEW_EFFECTS
+        | T::WRITABLE_BOOK_CONTENT
+        | T::WRITTEN_BOOK_CONTENT
+        | T::TRIM
+        | T::FIREWORK_EXPLOSION
+        | T::FIREWORKS
+        | T::PROFILE
+        | T::BANNER_PATTERNS
+        | T::CONTAINER => Spec::Structured,
         _ => Spec::Raw,
     }
 }
@@ -556,7 +583,41 @@ pub enum ComponentValue {
     TrimMaterial(Arc<Holder<TrimMaterials, TrimMaterialDirect>>),
     /// `provides_banner_patterns`.
     BannerPatternSet(Arc<HolderSet<BannerPatterns>>),
-    /// [`Spec::Raw`]: a default value of a type not modelled yet.
+    /// `attribute_modifiers`.
+    AttributeModifiers(Arc<ItemAttributeModifiers>),
+    /// `can_place_on`, `can_break`.
+    AdventurePredicate(Arc<AdventurePredicate>),
+    Food(Arc<FoodProperties>),
+    Consumable(Arc<Consumable>),
+    /// `use_remainder`.
+    UseRemainder(Arc<ItemStackTemplate>),
+    Tool(Arc<Tool>),
+    Weapon(Arc<Weapon>),
+    Equippable(Arc<Equippable>),
+    DeathProtection(Arc<DeathProtection>),
+    BlocksAttacks(Arc<BlocksAttacks>),
+    PiercingWeapon(Arc<PiercingWeapon>),
+    KineticWeapon(Arc<KineticWeapon>),
+    /// `charged_projectiles`.
+    ChargedProjectiles(Arc<Vec<ItemStackTemplate>>),
+    /// `bundle_contents`.
+    BundleContents(Arc<Vec<ItemStackTemplate>>),
+    PotionContents(Arc<PotionContents>),
+    /// `suspicious_stew_effects`.
+    StewEffects(Arc<Vec<StewEffect>>),
+    WritableBook(Arc<WritableBookContent>),
+    WrittenBook(Arc<WrittenBookContent>),
+    /// `trim`.
+    Trim(Arc<ArmorTrim>),
+    FireworkExplosion(Arc<FireworkExplosion>),
+    Fireworks(Arc<Fireworks>),
+    /// `profile`.
+    Profile(Arc<plank_types::ResolvableProfile>),
+    /// `banner_patterns`.
+    BannerPatterns(Arc<Vec<BannerLayer>>),
+    /// `container`.
+    Container(Arc<ContainerContents>),
+    /// [`Spec::Raw`]: a default value of a type without a schema.
     Raw(Arc<Dyn>),
 }
 
@@ -780,6 +841,35 @@ impl ComponentValue {
             T::BREWING_FUEL => Self::BrewingFuel(Arc::decode(ops, v)?),
             T::MOB_VISIBILITY => Self::MobVisibility(Arc::decode(ops, v)?),
             T::SIGN_TEXT_FRONT | T::SIGN_TEXT_BACK => Self::SignText(Arc::decode(ops, v)?),
+            T::ATTRIBUTE_MODIFIERS => Self::AttributeModifiers(Arc::decode(ops, v)?),
+            T::CAN_PLACE_ON | T::CAN_BREAK => Self::AdventurePredicate(Arc::decode(ops, v)?),
+            T::FOOD => Self::Food(Arc::decode(ops, v)?),
+            T::CONSUMABLE => Self::Consumable(Arc::decode(ops, v)?),
+            T::USE_REMAINDER => Self::UseRemainder(Arc::decode(ops, v)?),
+            T::TOOL => Self::Tool(Arc::decode(ops, v)?),
+            T::WEAPON => Self::Weapon(Arc::decode(ops, v)?),
+            T::EQUIPPABLE => Self::Equippable(Arc::decode(ops, v)?),
+            T::DEATH_PROTECTION => Self::DeathProtection(Arc::decode(ops, v)?),
+            T::BLOCKS_ATTACKS => Self::BlocksAttacks(Arc::decode(ops, v)?),
+            T::PIERCING_WEAPON => Self::PiercingWeapon(Arc::decode(ops, v)?),
+            T::KINETIC_WEAPON => Self::KineticWeapon(Arc::decode(ops, v)?),
+            T::CHARGED_PROJECTILES => Self::ChargedProjectiles(Arc::new(sized_list(
+                ops,
+                v,
+                0,
+                container::MAX_PROJECTILES,
+            )?)),
+            T::BUNDLE_CONTENTS => Self::BundleContents(Arc::decode(ops, v)?),
+            T::POTION_CONTENTS => Self::PotionContents(Arc::decode(ops, v)?),
+            T::SUSPICIOUS_STEW_EFFECTS => Self::StewEffects(Arc::decode(ops, v)?),
+            T::WRITABLE_BOOK_CONTENT => Self::WritableBook(Arc::decode(ops, v)?),
+            T::WRITTEN_BOOK_CONTENT => Self::WrittenBook(Arc::decode(ops, v)?),
+            T::TRIM => Self::Trim(Arc::decode(ops, v)?),
+            T::FIREWORK_EXPLOSION => Self::FireworkExplosion(Arc::decode(ops, v)?),
+            T::FIREWORKS => Self::Fireworks(Arc::decode(ops, v)?),
+            T::PROFILE => Self::Profile(Arc::decode(ops, v)?),
+            T::BANNER_PATTERNS => Self::BannerPatterns(Arc::decode(ops, v)?),
+            T::CONTAINER => Self::Container(Arc::decode(ops, v)?),
             _ => return Err(mismatch(ty)),
         })
     }
@@ -815,7 +905,7 @@ impl ComponentValue {
             Self::PotDecorations(v) => v.encode(ops),
             Self::BlockState(v) => v.encode(ops),
             Self::Bees(v) => v.encode(ops),
-            Self::SulfurCubeContent(v) => v.encode(ops),
+            Self::SulfurCubeContent(v) | Self::UseRemainder(v) => v.encode(ops),
             Self::Lock(v) => v.write(ops),
             Self::ContainerLoot(v) => v.encode(ops),
             Self::Sound(v) => v.encode(ops),
@@ -824,6 +914,32 @@ impl ComponentValue {
             Self::BrewingFuel(v) => v.encode(ops),
             Self::MobVisibility(v) => v.encode(ops),
             Self::SignText(v) => v.encode(ops),
+            Self::AttributeModifiers(v) => v.encode(ops),
+            Self::AdventurePredicate(v) => v.encode(ops),
+            Self::Food(v) => v.encode(ops),
+            Self::Consumable(v) => v.encode(ops),
+            Self::Tool(v) => v.encode(ops),
+            Self::Weapon(v) => v.encode(ops),
+            Self::Equippable(v) => v.encode(ops),
+            Self::DeathProtection(v) => v.encode(ops),
+            Self::BlocksAttacks(v) => v.encode(ops),
+            Self::PiercingWeapon(v) => v.encode(ops),
+            Self::KineticWeapon(v) => v.encode(ops),
+            Self::ChargedProjectiles(v) => {
+                crate::codec::check_list_size(v.len(), 0, container::MAX_PROJECTILES)?;
+                v.encode(ops)
+            }
+            Self::BundleContents(v) => v.encode(ops),
+            Self::PotionContents(v) => v.encode(ops),
+            Self::StewEffects(v) => v.encode(ops),
+            Self::WritableBook(v) => v.encode(ops),
+            Self::WrittenBook(v) => v.encode(ops),
+            Self::Trim(v) => v.encode(ops),
+            Self::FireworkExplosion(v) => v.encode(ops),
+            Self::Fireworks(v) => v.encode(ops),
+            Self::Profile(v) => v.encode(ops),
+            Self::BannerPatterns(v) => v.encode(ops),
+            Self::Container(v) => v.encode(ops),
             _ => Err(mismatch(ty)),
         }
     }
@@ -863,6 +979,40 @@ impl ComponentValue {
             T::BREWING_FUEL => Self::BrewingFuel(Arc::new(Wire::read(r)?)),
             T::MOB_VISIBILITY => Self::MobVisibility(Arc::new(Wire::read(r)?)),
             T::SIGN_TEXT_FRONT | T::SIGN_TEXT_BACK => Self::SignText(Arc::new(Wire::read(r)?)),
+            T::ATTRIBUTE_MODIFIERS => Self::AttributeModifiers(Arc::new(<List<Same> as WireAs<
+                ItemAttributeModifiers,
+            >>::read(r)?)),
+            T::CAN_PLACE_ON | T::CAN_BREAK => Self::AdventurePredicate(Arc::new(Wire::read(r)?)),
+            T::FOOD => Self::Food(Arc::new(Wire::read(r)?)),
+            T::CONSUMABLE => Self::Consumable(Arc::new(Wire::read(r)?)),
+            T::USE_REMAINDER => Self::UseRemainder(Arc::new(Wire::read(r)?)),
+            T::TOOL => Self::Tool(Arc::new(Wire::read(r)?)),
+            T::WEAPON => Self::Weapon(Arc::new(Wire::read(r)?)),
+            T::EQUIPPABLE => Self::Equippable(Arc::new(Wire::read(r)?)),
+            T::DEATH_PROTECTION => Self::DeathProtection(Arc::new(Wire::read(r)?)),
+            T::BLOCKS_ATTACKS => Self::BlocksAttacks(Arc::new(Wire::read(r)?)),
+            T::PIERCING_WEAPON => Self::PiercingWeapon(Arc::new(Wire::read(r)?)),
+            T::KINETIC_WEAPON => Self::KineticWeapon(Arc::new(Wire::read(r)?)),
+            T::CHARGED_PROJECTILES => {
+                Self::ChargedProjectiles(Arc::new(<ProjectilesWire as WireAs<_>>::read(r)?))
+            }
+            T::BUNDLE_CONTENTS => {
+                Self::BundleContents(Arc::new(<BundleWire as WireAs<_>>::read(r)?))
+            }
+            T::POTION_CONTENTS => Self::PotionContents(Arc::new(Wire::read(r)?)),
+            T::SUSPICIOUS_STEW_EFFECTS => {
+                Self::StewEffects(Arc::new(<List<Same> as WireAs<Vec<StewEffect>>>::read(r)?))
+            }
+            T::WRITABLE_BOOK_CONTENT => Self::WritableBook(Arc::new(Wire::read(r)?)),
+            T::WRITTEN_BOOK_CONTENT => Self::WrittenBook(Arc::new(Wire::read(r)?)),
+            T::TRIM => Self::Trim(Arc::new(Wire::read(r)?)),
+            T::FIREWORK_EXPLOSION => Self::FireworkExplosion(Arc::new(Wire::read(r)?)),
+            T::FIREWORKS => Self::Fireworks(Arc::new(Wire::read(r)?)),
+            T::PROFILE => Self::Profile(Arc::new(Wire::read(r)?)),
+            T::BANNER_PATTERNS => {
+                Self::BannerPatterns(Arc::new(<List<Same> as WireAs<Vec<BannerLayer>>>::read(r)?))
+            }
+            T::CONTAINER => Self::Container(Arc::new(Wire::read(r)?)),
             // The NBT-on-wire types are handled by `read_wire`; reaching here is a bug.
             T::CUSTOM_DATA
             | T::MAP_DECORATIONS
@@ -899,7 +1049,7 @@ impl ComponentValue {
             Self::PotDecorations(v) => v.write(w),
             Self::BlockState(v) => v.write(w),
             Self::Bees(v) => <List<Same> as WireAs<Vec<BeeOccupant>>>::write(v, w),
-            Self::SulfurCubeContent(v) => v.write(w),
+            Self::SulfurCubeContent(v) | Self::UseRemainder(v) => v.write(w),
             Self::Sound(v) => v.write(w),
             Self::Compostable(v) => v.write(w),
             Self::CookingFuel(v) => v.write(w),
@@ -910,6 +1060,31 @@ impl ComponentValue {
             Self::DebugStickState(v) => write_as_nbt(&**v, w),
             Self::Recipes(v) => write_as_nbt(&**v, w),
             Self::ContainerLoot(v) => write_as_nbt(&**v, w),
+            Self::AttributeModifiers(v) => {
+                <List<Same> as WireAs<ItemAttributeModifiers>>::write(v, w)
+            }
+            Self::AdventurePredicate(v) => v.write(w),
+            Self::Food(v) => v.write(w),
+            Self::Consumable(v) => v.write(w),
+            Self::Tool(v) => v.write(w),
+            Self::Weapon(v) => v.write(w),
+            Self::Equippable(v) => v.write(w),
+            Self::DeathProtection(v) => v.write(w),
+            Self::BlocksAttacks(v) => v.write(w),
+            Self::PiercingWeapon(v) => v.write(w),
+            Self::KineticWeapon(v) => v.write(w),
+            Self::ChargedProjectiles(v) => <ProjectilesWire as WireAs<_>>::write(v, w),
+            Self::BundleContents(v) => <BundleWire as WireAs<_>>::write(v, w),
+            Self::PotionContents(v) => v.write(w),
+            Self::StewEffects(v) => <List<Same> as WireAs<Vec<StewEffect>>>::write(v, w),
+            Self::WritableBook(v) => v.write(w),
+            Self::WrittenBook(v) => v.write(w),
+            Self::Trim(v) => v.write(w),
+            Self::FireworkExplosion(v) => v.write(w),
+            Self::Fireworks(v) => v.write(w),
+            Self::Profile(v) => v.write(w),
+            Self::BannerPatterns(v) => <List<Same> as WireAs<Vec<BannerLayer>>>::write(v, w),
+            Self::Container(v) => v.write(w),
             _ => Err(mismatch(ty)),
         }
     }
@@ -963,8 +1138,7 @@ mod tests {
     #[test]
     fn spec_families_cover_every_type() {
         let raw = ComponentType::all().filter(|t| !t.is_modelled()).count();
-        // The types of wave W2-E.
-        assert_eq!(raw, 25);
+        assert_eq!(raw, 0);
         let transient = ComponentType::all().filter(|t| t.is_transient()).count();
         assert_eq!(transient, 3);
         let nbt = ComponentType::all().filter(|t| t.is_nbt_on_wire()).count();

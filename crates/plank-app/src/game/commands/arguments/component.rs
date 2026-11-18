@@ -69,6 +69,7 @@ pub struct ParsedComponent {
 fn apply_style(over: &Style, base: Style) -> Style {
     Style {
         color: over.color.or(base.color),
+        shadow_color: over.shadow_color.or(base.shadow_color),
         bold: over.bold.or(base.bold),
         italic: over.italic.or(base.italic),
         underlined: over.underlined.or(base.underlined),
@@ -77,6 +78,7 @@ fn apply_style(over: &Style, base: Style) -> Style {
         click_event: over.click_event.clone().or(base.click_event),
         hover_event: over.hover_event.clone().or(base.hover_event),
         insertion: over.insertion.clone().or(base.insertion),
+        font: over.font.clone().or(base.font),
     }
 }
 

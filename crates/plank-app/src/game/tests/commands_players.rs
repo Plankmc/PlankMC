@@ -182,14 +182,14 @@ fn display(name: &str) -> TextComponent {
 fn key_of(component: &TextComponent) -> &str {
     match &component.content {
         Content::Translatable { key, .. } => key,
-        Content::Text(text) => panic!("not translatable: {text:?}"),
+        other => panic!("not translatable: {other:?}"),
     }
 }
 
 fn args_of(component: &TextComponent) -> &[TranslationArg] {
     match &component.content {
         Content::Translatable { args, .. } => args,
-        Content::Text(text) => panic!("not translatable: {text:?}"),
+        other => panic!("not translatable: {other:?}"),
     }
 }
 

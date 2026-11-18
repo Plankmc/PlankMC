@@ -298,6 +298,7 @@ mod tests {
             LoginDecision::Reject(reason) => match reason.content {
                 plank_types::text::Content::Translatable { key, .. } => key,
                 plank_types::text::Content::Text(text) => text,
+                other => panic!("unexpected content {other:?}"),
             },
             LoginDecision::Accept(profile) => format!("accepted {}", profile.name),
         };

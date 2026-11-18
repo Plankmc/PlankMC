@@ -18,6 +18,8 @@ mod vec;
 pub use game_mode::{Difficulty, GameMode};
 pub use identifier::{Identifier, IdentifierError};
 pub use pos::{BlockPos, ChunkPos, SectionPos};
-pub use profile::{GameProfile, ProfileProperty, offline_uuid};
+pub use profile::{
+    GameProfile, ProfileBody, ProfileProperty, ResolvableProfile, SkinPatch, offline_uuid,
+};
 pub use text::TextComponent;
 pub use vec::Vec3;
