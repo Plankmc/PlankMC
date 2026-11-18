@@ -14,6 +14,17 @@
 //!   its completion arrives (R73);
 //! * a holder's `intent` is fixed when it becomes `Generating` or `Ready` and never changes;
 //! * a `Volatile` chunk is never handed to storage (D9, D10, R25).
+//!
+//! # Entities (M7 D27)
+//!
+//! Each completed load carries the chunk's entity slot ([`EntitySlot`]): `minecraft:item`
+//! entities with a decodable `Item` are simulated and move into the manager's [`ItemStore`]
+//! when the chunk becomes `Ready`; every other entity stays opaque, in disk order. Whenever the
+//! terrain is saved or checked (unload, autosave, `/save-all`, shutdown), the entities of a
+//! `Ready`, persistent chunk with a writable slot are saved too if they may have changed: the
+//! opaque ones as loaded, then the simulated items in the chunk (entity id order: loaded ones
+//! first, in disk order, then new ones). A slot whose list became empty is cleared once.
+//! Unloading a chunk removes its items from the store (the game loop untracks them).
 
 mod autosave;
 mod holder;
@@ -23,17 +34,19 @@ mod unload;
 use std::collections::{BTreeMap, VecDeque};
 
 use plank_data::dimension::DimensionType;
+use plank_game::entity::item::BlockGetter;
 use plank_ports::{
-    ChunkGenerator, ChunkKey, ChunkLoadResult, ChunkSave, ConnectionId, LevelId, SaveIntent,
-    StorageError, StorageErrorKind, WorldStorage,
+    ChunkGenerator, ChunkKey, ChunkLoadResult, ChunkSave, ConnectionId, EntityLoadResult,
+    EntitySave, LevelId, SaveIntent, StorageError, StorageErrorKind, WorldStorage,
 };
-use plank_types::ChunkPos;
+use plank_types::{BlockPos, ChunkPos};
 use plank_world::Chunk;
 use rustc_hash::FxHashMap;
 use tracing::warn;
 
+use super::entities::ItemStore;
 use crate::StorageTuning;
-pub(crate) use holder::{ChunkHolder, HolderState, Persistence, VolatileReason};
+pub(crate) use holder::{ChunkHolder, EntitySlot, HolderState, Persistence, VolatileReason};
 
 /// What a lifecycle step needs from outside the manager.
 #[derive(Clone, Copy)]
@@ -102,6 +115,8 @@ pub(crate) struct ChunkManager {
     next_player: Option<ConnectionId>,
     /// `/save-off` clears it (vanilla's `ServerLevel.noSave`): autosave skips chunks.
     autosave: bool,
+    /// The simulated item entities of the loaded chunks (D26, D27).
+    pub items: ItemStore,
 }
 
 impl ChunkManager {
@@ -127,6 +142,7 @@ impl ChunkManager {
             generation: VecDeque::new(),
             next_player: None,
             autosave: true,
+            items: ItemStore::default(),
         }
     }
 
@@ -152,9 +168,22 @@ impl ChunkManager {
         stats
     }
 
-    /// A storage load completed (R78). The holder must be `Loading`; anything else is a bug
-    /// in the lifecycle (two loads for one position) and is ignored with a warning.
+    /// [`ChunkManager::on_loaded_with_entities`] with an empty entity slot (lifecycle tests).
+    #[cfg(test)]
     pub fn on_loaded(&mut self, pos: ChunkPos, result: ChunkLoadResult, now: u64) {
+        self.on_loaded_with_entities(pos, result, EntityLoadResult::Missing, now);
+    }
+
+    /// A storage load completed (R78), with the chunk's entity slot (D27). The holder must be
+    /// `Loading`; anything else is a bug in the lifecycle (two loads for one position) and is
+    /// ignored with a warning.
+    pub fn on_loaded_with_entities(
+        &mut self,
+        pos: ChunkPos,
+        result: ChunkLoadResult,
+        entities: EntityLoadResult,
+        now: u64,
+    ) {
         let Some(holder) = self.holders.get_mut(&pos) else {
             warn!(
                 "Chunk [{}, {}] finished loading but is not loaded",
@@ -212,11 +241,61 @@ impl ChunkManager {
                 None,
             ),
         };
+        holder.entities = Some(EntitySlot::from_load(entities));
         if holder.is_ready() {
+            self.adopt_pending_items(pos);
             self.schedule_autosave(pos, now);
         } else {
             self.generation.push_back(pos);
         }
+    }
+
+    /// Moves the loaded items of a chunk that became `Ready` into the item store.
+    fn adopt_pending_items(&mut self, pos: ChunkPos) {
+        if let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) {
+            self.items.adopt(std::mem::take(&mut slot.pending));
+        }
+    }
+
+    /// An entity save failed (the adapter already logged it), like
+    /// [`ChunkManager::on_save_failed`]: `Io` keeps the slot dirty so a later save writes it
+    /// again; `Refused`, `Encode` and `TooLarge` stop all writes of the slot.
+    pub fn on_entity_save_failed(&mut self, pos: ChunkPos, error: &StorageError) {
+        let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) else {
+            return;
+        };
+        match error.kind {
+            StorageErrorKind::Io => {
+                slot.stored_any = true;
+                slot.stored_items = true;
+            }
+            StorageErrorKind::Refused | StorageErrorKind::Encode | StorageErrorKind::TooLarge => {
+                slot.writable = false;
+            }
+            StorageErrorKind::Shutdown => {}
+        }
+    }
+
+    /// Saves the entities of the holder at `pos` if they may have changed (see the module
+    /// documentation). Returns whether a save was handed to storage.
+    fn save_entities(&mut self, pos: ChunkPos, storage: &dyn WorldStorage) -> bool {
+        let key = self.key(pos);
+        match self.holders.get_mut(&pos) {
+            Some(holder) => save_holder_entities(holder, &self.items, key, storage),
+            None => false,
+        }
+    }
+
+    /// The item store and a read view of the loaded blocks, borrowed together (item physics
+    /// reads blocks while it moves items).
+    pub fn items_and_blocks(&mut self) -> (&mut ItemStore, LoadedBlocks<'_>) {
+        (
+            &mut self.items,
+            LoadedBlocks {
+                holders: &self.holders,
+                min_y: self.dimension.min_y,
+            },
+        )
     }
 
     /// A chunk save failed (the adapter already logged it).
@@ -294,6 +373,7 @@ impl ChunkManager {
             };
             budget -= 1;
             stats.generated += 1;
+            self.adopt_pending_items(pos);
             self.schedule_autosave(pos, now);
         }
     }
@@ -308,8 +388,14 @@ impl ChunkManager {
     }
 
     /// Hands every dirty persistent chunk to storage, keeping it loaded (`/save-all`, which
-    /// saves even while autosave is off). Returns how many were saved.
+    /// saves even while autosave is off), and the entities that may have changed. Returns how
+    /// many chunks were saved.
     pub fn save_dirty(&mut self, ctx: &ChunkCtx<'_>) -> usize {
+        let mut all: Vec<ChunkPos> = self.holders.keys().copied().collect();
+        all.sort_unstable();
+        for pos in all {
+            self.save_entities(pos, ctx.storage);
+        }
         let level = self.level;
         let mut dirty: Vec<ChunkPos> = self
             .holders
@@ -337,8 +423,18 @@ impl ChunkManager {
     }
 
     /// Hands every dirty persistent chunk to storage, moving it out of its holder (the
-    /// shutdown save). Returns how many were saved; a second call saves nothing.
+    /// shutdown save), after the entities that may have changed (their slots are closed:
+    /// nothing is written again). Returns how many chunks were saved; a second call saves
+    /// nothing.
     pub fn save_all(&mut self, ctx: &ChunkCtx<'_>) -> usize {
+        let mut all: Vec<ChunkPos> = self.holders.keys().copied().collect();
+        all.sort_unstable();
+        for pos in all {
+            self.save_entities(pos, ctx.storage);
+            if let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) {
+                slot.writable = false;
+            }
+        }
         let mut dirty: Vec<ChunkPos> = self
             .holders
             .iter()
@@ -426,6 +522,95 @@ impl ChunkManager {
     #[cfg(test)]
     pub fn player_in_flight(&self, id: ConnectionId) -> Option<usize> {
         self.players.get(&id).map(|p| p.in_flight)
+    }
+}
+
+/// Hands a holder's entities to storage if they may have changed: the holder is `Ready` and
+/// persistent, its slot writable, and it has simulated items now or had some at the last
+/// save. An empty list is saved once (it clears the slot), then never again until something
+/// is stored. Returns whether a save was handed to storage.
+pub(super) fn save_holder_entities(
+    holder: &mut ChunkHolder,
+    items: &ItemStore,
+    key: ChunkKey,
+    storage: &dyn WorldStorage,
+) -> bool {
+    let persistent = matches!(
+        holder.state,
+        HolderState::Ready {
+            persistence: Persistence::Persistent,
+            ..
+        }
+    );
+    let Some(slot) = holder.entities.as_mut() else {
+        return false;
+    };
+    if !persistent || !slot.writable {
+        return false;
+    }
+    let simulated = items.encode_chunk(key.pos);
+    if simulated.is_empty() && !slot.stored_items {
+        return false;
+    }
+    let has_items = !simulated.is_empty();
+    let mut list = slot.opaque.clone();
+    list.extend(simulated);
+    slot.stored_items = has_items;
+    if list.is_empty() {
+        if !slot.stored_any {
+            return false;
+        }
+        slot.stored_any = false;
+        storage.save_entities(key, EntitySave::clear());
+    } else {
+        slot.stored_any = true;
+        storage.save_entities(
+            key,
+            EntitySave {
+                entities: list,
+                raw: slot.raw.clone(),
+            },
+        );
+    }
+    true
+}
+
+/// The blocks of the `Ready` chunks, read-only (item physics; see
+/// [`ChunkManager::items_and_blocks`]). Unloaded chunks read as air.
+pub(crate) struct LoadedBlocks<'a> {
+    holders: &'a FxHashMap<ChunkPos, ChunkHolder>,
+    min_y: i32,
+}
+
+impl LoadedBlocks<'_> {
+    /// Whether entities in `pos` tick: it and its 8 neighbours are `Ready`, so one tick of
+    /// movement can never take an item into a chunk that is not loaded.
+    pub fn is_ticking(&self, pos: ChunkPos) -> bool {
+        (-1..=1).all(|dx| {
+            (-1..=1).all(|dz| {
+                self.holders
+                    .get(&ChunkPos::new(pos.x + dx, pos.z + dz))
+                    .is_some_and(ChunkHolder::is_ready)
+            })
+        })
+    }
+}
+
+impl BlockGetter for LoadedBlocks<'_> {
+    fn block_state(&self, pos: BlockPos) -> u16 {
+        self.holders
+            .get(&pos.chunk())
+            .and_then(ChunkHolder::chunk)
+            .map_or(0, |chunk| {
+                // `& 15` keeps 0..=15.
+                #[allow(clippy::cast_sign_loss)]
+                let (x, z) = ((pos.x & 15) as usize, (pos.z & 15) as usize);
+                chunk.block(x, pos.y, z)
+            })
+    }
+
+    fn min_y(&self) -> i32 {
+        self.min_y
     }
 }
 

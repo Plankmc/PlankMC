@@ -203,11 +203,10 @@ fn a_visit_leaves_stored_chunks_and_foreign_files_untouched() {
     let after = world_scan::snapshot(world.path()).unwrap();
     let mut kept = FOREIGN.to_vec();
     // `game_rules` and `weather` are owned since M6 (rewritten on save, like the overworld's
-    // `world_clocks`), so they are not in the list.
-    kept.extend([
-        "dimensions/minecraft/overworld/entities/**",
-        "data/minecraft/world_clocks.dat",
-    ]);
+    // `world_clocks`), so they are not in the list. The entity chunks are not either since M7
+    // (D27): the fixture's item entity (rotten flesh in chunk 0, 0) is simulated during the
+    // visit and saved with its chunk, next to the opaque zombie horse.
+    kept.extend(["data/minecraft/world_clocks.dat"]);
     world_scan::assert_untouched(&before, &after, &kept).unwrap();
 }
 

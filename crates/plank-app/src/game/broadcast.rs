@@ -12,8 +12,8 @@
 //!   since the last one (vanilla's connection tick).
 //! * [`dispatch_events`] turns the outbox's level events, sounds, block events and crack
 //!   overlays into packets for the players in range, in push order, and logs the updater
-//!   cap and mismatched block entities. Drops and item spawns are left for the item entity
-//!   code (W3); until then they are discarded with a debug line.
+//!   cap and mismatched block entities. Drops and item spawns are returned, in push order,
+//!   for the item entity code (`game::entities`, M7 W3-K).
 
 use bytes::Bytes;
 use plank_game::world::events::{WorldEvent, relative_to_block};
@@ -29,7 +29,7 @@ use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{BlockPos, SectionPos, Vec3};
 use plank_world::{Chunk, LocalPos, sends_update_packet};
 use rustc_hash::FxHashMap;
-use tracing::{debug, error, warn};
+use tracing::{error, warn};
 
 use super::block_world::BlockChanges;
 use super::chunks::ChunkManager;
@@ -207,12 +207,14 @@ fn broadcast_near(
     }
 }
 
-/// Sends the outbox's packet side effects, in push order (see the module documentation).
+/// Sends the outbox's packet side effects, in push order (see the module documentation), and
+/// returns the item events (`DropResources`, `SpawnItem`) in push order.
 pub(crate) fn dispatch_events(
     changes: &mut BlockChanges,
     players: &mut FxHashMap<ConnectionId, Player>,
-) {
+) -> Vec<WorldEvent> {
     let events: Vec<WorldEvent> = changes.context.events.drain().collect();
+    let mut items = Vec::new();
     for event in events {
         match event {
             WorldEvent::LevelEvent {
@@ -302,14 +304,12 @@ pub(crate) fn dispatch_events(
             WorldEvent::MismatchedBlockEntity { pos, kind, state } => {
                 warn!("Found mismatched block entity @ {pos}: type = {kind}, state = {state}");
             }
-            WorldEvent::DropResources { pos, .. } => {
-                debug!("drops at {pos} discarded: item entities are not wired yet");
-            }
-            WorldEvent::SpawnItem { pos, .. } => {
-                debug!("item spawn at {pos:?} discarded: item entities are not wired yet");
+            item @ (WorldEvent::DropResources { .. } | WorldEvent::SpawnItem { .. }) => {
+                items.push(item);
             }
         }
     }
+    items
 }
 
 #[cfg(test)]

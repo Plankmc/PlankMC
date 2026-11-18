@@ -6,12 +6,16 @@
 //! timer reset. At most `max_autosave_chunks_per_tick` saves are counted per tick (Moonrise
 //! saves 24), and the whole step pauses while storage has more than `max_pending_writes`
 //! writes queued, so autosave never outruns the disk (unloads continue: moving a chunk into a
-//! save adds no memory).
+//! save adds no memory). Each check also saves the chunk's entities when they may have changed
+//! (M7 D27; not counted toward the cap).
 
 use plank_ports::ChunkSave;
 use plank_types::ChunkPos;
 
-use super::{ChunkCtx, ChunkManager, ChunkTickStats, HolderState, Persistence, Scheduled};
+use super::{
+    ChunkCtx, ChunkManager, ChunkTickStats, HolderState, Persistence, Scheduled,
+    save_holder_entities,
+};
 
 impl ChunkManager {
     /// Queues the next autosave check of `pos`, replacing any older entry.
@@ -73,6 +77,13 @@ impl ChunkManager {
                 chunk.mark_saved();
                 saved += 1;
             }
+            // M7 D27: the chunk's entities when they may have changed (not counted).
+            save_holder_entities(
+                holder,
+                &self.items,
+                plank_ports::ChunkKey::new(key_level, entry.pos),
+                ctx.storage,
+            );
             self.schedule_autosave(entry.pos, now);
         }
         stats.autosaved = u32::try_from(saved).unwrap_or(u32::MAX);

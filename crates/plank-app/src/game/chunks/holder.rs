@@ -1,6 +1,10 @@
 //! One loaded (or loading) chunk position and what may happen to it.
 
-use plank_ports::{ConnectionId, SaveIntent};
+use std::sync::Arc;
+
+use plank_game::entity::item::ItemEntity;
+use plank_nbt::Compound;
+use plank_ports::{ConnectionId, EntityLoadResult, SaveIntent};
 use plank_world::{Chunk, ProtoCarry};
 
 /// Where a chunk position is in its lifecycle.
@@ -76,6 +80,58 @@ pub(crate) struct ChunkHolder {
     pub autosave_epoch: u32,
     /// The player whose in-flight load budget this holder's outstanding load uses.
     pub issued_by: Option<ConnectionId>,
+    /// The chunk's entity slot (D27), known once the load completed.
+    pub entities: Option<EntitySlot>,
+}
+
+/// One chunk's entity slot (D27, ADR 0010): what was loaded and what was last handed to
+/// storage. The simulated items themselves live in the manager's item store.
+#[derive(Debug)]
+pub(crate) struct EntitySlot {
+    /// The slot may be written (`Missing` or `Loaded`); never after `Refused`, `Corrupt` or a
+    /// refused save.
+    pub writable: bool,
+    /// The loaded root ([`plank_ports::StoredEntities::raw`]), handed back on every save.
+    pub raw: Option<Arc<Compound>>,
+    /// Entities Plank does not simulate, verbatim and in disk order.
+    pub opaque: Vec<Compound>,
+    /// Loaded items not yet in the item store (the chunk is not `Ready` yet).
+    pub pending: Vec<ItemEntity>,
+    /// The slot on disk (or in storage's queue) holds entities, so an empty list must be
+    /// saved once to clear it.
+    pub stored_any: bool,
+    /// The last save (or the load) included simulated items, so the next save must rewrite
+    /// them even if none are left.
+    pub stored_items: bool,
+}
+
+impl EntitySlot {
+    /// The slot of a completed load: items whose `Item` decodes are simulated, everything
+    /// else stays opaque (D19, D27).
+    pub fn from_load(result: EntityLoadResult) -> Self {
+        let writable = result.is_writable();
+        let (entities, raw) = match result {
+            EntityLoadResult::Loaded(stored) => (stored.entities, Some(stored.raw)),
+            _ => (Vec::new(), None),
+        };
+        let stored_any = !entities.is_empty();
+        let mut opaque = Vec::new();
+        let mut pending = Vec::new();
+        for entity in entities {
+            match ItemEntity::from_nbt(&entity) {
+                Some(item) => pending.push(item),
+                None => opaque.push(entity),
+            }
+        }
+        Self {
+            writable,
+            raw,
+            opaque,
+            stored_items: !pending.is_empty(),
+            pending,
+            stored_any,
+        }
+    }
 }
 
 impl ChunkHolder {
@@ -87,6 +143,7 @@ impl ChunkHolder {
             unload_epoch,
             autosave_epoch: 0,
             issued_by: None,
+            entities: None,
         }
     }
 

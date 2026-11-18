@@ -22,6 +22,7 @@ mod chunk_packet;
 mod chunk_view;
 mod chunks;
 pub mod commands;
+mod entities;
 mod level;
 mod player;
 mod player_data;
@@ -287,6 +288,8 @@ pub(crate) struct ServerState {
     tick_samples: TickSamples,
     /// Block changes waiting for the broadcast, the rules' outbox and the acks (M7 D6, D7).
     block_changes: block_world::BlockChanges,
+    /// Item entity state outside the chunks: the level random and drop limits (M7 D26).
+    entities: entities::Entities,
 }
 
 impl ServerState {
@@ -346,6 +349,7 @@ impl ServerState {
             tick_rate: TickRateManager::default(),
             tick_samples: TickSamples::default(),
             block_changes: block_world::BlockChanges::default(),
+            entities: entities::Entities::default(),
         }
     }
 
@@ -397,6 +401,16 @@ impl ServerState {
             S::CommandSuggestion(request) => {
                 self.suggestion_request(connection, request.id.0, request.command.0);
             }
+            // M7 W3-K: drop one item or the whole stack from the hand (`entities::drops`).
+            S::PlayerAction(action)
+                if matches!(
+                    action.action,
+                    play::PlayerActionKind::DropItem | play::PlayerActionKind::DropAllItems
+                ) =>
+            {
+                let all = action.action == play::PlayerActionKind::DropAllItems;
+                self.drop_from_hand(connection, all);
+            }
             packet => {
                 let Some(player) = self.players.get_mut(&connection) else {
                     return;
@@ -426,10 +440,20 @@ impl ServerState {
     /// nothing is logged again here.
     fn complete(&mut self, completion: IoCompletion, now: Instant) {
         match completion {
-            IoCompletion::ChunkLoaded { key, result, .. } if key.level == self.world.level => {
-                self.world
-                    .chunks
-                    .on_loaded(key.pos, result, self.tick_count);
+            IoCompletion::ChunkLoaded {
+                key,
+                result,
+                entities,
+            } if key.level == self.world.level => {
+                self.world.chunks.on_loaded_with_entities(
+                    key.pos,
+                    result,
+                    entities,
+                    self.tick_count,
+                );
+            }
+            IoCompletion::EntitySaveFailed { key, error } if key.level == self.world.level => {
+                self.world.chunks.on_entity_save_failed(key.pos, &error);
             }
             IoCompletion::ChunkSaveFailed { key, error } if key.level == self.world.level => {
                 self.world.chunks.on_save_failed(key.pos, &error);
@@ -670,6 +694,7 @@ impl ServerState {
         };
         info!("{} lost connection: {reason}", player.name());
         self.command_players.remove(&connection);
+        self.entities.remove_player(connection);
         save_player(
             self.storage.as_ref(),
             self.world.level_state.world_uuid(),
@@ -743,13 +768,18 @@ impl ServerState {
         // 6a. Chunk broadcast (M7 D7): the outbox's packet side effects, then each changed
         // chunk's block updates and block entity data. Light work is W4-H's (step 6d); until
         // then it is dropped here.
-        broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
+        let item_events = broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
+        // M7 W3-K: the outbox's item spawns and block drops, after its packets.
+        self.spawn_from_events(item_events);
         broadcast::broadcast_block_changes(
             &mut self.block_changes,
             &self.world.chunks,
             &mut self.players,
         );
         self.block_changes.context.events.take_light_work();
+
+        // 6b. Item entities (M7 D7, D26): physics, despawn and pickup.
+        self.tick_items();
 
         // 6. Chunk batches.
         for player in self.players.values_mut() {
@@ -759,6 +789,8 @@ impl ServerState {
         // 6b. Entity tracking (M4 W1-A): viewers, pairing, movement relay, synched data. After
         // the chunk batches, so a chunk sent this tick can pair its players at once.
         self.tracking.tick(&mut self.players);
+        // Item entity removals and trackers (M7 D26).
+        self.sync_items();
 
         // 6c. Tab list latencies every 601 ticks (vanilla `PlayerList.tick`, D14).
         if self.latency_timer.tick() {

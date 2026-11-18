@@ -91,6 +91,9 @@ pub enum WorldEvent {
     },
     /// A removed block's drops (`Block.dropResources`): the loot table of `state` evaluated
     /// at `pos` by the application, with the removed block entity (container contents, names).
+    /// Each stack is spawned with `Block.popResource`'s random offset, motion and 10-tick
+    /// pickup delay (`entity::item::pop_resource`), only while the `block_drops` game rule is
+    /// on. Container contents are not part of it: they come as [`WorldEvent::SpawnItem`]s.
     DropResources {
         /// The block.
         pos: BlockPos,
@@ -101,9 +104,11 @@ pub enum WorldEvent {
         /// Entity id of the entity that broke it, if any.
         breaker: Option<i32>,
     },
-    /// An item entity to spawn.
+    /// An item entity to spawn, exactly at `pos` (the emitter applies its own offsets, e.g.
+    /// `entity::item::container_scatter` for container contents). Not subject to the
+    /// `block_drops` game rule.
     SpawnItem {
-        /// Position.
+        /// Position (the bottom centre of the item's box).
         pos: [f64; 3],
         /// The stack.
         stack: ItemStack,

@@ -6,7 +6,10 @@
 //! round(chunk_unload_fraction · due))` holders are processed, so a player flying away does not
 //! unload hundreds of chunks in one tick.
 
-use super::{ChunkCtx, ChunkManager, ChunkTickStats, HolderState, Scheduled, needs_save};
+use super::{
+    ChunkCtx, ChunkManager, ChunkTickStats, HolderState, Scheduled, needs_save,
+    save_holder_entities,
+};
 
 impl ChunkManager {
     /// Whether a queued unload entry still applies: the holder exists, nobody needs it and no
@@ -50,6 +53,8 @@ impl ChunkManager {
     /// * `Loading`: the completion is still outstanding, so the holder stays (one load per
     ///   position) and is marked doomed; the completion removes it.
     /// * `Ready`, persistent and dirty: the chunk itself is moved into a save (no clone).
+    /// * `Ready`: its entities are saved when they may have changed and its items leave the
+    ///   item store (M7 D27).
     /// * Anything else: removed; volatile and clean chunks need no save.
     fn unload(
         &mut self,
@@ -64,10 +69,14 @@ impl ChunkManager {
             *doomed = true;
             return;
         }
-        let Some(holder) = self.holders.remove(&pos) else {
+        let Some(mut holder) = self.holders.remove(&pos) else {
             return;
         };
         stats.unloaded += 1;
+        // M7 D27: the entities first (they read the holder's state), then the chunk; the
+        // chunk's items leave the store.
+        save_holder_entities(&mut holder, &self.items, self.key(pos), ctx.storage);
+        self.items.unload_chunk(pos);
         if needs_save(&holder.state) {
             stats.saved_on_unload += 1;
             self.save_moved(pos, holder.state, ctx);

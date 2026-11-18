@@ -1,0 +1,441 @@
+//! Item entities in the game loop (M7 D26, D27): spawning and tracking, drops from the outbox,
+//! the drop limits, and the entity slot of saved chunks.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use plank_game::entity::item::{ItemEntity, LIFETIME, SpawnSpec};
+use plank_game::world::events::WorldEvent;
+use plank_items::{ItemId, ItemStack};
+use plank_nbt::{Compound, Tag};
+use plank_ports::testing::{MemoryStorage, Request};
+use plank_ports::{
+    ChunkKey, EntityLoadResult, JoinRequest, LevelId, Outbound, SpawnPoint, StoredEntities,
+    WorldInfo,
+};
+use plank_protocol::Decode;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::{self, AddEntity, PlayerActionKind, SetEntityData};
+use plank_protocol::types::VarInt;
+use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile, TextComponent};
+
+use super::super::chunks::{ChunkCtx, EntitySlot};
+use super::super::tests::{Channel, Recorder, pump, state_with};
+use super::super::{Inbound, ServerState};
+use super::drops::{CreativeDropThrottle, DropRate};
+use super::item::item_entity_type;
+
+fn info() -> WorldInfo {
+    WorldInfo::transient(
+        "world",
+        5,
+        SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        Difficulty::Easy,
+        false,
+    )
+}
+
+fn key(pos: ChunkPos) -> ChunkKey {
+    ChunkKey::new(LevelId::OVERWORLD, pos)
+}
+
+/// A server with one loaded player (connection 1) who received the chunks around spawn;
+/// `prepare` runs on the storage before the join (scripted entity slots).
+fn ready(
+    prepare: impl FnOnce(&MemoryStorage),
+) -> (ServerState, Arc<MemoryStorage>, Channel, Recorder) {
+    let (mut state, storage, channel) = state_with(2, |_| {}, info());
+    prepare(&storage);
+    let recorder = Recorder::default();
+    state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 1,
+            profile: GameProfile::offline("Alex"),
+            client_info: None,
+            address: None,
+            sink: Box::new(recorder.clone()),
+        }),
+        Instant::now(),
+    );
+    pump(&mut state, &storage, &channel);
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &channel);
+    state.tick(Instant::now());
+    assert!(state.players[&1].is_chunk_sent(ChunkPos::new(0, 0)));
+    state.handle_packet(1, play::Serverbound::PlayerLoaded(play::PlayerLoaded));
+    recorder.0.lock().unwrap().clear();
+    (state, storage, channel, recorder)
+}
+
+/// Packets sent since the last clear, as (id, body).
+fn packets(recorder: &Recorder) -> Vec<(i32, Vec<u8>)> {
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::Packet(bytes) => {
+                let mut body: &[u8] = bytes;
+                let id = VarInt::decode(&mut body).ok()?.0;
+                Some((id, body.to_vec()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn decode<P: Decode>(body: &[u8]) -> P {
+    let mut input = body;
+    P::decode(&mut input).unwrap()
+}
+
+fn ids(recorder: &Recorder) -> Vec<i32> {
+    packets(recorder).into_iter().map(|(id, _)| id).collect()
+}
+
+fn stone(count: i32) -> ItemStack {
+    ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), count)
+}
+
+fn floating(pos: [f64; 3]) -> SpawnSpec {
+    SpawnSpec {
+        pos,
+        motion: [0.0; 3],
+        pickup_delay: 10,
+        thrower: None,
+    }
+}
+
+fn doubles(v: [f64; 3]) -> Tag {
+    Tag::List(v.iter().map(|&c| Tag::Double(c)).collect())
+}
+
+/// A stored item that floats (`NoGravity`), with a key Plank does not own.
+fn stored_item(pos: [f64; 3], uuid: [i32; 4]) -> Compound {
+    Compound::new()
+        .with("id", "minecraft:item")
+        .with("Pos", doubles(pos))
+        .with("Motion", doubles([0.0; 3]))
+        .with("NoGravity", true)
+        .with("UUID", Tag::IntArray(uuid.to_vec()))
+        .with("Age", 7_i16)
+        .with("Paper.Origin", doubles(pos))
+        .with(
+            "Item",
+            Compound::new()
+                .with("id", "minecraft:stone")
+                .with("count", 3_i32),
+        )
+}
+
+fn opaque(id: &str, x: f64) -> Compound {
+    Compound::new()
+        .with("id", id)
+        .with("Pos", doubles([x, -60.0, 1.0]))
+        .with("Custom", 42_i32)
+}
+
+fn save_dirty(state: &mut ServerState) {
+    let ctx = ChunkCtx {
+        storage: state.storage.as_ref(),
+        generator: state.world.generator.as_ref(),
+        game_time: 0,
+    };
+    state.world.chunks.save_dirty(&ctx);
+}
+
+/// [`save_dirty`], then storage writes it.
+fn save_and_write(state: &mut ServerState, storage: &MemoryStorage) {
+    save_dirty(state);
+    storage.complete_all();
+}
+
+fn entity_saves(storage: &MemoryStorage, pos: ChunkPos) -> Vec<usize> {
+    storage
+        .requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::SaveEntities(k, n) if k == key(pos) => Some(n),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn spawned_item_pairs_at_once_then_resends_its_data() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let id = state
+        .spawn_item(stone(2), &floating([0.5, -50.0, 0.5]))
+        .unwrap();
+    // The pairing bundle (spike S5): delimiter, add_entity, set_entity_data, delimiter.
+    let sent = packets(&recorder);
+    let kinds: Vec<i32> = sent.iter().map(|(k, _)| *k).collect();
+    assert_eq!(
+        kinds,
+        [
+            cb::BUNDLE_DELIMITER,
+            cb::ADD_ENTITY,
+            cb::SET_ENTITY_DATA,
+            cb::BUNDLE_DELIMITER
+        ]
+    );
+    let add: AddEntity = decode(&sent[1].1);
+    assert_eq!(add.entity_id.0, id);
+    assert_eq!(add.entity_type.0, item_entity_type());
+    assert!((add.y - -50.0).abs() < 1e-9);
+    let data: SetEntityData = decode(&sent[2].1);
+    assert_eq!(data.items.len(), 1);
+    assert_eq!(data.items[0].index, 8);
+    assert_eq!(state.tracking.entity_viewers(id), [1]);
+
+    // The next tick resends the dirty stack, with the forced position sync of a new viewer
+    // and the motion it gained from gravity.
+    recorder.0.lock().unwrap().clear();
+    state.tick(Instant::now());
+    let kinds = ids(&recorder);
+    assert!(kinds.contains(&cb::SET_ENTITY_DATA), "{kinds:?}");
+    assert!(kinds.contains(&cb::ENTITY_POSITION_SYNC), "{kinds:?}");
+    assert!(kinds.contains(&cb::SET_ENTITY_MOTION), "{kinds:?}");
+
+    // Nothing is spawned for an empty stack or in an unloaded chunk.
+    assert_eq!(
+        state.spawn_item(ItemStack::EMPTY, &floating([0.5, -50.0, 0.5])),
+        None
+    );
+    assert_eq!(
+        state.spawn_item(stone(1), &floating([10_000.5, -50.0, 0.5])),
+        None
+    );
+}
+
+#[test]
+fn despawned_item_is_removed_for_viewers() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let id = state
+        .spawn_item(stone(1), &floating([0.5, -50.0, 0.5]))
+        .unwrap();
+    state.world.chunks.items.get_mut(id).unwrap().age = LIFETIME - 1;
+    recorder.0.lock().unwrap().clear();
+    state.tick(Instant::now());
+    let sent = packets(&recorder);
+    let removal = sent
+        .iter()
+        .find(|(k, _)| *k == cb::REMOVE_ENTITIES)
+        .expect("remove_entities");
+    let removal: play::RemoveEntities = decode(&removal.1);
+    assert_eq!(removal.entity_ids, [VarInt(id)]);
+    assert_eq!(state.world.chunks.items.len(), 0);
+    assert!(state.tracking.entity_viewers(id).is_empty());
+}
+
+#[test]
+fn outbox_item_events_spawn_at_the_given_position() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    state.spawn_from_events(vec![
+        WorldEvent::SpawnItem {
+            pos: [1.25, -55.0, 2.75],
+            stack: stone(4),
+            motion: Some([0.0, 0.1, 0.0]),
+            pickup_delay: 0,
+        },
+        // No loot engine yet: nothing.
+        WorldEvent::DropResources {
+            pos: BlockPos::new(0, -61, 0),
+            state: 1,
+            block_entity: None,
+            breaker: Some(1),
+        },
+    ]);
+    let adds: Vec<AddEntity> = packets(&recorder)
+        .iter()
+        .filter(|(k, _)| *k == cb::ADD_ENTITY)
+        .map(|(_, body)| decode(body))
+        .collect();
+    assert_eq!(adds.len(), 1);
+    assert_eq!((adds[0].x, adds[0].y, adds[0].z), (1.25, -55.0, 2.75));
+    assert!((adds[0].velocity.0.y - 0.1).abs() < 1e-3);
+}
+
+#[test]
+fn twentieth_extra_drop_in_one_tick_kicks() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let drop = |state: &mut ServerState, kind| {
+        state.handle_packet(
+            1,
+            play::Serverbound::PlayerAction(play::PlayerAction {
+                action: kind,
+                pos: BlockPos::new(0, 0, 0),
+                face: 0,
+                sequence: VarInt(0),
+            }),
+        );
+    };
+    // Dropping the whole stack is not limited.
+    for _ in 0..50 {
+        drop(&mut state, PlayerActionKind::DropAllItems);
+    }
+    for _ in 0..20 {
+        drop(&mut state, PlayerActionKind::DropItem);
+    }
+    assert!(!state.players[&1].is_disconnected());
+    drop(&mut state, PlayerActionKind::DropItem);
+    assert!(state.players[&1].is_disconnected());
+    let disconnect = packets(&recorder)
+        .into_iter()
+        .find(|(k, _)| *k == cb::DISCONNECT)
+        .expect("disconnect");
+    let disconnect: play::Disconnect = decode(&disconnect.1);
+    assert_eq!(
+        disconnect.reason,
+        TextComponent::text("You dropped your items too quickly (Hacking?)")
+    );
+}
+
+#[test]
+fn drop_rate_resets_each_tick() {
+    let mut rate = DropRate::default();
+    for _ in 0..20 {
+        assert!(rate.allow(5));
+    }
+    assert!(!rate.allow(5));
+    assert!(rate.allow(6));
+}
+
+#[test]
+fn creative_drops_are_throttled() {
+    let mut throttle = CreativeDropThrottle::default();
+    // 1480 / 20: 74 drops in a burst.
+    for _ in 0..74 {
+        assert!(throttle.try_drop());
+    }
+    assert!(!throttle.try_drop());
+    for _ in 0..20 {
+        throttle.tick();
+    }
+    assert!(throttle.try_drop());
+    assert!(!throttle.try_drop());
+}
+
+#[test]
+fn items_saved_and_reloaded_with_opaque_neighbours() {
+    let home = ChunkPos::new(0, 0);
+    let root = Compound::new()
+        .with("DataVersion", 4790_i32)
+        .with("Position", Tag::IntArray(vec![0, 0]))
+        .with("Entities", Tag::List(Vec::new()))
+        .with("Paper.Extra", 1_i8);
+    let stored = vec![
+        opaque("minecraft:pig", 1.0),
+        stored_item([2.5, -50.0, 2.5], [1, 2, 3, 4]),
+        opaque("minecraft:armor_stand", 3.0),
+    ];
+    let (mut state, storage, _channel, _recorder) = ready(|storage| {
+        storage.script_entities(
+            key(home),
+            EntityLoadResult::Loaded(Box::new(StoredEntities {
+                entities: stored.clone(),
+                raw: Arc::new(root.clone()),
+            })),
+        );
+    });
+    // The stored item became a tracked entity, paired with the player.
+    assert_eq!(state.world.chunks.items.len(), 1);
+    let id = state
+        .world
+        .chunks
+        .items
+        .live
+        .keys()
+        .copied()
+        .next()
+        .unwrap();
+    assert_eq!(state.tracking.entity_viewers(id), [1]);
+
+    storage.clear_requests();
+    save_and_write(&mut state, &storage);
+    let saved = storage.entities(key(home)).expect("entity save");
+    assert_eq!(saved.raw.as_deref(), Some(&root));
+    assert_eq!(saved.entities.len(), 3);
+    // Opaque entities first, as loaded and in order; then the item.
+    assert_eq!(saved.entities[0], stored[0]);
+    assert_eq!(saved.entities[1], stored[2]);
+    let item = &saved.entities[2];
+    assert_eq!(item.int_array("UUID"), Some(&[1, 2, 3, 4][..]));
+    assert!(item.contains_key("Paper.Origin"));
+    assert!(item.short("Age").unwrap() > 7);
+    assert_eq!(item.numbers("Pos").unwrap(), [2.5, -50.0, 2.5]);
+
+    // Reloading the save gives the same split.
+    let reloaded = EntitySlot::from_load(EntityLoadResult::Loaded(Box::new(StoredEntities {
+        entities: saved.entities.clone(),
+        raw: saved.raw.clone().unwrap(),
+    })));
+    assert_eq!(reloaded.opaque, [stored[0].clone(), stored[2].clone()]);
+    assert_eq!(reloaded.pending.len(), 1);
+    assert_eq!(
+        reloaded.pending[0].uuid,
+        ItemEntity::from_nbt(item).unwrap().uuid
+    );
+    assert!(reloaded.writable);
+
+    // The item despawns: one more save writes the opaque entities alone, then nothing.
+    state.world.chunks.items.get_mut(id).unwrap().age = LIFETIME - 1;
+    state.tick(Instant::now());
+    storage.clear_requests();
+    save_dirty(&mut state);
+    assert_eq!(entity_saves(&storage, home), [2]);
+    save_dirty(&mut state);
+    assert_eq!(entity_saves(&storage, home), [2]);
+}
+
+#[test]
+fn a_slot_left_empty_is_cleared_once() {
+    let home = ChunkPos::new(0, 0);
+    let (mut state, storage, _channel, _recorder) = ready(|_| {});
+    let id = state
+        .spawn_item(stone(1), &floating([0.5, -50.0, 0.5]))
+        .unwrap();
+    state.world.chunks.items.get_mut(id).unwrap().no_gravity = true;
+    // Chunks without items save no entities.
+    storage.clear_requests();
+    save_dirty(&mut state);
+    assert_eq!(entity_saves(&storage, home), [1]);
+    assert!(entity_saves(&storage, ChunkPos::new(1, 0)).is_empty());
+
+    state.world.chunks.items.get_mut(id).unwrap().age = LIFETIME - 1;
+    state.tick(Instant::now());
+    storage.clear_requests();
+    save_dirty(&mut state);
+    save_dirty(&mut state);
+    assert_eq!(entity_saves(&storage, home), [0]);
+}
+
+#[test]
+fn unloading_saves_and_untracks_the_chunk_items() {
+    let (mut state, storage, channel, _recorder) = ready(|_| {});
+    let far = ChunkPos::new(1, 0);
+    let id = state
+        .spawn_item(stone(1), &floating([16.5, -50.0, 0.5]))
+        .unwrap();
+    state.world.chunks.items.get_mut(id).unwrap().no_gravity = true;
+    assert_eq!(state.tracking.entity_viewers(id), [1]);
+    storage.clear_requests();
+    // The player leaves: its chunks unload after the unload delay.
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    for _ in 0..400 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+    }
+    assert_eq!(state.world.chunks.items.len(), 0);
+    assert_eq!(entity_saves(&storage, far), [1]);
+    let saved = storage.entities(key(far)).unwrap();
+    assert_eq!(
+        ItemEntity::from_nbt(&saved.entities[0]).unwrap().stack(),
+        &stone(1)
+    );
+}

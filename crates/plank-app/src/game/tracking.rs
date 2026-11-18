@@ -1,5 +1,6 @@
 //! Players seeing each other: Paper's entity tracker for player entities (M4 design D9-D11,
-//! amendment A1) and the locator bar (D16).
+//! amendment A1), the tracker of non-player entities (item entities, M7 D26) and the locator
+//! bar (D16).
 //!
 //! # Tracker
 //!
@@ -15,6 +16,12 @@
 //!    that no longer sees B gets `remove_entities`.
 //! 2. `ServerEntity.sendChanges` with Paper patch 0031: a new viewer forces an
 //!    `entity_position_sync` to every viewer in the same tick.
+//!
+//! Non-player entities ([`EntityTracker`]) are tracked by their owner, which calls
+//! [`Tracking::add_entity`] when one is added to the level (pairing at once, like vanilla's
+//! `ChunkMap.addEntity`), [`Tracking::tick_entity`] once per tick (viewers, then
+//! `ServerEntity.sendChanges` with linear paths, the motion first, and Paper patch 0031) and
+//! [`Tracking::remove_entity`] when it leaves.
 //!
 //! Then each player's entity tick runs (vanilla runs it after the tracker): the head yaw
 //! follows the yaw (`Player.aiStep`), the pose follows the shift key (`updatePlayerPose`), the
@@ -44,8 +51,9 @@ use plank_protocol::packets::play::{
     self, AddEntity, AttributeModifier, AttributeSnapshot, BundleDelimiter, DeltaStep,
     EntityDataItem, EntityDataValue, EntityPositionSync, MoveEntityPos, MoveEntityPosRot,
     MoveEntityRot, PositionPath, PositionStep, RemoveEntities, RotateHead, SetEntityData,
-    SwingAnimation, TrackedWaypoint, UpdateAttributes, VecDelta, Waypoint, WaypointData,
-    WaypointIcon, WaypointId, WaypointOperation, input_flags, pack_degrees, player_command_action,
+    SetEntityMotion, SwingAnimation, TrackedWaypoint, UpdateAttributes, VecDelta, Waypoint,
+    WaypointData, WaypointIcon, WaypointId, WaypointOperation, input_flags, pack_degrees,
+    player_command_action,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Encode, Packet, encode_packet};
@@ -554,11 +562,14 @@ pub(super) fn can_see(viewer: &Player, entity: &Player) -> bool {
 // The tracker
 // =============================================================================================
 
-/// Entity tracking and the locator bar for every placed player.
+/// Entity tracking and the locator bar for every placed player, and the trackers of the
+/// non-player entities.
 #[derive(Debug, Default)]
 pub(crate) struct Tracking {
     tracked: FxHashMap<ConnectionId, Tracked>,
     waypoints: Waypoints,
+    /// Non-player entities by entity id (M7 D26).
+    entities: FxHashMap<i32, EntityTracker>,
 }
 
 impl Tracking {
@@ -608,6 +619,9 @@ impl Tracking {
         }
         for other in self.tracked.values_mut() {
             other.seen_by.remove(&connection);
+        }
+        for entity in self.entities.values_mut() {
+            entity.seen_by.remove(&connection);
         }
         let mut out = Vec::new();
         self.waypoints
@@ -1064,6 +1078,387 @@ fn encode_delta(base: Vec3, path: &PositionPath) -> Option<VecDelta> {
             }
             Some(VecDelta::Stepped(deltas))
         }
+    }
+}
+
+// =============================================================================================
+// Non-player entities (M7 D26)
+// =============================================================================================
+
+/// Spigot's `entity-tracking-range.misc` default (item entities), in blocks.
+pub(super) const MISC_TRACKING_RANGE: i32 = 96;
+
+/// What the tracker reads from a non-player entity each tick (built by its owner, e.g. the
+/// item entity code).
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent entity flags
+pub(super) struct EntityView {
+    /// Entity id.
+    pub id: i32,
+    /// UUID.
+    pub uuid: Uuid,
+    /// `minecraft:entity_type` id.
+    pub kind: i32,
+    /// Position (`trackingPosition`).
+    pub pos: Vec3,
+    /// Motion.
+    pub motion: Vec3,
+    /// Yaw.
+    pub yaw: f32,
+    /// Pitch.
+    pub pitch: f32,
+    /// On the ground.
+    pub on_ground: bool,
+    /// The last move was stopped vertically.
+    pub vertical_collision: bool,
+    /// The last move was stopped horizontally.
+    pub horizontal_collision: bool,
+    /// `needsSync`.
+    pub needs_sync: bool,
+    /// The non-default synched data values (pairing; and the dirty values when `data_dirty`).
+    pub data: Vec<EntityDataItem>,
+    /// The synched data changed since the last sync.
+    pub data_dirty: bool,
+    /// `EntityType.updateInterval`.
+    pub update_interval: u32,
+    /// The tracking range in blocks (Spigot's per-category range).
+    pub range: i32,
+    /// `ServerEntity.isFullPrecisionEncodingRequired` applies (item entities).
+    pub is_item: bool,
+}
+
+/// `ServerEntity` and `seenBy` of a non-player entity, with Paper patch 0031.
+#[derive(Debug)]
+pub(super) struct EntityTracker {
+    seen_by: BTreeSet<ConnectionId>,
+    /// `positionCodec` base.
+    base: Vec3,
+    last_motion: Vec3,
+    last_yaw: i8,
+    last_pitch: i8,
+    tick_count: u32,
+    teleport_delay: u32,
+    was_on_ground: bool,
+    force_resync: bool,
+    /// `trackedDataValues`.
+    tracked_values: Vec<EntityDataItem>,
+}
+
+impl EntityTracker {
+    fn new(view: &EntityView) -> Self {
+        Self {
+            seen_by: BTreeSet::new(),
+            base: view.pos,
+            last_motion: view.motion,
+            last_yaw: pack_degrees(view.yaw),
+            last_pitch: pack_degrees(view.pitch),
+            tick_count: 0,
+            teleport_delay: 0,
+            was_on_ground: view.on_ground,
+            force_resync: false,
+            tracked_values: view.data.clone(),
+        }
+    }
+
+    /// `sendPairingData` as one bundle (`add_entity` at the current position, Paper patch
+    /// 0031, with the last sent motion; then the tracked data values).
+    fn pairing_bundle(&self, view: &EntityView) -> Vec<Bytes> {
+        let mut packets = Vec::with_capacity(4);
+        packets.extend(encode(&BundleDelimiter));
+        packets.extend(encode(&AddEntity {
+            entity_id: VarInt(view.id),
+            uuid: view.uuid,
+            entity_type: VarInt(view.kind),
+            x: view.pos.x,
+            y: view.pos.y,
+            z: view.pos.z,
+            velocity: LpVec3(self.last_motion),
+            pitch: self.last_pitch,
+            yaw: self.last_yaw,
+            head_yaw: 0,
+            data: VarInt(0),
+        }));
+        if !self.tracked_values.is_empty() {
+            packets.extend(encode(&SetEntityData {
+                entity_id: VarInt(view.id),
+                items: self.tracked_values.clone(),
+            }));
+        }
+        packets.extend(encode(&BundleDelimiter));
+        packets
+    }
+
+    /// `updatePlayer` for every player: pairs new viewers, unpairs the others.
+    fn update_viewers(&mut self, view: &EntityView, players: &mut FxHashMap<ConnectionId, Player>) {
+        let mut ids: Vec<ConnectionId> = players.keys().copied().collect();
+        ids.sort_unstable();
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        for id in ids {
+            let Some(viewer) = players.get(&id) else {
+                continue;
+            };
+            let visible = can_see_entity(viewer, view);
+            let seen = self.seen_by.contains(&id);
+            if visible && !seen {
+                added.push(id);
+            } else if !visible && seen {
+                removed.push(id);
+            }
+        }
+        if !added.is_empty() {
+            let bundle = self.pairing_bundle(view);
+            for id in added {
+                self.seen_by.insert(id);
+                self.force_resync = true;
+                for packet in &bundle {
+                    send_to(players, id, packet);
+                }
+            }
+        }
+        if !removed.is_empty()
+            && let Some(bytes) = encode(&RemoveEntities::single(view.id))
+        {
+            for id in removed {
+                self.seen_by.remove(&id);
+                send_to(players, id, &bytes);
+            }
+        }
+    }
+
+    /// `ServerEntity.isFullPrecisionEncodingRequired`: an item stopped by a block whose
+    /// relative move would lose precision on the blocked plane is sent in full.
+    fn needs_full_precision(view: &EntityView, delta: &VecDelta) -> bool {
+        if !view.is_item {
+            return false;
+        }
+        let VecDelta::Linear { xa, za, .. } = delta else {
+            return false;
+        };
+        let loss = |v: f64| (v * 4096.0 + 0.5).floor() / 4096.0 - v;
+        let (has_x, has_z) = (*xa != 0, *za != 0);
+        (view.vertical_collision
+            && (has_x && loss(view.pos.x) != 0.0 || has_z && loss(view.pos.z) != 0.0))
+            || (view.horizontal_collision
+                && (has_x && loss(view.pos.z) != 0.0 || has_z && loss(view.pos.x) != 0.0))
+    }
+
+    /// `ServerEntity.sendChanges` for an entity that is not a passenger, with Paper patch 0031
+    /// and the no-op interpolation tracker of non-player entities (linear paths).
+    #[allow(clippy::too_many_lines)] // one vanilla method, kept in its order
+    fn send_changes(&mut self, view: &EntityView, players: &mut FxHashMap<ConnectionId, Player>) {
+        let mut outgoing: Vec<Bytes> = Vec::new();
+        let interval = view.update_interval.max(1);
+        if self.force_resync
+            || view.needs_sync
+            || self.tick_count.is_multiple_of(interval)
+            || view.data_dirty
+        {
+            let yaw = pack_degrees(view.yaw);
+            let pitch = pack_degrees(view.pitch);
+            let should_send_rotation = (i32::from(yaw) - i32::from(self.last_yaw)).abs()
+                >= TOLERANCE_LEVEL_ROTATION
+                || (i32::from(pitch) - i32::from(self.last_pitch)).abs()
+                    >= TOLERANCE_LEVEL_ROTATION;
+            self.teleport_delay += 1;
+            let path = PositionPath::Linear(view.pos);
+            let d = Vec3::new(
+                view.pos.x - self.base.x,
+                view.pos.y - self.base.y,
+                view.pos.z - self.base.z,
+            );
+            let position_changed = d.x * d.x + d.y * d.y + d.z * d.z >= TOLERANCE_LEVEL_POSITION;
+            let should_send_position =
+                position_changed || self.tick_count.is_multiple_of(FORCED_POS_UPDATE_PERIOD);
+            let sync = || EntityPositionSync {
+                entity_id: VarInt(view.id),
+                position: PositionPath::Linear(view.pos),
+                yaw: view.yaw,
+                pitch: view.pitch,
+                on_ground: view.on_ground,
+            };
+            // `createMovePacket`: (packet, has position, has rotation).
+            let packet: Option<(Option<Bytes>, bool, bool)> = if self.force_resync
+                || self.teleport_delay > FORCED_TELEPORT_PERIOD
+                || self.was_on_ground != view.on_ground
+            {
+                self.was_on_ground = view.on_ground;
+                self.teleport_delay = 0;
+                Some((encode(&sync()), true, true))
+            } else if should_send_position {
+                match encode_delta(self.base, &path) {
+                    Some(delta) if !Self::needs_full_precision(view, &delta) => {
+                        if should_send_rotation {
+                            Some((
+                                encode(&MoveEntityPosRot {
+                                    entity_id: VarInt(view.id),
+                                    delta,
+                                    yaw,
+                                    pitch,
+                                    on_ground: view.on_ground,
+                                }),
+                                true,
+                                true,
+                            ))
+                        } else {
+                            Some((
+                                encode(&MoveEntityPos {
+                                    entity_id: VarInt(view.id),
+                                    delta,
+                                    on_ground: view.on_ground,
+                                }),
+                                true,
+                                false,
+                            ))
+                        }
+                    }
+                    _ => Some((encode(&sync()), true, true)),
+                }
+            } else if should_send_rotation {
+                Some((
+                    encode(&MoveEntityRot {
+                        entity_id: VarInt(view.id),
+                        on_ground: view.on_ground,
+                        yaw,
+                        pitch,
+                    }),
+                    false,
+                    true,
+                ))
+            } else {
+                None
+            };
+
+            // `trackDelta` (every entity type M7 tracks): the motion when it changed.
+            let m = view.motion;
+            let (dx, dy, dz) = (
+                m.x - self.last_motion.x,
+                m.y - self.last_motion.y,
+                m.z - self.last_motion.z,
+            );
+            let diff = dx * dx + dy * dy + dz * dz;
+            if diff > 1.0E-7 || diff > 0.0 && m.x * m.x + m.y * m.y + m.z * m.z == 0.0 {
+                self.last_motion = m;
+                outgoing.extend(encode(&SetEntityMotion {
+                    entity_id: VarInt(view.id),
+                    velocity: LpVec3(m),
+                }));
+            }
+            if let Some((bytes, has_position, has_rotation)) = packet {
+                outgoing.extend(bytes);
+                if has_position {
+                    self.base = view.pos;
+                }
+                if has_rotation {
+                    self.last_yaw = yaw;
+                    self.last_pitch = pitch;
+                }
+            }
+            // `sendDirtyEntityData`.
+            if view.data_dirty {
+                self.tracked_values.clone_from(&view.data);
+                outgoing.extend(encode(&SetEntityData {
+                    entity_id: VarInt(view.id),
+                    items: view.data.clone(),
+                }));
+            }
+            self.force_resync = false;
+        }
+        self.tick_count += 1;
+        for viewer in &self.seen_by {
+            for packet in &outgoing {
+                send_to(players, *viewer, packet);
+            }
+        }
+    }
+}
+
+/// `updatePlayer`'s visibility test for a non-player entity: horizontal distance within
+/// `min(range, view distance × 16)` and the entity's chunk sent to the viewer (Paper). Every
+/// player sees non-player entities (`Entity.broadcastToPlayer`).
+fn can_see_entity(viewer: &Player, view: &EntityView) -> bool {
+    let range = (view.range * BROADCAST_RANGE_PERCENTAGE / 100).min(viewer.view().radius * 16);
+    let range = f64::from(range);
+    let dx = viewer.pos().x - view.pos.x;
+    let dz = viewer.pos().z - view.pos.z;
+    dx * dx + dz * dz <= range * range && viewer.is_chunk_sent(chunk_of(view.pos))
+}
+
+impl Tracking {
+    /// `ChunkMap.addEntity` for a non-player entity: starts tracking it and pairs it with the
+    /// players that can see it at once (vanilla's `updatePlayers` at add time).
+    pub(super) fn add_entity(
+        &mut self,
+        view: &EntityView,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let mut tracker = EntityTracker::new(view);
+        tracker.update_viewers(view, players);
+        self.entities.insert(view.id, tracker);
+    }
+
+    /// `ChunkMap.removeEntity`: every viewer gets `remove_entities`.
+    pub(super) fn remove_entity(&mut self, id: i32, players: &mut FxHashMap<ConnectionId, Player>) {
+        let Some(tracker) = self.entities.remove(&id) else {
+            return;
+        };
+        if let Some(bytes) = encode(&RemoveEntities::single(id)) {
+            for viewer in &tracker.seen_by {
+                send_to(players, *viewer, &bytes);
+            }
+        }
+    }
+
+    /// The tracker tick of one non-player entity: viewers, then `sendChanges`.
+    pub(super) fn tick_entity(
+        &mut self,
+        view: &EntityView,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let Some(tracker) = self.entities.get_mut(&view.id) else {
+            return;
+        };
+        tracker.update_viewers(view, players);
+        tracker.send_changes(view, players);
+    }
+
+    /// `sendToTrackingPlayers`: `packet` to the viewers of entity `id`.
+    pub(super) fn send_to_entity_viewers(
+        &self,
+        id: i32,
+        packet: &Bytes,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        if let Some(tracker) = self.entities.get(&id) {
+            for viewer in &tracker.seen_by {
+                send_to(players, *viewer, packet);
+            }
+        }
+    }
+
+    /// `swing(MAIN_HAND, DEFAULT, sendToSelf = false)` of a player (a drop): the viewers get
+    /// `swing_animation` when a swing may start.
+    pub(super) fn swing_main_hand(
+        &mut self,
+        connection: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        self.on_packet(connection, PacketInput::Punch, None, players);
+    }
+
+    /// Whether a player is crouching (its pose), for the eye height of a drop.
+    pub(super) fn is_crouching(&self, connection: ConnectionId) -> bool {
+        self.tracked
+            .get(&connection)
+            .is_some_and(|t| t.data.values.pose == pose::CROUCHING)
+    }
+
+    /// The viewers of a non-player entity (tests).
+    #[cfg(test)]
+    pub(super) fn entity_viewers(&self, id: i32) -> Vec<ConnectionId> {
+        self.entities
+            .get(&id)
+            .map_or_else(Vec::new, |t| t.seen_by.iter().copied().collect())
     }
 }
 
