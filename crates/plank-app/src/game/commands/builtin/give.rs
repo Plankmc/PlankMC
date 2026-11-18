@@ -11,10 +11,11 @@
 //! player) or `.multiple` (count, item, number of players); the result is the number of
 //! players.
 //!
-//! Differences from vanilla (until the item entity package can express them):
+//! A dropped remainder can only be picked up by its target player (`setTarget`, saved as
+//! `Owner`).
 //!
-//! * The fake item vanilla spawns for the pickup animation of a stack that fit is not spawned.
-//! * Dropped remainders are not reserved for the target player (`setTarget`).
+//! Difference from vanilla: the fake item vanilla spawns for the pickup animation of a stack
+//! that fit is not spawned.
 
 use plank_brigadier::arguments::integer_min;
 use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
@@ -78,25 +79,33 @@ pub(crate) fn command_inventory(
         .map(|player| player as &mut dyn CommandInventory)
 }
 
-/// Placeholder until the inventory package lands: the player has no room for anything and
-/// holds nothing, so `/give` drops everything and `/clear` finds nothing. The lead replaces
-/// these bodies with calls into the player inventory (`Inventory.add`,
-/// `clearOrCountMatchingItems`, `broadcastChanges`).
+/// The player's inventory and menus: `Inventory.add` (creative players have infinite
+/// materials), `clearOrCountMatchingItems` over the inventory, the 2x2 grid and the carried
+/// stack, and the container menu's `broadcastChanges`.
 impl CommandInventory for Player {
-    fn add_item(&mut self, _stack: &mut ItemStack) -> bool {
-        false
+    fn add_item(&mut self, stack: &mut ItemStack) -> bool {
+        let infinite_materials = self.game_mode() == plank_types::GameMode::Creative;
+        self.inventory_mut().items.add(stack, infinite_materials)
     }
 
     fn clear_or_count(
         &mut self,
-        _predicate: &dyn Fn(&ItemStack) -> bool,
-        _count_only: bool,
-        _max_count: i32,
+        predicate: &dyn Fn(&ItemStack) -> bool,
+        count_only: bool,
+        max_count: i32,
     ) -> i32 {
-        0
+        let inv = self.inventory_mut();
+        inv.menus
+            .clear_or_count(&mut inv.items, predicate, count_only, max_count)
     }
 
-    fn broadcast_changes(&mut self) {}
+    fn broadcast_changes(&mut self) {
+        let mut out = plank_game::menu::MenuOutput::default();
+        let inv = self.inventory_mut();
+        // Container menus other than window 0 lend their storage once W4-M adds them.
+        inv.menus.broadcast_changes(&mut inv.items, None, &mut out);
+        crate::game::inventory::send_packets(self, out.packets);
+    }
 }
 
 pub(super) fn register(registry: &mut CommandRegistry) {
@@ -273,6 +282,8 @@ fn drop_at(state: &mut ServerState, target: &PlayerView, stack: ItemStack) {
             stack,
             motion: Some(motion),
             pickup_delay: 0,
+            thrower: None,
+            owner: Some(target.uuid.as_u128()),
         });
 }
 
@@ -417,5 +428,42 @@ mod tests {
             name.style.hover_event,
             Some(HoverEvent::ShowItem { .. })
         ));
+    }
+
+    #[test]
+    fn gives_into_the_inventory_and_drops_the_overflow_for_the_target() {
+        let mut server = server();
+        // 36 slots of 64: 2304 fit, 96 are dropped (a stack of 64, then 32).
+        server.run("give Alex stone 2400");
+        assert_eq!(server.only_key(), "commands.give.success.single");
+        let stone = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 64);
+        let inv = &server.state.players[&1].inventory().items;
+        assert!((0..36).all(|i| inv.stack(i) == Some(stone.clone())));
+        // The overflow spawns at the next broadcast, reserved for Alex.
+        server.state.tick(std::time::Instant::now());
+        let uuid = server.state.players[&1].uuid().as_u128();
+        let items = server.state.world.chunks.items.snapshot();
+        let counts: Vec<i32> = items.iter().map(|(stack, _, _)| stack.count()).collect();
+        assert_eq!(counts, [64, 32]);
+        assert!(
+            items
+                .iter()
+                .all(|(_, owner, delay)| *owner == Some(uuid) && *delay == 0)
+        );
+    }
+
+    #[test]
+    fn creative_players_keep_nothing_that_does_not_fit() {
+        let mut server = server();
+        server
+            .state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .change_game_mode(plank_types::GameMode::Creative);
+        server.run("give Alex stone 2400");
+        server.state.tick(std::time::Instant::now());
+        // `Inventory.add` with infinite materials: the rest is destroyed, nothing drops.
+        assert_eq!(server.state.world.chunks.items.len(), 0);
     }
 }

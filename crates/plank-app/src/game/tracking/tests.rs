@@ -974,3 +974,54 @@ fn deltas_overflow_past_eight_blocks() {
         })
     );
 }
+
+#[test]
+fn pairing_shows_the_held_item_and_armor_after_the_attributes() {
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", Some(stored_at([6.5, -60.0, 7.5], true)), 10);
+    game.ticks(5);
+    {
+        let items = &mut game
+            .state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory_mut()
+            .items;
+        let item = |name: &str| {
+            plank_items::ItemStack::of(plank_items::ItemId::from_name(name).unwrap(), 1)
+        };
+        items.set_stack(0, item("minecraft:stone"));
+        items.set_stack(39, item("minecraft:iron_helmet"));
+    }
+    game.ticks(2);
+    let bravo = game.join(2, "Bravo", None, 10);
+    game.ticks(10);
+    let id = varint(game.entity_id(1));
+    let pairing: Vec<i32> = packets(&bravo)
+        .into_iter()
+        .filter(|(packet, body)| {
+            *packet == cb::BUNDLE_DELIMITER
+                || body.starts_with(&id)
+                    && [cb::ADD_ENTITY, cb::UPDATE_ATTRIBUTES, cb::SET_EQUIPMENT].contains(packet)
+        })
+        .map(|(packet, _)| packet)
+        .take(5)
+        .collect();
+    assert_eq!(
+        pairing,
+        [
+            cb::BUNDLE_DELIMITER,
+            cb::ADD_ENTITY,
+            cb::UPDATE_ATTRIBUTES,
+            cb::SET_EQUIPMENT,
+            cb::BUNDLE_DELIMITER
+        ]
+    );
+    let equipment: Vec<plank_protocol::packets::play::entity::SetEquipment> =
+        decoded(&bravo, cb::SET_EQUIPMENT);
+    let slots: Vec<u8> = equipment[0].entries.iter().map(|e| e.slot).collect();
+    // Main hand (0) and head (5).
+    assert_eq!(slots, [0, 5]);
+    drop(alpha);
+}

@@ -307,6 +307,7 @@ fn chests_scatter_their_contents_on_removal() {
             stack,
             motion,
             pickup_delay,
+            ..
         } = event
         else {
             panic!("unexpected {event:?}");

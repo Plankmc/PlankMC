@@ -24,9 +24,11 @@ use plank_game::interaction::dig::{DigState, Digger, lag_compensation_tick};
 use plank_game::interaction::rules::{
     DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, SpawnProtection, eyes_in_water,
 };
+use plank_game::inventory::durability::{Durability, hurt_and_break};
 use plank_game::loot::DropRandom;
 use plank_items::ItemStack;
 use plank_ports::{ChunkKey, ConnectionId, PoiInvalidation};
+use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{PlayerAction, PlayerActionKind};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 use rustc_hash::FxHashMap;
@@ -35,6 +37,9 @@ use tracing::trace;
 use super::ServerState;
 use super::block_world::{BlockChanges, LevelBlocks};
 use super::chunks::ChunkManager;
+
+/// `EntityEvent.MAINHAND_BREAK`: the main-hand item broke.
+const MAINHAND_BREAK_EVENT: i8 = 47;
 
 /// The interaction state the server keeps between ticks.
 #[derive(Debug)]
@@ -153,26 +158,64 @@ impl ServerState {
         }
     }
 
-    /// The player's main-hand stack. The inventory model (W3-I) provides it; until it is
-    /// merged, players hold nothing.
-    #[allow(
-        clippy::unused_self,
-        reason = "reads the inventory once W3-I is merged"
-    )]
+    /// The player's main-hand stack (a locked stack counts as empty, D19).
     fn main_hand(&self, connection: ConnectionId) -> ItemStack {
-        let _ = connection;
-        ItemStack::EMPTY
+        self.players
+            .get(&connection)
+            .map_or_else(ItemStack::default, |player| {
+                player.inventory().items.main_hand_stack()
+            })
     }
 
-    /// Wears the player's main-hand tool by `amount` (`hurtAndBreak`). The inventory model
-    /// (W3-I) applies it; until it is merged, the damage is dropped.
-    #[allow(
-        clippy::unused_self,
-        reason = "writes the inventory once W3-I is merged"
-    )]
+    /// Wears the player's main-hand tool by `amount` (`ItemStack.hurtAndBreak` with the
+    /// level random for Unbreaking; creative players are spared). A tool that breaks is
+    /// removed and entity event 47 (`MAINHAND_BREAK`: the break sound and particles) goes to
+    /// the player and everyone tracking them; the new stack reaches the player with the next
+    /// menu broadcast and the trackers with the equipment update that follows it.
     fn damage_main_hand(&mut self, connection: ConnectionId, amount: i32) {
-        if amount > 0 {
-            trace!("connection {connection}: tool damage {amount} not applied (no inventory)");
+        if amount == 0 {
+            return;
+        }
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let infinite_materials = player.game_mode() == plank_types::GameMode::Creative;
+        let items = &mut player.inventory_mut().items;
+        if items.main_hand().is_locked() {
+            return;
+        }
+        let mut stack = items.main_hand_stack();
+        let random = &mut self.interaction.random.level;
+        let result = hurt_and_break(&mut stack, amount, infinite_materials, random);
+        if result == Durability::Unchanged {
+            return;
+        }
+        items.set_main_hand(stack);
+        if result == Durability::Broke {
+            self.broadcast_entity_event_and_self(connection, MAINHAND_BREAK_EVENT);
+        }
+    }
+
+    /// `ServerLevel.broadcastEntityEvent` for a player: to the player and every player
+    /// tracking them.
+    fn broadcast_entity_event_and_self(&mut self, connection: ConnectionId, event: i8) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let entity_id = player.entity_id();
+        let mut targets: Vec<ConnectionId> = self
+            .players
+            .values()
+            .filter(|viewer| {
+                viewer.connection_id() == connection || super::tracking::can_see(viewer, player)
+            })
+            .map(super::player::Player::connection_id)
+            .collect();
+        targets.sort_unstable();
+        for target in targets {
+            if let Some(viewer) = self.players.get_mut(&target) {
+                viewer.send(&EntityEvent { entity_id, event });
+            }
         }
     }
 

@@ -215,3 +215,109 @@ fn spawn_protection_sends_the_overlay_without_a_resync() {
     assert_eq!(ids, [ids::SYSTEM_CHAT]);
     assert_ne!(state.level_blocks().state(target), 0);
 }
+
+fn wooden_pickaxe() -> plank_items::ItemStack {
+    plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:wooden_pickaxe").unwrap(),
+        1,
+    )
+}
+
+/// START, then STOP once the wall clock says the block is long done (the loop's clock is
+/// moved back instead of waiting, and one tick moves the digging clock).
+fn dig_through(state: &mut ServerState, target: BlockPos) {
+    dig(state, PlayerActionKind::StartDestroyBlock, target, 1);
+    state.started = state
+        .started
+        .checked_sub(std::time::Duration::from_secs(10))
+        .unwrap();
+    // The game mode's clock moves on in the player's tick.
+    state.tick(Instant::now());
+    dig(state, PlayerActionKind::StopDestroyBlock, target, 2);
+}
+
+#[test]
+fn survival_dig_with_a_pickaxe_drops_cobblestone_once_and_wears_the_tool() {
+    let (mut state, _storage, _channel, recorder, target) = setup(|_| {});
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, wooden_pickaxe());
+    dig_through(&mut state, target);
+    assert_eq!(state.level_blocks().state(target), 0);
+    let tool = state.players[&1].inventory().items.main_hand_stack();
+    assert_eq!(tool.damage(), 1);
+    state.tick(Instant::now());
+    let items = state.world.chunks.items.snapshot();
+    let drops: Vec<(&str, i32)> = items
+        .iter()
+        .map(|(stack, _, _)| (stack.item().name(), stack.count()))
+        .collect();
+    assert_eq!(drops, [("minecraft:cobblestone", 1)]);
+    // No tool break: no break event.
+    assert!(!ids_of(&recorder).contains(&ids::ENTITY_EVENT));
+}
+
+#[test]
+fn a_tool_at_its_last_point_breaks() {
+    let (mut state, _storage, _channel, recorder, target) = setup(|_| {});
+    let mut tool = wooden_pickaxe();
+    let max = tool.max_damage().unwrap();
+    tool.set(
+        plank_items::ComponentType::DAMAGE,
+        plank_items::ComponentValue::Int(max - 1),
+    );
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, tool);
+    dig_through(&mut state, target);
+    assert!(
+        state.players[&1]
+            .inventory()
+            .items
+            .main_hand_stack()
+            .is_empty()
+    );
+    // `MAINHAND_BREAK` (47) to the player itself.
+    let event = packets(&recorder)
+        .into_iter()
+        .find(|(id, _)| *id == ids::ENTITY_EVENT)
+        .expect("entity event");
+    let event: play::command::EntityEvent =
+        play::command::EntityEvent::decode(&mut &event.1[..]).unwrap();
+    assert_eq!(event.event, 47);
+    // The drop still happens (the tool was right when the block broke).
+    state.tick(Instant::now());
+    assert_eq!(state.world.chunks.items.len(), 1);
+}
+
+#[test]
+fn a_block_destroyed_with_drops_drops_once() {
+    let (mut state, _storage, _channel, _recorder, target) = setup(|_| {});
+    let dirt = plank_data::blocks::default_state("minecraft:dirt").unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(target, dirt, UpdateFlags::ALL)
+    );
+    assert!(plank_game::world::destroy_block(
+        &mut state.level_blocks(),
+        target,
+        true,
+        None,
+        512
+    ));
+    for _ in 0..3 {
+        state.tick(Instant::now());
+    }
+    let items = state.world.chunks.items.snapshot();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].0.item().name(), "minecraft:dirt");
+}

@@ -197,4 +197,67 @@ mod tests {
         let chats = server.chats();
         assert_eq!(key(&chats[0]), "argument.item.id.invalid");
     }
+
+    fn item(name: &str, count: i32) -> ItemStack {
+        ItemStack::of(plank_items::ItemId::from_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn clears_and_counts_the_inventory_grid_and_carried_stack() {
+        let mut server = server();
+        {
+            let inv = server.state.players.get_mut(&1).unwrap().inventory_mut();
+            inv.items.set_stack(3, item("minecraft:stone", 10));
+            inv.items.set_stack(20, item("minecraft:dirt", 4));
+            // The helmet slot and the 2x2 grid count too, and so does the carried stack.
+            inv.items.set_stack(39, item("minecraft:stone", 1));
+            inv.menus.inventory.local[0] =
+                plank_items::ItemSlot::from_stack(item("minecraft:stone", 2));
+            inv.menus.inventory.core.carried = item("minecraft:stone", 3);
+        }
+        server.run("clear Alex stone 0");
+        let chats = server.chats();
+        assert_eq!(
+            rendered(&chats[0]),
+            (
+                "commands.clear.test.single".into(),
+                vec!["16".into(), "Alex".into()]
+            )
+        );
+        server.run("clear Alex stone 12");
+        let chats = server.chats();
+        assert_eq!(
+            rendered(&chats[0]),
+            (
+                "commands.clear.success.single".into(),
+                vec!["12".into(), "Alex".into()]
+            )
+        );
+        {
+            let inv = &server.state.players[&1].inventory();
+            // Slots in order: the first stone stack (10), then the helmet (1), then one of the
+            // grid's two.
+            assert_eq!(inv.items.stack(3), Some(ItemStack::EMPTY));
+            assert_eq!(inv.items.stack(39), Some(ItemStack::EMPTY));
+            assert_eq!(
+                inv.menus.inventory.local[0].stack(),
+                Some(&item("minecraft:stone", 1))
+            );
+            assert_eq!(inv.menus.inventory.core.carried, item("minecraft:stone", 3));
+        }
+        server.run("clear Alex");
+        let chats = server.chats();
+        assert_eq!(
+            rendered(&chats[0]),
+            (
+                "commands.clear.success.single".into(),
+                vec!["8".into(), "Alex".into()]
+            )
+        );
+        let inv = &server.state.players[&1].inventory();
+        assert!((0..43).all(|i| inv.items.stack(i) == Some(ItemStack::EMPTY)));
+        assert!(inv.menus.inventory.core.carried.is_empty());
+        // The client was sent the changes (window 0).
+        server.state.tick(std::time::Instant::now());
+    }
 }

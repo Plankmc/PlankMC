@@ -2,38 +2,37 @@
 //!
 //! # Outbox events (`WorldEvent`, `plank_game::world::events`)
 //!
-//! * `SpawnItem { pos, stack, motion, pickup_delay }` spawns one item **at `pos` exactly**
-//!   (the emitter applies its own offsets, e.g. `plank_game::entity::item::container_scatter`
-//!   for broken containers); `motion: None` means the constructor's random motion
-//!   (`default_motion`). Not subject to the `block_drops` game rule.
-//! * `DropResources { pos, state, block_entity, breaker }` is `Block.dropResources`: the block's
-//!   loot ([`ServerState::block_loot`], package J's loot engine) popped with vanilla's
-//!   `popResource` offsets, motion and 10-tick delay, when the `block_drops` game rule is on.
+//! * `SpawnItem { pos, stack, motion, pickup_delay, thrower, owner }` spawns one item **at
+//!   `pos` exactly** (the emitter applies its own offsets, e.g.
+//!   `plank_game::entity::item::container_scatter` for broken containers); `motion: None`
+//!   means the constructor's random motion (`default_motion`). Not subject to the
+//!   `block_drops` game rule.
+//! * `DropResources` never gets here: the loot engine turns it into `SpawnItem`s before the
+//!   broadcast (`interaction::prepare_world_outbox`), so each broken block drops once.
 //!
-//! Both are drained right after the outbox's packet side effects (D7 step 6a) and in push
-//! order, so an item's pairing bundle follows the break's `level_event` like in Paper.
+//! `SpawnItem`s are drained right after the outbox's packet side effects (D7 step 6a) and in
+//! push order, so an item's pairing bundle follows the break's `level_event` like in Paper.
 //!
 //! # Player drops
 //!
-//! * `player_action` 4 (`DROP_ALL_ITEMS`) and 5 (`DROP_ITEM`), not for spectators:
-//!   `removeFromSelected`, then `LivingEntity.drop`: viewers see the main hand swing, the item
+//! * `player_action` 4 (`DROP_ALL_ITEMS`) and 5 (`DROP_ITEM`), not for spectators: the
+//!   inventory's `drop_selected` (`removeFromSelected`), then `LivingEntity.drop`: viewers see the main hand swing, the item
 //!   starts at the hand along the look direction with a 40-tick delay and the player as
 //!   thrower. Paper kicks a player whose `DROP_ITEM` count in one tick reaches 20 after the
 //!   first ("You dropped your items too quickly (Hacking?)"); `DROP_ALL_ITEMS` is not limited.
-//! * Creative drops (`set_creative_mode_slot` with slot −1, package I's handler) go through
-//!   [`ServerState::creative_drop`]: vanilla's `TickThrottler(20, 1480)`, a drop over the
+//! * Creative drops (`set_creative_mode_slot` with a negative slot, the inventory handler) go
+//!   through [`ServerState::creative_drop`]: vanilla's `TickThrottler(20, 1480)`, a drop over the
 //!   threshold is logged and ignored.
 
-use plank_game::entity::item::{SpawnSpec, default_motion, player_drop, pop_resource};
+use plank_game::entity::item::{SpawnSpec, default_motion, player_drop};
 use plank_game::world::events::WorldEvent;
 use plank_items::ItemStack;
 use plank_ports::ConnectionId;
-use plank_types::{BlockPos, TextComponent};
-use plank_world::BlockEntity;
-use tracing::{debug, warn};
+use plank_types::TextComponent;
+use tracing::warn;
 
 use super::super::ServerState;
-use super::inventory_of;
+use super::super::inventory::handlers::drop_selected;
 
 /// Paper's per-tick `DROP_ITEM` limit (the drop that brings the count to it kicks).
 const MAX_DROPS_PER_TICK: u32 = 20;
@@ -114,6 +113,8 @@ impl ServerState {
                     stack,
                     motion,
                     pickup_delay,
+                    thrower,
+                    owner,
                 } => {
                     let motion =
                         motion.unwrap_or_else(|| default_motion(&mut self.entities.random));
@@ -121,45 +122,23 @@ impl ServerState {
                         pos,
                         motion,
                         pickup_delay,
-                        thrower: None,
+                        thrower,
                     };
-                    self.spawn_item(stack, &spawn);
+                    let id = self.spawn_item(stack, &spawn);
+                    if let (Some(id), Some(owner)) = (id, owner)
+                        && let Some(item) = self.world.chunks.items.live.get_mut(&id)
+                    {
+                        item.owner = Some(owner);
+                    }
                 }
-                WorldEvent::DropResources {
-                    pos,
-                    state,
-                    block_entity,
-                    breaker,
-                } => {
-                    let stacks = self.block_loot(pos, state, block_entity.as_ref(), breaker);
-                    if !self.game_rule_bool("block_drops") {
-                        continue;
-                    }
-                    for stack in stacks {
-                        if stack.is_empty() {
-                            continue;
-                        }
-                        let spawn = pop_resource(pos, &mut self.entities.random);
-                        self.spawn_item(stack, &spawn);
-                    }
+                WorldEvent::DropResources { pos, .. } => {
+                    // Resolved by the loot engine before the broadcast; reaching this point
+                    // would be a wiring bug, and rolling the loot here could drop twice.
+                    warn!("unresolved block drops at {pos} were ignored");
                 }
                 _ => {}
             }
         }
-    }
-
-    /// The loot of a broken block (`Block.getDrops` with the breaker's tool). Package J's loot
-    /// engine plugs in here (lead, at the W3 merge); until then blocks drop nothing.
-    fn block_loot(
-        &self,
-        pos: BlockPos,
-        state: u16,
-        block_entity: Option<&BlockEntity>,
-        breaker: Option<i32>,
-    ) -> Vec<ItemStack> {
-        let _ = (block_entity, breaker, &self.players);
-        debug!("no loot engine yet: block {state} at {pos} drops nothing");
-        Vec::new()
     }
 
     /// `player_action` `DROP_ITEM` (`all == false`) or `DROP_ALL_ITEMS` (`all == true`), with
@@ -185,18 +164,14 @@ impl ServerState {
             player.kick(TextComponent::text(DROP_SPAM_KICK));
             return;
         }
-        let Some(inventory) = inventory_of(player) else {
-            return;
-        };
-        let removed = inventory.remove_from_selected(all);
-        self.drop_from_player(connection, removed, true);
+        drop_selected(self, connection, all);
     }
 
     /// `LivingEntity.drop(stack, thrownFromHand, PREDICTED)` for a player: nothing for an empty
     /// stack; else the viewers see the main hand swing and the item is spawned at the hand
     /// (see [`player_drop`]), with the player as thrower when `thrown_from_hand`. Returns the
-    /// item's entity id. Package I's menu code drops through this too (clicks outside, `THROW`,
-    /// closing with a carried stack).
+    /// item's entity id. Menu drops (clicks outside, `THROW`, closing with a carried stack)
+    /// go through the outbox instead (`inventory::drop_event`).
     pub(crate) fn drop_from_player(
         &mut self,
         connection: ConnectionId,
@@ -231,10 +206,6 @@ impl ServerState {
     /// A creative "throw out of the inventory" (`set_creative_mode_slot` with a negative slot
     /// and a valid stack): dropped from the hand unless the throttle is over its threshold
     /// (logged and ignored). Returns whether the stack was dropped.
-    #[allow(
-        dead_code,
-        reason = "package I's creative slot handler calls it (M7 W3 merge)"
-    )]
     pub(crate) fn creative_drop(&mut self, connection: ConnectionId, stack: ItemStack) -> bool {
         let allowed = self
             .entities

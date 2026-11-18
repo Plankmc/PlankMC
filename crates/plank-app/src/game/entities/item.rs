@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use super::super::ServerState;
 use super::super::tracking::{EntityView, MISC_TRACKING_RANGE};
-use super::inventory_of;
+use super::pickup_target;
 
 /// `EntityTypes.ITEM.updateInterval`.
 const ITEM_UPDATE_INTERVAL: u32 = 20;
@@ -211,13 +211,11 @@ impl ServerState {
             let collector_id = player.entity_id();
             let mut takes: Vec<(i32, Bytes)> = Vec::new();
             for id in touching {
-                let Some(inventory) = inventory_of(player) else {
-                    break;
-                };
                 let Some(item) = store.live.get_mut(&id) else {
                     continue;
                 };
-                let Some(amount) = item.try_pickup(collector, inventory) else {
+                let mut inventory = pickup_target(player);
+                let Some(amount) = item.try_pickup(collector, &mut inventory) else {
                     continue;
                 };
                 if let Some(packet) = encode(&TakeItemEntity {

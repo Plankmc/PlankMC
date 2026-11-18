@@ -137,6 +137,8 @@ pub fn pop_resource(
         stack,
         motion: None,
         pickup_delay: DEFAULT_PICKUP_DELAY,
+        thrower: None,
+        owner: None,
     })
 }
 
@@ -166,6 +168,8 @@ pub fn scatter(
             stack: piece,
             motion: Some(motion),
             pickup_delay: 0,
+            thrower: None,
+            owner: None,
         });
     }
 }
@@ -240,6 +244,8 @@ pub fn pre_remove_side_effects(
                 stack,
                 motion: None,
                 pickup_delay: DEFAULT_PICKUP_DELAY,
+                thrower: None,
+                owner: None,
             });
         }
     } else if name == "minecraft:lectern"
@@ -265,6 +271,8 @@ pub fn pre_remove_side_effects(
             stack,
             motion: None,
             pickup_delay: DEFAULT_PICKUP_DELAY,
+            thrower: None,
+            owner: None,
         });
     }
     let outbox = &mut world.context().events;
@@ -331,6 +339,8 @@ pub fn creative_shulker_drop(
         stack,
         motion: None,
         pickup_delay: DEFAULT_PICKUP_DELAY,
+        thrower: None,
+        owner: None,
     });
     true
 }

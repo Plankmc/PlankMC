@@ -47,10 +47,6 @@ pub(crate) fn current_equipment(player: &Player) -> [ItemStack; 8] {
 
 /// `ServerEntity.sendPairingData`'s `set_equipment`: every non-empty slot, or nothing.
 /// The pairing bundle (`tracking.rs`) sends it after `update_attributes`.
-#[allow(
-    dead_code,
-    reason = "the pairing bundle in tracking.rs (W3-K) sends it once the lead merges W3"
-)]
 pub(crate) fn pairing_packet(player: &Player) -> Option<SetEquipment> {
     let entries: Vec<EquipmentEntry> = current_equipment(player)
         .iter()

@@ -242,8 +242,10 @@ fn outbox_item_events_spawn_at_the_given_position() {
             stack: stone(4),
             motion: Some([0.0, 0.1, 0.0]),
             pickup_delay: 0,
+            thrower: Some(7),
+            owner: Some(9),
         },
-        // No loot engine yet: nothing.
+        // Resolved by the loot engine before the broadcast: never rolled here.
         WorldEvent::DropResources {
             pos: BlockPos::new(0, -61, 0),
             state: 1,
@@ -251,6 +253,9 @@ fn outbox_item_events_spawn_at_the_given_position() {
             breaker: Some(1),
         },
     ]);
+    let items: Vec<&ItemEntity> = state.world.chunks.items.live.values().collect();
+    assert_eq!(items.len(), 1);
+    assert_eq!((items[0].thrower, items[0].owner), (Some(7), Some(9)));
     let adds: Vec<AddEntity> = packets(&recorder)
         .iter()
         .filter(|(k, _)| *k == cb::ADD_ENTITY)
@@ -437,5 +442,175 @@ fn unloading_saves_and_untracks_the_chunk_items() {
     assert_eq!(
         ItemEntity::from_nbt(&saved.entities[0]).unwrap().stack(),
         &stone(1)
+    );
+}
+
+/// Puts `stack` into inventory slot `index` of player 1.
+fn give(state: &mut ServerState, index: usize, stack: ItemStack) {
+    let player = state.players.get_mut(&1).unwrap();
+    player.inventory_mut().items.set_stack(index, stack);
+}
+
+/// An item at player 1's feet that can be picked up at once.
+fn item_at_player(state: &mut ServerState, stack: ItemStack, owner: Option<u128>) -> i32 {
+    let pos = state.players[&1].pos();
+    let id = state
+        .spawn_item(
+            stack,
+            &SpawnSpec {
+                pos: [pos.x, pos.y, pos.z],
+                motion: [0.0; 3],
+                pickup_delay: 0,
+                thrower: None,
+            },
+        )
+        .unwrap();
+    let item = state.world.chunks.items.get_mut(id).unwrap();
+    item.no_gravity = true;
+    item.owner = owner;
+    id
+}
+
+#[test]
+fn pickup_goes_into_the_inventory_in_paper_order() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    give(&mut state, 0, stone(60));
+    // The broadcast of the given stack, then the pickup tick.
+    state.tick(Instant::now());
+    let id = item_at_player(&mut state, stone(10), None);
+    recorder.0.lock().unwrap().clear();
+    state.tick(Instant::now());
+    let items = &state.players[&1].inventory().items;
+    assert_eq!(items.stack(0), Some(stone(64)));
+    assert_eq!(items.stack(1), Some(stone(6)));
+    assert_eq!(state.world.chunks.items.len(), 0);
+    // Spike S5: take_item_entity, the receiving slots, then remove_entities.
+    let order: Vec<i32> = ids(&recorder)
+        .into_iter()
+        .filter(|k| {
+            [
+                cb::TAKE_ITEM_ENTITY,
+                cb::CONTAINER_SET_SLOT,
+                cb::REMOVE_ENTITIES,
+            ]
+            .contains(k)
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            cb::TAKE_ITEM_ENTITY,
+            cb::CONTAINER_SET_SLOT,
+            cb::CONTAINER_SET_SLOT,
+            cb::REMOVE_ENTITIES
+        ]
+    );
+    let take = packets(&recorder)
+        .into_iter()
+        .find(|(k, _)| *k == cb::TAKE_ITEM_ENTITY)
+        .unwrap();
+    let take: play::TakeItemEntity = decode(&take.1);
+    assert_eq!((take.item_id, take.amount), (VarInt(id), VarInt(10)));
+}
+
+#[test]
+fn a_full_inventory_leaves_the_item_and_an_owner_keeps_it() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    for index in 0..36 {
+        give(&mut state, index, stone(64));
+    }
+    let id = item_at_player(&mut state, stone(3), None);
+    state.tick(Instant::now());
+    assert_eq!(
+        state.world.chunks.items.get_mut(id).unwrap().stack(),
+        &stone(3)
+    );
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let id = item_at_player(&mut state, stone(3), Some(12_345));
+    state.tick(Instant::now());
+    assert_eq!(
+        state.world.chunks.items.get_mut(id).unwrap().stack(),
+        &stone(3)
+    );
+    assert_eq!(state.players[&1].inventory().items.stack(0), Some(stone(0)));
+}
+
+#[test]
+fn q_drop_throws_from_the_hand_with_the_player_as_thrower() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    give(&mut state, 0, stone(5));
+    state.tick(Instant::now());
+    recorder.0.lock().unwrap().clear();
+    let drop = |state: &mut ServerState, kind| {
+        state.handle_packet(
+            1,
+            play::Serverbound::PlayerAction(play::PlayerAction {
+                action: kind,
+                pos: BlockPos::new(0, 0, 0),
+                face: 0,
+                sequence: VarInt(0),
+            }),
+        );
+    };
+    drop(&mut state, PlayerActionKind::DropItem);
+    assert_eq!(state.players[&1].inventory().items.stack(0), Some(stone(4)));
+    let uuid = state.players[&1].uuid().as_u128();
+    let thrown: Vec<(ItemStack, Option<u128>, i32)> = state
+        .world
+        .chunks
+        .items
+        .live
+        .values()
+        .map(|item| (item.stack().clone(), item.thrower, item.pickup_delay))
+        .collect();
+    assert_eq!(thrown, [(stone(1), Some(uuid), 40)]);
+    // The client predicted the removal: the next broadcast sends no slot update.
+    state.tick(Instant::now());
+    assert!(!ids(&recorder).contains(&cb::CONTAINER_SET_SLOT));
+
+    drop(&mut state, PlayerActionKind::DropAllItems);
+    assert_eq!(state.players[&1].inventory().items.stack(0), Some(stone(0)));
+    assert_eq!(state.world.chunks.items.len(), 2);
+}
+
+#[test]
+fn creative_drops_use_one_throttle() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(plank_types::GameMode::Creative);
+    let creative = |state: &mut ServerState| {
+        state.handle_packet(
+            1,
+            play::Serverbound::SetCreativeModeSlot(play::SetCreativeModeSlot {
+                slot: -1,
+                stack: plank_protocol::types::DelimitedStack::Item(
+                    plank_protocol::types::DelimitedItem {
+                        count: 1,
+                        item: i32::from(ItemId::from_name("minecraft:stone").unwrap().raw()),
+                        added: Vec::new(),
+                        removed: Vec::new(),
+                    },
+                ),
+            }),
+        );
+    };
+    for _ in 0..80 {
+        creative(&mut state);
+    }
+    // 1480 / 20: 74 drops in a burst, the rest ignored.
+    assert_eq!(state.world.chunks.items.len(), 74);
+    let uuid = state.players[&1].uuid().as_u128();
+    assert!(
+        state
+            .world
+            .chunks
+            .items
+            .live
+            .values()
+            .all(|item| item.thrower == Some(uuid))
     );
 }

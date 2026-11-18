@@ -842,6 +842,53 @@ impl PlayerMenus {
         inventory_menu::take_grid(&mut self.inventory)
     }
 
+    /// `Inventory.clearOrCountMatchingItems(predicate, maxCount, craftSlots)` (`/clear`):
+    /// the 43 inventory slots, then window 0's 2x2 grid, then the container menu's carried
+    /// stack; each matching stack loses up to what is left of `max_count` (no limit when
+    /// negative), or is only counted with `count_only`. Locked stacks (D19) are neither
+    /// counted nor touched. Returns how many items matched. The caller broadcasts the changes.
+    pub fn clear_or_count(
+        &mut self,
+        inventory: &mut PlayerInventory,
+        predicate: &dyn Fn(&ItemStack) -> bool,
+        count_only: bool,
+        max_count: i32,
+    ) -> i32 {
+        let mut count = 0;
+        for index in 0..crate::inventory::player::CONTAINER_SIZE {
+            let ItemSlot::Stack(stack) = inventory.get(index) else {
+                continue;
+            };
+            let mut stack = stack.clone();
+            let removed =
+                clear_or_count_stack(&mut stack, predicate, max_count - count, count_only);
+            if removed > 0 && !count_only {
+                inventory.set_stack(index, stack);
+            }
+            count += removed;
+        }
+        for slot in &mut self.inventory.local[..inventory_menu::LOCAL_RESULT] {
+            let ItemSlot::Stack(stack) = slot else {
+                continue;
+            };
+            let mut stack = stack.clone();
+            let removed =
+                clear_or_count_stack(&mut stack, predicate, max_count - count, count_only);
+            if removed > 0 && !count_only {
+                *slot = ItemSlot::from_stack(stack);
+            }
+            count += removed;
+        }
+        let menu = self.open.as_mut().unwrap_or(&mut self.inventory);
+        count += clear_or_count_stack(
+            &mut menu.core.carried,
+            predicate,
+            max_count - count,
+            count_only,
+        );
+        count
+    }
+
     /// `setRemoteSlot` on window 0 (creative slot changes the client already applied).
     pub fn set_inventory_remote_slot(&mut self, index: usize, stack: &ItemStack) {
         self.inventory.core.set_remote_slot(index, stack);
@@ -864,6 +911,29 @@ impl PlayerMenus {
             menu.core.set_remote_slot(position, stack);
         }
     }
+}
+
+/// `ContainerHelper.clearOrCountMatchingItems(stack, ...)`: the stack's count when only
+/// counting, else up to `amount` items (all when negative) removed from it.
+fn clear_or_count_stack(
+    stack: &mut ItemStack,
+    predicate: &dyn Fn(&ItemStack) -> bool,
+    amount: i32,
+    count_only: bool,
+) -> i32 {
+    if stack.is_empty() || !predicate(stack) {
+        return 0;
+    }
+    if count_only {
+        return stack.count();
+    }
+    let count = if amount < 0 {
+        stack.count()
+    } else {
+        amount.min(stack.count())
+    };
+    stack.shrink(count);
+    count
 }
 
 /// `AbstractContainerMenu.removed` with Paper's order (the carried stack is cleared before it

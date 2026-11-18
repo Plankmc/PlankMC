@@ -107,4 +107,4 @@ pub fn block_table(state: u16) -> Option<&'static LootTable> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -469,7 +469,7 @@ impl Tracked {
     /// position (Paper patch 0031).
     fn pairing_bundle(&self, player: &Player) -> Vec<Bytes> {
         let pos = player.pos();
-        let mut packets = Vec::with_capacity(5);
+        let mut packets = Vec::with_capacity(6);
         packets.extend(encode(&BundleDelimiter));
         packets.extend(encode(&AddEntity {
             entity_id: VarInt(self.entity_id),
@@ -495,6 +495,10 @@ impl Tracked {
                 entity_id: VarInt(self.entity_id),
                 attributes: self.attributes.all(),
             }));
+        }
+        // `sendPairingData`: the equipment after the attributes (M7 D24).
+        if let Some(equipment) = super::inventory::equipment::pairing_packet(player) {
+            packets.extend(encode(&equipment));
         }
         packets.extend(encode(&BundleDelimiter));
         packets

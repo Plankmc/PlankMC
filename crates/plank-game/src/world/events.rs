@@ -116,6 +116,12 @@ pub enum WorldEvent {
         motion: Option<[f64; 3]>,
         /// Ticks before it can be picked up (vanilla default 10).
         pickup_delay: i32,
+        /// UUID of the entity that threw it (saved as `Thrower`): set for stacks a player
+        /// threw from the hand.
+        thrower: Option<u128>,
+        /// UUID of the only player who may pick it up (`Owner`, vanilla `setTarget`), e.g.
+        /// the `/give` remainder.
+        owner: Option<u128>,
     },
     /// The neighbour updater hit `max-chained-neighbor-updates` and dropped the rest of its
     /// run (logged once per run as an error by the application, like vanilla).

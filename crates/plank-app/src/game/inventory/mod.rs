@@ -8,11 +8,12 @@
 //! * [`equipment`] sends `set_equipment` / entity event 55 to the players tracking someone,
 //!   with Paper's sanitising of shulker box, bundle and crossbow contents.
 //!
-//! Drops (clicks outside the window, `THROW`, a full inventory, closing a menu while gone,
-//! creative drops) become [`WorldEvent::SpawnItem`] in the world outbox, positioned and
-//! thrown the way vanilla's `LivingEntity.createItemStackToDrop` does, with a pickup delay of
-//! 40 ticks; the item entity package (W3-K) spawns them. `SpawnItem` has no thrower field, so
-//! the thrower is not recorded (open question for the lead).
+//! Menu drops (clicks outside the window, `THROW`, a full inventory, closing a menu while
+//! gone) become [`WorldEvent::SpawnItem`] in the world outbox, positioned and thrown the way
+//! vanilla's `LivingEntity.createItemStackToDrop` does (`plank_game::entity::item::
+//! player_drop`), with a pickup delay of 40 ticks and the player as thrower when thrown from
+//! the hand; the item entities spawn them at the next broadcast. The drop key and creative
+//! drops spawn at once through the item entities (`ServerState::drop_from_player`).
 
 pub(crate) mod equipment;
 pub(crate) mod handlers;
@@ -20,6 +21,7 @@ pub(crate) mod handlers;
 mod tests;
 
 use bytes::Bytes;
+use plank_game::entity::item::{JavaRandom, player_drop};
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::persist::{LoadedItems, encode_items};
 use plank_game::inventory::player::{ItemDrop, PlayerInventory};
@@ -42,13 +44,6 @@ use super::player::Player;
 
 /// Eye height of a standing player.
 const EYE_HEIGHT: f64 = 1.62;
-/// `LivingEntity.createItemStackToDrop`: thrown stacks start this far below the eyes.
-const DROP_BELOW_EYES: f64 = 0.3;
-/// Pickup delay of stacks a player drops.
-const PLAYER_DROP_PICKUP_DELAY: i32 = 40;
-/// `dropSpamThrottler`: +20 per creative drop, −1 per tick, refused at 1480.
-const CREATIVE_DROP_INCREMENT: i32 = 20;
-const CREATIVE_DROP_THRESHOLD: i32 = 1480;
 
 /// A player's items and menus.
 #[derive(Debug)]
@@ -61,10 +56,8 @@ pub(crate) struct InventoryState {
     pub menus: PlayerMenus,
     /// `lastEquipmentItems`: what the trackers were last told, in `EquipmentSlot` order.
     pub(crate) last_equipment: [ItemStack; 8],
-    /// `dropSpamThrottler` count.
-    creative_drops: i32,
-    /// The player's random source for drop velocities (xorshift64*).
-    rng: u64,
+    /// The player's random (`Entity.random`) for drop velocities.
+    random: JavaRandom,
 }
 
 impl InventoryState {
@@ -75,8 +68,7 @@ impl InventoryState {
             ender: items.ender,
             menus: PlayerMenus::new(),
             last_equipment: Default::default(),
-            creative_drops: 0,
-            rng: seed | 1,
+            random: JavaRandom::new(seed.cast_signed()),
         }
     }
 
@@ -93,35 +85,6 @@ impl InventoryState {
                 warn!("Failed to encode the items of {name}, keeping the stored ones: {e}");
                 None
             }
-        }
-    }
-
-    /// `nextFloat()` in `[0, 1)`.
-    fn next_float(&mut self) -> f32 {
-        self.rng ^= self.rng >> 12;
-        self.rng ^= self.rng << 25;
-        self.rng ^= self.rng >> 27;
-        let bits = self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40;
-        // 24 random bits.
-        #[allow(clippy::cast_precision_loss)]
-        let value = bits as f32 / (1u32 << 24) as f32;
-        value
-    }
-
-    /// `dropSpamThrottler.isUnderThreshold()` then `increment()`.
-    pub fn allow_creative_drop(&mut self) -> bool {
-        if self.creative_drops < CREATIVE_DROP_THRESHOLD {
-            self.creative_drops += CREATIVE_DROP_INCREMENT;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// The per-tick decay of the creative drop throttle.
-    pub fn tick_throttles(&mut self) {
-        if self.creative_drops > 0 {
-            self.creative_drops -= 1;
         }
     }
 }
@@ -197,26 +160,26 @@ pub(crate) fn send_packets(player: &mut Player, packets: Vec<MenuPacket>) {
 
 /// `LivingEntity.createItemStackToDrop(stack, randomly = false, thrownFromHand)`: the stack
 /// leaves from below the player's eyes with the look direction's velocity and a small random
-/// spread.
+/// spread; a stack thrown from the hand records the player as its thrower.
 pub(crate) fn drop_event(player: &mut Player, drop: ItemDrop) -> WorldEvent {
     let pos = player.pos();
-    let (pitch, yaw) = (player.pitch().to_radians(), player.yaw().to_radians());
-    let (sin_x, cos_x) = (pitch.sin(), pitch.cos());
-    let (sin_y, cos_y) = (yaw.sin(), yaw.cos());
-    let state = player.inventory_mut();
-    let dir = state.next_float() * std::f32::consts::TAU;
-    let spread = 0.02 * state.next_float();
-    let vertical = state.next_float() - state.next_float();
-    let motion = [
-        f64::from(-sin_y * cos_x * 0.3) + f64::from(dir).cos() * f64::from(spread),
-        f64::from(-sin_x * 0.3 + 0.1 + vertical * 0.1),
-        f64::from(cos_y * cos_x * 0.3) + f64::from(dir).sin() * f64::from(spread),
-    ];
+    let look = (player.yaw(), player.pitch());
+    let thrower = drop.thrown_from_hand.then(|| player.uuid().as_u128());
+    let spawn = player_drop(
+        [pos.x, pos.y, pos.z],
+        pos.y + EYE_HEIGHT,
+        look,
+        false,
+        thrower,
+        &mut player.inventory_mut().random,
+    );
     WorldEvent::SpawnItem {
-        pos: [pos.x, pos.y + EYE_HEIGHT - DROP_BELOW_EYES, pos.z],
+        pos: spawn.pos,
         stack: drop.stack,
-        motion: Some(motion),
-        pickup_delay: PLAYER_DROP_PICKUP_DELAY,
+        motion: Some(spawn.motion),
+        pickup_delay: spawn.pickup_delay,
+        thrower: spawn.thrower,
+        owner: None,
     }
 }
 
@@ -265,8 +228,7 @@ pub(crate) fn deliver_to(player: &mut Player, events: &mut WorldEvents, out: Men
 }
 
 /// D7 step 6b for items: each player's container menu broadcast (with Paper's window-0
-/// resync while another menu is open), the creative drop throttle, then equipment changes
-/// to the trackers.
+/// resync while another menu is open), then equipment changes to the trackers.
 pub(crate) fn tick(state: &mut ServerState) {
     let mut connections: Vec<ConnectionId> = state.players.keys().copied().collect();
     connections.sort_unstable();
@@ -277,7 +239,6 @@ pub(crate) fn tick(state: &mut ServerState) {
         let mut out = MenuOutput::default();
         {
             let inv = player.inventory_mut();
-            inv.tick_throttles();
             // Container menus other than window 0 lend their storage once W4-M adds them.
             inv.menus.tick(&mut inv.items, None, &mut out);
         }

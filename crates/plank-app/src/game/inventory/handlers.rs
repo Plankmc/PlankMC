@@ -5,7 +5,6 @@
 
 use std::borrow::Cow;
 
-use plank_game::inventory::player::ItemDrop;
 use plank_game::menu::{Click, ClickInput, MenuOutput};
 use plank_game::world::BlockWorld;
 use plank_items::creative::{is_item_enabled, is_valid_data, validate_creative_stack};
@@ -22,7 +21,7 @@ use plank_protocol::types::{DelimitedStack, HashedStack, VarInt};
 use plank_types::{BlockPos, GameMode, TextComponent};
 use tracing::{debug, warn};
 
-use super::{deliver, drop_event, equipment, player_state};
+use super::{deliver, equipment, player_state};
 use crate::game::ServerState;
 
 /// Standing eye height.
@@ -151,24 +150,8 @@ fn set_creative_mode_slot(
         );
         equipment::detect_changes(&mut state.players, connection);
     } else if slot < 0 && valid_data {
-        if player.inventory_mut().allow_creative_drop() {
-            if !stack.is_empty() {
-                let event = drop_event(
-                    player,
-                    ItemDrop {
-                        stack,
-                        thrown_from_hand: true,
-                        predicted: true,
-                    },
-                );
-                state.block_changes.context.events.push(event);
-            }
-        } else {
-            warn!(
-                "Player {} was dropping items too fast in creative mode, ignoring.",
-                player.name()
-            );
-        }
+        // The item entities' `dropSpamThrottler` (logged and ignored over its threshold).
+        state.creative_drop(connection, stack);
     }
 }
 
@@ -286,15 +269,11 @@ fn swap_hands(state: &mut ServerState, connection: ConnectionId) {
 }
 
 /// `ServerPlayer.drop(all)` for `DROP_ITEM` / `DROP_ALL_ITEMS` (`player_action` 5 and 4,
-/// handled with Paper's drop-rate kick by the item entity package): one item or the whole
-/// selected stack leaves the inventory, the container menu records that the client already
-/// removed it (no slot update to the thrower, spike S5), the stack is thrown, and the
-/// trackers see the new main hand at once. Returns whether anything was dropped (nothing from
-/// an empty or locked slot).
-#[allow(
-    dead_code,
-    reason = "called by the player_action 4/5 handler of W3-K once the lead merges W3"
-)]
+/// reached through the item entities' `drop_from_hand`, which applies Paper's drop-rate kick):
+/// one item or the whole selected stack leaves the inventory, the container menu records that
+/// the client already removed it (no slot update to the thrower, spike S5), the stack is
+/// thrown (viewers see the swing, then the item), and the trackers see the new main hand at
+/// once. Returns whether anything was dropped (nothing from an empty or locked slot).
 pub(crate) fn drop_selected(state: &mut ServerState, connection: ConnectionId, all: bool) -> bool {
     let Some(player) = state.players.get_mut(&connection) else {
         return false;
@@ -311,15 +290,7 @@ pub(crate) fn drop_selected(state: &mut ServerState, connection: ConnectionId, a
     let remaining = inv.items.client_view(selected);
     inv.menus
         .set_container_remote_inventory_slot(selected, &remaining);
-    let event = drop_event(
-        player,
-        ItemDrop {
-            stack: removed,
-            thrown_from_hand: true,
-            predicted: true,
-        },
-    );
-    state.block_changes.context.events.push(event);
+    state.drop_from_player(connection, removed, true);
     equipment::detect_changes(&mut state.players, connection);
     true
 }

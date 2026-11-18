@@ -239,11 +239,13 @@ fn creative_slots_need_creative_mode_and_valid_stacks() {
     // Over the max stack size: ignored. Negative slot: a drop.
     game.packet(creative_stone(37, 65));
     assert!(game.inv().stack(1).unwrap().is_empty());
+    // The drop spawns at once (the item entities' throttle); the spawn chunk is loaded first.
+    for _ in 0..2 {
+        game.state.tick(Instant::now());
+        pump(&mut game.state, &game.storage, &game.channel);
+    }
     game.packet(creative_stone(-1, 3));
-    assert!(matches!(
-        game.state.block_changes.context.events.events().last(),
-        Some(WorldEvent::SpawnItem { stack, pickup_delay: 40, .. }) if *stack == stone(3)
-    ));
+    assert_eq!(game.state.world.chunks.items.len(), 1);
     // An undecodable component kicks.
     game.packet(play::Serverbound::SetCreativeModeSlot(
         SetCreativeModeSlot {

@@ -11,13 +11,11 @@
 //! * `drops` turns the world outbox's `SpawnItem` and `DropResources` events into items and
 //!   handles `player_action` drops (4, 5) and the creative drop throttle.
 //!
-//! # The inventory seam
+//! # Pickup
 //!
-//! Package I (M7 W3) owns the player inventory. Item entities need two things from it, named
-//! by [`PlayerInventory`]: vanilla's `Inventory.add` for pickup ([`PickupTarget`]) and
-//! `removeFromSelected` for drops. [`inventory_of`] is the one place that reaches a player's
-//! inventory; until the lead wires package I's type there it returns `None`, so pickups and
-//! hand drops do nothing.
+//! Pickup offers the stack to the player's inventory through [`PickupInventory`], vanilla's
+//! `Inventory.add` (creative players have infinite materials). The receiving slot's
+//! `container_set_slot` comes from the open menu's broadcast later in the tick.
 
 mod drops;
 mod item;
@@ -33,21 +31,25 @@ pub(crate) use drops::{CreativeDropThrottle, DropRate};
 
 use super::player::Player;
 
-/// What item entities need from a player's inventory (implemented by package I's player
-/// inventory; see the module documentation).
-pub(crate) trait PlayerInventory: PickupTarget {
-    /// `Inventory.removeFromSelected(all)`: removes one item (or the whole stack) from the
-    /// selected hotbar slot and returns it (empty when the slot is empty or locked, D19). Like
-    /// `ServerPlayer.drop(boolean)`, the remote copy of the open menu's slot is updated to the
-    /// new content (the client predicted it, so no `container_set_slot` follows).
-    fn remove_from_selected(&mut self, all: bool) -> ItemStack;
+/// A player's inventory as a pickup target (`Inventory.add`).
+pub(crate) struct PickupInventory<'a> {
+    items: &'a mut plank_game::inventory::player::PlayerInventory,
+    infinite_materials: bool,
 }
 
-/// The inventory of `player` as [`PlayerInventory`]: `None` until package I's inventory is
-/// wired here (lead, at the W3 merge).
-pub(crate) fn inventory_of(player: &mut Player) -> Option<&mut dyn PlayerInventory> {
-    let _ = player;
-    None
+impl PickupTarget for PickupInventory<'_> {
+    fn add_item(&mut self, stack: &mut ItemStack) -> bool {
+        self.items.add(stack, self.infinite_materials)
+    }
+}
+
+/// The inventory of `player` as a pickup target.
+pub(crate) fn pickup_target(player: &mut Player) -> PickupInventory<'_> {
+    let infinite_materials = player.game_mode() == plank_types::GameMode::Creative;
+    PickupInventory {
+        items: &mut player.inventory_mut().items,
+        infinite_materials,
+    }
 }
 
 /// The simulated items of the loaded chunks, by entity id.
@@ -102,6 +104,15 @@ impl ItemStore {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.live.len()
+    }
+
+    /// Stack, owner and pickup delay of every tracked item, by entity id.
+    #[cfg(test)]
+    pub fn snapshot(&self) -> Vec<(ItemStack, Option<u128>, i32)> {
+        self.live
+            .values()
+            .map(|item| (item.stack().clone(), item.owner, item.pickup_delay))
+            .collect()
     }
 
     /// The item with entity id `id`.
