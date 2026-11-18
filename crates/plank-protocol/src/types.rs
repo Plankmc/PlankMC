@@ -1,7 +1,10 @@
 //! Protocol data types and their wire codecs.
 
+use std::sync::OnceLock;
+
+use bytes::Bytes;
 use plank_nbt::Tag;
-use plank_types::{BlockPos, GameProfile, Identifier, ProfileProperty, Vec3};
+use plank_types::{BlockPos, GameProfile, Identifier, ProfileProperty, SectionPos, Vec3};
 use uuid::Uuid;
 
 use crate::codec::{read_length, take};
@@ -624,6 +627,639 @@ impl Decode for Nbt {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Sections, directions and block hit results
+// ---------------------------------------------------------------------------------------------
+
+/// Packs a section position into one `i64` (`SectionPos.asLong`): X in the top 22 bits, Z in
+/// the next 22 and Y in the low 20, each two's complement.
+#[allow(clippy::cast_lossless)] // `i64::from` is not const
+pub const fn pack_section_pos(pos: SectionPos) -> i64 {
+    ((pos.x as i64 & 0x3F_FFFF) << 42)
+        | ((pos.z as i64 & 0x3F_FFFF) << 20)
+        | (pos.y as i64 & 0xF_FFFF)
+}
+
+/// Unpacks a section position packed by [`pack_section_pos`] (sign-extending each field).
+#[allow(clippy::cast_possible_truncation)] // every field fits in 22 bits after the shifts
+pub const fn unpack_section_pos(packed: i64) -> SectionPos {
+    SectionPos::new(
+        (packed >> 42) as i32,
+        ((packed << 44) >> 44) as i32,
+        ((packed << 22) >> 42) as i32,
+    )
+}
+
+/// `SectionPos.STREAM_CODEC`: the packed `i64` of [`pack_section_pos`].
+impl Encode for SectionPos {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        pack_section_pos(*self).encode(out)
+    }
+}
+
+impl Decode for SectionPos {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Ok(unpack_section_pos(i64::decode(input)?))
+    }
+}
+
+/// `Direction` 3D data values, the form block faces take on the wire.
+pub mod direction {
+    /// -Y.
+    pub const DOWN: u8 = 0;
+    /// +Y.
+    pub const UP: u8 = 1;
+    /// -Z.
+    pub const NORTH: u8 = 2;
+    /// +Z.
+    pub const SOUTH: u8 = 3;
+    /// -X.
+    pub const WEST: u8 = 4;
+    /// +X.
+    pub const EAST: u8 = 5;
+
+    /// `Direction.from3DDataValue`: any integer maps to a face as `|value % 6|`.
+    #[allow(clippy::cast_possible_truncation)] // the remainder is below 6
+    pub const fn from_3d_data_value(value: i32) -> u8 {
+        (value % 6).unsigned_abs() as u8
+    }
+}
+
+/// Where a player's crosshair hit a block (`BlockHitResult.STREAM_CODEC`): the block, the face
+/// (a `VarInt` 3D data value), the hit point relative to the block's minimum corner as three
+/// `f32`, whether the eye is inside the block and whether the ray hit the world border.
+///
+/// Decoding maps any face value like vanilla (see [`direction::from_3d_data_value`]); encoding
+/// rejects faces above 5.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlockHitResult {
+    /// The block that was hit.
+    pub pos: BlockPos,
+    /// The face that was hit (see [`direction`]).
+    pub face: u8,
+    /// Hit point relative to `pos`, usually within 0..=1 on each axis.
+    pub cursor: [f32; 3],
+    /// The player's eye is inside the block.
+    pub inside: bool,
+    /// The ray stopped at the world border.
+    pub world_border_hit: bool,
+}
+
+impl BlockHitResult {
+    /// The absolute hit location (`pos + cursor`), as vanilla rebuilds it.
+    pub fn location(&self) -> Vec3 {
+        Vec3::new(
+            f64::from(self.pos.x) + f64::from(self.cursor[0]),
+            f64::from(self.pos.y) + f64::from(self.cursor[1]),
+            f64::from(self.pos.z) + f64::from(self.cursor[2]),
+        )
+    }
+}
+
+impl Encode for BlockHitResult {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.face > direction::EAST {
+            return Err(EncodeError::InvalidValue("block face above 5"));
+        }
+        self.pos.encode(out)?;
+        VarInt(i32::from(self.face)).encode(out)?;
+        for value in self.cursor {
+            value.encode(out)?;
+        }
+        self.inside.encode(out)?;
+        self.world_border_hit.encode(out)
+    }
+}
+
+impl Decode for BlockHitResult {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Ok(Self {
+            pos: BlockPos::decode(input)?,
+            face: direction::from_3d_data_value(VarInt::decode(input)?.0),
+            cursor: [
+                f32::decode(input)?,
+                f32::decode(input)?,
+                f32::decode(input)?,
+            ],
+            inside: bool::decode(input)?,
+            world_border_hit: bool::decode(input)?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Holder sets
+// ---------------------------------------------------------------------------------------------
+
+/// A set of registry entries (`ByteBufCodecs.holderSet`): either a named tag, written as
+/// `VarInt 0` and the tag identifier (without `#`), or a direct list, written as `VarInt n + 1`
+/// and `n` registry ids. Ingredients and recipe slot displays use it for items.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum HolderSet {
+    /// A tag of the registry, e.g. `minecraft:planks`.
+    Named(Identifier),
+    /// Registry ids, in order.
+    Direct(Vec<i32>),
+}
+
+impl Encode for HolderSet {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        match self {
+            Self::Named(tag) => {
+                VarInt(0).encode(out)?;
+                tag.encode(out)
+            }
+            Self::Direct(ids) => {
+                let count = i32::try_from(ids.len())
+                    .ok()
+                    .and_then(|n| n.checked_add(1))
+                    .ok_or(EncodeError::CollectionTooLarge(ids.len()))?;
+                VarInt(count).encode(out)?;
+                ids.iter().try_for_each(|id| VarInt(*id).encode(out))
+            }
+        }
+    }
+}
+
+impl Decode for HolderSet {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let raw = VarInt::decode(input)?.0;
+        if raw == 0 {
+            return Ok(Self::Named(Identifier::decode(input)?));
+        }
+        let count = usize::try_from(i64::from(raw) - 1)
+            .ok()
+            .filter(|&n| n <= input.len())
+            .ok_or(DecodeError::InvalidLength(i64::from(raw) - 1))?;
+        let mut ids = Vec::with_capacity(count);
+        for _ in 0..count {
+            ids.push(VarInt::decode(input)?.0);
+        }
+        Ok(Self::Direct(ids))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Item stacks (pre-encoded: plank-items owns the component codecs, design D5)
+// ---------------------------------------------------------------------------------------------
+
+/// Measures one data component value in its wire form: given the component type id
+/// (`minecraft:data_component_type` registry id) and the bytes that start with the value,
+/// returns the value's length in bytes, or `None` when it cannot be read.
+///
+/// Values of the regular (not length-prefixed) patch codec carry no length, so only code that
+/// knows every component's stream codec can delimit them. That code lives in `plank-items`,
+/// which this crate cannot depend on: tools that decode clientbound stacks (the test kit, the
+/// world lab) install a measuring function once per process with
+/// [`install_component_value_length`], or pass one to the `read_with` constructors.
+pub type ComponentValueLength = fn(component_type: i32, value: &[u8]) -> Option<usize>;
+
+static COMPONENT_VALUE_LENGTH: OnceLock<ComponentValueLength> = OnceLock::new();
+
+/// Installs the process-wide [`ComponentValueLength`] used by the [`Decode`] impls of
+/// [`EncodedStack`] and [`EncodedStackTemplate`]. Returns `false` (and keeps the first one) if
+/// a function was already installed.
+pub fn install_component_value_length(measure: ComponentValueLength) -> bool {
+    COMPONENT_VALUE_LENGTH.set(measure).is_ok()
+}
+
+/// The installed [`ComponentValueLength`], if any.
+pub fn component_value_length() -> Option<ComponentValueLength> {
+    COMPONENT_VALUE_LENGTH.get().copied()
+}
+
+/// Skips a regular component patch (`DataComponentPatch.STREAM_CODEC`): `VarInt` added count,
+/// `VarInt` removed count, the added `(type, value)` pairs, then the removed types.
+fn skip_patch(input: &mut &[u8], measure: Option<ComponentValueLength>) -> Result<(), DecodeError> {
+    let added = read_length(input)?;
+    let removed = read_length(input)?;
+    for _ in 0..added {
+        let component_type = VarInt::decode(input)?.0;
+        let Some(measure) = measure else {
+            return Err(DecodeError::InvalidValue {
+                what: "stack component (no component reader installed)",
+                value: component_type.into(),
+            });
+        };
+        let len = measure(component_type, input).ok_or(DecodeError::InvalidValue {
+            what: "stack component value",
+            value: component_type.into(),
+        })?;
+        take(input, len)?;
+    }
+    for _ in 0..removed {
+        VarInt::decode(input)?;
+    }
+    Ok(())
+}
+
+/// The bytes consumed from `start` to `rest`.
+fn consumed(start: &[u8], rest: &[u8]) -> Bytes {
+    Bytes::copy_from_slice(&start[..start.len() - rest.len()])
+}
+
+/// Peeks the leading `VarInt`s of `bytes`.
+fn peek_varints<const N: usize>(mut bytes: &[u8]) -> Option<[i32; N]> {
+    let mut values = [0; N];
+    for value in &mut values {
+        *value = VarInt::decode(&mut bytes).ok()?.0;
+    }
+    Some(values)
+}
+
+/// An optional item stack already in its wire form (`ItemStack.OPTIONAL_STREAM_CODEC`):
+/// `VarInt count`, and for a count above zero `VarInt item` and the component patch. The empty
+/// stack is the single byte `0`.
+///
+/// `plank-items` produces these bytes (D5); this crate only copies them. Decoding needs a
+/// [`ComponentValueLength`] when the patch adds components; a stack with an empty patch or
+/// only removals decodes without one. A count of zero or less decodes as [`Self::EMPTY`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EncodedStack(Bytes);
+
+impl EncodedStack {
+    /// The empty stack.
+    pub const EMPTY: Self = Self(Bytes::from_static(&[0]));
+
+    /// Wraps bytes that are already a valid optional stack (from `plank-items`). They are not
+    /// checked: invalid bytes would make the whole packet invalid for the client.
+    pub fn from_wire(bytes: impl Into<Bytes>) -> Self {
+        Self(bytes.into())
+    }
+
+    /// A stack of `count` × `item` with an empty patch (the empty stack when `count <= 0`).
+    pub fn bare(item: i32, count: i32) -> Self {
+        if count <= 0 {
+            return Self::EMPTY;
+        }
+        let mut out = Vec::with_capacity(8);
+        for value in [count, item, 0, 0] {
+            write_varint(value, &mut out);
+        }
+        Self(out.into())
+    }
+
+    /// Whether this is the empty stack.
+    pub fn is_empty(&self) -> bool {
+        peek_varints::<1>(&self.0).is_none_or(|[count]| count <= 0)
+    }
+
+    /// The item registry id and the count, `None` for the empty stack.
+    pub fn item_and_count(&self) -> Option<(i32, i32)> {
+        match peek_varints::<2>(&self.0) {
+            Some([count, item]) if count > 0 => Some((item, count)),
+            _ => None,
+        }
+    }
+
+    /// The wire bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The wire bytes, shared.
+    pub fn into_bytes(self) -> Bytes {
+        self.0
+    }
+
+    /// Reads one optional stack, delimiting component values with `measure`.
+    pub fn read_with(
+        input: &mut &[u8],
+        measure: Option<ComponentValueLength>,
+    ) -> Result<Self, DecodeError> {
+        let start = *input;
+        if VarInt::decode(input)?.0 <= 0 {
+            return Ok(Self::EMPTY);
+        }
+        VarInt::decode(input)?;
+        skip_patch(input, measure)?;
+        Ok(Self(consumed(start, input)))
+    }
+}
+
+impl Default for EncodedStack {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl Encode for EncodedStack {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.0.is_empty() {
+            return Err(EncodeError::InvalidValue("encoded stack without bytes"));
+        }
+        out.extend_from_slice(&self.0);
+        Ok(())
+    }
+}
+
+impl Decode for EncodedStack {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Self::read_with(input, component_value_length())
+    }
+}
+
+/// A non-empty stack template already in its wire form (`ItemStackTemplate.STREAM_CODEC`, used
+/// by the `item_stack` recipe slot display): `VarInt item`, `VarInt count`, component patch.
+/// Note the order: the item comes first, unlike [`EncodedStack`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EncodedStackTemplate(Bytes);
+
+impl EncodedStackTemplate {
+    /// Wraps bytes that are already a valid template (from `plank-items`), unchecked.
+    pub fn from_wire(bytes: impl Into<Bytes>) -> Self {
+        Self(bytes.into())
+    }
+
+    /// A template of `count` × `item` with an empty patch.
+    pub fn bare(item: i32, count: i32) -> Self {
+        let mut out = Vec::with_capacity(8);
+        for value in [item, count, 0, 0] {
+            write_varint(value, &mut out);
+        }
+        Self(out.into())
+    }
+
+    /// The item registry id and the count.
+    pub fn item_and_count(&self) -> Option<(i32, i32)> {
+        peek_varints::<2>(&self.0).map(|[item, count]| (item, count))
+    }
+
+    /// The wire bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Reads one template, delimiting component values with `measure`.
+    pub fn read_with(
+        input: &mut &[u8],
+        measure: Option<ComponentValueLength>,
+    ) -> Result<Self, DecodeError> {
+        let start = *input;
+        VarInt::decode(input)?;
+        VarInt::decode(input)?;
+        skip_patch(input, measure)?;
+        Ok(Self(consumed(start, input)))
+    }
+}
+
+impl Encode for EncodedStackTemplate {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.0.len() < 4 {
+            return Err(EncodeError::InvalidValue(
+                "encoded stack template too short",
+            ));
+        }
+        out.extend_from_slice(&self.0);
+        Ok(())
+    }
+}
+
+impl Decode for EncodedStackTemplate {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Self::read_with(input, component_value_length())
+    }
+}
+
+fn write_varint(value: i32, out: &mut Vec<u8>) {
+    // Writing a VarInt into a Vec cannot fail.
+    let _ = VarInt(value).encode(out);
+}
+
+/// One added component of a [`DelimitedStack`]: the type id and the value's wire bytes
+/// (without the length prefix).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DelimitedComponent {
+    /// `minecraft:data_component_type` registry id.
+    pub component_type: i32,
+    /// The value in its stream codec form.
+    pub value: Bytes,
+}
+
+/// The non-empty part of a [`DelimitedStack`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DelimitedItem {
+    /// Item registry id.
+    pub item: i32,
+    /// Count (above zero).
+    pub count: i32,
+    /// Added components, in wire order.
+    pub added: Vec<DelimitedComponent>,
+    /// Removed component type ids, in wire order.
+    pub removed: Vec<i32>,
+}
+
+/// An untrusted optional stack (`ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC`, the stack of
+/// `set_creative_mode_slot`), decoded structurally: like [`EncodedStack`], but every added
+/// component value is prefixed with its `VarInt` byte length, so the values can be split
+/// without knowing their codecs. `plank-items` decodes and validates each value (each must
+/// consume exactly its bytes, D20).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub enum DelimitedStack {
+    /// The empty stack (count 0 or less on the wire).
+    #[default]
+    Empty,
+    /// A stack.
+    Item(DelimitedItem),
+}
+
+impl DelimitedStack {
+    /// The same stack in the regular optional stack form (the value bytes are identical; only
+    /// the length prefixes go).
+    pub fn to_encoded(&self) -> EncodedStack {
+        let Self::Item(stack) = self else {
+            return EncodedStack::EMPTY;
+        };
+        if stack.count <= 0 {
+            return EncodedStack::EMPTY;
+        }
+        let mut out = Vec::new();
+        write_varint(stack.count, &mut out);
+        write_varint(stack.item, &mut out);
+        write_varint(
+            i32::try_from(stack.added.len()).unwrap_or(i32::MAX),
+            &mut out,
+        );
+        write_varint(
+            i32::try_from(stack.removed.len()).unwrap_or(i32::MAX),
+            &mut out,
+        );
+        for component in &stack.added {
+            write_varint(component.component_type, &mut out);
+            out.extend_from_slice(&component.value);
+        }
+        for &component_type in &stack.removed {
+            write_varint(component_type, &mut out);
+        }
+        EncodedStack(out.into())
+    }
+}
+
+fn write_len(len: usize, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    let len = i32::try_from(len).map_err(|_| EncodeError::CollectionTooLarge(len))?;
+    VarInt(len).encode(out)
+}
+
+impl Encode for DelimitedStack {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        let Self::Item(stack) = self else {
+            return VarInt(0).encode(out);
+        };
+        if stack.count <= 0 {
+            return Err(EncodeError::InvalidValue(
+                "delimited stack count must be positive",
+            ));
+        }
+        VarInt(stack.count).encode(out)?;
+        VarInt(stack.item).encode(out)?;
+        write_len(stack.added.len(), out)?;
+        write_len(stack.removed.len(), out)?;
+        for component in &stack.added {
+            VarInt(component.component_type).encode(out)?;
+            ByteArray(component.value.to_vec()).encode(out)?;
+        }
+        stack
+            .removed
+            .iter()
+            .try_for_each(|component_type| VarInt(*component_type).encode(out))
+    }
+}
+
+impl Decode for DelimitedStack {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let count = VarInt::decode(input)?.0;
+        if count <= 0 {
+            return Ok(Self::Empty);
+        }
+        let item = VarInt::decode(input)?.0;
+        let added_count = read_length(input)?;
+        let removed_count = read_length(input)?;
+        let mut added = Vec::with_capacity(added_count);
+        for _ in 0..added_count {
+            let component_type = VarInt::decode(input)?.0;
+            let len = read_length(input)?;
+            added.push(DelimitedComponent {
+                component_type,
+                value: Bytes::copy_from_slice(take(input, len)?),
+            });
+        }
+        let mut removed = Vec::with_capacity(removed_count);
+        for _ in 0..removed_count {
+            removed.push(VarInt::decode(input)?.0);
+        }
+        Ok(Self::Item(DelimitedItem {
+            item,
+            count,
+            added,
+            removed,
+        }))
+    }
+}
+
+/// Most components a [`HashedItem`] may list as added, and separately as removed
+/// (`HashedPatchMap.STREAM_CODEC`).
+pub const MAX_HASHED_COMPONENTS: usize = 256;
+
+/// One added component of a [`HashedItem`]: the type id and the CRC32C hash of its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HashedComponent {
+    /// `minecraft:data_component_type` registry id.
+    pub component_type: i32,
+    /// The hash, written as a big-endian `int`.
+    pub hash: i32,
+}
+
+/// The non-empty part of a [`HashedStack`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HashedItem {
+    /// Item registry id.
+    pub item: i32,
+    /// Count.
+    pub count: i32,
+    /// Added components with their value hashes, in wire order. Vanilla reads them into a map,
+    /// so a repeated type keeps only its last hash there.
+    pub added: Vec<HashedComponent>,
+    /// Removed component type ids, in wire order (a set in vanilla).
+    pub removed: Vec<i32>,
+}
+
+/// A stack as the client describes it in `container_click` (`HashedStack.STREAM_CODEC`):
+/// a presence flag, then item, count, the added components with value hashes (at most
+/// [`MAX_HASHED_COMPONENTS`]) and the removed component types (at most as many).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct HashedStack(pub Option<HashedItem>);
+
+impl HashedStack {
+    /// The empty stack (a single `false` byte).
+    pub const EMPTY: Self = Self(None);
+}
+
+fn read_bounded_count(input: &mut &[u8], max: usize) -> Result<usize, DecodeError> {
+    let count = read_length(input)?;
+    if count > max {
+        return Err(DecodeError::InvalidLength(
+            i64::try_from(count).unwrap_or(i64::MAX),
+        ));
+    }
+    Ok(count)
+}
+
+impl Encode for HashedStack {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        let Some(stack) = &self.0 else {
+            return false.encode(out);
+        };
+        if stack.added.len() > MAX_HASHED_COMPONENTS {
+            return Err(EncodeError::CollectionTooLarge(stack.added.len()));
+        }
+        if stack.removed.len() > MAX_HASHED_COMPONENTS {
+            return Err(EncodeError::CollectionTooLarge(stack.removed.len()));
+        }
+        true.encode(out)?;
+        VarInt(stack.item).encode(out)?;
+        VarInt(stack.count).encode(out)?;
+        write_len(stack.added.len(), out)?;
+        for component in &stack.added {
+            VarInt(component.component_type).encode(out)?;
+            component.hash.encode(out)?;
+        }
+        write_len(stack.removed.len(), out)?;
+        stack
+            .removed
+            .iter()
+            .try_for_each(|component_type| VarInt(*component_type).encode(out))
+    }
+}
+
+impl Decode for HashedStack {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        if !bool::decode(input)? {
+            return Ok(Self::EMPTY);
+        }
+        let item = VarInt::decode(input)?.0;
+        let count = VarInt::decode(input)?.0;
+        let added_count = read_bounded_count(input, MAX_HASHED_COMPONENTS)?;
+        let mut added = Vec::with_capacity(added_count);
+        for _ in 0..added_count {
+            added.push(HashedComponent {
+                component_type: VarInt::decode(input)?.0,
+                hash: i32::decode(input)?,
+            });
+        }
+        let removed_count = read_bounded_count(input, MAX_HASHED_COMPONENTS)?;
+        let mut removed = Vec::with_capacity(removed_count);
+        for _ in 0..removed_count {
+            removed.push(VarInt::decode(input)?.0);
+        }
+        Ok(Self(Some(HashedItem {
+            item,
+            count,
+            added,
+            removed,
+        })))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,6 +1372,253 @@ mod tests {
             decode_exact::<GameProfile>(&enc(&profile)).unwrap(),
             profile
         );
+    }
+
+    /// A test measure: component 1 is a `VarInt`, component 2 a 4-byte `int`, others unknown.
+    fn test_measure(component_type: i32, value: &[u8]) -> Option<usize> {
+        match component_type {
+            1 => {
+                let mut input = value;
+                VarInt::decode(&mut input).ok()?;
+                Some(value.len() - input.len())
+            }
+            2 => (value.len() >= 4).then_some(4),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn section_pos_packs_like_vanilla() {
+        assert_eq!(pack_section_pos(SectionPos::new(0, 0, 0)), 0);
+        assert_eq!(pack_section_pos(SectionPos::new(1, 0, 0)), 1 << 42);
+        assert_eq!(pack_section_pos(SectionPos::new(0, 0, 1)), 1 << 20);
+        assert_eq!(pack_section_pos(SectionPos::new(0, 1, 0)), 1);
+        assert_eq!(pack_section_pos(SectionPos::new(-1, -1, -1)), -1);
+        let pos = SectionPos::new(-2, -4, 3);
+        assert_eq!(unpack_section_pos(pack_section_pos(pos)), pos);
+    }
+
+    #[test]
+    fn directions_wrap_like_vanilla() {
+        assert_eq!(direction::from_3d_data_value(5), direction::EAST);
+        assert_eq!(direction::from_3d_data_value(6), direction::DOWN);
+        assert_eq!(direction::from_3d_data_value(-1), direction::UP);
+        assert_eq!(direction::from_3d_data_value(i32::MIN), direction::NORTH);
+    }
+
+    #[test]
+    fn block_hit_result_layout() {
+        let hit = BlockHitResult {
+            pos: BlockPos::new(0, 0, 0),
+            face: direction::UP,
+            cursor: [0.5, 1.0, 0.25],
+            inside: true,
+            world_border_hit: false,
+        };
+        let bytes = enc(&hit);
+        assert_eq!(bytes.len(), 8 + 1 + 12 + 2);
+        assert_eq!(bytes[8], 1);
+        assert_eq!(bytes[21..], [1, 0]);
+        assert_eq!(decode_exact::<BlockHitResult>(&bytes).unwrap(), hit);
+        assert!((hit.location().z - 0.25).abs() < 1e-9);
+        let bad = BlockHitResult { face: 6, ..hit };
+        assert!(bad.encode(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn holder_set_layout() {
+        let named = HolderSet::Named(Identifier::minecraft("logs").unwrap());
+        let bytes = enc(&named);
+        assert_eq!(bytes[..2], [0, 14]);
+        assert_eq!(decode_exact::<HolderSet>(&bytes).unwrap(), named);
+        let direct = HolderSet::Direct(vec![1, 300]);
+        assert_eq!(enc(&direct), [3, 1, 0xAC, 0x02]);
+        assert_eq!(
+            decode_exact::<HolderSet>(&[3, 1, 0xAC, 0x02]).unwrap(),
+            direct
+        );
+        assert_eq!(enc(&HolderSet::Direct(Vec::new())), [1]);
+        // Negative and forged counts are rejected.
+        assert!(decode_exact::<HolderSet>(&[0xFF, 0xFF, 0xFF, 0xFF, 0x0F]).is_err());
+        assert!(decode_exact::<HolderSet>(&[100, 1]).is_err());
+    }
+
+    #[test]
+    fn encoded_stack_basics() {
+        assert_eq!(EncodedStack::EMPTY.as_bytes(), [0]);
+        assert!(EncodedStack::EMPTY.is_empty());
+        assert_eq!(EncodedStack::default(), EncodedStack::EMPTY);
+        assert_eq!(EncodedStack::bare(1, 0), EncodedStack::EMPTY);
+        let stone = EncodedStack::bare(1, 64);
+        assert_eq!(stone.as_bytes(), [64, 1, 0, 0]);
+        assert_eq!(stone.item_and_count(), Some((1, 64)));
+        assert!(!stone.is_empty());
+        assert_eq!(decode_exact::<EncodedStack>(&[64, 1, 0, 0]).unwrap(), stone);
+        // Negative counts decode as the empty stack (vanilla re-encodes them as 0).
+        assert_eq!(
+            decode_exact::<EncodedStack>(&[0xFF, 0xFF, 0xFF, 0xFF, 0x0F]).unwrap(),
+            EncodedStack::EMPTY
+        );
+        // Removals need no measure.
+        let removed = decode_exact::<EncodedStack>(&[1, 5, 0, 2, 7, 8]).unwrap();
+        assert_eq!(removed.as_bytes(), [1, 5, 0, 2, 7, 8]);
+        assert!(
+            EncodedStack::from_wire(Vec::new())
+                .encode(&mut Vec::new())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn encoded_stack_components_need_a_measure() {
+        // count 2, item 9, one added (type 1, VarInt 300) and one removed (type 4), then a
+        // second stack with a 4-byte component (type 2).
+        let bytes = [2, 9, 1, 1, 1, 0xAC, 0x02, 4, 1, 3, 1, 0, 2, 0, 0, 0, 7];
+        let mut input = &bytes[..];
+        assert!(EncodedStack::read_with(&mut input, None).is_err());
+        let mut input = &bytes[..];
+        let first = EncodedStack::read_with(&mut input, Some(test_measure)).unwrap();
+        assert_eq!(first.as_bytes(), &bytes[..8]);
+        assert_eq!(first.item_and_count(), Some((9, 2)));
+        let second = EncodedStack::read_with(&mut input, Some(test_measure)).unwrap();
+        assert_eq!(second.as_bytes(), &bytes[8..]);
+        assert!(input.is_empty());
+        // Unknown component types fail.
+        let mut unknown: &[u8] = &[1, 9, 1, 0, 3, 0];
+        assert!(EncodedStack::read_with(&mut unknown, Some(test_measure)).is_err());
+        // The process-wide measure feeds `Decode`.
+        install_component_value_length(test_measure);
+        assert!(component_value_length().is_some());
+        assert_eq!(decode_exact::<EncodedStack>(&bytes[..8]).unwrap(), first);
+    }
+
+    #[test]
+    fn encoded_template_puts_the_item_first() {
+        let template = EncodedStackTemplate::bare(7, 3);
+        assert_eq!(template.as_bytes(), [7, 3, 0, 0]);
+        assert_eq!(template.item_and_count(), Some((7, 3)));
+        let mut input: &[u8] = &[7, 3, 1, 0, 2, 0, 0, 0, 1];
+        let read = EncodedStackTemplate::read_with(&mut input, Some(test_measure)).unwrap();
+        assert_eq!(read.as_bytes(), [7, 3, 1, 0, 2, 0, 0, 0, 1]);
+        assert_eq!(enc(&read), read.as_bytes());
+    }
+
+    #[test]
+    fn delimited_stack_layout() {
+        let stack = DelimitedStack::Item(DelimitedItem {
+            item: 9,
+            count: 2,
+            added: vec![DelimitedComponent {
+                component_type: 1,
+                value: Bytes::from_static(&[0xAC, 0x02]),
+            }],
+            removed: vec![4],
+        });
+        let bytes = enc(&stack);
+        assert_eq!(bytes, [2, 9, 1, 1, 1, 2, 0xAC, 0x02, 4]);
+        assert_eq!(decode_exact::<DelimitedStack>(&bytes).unwrap(), stack);
+        assert_eq!(
+            stack.to_encoded().as_bytes(),
+            [2, 9, 1, 1, 1, 0xAC, 0x02, 4]
+        );
+        assert_eq!(enc(&DelimitedStack::Empty), [0]);
+        assert_eq!(DelimitedStack::Empty.to_encoded(), EncodedStack::EMPTY);
+        let zero = DelimitedStack::Item(DelimitedItem {
+            item: 1,
+            count: 0,
+            added: Vec::new(),
+            removed: Vec::new(),
+        });
+        assert!(zero.encode(&mut Vec::new()).is_err());
+        // A negative value length is rejected.
+        let negative = [1, 1, 1, 0, 3, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F];
+        assert!(decode_exact::<DelimitedStack>(&negative).is_err());
+    }
+
+    #[test]
+    fn hashed_stack_layout() {
+        assert_eq!(enc(&HashedStack::EMPTY), [0]);
+        let stack = HashedStack(Some(HashedItem {
+            item: 1,
+            count: 64,
+            added: vec![HashedComponent {
+                component_type: 0,
+                hash: 0x0102_0304,
+            }],
+            removed: vec![3],
+        }));
+        let bytes = enc(&stack);
+        assert_eq!(bytes, [1, 1, 64, 1, 0, 1, 2, 3, 4, 1, 3]);
+        assert_eq!(decode_exact::<HashedStack>(&bytes).unwrap(), stack);
+    }
+
+    fn arb_component() -> impl Strategy<Value = (i32, Vec<u8>)> {
+        prop_oneof![
+            any::<i32>().prop_map(|v| (1, enc(&VarInt(v)))),
+            any::<i32>().prop_map(|v| (2, v.to_be_bytes().to_vec())),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn holder_set_roundtrip(
+            ids in proptest::collection::vec(any::<i32>(), 0..8),
+            named in any::<bool>(),
+        ) {
+            let set = if named {
+                HolderSet::Named(Identifier::minecraft("planks").unwrap())
+            } else {
+                HolderSet::Direct(ids)
+            };
+            prop_assert_eq!(decode_exact::<HolderSet>(&enc(&set)).unwrap(), set);
+        }
+
+        #[test]
+        fn hashed_stack_roundtrip(
+            present in any::<bool>(),
+            item in any::<i32>(),
+            count in any::<i32>(),
+            added in proptest::collection::vec((0..122i32, any::<i32>()), 0..6),
+            removed in proptest::collection::vec(0..122i32, 0..6),
+        ) {
+            let stack = HashedStack(present.then(|| HashedItem {
+                item,
+                count,
+                added: added
+                    .into_iter()
+                    .map(|(component_type, hash)| HashedComponent { component_type, hash })
+                    .collect(),
+                removed,
+            }));
+            prop_assert_eq!(decode_exact::<HashedStack>(&enc(&stack)).unwrap(), stack);
+        }
+
+        #[test]
+        fn delimited_and_encoded_stacks_agree(
+            item in 0..1700i32,
+            count in 1..100i32,
+            values in proptest::collection::vec(arb_component(), 0..4),
+            removed in proptest::collection::vec(3..122i32, 0..4),
+        ) {
+            let stack = DelimitedStack::Item(DelimitedItem {
+                item,
+                count,
+                added: values
+                    .into_iter()
+                    .map(|(component_type, value)| DelimitedComponent {
+                        component_type,
+                        value: value.into(),
+                    })
+                    .collect(),
+                removed,
+            });
+            prop_assert_eq!(decode_exact::<DelimitedStack>(&enc(&stack)).unwrap(), stack.clone());
+            let encoded = stack.to_encoded();
+            let mut input = encoded.as_bytes();
+            let read = EncodedStack::read_with(&mut input, Some(test_measure)).unwrap();
+            prop_assert!(input.is_empty());
+            prop_assert_eq!(read, encoded);
+        }
     }
 
     proptest! {

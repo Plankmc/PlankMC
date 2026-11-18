@@ -1,9 +1,10 @@
 //! `play` state: the packets needed to join a world, stay connected, move around, see other
-//! players and chat.
+//! players, chat, edit blocks, use inventories and craft.
 //!
 //! Entity packets live in [`entity`], chat packets in [`chat`], commands in [`command`],
-//! titles and the play-state transfer in [`title`] and the locator bar in [`waypoint`]; all of
-//! them are re-exported here.
+//! titles and the play-state transfer in [`title`], the locator bar in [`waypoint`], block
+//! interaction in [`block`], inventories and menus in [`inventory`], recipes in [`recipe`] and
+//! light updates in [`light`]; all of them are re-exported here.
 
 use plank_types::{BlockPos, GameProfile, Identifier, TextComponent};
 use uuid::Uuid;
@@ -18,11 +19,21 @@ use crate::types::{
 };
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
+pub mod block;
 pub mod chat;
 pub mod command;
 pub mod entity;
+pub mod inventory;
+pub mod light;
+pub mod recipe;
 pub mod title;
 pub mod waypoint;
+
+pub use block::{
+    BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, InteractionHand,
+    LevelEvent, OpenSignEditor, PlayerAction, PlayerActionKind, SectionBlockChange,
+    SectionBlocksUpdate, SignSide, SignUpdate, Sound, SoundEventRef, UseItem, UseItemOn,
+};
 
 pub use chat::{
     ArgumentSignature, ArgumentSignatures, Chat, ChatAck, ChatCommandSigned, ChatSessionUpdate,
@@ -35,9 +46,24 @@ pub use command::{
 };
 pub use entity::{
     AddEntity, Animate, AttributeModifier, AttributeSnapshot, BundleDelimiter, DeltaStep,
-    EntityDataItem, EntityDataValue, EntityPositionSync, MoveEntityPos, MoveEntityPosRot,
-    MoveEntityRot, PositionPath, PositionStep, RemoveEntities, RotateHead, SetEntityData,
-    SwingAnimation, UpdateAttributes, VecDelta, pack_degrees, unpack_degrees,
+    EntityDataItem, EntityDataValue, EntityPositionSync, EquipmentEntry, MoveEntityPos,
+    MoveEntityPosRot, MoveEntityRot, PositionPath, PositionStep, RemoveEntities, RotateHead,
+    SetEntityData, SetEntityMotion, SetEquipment, SwingAnimation, TakeItemEntity, UpdateAttributes,
+    VecDelta, pack_degrees, unpack_degrees,
+};
+pub use inventory::{
+    BundleItemSelected, ChangedSlot, ClickType, ContainerButtonClick, ContainerClick,
+    ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot,
+    ContainerSlotStateChanged, OpenScreen, PickItemFromBlock, PickItemFromEntity,
+    ServerboundContainerClose, SetCarriedItem, SetCreativeModeSlot, SetCursorItem,
+    SetPlayerInventory,
+};
+pub use light::LightUpdate;
+pub use recipe::{
+    OptionalVarInt, PlaceGhostRecipe, PlaceRecipe, PropertySet, RecipeBookAdd, RecipeBookAddEntry,
+    RecipeBookChangeSettings, RecipeBookRemove, RecipeBookSeenRecipe, RecipeBookSettings,
+    RecipeBookType, RecipeBookTypeSettings, RecipeDisplay, RecipeDisplayEntry, SlotDisplay,
+    StonecutterEntry, TrimPattern, TrimPatternRef, UpdateRecipes,
 };
 pub use title::{
     ClearTitles, SetActionBarText, SetSubtitleText, SetTitleText, SetTitlesAnimation, Transfer,
@@ -863,6 +889,7 @@ serverbound_enum! {
     /// Serverbound packets of the play state that Plank handles.
     pub enum Serverbound {
         AcceptTeleportation(AcceptTeleportation),
+        BundleItemSelected(BundleItemSelected),
         Chat(Chat),
         ChatAck(ChatAck),
         ChatCommand(ChatCommand),
@@ -872,17 +899,32 @@ serverbound_enum! {
         ClientTickEnd(ClientTickEnd),
         ClientInformation(ClientInformationPacket),
         CommandSuggestion(CommandSuggestion),
+        ContainerButtonClick(ContainerButtonClick),
+        ContainerClick(ContainerClick),
+        ContainerClose(ServerboundContainerClose),
+        ContainerSlotStateChanged(ContainerSlotStateChanged),
         CustomPayload(ServerboundCustomPayload),
         KeepAlive(KeepAliveResponse),
         MovePlayerPos(MovePlayerPos),
         MovePlayerPosRot(MovePlayerPosRot),
         MovePlayerRot(MovePlayerRot),
         MovePlayerStatusOnly(MovePlayerStatusOnly),
+        PickItemFromBlock(PickItemFromBlock),
+        PickItemFromEntity(PickItemFromEntity),
+        PlaceRecipe(PlaceRecipe),
         PlayerAbilities(ServerboundPlayerAbilities),
+        PlayerAction(PlayerAction),
         PlayerCommand(PlayerCommand),
         PlayerInput(PlayerInput),
         PlayerLoaded(PlayerLoaded),
         Punch(Punch),
+        RecipeBookChangeSettings(RecipeBookChangeSettings),
+        RecipeBookSeenRecipe(RecipeBookSeenRecipe),
+        SetCarriedItem(SetCarriedItem),
+        SetCreativeModeSlot(SetCreativeModeSlot),
+        SignUpdate(SignUpdate),
+        UseItem(UseItem),
+        UseItemOn(UseItemOn),
     }
 }
 

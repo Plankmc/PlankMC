@@ -1,0 +1,642 @@
+//! Inventory and menu packets of the play state: the held slot, creative slots, pick block,
+//! container clicks and the clientbound menu synchronisation.
+//!
+//! Stacks cross this crate pre-encoded (design D5): clientbound stacks are
+//! [`EncodedStack`]s, the creative stack is a [`DelimitedStack`] and clicked stacks are
+//! [`HashedStack`]s.
+
+use plank_types::{BlockPos, TextComponent};
+
+use crate::ids::play::{clientbound as cb, serverbound as sb};
+use crate::types::{DelimitedStack, EncodedStack, HashedStack, VarInt};
+use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
+
+// =============================================================================================
+// Serverbound
+// =============================================================================================
+
+/// `minecraft:set_carried_item`: the selected hotbar slot (a `Short`; 0..=8 is valid).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::SET_CARRIED_ITEM)]
+pub struct SetCarriedItem {
+    /// Hotbar slot.
+    pub slot: i16,
+}
+
+/// `minecraft:set_creative_mode_slot`: a creative player put a stack in a window-0 slot (or
+/// dropped it, with a negative slot).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::SET_CREATIVE_MODE_SLOT)]
+pub struct SetCreativeModeSlot {
+    /// Inventory menu slot (1..=45 valid), negative to drop.
+    pub slot: i16,
+    /// The stack, structurally decoded (validated by `plank-items`).
+    pub stack: DelimitedStack,
+}
+
+/// `minecraft:pick_item_from_block` (middle click on a block).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::PICK_ITEM_FROM_BLOCK)]
+pub struct PickItemFromBlock {
+    /// The block.
+    pub pos: BlockPos,
+    /// Ctrl held: copy block entity data (creative only).
+    pub include_data: bool,
+}
+
+/// `minecraft:pick_item_from_entity` (middle click on an entity).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::PICK_ITEM_FROM_ENTITY)]
+pub struct PickItemFromEntity {
+    /// The entity id.
+    pub entity_id: VarInt,
+    /// Ctrl held.
+    pub include_data: bool,
+}
+
+/// `ContainerInput`: the kind of a [`ContainerClick`] (a `VarInt` id; unknown ids decode as
+/// [`Self::Pickup`], like vanilla).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ClickType {
+    /// 0: left/right click.
+    #[default]
+    Pickup,
+    /// 1: shift click.
+    QuickMove,
+    /// 2: number key or off-hand key swap.
+    Swap,
+    /// 3: middle click (creative clone).
+    Clone,
+    /// 4: drop key.
+    Throw,
+    /// 5: drag (quick craft) start, slot and end.
+    QuickCraft,
+    /// 6: double click.
+    PickupAll,
+}
+
+impl ClickType {
+    const ALL: [Self; 7] = [
+        Self::Pickup,
+        Self::QuickMove,
+        Self::Swap,
+        Self::Clone,
+        Self::Throw,
+        Self::QuickCraft,
+        Self::PickupAll,
+    ];
+
+    /// The wire id.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // at most 6
+    pub fn id(self) -> i32 {
+        Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0) as i32
+    }
+
+    /// The kind of a wire id (`OutOfBoundsStrategy.ZERO`).
+    pub fn from_id(id: i32) -> Self {
+        usize::try_from(id)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
+            .unwrap_or(Self::Pickup)
+    }
+}
+
+impl Encode for ClickType {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        VarInt(self.id()).encode(out)
+    }
+}
+
+impl Decode for ClickType {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Ok(Self::from_id(VarInt::decode(input)?.0))
+    }
+}
+
+/// Most changed slots a [`ContainerClick`] may carry.
+pub const MAX_CHANGED_SLOTS: usize = 128;
+
+/// One slot the client changed in a [`ContainerClick`], with its new content as the client
+/// predicts it.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
+pub struct ChangedSlot {
+    /// Menu slot index.
+    pub slot: i16,
+    /// The predicted stack.
+    pub stack: HashedStack,
+}
+
+/// `minecraft:container_click`.
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
+#[packet(id = sb::CONTAINER_CLICK)]
+pub struct ContainerClick {
+    /// The menu (0 = player inventory).
+    pub container_id: VarInt,
+    /// The client's last known state id (15 bits).
+    pub state_id: VarInt,
+    /// Clicked slot; -999 outside the window, -1 for some drag packets.
+    pub slot: i16,
+    /// Mouse button or key (meaning depends on [`Self::input`]).
+    pub button: i8,
+    /// Kind of click.
+    pub input: ClickType,
+    /// Slots the client changed, at most [`MAX_CHANGED_SLOTS`], in wire order (vanilla reads
+    /// them into a map, so a repeated slot keeps only its last stack there).
+    pub changed_slots: Vec<ChangedSlot>,
+    /// The carried stack as the client predicts it.
+    pub carried: HashedStack,
+}
+
+impl Encode for ContainerClick {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.changed_slots.len() > MAX_CHANGED_SLOTS {
+            return Err(EncodeError::CollectionTooLarge(self.changed_slots.len()));
+        }
+        self.container_id.encode(out)?;
+        self.state_id.encode(out)?;
+        self.slot.encode(out)?;
+        self.button.encode(out)?;
+        self.input.encode(out)?;
+        self.changed_slots.encode(out)?;
+        self.carried.encode(out)
+    }
+}
+
+impl Decode for ContainerClick {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let container_id = VarInt::decode(input)?;
+        let state_id = VarInt::decode(input)?;
+        let slot = i16::decode(input)?;
+        let button = i8::decode(input)?;
+        let click = ClickType::decode(input)?;
+        let count = VarInt::decode(input)?.0;
+        let count = usize::try_from(count)
+            .ok()
+            .filter(|&n| n <= MAX_CHANGED_SLOTS && n <= input.len())
+            .ok_or(DecodeError::InvalidLength(count.into()))?;
+        let mut changed_slots = Vec::with_capacity(count);
+        for _ in 0..count {
+            changed_slots.push(ChangedSlot::decode(input)?);
+        }
+        Ok(Self {
+            container_id,
+            state_id,
+            slot,
+            button,
+            input: click,
+            changed_slots,
+            carried: HashedStack::decode(input)?,
+        })
+    }
+}
+
+/// `minecraft:container_close` (serverbound). Vanilla ignores the id and closes whatever menu is
+/// open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CONTAINER_CLOSE)]
+pub struct ServerboundContainerClose {
+    /// The menu.
+    pub container_id: VarInt,
+}
+
+/// `minecraft:container_button_click`: a menu button (enchanting, stonecutter, loom, lectern).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CONTAINER_BUTTON_CLICK)]
+pub struct ContainerButtonClick {
+    /// The menu.
+    pub container_id: VarInt,
+    /// Button id (menu specific).
+    pub button_id: VarInt,
+}
+
+/// `minecraft:container_slot_state_changed`: a crafter slot was toggled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::CONTAINER_SLOT_STATE_CHANGED)]
+pub struct ContainerSlotStateChanged {
+    /// Menu slot index.
+    pub slot_id: VarInt,
+    /// The menu.
+    pub container_id: VarInt,
+    /// Enabled.
+    pub new_state: bool,
+}
+
+/// `minecraft:bundle_item_selected`: the entry of a bundle the player scrolled to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = sb::BUNDLE_ITEM_SELECTED)]
+pub struct BundleItemSelected {
+    /// Menu slot of the bundle.
+    pub slot_id: VarInt,
+    /// Selected entry, -1 for none.
+    pub selected_item_index: VarInt,
+}
+
+// =============================================================================================
+// Clientbound
+// =============================================================================================
+
+/// `minecraft:container_close` (clientbound): the server closed a menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::CONTAINER_CLOSE)]
+pub struct ContainerClose {
+    /// The menu.
+    pub container_id: VarInt,
+}
+
+/// `minecraft:container_set_content`: every slot of a menu and the carried stack.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::CONTAINER_SET_CONTENT)]
+pub struct ContainerSetContent {
+    /// The menu.
+    pub container_id: VarInt,
+    /// The menu's state id after this send.
+    pub state_id: VarInt,
+    /// Every slot, in menu order.
+    pub items: Vec<EncodedStack>,
+    /// The carried (cursor) stack.
+    pub carried: EncodedStack,
+}
+
+/// `minecraft:container_set_data`: one data slot of a menu (furnace progress, enchantment
+/// seeds, ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::CONTAINER_SET_DATA)]
+pub struct ContainerSetData {
+    /// The menu.
+    pub container_id: VarInt,
+    /// Data slot index.
+    pub id: i16,
+    /// Value.
+    pub value: i16,
+}
+
+/// `minecraft:container_set_slot`: one slot of a menu.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::CONTAINER_SET_SLOT)]
+pub struct ContainerSetSlot {
+    /// The menu.
+    pub container_id: VarInt,
+    /// The menu's state id after this send.
+    pub state_id: VarInt,
+    /// Menu slot index.
+    pub slot: i16,
+    /// The stack.
+    pub stack: EncodedStack,
+}
+
+/// `minecraft:open_screen`: opens a menu.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::OPEN_SCREEN)]
+pub struct OpenScreen {
+    /// The new menu's id (1..=100).
+    pub container_id: VarInt,
+    /// `minecraft:menu` registry id.
+    pub menu_type: VarInt,
+    /// Window title.
+    pub title: TextComponent,
+}
+
+/// `minecraft:set_cursor_item`: the carried stack, outside any `stateId` bookkeeping.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_CURSOR_ITEM)]
+pub struct SetCursorItem {
+    /// The stack.
+    pub stack: EncodedStack,
+}
+
+/// `minecraft:set_player_inventory`: one slot of the player's `Inventory` (not a menu slot),
+/// applied by the client directly.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_PLAYER_INVENTORY)]
+pub struct SetPlayerInventory {
+    /// `Inventory` index (0..=8 hotbar, 9..=35 main, 36..=39 armor, 40 off hand).
+    pub slot: VarInt,
+    /// The stack.
+    pub stack: EncodedStack,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode_exact;
+    use crate::packets::play::Serverbound;
+    use crate::types::{
+        DelimitedComponent, DelimitedItem, HashedComponent, HashedItem, MAX_HASHED_COMPONENTS,
+    };
+    use crate::{Packet, encode_packet};
+    use bytes::Bytes;
+    use proptest::prelude::*;
+    use std::fmt::Debug;
+
+    fn enc<T: Encode>(value: &T) -> Vec<u8> {
+        let mut out = Vec::new();
+        value.encode(&mut out).unwrap();
+        out
+    }
+
+    fn round_trip<T: Encode + Decode + PartialEq + Debug>(value: &T) -> Vec<u8> {
+        let bytes = enc(value);
+        assert_eq!(&decode_exact::<T>(&bytes).unwrap(), value);
+        bytes
+    }
+
+    fn serverbound<T: Encode + Packet>(packet: &T) -> Serverbound {
+        Serverbound::decode_packet(&encode_packet(packet).unwrap()).unwrap()
+    }
+
+    fn hashed(item: i32, count: i32) -> HashedStack {
+        HashedStack(Some(HashedItem {
+            item,
+            count,
+            added: vec![HashedComponent {
+                component_type: 5,
+                hash: -2,
+            }],
+            removed: vec![9],
+        }))
+    }
+
+    #[test]
+    fn set_carried_item_is_a_short() {
+        let packet = SetCarriedItem { slot: 8 };
+        assert_eq!(round_trip(&packet), [0, 8]);
+        assert_eq!(serverbound(&packet), Serverbound::SetCarriedItem(packet));
+    }
+
+    #[test]
+    fn creative_slot_with_delimited_components() {
+        let packet = SetCreativeModeSlot {
+            slot: 36,
+            stack: DelimitedStack::Item(DelimitedItem {
+                item: 1,
+                count: 64,
+                added: vec![DelimitedComponent {
+                    component_type: 3,
+                    value: Bytes::from_static(&[0x2A]),
+                }],
+                removed: vec![7],
+            }),
+        };
+        let bytes = round_trip(&packet);
+        assert_eq!(bytes, [0, 36, 64, 1, 1, 1, 3, 1, 0x2A, 7]);
+        assert_eq!(
+            serverbound(&packet),
+            Serverbound::SetCreativeModeSlot(packet.clone())
+        );
+        // The regular form drops the length prefixes.
+        assert_eq!(
+            packet.stack.to_encoded().as_bytes(),
+            [64, 1, 1, 1, 3, 0x2A, 7]
+        );
+        // Empty and negative counts are the empty stack; drop with slot -1.
+        let drop = decode_exact::<SetCreativeModeSlot>(&[0xFF, 0xFF, 0]).unwrap();
+        assert_eq!(drop.slot, -1);
+        assert_eq!(drop.stack, DelimitedStack::Empty);
+        assert_eq!(
+            decode_exact::<DelimitedStack>(&[0xFF, 0xFF, 0xFF, 0xFF, 0x0F]).unwrap(),
+            DelimitedStack::Empty
+        );
+        // A value length beyond the packet is rejected.
+        assert!(decode_exact::<DelimitedStack>(&[1, 1, 1, 0, 3, 9, 0x2A]).is_err());
+    }
+
+    #[test]
+    fn pick_packets_layout() {
+        let block = PickItemFromBlock {
+            pos: BlockPos::new(0, 0, 0),
+            include_data: true,
+        };
+        assert_eq!(round_trip(&block), [0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(serverbound(&block), Serverbound::PickItemFromBlock(block));
+        let entity = PickItemFromEntity {
+            entity_id: VarInt(300),
+            include_data: false,
+        };
+        assert_eq!(round_trip(&entity), [0xAC, 0x02, 0]);
+        assert_eq!(
+            serverbound(&entity),
+            Serverbound::PickItemFromEntity(entity)
+        );
+    }
+
+    #[test]
+    fn container_click_layout() {
+        let packet = ContainerClick {
+            container_id: VarInt(1),
+            state_id: VarInt(3),
+            slot: -999,
+            button: 0,
+            input: ClickType::Pickup,
+            changed_slots: vec![ChangedSlot {
+                slot: 4,
+                stack: hashed(20, 2),
+            }],
+            carried: HashedStack::EMPTY,
+        };
+        let bytes = round_trip(&packet);
+        let mut expected = vec![1, 3];
+        expected.extend_from_slice(&(-999i16).to_be_bytes());
+        expected.extend_from_slice(&[0, 0, 1, 0, 4]);
+        expected.extend_from_slice(&[1, 20, 2, 1, 5, 0xFF, 0xFF, 0xFF, 0xFE, 1, 9]);
+        expected.push(0);
+        assert_eq!(bytes, expected);
+        assert_eq!(
+            serverbound(&packet),
+            Serverbound::ContainerClick(packet.clone())
+        );
+        // Unknown click types are pickups.
+        let mut forged = bytes.clone();
+        forged[5] = 42;
+        assert_eq!(
+            decode_exact::<ContainerClick>(&forged).unwrap().input,
+            ClickType::Pickup
+        );
+        // More than 128 changed slots are rejected.
+        let mut too_many = vec![1, 3, 0, 0, 0, 0, 129, 1];
+        too_many.extend(std::iter::repeat_n(0, 129 * 3 + 1));
+        assert!(decode_exact::<ContainerClick>(&too_many).is_err());
+        let big = ContainerClick {
+            changed_slots: vec![
+                ChangedSlot {
+                    slot: 0,
+                    stack: HashedStack::EMPTY
+                };
+                MAX_CHANGED_SLOTS + 1
+            ],
+            ..packet
+        };
+        assert!(big.encode(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn hashed_stack_limits() {
+        let mut bytes = vec![1, 1, 1];
+        bytes.extend_from_slice(&[0x81, 0x02]); // 257 added
+        bytes.extend(std::iter::repeat_n(0, 257 * 5 + 1));
+        assert!(decode_exact::<HashedStack>(&bytes).is_err());
+        let full = HashedStack(Some(HashedItem {
+            item: 1,
+            count: 1,
+            added: Vec::new(),
+            removed: vec![1; MAX_HASHED_COMPONENTS],
+        }));
+        round_trip(&full);
+        let over = HashedStack(Some(HashedItem {
+            removed: vec![1; MAX_HASHED_COMPONENTS + 1],
+            ..full.0.unwrap()
+        }));
+        assert!(over.encode(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn other_serverbound_container_packets() {
+        let close = ServerboundContainerClose {
+            container_id: VarInt(2),
+        };
+        assert_eq!(round_trip(&close), [2]);
+        assert_eq!(serverbound(&close), Serverbound::ContainerClose(close));
+        let button = ContainerButtonClick {
+            container_id: VarInt(2),
+            button_id: VarInt(1),
+        };
+        assert_eq!(round_trip(&button), [2, 1]);
+        assert_eq!(
+            serverbound(&button),
+            Serverbound::ContainerButtonClick(button)
+        );
+        let state = ContainerSlotStateChanged {
+            slot_id: VarInt(4),
+            container_id: VarInt(2),
+            new_state: true,
+        };
+        assert_eq!(round_trip(&state), [4, 2, 1]);
+        assert_eq!(
+            serverbound(&state),
+            Serverbound::ContainerSlotStateChanged(state)
+        );
+        let bundle = BundleItemSelected {
+            slot_id: VarInt(10),
+            selected_item_index: VarInt(-1),
+        };
+        assert_eq!(round_trip(&bundle), [10, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F]);
+        assert_eq!(
+            serverbound(&bundle),
+            Serverbound::BundleItemSelected(bundle)
+        );
+    }
+
+    #[test]
+    fn clientbound_container_packets_layout() {
+        let stone = EncodedStack::bare(1, 64);
+        let content = ContainerSetContent {
+            container_id: VarInt(0),
+            state_id: VarInt(1),
+            items: vec![EncodedStack::EMPTY, stone.clone()],
+            carried: EncodedStack::EMPTY,
+        };
+        assert_eq!(round_trip(&content), [0, 1, 2, 0, 64, 1, 0, 0, 0]);
+        let slot = ContainerSetSlot {
+            container_id: VarInt(0),
+            state_id: VarInt(2),
+            slot: 45,
+            stack: stone.clone(),
+        };
+        assert_eq!(round_trip(&slot), [0, 2, 0, 45, 64, 1, 0, 0]);
+        assert_eq!(
+            round_trip(&ContainerSetData {
+                container_id: VarInt(3),
+                id: 1,
+                value: -1,
+            }),
+            [3, 0, 1, 0xFF, 0xFF]
+        );
+        assert_eq!(
+            round_trip(&ContainerClose {
+                container_id: VarInt(3)
+            }),
+            [3]
+        );
+        assert_eq!(
+            round_trip(&SetCursorItem {
+                stack: stone.clone()
+            }),
+            [64, 1, 0, 0]
+        );
+        assert_eq!(
+            round_trip(&SetPlayerInventory {
+                slot: VarInt(40),
+                stack: EncodedStack::EMPTY,
+            }),
+            [40, 0]
+        );
+        let screen = OpenScreen {
+            container_id: VarInt(1),
+            menu_type: VarInt(2),
+            title: TextComponent::text("Chest"),
+        };
+        let bytes = round_trip(&screen);
+        assert_eq!(bytes[..2], [1, 2]);
+    }
+
+    proptest! {
+        #[test]
+        fn container_click_round_trip(
+            container in 0..101i32,
+            state in 0..32768i32,
+            slot in any::<i16>(),
+            button in any::<i8>(),
+            input in 0..7i32,
+            changed in proptest::collection::vec(
+                (any::<i16>(), proptest::option::of((1..1700i32, 1..100i32, any::<i32>()))),
+                0..6,
+            ),
+        ) {
+            let packet = ContainerClick {
+                container_id: VarInt(container),
+                state_id: VarInt(state),
+                slot,
+                button,
+                input: ClickType::from_id(input),
+                changed_slots: changed
+                    .into_iter()
+                    .map(|(slot, stack)| ChangedSlot {
+                        slot,
+                        stack: HashedStack(stack.map(|(item, count, hash)| HashedItem {
+                            item,
+                            count,
+                            added: vec![HashedComponent { component_type: 1, hash }],
+                            removed: Vec::new(),
+                        })),
+                    })
+                    .collect(),
+                carried: hashed(1, 1),
+            };
+            prop_assert_eq!(decode_exact::<ContainerClick>(&enc(&packet)).unwrap(), packet);
+        }
+
+        #[test]
+        fn delimited_stack_round_trip(
+            item in 1..1700i32,
+            count in 1..100i32,
+            added in proptest::collection::vec(
+                (0..122i32, proptest::collection::vec(any::<u8>(), 0..20)),
+                0..5,
+            ),
+            removed in proptest::collection::vec(0..122i32, 0..5),
+        ) {
+            let stack = DelimitedStack::Item(DelimitedItem {
+                item,
+                count,
+                added: added
+                    .into_iter()
+                    .map(|(component_type, value)| DelimitedComponent {
+                        component_type,
+                        value: value.into(),
+                    })
+                    .collect(),
+                removed,
+            });
+            prop_assert_eq!(decode_exact::<DelimitedStack>(&enc(&stack)).unwrap(), stack);
+        }
+    }
+}

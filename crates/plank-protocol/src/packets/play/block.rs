@@ -1,0 +1,833 @@
+//! Block interaction packets of the play state: digging, using items on blocks, signs, block
+//! changes, block entities, block events, level events and sounds.
+
+use plank_types::{BlockPos, Identifier, SectionPos};
+
+use crate::codec::read_length;
+use crate::ids::play::{clientbound as cb, serverbound as sb};
+use crate::types::{BlockHitResult, BoundedString, Nbt, VarInt, VarLong, direction};
+use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
+
+// =============================================================================================
+// Shared enums
+// =============================================================================================
+
+/// `InteractionHand` (a `VarInt` id; unknown ids decode as the main hand, like vanilla).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum InteractionHand {
+    /// Id 0.
+    #[default]
+    MainHand,
+    /// Id 1.
+    OffHand,
+}
+
+impl InteractionHand {
+    /// The wire id.
+    pub const fn id(self) -> i32 {
+        match self {
+            Self::MainHand => 0,
+            Self::OffHand => 1,
+        }
+    }
+
+    /// The hand of a wire id (`OutOfBoundsStrategy.ZERO`).
+    pub const fn from_id(id: i32) -> Self {
+        if id == 1 {
+            Self::OffHand
+        } else {
+            Self::MainHand
+        }
+    }
+}
+
+impl Encode for InteractionHand {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        VarInt(self.id()).encode(out)
+    }
+}
+
+impl Decode for InteractionHand {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Ok(Self::from_id(VarInt::decode(input)?.0))
+    }
+}
+
+/// `SignTextSlot`: which side of a sign (a `VarInt` id; unknown ids decode as the back, like
+/// vanilla).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SignSide {
+    /// Id 0.
+    #[default]
+    Back,
+    /// Id 1.
+    Front,
+}
+
+impl SignSide {
+    /// The wire id.
+    pub const fn id(self) -> i32 {
+        match self {
+            Self::Back => 0,
+            Self::Front => 1,
+        }
+    }
+}
+
+impl Encode for SignSide {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        VarInt(self.id()).encode(out)
+    }
+}
+
+impl Decode for SignSide {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Ok(if VarInt::decode(input)?.0 == 1 {
+            Self::Front
+        } else {
+            Self::Back
+        })
+    }
+}
+
+// =============================================================================================
+// Serverbound
+// =============================================================================================
+
+/// `ServerboundPlayerActionPacket.Action`, written with `writeEnum` (a `VarInt` ordinal; an
+/// ordinal out of range is a decode error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PlayerActionKind {
+    /// 0: start digging (or break instantly).
+    StartDestroyBlock,
+    /// 1: the face being dug changed.
+    ChangeDestroyDirection,
+    /// 2: stop digging without breaking.
+    AbortDestroyBlock,
+    /// 3: digging finished on the client.
+    StopDestroyBlock,
+    /// 4: drop the whole selected stack.
+    DropAllItems,
+    /// 5: drop one item of the selected stack.
+    DropItem,
+    /// 6: release the used item (bows, shields, ...).
+    ReleaseUseItem,
+    /// 7: swap the main hand and off hand stacks.
+    SwapItemWithOffhand,
+    /// 8: spear stab.
+    Stab,
+}
+
+impl PlayerActionKind {
+    const ALL: [Self; 9] = [
+        Self::StartDestroyBlock,
+        Self::ChangeDestroyDirection,
+        Self::AbortDestroyBlock,
+        Self::StopDestroyBlock,
+        Self::DropAllItems,
+        Self::DropItem,
+        Self::ReleaseUseItem,
+        Self::SwapItemWithOffhand,
+        Self::Stab,
+    ];
+
+    /// The ordinal.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // at most 8
+    pub fn ordinal(self) -> i32 {
+        Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0) as i32
+    }
+
+    /// Whether the action is one of the four digging actions (the only ones whose sequence
+    /// number matters).
+    pub const fn is_digging(self) -> bool {
+        matches!(
+            self,
+            Self::StartDestroyBlock
+                | Self::ChangeDestroyDirection
+                | Self::AbortDestroyBlock
+                | Self::StopDestroyBlock
+        )
+    }
+}
+
+impl Encode for PlayerActionKind {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        VarInt(self.ordinal()).encode(out)
+    }
+}
+
+impl Decode for PlayerActionKind {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let ordinal = VarInt::decode(input)?.0;
+        usize::try_from(ordinal)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
+            .ok_or(DecodeError::InvalidValue {
+                what: "player action",
+                value: ordinal.into(),
+            })
+    }
+}
+
+/// `minecraft:player_action`: digging, dropping, releasing the used item and the off-hand swap.
+/// The face is an unsigned byte mapped like `Direction.from3DDataValue`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Packet)]
+#[packet(id = sb::PLAYER_ACTION)]
+pub struct PlayerAction {
+    /// The action.
+    pub action: PlayerActionKind,
+    /// The block (meaningful for digging).
+    pub pos: BlockPos,
+    /// The face (see [`direction`]).
+    pub face: u8,
+    /// Prediction sequence number to acknowledge.
+    pub sequence: VarInt,
+}
+
+impl Encode for PlayerAction {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.face > direction::EAST {
+            return Err(EncodeError::InvalidValue("block face above 5"));
+        }
+        self.action.encode(out)?;
+        self.pos.encode(out)?;
+        self.face.encode(out)?;
+        self.sequence.encode(out)
+    }
+}
+
+impl Decode for PlayerAction {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        Ok(Self {
+            action: PlayerActionKind::decode(input)?,
+            pos: BlockPos::decode(input)?,
+            face: direction::from_3d_data_value(u8::decode(input)?.into()),
+            sequence: VarInt::decode(input)?,
+        })
+    }
+}
+
+/// `minecraft:use_item_on`: the player used the item in `hand` on a block.
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[packet(id = sb::USE_ITEM_ON)]
+pub struct UseItemOn {
+    /// The hand.
+    pub hand: InteractionHand,
+    /// What was hit.
+    pub hit: BlockHitResult,
+    /// Prediction sequence number to acknowledge.
+    pub sequence: VarInt,
+}
+
+/// `minecraft:use_item`: the player used the item in `hand` without targeting a block.
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[packet(id = sb::USE_ITEM)]
+pub struct UseItem {
+    /// The hand.
+    pub hand: InteractionHand,
+    /// Prediction sequence number to acknowledge.
+    pub sequence: VarInt,
+    /// The client's yaw (`yRot`); the server snaps the player to it before using the item.
+    pub yaw: f32,
+    /// The client's pitch (`xRot`).
+    pub pitch: f32,
+}
+
+/// Maximum length of a sign line in `sign_update`, in UTF-16 units.
+pub const MAX_SIGN_LINE: usize = 384;
+
+/// `minecraft:sign_update`: the text of one side of a sign, four lines of at most
+/// [`MAX_SIGN_LINE`] units, then the side.
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
+#[packet(id = sb::SIGN_UPDATE)]
+pub struct SignUpdate {
+    /// The sign.
+    pub pos: BlockPos,
+    /// The four lines, raw (formatting codes are stripped by the server).
+    pub lines: [String; 4],
+    /// The edited side.
+    pub side: SignSide,
+}
+
+impl Encode for SignUpdate {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.pos.encode(out)?;
+        for line in &self.lines {
+            crate::types::write_string(line, MAX_SIGN_LINE, out)?;
+        }
+        self.side.encode(out)
+    }
+}
+
+impl Decode for SignUpdate {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let pos = BlockPos::decode(input)?;
+        let mut lines: [String; 4] = Default::default();
+        for line in &mut lines {
+            *line = BoundedString::<MAX_SIGN_LINE>::decode(input)?.0;
+        }
+        Ok(Self {
+            pos,
+            lines,
+            side: SignSide::decode(input)?,
+        })
+    }
+}
+
+// =============================================================================================
+// Clientbound
+// =============================================================================================
+
+/// `minecraft:block_changed_ack`: every prediction up to `sequence` is settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::BLOCK_CHANGED_ACK)]
+pub struct BlockChangedAck {
+    /// The highest sequence number seen.
+    pub sequence: VarInt,
+}
+
+/// `minecraft:block_destruction`: the crack overlay another entity is digging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::BLOCK_DESTRUCTION)]
+pub struct BlockDestruction {
+    /// The digging entity (one overlay per entity).
+    pub entity_id: VarInt,
+    /// The block.
+    pub pos: BlockPos,
+    /// Stage 0..=9; anything else (vanilla sends 255 for -1) removes the overlay.
+    pub progress: u8,
+}
+
+/// `minecraft:block_entity_data`: a block entity's update tag.
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::BLOCK_ENTITY_DATA)]
+pub struct BlockEntityData {
+    /// The block.
+    pub pos: BlockPos,
+    /// `minecraft:block_entity_type` registry id.
+    pub kind: VarInt,
+    /// The update tag (a compound; vanilla rejects anything else).
+    pub data: Nbt,
+}
+
+/// `minecraft:block_event`: chest lids, note blocks, pistons, bells and other block actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::BLOCK_EVENT)]
+pub struct BlockEvent {
+    /// The block.
+    pub pos: BlockPos,
+    /// Event type (block specific, e.g. 1 = "viewers changed" for chests).
+    pub b0: u8,
+    /// Event parameter (e.g. the number of viewers).
+    pub b1: u8,
+    /// `minecraft:block` registry id of the block (the client ignores events for another block).
+    pub block: VarInt,
+}
+
+/// `minecraft:block_update`: one block changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::BLOCK_UPDATE)]
+pub struct BlockUpdate {
+    /// The block.
+    pub pos: BlockPos,
+    /// Global block state id.
+    pub state: VarInt,
+}
+
+/// One change of a [`SectionBlocksUpdate`]: the position inside the section and the new state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SectionBlockChange {
+    /// Local X, 0..=15.
+    pub x: u8,
+    /// Local Y, 0..=15.
+    pub y: u8,
+    /// Local Z, 0..=15.
+    pub z: u8,
+    /// Global block state id (at most 2^31 - 1, written in 52 bits).
+    pub state: i32,
+}
+
+impl SectionBlockChange {
+    /// The packed form, `state << 12 | x << 8 | z << 4 | y` (`SectionPos.sectionRelativePos`).
+    pub fn pack(self) -> i64 {
+        (i64::from(self.state) << 12)
+            | i64::from(self.x & 15) << 8
+            | i64::from(self.z & 15) << 4
+            | i64::from(self.y & 15)
+    }
+
+    /// Unpacks [`Self::pack`]. The state is the low 32 bits of `packed >>> 12`, as in vanilla.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // vanilla's `(int)` cast
+    pub fn unpack(packed: i64) -> Self {
+        let position = (packed & 4095) as u16;
+        Self {
+            x: (position >> 8 & 15) as u8,
+            y: (position & 15) as u8,
+            z: (position >> 4 & 15) as u8,
+            state: (((packed as u64) >> 12) as u32).cast_signed(),
+        }
+    }
+}
+
+/// `minecraft:section_blocks_update`: two or more changes in one section, each a `VarLong` of
+/// [`SectionBlockChange::pack`].
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
+#[packet(id = cb::SECTION_BLOCKS_UPDATE)]
+pub struct SectionBlocksUpdate {
+    /// The section.
+    pub section: SectionPos,
+    /// The changes, in the server's order.
+    pub changes: Vec<SectionBlockChange>,
+}
+
+impl Encode for SectionBlocksUpdate {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.section.encode(out)?;
+        let len = i32::try_from(self.changes.len())
+            .map_err(|_| EncodeError::CollectionTooLarge(self.changes.len()))?;
+        VarInt(len).encode(out)?;
+        self.changes
+            .iter()
+            .try_for_each(|change| VarLong(change.pack()).encode(out))
+    }
+}
+
+impl Decode for SectionBlocksUpdate {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let section = SectionPos::decode(input)?;
+        let count = read_length(input)?;
+        let mut changes = Vec::with_capacity(count);
+        for _ in 0..count {
+            changes.push(SectionBlockChange::unpack(VarLong::decode(input)?.0));
+        }
+        Ok(Self { section, changes })
+    }
+}
+
+/// Level event ids used by block interaction (`LevelEvent`).
+pub mod level_event {
+    /// Break particles and sound; data = global state id of the broken state.
+    pub const PARTICLES_AND_SOUND_DESTROY_BLOCK: i32 = 2001;
+    /// Dig particles; data = 3D data value of the face being dug.
+    pub const PARTICLES_DESTROY_PROGRESS: i32 = 2019;
+    /// Dig particles and sound; data = 3D data value of the face being dug.
+    pub const PARTICLES_AND_SOUND_DESTROY_PROGRESS: i32 = 2020;
+}
+
+/// `minecraft:level_event`: a client-side effect (particles, sounds) at a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::LEVEL_EVENT)]
+pub struct LevelEvent {
+    /// Event id (see [`level_event`]).
+    pub event: i32,
+    /// Where.
+    pub pos: BlockPos,
+    /// Event data.
+    pub data: i32,
+    /// Played at full volume everywhere (wither spawn, end portal, ...).
+    pub global: bool,
+}
+
+/// `minecraft:open_sign_editor`: opens the sign editor for one side (preceded by a
+/// `block_update` of the sign).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::OPEN_SIGN_EDITOR)]
+pub struct OpenSignEditor {
+    /// The sign.
+    pub pos: BlockPos,
+    /// The side to edit.
+    pub side: SignSide,
+}
+
+/// `SoundSource` ordinals.
+pub mod sound_source {
+    #![allow(missing_docs)] // named after the vanilla sources
+    pub const MASTER: i32 = 0;
+    pub const MUSIC: i32 = 1;
+    pub const RECORDS: i32 = 2;
+    pub const WEATHER: i32 = 3;
+    pub const BLOCKS: i32 = 4;
+    pub const HOSTILE: i32 = 5;
+    pub const NEUTRAL: i32 = 6;
+    pub const PLAYERS: i32 = 7;
+    pub const AMBIENT: i32 = 8;
+    pub const VOICE: i32 = 9;
+    pub const UI: i32 = 10;
+}
+
+/// A sound event holder (`SoundEvent.STREAM_CODEC`): a registry reference written as
+/// `VarInt id + 1`, or `VarInt 0` followed by an inline event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SoundEventRef {
+    /// `minecraft:sound_event` registry id.
+    Registry(i32),
+    /// An inline sound event.
+    Direct {
+        /// The sound's identifier.
+        location: Identifier,
+        /// A fixed audible range in blocks; without one the range grows with the volume.
+        fixed_range: Option<f32>,
+    },
+}
+
+impl Encode for SoundEventRef {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        match self {
+            Self::Registry(id) => {
+                let raw = id
+                    .checked_add(1)
+                    .filter(|&raw| raw > 0)
+                    .ok_or(EncodeError::InvalidValue("sound event id out of range"))?;
+                VarInt(raw).encode(out)
+            }
+            Self::Direct {
+                location,
+                fixed_range,
+            } => {
+                VarInt(0).encode(out)?;
+                location.encode(out)?;
+                fixed_range.encode(out)
+            }
+        }
+    }
+}
+
+impl Decode for SoundEventRef {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let raw = VarInt::decode(input)?.0;
+        if raw == 0 {
+            return Ok(Self::Direct {
+                location: Identifier::decode(input)?,
+                fixed_range: Option::decode(input)?,
+            });
+        }
+        if raw < 0 {
+            return Err(DecodeError::InvalidValue {
+                what: "sound event holder",
+                value: raw.into(),
+            });
+        }
+        Ok(Self::Registry(raw - 1))
+    }
+}
+
+/// Converts a coordinate to the fixed-point form of [`Sound`] (`(int)(coord * 8.0)`, saturating).
+#[allow(clippy::cast_possible_truncation)] // saturating like Java's `(int)` cast
+pub fn sound_coord(coord: f64) -> i32 {
+    (coord * 8.0) as i32
+}
+
+/// `minecraft:sound`: a sound at a position (`ClientboundSoundPacket`).
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::SOUND)]
+pub struct Sound {
+    /// The sound.
+    pub sound: SoundEventRef,
+    /// The source category (see [`sound_source`]; an ordinal out of range is an error for the
+    /// client).
+    pub source: VarInt,
+    /// X × 8 (see [`sound_coord`]).
+    pub x: i32,
+    /// Y × 8.
+    pub y: i32,
+    /// Z × 8.
+    pub z: i32,
+    /// Volume.
+    pub volume: f32,
+    /// Pitch.
+    pub pitch: f32,
+    /// Seed of the sound variant choice.
+    pub seed: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode_exact;
+    use crate::packets::play::Serverbound;
+    use crate::{Packet, encode_packet};
+    use proptest::prelude::*;
+    use std::fmt::Debug;
+
+    fn enc<T: Encode>(value: &T) -> Vec<u8> {
+        let mut out = Vec::new();
+        value.encode(&mut out).unwrap();
+        out
+    }
+
+    fn round_trip<T: Encode + Decode + PartialEq + Debug>(value: &T) -> Vec<u8> {
+        let bytes = enc(value);
+        assert_eq!(&decode_exact::<T>(&bytes).unwrap(), value);
+        bytes
+    }
+
+    fn serverbound<T: Encode + Packet>(packet: &T) -> Serverbound {
+        Serverbound::decode_packet(&encode_packet(packet).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn player_action_layout_and_ordinals() {
+        let packet = PlayerAction {
+            action: PlayerActionKind::StopDestroyBlock,
+            pos: BlockPos::new(0, 1, 0),
+            face: direction::UP,
+            sequence: VarInt(300),
+        };
+        assert_eq!(
+            round_trip(&packet),
+            [3, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0xAC, 0x02]
+        );
+        assert_eq!(serverbound(&packet), Serverbound::PlayerAction(packet));
+        assert_eq!(PlayerActionKind::Stab.ordinal(), 8);
+        assert!(PlayerActionKind::ChangeDestroyDirection.is_digging());
+        assert!(!PlayerActionKind::DropItem.is_digging());
+        // Ordinal 9 does not exist.
+        assert!(decode_exact::<PlayerAction>(&[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
+        // Faces wrap like `Direction.from3DDataValue`: 8 → 2 (north).
+        let decoded = decode_exact::<PlayerAction>(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0]).unwrap();
+        assert_eq!(decoded.face, direction::NORTH);
+        let bad = PlayerAction { face: 6, ..packet };
+        assert!(bad.encode(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn use_item_on_layout() {
+        let packet = UseItemOn {
+            hand: InteractionHand::OffHand,
+            hit: BlockHitResult {
+                pos: BlockPos::new(1, 2, 3),
+                face: direction::EAST,
+                cursor: [1.0, 0.5, 0.0],
+                inside: false,
+                world_border_hit: true,
+            },
+            sequence: VarInt(7),
+        };
+        let bytes = round_trip(&packet);
+        let mut expected = vec![1];
+        expected.extend_from_slice(&BlockPos::new(1, 2, 3).pack().to_be_bytes());
+        expected.push(5);
+        expected.extend_from_slice(&1.0f32.to_be_bytes());
+        expected.extend_from_slice(&0.5f32.to_be_bytes());
+        expected.extend_from_slice(&0.0f32.to_be_bytes());
+        expected.extend_from_slice(&[0, 1, 7]);
+        assert_eq!(bytes, expected);
+        assert_eq!(packet.hit.location().x, 2.0);
+        assert_eq!(serverbound(&packet), Serverbound::UseItemOn(packet));
+        // Unknown hands decode as the main hand.
+        let mut forged = bytes.clone();
+        forged[0] = 5;
+        assert_eq!(
+            decode_exact::<UseItemOn>(&forged).unwrap().hand,
+            InteractionHand::MainHand
+        );
+    }
+
+    #[test]
+    fn use_item_layout() {
+        let packet = UseItem {
+            hand: InteractionHand::MainHand,
+            sequence: VarInt(2),
+            yaw: 90.0,
+            pitch: -45.0,
+        };
+        let bytes = round_trip(&packet);
+        assert_eq!(&bytes[..2], [0, 2]);
+        assert_eq!(bytes.len(), 10);
+        assert_eq!(serverbound(&packet), Serverbound::UseItem(packet));
+    }
+
+    #[test]
+    fn sign_update_has_four_lines_and_the_side_last() {
+        let packet = SignUpdate {
+            pos: BlockPos::new(0, 0, 0),
+            lines: ["a".into(), String::new(), "§cred".into(), "d".into()],
+            side: SignSide::Front,
+        };
+        let bytes = round_trip(&packet);
+        assert_eq!(bytes[8..12], [1, b'a', 0, 6]);
+        assert_eq!(*bytes.last().unwrap(), 1);
+        assert_eq!(
+            serverbound(&packet),
+            Serverbound::SignUpdate(packet.clone())
+        );
+        // A line over 384 units is rejected both ways.
+        let long = SignUpdate {
+            lines: ["x".repeat(385), String::new(), String::new(), String::new()],
+            ..packet
+        };
+        assert!(long.encode(&mut Vec::new()).is_err());
+        let mut forged = vec![0; 8];
+        forged.extend_from_slice(&[0x81, 0x03]);
+        forged.extend(std::iter::repeat_n(b'x', 385));
+        forged.extend_from_slice(&[0, 0, 0, 0]);
+        assert!(decode_exact::<SignUpdate>(&forged).is_err());
+    }
+
+    #[test]
+    fn clientbound_block_packets_layout() {
+        let pos = BlockPos::new(-1, 64, 3);
+        let packed = pos.pack().to_be_bytes();
+
+        assert_eq!(
+            round_trip(&BlockChangedAck {
+                sequence: VarInt(5)
+            }),
+            [5]
+        );
+
+        let destruction = round_trip(&BlockDestruction {
+            entity_id: VarInt(9),
+            pos,
+            progress: 255,
+        });
+        assert_eq!(destruction[0], 9);
+        assert_eq!(destruction[1..9], packed);
+        assert_eq!(destruction[9], 255);
+
+        let update = round_trip(&BlockUpdate {
+            pos,
+            state: VarInt(1),
+        });
+        assert_eq!(update[8], 1);
+
+        let event = round_trip(&BlockEvent {
+            pos,
+            b0: 1,
+            b1: 2,
+            block: VarInt(200),
+        });
+        assert_eq!(event[8..], [1, 2, 0xC8, 0x01]);
+
+        let level_event = round_trip(&LevelEvent {
+            event: level_event::PARTICLES_AND_SOUND_DESTROY_BLOCK,
+            pos,
+            data: 1,
+            global: false,
+        });
+        assert_eq!(level_event[..4], 2001i32.to_be_bytes());
+        assert_eq!(level_event.len(), 4 + 8 + 4 + 1);
+
+        let editor = round_trip(&OpenSignEditor {
+            pos,
+            side: SignSide::Back,
+        });
+        assert_eq!(editor[8], 0);
+
+        let data = round_trip(&BlockEntityData {
+            pos,
+            kind: VarInt(7),
+            data: Nbt(Some(plank_nbt::Tag::Compound(plank_nbt::Compound::new()))),
+        });
+        assert_eq!(data[8..], [7, 10, 0]);
+    }
+
+    #[test]
+    fn section_blocks_update_packing() {
+        let change = SectionBlockChange {
+            x: 1,
+            y: 2,
+            z: 3,
+            state: 1,
+        };
+        assert_eq!(change.pack(), 1 << 12 | 1 << 8 | 3 << 4 | 2);
+        assert_eq!(SectionBlockChange::unpack(change.pack()), change);
+        let packet = SectionBlocksUpdate {
+            section: SectionPos::new(-1, -4, 2),
+            changes: vec![
+                change,
+                SectionBlockChange {
+                    state: 30_000,
+                    ..change
+                },
+            ],
+        };
+        let bytes = round_trip(&packet);
+        assert_eq!(
+            bytes[..8],
+            crate::types::pack_section_pos(SectionPos::new(-1, -4, 2)).to_be_bytes()
+        );
+        assert_eq!(bytes[8], 2);
+    }
+
+    #[test]
+    fn sound_layout() {
+        let packet = Sound {
+            sound: SoundEventRef::Registry(0),
+            source: VarInt(sound_source::BLOCKS),
+            x: sound_coord(0.5),
+            y: sound_coord(64.5),
+            z: sound_coord(-0.5),
+            volume: 1.0,
+            pitch: 0.8,
+            seed: -1,
+        };
+        let bytes = round_trip(&packet);
+        assert_eq!(bytes[..2], [1, 4]);
+        assert_eq!(bytes[2..6], 4i32.to_be_bytes());
+        assert_eq!(bytes[10..14], (-4i32).to_be_bytes());
+        let direct = Sound {
+            sound: SoundEventRef::Direct {
+                location: Identifier::minecraft("block.stone.break").unwrap(),
+                fixed_range: Some(16.0),
+            },
+            ..packet
+        };
+        let bytes = round_trip(&direct);
+        assert_eq!(bytes[0], 0);
+        assert!(decode_exact::<SoundEventRef>(&[0x7F]).is_ok());
+        assert!(decode_exact::<SoundEventRef>(&[0xFF, 0xFF, 0xFF, 0xFF, 0x0F]).is_err());
+        assert!(SoundEventRef::Registry(-1).encode(&mut Vec::new()).is_err());
+    }
+
+    proptest! {
+        #[test]
+        fn section_change_round_trip(
+            x in 0u8..16, y in 0u8..16, z in 0u8..16, state in 0..i32::MAX,
+        ) {
+            let change = SectionBlockChange { x, y, z, state };
+            prop_assert_eq!(SectionBlockChange::unpack(change.pack()), change);
+        }
+
+        #[test]
+        fn section_pos_round_trip(
+            x in -(1i32 << 21)..(1i32 << 21),
+            y in -(1i32 << 19)..(1i32 << 19),
+            z in -(1i32 << 21)..(1i32 << 21),
+        ) {
+            let pos = SectionPos::new(x, y, z);
+            prop_assert_eq!(decode_exact::<SectionPos>(&enc(&pos)).unwrap(), pos);
+        }
+
+        #[test]
+        fn block_interaction_round_trip(
+            action in 0..9i32,
+            face in 0u8..6,
+            sequence in any::<i32>(),
+            cursor in (0.0f32..1.0, 0.0f32..1.0, 0.0f32..1.0),
+            flags in any::<(bool, bool, bool)>(),
+            pos in (-30_000_000i32..30_000_000, -2048i32..2048, -30_000_000i32..30_000_000),
+        ) {
+            let pos = BlockPos::new(pos.0, pos.1, pos.2);
+            let action = PlayerAction {
+                action: PlayerActionKind::ALL[usize::try_from(action).unwrap()],
+                pos,
+                face,
+                sequence: VarInt(sequence),
+            };
+            prop_assert_eq!(decode_exact::<PlayerAction>(&enc(&action)).unwrap(), action);
+            let use_on = UseItemOn {
+                hand: if flags.0 { InteractionHand::OffHand } else { InteractionHand::MainHand },
+                hit: BlockHitResult {
+                    pos,
+                    face,
+                    cursor: [cursor.0, cursor.1, cursor.2],
+                    inside: flags.1,
+                    world_border_hit: flags.2,
+                },
+                sequence: VarInt(sequence),
+            };
+            prop_assert_eq!(decode_exact::<UseItemOn>(&enc(&use_on)).unwrap(), use_on);
+        }
+    }
+}

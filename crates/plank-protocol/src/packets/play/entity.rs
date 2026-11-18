@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::GlobalPos;
 use crate::codec::read_length;
 use crate::ids::play::clientbound as cb;
-use crate::types::{LpVec3, VarInt, VarLong};
+use crate::types::{EncodedStack, LpVec3, VarInt, VarLong};
 use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 /// Packs an angle in degrees into a byte, `Mth.packDegrees`: `floor(degrees * 256 / 360)`
@@ -463,11 +463,17 @@ pub mod player_data {
     pub const SCORE: u8 = 18;
 }
 
+/// Synched data indices of an item entity (`ItemEntity`).
+pub mod item_entity_data {
+    /// The stack (`ITEM_STACK`).
+    pub const ITEM: u8 = 8;
+}
+
 /// A synched entity data value with its serializer.
 ///
-/// Serializers whose values carry item stacks, particles, profiles or inline registry entries
-/// (`ITEM_STACK`, `PARTICLE`, `PARTICLES`, `PAINTING_VARIANT`, `RESOLVABLE_PROFILE`) are not
-/// modelled; decoding them fails.
+/// Item stacks (`ITEM_STACK`) are carried pre-encoded (see [`EncodedStack`]). Serializers whose
+/// values carry particles, profiles or inline registry entries (`PARTICLE`, `PARTICLES`,
+/// `PAINTING_VARIANT`, `RESOLVABLE_PROFILE`) are not modelled; decoding them fails.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityDataValue {
     /// `BYTE`.
@@ -484,6 +490,8 @@ pub enum EntityDataValue {
     Component(TextComponent),
     /// `OPTIONAL_COMPONENT`.
     OptionalComponent(Option<TextComponent>),
+    /// `ITEM_STACK`: an optional stack, pre-encoded.
+    ItemStack(EncodedStack),
     /// `BOOLEAN`.
     Boolean(bool),
     /// `ROTATIONS`: three `f32` angles.
@@ -557,6 +565,7 @@ impl EntityDataValue {
             Self::String(_) => s::STRING,
             Self::Component(_) => s::COMPONENT,
             Self::OptionalComponent(_) => s::OPTIONAL_COMPONENT,
+            Self::ItemStack(_) => s::ITEM_STACK,
             Self::Boolean(_) => s::BOOLEAN,
             Self::Rotations(_) => s::ROTATIONS,
             Self::BlockPos(_) => s::BLOCK_POS,
@@ -619,6 +628,7 @@ impl Encode for EntityDataValue {
             Self::String(v) => v.encode(out),
             Self::Component(v) => v.encode(out),
             Self::OptionalComponent(v) => v.encode(out),
+            Self::ItemStack(v) => v.encode(out),
             Self::Boolean(v) => v.encode(out),
             Self::Rotations(v) | Self::Vector3(v) => v.iter().try_for_each(|f| f.encode(out)),
             Self::Quaternion(v) => v.iter().try_for_each(|f| f.encode(out)),
@@ -665,6 +675,7 @@ impl Decode for EntityDataValue {
             s::STRING => Self::String(String::decode(input)?),
             s::COMPONENT => Self::Component(TextComponent::decode(input)?),
             s::OPTIONAL_COMPONENT => Self::OptionalComponent(Option::decode(input)?),
+            s::ITEM_STACK => Self::ItemStack(EncodedStack::decode(input)?),
             s::BOOLEAN => Self::Boolean(bool::decode(input)?),
             s::ROTATIONS => Self::Rotations(floats(input)?),
             s::BLOCK_POS => Self::BlockPos(BlockPos::decode(input)?),
@@ -902,6 +913,110 @@ pub struct SwingAnimation {
     pub duration: VarInt,
 }
 
+// =============================================================================================
+// Item entities and equipment
+// =============================================================================================
+
+/// `minecraft:set_entity_motion`: an entity's velocity.
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_ENTITY_MOTION)]
+pub struct SetEntityMotion {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Velocity in blocks per tick.
+    pub velocity: LpVec3,
+}
+
+/// `minecraft:take_item_entity`: an entity picked up an item entity (the client plays the
+/// pickup animation; removal is a separate `remove_entities`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::TAKE_ITEM_ENTITY)]
+pub struct TakeItemEntity {
+    /// The item entity.
+    pub item_id: VarInt,
+    /// The collector.
+    pub player_id: VarInt,
+    /// How many items were taken.
+    pub amount: VarInt,
+}
+
+/// `EquipmentSlot` ordinals, the slot ids of [`SetEquipment`].
+pub mod equipment_slot {
+    #![allow(missing_docs)] // named after the vanilla slots
+    pub const MAINHAND: u8 = 0;
+    pub const OFFHAND: u8 = 1;
+    pub const FEET: u8 = 2;
+    pub const LEGS: u8 = 3;
+    pub const CHEST: u8 = 4;
+    pub const HEAD: u8 = 5;
+    pub const BODY: u8 = 6;
+    pub const SADDLE: u8 = 7;
+}
+
+/// One slot of [`SetEquipment`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EquipmentEntry {
+    /// Slot ordinal (see [`equipment_slot`]).
+    pub slot: u8,
+    /// The stack.
+    pub stack: EncodedStack,
+}
+
+/// `minecraft:set_equipment`: an entity's visible equipment. Each entry is a slot byte (bit 7
+/// set on every entry but the last) and an optional stack; the list is never empty.
+#[derive(Debug, Clone, PartialEq, Eq, Packet)]
+#[packet(id = cb::SET_EQUIPMENT)]
+pub struct SetEquipment {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// The changed slots, in order.
+    pub entries: Vec<EquipmentEntry>,
+}
+
+impl Encode for SetEquipment {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.entries.is_empty() {
+            return Err(EncodeError::InvalidValue("set_equipment without entries"));
+        }
+        self.entity_id.encode(out)?;
+        let last = self.entries.len() - 1;
+        for (i, entry) in self.entries.iter().enumerate() {
+            if entry.slot > equipment_slot::SADDLE {
+                return Err(EncodeError::InvalidValue("equipment slot above 7"));
+            }
+            let continues = if i == last { 0 } else { 0x80 };
+            (entry.slot | continues).encode(out)?;
+            entry.stack.encode(out)?;
+        }
+        Ok(())
+    }
+}
+
+impl Decode for SetEquipment {
+    fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
+        let entity_id = VarInt::decode(input)?;
+        let mut entries = Vec::new();
+        loop {
+            let raw = u8::decode(input)?;
+            let slot = raw & 0x7F;
+            if slot > equipment_slot::SADDLE {
+                return Err(DecodeError::InvalidValue {
+                    what: "equipment slot",
+                    value: slot.into(),
+                });
+            }
+            entries.push(EquipmentEntry {
+                slot,
+                stack: EncodedStack::decode(input)?,
+            });
+            if raw & 0x80 == 0 {
+                break;
+            }
+        }
+        Ok(Self { entity_id, entries })
+    }
+}
+
 impl RemoveEntities {
     /// Removes one entity.
     pub fn single(entity_id: i32) -> Self {
@@ -1017,8 +1132,8 @@ mod tests {
 
     #[test]
     fn entity_data_rejects_unmodelled_serializers() {
-        // Index 8, ITEM_STACK.
-        assert!(decode_exact::<SetEntityData>(&[1, 8, 7, 0, 0xff]).is_err());
+        // Index 8, PARTICLE.
+        assert!(decode_exact::<SetEntityData>(&[1, 8, 16, 0, 0xff]).is_err());
         let bad = SetEntityData {
             entity_id: VarInt(1),
             items: vec![EntityDataItem {
@@ -1055,6 +1170,78 @@ mod tests {
         assert!(too_many.encode(&mut Vec::new()).is_err());
     }
 
+    #[test]
+    fn item_entity_data_carries_an_encoded_stack() {
+        let packet = SetEntityData {
+            entity_id: VarInt(12),
+            items: vec![EntityDataItem {
+                index: item_entity_data::ITEM,
+                value: EntityDataValue::ItemStack(EncodedStack::bare(1, 64)),
+            }],
+        };
+        let bytes = enc(&packet);
+        assert_eq!(bytes, [12, 8, 7, 64, 1, 0, 0, 0xff]);
+        assert_eq!(decode_exact::<SetEntityData>(&bytes).unwrap(), packet);
+        // The empty stack is one zero byte.
+        let empty = decode_exact::<SetEntityData>(&[12, 8, 7, 0, 0xff]).unwrap();
+        assert_eq!(
+            empty.items[0].value,
+            EntityDataValue::ItemStack(EncodedStack::EMPTY)
+        );
+    }
+
+    #[test]
+    fn set_equipment_layout() {
+        let packet = SetEquipment {
+            entity_id: VarInt(3),
+            entries: vec![
+                EquipmentEntry {
+                    slot: equipment_slot::MAINHAND,
+                    stack: EncodedStack::bare(5, 1),
+                },
+                EquipmentEntry {
+                    slot: equipment_slot::HEAD,
+                    stack: EncodedStack::EMPTY,
+                },
+            ],
+        };
+        let bytes = enc(&packet);
+        assert_eq!(bytes, [3, 0x80, 1, 5, 0, 0, 5, 0]);
+        assert_eq!(decode_exact::<SetEquipment>(&bytes).unwrap(), packet);
+        let empty = SetEquipment {
+            entity_id: VarInt(3),
+            entries: Vec::new(),
+        };
+        assert!(empty.encode(&mut Vec::new()).is_err());
+        // Slot 8 does not exist.
+        assert!(decode_exact::<SetEquipment>(&[3, 8, 0]).is_err());
+    }
+
+    #[test]
+    fn item_entity_packets_layout() {
+        let take = TakeItemEntity {
+            item_id: VarInt(10),
+            player_id: VarInt(1),
+            amount: VarInt(64),
+        };
+        assert_eq!(enc(&take), [10, 1, 64]);
+        assert_eq!(decode_exact::<TakeItemEntity>(&enc(&take)).unwrap(), take);
+        let motion = SetEntityMotion {
+            entity_id: VarInt(10),
+            velocity: LpVec3::ZERO,
+        };
+        assert_eq!(enc(&motion), [10, 0]);
+        assert_eq!(
+            decode_exact::<SetEntityMotion>(&enc(&motion)).unwrap(),
+            motion
+        );
+        let moving = SetEntityMotion {
+            entity_id: VarInt(10),
+            velocity: LpVec3(Vec3::new(0.1, 0.2, -0.1)),
+        };
+        assert_eq!(enc(&moving).len(), 7);
+    }
+
     fn arb_delta() -> impl Strategy<Value = VecDelta> {
         prop_oneof![
             (any::<i16>(), any::<i16>(), any::<i16>()).prop_map(|(xa, ya, za)| VecDelta::Linear {
@@ -1084,6 +1271,8 @@ mod tests {
             "[a-z]{0,8}".prop_map(|s| V::Component(TextComponent::text(s))),
             proptest::option::of("[a-z]{0,8}")
                 .prop_map(|s| V::OptionalComponent(s.map(TextComponent::text))),
+            (0..1700i32, -1..100i32)
+                .prop_map(|(item, count)| V::ItemStack(EncodedStack::bare(item, count))),
             any::<bool>().prop_map(V::Boolean),
             (-1000.0f32..1000.0, -1000.0f32..1000.0, -1000.0f32..1000.0)
                 .prop_map(|(a, b, c)| V::Rotations([a, b, c])),

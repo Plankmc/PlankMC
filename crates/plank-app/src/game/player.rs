@@ -660,6 +660,29 @@ impl Player {
             ignored @ (S::PlayerCommand(_) | S::PlayerInput(_) | S::Punch(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
+            // M7 packets: decoded since M7 W1 (protocol), handled by later waves; until then
+            // they are ignored like unknown packets.
+            S::BundleItemSelected(_)
+            | S::ContainerButtonClick(_)
+            | S::ContainerClick(_)
+            | S::ContainerClose(_)
+            | S::ContainerSlotStateChanged(_)
+            | S::PickItemFromBlock(_)
+            | S::PickItemFromEntity(_)
+            | S::PlaceRecipe(_)
+            | S::PlayerAction(_)
+            | S::RecipeBookChangeSettings(_)
+            | S::RecipeBookSeenRecipe(_)
+            | S::SetCarriedItem(_)
+            | S::SetCreativeModeSlot(_)
+            | S::SignUpdate(_)
+            | S::UseItem(_)
+            | S::UseItemOn(_) => {
+                trace!(
+                    "{}: ignoring an M7 packet not handled yet",
+                    self.profile.name
+                );
+            }
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
         }
     }
