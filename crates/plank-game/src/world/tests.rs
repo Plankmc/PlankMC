@@ -189,6 +189,8 @@ fn block_entities_are_created_kept_and_removed() {
     let entity = world.block_entity(P).unwrap();
     assert_eq!(entity.kind, kind("minecraft:chest"));
     assert_eq!(entity.nbt.int("y"), Some(70));
+    // Created with the fields a fresh vanilla chest saves.
+    assert_eq!(entity.nbt.list("Items"), Some(&[][..]));
     // A state change of the same block keeps the block entity (and its data).
     world
         .block_entity_mut(P)

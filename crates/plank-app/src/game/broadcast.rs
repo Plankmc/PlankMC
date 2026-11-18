@@ -6,8 +6,8 @@
 //!   first, one `block_update` when exactly one block changed, else a
 //!   `section_blocks_update` with the positions in Paper's set order; each followed by the
 //!   `block_entity_data` of the changed blocks whose block entity has an update packet. The
-//!   packets go to every player the chunk was sent to. (The holder's `light_update`, sent
-//!   before the block updates, is W4-H's.)
+//!   packets go to every player the chunk was sent to. The holder's `light_update` goes out
+//!   just before, from the light module (`game::light::broadcast`, M8 D35).
 //! * [`send_acks`] sends each player's `block_changed_ack` with the highest sequence seen
 //!   since the last one (vanilla's connection tick).
 //! * [`dispatch_events`] turns the outbox's level events, sounds, block events and crack

@@ -10,15 +10,28 @@
 //!
 //! What the player sees, in order: the sign editor (`block_update` of the sign and
 //! `open_sign_editor`) when a sign was placed or clicked; the world events of the use right
-//! away (the place sound for the others, ...); then, twice (vanilla's handler repeats the
-//! block), either the `build.tooHigh` overlay — a top-face click at the build limit with a
-//! block item that did nothing — or the arm swing of a successful use; finally the two resync
-//! `block_update`s of the clicked block and the block next to the clicked face. The placed
-//! block reaches everybody with the next chunk broadcast, then the acknowledgement.
+//! away (the place sound for the others, ...); the menu the block opened (its open sound,
+//! `open_screen`, the full content and Paper's off-hand slot, spike S4); then, twice
+//! (vanilla's handler repeats the block), either the `build.tooHigh` overlay — a top-face
+//! click at the build limit with a block item that did nothing — or the arm swing of a
+//! successful use; finally the two resync `block_update`s of the clicked block and the block
+//! next to the clicked face. The placed block reaches everybody with the next chunk
+//! broadcast, then the acknowledgement.
 //!
-//! Containers (package M) plug in at [`container_use`].
+//! # Menus
+//!
+//! A block's `useWithoutItem` (and a spectator's `getMenuProvider`) reaches the rules'
+//! container hook when no block family consumed the click ([`block_menu`]): crafting tables
+//! and the M7 containers (`game::containers`, decided by `plank_game::container::use_block`)
+//! consume it with `SUCCESS`. The rules hold the world while they run, so the hook only
+//! records what to open ([`BlockMenu`]); the handler opens it once the rules returned and the
+//! use's world events went out, before the arm swings and the resyncs, which is where
+//! vanilla's `openMenu` inside the block's use puts its packets. Opening the menu leaves the
+//! world events of the opening (the lid's block event, the barrel's state) to the next
+//! broadcast, like vanilla's block events.
 
 use plank_data::shapes::{Aabb, Face};
+use plank_game::container::UseBlock;
 use plank_game::interaction::place::block_of_item;
 use plank_game::interaction::place_context::{Hand, Hit, Placer};
 use plank_game::interaction::rules::{
@@ -38,10 +51,12 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::types::VarInt;
 use plank_types::text::{NamedColor, TextColor, TranslationArg};
-use plank_types::{BlockPos, TextComponent, Vec3};
+use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 
 use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
+use super::super::containers::{self, Containers};
+use super::super::recipes::{self, is_crafting_table};
 use super::dig::spawn_protection_message;
 use super::limits::{INCOMING_PACKET_THRESHOLD_MS, check_sequence};
 
@@ -57,6 +72,15 @@ const CROUCHING_HEIGHT: f64 = 1.5;
 const MAX_HIT_DISTANCE_FROM_CENTER: f64 = 1.000_000_1;
 /// Duration of the default arm swing.
 const SWING_DURATION: i32 = 6;
+
+/// A menu a block use opens once the rules have returned (see the module documentation).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum BlockMenu {
+    /// A container's answer: open, locked, blocked, ... (never `UseBlock::Pass`).
+    Container(Box<UseBlock>),
+    /// The crafting table at this position.
+    CraftingTable(BlockPos),
+}
 
 /// What the handler sends after the use, once per repeated block of vanilla's handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,34 +246,61 @@ impl ServerState {
         self.spawn_from_events(items);
     }
 
-    /// Runs a use with the rules' context: the level (players block building), the sign
-    /// editors, the level random and the container hook.
+    /// Runs a use of `connection`'s player with the rules' context: the level (players block
+    /// building), the sign editors, the level random and the container hook. Returns the
+    /// rules' answer and the menu the hook recorded, which the caller opens
+    /// ([`ServerState::open_block_menu`]).
     pub(super) fn run_use<T>(
         &mut self,
+        connection: ConnectionId,
         placer: &Placer,
         f: impl FnOnce(&mut LevelBlocks<'_>, &mut UseContext<'_, '_>) -> T,
-    ) -> T {
+    ) -> (T, Option<BlockMenu>) {
         let obstacles = self.building_obstacles();
         let game_time = self.game_time();
         let online: Vec<u128> = self.players.values().map(|p| p.uuid().as_u128()).collect();
-        let mut world = LevelBlocks::new(
-            &mut self.world.chunks,
-            &mut self.block_changes,
-            game_time,
-            obstacles,
-        );
-        let interaction = &mut self.interaction;
-        interaction
-            .signs
-            .retain_existing(&world, &|uuid| online.contains(&uuid));
-        let mut containers = container_use;
-        let mut context = UseContext {
-            placer,
-            signs: &mut interaction.signs,
-            random: &mut interaction.random.level,
-            containers: &mut containers,
+        // Container locks test the main hand (`getMainHandItem`), whichever hand is used.
+        let main_hand = self.hand_stack(connection, Hand::Main);
+        let mut menu = None;
+        let result = {
+            let mut world = LevelBlocks::new(
+                &mut self.world.chunks,
+                &mut self.block_changes,
+                game_time,
+                obstacles,
+            );
+            let interaction = &mut self.interaction;
+            interaction
+                .signs
+                .retain_existing(&world, &|uuid| online.contains(&uuid));
+            let containers = &self.containers;
+            let mut hook =
+                |world: &mut dyn BlockWorld, placer: &Placer, pos: BlockPos, state: u16| {
+                    let found = block_menu(
+                        containers, &*world, placer, &main_hand, game_time, pos, state,
+                    )?;
+                    menu = Some(found);
+                    Some(InteractionResult::Success(SwingSource::Client))
+                };
+            let mut context = UseContext {
+                placer,
+                signs: &mut interaction.signs,
+                random: &mut interaction.random.level,
+                containers: &mut hook,
+            };
+            f(&mut world, &mut context)
         };
-        f(&mut world, &mut context)
+        (result, menu)
+    }
+
+    /// Opens what a block use recorded (see the module documentation).
+    pub(super) fn open_block_menu(&mut self, connection: ConnectionId, menu: BlockMenu) {
+        match menu {
+            BlockMenu::Container(decision) => {
+                containers::apply_use(self, connection, *decision);
+            }
+            BlockMenu::CraftingTable(pos) => recipes::open_crafting_table(self, connection, pos),
+        }
     }
 
     /// Sends the direct replies of a use (the sign editor).
@@ -277,24 +328,24 @@ impl ServerState {
         }
     }
 
-    /// `swing(hand, sendToSelf)`: viewers get the swing when one may start; a server-side
-    /// swing also goes to the player.
+    /// `swing(hand, sendToSelf)`: viewers get the swing of that hand when one may start; a
+    /// server-side swing also goes to the player.
     pub(super) fn swing(&mut self, connection: ConnectionId, hand: Hand, source: SwingSource) {
         if source == SwingSource::None {
             return;
         }
-        // The tracker swings the main-hand arm for the viewers (an off-hand swing shows as a
-        // main-hand one to them).
-        self.tracking.swing_main_hand(connection, &mut self.players);
+        let hand_id = match hand {
+            Hand::Main => hand::MAIN_HAND,
+            Hand::Off => hand::OFF_HAND,
+        };
+        self.tracking
+            .swing_hand(connection, hand_id, &mut self.players);
         if source == SwingSource::Server
             && let Some(player) = self.players.get_mut(&connection)
         {
             let packet = SwingAnimation {
                 entity_id: VarInt(player.entity_id()),
-                hand: VarInt(match hand {
-                    Hand::Main => hand::MAIN_HAND,
-                    Hand::Off => hand::OFF_HAND,
-                }),
+                hand: VarInt(hand_id),
                 kind: VarInt(swing_type::WHACK),
                 duration: VarInt(SWING_DURATION),
             };
@@ -424,7 +475,7 @@ impl ServerState {
             inside: packet.hit.inside,
         };
         let mut stack = before.clone();
-        let outcome = self.run_use(placer, |world, context| {
+        let (outcome, menu) = self.run_use(connection, placer, |world, context| {
             use_on::use_item_on(world, context, hand, &mut stack, other_hand_empty, hit)
         });
         if stack != before {
@@ -432,6 +483,9 @@ impl ServerState {
         }
         self.send_use_replies(connection, &outcome);
         self.flush_world_events();
+        if let Some(menu) = menu {
+            self.open_block_menu(connection, menu);
+        }
         let placement_attempt = was_block_placement_attempt(&before);
         for _ in 0..2 {
             match after_use(face, outcome.result, hit.pos.y, max_y, placement_attempt) {
@@ -453,17 +507,28 @@ impl ServerState {
 /// The inventory index of the off-hand slot.
 const OFF_HAND_INDEX: usize = 40;
 
-/// The container hook of block use (`useWithoutItem` of blocks with a menu): package M's
-/// `plank_game::container::use_block` is connected here by the lead. Until then no block
-/// opens a menu.
-fn container_use(
-    world: &mut dyn BlockWorld,
+/// The container hook of block use (`useWithoutItem` of a block with a menu, or a
+/// spectator's `getMenuProvider`): the menu a click on `pos` (`state`) opens, `None` when the
+/// block has no M7 menu (D22) and the dispatch goes on. A crafting table opens for everyone,
+/// spectators included (its menu provider); the containers decide with
+/// `plank_game::container::use_block`.
+fn block_menu(
+    containers: &Containers,
+    world: &dyn BlockWorld,
     placer: &Placer,
+    main_hand: &ItemStack,
+    game_time: i64,
     pos: BlockPos,
     state: u16,
-) -> Option<InteractionResult> {
-    let _ = (world, placer, pos, state);
-    None
+) -> Option<BlockMenu> {
+    if is_crafting_table(state) {
+        return Some(BlockMenu::CraftingTable(pos));
+    }
+    let spectator = placer.mode == GameMode::Spectator;
+    match containers.decide(world, pos, spectator, main_hand, game_time) {
+        UseBlock::Pass => None,
+        decision => Some(BlockMenu::Container(Box::new(decision))),
+    }
 }
 
 #[cfg(test)]

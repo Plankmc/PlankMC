@@ -431,6 +431,40 @@ mod tests {
     }
 
     #[test]
+    fn new_block_entities_get_vanilla_default_keys() {
+        let mut server = server();
+        let chest = BlockPos::new(0, -60, 4);
+        server.run("setblock 0 -60 4 chest");
+        assert_eq!(server.only_key(), "commands.setblock.success");
+        let nbt = {
+            let world = server.state.level_blocks();
+            world.block_entity(chest).unwrap().nbt.clone()
+        };
+        let mut keys: Vec<&str> = nbt.iter().map(|(key, _)| key).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["Items", "id", "x", "y", "z"]);
+        assert_eq!(nbt.list("Items"), Some(&[][..]));
+        // A fresh chest already saves `Items: []`: loading the same data changes nothing.
+        server.run("setblock 0 -60 4 chest{Items:[]}");
+        assert_eq!(server.only_key(), "commands.setblock.failed");
+        // A sign gets its two empty sides, a hopper its cooldown, through /fill too.
+        server.run("setblock 1 -60 4 oak_sign");
+        server.chats();
+        {
+            let world = server.state.level_blocks();
+            let sign = &world.block_entity(BlockPos::new(1, -60, 4)).unwrap().nbt;
+            assert!(sign.get("front_text").is_some() && sign.get("back_text").is_some());
+            assert!(sign.get("is_waxed").is_some());
+        }
+        server.run("fill 2 -60 4 3 -60 4 hopper");
+        server.chats();
+        let world = server.state.level_blocks();
+        let hopper = &world.block_entity(BlockPos::new(3, -60, 4)).unwrap().nbt;
+        assert_eq!(hopper.int("TransferCooldown"), Some(-1));
+        assert_eq!(hopper.list("Items"), Some(&[][..]));
+    }
+
+    #[test]
     fn unloaded_and_out_of_world_positions() {
         let mut server = server();
         server.run("setblock 10000 -60 0 stone");

@@ -20,8 +20,9 @@
 //!
 //! [`UseBlock::Pass`] means the block is not an M7 container (the dispatch goes on, D22);
 //! every other answer is `InteractionResult.SUCCESS` (`CONSUME` for spectators). In the
-//! application, `game::containers::use_block(state, connection, pos) -> Option<bool>` wraps it
-//! and performs the opening; the dispatch only needs that call.
+//! application, the use dispatch's container hook asks it (through `game::containers`, which
+//! knows the shulker lids) while the block rules run, and performs the answer (the opening,
+//! or the locked or spectator message) once they have returned.
 //!
 //! # Rules
 //!

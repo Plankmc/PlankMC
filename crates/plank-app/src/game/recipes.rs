@@ -15,7 +15,10 @@
 //!   unlocks in the same tick there; here it is the end of the tick (same packets, later).
 //! * **Crafting tables**: [`open_crafting_table`] opens one (the use dispatch calls it); the
 //!   tick closes it when the block is gone or out of reach (`stillValid`), and
-//!   [`crafting_table_still_valid`] answers the click handler's validity question.
+//!   [`crafting_table_still_valid`] is part of the validity every menu operation gets
+//!   (`containers::with_menus`), so a click in a table that is gone is refused. Crafting
+//!   awards are sent right after the click that crafted ([`flush_crafted`]), like vanilla's
+//!   `ResultSlot.onTake`, before the click's slot updates.
 //! * **`place_recipe`**: Paper's packet limiter drops the 20th and later packets within 4 s;
 //!   the recipe-spam throttler (+1 per packet, −1 per tick) kicks with `disconnect.spam` at
 //!   20; then vanilla's checks and the placement ([`plank_game::recipe::place`]).
@@ -504,12 +507,14 @@ fn open_table(player: &Player) -> Option<BlockPos> {
     (menu.container_id() == id && menu.logic.menu_type() == crafting_menu_type()).then_some(pos)
 }
 
-/// `CraftingMenu.stillValid` for the player's open crafting table: the block is still a
-/// crafting table and within reach. `true` when no crafting table is open.
-pub(crate) fn crafting_table_still_valid(
-    state: &mut ServerState,
-    connection: ConnectionId,
-) -> bool {
+/// Whether `state` is a crafting table.
+pub(crate) fn is_crafting_table(state: u16) -> bool {
+    plank_data::blocks::block_of_state(state).is_some_and(|b| b.name == "minecraft:crafting_table")
+}
+
+/// `CraftingMenu.stillValid` for the player's open crafting table: the block is loaded, still
+/// a crafting table and within reach. `true` when no crafting table is open.
+pub(crate) fn crafting_table_still_valid(state: &ServerState, connection: ConnectionId) -> bool {
     let Some((pos, valid_reach)) = state
         .players
         .get(&connection)
@@ -517,11 +522,15 @@ pub(crate) fn crafting_table_still_valid(
     else {
         return true;
     };
-    let blocks = state.level_blocks();
+    // `& 15` keeps 0..=15.
+    #[allow(clippy::cast_sign_loss)]
+    let (x, z) = ((pos.x & 15) as usize, (pos.z & 15) as usize);
     valid_reach
-        && blocks.is_loaded(pos)
-        && plank_data::blocks::block_of_state(blocks.state(pos))
-            .is_some_and(|b| b.name == "minecraft:crafting_table")
+        && state
+            .world
+            .chunks
+            .get(pos.chunk())
+            .is_some_and(|chunk| is_crafting_table(chunk.block(x, pos.y, z)))
 }
 
 /// D7 step 6b, after the menus' broadcast: per player, the `limited_crafting` rule, Paper's
@@ -602,13 +611,11 @@ fn inventory_changed(player: &mut Player) {
 // =============================================================================================
 
 /// Opens a crafting table at `pos` for the player (`CraftingTableBlock.useWithoutItem` →
-/// `openMenu`): the previous container menu closes without `container_close` (Paper, S4),
-/// then `open_screen` (`container.crafting`) and the menu's full content. The use dispatch
-/// (W4-L) calls this for a crafting table block; the caller has already checked the block.
-#[allow(
-    dead_code,
-    reason = "called by the use dispatch (W4-L) once the lead connects it"
-)]
+/// `openMenu`): the previous menu closes without `container_close` (Paper, S4) with its
+/// container's storage lent ([`super::containers::close_previous_menu`]), then `open_screen`
+/// (`container.crafting`) and the menu's full content. The use dispatch calls this for a
+/// crafting table block (spectators too: the table is a menu provider); the caller has
+/// already checked the block.
 pub(crate) fn open_crafting_table(
     state: &mut ServerState,
     connection: ConnectionId,
@@ -617,13 +624,16 @@ pub(crate) fn open_crafting_table(
     let Some(player) = state.players.get_mut(&connection) else {
         return;
     };
-    let ps = player_state(player);
     let ctx = player.recipes().ctx.clone();
+    let id = player.inventory_mut().menus.next_container_id();
     let mut out = MenuOutput::default();
-    let id = {
+    super::containers::close_previous_menu(state, connection, &mut out);
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let ps = player_state(player);
+    {
         let inv = player.inventory_mut();
-        let id = inv.menus.next_container_id();
-        // The previous menu's external storage is lent by its owner (W4-M) when it has one.
         inv.menus.set_open(
             crafting_table_menu(id, ctx),
             &mut inv.items,
@@ -631,8 +641,7 @@ pub(crate) fn open_crafting_table(
             &ps,
             &mut out,
         );
-        id
-    };
+    }
     super::inventory::send_packets(player, std::mem::take(&mut out.packets));
     player.send(&OpenScreen {
         container_id: VarInt(id),

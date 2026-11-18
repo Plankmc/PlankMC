@@ -154,12 +154,14 @@ impl ChunkManager {
     }
 
     /// Applies the `[light]` settings of `plank.toml`.
-    #[allow(
-        dead_code,
-        reason = "the composition root passes plank.toml's [light] table (lead wiring)"
-    )]
     pub fn set_light_settings(&mut self, settings: LightSettings) {
         self.lighting.settings = settings;
+    }
+
+    /// The `[light]` settings in use.
+    #[cfg(test)]
+    pub fn light_settings(&self) -> LightSettings {
+        self.lighting.settings
     }
 
     /// A fresh epoch value.
@@ -490,10 +492,6 @@ impl ChunkManager {
     }
 
     /// The chunk at `pos`, mutable, when it is `Ready` (block edits through `BlockWorld`).
-    #[allow(
-        dead_code,
-        reason = "used by the block-editing handlers of M7 W3 and W4"
-    )]
     pub fn get_mut(&mut self, pos: ChunkPos) -> Option<&mut Chunk> {
         match &mut self.holders.get_mut(&pos)?.state {
             HolderState::Ready { chunk, .. } => Some(chunk),

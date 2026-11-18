@@ -268,7 +268,10 @@ fn place_in_chunk(
 }
 
 /// The block entity part of `LevelChunk.setBlockState`: a block entity of another type is
-/// dropped with a warning event, and a missing one is created.
+/// dropped with a warning event, and a missing one is created fresh, with the fields a fresh
+/// vanilla block entity saves (`Items: []` for a chest, the empty texts of a sign, ...; see
+/// [`blocks::families::block_entity::default_fields`]). Every block entity a block change
+/// creates comes from here: placement, commands (`/setblock`, `/fill`) and shape updates.
 fn ensure_block_entity(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, kind: u32) {
     match world.block_entity(pos).map(|entity| entity.kind) {
         Some(existing) if existing == kind => return,
@@ -285,7 +288,9 @@ fn ensure_block_entity(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, ki
         }
         None => {}
     }
-    if let Some(entity) = BlockEntity::new_at(kind, pos.x, pos.y, pos.z) {
+    if let Some(entity) =
+        blocks::families::block_entity::new_with_defaults(kind, pos.x, pos.y, pos.z)
+    {
         world.put_block_entity(pos, entity);
     }
 }

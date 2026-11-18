@@ -22,7 +22,7 @@ use plank_types::{BlockPos, GameMode, TextComponent};
 use tracing::{debug, warn};
 
 use super::{deliver, equipment, player_state};
-use crate::game::{ServerState, containers};
+use crate::game::{ServerState, containers, recipes};
 
 /// Standing eye height.
 const EYE_HEIGHT: f64 = 1.62;
@@ -185,7 +185,8 @@ const fn click_input(kind: ClickType) -> ClickInput {
 }
 
 /// `handleContainerClick` (see `plank_game::menu::click`), then Paper's immediate equipment
-/// update.
+/// update. A craft awards its recipe during the click (`ResultSlot.onTake`), so the
+/// `recipe_book_add` goes out before the click's slot updates.
 fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &ContainerClick) {
     let Some(player) = state.players.get(&connection) else {
         return;
@@ -219,6 +220,9 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     });
     if out.refused_locked {
         debug!("{name}: a click touched a locked stack and was refused");
+    }
+    if let Some(player) = state.players.get_mut(&connection) {
+        recipes::flush_crafted(player);
     }
     deliver(
         &mut state.players,

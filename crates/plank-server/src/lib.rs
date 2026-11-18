@@ -12,9 +12,11 @@
 //! 1. [`open_world`] locks the world folder and reads (or creates) the level. Every reason to
 //!    refuse a world is reported here, before anything binds.
 //! 2. The overworld generator is chosen from the stored settings; worlds Plank cannot
-//!    generate get an [`EmptyGenerator`] whose chunks are never saved.
+//!    generate get an [`EmptyGenerator`] whose chunks are never saved. Generators return
+//!    unlit chunks: the game's light engine lights every chunk it loads (M8 D34).
 //! 3. The storage engine starts, reporting to the game loop's inbox.
-//! 4. A world created by this start is pregenerated around the spawn (cancellable).
+//! 4. A world created by this start is pregenerated around the spawn (cancellable), under
+//!    the `[light]` settings of `plank.toml` (lit and trusted only with `write-trusted`).
 //! 5. The admin lists (`ops.json`, `whitelist.json`, `banned-players.json`,
 //!    `banned-ips.json`) are loaded from the server folder.
 //! 6. The game loop, the network and the game thread start; `Done` is logged; then the remote
@@ -41,8 +43,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use plank_anvil::{AnvilOptions, NewWorldOptions, RegionCompression, open_world};
 use plank_app::admin::AdminSetup;
-use plank_app::pregen::{PregenOutcome, PregenRequest, pregenerate};
-use plank_app::{AppPorts, GameInbox, Server, ServerSettings, StorageTuning, WorldSetup};
+use plank_app::pregen::{PregenOutcome, PregenRequest, pregenerate_with_light};
+use plank_app::{
+    AppPorts, GameInbox, LightSettings, Server, ServerSettings, StorageTuning, WorldSetup,
+};
 use plank_auth::{
     AuthClient, AuthSettings, BungeeSettings, ProxyForwarder, ProxySettings, ServicesKeys,
     UserCacheFile, VelocitySettings,
@@ -201,6 +205,7 @@ impl LaunchConfig {
             broadcast_rcon_to_ops: props.broadcast_rcon_to_ops,
             spawn_protection: props.spawn_protection,
             max_chained_neighbor_updates: props.max_chained_neighbor_updates,
+            light: light_settings(&plank),
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
@@ -372,6 +377,14 @@ fn server_dir(config: &LaunchConfig) -> &Path {
 }
 
 /// Maps `plank.toml`'s `[auth]` section onto the auth adapter's settings.
+/// The `[light]` table of `plank.toml` as the game's light settings (M8 D34, D36).
+fn light_settings(plank: &PlankConfig) -> LightSettings {
+    LightSettings {
+        chunks_per_tick: usize::try_from(plank.light.chunks_per_tick).unwrap_or(usize::MAX),
+        write_trusted: plank.light.write_trusted,
+    }
+}
+
 fn auth_settings(plank: &PlankConfig) -> AuthSettings {
     AuthSettings {
         discovery_url: plank.auth.discovery_url.clone(),
@@ -703,7 +716,12 @@ fn open_and_pregenerate(
             max_pending_writes: settings.storage.max_pending_writes,
             cancel: Arc::clone(cancel),
         };
-        let report = pregenerate(&request, generator.as_ref(), storage.as_ref());
+        let report = pregenerate_with_light(
+            &request,
+            settings.light,
+            generator.as_ref(),
+            storage.as_ref(),
+        );
         match report.outcome {
             PregenOutcome::Completed => {}
             PregenOutcome::Cancelled => {
@@ -752,6 +770,10 @@ fn stop_storage(storage: &dyn WorldStorage) {
 ///   `classic()` for an existing world, which would invent terrain the world never had.
 /// * Noise and anything else give an [`EmptyGenerator`] (until M12): chunks on disk are
 ///   served, missing ones are served empty and never saved.
+///
+/// Every generator is built `unlit()`: the light engine lights each chunk from scratch when
+/// it is loaded and pregeneration writes chunks unlit (or lights them itself with
+/// `write-trusted`), so the simple light a generator could fill in would be thrown away.
 pub fn choose_generator(
     stored: &StoredGenerator,
     dimension: &'static DimensionType,
@@ -763,14 +785,14 @@ pub fn choose_generator(
                     for warning in &warnings {
                         warn!("{warning}");
                     }
-                    Arc::new(generator)
+                    Arc::new(generator.unlit())
                 }
                 Err(FlatSettingsError::UnknownBlock(block)) => {
                     error!(
                         "The stored flat settings use an unknown block '{block}'; chunks missing \
                      from disk are served empty and never saved"
                     );
-                    Arc::new(EmptyGenerator::new(true, -63, plains_biome_id()))
+                    Arc::new(EmptyGenerator::new(true, -63, plains_biome_id()).unlit())
                 }
             }
         }
@@ -792,7 +814,7 @@ fn unsupported_generator(kind: &str) -> EmptyGenerator {
         "The overworld generator ({kind}) cannot run in Plank yet (roadmap M12): chunks \
          missing from disk are served empty and never saved. Pregenerate the world with Paper."
     );
-    EmptyGenerator::new(false, 63, plains_biome_id())
+    EmptyGenerator::new(false, 63, plains_biome_id()).unlit()
 }
 
 fn panic_message(panic: &(dyn Any + Send)) -> String {
@@ -1056,6 +1078,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn plank_toml_light_table_reaches_the_server_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = LaunchConfig::load(dir.path()).unwrap();
+        assert_eq!(config.settings.light, LightSettings::default());
+        std::fs::write(
+            dir.path().join("plank.toml"),
+            "[light]\nchunks-per-tick = 8\nwrite-trusted = true\n",
+        )
+        .unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert_eq!(
+            config.settings.light,
+            LightSettings {
+                chunks_per_tick: 8,
+                write_trusted: true,
+            }
+        );
     }
 
     #[test]

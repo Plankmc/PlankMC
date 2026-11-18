@@ -22,6 +22,7 @@ pub mod pregen;
 mod settings;
 
 pub use frontend::Frontend;
+pub use game::light::LightSettings;
 pub use game::{GameLoop, Inbound};
 pub use inbox::GameInbox;
 pub use settings::{ServerSettings, StorageTuning};

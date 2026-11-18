@@ -390,19 +390,17 @@ impl Player {
     }
 
     /// The selected hotbar slot, 0..=8.
-    #[allow(dead_code, reason = "used by breaking and placement (W3-J, W4-L)")]
+    #[cfg(test)]
     pub fn selected_slot(&self) -> u8 {
         self.inventory.items.selected()
     }
 
     /// The main-hand stack for game rules (a locked stack counts as empty).
-    #[allow(dead_code, reason = "used by breaking and placement (W3-J, W4-L)")]
     pub fn main_hand_stack(&self) -> plank_items::ItemStack {
         self.inventory.items.main_hand_stack()
     }
 
     /// The off-hand stack for game rules (a locked stack counts as empty).
-    #[allow(dead_code, reason = "used by placement (W4-L)")]
     pub fn off_hand_stack(&self) -> plank_items::ItemStack {
         self.inventory.items.off_hand_stack()
     }
@@ -755,21 +753,21 @@ impl Player {
                     self.profile.name
                 );
             }
-            // M7 packets: decoded since M7 W1 (protocol), handled by later waves; until then
-            // they are ignored like unknown packets.
-            S::ContainerButtonClick(_)
-            | S::ContainerSlotStateChanged(_)
-            | S::PlaceRecipe(_)
+            // Digging, block use, sign text and the recipe book are dispatched by the game loop
+            // (`game::interaction`, `game::recipes`), which owns the world and menus they change.
+            S::PlaceRecipe(_)
             | S::PlayerAction(_)
             | S::RecipeBookChangeSettings(_)
             | S::RecipeBookSeenRecipe(_)
             | S::SignUpdate(_)
             | S::UseItem(_)
             | S::UseItemOn(_) => {
-                trace!(
-                    "{}: ignoring an M7 packet not handled yet",
-                    self.profile.name
-                );
+                trace!("{}: packet handled by the game loop", self.profile.name);
+            }
+            // Menu buttons (enchanting, stonecutter, loom, ...) and the crafter's slot toggles
+            // belong to menus M7 does not have (D22): no open menu accepts them, as in vanilla.
+            ignored @ (S::ContainerButtonClick(_) | S::ContainerSlotStateChanged(_)) => {
+                trace!("{}: ignoring {ignored:?}", self.profile.name);
             }
             S::Unknown(p) => trace!("{}: ignoring play packet {:#04x}", self.profile.name, p.id),
         }

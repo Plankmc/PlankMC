@@ -5,14 +5,13 @@
 //!   goes through it.
 //! * [`PlaceLimiter`]: Spigot's `checkLimit` for `use_item_on` and `use_item`
 //!   (`spam-limiter.incoming-packet-threshold`, 300 ms): within one window, packets after the
-//!   ninth are dropped **before** the acknowledgement. Used by the placement handlers (W4-L).
+//!   ninth are dropped **before** the acknowledgement.
 
 use plank_ports::ConnectionId;
 
 use super::super::block_world::BlockChanges;
 
 /// `spam-limiter.incoming-packet-threshold` default, in milliseconds.
-#[allow(dead_code, reason = "used by the placement handlers (M7 W4-L)")]
 pub(crate) const INCOMING_PACKET_THRESHOLD_MS: u64 = 300;
 
 /// Packets accepted in one window beyond the first (`limitedPackets++ >= 8` refuses).
@@ -30,13 +29,11 @@ pub(crate) fn check_sequence(
 
 /// Spigot's `checkLimit` state for one player.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[allow(dead_code, reason = "used by the placement handlers (M7 W4-L)")]
 pub(crate) struct PlaceLimiter {
     limited_packets: u32,
     last_limited_packet: Option<u64>,
 }
 
-#[allow(dead_code, reason = "used by the placement handlers (M7 W4-L)")]
 impl PlaceLimiter {
     /// Whether a packet that arrived at `timestamp_ms` may be handled. A new window starts
     /// when the last one is `threshold_ms` old; inside a window the count grows with every

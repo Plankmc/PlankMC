@@ -41,7 +41,8 @@ impl ServerState {
             return;
         }
         let mut stack = before.clone();
-        let outcome = self.run_use(&placer, |world, context| {
+        // An item used without a block target never reaches a block's menu.
+        let (outcome, _) = self.run_use(connection, &placer, |world, context| {
             use_on::use_item(
                 world,
                 context,

@@ -2,6 +2,8 @@
 
 use plank_types::{Difficulty, GameMode, TextComponent};
 
+use crate::game::light::LightSettings;
+
 /// Everything the application needs to know about how the server is configured.
 #[derive(Debug, Clone)]
 #[allow(
@@ -75,6 +77,9 @@ pub struct ServerSettings {
     /// `max-chained-neighbor-updates` (default 1 000 000): the most neighbour updates one chain
     /// may run before the rest is skipped; negative for no limit.
     pub max_chained_neighbor_updates: i32,
+    /// The `[light]` table of `plank.toml` (M8 D34, D36): the lighting step's budget and
+    /// whether computed light is saved as trusted. Pregeneration reads it too.
+    pub light: LightSettings,
 }
 
 impl Default for ServerSettings {
@@ -108,6 +113,7 @@ impl Default for ServerSettings {
             broadcast_rcon_to_ops: true,
             spawn_protection: 16,
             max_chained_neighbor_updates: 1_000_000,
+            light: LightSettings::default(),
         }
     }
 }

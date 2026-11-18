@@ -3,14 +3,19 @@
 //! the barrel's `open` state), `stillValid`, and writing changed contents back into the
 //! chunk's block entity.
 //!
-//! * [`use_block`] is what the use dispatch (`use_item_on`, M7 W4-L) calls when the block's
-//!   own use runs: it returns whether the click was consumed (`SUCCESS`/`CONSUME`) or passes
-//!   on (`false`: not an M7 container, D22). The decision itself is
-//!   `plank_game::container::use_block`.
+//! * Using a block is decided and then performed. The use dispatch (`use_item_on`, M7 W4-L)
+//!   asks [`Containers::decide`] (`plank_game::container::use_block`) from inside the block
+//!   rules, which hold the world; `UseBlock::Pass` means the block is not an M7 container
+//!   (D22) and the dispatch goes on, any other answer consumes the click. Once the rules have
+//!   returned, [`apply_use`] performs the answer: the locked or spectator message, or the
+//!   opening.
 //! * [`with_menus`] lends a player's menus, inventory and the open container's storage (the
 //!   block entity's decoded items, both halves of a double chest, or the player's ender chest)
-//!   with the menu's `stillValid`, then writes changed contents back. Every menu operation
-//!   that can touch the container's slots goes through it (clicks, closes, broadcasts).
+//!   with the menu's `stillValid` (a container's, or a crafting table's from
+//!   [`super::recipes`]), then writes changed contents back. Every menu operation that can
+//!   touch the container's slots goes through it (clicks, closes, broadcasts).
+//! * [`close_previous_menu`] is the first half of opening any menu while another is open: the
+//!   previous menu's `removed` with its container's storage lent.
 //! * [`menu_closed`] runs after the client closed its menu: the container's `stopOpen`.
 //! * [`tick`] (D7 step 6b, after the menu broadcasts): forgets viewers whose menu was replaced,
 //!   closes menus that are no longer valid (`container_close`, then `stopOpen`), runs the
@@ -34,7 +39,9 @@
 //! The open sound goes to every player in range, the opener included, before `open_screen`;
 //! then `container_set_content` (state id 1) and Paper's off-hand `container_set_slot` of
 //! window 0. The lid `block_event` waits for the world broadcast. Opening a menu while
-//! another is open sends no `container_close`, and the old container keeps counting the
+//! another is open sends no `container_close`: like Paper, the new container's `startOpen`
+//! (its sound) comes first, then the previous menu's `removed` (its carried stack or crafting
+//! grid goes back to the inventory), then `open_screen`. The old container keeps counting the
 //! player until its next recheck notices the menu changed (up to 5 ticks later); shulker
 //! boxes have no recheck, so theirs closes at once.
 
@@ -53,7 +60,7 @@ use plank_game::menu::{Menu, MenuOutput, PlayerMenus, Storage};
 use plank_game::world::BlockWorld;
 use plank_game::world::events::WorldEvent;
 use plank_game::world::flags::UpdateFlags;
-use plank_items::ItemSlot;
+use plank_items::{ItemSlot, ItemStack};
 use plank_nbt::Tag;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
@@ -66,7 +73,6 @@ use rustc_hash::FxHashMap;
 use tracing::warn;
 
 use super::ServerState;
-use super::block_world::LevelBlocks;
 use super::chunks::ChunkManager;
 use super::inventory::{deliver_to, player_state};
 use super::player::Player;
@@ -380,14 +386,15 @@ fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
 }
 
 /// Runs `f` with the player's menus, inventory, the storage of their open container (if the
-/// open menu is one) and that menu's `stillValid`, then writes changed contents back into the
-/// chunk. `None` when the player is gone.
+/// open menu is one) and that menu's `stillValid` (a container's or a crafting table's), then
+/// writes changed contents back into the chunk. `None` when the player is gone.
 pub(crate) fn with_menus<R>(
     state: &mut ServerState,
     connection: ConnectionId,
     f: impl FnOnce(&mut PlayerMenus, &mut PlayerInventory, Option<&mut dyn Storage>, bool) -> R,
 ) -> Option<R> {
-    let valid = still_valid(state, connection);
+    let valid = still_valid(state, connection)
+        && super::recipes::crafting_table_still_valid(state, connection);
     let ServerState {
         players,
         containers,
@@ -409,13 +416,36 @@ pub(crate) fn with_menus<R>(
     Some(result)
 }
 
-/// Using the block at `pos` (see the module documentation): `true` when the use was consumed
-/// (a menu opened, or the container refused: blocked, locked, pending loot), `false` when the
-/// block is not an M7 container and the dispatch goes on.
-#[allow(
-    dead_code,
-    reason = "the use dispatch (M7 W4-L, `use_item_on`) calls it"
-)]
+impl Containers {
+    /// What using the container block at `pos` does for a player (spectator or not, holding
+    /// `main_hand`) at `game_time` (shulker lids): `plank_game::container::use_block` with the
+    /// lids this state tracks. Pure: [`apply_use`] performs the answer.
+    pub(crate) fn decide(
+        &self,
+        world: &dyn BlockWorld,
+        pos: BlockPos,
+        spectator: bool,
+        main_hand: &ItemStack,
+        game_time: i64,
+    ) -> UseBlock {
+        let blocks = &self.blocks;
+        let shulker_closed = |p: BlockPos| {
+            blocks
+                .get(&p)
+                .is_none_or(|entry| entry.lid.is_closed(game_time))
+        };
+        let opener = Opener {
+            spectator,
+            main_hand,
+            shulker_closed: &shulker_closed,
+        };
+        plank_game::container::use_block(world, pos, &opener)
+    }
+}
+
+/// Decides and performs using the block at `pos` (the use dispatch runs the two halves on
+/// either side of the block rules): `true` when the use was consumed.
+#[cfg(test)]
 pub(crate) fn use_block(state: &mut ServerState, connection: ConnectionId, pos: BlockPos) -> bool {
     let game_time = state.game_time();
     let Some(player) = state.players.get(&connection) else {
@@ -424,25 +454,27 @@ pub(crate) fn use_block(state: &mut ServerState, connection: ConnectionId, pos: 
     let main_hand = player.main_hand_stack();
     let spectator = player.is_spectator();
     let decision = {
-        let blocks = &state.containers.blocks;
-        let shulker_closed = |p: BlockPos| {
-            blocks
-                .get(&p)
-                .is_none_or(|entry| entry.lid.is_closed(game_time))
-        };
-        let opener = Opener {
-            spectator,
-            main_hand: &main_hand,
-            shulker_closed: &shulker_closed,
-        };
-        let world = LevelBlocks::new(
+        let world = super::block_world::LevelBlocks::new(
             &mut state.world.chunks,
             &mut state.block_changes,
             game_time,
             Vec::new(),
         );
-        plank_game::container::use_block(&world, pos, &opener)
+        state
+            .containers
+            .decide(&world, pos, spectator, &main_hand, game_time)
     };
+    apply_use(state, connection, decision)
+}
+
+/// Performs a container's answer to a use (see the module documentation): `true` when the
+/// use was consumed (a menu opened, or the container refused: blocked, locked, pending loot),
+/// `false` for [`UseBlock::Pass`].
+pub(crate) fn apply_use(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    decision: UseBlock,
+) -> bool {
     match decision {
         UseBlock::Pass => false,
         UseBlock::Consumed => true,
@@ -476,9 +508,36 @@ pub(crate) fn use_block(state: &mut ServerState, connection: ConnectionId, pos: 
     }
 }
 
-/// `openMenu` for a container: the previous menu is replaced without `container_close`
-/// (spike S4), the container counts the player (sound now, lid event at the broadcast), then
-/// `open_screen` and the full content.
+/// The first half of `openMenu` while another menu is open (Paper closes it through its
+/// close handler, without `container_close`, spike S4): the previous menu's `removed` runs
+/// with its container's storage lent, its packets and drops go to `out`, and its container
+/// forgets the viewer (a shulker box stops at once; other containers notice at their next
+/// recheck). Nothing happens while only window 0 is open.
+pub(crate) fn close_previous_menu(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    out: &mut MenuOutput,
+) {
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    if player.inventory().menus.open_menu().is_none() {
+        return;
+    }
+    let menu_state = player_state(player);
+    with_menus(state, connection, |menus, items, external, _| {
+        menus.close(items, external, &menu_state, out);
+    });
+    if let Some(previous) = state.containers.viewers.remove(&connection)
+        && previous.kind == ContainerKind::ShulkerBox
+    {
+        stop_open(state, &previous);
+    }
+}
+
+/// `openMenu` for a container, in Paper's order: the container counts the player (sound now,
+/// lid event at the broadcast), the previous menu closes without `container_close` (spike
+/// S4), then `open_screen` and the full content.
 fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest) {
     let mut generations = [0; 2];
     for (slot, pos) in generations.iter_mut().zip(request.target.positions()) {
@@ -490,22 +549,18 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     let Some(player) = state.players.get_mut(&connection) else {
         return;
     };
-    let menu_state = player_state(player);
     let range = interaction_range(player);
     let counted = !player.is_spectator();
-    let mut out = MenuOutput::default();
-    let inv = player.inventory_mut();
-    let container_id = inv.menus.next_container_id();
+    let container_id = player.inventory_mut().menus.next_container_id();
     let menu = request.menu.new_menu(container_id);
     let menu_type = menu.logic.menu_type().unwrap_or_default();
-    inv.menus
-        .set_open(menu, &mut inv.items, None, &menu_state, &mut out);
-    deliver_to(player, &mut state.block_changes.context.events, out);
-    if let Some(previous) = state.containers.viewers.remove(&connection)
-        && previous.kind == ContainerKind::ShulkerBox
-    {
-        stop_open(state, &previous);
+    if counted {
+        for pos in request.target.positions() {
+            start_open(state, pos, range);
+        }
     }
+    let mut out = MenuOutput::default();
+    close_previous_menu(state, connection, &mut out);
     state.containers.viewers.insert(
         connection,
         Viewing {
@@ -516,11 +571,14 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             counted,
         },
     );
-    if counted {
-        for pos in request.target.positions() {
-            start_open(state, pos, range);
-        }
-    }
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let menu_state = player_state(player);
+    let inv = player.inventory_mut();
+    inv.menus
+        .set_open(menu, &mut inv.items, None, &menu_state, &mut out);
+    deliver_to(player, &mut state.block_changes.context.events, out);
     if let Some(player) = state.players.get_mut(&connection) {
         player.send(&OpenScreen {
             container_id: VarInt(container_id),

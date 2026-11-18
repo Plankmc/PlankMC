@@ -11,10 +11,6 @@
 //! autosave, the level autosave and the shutdown sequence hand their saves to storage, which
 //! keeps them in submission order per player (G2).
 
-#[allow(
-    dead_code,
-    reason = "the block-editing handlers arrive in M7 W3 (breaking, commands) and W4 (placement)"
-)]
 mod block_world;
 mod broadcast;
 mod chat;
@@ -333,8 +329,11 @@ impl ServerState {
         let tuning = &settings.storage;
         let world_seed = info.seed;
         let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
+        let mut world = World::overworld(&info, generator, settings.view_distance, tuning);
+        // The `[light]` table of `plank.toml` (M8 D34, D36).
+        world.chunks.set_light_settings(settings.light);
         Self {
-            world: World::overworld(&info, generator, settings.view_distance, tuning),
+            world,
             player_saves: PlayerSaveSchedule::new(
                 tuning.autosave_period_ticks,
                 tuning.max_player_saves_per_tick,

@@ -347,7 +347,8 @@ fn apply_block_state_component(
 }
 
 /// `updateCustomBlockEntityTag` and `applyComponentsFromItemStack` on the placed block's
-/// block entity (default fields first). Returns whether `block_entity_data` was applied.
+/// block entity (which `set_block` created with its default fields). Returns whether
+/// `block_entity_data` was applied.
 fn apply_block_entity_components(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
@@ -358,7 +359,6 @@ fn apply_block_entity_components(
     let Some(entity) = world.block_entity_mut(pos) else {
         return false;
     };
-    block_entity::fill_defaults(entity);
     let applied = block_entity::apply_block_entity_data(entity, stack, may_set_op_data);
     block_entity::apply_components(entity, stack);
     applied
@@ -371,9 +371,6 @@ fn set_placed_by(world: &mut dyn BlockWorld, capture: &mut Capture, pos: BlockPo
         return;
     };
     capture.set_block(world, other, other_state, UpdateFlags::ALL);
-    if let Some(entity) = world.block_entity_mut(other) {
-        block_entity::fill_defaults(entity);
-    }
     if family(state) == Family::Bed {
         updater::update_neighbors_at(world, pos, block_id(0), None);
         blocks::shape_update::update_neighbour_shapes(

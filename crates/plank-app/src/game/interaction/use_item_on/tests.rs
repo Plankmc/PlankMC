@@ -476,3 +476,368 @@ fn others_hear_the_sound_at_the_clicked_block_before_two_swings() {
     state.tick(Instant::now());
     assert_eq!(block_ids(&observer), [ids::BLOCK_UPDATE]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Menus opened by block use (containers, crafting tables) and off-hand swings
+// ---------------------------------------------------------------------------------------------
+
+/// The menu and block-interaction packets sent so far (other traffic filtered out).
+fn menu_ids(recorder: &Recorder) -> Vec<i32> {
+    let interesting = [
+        ids::BLOCK_UPDATE,
+        ids::BLOCK_EVENT,
+        ids::BLOCK_CHANGED_ACK,
+        ids::SOUND,
+        ids::SWING_ANIMATION,
+        ids::OPEN_SCREEN,
+        ids::CONTAINER_CLOSE,
+        ids::CONTAINER_SET_CONTENT,
+        ids::CONTAINER_SET_SLOT,
+        ids::SET_CURSOR_ITEM,
+        ids::SET_PLAYER_INVENTORY,
+    ];
+    packets(recorder)
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| interesting.contains(id))
+        .collect()
+}
+
+/// Replaces the block at `pos` (with its block entity) and forgets the packets it caused.
+fn put_block(setup: &mut Setup, pos: BlockPos, name: &str) {
+    let state = plank_data::blocks::default_state(name).unwrap();
+    assert!(
+        setup
+            .state
+            .level_blocks()
+            .set_block_default(pos, state, UpdateFlags::ALL)
+    );
+    setup.state.tick(Instant::now());
+    pump(&mut setup.state, &setup.storage, &setup.channel);
+    clear(&setup.recorder);
+}
+
+fn east(pos: BlockPos) -> BlockPos {
+    BlockPos::new(pos.x + 1, pos.y, pos.z)
+}
+
+fn open_menu(state: &ServerState) -> Option<&plank_game::menu::Menu> {
+    state.players[&1].inventory().menus.open_menu()
+}
+
+/// A click with no predicted changes (the server applies it and corrects the client).
+fn click(state: &mut ServerState, slot: i16, button: i8) {
+    let menu = state.players[&1].inventory().menus.container_menu();
+    let packet = play::ContainerClick {
+        container_id: VarInt(menu.container_id()),
+        state_id: VarInt(menu.core.state_id()),
+        slot,
+        button,
+        input: plank_protocol::packets::play::inventory::ClickType::Pickup,
+        changed_slots: Vec::new(),
+        carried: plank_protocol::types::HashedStack::EMPTY,
+    };
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::ContainerClick(packet),
+        },
+        Instant::now(),
+    );
+}
+
+fn stack(name: &str, count: i32) -> ItemStack {
+    ItemStack::of(ItemId::from_name(name).unwrap(), count)
+}
+
+/// Opens the crafting table at `table` and puts one of the two held logs into the first grid
+/// cell with clicks (menu slot 37 is the first hotbar slot).
+fn log_in_table_grid(setup: &mut Setup, table: BlockPos) {
+    use_on(&mut setup.state, table, 1, [0.5, 1.0, 0.5], 1);
+    assert!(open_menu(&setup.state).is_some());
+    click(&mut setup.state, 37, 0);
+    click(&mut setup.state, 1, 1);
+    click(&mut setup.state, 37, 0);
+    let menu = open_menu(&setup.state).unwrap();
+    assert!(menu.core.carried.is_empty());
+    assert_eq!(menu.local[0].stack(), Some(&stack("minecraft:oak_log", 1)));
+}
+
+#[test]
+fn right_clicking_a_chest_opens_it_in_paper_order() {
+    let mut setup = setup("stone");
+    let chest = setup.target;
+    put_block(&mut setup, chest, "minecraft:chest");
+    let observer = join(
+        &mut setup.state,
+        &setup.storage,
+        &setup.channel,
+        2,
+        "Observer",
+    );
+    for _ in 0..3 {
+        setup.state.tick(Instant::now());
+        pump(&mut setup.state, &setup.storage, &setup.channel);
+    }
+    clear(&setup.recorder);
+    clear(&observer);
+    place_on_top(&mut setup.state, chest, 1);
+    // The block's use wins over the held stone: nothing is placed.
+    assert_eq!(state_name(&mut setup.state, up(chest)), "minecraft:air");
+    // Spike S4: the open sound, the screen, the content and Paper's off-hand slot, then the
+    // handler's two resyncs; the client swung on its own.
+    assert_eq!(
+        menu_ids(&setup.recorder),
+        [
+            ids::SOUND,
+            ids::OPEN_SCREEN,
+            ids::CONTAINER_SET_CONTENT,
+            ids::CONTAINER_SET_SLOT,
+            ids::BLOCK_UPDATE,
+            ids::BLOCK_UPDATE
+        ]
+    );
+    let screen = &sent::<play::OpenScreen>(&setup.recorder)[0];
+    assert_eq!(screen.container_id, VarInt(1));
+    assert_eq!(
+        screen.title,
+        plank_types::TextComponent::translatable("container.chest", Vec::new())
+    );
+    assert_eq!(open_menu(&setup.state).unwrap().container_id(), 1);
+    // The others hear the chest, then see the two swings; the lid moves with the broadcast.
+    assert_eq!(
+        menu_ids(&observer),
+        [ids::SOUND, ids::SWING_ANIMATION, ids::SWING_ANIMATION]
+    );
+    clear(&setup.recorder);
+    clear(&observer);
+    setup.state.tick(Instant::now());
+    let lid_and_ack: Vec<i32> = menu_ids(&setup.recorder)
+        .into_iter()
+        .filter(|id| [ids::BLOCK_EVENT, ids::BLOCK_CHANGED_ACK].contains(id))
+        .collect();
+    assert_eq!(lid_and_ack, [ids::BLOCK_EVENT, ids::BLOCK_CHANGED_ACK]);
+    assert!(menu_ids(&observer).contains(&ids::BLOCK_EVENT));
+}
+
+#[test]
+fn sneaking_with_an_item_places_instead_of_opening() {
+    let mut setup = setup("stone");
+    let chest = setup.target;
+    put_block(&mut setup, chest, "minecraft:chest");
+    setup.state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::PlayerInput(play::PlayerInput {
+                flags: play::input_flags::SHIFT,
+            }),
+        },
+        Instant::now(),
+    );
+    setup.state.tick(Instant::now());
+    clear(&setup.recorder);
+    // The north face, towards the player: the stone goes in front of the chest.
+    use_on(&mut setup.state, chest, 2, [0.5, 0.5, 0.0], 1);
+    let front = BlockPos::new(chest.x, chest.y, chest.z - 1);
+    assert_eq!(state_name(&mut setup.state, front), "minecraft:stone");
+    assert!(open_menu(&setup.state).is_none());
+    assert!(!menu_ids(&setup.recorder).contains(&ids::OPEN_SCREEN));
+    // With empty hands, sneaking does not stop the chest from opening.
+    assert!(
+        setup
+            .state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_main_hand(ItemStack::default())
+    );
+    place_on_top(&mut setup.state, chest, 2);
+    assert!(open_menu(&setup.state).is_some());
+}
+
+#[test]
+fn right_clicking_a_crafting_table_opens_it_and_crafts() {
+    let mut setup = setup("oak_log");
+    let table = setup.target;
+    put_block(&mut setup, table, "minecraft:crafting_table");
+    use_on(&mut setup.state, table, 1, [0.5, 1.0, 0.5], 1);
+    assert_eq!(state_name(&mut setup.state, up(table)), "minecraft:air");
+    // No sound for a crafting table: the screen, the content and the off-hand slot.
+    assert_eq!(
+        menu_ids(&setup.recorder),
+        [
+            ids::OPEN_SCREEN,
+            ids::CONTAINER_SET_CONTENT,
+            ids::CONTAINER_SET_SLOT,
+            ids::BLOCK_UPDATE,
+            ids::BLOCK_UPDATE
+        ]
+    );
+    let screen = &sent::<play::OpenScreen>(&setup.recorder)[0];
+    assert_eq!(
+        Some(screen.menu_type.0),
+        plank_game::menu::crafting::crafting_menu_type()
+    );
+    assert_eq!(
+        screen.title,
+        plank_types::TextComponent::translatable("container.crafting", Vec::new())
+    );
+    // A log in the grid, then the result taken.
+    click(&mut setup.state, 37, 0);
+    click(&mut setup.state, 1, 1);
+    click(&mut setup.state, 37, 0);
+    click(&mut setup.state, 0, 0);
+    let menu = open_menu(&setup.state).unwrap();
+    assert_eq!(menu.core.carried, stack("minecraft:oak_planks", 4));
+    assert!(menu.local[0].stack().is_none(), "the log was used");
+}
+
+#[test]
+fn a_click_in_a_crafting_table_that_is_gone_is_refused() {
+    let mut setup = setup("oak_log");
+    let table = setup.target;
+    put_block(&mut setup, table, "minecraft:crafting_table");
+    log_in_table_grid(&mut setup, table);
+    let air = plank_data::blocks::default_state("minecraft:air").unwrap();
+    assert!(
+        setup
+            .state
+            .level_blocks()
+            .set_block_default(table, air, UpdateFlags::ALL)
+    );
+    clear(&setup.recorder);
+    // `stillValid` fails: the click is not processed at all (Paper), nothing is sent.
+    click(&mut setup.state, 0, 0);
+    let menu = open_menu(&setup.state).unwrap();
+    assert!(menu.core.carried.is_empty());
+    assert_eq!(menu.local[0].stack(), Some(&stack("minecraft:oak_log", 1)));
+    assert!(menu_ids(&setup.recorder).is_empty());
+    // The tick closes the menu and gives the log back.
+    setup.state.tick(Instant::now());
+    assert!(menu_ids(&setup.recorder).contains(&ids::CONTAINER_CLOSE));
+    assert!(open_menu(&setup.state).is_none());
+    assert_eq!(
+        setup.state.players[&1].main_hand_stack(),
+        stack("minecraft:oak_log", 2)
+    );
+}
+
+#[test]
+fn opening_a_chest_over_a_crafting_table_returns_the_grid_after_the_chest_sound() {
+    let mut setup = setup("oak_log");
+    let table = setup.target;
+    let chest = east(table);
+    put_block(&mut setup, table, "minecraft:crafting_table");
+    put_block(&mut setup, chest, "minecraft:chest");
+    log_in_table_grid(&mut setup, table);
+    clear(&setup.recorder);
+    use_on(&mut setup.state, chest, 1, [0.5, 1.0, 0.5], 2);
+    // Paper: the chest's `startOpen` (its sound), the table's `removed` (the grid goes back
+    // with `set_player_inventory`), then the new screen; never `container_close`.
+    let order = menu_ids(&setup.recorder);
+    assert!(!order.contains(&ids::CONTAINER_CLOSE), "{order:?}");
+    let sound = order.iter().position(|&i| i == ids::SOUND).unwrap();
+    let returned = order
+        .iter()
+        .position(|&i| i == ids::SET_PLAYER_INVENTORY)
+        .unwrap();
+    let screen = order.iter().position(|&i| i == ids::OPEN_SCREEN).unwrap();
+    assert!(sound < returned && returned < screen, "{order:?}");
+    assert_eq!(open_menu(&setup.state).unwrap().container_id(), 2);
+    assert_eq!(
+        setup.state.players[&1].main_hand_stack(),
+        stack("minecraft:oak_log", 2)
+    );
+}
+
+#[test]
+fn place_recipe_in_a_crafting_table_sends_the_result_then_the_grid_next_tick() {
+    let mut setup = setup("oak_planks");
+    hold(&mut setup.state, 1, "oak_planks", 4);
+    let table = setup.target;
+    put_block(&mut setup, table, "minecraft:crafting_table");
+    use_on(&mut setup.state, table, 1, [0.5, 1.0, 0.5], 1);
+    let manager = plank_game::recipe::manager();
+    let stick = manager.by_id("minecraft:stick").unwrap();
+    let display = manager.displays_of(stick)[0].id;
+    crate::game::recipes::award(setup.state.players.get_mut(&1).unwrap(), &[stick]);
+    setup.state.tick(Instant::now());
+    clear(&setup.recorder);
+    let window = open_menu(&setup.state).unwrap().container_id();
+    setup.state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::PlaceRecipe(play::PlaceRecipe {
+                container_id: VarInt(window),
+                recipe: VarInt(i32::try_from(display).unwrap()),
+                use_max_items: false,
+            }),
+        },
+        Instant::now(),
+    );
+    // Spike S7: the result slot at once (`slotChangedCraftingGrid`) ...
+    let slots = sent::<play::ContainerSetSlot>(&setup.recorder);
+    assert_eq!(slots.len(), 1, "{slots:?}");
+    assert_eq!((slots[0].container_id.0, slots[0].slot), (window, 0));
+    clear(&setup.recorder);
+    // ... the grid and the inventory slot with the next broadcast, like vanilla's tick.
+    setup.state.tick(Instant::now());
+    let slots: Vec<i16> = sent::<play::ContainerSetSlot>(&setup.recorder)
+        .iter()
+        .filter(|s| s.container_id.0 == window)
+        .map(|s| s.slot)
+        .collect();
+    assert_eq!(slots, [2, 5, 37]);
+}
+
+#[test]
+fn off_hand_placement_swings_the_off_hand_for_viewers() {
+    let Setup {
+        mut state,
+        storage,
+        channel,
+        target,
+        ..
+    } = setup("stone");
+    let observer = join(&mut state, &storage, &channel, 2, "Observer");
+    for _ in 0..3 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+    }
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(40, stack("minecraft:stone", 2));
+    clear(&observer);
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::UseItemOn(UseItemOn {
+                hand: InteractionHand::OffHand,
+                hit: BlockHitResult {
+                    pos: target,
+                    face: 1,
+                    cursor: [0.5, 1.0, 0.5],
+                    inside: false,
+                    world_border_hit: false,
+                },
+                sequence: VarInt(1),
+            }),
+        },
+        Instant::now(),
+    );
+    assert_eq!(state_name(&mut state, up(target)), "minecraft:stone");
+    let swings = sent::<play::SwingAnimation>(&observer);
+    assert_eq!(swings.len(), 2);
+    for swing in swings {
+        assert_eq!(
+            swing.hand,
+            VarInt(plank_protocol::packets::play::entity::hand::OFF_HAND)
+        );
+    }
+}

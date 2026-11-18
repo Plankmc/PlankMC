@@ -18,7 +18,7 @@ use plank_world::light::{LightEngine, SectionBits};
 use plank_world::{Chunk, ChunkLight, LightNibble, LightOrigin};
 
 use super::super::chunks::{ChunkHolder, ChunkManager, HolderState, Persistence};
-use super::super::tests::{Recorder, pump, state_with};
+use super::super::tests::{Recorder, pump, state_full, state_with, test_ports};
 use super::super::{Inbound, ServerState};
 use super::{LightSettings, is_border_chunk, light_in_order};
 use crate::StorageTuning;
@@ -418,4 +418,26 @@ fn light_before_block_updates_in_broadcast() {
         "{ids:?}"
     );
     assert!(light_chunks(&sent).contains(&ChunkPos::new(3, 0)));
+}
+
+/// `plank.toml`'s `[light]` table, carried by the server settings, reaches the chunk manager.
+#[test]
+fn light_settings_reach_the_chunk_manager() {
+    let settings = LightSettings {
+        chunks_per_tick: 7,
+        write_trusted: true,
+    };
+    let (state, _storage, _channel) = state_full(
+        2,
+        |_| {},
+        info(),
+        |server| server.light = settings,
+        test_ports(),
+    );
+    assert_eq!(state.world.chunks.light_settings(), settings);
+    let (state, _storage, _channel) = state_with(2, |_| {}, info());
+    assert_eq!(
+        state.world.chunks.light_settings(),
+        LightSettings::default()
+    );
 }

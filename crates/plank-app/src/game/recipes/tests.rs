@@ -274,7 +274,7 @@ fn crafting_table_opens_and_closes_when_invalid() {
         .unwrap();
     assert_eq!(menu.container_id(), screens[0].container_id.0);
     // The test world has no crafting table at that position: `stillValid` fails.
-    assert!(!super::crafting_table_still_valid(&mut game.state, ALEX));
+    assert!(!super::crafting_table_still_valid(&game.state, ALEX));
     game.tick();
     let packets = game.take();
     assert!(packets.iter().any(|(i, _)| *i == cb::CONTAINER_CLOSE));
@@ -297,5 +297,67 @@ fn the_save_owns_the_recipe_book() {
     assert_eq!(
         recipes,
         [plank_nbt::Tag::String("minecraft:crafting_table".into())]
+    );
+}
+
+/// A pickup click on window 0 with no predicted changes (the server applies it and corrects
+/// the client).
+fn pickup(game: &mut Game, slot: i16, button: i8) {
+    let menu = game.state.players[&ALEX].inventory().menus.container_menu();
+    let packet = play::ContainerClick {
+        container_id: VarInt(menu.container_id()),
+        state_id: VarInt(menu.core.state_id()),
+        slot,
+        button,
+        input: play::inventory::ClickType::Pickup,
+        changed_slots: Vec::new(),
+        carried: plank_protocol::types::HashedStack::EMPTY,
+    };
+    game.packet(play::Serverbound::ContainerClick(packet));
+}
+
+#[test]
+fn crafting_awards_go_out_with_the_click_before_its_slot_updates() {
+    let mut game = Game::new();
+    // No tick yet: holding a log has unlocked nothing.
+    let log = ItemStack::of(ItemId::from_name("minecraft:oak_log").unwrap(), 1);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, log);
+    // The log into the 2x2 grid (window 0: slot 36 is the first hotbar slot).
+    pickup(&mut game, 36, 0);
+    pickup(&mut game, 1, 0);
+    game.take();
+    // Taking the planks awards their recipe at once (`ResultSlot.onTake`), before the click's
+    // own slot updates.
+    pickup(&mut game, 0, 0);
+    let packets = game.take();
+    assert_eq!(packets[0].0, cb::RECIPE_BOOK_ADD, "{packets:?}");
+    let add: Vec<RecipeBookAdd> = of(&packets, cb::RECIPE_BOOK_ADD);
+    let planks = manager().displays_of(recipe("oak_planks"))[0].id;
+    assert_eq!(add.len(), 1);
+    assert_eq!(
+        add[0].entries[0].contents.id.0,
+        i32::try_from(planks).unwrap()
+    );
+    assert!(!add[0].replace);
+    assert!(
+        packets[1..]
+            .iter()
+            .any(|(id, _)| *id == cb::CONTAINER_SET_CONTENT || *id == cb::CONTAINER_SET_SLOT)
+    );
+    // The tick has nothing left to send for it.
+    game.tick();
+    let later: Vec<RecipeBookAdd> = of(&game.take(), cb::RECIPE_BOOK_ADD);
+    assert!(
+        later.iter().all(|a| a
+            .entries
+            .iter()
+            .all(|e| e.contents.id.0 != i32::try_from(planks).unwrap())),
+        "{later:?}"
     );
 }

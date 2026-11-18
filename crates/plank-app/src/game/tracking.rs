@@ -1447,7 +1447,36 @@ impl Tracking {
         connection: ConnectionId,
         players: &mut FxHashMap<ConnectionId, Player>,
     ) {
-        self.on_packet(connection, PacketInput::Punch, None, players);
+        self.swing_hand(connection, hand::MAIN_HAND, players);
+    }
+
+    /// `swing(hand, DEFAULT, sendToSelf = false)` of a player: the viewers get
+    /// `swing_animation` for that hand (an `InteractionHand` id, see [`hand`]) when a swing
+    /// may start. Both hands share one swing state, like `LivingEntity.swinging`.
+    pub(super) fn swing_hand(
+        &mut self,
+        connection: ConnectionId,
+        hand: i32,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let Some(tracked) = self.tracked.get_mut(&connection) else {
+            return;
+        };
+        if !tracked.swing.start_if_able(DEFAULT_SWING_DURATION) {
+            return;
+        }
+        let packet = SwingAnimation {
+            entity_id: VarInt(tracked.entity_id),
+            hand: VarInt(hand),
+            kind: VarInt(swing_type::WHACK),
+            duration: VarInt(i32::try_from(DEFAULT_SWING_DURATION).unwrap_or(6)),
+        };
+        if let Some(bytes) = encode(&packet) {
+            let viewers: Vec<ConnectionId> = tracked.seen_by.iter().copied().collect();
+            for viewer in viewers {
+                send_to(players, viewer, &bytes);
+            }
+        }
     }
 
     /// Whether a player is crouching (its pose), for the eye height of a drop.

@@ -3,6 +3,8 @@
 //!
 //! A fresh vanilla block entity saves its custom fields even when they hold defaults (an
 //! empty `Items` list for chests, the timers of furnaces, the two empty texts of a sign, ...).
+//! `set_block` creates every new block entity with them ([`new_with_defaults`], from
+//! `world::ensure_block_entity`), whatever placed the block (an item, `/setblock`, `/fill`).
 //! [`default_fields`] lists them for the types a builder places; types not listed save no
 //! custom field when fresh (beds, bells, banners and skulls without data, ...) or are
 //! game-master/ticking blocks whose fields are not modelled yet (spawners, command blocks,
@@ -103,8 +105,8 @@ pub fn new_with_defaults(kind: u32, x: i32, y: i32, z: i32) -> Option<BlockEntit
     Some(BlockEntity { kind, nbt })
 }
 
-/// Adds the default fields to a block entity that has only its metadata keys (one just
-/// created by `set_block`).
+/// Adds the default fields to a block entity that has only its metadata keys (one built by
+/// `BlockEntity::new_at`); any other block entity is left as it is.
 pub fn fill_defaults(entity: &mut BlockEntity) {
     let fresh = entity
         .nbt
