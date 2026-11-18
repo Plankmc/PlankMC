@@ -1,0 +1,441 @@
+//! Block physics from Plank's data probe (ADR 0013): what the vanilla data generator does not
+//! report about blocks and block states.
+//!
+//! Per block ([`BlockPhysics`], indexed like [`crate::blocks::BLOCKS`]): destroy time
+//! (hardness), explosion resistance, whether drops need the correct tool, the `replaceable`
+//! property, the block's item and the clone (pick block) item of its default state, its block
+//! entity type, piston push reaction, note block instrument, random offset type and the vanilla
+//! class name (used to check the hand-written behaviour family table, D14).
+//!
+//! Per state ([`StatePhysics`], shared by every state with the same facts): collision, outline,
+//! occlusion and support shapes (see [`crate::shapes`]), `isFaceSturdy` for six faces × three
+//! support types, `isCollisionShapeFullBlock`, random ticking, fluid, sound type and the reasons
+//! why its shapes are *dynamic*. A dynamic state's shapes depend on more than the state (its
+//! position, the level or the entity asking); the tables hold vanilla's answer for an empty level
+//! at the origin, without the random offset, and the behaviour must be ported by hand.
+
+use crate::blocks::block_index;
+use crate::shapes::{Aabb, Face, shape};
+use crate::sound::SoundType;
+
+/// How a block reacts to pistons (`PushReaction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushReaction {
+    /// Pushed and pulled.
+    PushPull,
+    /// Pushed but never pulled.
+    Push,
+    /// Destroyed (dropped) when pushed.
+    Popped,
+    /// Blocks the piston.
+    Immoveable,
+    /// Ignored by pistons (entities only).
+    IgnoreEntity,
+}
+
+/// The random offset of plants and similar blocks (`OffsetType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffsetType {
+    /// No offset.
+    None,
+    /// Horizontal offset.
+    Xz,
+    /// Horizontal and vertical offset.
+    Xyz,
+}
+
+/// The fluid of a block state (`FluidState.getType()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fluid {
+    /// No fluid.
+    Empty,
+    /// Still water (sources, including waterlogged blocks).
+    Water,
+    /// Flowing water.
+    FlowingWater,
+    /// Still lava.
+    Lava,
+    /// Flowing lava.
+    FlowingLava,
+}
+
+impl Fluid {
+    /// Whether this is no fluid.
+    pub fn is_empty(self) -> bool {
+        self == Fluid::Empty
+    }
+
+    /// Whether this is water (still or flowing).
+    pub fn is_water(self) -> bool {
+        matches!(self, Fluid::Water | Fluid::FlowingWater)
+    }
+
+    /// Whether this is lava (still or flowing).
+    pub fn is_lava(self) -> bool {
+        matches!(self, Fluid::Lava | Fluid::FlowingLava)
+    }
+}
+
+/// The support types of `isFaceSturdy` (`SupportType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupportType {
+    /// The whole face.
+    Full = 0,
+    /// The centre 4×4 of the face.
+    Center = 1,
+    /// The face minus a 2-pixel border.
+    Rigid = 2,
+}
+
+/// The block's shapes are marked as dynamic by vanilla (`hasDynamicShape`).
+pub const DYNAMIC_SHAPE: u8 = 1;
+/// The block has a random offset; shapes are stored without it.
+pub const DYNAMIC_OFFSET: u8 = 2;
+/// A shape query read the level (block entity, neighbours).
+pub const DYNAMIC_LEVEL: u8 = 4;
+/// A shape depends on the entity asking (collision context).
+pub const DYNAMIC_ENTITY: u8 = 8;
+
+/// The per-block facts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlockPhysics {
+    /// Hardness (`destroyTime`); −1 for unbreakable blocks.
+    pub destroy_time: f32,
+    /// Explosion resistance.
+    pub explosion_resistance: f32,
+    /// Drops only when broken with the correct tool.
+    pub requires_correct_tool: bool,
+    /// The `replaceable` property (placement may replace the block).
+    pub replaceable: bool,
+    /// Vanilla marks the shapes as dynamic (`hasDynamicShape`).
+    pub dynamic_shape: bool,
+    /// `minecraft:item` id of `Block.asItem()` (0, air, when the block has no item).
+    pub item: u16,
+    /// `minecraft:item` id of the default state's clone (pick block) item (0 for none).
+    pub clone_item: u16,
+    /// `minecraft:block_entity_type` id of the block's block entity.
+    pub block_entity: Option<u16>,
+    /// Piston reaction.
+    pub push_reaction: PushReaction,
+    /// Note block instrument (serialized name, e.g. `harp`).
+    pub instrument: &'static str,
+    /// Random offset type.
+    pub offset: OffsetType,
+    /// Largest horizontal offset (0 without an offset).
+    pub max_horizontal_offset: f32,
+    /// Largest vertical offset (0 without an offset).
+    pub max_vertical_offset: f32,
+    /// Simple name of the vanilla block class (`Block`, `SlabBlock`, ...).
+    pub class: &'static str,
+}
+
+/// The per-state facts (one entry per distinct combination).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatePhysics {
+    /// Collision shape index.
+    pub collision: u16,
+    /// Outline (selection) shape index.
+    pub outline: u16,
+    /// Occlusion shape index (empty when the state cannot occlude).
+    pub occlusion: u16,
+    /// Support shape index.
+    pub support: u16,
+    /// `isFaceSturdy` bits: bit `face * 3 + support type`.
+    pub sturdy: u32,
+    /// `isCollisionShapeFullBlock`.
+    pub full_collision: bool,
+    /// `isRandomlyTicking`.
+    pub random_ticks: bool,
+    /// The fluid.
+    pub fluid: Fluid,
+    /// The fluid is a source.
+    pub fluid_source: bool,
+    /// Fluid amount (8 for sources, 1–8 for flowing fluid, 0 without fluid).
+    pub fluid_amount: u8,
+    /// Index into [`crate::sound::SOUND_TYPES`].
+    pub sound: u8,
+    /// `DYNAMIC_*` bits (0 when the shapes depend on the state alone).
+    pub dynamic: u8,
+}
+
+impl StatePhysics {
+    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+    pub(crate) const fn new(
+        collision: u16,
+        outline: u16,
+        occlusion: u16,
+        support: u16,
+        sturdy: u32,
+        full_collision: bool,
+        random_ticks: bool,
+        fluid: Fluid,
+        fluid_source: bool,
+        fluid_amount: u8,
+        sound: u8,
+        dynamic: u8,
+    ) -> Self {
+        Self {
+            collision,
+            outline,
+            occlusion,
+            support,
+            sturdy,
+            full_collision,
+            random_ticks,
+            fluid,
+            fluid_source,
+            fluid_amount,
+            sound,
+            dynamic,
+        }
+    }
+
+    /// The collision boxes.
+    pub fn collision_shape(&self) -> &'static [Aabb] {
+        shape(self.collision)
+    }
+
+    /// The outline (selection) boxes.
+    pub fn outline_shape(&self) -> &'static [Aabb] {
+        shape(self.outline)
+    }
+
+    /// The occlusion boxes.
+    pub fn occlusion_shape(&self) -> &'static [Aabb] {
+        shape(self.occlusion)
+    }
+
+    /// The support boxes.
+    pub fn support_shape(&self) -> &'static [Aabb] {
+        shape(self.support)
+    }
+
+    /// `isFaceSturdy(face, support)`.
+    pub fn is_face_sturdy(&self, face: Face, support: SupportType) -> bool {
+        self.sturdy & (1 << (face.ordinal() * 3 + support as usize)) != 0
+    }
+
+    /// The sound type.
+    pub fn sound_type(&self) -> &'static SoundType {
+        &crate::sound::SOUND_TYPES[usize::from(self.sound)]
+    }
+}
+
+/// The physics of block `index` (its `minecraft:block` registry id).
+pub fn block(index: usize) -> Option<&'static BlockPhysics> {
+    generated::BLOCK_PHYSICS.get(index)
+}
+
+/// The physics of the block named `name`, e.g. `minecraft:stone`.
+pub fn block_named(name: &str) -> Option<&'static BlockPhysics> {
+    block(block_index(crate::blocks::block(name)?.default_state)?)
+}
+
+/// The physics of the block owning `state`.
+pub fn block_of_state(state: u16) -> Option<&'static BlockPhysics> {
+    block(block_index(state)?)
+}
+
+/// The per-state physics of `state`.
+pub fn state(state: u16) -> Option<&'static StatePhysics> {
+    let kind = generated::STATE_KINDS.get(usize::from(state))?;
+    generated::STATE_PHYSICS.get(usize::from(*kind))
+}
+
+/// Number of distinct per-state entries.
+pub fn state_kind_count() -> usize {
+    generated::STATE_PHYSICS.len()
+}
+
+#[rustfmt::skip]
+#[allow(clippy::unreadable_literal, clippy::excessive_precision)]
+#[path = "generated/block_physics.rs"]
+mod generated;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blocks::{BLOCKS, STATE_COUNT, block as block_def, default_state, has_fluid};
+    use crate::registry::static_registry;
+    use crate::shapes::{EMPTY_SHAPE, FULL_SHAPE};
+
+    fn item_name(id: u16) -> &'static str {
+        static_registry("minecraft:item")
+            .unwrap()
+            .entry(u32::from(id))
+            .unwrap()
+    }
+
+    #[test]
+    fn tables_cover_every_block_and_state() {
+        assert_eq!(generated::BLOCK_PHYSICS.len(), BLOCKS.len());
+        assert_eq!(generated::STATE_KINDS.len(), STATE_COUNT as usize);
+        for s in 0..u16::try_from(STATE_COUNT).unwrap() {
+            assert!(state(s).is_some());
+        }
+        assert!(state(u16::try_from(STATE_COUNT).unwrap()).is_none());
+    }
+
+    #[test]
+    fn hardness_spot_values() {
+        let hardness = |name| block_named(name).unwrap().destroy_time;
+        assert!((hardness("minecraft:stone") - 1.5).abs() < f32::EPSILON);
+        assert!((hardness("minecraft:obsidian") - 50.0).abs() < f32::EPSILON);
+        assert!((hardness("minecraft:bedrock") + 1.0).abs() < f32::EPSILON);
+        assert!(hardness("minecraft:air").abs() < f32::EPSILON);
+        let resistance = block_named("minecraft:obsidian")
+            .unwrap()
+            .explosion_resistance;
+        assert!((resistance - 1200.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn correct_tool_requirement() {
+        assert!(
+            block_named("minecraft:stone")
+                .unwrap()
+                .requires_correct_tool
+        );
+        assert!(!block_named("minecraft:dirt").unwrap().requires_correct_tool);
+        assert!(
+            block_named("minecraft:obsidian")
+                .unwrap()
+                .requires_correct_tool
+        );
+    }
+
+    #[test]
+    fn replaceable_property() {
+        assert!(block_named("minecraft:air").unwrap().replaceable);
+        assert!(block_named("minecraft:water").unwrap().replaceable);
+        assert!(block_named("minecraft:short_grass").unwrap().replaceable);
+        assert!(!block_named("minecraft:stone").unwrap().replaceable);
+    }
+
+    #[test]
+    fn items_and_clone_items() {
+        let stone = block_named("minecraft:stone").unwrap();
+        assert_eq!(item_name(stone.item), "minecraft:stone");
+        assert_eq!(item_name(stone.clone_item), "minecraft:stone");
+        let wall_sign = block_named("minecraft:oak_wall_sign").unwrap();
+        assert_eq!(item_name(wall_sign.clone_item), "minecraft:oak_sign");
+        let wire = block_named("minecraft:redstone_wire").unwrap();
+        assert_eq!(item_name(wire.item), "minecraft:redstone");
+        assert_eq!(item_name(wire.clone_item), "minecraft:redstone");
+        let carrots = block_named("minecraft:carrots").unwrap();
+        assert_eq!(item_name(carrots.clone_item), "minecraft:carrot");
+        assert_eq!(
+            item_name(block_named("minecraft:water").unwrap().clone_item),
+            "minecraft:air"
+        );
+    }
+
+    #[test]
+    fn block_entities() {
+        let be = |name| {
+            block_named(name).unwrap().block_entity.map(|id| {
+                static_registry("minecraft:block_entity_type")
+                    .unwrap()
+                    .entry(u32::from(id))
+                    .unwrap()
+            })
+        };
+        assert_eq!(be("minecraft:chest"), Some("minecraft:chest"));
+        assert_eq!(be("minecraft:oak_wall_sign"), Some("minecraft:sign"));
+        assert_eq!(be("minecraft:stone"), None);
+    }
+
+    #[test]
+    fn classes_and_reactions() {
+        let oak_slab = block_named("minecraft:oak_slab").unwrap();
+        assert_eq!(oak_slab.class, "SlabBlock");
+        assert_eq!(block_named("minecraft:stone").unwrap().class, "Block");
+        assert_eq!(
+            block_named("minecraft:obsidian").unwrap().push_reaction,
+            PushReaction::Immoveable
+        );
+        assert_eq!(
+            block_named("minecraft:stone").unwrap().instrument,
+            "basedrum"
+        );
+        assert_eq!(
+            block_named("minecraft:poppy").unwrap().offset,
+            OffsetType::Xz
+        );
+    }
+
+    #[test]
+    fn shapes_and_support() {
+        let stone = state(default_state("minecraft:stone").unwrap()).unwrap();
+        assert_eq!(stone.collision, FULL_SHAPE);
+        assert!(stone.full_collision);
+        for face in Face::ALL {
+            for support in [SupportType::Full, SupportType::Center, SupportType::Rigid] {
+                assert!(stone.is_face_sturdy(face, support));
+            }
+        }
+        let air = state(default_state("minecraft:air").unwrap()).unwrap();
+        assert_eq!(air.collision, EMPTY_SHAPE);
+        assert_eq!(air.sturdy, 0);
+
+        let slab = block_def("minecraft:oak_slab").unwrap();
+        let bottom = state(slab.state_with(&[("type", "bottom")]).unwrap()).unwrap();
+        assert_eq!(bottom.collision_shape(), &[[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]]);
+        assert!(bottom.is_face_sturdy(Face::Down, SupportType::Full));
+        assert!(!bottom.is_face_sturdy(Face::Up, SupportType::Full));
+        assert!(!bottom.is_face_sturdy(Face::North, SupportType::Full));
+
+        // A poppy's outline is stored without its random offset.
+        let poppy = state(default_state("minecraft:poppy").unwrap()).unwrap();
+        assert_eq!(poppy.dynamic & DYNAMIC_OFFSET, DYNAMIC_OFFSET);
+        assert_eq!(poppy.collision, EMPTY_SHAPE);
+        let outline = poppy.outline_shape();
+        assert_eq!(outline.len(), 1);
+        assert!((outline[0][0] - 0.3125).abs() < 1e-12 && (outline[0][3] - 0.6875).abs() < 1e-12);
+    }
+
+    #[test]
+    fn fluids_match_the_hand_written_rule() {
+        for s in 0..u16::try_from(STATE_COUNT).unwrap() {
+            let physics = state(s).unwrap();
+            assert_eq!(!physics.fluid.is_empty(), has_fluid(s), "state {s}");
+        }
+        let water = state(default_state("minecraft:water").unwrap()).unwrap();
+        assert_eq!(
+            (water.fluid, water.fluid_source, water.fluid_amount),
+            (Fluid::Water, true, 8)
+        );
+        let lava = block_def("minecraft:lava").unwrap();
+        let flowing = state(lava.state_with(&[("level", "3")]).unwrap()).unwrap();
+        assert!(flowing.fluid.is_lava() && !flowing.fluid_source);
+    }
+
+    #[test]
+    fn random_ticking() {
+        let wheat = block_def("minecraft:wheat").unwrap();
+        assert!(
+            state(wheat.state_with(&[("age", "0")]).unwrap())
+                .unwrap()
+                .random_ticks
+        );
+        assert!(
+            !state(wheat.state_with(&[("age", "7")]).unwrap())
+                .unwrap()
+                .random_ticks
+        );
+        assert!(
+            !state(default_state("minecraft:stone").unwrap())
+                .unwrap()
+                .random_ticks
+        );
+    }
+
+    #[test]
+    fn dynamic_blocks_are_flagged() {
+        let dynamic = |name| state(default_state(name).unwrap()).unwrap().dynamic;
+        assert_eq!(dynamic("minecraft:stone"), 0);
+        assert_ne!(dynamic("minecraft:scaffolding") & DYNAMIC_ENTITY, 0);
+        assert_ne!(dynamic("minecraft:shulker_box") & DYNAMIC_SHAPE, 0);
+        assert_ne!(dynamic("minecraft:bamboo") & DYNAMIC_OFFSET, 0);
+    }
+}

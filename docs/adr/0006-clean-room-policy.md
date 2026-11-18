@@ -1,6 +1,8 @@
 # ADR 0006: Clean-room and reference policy
 
 - Status: Accepted (2026-11-14)
+- Amended by [ADR 0013](0013-data-probe.md) (2026-11-18): facts printed by Plank's own data
+  probe run against the official jar count as data extraction.
 
 ## Context
 

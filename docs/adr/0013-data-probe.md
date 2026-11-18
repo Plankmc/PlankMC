@@ -1,0 +1,57 @@
+# ADR 0013: Data probe
+
+- Status: Accepted (2026-11-18)
+- Amends: [ADR 0006](0006-clean-room-policy.md)
+
+## Context
+
+M7 (block interaction, items) and M8 (light) need facts about every block, block state and item
+that the vanilla data generator does not report: hardness, explosion resistance, the tool
+requirement, the `replaceable` property, collision, outline, support and occlusion shapes,
+face sturdiness, light emission and dampening, face occlusion shapes, fluids, sound types,
+block entity types, the block of a block item, clone (pick block) items, crafting remainders
+and more. In vanilla these are code (property lambdas, method overrides in a few hundred block
+classes), not data. Writing them out by hand from the decompiled source would be slow,
+error-prone and close to transliteration; shapes in particular are geometry and are better
+read than retyped.
+
+ADR 0006 allows committing data facts from the vanilla data generator. It says nothing about
+facts obtained by other means.
+
+## Decision
+
+- Plank owns a small Java program, `xtask/probe/DataProbe.java`. `cargo xtask extract-data`
+  runs it after the generator in an `eclipse-temurin:25-jdk` container against the cached
+  official server jar (the inner jar and the bundler's libraries); `--probe-only` reruns just
+  this step. The probe bootstraps the registries the way the generator does and prints JSON by
+  calling the game's public methods on every block, block state and item, with an empty level
+  at the origin. It is Plank's code: it calls the game, it does not contain or copy it.
+- `xtask/src/probe.rs` verifies the output against the generator data already in
+  `data/<version>/` (block and item order, state ranges, every referenced registry entry,
+  occlusion and face occlusion shapes on the 1/16 grid, face shapes spanning their axis, clone
+  items and remainders being plain single items) and writes four compact files:
+  `block_physics.json`, `block_shapes.json`, `sound_types.json` and `item_blocks.json`. Any
+  failed check fails the extraction.
+- `cargo xtask codegen` turns them into static tables in `plank-data` (`physics`, `shapes`,
+  `light`, `items`, `sound`), under the same rules as every other generated table (ADR 0005).
+- States whose shapes depend on more than the state are flagged `dynamic` with a reason (random
+  offset, a level read, the asking entity, vanilla's own dynamic-shape mark); the tables hold
+  vanilla's answer for an empty level at the origin, without the random offset, and the
+  behaviour that depends on the rest is ported by hand.
+- **Amendment to ADR 0006**: running Plank's own probe against the official server jar to print
+  facts is data extraction in the same sense as running the data generator. Its output may be
+  committed under `data/<version>/` and in generated tables. The probe source is Plank's own
+  and is committed; no Mojang code, jar or decompiled source is.
+
+## Consequences
+
+- Every block and item fact comes from the game itself and is regenerated per version with one
+  command; drift is caught by `cargo xtask codegen --check` like any generated table.
+- The extraction needs Docker and the cached jar, as before; normal builds still need neither.
+- The probe can only see what public methods return for an empty level. Facts that depend on
+  neighbours, block entities, entities or position are recorded as `dynamic` and remain hand
+  work (scaffolding, powder snow, fluids' collision, shulker boxes, moving pistons, the random
+  offset of plants).
+- The 1/16 grid assumption holds for occlusion and face occlusion shapes (what light needs) but
+  not for every collision or outline shape (chains, bamboo, lily pads, pressure plates, wall
+  signs and banners, the lectern); those are kept as exact coordinates.

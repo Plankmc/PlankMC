@@ -13,6 +13,7 @@ mod extract;
 mod extract_game;
 mod fixtures;
 mod lang;
+mod probe;
 mod reference;
 mod util;
 
@@ -99,14 +100,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Download the vanilla server, run its data generator in Docker and refresh `data/<version>/`.
+    /// Download the vanilla server, run its data generator and Plank's data probe in Docker and
+    /// refresh `data/<version>/`.
     ExtractData {
         /// Minecraft version to extract.
         #[arg(long, default_value = TARGET_VERSION)]
         version: String,
-        /// Re-run the data generator even if cached output exists.
+        /// Re-run the data generator and the data probe even if cached output exists.
         #[arg(long)]
         force: bool,
+        /// Only run the data probe (ADR 0013) against the cached server jar and refresh its
+        /// files (`block_physics`, `block_shapes`, `sound_types`, `item_blocks`); needs no
+        /// network once a full extraction has filled the cache.
+        #[arg(long)]
+        probe_only: bool,
     },
     /// Refresh `data/<version>/lang_en_us.json` (the English translation subset) from a local
     /// `en_us.json` (default: the decompiled reference under `reference/vanilla-src`).
@@ -149,7 +156,23 @@ enum Command {
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
-        Command::ExtractData { version, force } => extract::run(&version, force),
+        Command::ExtractData {
+            version,
+            force,
+            probe_only,
+        } => {
+            if !probe_only {
+                extract::run(&version, force)?;
+            }
+            let dir = util::cache_dir(&format!("mojang-{version}"))?;
+            anyhow::ensure!(
+                dir.join("server.jar").exists(),
+                "no cached server.jar in {}: run `cargo xtask extract-data` first",
+                dir.display()
+            );
+            let out = util::workspace_root().join("data").join(&version);
+            probe::run(&dir, &version, &out, force)
+        }
         Command::ExtractLang { from } => lang::run(from),
         Command::Codegen { check } => codegen::run(check),
         Command::PaperRef { rev } => reference::paper(&rev),

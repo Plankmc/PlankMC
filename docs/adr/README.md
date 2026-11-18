@@ -10,10 +10,11 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0003](0003-no-ecs-in-v1.md) | No ECS framework in v1 | Accepted |
 | [0004](0004-tick-drivers-and-regions.md) | Tick drivers and the region-ready design | Accepted |
 | [0005](0005-committed-codegen.md) | Generated code is committed | Accepted |
-| [0006](0006-clean-room-policy.md) | Clean-room and reference policy | Accepted |
+| [0006](0006-clean-room-policy.md) | Clean-room and reference policy | Accepted, amended by 0013 |
 | [0007](0007-gplv3.md) | GPLv3 license | Accepted |
 | [0008](0008-storage-and-io-threads.md) | Storage ports and IO threads | Accepted |
 | [0009](0009-persistence-safety.md) | Persistence safety | Accepted |
 | [0010](0010-entities-and-poi.md) | Entities and POI storage | Accepted |
 | [0011](0011-auth-crypto-and-proxies.md) | Authentication crypto, advisories and proxies | Accepted |
 | [0012](0012-commands.md) | Commands | Accepted |
+| [0013](0013-data-probe.md) | Data probe | Accepted |

@@ -1,0 +1,76 @@
+//! Block sound types from Plank's data probe (ADR 0013): the five sound events (break, step,
+//! place, hit, fall) with their volume and pitch. Each block state names one sound type
+//! ([`crate::physics::StatePhysics::sound`]).
+
+/// A block sound type (`SoundType`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoundType {
+    /// Lowercase name of the vanilla constant, e.g. `wood`.
+    pub name: &'static str,
+    /// Volume.
+    pub volume: f32,
+    /// Pitch.
+    pub pitch: f32,
+    /// `minecraft:sound_event` registry id played when the block breaks.
+    pub break_sound: u32,
+    /// Sound event of a step on the block.
+    pub step_sound: u32,
+    /// Sound event of placing the block.
+    pub place_sound: u32,
+    /// Sound event while the block is being mined.
+    pub hit_sound: u32,
+    /// Sound event of a fall onto the block.
+    pub fall_sound: u32,
+}
+
+#[rustfmt::skip]
+#[allow(clippy::unreadable_literal, clippy::excessive_precision)]
+#[path = "generated/sound_types.rs"]
+mod generated;
+
+pub use generated::SOUND_TYPES;
+
+/// The sound type named `name` (e.g. `stone`).
+pub fn by_name(name: &str) -> Option<&'static SoundType> {
+    SOUND_TYPES.iter().find(|s| s.name == name)
+}
+
+/// The sound type of block state `state`.
+pub fn of_state(state: u16) -> Option<&'static SoundType> {
+    crate::physics::state(state).map(crate::physics::StatePhysics::sound_type)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blocks::default_state;
+    use crate::registry::static_registry;
+
+    fn event(id: u32) -> &'static str {
+        static_registry("minecraft:sound_event")
+            .unwrap()
+            .entry(id)
+            .unwrap()
+    }
+
+    #[test]
+    fn stone_and_wood() {
+        let stone = of_state(default_state("minecraft:stone").unwrap()).unwrap();
+        assert_eq!(stone.name, "stone");
+        assert_eq!(event(stone.break_sound), "minecraft:block.stone.break");
+        assert_eq!(event(stone.place_sound), "minecraft:block.stone.place");
+        assert!((stone.volume - 1.0).abs() < f32::EPSILON);
+        let planks = of_state(default_state("minecraft:oak_planks").unwrap()).unwrap();
+        assert_eq!(planks.name, "wood");
+        assert_eq!(event(planks.step_sound), "minecraft:block.wood.step");
+    }
+
+    #[test]
+    fn every_state_has_a_sound_type() {
+        assert!(SOUND_TYPES.len() >= 131);
+        for state in 0..u16::try_from(crate::blocks::STATE_COUNT).unwrap() {
+            assert!(of_state(state).is_some());
+        }
+        assert!(by_name("glass").is_some());
+    }
+}

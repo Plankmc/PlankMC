@@ -3,6 +3,8 @@
 //! Output (all files start with an `@generated` header and are skipped by rustfmt):
 //! * `crates/plank-data/src/generated/*.rs`: version constants, blocks, static and synchronized
 //!   registries, network tags, dimension types and the English translation subset.
+//! * `crates/plank-data/src/generated/{block_physics,shapes,light,items,sound_types}.rs`: the
+//!   data probe's per-block and per-state tables (ADR 0013, see `probe`).
 //! * `crates/plank-protocol/src/generated/packet_ids.rs`: packet ids per state and direction.
 //! * Structured game data as minified JSON next to the crate that decodes it with its own codecs
 //!   (`plank-items`: item component defaults; `plank-game`: recipes, recipe unlocks and block
@@ -96,6 +98,7 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
             gen_lang(&read(data, crate::lang::DATA_FILE)?)?,
         ),
     ];
+    files.extend(gen_probe_tables(data, &data_out, &static_registries)?);
     for (out, name) in [
         (&items_out, "item_components.json"),
         (&game_out, "recipes.json"),
@@ -513,4 +516,509 @@ fn gen_packet_ids(packets: &Value) -> Result<String> {
         out.push_str("}\n\n");
     }
     Ok(out.trim_end().to_owned() + "\n")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Data probe tables (ADR 0013): block physics, shapes, light, items and sound types
+// ---------------------------------------------------------------------------------------------
+
+/// Network ids of one static registry.
+fn registry_ids<'a>(registries: &'a Value, name: &str) -> Result<IndexMap<&'a str, usize>> {
+    Ok(entries_of(&registries[name]["entries"])
+        .with_context(|| format!("{name} missing from registries.json"))?
+        .into_iter()
+        .enumerate()
+        .map(|(i, e)| (e, i))
+        .collect())
+}
+
+fn id_of(ids: &IndexMap<&str, usize>, registry: &str, name: &str) -> Result<usize> {
+    ids.get(name)
+        .copied()
+        .with_context(|| format!("{name} is not in {registry}"))
+}
+
+/// Rust source for an integer table, 32 values per line.
+fn number_table(values: impl IntoIterator<Item = u64>) -> String {
+    let mut out = String::from("&[\n");
+    for (count, value) in values.into_iter().enumerate() {
+        out.push_str(if count.is_multiple_of(32) {
+            "    "
+        } else {
+            " "
+        });
+        let _ = write!(out, "{value},");
+        if count % 32 == 31 {
+            out.push('\n');
+        }
+    }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push(']');
+    out
+}
+
+/// An `f32` literal (the probe prints Java floats; their shortest decimal form round-trips).
+#[allow(clippy::cast_possible_truncation)]
+fn f32_lit(value: &Value) -> Result<String> {
+    let v = value.as_f64().context("expected a number")? as f32;
+    Ok(format!("{v:?}"))
+}
+
+/// Field positions of a state kind in `block_physics.json`.
+struct KindFields(Vec<String>);
+
+impl KindFields {
+    fn get(&self, name: &str) -> Result<usize> {
+        self.0
+            .iter()
+            .position(|f| f == name)
+            .with_context(|| format!("state field {name}"))
+    }
+}
+
+fn gen_probe_tables(data: &Path, out: &Path, registries: &Value) -> Result<Vec<(PathBuf, String)>> {
+    let physics = read(data, crate::probe::PHYSICS_FILE)?;
+    let shapes = read(data, crate::probe::SHAPES_FILE)?;
+    let sounds = read(data, crate::probe::SOUNDS_FILE)?;
+    let items = read(data, crate::probe::ITEMS_FILE)?;
+    let components = read(data, "item_components.json")?;
+    let blocks = read(data, "blocks.json")?;
+
+    let fields = entries_of(&physics["state_fields"])?;
+    if fields != crate::probe::STATE_FIELDS {
+        bail!("block_physics.json: state fields differ from xtask's STATE_FIELDS");
+    }
+    let fields = KindFields(fields.into_iter().map(str::to_owned).collect());
+    let kinds = physics["kinds"].as_array().context("kinds")?;
+    let physics_blocks = physics["blocks"].as_array().context("blocks")?;
+    let block_names = blocks
+        .as_array()
+        .context("blocks.json")?
+        .iter()
+        .map(|b| b["name"].as_str().context("block name"))
+        .collect::<Result<Vec<_>>>()?;
+    let block_ids: IndexMap<&str, usize> = block_names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (*n, i))
+        .collect();
+    if physics_blocks.len() != block_names.len() {
+        bail!("block_physics.json and blocks.json list different blocks");
+    }
+
+    let mut state_kinds = Vec::new();
+    for (block, name) in physics_blocks.iter().zip(&block_names) {
+        if block["name"].as_str() != Some(name) {
+            bail!(
+                "block_physics.json: {} where blocks.json has {name}",
+                block["name"]
+            );
+        }
+        for kind in block["states"].as_array().context("states")? {
+            let kind = kind.as_u64().context("kind index")?;
+            if usize::try_from(kind)? >= kinds.len() {
+                bail!("{name}: kind {kind} out of range");
+            }
+            state_kinds.push(kind);
+        }
+    }
+    let state_count = physics["state_count"].as_u64().context("state_count")?;
+    if state_kinds.len() as u64 != state_count {
+        bail!(
+            "block_physics.json: {} states listed, state_count {state_count}",
+            state_kinds.len()
+        );
+    }
+
+    let item_ids = registry_ids(registries, "minecraft:item")?;
+    let be_ids = registry_ids(registries, "minecraft:block_entity_type")?;
+    let sound_ids = registry_ids(registries, "minecraft:sound_event")?;
+
+    Ok(vec![
+        (
+            out.join("block_physics.rs"),
+            gen_block_physics(
+                physics_blocks,
+                kinds,
+                &state_kinds,
+                &fields,
+                &item_ids,
+                &be_ids,
+            )?,
+        ),
+        (out.join("shapes.rs"), gen_shapes(&shapes)?),
+        (
+            out.join("light.rs"),
+            gen_light(kinds, &state_kinds, &fields)?,
+        ),
+        (
+            out.join("items.rs"),
+            gen_items(&items, &components, &item_ids, &block_ids)?,
+        ),
+        (
+            out.join("sound_types.rs"),
+            gen_sound_types(&sounds, &sound_ids)?,
+        ),
+    ])
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table per section, written in order"
+)]
+fn gen_block_physics(
+    blocks: &[Value],
+    kinds: &[Value],
+    state_kinds: &[u64],
+    fields: &KindFields,
+    item_ids: &IndexMap<&str, usize>,
+    be_ids: &IndexMap<&str, usize>,
+) -> Result<String> {
+    let mut out = header(crate::probe::PHYSICS_FILE);
+    out.push_str(
+        "use crate::physics::{BlockPhysics as B, Fluid, OffsetType as O, PushReaction as P, \
+         StatePhysics as S};\n\n",
+    );
+    out.push_str("/// Per block, in `BLOCKS` order (block registry id).\n");
+    out.push_str("pub static BLOCK_PHYSICS: &[B] = &[\n");
+    for block in blocks {
+        let name = block["name"].as_str().context("name")?;
+        let item = id_of(
+            item_ids,
+            "minecraft:item",
+            block["item"].as_str().context("item")?,
+        )?;
+        let clone = id_of(
+            item_ids,
+            "minecraft:item",
+            block["clone_item"].as_str().context("clone_item")?,
+        )?;
+        let block_entity = match block["block_entity"].as_str() {
+            Some(be) => format!(
+                "Some({})",
+                id_of(be_ids, "minecraft:block_entity_type", be)?
+            ),
+            None => "None".to_owned(),
+        };
+        let push = match block["push_reaction"].as_str().context("push_reaction")? {
+            "push_pull" => "PushPull",
+            "push" => "Push",
+            "popped" => "Popped",
+            "immoveable" => "Immoveable",
+            "ignore_entity" => "IgnoreEntity",
+            other => bail!("{name}: push reaction {other}"),
+        };
+        let offset = match block["offset"].as_str().context("offset")? {
+            "none" => "None",
+            "xz" => "Xz",
+            "xyz" => "Xyz",
+            other => bail!("{name}: offset {other}"),
+        };
+        let flag = |key: &str| -> Result<bool> {
+            block[key]
+                .as_bool()
+                .with_context(|| format!("{name}.{key}"))
+        };
+        let _ = writeln!(
+            out,
+            "    B {{ destroy_time: {}, explosion_resistance: {}, requires_correct_tool: {}, \
+             replaceable: {}, dynamic_shape: {}, item: {item}, clone_item: {clone}, \
+             block_entity: {block_entity}, push_reaction: P::{push}, instrument: {}, \
+             offset: O::{offset}, max_horizontal_offset: {}, max_vertical_offset: {}, \
+             class: {} }},",
+            f32_lit(&block["destroy_time"])?,
+            f32_lit(&block["explosion_resistance"])?,
+            flag("requires_correct_tool")?,
+            flag("replaceable")?,
+            flag("dynamic_shape")?,
+            lit(block["instrument"].as_str().context("instrument")?),
+            f32_lit(&block["max_horizontal_offset"])?,
+            f32_lit(&block["max_vertical_offset"])?,
+            lit(block["class"].as_str().context("class")?),
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str(
+        "/// The kind (index into [`STATE_PHYSICS`]) of every block state, by state id.\n",
+    );
+    let _ = writeln!(
+        out,
+        "pub static STATE_KINDS: &[u16] = {};\n",
+        number_table(state_kinds.iter().copied())
+    );
+
+    let collision = fields.get("collision")?;
+    let outline = fields.get("outline")?;
+    let occlusion = fields.get("occlusion")?;
+    let support = fields.get("support")?;
+    let sturdy = fields.get("sturdy")?;
+    let full = fields.get("full_collision")?;
+    let ticks = fields.get("random_ticks")?;
+    let sound = fields.get("sound")?;
+    let dynamic = fields.get("dynamic")?;
+    let fluid = fields.get("fluid")?;
+    let source = fields.get("fluid_source")?;
+    let amount = fields.get("fluid_amount")?;
+    out.push_str(
+        "/// Distinct per-state physics: `S::new(collision, outline, occlusion, support, sturdy,\n\
+         /// full_collision, random_ticks, fluid, fluid_source, fluid_amount, sound, dynamic)`.\n",
+    );
+    out.push_str("pub static STATE_PHYSICS: &[S] = &[\n");
+    for kind in kinds {
+        let kind = kind.as_array().context("kind")?;
+        let num = |i: usize| kind[i].as_u64().context("kind number");
+        let flag = |i: usize| kind[i].as_bool().context("kind flag");
+        let fluid = match kind[fluid].as_str().context("fluid")? {
+            "empty" => "Empty",
+            "water" => "Water",
+            "flowing_water" => "FlowingWater",
+            "lava" => "Lava",
+            "flowing_lava" => "FlowingLava",
+            other => bail!("unknown fluid {other}"),
+        };
+        let _ = writeln!(
+            out,
+            "    S::new({}, {}, {}, {}, {:#x}, {}, {}, Fluid::{fluid}, {}, {}, {}, {}),",
+            num(collision)?,
+            num(outline)?,
+            num(occlusion)?,
+            num(support)?,
+            num(sturdy)?,
+            flag(full)?,
+            flag(ticks)?,
+            flag(source)?,
+            num(amount)?,
+            num(sound)?,
+            num(dynamic)?,
+        );
+    }
+    out.push_str("];\n");
+    Ok(out)
+}
+
+fn gen_shapes(shapes: &Value) -> Result<String> {
+    let mut out = header(crate::probe::SHAPES_FILE);
+    out.push_str("use crate::shapes::Aabb;\n\n");
+    out.push_str(
+        "/// Distinct box lists (`[min_x, min_y, min_z, max_x, max_y, max_z]` in block units).\n\
+         /// Index 0 is the empty shape, 1 the full cube.\n",
+    );
+    out.push_str("pub static SHAPES: &[&[Aabb]] = &[\n");
+    for shape in shapes["shapes"].as_array().context("shapes")? {
+        let boxes = shape
+            .as_array()
+            .context("shape")?
+            .iter()
+            .map(|b| {
+                let coords = b
+                    .as_array()
+                    .context("box")?
+                    .iter()
+                    .map(|v| Ok(format!("{:?}", v.as_f64().context("coordinate")?)))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(format!("[{}]", coords.join(", ")))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let _ = writeln!(out, "    &[{}],", boxes.join(", "));
+    }
+    out.push_str("];\n\n");
+
+    out.push_str(
+        "/// Distinct 16×16 face occlusion masks (bit `v * 16 + u` of the four words, lowest\n\
+         /// word first). Index 0 is the empty face, 1 the full face.\n",
+    );
+    out.push_str("pub static FACE_MASKS: &[[u64; 4]] = &[\n");
+    for mask in shapes["face_masks"].as_array().context("face_masks")? {
+        let hex = mask.as_str().context("mask")?;
+        if hex.len() != 64 || !hex.is_ascii() {
+            bail!("face mask {hex} is not 64 hex digits");
+        }
+        let words = (0..4)
+            .map(|i| {
+                u64::from_str_radix(&hex[i * 16..i * 16 + 16], 16)
+                    .map(|w| format!("{w:#018x}"))
+                    .with_context(|| format!("face mask {hex}"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let _ = writeln!(out, "    [{}],", words.join(", "));
+    }
+    out.push_str("];\n\n");
+
+    out.push_str(
+        "/// Face sets of conditionally opaque states: a mask index per face, in vanilla\n\
+         /// direction order (down, up, north, south, west, east).\n",
+    );
+    out.push_str("pub static FACE_SETS: &[[u16; 6]] = &[\n");
+    for set in shapes["face_sets"].as_array().context("face_sets")? {
+        let set = set
+            .as_array()
+            .context("face set")?
+            .iter()
+            .map(|v| v.as_u64().map(|v| v.to_string()).context("mask index"))
+            .collect::<Result<Vec<_>>>()?;
+        let _ = writeln!(out, "    [{}],", set.join(", "));
+    }
+    out.push_str("];\n");
+    Ok(out)
+}
+
+fn gen_light(kinds: &[Value], state_kinds: &[u64], fields: &KindFields) -> Result<String> {
+    let emission = fields.get("emission")?;
+    let dampening = fields.get("dampening")?;
+    let flags = [
+        (fields.get("can_occlude")?, "CAN_OCCLUDE"),
+        (
+            fields.get("use_shape_for_light_occlusion")?,
+            "USE_SHAPE_FOR_LIGHT_OCCLUSION",
+        ),
+        (
+            fields.get("propagates_skylight_down")?,
+            "PROPAGATES_SKYLIGHT_DOWN",
+        ),
+        (fields.get("solid_render")?, "SOLID_RENDER"),
+    ];
+    let faces = fields.get("faces")?;
+    let mut light = Vec::with_capacity(state_kinds.len());
+    let mut flag_bytes = Vec::with_capacity(state_kinds.len());
+    let mut face_sets = Vec::with_capacity(state_kinds.len());
+    for kind in state_kinds {
+        let kind = kinds[usize::try_from(*kind)?].as_array().context("kind")?;
+        let e = kind[emission].as_u64().context("emission")?;
+        let d = kind[dampening].as_u64().context("dampening")?;
+        if e > 15 || d > 15 {
+            bail!("light value out of range");
+        }
+        light.push((e << 4) | d);
+        let mut bits = 0u64;
+        for (bit, (index, _)) in flags.iter().enumerate() {
+            if kind[*index].as_bool().context("light flag")? {
+                bits |= 1 << bit;
+            }
+        }
+        flag_bytes.push(bits);
+        face_sets.push(kind[faces].as_u64().map_or(0, |set| set + 1));
+    }
+    let mut out = header(crate::probe::PHYSICS_FILE);
+    out.push_str("/// `emission << 4 | dampening` per block state id.\n");
+    let _ = writeln!(out, "pub static LIGHT: &[u8] = {};\n", number_table(light));
+    let names: Vec<String> = flags
+        .iter()
+        .enumerate()
+        .map(|(bit, (_, name))| format!("{} `{name}`", 1 << bit))
+        .collect();
+    let _ = writeln!(out, "/// Flag bits per state: {}.", names.join(", "));
+    let _ = writeln!(
+        out,
+        "pub static LIGHT_FLAGS: &[u8] = {};\n",
+        number_table(flag_bytes)
+    );
+    out.push_str(
+        "/// Face set per state: 0 when the state is not conditionally opaque, else the index\n\
+         /// into `FACE_SETS` plus one.\n",
+    );
+    let _ = writeln!(
+        out,
+        "pub static LIGHT_FACES: &[u16] = {};",
+        number_table(face_sets)
+    );
+    Ok(out)
+}
+
+fn gen_items(
+    items: &Value,
+    components: &Value,
+    item_ids: &IndexMap<&str, usize>,
+    block_ids: &IndexMap<&str, usize>,
+) -> Result<String> {
+    let items = items.as_array().context("item_blocks.json")?;
+    if items.len() != item_ids.len() {
+        bail!("item_blocks.json and the item registry differ in length");
+    }
+    let common = &components["common"];
+    let per_item = components["items"]
+        .as_object()
+        .context("item_components items")?;
+    let mut out = header(crate::probe::ITEMS_FILE);
+    out.push_str("use crate::items::ItemInfo as I;\n\n");
+    out.push_str("/// Per item, in `minecraft:item` registry (network id) order.\n");
+    out.push_str("pub static ITEMS: &[I] = &[\n");
+    for (item, name) in items.iter().zip(item_ids.keys()) {
+        if item["name"].as_str() != Some(name) {
+            bail!(
+                "item_blocks.json: {} where the registry has {name}",
+                item["name"]
+            );
+        }
+        let own = per_item
+            .get(*name)
+            .with_context(|| format!("{name} missing from item_components.json"))?;
+        let component = |key: &str| own.get(key).or_else(|| common.get(key));
+        let max_stack = component("minecraft:max_stack_size")
+            .and_then(Value::as_u64)
+            .with_context(|| format!("{name}: no max_stack_size"))?;
+        if !(1..=99).contains(&max_stack) {
+            bail!("{name}: max stack size {max_stack}");
+        }
+        let max_damage = component("minecraft:max_damage")
+            .map(|v| v.as_u64().context("max_damage"))
+            .transpose()?
+            .unwrap_or(0);
+        let block = match item["block"].as_str() {
+            Some(block) => format!(
+                "Some({})",
+                block_ids
+                    .get(block)
+                    .with_context(|| format!("{name}: unknown block {block}"))?
+            ),
+            None => "None".to_owned(),
+        };
+        let remainder = match item["remainder"].as_str() {
+            Some(r) => format!("Some({})", id_of(item_ids, "minecraft:item", r)?),
+            None => "None".to_owned(),
+        };
+        let fits = item["fits_inside_container_items"]
+            .as_bool()
+            .context("fits_inside_container_items")?;
+        let _ = writeln!(
+            out,
+            "    I {{ max_stack_size: {max_stack}, max_damage: {max_damage}, block: {block}, \
+             crafting_remainder: {remainder}, fits_inside_container_items: {fits} }},"
+        );
+    }
+    out.push_str("];\n");
+    Ok(out)
+}
+
+fn gen_sound_types(sounds: &Value, sound_ids: &IndexMap<&str, usize>) -> Result<String> {
+    let mut out = header(crate::probe::SOUNDS_FILE);
+    out.push_str("use crate::sound::SoundType;\n\n");
+    out.push_str("/// Block sound types; sound events are `minecraft:sound_event` registry ids.\n");
+    out.push_str("pub static SOUND_TYPES: &[SoundType] = &[\n");
+    for sound in sounds.as_array().context("sound_types.json")? {
+        let event = |key: &str| -> Result<usize> {
+            id_of(
+                sound_ids,
+                "minecraft:sound_event",
+                sound[key].as_str().context("sound event")?,
+            )
+        };
+        let _ = writeln!(
+            out,
+            "    SoundType {{ name: {}, volume: {}, pitch: {}, break_sound: {}, step_sound: {}, \
+             place_sound: {}, hit_sound: {}, fall_sound: {} }},",
+            lit(sound["name"].as_str().context("sound type name")?),
+            f32_lit(&sound["volume"])?,
+            f32_lit(&sound["pitch"])?,
+            event("break")?,
+            event("step")?,
+            event("place")?,
+            event("hit")?,
+            event("fall")?,
+        );
+    }
+    out.push_str("];\n");
+    Ok(out)
 }

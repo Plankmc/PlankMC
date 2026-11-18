@@ -5,19 +5,27 @@
 //! Read-only tables describing the targeted vanilla version: protocol and data versions, block
 //! states, built-in registries, synchronized data-driven registries, network tags, dimension
 //! types, game rules ([`game_rules`]) and the English translations the server renders itself
-//! ([`lang`]).
+//! ([`lang`]). From Plank's data probe (ADR 0013): block physics ([`physics`]), shapes
+//! ([`shapes`]), light properties ([`light`]), per-item facts ([`items`]) and block sound types
+//! ([`sound`]).
 //!
 //! The tables under `src/generated/` are produced by `cargo xtask codegen` from the JSON in
 //! `data/<version>/`, which `cargo xtask extract-data` obtains by running the vanilla server's
-//! built-in data generator. Do not edit generated files by hand; regenerate them.
+//! built-in data generator and Plank's own data probe. Do not edit generated files by hand;
+//! regenerate them.
 
 #![forbid(unsafe_code)]
 
 pub mod blocks;
 pub mod dimension;
 pub mod game_rules;
+pub mod items;
 pub mod lang;
+pub mod light;
+pub mod physics;
 pub mod registry;
+pub mod shapes;
+pub mod sound;
 pub mod tags;
 
 /// Version constants of the targeted Minecraft release.
