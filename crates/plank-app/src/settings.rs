@@ -69,6 +69,12 @@ pub struct ServerSettings {
     pub broadcast_console_to_ops: bool,
     /// `broadcast-rcon-to-ops` (default true): RCON command feedback reaches ops.
     pub broadcast_rcon_to_ops: bool,
+    /// `spawn-protection` (default 16): the square radius around the world spawn where only
+    /// operators may break blocks; 0 or less turns it off, and so does an empty op list.
+    pub spawn_protection: i32,
+    /// `max-chained-neighbor-updates` (default 1 000 000): the most neighbour updates one chain
+    /// may run before the rest is skipped; negative for no limit.
+    pub max_chained_neighbor_updates: i32,
 }
 
 impl Default for ServerSettings {
@@ -100,6 +106,8 @@ impl Default for ServerSettings {
             function_permission_level: 2,
             broadcast_console_to_ops: true,
             broadcast_rcon_to_ops: true,
+            spawn_protection: 16,
+            max_chained_neighbor_updates: 1_000_000,
         }
     }
 }

@@ -23,6 +23,7 @@ mod chunk_view;
 mod chunks;
 pub mod commands;
 mod entities;
+mod interaction;
 mod level;
 mod player;
 mod player_data;
@@ -290,6 +291,8 @@ pub(crate) struct ServerState {
     block_changes: block_world::BlockChanges,
     /// Item entity state outside the chunks: the level random and drop limits (M7 D26).
     entities: entities::Entities,
+    /// Digging states and the drop random (M7 D12, D16).
+    interaction: interaction::InteractionState,
 }
 
 impl ServerState {
@@ -322,6 +325,8 @@ impl ServerState {
             storage,
         } = setup;
         let tuning = &settings.storage;
+        let world_seed = info.seed;
+        let max_chained_neighbor_updates = settings.max_chained_neighbor_updates;
         Self {
             world: World::overworld(&info, generator, settings.view_distance, tuning),
             player_saves: PlayerSaveSchedule::new(
@@ -348,8 +353,9 @@ impl ServerState {
             admin,
             tick_rate: TickRateManager::default(),
             tick_samples: TickSamples::default(),
-            block_changes: block_world::BlockChanges::default(),
+            block_changes: block_world::BlockChanges::new(max_chained_neighbor_updates),
             entities: entities::Entities::default(),
+            interaction: interaction::InteractionState::new(world_seed),
         }
     }
 
@@ -411,6 +417,8 @@ impl ServerState {
                 let all = action.action == play::PlayerActionKind::DropAllItems;
                 self.drop_from_hand(connection, all);
             }
+            // M7 W3-J: digging (the other actions join this dispatch).
+            S::PlayerAction(action) => self.handle_player_action(connection, action),
             packet => {
                 let Some(player) = self.players.get_mut(&connection) else {
                     return;
@@ -768,6 +776,7 @@ impl ServerState {
         // 6a. Chunk broadcast (M7 D7): the outbox's packet side effects, then each changed
         // chunk's block updates and block entity data. Light work is W4-H's (step 6d); until
         // then it is dropped here.
+        self.prepare_world_outbox();
         let item_events = broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
         // M7 W3-K: the outbox's item spawns and block drops, after its packets.
         self.spawn_from_events(item_events);
@@ -778,6 +787,8 @@ impl ServerState {
         );
         self.block_changes.context.events.take_light_work();
 
+        // 6b. Digging (M7 D12): changes are broadcast next tick, like vanilla.
+        self.tick_digging(now);
         // 6b. Item entities (M7 D7, D26): physics, despawn and pickup.
         self.tick_items();
 

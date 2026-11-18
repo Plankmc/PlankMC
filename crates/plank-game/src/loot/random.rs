@@ -1,0 +1,544 @@
+//! Random sources with vanilla's algorithms (`RandomSource`), so drops are drawn the way the
+//! game draws them:
+//!
+//! * [`Xoroshiro`]: `XoroshiroRandomSource` (Xoroshiro128++), used for loot tables through
+//!   their `random_sequence` ([`RandomSequences`]);
+//! * [`LegacyRandom`]: `LegacyRandomSource` (the 48-bit linear congruential generator of
+//!   `java.util.Random`), the level's own random (item scatter and spawn offsets).
+//!
+//! The helpers on [`RandomSource`] follow `Mth.nextInt`, `Mth.nextDouble` and
+//! `RandomSource.triangle`. Exact parity of random drops with a Paper server would need the
+//! same world seed and the same sequence positions, so tests compare distributions; the
+//! algorithms themselves are pinned by known vectors.
+
+use std::collections::HashMap;
+
+/// `5.9604645E-8F`: 2^-24, the unit of `nextFloat`.
+const FLOAT_UNIT: f32 = 5.960_464_5e-8;
+
+/// `1.110223E-16F` widened to a double: the unit of `nextDouble` (vanilla writes the constant
+/// as a float literal, so it is not exactly 2^-53).
+fn double_unit() -> f64 {
+    f64::from(1.110_223e-16_f32)
+}
+
+/// `RandomSupport.GOLDEN_RATIO_64`.
+const GOLDEN_RATIO_64: u64 = 0x9E37_79B9_7F4A_7C15;
+/// `RandomSupport.SILVER_RATIO_64`.
+const SILVER_RATIO_64: u64 = 0x6A09_E667_F3BC_C909;
+
+/// The operations of vanilla's `RandomSource` that loot and drops use.
+pub trait RandomSource {
+    /// `nextLong`.
+    fn next_long(&mut self) -> i64;
+    /// `nextInt()`: 32 random bits.
+    fn next_int(&mut self) -> i32;
+    /// `nextInt(bound)`: uniform in `0..bound` (`bound` must be positive; 0 otherwise).
+    fn next_int_bounded(&mut self, bound: i32) -> i32;
+    /// `nextFloat`: uniform in `[0, 1)`.
+    fn next_float(&mut self) -> f32;
+    /// `nextDouble`: uniform in `[0, 1)`.
+    fn next_double(&mut self) -> f64;
+
+    /// `Mth.nextInt(random, min, max)`: uniform in `min..=max`, `min` when `min >= max`.
+    fn next_int_between(&mut self, min: i32, max: i32) -> i32 {
+        if min >= max {
+            return min;
+        }
+        let span = max.wrapping_sub(min).wrapping_add(1);
+        self.next_int_bounded(span).wrapping_add(min)
+    }
+
+    /// `Mth.nextFloat(random, min, max)`.
+    fn next_float_between(&mut self, min: f32, max: f32) -> f32 {
+        if min >= max {
+            min
+        } else {
+            self.next_float() * (max - min) + min
+        }
+    }
+
+    /// `Mth.nextDouble(random, min, max)`.
+    fn next_double_between(&mut self, min: f64, max: f64) -> f64 {
+        if min >= max {
+            min
+        } else {
+            self.next_double() * (max - min) + min
+        }
+    }
+
+    /// `triangle(mean, spread)`: `mean + spread × (nextDouble − nextDouble)`.
+    fn triangle(&mut self, mean: f64, spread: f64) -> f64 {
+        let a = self.next_double();
+        let b = self.next_double();
+        mean + spread * (a - b)
+    }
+}
+
+/// `RandomSupport.mixStafford13`.
+pub const fn mix_stafford13(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// A 128-bit seed (`RandomSupport.Seed128bit`): low and high halves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seed128 {
+    /// Low half.
+    pub lo: u64,
+    /// High half.
+    pub hi: u64,
+}
+
+impl Seed128 {
+    /// `upgradeSeedTo128bitUnmixed`.
+    pub const fn upgrade_unmixed(seed: i64) -> Self {
+        let lo = seed.cast_unsigned() ^ SILVER_RATIO_64;
+        Self {
+            lo,
+            hi: lo.wrapping_add(GOLDEN_RATIO_64),
+        }
+    }
+
+    /// `upgradeSeedTo128bit`.
+    pub const fn upgrade(seed: i64) -> Self {
+        Self::upgrade_unmixed(seed).mixed()
+    }
+
+    /// `seedFromHashOf`: the MD5 of the UTF-8 string, as two big-endian longs.
+    pub fn from_hash_of(text: &str) -> Self {
+        let digest = md5(text.as_bytes());
+        let mut lo = [0u8; 8];
+        let mut hi = [0u8; 8];
+        lo.copy_from_slice(&digest[..8]);
+        hi.copy_from_slice(&digest[8..]);
+        Self {
+            lo: u64::from_be_bytes(lo),
+            hi: u64::from_be_bytes(hi),
+        }
+    }
+
+    /// `xor`.
+    #[must_use]
+    pub const fn xor(self, other: Self) -> Self {
+        Self {
+            lo: self.lo ^ other.lo,
+            hi: self.hi ^ other.hi,
+        }
+    }
+
+    /// `mixed`: both halves through [`mix_stafford13`].
+    #[must_use]
+    pub const fn mixed(self) -> Self {
+        Self {
+            lo: mix_stafford13(self.lo),
+            hi: mix_stafford13(self.hi),
+        }
+    }
+}
+
+/// `XoroshiroRandomSource` over `Xoroshiro128PlusPlus`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Xoroshiro {
+    lo: u64,
+    hi: u64,
+}
+
+impl Xoroshiro {
+    /// A generator from a 128-bit seed (an all-zero seed becomes vanilla's fixed non-zero one).
+    pub const fn from_seed128(seed: Seed128) -> Self {
+        if seed.lo == 0 && seed.hi == 0 {
+            Self {
+                lo: GOLDEN_RATIO_64,
+                hi: SILVER_RATIO_64,
+            }
+        } else {
+            Self {
+                lo: seed.lo,
+                hi: seed.hi,
+            }
+        }
+    }
+
+    /// `new XoroshiroRandomSource(long)`: the seed upgraded to 128 bits.
+    pub const fn new(seed: i64) -> Self {
+        Self::from_seed128(Seed128::upgrade(seed))
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let (lo, mut hi) = (self.lo, self.hi);
+        let result = lo.wrapping_add(hi).rotate_left(17).wrapping_add(lo);
+        hi ^= lo;
+        self.lo = lo.rotate_left(49) ^ hi ^ (hi << 21);
+        self.hi = hi.rotate_left(28);
+        result
+    }
+
+    fn next_bits(&mut self, bits: u32) -> u64 {
+        self.next_u64() >> (64 - bits)
+    }
+}
+
+impl RandomSource for Xoroshiro {
+    fn next_long(&mut self) -> i64 {
+        self.next_u64().cast_signed()
+    }
+
+    fn next_int(&mut self) -> i32 {
+        // `(int) nextLong()`: the low 32 bits.
+        #[allow(clippy::cast_possible_truncation)]
+        let low = self.next_u64() as u32;
+        low.cast_signed()
+    }
+
+    /// Lemire's multiply-and-reject method, as `XoroshiroRandomSource.nextInt(bound)`.
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        if bound <= 0 {
+            return 0;
+        }
+        let bound = u64::from(bound.cast_unsigned());
+        let mut product = u64::from(self.next_int().cast_unsigned()) * bound;
+        let mut fraction = product & 0xFFFF_FFFF;
+        if fraction < bound {
+            // `Integer.remainderUnsigned(-bound, bound)`.
+            let threshold = (bound.wrapping_neg() & 0xFFFF_FFFF) % bound;
+            while fraction < threshold {
+                product = u64::from(self.next_int().cast_unsigned()) * bound;
+                fraction = product & 0xFFFF_FFFF;
+            }
+        }
+        // The high half is below `bound`, so it fits.
+        #[allow(clippy::cast_possible_truncation)]
+        let value = (product >> 32) as i32;
+        value
+    }
+
+    fn next_float(&mut self) -> f32 {
+        // 24 bits are exact in a float.
+        #[allow(clippy::cast_precision_loss)]
+        let bits = self.next_bits(24) as f32;
+        bits * FLOAT_UNIT
+    }
+
+    fn next_double(&mut self) -> f64 {
+        // 53 bits are exact in a double.
+        #[allow(clippy::cast_precision_loss)]
+        let bits = self.next_bits(53) as f64;
+        bits * double_unit()
+    }
+}
+
+/// `LegacyRandomSource`: `java.util.Random`'s 48-bit linear congruential generator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyRandom {
+    seed: u64,
+}
+
+const LCG_MULTIPLIER: u64 = 0x5_DEEC_E66D;
+const LCG_MASK: u64 = (1 << 48) - 1;
+
+impl LegacyRandom {
+    /// `new LegacyRandomSource(seed)` (the seed is scrambled like `setSeed`).
+    pub const fn new(seed: i64) -> Self {
+        Self {
+            seed: (seed.cast_unsigned() ^ LCG_MULTIPLIER) & LCG_MASK,
+        }
+    }
+
+    /// `next(bits)`: the top `bits` bits of the next 48-bit state.
+    pub fn next(&mut self, bits: u32) -> i32 {
+        self.seed = self.seed.wrapping_mul(LCG_MULTIPLIER).wrapping_add(11) & LCG_MASK;
+        // `(int)(seed >> (48 - bits))`: keeps the low 32 bits.
+        #[allow(clippy::cast_possible_truncation)]
+        let value = (self.seed >> (48 - bits)) as u32;
+        value.cast_signed()
+    }
+}
+
+impl RandomSource for LegacyRandom {
+    fn next_long(&mut self) -> i64 {
+        let upper = i64::from(self.next(32));
+        let lower = i64::from(self.next(32));
+        (upper << 32).wrapping_add(lower)
+    }
+
+    fn next_int(&mut self) -> i32 {
+        self.next(32)
+    }
+
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        if bound <= 0 {
+            return 0;
+        }
+        if bound & (bound - 1) == 0 {
+            // `(int)((long) bound * next(31) >> 31)`.
+            #[allow(clippy::cast_possible_truncation)]
+            let value = ((i64::from(bound) * i64::from(self.next(31))) >> 31) as i32;
+            return value;
+        }
+        loop {
+            let sample = self.next(31);
+            let modulo = sample % bound;
+            if sample.wrapping_sub(modulo).wrapping_add(bound - 1) >= 0 {
+                return modulo;
+            }
+        }
+    }
+
+    fn next_float(&mut self) -> f32 {
+        // 24 bits are exact in a float.
+        #[allow(clippy::cast_precision_loss)]
+        let bits = self.next(24) as f32;
+        bits * FLOAT_UNIT
+    }
+
+    fn next_double(&mut self) -> f64 {
+        let upper = i64::from(self.next(26));
+        let lower = i64::from(self.next(27));
+        // 53 bits are exact in a double.
+        #[allow(clippy::cast_precision_loss)]
+        let combined = ((upper << 27) + lower) as f64;
+        combined * double_unit()
+    }
+}
+
+/// The level's random sequences (`RandomSequences`, default settings: salt 0, world seed and
+/// sequence id included): one [`Xoroshiro`] per id, created on first use from the world seed
+/// and the MD5 of the id like `new RandomSequence(seed, id)`.
+#[derive(Debug, Clone)]
+pub struct RandomSequences {
+    world_seed: i64,
+    sequences: HashMap<String, Xoroshiro>,
+}
+
+impl RandomSequences {
+    /// No sequence drawn yet, for a world with `world_seed`.
+    pub fn new(world_seed: i64) -> Self {
+        Self {
+            world_seed,
+            sequences: HashMap::new(),
+        }
+    }
+
+    /// The generator of sequence `id` (e.g. `minecraft:blocks/stone`).
+    pub fn get(&mut self, id: &str) -> &mut Xoroshiro {
+        let seed = self.world_seed;
+        self.sequences
+            .entry(id.to_owned())
+            .or_insert_with(|| sequence(seed, id))
+    }
+}
+
+/// `new RandomSequence(seed, id)`: the unmixed upgrade of the seed xored with the id's hash,
+/// then mixed.
+pub fn sequence(world_seed: i64, id: &str) -> Xoroshiro {
+    let seed = Seed128::upgrade_unmixed(world_seed).xor(Seed128::from_hash_of(id));
+    Xoroshiro::from_seed128(seed.mixed())
+}
+
+// ---------------------------------------------------------------------------------------------
+// MD5 (RFC 1321), for `seedFromHashOf`
+// ---------------------------------------------------------------------------------------------
+
+const MD5_SHIFTS: [u32; 64] = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
+    14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15,
+    21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+];
+
+/// `floor(abs(sin(i + 1)) × 2^32)`.
+const MD5_K: [u32; 64] = [
+    0xd76a_a478,
+    0xe8c7_b756,
+    0x2420_70db,
+    0xc1bd_ceee,
+    0xf57c_0faf,
+    0x4787_c62a,
+    0xa830_4613,
+    0xfd46_9501,
+    0x6980_98d8,
+    0x8b44_f7af,
+    0xffff_5bb1,
+    0x895c_d7be,
+    0x6b90_1122,
+    0xfd98_7193,
+    0xa679_438e,
+    0x49b4_0821,
+    0xf61e_2562,
+    0xc040_b340,
+    0x265e_5a51,
+    0xe9b6_c7aa,
+    0xd62f_105d,
+    0x0244_1453,
+    0xd8a1_e681,
+    0xe7d3_fbc8,
+    0x21e1_cde6,
+    0xc337_07d6,
+    0xf4d5_0d87,
+    0x455a_14ed,
+    0xa9e3_e905,
+    0xfcef_a3f8,
+    0x676f_02d9,
+    0x8d2a_4c8a,
+    0xfffa_3942,
+    0x8771_f681,
+    0x6d9d_6122,
+    0xfde5_380c,
+    0xa4be_ea44,
+    0x4bde_cfa9,
+    0xf6bb_4b60,
+    0xbebf_bc70,
+    0x289b_7ec6,
+    0xeaa1_27fa,
+    0xd4ef_3085,
+    0x0488_1d05,
+    0xd9d4_d039,
+    0xe6db_99e5,
+    0x1fa2_7cf8,
+    0xc4ac_5665,
+    0xf429_2244,
+    0x432a_ff97,
+    0xab94_23a7,
+    0xfc93_a039,
+    0x655b_59c3,
+    0x8f0c_cc92,
+    0xffef_f47d,
+    0x8584_5dd1,
+    0x6fa8_7e4f,
+    0xfe2c_e6e0,
+    0xa301_4314,
+    0x4e08_11a1,
+    0xf753_7e82,
+    0xbd3a_f235,
+    0x2ad7_d2bb,
+    0xeb86_d391,
+];
+
+/// The MD5 digest of `data`.
+#[allow(clippy::many_single_char_names)] // the RFC's names
+pub fn md5(data: &[u8]) -> [u8; 16] {
+    let mut state: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+    let mut message = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&bit_len.to_le_bytes());
+    let (blocks, _) = message.as_chunks::<64>();
+    for block in blocks {
+        let mut words = [0u32; 16];
+        let (quads, _) = block.as_chunks::<4>();
+        for (word, bytes) in words.iter_mut().zip(quads) {
+            *word = u32::from_le_bytes(*bytes);
+        }
+        let [mut a, mut b, mut c, mut d] = state;
+        for i in 0..64 {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let rotated = a
+                .wrapping_add(f)
+                .wrapping_add(MD5_K[i])
+                .wrapping_add(words[g])
+                .rotate_left(MD5_SHIFTS[i]);
+            a = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(rotated);
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+    }
+    let mut digest = [0u8; 16];
+    let (quads, _) = digest.as_chunks_mut::<4>();
+    for (out, word) in quads.iter_mut().zip(state) {
+        *out = word.to_le_bytes();
+    }
+    digest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(bytes: &[u8]) -> String {
+        use std::fmt::Write;
+        bytes.iter().fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+    }
+
+    #[test]
+    fn md5_matches_rfc_vectors() {
+        assert_eq!(hex(&md5(b"")), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(hex(&md5(b"abc")), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            hex(&md5(
+                b"12345678901234567890123456789012345678901234567890123456789012345678901234567890"
+            )),
+            "57edf4a22be3c955ac49da2e2107b67a"
+        );
+    }
+
+    #[test]
+    fn legacy_random_matches_java_util_random() {
+        // `new java.util.Random(0)`: nextInt() = -1155484576, nextInt(10) twice = 8, 9 ...
+        let mut random = LegacyRandom::new(0);
+        assert_eq!(random.next_int(), -1_155_484_576);
+        let mut random = LegacyRandom::new(0);
+        assert_eq!(random.next_int_bounded(10), 0);
+        assert_eq!(random.next_int_bounded(10), 8);
+        assert_eq!(random.next_int_bounded(10), 9);
+        // `new java.util.Random(42).nextLong()`.
+        let mut random = LegacyRandom::new(42);
+        assert_eq!(random.next_long(), -5_025_562_857_975_149_833);
+    }
+
+    #[test]
+    fn xoroshiro_seeding_and_draws_are_deterministic() {
+        // Zero 128-bit seeds are replaced like vanilla.
+        let mut zero = Xoroshiro::from_seed128(Seed128 { lo: 0, hi: 0 });
+        let mut fixed = Xoroshiro::from_seed128(Seed128 {
+            lo: GOLDEN_RATIO_64,
+            hi: SILVER_RATIO_64,
+        });
+        assert_eq!(zero.next_long(), fixed.next_long());
+        // Hand-computed first output for lo = 1, hi = 2: rotl(3, 17) + 1.
+        let mut small = Xoroshiro::from_seed128(Seed128 { lo: 1, hi: 2 });
+        assert_eq!(small.next_long(), (3i64 << 17) + 1);
+        let mut a = sequence(1234, "minecraft:blocks/stone");
+        let mut b = sequence(1234, "minecraft:blocks/stone");
+        let mut c = sequence(1234, "minecraft:blocks/dirt");
+        let first = a.next_long();
+        assert_eq!(first, b.next_long());
+        assert_ne!(first, c.next_long());
+    }
+
+    #[test]
+    fn bounded_draws_stay_in_range_and_cover_it() {
+        let mut xoroshiro = Xoroshiro::new(7);
+        let mut legacy = LegacyRandom::new(7);
+        let mut seen = [[false; 7]; 2];
+        for _ in 0..1000 {
+            let a = xoroshiro.next_int_bounded(7);
+            let b = legacy.next_int_bounded(7);
+            seen[0][usize::try_from(a).unwrap()] = true;
+            seen[1][usize::try_from(b).unwrap()] = true;
+            let f = xoroshiro.next_float();
+            assert!((0.0..1.0).contains(&f));
+            let d = legacy.next_double();
+            assert!((0.0..1.0).contains(&d));
+        }
+        assert!(seen.iter().all(|s| s.iter().all(|&x| x)));
+        assert_eq!(xoroshiro.next_int_between(3, 3), 3);
+        assert_eq!(xoroshiro.next_int_between(5, 1), 5);
+    }
+}

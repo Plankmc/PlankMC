@@ -1,0 +1,523 @@
+//! Loot table evaluation (`LootTable.getRandomItems`), in vanilla's order of random draws.
+//!
+//! While a stack moves through the functions it is kept as item, count and patch, so a count
+//! that drops to zero or below keeps its item like vanilla's `ItemStack.setCount` (a later
+//! `limit_count` can raise it again); the finished stack is then split into stacks of at most
+//! the item's max stack size (`createStackSplitter`) and empty results are dropped.
+
+use plank_data::blocks::{block_index, block_of_state};
+use plank_items::components::records::BlockStateProperties;
+use plank_items::{ComponentPatch, ComponentType, ComponentValue, ItemId, ItemStack};
+use plank_types::BlockPos;
+use plank_world::BlockEntity;
+
+use super::components::block_entity_components;
+use super::random::RandomSource;
+use super::table::{
+    BlockMatcher, BonusFormula, Condition, Entry, EntryKind, FloatProvider, Function, FunctionKind,
+    IntProvider, ItemMatcher, LootTable, Pool, PropertyMatcher,
+};
+use crate::world::BlockWorld;
+
+/// `minecraft:sherds`: the dynamic drop of a cracked decorated pot.
+pub const SHERDS: &str = "minecraft:sherds";
+
+/// The parameters of a block loot roll (`LootContextParamSets.BLOCK`).
+pub struct LootContext<'a> {
+    /// The level, for `location_check`.
+    pub world: &'a dyn BlockWorld,
+    /// The broken block (the origin is its centre).
+    pub pos: BlockPos,
+    /// The broken state.
+    pub state: u16,
+    /// Its block entity.
+    pub block_entity: Option<&'a BlockEntity>,
+    /// The tool (`TOOL`): the breaker's main-hand stack, the empty stack when nothing broke it.
+    pub tool: Option<&'a ItemStack>,
+    /// Whether an entity broke it (`THIS_ENTITY`).
+    pub entity_present: bool,
+    /// The breaker's luck attribute (0 without effects).
+    pub luck: f32,
+}
+
+/// A stack being produced.
+#[derive(Debug, Clone)]
+struct Drop {
+    item: ItemId,
+    count: i32,
+    patch: ComponentPatch,
+}
+
+impl Drop {
+    fn finish(self) -> ItemStack {
+        ItemStack::new(self.item, self.count, self.patch)
+    }
+
+    fn get(&self, ty: ComponentType) -> Option<ComponentValue> {
+        match self.patch.entry(ty) {
+            Some(Some(value)) => Some(value.clone()),
+            Some(None) => None,
+            None => plank_items::defaults::of(self.item).get(ty).cloned(),
+        }
+    }
+}
+
+/// Every stack `table` produces in `ctx`, split to max stack sizes, empty stacks removed.
+pub fn generate(
+    table: &LootTable,
+    ctx: &LootContext<'_>,
+    random: &mut dyn RandomSource,
+) -> Vec<ItemStack> {
+    let mut drops = Vec::new();
+    for pool in &table.pools {
+        roll_pool(pool, ctx, random, &mut drops);
+    }
+    let mut out = Vec::new();
+    for drop in drops {
+        let drop = apply_all(&table.modifier, drop, ctx, random);
+        split_into(drop.finish(), &mut out);
+    }
+    out
+}
+
+/// `createStackSplitter`: stacks below the max size pass, larger ones are split.
+fn split_into(stack: ItemStack, out: &mut Vec<ItemStack>) {
+    if stack.is_empty() {
+        return;
+    }
+    let max = stack.max_stack_size().max(1);
+    if stack.count() < max {
+        out.push(stack);
+        return;
+    }
+    let mut count = stack.count();
+    while count > 0 {
+        let copy = stack.copy_with_count(count.min(max));
+        count -= copy.count();
+        out.push(copy);
+    }
+}
+
+fn roll_pool(
+    pool: &Pool,
+    ctx: &LootContext<'_>,
+    random: &mut dyn RandomSource,
+    out: &mut Vec<Drop>,
+) {
+    if let Some(condition) = &pool.condition
+        && !test(condition, ctx, random)
+    {
+        return;
+    }
+    let bonus = float(&pool.bonus_rolls, random) * ctx.luck;
+    // `Mth.floor` of a small float.
+    #[allow(clippy::cast_possible_truncation)]
+    let rolls = int(&pool.rolls, random).saturating_add(bonus.floor() as i32);
+    for _ in 0..rolls {
+        let mut produced = Vec::new();
+        roll_once(pool, ctx, random, &mut produced);
+        for drop in produced {
+            out.push(apply_all(&pool.modifier, drop, ctx, random));
+        }
+    }
+}
+
+/// `LootPool.addRandomItem`: expand the entries, then pick one by weight.
+fn roll_once(
+    pool: &Pool,
+    ctx: &LootContext<'_>,
+    random: &mut dyn RandomSource,
+    out: &mut Vec<Drop>,
+) {
+    let mut valid: Vec<(&Entry, i32)> = Vec::new();
+    for entry in &pool.entries {
+        expand(entry, ctx, random, &mut |e| {
+            let weight = weight_of(e, ctx.luck);
+            if weight > 0 {
+                valid.push((e, weight));
+            }
+        });
+    }
+    let total: i32 = valid.iter().map(|(_, w)| *w).sum();
+    if total == 0 || valid.is_empty() {
+        return;
+    }
+    if let [(entry, _)] = valid.as_slice() {
+        create(entry, ctx, random, out);
+        return;
+    }
+    let mut index = random.next_int_bounded(total);
+    for (entry, weight) in valid {
+        index -= weight;
+        if index < 0 {
+            create(entry, ctx, random, out);
+            return;
+        }
+    }
+}
+
+/// `getWeight(luck)`: `max(floor(weight + quality × luck), 0)`.
+fn weight_of(entry: &Entry, luck: f32) -> i32 {
+    // Small floats; `Mth.floor`.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let weight = (entry.weight as f32 + entry.quality as f32 * luck).floor() as i32;
+    weight.max(0)
+}
+
+/// `LootPoolEntryContainer.expand`: whether the entry (and its children) produced candidates.
+fn expand<'e>(
+    entry: &'e Entry,
+    ctx: &LootContext<'_>,
+    random: &mut dyn RandomSource,
+    output: &mut dyn FnMut(&'e Entry),
+) -> bool {
+    if let Some(condition) = &entry.condition
+        && !test(condition, ctx, random)
+    {
+        return false;
+    }
+    match &entry.kind {
+        EntryKind::Item(_) | EntryKind::Dynamic(_) | EntryKind::Empty => {
+            output(entry);
+            true
+        }
+        EntryKind::Alternatives(children) => children
+            .iter()
+            .any(|child| expand(child, ctx, random, output)),
+        EntryKind::Group(children) => {
+            let mut any = false;
+            for child in children {
+                any |= expand(child, ctx, random, output);
+            }
+            any
+        }
+        EntryKind::Sequence(children) => {
+            for child in children {
+                if !expand(child, ctx, random, output) {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+}
+
+/// `createItemStack` of a singleton entry, through its functions.
+fn create(
+    entry: &Entry,
+    ctx: &LootContext<'_>,
+    random: &mut dyn RandomSource,
+    out: &mut Vec<Drop>,
+) {
+    let base: Vec<Drop> = match &entry.kind {
+        EntryKind::Item(item) => vec![Drop {
+            item: *item,
+            count: 1,
+            patch: ComponentPatch::EMPTY,
+        }],
+        EntryKind::Dynamic(name) if name == SHERDS => sherds(ctx),
+        _ => Vec::new(),
+    };
+    for drop in base {
+        out.push(apply_all(&entry.modifier, drop, ctx, random));
+    }
+}
+
+/// `DecoratedPotBlock`'s dynamic drop: the sides left, back, front, right.
+fn sherds(ctx: &LootContext<'_>) -> Vec<Drop> {
+    let Some(entity) = ctx.block_entity else {
+        return Vec::new();
+    };
+    let decorations = block_entity_components(entity)
+        .into_iter()
+        .find_map(|(ty, value)| match (ty, value) {
+            (ComponentType::POT_DECORATIONS, ComponentValue::PotDecorations(d)) => Some(d),
+            _ => None,
+        });
+    let Some(d) = decorations else {
+        return Vec::new();
+    };
+    [&d.left, &d.back, &d.front, &d.right]
+        .into_iter()
+        .flatten()
+        .map(|template| Drop {
+            item: template.item,
+            count: template.count,
+            patch: template.patch.clone(),
+        })
+        .collect()
+}
+
+fn apply_all(
+    functions: &[Function],
+    mut drop: Drop,
+    ctx: &LootContext<'_>,
+    random: &mut dyn RandomSource,
+) -> Drop {
+    for function in functions {
+        drop = apply(function, drop, ctx, random);
+    }
+    drop
+}
+
+fn apply(
+    function: &Function,
+    mut drop: Drop,
+    ctx: &LootContext<'_>,
+    random: &mut dyn RandomSource,
+) -> Drop {
+    if let Some(condition) = &function.condition
+        && !test(condition, ctx, random)
+    {
+        return drop;
+    }
+    match &function.kind {
+        FunctionKind::SetCount { count, add } => {
+            let base = if *add { drop.count } else { 0 };
+            drop.count = base.saturating_add(int(count, random));
+        }
+        FunctionKind::ExplosionDecay => {}
+        FunctionKind::ApplyBonus {
+            enchantment,
+            formula,
+        } => {
+            if let Some(tool) = ctx.tool {
+                let level = enchantment_level(tool, *enchantment);
+                drop.count = bonus_count(*formula, random, drop.count, level);
+            }
+        }
+        FunctionKind::LimitCount { min, max } => {
+            if let Some(min) = min {
+                drop.count = drop.count.max(int(min, random));
+            }
+            if let Some(max) = max {
+                drop.count = drop.count.min(int(max, random));
+            }
+        }
+        FunctionKind::CopyComponents { include, exclude } => {
+            if let Some(entity) = ctx.block_entity {
+                for (ty, value) in block_entity_components(entity) {
+                    let included = include.as_ref().is_none_or(|types| types.contains(&ty));
+                    if included && !exclude.contains(&ty) {
+                        drop.patch.set(ty, value);
+                    }
+                }
+            }
+        }
+        FunctionKind::CopyState { properties } => {
+            let mut current = match drop.get(ComponentType::BLOCK_STATE) {
+                Some(ComponentValue::BlockState(props)) => (*props).clone(),
+                _ => BlockStateProperties::default(),
+            };
+            if let Some(values) =
+                block_of_state(ctx.state).and_then(|b| b.property_values(ctx.state))
+            {
+                for name in properties {
+                    if let Some((_, value)) = values.iter().find(|(n, _)| n == name) {
+                        current
+                            .properties
+                            .insert((*name).clone(), (*value).to_owned());
+                    }
+                }
+            }
+            drop.patch.set(
+                ComponentType::BLOCK_STATE,
+                ComponentValue::BlockState(std::sync::Arc::new(current)),
+            );
+        }
+    }
+    drop
+}
+
+/// `ApplyBonusCount` formulas.
+fn bonus_count(
+    formula: BonusFormula,
+    random: &mut dyn RandomSource,
+    count: i32,
+    level: i32,
+) -> i32 {
+    match formula {
+        BonusFormula::OreDrops => {
+            if level > 0 {
+                let bonus = (random.next_int_bounded(level + 2) - 1).max(0);
+                count.saturating_mul(bonus + 1)
+            } else {
+                count
+            }
+        }
+        BonusFormula::UniformBonusCount { multiplier } => {
+            count + random.next_int_bounded(multiplier * level + 1)
+        }
+        BonusFormula::BinomialWithBonusCount { extra, probability } => {
+            let mut count = count;
+            for _ in 0..level + extra {
+                if random.next_float() < probability {
+                    count += 1;
+                }
+            }
+            count
+        }
+    }
+}
+
+/// The level of enchantment `id` on `stack` (`EnchantmentHelper.getItemEnchantmentLevel`).
+pub fn enchantment_level(stack: &ItemStack, id: u32) -> i32 {
+    match stack.get(ComponentType::ENCHANTMENTS) {
+        Some(ComponentValue::Enchantments(enchantments)) => enchantments
+            .levels
+            .iter()
+            .find(|(e, _)| e.id() == id)
+            .map_or(0, |(_, level)| *level),
+        _ => 0,
+    }
+}
+
+fn int(provider: &IntProvider, random: &mut dyn RandomSource) -> i32 {
+    match provider {
+        IntProvider::Constant(v) => *v,
+        IntProvider::Uniform(min, max) => {
+            let min = int(min, random);
+            let max = int(max, random);
+            random.next_int_between(min, max)
+        }
+        IntProvider::Binomial(n, p) => {
+            let n = int(n, random);
+            let p = float(p, random);
+            let mut count = 0;
+            for _ in 0..n {
+                if random.next_float() < p {
+                    count += 1;
+                }
+            }
+            count
+        }
+    }
+}
+
+fn float(provider: &FloatProvider, random: &mut dyn RandomSource) -> f32 {
+    match provider {
+        FloatProvider::Constant(v) => *v,
+        FloatProvider::Uniform(min, max) => {
+            let min = float(min, random);
+            let max = float(max, random);
+            random.next_float_between(min, max)
+        }
+    }
+}
+
+/// Whether `condition` holds (`LootItemCondition.test`).
+pub fn test(condition: &Condition, ctx: &LootContext<'_>, random: &mut dyn RandomSource) -> bool {
+    match condition {
+        Condition::EntityPresent => ctx.entity_present,
+        Condition::SurvivesExplosion => true,
+        Condition::MatchBlock(matcher) => block_matches(matcher, ctx.state),
+        Condition::AnyOf(terms) => terms.iter().any(|t| test(t, ctx, random)),
+        Condition::AllOf(terms) => terms.iter().all(|t| test(t, ctx, random)),
+        Condition::Inverted(term) => !test(term, ctx, random),
+        Condition::TableBonus {
+            enchantment,
+            chances,
+        } => {
+            let level = ctx
+                .tool
+                .map_or(0, |tool| enchantment_level(tool, *enchantment));
+            let index = usize::try_from(level)
+                .unwrap_or(0)
+                .min(chances.len().saturating_sub(1));
+            let chance = chances.get(index).copied().unwrap_or(0.0);
+            random.next_float() < chance
+        }
+        Condition::RandomChance(chance) => {
+            let chance = float(chance, random);
+            random.next_float() < chance
+        }
+        Condition::MatchTool(matcher) => ctx.tool.is_some_and(|tool| item_matches(matcher, tool)),
+        Condition::LocationCheck { offset, block } => {
+            let pos = BlockPos::new(
+                ctx.pos.x + offset[0],
+                ctx.pos.y + offset[1],
+                ctx.pos.z + offset[2],
+            );
+            match block {
+                Some(matcher) => {
+                    ctx.world.is_loaded(pos) && block_matches(matcher, ctx.world.state(pos))
+                }
+                None => true,
+            }
+        }
+    }
+}
+
+/// Whether a block predicate matches `state`.
+pub fn block_matches(matcher: &BlockMatcher, state: u16) -> bool {
+    if let Some(blocks) = &matcher.blocks {
+        let Some(id) = block_index(state).and_then(|i| u32::try_from(i).ok()) else {
+            return false;
+        };
+        if !blocks.contains(id) {
+            return false;
+        }
+    }
+    matcher
+        .state
+        .iter()
+        .all(|(name, m)| property_matches(state, name, m))
+}
+
+/// `StatePropertiesPredicate`: the property must exist and the value parse.
+fn property_matches(state: u16, name: &str, matcher: &PropertyMatcher) -> bool {
+    let Some(block) = block_of_state(state) else {
+        return false;
+    };
+    let Some(property) = block.properties.iter().find(|p| p.name == name) else {
+        return false;
+    };
+    let Some(value) = plank_data::blocks::property_of(state, name) else {
+        return false;
+    };
+    let index_of = |v: &str| property.values.iter().position(|x| *x == v);
+    match matcher {
+        PropertyMatcher::Exact(expected) => index_of(expected).is_some() && value == expected,
+        PropertyMatcher::Range { min, max } => {
+            // Integer properties compare by number, others by declaration order.
+            let rank = |v: &str| -> Option<i64> {
+                v.parse::<i64>()
+                    .ok()
+                    .or_else(|| index_of(v).and_then(|i| i64::try_from(i).ok()))
+            };
+            let Some(current) = rank(value) else {
+                return false;
+            };
+            let lower = min.as_deref().map(|m| index_of(m).and(rank(m)));
+            let upper = max.as_deref().map(|m| index_of(m).and(rank(m)));
+            if matches!(lower, Some(None)) || matches!(upper, Some(None)) {
+                return false;
+            }
+            lower.flatten().is_none_or(|l| current >= l)
+                && upper.flatten().is_none_or(|u| current <= u)
+        }
+    }
+}
+
+/// Whether an item predicate matches `stack` (items, then enchantment levels).
+pub fn item_matches(matcher: &ItemMatcher, stack: &ItemStack) -> bool {
+    if let Some(items) = &matcher.items
+        && !items.contains(u32::from(stack.item().raw()))
+    {
+        return false;
+    }
+    matcher.enchantments.iter().all(|e| {
+        let Some(ComponentValue::Enchantments(enchantments)) =
+            stack.get(ComponentType::ENCHANTMENTS)
+        else {
+            return false;
+        };
+        enchantments.levels.iter().any(|(id, level)| {
+            e.enchantments
+                .as_ref()
+                .is_none_or(|set| set.contains(id.id()))
+                && e.min.is_none_or(|min| *level >= min)
+                && e.max.is_none_or(|max| *level <= max)
+        })
+    })
+}

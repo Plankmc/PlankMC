@@ -1,1 +1,110 @@
 //! Loot tables: conditions, functions and Plank's own random sequences (D16).
+//!
+//! The 1201 block tables of `loot_blocks.json` are decoded once ([`block_table`]) into the
+//! model of [`table`] and rolled by [`eval`] with vanilla's random algorithms ([`random`]).
+//! [`drops`] turns the results into [`WorldEvent::SpawnItem`](crate::world::events::WorldEvent)
+//! records the application spawns as item entities, and handles the drops that do not come
+//! from loot tables (container contents, the creative shulker box).
+//!
+//! No explosions exist yet, so `survives_explosion` and `explosion_decay` always pass.
+//! Experience orbs and infested blocks' silverfish are not spawned (M10/M11).
+
+pub mod components;
+pub mod drops;
+pub mod eval;
+pub mod random;
+pub mod table;
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+pub use drops::{Breaker, DropRandom, drop_resources, pop_resource, resolve_drop_resources};
+pub use table::LootTable;
+
+/// The decoded block tables, by block registry id, and the decoding failures.
+#[derive(Debug, Default)]
+pub struct BlockTables {
+    by_block: HashMap<u32, LootTable>,
+    errors: Vec<String>,
+}
+
+impl BlockTables {
+    /// The table of block `block` (registry id).
+    pub fn get(&self, block: u32) -> Option<&LootTable> {
+        self.by_block.get(&block)
+    }
+
+    /// Number of decoded tables.
+    pub fn len(&self) -> usize {
+        self.by_block.len()
+    }
+
+    /// Whether no table decoded.
+    pub fn is_empty(&self) -> bool {
+        self.by_block.is_empty()
+    }
+
+    /// Tables that failed to decode (`id: reason`); empty for the shipped data.
+    pub fn errors(&self) -> &[String] {
+        &self.errors
+    }
+}
+
+/// Every block table, decoded on first use.
+pub fn block_tables() -> &'static BlockTables {
+    static TABLES: OnceLock<BlockTables> = OnceLock::new();
+    TABLES.get_or_init(|| decode_block_tables(crate::embedded::LOOT_BLOCKS_JSON))
+}
+
+/// Decodes a `loot_blocks.json` document.
+pub fn decode_block_tables(json: &str) -> BlockTables {
+    let mut out = BlockTables::default();
+    let document: serde_json::Value = match serde_json::from_str(json) {
+        Ok(document) => document,
+        Err(e) => {
+            out.errors.push(format!("loot_blocks.json: {e}"));
+            return out;
+        }
+    };
+    let empty = serde_json::Map::new();
+    let predicates = document
+        .get("predicates")
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or(&empty);
+    let Some(tables) = document
+        .get("tables")
+        .and_then(serde_json::Value::as_object)
+    else {
+        out.errors.push("loot_blocks.json: no tables".to_owned());
+        return out;
+    };
+    for (id, value) in tables {
+        let block = id
+            .strip_prefix("minecraft:blocks/")
+            .map(|path| format!("minecraft:{path}"))
+            .and_then(|name| plank_data::blocks::block(&name))
+            .and_then(|b| plank_data::blocks::block_index(b.default_state))
+            .and_then(|i| u32::try_from(i).ok());
+        let Some(block) = block else {
+            out.errors.push(format!("{id}: no such block"));
+            continue;
+        };
+        match table::decode_table(value, predicates) {
+            Ok(table) => {
+                out.by_block.insert(block, table);
+            }
+            Err(e) => out.errors.push(format!("{id}: {e}")),
+        }
+    }
+    out
+}
+
+/// The loot table of the block of `state` (`Block.getLootTable`): `minecraft:blocks/<name>`,
+/// absent for blocks without one (air, fluids, bedrock, ...).
+pub fn block_table(state: u16) -> Option<&'static LootTable> {
+    let block = plank_data::blocks::block_index(state).and_then(|i| u32::try_from(i).ok())?;
+    block_tables().get(block)
+}
+
+#[cfg(test)]
+mod tests;

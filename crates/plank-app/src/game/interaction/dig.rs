@@ -1,0 +1,173 @@
+//! `player_action` digging (actions 0–3): the rules' [`DigState`] driven from the packet
+//! handler and the tick, its direct replies sent, every packet acknowledged (D12, BI §1.3).
+
+use std::time::Instant;
+
+use plank_game::interaction::dig::{DigAction, DigOutcome, DigReply, DigState};
+use plank_ports::ConnectionId;
+use plank_protocol::packets::play::{BlockChangedAck, BlockUpdate, SystemChat};
+use plank_protocol::types::VarInt;
+use plank_types::text::{NamedColor, TextColor, TranslationArg};
+use plank_types::{BlockPos, TextComponent};
+use tracing::debug;
+
+use super::super::ServerState;
+use super::super::broadcast::block_entity_packet;
+use super::blocks;
+use super::limits::check_sequence;
+
+impl ServerState {
+    /// One digging packet: Paper's `handlePlayerAction` for actions 0–3.
+    pub(super) fn handle_dig(
+        &mut self,
+        connection: ConnectionId,
+        action: DigAction,
+        pos: BlockPos,
+        face: u8,
+        sequence: i32,
+    ) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        // `hasClientLoaded`: nothing happens, not even the acknowledgement.
+        if !player.client_loaded() {
+            return;
+        }
+        let now_tick = self.lag_tick(Instant::now());
+        let main_hand = self.main_hand(connection);
+        let Some(digger) = self.digger_of(connection, &main_hand) else {
+            return;
+        };
+        let game_time = self.game_time();
+        let mut dig = self
+            .interaction
+            .digs
+            .remove(&connection)
+            .unwrap_or_else(|| DigState::new(now_tick));
+        let outcome = {
+            let mut view = blocks(&mut self.world.chunks, &mut self.block_changes, game_time);
+            dig.handle(
+                &mut view,
+                &mut self.interaction.random,
+                &digger,
+                action,
+                pos,
+                face,
+            )
+        };
+        self.interaction.digs.insert(connection, dig);
+        let ack_now = self.send_replies(connection, &outcome);
+        self.damage_main_hand(connection, outcome.tool_damage);
+        // `ackBlockChangesUpTo` after the action (also for ignored packets); a negative
+        // sequence kicks (Paper).
+        if !check_sequence(&mut self.block_changes, connection, sequence) {
+            if let Some(player) = self.players.get_mut(&connection) {
+                player.kick(TextComponent::text("Expected packet sequence nr >= 0"));
+            }
+            return;
+        }
+        if let Some(pos) = ack_now {
+            self.ack_now_with_block_entity(connection, pos);
+        }
+    }
+
+    /// One player's digging tick.
+    pub(super) fn tick_dig(&mut self, connection: ConnectionId, now_tick: i32) {
+        let Some(mut dig) = self.interaction.digs.remove(&connection) else {
+            return;
+        };
+        let main_hand = self.main_hand(connection);
+        let Some(digger) = self.digger_of(connection, &main_hand) else {
+            return;
+        };
+        let game_time = self.game_time();
+        let outcome = {
+            let mut view = blocks(&mut self.world.chunks, &mut self.block_changes, game_time);
+            dig.tick(&mut view, &mut self.interaction.random, &digger, now_tick)
+        };
+        self.interaction.digs.insert(connection, dig);
+        self.send_replies(connection, &outcome);
+        self.damage_main_hand(connection, outcome.tool_damage);
+    }
+
+    /// Sends the digger's direct replies in order; returns the position whose block entity
+    /// must follow an immediate acknowledgement (Paper), if any.
+    fn send_replies(&mut self, connection: ConnectionId, outcome: &DigOutcome) -> Option<BlockPos> {
+        let mut ack_now = None;
+        for reply in &outcome.replies {
+            match *reply {
+                DigReply::BlockUpdate(pos) => {
+                    let state = self.block_state(pos);
+                    if let Some(player) = self.players.get_mut(&connection) {
+                        player.send(&BlockUpdate {
+                            pos,
+                            state: VarInt(i32::from(state)),
+                        });
+                    }
+                }
+                DigReply::SpawnProtection(pos) => {
+                    if let Some(player) = self.players.get_mut(&connection) {
+                        player.send(&SystemChat {
+                            content: spawn_protection_message(pos),
+                            overlay: true,
+                        });
+                    }
+                }
+                DigReply::AckNowWithBlockEntity(pos) => ack_now = Some(pos),
+            }
+        }
+        ack_now
+    }
+
+    /// Paper's "send block entities after destroy prediction": the pending acknowledgement now
+    /// (instead of at the end of the tick), then the block entity data of `pos`.
+    fn ack_now_with_block_entity(&mut self, connection: ConnectionId, pos: BlockPos) {
+        let mut acks = self.block_changes.take_acks();
+        let sequence = acks.remove(&connection);
+        for (other, sequence) in acks {
+            self.block_changes.ack(other, sequence);
+        }
+        let packet = self
+            .world
+            .chunks
+            .get(pos.chunk())
+            .and_then(|chunk| block_entity_packet(chunk, pos, self.block_state(pos)));
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if let Some(sequence) = sequence {
+            player.send(&BlockChangedAck {
+                sequence: VarInt(sequence),
+            });
+        }
+        if let Some(packet) = packet {
+            player.send(&packet);
+        } else {
+            debug!("no block entity data to resend at {pos}");
+        }
+    }
+
+    /// The state at `pos` (air when not loaded).
+    fn block_state(&self, pos: BlockPos) -> u16 {
+        // `& 15` keeps 0..=15.
+        #[allow(clippy::cast_sign_loss)]
+        let (x, z) = ((pos.x & 15) as usize, (pos.z & 15) as usize);
+        self.world
+            .chunks
+            .get(pos.chunk())
+            .map_or(0, |chunk| chunk.block(x, pos.y, z))
+    }
+}
+
+/// `ServerPlayer.sendSpawnProtectionMessage`: `build.spawn_protection` with the position as
+/// `x, y, z`, red.
+pub(crate) fn spawn_protection_message(pos: BlockPos) -> TextComponent {
+    TextComponent::translatable_with(
+        "build.spawn_protection",
+        vec![TranslationArg::Component(TextComponent::text(format!(
+            "{}, {}, {}",
+            pos.x, pos.y, pos.z
+        )))],
+    )
+    .color(TextColor::Named(NamedColor::Red))
+}

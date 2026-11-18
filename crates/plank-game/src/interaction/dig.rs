@@ -1,1 +1,587 @@
-//! Digging state machine with Paper's wall-clock timing (D12).
+//! Digging state machine with Paper's wall-clock timing (D12, BI §1.4–1.5, §2.2, §5.1;
+//! spike S3).
+//!
+//! [`DigState`] is a player's `ServerPlayerGameMode` digging half, with Paper's changes:
+//!
+//! * the clock is the level's lag-compensation tick (wall-clock milliseconds / 50), taken once
+//!   per tick by [`DigState::tick`]; packets handled between ticks use the value of the last
+//!   tick, so a STOP is judged by real elapsed time even when the server runs slowly (S3: a
+//!   STOP after 5.6 s is accepted at `/tick rate 5`);
+//! * a delayed destroy (a STOP below 0.7) measures `now − start` instead of passing the start
+//!   tick as the elapsed time (vanilla's bug finishes it on the next tick);
+//! * unloaded chunks and out-of-range positions are acknowledged and ignored before the rules
+//!   run ([`DigState::handle`] returns [`DigOutcome::default`]); digging into an unloaded chunk
+//!   stops;
+//! * `blockActionRestricted` is checked before the creative-tool check in `destroyBlock`, an
+//!   air block is refused (with a resync), and a mismatched ABORT of a stale position clears
+//!   only a loaded one.
+//!
+//! Side effects go to the world's outbox: `block_destruction` stages to the other players
+//! ([`WorldEvent::BlockDestruction`]), level events 2019/2020 (progress particles, every tick,
+//! with sound every fourth) and 2001 (break effects, not to the breaker), drops as
+//! [`WorldEvent::SpawnItem`]. What only the digger receives at once is returned as
+//! [`DigReply`]s; the acknowledgement itself is the caller's (after every digging packet).
+
+use plank_items::{ComponentType, ItemStack};
+use plank_types::{BlockPos, GameMode, Vec3};
+
+use super::destroy_speed::{DigConditions, destroy_progress, has_correct_tool_for_drops, tool_of};
+use super::rules::{
+    self, DIG_RANGE_BUFFER, IGNORE_DIG_DISTANCE, SpawnProtection, block_action_restricted,
+    can_destroy_block, can_use_game_master_blocks, instabuild, is_game_master_block,
+    within_block_interaction_range, within_world_border,
+};
+use crate::loot::drops::{self, Breaker, DropRandom};
+use crate::world::events::WorldEvent;
+use crate::world::{self, BlockWorld};
+
+/// Level event: break particles and sound (data: the broken state).
+pub const LEVEL_EVENT_DESTROY_BLOCK: i32 = 2001;
+/// Level event: digging particles.
+pub const LEVEL_EVENT_DESTROY_PROGRESS: i32 = 2019;
+/// Level event: digging particles and sound.
+pub const LEVEL_EVENT_DESTROY_PROGRESS_SOUND: i32 = 2020;
+
+/// The fraction of progress from which STOP breaks the block at once.
+pub const STOP_THRESHOLD: f32 = 0.7;
+
+/// Milliseconds per lag-compensation tick.
+pub const MILLIS_PER_TICK: u64 = 50;
+
+/// The lag-compensation tick of a monotonic clock reading (`millis / 50`, as Java's `int`).
+pub fn lag_compensation_tick(millis: u64) -> i32 {
+    // Java narrows the long to an int; the low 32 bits wrap like it does.
+    #[allow(clippy::cast_possible_truncation)]
+    let tick = (millis / MILLIS_PER_TICK) as u32;
+    tick.cast_signed()
+}
+
+/// The digging actions of `player_action` (ordinals 0–3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigAction {
+    /// `START_DESTROY_BLOCK`.
+    Start,
+    /// `CHANGE_DESTROY_DIRECTION`.
+    ChangeDirection,
+    /// `ABORT_DESTROY_BLOCK`.
+    Abort,
+    /// `STOP_DESTROY_BLOCK`.
+    Stop,
+}
+
+/// The digging player, as the rules need it.
+#[derive(Debug, Clone, Copy)]
+pub struct Digger<'a> {
+    /// Entity id.
+    pub entity_id: i32,
+    /// Game mode.
+    pub mode: GameMode,
+    /// The main-hand stack.
+    pub main_hand: &'a ItemStack,
+    /// Speed modifiers.
+    pub conditions: DigConditions,
+    /// Operator level (game-master blocks).
+    pub op_level: u8,
+    /// Spawn protection for this player.
+    pub spawn_protection: SpawnProtection,
+    /// Feet position.
+    pub feet: Vec3,
+    /// Eye position.
+    pub eyes: Vec3,
+    /// `minecraft:block_interaction_range`.
+    pub interaction_range: f64,
+    /// The `block_drops` game rule.
+    pub block_drops: bool,
+}
+
+/// Something only the digger receives, at once (before the next tick's acknowledgement).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigReply {
+    /// `block_update` with the block's current state (the client's prediction is undone).
+    BlockUpdate(BlockPos),
+    /// The red `build.spawn_protection` overlay for the position.
+    SpawnProtection(BlockPos),
+    /// Paper's "send block entities after destroy prediction": acknowledge now, then send the
+    /// block entity data of the position (the client cleared it when it predicted the break).
+    AckNowWithBlockEntity(BlockPos),
+}
+
+/// What a digging packet or tick did beyond the outbox.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DigOutcome {
+    /// Packets for the digger, in order.
+    pub replies: Vec<DigReply>,
+    /// Durability the main-hand tool lost (`ItemStack.mineBlock`: the `tool` component's
+    /// `damage_per_block` when the block is not instant); the inventory applies it.
+    pub tool_damage: i32,
+    /// Whether a block was broken.
+    pub broke: bool,
+}
+
+/// A player's digging state (`ServerPlayerGameMode`'s digging fields).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DigState {
+    game_ticks: i32,
+    destroy_progress_start: i32,
+    is_destroying: bool,
+    destroy_pos: BlockPos,
+    destroy_face: u8,
+    has_delayed_destroy: bool,
+    delayed_destroy_pos: BlockPos,
+    delayed_tick_start: i32,
+    last_sent_state: i32,
+}
+
+const ORIGIN: BlockPos = BlockPos::new(0, 0, 0);
+
+impl DigState {
+    /// A player who is not digging; `now_tick` is the current lag-compensation tick (Paper
+    /// starts the game mode's clock there).
+    pub const fn new(now_tick: i32) -> Self {
+        Self {
+            game_ticks: now_tick,
+            destroy_progress_start: 0,
+            is_destroying: false,
+            destroy_pos: ORIGIN,
+            destroy_face: 0,
+            has_delayed_destroy: false,
+            delayed_destroy_pos: ORIGIN,
+            delayed_tick_start: 0,
+            last_sent_state: -1,
+        }
+    }
+
+    /// Whether the player is digging a block (after START, before STOP/ABORT).
+    pub const fn is_destroying(&self) -> bool {
+        self.is_destroying
+    }
+
+    /// Whether a delayed destroy is running.
+    pub const fn has_delayed_destroy(&self) -> bool {
+        self.has_delayed_destroy
+    }
+
+    /// The block being dug.
+    pub const fn destroy_pos(&self) -> BlockPos {
+        self.destroy_pos
+    }
+
+    /// `handlePlayerAction` for the four digging actions, with Paper's early return: an
+    /// unloaded chunk or a block out of reach is ignored (the caller still acknowledges).
+    pub fn handle(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        random: &mut DropRandom,
+        digger: &Digger<'_>,
+        action: DigAction,
+        pos: BlockPos,
+        face: u8,
+    ) -> DigOutcome {
+        let mut out = DigOutcome::default();
+        if !world.is_loaded(pos)
+            || !within_block_interaction_range(
+                digger.eyes,
+                pos,
+                digger.interaction_range,
+                DIG_RANGE_BUFFER,
+            )
+        {
+            return out;
+        }
+        self.handle_block_break_action(world, random, digger, action, pos, face, &mut out);
+        out
+    }
+
+    /// `ServerPlayerGameMode.handleBlockBreakAction`.
+    #[allow(clippy::too_many_arguments)]
+    fn handle_block_break_action(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        random: &mut DropRandom,
+        digger: &Digger<'_>,
+        action: DigAction,
+        pos: BlockPos,
+        face: u8,
+        out: &mut DigOutcome,
+    ) {
+        if !within_block_interaction_range(
+            digger.eyes,
+            pos,
+            digger.interaction_range,
+            DIG_RANGE_BUFFER,
+        ) {
+            // Unreachable after the early return; kept for the shape of Paper's code.
+            let far = IGNORE_DIG_DISTANCE * IGNORE_DIG_DISTANCE;
+            if rules::distance_to_corner_squared(digger.feet, pos) < far
+                && self.is_destroying
+                && action == DigAction::Abort
+            {
+                self.abort(world, digger, pos);
+            }
+            return;
+        }
+        let max_y = world.min_y() + world.height() - 1;
+        if pos.y > max_y {
+            out.replies.push(DigReply::BlockUpdate(pos));
+            return;
+        }
+        match action {
+            DigAction::Start => self.start(world, random, digger, pos, face, out),
+            DigAction::ChangeDirection => self.destroy_face = face,
+            DigAction::Stop => {
+                if pos != self.destroy_pos {
+                    return;
+                }
+                let ticks = self.game_ticks.wrapping_sub(self.destroy_progress_start);
+                let state = world.state(pos);
+                if plank_data::blocks::is_air(state) {
+                    return;
+                }
+                let progress = progress_of(digger, state) * ticks_factor(ticks);
+                if progress >= STOP_THRESHOLD {
+                    self.is_destroying = false;
+                    destruction(world, digger, pos, -1);
+                    Self::destroy_and_ack(world, random, digger, pos, out);
+                    return;
+                }
+                if !self.has_delayed_destroy {
+                    self.is_destroying = false;
+                    self.has_delayed_destroy = true;
+                    self.delayed_destroy_pos = pos;
+                    self.delayed_tick_start = self.destroy_progress_start;
+                }
+            }
+            DigAction::Abort => self.abort(world, digger, pos),
+        }
+    }
+
+    fn start(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        random: &mut DropRandom,
+        digger: &Digger<'_>,
+        pos: BlockPos,
+        face: u8,
+        out: &mut DigOutcome,
+    ) {
+        if digger.spawn_protection.protects(pos) {
+            out.replies.push(DigReply::SpawnProtection(pos));
+            return;
+        }
+        if !within_world_border(pos) {
+            out.replies.push(DigReply::BlockUpdate(pos));
+            out.replies.push(DigReply::AckNowWithBlockEntity(pos));
+            return;
+        }
+        if instabuild(digger.mode) {
+            Self::destroy_and_ack(world, random, digger, pos, out);
+            return;
+        }
+        if block_action_restricted(digger.mode, digger.main_hand, world.as_dyn(), pos) {
+            out.replies.push(DigReply::BlockUpdate(pos));
+            return;
+        }
+        self.destroy_progress_start = self.game_ticks;
+        let state = world.state(pos);
+        let air = plank_data::blocks::is_air(state);
+        // `attack` (note blocks play, redstone ore lights up) is M9; no enchantment reacts to a
+        // hit block here.
+        let progress = if air { 1.0 } else { progress_of(digger, state) };
+        if !air && progress >= 1.0 {
+            Self::destroy_and_ack(world, random, digger, pos, out);
+            return;
+        }
+        if self.is_destroying {
+            out.replies.push(DigReply::BlockUpdate(self.destroy_pos));
+        }
+        self.is_destroying = true;
+        self.destroy_pos = pos;
+        self.destroy_face = face;
+        let stage = stage_of(progress);
+        destruction(world, digger, pos, stage);
+        self.last_sent_state = stage;
+    }
+
+    /// `abortDestroyBlock`, with Paper's handling of a stale position.
+    fn abort(&mut self, world: &mut dyn BlockWorld, digger: &Digger<'_>, pos: BlockPos) {
+        self.is_destroying = false;
+        if self.destroy_pos != pos && self.destroy_pos != ORIGIN {
+            if world.is_loaded(self.destroy_pos) {
+                destruction(world, digger, self.destroy_pos, -1);
+            }
+            self.destroy_pos = ORIGIN;
+        }
+        destruction(world, digger, pos, -1);
+    }
+
+    /// `destroyAndAck`: a refused break resyncs the block.
+    fn destroy_and_ack(
+        world: &mut dyn BlockWorld,
+        random: &mut DropRandom,
+        digger: &Digger<'_>,
+        pos: BlockPos,
+        out: &mut DigOutcome,
+    ) {
+        if !destroy_block(world, random, digger, pos, out) {
+            out.replies.push(DigReply::BlockUpdate(pos));
+        }
+    }
+
+    /// `ServerPlayerGameMode.tick`, from the player's tick: the clock moves to `now_tick`,
+    /// then a delayed destroy progresses (and may break the block) or the digging particles
+    /// and crack stages are sent.
+    pub fn tick(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        random: &mut DropRandom,
+        digger: &Digger<'_>,
+        now_tick: i32,
+    ) -> DigOutcome {
+        let mut out = DigOutcome::default();
+        self.game_ticks = now_tick;
+        if self.has_delayed_destroy {
+            let pos = self.delayed_destroy_pos;
+            let state = world.state(pos);
+            if !world.is_loaded(pos) || plank_data::blocks::is_air(state) {
+                self.has_delayed_destroy = false;
+            } else {
+                let elapsed = self.game_ticks.wrapping_sub(self.delayed_tick_start);
+                let progress = self.increment_progress(world, digger, state, pos, elapsed);
+                if progress >= 1.0 {
+                    self.has_delayed_destroy = false;
+                    destroy_block(world, random, digger, pos, &mut out);
+                }
+            }
+        } else if self.is_destroying {
+            let pos = self.destroy_pos;
+            if !world.is_loaded(pos) {
+                self.is_destroying = false;
+                return out;
+            }
+            let state = world.state(pos);
+            if plank_data::blocks::is_air(state) {
+                destruction(world, digger, pos, -1);
+                self.last_sent_state = -1;
+                self.is_destroying = false;
+            } else {
+                let ticks = self.game_ticks.wrapping_sub(self.destroy_progress_start);
+                let event = if ticks % 4 == 0 {
+                    LEVEL_EVENT_DESTROY_PROGRESS_SOUND
+                } else {
+                    LEVEL_EVENT_DESTROY_PROGRESS
+                };
+                self.increment_progress(world, digger, state, pos, ticks);
+                world.context().events.push(WorldEvent::LevelEvent {
+                    event,
+                    pos,
+                    data: i32::from(self.destroy_face),
+                    global: false,
+                    except: None,
+                });
+            }
+        }
+        out
+    }
+
+    /// `incrementDestroyProgress`: progress × (ticks + 1), a new crack stage to the others when
+    /// it changed.
+    fn increment_progress(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        digger: &Digger<'_>,
+        state: u16,
+        pos: BlockPos,
+        ticks: i32,
+    ) -> f32 {
+        let progress = progress_of(digger, state) * ticks_factor(ticks);
+        let stage = stage_of(progress);
+        if stage != self.last_sent_state {
+            destruction(world, digger, pos, stage);
+            self.last_sent_state = stage;
+        }
+        progress
+    }
+}
+
+fn progress_of(digger: &Digger<'_>, state: u16) -> f32 {
+    destroy_progress(digger.main_hand, state, &digger.conditions)
+}
+
+/// `ticks + 1` as the float vanilla multiplies by.
+fn ticks_factor(ticks: i32) -> f32 {
+    // Java widens the int sum to float the same way.
+    #[allow(clippy::cast_precision_loss)]
+    let factor = ticks.wrapping_add(1) as f32;
+    factor
+}
+
+/// `(int)(progress × 10)`: Java's saturating float-to-int cast.
+fn stage_of(progress: f32) -> i32 {
+    // `as` saturates like Java's narrowing (NaN gives 0 in both).
+    #[allow(clippy::cast_possible_truncation)]
+    let stage = (progress * 10.0) as i32;
+    stage
+}
+
+/// `ServerLevel.destroyBlockProgress`: the crack stage to every other player within 32 blocks.
+fn destruction(world: &mut dyn BlockWorld, digger: &Digger<'_>, pos: BlockPos, progress: i32) {
+    world.context().events.push(WorldEvent::BlockDestruction {
+        breaker: digger.entity_id,
+        pos,
+        progress,
+    });
+}
+
+/// `ServerPlayerGameMode.destroyBlock` with Paper's order of checks. Returns whether the
+/// break went through (a refusal makes the caller resync).
+pub fn destroy_block(
+    world: &mut dyn BlockWorld,
+    random: &mut DropRandom,
+    digger: &Digger<'_>,
+    pos: BlockPos,
+    out: &mut DigOutcome,
+) -> bool {
+    let state = world.state(pos);
+    if block_action_restricted(digger.mode, digger.main_hand, world.as_dyn(), pos) {
+        return false;
+    }
+    if !can_destroy_block(digger.main_hand, digger.mode) {
+        return false;
+    }
+    if plank_data::blocks::is_air(state) {
+        return false;
+    }
+    let block_entity = world.block_entity(pos).cloned();
+    if is_game_master_block(state) && !can_use_game_master_blocks(digger.mode, digger.op_level) {
+        world.block_changed(pos);
+        return false;
+    }
+    let adjusted = player_will_destroy(world, digger, pos, state, block_entity.as_ref());
+    let changed = world::remove_block(world, pos, false);
+    if instabuild(digger.mode) {
+        out.broke = changed;
+        return true;
+    }
+    let tool = digger.main_hand.clone();
+    let can_destroy = has_correct_tool_for_drops(&tool, adjusted);
+    out.tool_damage += mine_block_damage(&tool, adjusted);
+    if changed && can_destroy {
+        player_destroy(
+            world,
+            random,
+            digger,
+            pos,
+            adjusted,
+            block_entity.as_ref(),
+            &tool,
+        );
+    }
+    out.broke = changed;
+    true
+}
+
+/// `Block.playerWillDestroy`: a creative player's non-empty shulker box drops itself first,
+/// then the break particles and sound go to everyone but the breaker. (The other halves of
+/// doors, beds and double plants are the placement families' work.)
+fn player_will_destroy(
+    world: &mut dyn BlockWorld,
+    digger: &Digger<'_>,
+    pos: BlockPos,
+    state: u16,
+    block_entity: Option<&plank_world::BlockEntity>,
+) -> u16 {
+    if instabuild(digger.mode)
+        && let Some(entity) = block_entity
+    {
+        drops::creative_shulker_drop(world, pos, state, entity);
+    }
+    world.context().events.push(WorldEvent::LevelEvent {
+        event: LEVEL_EVENT_DESTROY_BLOCK,
+        pos,
+        data: i32::from(state),
+        global: false,
+        except: Some(digger.entity_id),
+    });
+    state
+}
+
+/// `ItemStack.mineBlock`: durability lost by a tool breaking a block that is not instant.
+fn mine_block_damage(tool: &ItemStack, state: u16) -> i32 {
+    match tool_of(tool) {
+        Some(component) if super::destroy_speed::hardness(state) != 0.0 => {
+            if tool.has(ComponentType::UNBREAKABLE) || tool.max_damage().is_none() {
+                0
+            } else {
+                component.damage_per_block.max(0)
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// `Block.playerDestroy`: the drops with the breaker's tool (stats and exhaustion are not
+/// modelled), plus ice's melt into water when not mined with Silk Touch over something that
+/// melts it.
+fn player_destroy(
+    world: &mut dyn BlockWorld,
+    random: &mut DropRandom,
+    digger: &Digger<'_>,
+    pos: BlockPos,
+    state: u16,
+    block_entity: Option<&plank_world::BlockEntity>,
+    tool: &ItemStack,
+) {
+    drops::drop_resources(
+        world,
+        random,
+        pos,
+        state,
+        block_entity,
+        Breaker {
+            entity: Some(digger.entity_id),
+            tool,
+        },
+        digger.block_drops,
+    );
+    melt_ice(world, pos, state, tool);
+}
+
+/// `IceBlock.playerDestroy`: without an enchantment from `#prevents_ice_melting`, ice above a
+/// block of `#ice_melts_when_destroyed_above` or a liquid becomes water.
+fn melt_ice(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, tool: &ItemStack) {
+    let is_ice =
+        plank_data::blocks::block_of_state(state).is_some_and(|b| b.name == "minecraft:ice");
+    if !is_ice {
+        return;
+    }
+    let prevents =
+        plank_data::tags::registry_tag("minecraft:enchantment", "minecraft:prevents_ice_melting");
+    let protected = match tool.get(ComponentType::ENCHANTMENTS) {
+        Some(plank_items::ComponentValue::Enchantments(enchantments)) => enchantments
+            .levels
+            .keys()
+            .any(|e| prevents.is_some_and(|t| t.contains(e.id()))),
+        _ => false,
+    };
+    if protected {
+        return;
+    }
+    let below = world.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
+    let melts_tag = plank_data::tags::registry_tag(
+        "minecraft:block",
+        "minecraft:ice_melts_when_destroyed_above",
+    );
+    let below_melts = plank_data::blocks::block_index(below)
+        .and_then(|i| u32::try_from(i).ok())
+        .is_some_and(|id| melts_tag.is_some_and(|t| t.contains(id)));
+    let liquid = plank_data::blocks::block_of_state(below)
+        .is_some_and(|b| matches!(b.name, "minecraft:water" | "minecraft:lava"));
+    if (below_melts || liquid)
+        && let Some(water) = plank_data::blocks::default_state("minecraft:water")
+    {
+        world.set_block_default(pos, water, world::flags::UpdateFlags::ALL);
+    }
+}
+
+#[cfg(test)]
+mod tests;

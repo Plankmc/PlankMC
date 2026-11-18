@@ -67,7 +67,8 @@ pub trait BlockBehaviour: Sync + std::fmt::Debug {
     }
 
     /// `preRemoveSideEffects`: the block entity of `old_state` at `pos` is about to be removed
-    /// (containers drop their contents, jukeboxes their disc).
+    /// (containers drop their contents, jukeboxes their disc; the block entity's own hook,
+    /// [`crate::loot::drops::pre_remove_side_effects`]).
     fn pre_remove_side_effects(
         &self,
         world: &mut dyn BlockWorld,
@@ -75,7 +76,7 @@ pub trait BlockBehaviour: Sync + std::fmt::Debug {
         old_state: u16,
         block_entity: &BlockEntity,
     ) {
-        let _ = (world, pos, old_state, block_entity);
+        crate::loot::drops::on_block_entity_removed(world, pos, old_state, block_entity);
     }
 
     /// `updateIndirectNeighbourShapes`: shape updates beyond the direct neighbours (only

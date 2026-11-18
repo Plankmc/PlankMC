@@ -1,0 +1,229 @@
+//! Player interaction with blocks: the `player_action` dispatch (digging here; drops, hand
+//! swaps and item release are other packages'), and later `use_item_on` / `use_item` (W4-L
+//! extends this module).
+//!
+//! The rules live in `plank_game::interaction`; this module adapts them to the server: it keeps
+//! each player's digging state and the drop random, builds the [`Digger`] view of a player,
+//! sends the digger's direct replies (resyncs, the spawn protection overlay, Paper's early
+//! acknowledgement) and acknowledges every digging packet (D7 step 9a sends the ack).
+//!
+//! Every tick it also prepares the world outbox for the broadcast: removed blocks'
+//! [`WorldEvent::DropResources`](plank_game::world::events::WorldEvent) records become item
+//! spawns, and the sections whose blocks changed are reported to storage for their points of
+//! interest (D11).
+
+mod dig;
+pub(crate) mod limits;
+#[cfg(test)]
+mod tests;
+
+use std::time::Instant;
+
+use plank_game::interaction::destroy_speed::{DigConditions, MiningAttributes};
+use plank_game::interaction::dig::{DigState, Digger, lag_compensation_tick};
+use plank_game::interaction::rules::{
+    DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, SpawnProtection, eyes_in_water,
+};
+use plank_game::loot::DropRandom;
+use plank_items::ItemStack;
+use plank_ports::{ChunkKey, ConnectionId, PoiInvalidation};
+use plank_protocol::packets::play::{PlayerAction, PlayerActionKind};
+use plank_types::{BlockPos, ChunkPos, Vec3};
+use rustc_hash::FxHashMap;
+use tracing::trace;
+
+use super::ServerState;
+use super::block_world::{BlockChanges, LevelBlocks};
+use super::chunks::ChunkManager;
+
+/// The interaction state the server keeps between ticks.
+#[derive(Debug)]
+pub(crate) struct InteractionState {
+    /// Digging state per player, created on first use.
+    digs: FxHashMap<ConnectionId, DigState>,
+    /// The level's random and loot sequences.
+    random: DropRandom,
+}
+
+impl InteractionState {
+    /// Nothing dug yet in a world with `world_seed`.
+    pub fn new(world_seed: i64) -> Self {
+        // Vanilla seeds the level random from the clock; any seed is as good.
+        let level_seed = world_seed ^ 0x2545_F491_4F6C_DD1D;
+        Self {
+            digs: FxHashMap::default(),
+            random: DropRandom::new(world_seed, level_seed),
+        }
+    }
+}
+
+/// A [`BlockWorld`](plank_game::world::BlockWorld) over the chunks for digging (no obstacle
+/// boxes: breaking never checks them), borrowing only the fields it needs so the rest of the
+/// state stays usable.
+fn blocks<'a>(
+    chunks: &'a mut ChunkManager,
+    changes: &'a mut BlockChanges,
+    game_time: i64,
+) -> LevelBlocks<'a> {
+    LevelBlocks::new(chunks, changes, game_time, Vec::new())
+}
+
+impl ServerState {
+    /// `handlePlayerAction`: actions 0–3 (digging) here; the others belong to the item entity
+    /// (4, 5) and inventory (6, 7, 8) packages, merged into this dispatch by the lead.
+    pub(super) fn handle_player_action(&mut self, connection: ConnectionId, packet: PlayerAction) {
+        use plank_game::interaction::dig::DigAction;
+        let action = match packet.action {
+            PlayerActionKind::StartDestroyBlock => DigAction::Start,
+            PlayerActionKind::ChangeDestroyDirection => DigAction::ChangeDirection,
+            PlayerActionKind::AbortDestroyBlock => DigAction::Abort,
+            PlayerActionKind::StopDestroyBlock => DigAction::Stop,
+            other => {
+                trace!("connection {connection}: player action {other:?} not handled yet");
+                return;
+            }
+        };
+        self.handle_dig(
+            connection,
+            action,
+            packet.pos,
+            packet.face,
+            packet.sequence.0,
+        );
+    }
+
+    /// The lag-compensation tick now (`millis / 50` of the loop's monotonic clock).
+    fn lag_tick(&self, now: Instant) -> i32 {
+        let millis =
+            u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
+        lag_compensation_tick(millis)
+    }
+
+    /// D7 step 6b: every player's digging tick (`ServerPlayerGameMode.tick`) at this tick's
+    /// lag-compensation clock. Changes made here are broadcast next tick, like vanilla.
+    pub(super) fn tick_digging(&mut self, now: Instant) {
+        let now_tick = self.lag_tick(now);
+        let players = &self.players;
+        self.interaction
+            .digs
+            .retain(|id, _| players.contains_key(id));
+        let mut ids: Vec<ConnectionId> = self.interaction.digs.keys().copied().collect();
+        ids.sort_unstable();
+        for connection in ids {
+            self.tick_dig(connection, now_tick);
+        }
+    }
+
+    /// Before the broadcast (D7 step 6a): drops of removed blocks become item spawns, and the
+    /// sections whose blocks changed go to storage for their points of interest.
+    pub(super) fn prepare_world_outbox(&mut self) {
+        let block_drops = self.game_rule_bool("block_drops");
+        let game_time = self.game_time();
+        let mut view = blocks(&mut self.world.chunks, &mut self.block_changes, game_time);
+        plank_game::loot::resolve_drop_resources(
+            &mut view,
+            &mut self.interaction.random,
+            block_drops,
+        );
+        self.forward_poi_invalidations();
+    }
+
+    /// D11: the changed sections, per chunk, as `PoiInvalidation`s. The outbox records
+    /// sections, not positions; each section is given by its lowest corner, which storage
+    /// uses only to find the section (Paper rebuilds a `Valid:0b` section from its blocks).
+    fn forward_poi_invalidations(&mut self) {
+        let sections = self.block_changes.context.events.take_poi_sections();
+        if sections.is_empty() {
+            return;
+        }
+        let mut per_chunk: Vec<(ChunkPos, Vec<BlockPos>)> = Vec::new();
+        for section in sections {
+            let corner = BlockPos::new(section.x << 4, section.y << 4, section.z << 4);
+            let chunk = section.chunk();
+            match per_chunk.iter_mut().find(|(c, _)| *c == chunk) {
+                Some((_, positions)) => positions.push(corner),
+                None => per_chunk.push((chunk, vec![corner])),
+            }
+        }
+        for (chunk, changed) in per_chunk {
+            self.storage.invalidate_poi(
+                ChunkKey::new(self.world.level, chunk),
+                PoiInvalidation { changed },
+            );
+        }
+    }
+
+    /// The player's main-hand stack. The inventory model (W3-I) provides it; until it is
+    /// merged, players hold nothing.
+    #[allow(
+        clippy::unused_self,
+        reason = "reads the inventory once W3-I is merged"
+    )]
+    fn main_hand(&self, connection: ConnectionId) -> ItemStack {
+        let _ = connection;
+        ItemStack::EMPTY
+    }
+
+    /// Wears the player's main-hand tool by `amount` (`hurtAndBreak`). The inventory model
+    /// (W3-I) applies it; until it is merged, the damage is dropped.
+    #[allow(
+        clippy::unused_self,
+        reason = "writes the inventory once W3-I is merged"
+    )]
+    fn damage_main_hand(&mut self, connection: ConnectionId, amount: i32) {
+        if amount > 0 {
+            trace!("connection {connection}: tool damage {amount} not applied (no inventory)");
+        }
+    }
+
+    /// The view of a player the digging rules need, or `None` when they are gone.
+    fn digger_of<'a>(
+        &self,
+        connection: ConnectionId,
+        main_hand: &'a ItemStack,
+    ) -> Option<Digger<'a>> {
+        let player = self.players.get(&connection)?;
+        let feet = player.pos();
+        // Eye height of a standing player; crouching and swimming poses are not tracked here.
+        let eyes = Vec3::new(feet.x, feet.y + STANDING_EYE_HEIGHT, feet.z);
+        let uuid = player.uuid();
+        let spawn = self.world.level_state.spawn().pos;
+        let any_ops = self.admin.snapshot().ops().next().is_some();
+        let in_water = eyes_in_water_at(&self.world.chunks, eyes);
+        Some(Digger {
+            entity_id: player.entity_id(),
+            mode: player.game_mode(),
+            main_hand,
+            conditions: DigConditions {
+                attributes: MiningAttributes::with_tool_enchantments(main_hand),
+                eyes_in_water: in_water,
+                on_ground: player.on_ground(),
+            },
+            op_level: self.op_level(uuid),
+            spawn_protection: SpawnProtection {
+                spawn,
+                radius: self.settings.spawn_protection,
+                any_ops,
+                is_op: self.is_op(uuid),
+                in_spawn_dimension: true,
+            },
+            feet,
+            eyes,
+            interaction_range: DEFAULT_BLOCK_INTERACTION_RANGE,
+            block_drops: self.game_rule_bool("block_drops"),
+        })
+    }
+}
+
+/// `isEyeInFluid(WATER)` over the loaded chunks.
+fn eyes_in_water_at(chunks: &ChunkManager, eyes: Vec3) -> bool {
+    let state_at = |pos: BlockPos| {
+        // `& 15` keeps 0..=15.
+        #[allow(clippy::cast_sign_loss)]
+        let (x, z) = ((pos.x & 15) as usize, (pos.z & 15) as usize);
+        chunks
+            .get(pos.chunk())
+            .map_or(0, |chunk| chunk.block(x, pos.y, z))
+    };
+    eyes_in_water(&state_at, eyes)
+}
