@@ -1,5 +1,10 @@
 //! Light storage: one nibble (0–15) per block of a section (`DataLayer`), the per-section
 //! states Paper's Starlight engine keeps (`SWMRNibbleArray`), and a chunk's light as a whole.
+//!
+//! The state transitions of [`LightNibble`] are ported from Starlight (Moonrise) by
+//! Spottedleaf, as shipped in Paper 26.3 (`0003-Moonrise-optimisation-patches.patch`), GPLv3
+//! (`SWMRNibbleArray`), with a single copy per nibble: Plank lights on the game thread, so the
+//! "updating" and "visible" copies are the same.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -58,15 +63,25 @@ impl LightLayer {
 
     /// Light level at local coordinates (each 0–15).
     pub fn get(&self, x: usize, y: usize, z: usize) -> u8 {
-        let Some(data) = &self.data else {
-            return self.uniform;
-        };
-        let index = (y << 8) | (z << 4) | x;
-        (data[index >> 1] >> (4 * (index & 1))) & 0x0F
+        self.get_index((y << 8) | (z << 4) | x)
     }
 
     /// Sets the light level at local coordinates (each 0–15).
     pub fn set(&mut self, x: usize, y: usize, z: usize, level: u8) {
+        self.set_index((y << 8) | (z << 4) | x, level);
+    }
+
+    /// Light level at index `x | z << 4 | y << 8` (0–4095; higher bits are ignored).
+    pub fn get_index(&self, index: usize) -> u8 {
+        let Some(data) = &self.data else {
+            return self.uniform;
+        };
+        let index = index & 0x0FFF;
+        (data[index >> 1] >> (4 * (index & 1))) & 0x0F
+    }
+
+    /// Sets the light level at index `x | z << 4 | y << 8` (0–4095; higher bits are ignored).
+    pub fn set_index(&mut self, index: usize, level: u8) {
         let level = level & 0x0F;
         if self.data.is_none() {
             if level == self.uniform {
@@ -74,12 +89,32 @@ impl LightLayer {
             }
             self.data = Some(Box::new([self.uniform | (self.uniform << 4); LAYER_BYTES]));
         }
-        let index = (y << 8) | (z << 4) | x;
+        let index = index & 0x0FFF;
         let shift = 4 * (index & 1);
         if let Some(data) = &mut self.data {
             let byte = &mut data[index >> 1];
             *byte = (*byte & !(0x0F << shift)) | (level << shift);
         }
+    }
+
+    /// A layer whose 16 horizontal planes all repeat the bottom plane (y = 0) of `self`
+    /// (Starlight's `extrudeLower`).
+    #[must_use]
+    pub fn extruded_bottom(&self) -> Self {
+        let Some(data) = &self.data else {
+            return Self::filled(self.uniform);
+        };
+        let mut out = Box::new([0u8; LAYER_BYTES]);
+        // One plane is 256 nibbles = 128 bytes.
+        for plane in out.as_chunks_mut::<128>().0 {
+            plane.copy_from_slice(&data[..128]);
+        }
+        let mut layer = Self {
+            uniform: 0,
+            data: Some(out),
+        };
+        layer.compact();
+        layer
     }
 
     /// The raw 2048 bytes, as sent on the wire.
@@ -138,6 +173,109 @@ impl LightNibble {
             Self::Null | Self::Uninit => None,
         }
     }
+
+    /// Starlight's state number (0 Null, 1 Uninit, 2 Init, 3 Hidden), as saved in
+    /// `starlight.*_state`.
+    pub fn state_id(&self) -> u8 {
+        match self {
+            Self::Null => 0,
+            Self::Uninit => 1,
+            Self::Init(_) => 2,
+            Self::Hidden(_) => 3,
+        }
+    }
+
+    /// Whether the state is [`LightNibble::Null`].
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
+    /// Whether the state is [`LightNibble::Init`] (not `Hidden`).
+    pub fn is_init(&self) -> bool {
+        matches!(self, Self::Init(_))
+    }
+
+    /// The level at index `x | z << 4 | y << 8`; 0 without data (`Null`, `Uninit`).
+    pub fn level(&self, index: usize) -> u8 {
+        self.layer().map_or(0, |layer| layer.get_index(index))
+    }
+
+    /// Writes a level (Starlight's `set`). A nibble without data (`Null` or `Uninit`) first
+    /// becomes `Init` with all levels 0, **even when the level written is 0** (L3); `Hidden`
+    /// stays `Hidden`.
+    pub fn set_level(&mut self, index: usize, level: u8) {
+        match self {
+            Self::Init(layer) | Self::Hidden(layer) => layer.set_index(index, level),
+            Self::Null | Self::Uninit => {
+                let mut layer = LightLayer::filled(0);
+                layer.set_index(index, level);
+                *self = Self::Init(layer);
+            }
+        }
+    }
+
+    /// `Null` becomes `Uninit` and `Hidden` becomes `Init`; other states are unchanged
+    /// (`setNonNull`).
+    pub fn set_non_null(&mut self) {
+        match std::mem::take(self) {
+            Self::Null => *self = Self::Uninit,
+            Self::Hidden(layer) => *self = Self::Init(layer),
+            other => *self = other,
+        }
+    }
+
+    /// Every level becomes `level`; the state becomes `Init`, except that `Hidden` stays
+    /// `Hidden` (`setFull` for 15, `setZero` for 0).
+    pub fn fill(&mut self, level: u8) {
+        let layer = LightLayer::filled(level);
+        *self = match self {
+            Self::Hidden(_) => Self::Hidden(layer),
+            _ => Self::Init(layer),
+        };
+    }
+
+    /// Drops the data: the state becomes `Null` (`setNull`).
+    pub fn set_null(&mut self) {
+        *self = Self::Null;
+    }
+
+    /// Drops the data: the state becomes `Uninit` (`setUninitialised`).
+    pub fn set_uninit(&mut self) {
+        *self = Self::Uninit;
+    }
+
+    /// `Init` becomes `Hidden` (keeping its data), `Null` and `Uninit` become `Null`, `Hidden`
+    /// is unchanged (`setHidden`).
+    pub fn set_hidden(&mut self) {
+        match std::mem::take(self) {
+            Self::Init(layer) | Self::Hidden(layer) => *self = Self::Hidden(layer),
+            Self::Null | Self::Uninit => *self = Self::Null,
+        }
+    }
+
+    /// Copies the bottom plane of `above` into all 16 planes (`extrudeLower`). Without data
+    /// in `above` the nibble becomes `Uninit`. A nibble without data becomes `Init`; `Init`
+    /// and `Hidden` keep their state.
+    pub fn extrude_lower(&mut self, above: &LightNibble) {
+        let Some(source) = above.layer() else {
+            self.set_uninit();
+            return;
+        };
+        let layer = source.extruded_bottom();
+        *self = match self {
+            Self::Hidden(_) => Self::Hidden(layer),
+            _ => Self::Init(layer),
+        };
+    }
+}
+
+/// The two kinds of light.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LightKind {
+    /// Sky light.
+    Sky,
+    /// Block light.
+    Block,
 }
 
 /// Where a chunk's light came from, which decides how it is saved (R36).
@@ -155,12 +293,27 @@ pub enum LightOrigin {
 ///
 /// The vectors are shared (`Arc`), so cloning a chunk for a save does not copy light arrays.
 /// Both always have the same length.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It also carries the light engine's per-kind **emptiness maps** (Starlight's
+/// `starlight$get{Sky,Block}EmptinessMap`): one flag per world section, `true` when the
+/// engine last saw the section with only air. They are `None` until the engine has
+/// processed the chunk, are never saved and are not part of equality.
+#[derive(Debug, Clone)]
 pub struct ChunkLight {
     origin: LightOrigin,
     sky: Arc<Vec<LightNibble>>,
     block: Arc<Vec<LightNibble>>,
+    sky_emptiness: Option<Box<[bool]>>,
+    block_emptiness: Option<Box<[bool]>>,
 }
+
+impl PartialEq for ChunkLight {
+    fn eq(&self, other: &Self) -> bool {
+        self.origin == other.origin && self.sky == other.sky && self.block == other.block
+    }
+}
+
+impl Eq for ChunkLight {}
 
 impl ChunkLight {
     /// Light from per-section nibbles, bottom first. The vectors should have equal lengths; if
@@ -178,6 +331,8 @@ impl ChunkLight {
             origin,
             sky: Arc::new(sky),
             block: Arc::new(block),
+            sky_emptiness: None,
+            block_emptiness: None,
         }
     }
 
@@ -215,13 +370,67 @@ impl ChunkLight {
         self.sky.is_empty()
     }
 
-    /// The same light with another origin (the arrays stay shared).
+    /// Light per light section of one kind, bottom first.
+    pub fn nibbles(&self, kind: LightKind) -> &[LightNibble] {
+        match kind {
+            LightKind::Sky => &self.sky,
+            LightKind::Block => &self.block,
+        }
+    }
+
+    /// The light engine's emptiness map of one kind (see the type documentation).
+    pub fn emptiness(&self, kind: LightKind) -> Option<&[bool]> {
+        match kind {
+            LightKind::Sky => self.sky_emptiness.as_deref(),
+            LightKind::Block => self.block_emptiness.as_deref(),
+        }
+    }
+
+    /// The same light with another origin (the arrays stay shared, the emptiness maps are
+    /// kept).
     #[must_use]
     pub fn with_origin(&self, origin: LightOrigin) -> Self {
         Self {
             origin,
             sky: Arc::clone(&self.sky),
             block: Arc::clone(&self.block),
+            sky_emptiness: self.sky_emptiness.clone(),
+            block_emptiness: self.block_emptiness.clone(),
+        }
+    }
+
+    /// Moves the nibbles of one kind out (copying them first if a snapshot shares them),
+    /// leaving an empty vector until [`ChunkLight::put_nibbles`] puts them back.
+    pub(crate) fn take_nibbles(&mut self, kind: LightKind) -> Vec<LightNibble> {
+        let arc = match kind {
+            LightKind::Sky => &mut self.sky,
+            LightKind::Block => &mut self.block,
+        };
+        std::mem::take(Arc::make_mut(arc))
+    }
+
+    /// Puts back nibbles taken by [`ChunkLight::take_nibbles`].
+    pub(crate) fn put_nibbles(&mut self, kind: LightKind, nibbles: Vec<LightNibble>) {
+        let arc = match kind {
+            LightKind::Sky => &mut self.sky,
+            LightKind::Block => &mut self.block,
+        };
+        *Arc::make_mut(arc) = nibbles;
+    }
+
+    /// Moves the emptiness map of one kind out.
+    pub(crate) fn take_emptiness(&mut self, kind: LightKind) -> Option<Box<[bool]>> {
+        match kind {
+            LightKind::Sky => self.sky_emptiness.take(),
+            LightKind::Block => self.block_emptiness.take(),
+        }
+    }
+
+    /// Replaces the emptiness map of one kind.
+    pub(crate) fn put_emptiness(&mut self, kind: LightKind, map: Option<Box<[bool]>>) {
+        match kind {
+            LightKind::Sky => self.sky_emptiness = map,
+            LightKind::Block => self.block_emptiness = map,
         }
     }
 
@@ -307,6 +516,87 @@ mod tests {
         let layer = LightLayer::filled(4);
         assert_eq!(LightNibble::Init(layer.clone()).layer(), Some(&layer));
         assert_eq!(LightNibble::Hidden(layer.clone()).layer(), Some(&layer));
+    }
+
+    #[test]
+    fn nibble_transitions_follow_starlight() {
+        // A write to Uninit (or Null) makes it Init even when writing 0 (L3).
+        let mut nibble = LightNibble::Uninit;
+        nibble.set_level(5, 0);
+        assert_eq!(nibble, LightNibble::Init(LightLayer::filled(0)));
+        let mut nibble = LightNibble::Null;
+        nibble.set_level(1, 9);
+        assert_eq!(nibble.level(1), 9);
+        assert!(nibble.is_init());
+
+        // Hidden stays Hidden on writes and fills; setNonNull reveals it.
+        let mut hidden = LightNibble::Hidden(LightLayer::filled(3));
+        hidden.set_level(0, 0);
+        assert_eq!(hidden.state_id(), 3);
+        hidden.fill(15);
+        assert_eq!(hidden, LightNibble::Hidden(LightLayer::filled(15)));
+        hidden.set_non_null();
+        assert_eq!(hidden, LightNibble::Init(LightLayer::filled(15)));
+
+        let mut null = LightNibble::Null;
+        null.set_non_null();
+        assert_eq!(null, LightNibble::Uninit);
+        null.set_non_null();
+        assert_eq!(null, LightNibble::Uninit);
+        null.fill(0);
+        assert_eq!(null, LightNibble::Init(LightLayer::filled(0)));
+
+        // setHidden: Init -> Hidden, Uninit/Null -> Null.
+        let mut init = LightNibble::Init(LightLayer::filled(2));
+        init.set_hidden();
+        assert_eq!(init, LightNibble::Hidden(LightLayer::filled(2)));
+        let mut uninit = LightNibble::Uninit;
+        uninit.set_hidden();
+        assert_eq!(uninit, LightNibble::Null);
+        init.set_null();
+        assert!(init.is_null());
+        init.set_uninit();
+        assert_eq!(init.state_id(), 1);
+    }
+
+    #[test]
+    fn extrude_lower_copies_the_bottom_plane() {
+        let mut above = LightLayer::filled(0);
+        above.set(3, 0, 4, 12);
+        above.set(3, 1, 4, 7); // not in the bottom plane
+        let mut nibble = LightNibble::Null;
+        nibble.extrude_lower(&LightNibble::Init(above));
+        assert!(nibble.is_init());
+        for y in 0..16 {
+            assert_eq!(nibble.level((y << 8) | (4 << 4) | 3), 12);
+            assert_eq!(nibble.level(y << 8), 0);
+        }
+        let mut hidden = LightNibble::Hidden(LightLayer::filled(1));
+        hidden.extrude_lower(&LightNibble::Init(LightLayer::filled(15)));
+        assert_eq!(hidden, LightNibble::Hidden(LightLayer::filled(15)));
+        hidden.extrude_lower(&LightNibble::Uninit);
+        assert_eq!(hidden, LightNibble::Uninit);
+    }
+
+    #[test]
+    fn emptiness_maps_are_not_part_of_equality() {
+        let mut light = ChunkLight::null(4);
+        let plain = light.clone();
+        light.put_emptiness(LightKind::Sky, Some(vec![true, false].into_boxed_slice()));
+        assert_eq!(light, plain);
+        assert_eq!(light.emptiness(LightKind::Sky), Some(&[true, false][..]));
+        assert_eq!(light.emptiness(LightKind::Block), None);
+        let copy = light.with_origin(LightOrigin::Trusted);
+        assert_eq!(copy.emptiness(LightKind::Sky), Some(&[true, false][..]));
+        let mut nibbles = light.take_nibbles(LightKind::Block);
+        assert_eq!(nibbles.len(), 4);
+        nibbles[1] = LightNibble::Uninit;
+        light.put_nibbles(LightKind::Block, nibbles);
+        assert_eq!(light.nibbles(LightKind::Block)[1], LightNibble::Uninit);
+        assert_eq!(
+            light.take_emptiness(LightKind::Sky).map(|m| m.len()),
+            Some(2)
+        );
     }
 
     #[test]

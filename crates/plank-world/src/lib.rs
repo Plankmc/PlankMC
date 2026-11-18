@@ -15,6 +15,7 @@
 //! * [`ProtoCarry`]: what a stored, unfinished (proto) chunk passes on to its replacement.
 //! * [`LightLayer`] / [`LightNibble`]: 2048-byte nibble arrays (`DataLayer`) and the light
 //!   states Paper's Starlight engine keeps per section.
+//! * [`light`]: the light engine, a port of Starlight ([`light::LightEngine`]).
 //! * [`block_flags()`]: per-state facts (air, fluid, heightmap tags) precomputed for hot paths.
 //!
 //! The wire encoding of these structures lives in the application layer and the NBT encoding
@@ -28,7 +29,7 @@ pub mod block_flags;
 mod carried;
 mod chunk;
 mod heightmap;
-mod light;
+pub mod light;
 mod palette;
 
 pub use bit_storage::{BitStorage, WrongWordCount};

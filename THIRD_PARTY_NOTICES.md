@@ -8,6 +8,7 @@ license and copyright notice; each ported file keeps the notice in its header.
 | Plank file | Origin | License | Copyright |
 |---|---|---|---|
 | `crates/plank-brigadier/src/**`, `crates/plank-brigadier/tests/upstream/**` | [Mojang Brigadier](https://github.com/Mojang/brigadier) 1.3.11 (library and its JUnit tests) | MIT | Copyright (c) Microsoft Corporation |
+| `crates/plank-world/src/light/**` (engine; `storage.rs` nibble states) | Starlight, part of Moonrise by Spottedleaf, as shipped in Paper 26.3 (`paper-server/patches/features/0003-Moonrise-optimisation-patches.patch`) | GPL-3.0 | Copyright (c) Spottedleaf and the Paper contributors |
 
 ### Mojang Brigadier
 
@@ -37,6 +38,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+### Starlight (Moonrise)
+
+Plank's light engine (`crates/plank-world/src/light/`) is a port of Starlight, the light
+engine of Spottedleaf's Moonrise, as shipped in Paper 26.3 inside the patch
+`0003-Moonrise-optimisation-patches.patch` (classes under
+`ca.spottedleaf.moonrise.patches.starlight`). Paper is distributed under the GNU General Public
+License version 3, and Spottedleaf is not among the authors who released their Paper
+contributions under MIT, so the ported code is GPLv3, the same license as Plank. Each ported
+file says so in its header.
 
 ## Data
 
