@@ -14,6 +14,7 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 | ★ **v0.1 "Lobby"** | Production-usable for hubs and minigames on pre-built worlds | — | |
 | M7 | Interaction: break/place, block updates, inventories, containers, data components, recipes | Medium (large) | |
 | M8 | Lighting engine (port Moonrise/Starlight ideas) | Medium-High | |
+| **T1** | Test speed: warm and shared build caches, tests selected by changed crates, one test build run as shards on several nodes, reusable Paper containers (details below) | High | |
 | M9 | Scheduled ticks, fluids, random ticks, redstone with exact update order | Medium | |
 | ★ **v0.2 "Build/Creative"** | | — | |
 | M10 | Entity physics: items, XP, projectiles, damage, combat | Medium | |
@@ -26,6 +27,31 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 
 M13 can move earlier (for example right after v0.1) because game state is already owned by the
 loop and addressed by ids.
+
+## T1: test speed
+
+The suites now take longer than the code changes they check: every parallel work package
+builds the workspace from cold in its own target directory, the Docker differentials start a
+fresh Paper per test and run one container at a time, and one QA host runs everything. T1 runs
+right after M7+M8 and aims to cut the time from a patch to a full green run.
+
+- **Measure first.** Record build time, test run time and Docker time per suite (nextest's JUnit
+  and timing output) as the baseline in `docs/benchmarks.md`.
+- **Warm builds.** A shared compiler cache (sccache) on the QA hosts so per-package target
+  directories stop compiling from cold, a faster linker (mold) on Linux, and a test profile
+  with less debug info.
+- **Run what changed.** `cargo xtask affected <base>` lists the crates a diff touches plus their
+  reverse dependencies and prints the nextest filter; work packages run only that, the full
+  suite runs once per batch.
+- **Build once, run on many nodes.** `cargo nextest archive` builds the test binaries once; each
+  node (the QA host, extra machines or CI runners, each with its own Docker daemon) runs a
+  `--partition` of the archive. A small `xtask` command distributes the archive, starts the
+  shards and merges the reports.
+- **Cheaper Paper.** Reuse warmed Paper containers between tests (reset the world from a
+  snapshot instead of starting a new server), split the slowest suites (`commands_differential`)
+  into independent tests that shard well, and cap memory so more containers fit per node.
+- **Done when** the full suite, Docker included, runs in a fraction of today's time on the same
+  hardware and scales with the number of nodes.
 
 ## Known gaps after M6
 
