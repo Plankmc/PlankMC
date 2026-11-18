@@ -29,6 +29,10 @@
 //! | `uuid` | [`UuidArgument`] | [`Uuid`](uuid::Uuid) | the value |
 //! | `int_range`, `float_range` | [`IntRangeArgument`], [`FloatRangeArgument`] | [`IntBounds`], [`DoubleBounds`] | the value |
 //! | `entity_anchor` | [`EntityAnchorArgument`] | [`Anchor`](super::Anchor) | the value |
+//! | `block_state` | [`BlockStateArgument`] | [`BlockInput`] | [`BlockInput::place`], [`BlockInput::test`] |
+//! | `block_predicate` | [`BlockPredicateArgument`] | [`BlockPredicate`] | [`BlockPredicate::test`] |
+//! | `item_stack` | [`ItemArgument`] | [`ItemInput`] | [`ItemInput::create_stack`] |
+//! | `item_predicate` | [`ItemPredicateArgument`] | [`ItemPredicate`] | [`ItemPredicate::test`] |
 //!
 //! Commands read a parsed value with `context.argument::<T>(name)` (Brigadier's typed
 //! downcast) and resolve it with the source (`context.source()`) and the world.
@@ -47,10 +51,12 @@ use plank_types::text::{Content, TextComponent};
 
 use super::{CommandSource, ENTITY_SELECTORS_ATOM, Permission};
 
+mod block;
 mod bounds;
 mod component;
 mod coordinates;
 mod entity;
+mod item;
 mod message;
 mod profile;
 mod resource;
@@ -59,6 +65,10 @@ mod simple;
 mod suggest;
 pub mod world;
 
+pub use block::{
+    BlockInput, BlockPredicate, BlockPredicateArgument, BlockStateArgument,
+    update_from_neighbour_shapes,
+};
 pub use bounds::{DoubleBounds, FloatDegrees, FloatRangeArgument, IntBounds, IntRangeArgument};
 pub use component::{ComponentArgument, ParsedComponent, ParsedContent, StyleArgument};
 pub use coordinates::{
@@ -66,6 +76,10 @@ pub use coordinates::{
     RotationArgument, Vec2Argument, Vec3Argument, WorldCoordinate,
 };
 pub use entity::EntityArgument;
+pub use item::{
+    ItemArgument, ItemInput, ItemKind, ItemPredicate, ItemPredicateArgument, ItemTest,
+    display_name, hover_name,
+};
 pub use message::{MessageArgument, MessagePart, ParsedMessage};
 pub use profile::{GameProfileArgument, GameProfileTarget, unknown_player};
 pub use resource::{

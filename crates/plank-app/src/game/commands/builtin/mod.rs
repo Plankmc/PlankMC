@@ -8,11 +8,14 @@ pub(crate) mod admin_common;
 mod ban;
 mod ban_ip;
 mod banlist;
+mod clear;
 mod defaultgamemode;
 mod deop;
 mod difficulty;
+mod fill;
 mod gamemode;
 mod gamerule;
+pub(crate) mod give;
 mod help;
 mod kick;
 mod list;
@@ -26,6 +29,7 @@ mod save_off;
 mod save_on;
 mod say;
 mod seed;
+mod setblock;
 mod setworldspawn;
 mod stop;
 mod teleport;
@@ -41,11 +45,14 @@ mod whitelist;
 /// Registers every built-in command. Keep vanilla's registration order: it is the order of
 /// the root's children in the `commands` packet and in `help`.
 pub fn register_all(registry: &mut CommandRegistry) {
+    clear::register(registry);
     defaultgamemode::register(registry);
     difficulty::register(registry);
     me::register(registry);
+    fill::register(registry);
     gamemode::register(registry);
     gamerule::register(registry);
+    give::register(registry);
     help::register(registry);
     kick::register(registry);
     list::register(registry);
@@ -53,6 +60,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     say::register(registry);
     seed::register(registry);
     version::register(registry);
+    setblock::register(registry);
     setworldspawn::register(registry);
     teleport::register(registry);
     tellraw::register(registry);

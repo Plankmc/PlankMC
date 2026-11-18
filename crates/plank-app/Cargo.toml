@@ -16,6 +16,7 @@ plank-data.workspace = true
 plank-protocol.workspace = true
 plank-world.workspace = true
 plank-game.workspace = true
+plank-items.workspace = true
 plank-ports.workspace = true
 bytes.workspace = true
 serde_json.workspace = true
