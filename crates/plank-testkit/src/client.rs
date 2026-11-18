@@ -1430,6 +1430,12 @@ pub struct Session {
     trace: JoinTrace,
     responder: Responder,
     next_suggestion_id: i32,
+    /// The last block-prediction sequence number sent (M7 actions, see
+    /// [`crate::interaction`]).
+    pub(crate) sequence: i32,
+    /// When each packet of the trace was received (filled while pumping; packets recorded
+    /// before the session existed get the session's start time).
+    arrivals: Vec<std::time::Instant>,
 }
 
 /// How long [`Session::run_command`] waits for the server to go quiet after a command.
@@ -1485,11 +1491,14 @@ impl Session {
             &mut observer,
         )
         .await?;
+        let arrivals = vec![std::time::Instant::now(); trace.packets.len()];
         let mut session = Self {
             client,
             trace,
             responder: Responder::default(),
             next_suggestion_id: 1,
+            sequence: 0,
+            arrivals,
         };
         let play_login = ids::play::clientbound::LOGIN;
         let logged_in = session
@@ -1550,9 +1559,12 @@ impl Session {
                 Ok(Err(e)) => return Err(e),
                 Ok(Ok(packet)) => packet,
             };
-            self.responder
+            let answered = self
+                .responder
                 .answer(&mut self.client, &mut self.trace, id, body)
-                .await?;
+                .await;
+            self.stamp();
+            answered?;
             if done(&self.trace) {
                 return Ok(true);
             }
@@ -1581,10 +1593,25 @@ impl Session {
                 Ok(Err(e)) => return Err(e),
                 Ok(Ok(packet)) => packet,
             };
-            self.responder
+            let answered = self
+                .responder
                 .answer(&mut self.client, &mut self.trace, id, body)
-                .await?;
+                .await;
+            self.stamp();
+            answered?;
         }
+    }
+
+    /// Records the arrival time of every packet appended to the trace since the last call.
+    fn stamp(&mut self) {
+        let now = std::time::Instant::now();
+        self.arrivals.resize(self.trace.packets.len(), now);
+    }
+
+    /// When packet `index` of the trace (see [`Session::mark`]) was received, if it was
+    /// received by this session.
+    pub fn arrival(&self, index: usize) -> Option<std::time::Instant> {
+        self.arrivals.get(index).copied()
     }
 
     /// The current length of the trace: pass it to the `*_since` readers of [`JoinTrace`] to

@@ -548,6 +548,446 @@
       "note": "Paper's merged parse error for `/foo`: command.unknown.command, newline, context with the underlined input and command.context.here"
     },
     {
+      "path": "m7/add_entity.item.bin",
+      "bytes": 52,
+      "sha256": "f4434ec803661c3b07ca00f9c49ee6ec5930537d4499adda7c5e2d6ad1730634",
+      "kind": "packet",
+      "source": "m7/s5_drop_one/a.003.add_entity.bin",
+      "note": "item entity thrown by Q (S5)"
+    },
+    {
+      "path": "m7/block_changed_ack.bin",
+      "bytes": 1,
+      "sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+      "kind": "packet",
+      "source": "m7/s1_place_stone/a.005.block_changed_ack.bin",
+      "note": "ack of the first prediction (sequence 1)"
+    },
+    {
+      "path": "m7/block_destruction.clear.bin",
+      "bytes": 10,
+      "sha256": "9b8fa39086e17596d73fd3309075c98740293dad9347270774412410ac1d8cbe",
+      "kind": "packet",
+      "source": "m7/s3_abort/b.061.block_destruction.bin",
+      "note": "crack cleared (255) after ABORT"
+    },
+    {
+      "path": "m7/block_entity_data.sign.bin",
+      "bytes": 180,
+      "sha256": "21f370258c8305d8b98158ead0cc15f6b2c6f8b4cc8a0180a2ce77e86a62ed5d",
+      "kind": "packet",
+      "source": "m7/s1_sign_text/a.013.block_entity_data.bin",
+      "note": "sign text after sign_update"
+    },
+    {
+      "path": "m7/block_event.chest_open.bin",
+      "bytes": 12,
+      "sha256": "f3207dab0ab7e8764b9f8628e2ff9eaf9c1d89b1439a9b260fe0491733824b56",
+      "kind": "packet",
+      "source": "m7/s4_open_chest/a.008.block_event.bin",
+      "note": "chest lid, one opener"
+    },
+    {
+      "path": "m7/block_update.stone.bin",
+      "bytes": 9,
+      "sha256": "e234f2bdab8beeb0fa21db11d0e80b9ff2e09681befa37bbf8a082365f7de0ab",
+      "kind": "packet",
+      "source": "m7/s1_place_stone/a.003.block_update.bin",
+      "note": "placed stone resynced by the handler"
+    },
+    {
+      "path": "m7/container_close.bin",
+      "bytes": 1,
+      "sha256": "084fed08b978af4d7d196a7446a86b58009e636b611db16211b65a9aadff29c5",
+      "kind": "packet",
+      "source": "m7/s4_chest_removed_while_open/a.035.container_close.bin",
+      "note": "server closes a removed chest's menu"
+    },
+    {
+      "path": "m7/container_set_content.chest.bin",
+      "bytes": 74,
+      "sha256": "a1e45ace4d0c580ced1e10a906b4248ee9f2e55bab446e11427060cf65aff7b9",
+      "kind": "packet",
+      "source": "m7/s4_open_chest/a.004.container_set_content.bin",
+      "note": "chest contents with a stack"
+    },
+    {
+      "path": "m7/container_set_content.join.bin",
+      "bytes": 50,
+      "sha256": "84236afe67418de23b5013b1d9d1981e23bb90e983a79a9ee8f2abc8be51eed0",
+      "kind": "packet",
+      "source": "m7/join/a.058.container_set_content.bin",
+      "note": "empty window 0 on join, state id 1"
+    },
+    {
+      "path": "m7/container_set_data.furnace.bin",
+      "bytes": 5,
+      "sha256": "395c2f5598a1643a205154c6f4c46ce36895b28e6c35660a95e5c6fd5ef9aeab",
+      "kind": "packet",
+      "source": "m7/s4_open_furnace_while_open/a.033.container_set_data.bin",
+      "note": "furnace data slot 0"
+    },
+    {
+      "path": "m7/container_set_slot.attribute_modifiers.bin",
+      "bytes": 33,
+      "sha256": "9894fbefea7907efeaba00876854f5acc23c202fe02cca1aa00b4faa3a8c0093",
+      "kind": "packet",
+      "source": "m7/give_attribute_modifiers/a.010.container_set_slot.bin",
+      "note": "stone with one attack_damage modifier (W2-E type)"
+    },
+    {
+      "path": "m7/container_set_slot.custom_data.bin",
+      "bytes": 40,
+      "sha256": "d93207dcc47b8940d30d4961475b8f093aaa453d5af55f025d7ed4ad65473594",
+      "kind": "packet",
+      "source": "m7/give_custom_data/a.010.container_set_slot.bin",
+      "note": "stone with custom_data {a:1b, b:\"x\", c:[1,2]}"
+    },
+    {
+      "path": "m7/container_set_slot.custom_name.bin",
+      "bytes": 17,
+      "sha256": "0c1c88a9a018eb4be34aeed86ab4d94374820217c93f6b99f658b204c3193acf",
+      "kind": "packet",
+      "source": "m7/give_custom_name/a.010.container_set_slot.bin",
+      "note": "stone named \"Blade\" (plain string text)"
+    },
+    {
+      "path": "m7/container_set_slot.custom_name_styled.bin",
+      "bytes": 44,
+      "sha256": "8b4c79d98309349bd2d25d78734c20265135aa201fe8ebe2141172b9591b952f",
+      "kind": "packet",
+      "source": "m7/give_custom_name_styled/a.007.container_set_slot.bin",
+      "note": "stone named \"Red\" (red, bold: a text compound)"
+    },
+    {
+      "path": "m7/container_set_slot.damage.bin",
+      "bytes": 11,
+      "sha256": "5ed39cb888336581e6a5f9022f740aa36a93a813b6eca05fe1a3f7313e9974c7",
+      "kind": "packet",
+      "source": "m7/give_damage/a.009.container_set_slot.bin",
+      "note": "a sword with damage 5"
+    },
+    {
+      "path": "m7/container_set_slot.dyed_color.bin",
+      "bytes": 14,
+      "sha256": "cadf6b759da4977d8d0b08d340601f9170766696e64811ed0e3ee2f8a9c0a2e3",
+      "kind": "packet",
+      "source": "m7/give_dyed_color/a.010.container_set_slot.bin",
+      "note": "a leather helmet dyed 16711680"
+    },
+    {
+      "path": "m7/container_set_slot.enchantment_glint_override.bin",
+      "bytes": 10,
+      "sha256": "b3e45eb68f5de4cbe9c3b31500de9891ea867a9fcbffd2404371bbef57ef2aa0",
+      "kind": "packet",
+      "source": "m7/give_enchantment_glint_override/a.017.container_set_slot.bin",
+      "note": "stone with enchantment_glint_override true"
+    },
+    {
+      "path": "m7/container_set_slot.enchantments.bin",
+      "bytes": 15,
+      "sha256": "a3d61fde499dc8f84b49513ee50dfdad8760947306d390077ca5d1dcd3911248",
+      "kind": "packet",
+      "source": "m7/give_enchantments/a.017.container_set_slot.bin",
+      "note": "a sword with sharpness 3 and unbreaking 1"
+    },
+    {
+      "path": "m7/container_set_slot.fireworks.bin",
+      "bytes": 21,
+      "sha256": "8e6005ed47debbec6615d64da6f0f2a5d77e87027b9fdb8009727f14b5ee33d6",
+      "kind": "packet",
+      "source": "m7/give_fireworks/a.010.container_set_slot.bin",
+      "note": "a firework rocket with one star explosion (W2-E type)"
+    },
+    {
+      "path": "m7/container_set_slot.lore.bin",
+      "bytes": 22,
+      "sha256": "0897bd28d2295d45dcc364fb27e5f097e4b54da1fcbfc7609d2235cb35dc3e59",
+      "kind": "packet",
+      "source": "m7/give_lore/a.012.container_set_slot.bin",
+      "note": "stone with two lore lines"
+    },
+    {
+      "path": "m7/container_set_slot.max_stack_size.bin",
+      "bytes": 10,
+      "sha256": "70d905600a8b2056a85fd3aeae7f665b8c5015851740f3e479c107a7c2c53887",
+      "kind": "packet",
+      "source": "m7/give_max_stack_size/a.017.container_set_slot.bin",
+      "note": "stone with max_stack_size 16"
+    },
+    {
+      "path": "m7/container_set_slot.offhand.bin",
+      "bytes": 5,
+      "sha256": "448d2ad9febb3c6aa63db54edf996336c489b467af8460ad6b8068775b07dd52",
+      "kind": "packet",
+      "source": "m7/join/a.059.container_set_slot.bin",
+      "note": "off-hand slot after a full send (S4)"
+    },
+    {
+      "path": "m7/container_set_slot.potion_contents.bin",
+      "bytes": 15,
+      "sha256": "6ba2a8c10c5202381865153416fabe96b37d841eb86345481d20947ab792d653",
+      "kind": "packet",
+      "source": "m7/give_potion_contents/a.007.container_set_slot.bin",
+      "note": "a swiftness potion (W2-E type)"
+    },
+    {
+      "path": "m7/container_set_slot.rarity.bin",
+      "bytes": 10,
+      "sha256": "b5623017c975e7eb25c1057b788830e76206caa654aa8dcb57f785e6d3aa61d8",
+      "kind": "packet",
+      "source": "m7/give_rarity/a.011.container_set_slot.bin",
+      "note": "stone with rarity epic"
+    },
+    {
+      "path": "m7/container_set_slot.removed_food.bin",
+      "bytes": 10,
+      "sha256": "ffd09d1aa2d81b647d9fdaab26cb6321c4841fe793cae98044774ec53e74559f",
+      "kind": "packet",
+      "source": "m7/give_removed_food/a.010.container_set_slot.bin",
+      "note": "an apple with food removed (!food)"
+    },
+    {
+      "path": "m7/container_set_slot.repair_cost.bin",
+      "bytes": 11,
+      "sha256": "2d60380c94c4771b28385c5c60fb6e5d3018012ceea165271a1afcd6c6276d90",
+      "kind": "packet",
+      "source": "m7/give_repair_cost/a.016.container_set_slot.bin",
+      "note": "a sword with repair_cost 3"
+    },
+    {
+      "path": "m7/container_set_slot.tool.bin",
+      "bytes": 17,
+      "sha256": "90d3320a873544e931af79c05cb341362b8ea8db5e26c2f76323bb86b1de3e1f",
+      "kind": "packet",
+      "source": "m7/give_tool/a.022.container_set_slot.bin",
+      "note": "a stick with a tool component (W2-E type)"
+    },
+    {
+      "path": "m7/container_set_slot.unbreakable.bin",
+      "bytes": 10,
+      "sha256": "2e4c914a35c0e3d8e57d0ca1e17c6b7166f2ba1aa2aad6948986f1b0c8e2c15f",
+      "kind": "packet",
+      "source": "m7/give_unbreakable/a.010.container_set_slot.bin",
+      "note": "a sword with unbreakable (unit)"
+    },
+    {
+      "path": "m7/container_set_slot.written_book_content.bin",
+      "bytes": 23,
+      "sha256": "0ffc91b247a62ccf55cd9f2af624802d33c7718f39b7546e88d2ec66da5edcfc",
+      "kind": "packet",
+      "source": "m7/give_written_book_content/a.016.container_set_slot.bin",
+      "note": "a written book with one page (W2-E type)"
+    },
+    {
+      "path": "m7/entity_event.swap_hands.bin",
+      "bytes": 5,
+      "sha256": "f8ad982e5f22d449e36c0e8f26495ccc15a08e6885e5edf60bd006a36f285043",
+      "kind": "packet",
+      "source": "m7/swap_hands/b.000.entity_event.bin",
+      "note": "event 55 for a hand swap"
+    },
+    {
+      "path": "m7/level_event.break_stone.bin",
+      "bytes": 17,
+      "sha256": "e550b4131338fb26ebee824a6666041f8531eccbadc2d9abe0f7ca2b12fc27cc",
+      "kind": "packet",
+      "source": "m7/creative_break_stone/b.000.level_event.bin",
+      "note": "2001 break event for observers"
+    },
+    {
+      "path": "m7/level_event.destroy_progress.bin",
+      "bytes": 17,
+      "sha256": "bc83e9a9c48453419c5737b3f7c82cc2aa094b5500aee3b6d442ac9aac1c4ac5",
+      "kind": "packet",
+      "source": "m7/s3_stone_stop_5600ms/a.013.level_event.bin",
+      "note": "2019 every tick while digging"
+    },
+    {
+      "path": "m7/light_update.neighbour.bin",
+      "bytes": 2063,
+      "sha256": "05103e97f2dfab2f1ab4c6ca3b9fe77abfdd8667490a3e025696d002e074bb32",
+      "kind": "packet",
+      "source": "m7/s6_border_glowstone_not_ticking/a.009.light_update.bin",
+      "note": "the same edit's light in chunk (5,-1)"
+    },
+    {
+      "path": "m7/open_screen.chest.bin",
+      "bytes": 33,
+      "sha256": "a7d0bca23c66d00a8c473f461731d2e0a7b3fdb0d99812bd3e6f1fee3b9e7133",
+      "kind": "packet",
+      "source": "m7/s4_open_chest/a.003.open_screen.bin",
+      "note": "chest menu (generic_9x3)"
+    },
+    {
+      "path": "m7/open_screen.furnace.bin",
+      "bytes": 35,
+      "sha256": "7afbcaeb7423c9d57998840a0c24cf0d89009cb6f2995bbc1230e18d5aab876f",
+      "kind": "packet",
+      "source": "m7/s4_open_furnace_while_open/a.031.open_screen.bin",
+      "note": "furnace opened while the chest was open (S4)"
+    },
+    {
+      "path": "m7/open_sign_editor.bin",
+      "bytes": 9,
+      "sha256": "a1b8a164e3ec92d77da21518899c1ea13a4c146f47559fafbc04993ec0ad5a68",
+      "kind": "packet",
+      "source": "m7/s1_place_sign/a.013.open_sign_editor.bin",
+      "note": "front editor of a placed sign"
+    },
+    {
+      "path": "m7/place_ghost_recipe.stick.bin",
+      "bytes": 52,
+      "sha256": "470912faa752a24363f390d63a0fbb96fcee44db6cdad8cde5557055b080706e",
+      "kind": "packet",
+      "source": "m7/s7_place_recipe_ghost/a.012.place_ghost_recipe.bin",
+      "note": "ghost of the stick recipe"
+    },
+    {
+      "path": "m7/recipe_book_add.crafting_table.bin",
+      "bytes": 170,
+      "sha256": "ddb949bafe73c798d22b8ab90afb53697cebc907d54f4fb858df6bf38af19f10",
+      "kind": "packet",
+      "source": "m7/join/a.079.recipe_book_add.bin",
+      "note": "first-tick crafting_table unlock (S7)"
+    },
+    {
+      "path": "m7/recipe_book_add.join.bin",
+      "bytes": 2,
+      "sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2",
+      "kind": "packet",
+      "source": "m7/join/a.046.recipe_book_add.bin",
+      "note": "join: replace with no entries"
+    },
+    {
+      "path": "m7/recipe_book_add.stick.bin",
+      "bytes": 96,
+      "sha256": "2d55a2ef82f17324336bb8e87e63dbeb8bdec30ed74d2b479324cc72747d4357",
+      "kind": "packet",
+      "source": "m7/s7_recipe_give_stick/a.002.recipe_book_add.bin",
+      "note": "stick unlocked by /recipe give"
+    },
+    {
+      "path": "m7/recipe_book_remove.bin",
+      "bytes": 3,
+      "sha256": "3ab0261511420714bd9c72b13d0b83fd4cdcfb36d4c649e290a43af0407cb570",
+      "kind": "packet",
+      "source": "m7/s7_recipe_take_stick/a.005.recipe_book_remove.bin",
+      "note": "stick removed by /recipe take"
+    },
+    {
+      "path": "m7/recipe_book_settings.bin",
+      "bytes": 8,
+      "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+      "kind": "packet",
+      "source": "m7/join/a.045.recipe_book_settings.bin",
+      "note": "fresh player's book settings"
+    },
+    {
+      "path": "m7/remove_entities.item.bin",
+      "bytes": 2,
+      "sha256": "24255ef5d941493b9978f3aabb0ed07d084ade196d23f463ff058954cbf6e9b6",
+      "kind": "packet",
+      "source": "m7/s5_pickup_thrown/a.007.remove_entities.bin",
+      "note": "picked-up item removed"
+    },
+    {
+      "path": "m7/section_blocks_update.door.bin",
+      "bytes": 17,
+      "sha256": "5294a16fd878680897280b769bfabc17d975c7ed530666cfe87114492b017875",
+      "kind": "packet",
+      "source": "m7/s1_place_door/a.004.section_blocks_update.bin",
+      "note": "both door halves in one section update"
+    },
+    {
+      "path": "m7/section_blocks_update.fill.bin",
+      "bytes": 27,
+      "sha256": "37e0970681d70cfd40f1b4055de652a39d97bc908d710d1635edfc86020f2d2d",
+      "kind": "packet",
+      "source": "m7/fill_section_blocks/a.012.section_blocks_update.bin",
+      "note": "RCON fill: nine changes"
+    },
+    {
+      "path": "m7/set_cursor_item.bin",
+      "bytes": 4,
+      "sha256": "874d4a57ec4bfe979629f5f5537f9926f71f6102abb4634ee48770d1ceb3384e",
+      "kind": "packet",
+      "source": "m7/click_wrong_carried/a.002.set_cursor_item.bin",
+      "note": "cursor resync after a wrong carried hash"
+    },
+    {
+      "path": "m7/set_entity_data.item.bin",
+      "bytes": 8,
+      "sha256": "bfc598cc5aa8eea171566dbc0c15b47a2b466a2c3a7c1b804ba55a087d16552d",
+      "kind": "packet",
+      "source": "m7/s5_drop_one/a.004.set_entity_data.bin",
+      "note": "item entity stack (index 8)"
+    },
+    {
+      "path": "m7/set_entity_motion.bin",
+      "bytes": 7,
+      "sha256": "a16badbaa095717dbb008c3265b3a61f1f934b77c80321523e12c6ac72f63db3",
+      "kind": "packet",
+      "source": "m7/s5_drop_one/a.009.set_entity_motion.bin",
+      "note": "thrown item slowing down"
+    },
+    {
+      "path": "m7/set_equipment.sword_damage.bin",
+      "bytes": 9,
+      "sha256": "e6e2ec8ebf405546cb8069a61b9c622e40bcb9895eac011c282a1a8773dad15e",
+      "kind": "packet",
+      "source": "m7/equipment_select_sword/b.000.set_equipment.bin",
+      "note": "held sword with damage 7"
+    },
+    {
+      "path": "m7/set_player_inventory.bin",
+      "bytes": 5,
+      "sha256": "95826b5150cadfec8bf7f3c2ffd14ec3c83449c180a06a6949309be4283a3538",
+      "kind": "packet",
+      "source": "m7/close_inventory_returns_grid/a.005.set_player_inventory.bin",
+      "note": "crafting grid returned on close"
+    },
+    {
+      "path": "m7/sound.place_stone.bin",
+      "bytes": 31,
+      "sha256": "0a0694a77115d93762df470bdc026c22d57f0ad0d2e8a6223725655881ece3f8",
+      "kind": "packet",
+      "source": "m7/s1_place_stone/b.000.sound.bin",
+      "note": "place sound at the clicked block's centre (S1)"
+    },
+    {
+      "path": "m7/swing_animation.bin",
+      "bytes": 4,
+      "sha256": "d1b7b7b214d2babb898bc6fce2c7217b357323f62721db6dd25346ff0ebb3d66",
+      "kind": "packet",
+      "source": "m7/s1_place_stone/b.001.swing_animation.bin",
+      "note": "observer sees the placer swing"
+    },
+    {
+      "path": "m7/system_chat.build_too_high.bin",
+      "bytes": 59,
+      "sha256": "fbb650f090e4993030a01ec3a235844113990e03b097bf9589757755dddcd78f",
+      "kind": "packet",
+      "source": "m7/s2_build_limit/a.012.system_chat.bin",
+      "note": "build.tooHigh overlay, sent twice (S2)"
+    },
+    {
+      "path": "m7/take_item_entity.bin",
+      "bytes": 3,
+      "sha256": "46611deeb2ed67bd0e33ea5ea56008342a63f8b78794ac2077c18bb8ff1d35a9",
+      "kind": "packet",
+      "source": "m7/s5_pickup_thrown/a.005.take_item_entity.bin",
+      "note": "pickup of the thrown item"
+    },
+    {
+      "path": "m7/update_recipes.bin",
+      "bytes": 3761,
+      "sha256": "0a006cea6bc17fd259243e03b47b838e88b76369d87b0a1ddf86fbc25fe7adbc",
+      "kind": "packet",
+      "source": "m7/join/a.043.update_recipes.bin",
+      "note": "property sets and stonecutter recipes on join"
+    },
+    {
       "path": "region/entities.r.0.0.mca",
       "bytes": 41752,
       "sha256": "591bca9d8e82bd43b2a7b0a3f4a3d4e2c15ff5bbbbd98e1444207124312b34b1",

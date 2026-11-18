@@ -20,6 +20,12 @@
 //! * [`movement_cases`]: movement validation cases run against Plank and Paper alike.
 //! * [`rcon`]: a synchronous Source RCON client and [`rcon::RconTarget`] (address and password)
 //!   for running commands on Paper throwaways and on Plank (M6).
+//! * [`interaction`]: the M7 client actions of a [`client::Session`] (digging, using items,
+//!   signs, the held slot, creative slots, container clicks with `plank-items` hashes, closing,
+//!   pick block, drops, the hand swap and recipe placement).
+//! * [`stacks`]: decoding the stacks of captured packets with `plank-items` (an explicit
+//!   component length measure), hashed and delimited stacks for serverbound packets, and a
+//!   client-side view of menus.
 //! * [`auth_server`]: a fake Minecraft services server (discovery, `join`, `hasJoined`,
 //!   `/publickeys`) with fault modes and a fixed test services key, for online-mode tests.
 
@@ -32,9 +38,11 @@ pub mod client;
 pub mod compare;
 pub mod fixtures;
 pub mod harness;
+pub mod interaction;
 pub mod movement_cases;
 pub mod paper;
 pub mod rcon;
 pub mod session;
+pub mod stacks;
 pub mod trace;
 pub mod world_scan;

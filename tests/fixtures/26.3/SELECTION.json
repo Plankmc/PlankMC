@@ -357,6 +357,336 @@
       "from": "m6/admin_broadcast.gamemode_self.bin",
       "kind": "packet",
       "reason": "what op Bravo received for Alpha's `/gamemode creative` (chat.type.admin)"
+    },
+    {
+      "out": "m7/block_changed_ack.bin",
+      "from": "m7/s1_place_stone/a.005.block_changed_ack.bin",
+      "kind": "packet",
+      "reason": "ack of the first prediction (sequence 1)"
+    },
+    {
+      "out": "m7/block_update.stone.bin",
+      "from": "m7/s1_place_stone/a.003.block_update.bin",
+      "kind": "packet",
+      "reason": "placed stone resynced by the handler"
+    },
+    {
+      "out": "m7/section_blocks_update.door.bin",
+      "from": "m7/s1_place_door/a.004.section_blocks_update.bin",
+      "kind": "packet",
+      "reason": "both door halves in one section update"
+    },
+    {
+      "out": "m7/section_blocks_update.fill.bin",
+      "from": "m7/fill_section_blocks/a.012.section_blocks_update.bin",
+      "kind": "packet",
+      "reason": "RCON fill: nine changes"
+    },
+    {
+      "out": "m7/sound.place_stone.bin",
+      "from": "m7/s1_place_stone/b.000.sound.bin",
+      "kind": "packet",
+      "reason": "place sound at the clicked block's centre (S1)"
+    },
+    {
+      "out": "m7/swing_animation.bin",
+      "from": "m7/s1_place_stone/b.001.swing_animation.bin",
+      "kind": "packet",
+      "reason": "observer sees the placer swing"
+    },
+    {
+      "out": "m7/open_sign_editor.bin",
+      "from": "m7/s1_place_sign/a.013.open_sign_editor.bin",
+      "kind": "packet",
+      "reason": "front editor of a placed sign"
+    },
+    {
+      "out": "m7/block_entity_data.sign.bin",
+      "from": "m7/s1_sign_text/a.013.block_entity_data.bin",
+      "kind": "packet",
+      "reason": "sign text after sign_update"
+    },
+    {
+      "out": "m7/system_chat.build_too_high.bin",
+      "from": "m7/s2_build_limit/a.012.system_chat.bin",
+      "kind": "packet",
+      "reason": "build.tooHigh overlay, sent twice (S2)"
+    },
+    {
+      "out": "m7/level_event.break_stone.bin",
+      "from": "m7/creative_break_stone/b.000.level_event.bin",
+      "kind": "packet",
+      "reason": "2001 break event for observers"
+    },
+    {
+      "out": "m7/level_event.destroy_progress.bin",
+      "from": "m7/s3_stone_stop_5600ms/a.013.level_event.bin",
+      "kind": "packet",
+      "reason": "2019 every tick while digging"
+    },
+    {
+      "out": "m7/block_destruction.clear.bin",
+      "from": "m7/s3_abort/b.061.block_destruction.bin",
+      "kind": "packet",
+      "reason": "crack cleared (255) after ABORT"
+    },
+    {
+      "out": "m7/block_event.chest_open.bin",
+      "from": "m7/s4_open_chest/a.008.block_event.bin",
+      "kind": "packet",
+      "reason": "chest lid, one opener"
+    },
+    {
+      "out": "m7/open_screen.chest.bin",
+      "from": "m7/s4_open_chest/a.003.open_screen.bin",
+      "kind": "packet",
+      "reason": "chest menu (generic_9x3)"
+    },
+    {
+      "out": "m7/open_screen.furnace.bin",
+      "from": "m7/s4_open_furnace_while_open/a.031.open_screen.bin",
+      "kind": "packet",
+      "reason": "furnace opened while the chest was open (S4)"
+    },
+    {
+      "out": "m7/container_close.bin",
+      "from": "m7/s4_chest_removed_while_open/a.035.container_close.bin",
+      "kind": "packet",
+      "reason": "server closes a removed chest's menu"
+    },
+    {
+      "out": "m7/container_set_data.furnace.bin",
+      "from": "m7/s4_open_furnace_while_open/a.033.container_set_data.bin",
+      "kind": "packet",
+      "reason": "furnace data slot 0"
+    },
+    {
+      "out": "m7/container_set_content.join.bin",
+      "from": "m7/join/a.058.container_set_content.bin",
+      "kind": "packet",
+      "reason": "empty window 0 on join, state id 1"
+    },
+    {
+      "out": "m7/container_set_content.chest.bin",
+      "from": "m7/s4_open_chest/a.004.container_set_content.bin",
+      "kind": "packet",
+      "reason": "chest contents with a stack"
+    },
+    {
+      "out": "m7/container_set_slot.offhand.bin",
+      "from": "m7/join/a.059.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "off-hand slot after a full send (S4)"
+    },
+    {
+      "out": "m7/set_cursor_item.bin",
+      "from": "m7/click_wrong_carried/a.002.set_cursor_item.bin",
+      "kind": "packet",
+      "reason": "cursor resync after a wrong carried hash"
+    },
+    {
+      "out": "m7/set_player_inventory.bin",
+      "from": "m7/close_inventory_returns_grid/a.005.set_player_inventory.bin",
+      "kind": "packet",
+      "reason": "crafting grid returned on close"
+    },
+    {
+      "out": "m7/set_equipment.sword_damage.bin",
+      "from": "m7/equipment_select_sword/b.000.set_equipment.bin",
+      "kind": "packet",
+      "reason": "held sword with damage 7"
+    },
+    {
+      "out": "m7/add_entity.item.bin",
+      "from": "m7/s5_drop_one/a.003.add_entity.bin",
+      "kind": "packet",
+      "reason": "item entity thrown by Q (S5)"
+    },
+    {
+      "out": "m7/set_entity_data.item.bin",
+      "from": "m7/s5_drop_one/a.004.set_entity_data.bin",
+      "kind": "packet",
+      "reason": "item entity stack (index 8)"
+    },
+    {
+      "out": "m7/set_entity_motion.bin",
+      "from": "m7/s5_drop_one/a.009.set_entity_motion.bin",
+      "kind": "packet",
+      "reason": "thrown item slowing down"
+    },
+    {
+      "out": "m7/take_item_entity.bin",
+      "from": "m7/s5_pickup_thrown/a.005.take_item_entity.bin",
+      "kind": "packet",
+      "reason": "pickup of the thrown item"
+    },
+    {
+      "out": "m7/remove_entities.item.bin",
+      "from": "m7/s5_pickup_thrown/a.007.remove_entities.bin",
+      "kind": "packet",
+      "reason": "picked-up item removed"
+    },
+    {
+      "out": "m7/entity_event.swap_hands.bin",
+      "from": "m7/swap_hands/b.000.entity_event.bin",
+      "kind": "packet",
+      "reason": "event 55 for a hand swap"
+    },
+    {
+      "out": "m7/recipe_book_settings.bin",
+      "from": "m7/join/a.045.recipe_book_settings.bin",
+      "kind": "packet",
+      "reason": "fresh player's book settings"
+    },
+    {
+      "out": "m7/recipe_book_add.join.bin",
+      "from": "m7/join/a.046.recipe_book_add.bin",
+      "kind": "packet",
+      "reason": "join: replace with no entries"
+    },
+    {
+      "out": "m7/recipe_book_add.crafting_table.bin",
+      "from": "m7/join/a.079.recipe_book_add.bin",
+      "kind": "packet",
+      "reason": "first-tick crafting_table unlock (S7)"
+    },
+    {
+      "out": "m7/recipe_book_add.stick.bin",
+      "from": "m7/s7_recipe_give_stick/a.002.recipe_book_add.bin",
+      "kind": "packet",
+      "reason": "stick unlocked by /recipe give"
+    },
+    {
+      "out": "m7/recipe_book_remove.bin",
+      "from": "m7/s7_recipe_take_stick/a.005.recipe_book_remove.bin",
+      "kind": "packet",
+      "reason": "stick removed by /recipe take"
+    },
+    {
+      "out": "m7/place_ghost_recipe.stick.bin",
+      "from": "m7/s7_place_recipe_ghost/a.012.place_ghost_recipe.bin",
+      "kind": "packet",
+      "reason": "ghost of the stick recipe"
+    },
+    {
+      "out": "m7/update_recipes.bin",
+      "from": "m7/join/a.043.update_recipes.bin",
+      "kind": "packet",
+      "reason": "property sets and stonecutter recipes on join"
+    },
+    {
+      "out": "m7/light_update.neighbour.bin",
+      "from": "m7/s6_border_glowstone_not_ticking/a.009.light_update.bin",
+      "kind": "packet",
+      "reason": "the same edit's light in chunk (5,-1)"
+    },
+    {
+      "out": "m7/container_set_slot.damage.bin",
+      "from": "m7/give_damage/a.009.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "a sword with damage 5"
+    },
+    {
+      "out": "m7/container_set_slot.repair_cost.bin",
+      "from": "m7/give_repair_cost/a.016.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "a sword with repair_cost 3"
+    },
+    {
+      "out": "m7/container_set_slot.enchantments.bin",
+      "from": "m7/give_enchantments/a.017.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "a sword with sharpness 3 and unbreaking 1"
+    },
+    {
+      "out": "m7/container_set_slot.custom_name.bin",
+      "from": "m7/give_custom_name/a.010.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "stone named \"Blade\" (plain string text)"
+    },
+    {
+      "out": "m7/container_set_slot.custom_name_styled.bin",
+      "from": "m7/give_custom_name_styled/a.007.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "stone named \"Red\" (red, bold: a text compound)"
+    },
+    {
+      "out": "m7/container_set_slot.lore.bin",
+      "from": "m7/give_lore/a.012.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "stone with two lore lines"
+    },
+    {
+      "out": "m7/container_set_slot.unbreakable.bin",
+      "from": "m7/give_unbreakable/a.010.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "a sword with unbreakable (unit)"
+    },
+    {
+      "out": "m7/container_set_slot.max_stack_size.bin",
+      "from": "m7/give_max_stack_size/a.017.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "stone with max_stack_size 16"
+    },
+    {
+      "out": "m7/container_set_slot.rarity.bin",
+      "from": "m7/give_rarity/a.011.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "stone with rarity epic"
+    },
+    {
+      "out": "m7/container_set_slot.dyed_color.bin",
+      "from": "m7/give_dyed_color/a.010.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "a leather helmet dyed 16711680"
+    },
+    {
+      "out": "m7/container_set_slot.custom_data.bin",
+      "from": "m7/give_custom_data/a.010.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "stone with custom_data {a:1b, b:\"x\", c:[1,2]}"
+    },
+    {
+      "out": "m7/container_set_slot.removed_food.bin",
+      "from": "m7/give_removed_food/a.010.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "an apple with food removed (!food)"
+    },
+    {
+      "out": "m7/container_set_slot.enchantment_glint_override.bin",
+      "from": "m7/give_enchantment_glint_override/a.017.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "stone with enchantment_glint_override true"
+    },
+    {
+      "out": "m7/container_set_slot.potion_contents.bin",
+      "from": "m7/give_potion_contents/a.007.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "a swiftness potion (W2-E type)"
+    },
+    {
+      "out": "m7/container_set_slot.attribute_modifiers.bin",
+      "from": "m7/give_attribute_modifiers/a.010.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "stone with one attack_damage modifier (W2-E type)"
+    },
+    {
+      "out": "m7/container_set_slot.written_book_content.bin",
+      "from": "m7/give_written_book_content/a.016.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "a written book with one page (W2-E type)"
+    },
+    {
+      "out": "m7/container_set_slot.tool.bin",
+      "from": "m7/give_tool/a.022.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "a stick with a tool component (W2-E type)"
+    },
+    {
+      "out": "m7/container_set_slot.fireworks.bin",
+      "from": "m7/give_fireworks/a.010.container_set_slot.bin",
+      "kind": "packet",
+      "reason": "a firework rocket with one star explosion (W2-E type)"
     }
   ],
   "derived": [

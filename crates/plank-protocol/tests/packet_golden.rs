@@ -1,7 +1,10 @@
 //! Golden tests of the M4 packets against bodies captured from Paper 26.3
 //! (`tests/fixtures/26.3/m4/`, see the fixtures README), and of the M6 command packets
 //! (`tests/fixtures/26.3/m6/`: trees at op levels 0, 2 and 4, suggestions, parse errors and
-//! command feedback).
+//! command feedback), and of the M7/M8 packets (`tests/fixtures/26.3/m7/`: block changes,
+//! sounds, signs, menus, stacks with components, item entities, the recipe book and light
+//! updates). Stacks are measured and decoded with `plank-items`; stacks whose component hashes
+//! Paper accepted from the scripted client pin those hashes.
 //!
 //! Every fixture must decode into its packet struct and re-encode to the same bytes. A few are
 //! also checked field by field, and the join message is rebuilt from scratch with the
@@ -16,7 +19,14 @@
 use std::fmt::Debug;
 use std::path::PathBuf;
 
+use plank_items::components::ComponentValue;
+use plank_items::hash::component_hash;
+use plank_items::wire::{Reader, decode_optional_stack, encode_optional_stack};
+use plank_items::{ComponentType, ItemId, ItemStack};
+use plank_nbt::Tag;
+use plank_protocol::packets::play::block::{level_event, sound_source};
 use plank_protocol::packets::play::command::parser_id;
+use plank_protocol::packets::play::recipe::recipe_book_flags;
 use plank_protocol::packets::play::{
     AddEntity, ArgumentParser, BundleDelimiter, ChatTypeBound, CommandNode, CommandNodeKind,
     CommandSuggestions, Commands, EntityDataValue, EntityEvent, EntityPositionSync, FilterMask,
@@ -24,10 +34,17 @@ use plank_protocol::packets::play::{
     PositionPath, RemoveEntities, RotateHead, SetEntityData, SystemChat, UpdateAttributes,
     VecDelta, Waypoint, WaypointData, WaypointId, WaypointOperation,
 };
-use plank_protocol::types::{LpVec3, VarInt};
+use plank_protocol::packets::play::{
+    BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, ContainerClose,
+    ContainerSetContent, ContainerSetData, ContainerSetSlot, LevelEvent, LightUpdate, OpenScreen,
+    OpenSignEditor, PlaceGhostRecipe, RecipeBookAdd, RecipeBookRemove, RecipeBookSettings,
+    SectionBlocksUpdate, SetCursorItem, SetEntityMotion, SetEquipment, SetPlayerInventory,
+    SignSide, Sound, SwingAnimation, TakeItemEntity, UpdateRecipes,
+};
+use plank_protocol::types::{EncodedStack, LpVec3, VarInt, install_component_value_length};
 use plank_protocol::{Decode, Encode, decode_exact};
 use plank_types::text::{ClickEvent, HoverEvent, NamedColor, TextColor};
-use plank_types::{GameProfile, Identifier, TextComponent, Vec3};
+use plank_types::{BlockPos, GameProfile, Identifier, SectionPos, TextComponent, Vec3};
 use uuid::Uuid;
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -910,4 +927,316 @@ fn every_complete_capture_body_round_trips() {
         checked += 1;
     }
     assert!(checked > 600, "only {checked} bodies checked");
+}
+
+// ---------------------------------------------------------------------------------------------
+// M7/M8: block, inventory, recipe and light packets (`tests/fixtures/26.3/m7/`, Paper 26.3-252)
+// ---------------------------------------------------------------------------------------------
+
+/// The `ComponentValueLength` measure, read with the `plank-items` stream codecs (the same as
+/// the testkit's `stacks::component_value_length`, repeated because the testkit depends on
+/// this crate).
+fn measure(component_type: i32, value: &[u8]) -> Option<usize> {
+    let ty = ComponentType::from_raw(u32::try_from(component_type).ok()?)?;
+    let mut reader = Reader::new(value);
+    reader.nested(|r| ComponentValue::read_wire(ty, r)).ok()?;
+    Some(value.len() - reader.remaining().len())
+}
+
+/// Installs [`measure`] for the `Decode` impls of stack-carrying packets (idempotent).
+fn install_measure() {
+    let _ = install_component_value_length(measure);
+}
+
+fn fixture_m7(name: &str) -> Vec<u8> {
+    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    path.extend(["..", "..", "tests", "fixtures", "26.3", "m7", name]);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn golden_m7<T: Decode + Encode + Debug>(name: &str) -> T {
+    install_measure();
+    round_trip(&fixture_m7(name), name)
+}
+
+/// Decodes a stack with `plank-items`, re-encodes it and decodes that again: the values must
+/// be equal (stacks are compared as maps, design §4). The bytes may differ where Paper writes
+/// NBT compounds in hash order: a styled `custom_name` comes back with its keys in another
+/// order (`bold, color, text` from Paper).
+fn item_stack(stack: &EncodedStack) -> ItemStack {
+    let decoded = decode_optional_stack(stack.as_bytes())
+        .unwrap_or_else(|e| panic!("decoding {:02x?}: {e}", stack.as_bytes()));
+    let encoded = encode_optional_stack(&decoded).unwrap();
+    assert_eq!(
+        decode_optional_stack(&encoded).unwrap(),
+        decoded,
+        "re-encoding {decoded:?}"
+    );
+    decoded
+}
+
+fn item(name: &str) -> i32 {
+    i32::from(ItemId::from_name(name).unwrap().raw())
+}
+
+#[test]
+fn m7_block_changed_ack() {
+    let p: BlockChangedAck = golden_m7("block_changed_ack.bin");
+    assert_eq!(p.sequence, VarInt(1));
+}
+
+#[test]
+fn m7_block_update() {
+    let p: BlockUpdate = golden_m7("block_update.stone.bin");
+    assert_eq!(p.pos, BlockPos::new(0, -60, 2));
+    assert_eq!(p.state, VarInt(1));
+}
+
+#[test]
+fn m7_section_blocks_update() {
+    let p: SectionBlocksUpdate = golden_m7("section_blocks_update.door.bin");
+    assert_eq!(p.section, SectionPos::new(0, -4, 0));
+    assert_eq!(p.changes.len(), 2);
+    let lower = p.changes[1];
+    assert_eq!((lower.x, lower.y, lower.z, lower.state), (2, 4, 2, 7270));
+    let p: SectionBlocksUpdate = golden_m7("section_blocks_update.fill.bin");
+    assert_eq!(p.changes.len(), 9);
+    assert!(p.changes.iter().all(|c| c.state == 1 && c.y == 4));
+}
+
+#[test]
+fn m7_sound_at_the_clicked_block() {
+    // Stone placed on top of (0, -61, 2): Paper plays the sound at the centre of the clicked
+    // block, not of the placed block (0, -60, 2).
+    let p: Sound = golden_m7("sound.place_stone.bin");
+    assert_eq!(p.source, VarInt(sound_source::BLOCKS));
+    assert_eq!((p.x, p.y, p.z), (4, -484, 20));
+    assert_eq!((p.volume, p.pitch), (1.0, 0.8));
+}
+
+#[test]
+fn m7_sign_editor_and_block_entity_data() {
+    let p: OpenSignEditor = golden_m7("open_sign_editor.bin");
+    assert_eq!(p.pos, BlockPos::new(-2, -60, 2));
+    assert_eq!(p.side, SignSide::Front);
+    let p: BlockEntityData = golden_m7("block_entity_data.sign.bin");
+    assert_eq!(p.pos, BlockPos::new(-2, -60, 2));
+    assert_eq!(p.kind, VarInt(7));
+    let Some(Tag::Compound(root)) = &p.data.0 else {
+        panic!("no compound: {:?}", p.data);
+    };
+    let Some(Tag::Compound(front)) = root.get("front_text") else {
+        panic!("no front_text");
+    };
+    let lines = ["Hello", "Plank", "", "M7"].map(|s| Tag::String(s.to_owned()));
+    assert_eq!(front.get("messages"), Some(&Tag::List(lines.to_vec())));
+}
+
+#[test]
+fn m7_build_limit_overlay() {
+    let p: SystemChat = golden_m7("system_chat.build_too_high.bin");
+    assert!(p.overlay);
+}
+
+#[test]
+fn m7_level_events() {
+    let p: LevelEvent = golden_m7("level_event.break_stone.bin");
+    assert_eq!(p.event, level_event::PARTICLES_AND_SOUND_DESTROY_BLOCK);
+    assert_eq!(
+        (p.pos, p.data, p.global),
+        (BlockPos::new(1, -60, 2), 1, false)
+    );
+    let p: LevelEvent = golden_m7("level_event.destroy_progress.bin");
+    assert_eq!(p.event, level_event::PARTICLES_DESTROY_PROGRESS);
+}
+
+#[test]
+fn m7_block_destruction() {
+    let p: BlockDestruction = golden_m7("block_destruction.clear.bin");
+    assert_eq!((p.entity_id, p.pos), (VarInt(1), BlockPos::new(3, -60, -3)));
+    assert_eq!(p.progress, 255);
+}
+
+#[test]
+fn m7_block_events() {
+    let p: BlockEvent = golden_m7("block_event.chest_open.bin");
+    assert_eq!(p.pos, BlockPos::new(-2, -60, -2));
+    assert_eq!((p.b0, p.b1), (1, 1));
+}
+
+#[test]
+fn m7_menus() {
+    let p: OpenScreen = golden_m7("open_screen.chest.bin");
+    assert_eq!((p.container_id, p.menu_type), (VarInt(1), VarInt(2)));
+    let p: OpenScreen = golden_m7("open_screen.furnace.bin");
+    assert_eq!(p.menu_type, VarInt(14));
+    let p: ContainerClose = golden_m7("container_close.bin");
+    assert_eq!(p.container_id, VarInt(3));
+    let p: ContainerSetData = golden_m7("container_set_data.furnace.bin");
+    assert_eq!((p.container_id, p.id, p.value), (VarInt(2), 0, 0));
+}
+
+#[test]
+fn m7_container_contents() {
+    let p: ContainerSetContent = golden_m7("container_set_content.join.bin");
+    assert_eq!((p.container_id, p.state_id), (VarInt(0), VarInt(1)));
+    assert_eq!(p.items.len(), 46);
+    assert!(p.items.iter().all(EncodedStack::is_empty));
+
+    let p: ContainerSetContent = golden_m7("container_set_content.chest.bin");
+    assert_eq!((p.container_id, p.state_id), (VarInt(1), VarInt(1)));
+    assert_eq!(p.items.len(), 63);
+    assert_eq!(
+        item_stack(&p.items[4]),
+        ItemStack::of(ItemId::from_name("oak_log").unwrap(), 7)
+    );
+    assert_eq!(p.items[54].item_and_count(), Some((item("stone"), 64)));
+
+    let p: ContainerSetSlot = golden_m7("container_set_slot.offhand.bin");
+    assert_eq!((p.container_id, p.slot), (VarInt(0), 45));
+    assert!(p.stack.is_empty());
+}
+
+/// Stacks with components whose `plank-items` hashes Paper accepted from the scripted client
+/// (no resync after a pickup and a put back; `reference/m7-research/spikes.md`): the hashes
+/// are pinned.
+#[test]
+fn m7_container_slots_with_components_and_verified_hashes() {
+    for (name, component, hash) in [
+        ("damage", "damage", 645_064_431),
+        ("repair_cost", "repair_cost", -499_649_379),
+        ("enchantments", "enchantments", -973_988_117),
+        ("custom_name", "custom_name", -1_613_705_431),
+        ("custom_name_styled", "custom_name", -1_162_475_386),
+        ("lore", "lore", -1_658_253_650),
+        ("unbreakable", "unbreakable", -982_207_288),
+        ("max_stack_size", "max_stack_size", 1_769_065_625),
+        ("rarity", "rarity", -292_715_907),
+        ("dyed_color", "dyed_color", 603_347_239),
+        ("custom_data", "custom_data", -615_292_321),
+        (
+            "enchantment_glint_override",
+            "enchantment_glint_override",
+            -1_019_818_302,
+        ),
+    ] {
+        let file = format!("container_set_slot.{name}.bin");
+        let p: ContainerSetSlot = golden_m7(&file);
+        let stack = item_stack(&p.stack);
+        let ty = ComponentType::from_name(component).unwrap();
+        let value = stack
+            .patch()
+            .entry(ty)
+            .flatten()
+            .unwrap_or_else(|| panic!("{file}: no {component} in {stack:?}"));
+        assert_eq!(component_hash(ty, value), Some(hash), "{file}");
+    }
+    // A removed component: the type alone.
+    let p: ContainerSetSlot = golden_m7("container_set_slot.removed_food.bin");
+    let stack = item_stack(&p.stack);
+    assert_eq!(stack.patch().entry(ComponentType::FOOD), Some(None));
+}
+
+/// Stacks carrying component types of wave W2-E: until `plank-items` models a type, the
+/// measure cannot delimit it and the packet does not decode; once it does, the stack must
+/// round-trip exactly.
+#[test]
+fn m7_container_slots_with_w2e_components() {
+    install_measure();
+    for name in [
+        "potion_contents",
+        "attribute_modifiers",
+        "written_book_content",
+        "tool",
+        "fireworks",
+    ] {
+        let file = format!("container_set_slot.{name}.bin");
+        let bytes = fixture_m7(&file);
+        let ty = ComponentType::from_name(name).unwrap();
+        if ty.is_modelled() {
+            let p: ContainerSetSlot = round_trip(&bytes, &file);
+            let stack = item_stack(&p.stack);
+            assert!(stack.patch().entry(ty).is_some(), "{file}: {stack:?}");
+        } else {
+            assert!(decode_exact::<ContainerSetSlot>(&bytes).is_err(), "{file}");
+        }
+    }
+}
+
+#[test]
+fn m7_cursor_and_player_inventory() {
+    let p: SetCursorItem = golden_m7("set_cursor_item.bin");
+    assert_eq!(p.stack.item_and_count(), Some((item("stone"), 64)));
+    let p: SetPlayerInventory = golden_m7("set_player_inventory.bin");
+    assert_eq!(p.slot, VarInt(0));
+    assert_eq!(p.stack.item_and_count(), Some((item("stone"), 64)));
+}
+
+#[test]
+fn m7_equipment() {
+    let p: SetEquipment = golden_m7("set_equipment.sword_damage.bin");
+    assert_eq!(p.entries.len(), 1);
+    let stack = item_stack(&p.entries[0].stack);
+    assert_eq!(stack.damage(), 7);
+}
+
+#[test]
+fn m7_item_entities() {
+    let p: AddEntity = golden_m7("add_entity.item.bin");
+    assert_eq!(p.entity_type, VarInt(72));
+    let p: SetEntityData = golden_m7("set_entity_data.item.bin");
+    assert_eq!(p.items[0].index, 8);
+    let EntityDataValue::ItemStack(stack) = &p.items[0].value else {
+        panic!("{p:?}");
+    };
+    assert_eq!(stack.item_and_count(), Some((item("dirt"), 1)));
+    let _: SetEntityMotion = golden_m7("set_entity_motion.bin");
+    let p: TakeItemEntity = golden_m7("take_item_entity.bin");
+    assert_eq!(p.amount, VarInt(1));
+    let _: RemoveEntities = golden_m7("remove_entities.item.bin");
+}
+
+#[test]
+fn m7_swing_and_hand_swap_events() {
+    let _: SwingAnimation = golden_m7("swing_animation.bin");
+    let p: EntityEvent = golden_m7("entity_event.swap_hands.bin");
+    assert_eq!(p.event, 55);
+}
+
+#[test]
+fn m7_recipe_book() {
+    let p: RecipeBookSettings = golden_m7("recipe_book_settings.bin");
+    assert_eq!(p, RecipeBookSettings::default());
+    let p: RecipeBookAdd = golden_m7("recipe_book_add.join.bin");
+    assert!(p.replace && p.entries.is_empty());
+    let p: RecipeBookAdd = golden_m7("recipe_book_add.crafting_table.bin");
+    assert!(!p.replace);
+    assert_eq!(p.entries.len(), 1);
+    assert_eq!(p.entries[0].flags, recipe_book_flags::HIGHLIGHT);
+    let p: RecipeBookAdd = golden_m7("recipe_book_add.stick.bin");
+    assert_eq!(p.entries[0].contents.id, VarInt(1421));
+    assert_eq!(
+        p.entries[0].flags,
+        recipe_book_flags::NOTIFICATION | recipe_book_flags::HIGHLIGHT
+    );
+    let p: RecipeBookRemove = golden_m7("recipe_book_remove.bin");
+    assert_eq!(p.recipes, [VarInt(1421)]);
+    let p: PlaceGhostRecipe = golden_m7("place_ghost_recipe.stick.bin");
+    assert_eq!(p.container_id, VarInt(4));
+    let p: UpdateRecipes = golden_m7("update_recipes.bin");
+    assert_eq!(p.property_sets.len(), 9);
+    assert_eq!(p.stonecutter.len(), 351);
+}
+
+#[test]
+fn m7_light_update() {
+    // Block light of a glowstone placed in border chunk (5, 0) reaching chunk (5, -1): one
+    // block-light array for light section 1 (section y -4), no sky light, no empty masks.
+    let p: LightUpdate = golden_m7("light_update.neighbour.bin");
+    assert_eq!((p.x, p.z), (VarInt(5), VarInt(-1)));
+    assert!(p.light.sky_light.is_empty());
+    assert!(p.light.sky_mask.is_empty());
+    assert!(p.light.block_mask.get(1));
+    assert_eq!(p.light.block_light.len(), 1);
+    assert_eq!(p.light.block_light[0].0.len(), 2048);
 }

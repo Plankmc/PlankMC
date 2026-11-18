@@ -17,6 +17,8 @@ plank-types.workspace = true
 plank-nbt.workspace = true
 plank-data.workspace = true
 plank-protocol.workspace = true
+# Stacks in Paper's packets are decoded, hashed and encoded with plank-items (M7 W2-X).
+plank-items.workspace = true
 plank-app.workspace = true
 plank-server.workspace = true
 plank-net.workspace = true
