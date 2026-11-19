@@ -55,7 +55,8 @@ pub(crate) trait CommandInventory {
     /// `Inventory.clearOrCountMatchingItems(predicate, count_only, max_count, craftSlots)`:
     /// over the main inventory, armour, off hand, the carried stack and the 2x2 crafting grid,
     /// removes (or only counts, with `count_only`) up to `max_count` matching items (`-1` for
-    /// no limit). Returns how many matched.
+    /// no limit); each grid cell it empties sends window 0's result at once. Returns how many
+    /// matched.
     fn clear_or_count(
         &mut self,
         predicate: &dyn Fn(&ItemStack) -> bool,
@@ -63,9 +64,12 @@ pub(crate) trait CommandInventory {
         max_count: i32,
     ) -> i32;
 
-    /// `containerMenu.broadcastChanges()` (after a clear also `inventoryMenu.slotsChanged`):
-    /// sends what changed to the client.
+    /// `containerMenu.broadcastChanges()`: sends what changed to the client.
     fn broadcast_changes(&mut self);
+
+    /// `inventoryMenu.slotsChanged(inventory)` (after a clear): window 0's crafting result is
+    /// recomputed and sent again.
+    fn inventory_slots_changed(&mut self) {}
 }
 
 /// The inventory of the online player `connection`.
@@ -94,9 +98,13 @@ impl CommandInventory for Player {
         count_only: bool,
         max_count: i32,
     ) -> i32 {
+        let mut out = plank_game::menu::MenuOutput::default();
         let inv = self.inventory_mut();
-        inv.menus
-            .clear_or_count(&mut inv.items, predicate, count_only, max_count)
+        let count =
+            inv.menus
+                .clear_or_count(&mut inv.items, predicate, count_only, max_count, &mut out);
+        crate::game::inventory::send_packets(self, out.packets);
+        count
     }
 
     fn broadcast_changes(&mut self) {
@@ -108,6 +116,15 @@ impl CommandInventory for Player {
             return;
         }
         inv.menus.broadcast_changes(&mut inv.items, None, &mut out);
+        // The inventory trigger runs inside the broadcast, before the slot updates.
+        crate::game::recipes::inventory_changed(self);
+        crate::game::inventory::send_packets(self, out.packets);
+    }
+
+    fn inventory_slots_changed(&mut self) {
+        let mut out = plank_game::menu::MenuOutput::default();
+        let inv = self.inventory_mut();
+        inv.menus.inventory_grid_changed(&mut inv.items, &mut out);
         crate::game::inventory::send_packets(self, out.packets);
     }
 }
@@ -244,14 +261,15 @@ fn play_pickup_sound(state: &mut ServerState, target: &PlayerView) {
         return;
     };
     let [a, b, _, _] = random_floats(state);
-    state.block_changes.context.events.push(WorldEvent::Sound {
+    // Played at once, before the inventory's broadcast (vanilla's order).
+    crate::game::inventory::play_sound_now(
+        state,
         sound,
-        source: SoundSource::Players,
-        pos: [target.pos.x, target.pos.y, target.pos.z],
-        volume: 0.2,
-        pitch: ((a - b) * 0.7 + 1.0) * 2.0,
-        except: None,
-    });
+        SoundSource::Players,
+        [target.pos.x, target.pos.y, target.pos.z],
+        0.2,
+        ((a - b) * 0.7 + 1.0) * 2.0,
+    );
 }
 
 /// `createItemStackToDrop(stack, false, false)` with no pickup delay: at the player's eye

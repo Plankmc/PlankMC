@@ -230,6 +230,45 @@ fn inventory_changes_unlock_recipes() {
 }
 
 #[test]
+fn a_taken_recipe_is_not_unlocked_again() {
+    let mut game = Game::new();
+    game.tick();
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    super::award(player, &[recipe("oak_planks")]);
+    super::take(player, &[recipe("oak_planks"), recipe("crafting_table")]);
+    game.take();
+    // The recipes' unlock advancements are done: neither a log (`has_logs`) nor the later
+    // ticks (`tick`, the crafting table) unlock them again.
+    let log = ItemStack::of(ItemId::from_name("minecraft:oak_log").unwrap(), 1);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(3, log);
+    game.tick();
+    game.tick();
+    let adds: Vec<RecipeBookAdd> = of(&game.take(), cb::RECIPE_BOOK_ADD);
+    let taken: Vec<i32> = [recipe("oak_planks"), recipe("crafting_table")]
+        .iter()
+        .flat_map(|&r| manager().displays_of(r))
+        .map(|d| i32::try_from(d.id).unwrap())
+        .collect();
+    assert!(
+        adds.iter()
+            .flat_map(|a| &a.entries)
+            .all(|e| !taken.contains(&e.contents.id.0)),
+        "{adds:?}"
+    );
+    // Other recipes of the log still unlock.
+    assert!(!adds.is_empty());
+    // `/recipe give` still works.
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    assert_eq!(super::award(player, &[recipe("oak_planks")]), 1);
+}
+
+#[test]
 fn place_recipe_is_dropped_from_the_20th_packet_in_4_seconds() {
     let mut game = Game::new();
     game.tick();

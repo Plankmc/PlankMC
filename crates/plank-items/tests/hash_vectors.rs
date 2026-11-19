@@ -29,6 +29,10 @@ fn tagged(tag: u8, payload: &[u8]) -> u32 {
     crc32c(&bytes)
 }
 
+fn byte(v: i8) -> u32 {
+    tagged(6, &v.to_le_bytes())
+}
+
 fn int(v: i32) -> u32 {
     tagged(8, &v.to_le_bytes())
 }
@@ -165,6 +169,51 @@ fn nested_values_hash_bottom_up() {
         &json!({"custom_effects": [{"id": "minecraft:speed", "duration": 100}]}),
         map(&[("custom_effects", list(&[effect]))]),
     );
+    // An effect's amplifier is an unsigned byte (`06`), the custom color an int: the stack of
+    // the differential's `potion_contents custom` row.
+    let effect = map(&[
+        ("id", string("minecraft:speed")),
+        ("amplifier", byte(1)),
+        ("duration", int(200)),
+        ("show_icon", boolean(true)),
+    ]);
+    assert_hash(
+        "potion_contents",
+        &json!({"custom_color": 255, "custom_effects": [
+            {"id": "minecraft:speed", "amplifier": 1, "duration": 200}
+        ]}),
+        map(&[
+            ("custom_color", int(255)),
+            ("custom_effects", list(&[effect])),
+        ]),
+    );
+    // An amplifier above 127 is the same byte read unsigned.
+    let effect = map(&[
+        ("id", string("minecraft:haste")),
+        ("amplifier", byte(-56)),
+        ("show_icon", boolean(true)),
+    ]);
+    assert_hash(
+        "potion_contents",
+        &json!({"custom_effects": [{"id": "minecraft:haste", "amplifier": 200}]}),
+        map(&[("custom_effects", list(&[effect]))]),
+    );
+    // `fireworks`: the flight duration is an unsigned byte too.
+    assert_hash(
+        "fireworks",
+        &json!({"flight_duration": 2, "explosions": [{"shape": "star", "colors": [16_711_680]}]}),
+        map(&[
+            ("flight_duration", byte(2)),
+            (
+                "explosions",
+                list(&[map(&[
+                    ("shape", string("star")),
+                    ("colors", list(&[int(16_711_680)])),
+                ])]),
+            ),
+        ]),
+    );
+    assert_hash("fireworks", &json!({}), map(&[]));
     // A profile's UUID is an int array.
     assert_hash(
         "profile",

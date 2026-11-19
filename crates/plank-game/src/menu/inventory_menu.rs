@@ -168,7 +168,7 @@ impl MenuLogic for InventoryMenu {
             // The part of the result that did not fit is thrown; the grid recomputes the
             // result afterwards.
             access.put(&slot, ItemStack::EMPTY);
-            out.drops.push(ItemDrop {
+            out.push_drop(ItemDrop {
                 stack,
                 thrown_from_hand: false,
                 predicted: true,

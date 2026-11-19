@@ -295,7 +295,9 @@ fn attribute_id(name: &str) -> i32 {
 #[allow(clippy::struct_excessive_bools)] // independent flags of the attribute map
 struct Attributes {
     /// Whether the instances exist yet. A fresh player's map is filled during its first tick,
-    /// so its first pairing bundle has no `update_attributes` (capture lines 266-269).
+    /// so its first pairing bundle has no `update_attributes` (capture lines 266-269); a
+    /// player loaded from a save has them from the start (M7 W5: Paper then sends the
+    /// joining player's attributes to the others twice).
     created: bool,
     /// The first sync of a fresh player is due (sent at its next change pass).
     initial_due: bool,
@@ -459,7 +461,13 @@ impl Tracked {
             force_resync: false,
             data,
             pairing_values,
-            attributes: Attributes::default(),
+            // A player loaded from a save reads its attribute instances from the file
+            // (`readAdditionalSaveData`), so they exist before its first tick and its first
+            // pairing bundle carries them; the first tick's sync sends them again.
+            attributes: Attributes {
+                created: player.loaded_from_save(),
+                ..Attributes::default()
+            },
             swing: SwingState::default(),
             first_tick: true,
         }

@@ -4,7 +4,8 @@
 //! otherwise); without an item every item matches; `maxCount` limits how many items are
 //! removed, and 0 only counts them. Each target's inventory, carried stack and 2x2 crafting
 //! grid are cleared through [`CommandInventory`](super::give::CommandInventory) and the
-//! changes are sent.
+//! changes are sent, then window 0's crafting result is sent again
+//! (`inventoryMenu.slotsChanged`, which also moves window 0's state id on).
 //!
 //! Vanilla's response tracker reports, broadcast to ops: `commands.clear.success.single`
 //! (total, player) when exactly one player had matching items, else `.multiple` (total,
@@ -77,6 +78,7 @@ fn clear(
                 let value = inventory.clear_or_count(&test, count_only, max_count);
                 if !count_only {
                     inventory.broadcast_changes();
+                    inventory.inventory_slots_changed();
                 }
                 value
             }
@@ -277,5 +279,67 @@ mod tests {
         assert!(inv.menus.inventory.core.carried.is_empty());
         // The client was sent the changes (window 0).
         server.state.tick(std::time::Instant::now());
+    }
+
+    /// Window 0's `container_set_slot` packets Alex received: `(state id, slot, empty)`.
+    fn window0_slots(
+        server: &super::super::setblock::test_support::Server,
+    ) -> Vec<(i32, i16, bool)> {
+        use plank_ports::Outbound;
+        use plank_protocol::Decode;
+        use plank_protocol::packets::play::ContainerSetSlot;
+        use plank_protocol::types::VarInt;
+        let recorded = server.alex.0.lock().unwrap();
+        recorded
+            .iter()
+            .filter_map(|m| match m {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    (id == plank_protocol::ids::play::clientbound::CONTAINER_SET_SLOT)
+                        .then(|| ContainerSetSlot::decode(&mut body).ok())
+                        .flatten()
+                }
+                _ => None,
+            })
+            .filter(|p| p.container_id.0 == 0)
+            .map(|p| (p.state_id.0, p.slot, p.stack.is_empty()))
+            .collect()
+    }
+
+    #[test]
+    fn clear_resends_the_crafting_result_after_the_changes() {
+        let mut server = server();
+        {
+            let inv = server.state.players.get_mut(&1).unwrap().inventory_mut();
+            inv.items.set_stack(0, item("minecraft:stone", 10));
+            inv.menus.inventory.local[1] =
+                plank_items::ItemSlot::from_stack(item("minecraft:dirt", 2));
+        }
+        // The client is shown both stacks first.
+        server.state.tick(std::time::Instant::now());
+        server.alex.0.lock().unwrap().clear();
+        let before = server.state.players[&1]
+            .inventory()
+            .menus
+            .inventory
+            .core
+            .state_id();
+        server.run("clear Alex");
+        // The emptied grid cell is set (a result update at once), then window 0's changes
+        // (grid cell 2, hotbar 0), then `inventoryMenu.slotsChanged`: the result again.
+        assert_eq!(
+            window0_slots(&server),
+            [
+                (before + 1, 0, true),
+                (before + 2, 2, true),
+                (before + 3, 36, true),
+                (before + 4, 0, true)
+            ]
+        );
+        // Counting only sends nothing.
+        server.alex.0.lock().unwrap().clear();
+        server.run("clear Alex stone 0");
+        assert!(window0_slots(&server).is_empty());
     }
 }

@@ -148,6 +148,29 @@ numeric_codec! {
     f64 => create_double, as_f64;
 }
 
+/// `ExtraCodecs.UNSIGNED_BYTE`: an int in `0..=255` stored as a byte (so it is a byte on disk
+/// and in hashes). Decoding reads any number's low byte as unsigned; encoding refuses values
+/// above 255.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsignedByte(pub i32);
+
+impl Codec for UnsignedByte {
+    #[allow(clippy::cast_possible_truncation)] // Java `Integer.byteValue()`
+    fn encode<O: Ops>(&self, ops: &O) -> Result<O::Value> {
+        if self.0 > 255 {
+            return Err(Error::invalid(format!(
+                "Unsigned byte was too large: {} > 255",
+                self.0
+            )));
+        }
+        Ok(ops.create_byte(self.0 as i8))
+    }
+
+    fn decode<O: Ops>(ops: &O, value: &O::Value) -> Result<Self> {
+        Ok(Self(i32::from(number(ops, value)?.as_i8().cast_unsigned())))
+    }
+}
+
 impl Codec for String {
     fn encode<O: Ops>(&self, ops: &O) -> Result<O::Value> {
         Ok(ops.create_string(self))

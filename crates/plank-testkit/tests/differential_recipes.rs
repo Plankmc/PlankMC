@@ -48,8 +48,8 @@ use plank_protocol::types::direction;
 use plank_protocol::{State, decode_exact};
 use plank_testkit::client::JoinTrace;
 use plank_testkit::inventory_cases::{
-    Expect, JOIN_MESSAGE, Known, Options, PICKUP_WAIT, Report, STONE_FLOOR, Script, Server,
-    advancement_packets, assert_rows, blind, rows,
+    Expect, Known, Options, PICKUP_WAIT, Report, STONE_FLOOR, Script, Server, advancement_packets,
+    assert_rows, blind, rows,
 };
 use plank_types::BlockPos;
 
@@ -313,8 +313,8 @@ async fn recipes(s: &mut Script<'_>) -> Result<()> {
     s.quietly("gamerule limited_crafting false").await?;
 
     // ---- The 2x2 grid with the book --------------------------------------------------------
-    // The 2x2 grid with the book last: Paper sends one result update per cleared grid slot
-    // there (pinned), which shifts every later window-0 state id.
+    // The 2x2 grid with the book last: window 0 sends one result update per grid slot the
+    // placement sets (no `placingRecipe` guard there, unlike the crafting table).
     s.quietly("recipe give Alpha minecraft:oak_planks").await?;
     s.quietly("clear Alpha").await?;
     s.quietly("give Alpha minecraft:oak_log 3").await?;
@@ -400,28 +400,15 @@ async fn recipes_report(server: &Server) -> Report {
 
 /// Paper and Plank differences of [`recipes_differential`].
 const KNOWN_RECIPES: &[Known] = &[
-    JOIN_MESSAGE,
-    Known {
-        label: "rcon: clear Alpha @Alpha",
-        paper: Expect::Is("slot w0 s10 #20 - | slot w0 s11 #36 - | slot w0 s12 #0 -"),
-        plank: Expect::Is("slot w0 s10 #20 - | slot w0 s11 #36 -"),
-        why: WHY_CLEAR_RESULT,
-    },
-    Known {
-        label: "rcon: give Alpha minecraft:oak_log 2 answer",
-        paper: Expect::Is("Gave 2 [Oak Log] to Alpha"),
-        plank: Expect::Is("Gave 2 [block.minecraft.oak_log] to Alpha"),
-        why: WHY_RCON_ITEM_NAMES,
-    },
     Known {
         label: "rcon: give Alpha minecraft:oak_log 2 @Alpha",
         paper: Expect::Is(
             "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 oak_log] | sound 915 source 7 at (4, -480, 4) volume 0.2 | slot w0 s13 #36 2 oak_log | entity_data E1 [8=1 oak_log] | remove [E1]",
         ),
         plank: Expect::Is(
-            "slot w0 s12 #36 2 oak_log | sound 915 source 7 at (4, -480, 4) volume 0.2 | recipe_book_add [1012:3]",
+            "sound 915 source 7 at (4, -480, 4) volume 0.2 | slot w0 s13 #36 2 oak_log",
         ),
-        why: WHY_GIVE_REUNLOCK,
+        why: WHY_GIVE,
     },
     Known {
         label: "join order",
@@ -434,114 +421,14 @@ const KNOWN_RECIPES: &[Known] = &[
         why: WHY_COMMANDS_ASYNC,
     },
     Known {
-        label: "rcon: give Alpha minecraft:oak_log 3 answer",
-        paper: Expect::Is("Gave 3 [Oak Log] to Alpha"),
-        plank: Expect::Is("Gave 3 [block.minecraft.oak_log] to Alpha"),
-        why: WHY_RCON_ITEM_NAMES,
-    },
-    Known {
         label: "rcon: give Alpha minecraft:oak_log 3 @Alpha",
         paper: Expect::Is(
             "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 oak_log] | sound 915 source 7 at (4, -480, 4) volume 0.2 | recipe_book_add [171:3 1019:3] | slot w0 s5 #36 3 oak_log | entity_data E1 [8=1 oak_log] | remove [E1]",
         ),
         plank: Expect::Is(
-            "slot w0 s5 #36 3 oak_log | sound 915 source 7 at (4, -480, 4) volume 0.2 | recipe_book_add [171:3 1019:3]",
+            "sound 915 source 7 at (4, -480, 4) volume 0.2 | recipe_book_add [171:3 1019:3] | slot w0 s5 #36 3 oak_log",
         ),
         why: WHY_GIVE,
-    },
-    Known {
-        label: "table: planks into 21 @Alpha",
-        paper: Expect::Is(
-            "recipe_book_add [48:3 1006:3 1008:3 1009:3 1010:3 1013:3 1015:3 1016:3 1017:3 1018:3] | slot w1 s13 #21 4 oak_planks",
-        ),
-        plank: Expect::Is(
-            "slot w1 s13 #21 4 oak_planks | recipe_book_add [48:3 1006:3 1008:3 1009:3 1010:3 1013:3 1015:3 1016:3 1017:3 1018:3]",
-        ),
-        why: WHY_UNLOCK_ORDER,
-    },
-    Known {
-        label: "table: throw one craft from the result @Alpha",
-        paper: Expect::Is(
-            "slot w1 s22 #0 1 oak_button | slot w1 s23 #0 - | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=4 stick] | content w1 s24 n46 [21=10 oak_planks] carried - | slot w0 s9 #45 - | entity_data E1 [8=4 stick] | take E1 by Alpha amount 4 | recipe_book_add [166:3 796:3 1715:3 1716:3 1717:3 1718:3 1719:3 1720:3] | slot w1 s25 #37 4 stick | remove [E1]",
-        ),
-        plank: Expect::Is(
-            "slot w1 s22 #0 1 oak_button | slot w1 s23 #0 - | content w1 s24 n46 [21=10 oak_planks] carried - | slot w0 s9 #45 - | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=4 stick] | entity_data E1 [8=4 stick] | take E1 by Alpha amount 4 | slot w1 s25 #37 4 stick | recipe_book_add [166:3 796:3 1715:3 1716:3 1717:3 1718:3 1719:3 1720:3] | remove [E1]",
-        ),
-        why: WHY_THROW_RESULT,
-    },
-    Known {
-        label: "limited: take logs @Alpha",
-        paper: Expect::Is("slot w0 s14 #36 - | cursor 2 oak_log"),
-        plank: Expect::Is("slot w0 s13 #36 - | cursor 2 oak_log"),
-        why: WHY_LIMITED,
-    },
-    Known {
-        label: "limited: one log into the grid @Alpha",
-        paper: Expect::Is("slot w0 s15 #0 - | slot w0 s16 #1 1 oak_log | cursor 1 oak_log"),
-        plank: Expect::Is(
-            "slot w0 s14 #0 4 oak_planks | slot w0 s15 #1 1 oak_log | cursor 1 oak_log",
-        ),
-        why: WHY_LIMITED,
-    },
-    Known {
-        label: "limited: logs back @Alpha",
-        paper: Expect::Is("slot w0 s17 #36 1 oak_log"),
-        plank: Expect::Is("slot w0 s16 #36 1 oak_log"),
-        why: WHY_LIMITED,
-    },
-    Known {
-        label: "limited: close @Alpha",
-        paper: Expect::Is("inventory #0 2 oak_log | slot w0 s18 #1 - | slot w0 s19 #36 2 oak_log"),
-        plank: Expect::Is(
-            "inventory #0 2 oak_log | slot w0 s17 #0 - | slot w0 s18 #1 - | slot w0 s19 #36 2 oak_log",
-        ),
-        why: WHY_LIMITED,
-    },
-    Known {
-        label: "inventory: place planks @Alpha",
-        paper: Expect::Is(
-            "slot w0 s23 #0 - | slot w0 s24 #0 - | slot w0 s25 #0 - | slot w0 s26 #0 - | slot w0 s27 #0 4 oak_planks | slot w0 s28 #1 1 oak_log | slot w0 s29 #36 2 oak_log",
-        ),
-        plank: Expect::Is(
-            "slot w0 s22 #0 4 oak_planks | slot w0 s23 #1 1 oak_log | slot w0 s24 #36 2 oak_log",
-        ),
-        why: WHY_GRID_PLACE,
-    },
-    Known {
-        label: "inventory: take the result @Alpha",
-        paper: Expect::Is(
-            "slot w0 s30 #0 - | content w0 s31 n46 [36=2 oak_log] carried 4 oak_planks | slot w0 s32 #45 - | cursor 4 oak_planks",
-        ),
-        plank: Expect::Is(
-            "slot w0 s25 #0 - | content w0 s26 n46 [36=2 oak_log] carried 4 oak_planks | slot w0 s27 #45 - | cursor 4 oak_planks",
-        ),
-        why: WHY_GRID_STATE,
-    },
-    Known {
-        label: "inventory: planks into 20 @Alpha",
-        paper: Expect::Is("slot w0 s33 #20 4 oak_planks"),
-        plank: Expect::Is("slot w0 s28 #20 4 oak_planks"),
-        why: WHY_GRID_STATE,
-    },
-    Known {
-        label: "inventory: place planks with shift @Alpha",
-        paper: Expect::Is(
-            "slot w0 s34 #0 - | slot w0 s35 #0 - | slot w0 s36 #0 - | slot w0 s37 #0 - | slot w0 s38 #0 4 oak_planks | slot w0 s39 #1 2 oak_log | slot w0 s40 #36 -",
-        ),
-        plank: Expect::Is(
-            "slot w0 s29 #0 4 oak_planks | slot w0 s30 #1 2 oak_log | slot w0 s31 #36 -",
-        ),
-        why: WHY_GRID_PLACE,
-    },
-    Known {
-        label: "inventory: close with logs in the grid @Alpha",
-        paper: Expect::Is(
-            "inventory #0 2 oak_log | slot w0 s41 #0 - | slot w0 s42 #1 - | slot w0 s43 #36 2 oak_log",
-        ),
-        plank: Expect::Is(
-            "inventory #0 2 oak_log | slot w0 s32 #0 - | slot w0 s33 #1 - | slot w0 s34 #36 2 oak_log",
-        ),
-        why: WHY_GRID_STATE,
     },
     Known {
         label: "rejoin order",
@@ -561,50 +448,15 @@ const KNOWN_RECIPES: &[Known] = &[
     },
 ];
 
-/// `/clear` and the 2x2 result.
-const WHY_CLEAR_RESULT: &str = "After /clear Paper also resends window 0's crafting result \
-    slot (empty), Plank does not, so the later window-0 state ids are one behind on Plank. \
-    Not deliberate: left for the lead (/clear and the 2x2 grid)";
-/// `/give` after `/recipe take`.
-const WHY_GIVE_REUNLOCK: &str = "/give spawns no fake pickup item on Plank (M7 W3 known \
-    difference); and Plank unlocks the oak planks recipe taken with /recipe take again on \
-    this inventory change (recipe_book_add), Paper does not (see WHY_LIMITED)";
 /// Paper's asynchronous command tree.
-const WHY_COMMANDS_ASYNC: &str = "Paper builds and sends the command tree asynchronously, \
-    after the join packets listed here; Plank sends commands where vanilla does, right after \
-    the permission level (the M6 commands suite pins the same Paper behaviour)";
-/// Item names in console feedback.
-const WHY_RCON_ITEM_NAMES: &str = "Plank's console and RCON feedback show raw translation \
-    keys for item names (M7 W3-U known difference)";
-/// `/give` and unlocks.
+const WHY_COMMANDS_ASYNC: &str = "Paper builds the command tree on its asynchronous command \
+    pool and hands it back to the main thread, so it always comes after the whole join \
+    sequence (both window-0 sends), but whether it precedes the first tick's packets depends on \
+    that pool; Plank sends commands where vanilla does, right after the permission level, as \
+    it does for /op (the M6 commands suite pins the same Paper behaviour). Intentional";
+/// `/give` and its fake item.
 const WHY_GIVE: &str = "/give spawns no fake pickup item on Plank (Paper: add_entity, data \
-    and remove of the fake item; M7 W3 known difference); and Plank sends the unlocks of an \
-    inventory change at the end of the tick, after the slot update, where Paper's unlock runs \
-    inside the slot broadcast, before it (M7 W4-N known difference)";
-/// Unlocks at the end of the tick.
-const WHY_UNLOCK_ORDER: &str = "Plank sends the unlocks of an inventory change at the end of \
-    the tick, after the slot update; Paper's run inside the slot broadcast, before it (M7 W4-N \
-    known difference)";
-/// Throwing from the result.
-const WHY_THROW_RESULT: &str = "Paper spawns the thrown craft during the click, before the \
-    full resend; Plank at the next broadcast (not deliberate, see WHY_DROP_ORDER in \
-    differential_inventory.rs); and the unlocks of the pickup come after the slot update on \
-    Plank (WHY_UNLOCK_ORDER)";
-/// `limited_crafting` after `/recipe take`.
-const WHY_LIMITED: &str = "After /recipe take, Paper's recipe advancement stays done, so the \
-    taken recipe is not unlocked again and limited_crafting leaves the result empty; Plank \
-    keeps no advancement progress (D30) and unlocks the recipe again on the next inventory \
-    change, so the grid crafts (one more result update, which also shifts the state ids). \
-    Not deliberate: left for the lead (unlock evaluator)";
-/// Recipe-book placement in the 2x2 grid.
-const WHY_GRID_PLACE: &str = "In the 2x2 grid Paper sends one container_set_slot for the \
-    result per grid slot it clears before placing (the inventory menu has no placingRecipe \
-    guard, unlike the crafting table); Plank sends none, so its window-0 state ids fall \
-    behind by 4 per placement. Not deliberate: left for the lead (recipe-book placement in \
-    window 0)";
-/// The state ids after a 2x2 placement.
-const WHY_GRID_STATE: &str = "Window-0 state ids behind by the result updates of \
-    WHY_GRID_PLACE (and by one from WHY_LIMITED)";
+    and remove of the fake item; M7 W3 known difference \"/give pickup animation\")";
 /// Advancements.
 const WHY_ADVANCEMENTS: &str = "Plank writes no advancement progress and sends no \
     update_advancements (D30, known difference \"Advancements\"); Paper sends one after the \

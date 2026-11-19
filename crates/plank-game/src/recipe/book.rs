@@ -1,5 +1,14 @@
 //! A player's recipe book (`ServerRecipeBook`, RC §3.5–3.6): known and highlighted recipes,
 //! the four book settings, and the `recipeBook` compound of the player file.
+//!
+//! The book also stands in for the recipe-unlock advancements (D30: Plank keeps no
+//! advancement progress): every recipe has one whose `has_the_recipe` criterion
+//! (`recipe_unlocked`) completes it as soon as the recipe becomes known, and a completed
+//! advancement never fires again, so a recipe taken with `/recipe take` is not unlocked again
+//! by its other criteria (an inventory change, `tick`, `enter_block`). [`RecipeBook::unlock_done`]
+//! is that state: every recipe known since the book was loaded (the loaded recipes included).
+//! It is not saved: after a rejoin only the saved recipes count as done (Paper keeps the
+//! progress in the advancements file).
 
 use plank_nbt::{Compound, Tag};
 use plank_types::Identifier;
@@ -35,6 +44,8 @@ pub struct RecipeBook {
     settings: [TypeSettings; 4],
     /// Recipes unlocked by crafting whose `recipe_book_add` is not sent yet.
     pending: Vec<RecipeIdx>,
+    /// Recipes whose unlock advancement is done (see the module documentation).
+    unlock_done: Vec<bool>,
 }
 
 impl RecipeBook {
@@ -46,6 +57,7 @@ impl RecipeBook {
             highlight: vec![false; n],
             settings: [TypeSettings::default(); 4],
             pending: Vec::new(),
+            unlock_done: vec![false; n],
         }
     }
 
@@ -85,6 +97,7 @@ impl RecipeBook {
                 }
             }
         }
+        book.unlock_done.clone_from(&book.known);
         (book, dropped)
     }
 
@@ -119,6 +132,15 @@ impl RecipeBook {
     /// Whether the recipe is known.
     pub fn contains(&self, recipe: RecipeIdx) -> bool {
         self.known
+            .get(usize::from(recipe))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Whether the recipe's unlock advancement is done: the recipe was known at some point
+    /// since the book was loaded (see the module documentation). The unlock criteria skip it.
+    pub fn unlock_done(&self, recipe: RecipeIdx) -> bool {
+        self.unlock_done
             .get(usize::from(recipe))
             .copied()
             .unwrap_or(false)
@@ -160,6 +182,8 @@ impl RecipeBook {
             }
             self.known[i] = true;
             self.highlight[i] = true;
+            // `recipe_unlocked` completes the recipe's unlock advancement.
+            self.unlock_done[i] = true;
             added.push(recipe);
         }
         added

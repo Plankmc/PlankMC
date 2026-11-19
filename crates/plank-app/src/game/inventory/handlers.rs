@@ -21,7 +21,7 @@ use plank_protocol::types::{DelimitedStack, HashedStack, VarInt};
 use plank_types::{BlockPos, GameMode, TextComponent};
 use tracing::{debug, warn};
 
-use super::{deliver, equipment, player_state};
+use super::{deliver_now, equipment, player_state};
 use crate::game::{ServerState, containers, recipes};
 
 /// Standing eye height.
@@ -142,12 +142,7 @@ fn set_creative_mode_slot(
             stack,
             &mut out,
         );
-        deliver(
-            &mut state.players,
-            &mut state.block_changes.context.events,
-            connection,
-            out,
-        );
+        deliver_now(state, connection, out);
         equipment::detect_changes(&mut state.players, connection);
     } else if slot < 0 && valid_data {
         // The item entities' `dropSpamThrottler` (logged and ignored over its threshold).
@@ -185,8 +180,9 @@ const fn click_input(kind: ClickType) -> ClickInput {
 }
 
 /// `handleContainerClick` (see `plank_game::menu::click`), then Paper's immediate equipment
-/// update. A craft awards its recipe during the click (`ResultSlot.onTake`), so the
-/// `recipe_book_add` goes out before the click's slot updates.
+/// update. A craft awards its recipe during the click (`ResultSlot.onTake`) and the broadcast
+/// runs the inventory trigger before each slot's update, so the `recipe_book_add`s go out
+/// before the click's slot updates.
 fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &ContainerClick) {
     let Some(player) = state.players.get(&connection) else {
         return;
@@ -222,14 +218,12 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
         debug!("{name}: a click touched a locked stack and was refused");
     }
     if let Some(player) = state.players.get_mut(&connection) {
+        // The craft's award, then the inventory trigger of the broadcast (both before the
+        // click's slot updates, like vanilla).
         recipes::flush_crafted(player);
+        recipes::inventory_changed(player);
     }
-    deliver(
-        &mut state.players,
-        &mut state.block_changes.context.events,
-        connection,
-        out,
-    );
+    deliver_now(state, connection, out);
     equipment::detect_changes(&mut state.players, connection);
 }
 
@@ -244,12 +238,7 @@ fn container_close(state: &mut ServerState, connection: ConnectionId) {
     containers::with_menus(state, connection, |menus, items, external, _| {
         menus.close(items, external, &player_state, &mut out);
     });
-    deliver(
-        &mut state.players,
-        &mut state.block_changes.context.events,
-        connection,
-        out,
-    );
+    deliver_now(state, connection, out);
     // The container's `stopOpen` (M7 W4-M).
     containers::menu_closed(state, connection);
 }
@@ -269,12 +258,7 @@ fn swap_hands(state: &mut ServerState, connection: ConnectionId) {
         containers::with_menus(state, connection, |menus, items, external, _| {
             menus.send_all_data(items, external, &mut out);
         });
-        deliver(
-            &mut state.players,
-            &mut state.block_changes.context.events,
-            connection,
-            out,
-        );
+        deliver_now(state, connection, out);
         return;
     }
     equipment::detect_changes(&mut state.players, connection);
@@ -384,12 +368,7 @@ fn try_pick_item(state: &mut ServerState, connection: ConnectionId, stack: ItemS
     player.send(&SetHeldSlot {
         slot: VarInt(i32::from(selected)),
     });
-    deliver(
-        &mut state.players,
-        &mut state.block_changes.context.events,
-        connection,
-        out,
-    );
+    deliver_now(state, connection, out);
     equipment::detect_changes(&mut state.players, connection);
 }
 

@@ -8,7 +8,9 @@
 //!   a chunk, ticks every item whose chunk and its neighbours are loaded (not while the game is
 //!   frozen by `/tick freeze`), then lets each player pick up the items touching their box
 //!   inflated by (1, 0.5, 1), in connection order (`Player.aiStep`). A pickup sends
-//!   `take_item_entity` to the item's viewers at once.
+//!   `take_item_entity` to the item's viewers at once; the collector's new equipment is
+//!   shown to others only at the next tick's equipment check (vanilla checks before
+//!   `aiStep`), after the item's `remove_entities`.
 //! * [`ServerState::sync_items`] sends `remove_entities` for the items picked up or despawned
 //!   this tick (after the receiving slot's `container_set_slot`, which the menu step sends in
 //!   between: spike S5's order), then runs each item's tracker (`set_entity_motion`, moves,
@@ -229,6 +231,9 @@ impl ServerState {
                     store.live.remove(&id);
                     self.entities.discarded.push(id);
                 }
+            }
+            if !takes.is_empty() {
+                self.entities.collectors.push(connection);
             }
             for (id, packet) in takes {
                 self.tracking

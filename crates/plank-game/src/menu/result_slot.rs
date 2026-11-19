@@ -83,7 +83,7 @@ impl CraftingLogic {
                     grid[cell] = replacement;
                     self.set_cell(core, access, out, &mut grid, cell);
                 } else if !access.inventory.add(&mut replacement, false) {
-                    out.drops.push(ItemDrop {
+                    out.push_drop(ItemDrop {
                         stack: replacement,
                         thrown_from_hand: false,
                         predicted: true,
@@ -144,7 +144,7 @@ impl CraftingLogic {
         self.take_result(core, access, out);
         if !stack.is_empty() {
             // The part of this craft that did not fit is thrown.
-            out.drops.push(ItemDrop {
+            out.push_drop(ItemDrop {
                 stack,
                 thrown_from_hand: false,
                 predicted: true,
@@ -393,5 +393,65 @@ mod tests {
             &mut out,
         );
         assert_eq!(action, Some(PostPlace::PlaceGhostRecipe));
+    }
+
+    #[test]
+    fn inventory_grid_placement_updates_the_result_per_cell_write() {
+        let mut h = Harness::new();
+        h.inv.set_stack(0, item("oak_log", 3));
+        let ctx = h.ctx.clone();
+        h.ctx
+            .lock()
+            .book
+            .add(manager(), &[recipe("oak_planks"), recipe("stick")]);
+        let place = |h: &mut Harness, name: &str| {
+            let mut out = MenuOutput::default();
+            let action = handle_placement(
+                &mut h.menus.inventory,
+                &ctx,
+                &mut h.inv,
+                recipe(name),
+                false,
+                false,
+                &mut out,
+            );
+            (action, result_updates(&out.packets))
+        };
+        // Window 0 has no `placingRecipe` guard: `clearGrid` sets each of the four cells (an
+        // empty result each), then the log moved into the empty cell 0 is one more set.
+        let (action, updates) = place(&mut h, "oak_planks");
+        assert_eq!(action, Some(PostPlace::Nothing));
+        assert_eq!(
+            updates,
+            [
+                ItemStack::EMPTY,
+                ItemStack::EMPTY,
+                ItemStack::EMPTY,
+                ItemStack::EMPTY,
+                item("oak_planks", 4)
+            ]
+        );
+        assert_eq!(h.local(0), item("oak_log", 1));
+        assert_eq!(h.local(4), item("oak_planks", 4));
+        // Placing again (+1) on the matching grid: `clearGrid` puts the log back first (four
+        // empty results), then two logs move into the empty cell 0 (one set).
+        let (_, updates) = place(&mut h, "oak_planks");
+        assert_eq!(
+            updates,
+            [
+                ItemStack::EMPTY,
+                ItemStack::EMPTY,
+                ItemStack::EMPTY,
+                ItemStack::EMPTY,
+                item("oak_planks", 4)
+            ]
+        );
+        assert_eq!(h.local(0), item("oak_log", 2));
+        // A ghost recipe (no sticks' planks) still clears the grid: four updates.
+        let (action, updates) = place(&mut h, "stick");
+        assert_eq!(action, Some(PostPlace::PlaceGhostRecipe));
+        assert_eq!(updates, vec![ItemStack::EMPTY; 4]);
+        assert!(h.local(0).is_empty() && h.local(4).is_empty());
+        assert_eq!(h.inv.stack(0), Some(item("oak_log", 3)));
     }
 }

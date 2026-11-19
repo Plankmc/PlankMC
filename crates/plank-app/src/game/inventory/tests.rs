@@ -142,13 +142,19 @@ fn join_sends_window0_twice_with_the_off_hand() {
         .position(|id| *id == cb::SET_CHUNK_CACHE_CENTER)
         .unwrap();
     assert_eq!(
-        ids[center + 1..center + 5],
-        [
-            cb::CONTAINER_SET_CONTENT,
-            cb::CONTAINER_SET_SLOT,
-            cb::CONTAINER_SET_CONTENT,
-            cb::CONTAINER_SET_SLOT
-        ]
+        ids[center + 1..center + 3],
+        [cb::CONTAINER_SET_CONTENT, cb::CONTAINER_SET_SLOT]
+    );
+    // Paper's second send comes after the player's own join message and the tab list.
+    let joined = ids.iter().position(|id| *id == cb::SYSTEM_CHAT).unwrap();
+    let info = ids
+        .iter()
+        .position(|id| *id == cb::PLAYER_INFO_UPDATE)
+        .unwrap();
+    assert!(center + 2 < joined && joined < info, "{ids:?}");
+    assert_eq!(
+        ids[info + 1..info + 3],
+        [cb::CONTAINER_SET_CONTENT, cb::CONTAINER_SET_SLOT]
     );
     let mut body: &[u8] = &packets[center + 1].1;
     let content = ContainerSetContent::decode(&mut body).unwrap();
@@ -311,7 +317,9 @@ fn clicks_move_items_and_quitting_drops_the_carried_stack_before_the_save() {
     game.packet(click(9, 4, &[(9, ItemStack::EMPTY)], &stone(5)));
     game.packet(click(10, 4, &[(10, stone(5))], &ItemStack::EMPTY));
     assert_eq!(game.inv().stack(10).unwrap(), stone(5));
-    assert!(game.take().is_empty());
+    // No slot update (the client predicted both); only the unlocks of the stone, which the
+    // click's broadcast runs before its slot updates.
+    assert!(game.take().iter().all(|(id, _)| *id == cb::RECIPE_BOOK_ADD));
     // A stale click gets the full content and the off-hand.
     game.packet(click(10, 1, &[(10, ItemStack::EMPTY)], &stone(5)));
     let ids: Vec<i32> = game.take().iter().map(|(id, _)| *id).collect();

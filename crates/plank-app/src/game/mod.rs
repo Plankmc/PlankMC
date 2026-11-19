@@ -694,6 +694,9 @@ impl ServerState {
         // newcomer with its viewers afterwards (Paper `ChunkSource.addEntity`).
         chat::announce_join(&mut self.players, connection, previous_name);
         if let Some(player) = self.players.get_mut(&connection) {
+            // Paper's second `initInventoryMenu` (window 0 again, state ids 3 and 4), after
+            // the join message, the tab list and its second level-info burst (M7 W5).
+            player.send_inventory_menu();
             player.flush();
         }
         // Record only after the join is accepted (design D12); a failed/abandoned join records

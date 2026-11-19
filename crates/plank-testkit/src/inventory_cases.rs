@@ -324,17 +324,6 @@ impl Known {
     }
 }
 
-/// The pin of every `join message position:` row ([`Script::put_join`]): where the player's
-/// own join message falls among the window-0 sends of the join.
-pub const JOIN_MESSAGE: Known = Known {
-    label: "join message position:*",
-    paper: Expect::Is("content, slot, join message, content, slot"),
-    plank: Expect::Is("content, slot, content, slot, join message"),
-    why: "Paper's second window-0 send (state ids 3 and 4) comes from its second level-info \
-        burst, after the join message; Plank sends both sends together before it (same \
-        state ids). Not deliberate: left for the lead (player join sequence)",
-};
-
 /// Compares the rows: equal values pass; a row covered by `known` must show the pinned value
 /// on each side, and every pin must cover at least one row. Returns every problem found.
 pub fn compare(rows: &[Row], known: &[Known]) -> Vec<String> {
@@ -1060,8 +1049,8 @@ impl<'a> Script<'a> {
 
     /// Records what `name` received since it joined: row `<label> @<name>` without its own
     /// join message, and row `join message position: <label> @<name>` with the order of the
-    /// window-0 sends and that message (it differs between Paper and Plank on every join and
-    /// is pinned once).
+    /// window-0 sends and that message (Paper sends window 0 once before the message and once
+    /// after it).
     pub fn put_join(&mut self, name: &str, label: &str, options: Options) -> Result<()> {
         let joined = format!("chat multiplayer.player.joined[{name}]");
         let lines = self.events_of(name, 0, options)?;

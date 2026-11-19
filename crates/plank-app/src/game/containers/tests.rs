@@ -19,7 +19,7 @@ use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::inventory::ClickType;
 use plank_protocol::packets::play::{
     self, BlockEvent, ContainerClick, ContainerClose, ContainerSetContent, ContainerSetSlot,
-    OpenScreen, ServerboundContainerClose, Sound, SoundEventRef, SystemChat,
+    OpenScreen, ServerboundContainerClose, SetActionBarText, Sound, SoundEventRef,
 };
 use plank_protocol::types::{HashedStack, VarInt};
 use plank_types::{BlockPos, Difficulty, GameProfile, TextComponent};
@@ -601,11 +601,11 @@ fn locked_container_shows_the_message_and_spends_a_window_id() {
     });
     assert!(game.use_block(ALEX, pos));
     let sent = game.take(ALEX);
-    assert_eq!(ids(&sent), [cb::SYSTEM_CHAT, cb::SOUND]);
-    let chat = &decode::<SystemChat>(&sent, cb::SYSTEM_CHAT)[0];
-    assert!(chat.overlay);
+    // Paper's lock check event sends an action bar text, not a system chat overlay.
+    assert_eq!(ids(&sent), [cb::SET_ACTION_BAR_TEXT, cb::SOUND]);
+    let bar = &decode::<SetActionBarText>(&sent, cb::SET_ACTION_BAR_TEXT)[0];
     assert_eq!(
-        chat.content,
+        bar.text,
         TextComponent::translatable(
             "container.isLocked",
             vec![TextComponent::translatable("container.barrel", Vec::new())]

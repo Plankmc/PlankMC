@@ -24,7 +24,7 @@
 //!   opening a menu while another is open (no `container_close`, spike S4), two viewers, a
 //!   locked chest, a blocked chest, a spectator, a chest removed while open, a spear's swing,
 //!   and the menus M7 does not open (loot-table chest, furnace, stonecutter, smithing table,
-//!   loom; pinned), also with a block in hand. Then the saved-state cross-load: Paper saves a player
+//!   loom; pinned), also with a block in hand (consumed: nothing is placed). Then the saved-state cross-load: Paper saves a player
 //!   (inventory, equipment, ender items, selected slot, recipe book) and containers, Plank
 //!   loads them and must send the same join and open packets, Plank saves after changing
 //!   them and Paper must read back what Plank showed; undecodable ("locked", D19) stacks stay
@@ -59,8 +59,8 @@ use plank_protocol::packets::play::{ClickType, InteractionHand};
 use plank_protocol::types::direction;
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{
-    Expect, JOIN_MESSAGE, Known, Options, PICKUP_WAIT, Report, Row, STONE_FLOOR, Script, Server,
-    assert_rows, blind, rows,
+    Expect, Known, Options, PICKUP_WAIT, Report, Row, STONE_FLOOR, Script, Server, assert_rows,
+    blind, rows,
 };
 use plank_testkit::stacks::stack;
 use plank_testkit::world_scan;
@@ -497,57 +497,20 @@ async fn window0_report(server: &Server) -> Report {
     s.finish().await.unwrap()
 }
 
-/// Paper plays an equip sound while the click sets the slot; Plank after the click.
-const WHY_EQUIP_SOUND: &str = "Paper plays the equip sound while the click sets the armor or \
-    off-hand slot, before the click's slot updates (and before the viewers' set_equipment); \
-    Plank plays it after them. Not deliberate: left for the lead (menu engine / equipment)";
-/// The equip sound order and the attributes of the helmet.
-const WHY_EQUIP: &str = "Equip sound order as in WHY_EQUIP_SOUND; and Paper applies the \
-    helmet's armor modifier (update_attributes to the player and its viewers), Plank does not \
-    apply equipped item attributes (M7 W3 known difference)";
 /// Equipped item attributes.
 const WHY_ATTRIBUTES: &str = "Plank does not apply equipped item attribute modifiers, so it \
     sends no update_attributes (M7 W3 known difference)";
-/// Menu drops spawn during the click on Paper.
-const WHY_DROP_ORDER: &str = "Paper spawns an item dropped from a menu (THROW, a click \
-    outside) during the click, so add_entity and its data come before the click's slot or \
-    cursor update; Plank spawns menu drops at the next broadcast (WorldEvent::SpawnItem), \
-    after it. Not deliberate: left for the lead (menu drops)";
-/// No swing for menu drops.
-const WHY_NO_SWING: &str = "Menu drops do not swing the arm on Plank (M7 W3 known difference)";
-/// The pickup order seen by viewers.
-const WHY_PICKUP_ORDER: &str = "When a player picks an item up, Paper sends remove_entities \
-    before the collector's set_equipment (its equipment check runs in the next entity tick); \
-    Plank sends set_equipment first. Not deliberate: left for the lead (item pickup)";
-/// Both of the above.
-const WHY_MENU_DROP_SEEN: &str = "Menu drops do not swing the arm on Plank (M7 W3 known \
-    difference); and on the pickup that follows, Paper sends remove_entities before the \
-    collector's set_equipment, Plank after it (not deliberate, see WHY_PICKUP_ORDER)";
 /// Item entities do not merge.
 const WHY_NO_MERGE: &str = "Paper merges two item entities of the same stack lying together \
     (remove_entities of one, the other's count in set_entity_data, one pickup of 2); Plank's \
     simplified item entities never merge (D26, known difference \"Item entity physics\")";
-/// A `potion_contents` hash.
-const WHY_HASH_POTION: &str = "Paper resends the cursor and the slot: the plank-items hash of \
-    potion_contents with custom_color and custom_effects differs from vanilla's (a potion id \
-    alone hashes right). The resend heals the client (D18, the documented self-healing \
-    resend); Plank compares with the same hasher and sends nothing. Left for the lead \
-    (plank-items hash of custom effects; open item O1 for the client's own hashes)";
-/// A `fireworks` hash.
-const WHY_HASH_FIREWORKS: &str = "Paper resends the cursor and the slot: the plank-items hash \
-    of fireworks differs from vanilla's. Self-healing resend (D18); left for the lead \
-    (plank-items hash of fireworks; open item O1)";
 /// A spear dropped and picked up again.
 const WHY_SPEAR_SEEN: &str = "Equipped item attributes (WHY_ATTRIBUTES; where Paper's \
     update_attributes falls among the item's packets depends on the tick, so both sides are \
-    pinned by content) and the pickup order of WHY_PICKUP_ORDER";
-/// Attributes on pairing.
-const WHY_ATTRIBUTES_TWICE: &str = "Paper sends a joining player's update_attributes to the \
-    players already online twice; Plank once. Not deliberate: left for the lead (pairing)";
+    pinned by content)";
 
 /// Paper and Plank differences of [`inventory_differential`].
 const KNOWN_ITEMS: &[Known] = &[
-    JOIN_MESSAGE,
     Known {
         label: "two Q drops (merging) @Alpha",
         paper: Expect::Is(
@@ -564,41 +527,9 @@ const KNOWN_ITEMS: &[Known] = &[
             "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | equipment Alpha [0=19 stone] | swing Alpha hand 0 kind 1 duration 6 | add_entity E2 type 72 at (0.50, -58.68, 0.50) | entity_data E2 [8=1 stone] | equipment Alpha [0=18 stone] | entity_data E1 [8=1 stone] | entity_data E2 [8=1 stone] | remove [E2] | entity_data E1 [8=2 stone] | take E1 by Alpha amount 2 | remove [E1] | equipment Alpha [0=20 stone]",
         ),
         plank: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | equipment Alpha [0=19 stone] | swing Alpha hand 0 kind 1 duration 6 | add_entity E2 type 72 at (0.50, -58.68, 0.50) | entity_data E2 [8=1 stone] | equipment Alpha [0=18 stone] | entity_data E1 [8=1 stone] | entity_data E2 [8=1 stone] | take E1 by Alpha amount 1 | take E2 by Alpha amount 1 | equipment Alpha [0=20 stone] | remove [E1] | remove [E2]",
+            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | equipment Alpha [0=19 stone] | swing Alpha hand 0 kind 1 duration 6 | add_entity E2 type 72 at (0.50, -58.68, 0.50) | entity_data E2 [8=1 stone] | equipment Alpha [0=18 stone] | entity_data E1 [8=1 stone] | entity_data E2 [8=1 stone] | take E1 by Alpha amount 1 | take E2 by Alpha amount 1 | remove [E1] | remove [E2] | equipment Alpha [0=20 stone]",
         ),
         why: WHY_NO_MERGE,
-    },
-    Known {
-        label: "hash potion_contents custom: pick up @Alpha",
-        paper: Expect::Is(
-            "cursor 1 potion {potion_contents=PotionContents(PotionContents { potion: None, custom_color: Some(255), custom_effects: [MobEffectInstance { effect: speed, details: EffectDetails { amplifier: 1, duration: 200, ambient: false, show_particles: true, show_icon: true, hidden_effect: None } }], custom_name: None })}",
-        ),
-        plank: Expect::Is("-"),
-        why: WHY_HASH_POTION,
-    },
-    Known {
-        label: "hash potion_contents custom: put back @Alpha",
-        paper: Expect::Is(
-            "slot w0 s92 #36 1 potion {potion_contents=PotionContents(PotionContents { potion: None, custom_color: Some(255), custom_effects: [MobEffectInstance { effect: speed, details: EffectDetails { amplifier: 1, duration: 200, ambient: false, show_particles: true, show_icon: true, hidden_effect: None } }], custom_name: None })}",
-        ),
-        plank: Expect::Is("-"),
-        why: WHY_HASH_POTION,
-    },
-    Known {
-        label: "hash fireworks: pick up @Alpha",
-        paper: Expect::Is(
-            "cursor 1 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}",
-        ),
-        plank: Expect::Is("-"),
-        why: WHY_HASH_FIREWORKS,
-    },
-    Known {
-        label: "hash fireworks: put back @Alpha",
-        paper: Expect::Is(
-            "slot w0 s108 #36 1 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}",
-        ),
-        plank: Expect::Is("-"),
-        why: WHY_HASH_FIREWORKS,
     },
     Known {
         label: "hash can_break: pick up @Alpha",
@@ -640,7 +571,7 @@ const KNOWN_ITEMS: &[Known] = &[
         label: "Q drop a spear @Bravo",
         paper: Expect::Has("attributes Alpha 5=4 [minecraft:base_attack_speed"),
         plank: Expect::Has(
-            "take E1 by Alpha amount 1 | equipment Alpha [0=1 wooden_spear] | remove [E1]",
+            "take E1 by Alpha amount 1 | remove [E1] | equipment Alpha [0=1 wooden_spear]",
         ),
         why: WHY_SPEAR_SEEN,
     },
@@ -650,9 +581,9 @@ const KNOWN_ITEMS: &[Known] = &[
             "sound 73 source 7 at (4, -480, 4) volume 1 | slot w0 s12 #5 1 leather_helmet | slot w0 s13 #11 - | attributes Alpha 1=0 [minecraft:armor.helmet 1 op 0] 2=0 [minecraft:armor.helmet 0 op 0]",
         ),
         plank: Expect::Is(
-            "slot w0 s12 #5 1 leather_helmet | slot w0 s13 #11 - | sound 73 source 7 at (4, -480, 4) volume 1",
+            "sound 73 source 7 at (4, -480, 4) volume 1 | slot w0 s12 #5 1 leather_helmet | slot w0 s13 #11 -",
         ),
-        why: WHY_EQUIP,
+        why: WHY_ATTRIBUTES,
     },
     Known {
         label: "quick move 11 (helmet to armor) @Bravo",
@@ -660,9 +591,9 @@ const KNOWN_ITEMS: &[Known] = &[
             "sound 73 source 7 at (4, -480, 4) volume 1 | equipment Alpha [5=1 leather_helmet] | attributes Alpha 1=0 [minecraft:armor.helmet 1 op 0] 2=0 [minecraft:armor.helmet 0 op 0]",
         ),
         plank: Expect::Is(
-            "equipment Alpha [5=1 leather_helmet] | sound 73 source 7 at (4, -480, 4) volume 1",
+            "sound 73 source 7 at (4, -480, 4) volume 1 | equipment Alpha [5=1 leather_helmet]",
         ),
-        why: WHY_EQUIP,
+        why: WHY_ATTRIBUTES,
     },
     Known {
         label: "take helmet from 5 @Alpha",
@@ -686,9 +617,9 @@ const KNOWN_ITEMS: &[Known] = &[
             "sound 73 source 7 at (4, -480, 4) volume 1 | slot w0 s17 #5 1 leather_helmet | slot w0 s18 #0 - | slot w0 s19 #5 1 leather_helmet | attributes Alpha 1=0 [minecraft:armor.helmet 1 op 0] 2=0 [minecraft:armor.helmet 0 op 0]",
         ),
         plank: Expect::Is(
-            "slot w0 s17 #5 1 leather_helmet | slot w0 s18 #0 - | slot w0 s19 #5 1 leather_helmet | sound 73 source 7 at (4, -480, 4) volume 1",
+            "sound 73 source 7 at (4, -480, 4) volume 1 | slot w0 s17 #5 1 leather_helmet | slot w0 s18 #0 - | slot w0 s19 #5 1 leather_helmet",
         ),
-        why: WHY_EQUIP,
+        why: WHY_ATTRIBUTES,
     },
     Known {
         label: "put helmet on 5 @Bravo",
@@ -696,129 +627,9 @@ const KNOWN_ITEMS: &[Known] = &[
             "sound 73 source 7 at (4, -480, 4) volume 1 | equipment Alpha [5=1 leather_helmet] | attributes Alpha 1=0 [minecraft:armor.helmet 1 op 0] 2=0 [minecraft:armor.helmet 0 op 0]",
         ),
         plank: Expect::Is(
-            "equipment Alpha [5=1 leather_helmet] | sound 73 source 7 at (4, -480, 4) volume 1",
+            "sound 73 source 7 at (4, -480, 4) volume 1 | equipment Alpha [5=1 leather_helmet]",
         ),
-        why: WHY_EQUIP,
-    },
-    Known {
-        label: "quick move 14 (shield to off-hand) @Alpha",
-        paper: Expect::Is(
-            "sound 70 source 7 at (4, -480, 4) volume 1 | slot w0 s20 #14 - | slot w0 s21 #45 1 shield",
-        ),
-        plank: Expect::Is(
-            "slot w0 s20 #14 - | slot w0 s21 #45 1 shield | sound 70 source 7 at (4, -480, 4) volume 1",
-        ),
-        why: WHY_EQUIP_SOUND,
-    },
-    Known {
-        label: "quick move 14 (shield to off-hand) @Bravo",
-        paper: Expect::Is(
-            "sound 70 source 7 at (4, -480, 4) volume 1 | equipment Alpha [1=1 shield]",
-        ),
-        plank: Expect::Is(
-            "equipment Alpha [1=1 shield] | sound 70 source 7 at (4, -480, 4) volume 1",
-        ),
-        why: WHY_EQUIP_SOUND,
-    },
-    Known {
-        label: "throw one from 20 @Alpha",
-        paper: Expect::Is(
-            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | slot w0 s37 #20 63 stone | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | slot w0 s38 #36 2 stone | remove [E1]",
-        ),
-        plank: Expect::Is(
-            "slot w0 s37 #20 63 stone | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | slot w0 s38 #36 2 stone | remove [E1]",
-        ),
-        why: WHY_DROP_ORDER,
-    },
-    Known {
-        label: "throw one from 20 @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | remove [E1] | equipment Alpha [0=2 stone]",
-        ),
-        plank: Expect::Is(
-            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | equipment Alpha [0=2 stone] | remove [E1]",
-        ),
-        why: WHY_MENU_DROP_SEEN,
-    },
-    Known {
-        label: "throw all from 20 @Alpha",
-        paper: Expect::Is(
-            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=63 stone] | slot w0 s39 #20 - | entity_data E1 [8=63 stone] | take E1 by Alpha amount 63 | slot w0 s40 #13 20 stone | slot w0 s41 #36 64 stone | remove [E1]",
-        ),
-        plank: Expect::Is(
-            "slot w0 s39 #20 - | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=63 stone] | entity_data E1 [8=63 stone] | take E1 by Alpha amount 63 | slot w0 s40 #13 20 stone | slot w0 s41 #36 64 stone | remove [E1]",
-        ),
-        why: WHY_DROP_ORDER,
-    },
-    Known {
-        label: "throw all from 20 @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=63 stone] | entity_data E1 [8=63 stone] | take E1 by Alpha amount 63 | remove [E1] | equipment Alpha [0=64 stone]",
-        ),
-        plank: Expect::Is(
-            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=63 stone] | entity_data E1 [8=63 stone] | take E1 by Alpha amount 63 | equipment Alpha [0=64 stone] | remove [E1]",
-        ),
-        why: WHY_MENU_DROP_SEEN,
-    },
-    Known {
-        label: "drop one outside @Alpha",
-        paper: Expect::Is(
-            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | cursor 19 stone | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | slot w0 s43 #38 1 stone | remove [E1]",
-        ),
-        plank: Expect::Is(
-            "cursor 19 stone | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | slot w0 s43 #38 1 stone | remove [E1]",
-        ),
-        why: WHY_DROP_ORDER,
-    },
-    Known {
-        label: "drop one outside @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | remove [E1]",
-        ),
-        plank: Expect::Is(
-            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | remove [E1]",
-        ),
-        why: WHY_NO_SWING,
-    },
-    Known {
-        label: "drop all outside @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=19 stone] | entity_data E1 [8=19 stone] | take E1 by Alpha amount 19 | remove [E1]",
-        ),
-        plank: Expect::Is(
-            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=19 stone] | entity_data E1 [8=19 stone] | take E1 by Alpha amount 19 | remove [E1]",
-        ),
-        why: WHY_NO_SWING,
-    },
-    Known {
-        label: "Q drop @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | equipment Alpha [0=63 stone] | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | remove [E1] | equipment Alpha [0=64 stone]",
-        ),
-        plank: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | equipment Alpha [0=63 stone] | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | equipment Alpha [0=64 stone] | remove [E1]",
-        ),
-        why: WHY_PICKUP_ORDER,
-    },
-    Known {
-        label: "Ctrl+Q drop @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=64 stone] | equipment Alpha [0=-] | entity_data E1 [8=64 stone] | take E1 by Alpha amount 64 | remove [E1] | equipment Alpha [0=20 stone]",
-        ),
-        plank: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=64 stone] | equipment Alpha [0=-] | entity_data E1 [8=64 stone] | take E1 by Alpha amount 64 | equipment Alpha [0=20 stone] | remove [E1]",
-        ),
-        why: WHY_PICKUP_ORDER,
-    },
-    Known {
-        label: "Bravo rejoins @Alpha",
-        paper: Expect::Is(
-            "chat multiplayer.player.joined[Bravo] | attributes Bravo 13=3 [] 26=0.10000000149011612 [] 8=4.5 [] | attributes Bravo 13=3 [] 26=0.10000000149011612 [] 8=4.5 []",
-        ),
-        plank: Expect::Is(
-            "chat multiplayer.player.joined[Bravo] | attributes Bravo 13=3 [] 26=0.10000000149011612 [] 8=4.5 []",
-        ),
-        why: WHY_ATTRIBUTES_TWICE,
+        why: WHY_ATTRIBUTES,
     },
 ];
 
@@ -1217,8 +1028,8 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
 
     // ---- Menus Plank does not open (pinned) --------------------------------------------
     // Last: Paper's menu counter moves on where Plank's does not, which shifts every later
-    // window id. First with an empty hand, then holding a block, which Plank places on top
-    // (the use falls through to the item: M7 W4 known difference).
+    // window id. First with an empty hand, then holding a block (the click is consumed on
+    // both servers, so nothing is placed).
     s.quietly("clear Alpha").await?;
     // A spear in hand (attack_animation stab): the swings viewers see when it opens a chest.
     s.quietly("give Alpha minecraft:wooden_spear 1").await?;
@@ -1441,24 +1252,17 @@ fn disk_rows(world: &Path) -> Vec<(String, String)> {
     ]
 }
 
-/// Window 0 after `/clear`.
-const WHY_CLEAR_STATE: &str = "Window 0's state id is one ahead on Paper: its /clear also \
-    resent the (empty) crafting result slot, Plank's does not (not deliberate, see \
-    WHY_CLEAR_RESULT in differential_recipes.rs)";
-/// The locked-container message.
-const WHY_LOCK_MESSAGE: &str = "Paper shows container.isLocked with set_action_bar_text; \
-    Plank sends it as a system_chat overlay (same place on screen, another packet). Not \
-    deliberate: left for the lead (container locks)";
 /// Loot-table containers (D23).
 const WHY_LOOT: &str = "A container with a pending loot table cannot be opened on Plank \
     (D23, known difference \"Loot-table containers\"): Paper rolls the loot and opens it";
 /// Menus M7 does not open (D22).
 const WHY_NO_MENU: &str = "Furnaces and the should-tier stonecutter, smithing table and \
-    loom have no menu on Plank (D22; M7 W4-N known difference): Paper opens them and the \
-    viewers see the swings of a successful use";
-/// The use falls through to the held item.
-const WHY_FALL_THROUGH: &str = "Menu blocks outside M7 do not consume the use on Plank, so \
-    the held block is placed on top (M7 W4 known difference); Paper opens the furnace";
+    loom have no menu on Plank (D22; M7 W4-N known difference): Paper opens them; Plank \
+    consumes the click (M7 W5-V), so viewers see the same swings";
+/// The same with a block in hand.
+const WHY_NO_MENU_HELD: &str = "The furnace has no menu on Plank (WHY_NO_MENU); the click is \
+    consumed all the same (M7 W5-V), so the held planks are not placed on top of it: only \
+    the block resync and the acknowledgement";
 
 /// A locked stack (D19) is shown as its bare item.
 const WHY_LOCKED_BARE: &str = "Plank keeps a stack it cannot decode (here an item \
@@ -1474,23 +1278,6 @@ const WHY_LOCKED_AFTER_REFUSAL: &str = "The locked stack shown bare (D19), and w
 
 /// Paper and Plank differences of [`containers_differential`].
 const KNOWN_CONTAINERS: &[Known] = &[
-    JOIN_MESSAGE,
-    Known {
-        label: "open chest with a spear in hand @Alpha",
-        paper: Expect::Has("| slot w0 s33 #45 - |"),
-        plank: Expect::Has("| slot w0 s32 #45 - |"),
-        why: WHY_CLEAR_STATE,
-    },
-    Known {
-        label: "locked chest @Alpha",
-        paper: Expect::Is(
-            "actionbar container.isLocked[container.chest] | sound 348 source 4 at (-20, -476, 12) volume 1 | block (-3, -60, 1) 5562 | block (-3, -59, 1) 0 | ack 13",
-        ),
-        plank: Expect::Is(
-            "overlay container.isLocked[container.chest] | sound 348 source 4 at (-20, -476, 12) volume 1 | block (-3, -60, 1) 5562 | block (-3, -59, 1) 0 | ack 13",
-        ),
-        why: WHY_LOCK_MESSAGE,
-    },
     Known {
         label: "crossload Paper-saved join @Alpha",
         paper: Expect::Is(
@@ -1530,25 +1317,9 @@ const KNOWN_CONTAINERS: &[Known] = &[
         why: WHY_NO_MENU,
     },
     Known {
-        label: "furnace @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | swing Alpha hand 0 kind 1 duration 6",
-        ),
-        plank: Expect::Is("-"),
-        why: WHY_NO_MENU,
-    },
-    Known {
         label: "stonecutter @Alpha",
         paper: Expect::Has(r#"key: "container.stonecutter""#),
         plank: Expect::Lacks("open_screen"),
-        why: WHY_NO_MENU,
-    },
-    Known {
-        label: "stonecutter @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | swing Alpha hand 0 kind 1 duration 6",
-        ),
-        plank: Expect::Is("-"),
         why: WHY_NO_MENU,
     },
     Known {
@@ -1558,60 +1329,16 @@ const KNOWN_CONTAINERS: &[Known] = &[
         why: WHY_NO_MENU,
     },
     Known {
-        label: "smithing table @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | swing Alpha hand 0 kind 1 duration 6",
-        ),
-        plank: Expect::Is("-"),
-        why: WHY_NO_MENU,
-    },
-    Known {
         label: "loom @Alpha",
         paper: Expect::Has(r#"key: "container.loom""#),
         plank: Expect::Lacks("open_screen"),
         why: WHY_NO_MENU,
     },
     Known {
-        label: "loom @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | swing Alpha hand 0 kind 1 duration 6",
-        ),
-        plank: Expect::Is("-"),
-        why: WHY_NO_MENU,
-    },
-    Known {
         label: "furnace with a block in hand @Alpha",
         paper: Expect::Has(r#"key: "container.furnace""#),
-        plank: Expect::Has("block (-3, -59, -1) 15"),
-        why: WHY_FALL_THROUGH,
-    },
-    Known {
-        label: "furnace with a block in hand @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | swing Alpha hand 0 kind 1 duration 6",
-        ),
-        plank: Expect::Has("block (-3, -59, -1) 15"),
-        why: WHY_FALL_THROUGH,
-    },
-    Known {
-        label: "chest: throw one log @Alpha",
-        paper: Expect::Is(
-            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 oak_log] | slot w1 s11 #55 11 oak_log | entity_data E1 [8=1 oak_log] | take E1 by Alpha amount 1 | slot w1 s12 #55 12 oak_log | remove [E1]",
-        ),
-        plank: Expect::Is(
-            "slot w1 s11 #55 11 oak_log | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 oak_log] | entity_data E1 [8=1 oak_log] | take E1 by Alpha amount 1 | slot w1 s12 #55 12 oak_log | remove [E1]",
-        ),
-        why: WHY_DROP_ORDER,
-    },
-    Known {
-        label: "chest: throw one log @Bravo",
-        paper: Expect::Is(
-            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 oak_log] | entity_data E1 [8=1 oak_log] | take E1 by Alpha amount 1 | remove [E1]",
-        ),
-        plank: Expect::Is(
-            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 oak_log] | entity_data E1 [8=1 oak_log] | take E1 by Alpha amount 1 | remove [E1]",
-        ),
-        why: WHY_NO_SWING,
+        plank: Expect::Is("block (-3, -60, -1) 6890 | block (-3, -59, -1) 0 | ack 23"),
+        why: WHY_NO_MENU_HELD,
     },
     Known {
         label: "crossload Paper-saved open chest Y @Alpha",

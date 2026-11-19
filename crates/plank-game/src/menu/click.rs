@@ -268,7 +268,7 @@ fn slot_at(core: &MenuCore, index: i32) -> Option<Slot> {
 
 fn drop_stack(out: &mut MenuOutput, stack: ItemStack, thrown_from_hand: bool) {
     if !stack.is_empty() {
-        out.drops.push(ItemDrop {
+        out.push_drop(ItemDrop {
             stack,
             thrown_from_hand,
             predicted: true,

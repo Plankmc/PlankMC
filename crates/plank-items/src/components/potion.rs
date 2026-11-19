@@ -1,7 +1,7 @@
 //! `potion_contents` and suspicious stew effects, and the status effect instances they (and
 //! consume effects) carry.
 
-use crate::codec::{Codec, Error, MapReader, MapWriter, Result, check_int};
+use crate::codec::{Codec, Error, MapReader, MapWriter, Result, UnsignedByte, check_int};
 use crate::ops::Ops;
 use crate::registry::{MobEffects, Potions, Ref};
 use crate::wire::{Int, List, Opt, Reader, Same, Str, VarInt, Wire, WireAs, Writer};
@@ -45,7 +45,8 @@ impl Default for EffectDetails {
 impl EffectDetails {
     fn encode_fields<O: Ops>(&self, w: &mut MapWriter<'_, O>) -> Result<()> {
         check_int(self.amplifier, 0, 255).map_err(|e| e.at("amplifier"))?;
-        w.def("amplifier", &self.amplifier, &0)?;
+        // An unsigned byte: a byte on disk and in hashes.
+        w.def("amplifier", &UnsignedByte(self.amplifier), &UnsignedByte(0))?;
         w.def("duration", &self.duration, &0)?;
         w.def("ambient", &self.ambient, &false)?;
         w.def("show_particles", &self.show_particles, &true)?;
@@ -58,8 +59,8 @@ impl EffectDetails {
     }
 
     fn decode_fields<O: Ops>(r: &MapReader<'_, '_, O>) -> Result<Self> {
-        let amplifier: i32 = r.def("amplifier", 0)?;
-        check_int(amplifier, 0, 255).map_err(|e| e.at("amplifier"))?;
+        // Any number's low byte, read as unsigned (always 0..=255).
+        let amplifier = r.def("amplifier", UnsignedByte(0))?.0;
         let show_particles = r.def("show_particles", true)?;
         Ok(Self {
             amplifier,
@@ -286,13 +287,21 @@ mod tests {
         let mut other = nested.clone();
         other.details.hidden_effect = None;
         assert_eq!(nested, other);
-        assert!(
-            MobEffectInstance::decode(
-                &JsonOps,
-                &json!({"id": "minecraft:speed", "amplifier": 256})
-            )
-            .is_err()
-        );
+        // The amplifier is an unsigned byte: the low byte of any number, a byte on disk.
+        let wrapped = MobEffectInstance::decode(
+            &JsonOps,
+            &json!({"id": "minecraft:speed", "amplifier": 256 + 200}),
+        )
+        .unwrap();
+        assert_eq!(wrapped.details.amplifier, 200);
+        let nbt = wrapped.encode(&crate::ops::NbtOps).unwrap();
+        let plank_nbt::Tag::Compound(nbt) = nbt else {
+            panic!("not a compound: {nbt:?}");
+        };
+        assert_eq!(nbt.get("amplifier"), Some(&plank_nbt::Tag::Byte(-56)));
+        let mut too_large = wrapped.clone();
+        too_large.details.amplifier = 256;
+        assert!(too_large.encode(&JsonOps).is_err());
     }
 
     #[test]

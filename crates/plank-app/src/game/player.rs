@@ -252,6 +252,11 @@ impl Player {
         self.persistence
     }
 
+    /// Whether the player's data was loaded from a stored document (not a fresh player).
+    pub fn loaded_from_save(&self) -> bool {
+        self.raw.is_some()
+    }
+
     /// The save request for this player (R64), or `None` when their stored file was refused
     /// and must not be written this session (R61).
     ///
@@ -486,8 +491,9 @@ impl Player {
 
     /// The packets vanilla's `PlayerList.placeNewPlayer` sends, in the same order (the parts
     /// Plank implements so far). Level values come from the running level state, player
-    /// values from the player's stored data. The join message and the tab list follow from
-    /// the caller (`ServerState::place_player`), after this sequence, like Paper.
+    /// values from the player's stored data. The join message, the tab list and window 0's
+    /// second send follow from the caller (`ServerState::place_player`), after this sequence,
+    /// like Paper.
     ///
     /// `op_level` and `commands` (the encoded `commands` packet for that level) are sent where
     /// vanilla's `sendPlayerPermissionLevel` does: right after the held slot (M6 D5).
@@ -600,14 +606,14 @@ impl Player {
         });
 
         // `initInventoryMenu`: window 0's content (state id 1) and Paper's off-hand slot (2).
-        // Paper's join sends window 0 a second time (state ids 3 and 4, spike S4/S7), from
-        // its second level-info burst; Plank sends both here so the state ids match.
-        self.send_inventory_menu();
+        // Paper sends window 0 a second time (state ids 3 and 4, spike S4/S7) after the join
+        // message and the tab list: the caller does ([`Player::send_inventory_menu`]).
         self.send_inventory_menu();
     }
 
-    /// `inventoryMenu.sendAllDataToRemote()` with Paper's off-hand slot after it.
-    fn send_inventory_menu(&mut self) {
+    /// `inventoryMenu.sendAllDataToRemote()` with Paper's off-hand slot after it (the join's
+    /// `initInventoryMenu`).
+    pub fn send_inventory_menu(&mut self) {
         let mut out = plank_game::menu::MenuOutput::default();
         let inv = &mut self.inventory;
         inv.menus.send_all_data(&mut inv.items, None, &mut out);

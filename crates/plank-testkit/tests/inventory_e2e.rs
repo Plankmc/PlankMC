@@ -10,8 +10,8 @@
 //!
 //! The pinned rows are Plank's for steps whose Paper counterpart in the differential suites
 //! is equal (same packets, slots and state ids for the same kind of step); rows those suites
-//! pin as known differences (equip sounds, attributes, menu-drop order, pickup order, unlock
-//! timing) are not asserted here.
+//! pin as known differences (equipped item attributes, `/give`'s fake item) are not asserted
+//! here.
 
 // Test code: panicking on failure is the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
@@ -214,8 +214,8 @@ fn join_and_window_zero_clicks() {
 }
 
 /// Rows of [`join_and_window_zero_clicks`] where Plank shows what Paper showed for the same
-/// kind of step in `differential_inventory.rs` (the equip-sound and attribute rows, pinned
-/// there, are left out).
+/// kind of step in `differential_inventory.rs` (the helmet rows, whose equipped item
+/// attributes are pinned there, are left out).
 const JOIN_AND_CLICKS: &[(&str, &str)] = &[
     (
         "join @Alpha",
@@ -323,8 +323,7 @@ fn crafting_table_recipe_book_and_place_recipe_limiter() {
 }
 
 /// Rows of [`crafting_table_recipe_book_and_place_recipe_limiter`] where Plank shows what
-/// Paper showed for the same kind of step in `differential_recipes.rs` (the close, whose
-/// unlocks come at the end of the tick on Plank, is left out).
+/// Paper showed for the same kind of step in `differential_recipes.rs`.
 const CRAFTING: &[(&str, &str)] = &[
     (
         "open @Alpha",
@@ -393,14 +392,33 @@ fn thrown_items_are_picked_up_again_and_drops_kick() {
 }
 
 /// Rows of [`thrown_items_are_picked_up_again_and_drops_kick`] where Plank shows what Paper
-/// showed for the same kind of step in `differential_inventory.rs` (the viewer's pickup order
-/// and the menu drop's order, pinned there, are left out).
+/// showed for the same kind of step in `differential_inventory.rs`: a menu drop spawns during
+/// the click (before its slot update) and swings the arm for viewers, and viewers see the
+/// pickup's `remove_entities` before the collector's new equipment.
 const DROPS: &[(&str, &str)] = &[
     (
         "Q drop @Alpha",
         "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | \
             entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | slot w0 s6 #36 64 stone | \
             remove [E1]",
+    ),
+    (
+        "Q drop @Bravo",
+        "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | \
+            entity_data E1 [8=1 stone] | equipment Alpha [0=63 stone] | entity_data E1 [8=1 stone] | \
+            take E1 by Alpha amount 1 | remove [E1] | equipment Alpha [0=64 stone]",
+    ),
+    (
+        "throw from 36 @Alpha",
+        "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | \
+            slot w0 s7 #36 63 stone | entity_data E1 [8=1 stone] | take E1 by Alpha amount 1 | \
+            slot w0 s8 #36 64 stone | remove [E1]",
+    ),
+    (
+        "throw from 36 @Bravo",
+        "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | \
+            entity_data E1 [8=1 stone] | equipment Alpha [0=63 stone] | entity_data E1 [8=1 stone] | \
+            take E1 by Alpha amount 1 | remove [E1] | equipment Alpha [0=64 stone]",
     ),
     (
         "held slot 9 @Bravo",

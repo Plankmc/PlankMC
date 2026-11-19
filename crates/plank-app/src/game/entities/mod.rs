@@ -130,6 +130,10 @@ pub(crate) struct Entities {
     /// Items removed this tick (picked up or despawned), untracked at the sync step so their
     /// `remove_entities` follows the pickup's other packets (spike S5).
     discarded: Vec<i32>,
+    /// Players who picked an item up this tick. Vanilla checks a player's equipment before
+    /// the pickup in the same entity tick, so other players see the change one tick later,
+    /// after the item's `remove_entities` (see [`Entities::take_collectors`]).
+    collectors: Vec<plank_ports::ConnectionId>,
     /// Paper's `DROP_ITEM` rate per player.
     drop_rates: rustc_hash::FxHashMap<plank_ports::ConnectionId, DropRate>,
     /// Vanilla's creative drop throttle per player.
@@ -153,6 +157,7 @@ impl Entities {
         Self {
             random: plank_game::entity::item::JavaRandom::new(seed),
             discarded: Vec::new(),
+            collectors: Vec::new(),
             drop_rates: rustc_hash::FxHashMap::default(),
             creative_drops: rustc_hash::FxHashMap::default(),
         }
@@ -162,6 +167,12 @@ impl Entities {
     pub fn remove_player(&mut self, connection: plank_ports::ConnectionId) {
         self.drop_rates.remove(&connection);
         self.creative_drops.remove(&connection);
+    }
+
+    /// The players who picked an item up this tick (taken: the menu step skips their
+    /// equipment check once, so the change goes out at the next one).
+    pub fn take_collectors(&mut self) -> Vec<plank_ports::ConnectionId> {
+        std::mem::take(&mut self.collectors)
     }
 
     /// One tick of the creative drop throttles.

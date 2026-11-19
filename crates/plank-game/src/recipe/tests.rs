@@ -284,6 +284,7 @@ fn place_sticks(inv: &mut PlayerInventory, grid: &mut [ItemStack], shift: bool) 
             width: 3,
             height: 3,
             cells: grid,
+            sets: None,
         },
         inv,
         shift,
@@ -390,4 +391,23 @@ fn recipe_book_round_trips_and_drops_unknown_ids() {
     let (empty, _) = RecipeBook::load(m, Some(&Compound::new().with("isGuiOpen", true)));
     assert_eq!(empty.known_count(), 0);
     assert_eq!(empty.settings()[0], TypeSettings::default());
+}
+
+#[test]
+fn recipe_unlock_advancements_stay_done_after_a_take() {
+    let m = manager();
+    let mut book = RecipeBook::new(m);
+    assert!(!book.unlock_done(recipe("stick")));
+    book.add(m, &[recipe("stick")]);
+    book.remove(&[recipe("stick")]);
+    // Taken, but its advancement is done: the unlock criteria skip it.
+    assert!(!book.contains(recipe("stick")) && book.unlock_done(recipe("stick")));
+    // A loaded book counts its known recipes as done.
+    let mut file = book.save(m);
+    if let Some(Tag::List(list)) = file.get_mut("recipes") {
+        list.push(Tag::String("minecraft:bow".into()));
+    }
+    let (loaded, _) = RecipeBook::load(m, Some(&file));
+    assert!(loaded.unlock_done(recipe("bow")));
+    assert!(!loaded.unlock_done(recipe("stick")));
 }

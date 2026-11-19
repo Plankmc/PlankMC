@@ -11,8 +11,9 @@
 //!   occupied slots on the first tick, as vanilla's listener does when it is attached), then
 //!   `enter_block` (water, for boats) and the first-tick `tick` criterion (the crafting table,
 //!   highlighted without a toast). Each award sends one `recipe_book_add` (`replace=false`).
-//!   Vanilla runs the inventory trigger during the broadcast itself, so a `/give` or a click
-//!   unlocks in the same tick there; here it is the end of the tick (same packets, later).
+//!   Vanilla runs the inventory trigger during the broadcast itself, before the slot updates:
+//!   the click handler, `/give` and the tick's menu broadcast call [`inventory_changed`]
+//!   before they send a broadcast's packets, and the tick catches whatever is left.
 //! * **Crafting tables**: [`open_crafting_table`] opens one (the use dispatch calls it); the
 //!   tick closes it when the block is gone or out of reach (`stillValid`), and
 //!   [`crafting_table_still_valid`] is part of the validity every menu operation gets
@@ -57,7 +58,7 @@ use plank_types::{BlockPos, GameMode, Identifier, TextComponent};
 use tracing::{debug, error, warn};
 
 use super::ServerState;
-use super::inventory::{InventoryState, deliver, deliver_to, player_state};
+use super::inventory::{InventoryState, deliver_now, player_state};
 use super::player::Player;
 
 /// Paper's `place_recipe` limiter: interval and the packet count that starts dropping.
@@ -470,15 +471,25 @@ fn blocks_inside(pos: plank_types::Vec3) -> impl Iterator<Item = BlockPos> {
     })
 }
 
-/// Whether an `enter_block` (water) recipe is still unknown: only then are the blocks around
-/// the player looked at.
+/// Whether an `enter_block` (water) recipe's unlock is still open: only then are the blocks
+/// around the player looked at.
 fn needs_water(player: &Player) -> bool {
     unlocks().has_enter_block() && {
         let shared = player.recipes().ctx.lock();
         unlocks()
             .on_enter_block("minecraft:water")
             .iter()
-            .any(|r| !shared.book.contains(*r))
+            .any(|r| !shared.book.unlock_done(*r))
+    }
+}
+
+/// Awards the recipes of `candidates` whose unlock advancement is not done yet (a recipe
+/// taken with `/recipe take` stays done: `RecipeBook::unlock_done`).
+fn award_open(player: &mut Player, candidates: &[RecipeIdx]) {
+    for &recipe in candidates {
+        if !player.recipes().ctx.lock().book.unlock_done(recipe) {
+            award(player, &[recipe]);
+        }
     }
 }
 
@@ -570,21 +581,19 @@ pub(crate) fn tick(state: &mut ServerState) {
         flush_crafted(player);
         inventory_changed(player);
         if water.contains(&true) {
-            for recipe in unlocks().on_enter_block("minecraft:water") {
-                award(player, &[recipe]);
-            }
+            award_open(player, &unlocks().on_enter_block("minecraft:water"));
         }
         if !player.recipes().ticked {
             player.recipes_mut().ticked = true;
-            for &recipe in unlocks().on_tick() {
-                award(player, &[recipe]);
-            }
+            award_open(player, unlocks().on_tick());
         }
     }
 }
 
-/// `inventory_changed` for every watched slot that changed since the last call.
-fn inventory_changed(player: &mut Player) {
+/// `inventory_changed` for every watched slot that changed since the last call. Vanilla's
+/// listener runs inside the menu broadcast, before the slot's update, so the menu code calls
+/// this before it sends a broadcast's packets (the tick calls it again for what is left).
+pub(crate) fn inventory_changed(player: &mut Player) {
     let current: Vec<ItemStack> = (0..WATCHED_SLOTS)
         .map(|i| player.inventory().items.client_view(i))
         .collect();
@@ -597,11 +606,7 @@ fn inventory_changed(player: &mut Player) {
     let occupied = current.iter().filter(|s| !s.is_empty()).count();
     for i in changed {
         let candidates = unlocks().on_inventory_changed(&current[i], occupied);
-        for recipe in candidates {
-            if !player.recipes().ctx.lock().book.contains(recipe) {
-                award(player, &[recipe]);
-            }
-        }
+        award_open(player, &candidates);
     }
     player.recipes_mut().seen = current;
 }
@@ -653,12 +658,7 @@ pub(crate) fn open_crafting_table(
         inv.menus.send_all_data(&mut inv.items, None, &mut out);
     }
     player.recipes_mut().table = Some((id, pos));
-    deliver(
-        &mut state.players,
-        &mut state.block_changes.context.events,
-        connection,
-        out,
-    );
+    deliver_now(state, connection, out);
 }
 
 /// Server-side close of an invalid crafting table (`closeContainer`).
@@ -673,7 +673,7 @@ fn close_table(state: &mut ServerState, connection: ConnectionId) {
         inv.menus.close_open(&mut inv.items, None, &ps, &mut out);
     }
     player.recipes_mut().table = None;
-    deliver_to(player, &mut state.block_changes.context.events, out);
+    deliver_now(state, connection, out);
 }
 
 // =============================================================================================
@@ -795,9 +795,10 @@ fn place_recipe(
             &mut out,
         )
     };
-    deliver_to(player, &mut state.block_changes.context.events, out);
+    deliver_now(state, connection, out);
     if action == Some(PostPlace::PlaceGhostRecipe)
         && let Some(entry) = wire_entry(display_id)
+        && let Some(player) = state.players.get_mut(&connection)
     {
         player.send(&PlaceGhostRecipe {
             container_id: packet.container_id,

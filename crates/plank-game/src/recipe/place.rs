@@ -38,6 +38,20 @@ pub struct Grid<'a> {
     pub height: usize,
     /// The cells.
     pub cells: &'a mut [ItemStack],
+    /// When `Some`, the grid as it is after each `Slot.set` vanilla performs on a cell (each
+    /// cell of `clearGrid`, empty or not, and the first move into an empty cell): window 0's
+    /// grid recomputes and sends its result on every one of them (`InventoryMenu` has no
+    /// `placingRecipe` guard, unlike the crafting table).
+    pub sets: Option<Vec<Vec<ItemStack>>>,
+}
+
+impl Grid<'_> {
+    /// Records the grid after a `Slot.set` on one of its cells (see [`Grid::sets`]).
+    fn record_set(&mut self) {
+        if let Some(sets) = &mut self.sets {
+            sets.push(self.cells.to_vec());
+        }
+    }
 }
 
 /// `ServerPlaceRecipe.placeRecipe` for a crafting grid. Items cleared from the grid that do
@@ -129,9 +143,14 @@ pub fn place_recipe(
             let item = picked[ingredient];
             let mut remaining = adjusted;
             while remaining > 0 {
+                // Moving into an empty cell is a `Slot.set`; into a filled one a `grow`.
+                let was_empty = grid.cells[cell].is_empty();
                 match move_item_to_grid(&mut grid.cells[cell], item, remaining, inventory) {
                     Some(left) => remaining = left,
                     None => return,
+                }
+                if was_empty {
+                    grid.record_set();
                 }
             }
         },
@@ -152,23 +171,23 @@ fn default_max_stack_size(item: ItemId) -> i32 {
 }
 
 /// `clearGrid`: every grid stack back into the inventory (no packets); what does not fit is
-/// dropped.
+/// dropped. Each cell, empty or not, is set again (see [`Grid::sets`]).
 fn clear_grid(
     grid: &mut Grid<'_>,
     inventory: &mut PlayerInventory,
     creative: bool,
     drops: &mut Vec<ItemStack>,
 ) {
-    for cell in grid.cells.iter_mut() {
-        let stack = std::mem::take(cell);
-        if stack.is_empty() {
-            continue;
+    for index in 0..grid.cells.len() {
+        let stack = std::mem::take(&mut grid.cells[index]);
+        if !stack.is_empty() {
+            let mut filled = Vec::new();
+            let rest = inventory.place_back(stack, creative, &mut filled);
+            if !rest.is_empty() {
+                drops.push(rest);
+            }
         }
-        let mut filled = Vec::new();
-        let rest = inventory.place_back(stack, creative, &mut filled);
-        if !rest.is_empty() {
-            drops.push(rest);
-        }
+        grid.record_set();
     }
 }
 

@@ -64,7 +64,9 @@ use plank_items::{ItemSlot, ItemStack};
 use plank_nbt::Tag;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
-use plank_protocol::packets::play::{OpenScreen, Sound, SoundEventRef, SystemChat};
+use plank_protocol::packets::play::{
+    OpenScreen, SetActionBarText, Sound, SoundEventRef, SystemChat,
+};
 use plank_protocol::types::VarInt;
 use plank_types::text::{NamedColor, TextColor};
 use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
@@ -74,7 +76,7 @@ use tracing::warn;
 
 use super::ServerState;
 use super::chunks::ChunkManager;
-use super::inventory::{deliver_to, player_state};
+use super::inventory::{deliver_now, deliver_to, player_state};
 use super::player::Player;
 
 /// The creative mode bonus of `block_interaction_range`.
@@ -479,12 +481,12 @@ pub(crate) fn apply_use(
         UseBlock::Pass => false,
         UseBlock::Consumed => true,
         UseBlock::Locked { title, sound_pos } => {
-            // `openMenu` spends a window id before the menu is refused.
+            // `openMenu` spends a window id before the menu is refused. Paper's lock check
+            // event sends the message as an action bar text (vanilla: a system chat overlay).
             if let Some(player) = state.players.get_mut(&connection) {
                 player.inventory_mut().menus.next_container_id();
-                player.send(&SystemChat {
-                    content: TextComponent::translatable("container.isLocked", vec![title]),
-                    overlay: true,
+                player.send(&SetActionBarText {
+                    text: TextComponent::translatable("container.isLocked", vec![title]),
                 });
             }
             play_sound(state, LOCKED_SOUND, sound_pos, 1.0, 1.0);
@@ -578,7 +580,7 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     let inv = player.inventory_mut();
     inv.menus
         .set_open(menu, &mut inv.items, None, &menu_state, &mut out);
-    deliver_to(player, &mut state.block_changes.context.events, out);
+    deliver_now(state, connection, out);
     if let Some(player) = state.players.get_mut(&connection) {
         player.send(&OpenScreen {
             container_id: VarInt(container_id),
@@ -590,9 +592,7 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     with_menus(state, connection, |menus, items, external, _| {
         menus.send_all_data(items, external, &mut out);
     });
-    if let Some(player) = state.players.get_mut(&connection) {
-        deliver_to(player, &mut state.block_changes.context.events, out);
-    }
+    deliver_now(state, connection, out);
 }
 
 /// `startOpen` of the container at `pos` for a player with interaction range `range`.
@@ -790,9 +790,7 @@ pub(crate) fn tick(state: &mut ServerState) {
         with_menus(state, connection, |menus, items, external, _| {
             menus.close_open(items, external, &menu_state, &mut out);
         });
-        if let Some(player) = state.players.get_mut(&connection) {
-            deliver_to(player, &mut state.block_changes.context.events, out);
-        }
+        deliver_now(state, connection, out);
         reconcile(state, connection);
     }
     run_rechecks(state);

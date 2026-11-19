@@ -8,12 +8,16 @@
 //! * [`equipment`] sends `set_equipment` / entity event 55 to the players tracking someone,
 //!   with Paper's sanitising of shulker box, bundle and crossbow contents.
 //!
-//! Menu drops (clicks outside the window, `THROW`, a full inventory, closing a menu while
-//! gone) become [`WorldEvent::SpawnItem`] in the world outbox, positioned and thrown the way
-//! vanilla's `LivingEntity.createItemStackToDrop` does (`plank_game::entity::item::
+//! Menu drops (clicks outside the window, `THROW`, a full inventory) are positioned and thrown
+//! the way vanilla's `LivingEntity.createItemStackToDrop` does (`plank_game::entity::item::
 //! player_drop`), with a pickup delay of 40 ticks and the player as thrower when thrown from
-//! the hand; the item entities spawn them at the next broadcast. The drop key and creative
-//! drops spawn at once through the item entities (`ServerState::drop_from_player`).
+//! the hand. A packet handler's operation is delivered by [`deliver_now`]: like vanilla's
+//! `LivingEntity.drop`, each drop swings the main hand for the viewers and spawns the item at
+//! once, and each equip sound plays at once, both at the point of the operation where they
+//! happened (before the packets the operation sent afterwards). Drops of a player who is
+//! leaving go through the world outbox ([`deliver_to`]) and spawn at the next broadcast. The
+//! drop key and creative drops spawn at once through the item entities
+//! (`ServerState::drop_from_player`).
 
 pub(crate) mod equipment;
 pub(crate) mod handlers;
@@ -30,13 +34,13 @@ use plank_game::world::events::{SoundSource, WorldEvent, WorldEvents};
 use plank_items::ItemStack;
 use plank_items::registry::Holder;
 use plank_ports::{ConnectionId, PlayerItems};
+use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
     ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot, SetCursorItem,
-    SetPlayerInventory,
+    SetPlayerInventory, Sound, SoundEventRef,
 };
 use plank_protocol::types::{EncodedStack, VarInt};
 use plank_types::GameMode;
-use rustc_hash::FxHashMap;
 use tracing::warn;
 
 use super::ServerState;
@@ -183,27 +187,124 @@ pub(crate) fn drop_event(player: &mut Player, drop: ItemDrop) -> WorldEvent {
     }
 }
 
-/// Delivers what a menu operation produced: packets to the player, drops and equipment
-/// sounds to the world outbox.
-pub(crate) fn deliver(
-    players: &mut FxHashMap<ConnectionId, Player>,
-    events: &mut WorldEvents,
-    connection: ConnectionId,
-    out: MenuOutput,
-) {
-    let Some(player) = players.get_mut(&connection) else {
-        return;
-    };
-    deliver_to(player, events, out);
+/// What a menu operation did between its packets.
+enum Effect {
+    Drop(ItemDrop),
+    Sound(plank_game::menu::EquipSound),
 }
 
-/// [`deliver`] for a player already borrowed.
+/// Delivers what a packet handler's menu operation produced, in vanilla's order: the packets,
+/// with each equip sound played and each drop spawned at once at the point where it happened
+/// (see the module documentation).
+pub(crate) fn deliver_now(state: &mut ServerState, connection: ConnectionId, out: MenuOutput) {
+    let MenuOutput {
+        packets,
+        drops,
+        drop_marks,
+        equip_sounds,
+        refused_locked: _,
+    } = out;
+    let end = packets.len();
+    let mut effects: Vec<(usize, Effect)> = equip_sounds
+        .into_iter()
+        .map(|sound| (sound.at.min(end), Effect::Sound(sound)))
+        .collect();
+    effects.extend(drops.into_iter().enumerate().map(|(i, drop)| {
+        (
+            drop_marks.get(i).map_or(end, |&m| m.min(end)),
+            Effect::Drop(drop),
+        )
+    }));
+    // Stable: sounds before drops at the same point, each kind in its own order.
+    effects.sort_by_key(|(at, _)| *at);
+    let mut packets = packets.into_iter();
+    let mut sent = 0;
+    for (at, effect) in effects {
+        let Some(player) = state.players.get_mut(&connection) else {
+            return;
+        };
+        send_packets(player, packets.by_ref().take(at - sent).collect());
+        sent = at;
+        match effect {
+            Effect::Sound(sound) => {
+                let pos = player.pos();
+                if let Holder::Reference(sound) = sound.sound {
+                    play_sound_now(
+                        state,
+                        sound.id(),
+                        SoundSource::Players,
+                        [pos.x, pos.y, pos.z],
+                        1.0,
+                        1.0,
+                    );
+                }
+            }
+            Effect::Drop(drop) => {
+                // `LivingEntity.drop`: the swing, then the item.
+                state
+                    .tracking
+                    .swing_main_hand(connection, &mut state.players);
+                let Some(player) = state.players.get_mut(&connection) else {
+                    return;
+                };
+                let event = drop_event(player, drop);
+                state.spawn_from_events(vec![event]);
+            }
+        }
+    }
+    if let Some(player) = state.players.get_mut(&connection) {
+        send_packets(player, packets.collect());
+    }
+}
+
+/// `level.playSound(null, ...)` now (equip sounds, `/give`'s pickup sound): the sound packet
+/// to every player within its range (16 blocks, more when louder), in connection order.
+pub(crate) fn play_sound_now(
+    state: &mut ServerState,
+    sound: u32,
+    source: SoundSource,
+    pos: [f64; 3],
+    volume: f32,
+    pitch: f32,
+) {
+    let packet = Sound {
+        sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+        source: VarInt(source as i32),
+        x: sound_coord(pos[0]),
+        y: sound_coord(pos[1]),
+        z: sound_coord(pos[2]),
+        volume,
+        pitch,
+        seed: state.block_changes.next_seed(),
+    };
+    let range = 16.0 * f64::from(volume.max(1.0));
+    let mut ids: Vec<ConnectionId> = state
+        .players
+        .iter()
+        .filter(|(_, player)| {
+            let feet = player.pos();
+            let (dx, dy, dz) = (feet.x - pos[0], feet.y - pos[1], feet.z - pos[2]);
+            dx * dx + dy * dy + dz * dz < range * range
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    ids.sort_unstable();
+    for id in ids {
+        if let Some(player) = state.players.get_mut(&id) {
+            player.send(&packet);
+        }
+    }
+}
+
+/// Delivers what a menu operation produced without the game state at hand: packets now, drops
+/// and equip sounds through the world outbox (a leaving player's drops, the tick's menu
+/// broadcasts).
 pub(crate) fn deliver_to(player: &mut Player, events: &mut WorldEvents, out: MenuOutput) {
     let MenuOutput {
         packets,
         drops,
         equip_sounds,
-        refused_locked: _,
+        ..
     } = out;
     send_packets(player, packets);
     for drop in drops {
@@ -241,10 +342,17 @@ pub(crate) fn tick(state: &mut ServerState) {
         let Some(player) = state.players.get_mut(connection) else {
             continue;
         };
+        // Vanilla's inventory listener runs inside the broadcast, before each slot's update.
+        super::recipes::inventory_changed(player);
         deliver_to(player, &mut state.block_changes.context.events, out);
     }
+    // A player who picked an item up this tick is checked at the next tick, like vanilla
+    // (its check runs before the pickup), so others see the item's removal first.
+    let collectors = state.entities.take_collectors();
     for connection in connections {
-        equipment::detect_changes(&mut state.players, connection);
+        if !collectors.contains(&connection) {
+            equipment::detect_changes(&mut state.players, connection);
+        }
     }
 }
 

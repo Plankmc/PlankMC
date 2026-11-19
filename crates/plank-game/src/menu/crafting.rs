@@ -30,7 +30,9 @@
 //! `limited_crafting` rule reach the logic through a [`CraftingContext`] shared with the
 //! application: limited crafting refuses recipes the book does not know, crafts award their
 //! recipe into the book ([`RecipeBook::take_pending`] lists the ones the application must
-//! announce), and a recipe-book placement passes its recipe as the next update's hint.
+//! announce), and a recipe-book placement in a crafting table passes its recipe as the next
+//! update's hint (`finishPlacingRecipe`), while one in window 0 (no `placingRecipe` guard)
+//! sends a result update for every cell the placement sets.
 
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -61,9 +63,12 @@ pub struct CraftingShared {
     pub book: RecipeBook,
     /// The `limited_crafting` game rule.
     pub limited_crafting: bool,
-    /// Set by a recipe-book placement: the next result update uses this recipe as its hint
-    /// and is sent once (`finishPlacingRecipe`).
+    /// Set by a recipe-book placement in a crafting table: the next result update uses this
+    /// recipe as its hint and is sent once (`finishPlacingRecipe`).
     pending_place: Option<RecipeIdx>,
+    /// Set by a recipe-book placement in window 0: the grid after each of the placement's
+    /// cell writes, one result update each (no `placingRecipe` guard there).
+    pending_sets: Option<Vec<Vec<ItemStack>>>,
 }
 
 /// A player's crafting state shared by window 0, an open crafting table and the application
@@ -78,6 +83,7 @@ impl CraftingContext {
             book,
             limited_crafting: false,
             pending_place: None,
+            pending_sets: None,
         })))
     }
 
@@ -327,7 +333,18 @@ impl MenuLogic for CraftingLogic {
         access: &mut Access<'_>,
         out: &mut MenuOutput,
     ) {
-        let placed = self.ctx.lock().pending_place.take();
+        let (placed, sets) = {
+            let mut shared = self.ctx.lock();
+            (shared.pending_place.take(), shared.pending_sets.take())
+        };
+        if let Some(sets) = sets {
+            // Window 0's placement: `slotChangedCraftingGrid` after every cell write.
+            for grid in &sets {
+                self.update_result(core, access, out, grid, None);
+            }
+            self.snapshot = self.grid(access);
+            return;
+        }
         if let Some(recipe) = placed {
             // `finishPlacingRecipe`: one update with the placed recipe as hint.
             let grid = self.grid(access);
@@ -336,6 +353,12 @@ impl MenuLogic for CraftingLogic {
             return;
         }
         self.replay_changes(core, access, out);
+    }
+
+    fn grid_changed(&mut self, core: &mut MenuCore, access: &mut Access<'_>, out: &mut MenuOutput) {
+        let grid = self.grid(access);
+        self.update_result(core, access, out, &grid, None);
+        self.snapshot = grid;
     }
 
     fn removed(
@@ -438,32 +461,45 @@ pub fn handle_placement(
         .map(|i| menu.local[i].stack().cloned().unwrap_or_default())
         .collect();
     let mut drops = Vec::new();
+    let mut grid = Grid {
+        width: size,
+        height: size,
+        cells: &mut cells,
+        sets: (kind == GridKind::Player).then(Vec::new),
+    };
     let action = place::place_recipe(
         manager,
         recipe,
-        &mut Grid {
-            width: size,
-            height: size,
-            cells: &mut cells,
-        },
+        &mut grid,
         inventory,
         use_max_items,
         creative,
         &mut drops,
     );
+    let sets = grid.sets.take();
     for (i, stack) in cells.into_iter().enumerate() {
         menu.local[i] = ItemSlot::from_stack(stack);
     }
-    // `clearCraftingContent` also empties the result; the update below refills it.
-    menu.local[kind.local_result()] = ItemSlot::Empty;
     for stack in drops {
-        out.drops.push(ItemDrop {
+        out.push_drop(ItemDrop {
             stack,
             thrown_from_hand: false,
             predicted: false,
         });
     }
-    ctx.lock().pending_place = Some(recipe);
+    if let Some(sets) = sets {
+        // Window 0: one result update per cell write, none when the placement stopped before
+        // clearing the grid (the result then stays as it was).
+        if sets.is_empty() {
+            return Some(action);
+        }
+        ctx.lock().pending_sets = Some(sets);
+    } else {
+        // A crafting table: `clearCraftingContent` also empties the result, and
+        // `finishPlacingRecipe` always refills it with one update.
+        menu.local[kind.local_result()] = ItemSlot::Empty;
+        ctx.lock().pending_place = Some(recipe);
+    }
     let Menu { core, local, logic } = menu;
     let mut access = Access {
         inventory,

@@ -125,6 +125,9 @@ pub struct EquipSound {
     pub slot: EquipmentSlot,
     /// The `equippable` component's sound.
     pub sound: SoundHolder,
+    /// How many of the operation's packets came before it: vanilla plays the sound while the
+    /// slot is set, before the packets the operation sends afterwards.
+    pub at: usize,
 }
 
 /// What a menu operation produced besides state changes, in order of occurrence per kind.
@@ -134,10 +137,21 @@ pub struct MenuOutput {
     pub packets: Vec<MenuPacket>,
     /// Stacks the player throws.
     pub drops: Vec<ItemDrop>,
+    /// For each drop pushed with [`MenuOutput::push_drop`], how many packets came before it:
+    /// vanilla spawns the item during the operation, between those packets and the next.
+    pub drop_marks: Vec<usize>,
     /// Equipment sounds.
     pub equip_sounds: Vec<EquipSound>,
     /// A click touched a locked slot (D19) and was refused.
     pub refused_locked: bool,
+}
+
+impl MenuOutput {
+    /// Records a drop at the current point of the operation (see [`MenuOutput::drop_marks`]).
+    pub fn push_drop(&mut self, drop: ItemDrop) {
+        self.drop_marks.push(self.packets.len());
+        self.drops.push(drop);
+    }
 }
 
 /// A storage outside the player and the menu (a container block's items).
@@ -269,6 +283,7 @@ pub fn on_equip_item(
         out.equip_sounds.push(EquipSound {
             slot,
             sound: equippable.equip_sound.clone(),
+            at: out.packets.len(),
         });
     }
 }
@@ -313,6 +328,17 @@ pub trait MenuLogic: Send + std::fmt::Debug {
     /// `slotsChanged`: called after an operation that wrote one of the menu's local slots
     /// (crafting grids recompute their result and send it).
     fn slots_changed(
+        &mut self,
+        _core: &mut MenuCore,
+        _access: &mut Access<'_>,
+        _out: &mut MenuOutput,
+    ) {
+    }
+
+    /// `slotChangedCraftingGrid` once for the grid as it is now (a grid cell set outside a
+    /// click, `InventoryMenu.slotsChanged` after `/clear`): crafting grids recompute their
+    /// result and send it.
+    fn grid_changed(
         &mut self,
         _core: &mut MenuCore,
         _access: &mut Access<'_>,
@@ -881,13 +907,16 @@ impl PlayerMenus {
     /// the 43 inventory slots, then window 0's 2x2 grid, then the container menu's carried
     /// stack; each matching stack loses up to what is left of `max_count` (no limit when
     /// negative), or is only counted with `count_only`. Locked stacks (D19) are neither
-    /// counted nor touched. Returns how many items matched. The caller broadcasts the changes.
+    /// counted nor touched. A grid cell emptied this way is set, so window 0 sends its result
+    /// at once (to `out`). Returns how many items matched. The caller broadcasts the changes,
+    /// then calls [`PlayerMenus::inventory_grid_changed`].
     pub fn clear_or_count(
         &mut self,
         inventory: &mut PlayerInventory,
         predicate: &dyn Fn(&ItemStack) -> bool,
         count_only: bool,
         max_count: i32,
+        out: &mut MenuOutput,
     ) -> i32 {
         let mut count = 0;
         for index in 0..crate::inventory::player::CONTAINER_SIZE {
@@ -902,15 +931,20 @@ impl PlayerMenus {
             }
             count += removed;
         }
-        for slot in &mut self.inventory.local[..inventory_menu::LOCAL_RESULT] {
-            let ItemSlot::Stack(stack) = slot else {
+        for cell in 0..inventory_menu::LOCAL_RESULT {
+            let ItemSlot::Stack(stack) = &self.inventory.local[cell] else {
                 continue;
             };
             let mut stack = stack.clone();
             let removed =
                 clear_or_count_stack(&mut stack, predicate, max_count - count, count_only);
             if removed > 0 && !count_only {
-                *slot = ItemSlot::from_stack(stack);
+                let emptied = stack.is_empty();
+                self.inventory.local[cell] = ItemSlot::from_stack(stack);
+                if emptied {
+                    // `setItem` on the crafting container: `slotsChanged`.
+                    self.inventory_grid_changed(inventory, out);
+                }
             }
             count += removed;
         }
@@ -922,6 +956,17 @@ impl PlayerMenus {
             count_only,
         );
         count
+    }
+
+    /// `inventoryMenu.slotsChanged(...)`: window 0's grid recomputes its result and sends it
+    /// (one `container_set_slot` for slot 0, whether or not it changed).
+    pub fn inventory_grid_changed(
+        &mut self,
+        inventory: &mut PlayerInventory,
+        out: &mut MenuOutput,
+    ) {
+        let (core, logic, mut access) = split!(&mut self.inventory, inventory, None);
+        logic.grid_changed(core, &mut access, out);
     }
 
     /// `setRemoteSlot` on window 0 (creative slot changes the client already applied).
@@ -1010,7 +1055,7 @@ pub fn drop_or_place_in_inventory(
         stack
     };
     if !rest.is_empty() {
-        out.drops.push(ItemDrop {
+        out.push_drop(ItemDrop {
             stack: rest,
             thrown_from_hand: false,
             predicted: false,
