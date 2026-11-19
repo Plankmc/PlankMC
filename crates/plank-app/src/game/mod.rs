@@ -440,6 +440,10 @@ impl ServerState {
             }
             // M7 W3-J: digging (the other actions join this dispatch).
             S::PlayerAction(action) => self.handle_player_action(connection, action),
+            // M7 W4-L: block use and placement, items used in the air, sign text.
+            S::UseItemOn(packet) => self.handle_use_item_on(connection, &packet),
+            S::UseItem(packet) => self.handle_use_item(connection, &packet),
+            S::SignUpdate(packet) => self.handle_sign_update(connection, &packet),
             packet => {
                 let Some(player) = self.players.get_mut(&connection) else {
                     return;

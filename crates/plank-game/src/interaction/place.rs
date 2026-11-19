@@ -1,1 +1,387 @@
-//! Block placement with capture and replay of the changes (D13).
+//! Block placement with capture and replay of the changes (D13, BI §1.7, §3.2).
+//!
+//! `BlockItem.place`, as Paper runs it from `ItemStack.useOn`:
+//!
+//! 1. the placement context decides the target; the item's block gives its state
+//!    (`getStateForPlacement`; standing/wall items try both blocks along the look
+//!    directions; game-master blocks need a creative op); the state must survive and its
+//!    collision shape must not hit a player;
+//! 2. while the item is used, block writes are **captured**: the chunk is written, but no
+//!    client update, neighbour update or shape update happens, and `onPlace` only runs for
+//!    block-entity blocks. A position keeps the old state and flags of its first write.
+//!    Two-high items first clear the block above (water or air, flags 27); the item's
+//!    `block_state` and block entity components are applied; `setPlacedBy` writes the other
+//!    half of doors, beds and plants;
+//! 3. then each captured position is **replayed** in capture order: `onPlace` (moved by
+//!    piston) for blocks without a block entity, then `notifyAndUpdatePhysics` with the
+//!    captured flags (client update, neighbour updates, shape updates);
+//! 4. a sign whose front is still empty opens the editor for the placer;
+//! 5. the place sound plays at the centre of the **clicked** block (Paper), for everyone but
+//!    the placer; the stack shrinks unless the placer has infinite materials.
+//!
+//! Without plugins the placement is never cancelled, so nothing is reverted.
+
+use plank_data::physics;
+use plank_items::ItemStack;
+use plank_items::components::{ComponentType, ComponentValue};
+use plank_types::BlockPos;
+
+use super::place_context::{Hand, Hit, PlaceContext, Placer};
+use super::rules::{can_use_game_master_blocks, is_game_master_block};
+use super::use_on::{InteractionResult, SwingSource, UseReply};
+use crate::blocks::families::state::{self, same_block};
+use crate::blocks::families::{self, Family, attach, block_entity, double, family};
+use crate::blocks::{self, sign};
+use crate::world::events::{SoundSource, WorldEvent};
+use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use crate::world::{BlockWorld, Direction, block_id, relative, updater};
+
+/// Flags of `BlockItem.placeBlock` (`UPDATE_ALL_IMMEDIATE`).
+pub const PLACE_FLAGS: UpdateFlags = UpdateFlags::ALL_IMMEDIATE;
+/// Flags of `BedItem.placeBlock` (clients, immediate, known shape).
+pub const BED_FLAGS: UpdateFlags = UpdateFlags(26);
+/// Flags of `DoubleHighBlockItem` clearing the block above (all, immediate, known shape).
+pub const CLEAR_ABOVE_FLAGS: UpdateFlags = UpdateFlags(27);
+
+/// The block writes made while an item is used, in first-write order.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Capture {
+    /// `(position, state before the first write, flags of the first write)`.
+    pub entries: Vec<(BlockPos, u16, UpdateFlags)>,
+    /// When false, writes are not captured but applied with their flags at once (vanilla,
+    /// and placements that do not run through `ItemStack.useOn`).
+    pub capturing: bool,
+}
+
+impl Capture {
+    /// A capture that records writes (Paper's `captureBlockStates`).
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            capturing: true,
+        }
+    }
+
+    /// No capture: writes apply immediately.
+    pub fn immediate() -> Self {
+        Self {
+            entries: Vec::new(),
+            capturing: false,
+        }
+    }
+
+    /// `Level.setBlock` under capture: the chunk write with its block entity work, but no
+    /// notification; `onPlace` only for block-entity blocks. Returns whether the state was
+    /// written.
+    pub fn set_block(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        pos: BlockPos,
+        new_state: u16,
+        flags: UpdateFlags,
+    ) -> bool {
+        if !self.capturing {
+            return world.set_block(pos, new_state, flags, UPDATE_LIMIT);
+        }
+        let old = world.state(pos);
+        let mut write_flags = UpdateFlags::KNOWN_SHAPE;
+        if !blocks::has_block_entity(new_state) {
+            write_flags |= UpdateFlags::SKIP_ON_PLACE;
+        }
+        let written = crate::world::set_block(world, pos, new_state, write_flags, UPDATE_LIMIT);
+        if written && !self.entries.iter().any(|(p, _, _)| *p == pos) {
+            self.entries.push((pos, old, flags));
+        }
+        written
+    }
+
+    /// The replay: `onPlace` (moved by piston) for blocks without a block entity, then
+    /// `notifyAndUpdatePhysics` with the captured flags, position by position.
+    pub fn replay(&mut self, world: &mut dyn BlockWorld) {
+        for (pos, old, flags) in std::mem::take(&mut self.entries) {
+            let current = world.state(pos);
+            if !blocks::has_block_entity(current) {
+                world.behaviour().on_place(world, current, pos, old, true);
+            }
+            notify_and_update_physics(world, pos, old, flags, UPDATE_LIMIT);
+        }
+    }
+}
+
+/// `Level.notifyAndUpdatePhysics` for a block that changed from `old` to its current state.
+pub fn notify_and_update_physics(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    old: u16,
+    flags: UpdateFlags,
+    limit: i32,
+) {
+    let current = world.state(pos);
+    if flags.contains(UpdateFlags::CLIENTS) {
+        world.block_changed(pos);
+    }
+    if flags.contains(UpdateFlags::NEIGHBORS) {
+        updater::update_neighbors_at(world, pos, block_id(old), None);
+    }
+    if !flags.contains(UpdateFlags::KNOWN_SHAPE) && limit > 0 {
+        let neighbour_flags = flags.without(UpdateFlags::SUPPRESS_DROPS | UpdateFlags::NEIGHBORS);
+        let behaviour = world.behaviour();
+        behaviour.update_indirect_neighbour_shapes(world, old, pos, neighbour_flags, limit - 1);
+        blocks::shape_update::update_neighbour_shapes(
+            world,
+            current,
+            pos,
+            neighbour_flags,
+            limit - 1,
+        );
+        behaviour.update_indirect_neighbour_shapes(world, current, pos, neighbour_flags, limit - 1);
+    }
+    world.context().events.poi_changed(pos.section());
+}
+
+/// The default state of the block a block item places (`BlockItem.getBlock()`), `None` for
+/// items that place nothing.
+pub fn block_of_item(stack: &ItemStack) -> Option<u16> {
+    if stack.is_empty() {
+        return None;
+    }
+    let info = plank_data::items::item(stack.item().raw())?;
+    let block = plank_data::blocks::BLOCKS.get(usize::from(info.block?))?;
+    Some(block.default_state)
+}
+
+/// `level.isUnobstructed(state, pos)`: the state's collision shape at `pos` hits no entity
+/// that blocks building.
+pub fn unobstructed(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    blocks::support::collision_shape(state)
+        .iter()
+        .all(|b| !world.obstructing(&[b[0] + x, b[1] + y, b[2] + z, b[3] + x, b[4] + y, b[5] + z]))
+}
+
+/// `BlockItem.canPlace`: the state survives and is unobstructed.
+fn can_place(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    families::can_survive(world, state, pos) && unobstructed(world, state, pos)
+}
+
+/// `getPlacementState` of the item: the block's state for the context, through the item's
+/// own rules (standing/wall items, game-master blocks), or `None`.
+pub fn placement_state(
+    world: &dyn BlockWorld,
+    block: u16,
+    context: &PlaceContext<'_>,
+) -> Option<u16> {
+    let pos = context.clicked_pos();
+    if is_game_master_block(block)
+        && !can_use_game_master_blocks(context.placer.mode, context.placer.op_level)
+    {
+        return None;
+    }
+    if let Some((wall, attachment)) = attach::wall_variant(block) {
+        let wall_state = families::state_for_placement(world, wall, context);
+        let mut result = None;
+        for direction in context.nearest_looking_directions() {
+            if direction == attachment.opposite() {
+                continue;
+            }
+            let candidate = if direction == attachment {
+                families::state_for_placement(world, block, context)
+            } else {
+                wall_state
+            };
+            if let Some(candidate) = candidate
+                && families::can_survive(world, candidate, pos)
+            {
+                result = Some(candidate);
+                break;
+            }
+        }
+        return result.filter(|state| unobstructed(world, *state, pos));
+    }
+    families::state_for_placement(world, block, context)
+        .filter(|state| can_place(world, *state, pos))
+}
+
+/// What one placement did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    /// The result (`SUCCESS` with a client swing, `FAIL`, or `PASS` for a non-block item).
+    pub result: InteractionResult,
+    /// Replies for the placer (the sign editor).
+    pub replies: Vec<UseReply>,
+}
+
+impl Placed {
+    const fn of(result: InteractionResult) -> Self {
+        Self {
+            result,
+            replies: Vec::new(),
+        }
+    }
+}
+
+/// `BlockItem.place` (see the module documentation). `stack` is the stack in `hand`; it
+/// shrinks by one unless the placer has infinite materials. With `capturing` (the
+/// `ItemStack.useOn` path) Paper's capture and replay apply and the sound plays at the
+/// clicked block; without it the writes apply at once and the sound plays at the placed
+/// block, as in vanilla.
+pub fn place_block_item(
+    world: &mut dyn BlockWorld,
+    placer: &Placer,
+    hand: Hand,
+    stack: &mut ItemStack,
+    hit: Hit,
+    signs: &mut sign::SignEditors,
+    capturing: bool,
+) -> Placed {
+    let Some(block) = block_of_item(stack) else {
+        return Placed::of(InteractionResult::Pass);
+    };
+    let held = stack.clone();
+    let context = PlaceContext::new(world.as_dyn(), placer, hand, &held, hit);
+    if !context.can_place(world.as_dyn()) {
+        return Placed::of(InteractionResult::Fail);
+    }
+    let Some(state) = placement_state(world.as_dyn(), block, &context) else {
+        return Placed::of(InteractionResult::Fail);
+    };
+    let pos = context.clicked_pos();
+    let mut capture = if capturing {
+        Capture::new()
+    } else {
+        Capture::immediate()
+    };
+
+    // `placeBlock`.
+    let flags = match family(state) {
+        Family::Door | Family::DoublePlant => {
+            let above = relative(pos, Direction::Up);
+            let cleared = if state::is_water_source(world.state(above)) {
+                state::default_of("minecraft:water").unwrap_or(0)
+            } else {
+                0
+            };
+            capture.set_block(world, above, cleared, CLEAR_ABOVE_FLAGS);
+            PLACE_FLAGS
+        }
+        Family::Bed => BED_FLAGS,
+        _ => PLACE_FLAGS,
+    };
+    if !capture.set_block(world, pos, state, flags) {
+        return Placed::of(InteractionResult::Fail);
+    }
+
+    let mut data_applied = false;
+    let placed = world.state(pos);
+    if same_block(placed, state) {
+        let placed = apply_block_state_component(world, &mut capture, pos, placed, &held);
+        data_applied = apply_block_entity_components(world, pos, &held, placer);
+        set_placed_by(world, &mut capture, pos, placed);
+    }
+
+    capture.replay(world);
+
+    let mut replies = Vec::new();
+    let placed = world.state(pos);
+    if sign::is_sign(placed) && !data_applied {
+        let front_empty = world
+            .block_entity(pos)
+            .is_none_or(|entity| !sign::has_message(&sign::text(&entity.nbt, true)));
+        if front_empty {
+            signs.allow(pos, placer.uuid);
+            replies.push(UseReply::OpenSignEditor { pos, front: true });
+        }
+    }
+
+    let sound_pos = if capturing { hit.pos } else { pos };
+    play_place_sound(world, placed, sound_pos, placer.entity_id);
+    if !placer.infinite_materials() {
+        stack.shrink(1);
+    }
+    Placed {
+        result: InteractionResult::Success(SwingSource::Client),
+        replies,
+    }
+}
+
+/// The place sound of `state` (`SoundType.getPlaceSound`, volume `(v + 1) / 2`, pitch
+/// `p × 0.8`) at the centre of `at`, for everyone but the placer.
+pub fn play_place_sound(world: &mut dyn BlockWorld, state: u16, at: BlockPos, placer: i32) {
+    let Some(sound) = physics::state(state).map(physics::StatePhysics::sound_type) else {
+        return;
+    };
+    world.context().events.push(WorldEvent::Sound {
+        sound: sound.place_sound,
+        source: SoundSource::Blocks,
+        pos: [
+            f64::from(at.x) + 0.5,
+            f64::from(at.y) + 0.5,
+            f64::from(at.z) + 0.5,
+        ],
+        volume: f32::midpoint(sound.volume, 1.0),
+        pitch: sound.pitch * 0.8,
+        except: Some(placer),
+    });
+}
+
+/// `BlockItem.updateBlockStateFromTag`: the stack's `block_state` properties applied to the
+/// placed state (`setBlock(pos, state, 2)` when they change it).
+fn apply_block_state_component(
+    world: &mut dyn BlockWorld,
+    capture: &mut Capture,
+    pos: BlockPos,
+    placed: u16,
+    stack: &ItemStack,
+) -> u16 {
+    let Some(ComponentValue::BlockState(properties)) = stack.get(ComponentType::BLOCK_STATE) else {
+        return placed;
+    };
+    let mut state = placed;
+    for (name, value) in &properties.properties {
+        state = state::with(state, name, value);
+    }
+    if state != placed {
+        capture.set_block(world, pos, state, UpdateFlags::CLIENTS);
+    }
+    state
+}
+
+/// `updateCustomBlockEntityTag` and `applyComponentsFromItemStack` on the placed block's
+/// block entity (default fields first). Returns whether `block_entity_data` was applied.
+fn apply_block_entity_components(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    stack: &ItemStack,
+    placer: &Placer,
+) -> bool {
+    let may_set_op_data = can_use_game_master_blocks(placer.mode, placer.op_level);
+    let Some(entity) = world.block_entity_mut(pos) else {
+        return false;
+    };
+    block_entity::fill_defaults(entity);
+    let applied = block_entity::apply_block_entity_data(entity, stack, may_set_op_data);
+    block_entity::apply_components(entity, stack);
+    applied
+}
+
+/// `setPlacedBy`: doors and two-high plants write their upper half, beds their head (then
+/// the foot's neighbours are updated at once, like vanilla's bed).
+fn set_placed_by(world: &mut dyn BlockWorld, capture: &mut Capture, pos: BlockPos, state: u16) {
+    let Some((other, other_state)) = double::other_half(world.as_dyn(), state, pos) else {
+        return;
+    };
+    capture.set_block(world, other, other_state, UpdateFlags::ALL);
+    if let Some(entity) = world.block_entity_mut(other) {
+        block_entity::fill_defaults(entity);
+    }
+    if family(state) == Family::Bed {
+        updater::update_neighbors_at(world, pos, block_id(0), None);
+        blocks::shape_update::update_neighbour_shapes(
+            world,
+            state,
+            pos,
+            UpdateFlags::ALL,
+            UPDATE_LIMIT,
+        );
+    }
+}

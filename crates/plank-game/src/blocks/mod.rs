@@ -99,10 +99,10 @@ pub struct NoBehaviour;
 
 impl BlockBehaviour for NoBehaviour {}
 
-/// The behaviour the server runs. Until the placement families land (W4-L), this is
-/// [`NoBehaviour`].
+/// The behaviour the server runs: the placement families
+/// ([`families::FamiliesBehaviour`]).
 pub fn vanilla() -> &'static dyn BlockBehaviour {
-    &NoBehaviour
+    &families::FamiliesBehaviour
 }
 
 /// `BlockState.hasBlockEntity`: the block of `state` has a block entity.

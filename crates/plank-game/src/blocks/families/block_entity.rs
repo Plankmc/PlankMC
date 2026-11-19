@@ -1,0 +1,287 @@
+//! Block entities created by placement (D15): vanilla's saved key set for a fresh block
+//! entity, and the placed item's components applied to it.
+//!
+//! A fresh vanilla block entity saves its custom fields even when they hold defaults (an
+//! empty `Items` list for chests, the timers of furnaces, the two empty texts of a sign, ...).
+//! [`default_fields`] lists them for the types a builder places; types not listed save no
+//! custom field when fresh (beds, bells, banners and skulls without data, ...) or are
+//! game-master/ticking blocks whose fields are not modelled yet (spawners, command blocks,
+//! crafters, vaults, sculk sensors).
+//!
+//! The item's components follow `BlockItem.updateCustomBlockEntityTag` and
+//! `BlockEntity.applyComponentsFromItemStack`: `block_entity_data` is merged first (op-only
+//! types need a creative op), then each type takes the components it understands
+//! (`CustomName`, `lock`, `Items`, `patterns`, `profile`, ...) and keeps every other added
+//! component under `components`.
+
+use plank_items::ItemStack;
+use plank_items::components::{ComponentType, ComponentValue};
+use plank_nbt::{Compound, Tag};
+use plank_world::BlockEntity;
+
+/// The registry name of a block entity type id.
+pub fn kind_name(kind: u32) -> &'static str {
+    plank_data::registry::static_registry("minecraft:block_entity_type")
+        .and_then(|r| r.entry(kind))
+        .unwrap_or("")
+}
+
+const CONTAINERS: [&str; 6] = [
+    "minecraft:chest",
+    "minecraft:trapped_chest",
+    "minecraft:barrel",
+    "minecraft:dispenser",
+    "minecraft:dropper",
+    "minecraft:hopper",
+];
+
+const FURNACES: [&str; 3] = [
+    "minecraft:furnace",
+    "minecraft:smoker",
+    "minecraft:blast_furnace",
+];
+
+/// The custom fields a fresh block entity of type `kind` saves (before `id`, `x`, `y`, `z`).
+pub fn default_fields(kind: u32) -> Compound {
+    let name = kind_name(kind);
+    let mut c = Compound::new();
+    let empty_list = || Tag::List(Vec::new());
+    match name {
+        "minecraft:sign" | "minecraft:hanging_sign" => {
+            c = crate::blocks::sign::empty_sign_fields();
+        }
+        n if CONTAINERS.contains(&n) || n.ends_with("copper_chest") => {
+            c.insert("Items", empty_list());
+            if n == "minecraft:hopper" {
+                c.insert("TransferCooldown", Tag::Int(-1));
+            }
+        }
+        n if FURNACES.contains(&n) => {
+            c.insert("cooking_time_spent", Tag::Short(0));
+            c.insert("cooking_total_time", Tag::Short(0));
+            c.insert("lit_time_remaining", Tag::Short(0));
+            c.insert("lit_total_time", Tag::Short(0));
+            c.insert("Items", empty_list());
+            c.insert("RecipesUsed", Tag::Compound(Compound::new()));
+        }
+        "minecraft:brewing_stand" => {
+            c.insert("BrewTime", Tag::Short(0));
+            c.insert("Items", empty_list());
+            c.insert("Fuel", Tag::Byte(0));
+        }
+        "minecraft:campfire" => {
+            c.insert("Items", empty_list());
+            c.insert("CookingTimes", Tag::IntArray(vec![0; 4]));
+            c.insert("CookingTotalTimes", Tag::IntArray(vec![0; 4]));
+        }
+        "minecraft:beehive" => {
+            c.insert("bees", empty_list());
+        }
+        "minecraft:chiseled_bookshelf" => {
+            c.insert("Items", empty_list());
+            c.insert("last_interacted_slot", Tag::Int(-1));
+        }
+        "minecraft:comparator" => {
+            c.insert("OutputSignal", Tag::Int(0));
+        }
+        "minecraft:beacon" => {
+            c.insert("Levels", Tag::Int(0));
+        }
+        _ => {}
+    }
+    c
+}
+
+/// A new block entity of type `kind` at `pos`, with its default fields
+/// ([`default_fields`]) followed by the metadata keys.
+pub fn new_with_defaults(kind: u32, x: i32, y: i32, z: i32) -> Option<BlockEntity> {
+    let metadata = BlockEntity::new_at(kind, x, y, z)?;
+    let mut nbt = default_fields(kind);
+    for (key, value) in metadata.nbt.iter() {
+        nbt.insert(key, value.clone());
+    }
+    Some(BlockEntity { kind, nbt })
+}
+
+/// Adds the default fields to a block entity that has only its metadata keys (one just
+/// created by `set_block`).
+pub fn fill_defaults(entity: &mut BlockEntity) {
+    let fresh = entity
+        .nbt
+        .iter()
+        .all(|(key, _)| matches!(key, "id" | "x" | "y" | "z"));
+    if fresh {
+        let mut nbt = default_fields(entity.kind);
+        for (key, value) in entity.nbt.iter() {
+            nbt.insert(key, value.clone());
+        }
+        entity.nbt = nbt;
+    }
+}
+
+/// Block entity types whose `block_entity_data` only creative ops may place
+/// (`BlockEntityType.onlyOpCanSetNbt`).
+const OP_ONLY: [&str; 8] = [
+    "minecraft:mob_spawner",
+    "minecraft:command_block",
+    "minecraft:lectern",
+    "minecraft:structure_block",
+    "minecraft:jigsaw",
+    "minecraft:trial_spawner",
+    "minecraft:test_block",
+    "minecraft:test_instance_block",
+];
+
+/// `BlockItem.updateCustomBlockEntityTag`: merges the stack's `block_entity_data` into the
+/// block entity when its type matches (and, for op-only types, `may_set_op_data`). Returns
+/// whether the data changed the block entity.
+pub fn apply_block_entity_data(
+    entity: &mut BlockEntity,
+    stack: &ItemStack,
+    may_set_op_data: bool,
+) -> bool {
+    let Some(ComponentValue::BlockEntityData(data)) = stack.get(ComponentType::BLOCK_ENTITY_DATA)
+    else {
+        return false;
+    };
+    if data.kind.id() != entity.kind {
+        return false;
+    }
+    if OP_ONLY.contains(&kind_name(entity.kind)) && !may_set_op_data {
+        return false;
+    }
+    let before = entity.nbt.clone();
+    for (key, value) in data.tag.iter() {
+        if matches!(key, "id" | "x" | "y" | "z") {
+            continue;
+        }
+        merge_into(&mut entity.nbt, key, value);
+    }
+    entity.nbt != before
+}
+
+/// `CompoundTag.merge` of one entry: compounds merge recursively, anything else replaces.
+fn merge_into(target: &mut Compound, key: &str, value: &Tag) {
+    match (target.compound_mut(key), value) {
+        (Some(existing), Tag::Compound(incoming)) => {
+            for (k, v) in incoming.iter() {
+                merge_into(existing, k, v);
+            }
+        }
+        _ => {
+            target.insert(key, value.clone());
+        }
+    }
+}
+
+/// `BlockEntity.applyComponentsFromItemStack`: the components the type understands become
+/// its fields; every other added component (except `block_entity_data` and `block_state`) is
+/// kept under `components`.
+pub fn apply_components(entity: &mut BlockEntity, stack: &ItemStack) {
+    let Ok(item) = stack.to_nbt() else {
+        return;
+    };
+    let Some(components) = item.compound("components") else {
+        return;
+    };
+    let kind = kind_name(entity.kind);
+    let container = CONTAINERS.contains(&kind)
+        || FURNACES.contains(&kind)
+        || kind.ends_with("copper_chest")
+        || matches!(
+            kind,
+            "minecraft:brewing_stand" | "minecraft:shulker_box" | "minecraft:crafter"
+        );
+    let nameable = container
+        || matches!(
+            kind,
+            "minecraft:banner"
+                | "minecraft:beacon"
+                | "minecraft:enchanting_table"
+                | "minecraft:command_block"
+                | "minecraft:skull"
+        );
+    let mut kept = Compound::new();
+    for (key, value) in components.iter() {
+        if key.starts_with('!') {
+            continue;
+        }
+        let taken = match key {
+            "minecraft:block_entity_data" | "minecraft:block_state" => true,
+            "minecraft:custom_name" if nameable => {
+                entity.nbt.insert("CustomName", value.clone());
+                true
+            }
+            "minecraft:lock" if container || kind == "minecraft:beacon" => {
+                entity.nbt.insert("lock", value.clone());
+                true
+            }
+            "minecraft:container"
+                if container
+                    || matches!(
+                        kind,
+                        "minecraft:campfire" | "minecraft:chiseled_bookshelf" | "minecraft:shelf"
+                    ) =>
+            {
+                entity.nbt.insert("Items", container_items(stack));
+                true
+            }
+            "minecraft:container_loot" if container => {
+                if let Tag::Compound(loot) = value {
+                    if let Some(table) = loot.get("loot_table") {
+                        entity.nbt.insert("LootTable", table.clone());
+                    }
+                    if let Some(seed) = loot.get("seed")
+                        && *seed != Tag::Long(0)
+                    {
+                        entity.nbt.insert("LootTableSeed", seed.clone());
+                    }
+                }
+                true
+            }
+            "minecraft:banner_patterns" if kind == "minecraft:banner" => {
+                entity.nbt.insert("patterns", value.clone());
+                true
+            }
+            "minecraft:profile" | "minecraft:note_block_sound" if kind == "minecraft:skull" => {
+                let field = key.strip_prefix("minecraft:").unwrap_or(key);
+                entity.nbt.insert(field, value.clone());
+                true
+            }
+            "minecraft:bees" if kind == "minecraft:beehive" => {
+                entity.nbt.insert("bees", value.clone());
+                true
+            }
+            "minecraft:pot_decorations" if kind == "minecraft:decorated_pot" => {
+                entity.nbt.insert("sherds", value.clone());
+                true
+            }
+            _ => false,
+        };
+        if !taken {
+            kept.insert(key, value.clone());
+        }
+    }
+    if !kept.is_empty() {
+        entity.nbt.insert("components", Tag::Compound(kept));
+    }
+}
+
+/// The `Items` list of a stack's `container` component (`ContainerHelper.saveAllItems`):
+/// each filled slot's stack with its `Slot` byte.
+fn container_items(stack: &ItemStack) -> Tag {
+    let Some(ComponentValue::Container(contents)) = stack.get(ComponentType::CONTAINER) else {
+        return Tag::List(Vec::new());
+    };
+    let mut items = Vec::new();
+    for (slot, template) in contents.items.iter().enumerate() {
+        let (Some(template), Ok(slot)) = (template, i8::try_from(slot)) else {
+            continue;
+        };
+        if let Ok(mut nbt) = template.create().to_nbt() {
+            nbt.insert("Slot", Tag::Byte(slot));
+            items.push(Tag::Compound(nbt));
+        }
+    }
+    Tag::List(items)
+}

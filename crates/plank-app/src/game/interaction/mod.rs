@@ -1,6 +1,6 @@
 //! Player interaction with blocks: the `player_action` dispatch (digging here; drops, hand
-//! swaps and item release are other packages'), and later `use_item_on` / `use_item` (W4-L
-//! extends this module).
+//! swaps and item release are other packages'), `use_item_on` and `use_item` (placement and block
+//! use, `use_item_on`, `use_item`) and `sign_update` (`sign`).
 //!
 //! The rules live in `plank_game::interaction`; this module adapts them to the server: it keeps
 //! each player's digging state and the drop random, builds the [`Digger`] view of a player,
@@ -14,8 +14,11 @@
 
 mod dig;
 pub(crate) mod limits;
+mod sign;
 #[cfg(test)]
 mod tests;
+mod use_item;
+mod use_item_on;
 
 use std::time::Instant;
 
@@ -48,6 +51,10 @@ pub(crate) struct InteractionState {
     digs: FxHashMap<ConnectionId, DigState>,
     /// The level's random and loot sequences.
     random: DropRandom,
+    /// Paper's `use_item_on`/`use_item` spam limiter per player (M7 W4-L).
+    place_limits: FxHashMap<ConnectionId, limits::PlaceLimiter>,
+    /// Who may edit which sign (M7 W4-L).
+    signs: plank_game::blocks::sign::SignEditors,
 }
 
 impl InteractionState {
@@ -58,6 +65,8 @@ impl InteractionState {
         Self {
             digs: FxHashMap::default(),
             random: DropRandom::new(world_seed, level_seed),
+            place_limits: FxHashMap::default(),
+            signs: plank_game::blocks::sign::SignEditors::new(),
         }
     }
 }
