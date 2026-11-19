@@ -58,8 +58,8 @@ right after M7+M8 and aims to cut the time from a patch to a full green run.
 Details and the Paper behaviour for each item are in [`known-differences.md`](known-differences.md).
 
 - Blocks: players break and place blocks with Paper's timing, packet order and limits, and the
-  tier-1 block families behave like vanilla; tier-2 families listed in `DEFERRED` place their
-  default state. Nothing reads redstone, scheduled ticks are saved but never run (no falling
+  tier-1 and tier-2 block families and the tool transformations behave like vanilla; the
+  families still listed in `DEFERRED` (growing plants, shelves) place their default state. Nothing reads redstone, scheduled ticks are saved but never run (no falling
   sand, flowing fluids or growth) and neighbour updates reach no block (M9).
 - Menus: the player inventory, creative mode, the crafting table and the storage containers work
   (chests, barrels, ender chests, shulker boxes, dispensers, droppers and hoppers as storage).

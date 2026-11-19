@@ -89,7 +89,7 @@ mod tests {
     fn subset_keeps_listed_prefixes_sorted() {
         let full = serde_json::json!({
             "commands.say.success": "x",
-            "block.minecraft.stone": "Stone",
+            "gui.done": "Done",
             "argument.id.invalid": "Invalid ID",
             "options.difficulty.easy": "Easy",
             "options.difficulty": "Difficulty",

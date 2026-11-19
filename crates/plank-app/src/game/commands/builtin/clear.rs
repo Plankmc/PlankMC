@@ -198,6 +198,24 @@ mod tests {
         assert_eq!(key(&chats[0]), "argument.item.id.invalid");
     }
 
+    #[test]
+    fn rcon_failure_is_english() {
+        let mut server = server();
+        let (reply, answer) = flume::bounded(1);
+        server.state.handle(
+            crate::game::Inbound::Rcon {
+                id: 1,
+                command: "clear Alex".to_owned(),
+                reply,
+            },
+            std::time::Instant::now(),
+        );
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            "No items were found on player Alex"
+        );
+    }
+
     fn item(name: &str, count: i32) -> ItemStack {
         ItemStack::of(plank_items::ItemId::from_name(name).unwrap(), count)
     }

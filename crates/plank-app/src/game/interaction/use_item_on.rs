@@ -29,6 +29,12 @@
 //! vanilla's `openMenu` inside the block's use puts its packets. Opening the menu leaves the
 //! world events of the opening (the lid's block event, the barrel's state) to the next
 //! broadcast, like vanilla's block events.
+//!
+//! Blocks whose use opens a menu Plank does not have yet ([`menu_outside_m7`]: furnaces,
+//! brewing stands, anvils, the work tables, beacons, crafters, lecterns, and the game-master
+//! screens of command, structure, jigsaw and test blocks) still consume the click with
+//! vanilla's result, so a held block is not placed against them; nothing opens. The rules
+//! skip block use for a sneaking player with something in a hand, like for every block.
 
 use plank_data::shapes::{Aabb, Face};
 use plank_game::container::UseBlock;
@@ -36,7 +42,8 @@ use plank_game::interaction::place::block_of_item;
 use plank_game::interaction::place_context::{Hand, Hit, Placer};
 use plank_game::interaction::rules::{
     DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT, SpawnProtection,
-    within_block_interaction_range, within_world_border,
+    can_use_game_master_blocks, is_game_master_block, within_block_interaction_range,
+    within_world_border,
 };
 use plank_game::interaction::use_on::{
     self, InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
@@ -80,6 +87,21 @@ pub(crate) enum BlockMenu {
     Container(Box<UseBlock>),
     /// The crafting table at this position.
     CraftingTable(BlockPos),
+    /// A block whose menu is not implemented ([`menu_outside_m7`]): the click is consumed
+    /// with this result and nothing opens.
+    Unimplemented(InteractionResult),
+}
+
+impl BlockMenu {
+    /// The result the block's use returns to the rules.
+    const fn result(&self) -> InteractionResult {
+        match self {
+            Self::Container(_) | Self::CraftingTable(_) => {
+                InteractionResult::Success(SwingSource::Client)
+            }
+            Self::Unimplemented(result) => *result,
+        }
+    }
 }
 
 /// What the handler sends after the use, once per repeated block of vanilla's handler.
@@ -279,8 +301,9 @@ impl ServerState {
                     let found = block_menu(
                         containers, &*world, placer, &main_hand, game_time, pos, state,
                     )?;
+                    let result = found.result();
                     menu = Some(found);
-                    Some(InteractionResult::Success(SwingSource::Client))
+                    Some(result)
                 };
             let mut context = UseContext {
                 placer,
@@ -300,13 +323,21 @@ impl ServerState {
                 containers::apply_use(self, connection, *decision);
             }
             BlockMenu::CraftingTable(pos) => recipes::open_crafting_table(self, connection, pos),
+            BlockMenu::Unimplemented(_) => {}
         }
     }
 
-    /// Sends the direct replies of a use (the sign editor).
+    /// Sends the direct replies of a use (the sign editor, a tool's break event).
     pub(super) fn send_use_replies(&mut self, connection: ConnectionId, outcome: &UseOutcome) {
         for reply in &outcome.replies {
             match *reply {
+                UseReply::ItemBroke { hand } => {
+                    let event = match hand {
+                        Hand::Main => super::MAINHAND_BREAK_EVENT,
+                        Hand::Off => OFFHAND_BREAK_EVENT,
+                    };
+                    self.broadcast_entity_event_and_self(connection, event);
+                }
                 UseReply::OpenSignEditor { pos, front } => {
                     let state = self.block_state_or_void(pos);
                     if let Some(player) = self.players.get_mut(&connection) {
@@ -458,16 +489,14 @@ impl ServerState {
         max_y: i32,
     ) {
         let before = self.hand_stack(connection, hand);
-        let other_hand_empty = self
-            .hand_stack(
-                connection,
-                if hand == Hand::Main {
-                    Hand::Off
-                } else {
-                    Hand::Main
-                },
-            )
-            .is_empty();
+        let other_hand = self.hand_stack(
+            connection,
+            if hand == Hand::Main {
+                Hand::Off
+            } else {
+                Hand::Main
+            },
+        );
         let hit = Hit {
             pos: packet.hit.pos,
             face,
@@ -476,7 +505,7 @@ impl ServerState {
         };
         let mut stack = before.clone();
         let (outcome, menu) = self.run_use(connection, placer, |world, context| {
-            use_on::use_item_on(world, context, hand, &mut stack, other_hand_empty, hit)
+            use_on::use_item_on(world, context, hand, &mut stack, &other_hand, hit)
         });
         if stack != before {
             self.store_hand_stack(connection, hand, stack);
@@ -507,6 +536,9 @@ impl ServerState {
 /// The inventory index of the off-hand slot.
 const OFF_HAND_INDEX: usize = 40;
 
+/// `EntityEvent.OFFHAND_BREAK`: the off-hand item broke (sound and particles).
+const OFFHAND_BREAK_EVENT: i8 = 48;
+
 /// The container hook of block use (`useWithoutItem` of a block with a menu, or a
 /// spectator's `getMenuProvider`): the menu a click on `pos` (`state`) opens, `None` when the
 /// block has no M7 menu (D22) and the dispatch goes on. A crafting table opens for everyone,
@@ -526,9 +558,65 @@ fn block_menu(
     }
     let spectator = placer.mode == GameMode::Spectator;
     match containers.decide(world, pos, spectator, main_hand, game_time) {
-        UseBlock::Pass => None,
+        UseBlock::Pass => menu_outside_m7(world, placer, pos, state).map(BlockMenu::Unimplemented),
         decision => Some(BlockMenu::Container(Box::new(decision))),
     }
+}
+
+/// Probe classes of the blocks whose `useWithoutItem` opens a container menu that M7 does not
+/// implement (vanilla returns `SUCCESS`, and their `getMenuProvider` lets spectators in).
+pub(crate) const MENU_CLASSES_OUTSIDE_M7: &[&str] = &[
+    "AnvilBlock",
+    "BeaconBlock",
+    "BlastFurnaceBlock",
+    "BrewingStandBlock",
+    "CartographyTableBlock",
+    "CrafterBlock",
+    "EnchantingTableBlock",
+    "FurnaceBlock",
+    "GrindstoneBlock",
+    "LoomBlock",
+    "SmithingTableBlock",
+    "SmokerBlock",
+    "StonecutterBlock",
+];
+
+/// The probe class of lecterns: their menu opens only with a book on them.
+const LECTERN_CLASS: &str = "LecternBlock";
+
+/// `useWithoutItem` of a block whose menu or screen Plank does not have yet: the result
+/// vanilla returns, so that the click is consumed (and a held block is not placed against the
+/// block), or `None` when vanilla passes.
+///
+/// * The classes of [`MENU_CLASSES_OUTSIDE_M7`]: `SUCCESS`.
+/// * Lecterns: `SUCCESS` with a book (the book's menu), `CONSUME` without. (The lectern's
+///   `useItemOn`, which decides whether this runs at all, is in the rules.)
+/// * Game-master blocks (command, structure, jigsaw and test blocks): `SUCCESS` for a player
+///   who may use them (creative, op level 2) when the block entity is there; their screens are
+///   client-side, opened from block entity data Plank does not send.
+pub(crate) fn menu_outside_m7(
+    world: &dyn BlockWorld,
+    placer: &Placer,
+    pos: BlockPos,
+    state: u16,
+) -> Option<InteractionResult> {
+    let class = plank_data::physics::block_of_state(state)?.class;
+    if MENU_CLASSES_OUTSIDE_M7.contains(&class) {
+        return Some(InteractionResult::Success(SwingSource::Client));
+    }
+    if class == LECTERN_CLASS {
+        return Some(
+            if plank_game::blocks::families::state::get_bool(state, "has_book") {
+                InteractionResult::Success(SwingSource::Client)
+            } else {
+                InteractionResult::Consume
+            },
+        );
+    }
+    (is_game_master_block(state)
+        && can_use_game_master_blocks(placer.mode, placer.op_level)
+        && world.block_entity(pos).is_some())
+    .then_some(InteractionResult::Success(SwingSource::Client))
 }
 
 #[cfg(test)]

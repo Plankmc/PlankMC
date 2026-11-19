@@ -6,11 +6,13 @@
 //! 1. spectators only open menus (the container hook) and do nothing else;
 //! 2. unless the player sneaks with something in a hand, the clicked block reacts first:
 //!    its `useItemOn` (sign applicators; a hanging sign item clicked under a hanging sign
-//!    passes through), then, for the main hand, its `useWithoutItem` (sign editor, doors,
-//!    trapdoors and fence gates opened by hand, and containers through [`ContainerUse`]);
+//!    passes through; lecterns; a shovel douses a lit campfire), then, for the main hand,
+//!    its `useWithoutItem` (sign editor, doors, trapdoors and fence gates opened by hand, and
+//!    containers and other menu blocks through [`ContainerUse`]);
 //! 3. otherwise the item is used on the block (`ItemStack.useOn`): adventure players need a
 //!    matching `can_place_on`; block items place their block with Paper's capture and
-//!    replay ([`super::place`]); creative players keep their count.
+//!    replay ([`super::place`]); items with a `block_transformer` (axes, hoes, shovels) swap
+//!    the clicked block's state, also under the capture; creative players keep their count.
 //!
 //! [`use_item`] handles items used without a block target; of those only the items that
 //! place on water (lily pads, frogspawn) affect blocks in M7.
@@ -26,7 +28,7 @@ use plank_types::{BlockPos, GameMode, Vec3};
 use super::place::{Placed, place_block_item};
 use super::place_context::{Hand, Hit, Placer};
 use crate::blocks::families::state::{self, get, get_bool, get_dir, name, with_bool, with_dir};
-use crate::blocks::families::{self, Family, family};
+use crate::blocks::families::{self, Family, family, tier2_campfire, tier2_lectern, tier2_tools};
 use crate::blocks::sign::{self, Applicator, SignEditors};
 use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
@@ -84,6 +86,12 @@ pub enum UseReply {
         /// The front side.
         front: bool,
     },
+    /// The tool in this hand broke while used (`onEquippedItemBroken`): the break entity event
+    /// goes to the user and the players tracking them.
+    ItemBroke {
+        /// The hand that held it.
+        hand: Hand,
+    },
 }
 
 /// What a use did.
@@ -125,14 +133,14 @@ pub struct UseContext<'a, 'h> {
 }
 
 /// `ServerPlayerGameMode.useItemOn` (see the module documentation). `stack` is the stack in
-/// `hand` and is changed in place (consumed items); `other_hand_empty` says whether the
-/// other hand holds nothing.
+/// `hand` and is changed in place (consumed items, worn tools); `other_hand` is the stack in
+/// the other hand.
 pub fn use_item_on(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
     hand: Hand,
     stack: &mut ItemStack,
-    other_hand_empty: bool,
+    other_hand: &ItemStack,
     hit: Hit,
 ) -> UseOutcome {
     let placer = context.placer;
@@ -146,12 +154,13 @@ pub fn use_item_on(
             InteractionResult::Pass
         });
     }
-    let something_in_hands = !stack.is_empty() || !other_hand_empty;
+    let something_in_hands = !stack.is_empty() || !other_hand.is_empty();
     let suppress_block = placer.secondary_use && something_in_hands;
     if !suppress_block {
-        let result = block_use_item_on(world, context, stack, state, hit);
+        let outcome = block_use_item_on(world, context, hand, stack, state, hit);
+        let result = outcome.result;
         if result.consumes_action() {
-            return UseOutcome::of(result);
+            return outcome;
         }
         if result == InteractionResult::TryWithEmptyHand && hand == Hand::Main {
             let outcome = block_use_without_item(world, context, state, hit);
@@ -164,34 +173,41 @@ pub fn use_item_on(
         return UseOutcome::of(InteractionResult::Pass);
     }
     let before = stack.clone();
-    let placed = item_use_on(world, context, hand, stack, hit);
+    let used = item_use_on(world, context, hand, stack, other_hand, hit);
     if placer.infinite_materials() {
         // `hasInfiniteMaterials`: the count is restored after the use.
         *stack = before.copy_with_count(before.count());
     }
-    UseOutcome {
-        result: placed.result,
-        replies: placed.replies,
-    }
+    used
 }
 
 /// `ItemStack.useOn` with Paper's capture: the adventure-mode `can_place_on` check, then the
-/// item's `useOn` (only block items do something in M7).
+/// item's `useOn`: block items place their block (`BlockItem.useOn`), and an item with a
+/// `block_transformer` (axes, hoes, shovels) transforms the clicked block when that did not
+/// consume the click (`Item.useOn`, [`tier2_tools::transform_block`]).
 fn item_use_on(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
     hand: Hand,
     stack: &mut ItemStack,
+    other_hand: &ItemStack,
     hit: Hit,
-) -> Placed {
+) -> UseOutcome {
     let placer = context.placer;
     if !placer.may_build() && !can_place_on(stack, world.as_dyn(), hit.pos) {
-        return Placed {
-            result: InteractionResult::Pass,
-            replies: Vec::new(),
-        };
+        return UseOutcome::of(InteractionResult::Pass);
     }
-    place_block_item(world, placer, hand, stack, hit, context.signs, true)
+    let Placed { result, replies } =
+        place_block_item(world, placer, hand, stack, hit, context.signs, true);
+    if result.consumes_action() {
+        return UseOutcome { result, replies };
+    }
+    if let Some(transformed) =
+        tier2_tools::transform_block(world, placer, context.random, hand, stack, other_hand, hit)
+    {
+        return transformed;
+    }
+    UseOutcome { result, replies }
 }
 
 /// `ItemStack.canPlaceOnBlockInAdventureMode`.
@@ -204,9 +220,42 @@ pub fn can_place_on(stack: &ItemStack, world: &dyn BlockWorld, pos: BlockPos) ->
     }
 }
 
-/// The clicked block's `useItemOn`: sign applicators; everything else asks for the
-/// empty-hand interaction.
+/// The clicked block's `useItemOn`: sign applicators, lecterns
+/// ([`tier2_lectern::use_item_on`]) and campfires doused by a shovel
+/// ([`tier2_campfire::use_item_on`]); everything else asks for the empty-hand interaction.
 fn block_use_item_on(
+    world: &mut dyn BlockWorld,
+    context: &mut UseContext<'_, '_>,
+    hand: Hand,
+    stack: &mut ItemStack,
+    state: u16,
+    hit: Hit,
+) -> UseOutcome {
+    match family(state) {
+        Family::Lectern => {
+            return UseOutcome::of(tier2_lectern::use_item_on(state, hand, stack));
+        }
+        Family::Campfire => {
+            let placer = context.placer;
+            return tier2_campfire::use_item_on(
+                world,
+                placer,
+                context.random,
+                hand,
+                stack,
+                state,
+                hit.pos,
+            )
+            .unwrap_or(UseOutcome::of(InteractionResult::TryWithEmptyHand));
+        }
+        _ => {}
+    }
+    UseOutcome::of(sign_use_item_on(world, context, stack, state, hit))
+}
+
+/// `SignBlock.useItemOn`: applicators (dyes, glow and ink sacs, honeycomb); a hanging sign
+/// item clicked under a ceiling hanging sign passes through.
+fn sign_use_item_on(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
     stack: &mut ItemStack,

@@ -22,6 +22,12 @@
 //! Waterloggable blocks are placed waterlogged in a water source and schedule a water tick on
 //! every shape update while waterlogged (the tick is recorded, not run: D9). No family reads
 //! redstone power (D10): doors, trapdoors and gates place closed and unpowered.
+//!
+//! The `tier2_*` modules hold the tier-2 families of D14 (W5): multiface sheets and vines,
+//! mushroom blocks, chorus, scaffolding, campfires, lecterns, bells, tripwire, farmland and
+//! paths, sugar cane and cactus, cocoa, jigsaw blocks and frogspawn, and the tool state swaps
+//! of axes, hoes and shovels (`tier2_tools`, which also lets copper chests and doors follow
+//! their scraped or unwaxed other half).
 
 pub mod attach;
 pub mod block_entity;
@@ -32,9 +38,23 @@ pub mod facing;
 pub mod plants;
 pub mod stairs;
 pub mod state;
+pub mod tier2_bell;
+pub mod tier2_campfire;
+pub mod tier2_chorus;
+pub mod tier2_lectern;
+pub mod tier2_misc;
+pub mod tier2_multiface;
+pub mod tier2_mushroom;
+pub mod tier2_scaffolding;
+pub mod tier2_stalks;
+pub mod tier2_tilled;
+pub mod tier2_tools;
+pub mod tier2_tripwire;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tier2_tests;
 
 use std::sync::OnceLock;
 
@@ -148,82 +168,80 @@ pub enum Family {
     ConcretePowder,
     /// Never replaced, not even by a fluid (end portals and gateways).
     Unreplaceable,
+    /// Glow lichen, sculk veins and resin clumps (`MultifaceBlock`).
+    Multiface,
+    Vine,
+    /// Mushroom blocks and stems (`HugeMushroomBlock`).
+    HugeMushroom,
+    ChorusPlant,
+    ChorusFlower,
+    Scaffolding,
+    Campfire,
+    Lectern,
+    Bell,
+    TripWire,
+    TripWireHook,
+    /// Farmland and dirt paths: dirt under a solid block.
+    Tilled,
+    SugarCane,
+    Cactus,
+    CactusFlower,
+    Cocoa,
+    Jigsaw,
+    Frogspawn,
 }
 
 /// Probe classes that are not implemented yet, with the milestone that implements them
-/// (`W5` = M7 wave 5, tier-2 families; `M9` = redstone, fluids and ticks; `M11` = mobs).
+/// (`M9` = redstone, fluids, scheduled and random ticks, growing plants; `M11` = mobs).
 pub const DEFERRED: &[(&str, &str)] = &[
-    ("AttachedStemBlock", "W5"),
-    ("BambooSaplingBlock", "W5"),
-    ("BambooStalkBlock", "W5"),
-    ("BellBlock", "W5"),
-    ("BigDripleafBlock", "W5"),
-    ("BigDripleafStemBlock", "W5"),
+    ("AttachedStemBlock", "M9"),
+    ("BambooSaplingBlock", "M9"),
+    ("BambooStalkBlock", "M9"),
+    ("BigDripleafBlock", "M9"),
+    ("BigDripleafStemBlock", "M9"),
     ("BubbleColumnBlock", "M9"),
-    ("CactusBlock", "W5"),
-    ("CactusFlowerBlock", "W5"),
     ("CalibratedSculkSensorBlock", "M9"),
-    ("CampfireBlock", "W5"),
-    ("CaveVinesBlock", "W5"),
-    ("CaveVinesPlantBlock", "W5"),
-    ("ChorusFlowerBlock", "W5"),
-    ("ChorusPlantBlock", "W5"),
-    ("CocoaBlock", "W5"),
+    ("CaveVinesBlock", "M9"),
+    ("CaveVinesPlantBlock", "M9"),
     ("ComparatorBlock", "M9"),
-    ("CopperGolemStatueBlock", "W5"),
     ("CrafterBlock", "M9"),
     ("DaylightDetectorBlock", "M9"),
     ("DetectorRailBlock", "M9"),
-    ("DriedGhastBlock", "W5"),
-    ("FarmlandBlock", "W5"),
+    ("DriedGhastBlock", "M9"),
     ("FireBlock", "M9"),
-    ("FrogspawnBlock", "W5"),
-    ("GlowLichenBlock", "W5"),
-    ("HangingMossBlock", "W5"),
-    ("HugeMushroomBlock", "W5"),
-    ("JigsawBlock", "W5"),
+    ("HangingMossBlock", "M9"),
     ("KelpBlock", "M9"),
     ("KelpPlantBlock", "M9"),
     ("LiquidBlock", "M9"),
-    ("MangrovePropaguleBlock", "W5"),
-    ("MangroveRootsBlock", "W5"),
-    ("MossyCarpetBlock", "W5"),
+    ("MangrovePropaguleBlock", "M9"),
+    ("MossyCarpetBlock", "M9"),
     ("MovingPistonBlock", "M9"),
-    ("MultifaceBlock", "W5"),
-    ("MushroomBlock", "W5"),
+    ("MushroomBlock", "M9"),
     ("NetherPortalBlock", "M9"),
     ("NoteBlock", "M9"),
     ("ObserverBlock", "M9"),
-    ("PathBlock", "W5"),
     ("PistonBaseBlock", "M9"),
     ("PistonHeadBlock", "M9"),
-    ("PitcherCropBlock", "W5"),
+    ("PitcherCropBlock", "M9"),
     ("PointedDripstoneBlock", "M9"),
-    ("PotentSulfurBlock", "W5"),
+    ("PotentSulfurBlock", "M9"),
     ("PoweredRailBlock", "M9"),
     ("RailBlock", "M9"),
     ("RedstoneWireBlock", "M9"),
     ("RepeaterBlock", "M9"),
-    ("ScaffoldingBlock", "W5"),
     ("SculkSensorBlock", "M9"),
     ("SculkShriekerBlock", "M9"),
-    ("SculkVeinBlock", "W5"),
     ("SeagrassBlock", "M9"),
-    ("ShelfBlock", "W5"),
-    ("ShelfMushroomBlock", "W5"),
-    ("SmallDripleafBlock", "W5"),
+    ("ShelfBlock", "M9"),
+    ("ShelfMushroomBlock", "M9"),
+    ("SmallDripleafBlock", "M9"),
     ("SoulFireBlock", "M9"),
-    ("SugarCaneBlock", "W5"),
-    ("SulfurSpikeBlock", "W5"),
+    ("SulfurSpikeBlock", "M9"),
     ("TallSeagrassBlock", "M9"),
-    ("TripWireBlock", "W5"),
-    ("TripWireHookBlock", "W5"),
-    ("TwistingVinesBlock", "W5"),
-    ("TwistingVinesPlantBlock", "W5"),
-    ("VineBlock", "W5"),
-    ("WeatheringCopperGolemStatueBlock", "W5"),
-    ("WeepingVinesBlock", "W5"),
-    ("WeepingVinesPlantBlock", "W5"),
+    ("TwistingVinesBlock", "M9"),
+    ("TwistingVinesPlantBlock", "M9"),
+    ("WeepingVinesBlock", "M9"),
+    ("WeepingVinesPlantBlock", "M9"),
 ];
 
 /// The family of a probe class, `None` for classes that need the block name or are deferred.
@@ -296,7 +314,8 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         | "ConduitBlock"
         | "HeavyCoreBlock"
         | "WaterloggedTransparentBlock"
-        | "WeatheringCopperGrateBlock" => F::Waterlogged,
+        | "WeatheringCopperGrateBlock"
+        | "MangroveRootsBlock" => F::Waterlogged,
         "RotatedPillarBlock"
         | "InfestedRotatedPillarBlock"
         | "HayBlock"
@@ -313,9 +332,10 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         | "BeehiveBlock"
         | "ChiseledBookShelfBlock"
         | "EndPortalFrameBlock"
-        | "LecternBlock"
         | "EnderChestBlock"
-        | "VaultBlock" => F::Facing(FacingRule::HorizontalOpposite),
+        | "VaultBlock"
+        | "CopperGolemStatueBlock"
+        | "WeatheringCopperGolemStatueBlock" => F::Facing(FacingRule::HorizontalOpposite),
         "DecoratedPotBlock" => F::Facing(FacingRule::Horizontal),
         "DispenserBlock" | "DropperBlock" | "BarrelBlock" | "CommandBlock" => {
             F::Facing(FacingRule::LookOpposite)
@@ -411,6 +431,25 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         "LilyPadBlock" => F::LilyPad,
         "SandBlock" | "ColoredFallingBlock" | "BrushableBlock" | "DragonEggBlock" => F::Falling,
         "ConcretePowderBlock" => F::ConcretePowder,
+        // Tier 2 (W5).
+        "MultifaceBlock" | "GlowLichenBlock" | "SculkVeinBlock" => F::Multiface,
+        "VineBlock" => F::Vine,
+        "HugeMushroomBlock" => F::HugeMushroom,
+        "ChorusPlantBlock" => F::ChorusPlant,
+        "ChorusFlowerBlock" => F::ChorusFlower,
+        "ScaffoldingBlock" => F::Scaffolding,
+        "CampfireBlock" => F::Campfire,
+        "LecternBlock" => F::Lectern,
+        "BellBlock" => F::Bell,
+        "TripWireBlock" => F::TripWire,
+        "TripWireHookBlock" => F::TripWireHook,
+        "FarmlandBlock" | "PathBlock" => F::Tilled,
+        "SugarCaneBlock" => F::SugarCane,
+        "CactusBlock" => F::Cactus,
+        "CactusFlowerBlock" => F::CactusFlower,
+        "CocoaBlock" => F::Cocoa,
+        "JigsawBlock" => F::Jigsaw,
+        "FrogspawnBlock" => F::Frogspawn,
         _ => return None,
     })
 }
@@ -467,7 +506,9 @@ pub fn state_for_placement(
     let pos = context.clicked_pos();
     let fresh = with_water(world, default, pos);
     match family(default) {
-        F::Plain | F::Deferred | F::Unreplaceable => Some(default),
+        F::Plain | F::Deferred | F::Unreplaceable | F::SugarCane | F::Cactus | F::CactusFlower => {
+            Some(default)
+        }
         F::Waterlogged => Some(fresh),
         F::Axis
         | F::Facing(_)
@@ -509,6 +550,23 @@ pub fn state_for_placement(
         | F::PressurePlate
         | F::Cake
         | F::LilyPad => plants::state_for_placement(world, fresh, context),
+        F::Multiface | F::Vine => tier2_multiface::state_for_placement(world, fresh, context),
+        F::HugeMushroom => Some(tier2_mushroom::state_for_placement(world, fresh, context)),
+        F::ChorusPlant | F::ChorusFlower => {
+            Some(tier2_chorus::state_for_placement(world, fresh, context))
+        }
+        F::Scaffolding => Some(tier2_scaffolding::state_for_placement(
+            world, fresh, context,
+        )),
+        F::Campfire => Some(tier2_campfire::state_for_placement(world, fresh, context)),
+        F::Lectern => Some(tier2_lectern::state_for_placement(fresh, context)),
+        F::Bell => tier2_bell::state_for_placement(world, fresh, context),
+        F::TripWire => Some(tier2_tripwire::wire_placement(world, fresh, context)),
+        F::TripWireHook => tier2_tripwire::hook_placement(world, fresh, context),
+        F::Tilled => Some(tier2_tilled::state_for_placement(world, fresh, pos)),
+        F::Cocoa | F::Jigsaw | F::Frogspawn => {
+            tier2_misc::state_for_placement(world, fresh, context)
+        }
     }
 }
 
@@ -538,6 +596,14 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
         F::Plant(_) | F::Carpet | F::PressurePlate | F::Cake | F::LilyPad => {
             plants::can_survive(world, state, pos)
         }
+        F::Multiface | F::Vine => tier2_multiface::can_survive(world, state, pos),
+        F::ChorusPlant | F::ChorusFlower => tier2_chorus::can_survive(world, state, pos),
+        F::Scaffolding => tier2_scaffolding::can_survive(world, pos),
+        F::Bell => tier2_bell::can_survive(world, state, pos),
+        F::TripWireHook => tier2_tripwire::hook_can_survive(world, state, pos),
+        F::Tilled => tier2_tilled::can_survive(world, state, pos),
+        F::SugarCane | F::Cactus | F::CactusFlower => tier2_stalks::can_survive(world, state, pos),
+        F::Cocoa | F::Frogspawn => tier2_misc::can_survive(world, state, pos),
         _ => true,
     }
 }
@@ -551,6 +617,7 @@ pub fn can_be_replaced(world: &dyn BlockWorld, state: u16, context: &PlaceContex
             counters::can_be_replaced(world, state, context)
         }
         F::Unreplaceable => false,
+        F::Multiface | F::Vine => tier2_multiface::can_be_replaced(world, state, context),
         _ => default_can_be_replaced(state, context),
     }
 }
@@ -577,12 +644,17 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         | F::Facing(_)
         | F::Hopper
         | F::Rod
-        | F::TurtleEgg => state,
+        | F::TurtleEgg
+        | F::Lectern
+        | F::Jigsaw => state,
+        F::Chest if tier2_tools::is_copper_chest(state) => tier2_tools::copper_chest_update(update),
         F::Anvil | F::Falling | F::ConcretePowder | F::Chest | F::AmethystCluster => {
             facing::update_shape(world, update)
         }
         F::Stairs | F::Slab | F::Trapdoor => stairs::update_shape(world, update),
-        F::Door | F::Bed | F::DoublePlant => double::update_shape(world, update),
+        F::Door => tier2_tools::door_half_follows(update)
+            .unwrap_or_else(|| double::update_shape(world, update)),
+        F::Bed | F::DoublePlant => double::update_shape(world, update),
         F::Fence | F::FenceGate | F::Wall | F::Pane => connect::update_shape(world, update),
         F::Torch
         | F::WallTorch
@@ -610,16 +682,31 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         | F::PressurePlate
         | F::Cake
         | F::LilyPad => plants::update_shape(world, update),
+        F::Multiface | F::Vine => tier2_multiface::update_shape(world, update),
+        F::HugeMushroom => tier2_mushroom::update_shape(update),
+        F::ChorusPlant | F::ChorusFlower => tier2_chorus::update_shape(world, update),
+        F::Scaffolding => {
+            tier2_scaffolding::schedule_check(world, update.pos);
+            state
+        }
+        F::Campfire => tier2_campfire::update_shape(state, update.direction, update.neighbor_state),
+        F::Bell => tier2_bell::update_shape(world, update),
+        F::TripWire => tier2_tripwire::wire_update(update),
+        F::TripWireHook => tier2_tripwire::hook_update(world.as_dyn(), update),
+        F::Tilled => tier2_tilled::update_shape(world, update),
+        F::SugarCane | F::Cactus | F::CactusFlower => tier2_stalks::update_shape(world, update),
+        F::Cocoa | F::Frogspawn => tier2_misc::update_shape(world, update),
     }
 }
 
-/// `onPlace`: falling blocks schedule their fall tick.
+/// `onPlace`: falling blocks schedule their fall tick, scaffolding its distance check.
 pub fn on_place(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    if matches!(
-        family(state),
-        Family::Falling | Family::ConcretePowder | Family::Anvil
-    ) {
-        facing::schedule_fall(world, state, pos);
+    match family(state) {
+        Family::Falling | Family::ConcretePowder | Family::Anvil => {
+            facing::schedule_fall(world, state, pos);
+        }
+        Family::Scaffolding => tier2_scaffolding::schedule_check(world, pos),
+        _ => {}
     }
 }
 

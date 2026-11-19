@@ -2,9 +2,9 @@
 //!
 //! [`get`] looks a key up in the generated subset of vanilla's `en_us.json` (the key prefixes
 //! listed in `xtask`'s `LANG_PREFIXES`: command feedback, argument and parse errors, chat
-//! formats, disconnect messages, game mode and difficulty names). It is what the server uses
-//! to render translatable components as plain English for the console and RCON; clients
-//! translate on their side.
+//! formats, disconnect messages, game mode and difficulty names, item and block names). It is
+//! what the server uses to render translatable components as plain English for the console and
+//! RCON; clients translate on their side.
 //!
 //! [`decompose`] and [`format`] follow vanilla's `TranslatableContents`: `%s` takes the next
 //! argument, `%<n>$s` takes argument `n` (1-based), `%%` is a literal `%`. Any other `%`
@@ -149,7 +149,13 @@ mod tests {
             get("argument.player.unknown"),
             Some("That player does not exist")
         );
-        assert_eq!(get("block.minecraft.stone"), None);
+        assert_eq!(get("block.minecraft.stone"), Some("Stone"));
+        assert_eq!(get("item.minecraft.stick"), Some("Stick"));
+        assert_eq!(
+            get("clear.failed.single"),
+            Some("No items were found on player %s")
+        );
+        assert_eq!(get("gui.done"), None);
         assert_eq!(get_or_key("no.such.key"), "no.such.key");
     }
 

@@ -73,16 +73,20 @@ pub const BIOME_NETWORK_FIELDS: &[&str] = &[
 /// Key prefixes of the English translations Plank keeps (`data/<version>/lang_en_us.json`,
 /// see [`lang`]): what command feedback, argument and parse errors, permission errors, chat
 /// formats, disconnect and join/quit messages, game mode and difficulty names need when they
-/// are rendered for the console or RCON. `translation.test.` pins the formatter against the
-/// vanilla test strings.
+/// are rendered for the console or RCON. Item names (`item.minecraft.`, and
+/// `block.minecraft.` for block items) appear in `/give` feedback; `/clear` fails with
+/// `clear.failed.*`. `translation.test.` pins the formatter against the vanilla test strings.
 pub const LANG_PREFIXES: &[&str] = &[
     "argument.",
     "arguments.",
+    "block.minecraft.",
     "chat.",
+    "clear.",
     "command.",
     "commands.",
     "disconnect.",
     "gameMode.",
+    "item.minecraft.",
     "multiplayer.",
     "options.difficulty.",
     "parsing.",

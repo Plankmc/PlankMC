@@ -98,7 +98,7 @@ fn families_cover_every_probe_class() {
             "{class} is not a probe class"
         );
         assert!(
-            matches!(*milestone, "W5" | "M9" | "M11"),
+            matches!(*milestone, "M9" | "M11"),
             "{class}: {milestone}"
         );
     }

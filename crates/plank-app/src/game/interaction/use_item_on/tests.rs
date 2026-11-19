@@ -841,3 +841,205 @@ fn off_hand_placement_swings_the_off_hand_for_viewers() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Menu blocks outside M7: the click is consumed, nothing opens
+// ---------------------------------------------------------------------------------------------
+
+/// A second player watching the first, with the setup's recordings cleared.
+fn observe(setup: &mut Setup) -> Recorder {
+    let observer = join(
+        &mut setup.state,
+        &setup.storage,
+        &setup.channel,
+        2,
+        "Observer",
+    );
+    for _ in 0..3 {
+        setup.state.tick(Instant::now());
+        pump(&mut setup.state, &setup.storage, &setup.channel);
+    }
+    clear(&setup.recorder);
+    clear(&observer);
+    observer
+}
+
+fn sneak(state: &mut ServerState) {
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::PlayerInput(play::PlayerInput {
+                flags: play::input_flags::SHIFT,
+            }),
+        },
+        Instant::now(),
+    );
+    state.tick(Instant::now());
+}
+
+#[test]
+fn menu_blocks_outside_m7_consume_the_click_without_a_menu() {
+    for block in [
+        "minecraft:furnace",
+        "minecraft:stonecutter",
+        "minecraft:anvil",
+        "minecraft:brewing_stand",
+    ] {
+        let mut setup = setup("stone");
+        let target = setup.target;
+        put_block(&mut setup, target, block);
+        let observer = observe(&mut setup);
+        place_on_top(&mut setup.state, target, 1);
+        // Vanilla's `SUCCESS`: the held stone is not placed and nothing opens; the user only
+        // gets the two resyncs, the viewers the two swings.
+        assert_eq!(
+            state_name(&mut setup.state, up(target)),
+            "minecraft:air",
+            "{block}"
+        );
+        assert!(open_menu(&setup.state).is_none(), "{block}");
+        assert_eq!(
+            menu_ids(&setup.recorder),
+            [ids::BLOCK_UPDATE, ids::BLOCK_UPDATE],
+            "{block}"
+        );
+        assert_eq!(
+            menu_ids(&observer),
+            [ids::SWING_ANIMATION, ids::SWING_ANIMATION],
+            "{block}"
+        );
+    }
+}
+
+#[test]
+fn sneaking_with_a_block_places_it_against_a_furnace() {
+    let mut setup = setup("stone");
+    let furnace = setup.target;
+    put_block(&mut setup, furnace, "minecraft:furnace");
+    sneak(&mut setup.state);
+    clear(&setup.recorder);
+    use_on(&mut setup.state, furnace, 2, [0.5, 0.5, 0.0], 1);
+    let front = BlockPos::new(furnace.x, furnace.y, furnace.z - 1);
+    assert_eq!(state_name(&mut setup.state, front), "minecraft:stone");
+}
+
+#[test]
+fn lecterns_consume_held_blocks_and_open_nothing() {
+    let mut setup = setup("stone");
+    let lectern = setup.target;
+    put_block(&mut setup, lectern, "minecraft:lectern");
+    let observer = observe(&mut setup);
+    // Without a book: the held block asks for the empty-hand use, which consumes the click
+    // (`CONSUME`: no swing at all).
+    place_on_top(&mut setup.state, lectern, 1);
+    assert_eq!(state_name(&mut setup.state, up(lectern)), "minecraft:air");
+    assert!(menu_ids(&observer).is_empty());
+    // With a book: `SUCCESS` (the book's menu, not implemented).
+    let with_book = plank_game::blocks::families::state::with_bool(
+        plank_data::blocks::default_state("minecraft:lectern").unwrap(),
+        "has_book",
+        true,
+    );
+    assert!(
+        setup
+            .state
+            .level_blocks()
+            .set_block_default(lectern, with_book, UpdateFlags::ALL)
+    );
+    setup.state.tick(Instant::now());
+    clear(&observer);
+    place_on_top(&mut setup.state, lectern, 2);
+    assert_eq!(state_name(&mut setup.state, up(lectern)), "minecraft:air");
+    assert!(open_menu(&setup.state).is_none());
+    assert_eq!(
+        menu_ids(&observer),
+        [ids::SWING_ANIMATION, ids::SWING_ANIMATION]
+    );
+}
+
+#[test]
+fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
+    use plank_game::interaction::place_context::Placer;
+    use plank_game::interaction::use_on::{InteractionResult, SwingSource};
+    use plank_game::world::memory::MemoryWorld;
+    use plank_types::Vec3;
+
+    use super::{MENU_CLASSES_OUTSIDE_M7, menu_outside_m7};
+
+    // Every listed class is a probe class.
+    for class in MENU_CLASSES_OUTSIDE_M7 {
+        assert!(
+            (0..plank_data::blocks::BLOCKS.len())
+                .any(|i| plank_data::physics::block(i).is_some_and(|b| b.class == *class)),
+            "{class}"
+        );
+    }
+    let placer = |mode, op_level| Placer {
+        entity_id: 1,
+        uuid: 1,
+        mode,
+        yaw: 0.0,
+        pitch: 0.0,
+        eyes: Vec3::new(0.5, 1.62, 0.5),
+        feet: Vec3::new(0.5, 0.0, 0.5),
+        secondary_use: false,
+        op_level,
+    };
+    let success = Some(InteractionResult::Success(SwingSource::Client));
+    let state = |name: &str| plank_data::blocks::default_state(name).unwrap();
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 0, 0);
+    let survival = placer(GameMode::Survival, 0);
+    for name in [
+        "minecraft:blast_furnace",
+        "minecraft:smoker",
+        "minecraft:grindstone",
+        "minecraft:cartography_table",
+        "minecraft:loom",
+        "minecraft:damaged_anvil",
+        "minecraft:enchanting_table",
+        "minecraft:beacon",
+        "minecraft:crafter",
+    ] {
+        assert_eq!(
+            menu_outside_m7(&world, &survival, pos, state(name)),
+            success,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        menu_outside_m7(&world, &survival, pos, state("minecraft:lectern")),
+        Some(InteractionResult::Consume)
+    );
+    for name in [
+        "minecraft:stone",
+        "minecraft:bell",
+        "minecraft:chiseled_bookshelf",
+    ] {
+        assert_eq!(
+            menu_outside_m7(&world, &survival, pos, state(name)),
+            None,
+            "{name}"
+        );
+    }
+    // Game-master screens: only for a creative op (level 2) with the block entity there.
+    let command_block = state("minecraft:command_block");
+    let game_master = placer(GameMode::Creative, 2);
+    assert_eq!(
+        menu_outside_m7(&world, &game_master, pos, command_block),
+        None
+    );
+    assert!(world.set_block_default(pos, command_block, UpdateFlags::ALL));
+    assert_eq!(
+        menu_outside_m7(&world, &game_master, pos, command_block),
+        success
+    );
+    assert_eq!(
+        menu_outside_m7(&world, &placer(GameMode::Creative, 1), pos, command_block),
+        None
+    );
+    assert_eq!(
+        menu_outside_m7(&world, &placer(GameMode::Survival, 4), pos, command_block),
+        None
+    );
+}

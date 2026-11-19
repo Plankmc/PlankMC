@@ -457,6 +457,32 @@ mod tests {
     }
 
     #[test]
+    fn rcon_feedback_names_the_item_in_english() {
+        let mut server = server();
+        let (reply, answer) = flume::bounded(1);
+        server.state.handle(
+            crate::game::Inbound::Rcon {
+                id: 1,
+                command: "give Alex stick 3".to_owned(),
+                reply,
+            },
+            std::time::Instant::now(),
+        );
+        assert_eq!(answer.try_recv().unwrap(), "Gave 3 [Stick] to Alex");
+        // A block item's name comes from the block keys.
+        let (reply, answer) = flume::bounded(1);
+        server.state.handle(
+            crate::game::Inbound::Rcon {
+                id: 1,
+                command: "give Alex stone".to_owned(),
+                reply,
+            },
+            std::time::Instant::now(),
+        );
+        assert_eq!(answer.try_recv().unwrap(), "Gave 1 [Stone] to Alex");
+    }
+
+    #[test]
     fn creative_players_keep_nothing_that_does_not_fit() {
         let mut server = server();
         server
