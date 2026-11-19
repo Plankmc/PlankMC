@@ -83,6 +83,54 @@ Known differences are pinned in `KNOWN` and `KNOWN_ADMIN`: a pinned row fails wh
 changes, and an unpinned difference fails as usual. Both tests use a throwaway Paper with RCON
 enabled (`RCON_PASSWORD=plank-throwaway`).
 
+## Blocks, items and light (M7, M8)
+
+| Suite | File | What it checks |
+|---|---|---|
+| Data validation (no Docker) | `plank-data` (`physics`, `shapes`, `light`, `items`, `sound`) | The data probe's tables cover every block, state and item, with spot values: hardness of stone, obsidian and bedrock, the tool requirement of stone against dirt, clone items and crafting remainders, light emission and dampening, the face masks of slabs, stairs and snow layers, sound types |
+| Codecs and hashes (no Docker) | `plank-items` (`tests/codecs.rs`, `tests/hash_vectors.rs`) | Every item's default components decode from JSON and re-encode to JSON, NBT and the wire unchanged; normalisation; creative validation; locked slots keep undecodable entries; hand-computed hash vectors (the table for vectors from the official client stays empty until a capture session with it) |
+| Domain (no Docker) | `plank-game` unit tests | Neighbour updater order traces and `set_block` semantics (`world`); every placement family against hand-computed vanilla expectations and the capture and replay order (`blocks::families::tests`); the dig state machine and destroy-speed table (`interaction::dig`); every block loot table decoding and drop distributions (`loot`); one test per click row and quick-move rule with the exact packets (`menu::click::tests`); recipes (identifier order, 1746 displays and 113 groups, matching, placement, unlocks); item entity physics, pickup and despawn |
+| Light engine (no Docker) | `plank-world` `light::tests` (`cases`, `states`, `prop`) | Hand-computed oracles on synthetic tables (a torch in open air and across a chunk border, glowstone under a slab, stairs, leaves, a water column, a roof placed and removed), Paper's section-state rules from the M3 experiments (the 3×3×3 rule, `Init` all-zero after place and remove, `Hidden` block nibbles), no sky engine without sky light, batch relighting, and a property test: incremental updates equal lighting from scratch |
+| Light in the server (no Docker) | `plank-app` `game::light::tests`, `plank-testkit` `light_relight.rs` | Trusted chunks get edge checks, `write-trusted`, the light pass, `light_update` only to border players and before the block updates; relighting the FULL fixture chunks whose neighbourhood is known reproduces the light Paper saved, states included; light written as trusted round-trips |
+| Golden (no Docker) | `plank-protocol` `packet_golden.rs` (`m7_*`) | 55 Paper packet bodies from the M7 captures (`tests/fixtures/26.3/m7/`) decode and re-encode byte for byte, stacks compared as maps; the twelve component hashes Paper accepted from the scripted client are pinned |
+| Persistence (no Docker) | `plank-anvil` `tests/{player_golden,entities,poi,ticks}.rs`, `persistence_e2e.rs` | Owned player keys (`Inventory`, `EnderItems`, `equipment`, `recipeBook`) with every other key kept; Paper entity chunks byte-identical when untouched, cleared once, never written when unreadable; edited POI sections rewritten `Valid:0b`; scheduled ticks round-trip and merge; the flat fixture's dropped item is simulated and saved next to its opaque neighbour |
+| End to end (no Docker) | `blocks_e2e.rs`, `inventory_e2e.rs` | An in-process Plank: place, break, edit a sign, open a chest, craft, drop and pick up; a rejoin sees the edits and their light |
+| Differential (Docker) | `differential_blocks.rs` (`blocks_differential`), `differential_inventory.rs` (`inventory_differential`, `containers_differential`), `differential_recipes.rs` (`recipes_differential`) | The same scripts on a throwaway Paper and on Plank: creative and survival breaking, placement of every tier-1 family, signs, the build limit, spawn protection, adventure and spectator; clicks of every type in window 0 and each container, stale state ids, wrong hashes, invalid slots, saved inventories cross-loaded; the recipe join packets, `/recipe`, crafting, recipe-book placement and Paper's `place_recipe` limit |
+| World lab (Docker, milestone close) | `crates/plank-worldlab` (`relight-disk`, the edits script) | Paper noise terrain relit in-process and compared with Paper's saved light on the interior of the square; the same `/setblock` and `/fill` list run over RCON on both servers, compared on disk, in rejoin chunk packets and in border `light_update`s |
+| Benchmarks | `crates/plank-world/benches/light.rs` | Lighting one chunk and a square, incremental edits, a large fill; the per-tick budget is chosen from them (rows in `docs/benchmarks.md`) |
+| Paper captures (Docker, one-off) | `paper_m7.rs` (`#[ignore]`) | The M7 spikes and the golden bodies: dig timing, placement order, menus, item entities, border light, recipe join packets |
+
+Known differences are pinned in `KNOWN_BLOCKS` and `KNOWN_ITEMS`, like M6's tables. Packets are
+compared with these normalisations: entity ids, sound seeds and Paper's hash orders (property
+sets, the initial `recipe_book_add`, heightmaps) as sets; `stateId` exactly; `light_update` by
+content, not by tick (Paper lights asynchronously, Plank one tick after the change).
+
+Rules for these tests:
+
+- Paper times digging with the wall clock: a scripted STOP must follow real elapsed time, not a
+  number of ticks. In process the digging clock is the test's clock, which only reaches a
+  delayed destroy for an airborne player, so there is no in-process test of digging stone by
+  hand in survival yet.
+- The scripted client computes item hashes with `plank-items`. A wrong hash shows up as an extra
+  `container_set_slot` on both servers. Twelve component hashes are verified against Paper
+  this way; checking the official 26.3 client's own hashing and drag packets needs a short
+  capture session with a real client, which is still open, so the suites tolerate the
+  self-healing resend.
+- Item stacks inside Paper's packets are decoded with `plank_testkit::stacks`, which passes
+  `plank-items`' component length measure to the protocol decoders.
+- Entity and POI storage have no fault-injection points yet; their error paths are tested with
+  unreadable records only.
+
+### The data probe (Docker)
+
+The block, shape, light, item and sound tables come from Plank's data probe
+([ADR 0013](adr/0013-data-probe.md)). `cargo xtask extract-data` runs the vanilla data generator
+and then the probe in an `eclipse-temurin:25-jdk` container against the cached server jar;
+`cargo xtask extract-data --probe-only` reruns only the probe. The probe's output is verified
+against the generator data (block order, state ranges, every referenced registry entry, shapes
+on the 1/16 grid) and any failed check fails the extraction. CI does not run the probe:
+`cargo xtask codegen --check` catches committed tables that no longer match `data/<version>/`.
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary
@@ -189,8 +237,10 @@ copied from the fixtures:
 1. A new creative world: join, move, restart, rejoin; same position, game mode and chunk.
 2. The flat fixture: a stored player spawns at its saved position and sees its saved edits; light
    equals Paper's.
-3. After join, leave and stop, every FULL record, `entities/`, `game_rules`, `weather` and the
-   root `world_clocks` are byte-identical; the nether, end, advancements and stats are untouched.
+3. After join, leave and stop, every FULL record and the root `world_clocks` are byte-identical;
+   the nether, end, advancements and stats are untouched. (The game rules and the weather are
+   owned since M6, and the entity chunks since M7: the fixture's dropped item is simulated and
+   saved with its chunk.)
 4. With a short unload delay, generated chunks reach disk before shutdown.
 5. With a short autosave period, chunks reach disk and `level.dat` is rewritten.
 6. A chunk with an unsupported `DataVersion`, a truncated zlib chunk and an unknown status are
@@ -260,9 +310,14 @@ cargo nextest run -p plank-worldlab --features docker -j 1
 ### Fixtures
 
 `tests/fixtures/26.3/` holds real Paper 26.3 data (exact region records, small regions, whole
-world folders, LZ4 vectors, block-entity captures), under 450 KB in total. Its `README.md`
-records where every file comes from and why it was chosen; `MANIFEST.json` records size, SHA-256,
-kind and source; `SELECTION.json` records the exact coordinates cut from each staging input.
+world folders, LZ4 vectors, block-entity captures, the packet bodies of `m4/`, `m6/` and `m7/`),
+under 450 KB in total. Its `README.md` records where every file comes from and why it was
+chosen; `MANIFEST.json` records size, SHA-256, kind and source; `SELECTION.json` records the
+exact coordinates cut from each staging input.
+
+The size budget is nearly full since the M7 captures: a few redundant bodies and the 6 KiB
+border-chunk `light_update` of spike S6 stayed in the staging folder. A new fixture needs room
+made first (or a deliberate budget change in `xtask/src/fixtures.rs`).
 
 - **Pull** (Docker, one-off): `cargo nextest run -p plank-testkit --features docker --test
   fixture_pull --run-ignored only` stages the inputs in `target/fixture-staging/` (flushed copies
@@ -303,6 +358,21 @@ fails with an error other than "not found" on both systems. Permission-based tes
 `#[cfg(unix)]` only. The cross-process lock test re-runs its own binary as the second process;
 the Java lock interop test is Linux-only because Docker Desktop bind mounts do not propagate
 locks.
+
+## Focused runs
+
+Since M7 the full suite costs more than most changes it checks, so work is tested in two
+levels:
+
+- **While a work package is open**, it runs only the tests it adds or changes, filtered to
+  them (`cargo nextest run -p <crate> -E 'test(/pattern/)'`, or `--test <file>`), and only its
+  own Docker suite, one container at a time. A failure outside those tests is reported, not
+  chased.
+- **Once per wave**, after the packages are integrated, the full workspace suite and the policy
+  gates run once, and the failures are fixed in one batch. Every Docker differential suite and
+  the world lab run once more at milestone close.
+
+The T1 milestone (see the roadmap) aims to make the full run cheap enough to run more often.
 
 ## Sharding
 

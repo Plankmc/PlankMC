@@ -13,8 +13,9 @@ Goals:
 - **Clean, hexagonal architecture** that can grow into Folia-style regionised multithreading
   without rewriting game logic.
 
-> **Status: pre-alpha.** Plank can host a flat Anvil world that vanilla clients join. See [`docs/roadmap.md`](docs/roadmap.md)
-> for what works today and what comes next.
+> **Status: pre-alpha.** Plank can host a flat Anvil world that vanilla clients join and build
+> in: breaking and placing blocks, inventories, storage containers, crafting and Paper's light.
+> See [`docs/roadmap.md`](docs/roadmap.md) for what works today and what comes next.
 
 ## Non-goals
 
@@ -28,7 +29,7 @@ Goals:
 | Path | Contents |
 |---|---|
 | `crates/` | The Cargo workspace members (see [`docs/architecture.md`](docs/architecture.md)) |
-| `xtask/` | Developer automation: data extraction, code generation, reference setup, architecture lint |
+| `xtask/` | Developer automation: data extraction (the vanilla data generator and Plank's data probe), code generation, reference setup, architecture lint |
 | `data/<version>/` | Data extracted from the vanilla server's built-in data generator |
 | `docker/paper/` | The Paper reference server used by differential tests |
 | `tests/fixtures/` | Golden packet captures and world fixtures recorded from Paper |
@@ -86,6 +87,29 @@ which Paper's files load into unchanged. RCON uses the vanilla keys: `enable-rco
 and `rcon.password`. A new `server.properties` has `white-list=true`, as in vanilla; add
 yourself with `whitelist add <name>` from the console.
 
+## Blocks, items and light
+
+Players break and place blocks with Paper's timing and packet order, edit signs, use their
+inventory (creative mode included), storage containers (chests, barrels, ender chests, shulker
+boxes, dispensers, droppers and hoppers) and the crafting table with the recipe book; dropped
+items fall, are picked up and are saved with their chunk. The commands `/give`, `/clear`,
+`/setblock`, `/fill` and `/recipe` are available. Light is computed by a port of Paper's
+Starlight engine. Redstone, fluids, furnaces and other workstations, and mobs come later; what
+differs from Paper is listed in `docs/known-differences.md`.
+
+`spawn-protection` and `max-chained-neighbor-updates` in `server.properties` work as in
+vanilla. The light engine is configured in `plank.toml`:
+
+```toml
+[light]
+chunks-per-tick = 32    # chunks the server may light per tick
+write-trusted = false   # save Plank's own light in Paper's Starlight form
+```
+
+With `write-trusted = false` (the default), chunks whose light Plank computed are saved so that
+Paper relights them when it opens the world; light Paper saved is kept as it is unless Plank's
+engine changes it.
+
 ## Development
 
 ```sh
@@ -100,7 +124,7 @@ cargo deny check                                  # licenses and advisories
 Tooling that needs Java runs in Docker:
 
 ```sh
-cargo xtask extract-data      # run the vanilla data generator, refresh data/<version>/
+cargo xtask extract-data      # run the vanilla data generator and the data probe, refresh data/<version>/
 cargo xtask codegen           # regenerate Rust tables from data/<version>/
 cargo xtask paper-ref         # clone Paper into reference/paper (read-only reference)
 cargo xtask decompile         # decompile the vanilla server into reference/vanilla-src

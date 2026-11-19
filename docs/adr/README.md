@@ -18,3 +18,6 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0011](0011-auth-crypto-and-proxies.md) | Authentication crypto, advisories and proxies | Accepted |
 | [0012](0012-commands.md) | Commands | Accepted |
 | [0013](0013-data-probe.md) | Data probe | Accepted |
+| [0014](0014-items-and-game-domain.md) | Items and the game domain | Accepted |
+| [0015](0015-block-interaction.md) | Block interaction | Accepted |
+| [0016](0016-light-engine.md) | Light engine | Accepted |

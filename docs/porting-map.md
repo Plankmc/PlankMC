@@ -16,11 +16,11 @@ observed behaviour and reading, never copied.
 | `world.level.chunk.PalettedContainer`, `Strategy`, palettes | `plank-world::PalettedContainer` | |
 | `world.level.chunk.LevelChunkSection` | `plank-world::Section` | Non-air and fluid counts |
 | `world.level.chunk.DataLayer` | `plank-world::LightLayer` | Uniform layers stored compactly |
-| Starlight `SWMRNibbleArray` (Moonrise patch) | `plank-world::LightNibble`, `ChunkLight` | `Null`/`Uninit`/`Init`/`Hidden` states; trusted vs computed origin |
+| Starlight `SWMRNibbleArray` (Moonrise patch) | `plank-world::LightNibble`, `ChunkLight` (`light::storage`) | `Null`/`Uninit`/`Init`/`Hidden` states ported (GPLv3, [ADR 0016](adr/0016-light-engine.md)); one copy per nibble; trusted vs computed origin |
 | `world.level.levelgen.Heightmap` | `plank-world::heightmap` (`Heightmaps`, `HeightmapKind`), `Chunk::prime_heightmaps`, `Chunk::set_block` | All six kinds; priming and `update` with the motion-blocking tags and fluids |
 | `world.level.block.entity.BlockEntity` (saved form), `LevelChunk` pending block entities | `plank-world::BlockEntities` | Live and pending (`keepPacked`) entities, full saved compound |
 | `world.level.levelgen.FlatLevelSource`, `FlatLevelGeneratorSettings` | `plank-worldgen::FlatGenerator` (`classic`, `from_settings`), `EmptyGenerator` | Layers and biome only; features, lakes and structures ignored with a warning |
-| `network.protocol.game.ClientboundLevelChunkPacketData`, `ClientboundLightUpdatePacketData` | `plank-app::game::chunk_packet` | Light range matches Starlight/Moonrise; block entities in (y, z, x) order |
+| `network.protocol.game.ClientboundLevelChunkPacketData`, `ClientboundLightUpdatePacketData` | `plank-app::game::chunk_packet` | Light range matches Starlight/Moonrise; block entities in (y, z, x) order; past 750, block entities with an update packet are sent apart |
 | `BlockEntity.getUpdateTag` / `saveCustomOnly` per type (Paper 26.3) | `plank-app::game::update_tags` | Table-driven, state-aware; `PublicBukkitValues` stripped |
 | `server.network.ServerHandshakePacketListenerImpl` | `plank-net::connection::handle` | |
 | `server.network.ServerStatusPacketListenerImpl`, `network.protocol.status.ServerStatus` | `plank-net::connection::status_phase`, `ServerStatus::to_json` | |
@@ -30,7 +30,7 @@ observed behaviour and reading, never copied.
 | `server.players.PlayerList.placeNewPlayer`, `sendLevelInfo` (subset) | `plank-app::game::player::send_join_sequence` | |
 | `server.players.PlayerList.placeNewPlayer` / `remove` (Paper order), `tick` latency | `plank-app::game::chat` (`announce_join`, `announce_quit`, `broadcast_latency`) | Paper's join/quit order and messages |
 | `ServerGamePacketListenerImpl.handleChat`, `OutgoingChatMessage`, `PlayerChatMessage` (unsigned) | `plank-app::game::chat::handle_chat` | Offline-mode chat only (M5: signing) |
-| `ChunkMap.TrackedEntity`, Moonrise entity tracker, `ServerEntity` (pairing, `sendChanges`) | `plank-app::game::tracking` | Players only; Paper patch 0031 |
+| `ChunkMap.TrackedEntity`, Moonrise entity tracker, `ServerEntity` (pairing, `sendChanges`) | `plank-app::game::tracking` | Players and item entities; Paper patch 0031 |
 | `ServerWaypointManager`, `WaypointTransmitter` | `plank-app::game::tracking` (waypoints) | Locator bar for players |
 | `ServerGamePacketListenerImpl.handleMovePlayer`, `handleAcceptTeleportPacket`, flying kick | `plank-app::game::player::movement` | Arithmetic checks with Paper's speed formula; no collision yet |
 | `server.network.PlayerChunkSender`, `server.level.ChunkTrackingView` | `plank-app::game::chunk_view` | Vanilla pacing, not Moonrise's; two-chunk buffer (473 chunks at view distance 10) |
@@ -56,11 +56,53 @@ observed behaviour and reading, never copied.
 | `server.players.GameProfileCache` (`usercache.json`) | `plank-auth::usercache` | Renamed join message |
 | Brigadier 1.3.11 (`CommandDispatcher`, `StringReader`, tree, suggestions, built-in arguments) | `plank-brigadier` | MIT port with the upstream tests; UTF-16 positions |
 | `commands.Commands` (registration, `sendCommands`), `CommandSourceStack` | `plank-app::game::commands::{mod, source, tree, dispatch, feedback}` | One encoded tree per op level; feedback as data |
-| `commands.arguments.*` (selectors, coordinates, components, game profiles, resources, time, game mode) | `plank-app::game::commands::arguments` | Players-only selectors |
+| `commands.arguments.*` (selectors, coordinates, components, game profiles, resources, time, game mode, block states and predicates, item stacks and predicates) | `plank-app::game::commands::arguments` | Players-only selectors; `item_predicate` supports the `count`, `damage` and `custom_data` sub-predicates |
 | `nbt.TagParser` / SNBT grammar | `plank-nbt::snbt` | |
-| `server.commands.*` (the M6 set) | `plank-app::game::commands::builtin` | One file per command |
+| `server.commands.*` (the M6 set; `GiveCommand`, `ClearInventoryCommands`, `SetBlockCommand`, `FillCommand`, `RecipeCommand` in M7) | `plank-app::game::commands::builtin` | One file per command |
 | `server.players.{ServerOpList, UserWhiteList, UserBanList, IpBanList, StoredUserList}`, `PlayerList.canPlayerLogin` | `plank-userfiles`, `plank-app::admin` | Gson-style JSON, Paper's semantics |
 | `server.rcon.thread.RconThread`, `RconClient` | `plank-net::rcon` | |
 | `server.ServerTickRateManager`, `world.TickRateManager` | `plank-app::game::tick_rate` | |
 | `world.level.gamerules.GameRules` | `plank-data::game_rules`, `plank-app::game::world_state` | Typed rules, stored in the `game_rules` saved data |
-
+| `world.item.ItemStack` (persistent and optional stream codecs), `ItemStackTemplate` | `plank-items::{stack, wire}` | Count 1–99; patch normalised against the item's defaults ([ADR 0014](adr/0014-items-and-game-domain.md)) |
+| `core.component.DataComponentPatch`, `PatchedDataComponentMap` | `plank-items::patch` | Persistent, stream and delimited (creative) forms |
+| `core.component.DataComponents` and the `world.item.component` value types | `plank-items::components` | All 122 types, one schema each |
+| DataFixerUpper `DynamicOps` and `Codec`, `NbtOps`, `JsonOps` | `plank-items::{ops, codec}` | An ops trait and the `record!` macro; behaviour only |
+| `util.HashOps`, `network.HashedStack`, `HashedPatchMap` | `plank-items::hash` | CRC32C table in the crate |
+| `network.chat.ComponentSerialization` (codec form, inside items) | `plank-items::components::text` | Every content type, style field and event; inline dialogs kept as NBT |
+| `core.Holder`, `HolderSet` and their codecs | `plank-items::registry` | Network ids in registry order; tags not checked against registry tags |
+| `world.ItemStackWithSlot`, `ContainerHelper` (saved item lists) | `plank-items::slot`, `plank-game::container::block_entity` | Undecodable entries kept as locked slots |
+| `handleSetCreativeModeSlot` decoding, `ItemStack.validateStrict` | `plank-items::creative` | Paper's depth and size quotas |
+| Block and state properties (destroy time, explosion resistance, tool requirement, `replaceable`, shapes, `isFaceSturdy`, light emission and dampening, face occlusion shapes), `SoundType`, `BlockItem`, clone items, crafting remainders | `plank-data::{physics, shapes, light, items, sound}` | Printed by Plank's data probe ([ADR 0013](adr/0013-data-probe.md)), not ported |
+| `world.level.Level.setBlock`, `LevelChunk.setBlockState`, `Block.UPDATE_*` | `plank-game::world` (`BlockWorld`, `flags`), `plank-app::game::block_world` | One mutation seam ([ADR 0015](adr/0015-block-interaction.md)) |
+| `world.level.redstone.CollectingNeighborUpdater` (+ Paper's `max-chained-neighbor-updates`) | `plank-game::world::updater` | `neighborChanged` is a no-op until M9 |
+| `ChunkHolder.changedBlocksPerSection` (fastutil set order) | `plank-game::world::events` (`ChangedBlocks`) | |
+| `world.ticks.LevelChunkTicks`, `Level.scheduleTick` | `plank-world::ScheduledTicks`, `plank-game::world::ticks`, `plank-anvil::codec::ticks` | Recorded and saved, never run (M9) |
+| `BlockBehaviour.updateShape`, `Block.updateOrDestroy`, `SupportType` and sturdy faces | `plank-game::blocks::{shape_update, support}` | |
+| `world.level.block.*Block` placement and shape rules (`getStateForPlacement`, `canSurvive`, `canBeReplaced`, `updateShape`, `setPlacedBy`) | `plank-game::blocks::families` | One family per group of classes; the others listed in `DEFERRED` |
+| `SignBlock`, `SignBlockEntity`, `SignApplicator` items (dyes, glow and ink sacs, honeycomb), `handleSignUpdate` | `plank-game::blocks::sign`, `plank-app::game::interaction::sign` | Paper's editor rules |
+| Fresh block entity saved keys, `BlockItem.updateCustomBlockEntityTag`, `BlockEntity.applyComponentsFromItemStack` | `plank-game::blocks::families::block_entity` | |
+| `ServerPlayerGameMode` (digging) with Paper's lag-compensated clock | `plank-game::interaction::dig`, `plank-app::game::interaction::dig` | Wall-clock timing |
+| `BlockBehaviour.getDestroyProgress`, `Player.getDestroySpeed` | `plank-game::interaction::destroy_speed` | No status effects yet |
+| `Player.blockActionRestricted`, spawn protection, adventure `can_break` and `can_place_on` | `plank-game::interaction::rules` | |
+| `UseOnContext`, `BlockPlaceContext`, `Direction.orderedByNearest` | `plank-game::interaction::place_context` | Vanilla's sine table |
+| `BlockItem.place`, `ItemStack.useOn` with Paper's block capture | `plank-game::interaction::place` | Capture and replay; sound at the clicked block |
+| `ServerPlayerGameMode.useItemOn`, `useItem`; `handleUseItemOn`, `handleUseItem` with Spigot's packet spam limiter | `plank-game::interaction::use_on`, `plank-app::game::interaction::{use_item_on, use_item, limits}` | |
+| `world.level.storage.loot` (tables, pools, conditions, functions, number providers), `RandomSequences`, `XoroshiroRandomSource`, `LegacyRandomSource` | `plank-game::loot::{table, eval, random}` | Every type the block tables use |
+| `Block.dropResources`, `popResource`, `Containers.dropContents`, `BlockEntity.collectComponents` | `plank-game::loot::{drops, components}` | |
+| `AbstractContainerMenu`, `RemoteSlot`, `Slot` and its subclasses (with Paper's patches) | `plank-game::menu::{mod, slot, remote, click, quick_move}` | Click table, quick craft, 15-bit state ids |
+| `InventoryMenu`, `ChestMenu`, `DispenserMenu`, `HopperMenu`, `ShulkerBoxMenu`, `CraftingMenu`, `ResultSlot` | `plank-game::menu::{inventory_menu, chest, generic_3x3, hopper, shulker, crafting, result_slot}` | |
+| `world.entity.player.Inventory`, `EntityEquipment`, `PlayerEnderChestContainer`, `ItemStack.hurtAndBreak` | `plank-game::inventory` | |
+| `ChestBlock`, `BarrelBlock`, `EnderChestBlock`, `ShulkerBoxBlock` (use), `ContainerOpenersCounter`, `LockCode` | `plank-game::container`, `plank-app::game::containers` | Paper's open order |
+| `RecipeManager`, `RecipeMap`, the recipe types and `CustomRecipe`s, `Ingredient`, `CraftingInput`, `StackedContents`, `ServerPlaceRecipe`, `PlaceRecipeHelper`, `RecipeDisplay`, `SlotDisplay`, `ServerRecipeBook` | `plank-game::recipe` | Deterministic item choice where vanilla follows hash order |
+| The hidden recipe advancements (`inventory_changed`, `enter_block`, `tick`) | `plank-game::recipe::unlock` | Narrow evaluator; no progress files |
+| `PlayerList` recipe join packets, `handlePlaceRecipe` with Paper's packet limiter and recipe-spam throttler | `plank-app::game::recipes` | |
+| `handleContainerClick`, `handleContainerClose`, `handleSetCreativeModeSlot`, `handleSetCarriedItem`, `handlePickItemFromBlock`, the hand swap; `LivingEntity.detectEquipmentUpdates` and Paper's sanitising of items shown to others | `plank-app::game::inventory` | |
+| `world.entity.item.ItemEntity` | `plank-game::entity::item` | Simplified physics, no merging |
+| `ServerLevel.addFreshEntity`, item ticking, `ItemEntity.playerTouch`, `PersistentEntitySectionManager` (items only) | `plank-app::game::entities` | |
+| `world.level.chunk.storage.EntityStorage`, `SimpleRegionStorage` (entity chunks) | `plank-anvil::entities`, `plank-anvil::io` | Opaque entities kept byte for byte ([ADR 0010](adr/0010-entities-and-poi.md)) |
+| `world.entity.ai.village.poi.PoiManager`, `SectionStorage` (`Valid` flag) | `plank-anvil::poi` | Edited sections marked `Valid:0b` only |
+| Starlight `StarLightEngine`, `BlockStarLightEngine`, `SkyStarLightEngine` (Moonrise patch) | `plank-world::light::{engine, block, sky, queue, empty, edges, relight}` | Ported (GPLv3, [ADR 0016](adr/0016-light-engine.md)) |
+| `StarlightAbstractBlockState.isConditionallyFullOpaque`, `Shapes.faceShapeOccludes` | `plank-world::light::table` | Ported; the production table comes from the data probe |
+| Paper's per-chunk light task set (`HashSet<BlockPos>` iteration order) | `plank-world::light::pending` | Java hash order emulated |
+| Moonrise `ChunkLightTask`, `StarLightInterface` scheduling, `ChunkHolder.sectionLightChanged` and the light part of `broadcastChanges` | `plank-app::game::light` | Lighting step, one light pass per tick, `light_update` to border players |
+| `ChunkHolder.broadcastChanges` (blocks), `ackBlockChangesUpTo` | `plank-app::game::broadcast` | |

@@ -12,8 +12,8 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 | **M5** | Online mode and proxies: encryption, session auth, skins, Velocity/Bungee; signed chat | High (signed chat: Medium) | ✅ Done: online login against Mojang's session service (endpoint discovery, skins, user cache), Velocity modern and BungeeCord legacy forwarding, signed chat with sessions, chains and last-seen acknowledgements; differential tests against Paper with fake services green. Checked with a premium account on a real client |
 | **M6** | Commands: Brigadier port, argument parsers, core vanilla commands, `/tick`, ops/whitelist/bans | High | ✅ Done: Brigadier port, 32 vanilla commands (admin, players and chat, world state, `/tick`), selectors and the other argument types, per-level command trees and suggestions, ops/whitelist/bans with login checks, console and RCON; differential tests against Paper |
 | ★ **v0.1 "Lobby"** | Production-usable for hubs and minigames on pre-built worlds | — | |
-| M7 | Interaction: break/place, block updates, inventories, containers, data components, recipes | Medium (large) | |
-| M8 | Lighting engine (port Moonrise/Starlight ideas) | Medium-High | |
+| **M7** | Interaction: break/place, block updates, inventories, containers, data components, recipes | Medium (large) | ✅ Done: breaking with Paper's wall-clock timing and the vanilla block loot tables, placement with Paper's capture and replay for every tier-1 block family, signs, shape and neighbour updates in vanilla's order, all 122 data components (NBT, JSON, network and hash codecs), the player inventory and creative mode, storage containers, crafting and the recipe book with vanilla's unlocks, item entities saved with their chunks, `/give`, `/clear`, `/setblock`, `/fill`, `/recipe`; differential tests against Paper |
+| **M8** | Lighting engine (port Moonrise/Starlight ideas) | Medium-High | ✅ Done: a port of Paper's Starlight engine; chunks lit when they load and sent once they and their neighbours are lit, Paper's trusted light kept with edge checks, incremental light after edits, `light_update` to border players; Paper's saved light reproduced byte for byte on the fixtures |
 | **T1** | Test speed: warm and shared build caches, tests selected by changed crates, one test build run as shards on several nodes, reusable Paper containers (details below) | High | |
 | M9 | Scheduled ticks, fluids, random ticks, redstone with exact update order | Medium | |
 | ★ **v0.2 "Build/Creative"** | | — | |
@@ -53,13 +53,34 @@ right after M7+M8 and aims to cut the time from a patch to a full green run.
 - **Done when** the full suite, Docker included, runs in a fraction of today's time on the same
   hardware and scales with the number of nodes.
 
-## Known gaps after M6
+## Known gaps after M8
 
 Details and the Paper behaviour for each item are in [`known-differences.md`](known-differences.md).
 
-- Commands cover lobby administration, players, chat and world state; commands that need
-  inventories, entities, the scoreboard or datapacks come with those milestones, and signed
-  command arguments are relayed unsigned.
+- Blocks: players break and place blocks with Paper's timing, packet order and limits, and the
+  tier-1 block families behave like vanilla; tier-2 families listed in `DEFERRED` place their
+  default state. Nothing reads redstone, scheduled ticks are saved but never run (no falling
+  sand, flowing fluids or growth) and neighbour updates reach no block (M9).
+- Menus: the player inventory, creative mode, the crafting table and the storage containers work
+  (chests, barrels, ender chests, shulker boxes, dispensers, droppers and hoppers as storage).
+  Furnaces, brewing stands, anvils, stonecutters, smithing tables, looms and the other
+  workstations consume the click without opening a menu (M9 and later). Containers with a
+  pending loot table cannot be opened.
+- Items: every data component is modelled; a stack Plank cannot decode stays locked in its slot
+  and is written back unchanged. Equipped items' attributes are not applied, bundles have no
+  click rules of their own, and item hashes are verified against Paper with the scripted client
+  only (a session with the official client is pending).
+- Recipes: every crafting recipe except map extending; unlocks follow the vanilla recipe
+  advancements without writing advancement progress. Vanilla's built-in recipes and loot tables
+  only (no datapacks).
+- Item entities have simplified physics (no merging, fluids or hopper pickup); there are no
+  experience orbs, and no other entity is simulated (M10, M11).
+- Light is Paper's (a port of Starlight). Light updates follow block updates by one tick, and
+  Plank's own light is saved untrusted (Paper relights it) unless `[light] write-trusted` is on;
+  the default is revisited at milestone close.
+- Commands cover lobby administration, players, chat, world state and, since M7, `/give`,
+  `/clear`, `/setblock`, `/fill` and `/recipe`; commands that need entities, the scoreboard or
+  datapacks come with those milestones, and signed command arguments are relayed unsigned.
 - Online mode, proxies and signed chat work; the remaining differences (Java exception texts in
   kick reasons, BungeeCord hostnames, chat reports) are listed in the known differences.
 - Overworld only: the nether and the end are neither loaded nor written, and players saved there
@@ -72,13 +93,12 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
   instruction to open them once in Paper 26.3. Chunks and player files with other versions are
   kept untouched and not saved (the gate and the safety rules are in
   [ADR 0009](adr/0009-persistence-safety.md)).
-- Light is Paper's saved light when it is trusted, otherwise simple light (M8).
-- Entities and POI (`entities/`, `poi/`) are left untouched and stored mobs and items are not
-  sent ([ADR 0010](adr/0010-entities-and-poi.md)); block entities are sent but not validated,
-  and the 750-per-chunk overflow into separate packets is not ported.
-- Weather, game rules, the world border and `InhabitedTime` are frozen; `forceload` chunks are not
-  kept loaded (no commands yet).
+- Stored entities other than items are kept untouched and not sent
+  ([ADR 0010](adr/0010-entities-and-poi.md)); POI sections where blocks changed are left for
+  Paper to rebuild.
+- The world border and `InhabitedTime` are frozen, game rules for systems Plank lacks have no
+  effect, and `forceload` chunks are not kept loaded (no command yet).
 - Pregeneration runs only when Plank creates a world, and an interrupted run does not resume.
-- Join sequence is a subset of Paper's (no recipes, inventory, commands, advancements yet).
+- The join sequence still lacks advancements, health, experience and attributes.
 - Movement checks that need collision ("moved wrongly", clipping into blocks) and entity
   pushing wait for the physics milestone; chat is unsigned (offline mode) and has no spam throttle.
