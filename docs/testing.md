@@ -96,14 +96,18 @@ enabled (`RCON_PASSWORD=plank-throwaway`).
 | Persistence (no Docker) | `plank-anvil` `tests/{player_golden,entities,poi,ticks}.rs`, `persistence_e2e.rs` | Owned player keys (`Inventory`, `EnderItems`, `equipment`, `recipeBook`) with every other key kept; Paper entity chunks byte-identical when untouched, cleared once, never written when unreadable; edited POI sections rewritten `Valid:0b`; scheduled ticks round-trip and merge; the flat fixture's dropped item is simulated and saved next to its opaque neighbour |
 | End to end (no Docker) | `blocks_e2e.rs`, `inventory_e2e.rs` | An in-process Plank: place, break, edit a sign, open a chest, craft, drop and pick up; a rejoin sees the edits and their light |
 | Differential (Docker) | `differential_blocks.rs` (`blocks_differential`), `differential_inventory.rs` (`inventory_differential`, `containers_differential`), `differential_recipes.rs` (`recipes_differential`) | The same scripts on a throwaway Paper and on Plank: creative and survival breaking, placement of every tier-1 family, signs, the build limit, spawn protection, adventure and spectator; clicks of every type in window 0 and each container, stale state ids, wrong hashes, invalid slots, saved inventories cross-loaded; the recipe join packets, `/recipe`, crafting, recipe-book placement and Paper's `place_recipe` limit |
-| World lab (Docker, milestone close) | `crates/plank-worldlab` (`relight-disk`, the edits script) | Paper noise terrain relit in-process and compared with Paper's saved light on the interior of the square; the same `/setblock` and `/fill` list run over RCON on both servers, compared on disk, in rejoin chunk packets and in border `light_update`s |
+| World lab (Docker; small runs in `tests/docker_relight.rs`, full runs at milestone close) | `crates/plank-worldlab`: `worldlab relight-disk --paper <world> [--order fixlight]`, `worldlab edits` | Paper noise terrain relit in-process and compared with Paper's saved light on the interior of the square; the same `/setblock` and `/fill` list run over RCON on both servers, compared on disk, in rejoin chunk packets and in border `light_update`s |
 | Benchmarks | `crates/plank-world/benches/light.rs` | Lighting one chunk and a square, incremental edits, a large fill; the per-tick budget is chosen from them (rows in `docs/benchmarks.md`) |
 | Paper captures (Docker, one-off) | `paper_m7.rs` (`#[ignore]`) | The M7 spikes and the golden bodies: dig timing, placement order, menus, item entities, border light, recipe join packets |
 
-Known differences are pinned in `KNOWN_BLOCKS` and `KNOWN_ITEMS`, like M6's tables. Packets are
-compared with these normalisations: entity ids, sound seeds and Paper's hash orders (property
-sets, the initial `recipe_book_add`, heightmaps) as sets; `stateId` exactly; `light_update` by
-content, not by tick (Paper lights asynchronously, Plank one tick after the change).
+Known differences are pinned in `KNOWN_BLOCKS`, `KNOWN_ITEMS`, `KNOWN_CONTAINERS` and
+`KNOWN_RECIPES`, like M6's tables, and the world lab's light pins live in its `known.rs`. Packets
+are rendered per script step by `plank_testkit::blocks_cases` and `plank_testkit::inventory_cases`
+and compared with these normalisations: entity ids as names, no sound seeds, and Paper's hash
+orders (property sets, the initial `recipe_book_add`, heightmaps, chunks within a run of block
+updates) as sets; `stateId` exactly (the block suite shows per-step increments so that one
+missing send fails only its own step); stacks as maps; `light_update` by content, not by tick
+(Paper lights asynchronously, Plank one tick after the change).
 
 Rules for these tests:
 
