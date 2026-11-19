@@ -85,8 +85,16 @@ worldlab plank-gen --type flat --radius 8 --out target/plank-r8
 ```
 
 Generates the square in-process with Plank's generator and writes a normalized dump
-(`worldlab-normalized.json` + `chunks.jsonl.gz`). `--type normal` is unsupported until
-milestone M12 (noise world generation).
+(`worldlab-normalized.json` + `chunks.jsonl.gz`). Light comes from Plank's engine: the square
+plus one ring is generated unlit and lit from the centre like the server's lighting step, so
+custom flat presets with water or emitting layers compare too. `--type normal` is unsupported
+until milestone M12 (noise world generation).
+
+`--anvil` starts the real server instead and keeps its Anvil world in `<out>/world`;
+`--anvil --write-trusted` runs it with `plank.toml`'s `[light] write-trusted`, so its light is
+written in Starlight form. `run --plank-anvil --write-trusted` does the same inside `run`: no
+`light.unknown` row excuses Plank's light then, while without `--write-trusted` the D36 pin
+(`known::WRITE_TRUSTED_DEFAULT`) does.
 
 ### `compare-disk`
 
@@ -116,6 +124,45 @@ not sent when the 60 s wait timed out, is `chunk.missing`; a chunk packet that c
 or that uses a palette bit width or heightmap length the vanilla client would read differently,
 is `chunk.skipped`. Both always fail: the known `chunk.only_left`/`chunk.only_right` rows only
 cover chunks outside the awaited squares, where Paper's and Plank's loaders legitimately differ.
+
+### `relight-disk`: Plank's light engine against Paper's saved light (M8)
+
+```sh
+worldlab paper-gen --type normal --radius 12 --out target/paper-noise-r12
+worldlab relight-disk --paper target/paper-noise-r12/world                # interior 10
+worldlab relight-disk --paper target/paper-noise-r12/world --order fixlight
+```
+
+Reads Paper's world, strips each FULL chunk of the square of its light and light-trust flags
+(`isLightOn`, `starlight.light_version`, the sections' `BlockLight`, `SkyLight` and
+`starlight.*_state`), reads it with Plank's codec, relights the square in-process with Plank's
+engine (`--order load`: rings from the centre, each chunk lit like the server's lighting step;
+`--order fixlight`: one `/paper fixlight` batch), encodes each chunk as `[light]
+write-trusted` writes it and compares its light with Paper's on the interior (`--interior`,
+default R - 2: the outer rings lack a lit neighbourhood). Saved Starlight states a client cannot
+see (`Hidden` vs `Null`) are counted in `light.*.state` with a note. The square comes from
+`worldlab-paper.json` next to the world unless `--radius`/`--center` are given.
+
+### `edits`: the light edits script (M8)
+
+```sh
+worldlab edits --view-distance 6                     # Plank with [light] write-trusted
+worldlab edits --view-distance 4 --no-write-trusted  # Plank's default light persistence
+```
+
+Sends the same `/setblock` and `/fill` list (light sources next to chunk borders, a roof placed
+and removed, slab and stair next to light, a pit under the sky, water, a wall on a border) over
+RCON to a throwaway Paper and to Plank in-process, both classic flat with the same view
+distance V, one edit at a time, in chunk E = (V + 1, 0). Three clients per server: one in chunk
+(0, 0), for which E is a border chunk; one standing in E (E is interior for it); one that joins
+after the edits. The report has three comparisons: `disk` (both worlds after `save-all flush`,
+the square of `--compare-radius` around E), `net` (the rejoin's chunk packets of that square)
+and `border` (the border client's chunk packets with every later `light_update`,
+`block_update` and `section_blocks_update` folded in, by content). The `light_update` stream
+is checked too: E is a border chunk on both, both send light for the same chunks, the interior
+client gets none, and per edit light and block updates come in the same order or as
+`known::LIGHT_TIMING` pins it (Plank one tick after the block update, D35). Failed checks are
+errors of the run. Both worlds' region files are kept under `<out>/paper` and `<out>/plank`.
 
 ### `paper-cleanup`
 

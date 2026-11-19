@@ -33,6 +33,12 @@
 //! way the client does (mask → data, empty → zero, neither → unchanged); their number is
 //! noted. Undecodable packets become skipped chunks with the reason.
 //!
+//! **Folding (M8).** [`fold_trace`] gives the client's view at the end of a trace for the
+//! light edits script ([`crate::edits`]): `light_update`, `block_update` and
+//! `section_blocks_update` packets received after a chunk's packet are applied in arrival
+//! order, so the packet view of light can be compared like the disk view, by content
+//! ([`crate::known::LIGHT_BY_CONTENT`]).
+//!
 //! Plank's server always generates the classic superflat preset, so `level_type normal`
 //! ("unsupported until M12") and custom `generator_settings` are refused up front.
 //!
@@ -47,9 +53,11 @@ use anyhow::{Context, Result, bail, ensure};
 use plank_app::ServerSettings;
 use plank_data::dimension::DimensionType;
 use plank_ports::ChunkGenerator;
-use plank_protocol::packets::play::{LevelChunkWithLight, LightData};
+use plank_protocol::packets::play::{
+    BlockUpdate, LevelChunkWithLight, LightData, SectionBlocksUpdate,
+};
 use plank_protocol::types::VarInt;
-use plank_protocol::{Decode, State, ids};
+use plank_protocol::{Decode, State, decode_exact, ids};
 use plank_testkit::client::{JoinTrace, KnownPacks, decode};
 use plank_testkit::harness::{PlankUnderTest, TempWorld, reference_world, start_plank_in};
 use plank_testkit::session::{PlaySession, chunk_pos};
@@ -60,8 +68,8 @@ use crate::diff::{DiffReport, Expectations, Scope, diff_worlds_expecting};
 use crate::known::KnownDifferences;
 use crate::model::{
     COLUMNS, ChunkCoord, ChunkLight, HeightmapType, LIGHT_BYTES, LightState, NormalizedBlockEntity,
-    NormalizedChunk, NormalizedSection, NormalizedWorld, Paletted, SkippedChunk, SourceInfo,
-    SourceKind, canonical_state_name, decode_heightmap, words_from_longs,
+    NormalizedChunk, NormalizedSection, NormalizedWorld, Paletted, SECTION_BLOCKS, SkippedChunk,
+    SourceInfo, SourceKind, canonical_state_name, decode_heightmap, words_from_longs,
 };
 use crate::paper::PaperContainer;
 use crate::settings::{ColumnPos, CompareNetOptions, LevelType, OVERWORLD, WorldSpec};
@@ -462,12 +470,12 @@ fn ensure_plank_supports(spec: &WorldSpec) -> Result<()> {
 }
 
 /// The overworld dimension type.
-fn overworld() -> Result<&'static DimensionType> {
+pub(crate) fn overworld() -> Result<&'static DimensionType> {
     plank_data::dimension::dimension_type(OVERWORLD).context("no overworld dimension type")
 }
 
 /// Feet Y of the visited positions (see module docs).
-fn feet_y(spec: &WorldSpec) -> Result<i32> {
+pub(crate) fn feet_y(spec: &WorldSpec) -> Result<i32> {
     match spec.level_type {
         LevelType::Normal => Ok(NORMAL_FEET_Y),
         LevelType::Flat => {
@@ -497,12 +505,12 @@ fn visit_columns(positions: &[ColumnPos]) -> Vec<ColumnPos> {
 }
 
 /// The center of a block column.
-fn block_center(column: ColumnPos) -> (f64, f64) {
+pub(crate) fn block_center(column: ColumnPos) -> (f64, f64) {
     (f64::from(column.x) + 0.5, f64::from(column.z) + 0.5)
 }
 
 /// Every chunk of the square of `radius` around `center`.
-fn square(center: ChunkCoord, radius: u32) -> BTreeSet<(i32, i32)> {
+pub(crate) fn square(center: ChunkCoord, radius: u32) -> BTreeSet<(i32, i32)> {
     let r = i32::try_from(radius).unwrap_or(i32::MAX);
     let mut chunks = BTreeSet::new();
     for z in center.z.saturating_sub(r)..=center.z.saturating_add(r) {
@@ -515,21 +523,21 @@ fn square(center: ChunkCoord, radius: u32) -> BTreeSet<(i32, i32)> {
 
 /// What happened at one visited position.
 #[derive(Debug, Clone)]
-struct Visit {
+pub(crate) struct Visit {
     column: ColumnPos,
     center: ChunkCoord,
     radius: u32,
     wanted: usize,
     received: usize,
-    completed: bool,
+    pub(crate) completed: bool,
     seconds: f64,
-    note: Option<String>,
+    pub(crate) note: Option<String>,
     /// Chunks of the square not received when the wait ended.
-    missing: Vec<ChunkCoord>,
+    pub(crate) missing: Vec<ChunkCoord>,
 }
 
 impl Visit {
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         let mut text = format!(
             "column ({}, {}): {}/{} chunks of radius {} around chunk {} in {:.1} s{}",
             self.column.x,
@@ -550,16 +558,27 @@ impl Visit {
 
 /// Joins Paper, waiting out its connection throttle like `tests/differential.rs`.
 fn join_paper(runtime: &tokio::runtime::Runtime, addr: SocketAddr) -> Result<PlaySession> {
+    join_retrying(runtime, addr, PLAYER_NAME)
+}
+
+/// Joins as `name`, waiting out Paper's connection throttle (Plank never throttles).
+pub(crate) fn join_retrying(
+    runtime: &tokio::runtime::Runtime,
+    addr: SocketAddr,
+    name: &str,
+) -> Result<PlaySession> {
     let mut last = None;
     for attempt in 1..=JOIN_ATTEMPTS {
-        match runtime.block_on(PlaySession::join(addr, PLAYER_NAME, KnownPacks::Echo)) {
+        match runtime.block_on(PlaySession::join(addr, name, KnownPacks::Echo)) {
             Ok(session) => return Ok(session),
             Err(e) if format!("{e:#}").contains("throttled") => {
-                println!("[compare-net] Paper throttled the connection (attempt {attempt})");
+                println!(
+                    "[worldlab] the server throttled the connection of {name} (attempt {attempt})"
+                );
                 last = Some(e);
                 std::thread::sleep(THROTTLE_WAIT);
             }
-            Err(e) => return Err(e.context("joining Paper")),
+            Err(e) => return Err(e.context(format!("joining as {name}"))),
         }
     }
     Err(last
@@ -568,7 +587,7 @@ fn join_paper(runtime: &tokio::runtime::Runtime, addr: SocketAddr) -> Result<Pla
 }
 
 /// Pumps until the join teleport was received and confirmed; returns whether it was.
-async fn wait_spawned(session: &mut PlaySession) -> Result<bool> {
+pub(crate) async fn wait_spawned(session: &mut PlaySession) -> Result<bool> {
     let id = ids::play::clientbound::PLAYER_POSITION;
     session
         .pump_until(SPAWN_TIMEOUT, &mut |trace| {
@@ -578,7 +597,11 @@ async fn wait_spawned(session: &mut PlaySession) -> Result<bool> {
 }
 
 /// Pumps until every chunk of the square around `column` was received (at any time).
-async fn wait_square(session: &mut PlaySession, column: ColumnPos, radius: u32) -> Result<Visit> {
+pub(crate) async fn wait_square(
+    session: &mut PlaySession,
+    column: ColumnPos,
+    radius: u32,
+) -> Result<Visit> {
     let center = ChunkCoord::of_block(column.x, column.z);
     let wanted = square(center, radius);
     let id = ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
@@ -617,40 +640,182 @@ async fn wait_square(session: &mut PlaySession, column: ColumnPos, radius: u32) 
 }
 
 /// Normalizes the last `level_chunk_with_light` of every position in a trace, with the
-/// `light_update`s received after it applied.
-fn normalize_trace(
+/// `light_update`s received after it applied (block updates are not applied: the network
+/// comparison compares what the server generated).
+pub(crate) fn normalize_trace(
     trace: &JoinTrace,
     kind: SourceKind,
     label: &str,
     visits: &[Visit],
 ) -> Result<NormalizedWorld> {
-    let dimension = overworld()?;
-    let biomes = biome_names(trace)?;
-    let (min_section_y, section_count) = (dimension.min_section_y(), dimension.section_count());
-    let light_sections = section_count + 2;
+    fold(trace, kind, label, visits, false)
+}
 
-    let mut chunk_packets = 0usize;
-    let mut last: BTreeMap<ChunkCoord, usize> = BTreeMap::new();
-    let mut updates: Vec<(usize, ChunkCoord, LightData)> = Vec::new();
-    let mut skipped = Vec::new();
+/// The client's view at the end of a trace (M8 light parity): the last
+/// `level_chunk_with_light` of every position with every `light_update`, `block_update` and
+/// `section_blocks_update` received after it applied in arrival order, the way the client
+/// applies them (see [`apply_light_update`]; a block change replaces the state at its
+/// position and leaves the section's counts unknown, since the client recounts them).
+/// Heightmaps and block entities stay as the chunk packet sent them. Chunks are kept after a
+/// `forget_level_chunk`, like the network comparison does.
+pub fn fold_trace(trace: &JoinTrace, kind: SourceKind, label: &str) -> Result<NormalizedWorld> {
+    fold(trace, kind, label, &[], true)
+}
+
+/// One change a packet makes to a chunk the client holds.
+enum Change {
+    /// A `light_update`.
+    Light(LightData),
+    /// Block changes: `(world section index, block index y << 8 | z << 4 | x, state id)`.
+    Blocks(Vec<(i32, usize, i32)>),
+}
+
+/// The chunk and the change of a `block_update` or `section_blocks_update` body.
+fn decode_block_change(id: i32, body: &[u8], min_section_y: i32) -> Result<(ChunkCoord, Change)> {
+    let local = |x: i32, y: i32, z: i32| {
+        usize::try_from(((y & 15) << 8) | ((z & 15) << 4) | (x & 15)).unwrap_or_default()
+    };
+    if id == ids::play::clientbound::BLOCK_UPDATE {
+        let update: BlockUpdate = decode_exact(body)?;
+        let pos = update.pos;
+        let change = (
+            (pos.y >> 4) - min_section_y,
+            local(pos.x, pos.y, pos.z),
+            update.state.0,
+        );
+        Ok((
+            ChunkCoord::of_block(pos.x, pos.z),
+            Change::Blocks(vec![change]),
+        ))
+    } else {
+        let update: SectionBlocksUpdate = decode_exact(body)?;
+        let section = update.section;
+        let changes = update
+            .changes
+            .iter()
+            .map(|c| {
+                let (x, y, z) = (i32::from(c.x), i32::from(c.y), i32::from(c.z));
+                (section.y - min_section_y, local(x, y, z), c.state)
+            })
+            .collect();
+        Ok((
+            ChunkCoord::new(section.x, section.z),
+            Change::Blocks(changes),
+        ))
+    }
+}
+
+/// Applies block changes to a normalized chunk (see [`fold_trace`]).
+fn apply_block_changes(
+    chunk: &mut NormalizedChunk,
+    changes: &[(i32, usize, i32)],
+    names: &mut BlockNames,
+) -> Result<()> {
+    let mut by_section: BTreeMap<usize, Vec<(usize, i32)>> = BTreeMap::new();
+    for &(section, index, state) in changes {
+        let slot = usize::try_from(section)
+            .ok()
+            .filter(|&s| s < chunk.sections.len())
+            .with_context(|| {
+                format!("block change in section index {section}, outside the build height")
+            })?;
+        by_section.entry(slot).or_default().push((index, state));
+    }
+    for (slot, changes) in by_section {
+        let section = &mut chunk.sections[slot];
+        let mut values: Vec<String> = (0..SECTION_BLOCKS)
+            .map(|i| section.blocks.get(i).to_owned())
+            .collect();
+        for (index, state) in changes {
+            values[index] =
+                u32::try_from(state).map_or_else(|_| format!("?{state}"), |id| names.get(id));
+        }
+        section.blocks = Paletted::from_values(values);
+        section.non_air = None;
+        section.fluids = None;
+    }
+    Ok(())
+}
+
+/// What [`scan`] found in a trace.
+#[derive(Default)]
+struct Scan {
+    chunk_packets: usize,
+    light_updates: usize,
+    block_updates: usize,
+    /// Trace index of the last `level_chunk_with_light` of every position.
+    last: BTreeMap<ChunkCoord, usize>,
+    /// Changes per chunk with their trace index, in arrival order.
+    changes: BTreeMap<ChunkCoord, Vec<(usize, Change)>>,
+    /// Packets that could not be decoded.
+    skipped: Vec<String>,
+}
+
+/// Collects the chunk packets and the changes of a trace (`blocks`: block updates too).
+fn scan(trace: &JoinTrace, blocks: bool, min_section_y: i32) -> Scan {
+    let mut found = Scan::default();
     for (index, packet) in trace.packets.iter().enumerate() {
         if packet.state != State::Play {
             continue;
         }
         match packet.id {
             ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT => {
-                chunk_packets += 1;
+                found.chunk_packets += 1;
                 if let Some((x, z)) = chunk_pos(packet) {
-                    last.insert(ChunkCoord::new(x, z), index);
+                    found.last.insert(ChunkCoord::new(x, z), index);
                 }
             }
             ids::play::clientbound::LIGHT_UPDATE => match decode_light_update(&packet.body) {
-                Ok((pos, light)) => updates.push((index, pos, light)),
-                Err(e) => skipped.push(format!("light_update #{index}: {e:#}")),
+                Ok((pos, light)) => {
+                    found.light_updates += 1;
+                    found
+                        .changes
+                        .entry(pos)
+                        .or_default()
+                        .push((index, Change::Light(light)));
+                }
+                Err(e) => found.skipped.push(format!("light_update #{index}: {e:#}")),
             },
+            ids::play::clientbound::BLOCK_UPDATE
+            | ids::play::clientbound::SECTION_BLOCKS_UPDATE
+                if blocks =>
+            {
+                match decode_block_change(packet.id, &packet.body, min_section_y) {
+                    Ok((pos, change)) => {
+                        found.block_updates += 1;
+                        found.changes.entry(pos).or_default().push((index, change));
+                    }
+                    Err(e) => found
+                        .skipped
+                        .push(format!("{} #{index}: {e:#}", packet.name())),
+                }
+            }
             _ => {}
         }
     }
+    found
+}
+
+/// [`normalize_trace`] and [`fold_trace`]: `blocks` also applies block updates.
+fn fold(
+    trace: &JoinTrace,
+    kind: SourceKind,
+    label: &str,
+    visits: &[Visit],
+    blocks: bool,
+) -> Result<NormalizedWorld> {
+    let dimension = overworld()?;
+    let biomes = biome_names(trace)?;
+    let (min_section_y, section_count) = (dimension.min_section_y(), dimension.section_count());
+    let light_sections = section_count + 2;
+    let Scan {
+        chunk_packets,
+        light_updates,
+        block_updates,
+        last,
+        changes,
+        skipped,
+    } = scan(trace, blocks, min_section_y);
 
     let mut world = NormalizedWorld::new(
         SourceInfo {
@@ -662,20 +827,27 @@ fn normalize_trace(
         min_section_y,
         section_count,
     );
-    let mut applied = 0usize;
+    let (mut applied, mut blocks_applied) = (0usize, 0usize);
+    let mut names = BlockNames::default();
     for (&pos, &index) in &last {
         let normalized = decode::<LevelChunkWithLight>(&trace.packets[index])
             .and_then(|packet| {
                 normalize_chunk_packet(&packet, &biomes, min_section_y, section_count, kind)
             })
             .and_then(|mut chunk| {
-                for (_, _, update) in updates
-                    .iter()
-                    .filter(|(at, at_pos, _)| *at > index && *at_pos == pos)
-                {
-                    if let Some(light) = chunk.light.as_mut() {
-                        apply_light_update(light, update, light_sections)?;
-                        applied += 1;
+                let later = changes.get(&pos).into_iter().flatten();
+                for (_, change) in later.filter(|(at, _)| *at > index) {
+                    match change {
+                        Change::Light(update) => {
+                            if let Some(light) = chunk.light.as_mut() {
+                                apply_light_update(light, update, light_sections)?;
+                                applied += 1;
+                            }
+                        }
+                        Change::Blocks(list) => {
+                            apply_block_changes(&mut chunk, list, &mut names)?;
+                            blocks_applied += 1;
+                        }
                     }
                 }
                 Ok(chunk)
@@ -699,8 +871,12 @@ fn normalize_trace(
     );
     details.insert("chunk_packets".into(), chunk_packets.to_string());
     details.insert("chunks".into(), last.len().to_string());
-    details.insert("light_updates".into(), updates.len().to_string());
+    details.insert("light_updates".into(), light_updates.to_string());
     details.insert("light_updates_applied".into(), applied.to_string());
+    if blocks {
+        details.insert("block_updates".into(), block_updates.to_string());
+        details.insert("block_updates_applied".into(), blocks_applied.to_string());
+    }
     details.insert("biomes".into(), biomes.len().to_string());
     if let Some(uuid) = trace.uuid {
         details.insert("uuid".into(), uuid.to_string());
@@ -714,7 +890,7 @@ fn normalize_trace(
     Ok(world)
 }
 
-/// Report notes about one capture.
+// Report notes about one capture.
 fn capture_notes(world: &NormalizedWorld, seconds: f64) -> Vec<String> {
     let label = &world.source.label;
     let detail = |key: &str| world.source.details.get(key).map_or("?", String::as_str);
@@ -1285,6 +1461,162 @@ mod tests {
         assert!(
             notes[0].starts_with("paper: 4 chunk packets for 3 chunks (2 normalized, 1 skipped)")
         );
+    }
+
+    fn light_update_body(x: i32, z: i32, data: &LightData) -> Vec<u8> {
+        let mut body = Vec::new();
+        VarInt(x).encode(&mut body).unwrap();
+        VarInt(z).encode(&mut body).unwrap();
+        data.encode(&mut body).unwrap();
+        body
+    }
+
+    fn block_update_body(x: i32, y: i32, z: i32, state: u16) -> Vec<u8> {
+        let mut body = Vec::new();
+        BlockUpdate {
+            pos: plank_types::BlockPos::new(x, y, z),
+            state: VarInt(i32::from(state)),
+        }
+        .encode(&mut body)
+        .unwrap();
+        body
+    }
+
+    /// The fold applies block and light updates after the chunk packet, in order, and only
+    /// to the chunk they name; the network comparison's normalization ignores block updates.
+    #[test]
+    fn fold_applies_block_and_light_updates_in_order() {
+        use plank_protocol::packets::play::SectionBlockChange;
+        let chunk_id = ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
+        let light_id = ids::play::clientbound::LIGHT_UPDATE;
+        let block_id = ids::play::clientbound::BLOCK_UPDATE;
+        let section_id = ids::play::clientbound::SECTION_BLOCKS_UPDATE;
+        let glowstone = state_of("minecraft:glowstone");
+        let stone = state_of("minecraft:stone");
+        let (packet, _) = wire(&encode_chunk(&flat_chunk(1, 0)).unwrap());
+        let (other, _) = wire(&encode_chunk(&flat_chunk(0, 0)).unwrap());
+        let mut sections = Vec::new();
+        SectionBlocksUpdate {
+            section: plank_types::SectionPos::new(1, -4, 0),
+            changes: vec![
+                SectionBlockChange {
+                    x: 2,
+                    y: 4,
+                    z: 3,
+                    state: i32::from(stone),
+                },
+                SectionBlockChange {
+                    x: 5,
+                    y: 4,
+                    z: 3,
+                    state: i32::from(stone),
+                },
+            ],
+        }
+        .encode(&mut sections)
+        .unwrap();
+        let block_light = light((&[], &[], 0), (&[1], &[], 1));
+        let trace = synthetic_trace(vec![
+            // Before the chunk packet: dropped, like a light update before it.
+            (block_id, block_update_body(16, -60, 0, glowstone)),
+            (chunk_id, packet),
+            (chunk_id, other),
+            (block_id, block_update_body(24, -60, 8, glowstone)),
+            (section_id, sections),
+            (light_id, light_update_body(1, 0, &block_light)),
+            // The later update of the same block wins.
+            (block_id, block_update_body(16 + 5, -60, 3, glowstone)),
+        ]);
+        let folded = fold_trace(&trace, SourceKind::PlankNet, "plank").unwrap();
+        let chunk = &folded.chunks[&ChunkCoord::new(1, 0)];
+        // y -60 is y 4 of section -4 (index 0 of the world's 24 sections).
+        let section = &chunk.sections[0];
+        let at = |x: usize, y: usize, z: usize| section.blocks.get(y << 8 | z << 4 | x);
+        assert_eq!(at(8, 4, 8), "minecraft:glowstone");
+        assert_eq!(at(2, 4, 3), "minecraft:stone");
+        assert_eq!(at(5, 4, 3), "minecraft:glowstone");
+        assert_eq!(at(0, 4, 0), "minecraft:air");
+        assert_eq!((section.non_air, section.fluids), (None, None));
+        assert!(chunk.sections[1].non_air.is_some());
+        let block = &chunk.light.as_ref().unwrap().block;
+        assert_eq!(block[1], LightState::Data(vec![0x21; LIGHT_BYTES]));
+        // Chunk (0, 0) is untouched.
+        let untouched = &folded.chunks[&ChunkCoord::new(0, 0)];
+        assert_eq!(untouched.sections[0].blocks.get(4 << 8), "minecraft:air");
+        let details = &folded.source.details;
+        assert_eq!(details["block_updates"], "4");
+        assert_eq!(details["block_updates_applied"], "3");
+        assert_eq!(details["light_updates_applied"], "1");
+        // Without the fold, block updates are ignored.
+        let plain = normalize_trace(&trace, SourceKind::PlankNet, "plank", &[]).unwrap();
+        let plain_section = &plain.chunks[&ChunkCoord::new(1, 0)].sections[0];
+        assert_eq!(
+            plain_section.blocks.get(4 << 8 | 8 << 4 | 8),
+            "minecraft:air"
+        );
+        assert!(plain_section.non_air.is_some());
+    }
+
+    /// A changed block or light value on one side folds into exactly one difference.
+    #[test]
+    fn folded_differences_are_reported() {
+        let chunk_id = ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT;
+        let light_id = ids::play::clientbound::LIGHT_UPDATE;
+        let block_id = ids::play::clientbound::BLOCK_UPDATE;
+        let glowstone = state_of("minecraft:glowstone");
+        let (packet, _) = wire(&encode_chunk(&flat_chunk(0, 0)).unwrap());
+        let mut data = vec![0u8; LIGHT_BYTES];
+        data[100] = 0x0E;
+        let update = |bytes: Vec<u8>| LightData {
+            sky_mask: bits(&[]),
+            block_mask: bits(&[1]),
+            empty_sky_mask: bits(&[]),
+            empty_block_mask: bits(&[]),
+            sky_light: Vec::new(),
+            block_light: vec![ByteArray(bytes)],
+        };
+        let side = |light: LightData, state: u16, kind: SourceKind| {
+            let trace = synthetic_trace(vec![
+                (chunk_id, packet.clone()),
+                (block_id, block_update_body(3, -60, 4, state)),
+                (light_id, light_update_body(0, 0, &light)),
+            ]);
+            fold_trace(&trace, kind, kind.name()).unwrap()
+        };
+        let paper = side(update(data.clone()), glowstone, SourceKind::PaperNet);
+        let same = side(update(data.clone()), glowstone, SourceKind::PlankNet);
+        assert!(compare_folded(&paper, &same).categories.is_empty());
+
+        let mut other_light = data.clone();
+        other_light[100] = 0x0D;
+        let report = compare_folded(
+            &paper,
+            &side(update(other_light), glowstone, SourceKind::PlankNet),
+        );
+        let (category, count, example) = only_category(&report);
+        assert_eq!(
+            (category, count),
+            (crate::diff::Category::BlockLightLevel, 1)
+        );
+        // Byte 100, low nibble: index 200 of light section 1 (section y -4): x 8, z 12, y 0.
+        assert_eq!(example.block, Some([8, -64, 12]));
+
+        let stone = state_of("minecraft:stone");
+        let report = compare_folded(&paper, &side(update(data), stone, SourceKind::PlankNet));
+        let (category, count, example) = only_category(&report);
+        assert_eq!((category, count), (crate::diff::Category::BlockState, 1));
+        assert_eq!(example.block, Some([3, -60, 4]));
+    }
+
+    fn compare_folded(paper: &NormalizedWorld, plank: &NormalizedWorld) -> DiffReport {
+        diff_worlds(
+            paper,
+            plank,
+            Scope::Net,
+            "fold",
+            &crate::settings::DiffOptions::default(),
+            &KnownDifferences::default(),
+        )
     }
 
     #[test]

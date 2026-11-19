@@ -6,6 +6,8 @@
 //! worldlab plank-gen --type flat --radius 8 --out DIR
 //! worldlab compare-disk --paper DIR/world (--plank DIR | --plank-inprocess) [--report DIR]
 //! worldlab compare-net [--positions "x,z;x,z"] [--report DIR]
+//! worldlab relight-disk --paper DIR/world [--radius R] [--interior N] [--order load|fixlight]
+//! worldlab edits [--view-distance V] [--no-write-trusted] [--compare-radius N] [--out DIR]
 //! worldlab paper-cleanup [--force]
 //! ```
 //!
@@ -23,8 +25,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
+use plank_worldlab::edits::{self, EditsOptions};
 use plank_worldlab::known::KnownDifferences;
 use plank_worldlab::model::ChunkCoord;
+use plank_worldlab::relight::{self, RelightOptions, RelightOrder};
 use plank_worldlab::report::{self, RunReport};
 use plank_worldlab::settings::{
     ColumnPos, CompareDiskOptions, CompareNetOptions, DEFAULT_IMAGE, DEFAULT_SEED, DiffOptions,
@@ -54,6 +58,12 @@ enum Command {
     CompareNet(CompareNetArgs),
     /// paper-gen + plank-gen + compare-disk + compare-net into one report.
     Run(RunArgs),
+    /// Strip the light of Paper's world, relight it in-process with Plank's engine and
+    /// compare the interior's light with what Paper saved (M8).
+    RelightDisk(RelightDiskArgs),
+    /// Send the same block edits to Paper and Plank and compare their light on disk, in the
+    /// chunk packets of a rejoin and through a border player's light updates (M8).
+    Edits(EditsArgs),
     /// Remove leftover world lab containers (never the long-lived reference containers).
     PaperCleanup(CleanupArgs),
 }
@@ -198,6 +208,10 @@ struct PlankGenArgs {
     /// `<out>/world` instead of writing a dump of the in-process generator.
     #[arg(long)]
     anvil: bool,
+    /// With `--anvil`: run the server with `[light] write-trusted` (its light is saved in
+    /// Starlight form, D36).
+    #[arg(long, requires = "anvil")]
+    write_trusted: bool,
 }
 
 #[derive(Debug, Args)]
@@ -244,6 +258,10 @@ struct CompareNetArgs {
 }
 
 #[derive(Debug, Args)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent command-line switches"
+)]
 struct RunArgs {
     #[command(flatten)]
     world: WorldArgs,
@@ -261,6 +279,10 @@ struct RunArgs {
     /// only) instead of Plank's in-process generator.
     #[arg(long)]
     plank_anvil: bool,
+    /// With `--plank-anvil`: run the server with `[light] write-trusted`, so its light is
+    /// saved in Starlight form and compared (D36); without it that light reads as unknown.
+    #[arg(long, requires = "plank_anvil")]
+    write_trusted: bool,
     /// Skip compare-net.
     #[arg(long)]
     skip_net: bool,
@@ -268,6 +290,53 @@ struct RunArgs {
     #[arg(long, value_parser = parse_column, value_delimiter = ';', allow_hyphen_values = true)]
     positions: Vec<ColumnPos>,
     /// Output directory (default: target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct RelightDiskArgs {
+    /// Paper's world directory (from `paper-gen`; holds `level.dat` and `dimensions/`).
+    #[arg(long)]
+    paper: PathBuf,
+    /// Radius R of the square Paper pregenerated (default: `worldlab-paper.json` next to the
+    /// world).
+    #[arg(long)]
+    radius: Option<u32>,
+    /// Centre chunk `x,z` of the square (default: `worldlab-paper.json`, else 0,0).
+    #[arg(long, value_parser = parse_chunk_coord, allow_hyphen_values = true)]
+    center: Option<ChunkCoord>,
+    /// Radius of the compared interior (default R - 2).
+    #[arg(long)]
+    interior: Option<u32>,
+    /// Lighting order.
+    #[arg(long, value_enum, default_value_t = RelightOrder::Load)]
+    order: RelightOrder,
+    /// Dimension to relight.
+    #[arg(long, default_value = OVERWORLD)]
+    dimension: String,
+    #[command(flatten)]
+    diff: DiffArgs,
+    /// Report directory (default: target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    report: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct EditsArgs {
+    #[command(flatten)]
+    paper: PaperArgs,
+    #[command(flatten)]
+    diff: DiffArgs,
+    /// Run Plank with `[light] write-trusted` off (the default of `plank.toml`): its light on
+    /// disk then reads as unknown (D36).
+    #[arg(long)]
+    no_write_trusted: bool,
+    /// Radius of the square around the edited chunk compared on disk and after the rejoin.
+    #[arg(long, default_value_t = 2)]
+    compare_radius: u32,
+    /// Output directory: the report and both worlds' region files (default:
+    /// target/worldlab/YYYYMMDD-HHMMSS).
     #[arg(long)]
     out: Option<PathBuf>,
 }
@@ -303,7 +372,8 @@ fn paper_gen(args: PaperGenArgs) -> Result<ExitCode> {
 
 fn plank_gen(args: &PlankGenArgs) -> Result<ExitCode> {
     if args.anvil {
-        let world = plank_source::plank_server_gen(&args.world.spec(), &args.out)?;
+        let world =
+            plank_source::plank_server_gen(&args.world.spec(), &args.out, args.write_trusted)?;
         println!("Plank Anvil world: {}", world.display());
         return Ok(ExitCode::SUCCESS);
     }
@@ -378,11 +448,64 @@ fn run_all(args: RunArgs) -> Result<ExitCode> {
         diff: args.diff.options(),
         skip_disk: args.skip_disk,
         plank_anvil: args.plank_anvil,
+        write_trusted: args.write_trusted,
         skip_net: args.skip_net,
         positions: args.positions,
         out_dir: out.clone(),
     };
     let report = run::run(&options, &known)?;
+    finish(&report, &out)
+}
+
+fn relight_disk(args: RelightDiskArgs) -> Result<ExitCode> {
+    let recorded = relight::paper_square(&args.paper);
+    let radius = args
+        .radius
+        .or_else(|| recorded.as_ref().map(|s| s.radius))
+        .context("no worldlab-paper.json next to the world: give --radius")?;
+    let center = args
+        .center
+        .or_else(|| recorded.as_ref().map(|s| s.center))
+        .unwrap_or_default();
+    let square = WorldSpec {
+        radius,
+        center,
+        ..recorded.unwrap_or(WorldSpec {
+            level_type: LevelType::Normal,
+            seed: DEFAULT_SEED,
+            generator_settings: None,
+            structures: false,
+            center,
+            radius,
+        })
+    };
+    let options = RelightOptions {
+        paper_world: args.paper,
+        dimension: args.dimension,
+        square: square.clone(),
+        interior: args
+            .interior
+            .unwrap_or_else(|| relight::default_interior(radius)),
+        order: args.order,
+        diff: args.diff.options(),
+    };
+    let diff = relight::relight_disk(&options, &args.diff.known())?;
+    let mut report = RunReport::new("World lab: relight-disk");
+    report.spec = Some(square);
+    report.disk = Some(diff);
+    finish(&report, &args.report.unwrap_or_else(util::default_run_dir))
+}
+
+fn run_edits(args: EditsArgs) -> Result<ExitCode> {
+    let out = args.out.unwrap_or_else(util::default_run_dir);
+    let options = EditsOptions {
+        paper: args.paper.options(),
+        diff: args.diff.options(),
+        write_trusted: !args.no_write_trusted,
+        compare_radius: args.compare_radius,
+        out_dir: out.clone(),
+    };
+    let report = edits::run_edits(&options, &args.diff.known())?;
     finish(&report, &out)
 }
 
@@ -401,6 +524,8 @@ fn execute(command: Command) -> Result<ExitCode> {
         Command::CompareDisk(args) => compare_disk(args),
         Command::CompareNet(args) => compare_net(args),
         Command::Run(args) => run_all(args),
+        Command::RelightDisk(args) => relight_disk(args),
+        Command::Edits(args) => run_edits(args),
         Command::PaperCleanup(args) => paper_cleanup(&args),
     }
 }
@@ -492,6 +617,57 @@ mod tests {
             parse(&["paper-cleanup"]),
             Command::PaperCleanup(CleanupArgs { force: false })
         ));
+    }
+
+    #[test]
+    fn light_commands_parse() {
+        assert!(matches!(
+            parse(&["plank-gen", "--out", "o", "--anvil", "--write-trusted"]),
+            Command::PlankGen(PlankGenArgs {
+                anvil: true,
+                write_trusted: true,
+                ..
+            })
+        ));
+        assert!(
+            Cli::try_parse_from(["worldlab", "plank-gen", "--out", "o", "--write-trusted"])
+                .is_err()
+        );
+        let Command::Run(anvil) = parse(&["run", "--plank-anvil", "--write-trusted"]) else {
+            panic!("not run");
+        };
+        assert!(anvil.plank_anvil && anvil.write_trusted);
+        let Command::RelightDisk(relight) = parse(&[
+            "relight-disk",
+            "--paper",
+            "w",
+            "--radius",
+            "12",
+            "--center",
+            "-1,2",
+            "--order",
+            "fixlight",
+        ]) else {
+            panic!("not relight-disk");
+        };
+        assert_eq!(
+            (relight.radius, relight.center, relight.interior),
+            (Some(12), Some(ChunkCoord::new(-1, 2)), None)
+        );
+        assert_eq!(relight.order, RelightOrder::Fixlight);
+        let Command::Edits(edits) = parse(&[
+            "edits",
+            "--view-distance",
+            "4",
+            "--no-write-trusted",
+            "--compare-radius",
+            "1",
+        ]) else {
+            panic!("not edits");
+        };
+        assert_eq!(edits.paper.options().view_distance, 4);
+        assert!(edits.no_write_trusted);
+        assert_eq!(edits.compare_radius, 1);
         assert!(matches!(
             parse(&["paper-cleanup", "--force"]),
             Command::PaperCleanup(CleanupArgs { force: true })

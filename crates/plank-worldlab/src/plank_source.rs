@@ -3,9 +3,10 @@
 //!
 //! In-process generation uses exactly what the server uses: `plank-worldgen`'s
 //! [`FlatGenerator`] (classic preset unless `generator_settings` gives layers), the overworld
-//! dimension type, light from `Chunk::fill_simple_light` (called by the generator) and the
-//! chunk's heightmaps as Plank sends them. Light nibbles map like Plank's packet encoder:
-//! `Null` and `Hidden` → `Null`, `Uninit` → `Empty`, `Init` → `Data`.
+//! dimension type, light from Plank's engine (the generator returns unlit chunks; the square
+//! plus one ring is lit like the server's lighting step, M8 D34) and the chunk's heightmaps
+//! as Plank sends them. Light nibbles map like Plank's packet encoder: `Null` and `Hidden` →
+//! `Null`, `Uninit` → `Empty`, `Init` → `Data`.
 //!
 //! `level_type = normal` fails with "unsupported until M12 (noise worldgen)".
 //!
@@ -16,19 +17,22 @@
 //! **Plank's own worlds.** [`plank_server_gen`] (`plank-gen --anvil`, `run --plank-anvil`)
 //! starts the real server on a new world, lets it pregenerate the square and stops it; the
 //! world is then read like any [`PlankSource::AnvilWorld`] with the independent region reader.
-//! Plank never marks its computed light as trusted, so that light reads as unknown (a known
-//! difference); blocks, biomes and heightmaps compare as usual.
+//! By default Plank does not mark its computed light as trusted, so that light reads as unknown
+//! (the D36 pin, [`crate::known::WRITE_TRUSTED_DEFAULT`]); with `write_trusted` the server runs
+//! with `[light] write-trusted` and its light is written in Starlight form and compared.
+//! Blocks, biomes and heightmaps compare as usual.
 //!
 //! **Owner: WP-B.**
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
-use plank_data::dimension::{DimensionType, dimension_type};
+use plank_data::dimension::dimension_type;
 use plank_data::{blocks, registry};
 use plank_ports::ChunkGenerator;
 use plank_types::ChunkPos;
+use plank_world::light::LightEngine;
 use plank_world::{BitStorage, Chunk, HeightmapKind, Heightmaps, LightNibble, Palette, Section};
 use plank_worldgen::{FlatGenerator, FlatLayer};
 use serde_json::Value;
@@ -60,11 +64,17 @@ pub fn plank_gen(spec: &WorldSpec, out: &Path) -> Result<NormalizedWorld> {
 /// `worldlab plank-gen --anvil`: starts the real Plank server on a new world in
 /// `out/world`, lets it pregenerate a square around the spawn that covers `spec`'s square,
 /// stops it cleanly and returns the world folder (read later as [`PlankSource::AnvilWorld`]).
+/// `write_trusted` sets `plank.toml`'s `[light] write-trusted` (pregeneration then lights the
+/// chunks and writes their light in Starlight form, D36).
 ///
 /// The server only creates classic flat worlds, so `generator_settings` and `normal` are
 /// refused; the square must be centred close enough to the spawn chunk (0, 0) for the
 /// pregeneration radius limit.
-pub fn plank_server_gen(spec: &WorldSpec, out: &Path) -> Result<std::path::PathBuf> {
+pub fn plank_server_gen(
+    spec: &WorldSpec,
+    out: &Path,
+    write_trusted: bool,
+) -> Result<std::path::PathBuf> {
     if spec.level_type == LevelType::Normal {
         bail!("level type normal is unsupported until M12 (noise worldgen)");
     }
@@ -93,6 +103,12 @@ pub fn plank_server_gen(spec: &WorldSpec, out: &Path) -> Result<std::path::PathB
             online_mode: false,
             seed: spec.seed,
             white_list: false,
+            // The game and pregeneration read `[light]` from here (`launch` does not apply
+            // `PlankConfig::light`; the file loader copies it into the settings).
+            light: plank_app::LightSettings {
+                write_trusted,
+                ..plank_app::LightSettings::default()
+            },
             ..plank_app::ServerSettings::default()
         },
         net: plank_net::NetSettings {
@@ -102,7 +118,13 @@ pub fn plank_server_gen(spec: &WorldSpec, out: &Path) -> Result<std::path::PathB
             accepts_transfers: false,
             login_timeout: plank_net::DEFAULT_LOGIN_TIMEOUT,
         },
-        plank: plank_config::PlankConfig::default(),
+        plank: plank_config::PlankConfig {
+            light: plank_config::LightConfig {
+                write_trusted,
+                ..plank_config::LightConfig::default()
+            },
+            ..plank_config::PlankConfig::default()
+        },
         world: plank_server::WorldConfig {
             level_name: "world".to_owned(),
             level_type: "minecraft:flat".to_owned(),
@@ -118,15 +140,32 @@ pub fn plank_server_gen(spec: &WorldSpec, out: &Path) -> Result<std::path::PathB
     Ok(world)
 }
 
-/// Generates the square of `spec` in-process.
+/// Generates the square of `spec` in-process and lights it with Plank's engine: the square
+/// plus one ring is generated unlit and lit in rings from the centre, each chunk like the
+/// lighting step lights a chunk that became ready (M8 D34), so every chunk of the square has
+/// its whole neighbourhood lit; the extra ring is not part of the result.
 pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
     if spec.level_type == LevelType::Normal {
         bail!("level type normal is unsupported until M12 (noise worldgen)");
     }
-    let generator = flat_generator(spec.generator_settings.as_deref())?;
+    let generator = flat_generator(spec.generator_settings.as_deref())?.unlit();
     let dimension = dimension_type(OVERWORLD).context("no overworld dimension type")?;
-    let positions = spec.chunks();
-    let chunks = generate_all(&generator, dimension, &positions)?;
+    let lit_square = WorldSpec {
+        radius: spec.radius.saturating_add(1),
+        ..spec.clone()
+    };
+    let generated = parallel_map(&lit_square.chunks(), |pos| {
+        generator.generate(ChunkPos::new(pos.x, pos.z), dimension)
+    })?;
+    let mut lit: HashMap<ChunkPos, Chunk> = generated.into_iter().map(|c| (c.pos(), c)).collect();
+    let order = crate::relight::ring_order(lit.keys().copied(), spec.center);
+    plank_app::game::light::light_in_order(&mut LightEngine::new(), &mut lit, dimension, &order);
+    let square: Vec<Chunk> = spec
+        .chunks()
+        .iter()
+        .filter_map(|pos| lit.remove(&ChunkPos::new(pos.x, pos.z)))
+        .collect();
+    let chunks = parallel_map(&square, normalize_plank_chunk)?;
     let mut details = BTreeMap::new();
     details.insert(
         "generator".to_owned(),
@@ -134,6 +173,10 @@ pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
             None => "flat (classic preset)".to_owned(),
             Some(json) => format!("flat ({json})"),
         },
+    );
+    details.insert(
+        "light".to_owned(),
+        "Plank's engine, square plus one ring lit from the centre".to_owned(),
     );
     details.insert("seed".to_owned(), spec.seed.to_string());
     details.insert("level_type".to_owned(), "flat".to_owned());
@@ -152,35 +195,23 @@ pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
     Ok(world)
 }
 
-/// Generates and normalizes `positions` on all cores (generation is pure and per chunk).
-fn generate_all(
-    generator: &FlatGenerator,
-    dimension: &'static DimensionType,
-    positions: &[ChunkCoord],
-) -> Result<Vec<NormalizedChunk>> {
+/// `f` over `items` on all cores (generation and normalization are pure and per chunk), in
+/// order.
+fn parallel_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Result<Vec<U>> {
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
-        .clamp(1, positions.len().max(1));
-    let per_worker = positions.len().div_ceil(workers).max(1);
+        .clamp(1, items.len().max(1));
+    let per_worker = items.len().div_ceil(workers).max(1);
+    let f = &f;
     std::thread::scope(|scope| {
-        let handles: Vec<_> = positions
+        let handles: Vec<_> = items
             .chunks(per_worker)
-            .map(|group| {
-                scope.spawn(move || {
-                    group
-                        .iter()
-                        .map(|pos| {
-                            let chunk = generator.generate(ChunkPos::new(pos.x, pos.z), dimension);
-                            normalize_plank_chunk(&chunk)
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
+            .map(|group| scope.spawn(move || group.iter().map(f).collect::<Vec<_>>()))
             .collect();
-        let mut out = Vec::with_capacity(positions.len());
+        let mut out = Vec::with_capacity(items.len());
         for handle in handles {
             match handle.join() {
-                Ok(chunks) => out.extend(chunks),
+                Ok(values) => out.extend(values),
                 Err(_) => bail!("a generator thread panicked"),
             }
         }

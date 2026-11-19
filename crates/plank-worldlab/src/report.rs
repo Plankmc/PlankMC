@@ -72,6 +72,10 @@ pub struct RunReport {
     pub disk: Option<DiffReport>,
     /// Network comparison.
     pub net: Option<DiffReport>,
+    /// Further comparisons of a command (e.g. the light edits script's border view), each
+    /// with a short name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<NamedDiff>,
     /// Steps with timings.
     pub stages: Vec<StageInfo>,
     /// Stage failures (a failed stage does not stop the others).
@@ -89,6 +93,7 @@ impl RunReport {
             plank: None,
             disk: None,
             net: None,
+            extra: Vec::new(),
             stages: Vec::new(),
             errors: Vec::new(),
         }
@@ -98,19 +103,30 @@ impl RunReport {
     /// comparison that ran but compared nothing (`NOT_COMPARED`).
     pub fn has_failures(&self) -> bool {
         !self.errors.is_empty()
-            || [&self.disk, &self.net]
+            || self
+                .comparisons()
                 .into_iter()
-                .flatten()
-                .any(|d| matches!(d.verdict(), Verdict::Different | Verdict::NotCompared))
+                .any(|(_, d)| matches!(d.verdict(), Verdict::Different | Verdict::NotCompared))
     }
 
-    /// The chunk comparisons that ran, with their short names (`disk`, `net`).
-    fn comparisons(&self) -> Vec<(&'static str, &DiffReport)> {
+    /// The chunk comparisons that ran, with their short names (`disk`, `net`, then the
+    /// extra ones).
+    fn comparisons(&self) -> Vec<(&str, &DiffReport)> {
         [("disk", &self.disk), ("net", &self.net)]
             .into_iter()
             .filter_map(|(name, d)| d.as_ref().map(|d| (name, d)))
+            .chain(self.extra.iter().map(|e| (e.name.as_str(), &e.diff)))
             .collect()
     }
+}
+
+/// A comparison of [`RunReport::extra`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedDiff {
+    /// Short name (`border`, ...), shown like `disk` and `net`.
+    pub name: String,
+    /// The comparison.
+    pub diff: DiffReport,
 }
 
 /// Paths of the written report files.
@@ -1092,5 +1108,28 @@ mod tests {
         assert_eq!(empty.verdict(), Verdict::NotCompared);
         report.disk = Some(empty);
         assert!(report.has_failures());
+    }
+
+    /// Extra comparisons (the light edits script) are rendered and judged like `disk`/`net`.
+    #[test]
+    fn extra_comparisons_count() {
+        let mut report = RunReport::new("edits");
+        let mut diff = diff_report(Scope::Net);
+        diff.title = "Border view".to_owned();
+        assert_eq!(diff.verdict(), Verdict::Different);
+        report.extra.push(NamedDiff {
+            name: "border".to_owned(),
+            diff,
+        });
+        assert!(report.has_failures());
+        assert!(render_summary(&report).starts_with("border: DIFFERENT"));
+        assert!(render_markdown(&report).contains("Border view"));
+        assert!(render_html(&report).contains("Border view"));
+        let json = serde_json::to_string(&report).unwrap();
+        let back: RunReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.extra.len(), 1);
+        // Reports without extra comparisons serialize as before.
+        let plain = serde_json::to_string(&RunReport::new("plain")).unwrap();
+        assert!(!plain.contains("extra"));
     }
 }

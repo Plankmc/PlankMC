@@ -217,6 +217,10 @@ pub struct CompareNetOptions {
 
 /// `worldlab run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent command-line switches"
+)]
 pub struct RunOptions {
     /// What to generate.
     pub world: WorldSpec,
@@ -230,6 +234,9 @@ pub struct RunOptions {
     pub skip_disk: bool,
     /// Plank's side of the disk comparison is the Anvil world the server writes.
     pub plank_anvil: bool,
+    /// With `plank_anvil`: the server runs with `[light] write-trusted` (D36), so its light
+    /// is saved in Starlight form and compared instead of reading as unknown.
+    pub write_trusted: bool,
     /// Skip the network comparison.
     pub skip_net: bool,
     /// Extra network positions.

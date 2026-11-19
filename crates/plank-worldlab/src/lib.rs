@@ -12,6 +12,11 @@
 //! * **Network:** Plank (in-process) and Paper (container) run at the same time; the testkit
 //!   client joins both and every `level_chunk_with_light` is compared ([`net`]).
 //!
+//! * **Light (M8):** [`relight`] relights Paper's world in-process with Plank's light engine
+//!   and compares the interior's light with Paper's; [`edits`] sends the same block edits to
+//!   both servers and compares light on disk, after a rejoin and through a border player's
+//!   `light_update`s ([`net::fold_trace`]).
+//!
 //! Everything is reduced to one comparison model, [`model::NormalizedChunk`], compared by
 //! [`diff`] and written as Markdown, JSON and HTML by [`report`]. The `worldlab` binary
 //! (`src/main.rs`) is the command-line front end; [`run`] chains every step.
@@ -31,6 +36,8 @@
 //! worldlab plank-gen --radius 32 --out target/plank-r32        # Plank's normalized dump
 //! worldlab compare-disk --paper target/paper-r32/world --plank target/plank-r32
 //! worldlab compare-net --positions "320,0;-200,96"             # both servers live
+//! worldlab relight-disk --paper target/paper-r12/world           # M8 light oracle
+//! worldlab edits --view-distance 6                             # M8 light edits script
 //! worldlab paper-cleanup                                       # leftover containers
 //! ```
 //!
@@ -61,12 +68,14 @@ pub mod anvil;
 pub mod diff;
 pub mod disk;
 pub mod dump;
+pub mod edits;
 pub mod interrupt;
 pub mod known;
 pub mod model;
 pub mod net;
 pub mod paper;
 pub mod plank_source;
+pub mod relight;
 pub mod report;
 pub mod run;
 pub mod settings;

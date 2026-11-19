@@ -18,7 +18,10 @@
 //!    first so that its startup (downloading Paper, about 40 s) overlaps the disk stages;
 //! 2. `paper-gen` (unless `--skip-disk`): a throwaway container pregenerates the square and
 //!    its world is copied to `<out>/paper/world`;
-//! 3. `plank-gen` (unless `--skip-disk`): Plank's side, written as a dump to `<out>/plank`;
+//! 3. `plank-gen` (unless `--skip-disk`): Plank's side, written as a dump to `<out>/plank`, or
+//!    with `--plank-anvil` the real server's Anvil world in `<out>/plank/world` (with
+//!    `--write-trusted` the server runs with `[light] write-trusted`, D36, and no
+//!    `light.unknown` row excuses its light; without it the D36 pin does);
 //! 4. `compare-disk` (unless `--skip-disk`, and only when 2 and 3 succeeded);
 //! 5. `paper-ready`: waits for the play container;
 //! 6. `compare-net`.
@@ -119,7 +122,7 @@ fn disk_stages(options: &RunOptions, known: &KnownDifferences, out: &Path, repor
     };
     let plank = stage(report, "plank-gen", || {
         if options.plank_anvil {
-            plank_source::plank_server_gen(world, &plank_dir)?;
+            plank_source::plank_server_gen(world, &plank_dir, options.write_trusted)?;
         } else {
             plank_source::plank_gen(world, &plank_dir)?;
         }
@@ -132,6 +135,14 @@ fn disk_stages(options: &RunOptions, known: &KnownDifferences, out: &Path, repor
         report.plank = Some(source);
     }
 
+    // Plank's own Anvil world carries trusted light only with `write-trusted` (D36).
+    let light_known;
+    let known = if options.plank_anvil {
+        light_known = known.clone().for_light_trust(options.write_trusted);
+        &light_known
+    } else {
+        known
+    };
     match paper_world {
         Some(paper_world) if plank_ok => {
             let diff = stage(report, "compare-disk", || {
@@ -279,6 +290,7 @@ mod tests {
             diff: DiffOptions::default(),
             skip_disk: true,
             plank_anvil: false,
+            write_trusted: false,
             skip_net: true,
             positions: Vec::new(),
             out_dir: out.to_path_buf(),
