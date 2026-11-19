@@ -22,7 +22,7 @@ use plank_types::{BlockPos, GameMode, TextComponent};
 use tracing::{debug, warn};
 
 use super::{deliver, equipment, player_state};
-use crate::game::ServerState;
+use crate::game::{ServerState, containers};
 
 /// Standing eye height.
 const EYE_HEIGHT: f64 = 1.62;
@@ -187,7 +187,7 @@ const fn click_input(kind: ClickType) -> ClickInput {
 /// `handleContainerClick` (see `plank_game::menu::click`), then Paper's immediate equipment
 /// update.
 fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &ContainerClick) {
-    let Some(player) = state.players.get_mut(&connection) else {
+    let Some(player) = state.players.get(&connection) else {
         return;
     };
     let click = Click {
@@ -204,16 +204,21 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
         carried: hashed(&packet.carried),
     };
     let player_state = player_state(player);
+    let name = player.name().to_owned();
     let mut out = MenuOutput::default();
-    let inv = player.inventory_mut();
-    // Container menus other than window 0 (W4-M) lend their storage and validity here.
-    inv.menus
-        .handle_click(&click, &mut inv.items, None, &player_state, true, &mut out);
-    if out.refused_locked {
-        debug!(
-            "{}: a click touched a locked stack and was refused",
-            player.name()
+    // A container menu lends its storage and validity (M7 W4-M).
+    containers::with_menus(state, connection, |menus, items, external, still_valid| {
+        menus.handle_click(
+            &click,
+            items,
+            external,
+            &player_state,
+            still_valid,
+            &mut out,
         );
+    });
+    if out.refused_locked {
+        debug!("{name}: a click touched a locked stack and was refused");
     }
     deliver(
         &mut state.players,
@@ -227,20 +232,22 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
 /// `handleContainerClose`: vanilla ignores the window id and closes the container menu
 /// (window 0's close returns the carried stack and empties the 2x2 grid).
 fn container_close(state: &mut ServerState, connection: ConnectionId) {
-    let Some(player) = state.players.get_mut(&connection) else {
+    let Some(player) = state.players.get(&connection) else {
         return;
     };
     let player_state = player_state(player);
     let mut out = MenuOutput::default();
-    let inv = player.inventory_mut();
-    inv.menus
-        .close(&mut inv.items, None, &player_state, &mut out);
+    containers::with_menus(state, connection, |menus, items, external, _| {
+        menus.close(items, external, &player_state, &mut out);
+    });
     deliver(
         &mut state.players,
         &mut state.block_changes.context.events,
         connection,
         out,
     );
+    // The container's `stopOpen` (M7 W4-M).
+    containers::menu_closed(state, connection);
 }
 
 /// `SWAP_ITEM_WITH_OFFHAND` (after `player_loaded`, not for spectators): the hands are
@@ -253,10 +260,11 @@ fn swap_hands(state: &mut ServerState, connection: ConnectionId) {
     if !player.client_loaded() || player.is_spectator() {
         return;
     }
-    let inv = player.inventory_mut();
-    if !inv.items.swap_hands() {
+    if !player.inventory_mut().items.swap_hands() {
         let mut out = MenuOutput::default();
-        inv.menus.send_all_data(&mut inv.items, None, &mut out);
+        containers::with_menus(state, connection, |menus, items, external, _| {
+            menus.send_all_data(items, external, &mut out);
+        });
         deliver(
             &mut state.players,
             &mut state.block_changes.context.events,

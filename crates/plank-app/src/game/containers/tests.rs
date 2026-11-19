@@ -1,0 +1,680 @@
+//! Containers through the game loop: the packet sequences of spike S4, quick moves, double
+//! chests, ender chests, shulker boxes, refused loot containers and the saved contents.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use bytes::Bytes;
+use plank_game::container::block_entity::{ContainerContents, ITEMS, LOCK, LOOT_TABLE};
+use plank_game::menu::Storage;
+use plank_game::world::BlockWorld;
+use plank_game::world::flags::UpdateFlags;
+use plank_items::{ItemId, ItemSlot, ItemStack};
+use plank_nbt::{Compound, Tag};
+use plank_ports::testing::MemoryStorage;
+use plank_ports::{ChunkKey, ConnectionId, JoinRequest, Outbound, SpawnPoint, WorldInfo};
+use plank_protocol::Decode;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::block::sound_coord;
+use plank_protocol::packets::play::inventory::ClickType;
+use plank_protocol::packets::play::{
+    self, BlockEvent, ContainerClick, ContainerClose, ContainerSetContent, ContainerSetSlot,
+    OpenScreen, ServerboundContainerClose, Sound, SoundEventRef, SystemChat,
+};
+use plank_protocol::types::{HashedStack, VarInt};
+use plank_types::{BlockPos, Difficulty, GameProfile, TextComponent};
+use plank_world::LocalPos;
+
+use crate::game::inventory::encode_stack;
+use crate::game::tests::{Channel, Recorder, pump, state_with};
+use crate::game::{Inbound, ServerState};
+
+const ALEX: ConnectionId = 1;
+const BOB: ConnectionId = 2;
+
+fn world() -> WorldInfo {
+    WorldInfo::transient(
+        "world",
+        5,
+        SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        Difficulty::Easy,
+        false,
+    )
+}
+
+fn state_of(name: &str, props: &[(&str, &str)]) -> u16 {
+    plank_data::blocks::block(name)
+        .unwrap()
+        .state_with(props)
+        .unwrap()
+}
+
+fn stack(name: &str, count: i32) -> ItemStack {
+    ItemStack::of(ItemId::from_name(name).unwrap(), count)
+}
+
+fn sound_id(name: &str) -> i32 {
+    let id = plank_data::registry::static_registry("minecraft:sound_event")
+        .and_then(|r| r.id_of(name))
+        .unwrap();
+    i32::try_from(id).unwrap()
+}
+
+fn items_list(entries: &[(i8, &str, i32)]) -> Tag {
+    Tag::List(
+        entries
+            .iter()
+            .map(|&(slot, id, count)| {
+                Tag::Compound(
+                    Compound::new()
+                        .with("Slot", Tag::Byte(slot))
+                        .with("id", id)
+                        .with("count", count),
+                )
+            })
+            .collect(),
+    )
+}
+
+struct Game {
+    state: ServerState,
+    storage: Arc<MemoryStorage>,
+    channel: Channel,
+    clients: Vec<(ConnectionId, Recorder)>,
+    /// A block next to Alex's feet.
+    base: BlockPos,
+}
+
+impl Game {
+    fn new() -> Self {
+        let (state, storage, channel) = state_with(2, |_| {}, world());
+        let mut game = Self {
+            state,
+            storage,
+            channel,
+            clients: Vec::new(),
+            base: BlockPos::new(0, 0, 0),
+        };
+        game.join(ALEX, "Alex");
+        let feet = game.state.players[&ALEX].pos();
+        #[allow(clippy::cast_possible_truncation)]
+        let base = BlockPos::new(
+            feet.x.floor() as i32 + 1,
+            feet.y.floor() as i32,
+            feet.z.floor() as i32,
+        );
+        game.base = base;
+        game
+    }
+
+    fn join(&mut self, connection: ConnectionId, name: &str) {
+        let recorder = Recorder::default();
+        self.state.handle(
+            Inbound::Join(JoinRequest {
+                connection,
+                profile: GameProfile::offline(name),
+                client_info: None,
+                address: None,
+                sink: Box::new(recorder.clone()),
+            }),
+            Instant::now(),
+        );
+        self.clients.push((connection, recorder));
+        self.ticks(2);
+        assert!(self.state.players.contains_key(&connection));
+        self.take(connection);
+    }
+
+    fn ticks(&mut self, n: usize) {
+        for _ in 0..n {
+            pump(&mut self.state, &self.storage, &self.channel);
+            self.state.tick(Instant::now());
+        }
+        pump(&mut self.state, &self.storage, &self.channel);
+    }
+
+    fn packet(&mut self, connection: ConnectionId, packet: play::Serverbound) {
+        self.state
+            .handle(Inbound::Packet { connection, packet }, Instant::now());
+    }
+
+    /// The packets sent to `connection` since the last call, with their ids.
+    fn take(&self, connection: ConnectionId) -> Vec<(i32, Bytes)> {
+        let recorder = &self
+            .clients
+            .iter()
+            .find(|(id, _)| *id == connection)
+            .unwrap()
+            .1;
+        let mut sent = recorder.0.lock().unwrap();
+        sent.drain(..)
+            .filter_map(|m| match m {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = &bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    Some((id, Bytes::copy_from_slice(body)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn take_all(&self) {
+        for (id, _) in &self.clients {
+            self.take(*id);
+        }
+    }
+
+    /// Places a block (with its block entity) and forgets the packets it caused.
+    fn place(&mut self, pos: BlockPos, state: u16) {
+        assert!(
+            self.state
+                .level_blocks()
+                .set_block_default(pos, state, UpdateFlags::ALL)
+        );
+        self.ticks(1);
+        self.take_all();
+    }
+
+    fn nbt(&self, pos: BlockPos) -> Compound {
+        self.state
+            .world
+            .chunks
+            .get(pos.chunk())
+            .unwrap()
+            .block_entities()
+            .get(LocalPos::from_block(pos.x, pos.y, pos.z))
+            .unwrap()
+            .nbt
+            .clone()
+    }
+
+    fn edit_nbt(&mut self, pos: BlockPos, edit: impl FnOnce(&mut Compound)) {
+        let mut world = self.state.level_blocks();
+        edit(&mut world.block_entity_mut(pos).unwrap().nbt);
+    }
+
+    fn use_block(&mut self, connection: ConnectionId, pos: BlockPos) -> bool {
+        super::use_block(&mut self.state, connection, pos)
+    }
+
+    fn open_id(&self, connection: ConnectionId) -> Option<i32> {
+        self.state.players[&connection]
+            .inventory()
+            .menus
+            .open_menu()
+            .map(plank_game::menu::Menu::container_id)
+    }
+
+    fn state_id(&self, connection: ConnectionId) -> i32 {
+        self.state.players[&connection]
+            .inventory()
+            .menus
+            .open_menu()
+            .unwrap()
+            .core
+            .state_id()
+    }
+
+    fn shift_click(&mut self, connection: ConnectionId, slot: i16) {
+        let packet = ContainerClick {
+            container_id: VarInt(self.open_id(connection).unwrap()),
+            state_id: VarInt(self.state_id(connection)),
+            slot,
+            button: 0,
+            input: ClickType::QuickMove,
+            changed_slots: Vec::new(),
+            carried: HashedStack::EMPTY,
+        };
+        self.packet(connection, play::Serverbound::ContainerClick(packet));
+    }
+
+    fn close(&mut self, connection: ConnectionId) {
+        let container_id = VarInt(self.open_id(connection).unwrap_or(0));
+        self.packet(
+            connection,
+            play::Serverbound::ContainerClose(ServerboundContainerClose { container_id }),
+        );
+    }
+
+    fn set_item(&mut self, connection: ConnectionId, slot: usize, stack: ItemStack) {
+        self.state
+            .players
+            .get_mut(&connection)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_stack(slot, stack);
+    }
+}
+
+fn ids(packets: &[(i32, Bytes)]) -> Vec<i32> {
+    packets.iter().map(|(id, _)| *id).collect()
+}
+
+fn decode<T: Decode>(packets: &[(i32, Bytes)], id: i32) -> Vec<T> {
+    packets
+        .iter()
+        .filter(|(i, _)| *i == id)
+        .map(|(_, body)| {
+            let mut bytes: &[u8] = body;
+            T::decode(&mut bytes).unwrap()
+        })
+        .collect()
+}
+
+fn sound_of(packet: &Sound) -> i32 {
+    match packet.sound {
+        SoundEventRef::Registry(id) => id,
+        SoundEventRef::Direct { .. } => -1,
+    }
+}
+
+#[test]
+fn opening_a_chest_follows_paper_order_and_the_lid_event_repeats() {
+    let mut game = Game::new();
+    let chest = state_of("minecraft:chest", &[]);
+    let pos = game.base;
+    game.place(pos, chest);
+    assert!(game.use_block(ALEX, pos));
+    let sent = game.take(ALEX);
+    assert_eq!(
+        ids(&sent),
+        [
+            cb::SOUND,
+            cb::OPEN_SCREEN,
+            cb::CONTAINER_SET_CONTENT,
+            cb::CONTAINER_SET_SLOT
+        ]
+    );
+    let sound = &decode::<Sound>(&sent, cb::SOUND)[0];
+    assert_eq!(sound_of(sound), sound_id("minecraft:block.chest.open"));
+    assert!((sound.volume - 0.5).abs() < f32::EPSILON);
+    let screen = &decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0];
+    assert_eq!(screen.container_id, VarInt(1));
+    assert_eq!(screen.menu_type, VarInt(2));
+    assert_eq!(
+        screen.title,
+        TextComponent::translatable("container.chest", Vec::new())
+    );
+    let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
+    assert_eq!(
+        (content.container_id, content.state_id),
+        (VarInt(1), VarInt(1))
+    );
+    assert_eq!(content.items.len(), 63);
+    let off_hand = &decode::<ContainerSetSlot>(&sent, cb::CONTAINER_SET_SLOT)[0];
+    assert_eq!((off_hand.container_id, off_hand.slot), (VarInt(0), 45));
+
+    // The lid event goes out with the broadcast, then again with every recheck (5 ticks).
+    game.ticks(1);
+    let events = decode::<BlockEvent>(&game.take(ALEX), cb::BLOCK_EVENT);
+    assert_eq!(events.len(), 1);
+    assert_eq!((events[0].pos, events[0].b0, events[0].b1), (pos, 1, 1));
+    assert_eq!(
+        events[0].block,
+        VarInt(i32::try_from(plank_game::world::block_id(chest)).unwrap())
+    );
+    game.ticks(5);
+    let events = decode::<BlockEvent>(&game.take(ALEX), cb::BLOCK_EVENT);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].b1, 1);
+
+    // Closing: the close sound at once, the lid event at the broadcast, no container_close.
+    game.close(ALEX);
+    let sent = game.take(ALEX);
+    assert_eq!(ids(&sent), [cb::SOUND]);
+    assert_eq!(
+        sound_of(&decode::<Sound>(&sent, cb::SOUND)[0]),
+        sound_id("minecraft:block.chest.close")
+    );
+    assert_eq!(game.open_id(ALEX), None);
+    game.ticks(1);
+    let sent = game.take(ALEX);
+    assert!(!ids(&sent).contains(&cb::CONTAINER_CLOSE));
+    let events = decode::<BlockEvent>(&sent, cb::BLOCK_EVENT);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].b1, 0);
+}
+
+#[test]
+fn opening_while_open_sends_no_close_and_the_old_chest_closes_at_its_recheck() {
+    let mut game = Game::new();
+    let chest = game.base;
+    let barrel = BlockPos::new(chest.x, chest.y, chest.z + 1);
+    game.place(chest, state_of("minecraft:chest", &[]));
+    game.place(barrel, state_of("minecraft:barrel", &[("facing", "up")]));
+    assert!(game.use_block(ALEX, chest));
+    game.ticks(1);
+    game.take(ALEX);
+    assert!(game.use_block(ALEX, barrel));
+    let sent = game.take(ALEX);
+    assert!(!ids(&sent).contains(&cb::CONTAINER_CLOSE));
+    let screen = &decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0];
+    assert_eq!(screen.container_id, VarInt(2));
+    assert_eq!(
+        sound_of(&decode::<Sound>(&sent, cb::SOUND)[0]),
+        sound_id("minecraft:block.barrel.open")
+    );
+    // The barrel is open in the world.
+    let open = game.state.level_blocks().state(barrel);
+    assert_eq!(plank_data::blocks::property_of(open, "open"), Some("true"));
+    // Within five ticks the chest notices and closes for everyone.
+    game.ticks(6);
+    let sent = game.take(ALEX);
+    let sounds: Vec<i32> = decode::<Sound>(&sent, cb::SOUND)
+        .iter()
+        .map(sound_of)
+        .collect();
+    assert_eq!(sounds, [sound_id("minecraft:block.chest.close")]);
+    let events = decode::<BlockEvent>(&sent, cb::BLOCK_EVENT);
+    assert!(events.iter().any(|e| e.pos == chest && e.b1 == 0));
+    assert_eq!(game.open_id(ALEX), Some(2));
+    // Closing the barrel resets its state.
+    game.close(ALEX);
+    game.ticks(1);
+    let closed = game.state.level_blocks().state(barrel);
+    assert_eq!(
+        plank_data::blocks::property_of(closed, "open"),
+        Some("false")
+    );
+}
+
+#[test]
+fn quick_move_between_chest_and_inventory_is_written_to_the_block_entity() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:chest", &[]));
+    game.edit_nbt(pos, |nbt| {
+        nbt.insert(ITEMS, items_list(&[(0, "minecraft:dirt", 10)]));
+    });
+    assert!(game.use_block(ALEX, pos));
+    let sent = game.take(ALEX);
+    let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
+    assert_eq!(content.items[0], encode_stack(&stack("minecraft:dirt", 10)));
+    game.state
+        .world
+        .chunks
+        .get_mut(pos.chunk())
+        .unwrap()
+        .mark_saved();
+
+    // Chest slot 0 goes to the rightmost hotbar slot.
+    game.shift_click(ALEX, 0);
+    let inventory = &game.state.players[&ALEX].inventory().items;
+    assert_eq!(inventory.stack(8).unwrap(), stack("minecraft:dirt", 10));
+    assert_eq!(game.nbt(pos).list(ITEMS), Some(&[][..]));
+    assert!(
+        game.state
+            .world
+            .chunks
+            .get(pos.chunk())
+            .unwrap()
+            .is_unsaved()
+    );
+
+    // And back into the chest (menu slot 62 is hotbar slot 8).
+    game.shift_click(ALEX, 62);
+    let (contents, _) = ContainerContents::decode(&game.nbt(pos), 27);
+    assert_eq!(contents.get(0).stack(), Some(&stack("minecraft:dirt", 10)));
+    assert!(
+        game.state.players[&ALEX]
+            .inventory()
+            .items
+            .stack(8)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn double_chest_shows_the_right_half_first() {
+    let mut game = Game::new();
+    // Facing north, a right half's partner is to the west.
+    let right = BlockPos::new(game.base.x, game.base.y, game.base.z + 2);
+    let left = BlockPos::new(right.x - 1, right.y, right.z);
+    game.place(
+        right,
+        state_of("minecraft:chest", &[("facing", "north"), ("type", "right")]),
+    );
+    game.place(
+        left,
+        state_of("minecraft:chest", &[("facing", "north"), ("type", "left")]),
+    );
+    game.edit_nbt(right, |nbt| {
+        nbt.insert(ITEMS, items_list(&[(0, "minecraft:dirt", 1)]));
+    });
+    game.edit_nbt(left, |nbt| {
+        nbt.insert(ITEMS, items_list(&[(0, "minecraft:stone", 2)]));
+    });
+    assert!(game.use_block(ALEX, left));
+    let sent = game.take(ALEX);
+    // Only the right half plays the sound, between both halves.
+    let sounds = decode::<Sound>(&sent, cb::SOUND);
+    assert_eq!(sounds.len(), 1);
+    assert_eq!(sounds[0].x, sound_coord(f64::from(right.x)));
+    let screen = &decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0];
+    assert_eq!(screen.menu_type, VarInt(5));
+    assert_eq!(
+        screen.title,
+        TextComponent::translatable("container.chestDouble", Vec::new())
+    );
+    let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
+    assert_eq!(content.items.len(), 90);
+    assert_eq!(content.items[0], encode_stack(&stack("minecraft:dirt", 1)));
+    assert_eq!(
+        content.items[27],
+        encode_stack(&stack("minecraft:stone", 2))
+    );
+    // Both lids move, the first half first.
+    game.ticks(1);
+    let events = decode::<BlockEvent>(&game.take(ALEX), cb::BLOCK_EVENT);
+    let positions: Vec<BlockPos> = events.iter().map(|e| e.pos).collect();
+    assert_eq!(positions, [right, left]);
+    // A shift-click from the second half lands in the hotbar and is saved in the left chest.
+    game.shift_click(ALEX, 27);
+    assert!(game.nbt(left).list(ITEMS).unwrap().is_empty());
+    assert_eq!(game.nbt(right).list(ITEMS).unwrap().len(), 1);
+}
+
+#[test]
+fn ender_chest_shows_each_player_their_own_items() {
+    let mut game = Game::new();
+    game.join(BOB, "Bob");
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:ender_chest", &[]));
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .ender
+        .set(0, ItemSlot::from_stack(stack("minecraft:diamond", 3)));
+    assert!(game.use_block(ALEX, pos));
+    let alex = game.take(ALEX);
+    let bob_hears = game.take(BOB);
+    assert!(game.use_block(BOB, pos));
+    let bob = game.take(BOB);
+    let alex_content = &decode::<ContainerSetContent>(&alex, cb::CONTAINER_SET_CONTENT)[0];
+    let bob_content = &decode::<ContainerSetContent>(&bob, cb::CONTAINER_SET_CONTENT)[0];
+    assert_eq!(
+        alex_content.items[0],
+        encode_stack(&stack("minecraft:diamond", 3))
+    );
+    assert_eq!(bob_content.items[0], encode_stack(&ItemStack::EMPTY));
+    assert_eq!(
+        decode::<OpenScreen>(&bob, cb::OPEN_SCREEN)[0].title,
+        TextComponent::translatable("container.enderchest", Vec::new())
+    );
+    // One open sound, heard by both; Bob's open plays none.
+    assert_eq!(
+        sound_of(&decode::<Sound>(&bob_hears, cb::SOUND)[0]),
+        sound_id("minecraft:block.ender_chest.open")
+    );
+    assert!(decode::<Sound>(&bob, cb::SOUND).is_empty());
+    // Lid events with 1, then 2 viewers.
+    game.ticks(1);
+    let events = decode::<BlockEvent>(&game.take(BOB), cb::BLOCK_EVENT);
+    let counts: Vec<u8> = events.iter().map(|e| e.b1).collect();
+    assert_eq!(counts, [1, 2]);
+    // Alex's shift-click moves Alex's diamond only; the block entity holds no items.
+    game.shift_click(ALEX, 0);
+    assert!(
+        game.state.players[&ALEX]
+            .inventory()
+            .ender
+            .get(0)
+            .is_empty()
+    );
+    assert_eq!(
+        game.state.players[&ALEX].inventory().items.stack(8),
+        Some(stack("minecraft:diamond", 3))
+    );
+    assert!(!game.nbt(pos).contains_key(ITEMS));
+}
+
+#[test]
+fn shulker_box_keeps_its_contents_and_refuses_shulker_boxes() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:shulker_box", &[("facing", "up")]));
+    game.set_item(ALEX, 0, stack("minecraft:stone", 5));
+    game.set_item(ALEX, 1, stack("minecraft:blue_shulker_box", 1));
+    assert!(game.use_block(ALEX, pos));
+    let sent = game.take(ALEX);
+    assert_eq!(
+        decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0].menu_type,
+        VarInt(20)
+    );
+    assert_eq!(
+        sound_of(&decode::<Sound>(&sent, cb::SOUND)[0]),
+        sound_id("minecraft:block.shulker_box.open")
+    );
+    // Hotbar slots 0 and 1 are menu slots 54 and 55.
+    game.shift_click(ALEX, 55);
+    assert!(!game.nbt(pos).contains_key(ITEMS));
+    game.shift_click(ALEX, 54);
+    let (contents, _) = ContainerContents::decode(&game.nbt(pos), 27);
+    assert_eq!(contents.get(0).stack(), Some(&stack("minecraft:stone", 5)));
+    game.close(ALEX);
+    game.ticks(1);
+    let (contents, _) = ContainerContents::decode(&game.nbt(pos), 27);
+    assert_eq!(contents.get(0).stack(), Some(&stack("minecraft:stone", 5)));
+    // Reopened once the lid closed, emptied: the key goes away again.
+    game.ticks(10);
+    assert!(game.use_block(ALEX, pos));
+    assert_eq!(game.open_id(ALEX), Some(2));
+    game.shift_click(ALEX, 0);
+    assert!(!game.nbt(pos).contains_key(ITEMS));
+}
+
+#[test]
+fn loot_table_containers_are_refused_without_a_packet() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:chest", &[]));
+    game.edit_nbt(pos, |nbt| {
+        nbt.insert(LOOT_TABLE, "minecraft:chests/simple_dungeon");
+    });
+    assert!(game.use_block(ALEX, pos));
+    assert!(game.take(ALEX).is_empty());
+    assert_eq!(game.open_id(ALEX), None);
+    game.ticks(1);
+    assert!(decode::<BlockEvent>(&game.take(ALEX), cb::BLOCK_EVENT).is_empty());
+    assert_eq!(
+        game.nbt(pos).string(LOOT_TABLE),
+        Some("minecraft:chests/simple_dungeon")
+    );
+}
+
+#[test]
+fn locked_container_shows_the_message_and_spends_a_window_id() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:barrel", &[]));
+    game.edit_nbt(pos, |nbt| {
+        nbt.insert(LOCK, Compound::new().with("items", "minecraft:stick"));
+    });
+    assert!(game.use_block(ALEX, pos));
+    let sent = game.take(ALEX);
+    assert_eq!(ids(&sent), [cb::SYSTEM_CHAT, cb::SOUND]);
+    let chat = &decode::<SystemChat>(&sent, cb::SYSTEM_CHAT)[0];
+    assert!(chat.overlay);
+    assert_eq!(
+        chat.content,
+        TextComponent::translatable(
+            "container.isLocked",
+            vec![TextComponent::translatable("container.barrel", Vec::new())]
+        )
+    );
+    assert_eq!(
+        sound_of(&decode::<Sound>(&sent, cb::SOUND)[0]),
+        sound_id("minecraft:block.chest.locked")
+    );
+    let selected = usize::from(game.state.players[&ALEX].selected_slot());
+    game.set_item(ALEX, selected, stack("minecraft:stick", 1));
+    assert!(game.use_block(ALEX, pos));
+    assert_eq!(game.open_id(ALEX), Some(2));
+}
+
+#[test]
+fn removing_an_open_chest_closes_the_menu_after_the_block_update() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:chest", &[]));
+    assert!(game.use_block(ALEX, pos));
+    game.ticks(1);
+    game.take(ALEX);
+    assert!(
+        game.state
+            .level_blocks()
+            .set_block_default(pos, 0, UpdateFlags::ALL)
+    );
+    game.ticks(1);
+    let sent = game.take(ALEX);
+    let ids = ids(&sent);
+    let update = ids.iter().position(|&id| id == cb::BLOCK_UPDATE).unwrap();
+    let close = ids
+        .iter()
+        .position(|&id| id == cb::CONTAINER_CLOSE)
+        .unwrap();
+    assert!(update < close);
+    assert_eq!(
+        decode::<ContainerClose>(&sent, cb::CONTAINER_CLOSE)[0].container_id,
+        VarInt(1)
+    );
+    // The block entity is gone: no close sound.
+    assert!(decode::<Sound>(&sent, cb::SOUND).is_empty());
+    assert_eq!(game.open_id(ALEX), None);
+}
+
+#[test]
+fn container_contents_are_saved_with_the_chunk() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:barrel", &[]));
+    game.set_item(ALEX, 4, stack("minecraft:oak_log", 7));
+    assert!(game.use_block(ALEX, pos));
+    // Hotbar slot 4 is menu slot 58.
+    game.shift_click(ALEX, 58);
+    game.state.shutdown();
+    game.storage.complete_all();
+    let saved = game
+        .storage
+        .chunk(ChunkKey::new(game.state.world.level, pos.chunk()))
+        .expect("the chunk was saved");
+    let entity = saved
+        .block_entities()
+        .get(LocalPos::from_block(pos.x, pos.y, pos.z))
+        .expect("the barrel was saved");
+    let (contents, locked) = ContainerContents::decode(&entity.nbt, 27);
+    assert_eq!(locked, 0);
+    assert_eq!(
+        contents.get(0).stack(),
+        Some(&stack("minecraft:oak_log", 7))
+    );
+}

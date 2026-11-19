@@ -22,6 +22,7 @@ mod chunk_packet;
 mod chunk_view;
 mod chunks;
 pub mod commands;
+mod containers;
 mod entities;
 mod interaction;
 mod inventory;
@@ -294,6 +295,8 @@ pub(crate) struct ServerState {
     entities: entities::Entities,
     /// Digging states and the drop random (M7 D12, D16).
     interaction: interaction::InteractionState,
+    /// Open containers: decoded contents, viewers and lids (M7 D22).
+    containers: containers::Containers,
 }
 
 impl ServerState {
@@ -357,6 +360,7 @@ impl ServerState {
             block_changes: block_world::BlockChanges::new(max_chained_neighbor_updates),
             entities: entities::Entities::default(),
             interaction: interaction::InteractionState::new(world_seed),
+            containers: containers::Containers::default(),
         }
     }
 
@@ -720,6 +724,7 @@ impl ServerState {
         self.command_players.remove(&connection);
         self.entities.remove_player(connection);
         // Paper closes the open menu and drops the carried stack before the save (M7 D21).
+        containers::player_left(self, connection, &mut player);
         let events = &mut self.block_changes.context.events;
         inventory::before_quit_save(events, &mut player);
         save_player(
@@ -822,6 +827,8 @@ impl ServerState {
         self.tracking.tick(&mut self.players);
         // 6b. Open menus and equipment changes (M7 D7, D24).
         inventory::tick(self);
+        // Container validity, opener rechecks and lids (M7 D22).
+        containers::tick(self);
         // Item entity removals and trackers (M7 D26).
         self.sync_items();
 

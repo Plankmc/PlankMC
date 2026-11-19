@@ -1,4 +1,1049 @@
 //! Container blocks: block entity contents, opening and opener counting (D22, D23).
+//!
+//! The M7 storage containers are chests (plain, trapped and the eight copper chests, single or
+//! double), barrels, ender chests, the 17 shulker boxes, dispensers, droppers and hoppers (the
+//! last three as storage only). This module decides what using one does ([`use_block`]); the
+//! application opens the menu, counts the viewers ([`openers`]) and keeps the decoded contents
+//! ([`block_entity`]) in sync with the chunk.
+//!
+//! # The use entry point
+//!
+//! [`use_block`] is the container part of vanilla's `useWithoutItem` (and, for spectators, of
+//! `ServerPlayerGameMode.useItemOn`'s `getMenuProvider` branch). The use dispatch (W4-L, the
+//! app's `use_item_on`) calls it when the block's own use runs, i.e. after the held item did
+//! not consume the click and unless the player is sneaking with something in either hand:
+//!
+//! ```text
+//! plank_game::container::use_block(world: &dyn BlockWorld, pos: BlockPos, opener: &Opener)
+//!     -> UseBlock
+//! ```
+//!
+//! [`UseBlock::Pass`] means the block is not an M7 container (the dispatch goes on, D22);
+//! every other answer is `InteractionResult.SUCCESS` (`CONSUME` for spectators). In the
+//! application, `game::containers::use_block(state, connection, pos) -> Option<bool>` wraps it
+//! and performs the opening; the dispatch only needs that call.
+//!
+//! # Rules
+//!
+//! * Chests open only when the block above is not a redstone conductor (no cats in Plank); a
+//!   double chest needs both halves free. The halves combine when the neighbour in the
+//!   connected direction is the same block with the opposite `type` and the same `facing`,
+//!   is loaded and has its block entity; otherwise the chest opens as a single one. The
+//!   `right` half provides slots 0–26 and its custom name wins ([`resolve_chest`]).
+//! * Ender chests need the same free space above; each player sees their own items.
+//! * Shulker boxes open when their lid has room ([`shulker_lid_free`]) or is not closed.
+//! * A `lock` that the main-hand stack does not satisfy refuses with `container.isLocked`.
+//! * A pending `LootTable` refuses without anything sent (D23, a known difference: vanilla
+//!   rolls the loot first). Spectators get `container.spectatorCantOpen`, like vanilla.
 
 pub mod block_entity;
 pub mod openers;
+
+use plank_data::shapes::Aabb;
+use plank_items::ItemStack;
+use plank_nbt::Compound;
+use plank_types::{BlockPos, TextComponent, Vec3};
+use plank_world::BlockEntity;
+
+use crate::interaction::rules::within_block_interaction_range;
+use crate::menu::Menu;
+use crate::world::BlockWorld;
+
+/// The extra distance a container stays usable at (`Container.stillValidBlockEntity`).
+pub const STILL_VALID_BUFFER: f64 = 4.0;
+
+/// A copper chest's weathering stage (it picks the open and close sounds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Weather {
+    /// Unaffected.
+    Unaffected,
+    /// Exposed.
+    Exposed,
+    /// Weathered.
+    Weathered,
+    /// Oxidized.
+    Oxidized,
+}
+
+/// The storage containers of M7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ContainerKind {
+    /// `minecraft:chest`.
+    Chest,
+    /// `minecraft:trapped_chest`.
+    TrappedChest,
+    /// A copper chest (waxed or not).
+    CopperChest(Weather),
+    /// `minecraft:barrel`.
+    Barrel,
+    /// `minecraft:ender_chest` (the items are the player's).
+    EnderChest,
+    /// A shulker box of any colour.
+    ShulkerBox,
+    /// `minecraft:dispenser`.
+    Dispenser,
+    /// `minecraft:dropper`.
+    Dropper,
+    /// `minecraft:hopper`.
+    Hopper,
+}
+
+/// The menu a container opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MenuKind {
+    /// `generic_9x3`: a single chest, a barrel or an ender chest.
+    Generic9x3,
+    /// `generic_9x6`: a double chest.
+    Generic9x6,
+    /// `generic_3x3`: a dispenser or dropper.
+    Generic3x3,
+    /// `hopper`.
+    Hopper,
+    /// `shulker_box`.
+    ShulkerBox,
+}
+
+impl MenuKind {
+    /// Number of container slots.
+    pub const fn container_slots(self) -> usize {
+        match self {
+            Self::Generic9x3 | Self::ShulkerBox => 27,
+            Self::Generic9x6 => 54,
+            Self::Generic3x3 => 9,
+            Self::Hopper => 5,
+        }
+    }
+
+    /// A new menu of this kind with window id `container_id`.
+    pub fn new_menu(self, container_id: i32) -> Menu {
+        match self {
+            Self::Generic9x3 => crate::menu::chest::new_menu(container_id, 3),
+            Self::Generic9x6 => crate::menu::chest::new_menu(container_id, 6),
+            Self::Generic3x3 => crate::menu::generic_3x3::new_menu(container_id),
+            Self::Hopper => crate::menu::hopper::new_menu(container_id),
+            Self::ShulkerBox => crate::menu::shulker::new_menu(container_id),
+        }
+    }
+}
+
+impl ContainerKind {
+    /// The container of a block state, if it is one of M7's.
+    pub fn of_state(state: u16) -> Option<Self> {
+        let name = plank_data::blocks::block_of_state(state)?.name;
+        let name = name.strip_prefix("minecraft:")?;
+        Some(match name {
+            "chest" => Self::Chest,
+            "trapped_chest" => Self::TrappedChest,
+            "barrel" => Self::Barrel,
+            "ender_chest" => Self::EnderChest,
+            "dispenser" => Self::Dispenser,
+            "dropper" => Self::Dropper,
+            "hopper" => Self::Hopper,
+            _ if name.ends_with("shulker_box") => Self::ShulkerBox,
+            _ if name.ends_with("copper_chest") => {
+                let stage = name.strip_prefix("waxed_").unwrap_or(name);
+                Self::CopperChest(match stage {
+                    "exposed_copper_chest" => Weather::Exposed,
+                    "weathered_copper_chest" => Weather::Weathered,
+                    "oxidized_copper_chest" => Weather::Oxidized,
+                    _ => Weather::Unaffected,
+                })
+            }
+            _ => return None,
+        })
+    }
+
+    /// Chests of any kind (they pair into double chests).
+    pub const fn is_chest(self) -> bool {
+        matches!(
+            self,
+            Self::Chest | Self::TrappedChest | Self::CopperChest(_)
+        )
+    }
+
+    /// Whether the block entity holds the items (all but the ender chest).
+    pub const fn has_items(self) -> bool {
+        !matches!(self, Self::EnderChest)
+    }
+
+    /// Whether the viewers are counted with `ContainerOpenersCounter` (with rechecks).
+    pub const fn counts_openers(self) -> bool {
+        matches!(
+            self,
+            Self::Chest
+                | Self::TrappedChest
+                | Self::CopperChest(_)
+                | Self::Barrel
+                | Self::EnderChest
+        )
+    }
+
+    /// Number of slots of the block entity.
+    pub const fn size(self) -> usize {
+        match self {
+            Self::Dispenser | Self::Dropper => 9,
+            Self::Hopper => 5,
+            Self::EnderChest => 0,
+            _ => 27,
+        }
+    }
+
+    /// The `minecraft:block_entity_type` of the block.
+    pub const fn block_entity_type(self) -> &'static str {
+        match self {
+            Self::Chest | Self::CopperChest(_) => "minecraft:chest",
+            Self::TrappedChest => "minecraft:trapped_chest",
+            Self::Barrel => "minecraft:barrel",
+            Self::EnderChest => "minecraft:ender_chest",
+            Self::ShulkerBox => "minecraft:shulker_box",
+            Self::Dispenser => "minecraft:dispenser",
+            Self::Dropper => "minecraft:dropper",
+            Self::Hopper => "minecraft:hopper",
+        }
+    }
+
+    /// The translation key of the default title.
+    pub const fn default_title(self) -> &'static str {
+        match self {
+            Self::Chest | Self::TrappedChest | Self::CopperChest(_) => "container.chest",
+            Self::Barrel => "container.barrel",
+            Self::EnderChest => "container.enderchest",
+            Self::ShulkerBox => "container.shulkerBox",
+            Self::Dispenser => "container.dispenser",
+            Self::Dropper => "container.dropper",
+            Self::Hopper => "container.hopper",
+        }
+    }
+
+    /// The menu of a single container of this kind.
+    pub const fn menu(self) -> MenuKind {
+        match self {
+            Self::ShulkerBox => MenuKind::ShulkerBox,
+            Self::Dispenser | Self::Dropper => MenuKind::Generic3x3,
+            Self::Hopper => MenuKind::Hopper,
+            _ => MenuKind::Generic9x3,
+        }
+    }
+
+    /// Whether an empty `Items` list is left out of the compound (shulker boxes).
+    pub const fn omits_empty_items(self) -> bool {
+        matches!(self, Self::ShulkerBox)
+    }
+
+    /// The open and close sounds, for the containers that play them.
+    pub const fn sounds(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Self::Chest | Self::TrappedChest => {
+                ("minecraft:block.chest.open", "minecraft:block.chest.close")
+            }
+            Self::CopperChest(Weather::Weathered) => (
+                "minecraft:block.copper_chest_weathered.open",
+                "minecraft:block.copper_chest_weathered.close",
+            ),
+            Self::CopperChest(Weather::Oxidized) => (
+                "minecraft:block.copper_chest_oxidized.open",
+                "minecraft:block.copper_chest_oxidized.close",
+            ),
+            Self::CopperChest(_) => (
+                "minecraft:block.copper_chest.open",
+                "minecraft:block.copper_chest.close",
+            ),
+            Self::Barrel => (
+                "minecraft:block.barrel.open",
+                "minecraft:block.barrel.close",
+            ),
+            Self::EnderChest => (
+                "minecraft:block.ender_chest.open",
+                "minecraft:block.ender_chest.close",
+            ),
+            Self::ShulkerBox => (
+                "minecraft:block.shulker_box.open",
+                "minecraft:block.shulker_box.close",
+            ),
+            Self::Dispenser | Self::Dropper | Self::Hopper => return None,
+        })
+    }
+
+    /// Whether `entity` is this container's block entity.
+    pub fn owns(self, entity: &BlockEntity) -> bool {
+        plank_items::registry::entry_of("minecraft:block_entity_type", entity.kind)
+            == Some(self.block_entity_type())
+    }
+}
+
+/// What a menu shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Target {
+    /// A block entity's items; a double chest has two (`first` is the `right` half).
+    Block {
+        /// The single container, or the first half.
+        first: BlockPos,
+        /// The second half of a double chest.
+        second: Option<BlockPos>,
+    },
+    /// The player's ender chest items, opened at an ender chest block.
+    EnderChest {
+        /// The ender chest block.
+        pos: BlockPos,
+    },
+}
+
+impl Target {
+    /// The blocks involved, first half first.
+    pub fn positions(&self) -> impl Iterator<Item = BlockPos> + '_ {
+        let (first, second) = match *self {
+            Self::Block { first, second } => (first, second),
+            Self::EnderChest { pos } => (pos, None),
+        };
+        std::iter::once(first).chain(second)
+    }
+
+    /// Whether `pos` is one of the blocks.
+    pub fn contains(&self, pos: BlockPos) -> bool {
+        self.positions().any(|p| p == pos)
+    }
+}
+
+/// A container to open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenRequest {
+    /// The container kind (of the first half for a double chest).
+    pub kind: ContainerKind,
+    /// What the menu shows.
+    pub target: Target,
+    /// The menu.
+    pub menu: MenuKind,
+    /// The window title.
+    pub title: TextComponent,
+}
+
+/// The facts about the player [`use_block`] needs.
+#[derive(Clone, Copy)]
+pub struct Opener<'a> {
+    /// Spectator mode.
+    pub spectator: bool,
+    /// The main-hand stack (locks).
+    pub main_hand: &'a ItemStack,
+    /// Whether a shulker box's lid at the position is closed (`AnimationStatus.CLOSED`);
+    /// the application tracks lids of open shulker boxes.
+    pub shulker_closed: &'a dyn Fn(BlockPos) -> bool,
+}
+
+/// The result of using a container block.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UseBlock {
+    /// Not an M7 container: the dispatch goes on (`PASS`).
+    Pass,
+    /// Used without opening anything (`SUCCESS`): blocked chest, shulker lid without room,
+    /// missing block entity, pending loot table (D23).
+    Consumed,
+    /// Locked (`sendChestLockedNotifications`): `container.isLocked` with `title` in the
+    /// action bar, `block.chest.locked` at `sound_pos` (volume 1, pitch 1). A window id is
+    /// spent.
+    Locked {
+        /// The container's display name.
+        title: TextComponent,
+        /// Where the locked sound plays.
+        sound_pos: [f64; 3],
+    },
+    /// A spectator cannot open it (a pending loot table): `container.spectatorCantOpen` in
+    /// red in the action bar. A window id is spent.
+    SpectatorCantOpen,
+    /// Open this menu.
+    Open(OpenRequest),
+}
+
+/// The step of a direction name (`north`, `up`, ...).
+pub fn facing_step(direction: &str) -> (i32, i32, i32) {
+    match direction {
+        "north" => (0, 0, -1),
+        "south" => (0, 0, 1),
+        "west" => (-1, 0, 0),
+        "east" => (1, 0, 0),
+        "up" => (0, 1, 0),
+        "down" => (0, -1, 0),
+        _ => (0, 0, 0),
+    }
+}
+
+const fn clockwise(direction: &str) -> Option<&'static str> {
+    Some(match direction.as_bytes() {
+        b"north" => "east",
+        b"east" => "south",
+        b"south" => "west",
+        b"west" => "north",
+        _ => return None,
+    })
+}
+
+const fn counter_clockwise(direction: &str) -> Option<&'static str> {
+    Some(match direction.as_bytes() {
+        b"north" => "west",
+        b"west" => "south",
+        b"south" => "east",
+        b"east" => "north",
+        _ => return None,
+    })
+}
+
+/// `ChestBlock.getConnectedDirection`: where the other half of a chest is (the clockwise side
+/// of `facing` for a `left` half, the counter-clockwise side otherwise).
+pub fn connected_direction(state: u16) -> Option<&'static str> {
+    let facing = plank_data::blocks::property_of(state, "facing")?;
+    if plank_data::blocks::property_of(state, "type") == Some("left") {
+        clockwise(facing)
+    } else {
+        counter_clockwise(facing)
+    }
+}
+
+fn offset(pos: BlockPos, (dx, dy, dz): (i32, i32, i32)) -> BlockPos {
+    BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz)
+}
+
+/// Full blocks that do not conduct redstone (`isRedstoneConductor(Blocks::never)`): glass of
+/// every colour, leaves, ice and the other exceptions of vanilla's block list.
+fn never_conducts(name: &str) -> bool {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    name.ends_with("glass")
+        || name.ends_with("_leaves")
+        || name.ends_with("shulker_box")
+        || name.ends_with("copper_grate")
+        || name.ends_with("copper_bulb")
+        || matches!(
+            name,
+            "ice"
+                | "frosted_ice"
+                | "tnt"
+                | "beacon"
+                | "redstone_block"
+                | "observer"
+                | "piston"
+                | "sticky_piston"
+                | "moving_piston"
+                | "chorus_flower"
+                | "bamboo"
+                | "scaffolding"
+                | "powder_snow"
+                | "pointed_dripstone"
+        )
+}
+
+/// `BlockState.isRedstoneConductor`: a full collision cube, except the blocks vanilla marks
+/// otherwise (soul sand and mud always conduct).
+pub fn is_redstone_conductor(state: u16) -> bool {
+    let Some(block) = plank_data::blocks::block_of_state(state) else {
+        return false;
+    };
+    if matches!(block.name, "minecraft:soul_sand" | "minecraft:mud") {
+        return true;
+    }
+    !never_conducts(block.name)
+        && plank_data::physics::state(state).is_some_and(|physics| physics.full_collision)
+}
+
+/// `ChestBlock.isChestBlockedAt`: a redstone conductor above (no cats in Plank yet). An
+/// unloaded block above reads as air.
+pub fn is_chest_blocked(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let above = offset(pos, (0, 1, 0));
+    world.is_loaded(above) && is_redstone_conductor(world.state(above))
+}
+
+/// `ShulkerBoxBlock.canOpen` when the lid is closed: the half block the lid sweeps while
+/// opening (`Shulker.getProgressDeltaAabb(1, facing, 0, 0.5)`, deflated by 1e-6) must not
+/// collide with the neighbour's collision shape.
+pub fn shulker_lid_free(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> bool {
+    let facing = plank_data::blocks::property_of(state, "facing").unwrap_or("up");
+    let step = facing_step(facing);
+    let axis = |s: i32| match s {
+        1 => (1.0, 1.5),
+        -1 => (-0.5, 0.0),
+        _ => (0.0, 1.0),
+    };
+    let (x, y, z) = (axis(step.0), axis(step.1), axis(step.2));
+    let eps = 1.0e-6;
+    let lid: Aabb = [
+        x.0 + eps,
+        y.0 + eps,
+        z.0 + eps,
+        x.1 - eps,
+        y.1 - eps,
+        z.1 - eps,
+    ];
+    let neighbour = offset(pos, step);
+    if !world.is_loaded(neighbour) {
+        return true;
+    }
+    let Some(physics) = plank_data::physics::state(world.state(neighbour)) else {
+        return true;
+    };
+    let shift = [f64::from(step.0), f64::from(step.1), f64::from(step.2)];
+    !physics.collision_shape().iter().any(|b| {
+        (0..3).all(|axis| {
+            let min = b[axis] + shift[axis];
+            let max = b[axis + 3] + shift[axis];
+            min < lid[axis + 3] && lid[axis] < max
+        })
+    })
+}
+
+/// A chest resolved with its neighbour (`ChestBlock.combine`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChestCombine {
+    /// No menu: missing block entity or blocked.
+    None,
+    /// A single chest.
+    Single(BlockPos),
+    /// A double chest: `first` is the `right` half.
+    Double {
+        /// The `right` half.
+        first: BlockPos,
+        /// The `left` half.
+        second: BlockPos,
+    },
+}
+
+/// `DoubleBlockCombiner.combineWithNeigbour` for chests, with the blocked check unless
+/// `ignore_blocked`. An unloaded neighbour leaves the chest single (Paper does not load
+/// chunks for it).
+pub fn resolve_chest(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    ignore_blocked: bool,
+) -> ChestCombine {
+    let Some(kind) = ContainerKind::of_state(state).filter(|k| k.is_chest()) else {
+        return ChestCombine::None;
+    };
+    let blocked = |p: BlockPos| !ignore_blocked && is_chest_blocked(world, p);
+    let has_entity = |p: BlockPos| world.block_entity(p).is_some_and(|e| kind.owns(e));
+    if !has_entity(pos) || blocked(pos) {
+        return ChestCombine::None;
+    }
+    let chest_type = plank_data::blocks::property_of(state, "type").unwrap_or("single");
+    if chest_type == "single" {
+        return ChestCombine::Single(pos);
+    }
+    let Some(direction) = connected_direction(state) else {
+        return ChestCombine::Single(pos);
+    };
+    let neighbour = offset(pos, facing_step(direction));
+    if !world.is_loaded(neighbour) {
+        return ChestCombine::Single(pos);
+    }
+    let other = world.state(neighbour);
+    let same_block =
+        plank_data::blocks::block_index(other) == plank_data::blocks::block_index(state);
+    let other_type = plank_data::blocks::property_of(other, "type").unwrap_or("single");
+    if same_block
+        && other_type != "single"
+        && other_type != chest_type
+        && plank_data::blocks::property_of(other, "facing")
+            == plank_data::blocks::property_of(state, "facing")
+    {
+        if blocked(neighbour) {
+            return ChestCombine::None;
+        }
+        if has_entity(neighbour) {
+            return if chest_type == "right" {
+                ChestCombine::Double {
+                    first: pos,
+                    second: neighbour,
+                }
+            } else {
+                ChestCombine::Double {
+                    first: neighbour,
+                    second: pos,
+                }
+            };
+        }
+    }
+    ChestCombine::Single(pos)
+}
+
+fn nbt_at(world: &dyn BlockWorld, pos: BlockPos) -> Option<&Compound> {
+    world.block_entity(pos).map(|e| &e.nbt)
+}
+
+fn title_of(nbt: &Compound, kind: ContainerKind) -> TextComponent {
+    block_entity::custom_name(nbt)
+        .unwrap_or_else(|| TextComponent::translatable(kind.default_title(), Vec::new()))
+}
+
+fn centre(pos: BlockPos) -> [f64; 3] {
+    [
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    ]
+}
+
+/// The container part of using the block at `pos`; see the module documentation.
+pub fn use_block(world: &dyn BlockWorld, pos: BlockPos, opener: &Opener<'_>) -> UseBlock {
+    let state = world.state(pos);
+    let Some(kind) = ContainerKind::of_state(state) else {
+        return UseBlock::Pass;
+    };
+    match kind {
+        ContainerKind::EnderChest => {
+            // Spectators reach blocks through `getMenuProvider`, which ender chests lack.
+            if opener.spectator {
+                return UseBlock::Pass;
+            }
+            let has_entity = world.block_entity(pos).is_some_and(|e| kind.owns(e));
+            if !has_entity || is_chest_blocked(world, pos) {
+                return UseBlock::Consumed;
+            }
+            UseBlock::Open(OpenRequest {
+                kind,
+                target: Target::EnderChest { pos },
+                menu: MenuKind::Generic9x3,
+                title: TextComponent::translatable(kind.default_title(), Vec::new()),
+            })
+        }
+        _ if kind.is_chest() => match resolve_chest(world, pos, state, false) {
+            ChestCombine::None => UseBlock::Consumed,
+            ChestCombine::Single(first) => open_single(world, first, kind, opener),
+            ChestCombine::Double { first, second } => open_double(world, first, second, opener),
+        },
+        ContainerKind::ShulkerBox => {
+            let has_entity = world.block_entity(pos).is_some_and(|e| kind.owns(e));
+            if !has_entity {
+                return UseBlock::Consumed;
+            }
+            // Spectators skip the lid check (`getMenuProvider`).
+            if !opener.spectator
+                && (opener.shulker_closed)(pos)
+                && !shulker_lid_free(world, pos, state)
+            {
+                return UseBlock::Consumed;
+            }
+            open_single(world, pos, kind, opener)
+        }
+        _ => {
+            if !world.block_entity(pos).is_some_and(|e| kind.owns(e)) {
+                return UseBlock::Consumed;
+            }
+            open_single(world, pos, kind, opener)
+        }
+    }
+}
+
+/// `RandomizableContainerBlockEntity.createMenu` for one block entity.
+fn open_single(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    kind: ContainerKind,
+    opener: &Opener<'_>,
+) -> UseBlock {
+    let Some(nbt) = nbt_at(world, pos) else {
+        return UseBlock::Consumed;
+    };
+    let title = title_of(nbt, kind);
+    let loot = block_entity::has_loot_table(nbt);
+    if loot && opener.spectator {
+        return UseBlock::SpectatorCantOpen;
+    }
+    if !block_entity::lock_allows(nbt, opener.main_hand, opener.spectator) {
+        return UseBlock::Locked {
+            title,
+            sound_pos: centre(pos),
+        };
+    }
+    if loot {
+        return UseBlock::Consumed;
+    }
+    UseBlock::Open(OpenRequest {
+        kind,
+        target: Target::Block {
+            first: pos,
+            second: None,
+        },
+        menu: kind.menu(),
+        title,
+    })
+}
+
+/// The double chest menu provider of `ChestBlock`.
+fn open_double(
+    world: &dyn BlockWorld,
+    first: BlockPos,
+    second: BlockPos,
+    opener: &Opener<'_>,
+) -> UseBlock {
+    let (Some(a), Some(b)) = (nbt_at(world, first), nbt_at(world, second)) else {
+        return UseBlock::Consumed;
+    };
+    let kind = ContainerKind::of_state(world.state(first)).unwrap_or(ContainerKind::Chest);
+    let title = block_entity::custom_name(a)
+        .or_else(|| block_entity::custom_name(b))
+        .unwrap_or_else(|| TextComponent::translatable("container.chestDouble", Vec::new()));
+    let loot = block_entity::has_loot_table(a) || block_entity::has_loot_table(b);
+    if loot && opener.spectator {
+        return UseBlock::SpectatorCantOpen;
+    }
+    let unlocked = block_entity::lock_allows(a, opener.main_hand, opener.spectator)
+        && block_entity::lock_allows(b, opener.main_hand, opener.spectator);
+    if !unlocked {
+        let mut sound_pos = centre(first);
+        if let Some(direction) = connected_direction(world.state(first)) {
+            let (dx, _, dz) = facing_step(direction);
+            sound_pos[0] += f64::from(dx) / 2.0;
+            sound_pos[2] += f64::from(dz) / 2.0;
+        }
+        return UseBlock::Locked { title, sound_pos };
+    }
+    if loot {
+        return UseBlock::Consumed;
+    }
+    UseBlock::Open(OpenRequest {
+        kind,
+        target: Target::Block {
+            first,
+            second: Some(second),
+        },
+        menu: MenuKind::Generic9x6,
+        title,
+    })
+}
+
+/// `state` with its `open` property set (barrels); `None` when the block has none.
+pub fn with_open(state: u16, open: bool) -> Option<u16> {
+    let block = plank_data::blocks::block_of_state(state)?;
+    let mut properties = block.property_values(state)?;
+    let value = if open { "true" } else { "false" };
+    let entry = properties.iter_mut().find(|(name, _)| *name == "open")?;
+    entry.1 = value;
+    block.state_with(&properties)
+}
+
+/// `Player.isWithinBlockInteractionRange(pos, 4.0)`: the distance part of `stillValid`.
+pub fn within_still_valid_range(eyes: Vec3, pos: BlockPos, interaction_range: f64) -> bool {
+    within_block_interaction_range(eyes, pos, interaction_range, STILL_VALID_BUFFER)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::memory::MemoryWorld;
+    use plank_items::ItemId;
+    use plank_nbt::Tag;
+
+    fn state(name: &str, props: &[(&str, &str)]) -> u16 {
+        plank_data::blocks::block(name)
+            .unwrap()
+            .state_with(props)
+            .unwrap()
+    }
+
+    fn above(pos: BlockPos) -> BlockPos {
+        offset(pos, (0, 1, 0))
+    }
+
+    fn entity(kind: &str, pos: BlockPos) -> BlockEntity {
+        let id = plank_data::registry::static_registry("minecraft:block_entity_type")
+            .and_then(|r| r.id_of(kind))
+            .unwrap();
+        BlockEntity::new_at(id, pos.x, pos.y, pos.z).unwrap()
+    }
+
+    fn place(world: &mut MemoryWorld, pos: BlockPos, state: u16, kind: &str) {
+        world.put(pos, state);
+        world.put_block_entity(pos, entity(kind, pos));
+    }
+
+    fn opener(main_hand: &ItemStack) -> Opener<'_> {
+        Opener {
+            spectator: false,
+            main_hand,
+            shulker_closed: &|_| true,
+        }
+    }
+
+    fn open(world: &MemoryWorld, pos: BlockPos, opener: &Opener<'_>) -> OpenRequest {
+        match use_block(world, pos, opener) {
+            UseBlock::Open(request) => request,
+            other => panic!("not opened: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn kinds_sounds_and_menus_exist() {
+        let of =
+            |name: &str| ContainerKind::of_state(plank_data::blocks::default_state(name).unwrap());
+        assert_eq!(of("minecraft:chest"), Some(ContainerKind::Chest));
+        assert_eq!(
+            of("minecraft:trapped_chest"),
+            Some(ContainerKind::TrappedChest)
+        );
+        assert_eq!(
+            of("minecraft:waxed_oxidized_copper_chest"),
+            Some(ContainerKind::CopperChest(Weather::Oxidized))
+        );
+        assert_eq!(
+            of("minecraft:lime_shulker_box"),
+            Some(ContainerKind::ShulkerBox)
+        );
+        assert_eq!(of("minecraft:furnace"), None);
+        assert_eq!(of("minecraft:stone"), None);
+        let sounds = plank_data::registry::static_registry("minecraft:sound_event").unwrap();
+        for kind in [
+            ContainerKind::Chest,
+            ContainerKind::CopperChest(Weather::Weathered),
+            ContainerKind::CopperChest(Weather::Oxidized),
+            ContainerKind::CopperChest(Weather::Exposed),
+            ContainerKind::Barrel,
+            ContainerKind::EnderChest,
+            ContainerKind::ShulkerBox,
+        ] {
+            let (open, close) = kind.sounds().unwrap();
+            assert!(sounds.id_of(open).is_some(), "{open}");
+            assert!(sounds.id_of(close).is_some(), "{close}");
+        }
+        assert!(sounds.id_of("minecraft:block.chest.locked").is_some());
+    }
+
+    #[test]
+    fn double_chest_right_half_first_and_title_rule() {
+        let mut world = MemoryWorld::new();
+        // Facing north, a right half's partner is to the west (counter-clockwise).
+        let right = BlockPos::new(1, 64, 0);
+        let left = BlockPos::new(0, 64, 0);
+        place(
+            &mut world,
+            right,
+            state("minecraft:chest", &[("facing", "north"), ("type", "right")]),
+            "minecraft:chest",
+        );
+        place(
+            &mut world,
+            left,
+            state("minecraft:chest", &[("facing", "north"), ("type", "left")]),
+            "minecraft:chest",
+        );
+        let empty = ItemStack::EMPTY;
+        for clicked in [left, right] {
+            let request = open(&world, clicked, &opener(&empty));
+            assert_eq!(request.menu, MenuKind::Generic9x6);
+            assert_eq!(
+                request.target,
+                Target::Block {
+                    first: right,
+                    second: Some(left)
+                }
+            );
+            assert_eq!(
+                request.title,
+                TextComponent::translatable("container.chestDouble", Vec::new())
+            );
+        }
+        // The second half's custom name is used when the first has none; the first's wins.
+        world
+            .block_entity_mut(left)
+            .unwrap()
+            .nbt
+            .insert(block_entity::CUSTOM_NAME, "Second");
+        assert_eq!(
+            open(&world, right, &opener(&empty)).title,
+            TextComponent::text("Second")
+        );
+        world
+            .block_entity_mut(right)
+            .unwrap()
+            .nbt
+            .insert(block_entity::CUSTOM_NAME, "First");
+        assert_eq!(
+            open(&world, left, &opener(&empty)).title,
+            TextComponent::text("First")
+        );
+        // A trapped chest next to it does not pair.
+        world.put(
+            left,
+            state(
+                "minecraft:trapped_chest",
+                &[("facing", "north"), ("type", "left")],
+            ),
+        );
+        assert_eq!(
+            open(&world, right, &opener(&empty)).menu,
+            MenuKind::Generic9x3
+        );
+    }
+
+    #[test]
+    fn unloaded_partner_leaves_a_single_chest() {
+        let mut world = MemoryWorld::new();
+        // Facing north, a left half at x = 15 has its partner at x = 16, in the next chunk.
+        let pos = BlockPos::new(15, 64, 0);
+        place(
+            &mut world,
+            pos,
+            state("minecraft:chest", &[("facing", "north"), ("type", "left")]),
+            "minecraft:chest",
+        );
+        world.unload(BlockPos::new(16, 64, 0).chunk());
+        let empty = ItemStack::EMPTY;
+        let request = open(&world, pos, &opener(&empty));
+        assert_eq!(request.menu, MenuKind::Generic9x3);
+        assert_eq!(
+            request.target,
+            Target::Block {
+                first: pos,
+                second: None
+            }
+        );
+        assert_eq!(
+            request.title,
+            TextComponent::translatable("container.chest", Vec::new())
+        );
+    }
+
+    #[test]
+    fn blocked_chests_and_ender_chests_do_not_open() {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
+        place(
+            &mut world,
+            pos,
+            state("minecraft:chest", &[]),
+            "minecraft:chest",
+        );
+        let ender = BlockPos::new(4, 64, 0);
+        place(
+            &mut world,
+            ender,
+            state("minecraft:ender_chest", &[]),
+            "minecraft:ender_chest",
+        );
+        let empty = ItemStack::EMPTY;
+        // Glass does not block, stone does.
+        world.put(above(pos), state("minecraft:glass", &[]));
+        assert!(matches!(
+            use_block(&world, pos, &opener(&empty)),
+            UseBlock::Open(_)
+        ));
+        world.put(above(pos), state("minecraft:stone", &[]));
+        world.put(above(ender), state("minecraft:stone", &[]));
+        assert_eq!(use_block(&world, pos, &opener(&empty)), UseBlock::Consumed);
+        assert_eq!(
+            use_block(&world, ender, &opener(&empty)),
+            UseBlock::Consumed
+        );
+        world.put(above(ender), 0);
+        let request = open(&world, ender, &opener(&empty));
+        assert_eq!(request.target, Target::EnderChest { pos: ender });
+        assert_eq!(
+            request.title,
+            TextComponent::translatable("container.enderchest", Vec::new())
+        );
+        let spectator = Opener {
+            spectator: true,
+            ..opener(&empty)
+        };
+        assert_eq!(use_block(&world, ender, &spectator), UseBlock::Pass);
+    }
+
+    #[test]
+    fn loot_table_containers_are_refused() {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
+        place(
+            &mut world,
+            pos,
+            state("minecraft:barrel", &[]),
+            "minecraft:barrel",
+        );
+        world
+            .block_entity_mut(pos)
+            .unwrap()
+            .nbt
+            .insert(block_entity::LOOT_TABLE, "minecraft:chests/simple_dungeon");
+        let empty = ItemStack::EMPTY;
+        assert_eq!(use_block(&world, pos, &opener(&empty)), UseBlock::Consumed);
+        let spectator = Opener {
+            spectator: true,
+            ..opener(&empty)
+        };
+        assert_eq!(
+            use_block(&world, pos, &spectator),
+            UseBlock::SpectatorCantOpen
+        );
+    }
+
+    #[test]
+    fn locked_container_reports_title_and_centre() {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(2, 64, 3);
+        place(
+            &mut world,
+            pos,
+            state("minecraft:dispenser", &[]),
+            "minecraft:dispenser",
+        );
+        world.block_entity_mut(pos).unwrap().nbt.insert(
+            block_entity::LOCK,
+            Compound::new().with("items", Tag::String("minecraft:stick".into())),
+        );
+        let empty = ItemStack::EMPTY;
+        assert_eq!(
+            use_block(&world, pos, &opener(&empty)),
+            UseBlock::Locked {
+                title: TextComponent::translatable("container.dispenser", Vec::new()),
+                sound_pos: [2.5, 64.5, 3.5],
+            }
+        );
+        let stick = ItemStack::of(ItemId::from_name("minecraft:stick").unwrap(), 1);
+        assert_eq!(
+            open(&world, pos, &opener(&stick)).menu,
+            MenuKind::Generic3x3
+        );
+    }
+
+    #[test]
+    fn shulker_lid_needs_room_when_closed() {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
+        place(
+            &mut world,
+            pos,
+            state("minecraft:shulker_box", &[("facing", "up")]),
+            "minecraft:shulker_box",
+        );
+        let empty = ItemStack::EMPTY;
+        assert_eq!(
+            open(&world, pos, &opener(&empty)).menu,
+            MenuKind::ShulkerBox
+        );
+        // A bottom slab above leaves no room for the lid; a top slab does.
+        world.put(
+            above(pos),
+            state("minecraft:stone_slab", &[("type", "bottom")]),
+        );
+        assert_eq!(use_block(&world, pos, &opener(&empty)), UseBlock::Consumed);
+        let open_lid = Opener {
+            shulker_closed: &|_| false,
+            ..opener(&empty)
+        };
+        assert!(matches!(
+            use_block(&world, pos, &open_lid),
+            UseBlock::Open(_)
+        ));
+        world.put(
+            above(pos),
+            state("minecraft:stone_slab", &[("type", "top")]),
+        );
+        assert!(matches!(
+            use_block(&world, pos, &opener(&empty)),
+            UseBlock::Open(_)
+        ));
+    }
+
+    #[test]
+    fn non_containers_pass() {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
+        world.put(pos, state("minecraft:furnace", &[]));
+        let empty = ItemStack::EMPTY;
+        assert_eq!(use_block(&world, pos, &opener(&empty)), UseBlock::Pass);
+    }
+}

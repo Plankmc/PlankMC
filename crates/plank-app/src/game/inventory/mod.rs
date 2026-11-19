@@ -233,15 +233,14 @@ pub(crate) fn tick(state: &mut ServerState) {
     let mut connections: Vec<ConnectionId> = state.players.keys().copied().collect();
     connections.sort_unstable();
     for connection in &connections {
+        let mut out = MenuOutput::default();
+        // A container menu lends its storage (M7 W4-M).
+        super::containers::with_menus(state, *connection, |menus, items, external, _| {
+            menus.tick(items, external, &mut out);
+        });
         let Some(player) = state.players.get_mut(connection) else {
             continue;
         };
-        let mut out = MenuOutput::default();
-        {
-            let inv = player.inventory_mut();
-            // Container menus other than window 0 lend their storage once W4-M adds them.
-            inv.menus.tick(&mut inv.items, None, &mut out);
-        }
         deliver_to(player, &mut state.block_changes.context.events, out);
     }
     for connection in connections {

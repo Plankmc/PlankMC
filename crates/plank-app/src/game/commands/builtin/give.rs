@@ -102,7 +102,11 @@ impl CommandInventory for Player {
     fn broadcast_changes(&mut self) {
         let mut out = plank_game::menu::MenuOutput::default();
         let inv = self.inventory_mut();
-        // Container menus other than window 0 lend their storage once W4-M adds them.
+        // A container menu needs its storage, which only the game loop can lend: its changes
+        // go out with the menu broadcast later in the tick (M7 W4-M).
+        if inv.menus.open_menu().is_some() {
+            return;
+        }
         inv.menus.broadcast_changes(&mut inv.items, None, &mut out);
         crate::game::inventory::send_packets(self, out.packets);
     }
