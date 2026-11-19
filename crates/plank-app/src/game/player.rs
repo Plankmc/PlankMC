@@ -57,6 +57,8 @@ pub(crate) struct Player {
     abilities: StoredAbilities,
     /// Inventory, ender chest and menus (M7 W3-I); the selected hotbar slot lives here.
     inventory: InventoryState,
+    /// Recipe book, unlocks and crafting tables (M7 W4-N).
+    recipes: super::recipes::PlayerRecipes,
     /// Where the player last died, sent in `Login` and kept for the save (via `raw`).
     last_death: Option<(String, [i32; 3])>,
     /// Ticks before the player can use a portal again, sent in `Login`.
@@ -131,6 +133,13 @@ impl Player {
         // Drop velocities only need a per-player random source.
         let (high, low) = request.profile.id.as_u64_pair();
         let seed = high ^ low ^ u64::from(entity_id.cast_unsigned());
+        let recipes = super::recipes::PlayerRecipes::load(
+            spawn
+                .raw
+                .as_deref()
+                .and_then(|raw| raw.compound("recipeBook")),
+            &request.profile.name,
+        );
         Self {
             connection: request.connection,
             entity_id,
@@ -142,8 +151,11 @@ impl Player {
             inventory: {
                 let mut items = spawn.items;
                 items.inventory.set_selected(spawn.selected_slot);
-                InventoryState::new(items, seed)
+                let mut inventory = InventoryState::new(items, seed);
+                recipes.attach(&mut inventory);
+                inventory
             },
+            recipes,
             last_death: spawn.last_death,
             portal_cooldown: spawn.portal_cooldown,
             health_reset: spawn.health_reset,
@@ -261,7 +273,7 @@ impl Player {
                 selected_slot: i32::from(self.inventory.items.selected()),
                 health_reset: self.health_reset,
                 items: self.inventory.save(&self.profile.name),
-                recipe_book: None,
+                recipe_book: Some(self.recipes.save()),
             },
             name: self.profile.name.clone(),
             world_uuid,
@@ -365,6 +377,16 @@ impl Player {
     /// Inventory, ender chest and menus, mutably.
     pub fn inventory_mut(&mut self) -> &mut InventoryState {
         &mut self.inventory
+    }
+
+    /// Recipe book and recipe state (M7 W4-N).
+    pub fn recipes(&self) -> &super::recipes::PlayerRecipes {
+        &self.recipes
+    }
+
+    /// Recipe book and recipe state, mutably.
+    pub fn recipes_mut(&mut self) -> &mut super::recipes::PlayerRecipes {
+        &mut self.recipes
     }
 
     /// The selected hotbar slot, 0..=8.
@@ -534,7 +556,10 @@ impl Player {
         self.send(&SetHeldSlot {
             slot: VarInt(i32::from(self.inventory.items.selected())),
         });
+        // M7 W4-N (spike S7): recipes after the held slot, the book after the permission level.
+        super::recipes::send_update_recipes(self);
         self.send_permission_level(op_level, commands);
+        super::recipes::send_initial_book(self);
 
         self.teleport_to(self.pos, self.yaw, self.pitch);
 

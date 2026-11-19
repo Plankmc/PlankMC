@@ -119,7 +119,10 @@ fn the_join_sends_the_op_level_and_the_tree_after_the_held_slot() {
     let client = join(&mut state, &storage, &rx, 1, "Alex");
     let sent = packets(&client);
     let ids: Vec<i32> = sent.iter().map(|(id, _)| *id).collect();
+    // M7 W4-N (spike S7): `update_recipes` sits between the held slot and the op level.
     let held = ids.iter().position(|id| *id == cb::SET_HELD_SLOT).unwrap();
+    assert_eq!(ids[held + 1], cb::UPDATE_RECIPES);
+    let held = held + 1;
     assert_eq!(ids[held + 1], cb::ENTITY_EVENT);
     assert_eq!(ids[held + 2], cb::COMMANDS);
     let event = EntityEvent::decode(&mut sent[held + 1].1.as_slice()).unwrap();

@@ -30,6 +30,7 @@ mod level;
 pub mod light;
 mod player;
 mod player_data;
+mod recipes;
 mod secure_chat;
 // The `/tick` API is called by the W2 world commands.
 #[allow(
@@ -422,6 +423,10 @@ impl ServerState {
             | S::PickItemFromEntity(_)
             | S::BundleItemSelected(_) => {
                 inventory::handlers::handle_packet(self, connection, packet);
+            }
+            // M7 W4-N: recipe book packets.
+            S::PlaceRecipe(_) | S::RecipeBookChangeSettings(_) | S::RecipeBookSeenRecipe(_) => {
+                recipes::handle_packet(self, connection, &packet);
             }
             S::PlayerAction(ref action)
                 if action.action == play::block::PlayerActionKind::SwapItemWithOffhand =>
@@ -834,6 +839,8 @@ impl ServerState {
         inventory::tick(self);
         // Container validity, opener rechecks and lids (M7 D22).
         containers::tick(self);
+        // M7 W4-N: recipe unlocks, crafts' awards and crafting table validity.
+        recipes::tick(self);
         // Item entity removals and trackers (M7 D26).
         self.sync_items();
 

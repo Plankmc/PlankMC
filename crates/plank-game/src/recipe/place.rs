@@ -1,0 +1,292 @@
+//! Recipe-book placement (`ServerPlaceRecipe`, `PlaceRecipeHelper`, RC §4.4): clearing the
+//! grid into the inventory, choosing how many crafts to place, and moving items from the
+//! inventory into the grid cells, centred like vanilla.
+//!
+//! Which item satisfies a tag ingredient is chosen deterministically (inventory slot order,
+//! then the grid), where vanilla and Paper depend on hash order (D29).
+
+use plank_items::{ComponentType, ItemId, ItemSlot, ItemStack};
+
+use super::RecipeManager;
+use super::ingredient::Ingredient;
+use super::input::CraftingInput;
+use super::matching;
+use super::model::{RecipeIdx, RecipeKind};
+use super::stacked::StackedContents;
+use crate::inventory::player::{INVENTORY_SIZE, PlayerInventory, is_damaged};
+use crate::menu::slot::is_enchanted;
+
+/// What the handler does after a placement (`RecipeBookMenu.PostPlaceAction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostPlace {
+    /// Nothing more.
+    Nothing,
+    /// Send `place_ghost_recipe`: the recipe could not be crafted even once.
+    PlaceGhostRecipe,
+}
+
+/// `Inventory.isUsableForCrafting`: not damaged, not enchanted, no custom name.
+pub fn usable_for_crafting(stack: &ItemStack) -> bool {
+    !is_damaged(stack) && !is_enchanted(stack) && !stack.has(ComponentType::CUSTOM_NAME)
+}
+
+/// A crafting grid lent to the placement: `width × height` stacks, row by row.
+pub struct Grid<'a> {
+    /// Width.
+    pub width: usize,
+    /// Height.
+    pub height: usize,
+    /// The cells.
+    pub cells: &'a mut [ItemStack],
+}
+
+/// `ServerPlaceRecipe.placeRecipe` for a crafting grid. Items cleared from the grid that do
+/// not fit back into the inventory are pushed to `drops` (only possible in creative mode,
+/// where the clear test is skipped).
+pub fn place_recipe(
+    manager: &RecipeManager,
+    recipe: RecipeIdx,
+    grid: &mut Grid<'_>,
+    inventory: &mut PlayerInventory,
+    use_max_items: bool,
+    creative: bool,
+    drops: &mut Vec<ItemStack>,
+) -> PostPlace {
+    let (Some(r), Some(placement)) = (manager.get(recipe), manager.placement(recipe)) else {
+        return PostPlace::Nothing;
+    };
+    if !creative && !test_clear_grid(grid, inventory) {
+        return PostPlace::Nothing;
+    }
+    let mut available = StackedContents::new();
+    for slot in inventory.items() {
+        if let ItemSlot::Stack(stack) = slot {
+            account_simple(&mut available, stack);
+        }
+    }
+    for stack in grid.cells.iter() {
+        account_simple(&mut available, stack);
+    }
+    let ingredients: Vec<&Ingredient> = placement.ingredients.iter().collect();
+    if placement.is_impossible() || available.try_pick(&ingredients, 1).is_none() {
+        clear_grid(grid, inventory, creative, drops);
+        return PostPlace::PlaceGhostRecipe;
+    }
+
+    let input = CraftingInput::of_grid(grid.width, grid.height, grid.cells);
+    let matches_placed = matching::matches(r, &input);
+    let (biggest, _) = available.try_pick_all(&ingredients, i32::MAX);
+    if matches_placed
+        && grid
+            .cells
+            .iter()
+            .any(|s| !s.is_empty() && biggest.min(s.max_stack_size()) < s.count() + 1)
+    {
+        return PostPlace::Nothing;
+    }
+    let amount = if use_max_items {
+        biggest
+    } else if matches_placed {
+        grid.cells
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(ItemStack::count)
+            .min()
+            .map_or(i32::MAX, |n| n + 1)
+    } else {
+        1
+    };
+    let Some(mut picked) = available.try_pick(&ingredients, amount) else {
+        return PostPlace::Nothing;
+    };
+    let adjusted = picked
+        .iter()
+        .map(|item| default_max_stack_size(*item))
+        .fold(amount, i32::min);
+    if adjusted != amount {
+        match available.try_pick(&ingredients, adjusted) {
+            Some(again) => picked = again,
+            None => return PostPlace::Nothing,
+        }
+    }
+    clear_grid(grid, inventory, creative, drops);
+    let (recipe_width, recipe_height) = match &r.kind {
+        RecipeKind::Shaped(shaped) => (shaped.width, shaped.height),
+        _ => (grid.width, grid.height),
+    };
+    let (width, height) = (grid.width, grid.height);
+    let entries = &placement.slots;
+    place_cells(
+        width,
+        height,
+        recipe_width,
+        recipe_height,
+        entries.len(),
+        |entry, cell| {
+            let Some(ingredient) = entries[entry] else {
+                return;
+            };
+            let item = picked[ingredient];
+            let mut remaining = adjusted;
+            while remaining > 0 {
+                match move_item_to_grid(&mut grid.cells[cell], item, remaining, inventory) {
+                    Some(left) => remaining = left,
+                    None => return,
+                }
+            }
+        },
+    );
+    PostPlace::Nothing
+}
+
+/// `accountSimpleStack`.
+fn account_simple(available: &mut StackedContents, stack: &ItemStack) {
+    if !stack.is_empty() && usable_for_crafting(stack) {
+        available.account(stack.item(), stack.count().min(stack.max_stack_size()));
+    }
+}
+
+/// The item's default `max_stack_size`.
+fn default_max_stack_size(item: ItemId) -> i32 {
+    plank_data::items::item(item.raw()).map_or(1, |info| i32::from(info.max_stack_size))
+}
+
+/// `clearGrid`: every grid stack back into the inventory (no packets); what does not fit is
+/// dropped.
+fn clear_grid(
+    grid: &mut Grid<'_>,
+    inventory: &mut PlayerInventory,
+    creative: bool,
+    drops: &mut Vec<ItemStack>,
+) {
+    for cell in grid.cells.iter_mut() {
+        let stack = std::mem::take(cell);
+        if stack.is_empty() {
+            continue;
+        }
+        let mut filled = Vec::new();
+        let rest = inventory.place_back(stack, creative, &mut filled);
+        if !rest.is_empty() {
+            drops.push(rest);
+        }
+    }
+}
+
+/// `testClearGrid`: whether the grid's stacks fit back into the inventory.
+fn test_clear_grid(grid: &Grid<'_>, inventory: &PlayerInventory) -> bool {
+    let free = inventory
+        .items()
+        .iter()
+        .take(INVENTORY_SIZE)
+        .filter(|s| s.is_empty())
+        .count();
+    let mut planned: Vec<ItemStack> = Vec::new();
+    for stack in grid.cells.iter().filter(|s| !s.is_empty()) {
+        let mut stack = stack.clone();
+        if inventory.slot_with_remaining_space(&stack).is_some() {
+            continue;
+        }
+        if planned.len() > free {
+            return false;
+        }
+        for other in &mut planned {
+            if other.is_same_item(&stack)
+                && other.count() != other.max_stack_size()
+                && other.count() + stack.count() <= other.max_stack_size()
+            {
+                other.grow(stack.count());
+                stack.set_count(0);
+                break;
+            }
+        }
+        if !stack.is_empty() {
+            if planned.len() >= free {
+                return false;
+            }
+            planned.push(stack);
+        }
+    }
+    true
+}
+
+/// `moveItemToGrid`: takes up to `count` of `item` from the first usable inventory slot
+/// (matching the cell's stack when it is not empty); `None` when no slot has it, else the
+/// count still to move.
+fn move_item_to_grid(
+    cell: &mut ItemStack,
+    item: ItemId,
+    count: i32,
+    inventory: &mut PlayerInventory,
+) -> Option<i32> {
+    let slot = (0..INVENTORY_SIZE).find(|&i| match inventory.get(i) {
+        ItemSlot::Stack(s) => {
+            s.item() == item
+                && usable_for_crafting(s)
+                && (cell.is_empty() || cell.is_same_item_same_components(s))
+        }
+        _ => false,
+    })?;
+    let mut source = inventory.stack(slot).unwrap_or_default();
+    let taken = source.split(count);
+    inventory.set_stack(slot, source);
+    let n = taken.count();
+    if cell.is_empty() {
+        *cell = taken;
+    } else {
+        cell.grow(n);
+    }
+    Some(count - n)
+}
+
+/// `PlaceRecipeHelper.placeRecipe`: walks the grid row by row, calling `output(entry, cell)`
+/// for each of `entries` recipe cells, centring a recipe narrower or shorter than half the
+/// grid.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)] // tiny grid sizes; the centring offsets are never negative
+pub fn place_cells(
+    grid_width: usize,
+    grid_height: usize,
+    recipe_width: usize,
+    recipe_height: usize,
+    entries: usize,
+    mut output: impl FnMut(usize, usize),
+) {
+    let mut entry = 0;
+    let mut cell = 0;
+    let mut y = 0;
+    while y < grid_height {
+        let center_y = (recipe_height as f32) < grid_height as f32 / 2.0;
+        let start_y = (grid_height as f32 / 2.0 - recipe_height as f32 / 2.0).floor() as usize;
+        if center_y && start_y > y {
+            cell += grid_width;
+            y += 1;
+        }
+        for x in 0..grid_width {
+            if entry >= entries {
+                return;
+            }
+            let center_x = (recipe_width as f32) < grid_width as f32 / 2.0;
+            let start_x = (grid_width as f32 / 2.0 - recipe_width as f32 / 2.0).floor() as usize;
+            let (total, add) = if center_x {
+                (
+                    start_x + recipe_width,
+                    start_x <= x && x < start_x + recipe_width,
+                )
+            } else {
+                (recipe_width, x < recipe_width)
+            };
+            if add {
+                output(entry, cell);
+                entry += 1;
+            } else if total == x {
+                cell += grid_width - x;
+                break;
+            }
+            cell += 1;
+        }
+        y += 1;
+    }
+}

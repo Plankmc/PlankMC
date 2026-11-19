@@ -1,0 +1,809 @@
+//! Recipes in the game loop (M7 D28–D31): the recipe packets of the join, the recipe book
+//! per player, the narrow unlock evaluator, crafting tables, recipe-book placement with
+//! Paper's limits, and the awards `/recipe` uses.
+//!
+//! * **Join** (spike S7): `update_recipes` (pre-encoded once, shared by every player) right
+//!   after `set_held_slot`; `recipe_book_settings` and `recipe_book_add` (`replace`) after the
+//!   permission level. Window 0's logic becomes a crafting grid sharing the player's
+//!   [`CraftingContext`] (recipe book and `limited_crafting`).
+//! * **Unlocks** ([`tick`], one call in step 6b after the menus' broadcast): crafts' awards,
+//!   then `inventory_changed` for every inventory slot that changed since the last tick (all
+//!   occupied slots on the first tick, as vanilla's listener does when it is attached), then
+//!   `enter_block` (water, for boats) and the first-tick `tick` criterion (the crafting table,
+//!   highlighted without a toast). Each award sends one `recipe_book_add` (`replace=false`).
+//!   Vanilla runs the inventory trigger during the broadcast itself, so a `/give` or a click
+//!   unlocks in the same tick there; here it is the end of the tick (same packets, later).
+//! * **Crafting tables**: [`open_crafting_table`] opens one (the use dispatch calls it); the
+//!   tick closes it when the block is gone or out of reach (`stillValid`), and
+//!   [`crafting_table_still_valid`] answers the click handler's validity question.
+//! * **`place_recipe`**: Paper's packet limiter drops the 20th and later packets within 4 s;
+//!   the recipe-spam throttler (+1 per packet, −1 per tick) kicks with `disconnect.spam` at
+//!   20; then vanilla's checks and the placement ([`plank_game::recipe::place`]).
+
+use std::collections::VecDeque;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use plank_game::menu::crafting::{
+    CraftingContext, crafting_menu_type, crafting_table_menu, handle_placement, player_logic,
+};
+use plank_game::menu::{Menu, MenuOutput};
+use plank_game::recipe::book::{RecipeBook, TypeSettings};
+use plank_game::recipe::place::PostPlace;
+use plank_game::recipe::unlock::unlocks;
+use plank_game::recipe::{
+    self, DisplayEntry, Ingredient, RecipeDisplay as GameDisplay, RecipeIdx,
+    SlotDisplay as GameSlot, manager,
+};
+use plank_game::world::BlockWorld;
+use plank_items::ItemStack;
+use plank_items::wire::{Wire, Writer};
+use plank_nbt::Compound;
+use plank_ports::ConnectionId;
+use plank_protocol::encode_packet;
+use plank_protocol::packets::play::recipe::recipe_book_flags;
+use plank_protocol::packets::play::{
+    self, OpenScreen, OptionalVarInt, PlaceGhostRecipe, PlaceRecipe, PropertySet, RecipeBookAdd,
+    RecipeBookAddEntry, RecipeBookRemove, RecipeBookSettings, RecipeBookTypeSettings,
+    RecipeDisplay, RecipeDisplayEntry, SlotDisplay, StonecutterEntry, TrimPatternRef,
+    UpdateRecipes,
+};
+use plank_protocol::types::{EncodedStackTemplate, HolderSet, VarInt};
+use plank_types::{BlockPos, GameMode, Identifier, TextComponent};
+use tracing::{debug, error, warn};
+
+use super::ServerState;
+use super::inventory::{InventoryState, deliver, deliver_to, player_state};
+use super::player::Player;
+
+/// Paper's `place_recipe` limiter: interval and the packet count that starts dropping.
+const PLACE_RECIPE_INTERVAL: Duration = Duration::from_secs(4);
+const PLACE_RECIPE_MAX: usize = 20;
+/// Paper's `spam-limiter.recipe-spam-limit` (increment 1).
+const RECIPE_SPAM_LIMIT: i32 = 20;
+/// Standing eye height.
+const EYE_HEIGHT: f64 = 1.62;
+/// `block_interaction_range` and the creative bonus.
+const BLOCK_INTERACTION_RANGE: f64 = 4.5;
+const CREATIVE_RANGE_BONUS: f64 = 0.5;
+/// `stillValid`'s extra reach.
+const STILL_VALID_BUFFER: f64 = 4.0;
+/// Player half width and height (the box used by `enter_block`).
+const HALF_WIDTH: f64 = 0.3;
+const HEIGHT: f64 = 1.8;
+/// Inventory slots watched by `inventory_changed` (items, armor, off-hand).
+const WATCHED_SLOTS: usize = 41;
+
+/// A player's recipe state.
+#[derive(Debug)]
+pub(crate) struct PlayerRecipes {
+    /// The recipe book and `limited_crafting`, shared with the player's crafting grids.
+    pub ctx: CraftingContext,
+    /// Whether the first tick ran (the `tick` criterion).
+    ticked: bool,
+    /// The inventory as `inventory_changed` last saw it.
+    seen: Vec<ItemStack>,
+    /// Arrival times of recent `place_recipe` packets (Paper's limiter).
+    place_times: VecDeque<Instant>,
+    /// Paper's recipe-spam throttler count.
+    spam: i32,
+    /// The crafting table the open menu belongs to.
+    table: Option<(i32, BlockPos)>,
+}
+
+impl PlayerRecipes {
+    /// The state of a joining player from the stored `recipeBook` compound (unknown recipe
+    /// ids are dropped and logged like vanilla).
+    pub fn load(stored: Option<&Compound>, name: &str) -> Self {
+        let (book, dropped) = RecipeBook::load(manager(), stored);
+        for id in dropped {
+            error!("Tried to load unrecognized recipe: {id} removed now. ({name})");
+        }
+        Self {
+            ctx: CraftingContext::new(book),
+            ticked: false,
+            seen: vec![ItemStack::EMPTY; WATCHED_SLOTS],
+            place_times: VecDeque::new(),
+            spam: 0,
+            table: None,
+        }
+    }
+
+    /// The `recipeBook` compound for the save.
+    pub fn save(&self) -> Compound {
+        self.ctx.lock().book.save(manager())
+    }
+
+    /// Window 0 crafts with this player's book.
+    pub fn attach(&self, inventory: &mut InventoryState) {
+        inventory.menus.inventory.logic = player_logic(self.ctx.clone());
+    }
+}
+
+// =============================================================================================
+// Wire forms
+// =============================================================================================
+
+fn holder_set(ingredient: &Ingredient) -> HolderSet {
+    match ingredient {
+        Ingredient::Tag(tag) => match Identifier::parse(tag.name) {
+            Ok(id) => HolderSet::Named(id),
+            Err(_) => HolderSet::Direct(Vec::new()),
+        },
+        Ingredient::Items(items) => {
+            HolderSet::Direct(items.iter().map(|i| i32::from(i.raw())).collect())
+        }
+    }
+}
+
+fn template(template: &plank_items::ItemStackTemplate) -> EncodedStackTemplate {
+    let mut out = Vec::new();
+    match template.write(&mut Writer::new(&mut out)) {
+        Ok(()) => EncodedStackTemplate::from_wire(out),
+        Err(e) => {
+            warn!("Failed to encode a recipe result {template:?}: {e}");
+            EncodedStackTemplate::bare(i32::from(template.item.raw()), template.count)
+        }
+    }
+}
+
+fn slot_display(slot: &GameSlot) -> SlotDisplay {
+    let boxed = |s: &GameSlot| Box::new(slot_display(s));
+    match slot {
+        GameSlot::Empty => SlotDisplay::Empty,
+        GameSlot::AnyFuel => SlotDisplay::AnyFuel,
+        GameSlot::WithAnyPotion(inner) => SlotDisplay::WithAnyPotion(boxed(inner)),
+        GameSlot::OnlyWithComponent(inner, ty) => SlotDisplay::OnlyWithComponent {
+            source: boxed(inner),
+            component: i32::from(ty.raw()),
+        },
+        GameSlot::Item(item) => SlotDisplay::Item(i32::from(item.raw())),
+        GameSlot::ItemStack(t) => SlotDisplay::ItemStack(template(t)),
+        GameSlot::Tag(ingredient) => SlotDisplay::Tag(holder_set(ingredient)),
+        GameSlot::Dyed { dye, target } => SlotDisplay::Dyed {
+            dye: boxed(dye),
+            target: boxed(target),
+        },
+        GameSlot::SmithingTrim {
+            base,
+            material,
+            pattern,
+        } => SlotDisplay::SmithingTrim {
+            base: boxed(base),
+            material: boxed(material),
+            pattern: TrimPatternRef::Registry(
+                plank_data::registry::synced_registry("minecraft:trim_pattern")
+                    .and_then(|r| r.id_of(pattern))
+                    .and_then(|id| i32::try_from(id).ok())
+                    .unwrap_or_default(),
+            ),
+        },
+        GameSlot::Composite(list) => {
+            SlotDisplay::Composite(list.iter().map(slot_display).collect())
+        }
+    }
+}
+
+fn recipe_display(display: &GameDisplay) -> RecipeDisplay {
+    match display {
+        GameDisplay::Shapeless {
+            ingredients,
+            result,
+            station,
+        } => RecipeDisplay::CraftingShapeless {
+            ingredients: ingredients.iter().map(slot_display).collect(),
+            result: slot_display(result),
+            station: slot_display(station),
+        },
+        GameDisplay::Shaped {
+            width,
+            height,
+            ingredients,
+            result,
+            station,
+        } => RecipeDisplay::CraftingShaped {
+            width: *width,
+            height: *height,
+            ingredients: ingredients.iter().map(slot_display).collect(),
+            result: slot_display(result),
+            station: slot_display(station),
+        },
+        GameDisplay::Furnace {
+            ingredient,
+            fuel,
+            result,
+            station,
+            duration,
+            experience,
+        } => RecipeDisplay::Furnace {
+            ingredient: slot_display(ingredient),
+            fuel: slot_display(fuel),
+            result: slot_display(result),
+            station: slot_display(station),
+            duration: *duration,
+            experience: *experience,
+        },
+        GameDisplay::Stonecutter {
+            input,
+            result,
+            station,
+        } => RecipeDisplay::Stonecutter {
+            input: slot_display(input),
+            result: slot_display(result),
+            station: slot_display(station),
+        },
+        GameDisplay::Smithing {
+            template,
+            base,
+            addition,
+            result,
+            station,
+        } => RecipeDisplay::Smithing {
+            template: slot_display(template),
+            base: slot_display(base),
+            addition: slot_display(addition),
+            result: slot_display(result),
+            station: slot_display(station),
+        },
+    }
+}
+
+fn display_entry(entry: &DisplayEntry) -> RecipeDisplayEntry {
+    let category = plank_data::registry::static_registry("minecraft:recipe_book_category")
+        .and_then(|r| r.id_of(entry.category.name()))
+        .and_then(|id| i32::try_from(id).ok())
+        .unwrap_or_else(|| entry.category.id());
+    RecipeDisplayEntry {
+        id: VarInt(i32::try_from(entry.id).unwrap_or(i32::MAX)),
+        display: recipe_display(&entry.display),
+        group: OptionalVarInt(entry.group.and_then(|g| i32::try_from(g).ok())),
+        category: VarInt(category),
+        crafting_requirements: entry
+            .requirements
+            .as_ref()
+            .map(|list| list.iter().map(holder_set).collect()),
+    }
+}
+
+/// Every display in its wire form, by display id.
+fn wire_entries() -> &'static [RecipeDisplayEntry] {
+    static ENTRIES: OnceLock<Vec<RecipeDisplayEntry>> = OnceLock::new();
+    ENTRIES.get_or_init(|| manager().displays().iter().map(display_entry).collect())
+}
+
+/// The wire form of display `id`.
+fn wire_entry(id: u32) -> Option<&'static RecipeDisplayEntry> {
+    wire_entries().get(id as usize)
+}
+
+/// The `update_recipes` packet, encoded once.
+pub(crate) fn update_recipes_packet() -> &'static Bytes {
+    static PACKET: OnceLock<Bytes> = OnceLock::new();
+    PACKET.get_or_init(|| {
+        let m = manager();
+        let packet = UpdateRecipes {
+            property_sets: m
+                .property_sets()
+                .iter()
+                .filter_map(|set| {
+                    Some(PropertySet {
+                        key: Identifier::parse(set.key).ok()?,
+                        items: set
+                            .items
+                            .iter()
+                            .map(|i| VarInt(i32::from(i.raw())))
+                            .collect(),
+                    })
+                })
+                .collect(),
+            stonecutter: m
+                .stonecutter()
+                .iter()
+                .map(|e| StonecutterEntry {
+                    input: holder_set(&e.input),
+                    display: slot_display(&e.result),
+                })
+                .collect(),
+        };
+        match encode_packet(&packet) {
+            Ok(bytes) => Bytes::from(bytes),
+            Err(e) => {
+                error!("Failed to encode update_recipes: {e}");
+                Bytes::new()
+            }
+        }
+    })
+}
+
+fn settings_packet(book: &RecipeBook) -> RecipeBookSettings {
+    let s = book.settings();
+    let wire = |t: TypeSettings| RecipeBookTypeSettings {
+        open: t.open,
+        filtering: t.filtering,
+    };
+    RecipeBookSettings {
+        crafting: wire(s[0]),
+        furnace: wire(s[1]),
+        blast_furnace: wire(s[2]),
+        smoker: wire(s[3]),
+    }
+}
+
+/// `recipe_book_add` entries for the displays of `recipes`, with `flags(recipe)`.
+fn add_entries(recipes: &[RecipeIdx], flags: impl Fn(RecipeIdx) -> u8) -> Vec<RecipeBookAddEntry> {
+    let m = manager();
+    recipes
+        .iter()
+        .flat_map(|&r| {
+            let flags = flags(r);
+            m.displays_of(r).iter().filter_map(move |d| {
+                wire_entry(d.id).map(|contents| RecipeBookAddEntry {
+                    contents: contents.clone(),
+                    flags,
+                })
+            })
+        })
+        .collect()
+}
+
+// =============================================================================================
+// Join, awards and removal
+// =============================================================================================
+
+/// The join packets after the held slot: `update_recipes`.
+pub(crate) fn send_update_recipes(player: &mut Player) {
+    let packet = update_recipes_packet().clone();
+    player.send_bytes(&packet);
+}
+
+/// `sendInitialRecipeBook`: the settings, then every known recipe's displays with
+/// `replace = true` (notification off, highlight when not seen yet).
+pub(crate) fn send_initial_book(player: &mut Player) {
+    let (settings, entries) = {
+        let shared = player.recipes().ctx.lock();
+        let book = &shared.book;
+        let known: Vec<RecipeIdx> = book.known().collect();
+        let entries = add_entries(&known, |r| {
+            if book.is_highlighted(r) {
+                recipe_book_flags::HIGHLIGHT
+            } else {
+                0
+            }
+        });
+        (settings_packet(book), entries)
+    };
+    player.send(&settings);
+    player.send(&RecipeBookAdd {
+        entries,
+        replace: true,
+    });
+}
+
+/// `ServerPlayer.awardRecipes`: the unknown, non-special recipes become known and
+/// highlighted, and one `recipe_book_add` lists their displays (notification when the recipe
+/// shows one). Returns the number of display entries sent.
+pub(crate) fn award(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
+    let m = manager();
+    let added = player.recipes().ctx.lock().book.add(m, recipes);
+    send_added(player, &added)
+}
+
+fn send_added(player: &mut Player, added: &[RecipeIdx]) -> usize {
+    let m = manager();
+    let entries = add_entries(added, |r| {
+        let notify = m.get(r).is_some_and(|r| r.show_notification);
+        recipe_book_flags::HIGHLIGHT
+            | if notify {
+                recipe_book_flags::NOTIFICATION
+            } else {
+                0
+            }
+    });
+    let count = entries.len();
+    if count > 0 {
+        player.send(&RecipeBookAdd {
+            entries,
+            replace: false,
+        });
+    }
+    count
+}
+
+/// `ServerPlayer.resetRecipes`: the known recipes are forgotten and one `recipe_book_remove`
+/// lists their display ids. Returns the number of display ids sent.
+pub(crate) fn take(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
+    let m = manager();
+    let removed = player.recipes().ctx.lock().book.remove(recipes);
+    let ids: Vec<VarInt> = removed
+        .iter()
+        .flat_map(|&r| m.displays_of(r))
+        .map(|d| VarInt(i32::try_from(d.id).unwrap_or(i32::MAX)))
+        .collect();
+    let count = ids.len();
+    if count > 0 {
+        player.send(&RecipeBookRemove { recipes: ids });
+    }
+    count
+}
+
+/// Sends the `recipe_book_add` of recipes unlocked by crafting since the last call (the
+/// click handler may call this right after a click; the tick does it otherwise).
+pub(crate) fn flush_crafted(player: &mut Player) {
+    let pending = player.recipes().ctx.lock().book.take_pending();
+    for recipe in pending {
+        send_added(player, &[recipe]);
+    }
+}
+
+// =============================================================================================
+// Tick
+// =============================================================================================
+
+fn water_block() -> Option<usize> {
+    static WATER: OnceLock<Option<usize>> = OnceLock::new();
+    *WATER.get_or_init(|| {
+        plank_data::blocks::default_state("minecraft:water")
+            .and_then(plank_data::blocks::block_index)
+    })
+}
+
+/// The blocks inside the player's box (`checkInsideBlocks`).
+fn blocks_inside(pos: plank_types::Vec3) -> impl Iterator<Item = BlockPos> {
+    const EPS: f64 = 1.0e-5;
+    #[allow(clippy::cast_possible_truncation)] // world coordinates fit in i32
+    let floor = |v: f64| v.floor() as i32;
+    let (x0, x1) = (
+        floor(pos.x - HALF_WIDTH + EPS),
+        floor(pos.x + HALF_WIDTH - EPS),
+    );
+    let (y0, y1) = (floor(pos.y + EPS), floor(pos.y + HEIGHT - EPS));
+    let (z0, z1) = (
+        floor(pos.z - HALF_WIDTH + EPS),
+        floor(pos.z + HALF_WIDTH - EPS),
+    );
+    (x0..=x1).flat_map(move |x| {
+        (y0..=y1).flat_map(move |y| (z0..=z1).map(move |z| BlockPos::new(x, y, z)))
+    })
+}
+
+/// Whether an `enter_block` (water) recipe is still unknown: only then are the blocks around
+/// the player looked at.
+fn needs_water(player: &Player) -> bool {
+    unlocks().has_enter_block() && {
+        let shared = player.recipes().ctx.lock();
+        unlocks()
+            .on_enter_block("minecraft:water")
+            .iter()
+            .any(|r| !shared.book.contains(*r))
+    }
+}
+
+/// Whether the player is within `stillValid` reach of the block's box.
+fn within_reach(player: &Player, pos: BlockPos) -> bool {
+    let p = player.pos();
+    let eye = [p.x, p.y + EYE_HEIGHT, p.z];
+    let creative = player.game_mode() == GameMode::Creative;
+    let range = BLOCK_INTERACTION_RANGE
+        + if creative { CREATIVE_RANGE_BONUS } else { 0.0 }
+        + STILL_VALID_BUFFER;
+    let min = [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)];
+    let distance_sqr: f64 = (0..3)
+        .map(|i| {
+            let d = (min[i] - eye[i]).max(eye[i] - (min[i] + 1.0)).max(0.0);
+            d * d
+        })
+        .sum();
+    distance_sqr < range * range
+}
+
+/// The open crafting table of a player and its position, when the open menu is one.
+fn open_table(player: &Player) -> Option<BlockPos> {
+    let (id, pos) = player.recipes().table?;
+    let menu = player.inventory().menus.open_menu()?;
+    (menu.container_id() == id && menu.logic.menu_type() == crafting_menu_type()).then_some(pos)
+}
+
+/// `CraftingMenu.stillValid` for the player's open crafting table: the block is still a
+/// crafting table and within reach. `true` when no crafting table is open.
+pub(crate) fn crafting_table_still_valid(
+    state: &mut ServerState,
+    connection: ConnectionId,
+) -> bool {
+    let Some((pos, valid_reach)) = state
+        .players
+        .get(&connection)
+        .and_then(|p| open_table(p).map(|pos| (pos, within_reach(p, pos))))
+    else {
+        return true;
+    };
+    let blocks = state.level_blocks();
+    valid_reach
+        && blocks.is_loaded(pos)
+        && plank_data::blocks::block_of_state(blocks.state(pos))
+            .is_some_and(|b| b.name == "minecraft:crafting_table")
+}
+
+/// D7 step 6b, after the menus' broadcast: per player, the `limited_crafting` rule, Paper's
+/// recipe-spam throttler decay, the crafting table's validity, then the unlocks.
+pub(crate) fn tick(state: &mut ServerState) {
+    let limited = state.world.level_state.rules().get_bool("limited_crafting");
+    let mut connections: Vec<ConnectionId> = state.players.keys().copied().collect();
+    connections.sort_unstable();
+    for connection in connections {
+        if !crafting_table_still_valid(state, connection) {
+            close_table(state, connection);
+        }
+        let water: Vec<bool> = match state.players.get(&connection) {
+            Some(player) if needs_water(player) => {
+                let boxes: Vec<BlockPos> = blocks_inside(player.pos()).collect();
+                let blocks = state.level_blocks();
+                boxes
+                    .into_iter()
+                    .map(|pos| {
+                        blocks.is_loaded(pos)
+                            && plank_data::blocks::block_index(blocks.state(pos)) == water_block()
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let Some(player) = state.players.get_mut(&connection) else {
+            continue;
+        };
+        let table_open = open_table(player).is_some();
+        let recipes = player.recipes_mut();
+        recipes.spam = (recipes.spam - 1).max(0);
+        recipes.ctx.lock().limited_crafting = limited;
+        if !table_open {
+            recipes.table = None;
+        }
+        flush_crafted(player);
+        inventory_changed(player);
+        if water.contains(&true) {
+            for recipe in unlocks().on_enter_block("minecraft:water") {
+                award(player, &[recipe]);
+            }
+        }
+        if !player.recipes().ticked {
+            player.recipes_mut().ticked = true;
+            for &recipe in unlocks().on_tick() {
+                award(player, &[recipe]);
+            }
+        }
+    }
+}
+
+/// `inventory_changed` for every watched slot that changed since the last call.
+fn inventory_changed(player: &mut Player) {
+    let current: Vec<ItemStack> = (0..WATCHED_SLOTS)
+        .map(|i| player.inventory().items.client_view(i))
+        .collect();
+    let changed: Vec<usize> = (0..WATCHED_SLOTS)
+        .filter(|&i| !plank_game::menu::same_stack(&current[i], &player.recipes().seen[i]))
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let occupied = current.iter().filter(|s| !s.is_empty()).count();
+    for i in changed {
+        let candidates = unlocks().on_inventory_changed(&current[i], occupied);
+        for recipe in candidates {
+            if !player.recipes().ctx.lock().book.contains(recipe) {
+                award(player, &[recipe]);
+            }
+        }
+    }
+    player.recipes_mut().seen = current;
+}
+
+// =============================================================================================
+// Crafting tables
+// =============================================================================================
+
+/// Opens a crafting table at `pos` for the player (`CraftingTableBlock.useWithoutItem` →
+/// `openMenu`): the previous container menu closes without `container_close` (Paper, S4),
+/// then `open_screen` (`container.crafting`) and the menu's full content. The use dispatch
+/// (W4-L) calls this for a crafting table block; the caller has already checked the block.
+#[allow(
+    dead_code,
+    reason = "called by the use dispatch (W4-L) once the lead connects it"
+)]
+pub(crate) fn open_crafting_table(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    pos: BlockPos,
+) {
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let ps = player_state(player);
+    let ctx = player.recipes().ctx.clone();
+    let mut out = MenuOutput::default();
+    let id = {
+        let inv = player.inventory_mut();
+        let id = inv.menus.next_container_id();
+        // The previous menu's external storage is lent by its owner (W4-M) when it has one.
+        inv.menus.set_open(
+            crafting_table_menu(id, ctx),
+            &mut inv.items,
+            None,
+            &ps,
+            &mut out,
+        );
+        id
+    };
+    super::inventory::send_packets(player, std::mem::take(&mut out.packets));
+    player.send(&OpenScreen {
+        container_id: VarInt(id),
+        menu_type: VarInt(crafting_menu_type().unwrap_or_default()),
+        title: TextComponent::translatable("container.crafting", vec![]),
+    });
+    {
+        let inv = player.inventory_mut();
+        inv.menus.send_all_data(&mut inv.items, None, &mut out);
+    }
+    player.recipes_mut().table = Some((id, pos));
+    deliver(
+        &mut state.players,
+        &mut state.block_changes.context.events,
+        connection,
+        out,
+    );
+}
+
+/// Server-side close of an invalid crafting table (`closeContainer`).
+fn close_table(state: &mut ServerState, connection: ConnectionId) {
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let ps = player_state(player);
+    let mut out = MenuOutput::default();
+    {
+        let inv = player.inventory_mut();
+        inv.menus.close_open(&mut inv.items, None, &ps, &mut out);
+    }
+    player.recipes_mut().table = None;
+    deliver_to(player, &mut state.block_changes.context.events, out);
+}
+
+// =============================================================================================
+// Packets
+// =============================================================================================
+
+/// The recipe book packets; any other packet is ignored.
+pub(crate) fn handle_packet(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    packet: &play::Serverbound,
+) {
+    use play::Serverbound as S;
+    match packet {
+        S::PlaceRecipe(p) => place_recipe(state, connection, p, Instant::now()),
+        S::RecipeBookChangeSettings(p) => {
+            if let Some(player) = state.players.get_mut(&connection) {
+                let book_type = usize::try_from(p.book_type.ordinal()).unwrap_or(0);
+                player.recipes().ctx.lock().book.set_settings(
+                    book_type,
+                    TypeSettings {
+                        open: p.is_open,
+                        filtering: p.is_filtering,
+                    },
+                );
+            }
+        }
+        S::RecipeBookSeenRecipe(p) => {
+            if let Some(player) = state.players.get_mut(&connection)
+                && let Some(entry) = manager().display(p.recipe.0)
+            {
+                player
+                    .recipes()
+                    .ctx
+                    .lock()
+                    .book
+                    .remove_highlight(entry.recipe);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Paper's packet limiter for `place_recipe`: whether this packet (arriving at `now`) is
+/// dropped. The packet counts towards the window either way.
+fn limited(times: &mut VecDeque<Instant>, now: Instant) -> bool {
+    while times
+        .front()
+        .is_some_and(|t| now.saturating_duration_since(*t) > PLACE_RECIPE_INTERVAL)
+    {
+        times.pop_front();
+    }
+    times.push_back(now);
+    times.len() >= PLACE_RECIPE_MAX
+}
+
+/// `handlePlaceRecipe` with Paper's limits.
+fn place_recipe(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    packet: &PlaceRecipe,
+    now: Instant,
+) {
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    if limited(&mut player.recipes_mut().place_times, now) {
+        return;
+    }
+    let recipes = player.recipes_mut();
+    recipes.spam += 1;
+    if recipes.spam >= RECIPE_SPAM_LIMIT {
+        player.kick(TextComponent::translatable("disconnect.spam", vec![]));
+        return;
+    }
+    if player.is_spectator()
+        || player.inventory().menus.container_menu().container_id() != packet.container_id.0
+    {
+        return;
+    }
+    if !crafting_table_still_valid(state, connection) {
+        debug!("place_recipe for an invalid menu");
+        return;
+    }
+    let Some(entry) = manager().display(packet.recipe.0) else {
+        return;
+    };
+    let (recipe_idx, display_id) = (entry.recipe, entry.id);
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let ctx = player.recipes().ctx.clone();
+    if !ctx.lock().book.contains(recipe_idx) {
+        return;
+    }
+    if manager()
+        .placement(recipe_idx)
+        .is_none_or(recipe::Placement::is_impossible)
+    {
+        debug!("{} tried to place an impossible recipe", player.name());
+        return;
+    }
+    let creative = player.game_mode() == GameMode::Creative;
+    let mut out = MenuOutput::default();
+    let action = {
+        let inv = player.inventory_mut();
+        let InventoryState { items, menus, .. } = inv;
+        let menu: &mut Menu = match menus.open_menu_mut() {
+            Some(menu) => menu,
+            None => &mut menus.inventory,
+        };
+        handle_placement(
+            menu,
+            &ctx,
+            items,
+            recipe_idx,
+            packet.use_max_items,
+            creative,
+            &mut out,
+        )
+    };
+    deliver_to(player, &mut state.block_changes.context.events, out);
+    if action == Some(PostPlace::PlaceGhostRecipe)
+        && let Some(entry) = wire_entry(display_id)
+    {
+        player.send(&PlaceGhostRecipe {
+            container_id: packet.container_id,
+            display: entry.display.clone(),
+        });
+    }
+}
+
+/// Encodes a packet body (tests compare bodies with Paper's).
+#[cfg(test)]
+fn body<P: plank_protocol::Encode>(packet: &P) -> Vec<u8> {
+    let mut out = Vec::new();
+    packet.encode(&mut out).unwrap();
+    out
+}
+
+#[cfg(test)]
+mod tests;

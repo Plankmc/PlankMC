@@ -1,0 +1,393 @@
+//! Recipe manager, matching, placement and unlock tests (RC §7 unit cases).
+
+use plank_items::components::scalar::DyeColor;
+use plank_items::ops::JsonOps;
+use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+use plank_nbt::{Compound, Tag};
+
+use super::book::{RecipeBook, TypeSettings};
+use super::ingredient::Ingredient;
+use super::input::CraftingInput;
+use super::place::{Grid, PostPlace, place_cells, place_recipe};
+use super::stacked::StackedContents;
+use super::unlock::unlocks;
+use super::{RecipeDisplay, SlotDisplay, manager, matching};
+use crate::inventory::player::PlayerInventory;
+
+fn id(name: &str) -> ItemId {
+    ItemId::from_name(&format!("minecraft:{name}")).expect(name)
+}
+
+fn item(name: &str, count: i32) -> ItemStack {
+    ItemStack::of(id(name), count)
+}
+
+fn recipe(name: &str) -> u16 {
+    manager()
+        .by_id(&format!("minecraft:{name}"))
+        .unwrap_or_else(|| panic!("{name}"))
+}
+
+/// A `width × width` grid from cell names (`""` for empty), padded with empty cells.
+fn grid(width: usize, cells: &[&str]) -> Vec<ItemStack> {
+    let mut out: Vec<ItemStack> = cells
+        .iter()
+        .map(|c| {
+            if c.is_empty() {
+                ItemStack::EMPTY
+            } else {
+                item(c, 1)
+            }
+        })
+        .collect();
+    out.resize(width * width, ItemStack::EMPTY);
+    out
+}
+
+/// The recipe found for a grid of stacks and its result.
+fn craft_stacks(width: usize, cells: &[ItemStack]) -> Option<(String, ItemStack)> {
+    let input = CraftingInput::of_grid(width, width, cells);
+    let found = manager().find_crafting(&input, None)?;
+    let r = manager().get(found)?;
+    Some((r.id.clone(), matching::assemble(r, &input)))
+}
+
+fn craft(width: usize, cells: &[&str]) -> Option<(String, ItemStack)> {
+    craft_stacks(width, &grid(width, cells))
+}
+
+#[test]
+fn registry_order_is_java_identifier_order() {
+    let ids: Vec<&str> = manager().recipes().iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids.len(), 2042);
+    assert!(ids.windows(2).all(|w| w[0] < w[1]));
+    // `/` sorts before `_`: the brewing folder precedes `brewing_stand`.
+    let brewing = ids
+        .iter()
+        .rposition(|i| i.starts_with("minecraft:brewing/"));
+    let stand = ids.iter().position(|i| *i == "minecraft:brewing_stand");
+    assert!(brewing.unwrap() < stand.unwrap());
+    assert_eq!(manager().learnable().len(), 1739);
+    let special = manager()
+        .recipes()
+        .iter()
+        .filter(|r| r.is_special())
+        .count();
+    assert_eq!(special, 24 + 279);
+}
+
+#[test]
+fn display_count_1746_and_113_groups() {
+    let m = manager();
+    assert_eq!(m.displays().len(), 1746);
+    assert_eq!(m.group_count(), 113);
+    assert!(
+        m.displays()
+            .iter()
+            .enumerate()
+            .all(|(i, d)| d.id as usize == i)
+    );
+    // Paper's ids (spike S7): crafting table 339, stick 1421.
+    assert_eq!(m.displays_of(recipe("crafting_table"))[0].id, 339);
+    assert_eq!(m.displays_of(recipe("stick"))[0].id, 1421);
+    assert!(m.displays_of(recipe("repair_item")).is_empty());
+    assert_eq!(m.property_sets().len(), 9);
+    assert_eq!(m.stonecutter().len(), 351);
+}
+
+#[test]
+fn map_cloning_has_8_displays() {
+    let displays = manager().displays_of(recipe("map_cloning"));
+    assert_eq!(displays.len(), 8);
+    for (i, d) in displays.iter().enumerate() {
+        let RecipeDisplay::Shapeless {
+            ingredients,
+            result,
+            ..
+        } = &d.display
+        else {
+            panic!("shapeless display");
+        };
+        assert_eq!(ingredients.len(), i + 2);
+        // The result keeps the input's item: a composite over `#clonable_maps`, counting the
+        // input and the maps.
+        let SlotDisplay::Composite(results) = result else {
+            panic!("composite result");
+        };
+        let SlotDisplay::ItemStack(template) = &results[0] else {
+            panic!("stack");
+        };
+        assert_eq!(template.count, i32::try_from(i + 2).unwrap());
+    }
+    // Transmute placement: the input and the maximum material count.
+    assert_eq!(displays[0].requirements.as_ref().unwrap().len(), 9);
+}
+
+#[test]
+fn shaped_matches_anywhere_and_mirrored() {
+    // Sticks from two planks in any column of the 3x3 grid and in the 2x2 grid.
+    let (found, result) = craft(3, &["", "", "oak_planks", "", "", "birch_planks"]).unwrap();
+    assert_eq!(found, "minecraft:stick");
+    assert_eq!(result, item("stick", 4));
+    let (found, _) = craft(2, &["", "oak_planks", "", "oak_planks"]).unwrap();
+    assert_eq!(found, "minecraft:stick");
+    // A bow and its mirror image.
+    let bow = [
+        "", "stick", "string", "stick", "", "string", "", "stick", "string",
+    ];
+    let mirrored = [
+        "string", "stick", "", "string", "", "stick", "string", "stick", "",
+    ];
+    assert_eq!(craft(3, &bow).unwrap().0, "minecraft:bow");
+    assert_eq!(craft(3, &mirrored).unwrap().0, "minecraft:bow");
+    // Stairs in both orientations (not symmetric).
+    let p = "oak_planks";
+    let stairs = [p, "", "", p, p, "", p, p, p];
+    let flipped = ["", "", p, "", p, p, p, p, p];
+    assert_eq!(craft(3, &stairs).unwrap().0, "minecraft:oak_stairs");
+    assert_eq!(craft(3, &flipped).unwrap().0, "minecraft:oak_stairs");
+    // The 2x2 crafting table fits the player grid.
+    let table = craft(2, &[p, "spruce_planks", "birch_planks", p]).unwrap();
+    assert_eq!(table.0, "minecraft:crafting_table");
+    // An extra item or a broken shape matches nothing.
+    assert!(craft(3, &[p, "", "", p, "", "", "", "", "dirt"]).is_none());
+    assert!(craft(3, &[p, "", "", "", p]).is_none());
+}
+
+#[test]
+fn shapeless_needs_a_bipartite_assignment() {
+    // One ingredient accepts A or B, the other only A; the stacks are B and A. A greedy pick
+    // giving A to the first ingredient fails; the assignment succeeds.
+    let a = id("coal");
+    let b = id("charcoal");
+    let either = Ingredient::Items(vec![a, b]);
+    let only_a = Ingredient::of(a);
+    let mut stacked = StackedContents::new();
+    stacked.account(a, 1);
+    stacked.account(b, 1);
+    let picked = stacked.try_pick(&[&either, &only_a], 1).unwrap();
+    assert_eq!(picked, [b, a]);
+    assert!(stacked.try_pick(&[&only_a, &only_a], 1).is_none());
+    assert_eq!(stacked.try_pick_all(&[&either], 64).0, 1);
+    // A shapeless recipe in any position: planks from a log.
+    let (found, result) = craft(3, &["", "", "", "", "", "", "", "", "oak_log"]).unwrap();
+    assert_eq!(found, "minecraft:oak_planks");
+    assert_eq!(result, item("oak_planks", 4));
+}
+
+#[test]
+fn transmute_keeps_components_and_refuses_no_change() {
+    // Dyeing a shulker box keeps its components.
+    let mut box_stack = item("shulker_box", 1);
+    box_stack.set(ComponentType::REPAIR_COST, ComponentValue::Int(3));
+    let mut cells = grid(3, &["red_dye"]);
+    cells[4] = box_stack;
+    let (found, out) = craft_stacks(3, &cells).unwrap();
+    assert_eq!(found, "minecraft:red_shulker_box");
+    assert_eq!(out.item(), id("red_shulker_box"));
+    assert_eq!(
+        out.get(ComponentType::REPAIR_COST),
+        Some(&ComponentValue::Int(3))
+    );
+    // A red box dyed red would not change: no recipe.
+    assert!(craft(3, &["red_shulker_box", "red_dye"]).is_none());
+    // Map cloning adds the material count: a filled map and three maps give four maps.
+    let (found, out) = craft(3, &["filled_map", "map", "map", "map"]).unwrap();
+    assert_eq!(found, "minecraft:map_cloning");
+    assert_eq!(out, item("filled_map", 4));
+}
+
+#[test]
+fn dye_and_imbue() {
+    let (found, out) = craft(3, &["leather_helmet", "red_dye"]).unwrap();
+    assert_eq!(found, "minecraft:leather_helmet_dyed");
+    assert_eq!(
+        out.get(ComponentType::DYED_COLOR),
+        Some(&ComponentValue::Int(0xB0_2E26))
+    );
+    // Mixing with an existing colour averages and rescales the brightness.
+    assert_eq!(
+        matching::apply_dyes(Some(0xB0_2E26), &[DyeColor::Blue]),
+        matching::apply_dyes(None, &[DyeColor::Red, DyeColor::Blue])
+    );
+    let mut cells = grid(3, &["arrow"; 9]);
+    let mut potion = item("lingering_potion", 1);
+    let contents = ComponentValue::decode(
+        ComponentType::POTION_CONTENTS,
+        &JsonOps,
+        &serde_json::json!({"potion": "minecraft:swiftness"}),
+    )
+    .unwrap();
+    potion.set(ComponentType::POTION_CONTENTS, contents.clone());
+    cells[4] = potion;
+    let (found, out) = craft_stacks(3, &cells).unwrap();
+    assert_eq!(found, "minecraft:tipped_arrow");
+    assert_eq!(out.count(), 8);
+    assert_eq!(out.get(ComponentType::POTION_CONTENTS), Some(&contents));
+}
+
+#[test]
+fn special_recipes_repair_and_rockets() {
+    let mut a = item("iron_pickaxe", 1);
+    a.set(ComponentType::DAMAGE, ComponentValue::Int(200));
+    let mut b = item("iron_pickaxe", 1);
+    b.set(ComponentType::DAMAGE, ComponentValue::Int(150));
+    let mut cells = grid(3, &[]);
+    cells[0] = a;
+    cells[8] = b;
+    let (found, out) = craft_stacks(3, &cells).unwrap();
+    assert_eq!(found, "minecraft:repair_item");
+    // 250 max: 50 + 100 + 12 remaining, so 88 damage.
+    assert_eq!(out.damage(), 88);
+    let (found, rocket) = craft(3, &["paper", "gunpowder", "gunpowder"]).unwrap();
+    assert_eq!(found, "minecraft:firework_rocket");
+    assert_eq!(rocket.count(), 3);
+    let Some(ComponentValue::Fireworks(f)) = rocket.get(ComponentType::FIREWORKS) else {
+        panic!("fireworks");
+    };
+    assert_eq!(f.flight_duration, 2);
+    // Special recipes are never learnable.
+    let mut book = RecipeBook::new(manager());
+    assert!(book.add(manager(), &[recipe("repair_item")]).is_empty());
+}
+
+#[test]
+fn remainders_return_buckets() {
+    let cake = [
+        "milk_bucket",
+        "milk_bucket",
+        "milk_bucket",
+        "sugar",
+        "egg",
+        "sugar",
+        "wheat",
+        "wheat",
+        "wheat",
+    ];
+    let input = CraftingInput::of_grid(3, 3, &grid(3, &cake));
+    let r = manager()
+        .get(manager().find_crafting(&input, None).unwrap())
+        .unwrap();
+    assert_eq!(r.id, "minecraft:cake");
+    let remaining = matching::remaining(r, &input);
+    let bucket = item("bucket", 1);
+    assert_eq!(&remaining[..3], &[bucket.clone(), bucket.clone(), bucket]);
+    assert!(remaining[3..].iter().all(ItemStack::is_empty));
+}
+
+fn place_sticks(inv: &mut PlayerInventory, grid: &mut [ItemStack], shift: bool) -> PostPlace {
+    let mut drops = Vec::new();
+    place_recipe(
+        manager(),
+        recipe("stick"),
+        &mut Grid {
+            width: 3,
+            height: 3,
+            cells: grid,
+        },
+        inv,
+        shift,
+        false,
+        &mut drops,
+    )
+}
+
+#[test]
+fn place_recipe_amounts_and_centering() {
+    let cells = |w: usize, h: usize, rw: usize, rh: usize, n: usize| {
+        let mut out = Vec::new();
+        place_cells(w, h, rw, rh, n, |entry, cell| out.push((entry, cell)));
+        out
+    };
+    // 1x1 in the 3x3 grid: the centre; 1x2: the middle column; 2x2: top left.
+    assert_eq!(cells(3, 3, 1, 1, 1), [(0, 4)]);
+    assert_eq!(cells(3, 3, 1, 2, 2), [(0, 1), (1, 4)]);
+    assert_eq!(cells(3, 3, 2, 2, 4), [(0, 0), (1, 1), (2, 3), (3, 4)]);
+    assert_eq!(cells(3, 3, 2, 1, 2), [(0, 3), (1, 4)]);
+    // Shapeless fills row by row.
+    assert_eq!(cells(2, 2, 2, 2, 3), [(0, 0), (1, 1), (2, 2)]);
+
+    let mut inv = PlayerInventory::new();
+    inv.set_stack(5, item("oak_planks", 20));
+    let mut g = vec![ItemStack::EMPTY; 9];
+    // One craft: a plank in cells 1 and 4 (spike S7: grid slots 2 and 5).
+    assert_eq!(place_sticks(&mut inv, &mut g, false), PostPlace::Nothing);
+    assert_eq!((g[1].count(), g[4].count()), (1, 1));
+    assert_eq!(inv.stack(5).unwrap().count(), 18);
+    // Clicking again adds one per cell.
+    place_sticks(&mut inv, &mut g, false);
+    assert_eq!((g[1].count(), g[4].count()), (2, 2));
+    assert_eq!(inv.stack(5).unwrap().count(), 16);
+    // Shift: as many as possible (20 planks, 2 per craft).
+    place_sticks(&mut inv, &mut g, true);
+    assert_eq!((g[1].count(), g[4].count()), (10, 10));
+    // Clamped to the max stack size of the item used.
+    let mut inv = PlayerInventory::new();
+    for i in 0..4 {
+        inv.set_stack(i, item("oak_planks", 64));
+    }
+    let mut g = vec![ItemStack::EMPTY; 9];
+    place_sticks(&mut inv, &mut g, true);
+    assert_eq!((g[1].count(), g[4].count()), (64, 64));
+    // Without ingredients: a ghost recipe.
+    let mut inv = PlayerInventory::new();
+    let mut g = vec![ItemStack::EMPTY; 9];
+    assert_eq!(
+        place_sticks(&mut inv, &mut g, false),
+        PostPlace::PlaceGhostRecipe
+    );
+}
+
+#[test]
+fn unlock_on_first_tick_and_inventory_change() {
+    let table = unlocks();
+    assert_eq!(table.on_tick(), [recipe("crafting_table")]);
+    let from_log = table.on_inventory_changed(&item("oak_log", 1), 1);
+    assert!(from_log.contains(&recipe("oak_planks")));
+    assert!(!from_log.contains(&recipe("stick")));
+    let from_planks = table.on_inventory_changed(&item("birch_planks", 1), 1);
+    assert!(from_planks.contains(&recipe("stick")));
+    // `slots.occupied.min = 10` unlocks the chest on any change once ten slots are used.
+    let few = table.on_inventory_changed(&item("dirt", 1), 9);
+    assert!(!few.contains(&recipe("chest")));
+    let many = table.on_inventory_changed(&ItemStack::EMPTY, 10);
+    assert!(many.contains(&recipe("chest")));
+    let water = table.on_enter_block("minecraft:water");
+    assert!(water.contains(&recipe("oak_boat")));
+}
+
+#[test]
+fn recipe_book_round_trips_and_drops_unknown_ids() {
+    let m = manager();
+    let mut book = RecipeBook::new(m);
+    assert_eq!(
+        book.add(m, &[recipe("stick"), recipe("stick")]),
+        [recipe("stick")]
+    );
+    book.add(m, &[recipe("crafting_table")]);
+    book.remove_highlight(recipe("stick"));
+    book.set_settings(
+        0,
+        TypeSettings {
+            open: true,
+            filtering: false,
+        },
+    );
+    let saved = book.save(m);
+    assert_eq!(saved.boolean("isGuiOpen"), Some(true));
+    assert!(saved.get("isFilteringCraftable").is_none());
+    let mut file = saved;
+    if let Some(Tag::List(list)) = file.get_mut("recipes") {
+        list.push(Tag::String("minecraft:nope".into()));
+        list.push(Tag::String("bow".into()));
+    }
+    let (loaded, dropped) = RecipeBook::load(m, Some(&file));
+    assert_eq!(dropped, ["minecraft:nope"]);
+    assert!(loaded.contains(recipe("bow")) && loaded.contains(recipe("stick")));
+    assert!(!loaded.is_highlighted(recipe("stick")));
+    assert!(loaded.is_highlighted(recipe("crafting_table")));
+    // A compound without the required lists is refused as a whole.
+    let (empty, _) = RecipeBook::load(m, Some(&Compound::new().with("isGuiOpen", true)));
+    assert_eq!(empty.known_count(), 0);
+    assert_eq!(empty.settings()[0], TypeSettings::default());
+}

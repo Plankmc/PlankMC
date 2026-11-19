@@ -1,0 +1,301 @@
+//! Recipes through the game loop: the join packets in spike S7's order, Paper's golden
+//! bodies, unlocks, `place_recipe` limits, crafting tables and the save.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use bytes::Bytes;
+use plank_game::recipe::manager;
+use plank_items::{ItemId, ItemStack};
+use plank_ports::{JoinRequest, Outbound, SpawnPoint, WorldInfo};
+use plank_protocol::Decode;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::recipe::recipe_book_flags;
+use plank_protocol::packets::play::{
+    self, PlaceGhostRecipe, PlaceRecipe, RecipeBookAdd, RecipeBookRemove, UpdateRecipes,
+};
+use plank_protocol::types::VarInt;
+use plank_types::{BlockPos, Difficulty, GameProfile};
+
+use super::{body, wire_entry};
+use crate::game::tests::{Channel, Recorder, pump, state_with};
+use crate::game::{Inbound, ServerState};
+
+const ALEX: u64 = 1;
+
+fn fixture(name: &str) -> Vec<u8> {
+    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    path.extend(["..", "..", "tests", "fixtures", "26.3", "m7", name]);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn recipe(name: &str) -> u16 {
+    manager().by_id(&format!("minecraft:{name}")).expect(name)
+}
+
+struct Game {
+    state: ServerState,
+    _storage: Arc<plank_ports::testing::MemoryStorage>,
+    _channel: Channel,
+    client: Recorder,
+}
+
+impl Game {
+    fn new() -> Self {
+        let info = WorldInfo::transient(
+            "world",
+            5,
+            SpawnPoint {
+                pos: BlockPos::new(0, -60, 0),
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            Difficulty::Easy,
+            false,
+        );
+        let (mut state, storage, channel) = state_with(2, |_| {}, info);
+        let client = Recorder::default();
+        state.handle(
+            Inbound::Join(JoinRequest {
+                connection: ALEX,
+                profile: GameProfile::offline("Alex"),
+                client_info: None,
+                address: None,
+                sink: Box::new(client.clone()),
+            }),
+            Instant::now(),
+        );
+        pump(&mut state, &storage, &channel);
+        assert!(state.players.contains_key(&ALEX));
+        Self {
+            state,
+            _storage: storage,
+            _channel: channel,
+            client,
+        }
+    }
+
+    fn packet(&mut self, packet: play::Serverbound) {
+        self.state.handle(
+            Inbound::Packet {
+                connection: ALEX,
+                packet,
+            },
+            Instant::now(),
+        );
+    }
+
+    fn tick(&mut self) {
+        self.state.tick(Instant::now());
+    }
+
+    /// Bodies of the packets sent since the last call, with their ids.
+    fn take(&self) -> Vec<(i32, Bytes)> {
+        let mut sent = self.client.0.lock().unwrap();
+        sent.drain(..)
+            .filter_map(|m| match m {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = &bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    Some((id, Bytes::copy_from_slice(body)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn of<T: Decode>(packets: &[(i32, Bytes)], id: i32) -> Vec<T> {
+    packets
+        .iter()
+        .filter(|(i, _)| *i == id)
+        .map(|(_, body)| T::decode(&mut &body[..]).unwrap())
+        .collect()
+}
+
+#[test]
+fn join_packets_follow_spike_s7() {
+    let mut game = Game::new();
+    let packets = game.take();
+    let position = |id: i32| packets.iter().position(|(i, _)| *i == id).unwrap();
+    // `set_held_slot`, `update_recipes`, the op level, then the book.
+    assert!(position(cb::SET_HELD_SLOT) < position(cb::UPDATE_RECIPES));
+    assert!(position(cb::UPDATE_RECIPES) < position(cb::ENTITY_EVENT));
+    assert!(position(cb::ENTITY_EVENT) < position(cb::RECIPE_BOOK_SETTINGS));
+    assert_eq!(
+        position(cb::RECIPE_BOOK_SETTINGS) + 1,
+        position(cb::RECIPE_BOOK_ADD)
+    );
+    let settings_body = &packets[position(cb::RECIPE_BOOK_SETTINGS)].1;
+    assert_eq!(&settings_body[..], &fixture("recipe_book_settings.bin")[..]);
+    let add_body = &packets[position(cb::RECIPE_BOOK_ADD)].1;
+    assert_eq!(&add_body[..], &fixture("recipe_book_add.join.bin")[..]);
+    // The first tick unlocks the crafting table, highlighted without a toast.
+    game.tick();
+    let packets = game.take();
+    let adds: Vec<&Bytes> = packets
+        .iter()
+        .filter(|(i, _)| *i == cb::RECIPE_BOOK_ADD)
+        .map(|(_, b)| b)
+        .collect();
+    assert_eq!(adds.len(), 1);
+    assert_eq!(
+        &adds[0][..],
+        &fixture("recipe_book_add.crafting_table.bin")[..]
+    );
+    game.tick();
+    assert!(game.take().iter().all(|(i, _)| *i != cb::RECIPE_BOOK_ADD));
+}
+
+#[test]
+fn update_recipes_matches_paper() {
+    let mut encoded: &[u8] = super::update_recipes_packet();
+    assert_eq!(VarInt::decode(&mut encoded).unwrap().0, cb::UPDATE_RECIPES);
+    let ours = UpdateRecipes::decode(&mut encoded).unwrap();
+    let paper = UpdateRecipes::decode(&mut &fixture("update_recipes.bin")[..]).unwrap();
+    let sets = |p: &UpdateRecipes| {
+        p.property_sets
+            .iter()
+            .map(|s| {
+                let mut items: Vec<i32> = s.items.iter().map(|v| v.0).collect();
+                items.sort_unstable();
+                (s.key.to_string(), items)
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(sets(&ours), sets(&paper));
+    assert_eq!(ours.stonecutter, paper.stonecutter);
+}
+
+#[test]
+fn award_take_and_ghost_bodies_match_paper() {
+    let mut game = Game::new();
+    game.tick();
+    game.take();
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    assert_eq!(super::award(player, &[recipe("stick")]), 1);
+    let packets = game.take();
+    let add = packets
+        .iter()
+        .find(|(i, _)| *i == cb::RECIPE_BOOK_ADD)
+        .unwrap();
+    assert_eq!(&add.1[..], &fixture("recipe_book_add.stick.bin")[..]);
+    let entry = wire_entry(1421).unwrap();
+    let ghost = body(&PlaceGhostRecipe {
+        container_id: VarInt(4),
+        display: entry.display.clone(),
+    });
+    assert_eq!(ghost, fixture("place_ghost_recipe.stick.bin"));
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    assert_eq!(super::take(player, &[recipe("stick")]), 1);
+    let removes: Vec<RecipeBookRemove> = of(&game.take(), cb::RECIPE_BOOK_REMOVE);
+    assert_eq!(body(&removes[0]), fixture("recipe_book_remove.bin"));
+}
+
+#[test]
+fn inventory_changes_unlock_recipes() {
+    let mut game = Game::new();
+    game.tick();
+    game.take();
+    let log = ItemStack::of(ItemId::from_name("minecraft:oak_log").unwrap(), 1);
+    game.state
+        .players
+        .get_mut(&ALEX)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(3, log);
+    game.tick();
+    let adds: Vec<RecipeBookAdd> = of(&game.take(), cb::RECIPE_BOOK_ADD);
+    let planks = manager().displays_of(recipe("oak_planks"))[0].id;
+    let unlocked = adds
+        .iter()
+        .find(|a| {
+            a.entries
+                .iter()
+                .any(|e| e.contents.id.0 == i32::try_from(planks).unwrap())
+        })
+        .expect("oak planks unlocked");
+    assert!(!unlocked.replace);
+    assert_eq!(
+        unlocked.entries[0].flags,
+        recipe_book_flags::NOTIFICATION | recipe_book_flags::HIGHLIGHT
+    );
+    // One packet per recipe, nothing more on the next tick.
+    assert!(adds.iter().all(|a| a.entries.len() == 1));
+    game.tick();
+    assert!(game.take().iter().all(|(i, _)| *i != cb::RECIPE_BOOK_ADD));
+}
+
+#[test]
+fn place_recipe_is_dropped_from_the_20th_packet_in_4_seconds() {
+    let mut game = Game::new();
+    game.tick();
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    super::award(player, &[recipe("stick")]);
+    game.take();
+    for _ in 0..25 {
+        game.packet(play::Serverbound::PlaceRecipe(PlaceRecipe {
+            container_id: VarInt(0),
+            recipe: VarInt(1421),
+            use_max_items: false,
+        }));
+    }
+    // Nothing to place: each accepted packet answers with a ghost recipe.
+    let ghosts: Vec<PlaceGhostRecipe> = of(&game.take(), cb::PLACE_GHOST_RECIPE);
+    assert_eq!(ghosts.len(), 19);
+    assert!(!game.state.players[&ALEX].is_disconnected());
+    // An unknown recipe is ignored.
+    game.packet(play::Serverbound::PlaceRecipe(PlaceRecipe {
+        container_id: VarInt(0),
+        recipe: VarInt(9999),
+        use_max_items: false,
+    }));
+}
+
+#[test]
+fn crafting_table_opens_and_closes_when_invalid() {
+    let mut game = Game::new();
+    game.take();
+    super::open_crafting_table(&mut game.state, ALEX, BlockPos::new(1, -60, 1));
+    let packets = game.take();
+    let screens: Vec<play::OpenScreen> = of(&packets, cb::OPEN_SCREEN);
+    assert_eq!(screens.len(), 1);
+    assert_eq!(
+        Some(screens[0].menu_type.0),
+        plank_game::menu::crafting::crafting_menu_type()
+    );
+    let menu = game.state.players[&ALEX]
+        .inventory()
+        .menus
+        .open_menu()
+        .unwrap();
+    assert_eq!(menu.container_id(), screens[0].container_id.0);
+    // The test world has no crafting table at that position: `stillValid` fails.
+    assert!(!super::crafting_table_still_valid(&mut game.state, ALEX));
+    game.tick();
+    let packets = game.take();
+    assert!(packets.iter().any(|(i, _)| *i == cb::CONTAINER_CLOSE));
+    assert!(
+        game.state.players[&ALEX]
+            .inventory()
+            .menus
+            .open_menu()
+            .is_none()
+    );
+}
+
+#[test]
+fn the_save_owns_the_recipe_book() {
+    let mut game = Game::new();
+    game.tick();
+    let save = game.state.players[&ALEX].save_request(None).unwrap();
+    let book = save.fields.recipe_book.unwrap();
+    let recipes = book.list("recipes").unwrap();
+    assert_eq!(
+        recipes,
+        [plank_nbt::Tag::String("minecraft:crafting_table".into())]
+    );
+}

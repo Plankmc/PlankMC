@@ -1,1 +1,355 @@
-//! Recipe manager, matching, displays and unlock evaluation (D28-D30).
+//! Recipe manager, matching, displays and unlock evaluation (D28-D31, RC).
+//!
+//! [`manager`] decodes the generated `recipes.json` once: recipes in registry (identifier)
+//! order, their placement infos, the 1746 recipe book displays and 113 groups, the property
+//! sets and the stonecutter list of `update_recipes`, and a per-ingredient-count index of the
+//! crafting recipes. Lookups return the first matching recipe in registry order, after the
+//! grid's last recipe (Paper's hint).
+//!
+//! * [`model`]: typed recipes; [`ingredient`]: item sets; [`input`]: trimmed grids;
+//! * [`matching`] and [`special`]: `matches`, `assemble` and remaining items;
+//! * [`stacked`]: the bipartite picker; [`place`]: recipe-book placement;
+//! * [`display`]: book displays; [`book`]: the per-player recipe book;
+//! * [`unlock`]: the narrow unlock evaluator over `recipe_unlocks.json` (D30).
+
+pub mod book;
+pub mod display;
+pub mod ingredient;
+pub mod input;
+pub mod matching;
+pub mod model;
+pub mod place;
+pub mod special;
+pub mod stacked;
+pub mod unlock;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use plank_items::ItemId;
+
+pub use self::display::{DisplayEntry, RecipeDisplay, SlotDisplay};
+pub use self::ingredient::Ingredient;
+pub use self::input::CraftingInput;
+use self::model::decode;
+pub use self::model::{
+    BookCategory, Placement, Recipe, RecipeIdx, RecipeKind, RecipeType, Special,
+};
+
+/// One `update_recipes` property set: its key and item ids (sorted; vanilla's order is
+/// unspecified).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropertySet {
+    /// The key, e.g. `minecraft:furnace_input`.
+    pub key: &'static str,
+    /// The items.
+    pub items: Vec<ItemId>,
+}
+
+/// One stonecutter entry of `update_recipes`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StonecutterEntry {
+    /// The recipe.
+    pub recipe: RecipeIdx,
+    /// Input.
+    pub input: Ingredient,
+    /// Result display.
+    pub result: SlotDisplay,
+}
+
+/// The recipe manager (vanilla `RecipeManager` after `finalizeRecipeLoading`).
+#[derive(Debug)]
+pub struct RecipeManager {
+    recipes: Vec<Recipe>,
+    placements: Vec<Placement>,
+    by_id: HashMap<String, RecipeIdx>,
+    displays: Vec<DisplayEntry>,
+    /// Per recipe, the range of its displays.
+    recipe_displays: Vec<std::ops::Range<usize>>,
+    groups: usize,
+    property_sets: Vec<PropertySet>,
+    stonecutter: Vec<StonecutterEntry>,
+    /// Crafting recipes that can match `n` stacks, for `n` in 0..=9, in registry order.
+    by_count: Vec<Vec<RecipeIdx>>,
+    learnable: Vec<RecipeIdx>,
+}
+
+/// The vanilla recipe manager, decoded on first use.
+///
+/// # Panics
+///
+/// If the embedded `recipes.json` does not decode (a codegen bug caught by the tests).
+pub fn manager() -> &'static RecipeManager {
+    static MANAGER: OnceLock<RecipeManager> = OnceLock::new();
+    MANAGER.get_or_init(|| {
+        RecipeManager::from_json(crate::embedded::RECIPES_JSON)
+            .unwrap_or_else(|e| panic!("recipes.json: {e}"))
+    })
+}
+
+/// The property set keys, in the order Plank sends them.
+const PROPERTY_SETS: [&str; 9] = [
+    "minecraft:smithing_addition",
+    "minecraft:smithing_base",
+    "minecraft:smithing_template",
+    "minecraft:furnace_input",
+    "minecraft:blast_furnace_input",
+    "minecraft:smoker_input",
+    "minecraft:campfire_input",
+    "minecraft:brewing_input",
+    "minecraft:brewing_reagent",
+];
+
+/// The ingredient a recipe contributes to property set `key`.
+fn property_ingredient<'a>(recipe: &'a Recipe, key: &str) -> Option<&'a Ingredient> {
+    match (&recipe.kind, key) {
+        (RecipeKind::SmithingTransform { addition, .. }, "minecraft:smithing_addition") => {
+            addition.as_ref()
+        }
+        (RecipeKind::SmithingTrim { addition, .. }, "minecraft:smithing_addition") => {
+            Some(addition)
+        }
+        (
+            RecipeKind::SmithingTransform { base, .. } | RecipeKind::SmithingTrim { base, .. },
+            "minecraft:smithing_base",
+        ) => Some(base),
+        (RecipeKind::SmithingTransform { template, .. }, "minecraft:smithing_template") => {
+            template.as_ref()
+        }
+        (RecipeKind::SmithingTrim { template, .. }, "minecraft:smithing_template") => {
+            Some(template)
+        }
+        (RecipeKind::Cooking { ty, ingredient, .. }, key) => {
+            let wanted = match ty {
+                RecipeType::Smelting => "minecraft:furnace_input",
+                RecipeType::Blasting => "minecraft:blast_furnace_input",
+                RecipeType::Smoking => "minecraft:smoker_input",
+                _ => "minecraft:campfire_input",
+            };
+            (wanted == key).then_some(ingredient)
+        }
+        (RecipeKind::Brewing { input, .. }, "minecraft:brewing_input") => Some(input),
+        (RecipeKind::Brewing { reagent, .. }, "minecraft:brewing_reagent") => Some(reagent),
+        _ => None,
+    }
+}
+
+/// Whether a crafting recipe can match a grid with `n` stacks (a cheap pre-filter).
+fn can_match_count(recipe: &Recipe, n: usize) -> bool {
+    match &recipe.kind {
+        RecipeKind::Shaped(shaped) => shaped.ingredient_count == n,
+        RecipeKind::Shapeless { ingredients, .. } => ingredients.len() == n,
+        RecipeKind::Transmute { min, max, .. } => n > *min && n <= max + 1,
+        RecipeKind::Dye { .. } => n >= 2,
+        RecipeKind::Imbue { .. } => n == 9,
+        RecipeKind::Special(special) => match special {
+            Special::RepairItem
+            | Special::BannerDuplicate { .. }
+            | Special::ShieldDecoration { .. } => n == 2,
+            Special::DecoratedPot { .. } => n == 4,
+            Special::MapExtending => false,
+            _ => n >= 2,
+        },
+        _ => false,
+    }
+}
+
+fn idx(i: usize) -> RecipeIdx {
+    RecipeIdx::try_from(i).unwrap_or(RecipeIdx::MAX)
+}
+
+impl RecipeManager {
+    /// Decodes the recipes (an object keyed by id) and finalises them in registry order.
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        let value: serde_json::Value =
+            serde_json::from_str(json).map_err(|e| format!("invalid JSON: {e}"))?;
+        let object = value.as_object().ok_or("not an object")?;
+        let mut recipes = Vec::with_capacity(object.len());
+        for (id, value) in object {
+            recipes.push(decode(id, value).map_err(|e| format!("{id}: {e}"))?);
+        }
+        // Registry order is identifier order (namespace, then path, compared as Java strings;
+        // for these ASCII ids that is byte order, so `brewing/x` sorts before `brewing_stand`).
+        recipes.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(Self::finalize(recipes))
+    }
+
+    /// `finalizeRecipeLoading` with every feature enabled.
+    fn finalize(recipes: Vec<Recipe>) -> Self {
+        let placements: Vec<Placement> = recipes.iter().map(Placement::of_recipe).collect();
+        let by_id = recipes
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id.clone(), idx(i)))
+            .collect();
+
+        // Displays and groups (groups count every recipe, special ones included).
+        let mut groups: HashMap<&str, u32> = HashMap::new();
+        let mut displays = Vec::new();
+        let mut recipe_displays = Vec::with_capacity(recipes.len());
+        for (i, recipe) in recipes.iter().enumerate() {
+            let group = if recipe.group.is_empty() {
+                None
+            } else {
+                let next = u32::try_from(groups.len()).unwrap_or(u32::MAX);
+                Some(*groups.entry(recipe.group.as_str()).or_insert(next))
+            };
+            let requirements = (!recipe.is_special()).then(|| placements[i].ingredients.clone());
+            let start = displays.len();
+            for display in display::displays(recipe) {
+                displays.push(DisplayEntry {
+                    id: u32::try_from(displays.len()).unwrap_or(u32::MAX),
+                    recipe: idx(i),
+                    display,
+                    group,
+                    category: recipe.category.unwrap_or(BookCategory::CraftingMisc),
+                    requirements: requirements.clone(),
+                });
+            }
+            recipe_displays.push(start..displays.len());
+        }
+        let group_count = groups.len();
+
+        // Property sets and the stonecutter list skip impossible placements.
+        let placeable = |i: usize| recipes[i].is_special() || !placements[i].is_impossible();
+        let property_sets = PROPERTY_SETS
+            .iter()
+            .map(|key| {
+                let mut items: Vec<ItemId> = (0..recipes.len())
+                    .filter(|&i| placeable(i))
+                    .filter_map(|i| property_ingredient(&recipes[i], key))
+                    .flat_map(Ingredient::items)
+                    .collect();
+                items.sort_unstable();
+                items.dedup();
+                PropertySet { key, items }
+            })
+            .collect();
+        let stonecutter = recipes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| placeable(*i))
+            .filter_map(|(i, r)| match &r.kind {
+                RecipeKind::Stonecutting { ingredient, result } => Some(StonecutterEntry {
+                    recipe: idx(i),
+                    input: ingredient.clone(),
+                    result: SlotDisplay::ItemStack(result.clone()),
+                }),
+                _ => None,
+            })
+            .collect();
+
+        let by_count = (0..=9)
+            .map(|n| {
+                (0..recipes.len())
+                    .filter(|&i| {
+                        recipes[i].recipe_type() == RecipeType::Crafting
+                            && can_match_count(&recipes[i], n)
+                    })
+                    .map(idx)
+                    .collect()
+            })
+            .collect();
+        let learnable = (0..recipes.len())
+            .filter(|&i| !recipes[i].is_special())
+            .map(idx)
+            .collect();
+        Self {
+            recipes,
+            placements,
+            by_id,
+            displays,
+            recipe_displays,
+            groups: group_count,
+            property_sets,
+            stonecutter,
+            by_count,
+            learnable,
+        }
+    }
+
+    /// Every recipe, in registry order.
+    pub fn recipes(&self) -> &[Recipe] {
+        &self.recipes
+    }
+
+    /// A recipe by index.
+    pub fn get(&self, recipe: RecipeIdx) -> Option<&Recipe> {
+        self.recipes.get(usize::from(recipe))
+    }
+
+    /// A recipe's placement info.
+    pub fn placement(&self, recipe: RecipeIdx) -> Option<&Placement> {
+        self.placements.get(usize::from(recipe))
+    }
+
+    /// The index of a recipe id (a full identifier, `minecraft:stick`).
+    pub fn by_id(&self, id: &str) -> Option<RecipeIdx> {
+        self.by_id.get(id).copied()
+    }
+
+    /// Every display, in id order.
+    pub fn displays(&self) -> &[DisplayEntry] {
+        &self.displays
+    }
+
+    /// `getRecipeFromDisplay`.
+    pub fn display(&self, id: i32) -> Option<&DisplayEntry> {
+        usize::try_from(id).ok().and_then(|i| self.displays.get(i))
+    }
+
+    /// `listDisplaysForRecipe`.
+    pub fn displays_of(&self, recipe: RecipeIdx) -> &[DisplayEntry] {
+        self.recipe_displays
+            .get(usize::from(recipe))
+            .and_then(|r| self.displays.get(r.clone()))
+            .unwrap_or_default()
+    }
+
+    /// The number of distinct recipe book groups.
+    pub fn group_count(&self) -> usize {
+        self.groups
+    }
+
+    /// The `update_recipes` property sets.
+    pub fn property_sets(&self) -> &[PropertySet] {
+        &self.property_sets
+    }
+
+    /// The `update_recipes` stonecutter list (registry order).
+    pub fn stonecutter(&self) -> &[StonecutterEntry] {
+        &self.stonecutter
+    }
+
+    /// `getLearnableRecipes`: every non-special recipe in registry order.
+    pub fn learnable(&self) -> &[RecipeIdx] {
+        &self.learnable
+    }
+
+    /// `getRecipeFor(CRAFTING, input, hint)`: the hint when it matches, else the first
+    /// matching crafting recipe in registry order.
+    pub fn find_crafting(
+        &self,
+        input: &CraftingInput,
+        hint: Option<RecipeIdx>,
+    ) -> Option<RecipeIdx> {
+        if input.is_empty() {
+            return None;
+        }
+        if let Some(hint) = hint
+            && let Some(recipe) = self.get(hint)
+            && recipe.recipe_type() == RecipeType::Crafting
+            && matching::matches(recipe, input)
+        {
+            return Some(hint);
+        }
+        self.by_count
+            .get(input.ingredient_count)?
+            .iter()
+            .copied()
+            .find(|&i| matching::matches(&self.recipes[usize::from(i)], input))
+    }
+}

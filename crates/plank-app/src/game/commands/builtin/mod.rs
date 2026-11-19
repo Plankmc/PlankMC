@@ -24,6 +24,7 @@ mod msg;
 mod op;
 mod pardon;
 mod pardon_ip;
+mod recipe;
 mod save_all;
 mod save_off;
 mod save_on;
@@ -57,6 +58,7 @@ pub fn register_all(registry: &mut CommandRegistry) {
     kick::register(registry);
     list::register(registry);
     msg::register(registry);
+    recipe::register(registry);
     say::register(registry);
     seed::register(registry);
     version::register(registry);
