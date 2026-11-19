@@ -11,8 +11,8 @@
 //!    what a replacement must adopt (R19), anything else is `Corrupt`;
 //! 3. the position (R12): a chunk stored in the wrong slot is relocated, as vanilla does;
 //! 4. sections, containers and counts (R13-R15), heightmaps (R16), block entities (R17,
-//!    validated against their blocks, M7 D15), light (R30-R31; untrusted light is replaced by
-//!    simple light, R34), scheduled ticks read like vanilla (M7 D9, [`ticks`]) and every key
+//!    validated against their blocks, M7 D15), light (R30-R31; untrusted light is not read and
+//!    the chunk comes back unlit for the server's lighting step, M8 D34), scheduled ticks read like vanilla (M7 D9, [`ticks`]) and every key
 //!    Plank does not own, carried verbatim and in order (R18).
 //!
 //! Decoding never panics: every value comes from disk and is checked. Problems vanilla fixes
@@ -97,8 +97,8 @@ pub struct CodecContext<'a> {
 /// * `NotFull` for a proto chunk, with its status, inhabited time and the `structures` and
 ///   `ChunkBukkitValues` keys a replacement adopts (R19).
 /// * `Loaded` for a FULL chunk. The chunk is saved (`is_unsaved()` is `false`): it matches its
-///   stored copy, even after the fixes decoding applies (relocation, primed heightmaps, simple
-///   light), because those are recomputed identically on every load.
+///   stored copy, even after the fixes decoding applies (relocation, primed heightmaps), because
+///   those are recomputed identically on every load. Untrusted light comes back unlit (M8 D34).
 ///
 /// The root is taken by value so carried tags are moved into the chunk, not copied.
 pub fn decode_chunk(mut root: Compound, slot: ChunkPos, ctx: &CodecContext<'_>) -> ChunkLoadResult {

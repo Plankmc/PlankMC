@@ -3,10 +3,11 @@
 //!
 //! [`ChunkManager`] owns one holder per wanted position. A holder moves
 //! `Queued → Loading → (Generating →) Ready` and is removed by a delayed unload once no player
-//! needs it. Storage completions arrive between ticks ([`ChunkManager::on_loaded`],
-//! [`ChunkManager::on_save_failed`]) in any order across positions (G8): every decision is
-//! made from the holder's own state, epochs and the `doomed` flag, never from the order in
-//! which other positions complete.
+//! needs it. A `Ready` chunk is then lit by the lighting step (`game::light`, M8 D34) and may
+//! be sent once it and its 8 neighbours are lit. Storage completions arrive between ticks
+//! ([`ChunkManager::on_loaded`], [`ChunkManager::on_save_failed`]) in any order across
+//! positions (G8): every decision is made from the holder's own state, epochs and the
+//! `doomed` flag, never from the order in which other positions complete.
 //!
 //! The invariants the rest of the server relies on:
 //!
@@ -45,6 +46,7 @@ use rustc_hash::FxHashMap;
 use tracing::warn;
 
 use super::entities::ItemStore;
+use super::light::{LightSettings, Lighting};
 use crate::StorageTuning;
 pub(crate) use holder::{ChunkHolder, EntitySlot, HolderState, Persistence, VolatileReason};
 
@@ -72,6 +74,8 @@ pub(crate) struct ChunkTickStats {
     pub generated: u32,
     /// Dirty chunks autosaved (counted toward the per-tick cap).
     pub autosaved: u32,
+    /// Chunks lit by the lighting step (M8 D34).
+    pub lit: u32,
 }
 
 /// A timed entry of the unload or autosave queue. Delays are constant per manager, so both
@@ -101,7 +105,7 @@ pub(crate) struct ChunkManager {
     radius: i32,
     loads_per_player: usize,
     tuning: StorageTuning,
-    holders: FxHashMap<ChunkPos, ChunkHolder>,
+    pub(in crate::game) holders: FxHashMap<ChunkPos, ChunkHolder>,
     /// Ordered by connection id, which is the round-robin order of loads (R73).
     players: BTreeMap<ConnectionId, PlayerTickets>,
     /// Loads in flight over all players, doomed ones included.
@@ -117,6 +121,8 @@ pub(crate) struct ChunkManager {
     autosave: bool,
     /// The simulated item entities of the loaded chunks (D26, D27).
     pub items: ItemStore,
+    /// The light engine, the lighting queue and the changed-light holders (M8).
+    pub(in crate::game) lighting: Lighting,
 }
 
 impl ChunkManager {
@@ -143,7 +149,17 @@ impl ChunkManager {
             next_player: None,
             autosave: true,
             items: ItemStore::default(),
+            lighting: Lighting::default(),
         }
+    }
+
+    /// Applies the `[light]` settings of `plank.toml`.
+    #[allow(
+        dead_code,
+        reason = "the composition root passes plank.toml's [light] table (lead wiring)"
+    )]
+    pub fn set_light_settings(&mut self, settings: LightSettings) {
+        self.lighting.settings = settings;
     }
 
     /// A fresh epoch value.
@@ -158,12 +174,14 @@ impl ChunkManager {
         ChunkKey::new(self.level, pos)
     }
 
-    /// Runs one lifecycle step, in the order of §4.1: unloads, loads, generation, autosave.
+    /// Runs one lifecycle step, in the order of §4.1: unloads, loads, generation, lighting
+    /// (M8 D34), autosave.
     pub fn tick(&mut self, now: u64, ctx: &ChunkCtx<'_>) -> ChunkTickStats {
         let mut stats = ChunkTickStats::default();
         self.run_unloads(now, ctx, &mut stats);
         stats.loads_issued = self.issue_loads(ctx.storage);
         self.run_generation(now, ctx, &mut stats);
+        stats.lit = self.run_lighting();
         self.run_autosave(now, ctx, &mut stats);
         stats
     }
@@ -245,6 +263,7 @@ impl ChunkManager {
         if holder.is_ready() {
             self.adopt_pending_items(pos);
             self.schedule_autosave(pos, now);
+            self.queue_lighting(pos);
         } else {
             self.generation.push_back(pos);
         }
@@ -375,6 +394,7 @@ impl ChunkManager {
             stats.generated += 1;
             self.adopt_pending_items(pos);
             self.schedule_autosave(pos, now);
+            self.queue_lighting(pos);
         }
     }
 
@@ -482,23 +502,14 @@ impl ChunkManager {
     }
 
     /// The level's dimension type.
-    #[allow(
-        dead_code,
-        reason = "used by the block-editing handlers of M7 W3 and W4"
-    )]
     pub fn dimension(&self) -> &'static DimensionType {
         self.dimension
     }
 
-    /// Whether the chunk at `pos` may be sent: it and its 8 neighbours are `Ready` (R72).
+    /// Whether the chunk at `pos` may be sent: it and its 8 neighbours are `Ready` (R72) and
+    /// lit (M8 D34, Paper's "neighbours generated" send condition), so its light is complete.
     pub fn is_sendable(&self, pos: ChunkPos) -> bool {
-        (-1..=1).all(|dx| {
-            (-1..=1).all(|dz| {
-                self.holders
-                    .get(&ChunkPos::new(pos.x + dx, pos.z + dz))
-                    .is_some_and(ChunkHolder::is_ready)
-            })
-        })
+        (-1..=1).all(|dx| (-1..=1).all(|dz| self.is_lit(ChunkPos::new(pos.x + dx, pos.z + dz))))
     }
 
     /// The number of holders, in any state.

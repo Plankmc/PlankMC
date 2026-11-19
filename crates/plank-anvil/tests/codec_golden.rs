@@ -785,11 +785,30 @@ fn generated_chunks_round_trip_with_arrays_only_for_init_sections() {
     assert_eq!(decoded.light().origin(), LightOrigin::Computed);
     assert_eq!(decoded.sections(), generated.sections());
     assert_eq!(decoded.heightmaps(), generated.heightmaps());
-    assert_eq!(decoded.light(), generated.light());
-    // A second round gives exactly the same compound, in the same order.
+    // M8 D34: computed light is not trusted, so the chunk comes back unlit for the lighting
+    // step; its arrays are not read.
+    assert_eq!(decoded.light(), &unlit_light());
+    // A second round writes the same compound without the arrays it no longer has, and the
+    // round after that is identical.
     let again = encode(&decoded, 40, overworld());
-    assert_eq!(again, encoded);
-    assert_eq!(keys(&again), keys(&encoded));
+    for section in sections(&again) {
+        assert!(!section.contains_key("SkyLight"));
+    }
+    let mut without_arrays = encoded.clone();
+    if let Some(Tag::List(items)) = without_arrays.get_mut("sections") {
+        for item in items {
+            if let Tag::Compound(section) = item {
+                section.remove("SkyLight");
+            }
+        }
+    }
+    assert_eq!(again, without_arrays);
+    let decoded = loaded(decode_chunk(
+        again.clone(),
+        ChunkPos::new(-7, 12),
+        &ctx(overworld()),
+    ));
+    assert_eq!(encode(&decoded, 40, overworld()), again);
 }
 
 #[test]
@@ -1201,15 +1220,16 @@ fn paper_block_entities_all_pass_validation() {
 
 // --- mutations: light ------------------------------------------------------------------------
 
-/// The simple light of the flat chunk: what an untrusted flat chunk gets (R34).
-fn simple_flat_light() -> plank_world::ChunkLight {
-    classic_flat(ChunkPos::new(0, 0)).light().clone()
+/// What an untrusted overworld chunk gets: no light at all, for the server's lighting step
+/// (M8 D34).
+fn unlit_light() -> plank_world::ChunkLight {
+    plank_world::ChunkLight::null(overworld().section_count() + 2)
 }
 
 fn assert_untrusted_and_written_without_light_keys(root: Compound) {
     let chunk = loaded(decode_flat(root));
     assert_eq!(chunk.light().origin(), LightOrigin::Computed);
-    assert_eq!(chunk.light(), &simple_flat_light());
+    assert_eq!(chunk.light(), &unlit_light());
     assert!(!chunk.is_unsaved());
     let encoded = encode(&chunk, 0, overworld());
     assert!(!encoded.contains_key("isLightOn"));
@@ -1219,16 +1239,12 @@ fn assert_untrusted_and_written_without_light_keys(root: Compound) {
         assert!(!section.contains_key("starlight.blocklight_state"), "Y {y}");
         assert!(!section.contains_key("starlight.skylight_state"), "Y {y}");
         assert!(!section.contains_key("BlockLight"), "Y {y}");
-        assert_eq!(
-            section.contains_key("SkyLight"),
-            y == -4 || y == -3,
-            "Y {y}"
-        );
+        assert!(!section.contains_key("SkyLight"), "Y {y}");
     }
 }
 
 #[test]
-fn chunks_without_is_light_on_get_simple_light() {
+fn chunks_without_is_light_on_come_back_unlit() {
     let mut root = flat_root();
     root.remove("isLightOn");
     assert_untrusted_and_written_without_light_keys(root);

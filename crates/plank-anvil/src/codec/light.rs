@@ -5,8 +5,10 @@
 //! `isLightOn:0b` and `starlight.light_version:10`. It trusts that light on load only under its
 //! own rule (R30), and then sends it to clients unchanged; light recomputed from the blocks
 //! would differ wherever neighbouring chunks were lit at save time (a0 E7). So Plank reads
-//! trusted light exactly as stored and writes it back unchanged while nothing touched it, and
-//! never marks light it computed itself as trusted.
+//! trusted light exactly as stored and writes it back unchanged while nothing touched it.
+//! Light Plank computed is written as trusted only when its origin says so: the server sets
+//! [`LightOrigin::Trusted`] on light its engine computed only under `[light] write-trusted`
+//! (M8 D36), and otherwise leaves it `Computed`, which is written so that Paper relights.
 
 use plank_nbt::{Compound, Tag};
 use plank_world::{ChunkLight, LAYER_BYTES, LightLayer, LightNibble, LightOrigin};
@@ -41,8 +43,8 @@ pub(super) fn is_trusted(root: &Compound) -> bool {
 ///
 /// Sections are fed in list order, so a later duplicate of a section overrides the light kinds
 /// it has a state for, as in Paper. The first invalid entry makes the whole chunk untrusted:
-/// [`LightReader::finish`] then returns why, and the codec falls back to simple light (R34),
-/// as Paper relights when it fails to parse light data.
+/// [`LightReader::finish`] then returns why, and the codec returns the chunk unlit for the
+/// server to relight (M8 D34), as Paper relights when it fails to parse light data.
 pub(super) struct LightReader {
     has_skylight: bool,
     sky: Vec<LightNibble>,

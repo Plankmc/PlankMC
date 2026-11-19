@@ -14,6 +14,16 @@
 //!
 //! Vanilla noise generation (bit-exact with vanilla seeds) is roadmap phase M12; until then,
 //! worlds can be pre-generated with Paper.
+//!
+//! # Light (M8 D34)
+//!
+//! The server lights every chunk that has no trusted light with its own light engine once the
+//! chunk is loaded, from scratch: whatever light a generator puts into a chunk is discarded.
+//! A generator built with `unlit()` therefore returns chunks without light (every light
+//! section `Null`), which is what the server should use. By default generators still fill
+//! Plank's simple light ([`Chunk::fill_simple_light`]), exact for flat terrain of opaque
+//! blocks; tools that compare generated chunks with Paper's without running the engine (the
+//! world lab, golden tests) keep it as their oracle.
 
 #![forbid(unsafe_code)]
 
@@ -144,12 +154,25 @@ impl fmt::Display for FlatWarning {
 pub struct FlatGenerator {
     layers: Vec<FlatLayer>,
     biome: u32,
+    /// Fill simple light into generated chunks (see the crate documentation).
+    simple_light: bool,
 }
 
 impl FlatGenerator {
     /// Builds a generator from layers (bottom first) and a biome network id.
     pub fn new(layers: Vec<FlatLayer>, biome: u32) -> Self {
-        Self { layers, biome }
+        Self {
+            layers,
+            biome,
+            simple_light: true,
+        }
+    }
+
+    /// The same generator returning unlit chunks, for a server that lights them itself.
+    #[must_use]
+    pub fn unlit(mut self) -> Self {
+        self.simple_light = false;
+        self
     }
 
     /// Builds the generator a world's stored flat settings describe, for `dimension`.
@@ -256,7 +279,9 @@ impl ChunkGenerator for FlatGenerator {
         // `set_block` already maintains the FINAL heightmaps; priming states the vanilla
         // values outright, as a generated chunk must carry them (R16, R26).
         chunk.prime_heightmaps(&HeightmapKind::FINAL);
-        chunk.fill_simple_light(dimension.has_skylight);
+        if self.simple_light {
+            chunk.fill_simple_light(dimension.has_skylight);
+        }
         chunk
     }
 
@@ -291,6 +316,8 @@ pub struct EmptyGenerator {
     is_flat: bool,
     sea_level: i32,
     biome: u32,
+    /// Fill simple light into generated chunks (see the crate documentation).
+    simple_light: bool,
 }
 
 impl EmptyGenerator {
@@ -301,7 +328,15 @@ impl EmptyGenerator {
             is_flat,
             sea_level,
             biome,
+            simple_light: true,
         }
+    }
+
+    /// The same generator returning unlit chunks, for a server that lights them itself.
+    #[must_use]
+    pub fn unlit(mut self) -> Self {
+        self.simple_light = false;
+        self
     }
 }
 
@@ -309,7 +344,9 @@ impl ChunkGenerator for EmptyGenerator {
     fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
         let mut chunk = Chunk::empty(pos, dimension, self.biome);
         chunk.prime_heightmaps(&HeightmapKind::FINAL);
-        chunk.fill_simple_light(dimension.has_skylight);
+        if self.simple_light {
+            chunk.fill_simple_light(dimension.has_skylight);
+        }
         chunk
     }
 
@@ -612,5 +649,101 @@ mod tests {
             assert_eq!(map, &chunk.primed_heightmap(kind));
         }
         assert!(chunk.is_unsaved(), "generated content is new");
+    }
+
+    /// The light engine over a map of generated chunks: a chunk is offered once lit, or while
+    /// it is being lit.
+    struct LitSource<'a> {
+        chunks: &'a mut std::collections::HashMap<ChunkPos, Chunk>,
+        lit: &'a std::collections::HashSet<ChunkPos>,
+        current: ChunkPos,
+    }
+
+    impl plank_world::light::LightChunks for LitSource<'_> {
+        fn take_chunk(&mut self, pos: ChunkPos) -> Option<plank_world::light::AreaChunk> {
+            if pos != self.current && !self.lit.contains(&pos) {
+                return None;
+            }
+            let chunk = self.chunks.get_mut(&pos)?;
+            Some(plank_world::light::AreaChunk::new(
+                chunk.sections().to_vec(),
+                chunk.take_light(),
+            ))
+        }
+
+        fn put_chunk(&mut self, pos: ChunkPos, chunk: plank_world::light::AreaChunk) {
+            if let Some(stored) = self.chunks.get_mut(&pos) {
+                stored.put_light(chunk.light);
+            }
+        }
+    }
+
+    #[test]
+    fn unlit_generators_return_chunks_without_light() {
+        let flat = FlatGenerator::classic().unlit();
+        assert_ne!(flat, FlatGenerator::classic());
+        let empty = EmptyGenerator::new(true, -63, plains_biome_id()).unlit();
+        for chunk in [
+            flat.generate(ChunkPos::new(2, 3), overworld()),
+            empty.generate(ChunkPos::new(2, 3), overworld()),
+        ] {
+            assert!(chunk.light().sky().iter().all(|n| *n == LightNibble::Null));
+            assert!(
+                chunk
+                    .light()
+                    .block()
+                    .iter()
+                    .all(|n| *n == LightNibble::Null)
+            );
+            assert_eq!(chunk.light().len(), 26);
+        }
+        // The blocks and heightmaps do not depend on the light choice.
+        let lit = FlatGenerator::classic().generate(ChunkPos::new(2, 3), overworld());
+        let unlit = flat.generate(ChunkPos::new(2, 3), overworld());
+        assert_eq!(lit.sections(), unlit.sections());
+        assert_eq!(lit.heightmaps(), unlit.heightmaps());
+    }
+
+    /// M8: the engine lights unlit classic flat chunks exactly like the simple light the
+    /// generator used to give (which equals Paper's), centre chunk with every neighbour lit.
+    #[test]
+    fn flat_world_light_unchanged() {
+        let dimension = overworld();
+        let generator = FlatGenerator::classic().unlit();
+        let mut chunks = std::collections::HashMap::new();
+        let mut order = Vec::new();
+        for z in -2..=2 {
+            for x in -2..=2 {
+                let pos = ChunkPos::new(x, z);
+                chunks.insert(pos, generator.generate(pos, dimension));
+                order.push(pos);
+            }
+        }
+        // Light from the centre outwards, like a player's load order.
+        order.sort_by_key(|p| (p.x * p.x + p.z * p.z, p.x, p.z));
+        let mut engine = plank_world::light::LightEngine::new();
+        let mut lit = std::collections::HashSet::new();
+        for pos in order {
+            let mut source = LitSource {
+                chunks: &mut chunks,
+                lit: &lit,
+                current: pos,
+            };
+            let mut area = plank_world::light::LightArea::gather(&mut source, pos, dimension);
+            engine.light_chunk(&mut area, &plank_world::light::VanillaLightTable);
+            area.scatter(&mut source);
+            lit.insert(pos);
+        }
+        let simple = FlatGenerator::classic().generate(ChunkPos::new(0, 0), dimension);
+        for pos in [ChunkPos::new(0, 0), ChunkPos::new(1, -1)] {
+            let engine_light = chunks[&pos].light();
+            // Equal states and levels, nibble for nibble.
+            assert_eq!(engine_light.sky(), simple.light().sky(), "sky of {pos:?}");
+            assert_eq!(
+                engine_light.block(),
+                simple.light().block(),
+                "block of {pos:?}"
+            );
+        }
     }
 }

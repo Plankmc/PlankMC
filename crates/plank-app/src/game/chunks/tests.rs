@@ -623,6 +623,11 @@ fn autosave_is_due_at_ready_plus_period_capped_and_paused_by_backlog() {
 // Sending, shutdown save, save failures
 // ---------------------------------------------------------------------------------------------
 
+/// Runs the lighting step until the queue is empty.
+fn light_all(h: &mut Harness) {
+    while h.chunks.run_lighting() > 0 {}
+}
+
 #[test]
 fn a_chunk_is_sendable_only_with_all_nine_ready() {
     let mut h = Harness::new(2, unthrottled());
@@ -636,6 +641,9 @@ fn a_chunk_is_sendable_only_with_all_nine_ready() {
         }
     }
     assert!(h.chunks.get(ChunkPos::new(0, 0)).is_some());
+    // Ready is not enough (M8 D34): nothing is sendable before the lighting step.
+    assert!(!h.chunks.is_sendable(ChunkPos::new(-1, -1)));
+    light_all(&mut h);
     // (0, 0), (1, 0), (2, 2) all have (1, 1) as a neighbour (or are it).
     for pos in [(0, 0), (1, 0), (2, 2), (1, 1)] {
         assert!(
@@ -649,9 +657,32 @@ fn a_chunk_is_sendable_only_with_all_nine_ready() {
 
     h.chunks
         .on_loaded(held, ChunkLoadResult::Loaded(stored_chunk(held)), h.now);
+    assert!(!h.chunks.is_sendable(ChunkPos::new(1, 1)), "not lit yet");
+    light_all(&mut h);
     for pos in [(0, 0), (1, 0), (2, 2), (1, 1), (3, 3)] {
         assert!(h.chunks.is_sendable(ChunkPos::new(pos.0, pos.1)), "{pos:?}");
     }
+}
+
+#[test]
+fn the_lighting_step_lights_ready_chunks_within_its_budget() {
+    let mut h = Harness::new(2, unthrottled());
+    h.chunks
+        .set_light_settings(crate::game::light::LightSettings {
+            chunks_per_tick: 10,
+            write_trusted: false,
+        });
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.tick();
+    h.complete_all();
+    // 81 chunks became Ready; each tick lights at most 10, first Ready first.
+    let lit: Vec<u32> = (0..10).map(|_| h.tick().lit).collect();
+    assert_eq!(lit, [10, 10, 10, 10, 10, 10, 10, 10, 1, 0]);
+    assert!(h.chunks.is_lit(ChunkPos::new(0, 0)));
+    assert!(h.chunks.is_sendable(ChunkPos::new(3, 3)));
+    // The outer ring of the loaded square is lit too, but has unloaded neighbours.
+    assert!(h.chunks.is_lit(ChunkPos::new(4, 4)));
+    assert!(!h.chunks.is_sendable(ChunkPos::new(4, 4)));
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Reading a stored chunk root (R10-R19, R30, R34).
+//! Reading a stored chunk root (R10-R19, R30; untrusted light is left unlit, M8 D34).
 
 use plank_nbt::{Compound, Tag};
 use plank_ports::ChunkLoadResult;
@@ -108,13 +108,15 @@ fn decode_full(
         Some(Err(why)) => {
             warn!(
                 file = %ctx.source.display(),
-                "Chunk {pos}: invalid Starlight light data ({why}); using simple light"
+                "Chunk {pos}: invalid Starlight light data ({why}); relighting it"
             );
             None
         }
         None => None,
     };
-    let simple_light = trusted_light.is_none();
+    // M8 D34: light that is not trusted is not read at all. The chunk comes back unlit (every
+    // light section `Null`, origin `Computed`) and the server's lighting step lights it once
+    // it is loaded, as Paper relights such chunks at their LIGHT step.
     let parts = ChunkParts {
         pos,
         dimension,
@@ -129,10 +131,6 @@ fn decode_full(
         .map_err(|e| format!("the chunk does not fit its dimension: {e}"))?;
     // R16: vanilla primes what is missing after setting what was stored.
     chunk.prime_heightmaps(&to_prime);
-    if simple_light {
-        // R34: Paper relights untrusted chunks; Plank's stand-in is simple light.
-        chunk.fill_simple_light(dimension.has_skylight);
-    }
     // Nothing changed since the record was written: the fixes above are what every load of it
     // applies again, so saving the chunk now would add nothing.
     chunk.mark_saved();

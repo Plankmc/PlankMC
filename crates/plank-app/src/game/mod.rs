@@ -27,6 +27,7 @@ mod entities;
 mod interaction;
 mod inventory;
 mod level;
+pub mod light;
 mod player;
 mod player_data;
 mod secure_chat;
@@ -798,19 +799,19 @@ impl ServerState {
         };
         self.world.chunks.tick(self.tick_count, &ctx);
 
-        // 6a. Chunk broadcast (M7 D7): the outbox's packet side effects, then each changed
-        // chunk's block updates and block entity data. Light work is W4-H's (step 6d); until
-        // then it is dropped here.
+        // 6a. Chunk broadcast (M7 D7): the outbox's packet side effects, then the light
+        // updates of the holders whose light changed (M8 D35), then each changed chunk's block
+        // updates and block entity data. Light work stays in the outbox until step 6d.
         self.prepare_world_outbox();
         let item_events = broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
         // M7 W3-K: the outbox's item spawns and block drops, after its packets.
         self.spawn_from_events(item_events);
+        light::broadcast(&mut self.world.chunks, &mut self.players);
         broadcast::broadcast_block_changes(
             &mut self.block_changes,
             &self.world.chunks,
             &mut self.players,
         );
-        self.block_changes.context.events.take_light_work();
 
         // 6b. Digging (M7 D12): changes are broadcast next tick, like vanilla.
         self.tick_digging(now);
@@ -831,6 +832,11 @@ impl ServerState {
         containers::tick(self);
         // Item entity removals and trackers (M7 D26).
         self.sync_items();
+
+        // 6d. Light pass (M8 D35) over this tick's light work; its light updates go out in the
+        // next tick's broadcast.
+        let work = self.block_changes.context.events.take_light_work();
+        light::pass(&mut self.world.chunks, work);
 
         // 6c. Tab list latencies every 601 ticks (vanilla `PlayerList.tick`, D14).
         if self.latency_timer.tick() {

@@ -21,7 +21,8 @@
 //! Every entry point runs the sky engine first, then the block engine (the sky engine only in
 //! dimensions with sky light). Light sections whose data or state changed are reported in
 //! [`AreaChunk::changed_sky`] / [`AreaChunk::changed_block`] (Starlight's `onLightUpdate`).
-//! Block facts come from a [`LightTable`].
+//! Block facts come from a [`LightTable`]. [`PendingLight`] collects a chunk's block and
+//! section changes between light passes, in Paper's order (D33).
 //!
 //! The direction order, queue layout and FIFO order are Starlight's (L9), so the same
 //! positions are written in the same order, which decides which nibbles become `Init`.
@@ -30,6 +31,7 @@ mod block;
 mod edges;
 mod empty;
 mod engine;
+mod pending;
 mod queue;
 mod relight;
 mod sky;
@@ -40,6 +42,7 @@ mod table;
 mod tests;
 
 pub use engine::{AreaChunk, LightArea, LightChunks, LightEngine, SectionBits};
+pub use pending::{BlockPosSet, PendingLight, java_hash};
 pub use storage::{ChunkLight, LAYER_BYTES, LightKind, LightLayer, LightNibble, LightOrigin};
 pub use table::{
     Direction, FaceMask, LightProps, LightTable, SyntheticLightTable, VanillaLightTable,

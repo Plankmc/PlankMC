@@ -10,6 +10,7 @@ use plank_protocol::packets::play::{
 use plank_protocol::types::{BitSet, ByteArray, Nbt, VarInt};
 use plank_protocol::{Encode, EncodeError};
 use plank_types::BlockPos;
+use plank_world::light::SectionBits;
 use plank_world::{
     BitStorage, BlockEntity, Chunk, HeightmapKind, Heightmaps, LightNibble, LocalPos, Palette,
     PalettedContainer, sends_update_packet,
@@ -180,8 +181,20 @@ fn client_heightmap(chunk: &Chunk, kind: HeightmapKind) -> Cow<'_, BitStorage> {
 /// and `Hidden` set no bit, `Uninit` sets the "empty" bit, `Init` sets the mask bit and
 /// appends its 2048 bytes, even when they are all zero.
 fn light_data(chunk: &Chunk) -> LightData {
-    let (sky_mask, empty_sky_mask, sky_light) = light_part(chunk.light().sky());
-    let (block_mask, empty_block_mask, block_light) = light_part(chunk.light().block());
+    light_data_filtered(chunk, None, None)
+}
+
+/// [`light_data`] restricted to the light sections flagged in `sky` and `block` (vanilla's
+/// `ClientboundLightUpdatePacketData` with changed-section filters, sent by `light_update`);
+/// `None` considers every section, like the chunk packet. A flagged section that has no data
+/// sets no bit.
+pub(crate) fn light_data_filtered(
+    chunk: &Chunk,
+    sky: Option<&SectionBits>,
+    block: Option<&SectionBits>,
+) -> LightData {
+    let (sky_mask, empty_sky_mask, sky_light) = light_part(chunk.light().sky(), sky);
+    let (block_mask, empty_block_mask, block_light) = light_part(chunk.light().block(), block);
     LightData {
         sky_mask,
         block_mask,
@@ -192,11 +205,17 @@ fn light_data(chunk: &Chunk) -> LightData {
     }
 }
 
-fn light_part(nibbles: &[LightNibble]) -> (BitSet, BitSet, Vec<ByteArray>) {
+fn light_part(
+    nibbles: &[LightNibble],
+    filter: Option<&SectionBits>,
+) -> (BitSet, BitSet, Vec<ByteArray>) {
     let mut mask = BitSet::new();
     let mut empty = BitSet::new();
     let mut arrays = Vec::new();
     for (index, nibble) in nibbles.iter().enumerate() {
+        if filter.is_some_and(|filter| !filter.contains(index)) {
+            continue;
+        }
         match nibble {
             LightNibble::Null | LightNibble::Hidden(_) => {}
             LightNibble::Uninit => empty.set(index),
@@ -262,6 +281,36 @@ mod tests {
         assert!(light.sky_light[0].0.iter().all(|&b| b == 0));
         assert!(light.sky_light[1].0.iter().all(|&b| b == 0xFF));
         assert!(light.block_light.is_empty());
+    }
+
+    #[test]
+    fn filters_keep_only_flagged_sections() {
+        use plank_world::{ChunkLight, LightLayer, LightOrigin};
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld, 41);
+        let mut sky = vec![LightNibble::Init(LightLayer::filled(15)); 26];
+        sky[0] = LightNibble::Uninit;
+        sky[4] = LightNibble::Null;
+        let mut block = vec![LightNibble::Uninit; 26];
+        block[2] = LightNibble::Init(LightLayer::filled(7));
+        chunk.set_light(ChunkLight::new(LightOrigin::Computed, sky, block));
+        let mut sky_filter = SectionBits::default();
+        for index in [0, 3, 4] {
+            sky_filter.insert(index);
+        }
+        let mut block_filter = SectionBits::default();
+        block_filter.insert(2);
+        let light = light_data_filtered(&chunk, Some(&sky_filter), Some(&block_filter));
+        let bits = |mask: &BitSet| (0..26).filter(|&i| mask.get(i)).collect::<Vec<_>>();
+        // Section 4 is flagged but has no data: no bit at all.
+        assert_eq!(bits(&light.sky_mask), [3]);
+        assert_eq!(bits(&light.empty_sky_mask), [0]);
+        assert_eq!(bits(&light.block_mask), [2]);
+        assert!(bits(&light.empty_block_mask).is_empty());
+        assert_eq!((light.sky_light.len(), light.block_light.len()), (1, 1));
+        // No filter: the chunk packet's light.
+        assert_eq!(light_data_filtered(&chunk, None, None), light_data(&chunk));
+        assert_eq!(bits(&light_data(&chunk).empty_block_mask).len(), 25);
     }
 
     #[test]

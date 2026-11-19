@@ -20,9 +20,16 @@
 //!
 //! Pregeneration never resumes on a later start: a cancelled run leaves the world partly
 //! pregenerated and the rest is generated on demand.
+//!
+//! **Light (M8 D34, D36).** By default chunks are written unlit (no light keys): the server
+//! lights them when it loads them, and Paper relights them at their LIGHT step. With
+//! `[light] write-trusted` ([`pregenerate_with_light`]) each worker generates its region plus
+//! a one-chunk margin, lights all of them row by row with the light engine and writes the
+//! region's chunks with trusted light; the margin chunks are only neighbours and are not
+//! written (their own region lights them again with its margin).
 
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -31,7 +38,11 @@ use std::time::{Duration, Instant};
 use plank_data::dimension::DimensionType;
 use plank_ports::{ChunkGenerator, ChunkKey, ChunkSave, LevelId, SaveIntent, WorldStorage};
 use plank_types::ChunkPos;
+use plank_world::light::LightEngine;
+use plank_world::{Chunk, ChunkLight, LightOrigin};
 use tracing::{debug, error, info, warn};
+
+use crate::game::light::{LightSettings, light_in_order};
 
 /// How long workers sleep while storage is over its write backlog (R83).
 const BACKPRESSURE_SLEEP: Duration = Duration::from_millis(5);
@@ -98,12 +109,23 @@ pub struct PregenReport {
 }
 
 /// Generates the square of `r.radius` chunks around `r.center` with `generator` and submits
-/// each chunk to `storage` as a `CreateIfAbsent` save (R80-R83). Blocks until the submitted
-/// chunks are written, the cancel flag stops the run, or storage fails.
+/// each chunk to `storage` as a `CreateIfAbsent` save (R80-R83), unlit. Blocks until the
+/// submitted chunks are written, the cancel flag stops the run, or storage fails.
 ///
 /// Workers are scoped threads, so nothing outlives the call.
 pub fn pregenerate(
     r: &PregenRequest,
+    generator: &dyn ChunkGenerator,
+    storage: &dyn WorldStorage,
+) -> PregenReport {
+    pregenerate_with_light(r, LightSettings::default(), generator, storage)
+}
+
+/// [`pregenerate`] under the `[light]` settings: with `write_trusted` the chunks are lit and
+/// written with trusted light (see the module documentation).
+pub fn pregenerate_with_light(
+    r: &PregenRequest,
+    light: LightSettings,
     generator: &dyn ChunkGenerator,
     storage: &dyn WorldStorage,
 ) -> PregenReport {
@@ -133,6 +155,7 @@ pub fn pregenerate(
     let total = regions.chunk_count();
     let shared = Shared {
         request: r,
+        write_trusted: light.write_trusted,
         generator,
         storage,
         regions: Mutex::new(regions),
@@ -168,6 +191,8 @@ pub fn pregenerate(
 /// State shared by the workers of one run.
 struct Shared<'a> {
     request: &'a PregenRequest,
+    /// Light the chunks and write their light as trusted.
+    write_trusted: bool,
     generator: &'a dyn ChunkGenerator,
     storage: &'a dyn WorldStorage,
     /// Hands out the regions, nearest first.
@@ -185,6 +210,7 @@ impl Shared<'_> {
 
     /// One worker: takes whole regions until none is left or the run stops.
     fn work(&self) {
+        let mut engine = LightEngine::new();
         loop {
             if self.stopping() {
                 return;
@@ -197,22 +223,78 @@ impl Shared<'_> {
             let Some(region) = next else {
                 return;
             };
-            for pos in region.chunks() {
-                if !self.wait_for_room() {
-                    return;
-                }
-                let chunk = self.generator.generate(pos, self.request.dimension);
-                self.storage.save_chunk(
-                    ChunkKey::new(self.request.level, pos),
-                    ChunkSave {
-                        chunk: Box::new(chunk),
-                        game_time: 0,
-                        intent: SaveIntent::CreateIfAbsent,
-                    },
-                );
-                self.submitted.fetch_add(1, Ordering::SeqCst);
+            let done = if self.write_trusted {
+                self.save_lit_region(region, &mut engine)
+            } else {
+                self.save_unlit_region(region)
+            };
+            if !done {
+                return;
             }
         }
+    }
+
+    /// Generates and submits the chunks of `region` without light. Returns `false` when the
+    /// run must stop.
+    fn save_unlit_region(&self, region: Region) -> bool {
+        let dimension = self.request.dimension;
+        for pos in region.chunks() {
+            if !self.wait_for_room() {
+                return false;
+            }
+            let mut chunk = self.generator.generate(pos, dimension);
+            chunk.put_light(ChunkLight::null(dimension.section_count() + 2));
+            self.submit(pos, chunk);
+        }
+        true
+    }
+
+    /// Generates `region` and a one-chunk margin, lights them row by row and submits the
+    /// region's chunks with trusted light. Returns `false` when the run must stop.
+    fn save_lit_region(&self, region: Region, engine: &mut LightEngine) -> bool {
+        let dimension = self.request.dimension;
+        let margin = Region {
+            min_x: region.min_x.saturating_sub(1),
+            max_x: region.max_x.saturating_add(1),
+            min_z: region.min_z.saturating_sub(1),
+            max_z: region.max_z.saturating_add(1),
+        };
+        let order: Vec<ChunkPos> = margin.chunks().collect();
+        let mut chunks = HashMap::with_capacity(order.len());
+        for &pos in &order {
+            if self.stopping() {
+                return false;
+            }
+            let mut chunk = self.generator.generate(pos, dimension);
+            chunk.put_light(ChunkLight::null(dimension.section_count() + 2));
+            chunks.insert(pos, chunk);
+        }
+        light_in_order(engine, &mut chunks, dimension, &order);
+        for pos in region.chunks() {
+            if !self.wait_for_room() {
+                return false;
+            }
+            let Some(mut chunk) = chunks.remove(&pos) else {
+                continue;
+            };
+            let light = chunk.take_light();
+            chunk.put_light(light.with_origin(LightOrigin::Trusted));
+            self.submit(pos, chunk);
+        }
+        true
+    }
+
+    /// Hands one chunk to storage.
+    fn submit(&self, pos: ChunkPos, chunk: Chunk) {
+        self.storage.save_chunk(
+            ChunkKey::new(self.request.level, pos),
+            ChunkSave {
+                chunk: Box::new(chunk),
+                game_time: 0,
+                intent: SaveIntent::CreateIfAbsent,
+            },
+        );
+        self.submitted.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Sleeps while storage is over its write backlog. Returns `false` when the run must
@@ -492,7 +574,6 @@ mod tests {
     use super::*;
     use plank_data::dimension::dimension_type;
     use plank_ports::{LevelSave, PlayerLoadRequest, PlayerSave, ShutdownReport, StorageBacklog};
-    use plank_world::Chunk;
     use std::collections::HashSet;
     use std::sync::atomic::AtomicUsize;
     use uuid::Uuid;
@@ -558,6 +639,8 @@ mod tests {
     #[derive(Default)]
     struct TestStorage {
         saves: Mutex<Vec<(ChunkKey, SaveIntent, i64)>>,
+        /// Per save: the light origin and whether any light section has data.
+        lights: Mutex<Vec<(LightOrigin, bool)>>,
         backlog: Mutex<StorageBacklog>,
         queue_writes: bool,
         /// Report a dead worker once this many saves arrived.
@@ -587,6 +670,13 @@ mod tests {
                 saves.push((key, save.intent, save.game_time));
                 saves.len()
             };
+            let light = save.chunk.light();
+            let has_data = light
+                .sky()
+                .iter()
+                .chain(light.block())
+                .any(|n| !n.is_null());
+            self.lights.lock().unwrap().push((light.origin(), has_data));
             let mut backlog = self.backlog.lock().unwrap();
             if self.queue_writes {
                 backlog.writes += 1;
@@ -651,6 +741,46 @@ mod tests {
         expected.extend(rows(-2..=-1, 0..=2));
         expected.extend(rows(-2..=-1, -2..=-1));
         assert_eq!(positions(&saves), expected);
+    }
+
+    #[test]
+    fn chunks_are_written_unlit_unless_write_trusted() {
+        let storage = TestStorage::default();
+        let report = pregenerate(&request(2, 1), &TestGenerator::new(), &storage);
+        assert_eq!(report.submitted, 25);
+        let lights = storage.lights.lock().unwrap().clone();
+        assert!(
+            lights
+                .iter()
+                .all(|(origin, data)| *origin == LightOrigin::Computed && !data)
+        );
+
+        let storage = TestStorage::default();
+        let generator = TestGenerator::new();
+        let light = LightSettings {
+            chunks_per_tick: 32,
+            write_trusted: true,
+        };
+        let report = pregenerate_with_light(&request(2, 2), light, &generator, &storage);
+        assert_eq!(report.outcome, PregenOutcome::Completed);
+        assert_eq!(report.submitted, 25);
+        // The same chunks, once each, all trusted (the engine gives these all-air chunks no
+        // light data at all, like Starlight: the client assumes full sky light).
+        let saved: HashSet<(i32, i32)> = positions(&storage.saves()).into_iter().collect();
+        assert_eq!(saved, rows(-2..=2, -2..=2).into_iter().collect());
+        let lights = storage.lights.lock().unwrap().clone();
+        assert_eq!(lights.len(), 25);
+        assert!(
+            lights
+                .iter()
+                .all(|(origin, _)| *origin == LightOrigin::Trusted)
+        );
+        // Every part of a region was generated with a one-chunk margin: 3×3, 3×2, 2×3 and
+        // 2×2 chunks here, so 5×5 + 5×4 + 4×5 + 4×4 generations.
+        assert_eq!(
+            generator.generated.load(Ordering::SeqCst),
+            25 + 20 + 20 + 16
+        );
     }
 
     #[test]

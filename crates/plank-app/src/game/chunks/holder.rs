@@ -7,6 +7,8 @@ use plank_nbt::Compound;
 use plank_ports::{ConnectionId, EntityLoadResult, SaveIntent};
 use plank_world::{Chunk, ProtoCarry};
 
+use super::super::light::HolderLight;
+
 /// Where a chunk position is in its lifecycle.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum HolderState {
@@ -82,6 +84,9 @@ pub(crate) struct ChunkHolder {
     pub issued_by: Option<ConnectionId>,
     /// The chunk's entity slot (D27), known once the load completed.
     pub entities: Option<EntitySlot>,
+    /// Whether the chunk is lit, and its light sections changed since the last broadcast
+    /// (M8 D34, D35).
+    pub light: HolderLight,
 }
 
 /// One chunk's entity slot (D27, ADR 0010): what was loaded and what was last handed to
@@ -144,6 +149,7 @@ impl ChunkHolder {
             autosave_epoch: 0,
             issued_by: None,
             entities: None,
+            light: HolderLight::default(),
         }
     }
 
