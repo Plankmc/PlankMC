@@ -1,0 +1,1391 @@
+//! Shared machinery of the M7 item, inventory, container and recipe suites (M7+M8 design §3
+//! W5 row R, §4): `tests/differential_inventory.rs`, `tests/differential_recipes.rs` (Docker)
+//! and `tests/inventory_e2e.rs` (in-process Plank only).
+//!
+//! * [`Server`] starts a throwaway Paper or an in-process Plank with the same settings (flat,
+//!   offline, RCON, spawn protection off, no mobs) and stops it, handing its world back for
+//!   the saved-state cross-loads.
+//! * [`Script`] drives named players ([`Session`]s) and RCON on one server and records what
+//!   each player received after every step as `(label, value)` rows of a [`Report`].
+//! * [`events`] renders the packets a step produced as normalised lines: entity ids become
+//!   player names and `E1`, `E2`, ... per row; sound seeds and pitches, item velocities and
+//!   motion are left out; Paper's hash-ordered collections (attribute lists, the initial
+//!   `recipe_book_add`, consecutive unlock packets) are sorted; the chest lid `block_event`
+//!   Paper repeats every 5 ticks (spike S4) is shown only when it changes; `stateId`s and
+//!   stacks (decoded with `plank-items`, patch as a map) are compared exactly.
+//! * [`compare`] matches the rows of both servers by label; [`Known`] pins a deliberate
+//!   difference (both sides and the reason), M6 style.
+//!
+//! The client actions are those of [`crate::interaction`]; [`blind`] builds a click that
+//! predicts nothing, so the server's answer shows every slot it changed.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use plank_config::PlankConfig;
+use plank_items::ItemStack;
+use plank_net::RconSettings;
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::{
+    AddEntity, Animate, BlockChangedAck, BlockEvent, BlockUpdate, ClickType, ContainerClose,
+    ContainerSetData, EntityDataValue, EntityEvent, OpenScreen, PlaceGhostRecipe, RecipeBookAdd,
+    RecipeBookRemove, RecipeBookSettings, RemoveEntities, SetEntityData, SetHeldSlot, Sound,
+    SoundEventRef, SwingAnimation, TakeItemEntity, UpdateAttributes,
+};
+use plank_protocol::types::{EncodedStack, VarInt};
+use plank_protocol::{Decode, State, decode_exact};
+
+use crate::client::{Captured, JoinTrace, Kicked, Session, SystemMessage, plain_text};
+use crate::harness::{
+    PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
+    start_plank_launch,
+};
+use crate::interaction::Click;
+use crate::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
+use crate::rcon::{Rcon, RconTarget};
+use crate::stacks;
+
+/// View and simulation distance of both servers.
+pub const VIEW_DISTANCE: u8 = 2;
+/// Quiet period after an action before its packets count as complete (packets that are not
+/// rendered, such as item motion or the repeated lid events, do not break the quiet).
+pub const QUIET: Duration = Duration::from_millis(700);
+/// Upper bound of one settle.
+pub const MAX: Duration = Duration::from_secs(8);
+/// Long enough for a thrown item (40 ticks of pickup delay) to be picked up again.
+pub const PICKUP_WAIT: Duration = Duration::from_millis(2800);
+/// A stone floor around the spawn, laid once a player has loaded the chunks: blocks placed on
+/// grass turn it into dirt and dirt next to grass turns into grass on Paper's random ticks
+/// (not run by Plank before M9), which would add block updates at random steps.
+pub const STONE_FLOOR: &str = "fill -8 -61 -8 8 -61 8 minecraft:smooth_stone";
+/// `minecraft:entity_type` id of `minecraft:player` (26.3).
+const PLAYER_TYPE: i32 = 159;
+
+// =============================================================================================
+// Servers
+// =============================================================================================
+
+/// Which server a report came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The throwaway Paper.
+    Paper,
+    /// The in-process Plank.
+    Plank,
+}
+
+/// A server under test.
+pub enum Server {
+    /// A throwaway Paper container.
+    Paper(ThrowawayPaper),
+    /// An in-process Plank with RCON on 127.0.0.1.
+    Plank(PlankUnderTest),
+}
+
+impl Server {
+    /// A throwaway Paper (flat, offline, spawn protection off) on a copy of `world` (a missing
+    /// or empty folder starts a new world).
+    pub fn paper(world: &Path) -> Result<Self> {
+        let props = PaperProps::flat(VIEW_DISTANCE).with("spawn-protection", "0");
+        let paper = ThrowawayPaper::start_with(world, &props, &ThrowawayExtras::default())?;
+        println!("Paper build: {}", paper.build());
+        Ok(Self::Paper(paper))
+    }
+
+    /// Plank on `world` with the same settings and RCON enabled.
+    pub fn plank(world: TempWorld) -> Result<Self> {
+        let mut settings = reference_settings();
+        settings.view_distance = VIEW_DISTANCE;
+        settings.simulation_distance = VIEW_DISTANCE;
+        settings.spawn_protection = 0;
+        let config = reference_world(world.path());
+        let mut launch =
+            launch_config_with(&world, settings, config, None, PlankConfig::default())?;
+        launch.rcon = Some(RconSettings {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            password: THROWAWAY_RCON_PASSWORD.to_owned(),
+        });
+        Ok(Self::Plank(start_plank_launch(world, launch)?))
+    }
+
+    /// Plank on a new world.
+    pub fn plank_new() -> Result<Self> {
+        Self::plank(TempWorld::empty()?)
+    }
+
+    /// Which server this is.
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Paper(_) => Kind::Paper,
+            Self::Plank(_) => Kind::Plank,
+        }
+    }
+
+    /// The game address.
+    pub fn addr(&self) -> SocketAddr {
+        match self {
+            Self::Paper(paper) => paper.addr(),
+            Self::Plank(plank) => plank.local_addr(),
+        }
+    }
+
+    /// The remote console of the server.
+    pub fn rcon_target(&self) -> Result<RconTarget> {
+        Ok(match self {
+            Self::Paper(paper) => paper.rcon_target(),
+            Self::Plank(plank) => RconTarget::new(
+                plank.rcon_addr().context("Plank runs without RCON")?,
+                THROWAWAY_RCON_PASSWORD,
+            ),
+        })
+    }
+
+    /// A connected remote console.
+    pub fn connect(&self) -> Result<Rcon> {
+        self.rcon_target()?.wait_ready(Duration::from_secs(60))
+    }
+
+    /// The same world rules on both servers: no mobs, no random respawn offset, clear
+    /// weather; Paper's flat world also starts with animals, which are removed.
+    pub fn prepare(&self) -> Result<()> {
+        let mut rcon = self.connect()?;
+        for rule in [
+            "gamerule spawn_mobs false",
+            "gamerule spawn_monsters false",
+            "gamerule mob_drops false",
+            "gamerule respawn_radius 0",
+            "weather clear 1000000",
+        ] {
+            rcon.command(rule)?;
+        }
+        if self.kind() == Kind::Paper {
+            rcon.command("kill @e[type=!minecraft:player]")?;
+            std::thread::sleep(Duration::from_secs(2));
+            rcon.command("kill @e[type=!minecraft:player]")?;
+        }
+        Ok(())
+    }
+
+    /// Stops the server cleanly and returns its world: Plank's own folder, or a copy of
+    /// Paper's `/data/world` (the container is removed).
+    pub fn stop(self) -> Result<TempWorld> {
+        match self {
+            Self::Plank(plank) => Ok(plank.shutdown()),
+            Self::Paper(paper) => {
+                let world = TempWorld::empty()?;
+                std::fs::remove_dir(world.path())?;
+                paper.stop_and_copy_world(world.path())?;
+                Ok(world)
+            }
+        }
+    }
+}
+
+// =============================================================================================
+// Reports and comparison
+// =============================================================================================
+
+/// What one script observed on one server, in order.
+#[derive(Debug, Default, Clone)]
+pub struct Report {
+    /// `(label, value)` rows.
+    pub rows: Vec<(String, String)>,
+}
+
+impl Report {
+    /// Adds a row; a label used before gets a ` #n` suffix (both servers run the same script,
+    /// so the suffixes line up).
+    pub fn put(&mut self, label: impl Into<String>, value: impl Into<String>) {
+        let base = label.into();
+        let mut label = base.clone();
+        let mut n = 1;
+        while self.rows.iter().any(|(l, _)| *l == label) {
+            n += 1;
+            label = format!("{base} #{n}");
+        }
+        self.rows.push((label, value.into()));
+    }
+
+    /// The value of the row `label`.
+    pub fn get(&self, label: &str) -> Option<&str> {
+        self.rows
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// One compared value.
+#[derive(Debug, Clone)]
+pub struct Row {
+    /// The step and player.
+    pub label: String,
+    /// Paper's value.
+    pub paper: String,
+    /// Plank's value.
+    pub plank: String,
+}
+
+impl Row {
+    /// A row.
+    pub fn new(
+        label: impl Into<String>,
+        paper: impl Into<String>,
+        plank: impl Into<String>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            paper: paper.into(),
+            plank: plank.into(),
+        }
+    }
+}
+
+/// The rows of two reports, matched by label (in the order of the Paper report, then labels
+/// only Plank has).
+pub fn rows(paper: &Report, plank: &Report) -> Vec<Row> {
+    let plank_map: BTreeMap<&str, &str> = plank
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let paper_map: BTreeMap<&str, &str> = paper
+        .rows
+        .iter()
+        .map(|(l, v)| (l.as_str(), v.as_str()))
+        .collect();
+    let mut out: Vec<Row> = paper
+        .rows
+        .iter()
+        .map(|(label, value)| {
+            Row::new(
+                label.clone(),
+                value.clone(),
+                plank_map.get(label.as_str()).copied().unwrap_or("<absent>"),
+            )
+        })
+        .collect();
+    out.extend(
+        plank
+            .rows
+            .iter()
+            .filter(|(l, _)| !paper_map.contains_key(l.as_str()))
+            .map(|(l, v)| Row::new(l.clone(), "<absent>", v.clone())),
+    );
+    out
+}
+
+/// How a known difference pins one side's value.
+#[derive(Debug, Clone, Copy)]
+pub enum Expect {
+    /// Exactly this value.
+    Is(&'static str),
+    /// A value containing this text.
+    Has(&'static str),
+    /// A value not containing this text.
+    Lacks(&'static str),
+}
+
+impl Expect {
+    /// Whether `value` is what this side is pinned to.
+    pub fn matches(self, value: &str) -> bool {
+        match self {
+            Self::Is(expected) => value == expected,
+            Self::Has(part) => value.contains(part),
+            Self::Lacks(part) => !value.contains(part),
+        }
+    }
+}
+
+/// A recorded difference between Paper and Plank: the row label, what each side shows and
+/// why. A label ending in `*` pins every row whose label starts with the rest.
+#[derive(Debug, Clone, Copy)]
+pub struct Known {
+    /// The row label (or a prefix followed by `*`).
+    pub label: &'static str,
+    /// Paper's side.
+    pub paper: Expect,
+    /// Plank's side.
+    pub plank: Expect,
+    /// Why they differ (documentation; mirrored in `docs/known-differences.md`).
+    pub why: &'static str,
+}
+
+impl Known {
+    fn covers(&self, label: &str) -> bool {
+        match self.label.strip_suffix('*') {
+            Some(prefix) => label.starts_with(prefix),
+            None => self.label == label,
+        }
+    }
+}
+
+/// The pin of every `join message position:` row ([`Script::put_join`]): where the player's
+/// own join message falls among the window-0 sends of the join.
+pub const JOIN_MESSAGE: Known = Known {
+    label: "join message position:*",
+    paper: Expect::Is("content, slot, join message, content, slot"),
+    plank: Expect::Is("content, slot, content, slot, join message"),
+    why: "Paper's second window-0 send (state ids 3 and 4) comes from its second level-info \
+        burst, after the join message; Plank sends both sends together before it (same \
+        state ids). Not deliberate: left for the lead (player join sequence)",
+};
+
+/// Compares the rows: equal values pass; a row covered by `known` must show the pinned value
+/// on each side, and every pin must cover at least one row. Returns every problem found.
+pub fn compare(rows: &[Row], known: &[Known]) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut used = BTreeSet::new();
+    for row in rows {
+        match known.iter().find(|k| k.covers(&row.label)) {
+            Some(k) => {
+                used.insert(k.label);
+                if !(k.paper.matches(&row.paper) && k.plank.matches(&row.plank)) {
+                    failures.push(format!(
+                        "KNOWN DIFFERENCE CHANGED {}\n  Paper: {}\n  Plank: {}",
+                        row.label, row.paper, row.plank
+                    ));
+                }
+            }
+            None if row.paper == row.plank => {}
+            None => failures.push(format!(
+                "DIFFERENT {}\n  Paper: {}\n  Plank: {}",
+                row.label, row.paper, row.plank
+            )),
+        }
+    }
+    for k in known {
+        if !used.contains(k.label) {
+            failures.push(format!("KNOWN DIFFERENCE WITHOUT A ROW {}", k.label));
+        }
+    }
+    failures
+}
+
+/// Prints every row (values clipped) and panics with every problem [`compare`] found.
+pub fn assert_rows(test: &str, rows: &[Row], known: &[Known]) {
+    for row in rows {
+        let mark = if row.paper == row.plank { " " } else { "!" };
+        println!(
+            "{mark} {}\n \
+                Paper: {}\n \
+                Plank: {}",
+            row.label,
+            clip(&row.paper, 800),
+            clip(&row.plank, 800)
+        );
+    }
+    let failures = compare(rows, known);
+    println!(
+        "{test}: {} rows compared, {} problems",
+        rows.len(),
+        failures.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "{test}: {} problems\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+/// `text` cut to at most `max` bytes (at a character boundary), with `...` when cut.
+pub fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+/// Lower-case hex of `bytes`.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+// =============================================================================================
+// Rendering
+// =============================================================================================
+
+/// A stack as `count item {type=value, !type}` (`-` when empty): the patch as a map (entries
+/// sorted by component type, since the order on the wire is not significant), without the
+/// `minecraft:` prefixes and with unset text styles left out.
+pub fn stack_text(stack: &ItemStack) -> String {
+    if stack.is_empty() {
+        return "-".to_owned();
+    }
+    let mut out = format!("{} {}", stack.count(), stack.item().name());
+    let patch = stack.patch();
+    if !patch.is_empty() {
+        let mut entries: Vec<(u8, String)> = patch
+            .added()
+            .map(|(ty, value)| (ty.raw(), format!("{}={value:?}", ty.name())))
+            .chain(
+                patch
+                    .removed()
+                    .map(|ty| (ty.raw(), format!("!{}", ty.name()))),
+            )
+            .collect();
+        entries.sort();
+        let entries: Vec<String> = entries.into_iter().map(|(_, e)| e).collect();
+        let _ = write!(out, " {{{}}}", entries.join(", "));
+    }
+    compact(&out)
+}
+
+/// Debug text made shorter: no `minecraft:` prefixes, no all-default text styles or empty
+/// `extra` lists.
+fn compact(text: &str) -> String {
+    const UNSET_STYLE: &str = concat!(
+        ", style: Style { color: None, shadow_color: None, bold: None, italic: None, ",
+        "underlined: None, strikethrough: None, obfuscated: None, click_event: None, ",
+        "hover_event: None, insertion: None, font: None }"
+    );
+    text.replace("minecraft:", "")
+        .replace(UNSET_STYLE, "")
+        .replace(", extra: []", "")
+}
+
+/// A pre-encoded stack as [`stack_text`], or its bytes when `plank-items` cannot read it.
+pub fn encoded_text(stack: &EncodedStack) -> String {
+    match stacks::decode_stack(stack) {
+        Ok(s) => stack_text(&s),
+        Err(_) => format!("<raw {}>", hex(stack.as_bytes())),
+    }
+}
+
+/// The `n` optional stacks and the carried stack at the start of `input`, as text. When one
+/// stack cannot be measured (a component `plank-items` cannot read, such as a locked stack),
+/// its length is found by trying every split that lets the rest decode; that stack is shown
+/// as its bytes.
+fn stacks_text(input: &[u8], n: usize) -> Option<(Vec<String>, String)> {
+    let mut rest = input;
+    let mut items = Vec::with_capacity(n);
+    for index in 0..=n {
+        let mut cursor = rest;
+        let text = if let Ok(stack) = stacks::read_stack(&mut cursor) {
+            encoded_text(&stack)
+        } else {
+            // Try each length for this stack; the rest must decode exactly.
+            let (len, tail) = (1..=rest.len()).find_map(|len| {
+                let (_, after) = rest.split_at(len);
+                let mut probe = after;
+                for _ in index + 1..=n {
+                    stacks::read_stack(&mut probe).ok()?;
+                }
+                probe.is_empty().then_some((len, after))
+            })?;
+            cursor = tail;
+            format!("<raw {}>", hex(&rest[..len]))
+        };
+        rest = cursor;
+        if index < n {
+            items.push(text);
+        } else {
+            return rest.is_empty().then_some((items, text));
+        }
+    }
+    None
+}
+
+/// What [`events`] shows besides the inventory, entity and block packets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// The recipe book packets (`recipe_book_*`, `place_ghost_recipe`, `update_recipes`).
+    pub recipes: bool,
+}
+
+/// Whether a packet can render as a line, so it keeps a settle going. Everything else
+/// (keep-alives, chunks, item motion, player data, the lid `block_event` Paper repeats every 5
+/// ticks while a chest is open) does not break the quiet.
+fn is_signal(packet: &Captured) -> bool {
+    packet.state == State::Play
+        && matches!(
+            packet.id,
+            cb::OPEN_SCREEN
+                | cb::CONTAINER_SET_CONTENT
+                | cb::CONTAINER_SET_SLOT
+                | cb::CONTAINER_SET_DATA
+                | cb::CONTAINER_CLOSE
+                | cb::SET_CURSOR_ITEM
+                | cb::SET_PLAYER_INVENTORY
+                | cb::SET_HELD_SLOT
+                | cb::SET_EQUIPMENT
+                | cb::ENTITY_EVENT
+                | cb::SWING_ANIMATION
+                | cb::ANIMATE
+                | cb::ADD_ENTITY
+                | cb::TAKE_ITEM_ENTITY
+                | cb::REMOVE_ENTITIES
+                | cb::SOUND
+                | cb::BLOCK_UPDATE
+                | cb::BLOCK_CHANGED_ACK
+                | cb::SYSTEM_CHAT
+                | cb::SET_ACTION_BAR_TEXT
+                | cb::DISCONNECT
+                | cb::RECIPE_BOOK_ADD
+                | cb::RECIPE_BOOK_REMOVE
+                | cb::RECIPE_BOOK_SETTINGS
+                | cb::PLACE_GHOST_RECIPE
+        )
+}
+
+/// What the renderer remembers while it scans a trace.
+#[derive(Default)]
+struct RenderState {
+    /// Non-player entities added so far and their type.
+    things: BTreeMap<i32, i32>,
+    /// The last lid event per position.
+    lids: BTreeMap<(i32, i32, i32), (u8, u8)>,
+    /// Labels of non-player entities in the current row (`E1`, `E2`, ...).
+    labels: BTreeMap<i32, String>,
+}
+
+impl RenderState {
+    fn who(&mut self, id: i32, names: &BTreeMap<i32, String>) -> String {
+        if let Some(name) = names.get(&id) {
+            return name.clone();
+        }
+        let next = self.labels.len() + 1;
+        self.labels
+            .entry(id)
+            .or_insert_with(|| format!("E{next}"))
+            .clone()
+    }
+}
+
+fn body_of<T: Decode>(packet: &Captured) -> Result<T> {
+    Ok(decode_exact::<T>(&packet.body)?)
+}
+
+/// The packets `trace` received at or after index `from`, one normalised line each (see
+/// the module docs). `names` maps the entity ids of the script's players to their names.
+pub fn events(
+    trace: &JoinTrace,
+    from: usize,
+    names: &BTreeMap<i32, String>,
+    options: Options,
+) -> Vec<String> {
+    let mut state = RenderState::default();
+    let mut out: Vec<String> = Vec::new();
+    // Consecutive `recipe_book_add` (replace = false) packets, merged into one sorted line.
+    let mut unlocks: Vec<String> = Vec::new();
+    let mut started = false;
+    for (index, packet) in trace.packets.iter().enumerate() {
+        if packet.state != State::Play {
+            continue;
+        }
+        let emit = index >= from;
+        if emit && !started {
+            // Entity labels count from E1 in every row.
+            state.labels.clear();
+            started = true;
+        }
+        let line = match render(packet, &mut state, names, options, emit) {
+            Ok(line) => line,
+            Err(e) => Some(format!("{} <{e:#}> {}", packet.name(), hex(&packet.body))),
+        };
+        let Some(line) = line else { continue };
+        if !emit {
+            continue;
+        }
+        if let Some(entries) = line.strip_prefix("unlock ") {
+            unlocks.push(entries.to_owned());
+            continue;
+        }
+        flush_unlocks(&mut unlocks, &mut out);
+        out.push(line);
+    }
+    flush_unlocks(&mut unlocks, &mut out);
+    out
+}
+
+fn flush_unlocks(unlocks: &mut Vec<String>, out: &mut Vec<String>) {
+    if unlocks.is_empty() {
+        return;
+    }
+    let mut all: Vec<String> = unlocks
+        .drain(..)
+        .flat_map(|s| s.split(' ').map(str::to_owned).collect::<Vec<_>>())
+        .filter(|s| !s.is_empty())
+        .collect();
+    all.sort_by_key(|entry| {
+        entry
+            .split(':')
+            .next()
+            .and_then(|id| id.parse::<i64>().ok())
+            .unwrap_or(i64::MAX)
+    });
+    out.push(format!("recipe_book_add [{}]", all.join(" ")));
+}
+
+/// One packet as a line (`None`: not shown). `emit` is false while the renderer only
+/// catches up with the packets before the row.
+#[allow(clippy::too_many_lines, reason = "one arm per packet kind")]
+fn render(
+    packet: &Captured,
+    state: &mut RenderState,
+    names: &BTreeMap<i32, String>,
+    options: Options,
+    emit: bool,
+) -> Result<Option<String>> {
+    let body = packet.body.as_slice();
+    Ok(Some(match packet.id {
+        cb::OPEN_SCREEN => {
+            let open: OpenScreen = body_of(packet)?;
+            compact(&format!(
+                "open_screen w{} type {} {:?}",
+                open.container_id.0, open.menu_type.0, open.title
+            ))
+        }
+        cb::CONTAINER_SET_CONTENT => {
+            let mut input = body;
+            let id = VarInt::decode(&mut input)?.0;
+            let state_id = VarInt::decode(&mut input)?.0;
+            let n = usize::try_from(VarInt::decode(&mut input)?.0)?;
+            match stacks_text(input, n) {
+                Some((items, carried)) => {
+                    let items: Vec<String> = items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| *s != "-")
+                        .map(|(i, s)| format!("{i}={s}"))
+                        .collect();
+                    format!(
+                        "content w{id} s{state_id} n{n} [{}] carried {carried}",
+                        items.join(", ")
+                    )
+                }
+                None => format!("content w{id} s{state_id} n{n} <raw {}>", hex(input)),
+            }
+        }
+        cb::CONTAINER_SET_SLOT => {
+            if let Ok(set) = stacks::decode_container_set_slot(body) {
+                format!(
+                    "slot w{} s{} #{} {}",
+                    set.container_id.0,
+                    set.state_id.0,
+                    set.slot,
+                    encoded_text(&set.stack)
+                )
+            } else {
+                let mut input = body;
+                let id = VarInt::decode(&mut input)?.0;
+                let state_id = VarInt::decode(&mut input)?.0;
+                let slot = i16::decode(&mut input)?;
+                format!("slot w{id} s{state_id} #{slot} <raw {}>", hex(input))
+            }
+        }
+        cb::SET_CURSOR_ITEM => match stacks::decode_set_cursor_item(body) {
+            Ok(set) => format!("cursor {}", encoded_text(&set.stack)),
+            Err(_) => format!("cursor <raw {}>", hex(body)),
+        },
+        cb::SET_PLAYER_INVENTORY => {
+            if let Ok(set) = stacks::decode_set_player_inventory(body) {
+                format!("inventory #{} {}", set.slot.0, encoded_text(&set.stack))
+            } else {
+                let mut input = body;
+                let slot = VarInt::decode(&mut input)?.0;
+                format!("inventory #{slot} <raw {}>", hex(input))
+            }
+        }
+        cb::CONTAINER_SET_DATA => {
+            let data: ContainerSetData = body_of(packet)?;
+            format!("data w{} {}={}", data.container_id.0, data.id, data.value)
+        }
+        cb::CONTAINER_CLOSE => {
+            let close: ContainerClose = body_of(packet)?;
+            format!("close w{}", close.container_id.0)
+        }
+        cb::SET_HELD_SLOT => {
+            let held: SetHeldSlot = body_of(packet)?;
+            format!("held {}", held.slot.0)
+        }
+        cb::SET_EQUIPMENT => {
+            let set = stacks::decode_set_equipment(body)?;
+            let who = state.who(set.entity_id.0, names);
+            let entries: Vec<String> = set
+                .entries
+                .iter()
+                .map(|e| format!("{}={}", e.slot, encoded_text(&e.stack)))
+                .collect();
+            format!("equipment {who} [{}]", entries.join(", "))
+        }
+        cb::ENTITY_EVENT => {
+            let event: EntityEvent = body_of(packet)?;
+            // Permission levels (24..=28) belong to the command suites.
+            if (24..=28).contains(&event.event) {
+                return Ok(None);
+            }
+            format!(
+                "entity_event {} {}",
+                state.who(event.entity_id, names),
+                event.event
+            )
+        }
+        cb::SWING_ANIMATION => {
+            let swing: SwingAnimation = body_of(packet)?;
+            format!(
+                "swing {} hand {} kind {} duration {}",
+                state.who(swing.entity_id.0, names),
+                swing.hand.0,
+                swing.kind.0,
+                swing.duration.0
+            )
+        }
+        cb::ANIMATE => {
+            let animate: Animate = body_of(packet)?;
+            format!(
+                "animate {} {}",
+                state.who(animate.entity_id.0, names),
+                animate.action
+            )
+        }
+        cb::ADD_ENTITY => {
+            let add: AddEntity = body_of(packet)?;
+            if add.entity_type.0 == PLAYER_TYPE {
+                return Ok(None);
+            }
+            state.things.insert(add.entity_id.0, add.entity_type.0);
+            if !emit {
+                return Ok(None);
+            }
+            format!(
+                "add_entity {} type {} at ({:.2}, {:.2}, {:.2})",
+                state.who(add.entity_id.0, names),
+                add.entity_type.0,
+                add.x,
+                add.y,
+                add.z
+            )
+        }
+        cb::SET_ENTITY_DATA => {
+            let data: SetEntityData = match body_of(packet) {
+                Ok(data) => data,
+                // Player data with values the protocol crate does not model.
+                Err(_) => return Ok(None),
+            };
+            if !state.things.contains_key(&data.entity_id.0) {
+                return Ok(None);
+            }
+            let values: Vec<String> = data
+                .items
+                .iter()
+                .map(|item| match &item.value {
+                    EntityDataValue::ItemStack(stack) => {
+                        format!("{}={}", item.index, encoded_text(stack))
+                    }
+                    other => format!("{}={other:?}", item.index),
+                })
+                .collect();
+            if !emit {
+                return Ok(None);
+            }
+            format!(
+                "entity_data {} [{}]",
+                state.who(data.entity_id.0, names),
+                values.join(", ")
+            )
+        }
+        cb::TAKE_ITEM_ENTITY => {
+            let take: TakeItemEntity = body_of(packet)?;
+            format!(
+                "take {} by {} amount {}",
+                state.who(take.item_id.0, names),
+                state.who(take.player_id.0, names),
+                take.amount.0
+            )
+        }
+        cb::REMOVE_ENTITIES => {
+            let remove: RemoveEntities = body_of(packet)?;
+            let ids: Vec<i32> = remove
+                .entity_ids
+                .iter()
+                .map(|id| id.0)
+                .filter(|id| state.things.contains_key(id))
+                .collect();
+            for id in &ids {
+                state.things.remove(id);
+            }
+            if ids.is_empty() || !emit {
+                return Ok(None);
+            }
+            let who: Vec<String> = ids.iter().map(|id| state.who(*id, names)).collect();
+            format!("remove [{}]", who.join(", "))
+        }
+        cb::SOUND => {
+            let sound: Sound = body_of(packet)?;
+            let id = match sound.sound {
+                SoundEventRef::Registry(id) => id.to_string(),
+                SoundEventRef::Direct { location, .. } => location.to_string(),
+            };
+            format!(
+                "sound {id} source {} at ({}, {}, {}) volume {}",
+                sound.source.0, sound.x, sound.y, sound.z, sound.volume
+            )
+        }
+        cb::BLOCK_EVENT => {
+            let event: BlockEvent = body_of(packet)?;
+            let key = (event.pos.x, event.pos.y, event.pos.z);
+            if state.lids.insert(key, (event.b0, event.b1)) == Some((event.b0, event.b1)) {
+                return Ok(None);
+            }
+            format!(
+                "block_event ({}, {}, {}) {} {} block {}",
+                event.pos.x, event.pos.y, event.pos.z, event.b0, event.b1, event.block.0
+            )
+        }
+        cb::BLOCK_UPDATE => {
+            let update: BlockUpdate = body_of(packet)?;
+            format!(
+                "block ({}, {}, {}) {}",
+                update.pos.x, update.pos.y, update.pos.z, update.state.0
+            )
+        }
+        cb::BLOCK_CHANGED_ACK => {
+            let ack: BlockChangedAck = body_of(packet)?;
+            format!("ack {}", ack.sequence.0)
+        }
+        cb::SYSTEM_CHAT => {
+            let chat = SystemMessage::from_body(body)?;
+            format!(
+                "{} {}",
+                if chat.overlay { "overlay" } else { "chat" },
+                chat.plain()
+            )
+        }
+        cb::DISCONNECT => format!("kicked {}", Kicked::from_body(State::Play, body).reason),
+        cb::SET_ACTION_BAR_TEXT => {
+            let text = plank_nbt::from_network_bytes(body)
+                .ok()
+                .and_then(|(tag, _)| tag)
+                .map_or_else(|| format!("<raw {}>", hex(body)), |t| plain_text(&t));
+            format!("actionbar {text}")
+        }
+        cb::UPDATE_ATTRIBUTES => {
+            let update: UpdateAttributes = body_of(packet)?;
+            let mut attributes: Vec<String> = update
+                .attributes
+                .iter()
+                .map(|a| {
+                    let mut modifiers: Vec<String> = a
+                        .modifiers
+                        .iter()
+                        .map(|m| format!("{} {} op {}", m.id, m.amount, m.operation.0))
+                        .collect();
+                    modifiers.sort();
+                    format!("{}={} [{}]", a.attribute.0, a.base, modifiers.join(", "))
+                })
+                .collect();
+            attributes.sort();
+            format!(
+                "attributes {} {}",
+                state.who(update.entity_id.0, names),
+                attributes.join(" ")
+            )
+        }
+        cb::RECIPE_BOOK_ADD if options.recipes => {
+            let add: RecipeBookAdd = body_of(packet)?;
+            if add.replace {
+                let mut entries: Vec<String> = add
+                    .entries
+                    .iter()
+                    .map(|e| format!("{}:{}", e.contents.id.0, e.flags))
+                    .collect();
+                entries.sort_by_key(|e| {
+                    e.split(':')
+                        .next()
+                        .and_then(|id| id.parse::<i64>().ok())
+                        .unwrap_or(i64::MAX)
+                });
+                format!("recipe_book_add replace [{}]", entries.join(" "))
+            } else {
+                let entries: Vec<String> = add
+                    .entries
+                    .iter()
+                    .map(|e| format!("{}:{}", e.contents.id.0, e.flags))
+                    .collect();
+                format!("unlock {}", entries.join(" "))
+            }
+        }
+        cb::RECIPE_BOOK_REMOVE if options.recipes => {
+            let remove: RecipeBookRemove = body_of(packet)?;
+            let ids: Vec<String> = remove.recipes.iter().map(|id| id.0.to_string()).collect();
+            format!("recipe_book_remove [{}]", ids.join(" "))
+        }
+        cb::RECIPE_BOOK_SETTINGS if options.recipes => {
+            let settings: RecipeBookSettings = body_of(packet)?;
+            format!("recipe_book_settings {settings:?}")
+        }
+        cb::PLACE_GHOST_RECIPE if options.recipes => {
+            let ghost: PlaceGhostRecipe = body_of(packet)?;
+            format!("ghost w{} {:?}", ghost.container_id.0, ghost.display)
+        }
+        cb::UPDATE_RECIPES if options.recipes => "update_recipes".to_owned(),
+        _ => return Ok(None),
+    }))
+}
+
+/// The number of `update_advancements` packets `trace` received at or after `from`.
+pub fn advancement_packets(trace: &JoinTrace, from: usize) -> usize {
+    trace.play_since(from, cb::UPDATE_ADVANCEMENTS).count()
+}
+
+// =============================================================================================
+// Players and scripts
+// =============================================================================================
+
+/// A click that predicts nothing (no changed slots, an empty carried stack): the server
+/// answers with every slot and the carried stack it changed.
+pub fn blind(container_id: i32, slot: i16, button: i8, input: ClickType) -> Click {
+    Click::pickup(container_id, slot, button).input(input)
+}
+
+/// Reads `session` until no rendered packet arrived for `quiet` (at most `max`). A kick is
+/// an error carrying a [`Kicked`].
+pub async fn settle(session: &mut Session, quiet: Duration, max: Duration) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + max;
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Ok(());
+        }
+        let mark = session.mark();
+        let window = quiet.min(deadline - now);
+        let busy = session
+            .pump_until(window, &mut |t| {
+                t.packets
+                    .get(mark..)
+                    .is_some_and(|new| new.iter().any(is_signal))
+            })
+            .await?;
+        if !busy {
+            return Ok(());
+        }
+    }
+}
+
+/// One player of a script.
+pub struct Player {
+    /// The name.
+    pub name: &'static str,
+    /// The connection (kept after a kick for its trace).
+    pub session: Option<Session>,
+    /// Still connected.
+    pub online: bool,
+}
+
+/// Where each player's trace stood when a step began (`None`: offline).
+pub type Marks = Vec<Option<usize>>;
+
+/// Named players and the remote console of one server, and the rows they produced.
+pub struct Script<'a> {
+    server: &'a Server,
+    rcon: Rcon,
+    /// The players.
+    pub players: Vec<Player>,
+    /// The rows so far.
+    pub report: Report,
+    options: Options,
+    /// Entity id → player name, for every player that joined (ids differ per server).
+    names: BTreeMap<i32, String>,
+}
+
+impl<'a> Script<'a> {
+    /// A script for `players` on `server`.
+    pub fn new(server: &'a Server, players: &[&'static str], options: Options) -> Result<Self> {
+        // Item entity data and recipe displays carry nested stacks.
+        stacks::install();
+        Ok(Self {
+            server,
+            rcon: server.connect()?,
+            players: players
+                .iter()
+                .map(|&name| Player {
+                    name,
+                    session: None,
+                    online: false,
+                })
+                .collect(),
+            report: Report::default(),
+            options,
+            names: BTreeMap::new(),
+        })
+    }
+
+    /// Which server the script runs on.
+    pub fn kind(&self) -> Kind {
+        self.server.kind()
+    }
+
+    fn index(&self, name: &str) -> Result<usize> {
+        self.players
+            .iter()
+            .position(|p| p.name == name)
+            .with_context(|| format!("no player {name} in the script"))
+    }
+
+    /// The connection of `name`.
+    pub fn session(&mut self, name: &str) -> Result<&mut Session> {
+        let index = self.index(name)?;
+        self.players[index]
+            .session
+            .as_mut()
+            .with_context(|| format!("{name} never joined"))
+    }
+
+    /// The entity id → name map of the players.
+    pub fn names(&self) -> &BTreeMap<i32, String> {
+        &self.names
+    }
+
+    /// What `name` received at or after trace index `from`, rendered like the rows.
+    pub fn events_of(&self, name: &str, from: usize, options: Options) -> Result<Vec<String>> {
+        let session = self.players[self.index(name)?]
+            .session
+            .as_ref()
+            .with_context(|| format!("{name} never joined"))?;
+        Ok(events(session.trace(), from, &self.names, options))
+    }
+
+    /// Records what `name` received since it joined: row `<label> @<name>` without its own
+    /// join message, and row `join message position: <label> @<name>` with the order of the
+    /// window-0 sends and that message (it differs between Paper and Plank on every join and
+    /// is pinned once).
+    pub fn put_join(&mut self, name: &str, label: &str, options: Options) -> Result<()> {
+        let joined = format!("chat multiplayer.player.joined[{name}]");
+        let lines = self.events_of(name, 0, options)?;
+        let position: Vec<&str> = lines
+            .iter()
+            .filter_map(|l| {
+                if l.starts_with("content w0 ") {
+                    Some("content")
+                } else if l.starts_with("slot w0 ") {
+                    Some("slot")
+                } else if *l == joined {
+                    Some("join message")
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let rest: Vec<&str> = lines
+            .iter()
+            .filter(|l| **l != joined)
+            .map(String::as_str)
+            .collect();
+        self.put(format!("{label} @{name}"), rest.join(" | "));
+        self.put(
+            format!("join message position: {label} @{name}"),
+            position.join(", "),
+        );
+        Ok(())
+    }
+
+    /// `name` joins and waits until it can act; records nothing.
+    pub async fn join(&mut self, name: &str) -> Result<()> {
+        let index = self.index(name)?;
+        let mut session = Session::join(self.server.addr(), name).await?;
+        session.wait_ready().await?;
+        if let Some(id) = session.trace().own_entity_id() {
+            self.names.insert(id, name.to_owned());
+        }
+        self.players[index].session = Some(session);
+        self.players[index].online = true;
+        self.settle().await
+    }
+
+    /// `name` quits cleanly (the server saves it).
+    pub async fn quit(&mut self, name: &str) -> Result<()> {
+        let index = self.index(name)?;
+        let player = &mut self.players[index];
+        if let (Some(session), true) = (player.session.take(), player.online) {
+            session.disconnect().await?;
+        }
+        player.online = false;
+        self.settle().await
+    }
+
+    /// Reads every online session until quiet; a kick marks the player offline.
+    pub async fn settle(&mut self) -> Result<()> {
+        for player in &mut self.players {
+            if !player.online {
+                continue;
+            }
+            let Some(session) = player.session.as_mut() else {
+                continue;
+            };
+            if let Err(e) = settle(session, QUIET, MAX).await {
+                if e.downcast_ref::<Kicked>().is_none() {
+                    bail!("{} lost its connection: {e:#}", player.name);
+                }
+                player.online = false;
+            }
+        }
+        Ok(())
+    }
+
+    /// Lets `duration` pass (reading the first online player meanwhile; the others' packets
+    /// wait in their sockets), then settles every player.
+    pub async fn wait(&mut self, duration: Duration) -> Result<()> {
+        if let Some(player) = self.players.iter_mut().find(|p| p.online)
+            && let Some(session) = player.session.as_mut()
+            && let Err(e) = session.pump_for(duration).await
+        {
+            if e.downcast_ref::<Kicked>().is_none() {
+                bail!("{} lost its connection: {e:#}", player.name);
+            }
+            player.online = false;
+        }
+        self.settle().await
+    }
+
+    /// Where every online player's trace stands.
+    pub fn begin(&self) -> Marks {
+        self.players
+            .iter()
+            .map(|p| {
+                p.online
+                    .then(|| p.session.as_ref().map(Session::mark))
+                    .flatten()
+            })
+            .collect()
+    }
+
+    /// Settles, then records what each player online at `marks` received since, as rows
+    /// `<label> @<name>`.
+    pub async fn end(&mut self, label: &str, marks: &Marks) -> Result<()> {
+        self.settle().await?;
+        self.record(label, marks);
+        Ok(())
+    }
+
+    /// Like [`Script::end`], with each player's lines sorted: for steps whose packets come
+    /// from timers that fire at a different point of the tick on each server (a container's
+    /// 5-tick viewer recheck).
+    pub async fn end_unordered(&mut self, label: &str, marks: &Marks) -> Result<()> {
+        self.settle().await?;
+        self.record_lines(label, marks, true);
+        Ok(())
+    }
+
+    /// Records what each player online at `marks` received since (no settling).
+    pub fn record(&mut self, label: &str, marks: &Marks) {
+        self.record_lines(label, marks, false);
+    }
+
+    fn record_lines(&mut self, label: &str, marks: &Marks, sorted: bool) {
+        for (player, mark) in self.players.iter().zip(marks) {
+            let (Some(mark), Some(session)) = (mark, player.session.as_ref()) else {
+                continue;
+            };
+            let mut lines = events(session.trace(), *mark, &self.names, self.options);
+            if sorted {
+                lines.sort();
+            }
+            let value = if lines.is_empty() {
+                "-".to_owned()
+            } else {
+                lines.join(" | ")
+            };
+            self.report.put(format!("{label} @{}", player.name), value);
+        }
+    }
+
+    /// Runs `command` through RCON and records the answer and what everyone received.
+    pub async fn rcon(&mut self, command: &str) -> Result<String> {
+        let marks = self.begin();
+        let answer = self.rcon.command(command)?;
+        self.report
+            .put(format!("rcon: {command} answer"), answer.clone());
+        self.end(&format!("rcon: {command}"), &marks).await?;
+        Ok(answer)
+    }
+
+    /// Runs `command` through RCON and settles, recording nothing (setup).
+    pub async fn quietly(&mut self, command: &str) -> Result<String> {
+        let answer = self.rcon.command(command)?;
+        self.settle().await?;
+        Ok(answer)
+    }
+
+    /// Adds a row.
+    pub fn put(&mut self, label: impl Into<String>, value: impl Into<String>) {
+        self.report.put(label, value);
+    }
+
+    /// The menus `name` sees.
+    pub fn view(&mut self, name: &str) -> Result<stacks::MenuView> {
+        self.session(name)?.menu_view()
+    }
+
+    /// The menu `name` has open (an error when none).
+    pub fn open_menu(&mut self, name: &str) -> Result<i32> {
+        self.view(name)?
+            .open
+            .ok_or_else(|| anyhow!("{name} has no menu open"))
+    }
+
+    /// Every player quits; returns the report.
+    pub async fn finish(mut self) -> Result<Report> {
+        let names: Vec<&'static str> = self.players.iter().map(|p| p.name).collect();
+        for name in names {
+            self.quit(name).await?;
+        }
+        Ok(self.report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use plank_protocol::Encode;
+
+    use super::*;
+
+    fn captured(id: i32, body: Vec<u8>) -> Captured {
+        Captured {
+            state: State::Play,
+            id,
+            body,
+        }
+    }
+
+    fn enc<T: Encode>(value: &T) -> Vec<u8> {
+        let mut out = Vec::new();
+        value.encode(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn known_rows_match_by_label_or_prefix() {
+        let rows = vec![
+            Row::new("a @Alpha", "x", "x"),
+            Row::new("b @Alpha", "paper side", "plank side"),
+            Row::new("c @Bravo", "1", "2"),
+        ];
+        let known = [
+            Known {
+                label: "b @Alpha",
+                paper: Expect::Has("paper"),
+                plank: Expect::Is("plank side"),
+                why: "test",
+            },
+            Known {
+                label: "c *",
+                paper: Expect::Is("1"),
+                plank: Expect::Lacks("1"),
+                why: "test",
+            },
+        ];
+        assert!(compare(&rows, &known).is_empty());
+        let failures = compare(&rows[..1], &known);
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        let failures = compare(&[Row::new("d", "1", "2")], &[]);
+        assert!(failures[0].starts_with("DIFFERENT d"));
+    }
+
+    #[test]
+    fn repeated_lid_events_and_unlocks_are_normalised() {
+        let lid = |b1: u8| {
+            captured(
+                cb::BLOCK_EVENT,
+                enc(&BlockEvent {
+                    pos: plank_types::BlockPos::new(1, -60, 2),
+                    b0: 1,
+                    b1,
+                    block: VarInt(3),
+                }),
+            )
+        };
+        let trace = JoinTrace {
+            packets: vec![lid(1), lid(1), lid(1), lid(0)],
+            ..JoinTrace::default()
+        };
+        let names = BTreeMap::new();
+        assert_eq!(
+            events(&trace, 0, &names, Options::default()),
+            [
+                "block_event (1, -60, 2) 1 1 block 3",
+                "block_event (1, -60, 2) 1 0 block 3"
+            ]
+        );
+        // From the middle: the earlier events still count as seen.
+        assert_eq!(
+            events(&trace, 2, &names, Options::default()),
+            ["block_event (1, -60, 2) 1 0 block 3"]
+        );
+        let mut unlocks = vec!["30:3".to_owned(), "4:3 12:3".to_owned()];
+        let mut out = Vec::new();
+        flush_unlocks(&mut unlocks, &mut out);
+        assert_eq!(out, ["recipe_book_add [4:3 12:3 30:3]"]);
+    }
+
+    #[test]
+    fn an_unreadable_stack_is_shown_as_its_bytes() {
+        let stone = stacks::encode_stack(&stacks::stack("stone", 2).unwrap()).unwrap();
+        // One stone whose patch adds an unknown component type (200): nothing can measure it.
+        let mut odd = enc(&VarInt(1));
+        odd.extend(enc(&VarInt(stacks::item_id("stone").unwrap())));
+        odd.extend([1, 0, 0xC8, 0x01, 7, 7]);
+        let mut input = odd.clone();
+        input.extend_from_slice(stone.as_bytes());
+        input.push(0); // an empty slot
+        input.push(0); // nothing carried
+        let (items, carried) = stacks_text(&input, 3).unwrap();
+        assert_eq!(
+            items,
+            [
+                format!("<raw {}>", hex(&odd)),
+                "2 stone".to_owned(),
+                "-".to_owned()
+            ]
+        );
+        assert_eq!(carried, "-");
+        // A body whose rest never decodes has no reading.
+        assert!(stacks_text(&[1, 2, 3], 1).is_none());
+    }
+
+    #[test]
+    fn entities_are_named_per_row() {
+        let names = BTreeMap::from([(7, "Alpha".to_owned())]);
+        let take = |item: i32| {
+            captured(
+                cb::TAKE_ITEM_ENTITY,
+                enc(&TakeItemEntity {
+                    item_id: VarInt(item),
+                    player_id: VarInt(7),
+                    amount: VarInt(1),
+                }),
+            )
+        };
+        let trace = JoinTrace {
+            packets: vec![take(40), take(41), take(40)],
+            ..JoinTrace::default()
+        };
+        assert_eq!(
+            events(&trace, 0, &names, Options::default()),
+            [
+                "take E1 by Alpha amount 1",
+                "take E2 by Alpha amount 1",
+                "take E1 by Alpha amount 1"
+            ]
+        );
+        assert_eq!(
+            events(&trace, 1, &names, Options::default()),
+            ["take E1 by Alpha amount 1", "take E2 by Alpha amount 1"],
+            "labels count from E1 in each row"
+        );
+    }
+}

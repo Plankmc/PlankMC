@@ -29,6 +29,8 @@
 //! * [`blocks_cases`]: block interaction packets normalised for the M7/M8 block suites
 //!   (entity ids as names, sets for hash orders, light kept apart) and chunk helpers (the
 //!   loaded and border chunks of a trace, single blocks and light values of a chunk packet).
+//! * [`inventory_cases`]: the servers, scripted players, normalised packet rendering and
+//!   known-difference comparison of the M7 item, container and recipe suites.
 //! * [`auth_server`]: a fake Minecraft services server (discovery, `join`, `hasJoined`,
 //!   `/publickeys`) with fault modes and a fixed test services key, for online-mode tests.
 
@@ -43,6 +45,7 @@ pub mod compare;
 pub mod fixtures;
 pub mod harness;
 pub mod interaction;
+pub mod inventory_cases;
 pub mod movement_cases;
 pub mod paper;
 pub mod rcon;
