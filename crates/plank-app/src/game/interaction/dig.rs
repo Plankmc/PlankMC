@@ -114,9 +114,23 @@ impl ServerState {
                     }
                 }
                 DigReply::AckNowWithBlockEntity(pos) => ack_now = Some(pos),
+                DigReply::BlockEntity(pos) => self.send_block_entity(connection, pos),
             }
         }
         ack_now
+    }
+
+    /// The `block_entity_data` of `pos` to the player, when its block entity has an update
+    /// packet.
+    fn send_block_entity(&mut self, connection: ConnectionId, pos: BlockPos) {
+        let packet = self
+            .world
+            .chunks
+            .get(pos.chunk())
+            .and_then(|chunk| block_entity_packet(chunk, pos, self.block_state(pos)));
+        if let (Some(packet), Some(player)) = (packet, self.players.get_mut(&connection)) {
+            player.send(&packet);
+        }
     }
 
     /// Paper's "send block entities after destroy prediction": the pending acknowledgement now

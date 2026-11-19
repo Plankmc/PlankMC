@@ -75,7 +75,8 @@ pub struct LaunchConfig {
     pub settings: ServerSettings,
     /// Network settings.
     pub net: NetSettings,
-    /// `plank.toml`: proxy forwarding and authentication discovery.
+    /// `plank.toml`: proxy forwarding, authentication discovery and `[light]` (which
+    /// [`launch`] applies over `settings.light`).
     pub plank: PlankConfig,
     /// Where the world lives and how it is stored.
     pub world: WorldConfig,
@@ -376,7 +377,14 @@ fn server_dir(config: &LaunchConfig) -> &Path {
     }
 }
 
-/// Maps `plank.toml`'s `[auth]` section onto the auth adapter's settings.
+/// Makes `plank` the source of the game settings it configures, so a [`LaunchConfig`] built in
+/// code starts like one loaded from `plank.toml`: the `[light]` table replaces
+/// `settings.light` (the file loader fills both from the file).
+fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
+    config.settings.light = light_settings(&config.plank);
+    config
+}
+
 /// The `[light]` table of `plank.toml` as the game's light settings (M8 D34, D36).
 fn light_settings(plank: &PlankConfig) -> LightSettings {
     LightSettings {
@@ -385,6 +393,7 @@ fn light_settings(plank: &PlankConfig) -> LightSettings {
     }
 }
 
+/// Maps `plank.toml`'s `[auth]` section onto the auth adapter's settings.
 fn auth_settings(plank: &PlankConfig) -> AuthSettings {
     AuthSettings {
         discovery_url: plank.auth.discovery_url.clone(),
@@ -431,6 +440,7 @@ pub fn launch_cancellable(
     config: LaunchConfig,
     cancel: Arc<AtomicBool>,
 ) -> Result<Option<RunningServer>> {
+    let config = apply_plank_settings(config);
     let started = Instant::now();
     info!(
         "Starting minecraft server version {}",
@@ -1095,6 +1105,24 @@ mod tests {
             config.settings.light,
             LightSettings {
                 chunks_per_tick: 8,
+                write_trusted: true,
+            }
+        );
+    }
+
+    #[test]
+    fn launch_takes_the_light_settings_from_the_plank_config() {
+        // A config built in code that sets only `plank.light` starts like a loaded one.
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = LaunchConfig::load(dir.path()).unwrap();
+        config.plank.light.write_trusted = true;
+        config.plank.light.chunks_per_tick = 3;
+        assert_eq!(config.settings.light, LightSettings::default());
+        let config = apply_plank_settings(config);
+        assert_eq!(
+            config.settings.light,
+            LightSettings {
+                chunks_per_tick: 3,
                 write_trusted: true,
             }
         );

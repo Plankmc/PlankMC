@@ -165,13 +165,15 @@ fn creative_break_is_broadcast_then_acknowledged() {
 fn survival_digging_sends_progress_events_and_acks_every_packet() {
     let (mut state, _storage, _channel, recorder, target) = setup(|_| {});
     dig(&mut state, PlayerActionKind::StartDestroyBlock, target, 1);
-    // The digging tick (6b) queues the particles; the next tick's broadcast sends them.
-    state.tick(Instant::now());
+    // The digging tick (6b) sends the first particles (2019) at once, before the START's
+    // acknowledgement (9a), as Paper's entity tick comes before its connection tick.
     state.tick(Instant::now());
     let ids = ids_of(&recorder);
-    // Digging particles (2019/2020) reach the digger; the START is acknowledged.
-    assert!(ids.contains(&ids::LEVEL_EVENT), "{ids:?}");
-    assert!(ids.contains(&ids::BLOCK_CHANGED_ACK), "{ids:?}");
+    let particles = ids.iter().position(|id| *id == ids::LEVEL_EVENT);
+    let ack = ids.iter().position(|id| *id == ids::BLOCK_CHANGED_ACK);
+    assert!(particles.is_some() && ack.is_some(), "{ids:?}");
+    assert!(particles < ack, "{ids:?}");
+    state.tick(Instant::now());
     assert_ne!(state.level_blocks().state(target), 0);
     recorder.0.lock().unwrap().clear();
     // ABORT carries sequence 0 and is acknowledged too (S3).

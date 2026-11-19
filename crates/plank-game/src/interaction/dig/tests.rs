@@ -331,6 +331,210 @@ fn correct_tool_drops_and_wears() {
 }
 
 #[test]
+fn shears_wear_on_instant_blocks_other_tools_do_not() {
+    // `ShearsItem.mineBlock` wears on every block but fire; `Item.mineBlock` skips instant
+    // blocks (short grass has hardness 0).
+    let shears = stack("minecraft:shears");
+    let mut s = Session::new("minecraft:short_grass");
+    let out = s.act(&digger(GameMode::Survival, &shears), DigAction::Start);
+    assert!(out.broke);
+    assert_eq!(out.tool_damage, 1);
+    let pick = stack("minecraft:diamond_pickaxe");
+    let mut s = Session::new("minecraft:short_grass");
+    let out = s.act(&digger(GameMode::Survival, &pick), DigAction::Start);
+    assert!(out.broke);
+    assert_eq!(out.tool_damage, 0);
+    // Creative players are spared by the caller (`hurtAndBreak`); the rules report nothing.
+    let mut s = Session::new("minecraft:short_grass");
+    let out = s.act(&digger(GameMode::Creative, &shears), DigAction::Start);
+    assert_eq!(out.tool_damage, 0);
+}
+
+/// `(event, pos, except)` of the level events.
+fn level_events_at(events: &[WorldEvent]) -> Vec<(i32, BlockPos, Option<i32>)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            WorldEvent::LevelEvent {
+                event, pos, except, ..
+            } => Some((*event, *pos, *except)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The positions of the `DropResources` records.
+fn drop_positions(events: &[WorldEvent]) -> Vec<BlockPos> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            WorldEvent::DropResources { pos, .. } => Some(*pos),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A door's two halves at `lower` and above it.
+fn door(name: &str, world: &mut MemoryWorld, lower: BlockPos) -> BlockPos {
+    use crate::blocks::families::state::with;
+    let upper = BlockPos::new(lower.x, lower.y + 1, lower.z);
+    world.put(lower, with(state(name), "half", "lower"));
+    world.put(upper, with(state(name), "half", "upper"));
+    upper
+}
+
+#[test]
+fn creative_break_of_an_upper_door_half_drops_nothing() {
+    // `DoublePlantBlock.preventDropFromBottomPart` (spike S8): the lower half goes first
+    // without drops; the breaker sees 2001 for the upper half only, the others upper, lower,
+    // upper.
+    let hand = ItemStack::EMPTY;
+    let mut s = Session {
+        world: MemoryWorld::new(),
+        random: DropRandom::new(1, 1),
+        dig: DigState::new(START),
+    };
+    let upper = door("minecraft:oak_door", &mut s.world, POS);
+    let d = digger(GameMode::Creative, &hand);
+    let out = s
+        .dig
+        .handle(&mut s.world, &mut s.random, &d, DigAction::Start, upper, 2);
+    assert!(out.replies.is_empty());
+    assert_eq!((s.world.state(POS), s.world.state(upper)), (0, 0));
+    let recorded = events(&mut s.world);
+    assert_eq!(
+        level_events_at(&recorded),
+        [
+            (2001, upper, None),
+            (2001, POS, Some(ID)),
+            (2001, upper, Some(ID))
+        ]
+    );
+    // Only the upper half is destroyed with drops, and a door's upper half drops nothing.
+    assert_eq!(drop_positions(&recorded), [upper]);
+    for event in recorded {
+        s.world.context().events.push(event);
+    }
+    crate::loot::resolve_drop_resources(&mut s.world, &mut s.random, true);
+    assert!(spawned(&events(&mut s.world)).is_empty());
+}
+
+#[test]
+fn survival_upper_door_half_takes_the_lower_one_with_its_drop() {
+    // No door needs a tool in 26.3 (not even iron), so in survival the lower half is
+    // destroyed by its shape update after the removal, with drops.
+    let hand = ItemStack::EMPTY;
+    let mut random = DropRandom::new(1, 1);
+    let d = digger(GameMode::Survival, &hand);
+    let mut world = MemoryWorld::new();
+    let upper = door("minecraft:iron_door", &mut world, POS);
+    let mut out = DigOutcome::default();
+    assert!(destroy_block(&mut world, &mut random, &d, upper, &mut out));
+    let events = events(&mut world);
+    assert!(drop_positions(&events).contains(&POS));
+    assert_eq!(
+        level_events_at(&events),
+        [(2001, upper, Some(ID)), (2001, POS, None)]
+    );
+}
+
+#[test]
+fn creative_break_of_a_bed_foot_drops_nothing() {
+    use crate::blocks::families::state::{with, with_dir};
+    use crate::world::Direction;
+    let hand = ItemStack::EMPTY;
+    let mut world = MemoryWorld::new();
+    let bed = with_dir(state("minecraft:red_bed"), "facing", Direction::South);
+    let head = BlockPos::new(POS.x, POS.y, POS.z + 1);
+    world.put(POS, with(bed, "part", "foot"));
+    world.put(head, with(bed, "part", "head"));
+    let mut random = DropRandom::new(1, 1);
+    let d = digger(GameMode::Creative, &hand);
+    let mut out = DigOutcome::default();
+    assert!(destroy_block(&mut world, &mut random, &d, POS, &mut out));
+    assert_eq!((world.state(POS), world.state(head)), (0, 0));
+    let events = events(&mut world);
+    assert_eq!(
+        level_events_at(&events),
+        [
+            (2001, POS, None),
+            (2001, head, Some(ID)),
+            (2001, POS, Some(ID))
+        ]
+    );
+    assert_eq!(drop_positions(&events), [POS]);
+}
+
+/// A session on a chest at [`POS`] whose `LootTable` was never rolled.
+fn loot_chest() -> Session {
+    let mut s = Session::new("minecraft:air");
+    let chest = state("minecraft:chest");
+    s.world
+        .set_block_default(POS, chest, crate::world::flags::UpdateFlags::ALL);
+    s.world.block_entity_mut(POS).unwrap().nbt.insert(
+        "LootTable",
+        plank_nbt::Tag::String("minecraft:chests/simple_dungeon".to_owned()),
+    );
+    events(&mut s.world);
+    s
+}
+
+#[test]
+fn survival_players_may_not_break_a_container_with_a_pending_loot_table() {
+    // D23: refused like Paper's cancelled break (block update, acknowledgement at once, block
+    // entity data); the chest and its loot table stay.
+    let hand = ItemStack::EMPTY;
+    let d = digger(GameMode::Survival, &hand);
+    let mut s = loot_chest();
+    let chest = s.block();
+    s.act(&d, DigAction::Start);
+    // Chest by hand: 1 / 2.5 / 30 per tick, STOP accepted from (ticks + 1) / 75 ≥ 0.7.
+    s.tick(&d, START + 60);
+    events(&mut s.world);
+    let out = s.act(&d, DigAction::Stop);
+    assert!(!out.broke);
+    assert!(out.refused_pending_loot);
+    assert_eq!(
+        out.replies,
+        [
+            DigReply::BlockUpdate(POS),
+            DigReply::AckNowWithBlockEntity(POS)
+        ]
+    );
+    assert_eq!(s.block(), chest);
+    assert!(
+        s.world
+            .block_entity(POS)
+            .unwrap()
+            .nbt
+            .contains_key("LootTable")
+    );
+    let recorded = events(&mut s.world);
+    assert!(level_events(&recorded).is_empty(), "no break effects");
+    assert!(drop_positions(&recorded).is_empty());
+
+    // A delayed destroy that reaches 1.0 is refused too, and resends block and data.
+    let mut s = loot_chest();
+    s.act(&d, DigAction::Start);
+    s.tick(&d, START + 30);
+    s.act(&d, DigAction::Stop);
+    assert!(s.dig.has_delayed_destroy());
+    let out = s.tick(&d, START + 80);
+    assert_eq!(
+        out.replies,
+        [DigReply::BlockUpdate(POS), DigReply::BlockEntity(POS)]
+    );
+    assert_eq!(s.block(), chest);
+
+    // Creative players remove it, without loot.
+    let mut s = loot_chest();
+    let out = s.act(&digger(GameMode::Creative, &hand), DigAction::Start);
+    assert!(out.broke);
+    assert_eq!(s.block(), 0);
+    assert!(spawned(&events(&mut s.world)).is_empty());
+}
+
+#[test]
 fn game_master_blocks_need_creative_op_level_2() {
     let hand = ItemStack::EMPTY;
     let mut s = Session::new("minecraft:command_block");

@@ -723,6 +723,41 @@ impl PlayerMenus {
         self.send_off_hand(inventory, out);
     }
 
+    /// Paper's `containerMenu.forceHeldSlot(hand)` (its "fix inventory desync" after a
+    /// refused interaction): with window 0 open, the slot of the selected hotbar stack (or
+    /// the off hand) is forced and sent with the next state id; another open menu sends
+    /// everything ([`PlayerMenus::send_all_data`]).
+    pub fn force_held_slot(
+        &mut self,
+        inventory: &mut PlayerInventory,
+        external: Option<&mut dyn Storage>,
+        off_hand: bool,
+        out: &mut MenuOutput,
+    ) {
+        if self.open.is_some() {
+            self.send_all_data(inventory, external, out);
+            return;
+        }
+        let index = if off_hand {
+            SLOT_OFFHAND
+        } else {
+            usize::from(inventory.selected())
+        };
+        let Some(slot) = inventory_menu::menu_slot_of(index) else {
+            return;
+        };
+        let (core, _, access) = split!(&mut self.inventory, inventory, None);
+        let current = core.view(&access, slot);
+        core.remote_slots[slot].force(&current);
+        let state_id = core.increment_state_id();
+        out.packets.push(MenuPacket::SetSlot {
+            container_id: core.container_id,
+            state_id,
+            slot: i16::try_from(slot).unwrap_or(i16::MAX),
+            stack: current,
+        });
+    }
+
     /// `broadcastFullState` of the container menu (no slot listeners in Plank: a full send).
     pub fn broadcast_full_state(
         &mut self,

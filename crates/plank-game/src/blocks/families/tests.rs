@@ -97,10 +97,7 @@ fn families_cover_every_probe_class() {
             (0..BLOCKS.len()).any(|i| plank_data::physics::block(i).unwrap().class == *class),
             "{class} is not a probe class"
         );
-        assert!(
-            matches!(*milestone, "M9" | "M11"),
-            "{class}: {milestone}"
-        );
+        assert!(matches!(*milestone, "M9" | "M11"), "{class}: {milestone}");
     }
     assert_eq!(family(s("stone")), Family::Plain);
     assert_eq!(family(s("oak_log")), Family::Axis);
@@ -506,4 +503,105 @@ fn capture_replay_order_and_sound_at_clicked_pos() {
         keys,
         ["front_text", "back_text", "is_waxed", "id", "x", "y", "z"]
     );
+}
+
+/// Runs `f` with a use context for `who` and no container hook.
+fn with_context<T>(
+    who: &Placer,
+    f: impl FnOnce(&mut crate::interaction::use_on::UseContext<'_, '_>) -> T,
+) -> T {
+    let mut signs = SignEditors::new();
+    let mut random = crate::loot::random::LegacyRandom::new(1);
+    let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
+    let mut context = crate::interaction::use_on::UseContext {
+        placer: who,
+        signs: &mut signs,
+        random: &mut random,
+        containers: &mut hook,
+    };
+    f(&mut context)
+}
+
+#[test]
+fn lily_pad_on_the_water_in_view_places_with_a_swing_and_no_sound() {
+    use crate::interaction::use_on::{SwingSource, use_item};
+    // Looking south and down from (0.5, 1.62, 3.5): the ray meets the water at z 4.4.
+    let mut world = MemoryWorld::new();
+    world.put(p(0, -1, 4), s("water"));
+    let who = Placer {
+        mode: GameMode::Survival,
+        ..placer(0.0, 60.0)
+    };
+    let mut stack = ItemStack::of(ItemId::from_name("lily_pad").unwrap(), 2);
+    let outcome = with_context(&who, |context| {
+        use_item(&mut world, context, Hand::Main, &mut stack, 4.5)
+    });
+    // `BlockItem.useOn`'s `SUCCESS`: a predicted swing for the trackers; Paper plays the
+    // place sound only from `ItemStack.useOn`'s replay, so none here.
+    assert_eq!(
+        outcome.result,
+        InteractionResult::Success(SwingSource::Client)
+    );
+    assert_eq!(world.state(p(0, 0, 4)), s("lily_pad"));
+    assert_eq!(stack.count(), 1);
+    assert!(
+        !world
+            .context()
+            .events
+            .events()
+            .iter()
+            .any(|e| matches!(e, WorldEvent::Sound { .. }))
+    );
+}
+
+#[test]
+fn a_spectator_click_on_a_block_without_a_menu_resends_the_held_slot() {
+    use crate::interaction::use_on::{SwingSource, use_item_on};
+    let mut world = MemoryWorld::new();
+    floor(&mut world);
+    world.put(p(0, -1, 1), s("nether_portal"));
+    let who = Placer {
+        mode: GameMode::Spectator,
+        ..placer(0.0, 60.0)
+    };
+    let click = |world: &mut MemoryWorld, item: &str, count: i32, at: BlockPos| {
+        let mut stack = ItemStack::of(ItemId::from_name(item).unwrap(), count);
+        with_context(&who, |context| {
+            use_item_on(
+                world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(at),
+            )
+        })
+    };
+    // Paper's cancelled block interaction: a predicted success and the held slot resent.
+    let outcome = click(&mut world, "stone", 64, p(0, -1, 0));
+    assert_eq!(
+        outcome.result,
+        InteractionResult::Success(SwingSource::Client)
+    );
+    assert_eq!(
+        outcome.replies,
+        [UseReply::ResyncHeldSlot {
+            hand: Hand::Main,
+            all: false
+        }]
+    );
+    assert_eq!(world.state(p(0, 0, 0)), 0, "nothing placed");
+    // A bucket (the client predicts picking up fluids) resends the whole menu.
+    let outcome = click(&mut world, "bucket", 2, p(0, -1, 0));
+    assert_eq!(
+        outcome.replies,
+        [UseReply::ResyncHeldSlot {
+            hand: Hand::Main,
+            all: true
+        }]
+    );
+    // Portals are not cancelled: a plain pass.
+    let outcome = click(&mut world, "stone", 64, p(0, -1, 1));
+    assert_eq!(outcome.result, InteractionResult::Pass);
+    assert!(outcome.replies.is_empty());
 }

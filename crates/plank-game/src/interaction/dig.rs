@@ -14,7 +14,10 @@
 //!   stops;
 //! * `blockActionRestricted` is checked before the creative-tool check in `destroyBlock`, an
 //!   air block is refused (with a resync), and a mismatched ABORT of a stale position clears
-//!   only a loaded one.
+//!   only a loaded one;
+//! * a survival player may not break a container whose loot table was never rolled (D23, a
+//!   known difference): the break is refused like a cancelled `BlockBreakEvent`, and the
+//!   block and its block entity are resent.
 //!
 //! Side effects go to the world's outbox: `block_destruction` stages to the other players
 //! ([`WorldEvent::BlockDestruction`]), level events 2019/2020 (progress particles, every tick,
@@ -31,6 +34,7 @@ use super::rules::{
     can_destroy_block, can_use_game_master_blocks, instabuild, is_game_master_block,
     within_block_interaction_range, within_world_border,
 };
+use crate::blocks::families::double;
 use crate::loot::drops::{self, Breaker, DropRandom};
 use crate::world::events::WorldEvent;
 use crate::world::{self, BlockWorld};
@@ -104,6 +108,9 @@ pub enum DigReply {
     /// Paper's "send block entities after destroy prediction": acknowledge now, then send the
     /// block entity data of the position (the client cleared it when it predicted the break).
     AckNowWithBlockEntity(BlockPos),
+    /// The block entity data of the position, now (a refused delayed destroy: no
+    /// acknowledgement is pending).
+    BlockEntity(BlockPos),
 }
 
 /// What a digging packet or tick did beyond the outbox.
@@ -116,6 +123,10 @@ pub struct DigOutcome {
     pub tool_damage: i32,
     /// Whether a block was broken.
     pub broke: bool,
+    /// D23: the break was refused because the block is a container whose loot table was
+    /// never rolled (Paper's handling of a cancelled break: the block and its block entity
+    /// are resent).
+    pub refused_pending_loot: bool,
 }
 
 /// A player's digging state (`ServerPlayerGameMode`'s digging fields).
@@ -314,7 +325,9 @@ impl DigState {
         destruction(world, digger, pos, -1);
     }
 
-    /// `destroyAndAck`: a refused break resyncs the block.
+    /// `destroyAndAck`: a refused break resyncs the block; a break refused for a pending loot
+    /// table also gets the acknowledgement at once and the block entity data (Paper's cancelled
+    /// `BlockBreakEvent`, D23).
     fn destroy_and_ack(
         world: &mut dyn BlockWorld,
         random: &mut DropRandom,
@@ -324,6 +337,9 @@ impl DigState {
     ) {
         if !destroy_block(world, random, digger, pos, out) {
             out.replies.push(DigReply::BlockUpdate(pos));
+            if out.refused_pending_loot {
+                out.replies.push(DigReply::AckNowWithBlockEntity(pos));
+            }
         }
     }
 
@@ -349,7 +365,14 @@ impl DigState {
                 let progress = self.increment_progress(world, digger, state, pos, elapsed);
                 if progress >= 1.0 {
                     self.has_delayed_destroy = false;
-                    destroy_block(world, random, digger, pos, &mut out);
+                    // Vanilla resends nothing for a refused delayed destroy; the client has
+                    // predicted the break, so a D23 refusal resends the block and its data.
+                    if !destroy_block(world, random, digger, pos, &mut out)
+                        && out.refused_pending_loot
+                    {
+                        out.replies.push(DigReply::BlockUpdate(pos));
+                        out.replies.push(DigReply::BlockEntity(pos));
+                    }
                 }
             }
         } else if self.is_destroying {
@@ -452,6 +475,12 @@ pub fn destroy_block(
         return false;
     }
     let block_entity = world.block_entity(pos).cloned();
+    // D23 (a known difference): Paper rolls the loot table and drops it; Plank cannot roll
+    // chest loot yet, so a survival break is refused like a cancelled `BlockBreakEvent`.
+    if !instabuild(digger.mode) && block_entity.as_ref().is_some_and(drops::holds_pending_loot) {
+        out.refused_pending_loot = true;
+        return false;
+    }
     if is_game_master_block(state) && !can_use_game_master_blocks(digger.mode, digger.op_level) {
         world.block_changed(pos);
         return false;
@@ -480,9 +509,11 @@ pub fn destroy_block(
     true
 }
 
-/// `Block.playerWillDestroy`: a creative player's non-empty shulker box drops itself first,
-/// then the break particles and sound go to everyone but the breaker. (The other halves of
-/// doors, beds and double plants are the placement families' work.)
+/// `Block.playerWillDestroy`: a creative player's non-empty shulker box drops itself first;
+/// a door's upper half, a two-high plant's upper half or a bed's foot broken without drops
+/// removes the other half first without drops ([`double::prevent_other_half_drop`]); then
+/// the break particles and sound go to everyone but the breaker. (Otherwise the other half
+/// goes with its own shape update, after the removal.)
 fn player_will_destroy(
     world: &mut dyn BlockWorld,
     digger: &Digger<'_>,
@@ -495,6 +526,14 @@ fn player_will_destroy(
     {
         drops::creative_shulker_drop(world, pos, state, entity);
     }
+    double::prevent_other_half_drop(
+        world,
+        pos,
+        state,
+        digger.entity_id,
+        instabuild(digger.mode),
+        has_correct_tool_for_drops(digger.main_hand, state),
+    );
     world.context().events.push(WorldEvent::LevelEvent {
         event: LEVEL_EVENT_DESTROY_BLOCK,
         pos,
@@ -505,17 +544,22 @@ fn player_will_destroy(
     state
 }
 
-/// `ItemStack.mineBlock`: durability lost by a tool breaking a block that is not instant.
+/// `ItemStack.mineBlock`: durability lost by a tool (an item with a `tool` component)
+/// breaking a block. `Item.mineBlock` wears it only on blocks that are not instant;
+/// `ShearsItem.mineBlock` on every block but `#fire` (short grass, leaves, ...).
 fn mine_block_damage(tool: &ItemStack, state: u16) -> i32 {
-    match tool_of(tool) {
-        Some(component) if super::destroy_speed::hardness(state) != 0.0 => {
-            if tool.has(ComponentType::UNBREAKABLE) || tool.max_damage().is_none() {
-                0
-            } else {
-                component.damage_per_block.max(0)
-            }
-        }
-        _ => 0,
+    let Some(component) = tool_of(tool) else {
+        return 0;
+    };
+    let wears = if tool.item().name() == "minecraft:shears" {
+        !crate::blocks::families::state::in_tag(state, "minecraft:fire")
+    } else {
+        super::destroy_speed::hardness(state) != 0.0
+    };
+    if !wears || tool.has(ComponentType::UNBREAKABLE) || tool.max_damage().is_none() {
+        0
+    } else {
+        component.damage_per_block.max(0)
     }
 }
 

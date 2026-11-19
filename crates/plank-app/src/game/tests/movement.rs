@@ -222,6 +222,30 @@ fn eleven_blocks_in_one_tick_are_corrected() {
 }
 
 #[test]
+fn a_teleport_confirmation_keeps_the_ground_state() {
+    // Spike S3: digging right after a teleport goes at ground speed on Paper (its server tick
+    // lands the player again); the confirmation does not take the player off the ground.
+    for on_ground in [true, false] {
+        let mut p = Joined::new(ServerSettings::default());
+        let flags = if on_ground {
+            play::move_flags::ON_GROUND
+        } else {
+            0
+        };
+        p.move_raw(p.spawn, flags);
+        p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+        assert_eq!(p.state.players[&1].on_ground(), on_ground);
+        p.tick();
+        // A correction teleport (id 2), then its confirmation.
+        p.move_tick(p.offset(11.0, 0.0, 0.0));
+        assert_eq!(p.positions().len(), 2);
+        p.confirm(2, p.spawn);
+        assert_eq!(p.pos(), p.spawn);
+        assert_eq!(p.state.players[&1].on_ground(), on_ground);
+    }
+}
+
+#[test]
 fn while_frozen_moves_are_not_speed_checked() {
     // `/tick freeze` (M6 D16): vanilla neither counts nor checks moves while the game does
     // not run normally.

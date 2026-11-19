@@ -3,17 +3,21 @@
 //! In order: Paper's spam limiter drops the packet **before** the acknowledgement; a client
 //! that has not loaded is ignored; the sequence is acknowledged (a negative one kicks); a
 //! non-finite hit, a block out of reach (+1 block) or a hit location more than one block from
-//! the clicked block's centre end the handling silently. For a block within the build height,
-//! spawn protection sends its overlay and the world border refuses quietly; otherwise the
-//! rules run ([`plank_game::interaction::use_on::use_item_on`]): block use, then the item,
-//! with Paper's capture and replay.
+//! the clicked block's centre end the handling silently. A block above or below the build
+//! height gets the `build.tooHigh` or `build.tooLow` overlay and nothing else (no resync).
+//! For a block within the build height, spawn protection sends its overlay and the world
+//! border refuses quietly; otherwise the rules run
+//! ([`plank_game::interaction::use_on::use_item_on`]): block use, then the item, with Paper's
+//! capture and replay.
 //!
 //! What the player sees, in order: the sign editor (`block_update` of the sign and
-//! `open_sign_editor`) when a sign was placed or clicked; the world events of the use right
-//! away (the place sound for the others, ...); the menu the block opened (its open sound,
+//! `open_sign_editor`) when a sign was placed or clicked; Paper's held-slot resync of a
+//! spectator's click on a block without a menu; the world events of the use right away (the
+//! place sound for the others, ...); the menu the block opened (its open sound,
 //! `open_screen`, the full content and Paper's off-hand slot, spike S4); then, twice
-//! (vanilla's handler repeats the block), either the `build.tooHigh` overlay — a top-face
-//! click at the build limit with a block item that did nothing — or the arm swing of a
+//! (vanilla's handler repeats the block), either the `build.tooHigh` overlay (a top-face
+//! click at the top limit with a block item that did nothing; in the second block also
+//! `build.tooLow` for such a bottom-face click at the bottom limit) or the arm swing of a
 //! successful use; finally the two resync `block_update`s of the clicked block and the block
 //! next to the clicked face. The placed block reaches everybody with the next chunk
 //! broadcast, then the acknowledgement.
@@ -107,24 +111,42 @@ impl BlockMenu {
 /// What the handler sends after the use, once per repeated block of vanilla's handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AfterUse {
-    /// `build.tooHigh` overlay with the build limit.
+    /// `build.tooHigh` overlay with the top limit.
     TooHigh,
+    /// `build.tooLow` overlay with the bottom limit.
+    TooLow,
     /// The arm swing of a successful use.
     Swing(SwingSource),
     /// Nothing.
     Nothing,
 }
 
-/// One of the two "build limit or swing" blocks of `handleUseItemOn`.
+/// The build height of a level: its lowest and highest block y.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BuildLimits {
+    /// `getMinY`.
+    pub min_y: i32,
+    /// `getMaxY`.
+    pub max_y: i32,
+}
+
+/// One of the two "build limit or swing" blocks of `handleUseItemOn` (`second` for the
+/// second one). A block placement that did nothing gets `build.tooHigh` on a top face at the
+/// top limit in both blocks, and `build.tooLow` on a bottom face at the bottom limit in the
+/// second one only (vanilla's handler checks the bottom only there); a successful use swings.
 pub(crate) fn after_use(
     face: Face,
     result: InteractionResult,
     y: i32,
-    max_y: i32,
+    limits: BuildLimits,
     placement_attempt: bool,
+    second: bool,
 ) -> AfterUse {
-    if face == Face::Up && !result.consumes_action() && y >= max_y && placement_attempt {
+    let refused_placement = !result.consumes_action() && placement_attempt;
+    if refused_placement && face == Face::Up && y >= limits.max_y {
         AfterUse::TooHigh
+    } else if second && refused_placement && face == Face::Down && y <= limits.min_y {
+        AfterUse::TooLow
     } else if result.swing() == SwingSource::None {
         AfterUse::Nothing
     } else {
@@ -143,7 +165,16 @@ pub(crate) fn was_block_placement_attempt(stack: &ItemStack) -> bool {
 
 /// The `build.tooHigh` overlay (`ServerPlayer.sendBuildLimitMessage`): red, with the limit.
 pub(crate) fn too_high_message(max_y: i32) -> TextComponent {
-    TextComponent::translatable_with("build.tooHigh", vec![TranslationArg::Int(max_y)])
+    build_limit_message("build.tooHigh", max_y)
+}
+
+/// The `build.tooLow` overlay (`ServerPlayer.sendBuildLimitMessage`): red, with the limit.
+pub(crate) fn too_low_message(min_y: i32) -> TextComponent {
+    build_limit_message("build.tooLow", min_y)
+}
+
+fn build_limit_message(key: &str, limit: i32) -> TextComponent {
+    TextComponent::translatable_with(key, vec![TranslationArg::Int(limit)])
         .color(TextColor::Named(NamedColor::Red))
 }
 
@@ -338,6 +369,9 @@ impl ServerState {
                     };
                     self.broadcast_entity_event_and_self(connection, event);
                 }
+                UseReply::ResyncHeldSlot { hand, all } => {
+                    self.resync_held_slot(connection, hand == Hand::Off, all);
+                }
                 UseReply::OpenSignEditor { pos, front } => {
                     let state = self.block_state_or_void(pos);
                     if let Some(player) = self.players.get_mut(&connection) {
@@ -356,6 +390,26 @@ impl ServerState {
                     }
                 }
             }
+        }
+    }
+
+    /// Paper's resync after a refused interaction: the container menu's `forceHeldSlot`, or
+    /// `sendAllDataToRemote` when `all` (the client predicted the interaction).
+    fn resync_held_slot(&mut self, connection: ConnectionId, off_hand: bool, all: bool) {
+        let mut out = plank_game::menu::MenuOutput::default();
+        containers::with_menus(self, connection, |menus, items, external, _| {
+            if all {
+                menus.send_all_data(items, external, &mut out);
+            } else {
+                menus.force_held_slot(items, external, off_hand, &mut out);
+            }
+        });
+        if let Some(player) = self.players.get_mut(&connection) {
+            super::super::inventory::deliver_to(
+                player,
+                &mut self.block_changes.context.events,
+                out,
+            );
         }
     }
 
@@ -440,31 +494,31 @@ impl ServerState {
         }
         let face = Face::ALL[usize::from(packet.hit.face.min(5))];
         let dimension = self.world.chunks.dimension();
-        let max_y = dimension.min_y + dimension.height - 1;
-        if pos.y <= max_y {
-            let uuid = player.uuid();
-            let protection = SpawnProtection {
-                spawn: self.world.level_state.spawn().pos,
-                radius: self.settings.spawn_protection,
-                any_ops: self.admin.snapshot().ops().next().is_some(),
-                is_op: self.is_op(uuid),
-                in_spawn_dimension: true,
-            };
-            if protection.protects(pos) {
-                if let Some(player) = self.players.get_mut(&connection) {
-                    player.send(&SystemChat {
-                        content: spawn_protection_message(pos),
-                        overlay: true,
-                    });
-                }
-            } else if within_world_border(pos) {
-                self.use_on_block(connection, &placer, hand, face, packet, max_y);
-            }
-        } else if let Some(player) = self.players.get_mut(&connection) {
-            player.send(&SystemChat {
-                content: too_high_message(max_y),
-                overlay: true,
-            });
+        let limits = BuildLimits {
+            min_y: dimension.min_y,
+            max_y: dimension.min_y + dimension.height - 1,
+        };
+        // Outside the build height: the overlay alone, no resync.
+        if pos.y > limits.max_y {
+            self.send_overlay(connection, too_high_message(limits.max_y));
+            return;
+        }
+        if pos.y < limits.min_y {
+            self.send_overlay(connection, too_low_message(limits.min_y));
+            return;
+        }
+        let uuid = player.uuid();
+        let protection = SpawnProtection {
+            spawn: self.world.level_state.spawn().pos,
+            radius: self.settings.spawn_protection,
+            any_ops: self.admin.snapshot().ops().next().is_some(),
+            is_op: self.is_op(uuid),
+            in_spawn_dimension: true,
+        };
+        if protection.protects(pos) {
+            self.send_overlay(connection, spawn_protection_message(pos));
+        } else if within_world_border(pos) {
+            self.use_on_block(connection, &placer, hand, face, packet, limits);
         }
         let next = plank_game::world::relative(pos, face);
         for resync in [pos, next] {
@@ -478,6 +532,16 @@ impl ServerState {
         }
     }
 
+    /// A red overlay message to the player.
+    fn send_overlay(&mut self, connection: ConnectionId, content: TextComponent) {
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.send(&SystemChat {
+                content,
+                overlay: true,
+            });
+        }
+    }
+
     /// `gameMode.useItemOn` and what the handler does with its result.
     fn use_on_block(
         &mut self,
@@ -486,7 +550,7 @@ impl ServerState {
         hand: Hand,
         face: Face,
         packet: &UseItemOn,
-        max_y: i32,
+        limits: BuildLimits,
     ) {
         let before = self.hand_stack(connection, hand);
         let other_hand = self.hand_stack(
@@ -516,16 +580,11 @@ impl ServerState {
             self.open_block_menu(connection, menu);
         }
         let placement_attempt = was_block_placement_attempt(&before);
-        for _ in 0..2 {
-            match after_use(face, outcome.result, hit.pos.y, max_y, placement_attempt) {
-                AfterUse::TooHigh => {
-                    if let Some(player) = self.players.get_mut(&connection) {
-                        player.send(&SystemChat {
-                            content: too_high_message(max_y),
-                            overlay: true,
-                        });
-                    }
-                }
+        for second in [false, true] {
+            let y = hit.pos.y;
+            match after_use(face, outcome.result, y, limits, placement_attempt, second) {
+                AfterUse::TooHigh => self.send_overlay(connection, too_high_message(limits.max_y)),
+                AfterUse::TooLow => self.send_overlay(connection, too_low_message(limits.min_y)),
                 AfterUse::Swing(source) => self.swing(connection, hand, source),
                 AfterUse::Nothing => {}
             }

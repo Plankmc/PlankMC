@@ -417,6 +417,74 @@ fn build_limit_sends_two_overlays() {
         state_name(&mut state, BlockPos::new(top.x + 1, 319, top.z)),
         "minecraft:stone"
     );
+
+    // A block above the build height (y 320): the overlay alone, no resync.
+    clear(&recorder);
+    use_on(&mut state, up(top), 0, [0.5, 0.0, 0.5], 6);
+    assert_eq!(block_ids(&recorder), [ids::SYSTEM_CHAT]);
+    let chats = sent::<SystemChat>(&recorder);
+    assert!(chats[0].overlay);
+    assert_eq!(chats[0].content, super::too_high_message(319));
+}
+
+#[test]
+fn a_bottom_face_click_at_the_bottom_limit_sends_too_low_before_the_resyncs() {
+    let Setup {
+        mut state,
+        storage: _storage,
+        channel: _channel,
+        recorder,
+        ..
+    } = setup("stone");
+    let feet = state.players[&1].pos();
+    #[allow(clippy::cast_possible_truncation)]
+    let bottom = BlockPos::new(feet.x.floor() as i32, -64, feet.z.floor() as i32);
+    let bedrock = plank_data::blocks::default_state("minecraft:bedrock").unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(bottom, bedrock, UpdateFlags::ALL)
+    );
+    state.tick(Instant::now());
+    clear(&recorder);
+    use_on(&mut state, bottom, 0, [0.5, 0.0, 0.5], 3);
+    // Vanilla's second build-limit block: `build.tooLow` with the bottom limit.
+    assert_eq!(
+        block_ids(&recorder),
+        [ids::SYSTEM_CHAT, ids::BLOCK_UPDATE, ids::BLOCK_UPDATE]
+    );
+    let chats = sent::<SystemChat>(&recorder);
+    assert!(chats[0].overlay);
+    assert_eq!(chats[0].content, super::too_low_message(-64));
+    let updates = sent::<BlockUpdate>(&recorder);
+    assert_eq!(updates[0].pos, bottom);
+    assert_eq!(updates[1].pos, BlockPos::new(bottom.x, -65, bottom.z));
+    assert_eq!(updates[1].state.0, 18_649, "void air below the world");
+}
+
+#[test]
+fn a_spectator_click_without_a_menu_resends_the_held_slot() {
+    let Setup {
+        mut state,
+        storage: _storage,
+        channel: _channel,
+        recorder,
+        target,
+    } = setup("stone");
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(GameMode::Spectator);
+    clear(&recorder);
+    place_on_top(&mut state, target, 3);
+    // Paper's `forceHeldSlot`: window 0's slot of the selected hotbar stack.
+    let slots = sent::<play::ContainerSetSlot>(&recorder);
+    assert_eq!(slots.len(), 1);
+    assert_eq!((slots[0].container_id.0, slots[0].slot), (0, 36));
+    assert_eq!(state_name(&mut state, up(target)), "minecraft:air");
+    // Nothing else changes: the two resyncs only.
+    assert_eq!(block_ids(&recorder), [ids::BLOCK_UPDATE, ids::BLOCK_UPDATE]);
 }
 
 #[test]

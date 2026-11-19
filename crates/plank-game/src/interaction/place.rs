@@ -19,6 +19,10 @@
 //! 5. the place sound plays at the centre of the **clicked** block (Paper), for everyone but
 //!    the placer; the stack shrinks unless the placer has infinite materials.
 //!
+//! Outside `ItemStack.useOn` (lily pads and frogspawn used on the water in view) nothing is
+//! captured and no place sound plays: Paper moved `BlockItem.place`'s sound to the capture's
+//! replay and keeps it in `place` only for placements without a player (dispensers).
+//!
 //! Without plugins the placement is never cancelled, so nothing is reverted.
 
 use plank_data::physics;
@@ -223,8 +227,7 @@ impl Placed {
 /// `BlockItem.place` (see the module documentation). `stack` is the stack in `hand`; it
 /// shrinks by one unless the placer has infinite materials. With `capturing` (the
 /// `ItemStack.useOn` path) Paper's capture and replay apply and the sound plays at the
-/// clicked block; without it the writes apply at once and the sound plays at the placed
-/// block, as in vanilla.
+/// clicked block; without it the writes apply at once and no sound plays (Paper).
 pub fn place_block_item(
     world: &mut dyn BlockWorld,
     placer: &Placer,
@@ -293,8 +296,9 @@ pub fn place_block_item(
         }
     }
 
-    let sound_pos = if capturing { hit.pos } else { pos };
-    play_place_sound(world, placed, sound_pos, placer.entity_id);
+    if capturing {
+        play_place_sound(world, placed, hit.pos, placer.entity_id);
+    }
     if !placer.infinite_materials() {
         stack.shrink(1);
     }

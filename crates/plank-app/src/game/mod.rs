@@ -821,7 +821,8 @@ impl ServerState {
             &mut self.players,
         );
 
-        // 6b. Digging (M7 D12): changes are broadcast next tick, like vanilla.
+        // 6b. Digging (M7 D12): its level events and crack stages go out at once, block
+        // changes and drops with the next tick's broadcast, like vanilla.
         self.tick_digging(now);
         // 6b. Item entities (M7 D7, D26): physics, despawn and pickup.
         self.tick_items();

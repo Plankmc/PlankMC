@@ -3,12 +3,13 @@
 //! The limiter, the loaded check and the acknowledgement work as for `use_item_on`. The
 //! player's rotation is taken from the packet for the use (vanilla snaps the player to it).
 //! In M7 only items placed on the water the player looks at (lily pads, frogspawn) change
-//! blocks; everything else passes. A server-side swing is sent to the player too; no block
-//! is resent.
+//! blocks (without a place sound, as in Paper); everything else passes. A successful use
+//! swings the arm for the players tracking the user (vanilla's `handleUseItem`), and for the
+//! user too when the server swings; no block is resent.
 
 use plank_game::interaction::place_context::Hand;
 use plank_game::interaction::rules::DEFAULT_BLOCK_INTERACTION_RANGE;
-use plank_game::interaction::use_on::{self, SwingSource};
+use plank_game::interaction::use_on;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::UseItem;
 use plank_protocol::packets::play::block::InteractionHand;
@@ -56,8 +57,7 @@ impl ServerState {
         }
         self.send_use_replies(connection, &outcome);
         self.flush_world_events();
-        if outcome.result.swing() == SwingSource::Server {
-            self.swing(connection, hand, SwingSource::Server);
-        }
+        // `success.shouldSwing()`: a predicted swing goes to the trackers only.
+        self.swing(connection, hand, outcome.result.swing());
     }
 }

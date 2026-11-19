@@ -92,6 +92,15 @@ pub enum UseReply {
         /// The hand that held it.
         hand: Hand,
     },
+    /// Paper's resync after a refused interaction ("fix inventory desync"): the container
+    /// menu's `forceHeldSlot(hand)`, or all of its data when the client predicted the
+    /// interaction (`MCUtil.clientPredictsInteraction`).
+    ResyncHeldSlot {
+        /// The hand used.
+        hand: Hand,
+        /// Send the whole container menu instead.
+        all: bool,
+    },
 }
 
 /// What a use did.
@@ -148,6 +157,18 @@ pub fn use_item_on(
     let state = world.state(pos);
     if placer.mode == GameMode::Spectator {
         let result = (context.containers)(world, placer, pos, state);
+        if result.is_none() && !is_portal(state) {
+            // Paper: a spectator's click on a block without a menu is an interaction
+            // cancelled for the block: the held slot is resent and the click counts as a
+            // (predicted) success.
+            return UseOutcome {
+                result: InteractionResult::Success(SwingSource::Client),
+                replies: vec![UseReply::ResyncHeldSlot {
+                    hand,
+                    all: client_predicts_interaction(placer, state, stack),
+                }],
+            };
+        }
         return UseOutcome::of(if result.is_some_and(InteractionResult::consumes_action) {
             InteractionResult::Consume
         } else {
@@ -477,6 +498,54 @@ pub fn use_item(
         result: placed.result,
         replies: placed.replies,
     }
+}
+
+/// `state.getBlock() instanceof Portal`: Paper does not cancel a spectator's click on these.
+fn is_portal(state: u16) -> bool {
+    matches!(
+        name(state),
+        "minecraft:nether_portal" | "minecraft:end_portal" | "minecraft:end_gateway"
+    )
+}
+
+/// Paper's `MCUtil.clientPredictsInteraction(player, state, stack)`: whether the client
+/// changed its inventory itself for this click, so a refused click resends the whole menu
+/// instead of the held slot.
+fn client_predicts_interaction(placer: &Placer, state: u16, stack: &ItemStack) -> bool {
+    let class = plank_data::physics::block_of_state(state).map_or("", |b| b.class);
+    if class == "FlowerPotBlock" && name(state) != "minecraft:flower_pot" {
+        return true;
+    }
+    // The other cases need more than one item or infinite materials.
+    if stack.count() <= 1 && !placer.infinite_materials() {
+        return false;
+    }
+    let item = stack.item().name();
+    let water_potion = matches!(
+        item,
+        "minecraft:potion" | "minecraft:splash_potion" | "minecraft:lingering_potion"
+    ) && matches!(
+        stack.get(ComponentType::POTION_CONTENTS),
+        Some(ComponentValue::PotionContents(contents))
+            if contents.potion.is_some_and(|p| p.name() == "minecraft:water")
+    );
+    let bucket = matches!(
+        item,
+        "minecraft:bucket"
+            | "minecraft:water_bucket"
+            | "minecraft:lava_bucket"
+            | "minecraft:pufferfish_bucket"
+            | "minecraft:salmon_bucket"
+            | "minecraft:cod_bucket"
+            | "minecraft:tropical_fish_bucket"
+            | "minecraft:axolotl_bucket"
+            | "minecraft:sulfur_cube_bucket"
+            | "minecraft:tadpole_bucket"
+    );
+    (water_potion && state::in_tag(state, "minecraft:convertible_to_mud"))
+        || (name(state) == "minecraft:lodestone" && item == "minecraft:compass")
+        || bucket
+        || item == "minecraft:glass_bottle"
 }
 
 /// The look vector of a yaw and pitch (`calculateViewVector`).

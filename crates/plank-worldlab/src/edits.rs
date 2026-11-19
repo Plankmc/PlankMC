@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use plank_app::{LightSettings, ServerSettings};
+use plank_app::ServerSettings;
 use plank_config::{LightConfig, PlankConfig};
 use plank_net::RconSettings;
 use plank_protocol::types::VarInt;
@@ -333,14 +333,9 @@ fn start_plank(view_distance: u8, write_trusted: bool) -> Result<PlankTarget> {
         simulation_distance: view_distance,
         game_mode: GameMode::Survival,
         white_list: false,
-        // The game reads `[light]` from here (`launch` does not apply `PlankConfig::light`;
-        // the file loader copies it into the settings).
-        light: LightSettings {
-            write_trusted,
-            ..LightSettings::default()
-        },
         ..ServerSettings::default()
     };
+    // `launch` applies `[light]` over the settings.
     let plank = PlankConfig {
         light: LightConfig {
             write_trusted,

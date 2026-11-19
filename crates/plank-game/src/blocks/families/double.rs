@@ -1,7 +1,8 @@
 //! Two-block families: doors (two halves and a hinge from the neighbours), beds (foot and
 //! head) and two-high plants. Placement writes the first block; the other one is written by
 //! `setPlacedBy` (`interaction::place`); each half's shape update removes it when the other
-//! half is gone.
+//! half is gone. A player who breaks the half that does not drop removes the other half first
+//! without drops ([`prevent_other_half_drop`]).
 
 use plank_types::BlockPos;
 
@@ -12,7 +13,82 @@ use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::blocks::support::is_collision_shape_full_block;
 use crate::interaction::place_context::PlaceContext;
+use crate::world::events::WorldEvent;
+use crate::world::flags::UpdateFlags;
 use crate::world::{BlockWorld, Direction, relative};
+
+/// Level event: break particles and sound (data: the broken state).
+const LEVEL_EVENT_DESTROY_BLOCK: i32 = 2001;
+
+/// The other-half part of `playerWillDestroy` for doors, two-high plants and beds, before the
+/// broken block's own break effects:
+///
+/// * `DoorBlock`: a player who prevents block drops (creative) or does not hold the correct
+///   tool for the door, and `DoublePlantBlock`: a creative player, breaking the **upper**
+///   half (`DoublePlantBlock.preventDropFromBottomPart`);
+/// * `AbstractBedBlock`: a creative player breaking the **foot**.
+///
+/// The half that carries the drops (the lower half, the head) becomes air (water for a
+/// waterlogged half) with flags 35 (`UPDATE_ALL | UPDATE_SUPPRESS_DROPS`), and its break
+/// effects (2001) go to everyone but the breaker. That change's shape update destroys the
+/// broken half at once (with the break effects for everyone, the breaker included, and drops
+/// that its loot table leaves empty), so nothing drops. `prevents_drops` is
+/// `Player.preventsBlockDrops`, `correct_tool` `Player.hasCorrectToolForDrops` for `state`.
+pub fn prevent_other_half_drop(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    breaker: i32,
+    prevents_drops: bool,
+    correct_tool: bool,
+) {
+    let other = match family(state) {
+        Family::Door if prevents_drops || !correct_tool => bottom_part(world.as_dyn(), pos, state),
+        Family::DoublePlant if prevents_drops => bottom_part(world.as_dyn(), pos, state),
+        Family::Bed if prevents_drops => bed_head(world.as_dyn(), pos, state),
+        _ => None,
+    };
+    let Some((other_pos, other_state)) = other else {
+        return;
+    };
+    let replacement = if state::is_water_source(other_state) {
+        state::default_of("minecraft:water").unwrap_or(0)
+    } else {
+        0
+    };
+    world.set_block_default(
+        other_pos,
+        replacement,
+        UpdateFlags::ALL | UpdateFlags::SUPPRESS_DROPS,
+    );
+    world.context().events.push(WorldEvent::LevelEvent {
+        event: LEVEL_EVENT_DESTROY_BLOCK,
+        pos: other_pos,
+        data: i32::from(other_state),
+        global: false,
+        except: Some(breaker),
+    });
+}
+
+/// The lower half below an upper half of the same block (`preventDropFromBottomPart`).
+fn bottom_part(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> Option<(BlockPos, u16)> {
+    if get(state, "half") != Some("upper") {
+        return None;
+    }
+    let below = relative(pos, Direction::Down);
+    let bottom = world.state(below);
+    (same_block(bottom, state) && get(bottom, "half") == Some("lower")).then_some((below, bottom))
+}
+
+/// The head of a bed's foot (`getNeighbourDirection(FOOT, facing)` is the facing).
+fn bed_head(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> Option<(BlockPos, u16)> {
+    if get(state, "part") != Some("foot") {
+        return None;
+    }
+    let head_pos = relative(pos, get_dir(state, "facing")?);
+    let head = world.state(head_pos);
+    (same_block(head, state) && get(head, "part") == Some("head")).then_some((head_pos, head))
+}
 
 /// `getStateForPlacement` of doors, beds and two-high plants.
 pub fn state_for_placement(

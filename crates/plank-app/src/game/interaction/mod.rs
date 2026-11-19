@@ -114,7 +114,12 @@ impl ServerState {
     }
 
     /// D7 step 6b: every player's digging tick (`ServerPlayerGameMode.tick`) at this tick's
-    /// lag-compensation clock. Changes made here are broadcast next tick, like vanilla.
+    /// lag-compensation clock. Block changes made here are broadcast next tick, like vanilla.
+    ///
+    /// The tick's level events and crack stages go out at once: Paper sends them from the
+    /// player's entity tick, which runs before the connection tick that sends the
+    /// acknowledgements, so the first digging particles of a START reach the digger before
+    /// its acknowledgement. Drops stay in the outbox for the next broadcast.
     pub(super) fn tick_digging(&mut self, now: Instant) {
         let now_tick = self.lag_tick(now);
         let players = &self.players;
@@ -125,6 +130,10 @@ impl ServerState {
         ids.sort_unstable();
         for connection in ids {
             self.tick_dig(connection, now_tick);
+        }
+        let items = super::broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
+        for item in items {
+            self.block_changes.context.events.push(item);
         }
     }
 

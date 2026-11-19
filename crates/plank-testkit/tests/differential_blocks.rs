@@ -723,8 +723,8 @@ async fn blocks_script(server: &Server) -> Report {
     s.settle().await;
     // Stone by hand: 150 ticks of wall time to 1.0, STOP accepted from 0.7 (5.25 s). First
     // with no movement packet since the teleport: Paper digs at ground speed (as in spike
-    // S3); Plank takes the confirmation of the teleport as "not on the ground" (vanilla's
-    // handlePlayerPositionChange(onGround = false)) and digs five times slower.
+    // S3; its server tick lands the player after the confirmation), and so does Plank (the
+    // confirmation keeps the ground state).
     s.dig_for(
         "survival stone by hand right after a teleport, STOP at 5.6 s",
         p(4, FLOOR, 3),
@@ -732,7 +732,7 @@ async fn blocks_script(server: &Server) -> Report {
         Duration::ZERO,
     )
     .await;
-    // On the ground again, Plank's delayed destroy of that stone completes (unrecorded).
+    // On the ground again (a vanilla client reports it), and time for any delayed destroy.
     s.ground().await;
     s.a().pump_for(Duration::from_secs(3)).await.unwrap();
     s.settle().await;
@@ -1410,6 +1410,28 @@ async fn blocks_script(server: &Server) -> Report {
     )
     .await;
     s.setup(&["kill @e[type=minecraft:item]".to_owned()]).await;
+    // D23: survival breaking by hand (75 ticks to 1.0, STOP accepted from 2.6 s). Paper rolls
+    // the loot and drops it with the chest; Plank refuses the break. The chest is removed
+    // afterwards so the rejoin compares the same world.
+    s.setup(&[
+        "setblock -1 -60 34 minecraft:chest{LootTable:\"minecraft:chests/simple_dungeon\"}"
+            .to_owned(),
+        "gamemode survival Alpha".to_owned(),
+    ])
+    .await;
+    s.dig_for(
+        "survival break a chest with a loot table (refused)",
+        p(-1, FLOOR, 34),
+        Duration::from_millis(3000),
+        Duration::ZERO,
+    )
+    .await;
+    s.setup(&[
+        "gamemode creative Alpha".to_owned(),
+        "setblock -1 -60 34 minecraft:air".to_owned(),
+        "kill @e[type=minecraft:item]".to_owned(),
+    ])
+    .await;
 
     // ---- S6: light_update reaches border players only, before the block update --------------
     s.setup(&[
@@ -1588,8 +1610,12 @@ const NO_SCHEDULED_TICKS: &str = "D9: scheduled ticks are recorded and saved, ne
                                   Paper's sand falls two ticks after it was placed";
 /// Why the loot-table chest rows differ.
 const LOOT_TABLES: &str = "D23: a container with a pending LootTable is refused without anything \
-                           sent and drops nothing when broken; Paper rolls the loot (random), \
-                           opens it and drops the contents";
+                           sent and drops nothing when broken in creative; Paper rolls the loot \
+                           (random), opens it and drops the contents";
+/// Why the survival break of a loot-table chest differs.
+const LOOT_TABLE_SURVIVAL_BREAK: &str = "D23: Plank refuses a survival player's break of a container with a pending LootTable (the \
+     block is resent and acknowledged at once, nothing breaks); Paper rolls the loot and drops \
+     it with the chest";
 
 /// Paper and Plank differences of [`blocks_differential`] (see the module docs).
 const KNOWN_BLOCKS: &[Known] = &[
@@ -1799,6 +1825,18 @@ const KNOWN_BLOCKS: &[Known] = &[
         paper: Expect::Has("add_entity e1 item"),
         plank: Expect::Lacks("add_entity"),
         why: LOOT_TABLES,
+    },
+    Known {
+        label: "survival break a chest with a loot table (refused) @Alpha",
+        paper: Expect::Has("(-1, -60, 34) air"),
+        plank: Expect::Has("block_update (-1, -60, 34) chest"),
+        why: LOOT_TABLE_SURVIVAL_BREAK,
+    },
+    Known {
+        label: "survival break a chest with a loot table (refused) @Bravo",
+        paper: Expect::Has("level_event 2001 (-1, -60, 34) chest"),
+        plank: Expect::Lacks("level_event 2001"),
+        why: LOOT_TABLE_SURVIVAL_BREAK,
     },
     // ---- Light timing (design §5, D35) -------------------------------------------------------
     Known {

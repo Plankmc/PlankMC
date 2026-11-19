@@ -192,6 +192,26 @@ fn container_size(name: &str) -> Option<usize> {
     })
 }
 
+/// Vanilla's `RandomizableContainer` block entity types: the containers a `LootTable` fills.
+const RANDOMIZABLE_CONTAINERS: &[&str] = &[
+    "minecraft:chest",
+    "minecraft:trapped_chest",
+    "minecraft:barrel",
+    "minecraft:dispenser",
+    "minecraft:dropper",
+    "minecraft:hopper",
+    "minecraft:shulker_box",
+    "minecraft:crafter",
+    "minecraft:decorated_pot",
+];
+
+/// Whether `entity` is a container whose `LootTable` was never rolled (D23: survival players
+/// may not break it, and it drops nothing when removed otherwise).
+pub fn holds_pending_loot(entity: &BlockEntity) -> bool {
+    RANDOMIZABLE_CONTAINERS.contains(&type_name(entity.kind))
+        && entity.nbt.contains_key("LootTable")
+}
+
 /// The registry name of a block entity type.
 fn type_name(kind: u32) -> &'static str {
     plank_items::registry::entry_of("minecraft:block_entity_type", kind).unwrap_or("")

@@ -199,6 +199,12 @@ impl Player {
     /// `handleAcceptTeleportPacket`: a stale id is ignored; a confirmation with nothing
     /// pending or with invalid values kicks; otherwise the player is placed where the
     /// teleport put them and the echoed position is validated like a move.
+    ///
+    /// Vanilla and Paper validate the echo as a move "not on the ground", but the player's
+    /// next server tick runs `travel` (gravity against the blocks below), which puts a player
+    /// standing on a block back on the ground before anything else happens: digging right
+    /// after a teleport goes at ground speed (spike S3). Plank simulates no server-side
+    /// movement, so the confirmation keeps the ground state the teleport left instead.
     pub(super) fn handle_accept_teleport(
         &mut self,
         packet: &play::AcceptTeleportation,
@@ -220,7 +226,15 @@ impl Player {
         self.set_pos(clamp_horizontal(awaiting));
         self.movement.last_good = awaiting;
         self.movement.awaiting = None;
-        self.position_change(echoed, packet.yaw, packet.pitch, false, chunks, settings);
+        let on_ground = self.on_ground;
+        self.position_change(
+            echoed,
+            packet.yaw,
+            packet.pitch,
+            on_ground,
+            chunks,
+            settings,
+        );
     }
 
     /// `handleClientTickEnd`.
