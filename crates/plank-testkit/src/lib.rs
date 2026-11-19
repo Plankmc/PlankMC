@@ -26,6 +26,9 @@
 //! * [`stacks`]: decoding the stacks of captured packets with `plank-items` (an explicit
 //!   component length measure), hashed and delimited stacks for serverbound packets, and a
 //!   client-side view of menus.
+//! * [`blocks_cases`]: block interaction packets normalised for the M7/M8 block suites
+//!   (entity ids as names, sets for hash orders, light kept apart) and chunk helpers (the
+//!   loaded and border chunks of a trace, single blocks and light values of a chunk packet).
 //! * [`auth_server`]: a fake Minecraft services server (discovery, `join`, `hasJoined`,
 //!   `/publickeys`) with fault modes and a fixed test services key, for online-mode tests.
 
@@ -34,6 +37,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod auth_server;
+pub mod blocks_cases;
 pub mod client;
 pub mod compare;
 pub mod fixtures;
