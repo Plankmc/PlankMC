@@ -5,16 +5,16 @@
 //! [`WorldContext`](super::WorldContext)) index the chunks by their next trigger and run the due
 //! ticks in phase 5a ([`super::level::scheduled_ticks`]).
 //!
-//! Vanilla's `Level.scheduleTick` turns a delay into an absolute trigger tick and takes the
-//! next level-wide sub-tick number, even when the chunk already holds a tick of that type at
-//! that position (the new tick is then dropped). Scheduling into an unloaded chunk is a
-//! no-op (vanilla logs it in development builds only).
+//! Vanilla's `Level.scheduleTick` turns a delay into an absolute trigger tick
+//! (`trigger = game_time + delay`) and takes the next level-wide sub-tick number, even when
+//! the chunk already holds a tick of that type at that position (the new tick is then
+//! dropped). Scheduling into an unloaded chunk is a no-op (vanilla logs it in development
+//! builds only). When the new tick becomes its chunk's head, the runner's index follows, so a
+//! fluid tick scheduled with a due trigger during the block phase runs in the same tick's
+//! fluid phase (TK §1.5.4).
 //!
 //! Tick types are numeric: the `minecraft:block` registry id ([`super::block_id`]) for block
 //! ticks, the `minecraft:fluid` registry id ([`crate::fluids::WATER`], ...) for fluid ticks.
-//!
-//! W0 seam: the functions keep M7's bodies (the tick is recorded in the chunk); package K2
-//! adds the runner index updates and [`will_tick_this_tick`].
 
 pub mod level;
 
@@ -64,17 +64,25 @@ pub fn schedule_tick(
     let Some(ticks) = world.ticks_mut(pos) else {
         return false;
     };
-    let list = match kind {
-        TickKind::Block => &mut ticks.blocks,
-        TickKind::Fluid => &mut ticks.fluids,
-    };
-    list.schedule(ScheduledTick {
+    let container = level::list_mut(ticks, kind);
+    let added = container.schedule(ScheduledTick {
         kind: type_id,
         pos,
         trigger_tick,
         priority: priority as i32,
         sub_tick_order,
-    })
+    });
+    if !added {
+        return false;
+    }
+    // Scheduled sub-ticks are unique, so the head is this tick exactly when they match.
+    let is_head = container
+        .peek()
+        .is_some_and(|head| head.sub_tick_order == sub_tick_order && head.pos == pos);
+    if is_head {
+        level::runner(world.context(), kind).head_scheduled(pos.chunk(), trigger_tick);
+    }
+    true
 }
 
 /// `scheduleTick(pos, block, delay)` with the normal priority: a block tick typed by the block
@@ -91,7 +99,8 @@ pub fn schedule_block_tick(world: &mut dyn BlockWorld, pos: BlockPos, state: u16
 }
 
 /// `hasScheduledTick(pos, type)`: whether a tick of `kind` typed `type_id` is pending at
-/// `pos`, loaded ticks included. `false` in unloaded chunks.
+/// `pos`, loaded ticks included. `false` in unloaded chunks, and for a tick the running game
+/// tick already collected ([`will_tick_this_tick`] answers for those).
 pub fn has_scheduled_tick(
     world: &dyn BlockWorld,
     kind: TickKind,
@@ -107,8 +116,6 @@ pub fn has_scheduled_tick(
 /// `willTickThisTick(pos, type)`: whether a tick of `kind` typed `type_id` at `pos` was
 /// collected by this tick's run and has not run yet (D4; redstone torches and diodes guard
 /// their schedules with it).
-///
-/// W0 stub: `false` until package K2 fills the runner.
 pub fn will_tick_this_tick(
     world: &dyn BlockWorld,
     kind: TickKind,
@@ -171,11 +178,51 @@ mod tests {
         ));
         assert!(!will_tick_this_tick(&world, TickKind::Block, pos, sand()));
         let ticks = world.ticks(pos).unwrap();
-        let block = &ticks.blocks.scheduled()[0];
+        let block = ticks.blocks.peek().unwrap();
         assert_eq!((block.trigger_tick, block.sub_tick_order), (102, 0));
         // The rejected tick still used sub-tick 1.
-        assert_eq!(ticks.fluids.scheduled()[0].sub_tick_order, 2);
-        assert_eq!(ticks.fluids.to_saved(103)[0].delay, 2);
+        assert_eq!(ticks.fluids.peek().unwrap().sub_tick_order, 2);
+        assert_eq!(ticks.fluids.pack(103)[0].delay, 2);
+        // Both heads are indexed by their runners.
+        let context = world.context_ref();
+        assert_eq!(context.block_ticks.next_trigger(pos.chunk()), Some(102));
+        assert_eq!(context.fluid_ticks.next_trigger(pos.chunk()), Some(105));
+    }
+
+    #[test]
+    fn index_follows_new_heads_only() {
+        let mut world = MemoryWorld::new();
+        let chunk = BlockPos::new(0, 64, 0).chunk();
+        let at = |x| BlockPos::new(x, 64, 0);
+        schedule_tick(
+            &mut world,
+            TickKind::Block,
+            at(0),
+            sand(),
+            5,
+            TickPriority::Normal,
+        );
+        assert_eq!(world.context_ref().block_ticks.next_trigger(chunk), Some(5));
+        // Not the head: the index keeps the earlier trigger.
+        schedule_tick(
+            &mut world,
+            TickKind::Block,
+            at(1),
+            sand(),
+            9,
+            TickPriority::Normal,
+        );
+        assert_eq!(world.context_ref().block_ticks.next_trigger(chunk), Some(5));
+        // A new head moves it.
+        schedule_tick(
+            &mut world,
+            TickKind::Block,
+            at(2),
+            sand(),
+            2,
+            TickPriority::Low,
+        );
+        assert_eq!(world.context_ref().block_ticks.next_trigger(chunk), Some(2));
     }
 
     #[test]
@@ -192,5 +239,7 @@ mod tests {
             TickPriority::Normal
         ));
         assert!(!has_scheduled_tick(&world, TickKind::Block, pos, sand()));
+        // The sub-tick was consumed anyway.
+        assert_eq!(world.context_ref().sub_tick, 1);
     }
 }

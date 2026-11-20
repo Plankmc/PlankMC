@@ -1,20 +1,23 @@
 //! The tick phase driver (M9 design D38): the four game-loop phases that run game rules over
 //! any [`BlockWorld`]. The application calls them at D7's steps 5a, 5c, 6a′ and 6b′ (only
-//! while the game runs normally); [`MemoryWorld::step`](super::memory::MemoryWorld::step)
+//! while the game runs normally, after the game time advanced); [`MemoryWorld::step`]
 //! runs them in that order for the in-process tests.
 //!
 //! `handling_tick` is set at the start of [`scheduled_ticks`] and cleared at the end of
 //! [`block_events`] (pistons read it).
 //!
-//! W0 stubs (package K2): only the `handling_tick` flag is maintained.
+//! [`MemoryWorld::step`]: super::memory::MemoryWorld::step
 
 use plank_types::ChunkPos;
 
 use super::BlockWorld;
+use super::ticks::{TickKind, level as runner};
 
-/// Step 5a: block ticks, then fluid ticks (D4).
+/// Step 5a: block ticks, then fluid ticks (D4), at the world's game time.
 pub fn scheduled_ticks(world: &mut dyn BlockWorld) {
     world.context().handling_tick = true;
+    runner::run(world, TickKind::Block);
+    runner::run(world, TickKind::Fluid);
 }
 
 /// Step 5c: random ticks and the precipitation trigger over the entity-ticking chunks, in
@@ -27,10 +30,11 @@ pub fn random_ticks(world: &mut dyn BlockWorld, entity_ticking: &[ChunkPos]) {
 
 /// Step 6a′: the queued block events (D8); clears `handling_tick`.
 pub fn block_events(world: &mut dyn BlockWorld) {
+    super::block_events::run(world);
     world.context().handling_tick = false;
 }
 
 /// Step 6b′: the block-entity tickers (D9).
 pub fn block_entities(world: &mut dyn BlockWorld) {
-    let _ = world;
+    super::be_tickers::run(world);
 }
