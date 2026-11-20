@@ -7,6 +7,7 @@
 // xtask is a CLI: printing progress to stdout/stderr is its job.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+mod affected;
 mod arch;
 mod codegen;
 mod extract;
@@ -146,6 +147,18 @@ enum Command {
     },
     /// Enforce the hexagonal dependency rules between workspace crates.
     CheckArch,
+    /// List what a diff can break (the crates it touches plus their reverse dependencies, the
+    /// Docker suites and the policy gates) and print the clippy and nextest selections. Work
+    /// packages run only that; the full suite runs once per batch.
+    Affected {
+        /// Commit or branch to compare with. The diff starts at `git merge-base BASE HEAD` and
+        /// includes the working tree (staged, unstaged and untracked files).
+        #[arg(default_value = affected::DEFAULT_BASE)]
+        base: String,
+        /// What to print.
+        #[arg(long, value_enum, default_value_t = affected::Print::Summary)]
+        print: affected::Print,
+    },
     /// Golden fixtures in `tests/fixtures/26.3/`: cut them from staged inputs (`extract`,
     /// `repack`) or check them against `MANIFEST.json` (`verify`).
     Fixtures {
@@ -182,6 +195,7 @@ fn main() -> anyhow::Result<()> {
         Command::PaperRef { rev } => reference::paper(&rev),
         Command::Decompile { version } => reference::decompile(&version),
         Command::CheckArch => arch::run(),
+        Command::Affected { base, print } => affected::run(&base, print),
         Command::Fixtures { action, staging } => fixtures::run(action, staging),
     }
 }
