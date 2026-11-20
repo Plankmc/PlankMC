@@ -1,5 +1,8 @@
 //! Containers through the game loop: the packet sequences of spike S4, quick moves, double
-//! chests, ender chests, shulker boxes, refused loot containers and the saved contents.
+//! chests, ender chests, shulker boxes, refused loot containers and the saved contents; the
+//! live block-entity store and the M9 opener timings (spikes S9, S10).
+//!
+//! The lid events and the rechecks run in the block-event and scheduled-tick phases (M9 D7).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -274,6 +277,20 @@ fn sound_of(packet: &Sound) -> i32 {
     }
 }
 
+fn sounds(packets: &[(i32, Bytes)]) -> Vec<i32> {
+    decode::<Sound>(packets, cb::SOUND)
+        .iter()
+        .map(sound_of)
+        .collect()
+}
+
+fn lid_counts(packets: &[(i32, Bytes)]) -> Vec<u8> {
+    decode::<BlockEvent>(packets, cb::BLOCK_EVENT)
+        .iter()
+        .map(|event| event.b1)
+        .collect()
+}
+
 #[test]
 fn opening_a_chest_follows_paper_order_and_the_lid_event_repeats() {
     let mut game = Game::new();
@@ -310,7 +327,8 @@ fn opening_a_chest_follows_paper_order_and_the_lid_event_repeats() {
     let off_hand = &decode::<ContainerSetSlot>(&sent, cb::CONTAINER_SET_SLOT)[0];
     assert_eq!((off_hand.container_id, off_hand.slot), (VarInt(0), 45));
 
-    // The lid event goes out with the broadcast, then again with every recheck (5 ticks).
+    // The lid event goes out at the next block-event phase, then again with every recheck
+    // (5 ticks), even though the count did not change (spikes S9, S10).
     game.ticks(1);
     let events = decode::<BlockEvent>(&game.take(ALEX), cb::BLOCK_EVENT);
     assert_eq!(events.len(), 1);
@@ -324,18 +342,19 @@ fn opening_a_chest_follows_paper_order_and_the_lid_event_repeats() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].b1, 1);
 
-    // Closing: the close sound at once, the lid event at the broadcast, no container_close.
+    // Closing at G+6 (Paper's delayed close): nothing in the handler; the recheck at G+10
+    // plays the close sound and sends `1 0`; no container_close.
     game.close(ALEX);
-    let sent = game.take(ALEX);
-    assert_eq!(ids(&sent), [cb::SOUND]);
-    assert_eq!(
-        sound_of(&decode::<Sound>(&sent, cb::SOUND)[0]),
-        sound_id("minecraft:block.chest.close")
-    );
+    assert!(game.take(ALEX).is_empty());
     assert_eq!(game.open_id(ALEX), None);
+    game.ticks(3);
+    let sent = game.take(ALEX);
+    assert!(decode::<Sound>(&sent, cb::SOUND).is_empty());
+    assert!(decode::<BlockEvent>(&sent, cb::BLOCK_EVENT).is_empty());
     game.ticks(1);
     let sent = game.take(ALEX);
     assert!(!ids(&sent).contains(&cb::CONTAINER_CLOSE));
+    assert_eq!(sounds(&sent), [sound_id("minecraft:block.chest.close")]);
     let events = decode::<BlockEvent>(&sent, cb::BLOCK_EVENT);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].b1, 0);
@@ -374,8 +393,11 @@ fn opening_while_open_sends_no_close_and_the_old_chest_closes_at_its_recheck() {
     let events = decode::<BlockEvent>(&sent, cb::BLOCK_EVENT);
     assert!(events.iter().any(|e| e.pos == chest && e.b1 == 0));
     assert_eq!(game.open_id(ALEX), Some(2));
-    // Closing the barrel resets its state.
+    // Closing the barrel (at G+7) resets its state at its next recheck (G+11).
     game.close(ALEX);
+    game.ticks(3);
+    let open = game.state.level_blocks().state(barrel);
+    assert_eq!(plank_data::blocks::property_of(open, "open"), Some("true"));
     game.ticks(1);
     let closed = game.state.level_blocks().state(barrel);
     assert_eq!(
@@ -626,6 +648,9 @@ fn removing_an_open_chest_closes_the_menu_after_the_block_update() {
     let mut game = Game::new();
     let pos = game.base;
     game.place(pos, state_of("minecraft:chest", &[]));
+    game.edit_nbt(pos, |nbt| {
+        nbt.insert(ITEMS, items_list(&[(0, "minecraft:dirt", 10)]));
+    });
     assert!(game.use_block(ALEX, pos));
     game.ticks(1);
     game.take(ALEX);
@@ -636,6 +661,13 @@ fn removing_an_open_chest_closes_the_menu_after_the_block_update() {
     );
     game.ticks(1);
     let sent = game.take(ALEX);
+    // The menu keeps showing the removed block entity until it closes (vanilla's removed
+    // object; Paper sends no slot update first).
+    assert!(
+        decode::<ContainerSetSlot>(&sent, cb::CONTAINER_SET_SLOT)
+            .iter()
+            .all(|slot| slot.container_id != VarInt(1))
+    );
     let ids = ids(&sent);
     let update = ids.iter().position(|&id| id == cb::BLOCK_UPDATE).unwrap();
     let close = ids
@@ -676,5 +708,224 @@ fn container_contents_are_saved_with_the_chunk() {
     assert_eq!(
         contents.get(0).stack(),
         Some(&stack("minecraft:oak_log", 7))
+    );
+}
+
+#[test]
+fn close_noticed_at_next_recheck() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:chest", &[]));
+    let open = sound_id("minecraft:block.chest.open");
+    let close = sound_id("minecraft:block.chest.close");
+    // Opened at G, closed at G+3: close sound and `1 0` at G+5.
+    assert!(game.use_block(ALEX, pos));
+    assert_eq!(sounds(&game.take(ALEX)), [open]);
+    game.ticks(1);
+    assert_eq!(lid_counts(&game.take(ALEX)), [1]);
+    game.ticks(2);
+    game.take(ALEX);
+    game.close(ALEX);
+    assert!(game.take(ALEX).is_empty());
+    game.ticks(1);
+    assert!(
+        game.take(ALEX)
+            .iter()
+            .all(|(id, _)| *id != cb::BLOCK_EVENT && *id != cb::SOUND)
+    );
+    game.ticks(1);
+    let sent = game.take(ALEX);
+    assert_eq!(sounds(&sent), [close]);
+    assert_eq!(lid_counts(&sent), [0]);
+    // Nothing more: the count is zero, no recheck is pending.
+    game.ticks(6);
+    assert!(lid_counts(&game.take(ALEX)).is_empty());
+
+    // Opened and closed at G': `1 1` at G'+1, the close at G'+5.
+    assert!(game.use_block(ALEX, pos));
+    game.close(ALEX);
+    assert_eq!(sounds(&game.take(ALEX)), [open]);
+    game.ticks(1);
+    assert_eq!(lid_counts(&game.take(ALEX)), [1]);
+    game.ticks(3);
+    assert!(lid_counts(&game.take(ALEX)).is_empty());
+    game.ticks(1);
+    let sent = game.take(ALEX);
+    assert_eq!(sounds(&sent), [close]);
+    assert_eq!(lid_counts(&sent), [0]);
+}
+
+#[test]
+fn lid_event_waits_while_frozen() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:chest", &[]));
+    game.state.tick_freeze(true);
+    game.ticks(1);
+    game.take_all();
+    // The open sound at once; the lid event waits for a tick that runs.
+    assert!(game.use_block(ALEX, pos));
+    assert_eq!(
+        sounds(&game.take(ALEX)),
+        [sound_id("minecraft:block.chest.open")]
+    );
+    game.ticks(10);
+    assert!(lid_counts(&game.take(ALEX)).is_empty());
+    // The recheck does not run while frozen either: closing is not noticed.
+    game.close(ALEX);
+    game.ticks(10);
+    let sent = game.take(ALEX);
+    assert!(sounds(&sent).is_empty());
+    assert!(lid_counts(&sent).is_empty());
+    // One step: the lid event; the recheck is due four steps later.
+    assert!(game.state.tick_step(1));
+    game.ticks(1);
+    assert_eq!(lid_counts(&game.take(ALEX)), [1]);
+    assert!(game.state.tick_step(3));
+    game.ticks(3);
+    assert!(lid_counts(&game.take(ALEX)).is_empty());
+    assert!(game.state.tick_step(1));
+    game.ticks(1);
+    let sent = game.take(ALEX);
+    assert_eq!(sounds(&sent), [sound_id("minecraft:block.chest.close")]);
+    assert_eq!(lid_counts(&sent), [0]);
+}
+
+#[test]
+fn recheck_is_saved_block_tick() {
+    let mut game = Game::new();
+    let pos = game.base;
+    let chest = state_of("minecraft:chest", &[]);
+    game.place(pos, chest);
+    assert!(game.use_block(ALEX, pos));
+    let now = game.state.game_time();
+    let chest_ticks = |ticks: &plank_world::ScheduledTicks| -> Vec<(BlockPos, i32)> {
+        ticks
+            .blocks
+            .pack(now)
+            .iter()
+            .filter(|t| t.kind == plank_game::world::block_id(chest))
+            .map(|t| (t.pos, t.delay))
+            .collect()
+    };
+    let live = game.state.world.chunks.get(pos.chunk()).unwrap();
+    assert_eq!(chest_ticks(live.scheduled_ticks()), [(pos, 5)]);
+    // The recheck is part of the saved chunk.
+    game.state.shutdown();
+    game.storage.complete_all();
+    let saved = game
+        .storage
+        .chunk(ChunkKey::new(game.state.world.level, pos.chunk()))
+        .expect("the chunk was saved");
+    assert_eq!(chest_ticks(saved.scheduled_ticks()), [(pos, 5)]);
+}
+
+#[test]
+fn reopen_without_decode() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:chest", &[]));
+    game.edit_nbt(pos, |nbt| {
+        nbt.insert(ITEMS, items_list(&[(0, "minecraft:dirt", 3)]));
+    });
+    assert!(game.use_block(ALEX, pos));
+    let store = |game: &Game| {
+        game.state
+            .block_changes
+            .context
+            .block_entities
+            .generation(pos)
+    };
+    let first = store(&game).expect("decoded when opened");
+    assert_eq!(game.state.containers.viewers[&ALEX].generations[0], first);
+    game.close(ALEX);
+    game.ticks(10);
+    // Reopened: the same live entry, no decode.
+    assert!(game.use_block(ALEX, pos));
+    assert_eq!(store(&game), Some(first));
+    assert_eq!(game.state.containers.viewers[&ALEX].generations[0], first);
+    let sent = game.take(ALEX);
+    let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
+    assert_eq!(content.items[0], encode_stack(&stack("minecraft:dirt", 3)));
+}
+
+#[test]
+fn raw_write_invalidates_and_closes_menu() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:chest", &[]));
+    assert!(game.use_block(ALEX, pos));
+    game.ticks(1);
+    game.take(ALEX);
+    // A raw block-entity write (a `/setblock` NBT merge) drops the live entry.
+    game.edit_nbt(pos, |nbt| {
+        nbt.insert(ITEMS, items_list(&[(0, "minecraft:stone", 1)]));
+    });
+    assert!(
+        game.state
+            .block_changes
+            .context
+            .block_entities
+            .get(pos)
+            .is_none()
+    );
+    // A click now finds no container behind the menu: nothing moves.
+    game.shift_click(ALEX, 0);
+    assert_eq!(
+        game.state.players[&ALEX].inventory().items.stack(8),
+        Some(ItemStack::EMPTY)
+    );
+    game.ticks(1);
+    let sent = game.take(ALEX);
+    assert_eq!(
+        decode::<ContainerClose>(&sent, cb::CONTAINER_CLOSE)[0].container_id,
+        VarInt(1)
+    );
+    assert_eq!(game.open_id(ALEX), None);
+    // The written items are what the chest holds.
+    let (contents, _) = ContainerContents::decode(&game.nbt(pos), 27);
+    assert_eq!(contents.get(0).stack(), Some(&stack("minecraft:stone", 1)));
+}
+
+#[test]
+fn items_written_through_after_click() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:barrel", &[]));
+    game.set_item(ALEX, 2, stack("minecraft:oak_log", 4));
+    assert!(game.use_block(ALEX, pos));
+    game.state
+        .world
+        .chunks
+        .get_mut(pos.chunk())
+        .unwrap()
+        .mark_saved();
+    // Hotbar slot 2 is menu slot 56: in the block entity's NBT inside the click handler.
+    game.shift_click(ALEX, 56);
+    let (contents, _) = ContainerContents::decode(&game.nbt(pos), 27);
+    assert_eq!(
+        contents.get(0).stack(),
+        Some(&stack("minecraft:oak_log", 4))
+    );
+    assert!(
+        game.state
+            .world
+            .chunks
+            .get(pos.chunk())
+            .unwrap()
+            .is_unsaved()
+    );
+    // The live entry is the same one, with its change count committed.
+    let live = game
+        .state
+        .block_changes
+        .context
+        .block_entities
+        .get(pos)
+        .unwrap();
+    assert_eq!(live.contents().unwrap().changes(), 0);
+    assert_eq!(
+        live.contents().unwrap().get(0).stack(),
+        Some(&stack("minecraft:oak_log", 4))
     );
 }

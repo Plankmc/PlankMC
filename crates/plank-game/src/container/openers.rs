@@ -1,35 +1,64 @@
-//! Opener counting, lid block events, open/close sounds and the barrel's `open` state.
+//! Opener counting, lid block events, open/close sounds, the barrel's `open` state and the
+//! trapped chest's neighbour updates (M9 design D17).
 //!
 //! Chests, trapped chests, copper chests, barrels and ender chests count their viewers with
-//! vanilla's `ContainerOpenersCounter` ([`OpenersCounter`]): the first opener plays the open
-//! sound (barrels also set `open=true`), the last one to leave the close sound, and every
-//! change of the count, as well as every recheck, sends `block_event` (1, count) for the lid
-//! of chests and ender chests. While the count is positive a recheck runs every
-//! [`RECHECK_DELAY`] ticks: it recounts the players that still have the container open within
-//! `max interaction range + 4` blocks (spike S4: the `block_event` repeats every 5 ticks).
+//! vanilla's `ContainerOpenersCounter` ([`OpenersCounter`]), kept in the live block-entity store
+//! ([`crate::block_entity`]):
 //!
-//! Shulker boxes keep their own simpler count ([`ShulkerLid`]): a `block_event` on every open
-//! and close, the sound on the first open and the last close, no recheck. Dispensers, droppers
-//! and hoppers have no viewers count.
+//! * [`start_open`] (a player opens the menu): the first opener plays the open sound (barrels
+//!   also set `open=true`) and schedules the recheck as a real block tick (`pos`, the block,
+//!   [`RECHECK_DELAY`]); then every count change queues the lid `block_event` (1, count) on the
+//!   level's block-event queue (chests and ender chests), and a trapped chest whose count
+//!   changed sends six-neighbour updates from itself, then from the block below.
+//! * [`stop_open`] (the menu closes): Paper's delayed close callback. Nothing is counted; a
+//!   block tick (`pos`, the block, [`CLOSE_DELAY`]) is scheduled, which the chunk drops while
+//!   the 5-tick recheck is pending, so the close is noticed by the pending recheck (spike S10).
+//! * [`tick`] (the scheduled block tick): `recheckOpeners` over
+//!   [`BlockWorld::container_viewers`]: the players (not spectators) whose open menu shows the
+//!   container and whose box touches the block grown by the largest opener range + 4 are the
+//!   new count. A change plays the sound (and sets the barrel state); every recheck queues the
+//!   lid event, also when the count did not change (spikes S9, S10); a trapped chest updates
+//!   its neighbours only on a change; a positive count schedules the next recheck.
 //!
-//! The domain only computes [`ContainerEffect`]s, in vanilla's order; the application plays
-//! the sounds at once (vanilla sends them before `open_screen`), queues the block events in the
-//! world outbox and writes the barrel state through the block world.
+//! The rechecks are scheduled ticks, so they stop with `/tick freeze` and are saved in the
+//! chunk's `block_ticks`; the lid events wait for the block-event phase.
+//!
+//! Shulker boxes keep their own simpler count ([`ShulkerLid`]): a lid event on every open and
+//! close, the sound on the first open and the last close, no recheck. Dispensers, droppers and
+//! hoppers have no viewers count.
+//!
+//! Sounds go to the world outbox: the application sends the ones its open and close handlers
+//! cause at once (vanilla plays them before `open_screen`).
 
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 
-use super::{ContainerKind, connected_direction, facing_step};
+use super::{ContainerKind, connected_direction, facing_step, with_open};
+use crate::block_entity::{self, Live};
+use crate::interaction::rules::STANDING_EYE_HEIGHT;
 use crate::loot::random::RandomSource;
-use crate::world::{BlockWorld, block_id};
+use crate::world::block_events::block_event;
+use crate::world::events::{SoundSource, WorldEvent};
+use crate::world::flags::UpdateFlags;
+use crate::world::ticks::schedule_block_tick;
+use crate::world::{BlockWorld, updater};
 
 /// Ticks between two rechecks of the openers (`ContainerOpenersCounter.CHECK_TICK_DELAY`).
-pub const RECHECK_DELAY: u64 = 5;
+pub const RECHECK_DELAY: i32 = 5;
+/// The delay of Paper's delayed close callback (`decrementOpeners` schedules a recheck).
+pub const CLOSE_DELAY: i32 = 1;
 /// The range added to the largest opener interaction range when rechecking.
 pub const SEARCH_BUFFER: f64 = 4.0;
 /// Ticks a closing shulker box lid needs before it counts as closed (10 steps of 0.1).
 pub const SHULKER_CLOSE_TICKS: u64 = 10;
 /// Event type of the lid `block_event` (`EVENT_SET_OPEN_COUNT`).
 pub const EVENT_SET_OPEN_COUNT: u8 = 1;
+
+/// Half the width of a standing player's box.
+const PLAYER_HALF_WIDTH: f64 = 0.3;
+/// Height of a standing player's box.
+const PLAYER_HEIGHT: f64 = 1.8;
+/// Open/close sound volume of every container (`0.5`).
+const SOUND_VOLUME: f32 = 0.5;
 
 /// What a change of the viewer count did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -68,22 +97,6 @@ impl OpenersCounter {
             current: self.open_count,
             opened: previous == 0,
             closed: false,
-        }
-    }
-
-    /// `decrementOpeners`.
-    pub fn decrement(&mut self) -> OpenerChange {
-        let previous = self.open_count;
-        self.open_count -= 1;
-        let closed = self.open_count == 0;
-        if closed {
-            self.max_interaction_range = 0.0;
-        }
-        OpenerChange {
-            previous,
-            current: self.open_count,
-            opened: false,
-            closed,
         }
     }
 
@@ -166,53 +179,6 @@ impl ShulkerLid {
     }
 }
 
-/// A side effect of a viewer count change, in the order vanilla performs them.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ContainerEffect {
-    /// `level.playSound(null, ...)`: to every player in range, the opener included.
-    Sound {
-        /// `minecraft:sound_event` name.
-        sound: &'static str,
-        /// Position.
-        pos: [f64; 3],
-        /// Volume.
-        volume: f32,
-        /// Pitch.
-        pitch: f32,
-    },
-    /// `level.blockEvent`: the lid animation.
-    BlockEvent {
-        /// The block.
-        pos: BlockPos,
-        /// `minecraft:block` id.
-        block: u32,
-        /// Event type.
-        b0: u8,
-        /// Event parameter (the count, clamped to a byte).
-        b1: u8,
-    },
-    /// `BarrelBlockEntity.updateBlockState`: set the barrel's `open` property (flags 3).
-    SetOpen {
-        /// The barrel.
-        pos: BlockPos,
-        /// The new value.
-        open: bool,
-    },
-    /// The trapped chest's neighbour updates at the chest and below it (redstone power, M9).
-    NeighbourUpdates {
-        /// The chest.
-        pos: BlockPos,
-    },
-}
-
-/// Open/close sound volume of every container (`0.5`).
-const SOUND_VOLUME: f32 = 0.5;
-
-/// The pitch vanilla draws: `nextFloat() * 0.1 + 0.9`.
-fn pitch(random: &mut dyn RandomSource) -> f32 {
-    random.next_float() * 0.1 + 0.9
-}
-
 fn centre(pos: BlockPos) -> [f64; 3] {
     [
         f64::from(pos.x) + 0.5,
@@ -221,108 +187,258 @@ fn centre(pos: BlockPos) -> [f64; 3] {
     ]
 }
 
-/// The open or close sound of a container, with its position: chests play it only from the
+/// The open or close sound of a container with its position: chests play it only from the
 /// single or the `right` half (between the halves for a double chest), barrels from their
-/// front face, the others from the block centre.
-fn sound(
+/// front face, the others from the block centre. The pitch (`nextFloat() * 0.1 + 0.9`) comes
+/// from the level random, drawn only when the sound plays.
+fn play_sound(
+    world: &mut dyn BlockWorld,
     kind: ContainerKind,
     pos: BlockPos,
     state: u16,
     open: bool,
-    random: &mut dyn RandomSource,
-) -> Option<ContainerEffect> {
-    let (open_sound, close_sound) = kind.sounds()?;
+) {
+    let Some((open_sound, close_sound)) = kind.sounds() else {
+        return;
+    };
     let mut at = centre(pos);
     if kind.is_chest() {
         match plank_data::blocks::property_of(state, "type") {
-            Some("left") => return None,
+            Some("left") => return,
             Some("right") => {
-                let (dx, _, dz) = facing_step(connected_direction(state)?);
+                let Some(direction) = connected_direction(state) else {
+                    return;
+                };
+                let (dx, _, dz) = facing_step(direction);
                 at[0] += f64::from(dx) * 0.5;
                 at[2] += f64::from(dz) * 0.5;
             }
             _ => {}
         }
     } else if kind == ContainerKind::Barrel {
-        let (dx, dy, dz) = facing_step(plank_data::blocks::property_of(state, "facing")?);
+        let Some(facing) = plank_data::blocks::property_of(state, "facing") else {
+            return;
+        };
+        let (dx, dy, dz) = facing_step(facing);
         at[0] += f64::from(dx) / 2.0;
         at[1] += f64::from(dy) / 2.0;
         at[2] += f64::from(dz) / 2.0;
     }
-    Some(ContainerEffect::Sound {
-        sound: if open { open_sound } else { close_sound },
+    let name = if open { open_sound } else { close_sound };
+    let Some(sound) = crate::blocks::sign::sound_id(name) else {
+        return;
+    };
+    let pitch = world.context().random.next_float() * 0.1 + 0.9;
+    world.context().events.push(WorldEvent::Sound {
+        sound,
+        source: SoundSource::Blocks,
         pos: at,
         volume: SOUND_VOLUME,
-        pitch: pitch(random),
-    })
+        pitch,
+        except: None,
+    });
 }
 
-fn lid_event(pos: BlockPos, state: u16, count: i32) -> ContainerEffect {
-    ContainerEffect::BlockEvent {
-        pos,
-        block: block_id(state),
-        b0: EVENT_SET_OPEN_COUNT,
-        // `blockEvent` takes an int; the packet carries a byte.
-        b1: u8::try_from(count.clamp(0, 255)).unwrap_or(0),
-    }
-}
-
-/// The effects of an [`OpenersCounter`] change of the container `kind` at `pos` (`state`):
-/// `onOpen` / `onClose`, then `openerCountChanged` (which a recheck runs even when the count
-/// did not change).
-pub fn counter_effects(
+/// `onOpen` / `onClose`: the sound, then (barrels) the `open` state with flags 3.
+fn on_open_or_close(
+    world: &mut dyn BlockWorld,
     kind: ContainerKind,
     pos: BlockPos,
     state: u16,
-    change: OpenerChange,
-    random: &mut dyn RandomSource,
-) -> Vec<ContainerEffect> {
-    let mut effects = Vec::new();
-    if change.opened || change.closed {
-        let open = change.opened;
-        effects.extend(sound(kind, pos, state, open, random));
-        if kind == ContainerKind::Barrel {
-            effects.push(ContainerEffect::SetOpen { pos, open });
-        }
+    open: bool,
+) {
+    play_sound(world, kind, pos, state, open);
+    if kind == ContainerKind::Barrel
+        && let Some(new) = with_open(state, open).filter(|&new| new != state)
+    {
+        world.set_block_default(pos, new, UpdateFlags::ALL);
     }
-    if kind.is_chest() || kind == ContainerKind::EnderChest {
-        effects.push(lid_event(pos, state, change.current));
-    }
-    if kind == ContainerKind::TrappedChest && change.previous != change.current {
-        effects.push(ContainerEffect::NeighbourUpdates { pos });
-    }
-    effects
 }
 
-/// The effects of a [`ShulkerLid`] change: the `block_event`, then the sound on the first open
-/// or the last close.
-pub fn shulker_effects(
+/// `openerCountChanged`: the lid event of chests and ender chests (every time), and the
+/// trapped chest's neighbour updates when the count changed: the six neighbours of the chest,
+/// then those of the block below (`TrappedChestBlockEntity.signalOpenCount`).
+fn opener_count_changed(
+    world: &mut dyn BlockWorld,
+    kind: ContainerKind,
     pos: BlockPos,
-    state: u16,
     change: OpenerChange,
-    random: &mut dyn RandomSource,
-) -> Vec<ContainerEffect> {
-    let mut effects = vec![lid_event(pos, state, change.current)];
-    if change.opened || change.closed {
-        effects.extend(sound(
-            ContainerKind::ShulkerBox,
+) {
+    let state = world.state(pos);
+    if kind.is_chest() || kind == ContainerKind::EnderChest {
+        block_event(
+            world,
             pos,
             state,
-            change.opened,
-            random,
-        ));
+            i32::from(EVENT_SET_OPEN_COUNT),
+            change.current,
+        );
     }
-    effects
+    if kind == ContainerKind::TrappedChest && change.previous != change.current {
+        let block = crate::world::block_id(state);
+        updater::update_neighbors_at(world, pos, block, None);
+        let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+        updater::update_neighbors_at(world, below, block, None);
+    }
+}
+
+fn openers_mut(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<&mut OpenersCounter> {
+    world
+        .context()
+        .block_entities
+        .get_mut(pos)
+        .and_then(Live::openers_mut)
+}
+
+fn lid_mut(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<&mut ShulkerLid> {
+    world
+        .context()
+        .block_entities
+        .get_mut(pos)
+        .and_then(Live::lid_mut)
+}
+
+/// `startOpen` of the container at `pos` by a player who is not a spectator, with block
+/// interaction range `range` (see the module documentation). Nothing for a block that is not
+/// a counted container with its block entity.
+pub fn start_open(world: &mut dyn BlockWorld, pos: BlockPos, range: f64) {
+    let state = world.state(pos);
+    let Some(kind) = ContainerKind::of_state(state) else {
+        return;
+    };
+    if block_entity::ensure(world, pos).is_none() {
+        return;
+    }
+    if kind == ContainerKind::ShulkerBox {
+        let Some(lid) = lid_mut(world, pos) else {
+            return;
+        };
+        let change = lid.start_open();
+        block_event(
+            world,
+            pos,
+            state,
+            i32::from(EVENT_SET_OPEN_COUNT),
+            change.current,
+        );
+        if change.opened {
+            play_sound(world, kind, pos, state, true);
+        }
+        return;
+    }
+    if !kind.counts_openers() {
+        return;
+    }
+    let Some(counter) = openers_mut(world, pos) else {
+        return;
+    };
+    let change = counter.increment(range);
+    if change.opened {
+        on_open_or_close(world, kind, pos, state, true);
+        let state = world.state(pos);
+        schedule_block_tick(world, pos, state, RECHECK_DELAY);
+    }
+    opener_count_changed(world, kind, pos, change);
+}
+
+/// `stopOpen` of the container at `pos` by a counted player: Paper's delayed close for the
+/// counted containers; the lid count, its event and the last close's sound for shulker boxes
+/// (see the module documentation).
+pub fn stop_open(world: &mut dyn BlockWorld, pos: BlockPos) {
+    let state = world.state(pos);
+    let Some(kind) = ContainerKind::of_state(state) else {
+        return;
+    };
+    if kind == ContainerKind::ShulkerBox {
+        if block_entity::ensure(world, pos).is_none() {
+            return;
+        }
+        let now = world.game_time();
+        let Some(lid) = lid_mut(world, pos) else {
+            return;
+        };
+        let change = lid.stop_open(now);
+        block_event(
+            world,
+            pos,
+            state,
+            i32::from(EVENT_SET_OPEN_COUNT),
+            change.current,
+        );
+        if change.closed {
+            play_sound(world, kind, pos, state, false);
+        }
+    } else if kind.counts_openers() && world.block_entity(pos).is_some() {
+        schedule_block_tick(world, pos, state, CLOSE_DELAY);
+    }
+}
+
+/// The search box of a recheck: the block grown by `reach` on every side.
+fn search_area(pos: BlockPos, reach: f64) -> [f64; 6] {
+    [
+        f64::from(pos.x) - reach,
+        f64::from(pos.y) - reach,
+        f64::from(pos.z) - reach,
+        f64::from(pos.x) + 1.0 + reach,
+        f64::from(pos.y) + 1.0 + reach,
+        f64::from(pos.z) + 1.0 + reach,
+    ]
+}
+
+/// Whether the box of a standing player whose eyes are at `eyes` intersects `area`.
+fn touches(eyes: Vec3, area: &[f64; 6]) -> bool {
+    let feet = eyes.y - STANDING_EYE_HEIGHT;
+    let player = [
+        eyes.x - PLAYER_HALF_WIDTH,
+        feet,
+        eyes.z - PLAYER_HALF_WIDTH,
+        eyes.x + PLAYER_HALF_WIDTH,
+        feet + PLAYER_HEIGHT,
+        eyes.z + PLAYER_HALF_WIDTH,
+    ];
+    (0..3).all(|axis| player[axis] < area[axis + 3] && area[axis] < player[axis + 3])
 }
 
 /// The block tick of chests, trapped chests, barrels and ender chests: `recheckOpeners` over
-/// [`BlockWorld::container_viewers`] (M9 design D17). W0 stub (package C): nothing.
+/// [`BlockWorld::container_viewers`] (see the module documentation).
 pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let _ = (world, state, pos);
+    // The block entity's own state, as vanilla's `recheckOpen` reads it.
+    let _ = state;
+    let state = world.state(pos);
+    let Some(kind) = ContainerKind::of_state(state).filter(|kind| kind.counts_openers()) else {
+        return;
+    };
+    if block_entity::ensure(world, pos).is_none() {
+        return;
+    }
+    let Some(reach) = openers_mut(world, pos).map(|counter| counter.search_range()) else {
+        return;
+    };
+    let area = search_area(pos, reach);
+    let ranges: Vec<f64> = world
+        .container_viewers()
+        .iter()
+        .filter(|viewer| viewer.target == pos || viewer.other_half == Some(pos))
+        .filter(|viewer| touches(viewer.eyes, &area))
+        .map(|viewer| viewer.interaction_range)
+        .collect();
+    let Some(counter) = openers_mut(world, pos) else {
+        return;
+    };
+    let change = counter.recheck(&ranges);
+    if change.opened || change.closed {
+        on_open_or_close(world, kind, pos, state, change.opened);
+    }
+    opener_count_changed(world, kind, pos, change);
+    if change.current > 0 {
+        let state = world.state(pos);
+        schedule_block_tick(world, pos, state, RECHECK_DELAY);
+    }
 }
 
-/// `triggerEvent` of the containers with a lid (chests, ender chests, shulker boxes): the lid
-/// count event ([`EVENT_SET_OPEN_COUNT`]) is sent, any other is not.
+/// `triggerEvent` of the containers with a lid (chests, ender chests, shulker boxes): with
+/// its block entity there, the lid count event ([`EVENT_SET_OPEN_COUNT`]) is sent, any other
+/// is not.
 pub fn trigger_event(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -330,20 +446,117 @@ pub fn trigger_event(
     b0: i32,
     b1: i32,
 ) -> bool {
-    let _ = (world, state, pos, b1);
-    b0 == i32::from(EVENT_SET_OPEN_COUNT)
+    let _ = (state, b1);
+    b0 == i32::from(EVENT_SET_OPEN_COUNT) && world.block_entity(pos).is_some()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use plank_world::BlockEntity;
+
     use super::*;
-    use crate::loot::random::LegacyRandom;
+    use crate::blocks::BlockBehaviour;
+    use crate::world::ContainerViewer;
+    use crate::world::block_events::BlockEventRecord;
+    use crate::world::block_id;
+    use crate::world::memory::MemoryWorld;
 
     fn state(name: &str, props: &[(&str, &str)]) -> u16 {
         plank_data::blocks::block(name)
             .unwrap()
             .state_with(props)
             .unwrap()
+    }
+
+    fn kind_id(name: &str) -> u32 {
+        plank_data::registry::static_registry("minecraft:block_entity_type")
+            .and_then(|r| r.id_of(name))
+            .unwrap()
+    }
+
+    /// Writes `state` and its block entity without side effects.
+    fn place(world: &mut MemoryWorld, pos: BlockPos, state: u16, kind: &str) {
+        world.put(pos, state);
+        world.put_block_entity(
+            pos,
+            BlockEntity::new_at(kind_id(kind), pos.x, pos.y, pos.z).unwrap(),
+        );
+    }
+
+    /// A player standing next to `pos` with its menu on `pos`.
+    fn viewer(pos: BlockPos) -> ContainerViewer {
+        ContainerViewer {
+            entity_id: 7,
+            target: pos,
+            other_half: None,
+            eyes: Vec3::new(
+                f64::from(pos.x) + 1.5,
+                f64::from(pos.y) + STANDING_EYE_HEIGHT,
+                f64::from(pos.z) + 0.5,
+            ),
+            interaction_range: 4.5,
+        }
+    }
+
+    /// The sound names pushed to the outbox (cleared).
+    fn take_sounds(world: &mut MemoryWorld) -> Vec<&'static str> {
+        let registry = plank_data::registry::static_registry("minecraft:sound_event").unwrap();
+        let sounds = world
+            .context()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::Sound { sound, .. } => registry.entry(*sound),
+                _ => None,
+            })
+            .collect();
+        world.context().events.drain().for_each(drop);
+        sounds
+    }
+
+    /// The queued lid events `(pos, b1)` (cleared).
+    fn take_lids(world: &mut MemoryWorld) -> Vec<(BlockPos, i32)> {
+        let lids = world
+            .context()
+            .block_events
+            .records()
+            .iter()
+            .map(|r| (r.pos, r.b1))
+            .collect();
+        world.context().block_events = crate::world::block_events::BlockEvents::new();
+        lids
+    }
+
+    /// The runner's part of a scheduled tick at `now`: due block ticks of `pos`'s chunk are
+    /// polled, then dispatched to [`tick`] when the block is still theirs.
+    fn run_due(world: &mut MemoryWorld, pos: BlockPos, now: i64) {
+        world.set_game_time(now);
+        loop {
+            let ticks = &mut world.ticks_mut(pos).unwrap().blocks;
+            if ticks.peek().is_none_or(|t| t.trigger_tick > now) {
+                break;
+            }
+            let due = ticks.poll().unwrap();
+            let current = world.state(due.pos);
+            if block_id(current) == due.kind {
+                tick(world, current, due.pos);
+            }
+        }
+    }
+
+    /// The saved block ticks of `pos`'s chunk at the world's game time: `(delay, kind)`.
+    fn saved(world: &MemoryWorld, pos: BlockPos) -> Vec<(i32, u32)> {
+        world
+            .ticks(pos)
+            .unwrap()
+            .blocks
+            .pack(world.game_time())
+            .iter()
+            .map(|t| (t.delay, t.kind))
+            .collect()
     }
 
     #[test]
@@ -355,10 +568,9 @@ mod tests {
         assert!(!second.opened);
         assert_eq!(second.current, 2);
         assert!((counter.search_range() - 9.0).abs() < 1e-9);
-        assert!(!counter.decrement().closed);
-        let last = counter.decrement();
-        assert!(last.closed);
-        assert_eq!(last.current, 0);
+        let one = counter.recheck(&[5.0]);
+        assert_eq!((one.previous, one.current), (2, 1));
+        assert!(!one.closed);
     }
 
     #[test]
@@ -374,92 +586,6 @@ mod tests {
     }
 
     #[test]
-    fn chest_effects_sound_then_lid_event() {
-        let mut random = LegacyRandom::new(1);
-        let pos = BlockPos::new(1, 64, 2);
-        let chest = state("minecraft:chest", &[("type", "single")]);
-        let effects = counter_effects(
-            ContainerKind::Chest,
-            pos,
-            chest,
-            OpenerChange {
-                previous: 0,
-                current: 1,
-                opened: true,
-                closed: false,
-            },
-            &mut random,
-        );
-        assert_eq!(effects.len(), 2);
-        assert!(matches!(
-            effects[0],
-            ContainerEffect::Sound {
-                sound: "minecraft:block.chest.open",
-                pos: [1.5, 64.5, 2.5],
-                ..
-            }
-        ));
-        assert_eq!(
-            effects[1],
-            ContainerEffect::BlockEvent {
-                pos,
-                block: block_id(chest),
-                b0: 1,
-                b1: 1
-            }
-        );
-        // The left half of a double chest is silent; the right half sounds between both.
-        let left = state("minecraft:chest", &[("type", "left"), ("facing", "north")]);
-        let change = OpenerChange {
-            previous: 0,
-            current: 1,
-            opened: true,
-            closed: false,
-        };
-        let effects = counter_effects(ContainerKind::Chest, pos, left, change, &mut random);
-        assert_eq!(effects.len(), 1);
-        let right = state("minecraft:chest", &[("type", "right"), ("facing", "north")]);
-        let effects = counter_effects(ContainerKind::Chest, pos, right, change, &mut random);
-        // Facing north, the right half's partner is to the west.
-        assert!(matches!(
-            effects[0],
-            ContainerEffect::Sound {
-                pos: [1.0, 64.5, 2.5],
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn barrel_sets_open_state_and_has_no_lid_event() {
-        let mut random = LegacyRandom::new(1);
-        let pos = BlockPos::new(0, 0, 0);
-        let barrel = state("minecraft:barrel", &[("facing", "up")]);
-        let effects = counter_effects(
-            ContainerKind::Barrel,
-            pos,
-            barrel,
-            OpenerChange {
-                previous: 1,
-                current: 0,
-                opened: false,
-                closed: true,
-            },
-            &mut random,
-        );
-        assert!(matches!(
-            effects[0],
-            ContainerEffect::Sound {
-                sound: "minecraft:block.barrel.close",
-                pos: [0.5, 1.0, 0.5],
-                ..
-            }
-        ));
-        assert_eq!(effects[1], ContainerEffect::SetOpen { pos, open: false });
-        assert_eq!(effects.len(), 2);
-    }
-
-    #[test]
     fn shulker_lid_closes_after_ten_ticks() {
         let mut lid = ShulkerLid::default();
         assert!(lid.is_closed(0));
@@ -468,5 +594,268 @@ mod tests {
         assert!(lid.stop_open(5).closed);
         assert!(!lid.is_closed(14));
         assert!(lid.is_closed(15));
+    }
+
+    #[test]
+    fn recheck_is_saved_block_tick() {
+        let mut world = MemoryWorld::new();
+        world.set_game_time(100);
+        let pos = BlockPos::new(1, 64, 2);
+        let chest = state("minecraft:chest", &[("type", "single")]);
+        place(&mut world, pos, chest, "minecraft:chest");
+        start_open(&mut world, pos, 4.5);
+        // The open sound from the centre, the lid event on the block-event queue.
+        assert!(world.context().events.events().iter().any(|e| matches!(
+            e,
+            WorldEvent::Sound {
+                pos: [1.5, 64.5, 2.5],
+                volume: 0.5,
+                ..
+            }
+        )));
+        assert_eq!(take_sounds(&mut world), ["minecraft:block.chest.open"]);
+        assert_eq!(
+            world.context().block_events.records(),
+            [BlockEventRecord {
+                pos,
+                block: block_id(chest),
+                b0: 1,
+                b1: 1
+            }]
+        );
+        // The recheck is a block tick of the chest, saved with the chunk.
+        assert_eq!(saved(&world, pos), [(5, block_id(chest))]);
+        assert_eq!(world.context().block_entities.opener_count(pos), 1);
+        // A second opener neither sounds nor schedules again.
+        start_open(&mut world, pos, 5.0);
+        assert!(take_sounds(&mut world).is_empty());
+        assert_eq!(take_lids(&mut world), [(pos, 1), (pos, 2)]);
+        assert_eq!(saved(&world, pos).len(), 1);
+    }
+
+    #[test]
+    fn every_recheck_queues_the_lid_event() {
+        let mut world = MemoryWorld::new();
+        world.set_game_time(100);
+        let pos = BlockPos::new(1, 64, 2);
+        let chest = state("minecraft:chest", &[]);
+        place(&mut world, pos, chest, "minecraft:chest");
+        world.set_container_viewers(vec![viewer(pos)]);
+        start_open(&mut world, pos, 4.5);
+        take_sounds(&mut world);
+        take_lids(&mut world);
+        // G+5: unchanged count: no sound, the lid event again, the next recheck at G+10.
+        run_due(&mut world, pos, 104);
+        assert!(take_lids(&mut world).is_empty());
+        run_due(&mut world, pos, 105);
+        assert!(take_sounds(&mut world).is_empty());
+        assert_eq!(take_lids(&mut world), [(pos, 1)]);
+        assert_eq!(saved(&world, pos), [(5, block_id(chest))]);
+        // A viewer too far away (beyond 4.5 + 4 from the block) is not counted.
+        let mut far = viewer(pos);
+        far.eyes.x += 9.0;
+        world.set_container_viewers(vec![far]);
+        run_due(&mut world, pos, 110);
+        assert_eq!(take_sounds(&mut world), ["minecraft:block.chest.close"]);
+        assert_eq!(take_lids(&mut world), [(pos, 0)]);
+        assert!(saved(&world, pos).is_empty());
+    }
+
+    #[test]
+    fn close_noticed_at_next_recheck() {
+        let mut world = MemoryWorld::new();
+        world.set_game_time(100);
+        let pos = BlockPos::new(1, 64, 2);
+        let chest = state("minecraft:chest", &[]);
+        place(&mut world, pos, chest, "minecraft:chest");
+        world.set_container_viewers(vec![viewer(pos)]);
+        start_open(&mut world, pos, 4.5);
+        take_sounds(&mut world);
+        take_lids(&mut world);
+        // Closed at G+3: Paper's delayed close schedules a 1-tick recheck, which the chunk
+        // drops while the 5-tick one is pending; nothing else happens.
+        world.set_game_time(103);
+        world.set_container_viewers(Vec::new());
+        stop_open(&mut world, pos);
+        assert!(take_sounds(&mut world).is_empty());
+        assert!(take_lids(&mut world).is_empty());
+        assert_eq!(saved(&world, pos), [(2, block_id(chest))]);
+        run_due(&mut world, pos, 104);
+        assert!(take_lids(&mut world).is_empty());
+        // G+5: the close sound and `1 0`; no further recheck.
+        run_due(&mut world, pos, 105);
+        assert_eq!(take_sounds(&mut world), ["minecraft:block.chest.close"]);
+        assert_eq!(take_lids(&mut world), [(pos, 0)]);
+        assert!(saved(&world, pos).is_empty());
+        assert_eq!(world.context().block_entities.opener_count(pos), 0);
+        // Without a pending recheck, a close is noticed one tick later (a counter whose
+        // recheck was lost, e.g. a block tick removed by a command).
+        start_open(&mut world, pos, 4.5);
+        world.ticks_mut(pos).unwrap().blocks.poll();
+        take_sounds(&mut world);
+        take_lids(&mut world);
+        stop_open(&mut world, pos);
+        assert_eq!(saved(&world, pos), [(1, block_id(chest))]);
+        run_due(&mut world, pos, 106);
+        assert_eq!(take_sounds(&mut world), ["minecraft:block.chest.close"]);
+    }
+
+    #[test]
+    fn barrel_sets_open_state_and_has_no_lid_event() {
+        let mut world = MemoryWorld::new();
+        world.set_game_time(10);
+        let pos = BlockPos::new(0, 64, 0);
+        let barrel = state("minecraft:barrel", &[("facing", "up"), ("open", "false")]);
+        place(&mut world, pos, barrel, "minecraft:barrel");
+        start_open(&mut world, pos, 4.5);
+        assert!(world.context().events.events().iter().any(|e| matches!(
+            e,
+            WorldEvent::Sound {
+                pos: [0.5, 65.0, 0.5],
+                ..
+            }
+        )));
+        assert_eq!(take_sounds(&mut world), ["minecraft:block.barrel.open"]);
+        assert_eq!(
+            plank_data::blocks::property_of(world.state(pos), "open"),
+            Some("true")
+        );
+        assert!(take_lids(&mut world).is_empty());
+        // The live entry survives the barrel's own state change.
+        assert_eq!(world.context().block_entities.opener_count(pos), 1);
+        run_due(&mut world, pos, 15);
+        assert_eq!(take_sounds(&mut world), ["minecraft:block.barrel.close"]);
+        assert_eq!(
+            plank_data::blocks::property_of(world.state(pos), "open"),
+            Some("false")
+        );
+        assert!(take_lids(&mut world).is_empty());
+    }
+
+    #[test]
+    fn double_chest_halves_count_and_sound_once() {
+        let mut world = MemoryWorld::new();
+        // Facing north, the right half's partner is to the west.
+        let right = BlockPos::new(1, 64, 0);
+        let left = BlockPos::new(0, 64, 0);
+        let right_state = state("minecraft:chest", &[("facing", "north"), ("type", "right")]);
+        let left_state = state("minecraft:chest", &[("facing", "north"), ("type", "left")]);
+        place(&mut world, right, right_state, "minecraft:chest");
+        place(&mut world, left, left_state, "minecraft:chest");
+        start_open(&mut world, right, 4.5);
+        start_open(&mut world, left, 4.5);
+        // Only the right half sounds, between both halves.
+        assert!(world.context().events.events().iter().any(|e| matches!(
+            e,
+            WorldEvent::Sound {
+                pos: [1.0, 64.5, 0.5],
+                ..
+            }
+        )));
+        assert_eq!(take_sounds(&mut world).len(), 1);
+        assert_eq!(take_lids(&mut world), [(right, 1), (left, 1)]);
+        // A viewer of the double chest counts on both halves.
+        let mut both = viewer(right);
+        both.other_half = Some(left);
+        world.set_container_viewers(vec![both]);
+        run_due(&mut world, right, 5);
+        assert_eq!(take_lids(&mut world), [(right, 1), (left, 1)]);
+        assert_eq!(world.context().block_entities.opener_count(left), 1);
+    }
+
+    #[test]
+    fn shulker_box_lid_event_then_sound_without_recheck() {
+        let mut world = MemoryWorld::new();
+        world.set_game_time(20);
+        let pos = BlockPos::new(0, 64, 0);
+        let shulker = state("minecraft:shulker_box", &[("facing", "up")]);
+        place(&mut world, pos, shulker, "minecraft:shulker_box");
+        start_open(&mut world, pos, 4.5);
+        assert_eq!(
+            take_sounds(&mut world),
+            ["minecraft:block.shulker_box.open"]
+        );
+        assert_eq!(take_lids(&mut world), [(pos, 1)]);
+        assert!(saved(&world, pos).is_empty());
+        let lid = world.context().block_entities.shulker_lid(pos).copied();
+        assert!(lid.is_some_and(|lid| !lid.is_closed(20)));
+        stop_open(&mut world, pos);
+        assert_eq!(
+            take_sounds(&mut world),
+            ["minecraft:block.shulker_box.close"]
+        );
+        assert_eq!(take_lids(&mut world), [(pos, 0)]);
+        let lid = world.context().block_entities.shulker_lid(pos).copied();
+        assert!(lid.is_some_and(|lid| lid.is_closed(30) && !lid.is_closed(29)));
+    }
+
+    #[test]
+    fn lid_events_need_the_block_entity() {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
+        let chest = state("minecraft:chest", &[]);
+        world.put(pos, chest);
+        assert!(!trigger_event(&mut world, chest, pos, 1, 1));
+        place(&mut world, pos, chest, "minecraft:chest");
+        assert!(trigger_event(&mut world, chest, pos, 1, 1));
+        assert!(!trigger_event(&mut world, chest, pos, 2, 1));
+    }
+
+    /// Records the neighbour updates every block hears.
+    #[derive(Debug, Default)]
+    struct Heard(Mutex<Vec<(BlockPos, u32)>>);
+
+    impl BlockBehaviour for Heard {
+        fn neighbor_changed(
+            &self,
+            _: &mut dyn BlockWorld,
+            _: u16,
+            pos: BlockPos,
+            source_block: u32,
+            _: bool,
+        ) {
+            self.0.lock().unwrap().push((pos, source_block));
+        }
+    }
+
+    #[test]
+    fn trapped_chest_updates_self_and_below() {
+        let heard: &'static Heard = Box::leak(Box::default());
+        let mut world = MemoryWorld::with_behaviour(heard);
+        world.set_game_time(50);
+        let pos = BlockPos::new(4, 64, 4);
+        let trapped = state("minecraft:trapped_chest", &[]);
+        place(&mut world, pos, trapped, "minecraft:trapped_chest");
+        let id = block_id(trapped);
+        let at = |x: i32, y: i32, z: i32| (BlockPos::new(pos.x + x, pos.y + y, pos.z + z), id);
+        // W E D U N S of the chest, then of the block below.
+        let expected = vec![
+            at(-1, 0, 0),
+            at(1, 0, 0),
+            at(0, -1, 0),
+            at(0, 1, 0),
+            at(0, 0, -1),
+            at(0, 0, 1),
+            at(-1, -1, 0),
+            at(1, -1, 0),
+            at(0, -2, 0),
+            at(0, 0, 0),
+            at(0, -1, -1),
+            at(0, -1, 1),
+        ];
+        world.set_container_viewers(vec![viewer(pos)]);
+        start_open(&mut world, pos, 4.5);
+        assert_eq!(std::mem::take(&mut *heard.0.lock().unwrap()), expected);
+        // The recheck that finds the count unchanged updates nobody but sends the lid event.
+        take_lids(&mut world);
+        run_due(&mut world, pos, 55);
+        assert!(heard.0.lock().unwrap().is_empty());
+        assert_eq!(take_lids(&mut world), [(pos, 1)]);
+        // The close is noticed by the recheck, which sends the updates.
+        world.set_container_viewers(Vec::new());
+        stop_open(&mut world, pos);
+        assert!(heard.0.lock().unwrap().is_empty());
+        run_due(&mut world, pos, 60);
+        assert_eq!(std::mem::take(&mut *heard.0.lock().unwrap()), expected);
     }
 }

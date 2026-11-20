@@ -3,8 +3,9 @@
 //! The M7 storage containers are chests (plain, trapped and the eight copper chests, single or
 //! double), barrels, ender chests, the 17 shulker boxes, dispensers, droppers and hoppers (the
 //! last three as storage only). This module decides what using one does ([`use_block`]); the
-//! application opens the menu, counts the viewers ([`openers`]) and keeps the decoded contents
-//! ([`block_entity`]) in sync with the chunk.
+//! viewers are counted by [`openers`] (rechecks are scheduled block ticks, M9 D17), and the
+//! decoded contents ([`block_entity`]) live in the level's block-entity store
+//! ([`crate::block_entity`], D15), written through to the chunk on every committed change.
 //!
 //! # The use entry point
 //!
@@ -26,11 +27,12 @@
 //!
 //! # Rules
 //!
-//! * Chests open only when the block above is not a redstone conductor (no cats in Plank); a
-//!   double chest needs both halves free. The halves combine when the neighbour in the
-//!   connected direction is the same block with the opposite `type` and the same `facing`,
-//!   is loaded and has its block entity; otherwise the chest opens as a single one. The
-//!   `right` half provides slots 0–26 and its custom name wins ([`resolve_chest`]).
+//! * Chests open only when the block above is not a redstone conductor (the probe's flag, M9
+//!   D33; a shulker box only with a closed lid; no cats in Plank); a double chest needs both
+//!   halves free. The halves combine when the neighbour in the connected direction is the
+//!   same block with the opposite `type` and the same `facing`, is loaded and has its block
+//!   entity; otherwise the chest opens as a single one. The `right` half provides slots 0–26
+//!   and its custom name wins ([`resolve_chest`]).
 //! * Ender chests need the same free space above; each player sees their own items.
 //! * Shulker boxes open when their lid has room ([`shulker_lid_free`]) or is not closed.
 //! * A `lock` that the main-hand stack does not satisfy refuses with `container.isLocked`.
@@ -403,52 +405,16 @@ fn offset(pos: BlockPos, (dx, dy, dz): (i32, i32, i32)) -> BlockPos {
     BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz)
 }
 
-/// Full blocks that do not conduct redstone (`isRedstoneConductor(Blocks::never)`): glass of
-/// every colour, leaves, ice and the other exceptions of vanilla's block list.
-fn never_conducts(name: &str) -> bool {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    name.ends_with("glass")
-        || name.ends_with("_leaves")
-        || name.ends_with("shulker_box")
-        || name.ends_with("copper_grate")
-        || name.ends_with("copper_bulb")
-        || matches!(
-            name,
-            "ice"
-                | "frosted_ice"
-                | "tnt"
-                | "beacon"
-                | "redstone_block"
-                | "observer"
-                | "piston"
-                | "sticky_piston"
-                | "moving_piston"
-                | "chorus_flower"
-                | "bamboo"
-                | "scaffolding"
-                | "powder_snow"
-                | "pointed_dripstone"
-        )
-}
-
-/// `BlockState.isRedstoneConductor`: a full collision cube, except the blocks vanilla marks
-/// otherwise (soul sand and mud always conduct).
-pub fn is_redstone_conductor(state: u16) -> bool {
-    let Some(block) = plank_data::blocks::block_of_state(state) else {
-        return false;
-    };
-    if matches!(block.name, "minecraft:soul_sand" | "minecraft:mud") {
-        return true;
-    }
-    !never_conducts(block.name)
-        && plank_data::physics::state(state).is_some_and(|physics| physics.full_collision)
-}
-
-/// `ChestBlock.isChestBlockedAt`: a redstone conductor above (no cats in Plank yet). An
-/// unloaded block above reads as air.
+/// `ChestBlock.isChestBlockedAt`: a redstone conductor above (no cats in Plank yet), asked
+/// through the behaviour's [`is_conductor`](crate::blocks::BlockBehaviour::is_conductor) hook
+/// (the probe's flag, M9 D33; a shulker box only with a closed lid). An unloaded block above
+/// reads as air.
 pub fn is_chest_blocked(world: &dyn BlockWorld, pos: BlockPos) -> bool {
     let above = offset(pos, (0, 1, 0));
-    world.is_loaded(above) && is_redstone_conductor(world.state(above))
+    world.is_loaded(above)
+        && world
+            .behaviour()
+            .is_conductor(world, world.state(above), above)
 }
 
 /// `ShulkerBoxBlock.canOpen` when the lid is closed: the half block the lid sweeps while
@@ -943,6 +909,57 @@ mod tests {
             ..opener(&empty)
         };
         assert_eq!(use_block(&world, ender, &spectator), UseBlock::Pass);
+    }
+
+    #[test]
+    fn blocked_chest_uses_probe_conductor() {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
+        place(
+            &mut world,
+            pos,
+            state("minecraft:chest", &[]),
+            "minecraft:chest",
+        );
+        let blocked = |world: &mut MemoryWorld, name: &str| {
+            world.put(above(pos), state(name, &[]));
+            is_chest_blocked(world, pos)
+        };
+        // Full blocks that do not conduct (M7 approximated these with a name list).
+        for name in [
+            "minecraft:glass",
+            "minecraft:redstone_block",
+            "minecraft:observer",
+            "minecraft:tnt",
+            "minecraft:ice",
+            "minecraft:oak_leaves",
+            "minecraft:glowstone",
+        ] {
+            assert!(!blocked(&mut world, name), "{name}");
+        }
+        // Conductors, including soul sand and mud, which are not full cubes.
+        for name in [
+            "minecraft:stone",
+            "minecraft:soul_sand",
+            "minecraft:mud",
+            "minecraft:oak_planks",
+        ] {
+            assert!(blocked(&mut world, name), "{name}");
+        }
+        // Non-full blocks do not.
+        assert!(!blocked(&mut world, "minecraft:oak_fence"));
+        assert!(!blocked(&mut world, "minecraft:air"));
+        // A shulker box conducts only while its lid is closed (read from the live store).
+        let shulker = above(pos);
+        place(
+            &mut world,
+            shulker,
+            state("minecraft:shulker_box", &[]),
+            "minecraft:shulker_box",
+        );
+        assert!(is_chest_blocked(&world, pos));
+        openers::start_open(&mut world, shulker, 4.5);
+        assert!(!is_chest_blocked(&world, pos));
     }
 
     #[test]

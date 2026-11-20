@@ -1,16 +1,23 @@
 //! Container block entity contents (`Items`), names, locks and pending loot tables.
 //!
-//! Plank keeps block entities as their saved compound (`plank_world::BlockEntity`). A container
-//! that is opened gets a decoded view, [`ContainerContents`]: its `Items` list decoded with
-//! `plank-items` into one [`ItemSlot`] per slot. Entries that cannot be decoded stay locked in
-//! their slot and are written back verbatim (D19). When the contents change, only the `Items`
-//! key of the compound is rewritten ([`write_items`]); every other key (`CustomName`, `lock`,
-//! unknown keys) is left as loaded.
+//! Plank keeps block entities as their saved compound (`plank_world::BlockEntity`). The live
+//! block-entity store ([`crate::block_entity`], M9 design D15) decodes a container's `Items`
+//! list with `plank-items` into [`ContainerContents`], one [`ItemSlot`] per slot. Entries that
+//! cannot be decoded stay locked in their slot and are written back verbatim (M7 D19). Every
+//! committed change rewrites only the `Items` key of the compound ([`write_items`]); every
+//! other key (`CustomName`, `lock`, unknown keys) is left as loaded.
 //!
 //! The format is the one `ContainerHelper.saveAllItems` writes: a list of stacks with a `Slot`
-//! byte, empty slots skipped. Chests, barrels, dispensers, droppers and hoppers write the list
-//! even when it is empty; shulker boxes omit it then. Block breaking (`loot::drops`) reads the
-//! same list with the same codec, so what a menu wrote is what a broken container drops.
+//! byte, empty slots skipped. Chests, barrels, dispensers, droppers, hoppers and crafters write
+//! the list even when it is empty; shulker boxes omit it then. Block breaking (`loot::drops`)
+//! reads the same list with the same codec, so what a menu wrote is what a broken container
+//! drops.
+//!
+//! [`ContainerContents`] counts vanilla's `setChanged` calls ([`ContainerContents::changes`]):
+//! the store replays one comparator update per call when it commits (D15). Writing a slot
+//! through [`Storage::set`] counts as one, like `BaseContainerBlockEntity.setItem` (hoppers
+//! override `setItem` without it: [`ContainerContents::without_set_counts`]), and
+//! [`Storage::set_changed`] counts as one more.
 
 use plank_items::components::text::decode_component;
 use plank_items::ops::NbtOps;
@@ -30,11 +37,12 @@ pub const CUSTOM_NAME: &str = "CustomName";
 /// The key of the lock predicate.
 pub const LOCK: &str = "lock";
 
-/// The decoded slots of a container block entity.
+/// The decoded slots of a container block entity, with its uncommitted `setChanged` count.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContainerContents {
     slots: Vec<ItemSlot>,
-    changed: bool,
+    changes: u32,
+    set_counts: bool,
 }
 
 impl ContainerContents {
@@ -42,7 +50,8 @@ impl ContainerContents {
     pub fn empty(size: usize) -> Self {
         Self {
             slots: vec![ItemSlot::Empty; size],
-            changed: false,
+            changes: 0,
+            set_counts: true,
         }
     }
 
@@ -57,10 +66,19 @@ impl ContainerContents {
         (
             Self {
                 slots,
-                changed: false,
+                changes: 0,
+                set_counts: true,
             },
             locked,
         )
+    }
+
+    /// The same contents, but [`Storage::set`] does not count as a `setChanged` (hoppers:
+    /// `HopperBlockEntity.setItem` skips it).
+    #[must_use]
+    pub const fn without_set_counts(mut self) -> Self {
+        self.set_counts = false;
+        self
     }
 
     /// The slots.
@@ -69,14 +87,19 @@ impl ContainerContents {
     }
 
     /// Whether `Container.setChanged` was called since the last
-    /// [`ContainerContents::take_changed`].
+    /// [`ContainerContents::take_changes`].
     pub const fn is_changed(&self) -> bool {
-        self.changed
+        self.changes > 0
     }
 
-    /// Clears and returns the changed flag.
-    pub fn take_changed(&mut self) -> bool {
-        std::mem::take(&mut self.changed)
+    /// The number of `setChanged` calls since the last [`ContainerContents::take_changes`].
+    pub const fn changes(&self) -> u32 {
+        self.changes
+    }
+
+    /// Clears and returns the `setChanged` count.
+    pub fn take_changes(&mut self) -> u32 {
+        std::mem::take(&mut self.changes)
     }
 
     /// Whether every slot is empty.
@@ -97,11 +120,14 @@ impl Storage for ContainerContents {
     fn set(&mut self, index: usize, slot: ItemSlot) {
         if let Some(target) = self.slots.get_mut(index) {
             *target = slot;
+            if self.set_counts {
+                self.changes = self.changes.saturating_add(1);
+            }
         }
     }
 
     fn set_changed(&mut self) {
-        self.changed = true;
+        self.changes = self.changes.saturating_add(1);
     }
 }
 
@@ -306,7 +332,9 @@ mod tests {
         assert!(contents.get(3).is_locked());
         contents.set(1, ItemSlot::from_stack(stack("minecraft:diamond", 2)));
         contents.set_changed();
-        assert!(contents.take_changed());
+        // `setItem` and `setChanged` each count once.
+        assert_eq!(contents.take_changes(), 2);
+        assert!(!contents.is_changed());
         write_items(&mut nbt, &contents, false).unwrap();
         let list = nbt.list(ITEMS).unwrap();
         assert_eq!(list.len(), 3);
@@ -343,7 +371,17 @@ mod tests {
         }
         assert!(!first.get(0).is_empty());
         assert!(!second.get(0).is_empty());
-        assert!(first.is_changed() && second.is_changed());
+        // Each half counts its own `setItem`, then both count the compound's `setChanged`.
+        assert_eq!((first.changes(), second.changes()), (2, 2));
+    }
+
+    #[test]
+    fn hoppers_do_not_count_set_item() {
+        let mut hopper = ContainerContents::empty(5).without_set_counts();
+        hopper.set(0, ItemSlot::from_stack(stack("minecraft:dirt", 1)));
+        assert!(!hopper.is_changed());
+        hopper.set_changed();
+        assert_eq!(hopper.take_changes(), 1);
     }
 
     #[test]
