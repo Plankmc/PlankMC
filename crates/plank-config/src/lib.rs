@@ -33,8 +33,8 @@ use plank_types::{Difficulty, GameMode};
 use tracing::info;
 
 pub use plank_toml::{
-    AuthConfig, BungeeConfig, DEFAULT_LIGHT_CHUNKS_PER_TICK, LightConfig, PlankConfig,
-    ProxiesConfig, VelocityConfig,
+    AuthConfig, BungeeConfig, DEFAULT_LIGHT_CHUNKS_PER_TICK, DEFAULT_MAX_TICKS, LightConfig,
+    PlankConfig, ProxiesConfig, TicksConfig, VelocityConfig,
 };
 pub use properties::Properties;
 pub use writer::{PropertiesWriter, set_property};

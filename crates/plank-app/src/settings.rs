@@ -1,5 +1,6 @@
 //! Application settings (mapped from `server.properties` by the composition root).
 
+use plank_game::world::ticks::level::DEFAULT_MAX_TICKS;
 use plank_types::{Difficulty, GameMode, TextComponent};
 
 use crate::game::light::LightSettings;
@@ -80,6 +81,13 @@ pub struct ServerSettings {
     /// The `[light]` table of `plank.toml` (M8 D34, D36): the lighting step's budget and
     /// whether computed light is saved as trusted. Pregeneration reads it too.
     pub light: LightSettings,
+    /// `plank.toml [ticks] max-block-ticks` (M9 D4; Paper's world setting of the same name,
+    /// default 65 536): the most scheduled block ticks one game tick runs; the rest wait for
+    /// the next tick. Values below 1 count as 1.
+    pub max_block_ticks: usize,
+    /// `plank.toml [ticks] max-fluid-ticks` (M9 D4, default 65 536): the same cap for
+    /// scheduled fluid ticks.
+    pub max_fluid_ticks: usize,
 }
 
 impl Default for ServerSettings {
@@ -114,6 +122,8 @@ impl Default for ServerSettings {
             spawn_protection: 16,
             max_chained_neighbor_updates: 1_000_000,
             light: LightSettings::default(),
+            max_block_ticks: DEFAULT_MAX_TICKS,
+            max_fluid_ticks: DEFAULT_MAX_TICKS,
         }
     }
 }

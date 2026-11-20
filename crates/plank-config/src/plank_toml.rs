@@ -1,12 +1,13 @@
 //! `plank.toml`: Plank's own configuration next to `server.properties`.
 //!
-//! Tables: `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]` and `[light]`.
+//! Tables: `[proxies.velocity]`, `[proxies.bungee-cord]`, `[auth]`, `[light]` and `[ticks]`.
 //!
 //! Missing tables and missing fields use the defaults below. Unknown keys, wrong types and
 //! malformed TOML are startup errors, so a typo never silently disables a setting.
 //! `PAPER_VELOCITY_SECRET` is injected by the composition root and overrides the file secret
 //! only while Velocity forwarding is enabled.
 
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use crate::{ConfigError, TomlErrorKind};
@@ -62,6 +63,41 @@ pub struct PlankConfig {
     pub auth: AuthConfig,
     /// Light engine settings (M8).
     pub light: LightConfig,
+    /// Scheduled-tick settings (M9).
+    pub ticks: TicksConfig,
+}
+
+/// The default of `[ticks] max-block-ticks` and `max-fluid-ticks` (M9 design D4; Paper's
+/// world defaults).
+pub const DEFAULT_MAX_TICKS: NonZeroU32 = match NonZeroU32::new(65_536) {
+    Some(cap) => cap,
+    None => NonZeroU32::MIN,
+};
+
+/// Scheduled-tick settings: `[ticks]` (M9 design D4).
+///
+/// Each game tick runs at most this many scheduled ticks of each kind, in their order; the
+/// ones left over run in the next game tick, before anything scheduled later. The caps are
+/// Paper's world settings of the same names. A value must be at least 1: 0, negative and
+/// non-integer values are startup errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default, rename_all = "kebab-case")]
+pub struct TicksConfig {
+    /// `max-block-ticks` (default 65 536, at least 1): the most scheduled block ticks one
+    /// game tick runs.
+    pub max_block_ticks: NonZeroU32,
+    /// `max-fluid-ticks` (default 65 536, at least 1): the most scheduled fluid ticks one
+    /// game tick runs.
+    pub max_fluid_ticks: NonZeroU32,
+}
+
+impl Default for TicksConfig {
+    fn default() -> Self {
+        Self {
+            max_block_ticks: DEFAULT_MAX_TICKS,
+            max_fluid_ticks: DEFAULT_MAX_TICKS,
+        }
+    }
 }
 
 /// The default of `[light] chunks-per-tick` (M7/M8 design D34).
@@ -264,6 +300,7 @@ mod tests {
             },
             auth: AuthConfig::default(),
             light: LightConfig::default(),
+            ticks: TicksConfig::default(),
         };
 
         for rendered in [
@@ -338,5 +375,52 @@ mod tests {
             })
         ));
         assert!(load_text("[light]\nchunks-per-tick = -1\n").is_err());
+    }
+
+    /// M9 D4: `[ticks] max-block-ticks` and `max-fluid-ticks`, Paper's 65 536 by default, at
+    /// least 1.
+    #[test]
+    fn caps_from_plank_toml() {
+        let cap = |value: u32| NonZeroU32::new(value).unwrap();
+        assert_eq!(DEFAULT_MAX_TICKS.get(), 65_536);
+        assert_eq!(
+            PlankConfig::default().ticks,
+            TicksConfig {
+                max_block_ticks: cap(65_536),
+                max_fluid_ticks: cap(65_536),
+            }
+        );
+        assert_eq!(load_text("").unwrap().ticks, TicksConfig::default());
+        let config = load_text("[ticks]\nmax-block-ticks = 10\nmax-fluid-ticks = 1\n").unwrap();
+        assert_eq!(config.ticks.max_block_ticks, cap(10));
+        assert_eq!(config.ticks.max_fluid_ticks, cap(1));
+        let partial = load_text("[ticks]\nmax-fluid-ticks = 300\n").unwrap();
+        assert_eq!(partial.ticks.max_block_ticks, DEFAULT_MAX_TICKS);
+        assert_eq!(partial.ticks.max_fluid_ticks, cap(300));
+        // Below the minimum, negative, not an integer, unknown keys: startup errors.
+        for text in [
+            "[ticks]\nmax-block-ticks = 0\n",
+            "[ticks]\nmax-fluid-ticks = -5\n",
+            "[ticks]\nmax-fluid-ticks = 1.5\n",
+            "[ticks]\nmax-block-ticks = \"lots\"\n",
+        ] {
+            assert!(
+                matches!(
+                    load_text(text),
+                    Err(ConfigError::Toml {
+                        kind: TomlErrorKind::InvalidValue,
+                        ..
+                    })
+                ),
+                "{text}"
+            );
+        }
+        assert!(matches!(
+            load_text("[ticks]\nmax-random-ticks = 5\n"),
+            Err(ConfigError::Toml {
+                kind: TomlErrorKind::UnknownKey,
+                ..
+            })
+        ));
     }
 }

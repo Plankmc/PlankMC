@@ -208,6 +208,8 @@ impl LaunchConfig {
             spawn_protection: props.spawn_protection,
             max_chained_neighbor_updates: props.max_chained_neighbor_updates,
             light: light_settings(&plank),
+            max_block_ticks: tick_cap(plank.ticks.max_block_ticks),
+            max_fluid_ticks: tick_cap(plank.ticks.max_fluid_ticks),
             // Spigot and Paper settings are not read from any file yet (M4 design D2).
             ..ServerSettings::default()
         };
@@ -380,10 +382,18 @@ fn server_dir(config: &LaunchConfig) -> &Path {
 
 /// Makes `plank` the source of the game settings it configures, so a [`LaunchConfig`] built in
 /// code starts like one loaded from `plank.toml`: the `[light]` table replaces
-/// `settings.light` (the file loader fills both from the file).
+/// `settings.light` and the `[ticks]` table the tick caps (the file loader fills both from the
+/// file).
 fn apply_plank_settings(mut config: LaunchConfig) -> LaunchConfig {
     config.settings.light = light_settings(&config.plank);
+    config.settings.max_block_ticks = tick_cap(config.plank.ticks.max_block_ticks);
+    config.settings.max_fluid_ticks = tick_cap(config.plank.ticks.max_fluid_ticks);
     config
+}
+
+/// A `[ticks]` cap of `plank.toml` as the game's per-tick cap (M9 D4).
+fn tick_cap(cap: std::num::NonZeroU32) -> usize {
+    usize::try_from(cap.get()).unwrap_or(usize::MAX)
 }
 
 /// The `[light]` table of `plank.toml` as the game's light settings (M8 D34, D36).
@@ -1022,6 +1032,7 @@ mod tests {
             },
             auth: plank_config::AuthConfig::default(),
             light: plank_config::LightConfig::default(),
+            ticks: plank_config::TicksConfig::default(),
         }
     }
 
@@ -1109,6 +1120,30 @@ mod tests {
                 write_trusted: false,
             }
         );
+    }
+
+    #[test]
+    fn plank_toml_ticks_table_reaches_the_server_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = LaunchConfig::load(dir.path()).unwrap();
+        assert_eq!(config.settings.max_block_ticks, 65_536);
+        assert_eq!(config.settings.max_fluid_ticks, 65_536);
+        std::fs::write(
+            dir.path().join("plank.toml"),
+            "[ticks]
+max-block-ticks = 9
+max-fluid-ticks = 2
+",
+        )
+        .unwrap();
+        let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
+        assert_eq!(config.settings.max_block_ticks, 9);
+        assert_eq!(config.settings.max_fluid_ticks, 2);
+        // A config built in code that sets only `plank.ticks` starts like a loaded one.
+        let mut config = LaunchConfig::load(dir.path()).unwrap();
+        config.plank.ticks.max_block_ticks = std::num::NonZeroU32::new(5).unwrap();
+        let config = apply_plank_settings(config);
+        assert_eq!(config.settings.max_block_ticks, 5);
     }
 
     #[test]

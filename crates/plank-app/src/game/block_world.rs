@@ -7,12 +7,20 @@
 //! the next broadcast, and the per-player acknowledgement sequence numbers).
 //!
 //! A chunk that is not `Ready` counts as unloaded: reads give air and writes are refused.
-//! Vanilla only queues client updates for chunks at the block-ticking level; until M9's
-//! package K3 every loaded chunk's changes are broadcast (the players who can see them are
-//! exactly those the chunk was sent to), and every `Ready` chunk counts as block ticking.
+//! Every loaded chunk's changes are recorded for the broadcast, which sends them to the players
+//! the chunk was sent to, block ticking or not: Paper does the same (M9 spike S2, D6 dropped).
+//! Block ticking comes from the ticking levels ([`super::chunks::ticking`], D5).
+//!
+//! Each view refreshes the rules' snapshot of the level (D13): the dimension's fluid
+//! attributes ([`plank_game::world::Environment`]) whenever a view is built, and the game
+//! rules ([`plank_game::world::Rules`]) whenever [`ServerState::level_blocks`] builds it, so a
+//! `/gamerule` between ticks applies to the next view, as in vanilla. Views built directly
+//! with [`LevelBlocks::new`] (digging, signs, block use, container decisions) keep the rules
+//! of the last `level_blocks` view; none of them runs the fluid or random ticks that read them.
 //!
 //! The raw block-entity mutators drop the live entry of their position from the domain's
-//! block-entity store (M9 design D15). The players with a container menu open are a snapshot
+//! block-entity store (M9 design D15) and keep the block-entity tickers in step (D9): storing
+//! a block entity adds, rebinds or drops the ticker of its position, removing one drops it. The players with a container menu open are a snapshot
 //! taken when the view is built ([`super::containers::viewer_snapshot`], D17).
 
 use indexmap::IndexMap;
@@ -21,7 +29,7 @@ use plank_data::shapes::Aabb;
 use plank_game::blocks::{self, BlockBehaviour};
 use plank_game::world::events::ChangedBlocks;
 use plank_game::world::flags::DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES;
-use plank_game::world::{BlockWorld, ContainerViewer, WorldContext};
+use plank_game::world::{BlockWorld, ContainerViewer, Environment, Rules, WorldContext};
 use plank_ports::ConnectionId;
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{BlockEntity, BlockWrite, Chunk, LocalPos, ScheduledTicks};
@@ -29,6 +37,7 @@ use rustc_hash::FxHashMap;
 
 use super::ServerState;
 use super::chunks::ChunkManager;
+use super::world_state::game_rules::GameRules;
 
 /// Half the width of a standing player's bounding box.
 const PLAYER_HALF_WIDTH: f64 = 0.3;
@@ -47,6 +56,10 @@ pub(crate) struct BlockChanges {
     acks: FxHashMap<ConnectionId, i32>,
     /// Source of sound seeds.
     seed: u64,
+    /// What the tick phases did and the side effects tests push into them
+    /// (`level_tick::TickProbe`).
+    #[cfg(test)]
+    pub probe: super::level_tick::TickProbe,
 }
 
 impl Default for BlockChanges {
@@ -64,6 +77,8 @@ impl BlockChanges {
             changed: IndexMap::new(),
             acks: FxHashMap::default(),
             seed: 0x5DEE_CE66_D1CE_4E5B,
+            #[cfg(test)]
+            probe: super::level_tick::TickProbe::default(),
         }
     }
 
@@ -117,12 +132,14 @@ pub(crate) struct LevelBlocks<'a> {
 
 impl<'a> LevelBlocks<'a> {
     /// A view over `chunks` at `game_time`, with the given entity boxes blocking building.
+    /// The rules' environment snapshot is refreshed from the level's dimension (D13).
     pub fn new(
         chunks: &'a mut ChunkManager,
         changes: &'a mut BlockChanges,
         game_time: i64,
         obstacles: Vec<Aabb>,
     ) -> Self {
+        changes.context.environment = environment(chunks.dimension());
         Self {
             chunks,
             changes,
@@ -146,6 +163,25 @@ impl<'a> LevelBlocks<'a> {
 
     fn chunk_mut(&mut self, pos: BlockPos) -> Option<&mut Chunk> {
         self.chunks.get_mut(pos.chunk())
+    }
+}
+
+/// The dimension attributes the fluid rules read (D13, D22).
+fn environment(dimension: &DimensionType) -> Environment {
+    Environment {
+        fast_lava: dimension.fast_lava,
+        water_evaporates: dimension.water_evaporates,
+    }
+}
+
+/// The game rules the block rules read (D13), as they are now.
+fn rules(rules: &GameRules) -> Rules {
+    Rules {
+        random_tick_speed: rules
+            .get_int("random_tick_speed")
+            .unwrap_or(Rules::default().random_tick_speed),
+        water_source_conversion: rules.get_bool("water_source_conversion"),
+        lava_source_conversion: rules.get_bool("lava_source_conversion"),
     }
 }
 
@@ -204,13 +240,19 @@ impl BlockWorld for LevelBlocks<'_> {
 
     fn put_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> Option<BlockEntity> {
         self.changes.context.block_entities.invalidate(pos);
-        self.chunk_mut(pos)?
+        let kind = entity.kind;
+        let old = self
+            .chunk_mut(pos)?
             .block_entities_mut()
-            .insert(local_pos(pos), entity)
+            .insert(local_pos(pos), entity);
+        // D9: a ticking kind gets (or rebinds) its ticker, any other kind drops it.
+        self.changes.context.tickers.update(pos, kind);
+        old
     }
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
         self.changes.context.block_entities.invalidate(pos);
+        self.changes.context.tickers.remove(pos);
         let chunk = self.chunk_mut(pos)?;
         // Only unshare (and dirty) the block entities when there is one to remove.
         chunk.block_entities().get(local_pos(pos))?;
@@ -269,8 +311,9 @@ impl BlockWorld for LevelBlocks<'_> {
 impl ServerState {
     /// The overworld's blocks as a [`BlockWorld`]: players that are not spectators block
     /// building with a standing player's box; the players with a container menu open are
-    /// snapshotted for the opener rechecks.
+    /// snapshotted for the opener rechecks; the rules' game-rule snapshot is refreshed (D13).
     pub(crate) fn level_blocks(&mut self) -> LevelBlocks<'_> {
+        self.block_changes.context.rules = rules(self.game_rules());
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players);
         let obstacles = self
             .players
@@ -321,5 +364,145 @@ mod tests {
     fn sound_seeds_differ() {
         let mut changes = BlockChanges::default();
         assert_ne!(changes.next_seed(), changes.next_seed());
+    }
+
+    /// D13: every view refreshes the rules' snapshot of the game rules (a `/gamerule` between
+    /// ticks applies to the next view) and of the dimension.
+    #[test]
+    fn rules_refreshed_per_view() {
+        use plank_data::dimension::dimension_type;
+        use plank_ports::{LevelId, SpawnPoint, WorldInfo};
+        use plank_types::{BlockPos, Difficulty};
+
+        use super::super::tests::state_with;
+        use super::super::world_state::game_rules::RuleValue;
+        use crate::StorageTuning;
+
+        let info = WorldInfo::transient(
+            "world",
+            5,
+            SpawnPoint {
+                pos: BlockPos::new(0, -60, 0),
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            Difficulty::Easy,
+            false,
+        );
+        let (mut state, _storage, _channel) = state_with(2, |_| {}, info);
+        assert_eq!(state.level_blocks().context_ref().rules, Rules::default());
+        state
+            .set_game_rule("random_tick_speed", RuleValue::Int(7))
+            .unwrap();
+        state
+            .set_game_rule("water_source_conversion", RuleValue::Bool(false))
+            .unwrap();
+        // The context keeps the old snapshot until a view is built.
+        assert_eq!(state.block_changes.context.rules, Rules::default());
+        let world = state.level_blocks();
+        assert_eq!(
+            world.context_ref().rules,
+            Rules {
+                random_tick_speed: 7,
+                water_source_conversion: false,
+                lava_source_conversion: false,
+            }
+        );
+        assert_eq!(world.context_ref().environment, Environment::default());
+        state
+            .set_game_rule("lava_source_conversion", RuleValue::Bool(true))
+            .unwrap();
+        assert!(
+            state
+                .level_blocks()
+                .context_ref()
+                .rules
+                .lava_source_conversion
+        );
+
+        // The nether's fluid attributes, from any view over its chunks.
+        let nether = dimension_type("minecraft:the_nether").unwrap();
+        let mut chunks =
+            ChunkManager::new(LevelId::OVERWORLD, nether, 2, &StorageTuning::default());
+        let mut changes = BlockChanges::default();
+        let world = LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new());
+        assert_eq!(
+            world.context_ref().environment,
+            Environment {
+                fast_lava: true,
+                water_evaporates: true,
+            }
+        );
+    }
+
+    /// D9: storing a block entity adds, rebinds or drops its position's ticker; removing one
+    /// drops it.
+    #[test]
+    fn tickers_follow_block_entity_writes() {
+        use plank_data::dimension::{DimensionType, dimension_type};
+        use plank_data::registry::static_registry;
+        use plank_ports::testing::{CollectingSink, MemoryStorage};
+        use plank_ports::{ChunkGenerator, ChunkLoadResult, LevelId};
+
+        use super::super::chunks::ChunkCtx;
+        use crate::StorageTuning;
+
+        struct Empty;
+        impl ChunkGenerator for Empty {
+            fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+                Chunk::empty(pos, dimension, 0)
+            }
+            fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+                0
+            }
+        }
+
+        let overworld = dimension_type("minecraft:overworld").unwrap();
+        let mut chunks =
+            ChunkManager::new(LevelId::OVERWORLD, overworld, 2, &StorageTuning::default());
+        let storage = MemoryStorage::new(CollectingSink::new());
+        chunks.add_player(1, ChunkPos::new(0, 0), 0);
+        let ctx = ChunkCtx {
+            storage: &storage,
+            generator: &Empty,
+            game_time: 0,
+        };
+        chunks.tick(1, &ctx);
+        let origin = ChunkPos::new(0, 0);
+        let chunk = Box::new(Chunk::empty(origin, overworld, 0));
+        chunks.on_loaded(origin, ChunkLoadResult::Loaded(chunk), 1);
+
+        let id = |name| {
+            static_registry("minecraft:block_entity_type")
+                .and_then(|registry| registry.id_of(name))
+                .unwrap()
+        };
+        let (piston, chest) = (id("minecraft:piston"), id("minecraft:chest"));
+        let pos = BlockPos::new(3, -60, 4);
+        let entity = |kind| BlockEntity::new_at(kind, pos.x, pos.y, pos.z).unwrap();
+        let mut changes = BlockChanges::default();
+        let mut world = LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new());
+        world.put_block_entity(pos, entity(piston));
+        let tickers = |world: &LevelBlocks<'_>| -> Vec<(BlockPos, u32)> {
+            world
+                .context_ref()
+                .tickers
+                .tickers()
+                .iter()
+                .map(|t| (t.pos, t.kind))
+                .collect()
+        };
+        assert_eq!(tickers(&world), [(pos, piston)]);
+        // A chest replaces the moving piston: no ticker.
+        world.put_block_entity(pos, entity(chest));
+        assert!(tickers(&world).is_empty());
+        world.put_block_entity(pos, entity(piston));
+        assert_eq!(tickers(&world), [(pos, piston)]);
+        assert!(world.take_block_entity(pos).is_some());
+        assert!(tickers(&world).is_empty());
+        // Unloaded chunks take nothing.
+        let far = BlockPos::new(500, -60, 4);
+        assert!(world.put_block_entity(far, entity(piston)).is_none());
+        assert!(tickers(&world).is_empty());
     }
 }

@@ -13,7 +13,10 @@
 //! * [`dispatch_events`] turns the outbox's level events, sounds, block events and crack
 //!   overlays into packets for the players in range, in push order, and logs the updater
 //!   cap and mismatched block entities. Drops and item spawns are returned, in push order,
-//!   for the item entity code (`game::entities`, M7 W3-K).
+//!   for the item entity code (`game::entities`, M7 W3-K). It serves the three outbox drains
+//!   of M9 design D7 (`game::level_tick`): the `block_event` packets of the queued block
+//!   events (D8) leave in drain 2, after the block-change broadcast, to every player within
+//!   64 blocks of the block's corner.
 
 use bytes::Bytes;
 use plank_game::world::events::{WorldEvent, relative_to_block};
@@ -264,6 +267,7 @@ pub(crate) fn dispatch_events(
                 let range = 16.0 * f64::from(volume.max(1.0));
                 broadcast_near(players, except, pos, range, &packet);
             }
+            // D8: a block event whose handler returned true (`ServerLevel.runBlockEvents`).
             WorldEvent::BlockEvent { pos, block, b0, b1 } => {
                 if let Some(packet) = encode(&BlockEvent {
                     pos,

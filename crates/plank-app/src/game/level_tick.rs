@@ -9,70 +9,147 @@
 //! | 6a′ | block events, then outbox drain 2 | runs | `tick_block_events` |
 //! | 6b′ | block-entity tickers, then outbox drain 3 | runs | `tick_block_entities` |
 //!
-//! "Runs" is the tick rate manager's `runs_normally` (`/tick freeze` stops these phases; step
-//! and sprint run whole ticks). Outbox drain 1 is the existing step 6a. Drains 2 and 3
-//! ([`ServerState::drain_phase_outbox`]) send only what their phase pushed: side effects
-//! pushed before the phase (6b's) keep waiting for the next drain 1, as in M7.
+//! "Runs" is the tick rate manager's `runs_normally`: `/tick freeze` stops these phases, and
+//! `/tick step` and `/tick sprint` run whole ticks (spike S7).
 //!
-//! W0 skeleton: the phases call the domain's phase driver (`plank_game::world::level`), whose
-//! bodies are stubs; package K3 owns this file.
+//! # Outbox drains
+//!
+//! Drain 1 is the existing step 6a: every side effect queued since the last drain 1 (packet
+//! handlers between ticks, phases 5a and 5c, step 6b), in push order, then the light updates and
+//! the block-change broadcast. Drains 2 and 3 ([`ServerState::drain_phase_outbox`]) send only
+//! what their own phase pushed, as D7 lists them: 6a′ sends its sounds and then the
+//! `block_event` packets of the block events whose handler returned true (D8: after the
+//! broadcast, to the players within 64 blocks of the block's corner); 6b′ sends the tickers'
+//! side effects. What step 6b queued (digging aside, which sends its own at once) keeps waiting
+//! for the next drain 1, as in M7. Block changes made in 6a′, 6b and 6b′ reach clients with the
+//! next tick's broadcast, as in vanilla.
+//!
+//! # Step 5b
+//!
+//! First the lifecycle transitions since the last tick (D5, D9): a chunk that became `Ready`
+//! registers its two tick containers with the runners and the tickers of the block entities it
+//! was loaded with (in the chunk's (y, z, x) order); an unloaded one leaves the runners (its
+//! ticks were saved, packed at the game time of the unload) and drops its live block entities
+//! and tickers. Then the ticking levels are recomputed ([`super::chunks::ticking`]) with the tick
+//! distance `min(simulation-distance, view-distance)`, and a chunk that is block ticking for the
+//! first time since it became `Ready` unpacks its saved ticks at the current game time and is
+//! indexed again: a saved tick with delay `t` runs `max(t, 1)` ticks later (S8).
+//!
+//! The scheduled-tick caps (`plank.toml [ticks]`, D4) are applied to the runners at 5a; the
+//! rules' snapshot of game rules and dimension is refreshed by the block views (D13,
+//! [`super::block_world`]).
 
 use plank_game::world::level;
+use plank_types::ChunkPos;
 
 use super::ServerState;
 use super::broadcast;
 use super::chunks::ChunkTransition;
+use crate::ServerSettings;
 
 impl ServerState {
-    /// Step 5a: scheduled block and fluid ticks (D4).
+    /// Step 5a: scheduled block and fluid ticks (D4), at most `plank.toml [ticks]`'s caps per
+    /// kind.
     pub(super) fn tick_scheduled(&mut self) {
+        let context = &mut self.block_changes.context;
+        context.block_ticks.set_cap(self.settings.max_block_ticks);
+        context.fluid_ticks.set_cap(self.settings.max_fluid_ticks);
         let mut world = self.level_blocks();
         level::scheduled_ticks(&mut world);
+        #[cfg(test)]
+        self.phase_ran(Phase::Scheduled);
     }
 
-    /// Step 5b: the lifecycle transitions since the last tick (D5): a chunk that became Ready
-    /// registers its tick containers with the runners, an unloaded one leaves them and drops
-    /// its live block entities and tickers. W0: the ticking levels themselves are K3's.
+    /// Step 5b: the lifecycle transitions, then the ticking levels and the first unpack of
+    /// the chunks that became block ticking (see the module documentation).
     pub(super) fn update_ticking_levels(&mut self) {
-        for transition in self.world.chunks.take_transitions() {
-            let context = &mut self.block_changes.context;
-            match transition {
-                ChunkTransition::Ready(pos) => {
-                    if let Some(chunk) = self.world.chunks.get(pos) {
-                        let ticks = chunk.scheduled_ticks();
-                        context.block_ticks.register_chunk(pos, &ticks.blocks);
-                        context.fluid_ticks.register_chunk(pos, &ticks.fluids);
-                    }
-                }
+        let transitions = self.world.chunks.take_transitions();
+        for transition in &transitions {
+            match *transition {
+                ChunkTransition::Ready(pos) => self.chunk_ready(pos),
                 ChunkTransition::Lit(_) => {}
-                ChunkTransition::Unloaded(pos) => {
-                    context.block_ticks.unregister_chunk(pos);
-                    context.fluid_ticks.unregister_chunk(pos);
-                    context.block_entities.unload_chunk(pos);
-                    context.tickers.unload_chunk(pos);
-                }
+                ChunkTransition::Unloaded(pos) => self.chunk_unloaded(pos),
             }
         }
+        let distance = tick_distance(&self.settings);
+        let started = self
+            .world
+            .chunks
+            .update_ticking(distance, !transitions.is_empty());
+        let now = self.game_time();
+        for pos in started {
+            self.unpack_saved_ticks(pos, now);
+        }
+        #[cfg(test)]
+        self.phase_ran(Phase::Levels);
     }
 
-    /// Step 5c: random ticks and the precipitation trigger over the entity-ticking chunks
-    /// (D10, D11).
+    /// A chunk became `Ready` (Plank's FULL): its tick containers join the runners and the
+    /// block entities it was loaded with that tick get their tickers.
+    fn chunk_ready(&mut self, pos: ChunkPos) {
+        let Some(chunk) = self.world.chunks.get(pos) else {
+            return;
+        };
+        let context = &mut self.block_changes.context;
+        let ticks = chunk.scheduled_ticks();
+        context.block_ticks.register_chunk(pos, &ticks.blocks);
+        context.fluid_ticks.register_chunk(pos, &ticks.fluids);
+        context.tickers.add_chunk(chunk);
+    }
+
+    /// A `Ready` chunk unloaded: it leaves the runners and takes its live block entities and
+    /// tickers with it.
+    fn chunk_unloaded(&mut self, pos: ChunkPos) {
+        let context = &mut self.block_changes.context;
+        context.block_ticks.unregister_chunk(pos);
+        context.fluid_ticks.unregister_chunk(pos);
+        context.block_entities.unload_chunk(pos);
+        context.tickers.unload_chunk(pos);
+        self.world.chunks.ticking.forget(pos);
+    }
+
+    /// A chunk is block ticking for the first time since it became `Ready`: its saved ticks
+    /// become runnable at game time `now` and the runners index it again (their index reads
+    /// the new heads). A chunk without saved ticks is left untouched (it stays saved).
+    fn unpack_saved_ticks(&mut self, pos: ChunkPos, now: i64) {
+        let Some(chunk) = self.world.chunks.get_mut(pos) else {
+            return;
+        };
+        let held = chunk.scheduled_ticks();
+        if held.blocks.loaded().is_empty() && held.fluids.loaded().is_empty() {
+            return;
+        }
+        let ticks = chunk.scheduled_ticks_mut();
+        ticks.unpack(now);
+        let context = &mut self.block_changes.context;
+        context.block_ticks.register_chunk(pos, &ticks.blocks);
+        context.fluid_ticks.register_chunk(pos, &ticks.fluids);
+    }
+
+    /// Step 5c: random ticks and the precipitation trigger over the entity-ticking chunks, in
+    /// list order (D10, D11).
     pub(super) fn tick_random(&mut self) {
         let chunks = self.world.chunks.ticking.entity_ticking().to_vec();
         let mut world = self.level_blocks();
         level::random_ticks(&mut world, &chunks);
+        #[cfg(test)]
+        self.phase_ran(Phase::Random);
     }
 
-    /// Step 6a′: the queued block events (D8).
+    /// Step 6a′: the queued block events (D8). Their side effects go out in drain 2.
     pub(super) fn tick_block_events(&mut self) {
         let mut world = self.level_blocks();
         level::block_events(&mut world);
+        #[cfg(test)]
+        self.phase_ran(Phase::BlockEvents);
     }
 
-    /// Step 6b′: the block-entity tickers (D9).
+    /// Step 6b′: the block-entity tickers (D9). Their side effects go out in drain 3.
     pub(super) fn tick_block_entities(&mut self) {
         let mut world = self.level_blocks();
         level::block_entities(&mut world);
+        #[cfg(test)]
+        self.phase_ran(Phase::BlockEntities);
     }
 
     /// How many side effects the outbox holds (the mark a phase's drain starts from).
@@ -92,5 +169,629 @@ impl ServerState {
         let items = broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
         self.spawn_from_events(items);
         self.block_changes.context.events.prepend(earlier);
+    }
+
+    /// Test bookkeeping: `phase` ran; the side effects a test queued for it are pushed now, as
+    /// if the phase's rules had pushed them.
+    #[cfg(test)]
+    fn phase_ran(&mut self, phase: Phase) {
+        let probe = &mut self.block_changes.probe;
+        probe.phases.push(phase);
+        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut probe.inject)
+            .into_iter()
+            .partition(|(p, _)| *p == phase);
+        probe.inject = later;
+        for (_, event) in now {
+            self.block_changes.context.events.push(event);
+        }
+    }
+}
+
+/// The tick distance `T = min(simulation-distance, view-distance)` of D5.
+fn tick_distance(settings: &ServerSettings) -> i32 {
+    i32::from(settings.simulation_distance.min(settings.view_distance))
+}
+
+/// A phase of this module (test bookkeeping).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// 5a.
+    Scheduled,
+    /// 5b.
+    Levels,
+    /// 5c.
+    Random,
+    /// 6a′.
+    BlockEvents,
+    /// 6b′.
+    BlockEntities,
+}
+
+/// What the phases did, and side effects tests push into them (the `probe` of
+/// [`BlockChanges`](super::block_world::BlockChanges)).
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct TickProbe {
+    /// The phases that ran, in order.
+    pub phases: Vec<Phase>,
+    /// Side effects to push when a phase runs, as if its rules had pushed them.
+    pub inject: Vec<(Phase, plank_game::world::events::WorldEvent)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use plank_data::blocks::default_state;
+    use plank_data::dimension::{DimensionType, dimension_type};
+    use plank_data::registry::static_registry;
+    use plank_game::entity::item::SpawnSpec;
+    use plank_game::world::events::{SoundSource, WorldEvent};
+    use plank_game::world::flags::UpdateFlags;
+    use plank_game::world::{BlockWorld, block_id};
+    use plank_items::{ItemId, ItemStack};
+    use plank_ports::testing::MemoryStorage;
+    use plank_ports::{ChunkKey, ChunkLoadResult, JoinRequest, Outbound, SpawnPoint, WorldInfo};
+    use plank_protocol::Decode;
+    use plank_protocol::ids::play::clientbound as cb;
+    use plank_protocol::packets::play::{
+        self, BlockEvent, BlockUpdate, ChunkBatchReceived, LevelEvent,
+    };
+    use plank_protocol::types::VarInt;
+    use plank_types::{BlockPos, Difficulty, GameProfile};
+    use plank_world::{BlockEntity, Chunk, LocalPos, SavedTick, ScheduledTicks, TickList};
+
+    use super::super::tests::{Channel, Recorder, pump, state_full, test_ports};
+    use super::super::{Inbound, ServerState};
+    use super::*;
+    use crate::StorageTuning;
+
+    const ALL: [Phase; 5] = [
+        Phase::Scheduled,
+        Phase::Levels,
+        Phase::Random,
+        Phase::BlockEvents,
+        Phase::BlockEntities,
+    ];
+
+    fn info() -> WorldInfo {
+        WorldInfo::transient(
+            "world",
+            5,
+            SpawnPoint {
+                pos: BlockPos::new(0, -60, 0),
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            Difficulty::Easy,
+            false,
+        )
+    }
+
+    fn overworld() -> &'static DimensionType {
+        dimension_type("minecraft:overworld").unwrap()
+    }
+
+    /// A server at view distance 2 with one player (connection 1) at the origin who received
+    /// every chunk of their view.
+    struct Game {
+        state: ServerState,
+        storage: Arc<MemoryStorage>,
+        channel: Channel,
+        recorder: Recorder,
+    }
+
+    impl Game {
+        /// `simulation` is the simulation distance; `tune` edits the storage tuning;
+        /// `prepare` scripts storage before the join.
+        fn new(
+            simulation: u8,
+            tune: impl FnOnce(&mut StorageTuning),
+            prepare: impl FnOnce(&MemoryStorage),
+        ) -> Self {
+            let (state, storage, channel) = state_full(
+                2,
+                tune,
+                info(),
+                |settings| settings.simulation_distance = simulation,
+                test_ports(),
+            );
+            prepare(&storage);
+            let recorder = Recorder::default();
+            let mut game = Self {
+                state,
+                storage,
+                channel,
+                recorder,
+            };
+            game.state.handle(
+                Inbound::Join(JoinRequest {
+                    connection: 1,
+                    profile: GameProfile::offline("Alex"),
+                    client_info: None,
+                    address: None,
+                    sink: Box::new(game.recorder.clone()),
+                }),
+                Instant::now(),
+            );
+            game.pump();
+            for _ in 0..30 {
+                game.tick();
+                if game.all_sent() {
+                    break;
+                }
+            }
+            assert!(game.all_sent());
+            game.clear();
+            game.state.block_changes.probe.phases.clear();
+            game
+        }
+
+        fn all_sent(&self) -> bool {
+            let player = &self.state.players[&1];
+            player.view().chunks().all(|pos| player.is_chunk_sent(pos))
+        }
+
+        fn pump(&mut self) {
+            pump(&mut self.state, &self.storage, &self.channel);
+        }
+
+        /// One tick, then storage and the chunk batch acknowledgement.
+        fn tick(&mut self) {
+            self.state.tick(Instant::now());
+            self.pump();
+            self.state.handle(
+                Inbound::Packet {
+                    connection: 1,
+                    packet: play::Serverbound::ChunkBatchReceived(ChunkBatchReceived {
+                        desired_chunks_per_tick: 64.0,
+                    }),
+                },
+                Instant::now(),
+            );
+        }
+
+        fn clear(&self) {
+            self.recorder.0.lock().unwrap().clear();
+        }
+
+        /// Packets sent since the last clear whose id is in `ids`, as (id, body).
+        fn sent(&self, ids: &[i32]) -> Vec<(i32, Vec<u8>)> {
+            self.recorder
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|m| match m {
+                    Outbound::Packet(bytes) => {
+                        let mut body: &[u8] = bytes;
+                        let id = VarInt::decode(&mut body).ok()?.0;
+                        ids.contains(&id).then(|| (id, body.to_vec()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn inject(&mut self, phase: Phase, event: WorldEvent) {
+            self.state.block_changes.probe.inject.push((phase, event));
+        }
+
+        fn phases(&mut self) -> Vec<Phase> {
+            std::mem::take(&mut self.state.block_changes.probe.phases)
+        }
+
+        /// Moves the player's tickets (the centre of their ticking levels) to `center`, then
+        /// ticks once.
+        fn move_tickets(&mut self, center: ChunkPos) {
+            let tick = self.state.tick_count;
+            self.state.world.chunks.move_player(1, center, tick);
+            self.state.tick(Instant::now());
+        }
+    }
+
+    fn decode<P: Decode>(body: &[u8]) -> P {
+        let mut input = body;
+        P::decode(&mut input).unwrap()
+    }
+
+    fn kinds(sent: &[(i32, Vec<u8>)]) -> Vec<i32> {
+        sent.iter().map(|(id, _)| *id).collect()
+    }
+
+    fn level_event(event: i32, pos: BlockPos) -> WorldEvent {
+        WorldEvent::LevelEvent {
+            event,
+            pos,
+            data: 0,
+            global: false,
+            except: None,
+        }
+    }
+
+    fn sound(pos: BlockPos) -> WorldEvent {
+        WorldEvent::Sound {
+            sound: 1,
+            source: SoundSource::Records,
+            pos: [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)],
+            volume: 3.0,
+            pitch: 1.0,
+            except: None,
+        }
+    }
+
+    fn block_event(pos: BlockPos, b1: u8) -> WorldEvent {
+        WorldEvent::BlockEvent {
+            pos,
+            block: block_id(default_state("minecraft:note_block").unwrap()),
+            b0: 0,
+            b1,
+        }
+    }
+
+    fn stone() -> u16 {
+        default_state("minecraft:stone").unwrap()
+    }
+
+    /// A stored chunk (saved, so a clean load) with `edit` applied.
+    fn stored(pos: ChunkPos, edit: impl FnOnce(&mut Chunk)) -> ChunkLoadResult {
+        let mut chunk = Chunk::empty(pos, overworld(), 0);
+        edit(&mut chunk);
+        chunk.mark_saved();
+        ChunkLoadResult::Loaded(Box::new(chunk))
+    }
+
+    /// D7: `/tick freeze` stops 5a, 5c, 6a′ and 6b′ (5b always runs); a step and a sprint run
+    /// whole ticks.
+    #[test]
+    fn phases_skip_when_frozen_and_step() {
+        let mut game = Game::new(10, |_| {}, |_| {});
+        game.state.tick(Instant::now());
+        assert_eq!(game.phases(), ALL);
+
+        game.state.tick_rate.freeze_command(true);
+        let frozen_at = game.state.game_time();
+        for _ in 0..2 {
+            game.state.tick(Instant::now());
+            assert_eq!(game.phases(), [Phase::Levels]);
+        }
+        assert_eq!(game.state.game_time(), frozen_at);
+
+        assert!(game.state.tick_rate.step_game_if_paused(2));
+        for _ in 0..2 {
+            game.state.tick(Instant::now());
+            assert_eq!(game.phases(), ALL);
+        }
+        game.state.tick(Instant::now());
+        assert_eq!(game.phases(), [Phase::Levels]);
+        assert_eq!(game.state.game_time(), frozen_at + 2);
+
+        game.state.tick_rate.request_game_to_sprint(1);
+        game.state.tick(Instant::now());
+        assert_eq!(game.phases(), ALL);
+    }
+
+    /// D8 (app side): `block_event` packets follow the block-change broadcast, after the
+    /// block events' own sounds, and reach only players within 64 blocks; while frozen they
+    /// wait for the next step.
+    #[test]
+    fn block_event_after_block_updates() {
+        let mut game = Game::new(10, |_| {}, |_| {});
+        let changed = BlockPos::new(3, -60, 4);
+        assert!(
+            game.state
+                .level_blocks()
+                .set_block_default(changed, stone(), UpdateFlags::ALL)
+        );
+        let near = BlockPos::new(0, -60, 10);
+        let far = BlockPos::new(0, -60, 70);
+        game.inject(Phase::Random, level_event(2001, near));
+        game.inject(Phase::BlockEvents, sound(near));
+        game.inject(Phase::BlockEvents, block_event(near, 7));
+        game.inject(Phase::BlockEvents, block_event(far, 8));
+        game.tick();
+        let sent = game.sent(&[
+            cb::LEVEL_EVENT,
+            cb::BLOCK_UPDATE,
+            cb::SECTION_BLOCKS_UPDATE,
+            cb::SOUND,
+            cb::BLOCK_EVENT,
+        ]);
+        assert_eq!(
+            kinds(&sent),
+            [
+                cb::LEVEL_EVENT,
+                cb::BLOCK_UPDATE,
+                cb::SOUND,
+                cb::BLOCK_EVENT
+            ]
+        );
+        assert_eq!(decode::<BlockUpdate>(&sent[1].1).pos, changed);
+        let event: BlockEvent = decode(&sent[3].1);
+        assert_eq!((event.pos, event.b0, event.b1), (near, 0, 7));
+
+        // Frozen: the phase does not run, so its block events wait for the step.
+        game.clear();
+        game.state.tick_rate.freeze_command(true);
+        game.inject(Phase::BlockEvents, block_event(near, 9));
+        game.tick();
+        assert!(game.sent(&[cb::BLOCK_EVENT]).is_empty());
+        assert!(game.state.tick_rate.step_game_if_paused(1));
+        game.tick();
+        let sent = game.sent(&[cb::BLOCK_EVENT]);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(decode::<BlockEvent>(&sent[0].1).b1, 9);
+    }
+
+    /// D7: drain 1 sends 5a's (and 5c's) side effects before the broadcast; drains 2 and 3
+    /// send only what 6a′ and 6b′ pushed; anything queued before a phase waits for the next
+    /// drain 1.
+    #[test]
+    fn drains_per_phase() {
+        let mut game = Game::new(10, |_| {}, |_| {});
+        let near = BlockPos::new(2, -60, 2);
+        assert!(game.state.level_blocks().set_block_default(
+            BlockPos::new(5, -60, 5),
+            stone(),
+            UpdateFlags::ALL
+        ));
+        game.inject(Phase::Scheduled, level_event(1000, near));
+        game.inject(Phase::BlockEvents, sound(near));
+        game.inject(Phase::BlockEntities, level_event(1001, near));
+        game.tick();
+        let sent = game.sent(&[cb::LEVEL_EVENT, cb::BLOCK_UPDATE, cb::SOUND]);
+        assert_eq!(
+            kinds(&sent),
+            [
+                cb::LEVEL_EVENT,
+                cb::BLOCK_UPDATE,
+                cb::SOUND,
+                cb::LEVEL_EVENT
+            ]
+        );
+        assert_eq!(decode::<LevelEvent>(&sent[0].1).event, 1000);
+        assert_eq!(decode::<LevelEvent>(&sent[3].1).event, 1001);
+
+        // A phase drain leaves what was queued before its mark.
+        game.clear();
+        let events = &mut game.state.block_changes.context.events;
+        events.push(level_event(1002, near));
+        let mark = game.state.outbox_len();
+        let events = &mut game.state.block_changes.context.events;
+        events.push(level_event(1003, near));
+        game.state.drain_phase_outbox(mark);
+        let sent = game.sent(&[cb::LEVEL_EVENT]);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(decode::<LevelEvent>(&sent[0].1).event, 1003);
+        assert_eq!(game.state.outbox_len(), 1);
+        // Nothing queued since the mark: nothing is sent.
+        game.state.drain_phase_outbox(1);
+        assert_eq!(game.sent(&[cb::LEVEL_EVENT]).len(), 1);
+        game.clear();
+        game.tick();
+        let sent = game.sent(&[cb::LEVEL_EVENT]);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(decode::<LevelEvent>(&sent[0].1).event, 1002);
+    }
+
+    /// D6 dropped (S2): a change in a chunk the player has but that is not block ticking is
+    /// still sent.
+    #[test]
+    fn changes_outside_block_ticking_still_sent() {
+        // Simulation distance 1: block ticking reaches Chebyshev 2; the view (radius 2, with
+        // its two-chunk buffer) holds (3, 0).
+        let mut game = Game::new(1, |_| {}, |_| {});
+        let chunk = ChunkPos::new(3, 0);
+        assert!(game.state.players[&1].is_chunk_sent(chunk));
+        assert!(!game.state.world.chunks.is_block_ticking(chunk));
+        assert!(
+            game.state
+                .world
+                .chunks
+                .is_block_ticking(ChunkPos::new(2, 2))
+        );
+        let pos = BlockPos::new(50, -60, 3);
+        assert!(
+            game.state
+                .level_blocks()
+                .set_block_default(pos, stone(), UpdateFlags::ALL)
+        );
+        game.tick();
+        let sent = game.sent(&[cb::BLOCK_UPDATE]);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(decode::<BlockUpdate>(&sent[0].1).pos, pos);
+    }
+
+    /// D5, D9: a chunk registers its tick containers (and the tickers of its block entities)
+    /// when it becomes Ready, and leaves the runners when it unloads.
+    #[test]
+    fn register_ready_unregister_unload() {
+        let piston = ChunkPos::new(1, 0);
+        let at = BlockPos::new(20, -60, 3);
+        let kind = static_registry("minecraft:block_entity_type")
+            .and_then(|registry| registry.id_of("minecraft:piston"))
+            .unwrap();
+        let mut game = Game::new(
+            10,
+            |tuning| tuning.chunk_unload_delay_ticks = 1,
+            |storage| {
+                storage.script_chunk(
+                    ChunkKey::overworld(piston),
+                    stored(piston, |chunk| {
+                        let moving = default_state("minecraft:moving_piston").unwrap();
+                        chunk.set_block_state(4, at.y, 3, moving);
+                        let entity = BlockEntity::new_at(kind, at.x, at.y, at.z).unwrap();
+                        chunk
+                            .block_entities_mut()
+                            .insert(LocalPos::from_block(at.x, at.y, at.z), entity);
+                    }),
+                );
+            },
+        );
+        let loaded: Vec<ChunkPos> = (-4..=4)
+            .flat_map(|x| (-4..=4).map(move |z| ChunkPos::new(x, z)))
+            .collect();
+        let context = &game.state.block_changes.context;
+        for pos in &loaded {
+            assert!(context.block_ticks.is_registered(*pos), "{pos}");
+            assert!(context.fluid_ticks.is_registered(*pos), "{pos}");
+        }
+        assert!(!context.block_ticks.is_registered(ChunkPos::new(5, 0)));
+        let tickers: Vec<(BlockPos, u32)> = context
+            .tickers
+            .tickers()
+            .iter()
+            .map(|t| (t.pos, t.kind))
+            .collect();
+        assert_eq!(tickers, [(at, kind)]);
+
+        // The player's tickets move far away: every chunk unloads (at least 50 per tick).
+        for _ in 0..4 {
+            game.move_tickets(ChunkPos::new(100, 0));
+        }
+        let context = &game.state.block_changes.context;
+        for pos in &loaded {
+            assert!(game.state.world.chunks.get(*pos).is_none(), "{pos}");
+            assert!(!context.block_ticks.is_registered(*pos), "{pos}");
+            assert!(!context.fluid_ticks.is_registered(*pos), "{pos}");
+        }
+        assert!(context.tickers.is_empty());
+    }
+
+    /// D5, S8: saved ticks stay pending while the chunk is only Ready; the first time it is
+    /// block ticking they unpack at the current game time, and never again.
+    #[test]
+    fn unpack_on_first_block_ticking_only() {
+        let with_ticks = ChunkPos::new(3, 0);
+        let without = ChunkPos::new(3, 1);
+        let farmland = block_id(default_state("minecraft:farmland").unwrap());
+        let mut game = Game::new(
+            1,
+            |_| {},
+            |storage| {
+                storage.script_chunk(
+                    ChunkKey::overworld(with_ticks),
+                    stored(with_ticks, |chunk| {
+                        *chunk.scheduled_ticks_mut() = ScheduledTicks {
+                            blocks: TickList::from_saved(vec![SavedTick {
+                                kind: farmland,
+                                pos: BlockPos::new(49, -61, 1),
+                                delay: 100,
+                                priority: 0,
+                            }]),
+                            fluids: TickList::from_saved(vec![SavedTick {
+                                kind: 2,
+                                pos: BlockPos::new(50, -60, 1),
+                                delay: 50,
+                                priority: 0,
+                            }]),
+                        };
+                    }),
+                );
+                storage.script_chunk(ChunkKey::overworld(without), stored(without, |_| {}));
+            },
+        );
+        // Lighting changed their light; as if they were saved since.
+        for pos in [with_ticks, without] {
+            game.state.world.chunks.get_mut(pos).unwrap().mark_saved();
+        }
+        let chunks = &game.state.world.chunks;
+        // Ready, lit and sent, not block ticking (Chebyshev 3 > 1 + 1): pending, not runnable.
+        assert!(!chunks.is_block_ticking(with_ticks));
+        let chunk = chunks.get(with_ticks).unwrap();
+        assert!(chunk.scheduled_ticks().blocks.peek().is_none());
+        assert!(chunk.scheduled_ticks().fluids.peek().is_none());
+        assert!(!chunk.is_unsaved());
+        // Registered, with nothing indexed yet.
+        let context = &game.state.block_changes.context;
+        assert!(context.block_ticks.is_registered(with_ticks));
+        assert_eq!(context.block_ticks.next_trigger(with_ticks), None);
+        assert_eq!(context.fluid_ticks.next_trigger(with_ticks), None);
+
+        // The tickets move one chunk east: (3, 0) and (3, 1) are block ticking.
+        game.move_tickets(ChunkPos::new(1, 0));
+        let now = game.state.game_time();
+        let chunks = &game.state.world.chunks;
+        assert!(chunks.is_block_ticking(with_ticks));
+        let chunk = chunks.get(with_ticks).unwrap();
+        let ticks = chunk.scheduled_ticks();
+        assert_eq!(ticks.blocks.peek().unwrap().trigger_tick, now + 100);
+        assert_eq!(ticks.fluids.peek().unwrap().trigger_tick, now + 50);
+        assert_eq!(ticks.blocks.pack(now + 1)[0].delay, 99);
+        assert!(chunk.is_unsaved());
+        // The runners index the new heads.
+        let context = &game.state.block_changes.context;
+        assert_eq!(
+            context.block_ticks.next_trigger(with_ticks),
+            Some(now + 100)
+        );
+        assert_eq!(context.fluid_ticks.next_trigger(with_ticks), Some(now + 50));
+        // A chunk without ticks is not touched.
+        assert!(chunks.is_block_ticking(without));
+        assert!(!chunks.get(without).unwrap().is_unsaved());
+
+        // Saved, then out of block ticking and back in: no second unpack.
+        let chunk = game.state.world.chunks.get_mut(with_ticks).unwrap();
+        chunk.mark_saved();
+        game.move_tickets(ChunkPos::new(0, 0));
+        assert!(!game.state.world.chunks.is_block_ticking(with_ticks));
+        game.move_tickets(ChunkPos::new(1, 0));
+        let chunks = &game.state.world.chunks;
+        assert!(chunks.is_block_ticking(with_ticks));
+        assert!(!chunks.get(with_ticks).unwrap().is_unsaved());
+    }
+
+    /// D5: item entities tick only in entity-ticking chunks (M7's "3×3 Ready" rule is gone).
+    #[test]
+    fn items_tick_only_in_entity_ticking_chunks() {
+        // Simulation distance 1: entity ticking is Chebyshev ≤ 1.
+        let mut game = Game::new(1, |_| {}, |_| {});
+        let spawn = |x: f64| SpawnSpec {
+            pos: [x, -50.0, 0.5],
+            motion: [0.0; 3],
+            pickup_delay: 10,
+            thrower: None,
+        };
+        let stack = ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), 1);
+        let inside = game.state.spawn_item(stack.clone(), &spawn(16.5)).unwrap();
+        let outside = game.state.spawn_item(stack, &spawn(32.5)).unwrap();
+        game.state.tick(Instant::now());
+        let items = &mut game.state.world.chunks.items;
+        assert!(items.get_mut(inside).unwrap().pos[1] < -50.0, "falls");
+        let still = items.get_mut(outside).unwrap().pos[1];
+        assert!((still - -50.0).abs() < f64::EPSILON, "does not move");
+    }
+
+    /// D4: the runners' caps come from the settings (`plank.toml [ticks]`), at least 1.
+    #[test]
+    fn caps_from_settings_reach_the_runners() {
+        let (mut state, _storage, _channel) = state_full(
+            2,
+            |_| {},
+            info(),
+            |settings| {
+                settings.max_block_ticks = 7;
+                settings.max_fluid_ticks = 0;
+            },
+            test_ports(),
+        );
+        state.tick(Instant::now());
+        let context = &state.block_changes.context;
+        assert_eq!(context.block_ticks.cap(), 7);
+        assert_eq!(context.fluid_ticks.cap(), 1);
+    }
+
+    #[test]
+    fn tick_distance_is_the_smaller_distance() {
+        let settings = |view_distance, simulation_distance| ServerSettings {
+            view_distance,
+            simulation_distance,
+            ..ServerSettings::default()
+        };
+        assert_eq!(tick_distance(&settings(10, 4)), 4);
+        assert_eq!(tick_distance(&settings(6, 12)), 6);
+        assert_eq!(tick_distance(&settings(2, 2)), 2);
     }
 }

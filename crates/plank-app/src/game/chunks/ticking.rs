@@ -1,24 +1,59 @@
-//! Ticking levels (M9 design D5): which chunks are entity ticking (an ordered list) and block
-//! ticking (a set), per player from the tick distance `min(simulation-distance,
-//! view-distance)` and the Ready-and-lit holders around them.
+//! Ticking levels (M9 design D5, amended after spike S5): which chunks are entity ticking (an
+//! ordered list) and block ticking (a set).
 //!
-//! Package K3 computes them (the 5×5 test around each chunk, Paper's list order) and recomputes
-//! them on joins, leaves, chunk changes and the lifecycle transitions
-//! ([`ChunkTransition`](super::ChunkTransition)).
+//! Each player has a tick distance `T = min(simulation-distance, view-distance)` around their
+//! chunk `c` (the centre of their load tickets):
 //!
-//! W0 stub: nothing is entity ticking; block ticking is "Ready" (as M7 broadcast every Ready
-//! chunk's changes) and item entities keep M7's "3×3 Ready" rule.
+//! * a chunk is **entity ticking** when its Chebyshev distance to `c` is at most `T` and every
+//!   chunk within Chebyshev 2 of it (its 5×5 neighbourhood) is `Ready` and lit, Plank's form of
+//!   the FULL status Paper's tick ticket waits for;
+//! * a chunk is **block ticking** when it is entity ticking or next to (Chebyshev 1) an
+//!   entity-ticking chunk: Paper's ticket levels spread one ring out.
+//!
+//! Plank's load area (R70: the square Chebyshev ≤ view distance + 2 around each player) holds
+//! the 5×5 neighbourhood of every chunk within `T` of the player, so once the area is loaded and
+//! lit the levels are Paper's squares (S5): entity ticking is Chebyshev ≤ `T`, block ticking
+//! Chebyshev ≤ `T + 1` (pinned by the `geometry_tables` test). Paper keeps the same square loaded
+//! (its FULL area is Chebyshev ≤ view distance + 2).
+//!
+//! The entity-ticking chunks form a list in Paper's order: a reference list that appends and
+//! removes by moving its last entry into the hole. One update first removes the chunks that
+//! left, then appends the new ones, each group in ascending packed-key order
+//! ([`ChunkPos::pack`]). Random ticks and the precipitation trigger walk the list (step 5c);
+//! item entities tick in entity-ticking chunks (this replaces M7's "3×3 Ready" rule). Block
+//! ticking gates scheduled ticks, block events and block-entity tickers.
+//!
+//! The levels are recomputed at step 5b ([`ChunkManager::update_ticking`]) when a player
+//! joined, left or changed chunk, the tick distance changed, or a holder became `Ready`, was
+//! lit or unloaded ([`ChunkTransition`](super::ChunkTransition)). A chunk whose holder is not
+//! `Ready` ticks nowhere, also between its unload (step 5) and the next update. Paper's
+//! one-tick delayed release of tick tickets is not modelled: a chunk stops ticking at the update
+//! after the player leaves (known difference).
 
 use plank_types::ChunkPos;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::ChunkManager;
 use super::holder::ChunkHolder;
+
+/// How far around an entity-ticking chunk the holders must be `Ready` and lit (Paper: the
+/// entity-ticking ticket level 31 is two levels below FULL, 33).
+const NEIGHBOURHOOD: i32 = 2;
 
 /// The ticking levels of one level's chunks; see the module documentation.
 #[derive(Debug, Default)]
 pub(crate) struct TickingAreas {
     /// The entity-ticking chunks, in Paper's list order.
     entity_ticking: Vec<ChunkPos>,
+    /// The index of each entity-ticking chunk in [`TickingAreas::entity_ticking`].
+    entity_index: FxHashMap<ChunkPos, usize>,
+    /// The block-ticking chunks (entity ticking included).
+    block_ticking: FxHashSet<ChunkPos>,
+    /// The chunks that were block ticking at least once since their holder became `Ready`:
+    /// their saved ticks were unpacked.
+    started: FxHashSet<ChunkPos>,
+    /// The inputs of the last update (tick distance, player centres in connection order).
+    inputs: Option<(i32, Vec<ChunkPos>)>,
 }
 
 impl TickingAreas {
@@ -27,27 +62,469 @@ impl TickingAreas {
         &self.entity_ticking
     }
 
-    /// Whether the chunk at `pos` is block ticking. W0: it is `Ready`.
-    #[allow(clippy::unused_self, reason = "W0 stub: package K3 reads its own set")]
+    /// Whether the chunk at `pos` is block ticking: scheduled ticks, block events and
+    /// block-entity tickers run there.
     pub fn is_block_ticking(
         &self,
         holders: &FxHashMap<ChunkPos, ChunkHolder>,
         pos: ChunkPos,
     ) -> bool {
-        holders.get(&pos).is_some_and(ChunkHolder::is_ready)
+        self.block_ticking.contains(&pos) && is_ready(holders, pos)
     }
 
-    /// Whether item entities in the chunk at `pos` tick. W0: M7's rule, it and its 8
-    /// neighbours are `Ready`, so one tick of movement can never take an item into a chunk
-    /// that is not loaded (K3 replaces it by entity ticking).
-    #[allow(clippy::unused_self, reason = "W0 stub: package K3 reads its own list")]
+    /// Whether the chunk at `pos` is entity ticking: random ticks, the precipitation trigger
+    /// and item entities run there.
+    pub fn is_entity_ticking(
+        &self,
+        holders: &FxHashMap<ChunkPos, ChunkHolder>,
+        pos: ChunkPos,
+    ) -> bool {
+        self.entity_index.contains_key(&pos) && is_ready(holders, pos)
+    }
+
+    /// Whether item entities in the chunk at `pos` tick: it is entity ticking (D5), so one
+    /// tick of movement never takes an item into a chunk that is not loaded.
     pub fn items_tick(&self, holders: &FxHashMap<ChunkPos, ChunkHolder>, pos: ChunkPos) -> bool {
-        (-1..=1).all(|dx| {
-            (-1..=1).all(|dz| {
-                holders
-                    .get(&ChunkPos::new(pos.x + dx, pos.z + dz))
-                    .is_some_and(ChunkHolder::is_ready)
-            })
+        self.is_entity_ticking(holders, pos)
+    }
+
+    /// The holder at `pos` unloaded: when the chunk is loaded again, its saved ticks unpack the
+    /// first time it is block ticking again.
+    pub fn forget(&mut self, pos: ChunkPos) {
+        self.started.remove(&pos);
+    }
+
+    /// Recomputes the levels for players at `centers` with tick distance `distance` when the
+    /// inputs changed since the last update or `changed` says a holder changed; `lit` tells
+    /// whether a holder is `Ready` and lit. Returns the chunks that are block ticking for the
+    /// first time since their holder became `Ready` (their saved ticks unpack now), in
+    /// ascending packed-key order.
+    pub fn update(
+        &mut self,
+        centers: Vec<ChunkPos>,
+        distance: i32,
+        changed: bool,
+        lit: impl Fn(ChunkPos) -> bool,
+    ) -> Vec<ChunkPos> {
+        let inputs = (distance, centers);
+        if !changed && self.inputs.as_ref() == Some(&inputs) {
+            return Vec::new();
+        }
+        let entity = entity_ticking_set(&inputs.1, distance, lit);
+        self.block_ticking = block_ticking_set(&entity);
+        self.update_entity_list(&entity);
+        self.inputs = Some(inputs);
+        let mut started: Vec<ChunkPos> = self
+            .block_ticking
+            .iter()
+            .filter(|pos| !self.started.contains(pos))
+            .copied()
+            .collect();
+        started.sort_unstable_by_key(|pos| pos.pack());
+        self.started.extend(started.iter().copied());
+        started
+    }
+
+    /// Brings the entity-ticking list to `entity`: the chunks that left are swap-removed, then
+    /// the new ones appended, each group in ascending packed-key order.
+    fn update_entity_list(&mut self, entity: &FxHashSet<ChunkPos>) {
+        let mut left: Vec<ChunkPos> = self
+            .entity_ticking
+            .iter()
+            .filter(|pos| !entity.contains(pos))
+            .copied()
+            .collect();
+        left.sort_unstable_by_key(|pos| pos.pack());
+        for pos in left {
+            let Some(index) = self.entity_index.remove(&pos) else {
+                continue;
+            };
+            self.entity_ticking.swap_remove(index);
+            if let Some(moved) = self.entity_ticking.get(index) {
+                self.entity_index.insert(*moved, index);
+            }
+        }
+        let mut joined: Vec<ChunkPos> = entity
+            .iter()
+            .filter(|pos| !self.entity_index.contains_key(pos))
+            .copied()
+            .collect();
+        joined.sort_unstable_by_key(|pos| pos.pack());
+        for pos in joined {
+            self.entity_index.insert(pos, self.entity_ticking.len());
+            self.entity_ticking.push(pos);
+        }
+    }
+}
+
+/// Whether the holder at `pos` is `Ready`.
+fn is_ready(holders: &FxHashMap<ChunkPos, ChunkHolder>, pos: ChunkPos) -> bool {
+    holders.get(&pos).is_some_and(ChunkHolder::is_ready)
+}
+
+/// The entity-ticking chunks of players at `centers` with tick distance `distance`: within
+/// Chebyshev `distance` of a centre, with the whole 5×5 neighbourhood `lit`.
+pub(crate) fn entity_ticking_set(
+    centers: &[ChunkPos],
+    distance: i32,
+    lit: impl Fn(ChunkPos) -> bool,
+) -> FxHashSet<ChunkPos> {
+    let mut entity = FxHashSet::default();
+    if distance < 0 {
+        return entity;
+    }
+    for &center in centers {
+        let grid = LitGrid::around(center, distance + NEIGHBOURHOOD, &lit);
+        for dx in -distance..=distance {
+            for dz in -distance..=distance {
+                if grid.all_lit(dx, dz, NEIGHBOURHOOD) {
+                    entity.insert(ChunkPos::new(center.x + dx, center.z + dz));
+                }
+            }
+        }
+    }
+    entity
+}
+
+/// The block-ticking chunks for the entity-ticking set `entity`: those chunks and the ring of
+/// chunks next to them.
+pub(crate) fn block_ticking_set(entity: &FxHashSet<ChunkPos>) -> FxHashSet<ChunkPos> {
+    let mut block = FxHashSet::default();
+    for pos in entity {
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                block.insert(ChunkPos::new(pos.x + dx, pos.z + dz));
+            }
+        }
+    }
+    block
+}
+
+/// Which chunks of the square of radius `reach` around a centre are lit, as a summed-area
+/// table, so the test of a whole neighbourhood is four lookups.
+struct LitGrid {
+    reach: i32,
+    side: usize,
+    /// `sums[(i + 1) * (side + 1) + (j + 1)]`: the lit chunks at grid cells `[0, i] × [0, j]`.
+    sums: Vec<u32>,
+}
+
+impl LitGrid {
+    fn around(center: ChunkPos, reach: i32, lit: impl Fn(ChunkPos) -> bool) -> Self {
+        let side = usize::try_from(2 * reach + 1).unwrap_or(0);
+        let stride = side + 1;
+        let mut sums = vec![0u32; stride * stride];
+        for (i, dx) in (-reach..=reach).enumerate() {
+            for (j, dz) in (-reach..=reach).enumerate() {
+                let cell = u32::from(lit(ChunkPos::new(center.x + dx, center.z + dz)));
+                sums[(i + 1) * stride + j + 1] =
+                    cell + sums[i * stride + j + 1] + sums[(i + 1) * stride + j]
+                        - sums[i * stride + j];
+            }
+        }
+        Self { reach, side, sums }
+    }
+
+    /// Whether every chunk within Chebyshev `radius` of the offset `(dx, dz)` from the centre is
+    /// lit; the whole neighbourhood must lie in the grid.
+    fn all_lit(&self, dx: i32, dz: i32, radius: i32) -> bool {
+        let index = |offset: i32| usize::try_from(offset + self.reach).ok();
+        let (Some(low_x), Some(low_z), Some(high_x), Some(high_z)) = (
+            index(dx - radius),
+            index(dz - radius),
+            index(dx + radius),
+            index(dz + radius),
+        ) else {
+            return false;
+        };
+        if high_x >= self.side || high_z >= self.side {
+            return false;
+        }
+        let stride = self.side + 1;
+        let at = |i: usize, j: usize| self.sums[i * stride + j];
+        let count = at(high_x + 1, high_z + 1) + at(low_x, low_z)
+            - at(low_x, high_z + 1)
+            - at(high_x + 1, low_z);
+        let width = u32::try_from(2 * radius + 1).unwrap_or(u32::MAX);
+        count == width.saturating_mul(width)
+    }
+}
+
+impl ChunkManager {
+    /// Step 5b: recomputes the ticking levels for the players' ticket centres with tick
+    /// distance `distance` when anything they depend on changed (`changed`: lifecycle
+    /// transitions were taken). Returns the chunks that are block ticking for the first time
+    /// since they became `Ready`, in ascending packed-key order.
+    pub(in crate::game) fn update_ticking(
+        &mut self,
+        distance: i32,
+        changed: bool,
+    ) -> Vec<ChunkPos> {
+        let centers = self.players.values().map(|p| p.center).collect();
+        let holders = &self.holders;
+        self.ticking.update(centers, distance, changed, |pos| {
+            holders
+                .get(&pos)
+                .is_some_and(|h| h.light.lit && h.is_ready())
         })
+    }
+
+    /// Whether the chunk at `pos` is entity ticking (D5).
+    #[cfg(test)]
+    pub(in crate::game) fn is_entity_ticking(&self, pos: ChunkPos) -> bool {
+        self.ticking.is_entity_ticking(&self.holders, pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_data::dimension::{DimensionType, dimension_type};
+    use plank_ports::testing::{CollectingSink, MemoryStorage};
+    use plank_ports::{ChunkGenerator, ChunkLoadResult, LevelId};
+    use plank_world::Chunk;
+
+    use super::super::ChunkCtx;
+    use super::*;
+    use crate::StorageTuning;
+
+    fn chebyshev(a: ChunkPos, b: ChunkPos) -> i32 {
+        (a.x - b.x).abs().max((a.z - b.z).abs())
+    }
+
+    fn square(center: ChunkPos, radius: i32) -> Vec<ChunkPos> {
+        (center.x - radius..=center.x + radius)
+            .flat_map(|x| (center.z - radius..=center.z + radius).map(move |z| ChunkPos::new(x, z)))
+            .collect()
+    }
+
+    fn by_key(mut chunks: Vec<ChunkPos>) -> Vec<ChunkPos> {
+        chunks.sort_unstable_by_key(|pos| pos.pack());
+        chunks
+    }
+
+    /// S5's tables (`spikes.md`, Paper 26.3): with everything loaded and lit, entity ticking
+    /// is the square Chebyshev ≤ T and block ticking Chebyshev ≤ T + 1, T = min(SD, VD),
+    /// corners included, around any centre.
+    #[test]
+    fn geometry_tables() {
+        // (view distance, simulation distance, entity ticking, block ticking)
+        let tables = [
+            (10, 10, 441, 529),
+            (10, 4, 81, 121),
+            (6, 6, 169, 225),
+            (2, 2, 25, 49),
+        ];
+        for (view, simulation, entity_count, block_count) in tables {
+            for center in [ChunkPos::new(64, 64), ChunkPos::new(-3, 7)] {
+                let distance: i32 = std::cmp::min(simulation, view);
+                // Plank loads Chebyshev ≤ VD + 2 (R70); everything in it is Ready and lit.
+                let loaded = |pos: ChunkPos| chebyshev(pos, center) <= view + 2;
+                let mut areas = TickingAreas::default();
+                areas.update(vec![center], distance, true, loaded);
+                let entity: FxHashSet<ChunkPos> = areas.entity_ticking().iter().copied().collect();
+                assert_eq!(entity.len(), entity_count, "({view}, {simulation})");
+                assert_eq!(
+                    areas.block_ticking.len(),
+                    block_count,
+                    "({view}, {simulation})"
+                );
+                for pos in square(center, view + 4) {
+                    let d = chebyshev(pos, center);
+                    assert_eq!(
+                        entity.contains(&pos),
+                        d <= distance,
+                        "{pos} ({view}, {simulation})"
+                    );
+                    assert_eq!(
+                        areas.block_ticking.contains(&pos),
+                        d <= distance + 1,
+                        "{pos} ({view}, {simulation})"
+                    );
+                }
+                // Cells S5 names for (10, 10): entity ticking, corners included.
+                if (view, simulation) == (10, 10) {
+                    for (dx, dz) in [(10, 10), (9, 9), (8, 8), (-7, -10)] {
+                        let pos = ChunkPos::new(center.x + dx, center.z + dz);
+                        assert!(entity.contains(&pos), "{pos}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_players_share_chunks() {
+        let mut areas = TickingAreas::default();
+        let centers = vec![ChunkPos::new(0, 0), ChunkPos::new(3, 0)];
+        areas.update(centers, 1, true, |_| true);
+        // Entity ticking: x −1..=1 and 2..=4, z −1..=1. Block ticking: x −2..=5, z −2..=2.
+        assert_eq!(areas.entity_ticking().len(), 18);
+        assert_eq!(areas.block_ticking.len(), 40);
+    }
+
+    #[test]
+    fn entity_list_swap_removes_then_appends_in_key_order() {
+        let mut areas = TickingAreas::default();
+        let all = |_| true;
+        areas.update(vec![ChunkPos::new(0, 0)], 1, true, all);
+        let first = by_key(square(ChunkPos::new(0, 0), 1));
+        assert_eq!(areas.entity_ticking(), first.as_slice());
+
+        // One chunk east: the column x = −1 leaves (in key order, each hole filled by the
+        // last entry), then the column x = 2 joins (in key order).
+        areas.update(vec![ChunkPos::new(1, 0)], 1, false, all);
+        let mut expected = first.clone();
+        for pos in by_key(first.iter().filter(|p| p.x == -1).copied().collect()) {
+            let index = expected.iter().position(|p| *p == pos).unwrap();
+            expected.swap_remove(index);
+        }
+        expected.extend(by_key((-1..=1).map(|z| ChunkPos::new(2, z)).collect()));
+        assert_eq!(areas.entity_ticking(), expected.as_slice());
+        // The index follows the list.
+        for (index, pos) in areas.entity_ticking().iter().enumerate() {
+            assert_eq!(areas.entity_index[pos], index);
+        }
+        // Unchanged inputs and no transition: nothing is recomputed, nothing starts.
+        assert!(
+            areas
+                .update(vec![ChunkPos::new(1, 0)], 1, false, |_| false)
+                .is_empty()
+        );
+        assert_eq!(areas.entity_ticking(), expected.as_slice());
+    }
+
+    #[test]
+    fn started_once_per_holder_life() {
+        let mut areas = TickingAreas::default();
+        let center = ChunkPos::new(0, 0);
+        let started = areas.update(vec![center], 0, true, |_| true);
+        assert_eq!(started, by_key(square(center, 1)));
+        // Away and back: nothing starts again.
+        let away = areas.update(vec![ChunkPos::new(10, 0)], 0, false, |_| true);
+        assert_eq!(away, by_key(square(ChunkPos::new(10, 0), 1)));
+        assert!(areas.update(vec![center], 0, false, |_| true).is_empty());
+        // After an unload the chunk starts again.
+        areas.forget(center);
+        assert_eq!(areas.update(vec![center], 0, true, |_| true), [center]);
+    }
+
+    // --- Through the chunk manager -----------------------------------------------------------
+
+    struct EmptyGenerator;
+
+    impl ChunkGenerator for EmptyGenerator {
+        fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+            Chunk::empty(pos, dimension, 0)
+        }
+
+        fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+            0
+        }
+    }
+
+    fn overworld() -> &'static DimensionType {
+        dimension_type("minecraft:overworld").unwrap()
+    }
+
+    fn stored(pos: ChunkPos) -> Box<Chunk> {
+        let mut chunk = Chunk::empty(pos, overworld(), 0);
+        chunk.mark_saved();
+        Box::new(chunk)
+    }
+
+    /// A view-distance-2 manager with one player at the origin whose loads (81 chunks) are
+    /// issued but not completed.
+    fn manager() -> (ChunkManager, MemoryStorage) {
+        let tuning = StorageTuning {
+            max_concurrent_loads_per_player: 10_000,
+            ..StorageTuning::default()
+        };
+        let mut chunks = ChunkManager::new(LevelId::OVERWORLD, overworld(), 2, &tuning);
+        let storage = MemoryStorage::new(CollectingSink::new());
+        chunks.add_player(1, ChunkPos::new(0, 0), 0);
+        let ctx = ChunkCtx {
+            storage: &storage,
+            generator: &EmptyGenerator,
+            game_time: 0,
+        };
+        chunks.tick(1, &ctx);
+        (chunks, storage)
+    }
+
+    fn light_all(chunks: &mut ChunkManager) {
+        while chunks.run_lighting() > 0 {}
+    }
+
+    /// Entity ticking needs the whole 5×5 neighbourhood Ready and lit; block ticking follows
+    /// the entity-ticking chunks one ring out; items follow entity ticking.
+    #[test]
+    fn ready_and_lit_required() {
+        let (mut chunks, _storage) = manager();
+        let held = ChunkPos::new(2, 2);
+        for pos in square(ChunkPos::new(0, 0), 4) {
+            if pos != held {
+                chunks.on_loaded(pos, ChunkLoadResult::Loaded(stored(pos)), 1);
+            }
+        }
+        // Ready but not lit: nothing ticks.
+        chunks.update_ticking(1, true);
+        assert!(chunks.ticking.entity_ticking().is_empty());
+        assert!(!chunks.is_block_ticking(ChunkPos::new(0, 0)));
+
+        light_all(&mut chunks);
+        chunks.update_ticking(1, true);
+        // (2, 2) is missing: (0, 0), (1, 0), (1, 1) and (0, 1) have it within Chebyshev 2.
+        let entity: FxHashSet<ChunkPos> = chunks.ticking.entity_ticking().iter().copied().collect();
+        let expected: FxHashSet<ChunkPos> = square(ChunkPos::new(0, 0), 1)
+            .into_iter()
+            .filter(|pos| chebyshev(*pos, held) > 2)
+            .collect();
+        assert_eq!(entity, expected);
+        assert_eq!(entity.len(), 5);
+        assert!(chunks.is_entity_ticking(ChunkPos::new(-1, -1)));
+        assert!(!chunks.is_entity_ticking(ChunkPos::new(0, 0)));
+        // Block ticking: next to an entity-ticking chunk.
+        assert!(chunks.is_block_ticking(ChunkPos::new(0, 0)));
+        assert!(chunks.is_block_ticking(ChunkPos::new(-2, -2)));
+        assert!(chunks.is_block_ticking(ChunkPos::new(2, 0)));
+        assert!(!chunks.is_block_ticking(ChunkPos::new(2, 2)));
+        assert!(!chunks.is_block_ticking(ChunkPos::new(1, 2)));
+        // Items follow entity ticking.
+        {
+            let (_, blocks) = chunks.items_and_blocks();
+            assert!(blocks.is_ticking(ChunkPos::new(-1, 0)));
+            assert!(!blocks.is_ticking(ChunkPos::new(1, 1)));
+        }
+
+        chunks.on_loaded(held, ChunkLoadResult::Loaded(stored(held)), 1);
+        // Ready, not lit yet: unchanged.
+        chunks.update_ticking(1, true);
+        assert_eq!(chunks.ticking.entity_ticking().len(), 5);
+        light_all(&mut chunks);
+        chunks.update_ticking(1, true);
+        assert_eq!(chunks.ticking.entity_ticking().len(), 9);
+        assert_eq!(chunks.ticking.block_ticking.len(), 25);
+        assert!(chunks.is_block_ticking(held));
+    }
+
+    /// Nobody nearby, nothing ticks; a chunk whose holder is gone ticks nowhere, even before
+    /// the next update.
+    #[test]
+    fn players_and_holders_drive_the_levels() {
+        let (mut chunks, _storage) = manager();
+        for pos in square(ChunkPos::new(0, 0), 4) {
+            chunks.on_loaded(pos, ChunkLoadResult::Loaded(stored(pos)), 1);
+        }
+        light_all(&mut chunks);
+        chunks.update_ticking(2, true);
+        assert_eq!(chunks.ticking.entity_ticking().len(), 25);
+        chunks.holders.remove(&ChunkPos::new(0, 0));
+        assert!(!chunks.is_block_ticking(ChunkPos::new(0, 0)));
+        assert!(!chunks.is_entity_ticking(ChunkPos::new(0, 0)));
+        assert!(chunks.is_block_ticking(ChunkPos::new(3, 0)));
+        chunks.remove_player(1, 2);
+        chunks.update_ticking(2, false);
+        assert!(chunks.ticking.entity_ticking().is_empty());
+        assert!(!chunks.is_block_ticking(ChunkPos::new(3, 0)));
     }
 }
