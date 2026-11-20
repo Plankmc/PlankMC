@@ -25,6 +25,9 @@ paper-long-lived = { max-threads = 1 }
 paper-throwaway = { max-threads = 2 }
 # Profile `docker-wide`: as many throwaway tests as `-j` allows.
 paper-throwaway-wide = { max-threads = "num-cpus" }
+# The world lab's Docker tests (`-p plank-worldlab --features docker`): each may run two Paper
+# containers at `MEMORY=2G` (about 2.3 GiB each), so one test at a time.
+worldlab-docker = { max-threads = 1 }
 
 [profile.default]
 # The Docker suites need `--profile docker`, so a build with `--features plank-testkit/docker`
@@ -51,6 +54,11 @@ slow-timeout = { period = "120s", terminate-after = 15 }
 [[profile.default.overrides]]
 filter = 'binary_id(plank-testkit::docker)'
 test-group = 'paper-throwaway'
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+[[profile.default.overrides]]
+filter = 'package(plank-worldlab) & binary(/^docker_/)'
+test-group = 'worldlab-docker'
 slow-timeout = { period = "120s", terminate-after = 15 }
 
 # The Docker suites: every test of the `docker` binary except the one-off staging and research

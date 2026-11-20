@@ -268,3 +268,47 @@ long-lived containers up and no throwaway: 3.2 GB.
   defaults downloaded from GitHub 4.5 s, the rest of the image init 4.2 s, `mojang_26.3.jar`
   download 7.7 s, patching 2.4 s, Paper boot 9.9 s, health check 2.7 s. Each container
   downloads and patches Paper again.
+
+## T1 results (2026-11-19)
+
+Same QA host and settings as the baseline, at the end of T1 (the five T1 changes integrated:
+line-table debug info and two testkit test binaries, one build for gates and Docker, two
+throwaway slots, cheaper Paper starts, filtered and concurrent settles). One full batch run,
+every stage after `rm -rf target/debug`:
+
+| Stage | Baseline | T1 |
+|---|---|---|
+| Policy gates and both clippy runs (check builds from cold) | part of ~7 min | 80 s |
+| Test build, workspace and Docker together (`--workspace --features plank-testkit/docker --no-run`, cold) | 9 min 16 s + 27 min 45 s after a wide checkout | 63 s |
+| Workspace tests (2491 tests) | 93.1 s | 66.1 s |
+| Rebuild after touching `plank-types` (workspace / Docker) | 101 s / 425 s | 31 s / 17 s |
+| Test binaries on disk | 5.7 GB + 6.9 GB | 1.06 GB |
+| Release `plank-worldlab` | 7 min 54 s | 72 s (partly warm) |
+| Docker suites, all 29 (`--profile docker --run-ignored all`) | 3575 s (59.6 min), one at a time | 700 s (11.7 min) wall, 1367 s of test time, two slots |
+| World lab milestone set (`run --plank-anvil`, `run`, `edits`) | about 7 min | 127 s |
+| World lab Docker tests (`-p plank-worldlab --features docker`, one at a time) | not measured | 213 s |
+| **Whole batch** (rows above, serial) | **well over an hour** | **about 22 min** |
+
+| Docker test | Baseline | T1 (in the two-slot run) |
+|---|---|---|
+| `commands_differential` | 1013–1074 s | 101 s (107–108 s alone) |
+| `admin_files_differential` | 80 s | 78 s (46 s alone) |
+| `blocks_differential` | 579–580 s | 184 s |
+| `inventory_differential` | 539–541 s | 165 s |
+| `containers_differential` | 424–427 s | 127 s |
+| `recipes_differential` | 120 s | 45 s |
+| `terrain_world_parity` | 124–125 s | 117 s |
+| `movement_checks_match_paper` | 85 s | 83 s |
+| `flat_world_parity` | 70 s | 64 s |
+| `signed_chat_matches_paper` | 62 s | 58 s |
+| `differential` (4 M2 tests) | 61 s | 22 s |
+| `paper_smoke` | 36–41 s | 34 s |
+
+- `ThrowawayPaper::start`: 18–21 s → 13.4–15.1 s (one tar copy, the `Done` line instead of a
+  health check, a JDK AOT cache); a throwaway peaks at 1.1–1.2 GiB at `MEMORY=768M` instead of
+  1.75–1.87 GiB. With two throwaways up next to the long-lived containers, the lowest free
+  memory sampled was 632 MB.
+- World lab containers start from the runtime cache with no network: ready after about 22 s
+  instead of 49–78 s.
+- The slowest suites are now bound by their Paper half: Paper's start (13–15 s) plus one
+  quiet window per step.

@@ -940,9 +940,14 @@ fn published_ports(text: &str) -> BTreeSet<u16> {
 /// Two free host ports `>= FIRST_HOST_PORT`, not in `taken` (Docker's own mappings) and
 /// bindable on `127.0.0.1` right now (where they are published; probing a non-loopback address
 /// could raise a firewall prompt).
+///
+/// Docker binds the ports only at `docker start`, after the runtime copy, so parallel processes
+/// that all took the lowest free pair would collide on every attempt. The search therefore
+/// starts at a spread offset (from the process id and the clock) and wraps around.
 fn pick_ports(taken: &BTreeSet<u16>) -> Result<[u16; 2]> {
+    let start = FIRST_HOST_PORT + port_spread();
     let mut found = Vec::with_capacity(2);
-    for port in FIRST_HOST_PORT..=u16::MAX {
+    for port in (start..=u16::MAX).chain(FIRST_HOST_PORT..start) {
         if taken.contains(&port) {
             continue;
         }
@@ -955,6 +960,15 @@ fn pick_ports(taken: &BTreeSet<u16>) -> Result<[u16; 2]> {
         }
     }
     bail!("no two free host ports >= {FIRST_HOST_PORT}")
+}
+
+/// An even offset below 4000, different between processes and calls.
+fn port_spread() -> u16 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let seed = std::process::id().wrapping_mul(2_654_435_761) ^ nanos;
+    u16::try_from(seed % 2000).map_or(0, |n| n * 2)
 }
 
 /// Whether `docker start` failed because a host port was taken.

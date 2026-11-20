@@ -14,7 +14,7 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 | ★ **v0.1 "Lobby"** | Production-usable for hubs and minigames on pre-built worlds | — | |
 | **M7** | Interaction: break/place, block updates, inventories, containers, data components, recipes | Medium (large) | ✅ Done: breaking with Paper's wall-clock timing and the vanilla block loot tables, placement with Paper's capture and replay for every tier-1 block family, signs, shape and neighbour updates in vanilla's order, all 122 data components (NBT, JSON, network and hash codecs), the player inventory and creative mode, storage containers, crafting and the recipe book with vanilla's unlocks, item entities saved with their chunks, `/give`, `/clear`, `/setblock`, `/fill`, `/recipe`; differential tests against Paper |
 | **M8** | Lighting engine (port Moonrise/Starlight ideas) | Medium-High | ✅ Done: a port of Paper's Starlight engine; chunks lit when they load and sent once they and their neighbours are lit, Paper's trusted light kept with edge checks, incremental light after edits, `light_update` to border players; Paper's saved light reproduced byte for byte on the fixtures |
-| **T1** | Test speed: warm and shared build caches, tests selected by changed crates, one test build run as shards on several nodes, reusable Paper containers (details below) | High | |
+| **T1** | Test speed: warm and shared build caches, tests selected by changed crates, one test build run as shards on several nodes, reusable Paper containers (details below) | High | ✅ Done on one host: one test build for the gates and Docker (line-table debug info, two testkit test binaries), `cargo xtask affected`, cheaper Paper starts, filtered and concurrent settles, two Docker slots; the full suite with Docker and the world lab went from well over an hour to under 20 minutes (`docs/benchmarks.md`). Distributing shards to several nodes waits for a second machine |
 | M9 | Scheduled ticks, fluids, random ticks, redstone with exact update order | Medium | |
 | ★ **v0.2 "Build/Creative"** | | — | |
 | M10 | Entity physics: items, XP, projectiles, damage, combat | Medium | |
@@ -52,6 +52,17 @@ right after M7+M8 and aims to cut the time from a patch to a full green run.
   into independent tests that shard well, and cap memory so more containers fit per node.
 - **Done when** the full suite, Docker included, runs in a fraction of today's time on the same
   hardware and scales with the number of nodes.
+
+**Result (2026-11-19).** On the same QA host the full batch (policy gates, one cold test build,
+the workspace tests, all 29 Docker suites and the world lab set) takes about 18 minutes (22 with
+the world lab's own Docker tests) instead of well over an hour; numbers in [`benchmarks.md`](benchmarks.md#t1-results-2026-11-19).
+Measurement showed that the time was not in compiling but in linking huge debug binaries on a
+swapping host and in fixed quiet windows that periodic packets kept open, so sccache and mold
+were dropped and the settles were fixed instead. Not built yet: the `xtask` command that sends
+the archive to several nodes and merges their reports (`cargo nextest archive` and
+`--partition` already work, and CI runs three hash shards); it waits for a second machine.
+Measured but not adopted: starting Paper without the image's init (about 4 s per start) and
+reusing warm Paper containers between tests.
 
 ## Known gaps after M8
 
