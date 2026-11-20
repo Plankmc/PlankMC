@@ -1,8 +1,10 @@
 //! M6 W3: commands on Plank and on a throwaway Paper 26.3, driven by the same inputs.
 //!
 //! Each test runs one script against an in-process Plank (RCON enabled) and against a
-//! throwaway Paper (flat, offline), records what the RCON client and the test clients
-//! observed as `(label, value)` rows, and compares the rows. Values are normalised so only
+//! throwaway Paper (flat, offline), both at the same time on two threads, records what the
+//! RCON client and the test clients observed as `(label, value)` rows, and compares the rows.
+//! After each action every player is read at once until no packet a row shows arrived for a
+//! quiet period ([`QUIET`]). Values are normalised so only
 //! meaning is compared: text components are rendered as canonical SNBT (sorted keys), admin
 //! files as sets of entries, command trees as canonical subtrees, and volatile values (ids,
 //! timestamps, timings, dates) are masked where a row says so.
@@ -49,7 +51,7 @@ use plank_protocol::packets::play::{
     CommandNodeKind, Commands, DisguisedChat, EntityEvent, PlayerChat, PlayerPosition,
     TickingState, TickingStep,
 };
-use plank_testkit::client::{JoinTrace, Kicked, Session, SystemMessage};
+use plank_testkit::client::{Captured, JoinTrace, Kicked, Session, SystemMessage};
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
     start_plank_launch,
@@ -59,12 +61,17 @@ use plank_testkit::rcon::{Rcon, RconTarget};
 use plank_types::offline_uuid;
 
 const VIEW_DISTANCE: u8 = 2;
-/// Quiet period after an action before its packets count as complete.
-const QUIET: Duration = Duration::from_millis(800);
-/// Upper bound of one drain.
+/// Quiet period after an action before its packets count as complete: no packet a row shows
+/// (see [`is_signal`]) for this long. Measured: both servers send everything a step causes
+/// within one tick of the action or of the previous such packet (Paper within 45 ms, Plank
+/// about 50 ms); the longest gap seen, 150 ms, is the test client's own teleport confirmation
+/// delay.
+const QUIET: Duration = Duration::from_millis(500);
+/// Upper bound of one drain (a weather change keeps it busy for 5 s).
 const MAX: Duration = Duration::from_secs(5);
-/// How long a suggestion request may stay unanswered before it counts as "no answer".
-const SUGGEST_WAIT: Duration = Duration::from_secs(3);
+/// How long a suggestion request may stay unanswered before it counts as "no answer"
+/// (measured answers: Paper within 10 ms, Plank within 50 ms).
+const SUGGEST_WAIT: Duration = Duration::from_secs(1);
 
 /// Prints the in-process server's log with the test output (once per test binary).
 fn log_to_stdout() {
@@ -80,6 +87,27 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .unwrap()
+}
+
+/// Runs `half` for Plank and for Paper at the same time, on one thread (with its own
+/// runtime) each, and returns `(paper, plank)`. The halves share nothing: Plank runs
+/// in-process, Paper in its own container, and each script only talks to its own server.
+fn on_both<T: Send>(half: impl Fn(Kind) -> T + Sync) -> (T, T) {
+    let half = &half;
+    std::thread::scope(|scope| {
+        let spawn = |kind: Kind| {
+            std::thread::Builder::new()
+                .name(format!("{kind:?}"))
+                .spawn_scoped(scope, move || half(kind))
+                .unwrap()
+        };
+        let plank = spawn(Kind::Plank);
+        let paper = spawn(Kind::Paper);
+        match (paper.join(), plank.join()) {
+            (Ok(paper), Ok(plank)) => (paper, plank),
+            (Err(panic), _) | (_, Err(panic)) => std::panic::resume_unwind(panic),
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -149,7 +177,7 @@ impl Server {
             }
         };
         // Same world rules on both (Plank stores the rules it does not simulate); Paper's
-        // flat world also starts with animals, which keep the connections busy.
+        // flat world also generates animals with its chunks.
         let mut rcon = server.connect();
         for rule in [
             "gamerule spawn_mobs false",
@@ -160,8 +188,9 @@ impl Server {
             rcon.command(rule).unwrap();
         }
         if server.kind() == Kind::Paper {
-            rcon.command("kill @e[type=!minecraft:player]").unwrap();
-            std::thread::sleep(Duration::from_secs(2));
+            // With no player online the measured runs had none loaded (the kill finds no
+            // entity). Mobs still dying when the players join only send entity packets, which
+            // no settle waits for.
             rcon.command("kill @e[type=!minecraft:player]").unwrap();
         }
         server
@@ -210,6 +239,14 @@ impl Server {
             Self::Plank(plank) => {
                 fs::read_to_string(plank.server_dir().join(name)).unwrap_or_default()
             }
+        }
+    }
+
+    /// Waits until the admin lists changed by the commands so far are on disk: Paper writes
+    /// each change before it answers, Plank's writer is asynchronous.
+    fn wait_for_list_writes(&self) {
+        if self.kind() == Kind::Plank {
+            std::thread::sleep(Duration::from_secs(2));
         }
     }
 
@@ -392,92 +429,104 @@ fn chat_type(types: &[String], id: i32) -> String {
 fn events(trace: &JoinTrace, from: usize) -> Vec<String> {
     let own = trace.own_entity_id();
     let types = chat_types(trace);
-    let mut out = Vec::new();
-    for packet in trace.packets.iter().skip(from) {
-        if packet.state != State::Play {
-            continue;
-        }
-        let body = &packet.body;
-        let line = match packet.id {
-            cb::SYSTEM_CHAT => match SystemMessage::from_body(body) {
-                Ok(m) => format!(
-                    "system{} {}",
-                    if m.overlay { "(overlay)" } else { "" },
-                    canon(&m.component)
-                ),
-                Err(e) => format!("system <{e}>"),
-            },
-            cb::PLAYER_CHAT => match decode_exact::<PlayerChat>(body) {
-                Ok(chat) => format!(
-                    "player_chat type {} {:?} unsigned {:?} name {:?} target {:?}",
-                    chat_type(&types, chat.chat_type.chat_type),
-                    chat.body.content,
-                    chat.unsigned_content,
-                    chat.chat_type.name,
-                    chat.chat_type.target_name
-                ),
-                Err(e) => format!("player_chat <{e}>"),
-            },
-            cb::DISGUISED_CHAT => match decode_exact::<DisguisedChat>(body) {
-                Ok(chat) => format!(
-                    "disguised_chat type {} {:?} name {:?} target {:?}",
-                    chat_type(&types, chat.chat_type.chat_type),
-                    chat.message,
-                    chat.chat_type.name,
-                    chat.chat_type.target_name
-                ),
-                Err(e) => format!("disguised_chat <{e}>"),
-            },
-            cb::ENTITY_EVENT => match decode_exact::<EntityEvent>(body) {
-                Ok(e) if Some(e.entity_id) == own && (24..=28).contains(&e.event) => {
-                    format!("entity_event {}", e.event)
-                }
-                _ => continue,
-            },
-            cb::COMMANDS => "commands".to_owned(),
-            cb::TICKING_STATE => match decode_exact::<TickingState>(body) {
-                Ok(t) => format!("ticking_state rate {} frozen {}", t.tick_rate, t.frozen),
-                Err(e) => format!("ticking_state <{e}>"),
-            },
-            cb::TICKING_STEP => match decode_exact::<TickingStep>(body) {
-                Ok(t) => format!("ticking_step {}", t.steps.0),
-                Err(e) => format!("ticking_step <{e}>"),
-            },
-            cb::PLAYER_POSITION => match decode_exact::<PlayerPosition>(body) {
-                Ok(p) => format!(
-                    "player_position {} {} {} rot {} {} relative {:#x}",
-                    p.x, p.y, p.z, p.yaw, p.pitch, p.relative
-                ),
-                Err(e) => format!("player_position <{e}>"),
-            },
-            cb::SET_TITLE_TEXT
-            | cb::SET_SUBTITLE_TEXT
-            | cb::SET_ACTION_BAR_TEXT
-            | cb::DISCONNECT => {
-                let text = plank_nbt::from_network_bytes(body)
-                    .ok()
-                    .and_then(|(tag, _)| tag)
-                    .map_or_else(|| format!("<{}>", hex(body)), |tag| canon(&tag));
-                format!("{} {text}", packet.name())
-            }
-            // Rain and thunder levels fade one step per tick: how many arrive depends on
-            // timing, so only the other game events count.
-            cb::GAME_EVENT if matches!(body.first(), Some(7 | 8)) => continue,
-            cb::GAME_EVENT
-            | cb::CHANGE_DIFFICULTY
-            | cb::SET_DEFAULT_SPAWN_POSITION
-            | cb::SET_TITLES_ANIMATION
-            | cb::CLEAR_TITLES
-            | cb::TRANSFER => format!("{} {}", packet.name(), hex(body)),
-            // Only game mode updates (not the periodic latency updates).
-            cb::PLAYER_INFO_UPDATE if body.first() == Some(&0x04) => {
-                format!("player_info_update {}", hex(body))
-            }
-            _ => continue,
-        };
-        out.push(line);
+    trace
+        .packets
+        .iter()
+        .skip(from)
+        .filter_map(|packet| line(packet, own, &types))
+        .collect()
+}
+
+/// Whether a packet keeps a settle going: every packet [`events`] shows, plus the rain and
+/// thunder level changes it hides (a weather change in progress sends one every tick until
+/// its start or stop event, which is shown). Periodic packets (keep-alives, time and latency
+/// updates) and the rest (chunks, entity motion) do not count.
+fn is_signal(packet: &Captured, own: Option<i32>) -> bool {
+    packet.state == State::Play && (packet.id == cb::GAME_EVENT || line(packet, own, &[]).is_some())
+}
+
+/// The line [`events`] shows for one packet (`own`: the player's entity id, `types`: its
+/// chat type registry), or `None` for a packet it leaves out.
+fn line(packet: &Captured, own: Option<i32>, types: &[String]) -> Option<String> {
+    if packet.state != State::Play {
+        return None;
     }
-    out
+    let body = &packet.body;
+    let line = match packet.id {
+        cb::SYSTEM_CHAT => match SystemMessage::from_body(body) {
+            Ok(m) => format!(
+                "system{} {}",
+                if m.overlay { "(overlay)" } else { "" },
+                canon(&m.component)
+            ),
+            Err(e) => format!("system <{e}>"),
+        },
+        cb::PLAYER_CHAT => match decode_exact::<PlayerChat>(body) {
+            Ok(chat) => format!(
+                "player_chat type {} {:?} unsigned {:?} name {:?} target {:?}",
+                chat_type(types, chat.chat_type.chat_type),
+                chat.body.content,
+                chat.unsigned_content,
+                chat.chat_type.name,
+                chat.chat_type.target_name
+            ),
+            Err(e) => format!("player_chat <{e}>"),
+        },
+        cb::DISGUISED_CHAT => match decode_exact::<DisguisedChat>(body) {
+            Ok(chat) => format!(
+                "disguised_chat type {} {:?} name {:?} target {:?}",
+                chat_type(types, chat.chat_type.chat_type),
+                chat.message,
+                chat.chat_type.name,
+                chat.chat_type.target_name
+            ),
+            Err(e) => format!("disguised_chat <{e}>"),
+        },
+        cb::ENTITY_EVENT => match decode_exact::<EntityEvent>(body) {
+            Ok(e) if Some(e.entity_id) == own && (24..=28).contains(&e.event) => {
+                format!("entity_event {}", e.event)
+            }
+            _ => return None,
+        },
+        cb::COMMANDS => "commands".to_owned(),
+        cb::TICKING_STATE => match decode_exact::<TickingState>(body) {
+            Ok(t) => format!("ticking_state rate {} frozen {}", t.tick_rate, t.frozen),
+            Err(e) => format!("ticking_state <{e}>"),
+        },
+        cb::TICKING_STEP => match decode_exact::<TickingStep>(body) {
+            Ok(t) => format!("ticking_step {}", t.steps.0),
+            Err(e) => format!("ticking_step <{e}>"),
+        },
+        cb::PLAYER_POSITION => match decode_exact::<PlayerPosition>(body) {
+            Ok(p) => format!(
+                "player_position {} {} {} rot {} {} relative {:#x}",
+                p.x, p.y, p.z, p.yaw, p.pitch, p.relative
+            ),
+            Err(e) => format!("player_position <{e}>"),
+        },
+        cb::SET_TITLE_TEXT | cb::SET_SUBTITLE_TEXT | cb::SET_ACTION_BAR_TEXT | cb::DISCONNECT => {
+            let text = plank_nbt::from_network_bytes(body)
+                .ok()
+                .and_then(|(tag, _)| tag)
+                .map_or_else(|| format!("<{}>", hex(body)), |tag| canon(&tag));
+            format!("{} {text}", packet.name())
+        }
+        // Rain and thunder levels fade one step per tick: how many arrive depends on
+        // timing, so only the other game events count.
+        cb::GAME_EVENT if matches!(body.first(), Some(7 | 8)) => return None,
+        cb::GAME_EVENT
+        | cb::CHANGE_DIFFICULTY
+        | cb::SET_DEFAULT_SPAWN_POSITION
+        | cb::SET_TITLES_ANIMATION
+        | cb::CLEAR_TITLES
+        | cb::TRANSFER => format!("{} {}", packet.name(), hex(body)),
+        // Only game mode updates (not the periodic latency updates).
+        cb::PLAYER_INFO_UPDATE if body.first() == Some(&0x04) => {
+            format!("player_info_update {}", hex(body))
+        }
+        _ => return None,
+    };
+    Some(line)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -812,6 +861,36 @@ struct Player {
     online: bool,
 }
 
+impl Player {
+    /// Reads the session (when online) until no [`is_signal`] packet arrived for [`QUIET`]; a
+    /// kick marks the player offline.
+    async fn settle(&mut self) {
+        if !self.online {
+            return;
+        }
+        let session = self.session.as_mut().unwrap();
+        let own = session.trace().own_entity_id();
+        let settled = session
+            .pump_until_signal_quiet(QUIET, MAX, &mut |p| is_signal(p, own))
+            .await;
+        if let Err(e) = settled {
+            assert!(
+                e.downcast_ref::<Kicked>().is_some(),
+                "{} lost its connection: {e:#}",
+                self.name
+            );
+            self.online = false;
+        }
+    }
+}
+
+/// Settles every player at the same time (each one ends on its own quiet).
+async fn settle_all(players: &mut [Player]) {
+    if let Some((first, rest)) = players.split_first_mut() {
+        tokio::join!(first.settle(), Box::pin(settle_all(rest)));
+    }
+}
+
 /// The players of a script, the RCON connection and the report.
 struct Script<'a> {
     server: &'a Server,
@@ -846,22 +925,10 @@ impl<'a> Script<'a> {
         self.players[index].session.as_mut().unwrap()
     }
 
-    /// Drains every online session until quiet; a kick marks the player offline.
+    /// Drains every online session until quiet (all at once); a kick marks the player
+    /// offline.
     async fn settle(&mut self) {
-        for player in &mut self.players {
-            if !player.online {
-                continue;
-            }
-            let session = player.session.as_mut().unwrap();
-            if let Err(e) = session.pump_until_quiet(QUIET, MAX).await {
-                assert!(
-                    e.downcast_ref::<Kicked>().is_some(),
-                    "{} lost its connection: {e:#}",
-                    player.name
-                );
-                player.online = false;
-            }
-        }
+        settle_all(&mut self.players).await;
     }
 
     fn marks(&self) -> Vec<Option<usize>> {
@@ -1346,14 +1413,10 @@ fn commands_differential() {
         files: vec![("ops.json".to_owned(), bravo_level_2())],
         ..Setup::default()
     };
-    let plank_report = {
-        let server = Server::start(Kind::Plank, &setup);
+    let (paper_report, plank_report) = on_both(|kind| {
+        let server = Server::start(kind, &setup);
         runtime().block_on(feedback_script(&server))
-    };
-    let paper_report = {
-        let server = Server::start(Kind::Paper, &setup);
-        runtime().block_on(feedback_script(&server))
-    };
+    });
 
     let mut all = rows(&paper_report, &plank_report);
     let plank_all: BTreeSet<String> = vanilla_roots(Kind::Plank, &plank_report.trees["op4"])
@@ -1528,8 +1591,7 @@ fn write_lists(server: &Server, report: &mut Report) -> Vec<(String, String)> {
         let answer = rcon.command(command).unwrap();
         report.put(format!("write: {command}"), answer);
     }
-    // Paper writes each change at once; Plank's writer is asynchronous.
-    std::thread::sleep(Duration::from_secs(2));
+    server.wait_for_list_writes();
     ADMIN_FILES
         .iter()
         .map(|name| {
@@ -1616,7 +1678,7 @@ async fn load_and_login_script(server: &Server, files: &[(String, String)]) -> R
     for command in TOUCH_COMMANDS {
         s.quietly(command);
     }
-    std::thread::sleep(Duration::from_secs(2));
+    server.wait_for_list_writes();
     for (name, input) in files {
         let saved = server.read_file(name);
         let (before, after) = (entry_set(input, false), entry_set(&saved, false));
@@ -1699,37 +1761,29 @@ const KNOWN_ADMIN: &[Known] = &[
 fn admin_files_differential() {
     log_to_stdout();
     // 1. Each server writes the lists for the same RCON commands.
-    let mut plank_report = Report::default();
-    let plank_files = {
-        let server = Server::start(Kind::Plank, &Setup::default());
-        write_lists(&server, &mut plank_report)
-    };
-    let mut paper_report = Report::default();
-    let paper_files = {
-        let server = Server::start(Kind::Paper, &Setup::default());
-        write_lists(&server, &mut paper_report)
-    };
+    let ((mut paper_report, paper_files), (mut plank_report, plank_files)) = on_both(|kind| {
+        let mut report = Report::default();
+        let server = Server::start(kind, &Setup::default());
+        let files = write_lists(&server, &mut report);
+        (report, files)
+    });
 
     // 2. Each loads the other's files (plus edge entries), saves them again, and refuses
     //    logins with them.
     let plank_input = with_edge_entries(&paper_files);
     let paper_input = with_edge_entries(&plank_files);
-    let plank_load = {
+    let (paper_load, plank_load) = on_both(|kind| {
+        let input = match kind {
+            Kind::Paper => &paper_input,
+            Kind::Plank => &plank_input,
+        };
         let setup = Setup {
-            files: plank_input.clone(),
+            files: input.clone(),
             max_players: Some(1),
         };
-        let server = Server::start(Kind::Plank, &setup);
-        runtime().block_on(load_and_login_script(&server, &plank_input))
-    };
-    let paper_load = {
-        let setup = Setup {
-            files: paper_input.clone(),
-            max_players: Some(1),
-        };
-        let server = Server::start(Kind::Paper, &setup);
-        runtime().block_on(load_and_login_script(&server, &paper_input))
-    };
+        let server = Server::start(kind, &setup);
+        runtime().block_on(load_and_login_script(&server, input))
+    });
     paper_report.rows.extend(paper_load.rows);
     plank_report.rows.extend(plank_load.rows);
 

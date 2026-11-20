@@ -1602,6 +1602,42 @@ impl Session {
         }
     }
 
+    /// Like [`Session::pump_until_quiet`], but only packets for which `signal` holds break the
+    /// quiet: reads until no such packet arrived for `quiet`, or `max` elapsed. Every other
+    /// packet (keep-alives, time updates, latency updates, entity motion, chunks) is still
+    /// read, answered and recorded, it just does not keep the drain going. Returns whether the
+    /// connection went quiet before `max`.
+    ///
+    /// Servers send periodic packets, so an unfiltered drain on a busy server often runs to
+    /// `max`; with a filter it ends `quiet` after the last packet that matters.
+    pub async fn pump_until_signal_quiet(
+        &mut self,
+        quiet: Duration,
+        max: Duration,
+        signal: &mut dyn FnMut(&Captured) -> bool,
+    ) -> Result<bool> {
+        let deadline = tokio::time::Instant::now() + max;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Ok(false);
+            }
+            let window = quiet.min(deadline - now);
+            // Only the packets added since the last check are looked at.
+            let mut checked = self.mark();
+            let busy = self
+                .pump_until(window, &mut |t| {
+                    let new = t.packets.get(checked..).unwrap_or_default();
+                    checked = t.packets.len();
+                    new.iter().any(&mut *signal)
+                })
+                .await?;
+            if !busy {
+                return Ok(window == quiet);
+            }
+        }
+    }
+
     /// Records the arrival time of every packet appended to the trace since the last call.
     fn stamp(&mut self) {
         let now = std::time::Instant::now();
