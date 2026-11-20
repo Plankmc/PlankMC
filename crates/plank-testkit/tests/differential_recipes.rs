@@ -49,12 +49,16 @@ use plank_protocol::{State, decode_exact};
 use plank_testkit::client::JoinTrace;
 use plank_testkit::inventory_cases::{
     Expect, Known, Options, PICKUP_WAIT, Report, STONE_FLOOR, Script, Server, advancement_packets,
-    assert_rows, blind, rows,
+    assert_rows, blind, rows, side_by_side,
 };
 use plank_types::BlockPos;
 
 /// The crafting table.
 const TABLE: BlockPos = BlockPos::new(2, -60, -1);
+/// The quiet period of the script. Measured on the QA host (T1): the longest wait between two
+/// rendered packets of one step was 47 ms on Paper and 49 ms on Plank (no block events or
+/// timers in this script), so 300 ms leaves five ticks of margin.
+const QUIET: Duration = Duration::from_millis(300);
 
 /// Prints the in-process server's log with the test output (once per test binary).
 fn log_to_stdout() {
@@ -380,7 +384,9 @@ async fn recipes(s: &mut Script<'_>) -> Result<()> {
 }
 
 async fn recipes_report(server: &Server) -> Report {
-    let mut s = Script::new(server, &["Alpha"], OPTIONS).unwrap();
+    let mut s = Script::new(server, &["Alpha"], OPTIONS)
+        .unwrap()
+        .with_quiet(QUIET);
     if let Err(e) = recipes(&mut s).await {
         println!("recipes: script failed: {e:#}");
         s.put("recipes: error", format!("{e:#}"));
@@ -466,16 +472,20 @@ const WHY_ADVANCEMENTS: &str = "Plank writes no advancement progress and sends n
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn recipes_differential() {
     log_to_stdout();
-    let plank = {
-        let server = Server::plank_new().unwrap();
-        server.prepare().unwrap();
-        runtime().block_on(recipes_report(&server))
-    };
-    let paper = {
-        let world = tempfile::tempdir().unwrap();
-        let server = Server::paper(&world.path().join("new")).unwrap();
-        server.prepare().unwrap();
-        runtime().block_on(recipes_report(&server))
-    };
+    // Side by side: the Plank half on its own thread once Paper is up.
+    let (paper, plank) = side_by_side(
+        |started| {
+            let world = tempfile::tempdir().unwrap();
+            let server = Server::paper(&world.path().join("new")).unwrap();
+            started.now();
+            server.prepare().unwrap();
+            runtime().block_on(recipes_report(&server))
+        },
+        || {
+            let server = Server::plank_new().unwrap();
+            server.prepare().unwrap();
+            runtime().block_on(recipes_report(&server))
+        },
+    );
     assert_rows("recipes_differential", &rows(&paper, &plank), KNOWN_RECIPES);
 }

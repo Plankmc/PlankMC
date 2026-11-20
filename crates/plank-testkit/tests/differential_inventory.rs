@@ -2,11 +2,11 @@
 //! driven by the same scripts (M7+M8 design §3 W5, §4; research `items-inventories.md` §7.2,
 //! spikes S4 and S5).
 //!
-//! Each test runs one script against an in-process Plank and against a throwaway Paper (flat,
-//! offline, spawn protection off) and compares what every player received after each step, as
-//! normalised lines (`plank_testkit::inventory_cases`): stacks decoded with `plank-items`
-//! (patches as maps), `stateId`s exact, entity ids by role, sound seeds and pitches ignored,
-//! Paper's repeated lid events shown once per change.
+//! Each test runs one script against an in-process Plank and, at the same time, against a
+//! throwaway Paper (flat, offline, spawn protection off) and compares what every player
+//! received after each step, as normalised lines (`plank_testkit::inventory_cases`): stacks
+//! decoded with `plank-items` (patches as maps), `stateId`s exact, entity ids by role, sound
+//! seeds and pitches ignored, Paper's repeated lid events shown once per change.
 //!
 //! * [`inventory_differential`]: window 0. Creative slots (valid, over-sized, out of range,
 //!   creative drop), pick block, survival clicks (pickup all/half/one, quick move between the
@@ -60,7 +60,7 @@ use plank_protocol::types::direction;
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{
     Expect, Known, Options, PICKUP_WAIT, Report, Row, STONE_FLOOR, Script, Server, assert_rows,
-    blind, rows,
+    blind, rows, side_by_side,
 };
 use plank_testkit::stacks::stack;
 use plank_testkit::world_scan;
@@ -68,6 +68,13 @@ use plank_types::{BlockPos, offline_uuid};
 
 /// Player feet height on the classic flat world (grass top at -61).
 const FLOOR: i32 = -60;
+/// The quiet period of the container scripts. Measured on the QA host (T1): the longest wait
+/// between two rendered packets of one step was 248 ms on Paper (the chest close sound and
+/// the 5-tick viewer recheck) and 200 ms on Plank, every other wait at most 50 ms; this
+/// leaves four ticks of margin. The window 0 script keeps the default 700 ms: Paper once
+/// waited 452 ms between two packets of a set-up step right after Charlie rejoined far from
+/// the spawn (chunk loading).
+const CONTAINER_QUIET: Duration = Duration::from_millis(450);
 
 /// Prints the in-process server's log with the test output (once per test binary).
 fn log_to_stdout() {
@@ -104,6 +111,13 @@ macro_rules! step {
     }};
 }
 
+/// A container script for `players` on `server` ([`CONTAINER_QUIET`]).
+fn container_script<'a>(server: &'a Server, players: &[&'static str]) -> Script<'a> {
+    Script::new(server, players, Options::default())
+        .unwrap()
+        .with_quiet(CONTAINER_QUIET)
+}
+
 /// Runs `script`; an error becomes an `error` row (and the rest of the script is skipped),
 /// so the rows recorded so far are still compared.
 async fn run_script<'a, F>(s: &mut Script<'a>, name: &str, script: F)
@@ -116,20 +130,23 @@ where
     }
 }
 
-/// A started server whose script ran: Plank first (fast), then Paper.
-fn on_both(script: impl Fn(&Server) -> Report) -> (Report, Report) {
-    let plank = {
-        let server = Server::plank_new().unwrap();
-        server.prepare().unwrap();
-        script(&server)
-    };
-    let paper = {
-        let world = tempfile::tempdir().unwrap();
-        let server = Server::paper(&world.path().join("new")).unwrap();
-        server.prepare().unwrap();
-        script(&server)
-    };
-    (paper, plank)
+/// The script's reports on a new Paper and on a new Plank, run side by side (the Plank half
+/// on its own thread once Paper is up).
+fn on_both(script: impl Fn(&Server) -> Report + Sync) -> (Report, Report) {
+    side_by_side(
+        |started| {
+            let world = tempfile::tempdir().unwrap();
+            let server = Server::paper(&world.path().join("new")).unwrap();
+            started.now();
+            server.prepare().unwrap();
+            script(&server)
+        },
+        || {
+            let server = Server::plank_new().unwrap();
+            server.prepare().unwrap();
+            script(&server)
+        },
+    )
 }
 
 // =============================================================================================
@@ -1061,7 +1078,7 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
 }
 
 async fn containers_report(server: &Server) -> Report {
-    let mut s = Script::new(server, &["Alpha", "Bravo"], Options::default()).unwrap();
+    let mut s = container_script(server, &["Alpha", "Bravo"]);
     run_script(&mut s, "containers", async |s| containers(s).await).await;
     s.finish().await.unwrap()
 }
@@ -1408,56 +1425,72 @@ const KNOWN_CONTAINERS: &[Known] = &[
 #[ignore = "differential: needs Docker (two throwaway Papers)"]
 fn containers_differential() {
     log_to_stdout();
-    // Plank: the container script on a new world.
-    let plank_containers = {
-        let server = Server::plank_new().unwrap();
-        server.prepare().unwrap();
-        runtime().block_on(containers_report(&server))
-    };
-    // Paper: the container script, then phase A of the cross-load on the same server.
-    let (paper_containers, paper_saved, world_p) = {
-        let dir = tempfile::tempdir().unwrap();
-        let server = Server::paper(&dir.path().join("new")).unwrap();
-        server.prepare().unwrap();
-        let (containers, saved) = runtime().block_on(async {
-            let mut s = Script::new(&server, &["Alpha", "Bravo"], Options::default()).unwrap();
-            run_script(&mut s, "containers", async |s| containers(s).await).await;
-            run_script(&mut s, "crossload A", async |s| {
-                crossload_paper_setup(s).await
-            })
-            .await;
-            let report = s.finish().await.unwrap();
-            split(report, "crossload ")
-        });
-        (containers, saved, server.stop().unwrap())
-    };
-    let disk_p = disk_rows(world_p.path());
-    // Plank on a copy of Paper's world (phase B).
-    let (plank_crossload, world_k) = {
-        let copy = plank_testkit::harness::TempWorld::empty().unwrap();
-        std::fs::remove_dir(copy.path()).unwrap();
-        plank_testkit::fixtures::copy_tree(world_p.path(), copy.path()).unwrap();
-        let server = Server::plank(copy).unwrap();
-        let report = runtime().block_on(async {
-            let mut s = Script::new(&server, &["Alpha"], Options::default()).unwrap();
-            run_script(&mut s, "crossload B", async |s| crossload_plank(s).await).await;
-            s.finish().await.unwrap()
-        });
-        (report, server.stop().unwrap())
-    };
-    let disk_k = disk_rows(world_k.path());
-    // Paper on Plank's world (phase C).
-    let paper_reads = {
-        let server = Server::paper(world_k.path()).unwrap();
-        runtime().block_on(async {
-            let mut s = Script::new(&server, &["Alpha"], Options::default()).unwrap();
-            run_script(&mut s, "crossload C", async |s| {
-                crossload_paper_reads(s).await
-            })
-            .await;
-            s.finish().await.unwrap()
-        })
-    };
+    let (
+        (paper_containers, paper_saved, disk_p, plank_crossload, disk_k, paper_reads),
+        plank_containers,
+    ) = side_by_side(
+        |started| {
+            // Paper: the container script, then phase A of the cross-load on the same server.
+            let (paper_containers, paper_saved, world_p) = {
+                let dir = tempfile::tempdir().unwrap();
+                let server = Server::paper(&dir.path().join("new")).unwrap();
+                started.now();
+                server.prepare().unwrap();
+                let (containers, saved) = runtime().block_on(async {
+                    let mut s = container_script(&server, &["Alpha", "Bravo"]);
+                    run_script(&mut s, "containers", async |s| containers(s).await).await;
+                    run_script(&mut s, "crossload A", async |s| {
+                        crossload_paper_setup(s).await
+                    })
+                    .await;
+                    let report = s.finish().await.unwrap();
+                    split(report, "crossload ")
+                });
+                (containers, saved, server.stop().unwrap())
+            };
+            let disk_p = disk_rows(world_p.path());
+            // Plank on a copy of Paper's world (phase B).
+            let (plank_crossload, world_k) = {
+                let copy = plank_testkit::harness::TempWorld::empty().unwrap();
+                std::fs::remove_dir(copy.path()).unwrap();
+                plank_testkit::fixtures::copy_tree(world_p.path(), copy.path()).unwrap();
+                let server = Server::plank(copy).unwrap();
+                let report = runtime().block_on(async {
+                    let mut s = container_script(&server, &["Alpha"]);
+                    run_script(&mut s, "crossload B", async |s| crossload_plank(s).await).await;
+                    s.finish().await.unwrap()
+                });
+                (report, server.stop().unwrap())
+            };
+            let disk_k = disk_rows(world_k.path());
+            // Paper on Plank's world (phase C).
+            let paper_reads = {
+                let server = Server::paper(world_k.path()).unwrap();
+                runtime().block_on(async {
+                    let mut s = container_script(&server, &["Alpha"]);
+                    run_script(&mut s, "crossload C", async |s| {
+                        crossload_paper_reads(s).await
+                    })
+                    .await;
+                    s.finish().await.unwrap()
+                })
+            };
+            (
+                paper_containers,
+                paper_saved,
+                disk_p,
+                plank_crossload,
+                disk_k,
+                paper_reads,
+            )
+        },
+        // Plank: the container script on a new world, beside the Paper chain.
+        || {
+            let server = Server::plank_new().unwrap();
+            server.prepare().unwrap();
+            runtime().block_on(containers_report(&server))
+        },
+    );
 
     let mut paper = paper_containers;
     paper.rows.extend(paper_saved.rows.iter().cloned());

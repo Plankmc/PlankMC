@@ -15,6 +15,8 @@
 //!   stacks (decoded with `plank-items`, patch as a map) are compared exactly.
 //! * [`compare`] matches the rows of both servers by label; [`Known`] pins a deliberate
 //!   difference (both sides and the reason), M6 style.
+//! * [`side_by_side`] runs a suite's Paper and Plank halves at the same time; a [`Script`]
+//!   reads all its players at the same time, each until its own quiet period.
 //!
 //! The client actions are those of [`crate::interaction`]; [`blind`] builds a click that
 //! predicts nothing, so the server's answer shows every slot it changed.
@@ -23,6 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::pin::Pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -943,6 +947,67 @@ pub fn blind(container_id: i32, slot: i16, button: i8, input: ClickType) -> Clic
     Click::pickup(container_id, slot, button).input(input)
 }
 
+/// Runs `plank` on a second thread while `paper` runs on this one, and returns both results
+/// (Paper's first), so a suite takes about as long as its Paper half. The Plank half is
+/// in-process, so it adds no memory; it starts once `paper` calls [`Started::now`] (after its
+/// container is up, so it does not compete with Paper's start for the CPU) or returns. When
+/// `paper` panics before that, `plank` does not run; a panic of either half is resumed once
+/// both threads are done.
+pub fn side_by_side<P, K>(
+    paper: impl FnOnce(&Started) -> P,
+    plank: impl FnOnce() -> K + Send,
+) -> (P, K)
+where
+    K: Send,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let plank = scope.spawn(move || rx.recv().is_ok().then(plank));
+        let started = Started(tx);
+        let paper = paper(&started);
+        started.now();
+        drop(started);
+        match plank.join() {
+            Ok(Some(plank)) => (paper, plank),
+            Ok(None) => unreachable!("the Plank half runs once the Paper half returned"),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
+/// Lets the Plank half of [`side_by_side`] begin.
+pub struct Started(std::sync::mpsc::Sender<()>);
+
+impl Started {
+    /// The Paper server is up: the Plank half may start (later calls do nothing).
+    pub fn now(&self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// Polls every future of `futures` on the current task until all are done, and returns their
+/// outputs in order (the players of a script are read at the same time).
+async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
+    let mut outputs: Vec<Option<F::Output>> = std::iter::repeat_with(|| None)
+        .take(futures.len())
+        .collect();
+    std::future::poll_fn(|cx| {
+        let mut done = true;
+        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
+            if output.is_none() {
+                match future.as_mut().poll(cx) {
+                    Poll::Ready(value) => *output = Some(value),
+                    Poll::Pending => done = false,
+                }
+            }
+        }
+        if done { Poll::Ready(()) } else { Poll::Pending }
+    })
+    .await;
+    outputs.into_iter().flatten().collect()
+}
+
 /// Reads `session` until no rendered packet arrived for `quiet` (at most `max`). A kick is
 /// an error carrying a [`Kicked`].
 pub async fn settle(session: &mut Session, quiet: Duration, max: Duration) -> Result<()> {
@@ -991,6 +1056,8 @@ pub struct Script<'a> {
     options: Options,
     /// Entity id → player name, for every player that joined (ids differ per server).
     names: BTreeMap<i32, String>,
+    /// How long a player must receive nothing rendered for a step to be complete.
+    quiet: Duration,
 }
 
 impl<'a> Script<'a> {
@@ -1012,7 +1079,16 @@ impl<'a> Script<'a> {
             report: Report::default(),
             options,
             names: BTreeMap::new(),
+            quiet: QUIET,
         })
+    }
+
+    /// The same script settling after `quiet` instead of [`QUIET`] (a suite whose longest
+    /// wait between two rendered packets of a step was measured shorter).
+    #[must_use]
+    pub fn with_quiet(mut self, quiet: Duration) -> Self {
+        self.quiet = quiet;
+        self
     }
 
     /// Which server the script runs on.
@@ -1108,16 +1184,42 @@ impl<'a> Script<'a> {
         self.settle().await
     }
 
-    /// Reads every online session until quiet; a kick marks the player offline.
+    /// Reads every online session until quiet (all at the same time, each until its own
+    /// quiet); a kick marks the player offline.
     pub async fn settle(&mut self) -> Result<()> {
-        for player in &mut self.players {
-            if !player.online {
-                continue;
-            }
-            let Some(session) = player.session.as_mut() else {
-                continue;
-            };
-            if let Err(e) = settle(session, QUIET, MAX).await {
+        self.read_online(None).await
+    }
+
+    /// Lets `duration` pass (reading every online player meanwhile), then settles every
+    /// player.
+    pub async fn wait(&mut self, duration: Duration) -> Result<()> {
+        self.read_online(Some(duration)).await?;
+        self.settle().await
+    }
+
+    /// Reads every online session at the same time: for `duration`, or until quiet (`None`).
+    /// A kick marks the player offline; another error fails.
+    async fn read_online(&mut self, duration: Option<Duration>) -> Result<()> {
+        let quiet = self.quiet;
+        let reads = self
+            .players
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, player)| player.online)
+            .filter_map(|(index, player)| {
+                let session = player.session.as_mut()?;
+                Some(async move {
+                    let read = match duration {
+                        Some(duration) => session.pump_for(duration).await,
+                        None => settle(session, quiet, MAX).await,
+                    };
+                    (index, read)
+                })
+            });
+        let reads = join_all(reads).await;
+        for (index, read) in reads {
+            if let Err(e) = read {
+                let player = &mut self.players[index];
                 if e.downcast_ref::<Kicked>().is_none() {
                     bail!("{} lost its connection: {e:#}", player.name);
                 }
@@ -1125,21 +1227,6 @@ impl<'a> Script<'a> {
             }
         }
         Ok(())
-    }
-
-    /// Lets `duration` pass (reading the first online player meanwhile; the others' packets
-    /// wait in their sockets), then settles every player.
-    pub async fn wait(&mut self, duration: Duration) -> Result<()> {
-        if let Some(player) = self.players.iter_mut().find(|p| p.online)
-            && let Some(session) = player.session.as_mut()
-            && let Err(e) = session.pump_for(duration).await
-        {
-            if e.downcast_ref::<Kicked>().is_none() {
-                bail!("{} lost its connection: {e:#}", player.name);
-            }
-            player.online = false;
-        }
-        self.settle().await
     }
 
     /// Where every online player's trace stands.

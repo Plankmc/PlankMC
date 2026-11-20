@@ -1,11 +1,11 @@
 //! M7/M8 W5: block interaction on Plank and on a throwaway Paper 26.3, driven by the same
 //! scripted client actions (BI §9.1, M7/M8 design §3 W5-Q, §4).
 //!
-//! [`blocks_differential`] runs one script against an in-process Plank (RCON enabled) and
-//! against a throwaway Paper (flat, offline, view distance 4, simulation distance 2, spawn
-//! protection 16 around a spawn at (8, -60, 8), Alpha an operator, Bravo not). Alpha acts and
-//! Bravo watches; each step records, per player, the normalised packets of
-//! `plank_testkit::blocks_cases` as rows:
+//! [`blocks_differential`] runs one script against an in-process Plank (RCON enabled) and,
+//! at the same time, against a throwaway Paper (flat, offline, view distance 4, simulation
+//! distance 2, spawn protection 16 around a spawn at (8, -60, 8), Alpha an operator, Bravo
+//! not). Alpha acts and Bravo watches; each step records, per player, the normalised packets
+//! of `plank_testkit::blocks_cases` as rows:
 //!
 //! * `<step> @<player>`: block updates, acknowledgements, crack stages, level events, sounds,
 //!   swings, block entity data, the sign editor, overlays and the entities a step spawns;
@@ -53,19 +53,22 @@ use std::time::Duration;
 use plank_config::PlankConfig;
 use plank_items::ItemStack;
 use plank_net::RconSettings;
+use plank_protocol::State;
+use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::InteractionHand;
 use plank_protocol::types::direction;
 use plank_testkit::blocks_cases::{
     border_chunks, canon, current_chunks, is_noise, light_before_blocks, pos_text, state_name,
     step_view,
 };
-use plank_testkit::client::Session;
+use plank_testkit::client::{Captured, Session};
 use plank_testkit::compare::{ChunkView, OVERWORLD_SECTIONS, chunk_views, diff_light};
 use plank_testkit::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
     start_plank_launch,
 };
 use plank_testkit::interaction::face_centre;
+use plank_testkit::inventory_cases::side_by_side;
 use plank_testkit::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
 use plank_testkit::rcon::{Rcon, RconTarget};
 use plank_testkit::stacks;
@@ -76,9 +79,17 @@ const SIMULATION_DISTANCE: u8 = 2;
 /// Spawn protection radius; Alpha is an operator (exempt), Bravo is not.
 const SPAWN_PROTECTION: i32 = 16;
 /// A step is complete once a player received nothing but connection noise for this long.
-const QUIET: Duration = Duration::from_millis(500);
+/// Measured on the QA host (T1): in the recorded steps the longest wait between two such
+/// packets was 252 ms on Paper (its 5-tick lid and loot events) and 147 ms on Plank, which
+/// leaves four ticks of margin. Longer waits only follow set-up commands (a killed mob's
+/// removal after its 20-tick death animation), whose late packets land in the next set-up's
+/// drain, and Paper's experience orbs, whose pinned row varies anyway.
+const QUIET: Duration = Duration::from_millis(450);
 /// Upper bound of one drain.
 const MAX: Duration = Duration::from_secs(8);
+/// A joining player has loaded once it received no chunk and nothing but connection noise for
+/// this long.
+const JOIN_QUIET: Duration = Duration::from_millis(1500);
 /// Player feet height on the classic flat world (grass top at -61).
 const FLOOR: i32 = -60;
 
@@ -380,6 +391,49 @@ struct Script<'a> {
     report: Report,
 }
 
+/// Whether a packet keeps a drain going: a play packet that is not connection noise.
+fn is_signal(packet: &Captured) -> bool {
+    packet.state == State::Play && !is_noise(packet.id)
+}
+
+/// Whether a packet keeps a joining player's wait going: a signal or chunk data (the time,
+/// keep-alives and the other noise go on arriving on an idle connection).
+fn is_signal_or_chunk(packet: &Captured) -> bool {
+    is_signal(packet)
+        || (packet.state == State::Play
+            && matches!(
+                packet.id,
+                cb::LEVEL_CHUNK_WITH_LIGHT | cb::CHUNK_BATCH_START | cb::CHUNK_BATCH_FINISHED
+            ))
+}
+
+/// Reads `session` until no packet `active` accepts arrived for `quiet` (at most `max`).
+async fn read_until_quiet(
+    session: &mut Session,
+    quiet: Duration,
+    max: Duration,
+    active: fn(&Captured) -> bool,
+) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + max;
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Ok(());
+        }
+        let mark = session.mark();
+        let busy = session
+            .pump_until(quiet.min(deadline - now), &mut |t| {
+                t.packets
+                    .get(mark..)
+                    .is_some_and(|new| new.iter().any(active))
+            })
+            .await?;
+        if !busy {
+            return Ok(());
+        }
+    }
+}
+
 /// Joins `name` while `other` keeps answering keep-alives.
 async fn join_while(addr: SocketAddr, name: &str, other: &mut Session) -> Session {
     let joined = std::sync::atomic::AtomicBool::new(false);
@@ -397,39 +451,35 @@ async fn join_while(addr: SocketAddr, name: &str, other: &mut Session) -> Sessio
     session
 }
 
-/// Reads `session` in slices of [`QUIET`] until a slice brings no packet but noise (at most
-/// [`MAX`]).
+/// Reads `session` until no packet but noise arrived for [`QUIET`] (at most [`MAX`]).
 async fn drain(session: &mut Session) -> anyhow::Result<()> {
-    let start = std::time::Instant::now();
-    while start.elapsed() < MAX {
-        let mark = session.mark();
-        session.pump_for(QUIET).await?;
-        let busy = session.trace().packets[mark..]
-            .iter()
-            .any(|p| p.state == plank_protocol::State::Play && !is_noise(p.id));
-        if !busy {
-            break;
-        }
-    }
-    Ok(())
+    read_until_quiet(session, QUIET, MAX, is_signal).await
 }
 
 impl<'a> Script<'a> {
     async fn new(server: &'a Server) -> Self {
         let mut alpha = Session::join(server.addr(), "Alpha").await.unwrap();
         alpha.wait_ready().await.unwrap();
-        alpha
-            .pump_until_quiet(Duration::from_millis(1500), Duration::from_secs(20))
-            .await
-            .unwrap();
+        read_until_quiet(
+            &mut alpha,
+            JOIN_QUIET,
+            Duration::from_secs(20),
+            is_signal_or_chunk,
+        )
+        .await
+        .unwrap();
         let mut bravo = join_while(server.addr(), "Bravo", &mut alpha).await;
         let mut names = BTreeMap::new();
         names.insert(alpha.trace().own_entity_id().unwrap(), "Alpha".to_owned());
         names.insert(bravo.trace().own_entity_id().unwrap(), "Bravo".to_owned());
-        bravo
-            .pump_until_quiet(Duration::from_millis(1500), Duration::from_secs(20))
-            .await
-            .unwrap();
+        read_until_quiet(
+            &mut bravo,
+            JOIN_QUIET,
+            Duration::from_secs(20),
+            is_signal_or_chunk,
+        )
+        .await
+        .unwrap();
         let mut script = Self {
             server,
             rcon: server.connect(),
@@ -1489,10 +1539,14 @@ async fn blocks_script(server: &Server) -> Report {
     let mut alpha = alpha;
     drain(&mut alpha).await.unwrap();
     let mut rejoined = join_while(server.addr(), "Bravo", &mut alpha).await;
-    rejoined
-        .pump_until_quiet(Duration::from_millis(1500), Duration::from_secs(30))
-        .await
-        .unwrap();
+    read_until_quiet(
+        &mut rejoined,
+        JOIN_QUIET,
+        Duration::from_secs(30),
+        is_signal_or_chunk,
+    )
+    .await
+    .unwrap();
     let views = chunk_views(rejoined.trace(), OVERWORLD_SECTIONS).unwrap();
     report.put("rejoin: chunks sent", format!("{}", views.len()));
     let mut world = World::default();
@@ -1854,14 +1908,18 @@ const KNOWN_BLOCKS: &[Known] = &[
 fn blocks_differential() {
     log_to_stdout();
     stacks::install();
-    let plank_report = {
-        let server = Server::start(Kind::Plank);
-        runtime().block_on(blocks_script(&server))
-    };
-    let paper_report = {
-        let server = Server::start(Kind::Paper);
-        runtime().block_on(blocks_script(&server))
-    };
+    // Side by side: the Plank half on its own thread once Paper is up.
+    let (paper_report, plank_report) = side_by_side(
+        |started| {
+            let server = Server::start(Kind::Paper);
+            started.now();
+            runtime().block_on(blocks_script(&server))
+        },
+        || {
+            let server = Server::start(Kind::Plank);
+            runtime().block_on(blocks_script(&server))
+        },
+    );
     let mut all = rows(&paper_report, &plank_report);
     all.extend(world_rows(
         paper_report.world.as_ref().unwrap(),
