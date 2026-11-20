@@ -1,5 +1,5 @@
-//! Per-state block properties the world model needs on hot paths (section counts, heightmaps),
-//! precomputed once into a table indexed by state id.
+//! Per-state block properties the world model needs on hot paths (section counts, heightmaps,
+//! the random-tick lists), precomputed once into a table indexed by state id.
 //!
 //! Vanilla answers these with `BlockState` methods and block tags; looking them up through
 //! names and tag lists for every block of every section would be far too slow, so the table
@@ -9,6 +9,7 @@
 use std::sync::OnceLock;
 
 use plank_data::blocks::{self, BLOCKS};
+use plank_data::physics;
 use plank_data::tags::registry_tag;
 
 /// Not one of the air blocks (`!BlockState.isAir()`): counted in `non_air`, matched by the
@@ -24,6 +25,10 @@ pub const MOTION_NO_LEAVES_TAG: u8 = 8;
 /// Exactly `minecraft:air`: the only block heightmap priming skips without testing it
 /// (`!state.is(Blocks.AIR)`, V `Heightmap.java:61`); `cave_air` and `void_air` are tested.
 pub const PLAIN_AIR: u8 = 16;
+/// The state randomly ticks (`BlockState.isRandomlyTicking()`, the data probe's `random_ticks`):
+/// sections list the positions of such states (M9 design D10). Liquids follow their fluid, so
+/// lava ticks and water does not.
+pub const RANDOM_TICKS: u8 = 32;
 
 static TABLE: OnceLock<Box<[u8]>> = OnceLock::new();
 
@@ -76,7 +81,14 @@ fn build() -> Box<[u8]> {
             .enumerate()
         {
             let state = u16::try_from(first + offset).unwrap_or(u16::MAX);
-            *slot = base | if blocks::has_fluid(state) { FLUID } else { 0 };
+            let mut flags = base;
+            if blocks::has_fluid(state) {
+                flags |= FLUID;
+            }
+            if physics::state(state).is_some_and(|p| p.random_ticks) {
+                flags |= RANDOM_TICKS;
+            }
+            *slot = flags;
         }
     }
     table.into_boxed_slice()
@@ -104,27 +116,44 @@ mod tests {
     fn solid_blocks_block_motion() {
         let all = NOT_AIR | MOTION_TAG | MOTION_NO_LEAVES_TAG;
         assert_eq!(flags("minecraft:stone", &[]), all);
-        assert_eq!(flags("minecraft:grass_block", &[]), all);
+        // Grass spreads on random ticks.
+        assert_eq!(flags("minecraft:grass_block", &[]), all | RANDOM_TICKS);
         assert_eq!(flags("minecraft:bedrock", &[]), all);
     }
 
     #[test]
     fn leaves_block_motion_except_for_the_no_leaves_heightmap() {
+        // The default state (distance 7, not persistent) randomly ticks (decay).
         let dry = flags("minecraft:oak_leaves", &[("waterlogged", "false")]);
-        assert_eq!(dry, NOT_AIR | MOTION_TAG);
+        assert_eq!(dry, NOT_AIR | MOTION_TAG | RANDOM_TICKS);
         let wet = flags("minecraft:oak_leaves", &[("waterlogged", "true")]);
-        assert_eq!(wet, NOT_AIR | MOTION_TAG | FLUID);
+        assert_eq!(wet, NOT_AIR | MOTION_TAG | FLUID | RANDOM_TICKS);
         assert_eq!(
             flags("minecraft:azalea_leaves", &[("waterlogged", "false")]),
-            NOT_AIR | MOTION_TAG
+            NOT_AIR | MOTION_TAG | RANDOM_TICKS
         );
+        let attached = flags(
+            "minecraft:oak_leaves",
+            &[("distance", "1"), ("waterlogged", "false")],
+        );
+        assert_eq!(attached, NOT_AIR | MOTION_TAG);
+        let placed = flags(
+            "minecraft:oak_leaves",
+            &[("persistent", "true"), ("waterlogged", "false")],
+        );
+        assert_eq!(placed, NOT_AIR | MOTION_TAG);
     }
 
     #[test]
     fn fluids_and_plants() {
         assert_eq!(flags("minecraft:water", &[]), NOT_AIR | FLUID);
         assert_eq!(flags("minecraft:water", &[("level", "8")]), NOT_AIR | FLUID);
-        assert_eq!(flags("minecraft:lava", &[]), NOT_AIR | FLUID);
+        // Lava's fluid randomly ticks, water's does not.
+        assert_eq!(flags("minecraft:lava", &[]), NOT_AIR | FLUID | RANDOM_TICKS);
+        assert_eq!(
+            flags("minecraft:lava", &[("level", "3")]),
+            NOT_AIR | FLUID | RANDOM_TICKS
+        );
         assert_eq!(flags("minecraft:seagrass", &[]), NOT_AIR | FLUID);
         // Grass and flowers are not air but block no motion.
         assert_eq!(flags("minecraft:short_grass", &[]), NOT_AIR);
@@ -144,6 +173,8 @@ mod tests {
             let f = block_flags(state);
             assert_eq!(f & NOT_AIR != 0, !blocks::is_air(state), "state {state}");
             assert_eq!(f & FLUID != 0, blocks::has_fluid(state), "state {state}");
+            let ticks = physics::state(state).unwrap().random_ticks;
+            assert_eq!(f & RANDOM_TICKS != 0, ticks, "state {state}");
             // Everything in the no-leaves tag is also in the full tag.
             if f & MOTION_NO_LEAVES_TAG != 0 {
                 assert!(f & MOTION_TAG != 0, "state {state}");
@@ -151,5 +182,19 @@ mod tests {
         }
         assert_eq!(block_flags(count), 0);
         assert_eq!(block_flags(u16::MAX), 0);
+    }
+
+    #[test]
+    fn random_ticks_follow_the_probe() {
+        let ticks =
+            |name: &str, properties: &[(&str, &str)]| flags(name, properties) & RANDOM_TICKS != 0;
+        assert!(ticks("minecraft:wheat", &[("age", "0")]));
+        assert!(!ticks("minecraft:wheat", &[("age", "7")]));
+        // Lit redstone ore turns unlit on a random tick (the M9 test vehicle, D27).
+        assert!(ticks("minecraft:redstone_ore", &[("lit", "true")]));
+        assert!(!ticks("minecraft:redstone_ore", &[("lit", "false")]));
+        assert!(!ticks("minecraft:water", &[]));
+        assert!(!ticks("minecraft:stone", &[]));
+        assert!(!ticks("minecraft:air", &[]));
     }
 }

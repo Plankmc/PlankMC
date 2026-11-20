@@ -5,12 +5,12 @@ use std::sync::Arc;
 use plank_data::dimension::DimensionType;
 use plank_types::ChunkPos;
 
-use crate::block_flags::{FLUID, NOT_AIR};
+use crate::block_flags::{FLUID, NOT_AIR, RANDOM_TICKS};
 use crate::heightmap::{self, HeightmapKind, Heightmaps};
 use crate::scheduled_ticks::ScheduledTicks;
 use crate::{
     BitStorage, BlockEntities, CarriedData, ChunkLight, ContainerKind, LightLayer, LightNibble,
-    LightOrigin, PalettedContainer, ProtoCarry, block_flags,
+    LightOrigin, Palette, PalettedContainer, ProtoCarry, block_flags,
 };
 
 /// What [`Chunk::set_block_state`] changed, for the caller's light and update bookkeeping.
@@ -45,13 +45,70 @@ fn flags_of(value: u32) -> u8 {
     u16::try_from(value).map_or(0, block_flags)
 }
 
-/// A 16×16×16 section: block states, biomes and cached counts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A 16×16×16 section: block states, biomes, cached counts and the list of its randomly
+/// ticking positions.
+///
+/// The random-tick list is Paper's per-section model (M9 design D10, TK §1.6.2): the container
+/// indices (`(y << 8) | (z << 4) | x`, see [`ContainerKind::index`]) of every block whose state
+/// randomly ticks ([`RANDOM_TICKS`]). A write that turns a non-ticking state into a ticking one
+/// appends the position, the opposite write removes it (the last entry takes its place), a
+/// write between two ticking states keeps it where it is; building a section from containers
+/// lists the positions in index order. The list is derived state: its order depends on the
+/// write history, so [`Section`] equality ignores it.
+#[derive(Debug, Clone)]
 pub struct Section {
     blocks: PalettedContainer,
     biomes: PalettedContainer,
     non_air: u16,
     fluids: u16,
+    random_ticks: Vec<u16>,
+}
+
+impl PartialEq for Section {
+    /// Same blocks, biomes and counts; the random-tick list's order is history, not content.
+    fn eq(&self, other: &Self) -> bool {
+        self.blocks == other.blocks
+            && self.biomes == other.biomes
+            && self.non_air == other.non_air
+            && self.fluids == other.fluids
+    }
+}
+
+impl Eq for Section {}
+
+/// The container indices whose block state randomly ticks, in index order.
+fn random_tick_positions(blocks: &PalettedContainer) -> Vec<u16> {
+    let ticks = |value: u32| flags_of(value) & RANDOM_TICKS != 0;
+    let indices = |matches: &dyn Fn(u32) -> bool| -> Vec<u16> {
+        (0u16..)
+            .zip(blocks.storage().iter())
+            .filter(|&(_, raw)| matches(raw))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    match blocks.palette() {
+        Palette::Single(value) => {
+            if ticks(*value) {
+                (0u16..4096).collect()
+            } else {
+                Vec::new()
+            }
+        }
+        Palette::Indirect(ids) => {
+            let ticking: Vec<bool> = ids.iter().map(|&id| ticks(id)).collect();
+            if !ticking.contains(&true) {
+                return Vec::new();
+            }
+            indices(&|raw| {
+                usize::try_from(raw)
+                    .ok()
+                    .and_then(|i| ticking.get(i))
+                    .copied()
+                    .unwrap_or(false)
+            })
+        }
+        Palette::Global => indices(&ticks),
+    }
 }
 
 impl Section {
@@ -65,14 +122,19 @@ impl Section {
 
     /// A section from its containers (block states first). The counts are not stored on disk,
     /// so they are recomputed here, like vanilla's `recalcBlockCounts` (R15).
+    ///
+    /// The random-tick list is rebuilt too, in container index order (Moonrise rebuilds it with
+    /// the counts).
     pub fn from_containers(blocks: PalettedContainer, biomes: PalettedContainer) -> Self {
         let non_air = blocks.count_matching(|s| flags_of(s) & NOT_AIR != 0);
         let fluids = blocks.count_matching(|s| flags_of(s) & (NOT_AIR | FLUID) == NOT_AIR | FLUID);
+        let random_ticks = random_tick_positions(&blocks);
         Self {
             blocks,
             biomes,
             non_air: u16::try_from(non_air).unwrap_or(u16::MAX),
             fluids: u16::try_from(fluids).unwrap_or(u16::MAX),
+            random_ticks,
         }
     }
 
@@ -101,6 +163,26 @@ impl Section {
         self.non_air == 0
     }
 
+    /// The randomly ticking positions as container indices (`(y << 8) | (z << 4) | x`), in
+    /// list order: the random-tick loop draws `next_int() & 4095` and ticks the entry at that
+    /// index when it is below the length (D10). See [`Section`] for how the list changes.
+    pub fn random_ticks(&self) -> &[u16] {
+        &self.random_ticks
+    }
+
+    /// Whether any block of the section randomly ticks (`isRandomlyTicking`): sections without
+    /// one draw nothing.
+    pub fn is_randomly_ticking(&self) -> bool {
+        !self.random_ticks.is_empty()
+    }
+
+    /// The local `(x, y, z)` (each 0–15) of entry `index` of [`Section::random_ticks`], or
+    /// `None` when `index` is not below the list length.
+    pub fn random_tick(&self, index: usize) -> Option<(usize, usize, usize)> {
+        let packed = usize::from(*self.random_ticks.get(index)?);
+        Some((packed & 15, packed >> 8, (packed >> 4) & 15))
+    }
+
     /// Block state at local coordinates (each 0–15).
     pub fn block(&self, x: usize, y: usize, z: usize) -> u16 {
         let raw = self.blocks.get(ContainerKind::BlockStates.index(x, y, z));
@@ -108,12 +190,25 @@ impl Section {
     }
 
     /// Sets the block state at local coordinates. Returns the previous state.
+    ///
+    /// The counts and the random-tick list follow the write.
     pub fn set_block(&mut self, x: usize, y: usize, z: usize, state: u16) -> u16 {
         let index = ContainerKind::BlockStates.index(x, y, z);
         let old = u16::try_from(self.blocks.set(index, u32::from(state))).unwrap_or_default();
         if old != state {
             self.adjust_counts(old, -1);
             self.adjust_counts(state, 1);
+            let was_ticking = block_flags(old) & RANDOM_TICKS != 0;
+            let ticks = block_flags(state) & RANDOM_TICKS != 0;
+            if was_ticking != ticks {
+                // Container indices are below 4096.
+                let packed = u16::try_from(index).unwrap_or(u16::MAX);
+                if ticks {
+                    self.random_ticks.push(packed);
+                } else if let Some(at) = self.random_ticks.iter().position(|&p| p == packed) {
+                    self.random_ticks.swap_remove(at);
+                }
+            }
         }
         old
     }
@@ -196,7 +291,8 @@ pub struct Chunk {
     /// Section edits made the stored FINAL heightmaps unreliable (R26).
     heightmaps_stale: bool,
     block_entities: Arc<BlockEntities>,
-    /// Scheduled block and fluid ticks (recorded, never run, D9).
+    /// Scheduled block and fluid ticks: the pending lists as loaded and the queued ticks (M9
+    /// design D3).
     ticks: Arc<ScheduledTicks>,
     inhabited_time: i64,
     carried: CarriedData,
@@ -720,6 +816,198 @@ mod tests {
             0,
             "cave_air is air"
         );
+    }
+
+    /// `(name, properties, randomly ticks)`.
+    type TickState = (&'static str, &'static [(&'static str, &'static str)], bool);
+
+    /// States for the random-tick list tests.
+    const TICK_STATES: [TickState; 10] = [
+        ("minecraft:air", &[], false),
+        ("minecraft:stone", &[], false),
+        ("minecraft:water", &[], false),
+        ("minecraft:lava", &[], true),
+        ("minecraft:lava", &[("level", "4")], true),
+        ("minecraft:wheat", &[("age", "0")], true),
+        ("minecraft:wheat", &[("age", "7")], false),
+        ("minecraft:grass_block", &[], true),
+        ("minecraft:oak_leaves", &[("persistent", "true")], false),
+        ("minecraft:redstone_ore", &[("lit", "true")], true),
+    ];
+
+    /// The container indices whose state randomly ticks, by scanning every block.
+    fn scan_random_ticks(section: &Section) -> Vec<u16> {
+        (0u16..4096)
+            .filter(|&i| flags_of(section.blocks().get(usize::from(i))) & RANDOM_TICKS != 0)
+            .collect()
+    }
+
+    fn sorted(list: &[u16]) -> Vec<u16> {
+        let mut list = list.to_vec();
+        list.sort_unstable();
+        list
+    }
+
+    #[test]
+    fn tick_states_flags_match_the_table() {
+        for (name, properties, ticks) in TICK_STATES {
+            let flags = block_flags(state_with(name, properties));
+            assert_eq!(flags & RANDOM_TICKS != 0, ticks, "{name} {properties:?}");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn random_tick_list_equals_scan_after_writes(
+            start in 0usize..TICK_STATES.len(),
+            edits in proptest::collection::vec(
+                (0usize..4, 0usize..16, 0usize..4, 0usize..TICK_STATES.len()),
+                1..300,
+            ),
+        ) {
+            let states: Vec<u16> = TICK_STATES.iter().map(|(n, p, _)| state_with(n, p)).collect();
+            let mut section = Section::filled(states[start], 0);
+            for (x, y, z, s) in edits {
+                section.set_block(x, y, z, states[s]);
+                // Every write keeps the list a permutation of the scan.
+                prop_assert_eq!(sorted(section.random_ticks()), scan_random_ticks(&section));
+            }
+            let list = section.random_ticks();
+            for i in 0..list.len() {
+                let (x, y, z) = section.random_tick(i).unwrap();
+                let flags = block_flags(section.block(x, y, z));
+                prop_assert!(flags & RANDOM_TICKS != 0);
+            }
+            prop_assert!(section.random_tick(list.len()).is_none());
+            prop_assert_eq!(section.is_randomly_ticking(), !list.is_empty());
+            // A section rebuilt from its containers lists the same positions in index order.
+            let rebuilt = Section::from_containers(section.blocks().clone(), section.biomes().clone());
+            let scanned = scan_random_ticks(&section);
+            prop_assert_eq!(rebuilt.random_ticks(), scanned.as_slice());
+            prop_assert_eq!(&rebuilt, &section);
+        }
+    }
+
+    #[test]
+    fn random_tick_list_rebuilt_from_containers() {
+        let lava = state("minecraft:lava");
+        let stone = state("minecraft:stone");
+        let wheat = state_with("minecraft:wheat", &[("age", "0")]);
+        let ripe = state_with("minecraft:wheat", &[("age", "7")]);
+
+        // Single palette: everything or nothing.
+        let molten = Section::filled(lava, 0);
+        assert_eq!(molten.random_ticks().len(), 4096);
+        assert_eq!(molten.random_ticks(), scan_random_ticks(&molten).as_slice());
+        assert_eq!(molten.random_tick(4095), Some((15, 15, 15)));
+        assert!(!Section::filled(stone, 0).is_randomly_ticking());
+
+        // Indirect palette from disk (stone, wheat, ripe wheat, lava): only used entries count.
+        let mut data = vec![0u64; 256];
+        // Four bits per entry, 16 per long: index 1 is wheat, 18 ripe wheat, 4095 lava.
+        data[0] = 1 << 4;
+        data[1] = 2 << 8;
+        data[255] = 3 << 60;
+        let blocks = PalettedContainer::from_disk(
+            ContainerKind::BlockStates,
+            vec![
+                u32::from(stone),
+                u32::from(wheat),
+                u32::from(ripe),
+                u32::from(lava),
+            ],
+            Some(data),
+        )
+        .unwrap();
+        let section =
+            Section::from_containers(blocks, PalettedContainer::filled(ContainerKind::Biomes, 0));
+        assert_eq!(section.random_ticks(), [1, 4095]);
+        assert_eq!(section.random_tick(0), Some((1, 0, 0)));
+        assert_eq!(section.random_tick(1), Some((15, 15, 15)));
+
+        // A ticking palette entry nothing uses any more lists nothing.
+        let mut blocks = PalettedContainer::filled(ContainerKind::BlockStates, u32::from(stone));
+        blocks.set(7, u32::from(wheat));
+        blocks.set(7, u32::from(stone));
+        assert!(matches!(blocks.palette(), Palette::Indirect(ids) if ids.len() == 2));
+        let section =
+            Section::from_containers(blocks, PalettedContainer::filled(ContainerKind::Biomes, 0));
+        assert!(!section.is_randomly_ticking());
+
+        // Global palette: more distinct states than a hash-map palette holds.
+        let mut blocks = PalettedContainer::filled(ContainerKind::BlockStates, 0);
+        for index in 0..600u16 {
+            blocks.set(usize::from(index) * 6, u32::from(index) * 7 + 1);
+        }
+        blocks.set(4000, u32::from(lava));
+        blocks.set(9, u32::from(wheat));
+        assert!(matches!(blocks.palette(), Palette::Global));
+        let section =
+            Section::from_containers(blocks, PalettedContainer::filled(ContainerKind::Biomes, 0));
+        let scanned = scan_random_ticks(&section);
+        assert!(scanned.contains(&9) && scanned.contains(&4000));
+        assert_eq!(section.random_ticks(), scanned.as_slice());
+
+        // Chunk writes keep the lists of the written sections.
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), overworld(), 0);
+        chunk.set_block(1, -63, 2, wheat);
+        chunk.set_block_state(3, 100, 4, lava);
+        assert_eq!(
+            chunk.sections()[0].random_ticks(),
+            [(1 << 8) | (2 << 4) | 1]
+        );
+        assert_eq!(
+            chunk.sections()[10].random_ticks(),
+            [(4 << 8) | (4 << 4) | 3]
+        );
+        chunk.section_mut(0).unwrap().set_block(1, 1, 2, stone);
+        assert!(!chunk.sections()[0].is_randomly_ticking());
+    }
+
+    #[test]
+    fn section_equality_ignores_list() {
+        let wheat = state_with("minecraft:wheat", &[("age", "0")]);
+        let grass = state("minecraft:grass_block");
+        let stone = state("minecraft:stone");
+        let index = |x: u16, y: u16, z: u16| (y << 8) | (z << 4) | x;
+
+        // Every state used below is already in the palette, so the containers of `a` and `b`
+        // stay identical whatever the write order; only the list order differs.
+        let mut a = Section::filled(0, 0);
+        a.set_block(1, 0, 0, wheat);
+        a.set_block(2, 0, 0, wheat);
+        a.set_block(3, 0, 0, grass);
+        a.set_block(4, 0, 0, stone);
+        let mut b = a.clone();
+        b.set_block(1, 0, 0, stone);
+        b.set_block(1, 0, 0, wheat);
+        assert_eq!(a.blocks(), b.blocks());
+        assert_eq!(
+            a.random_ticks(),
+            [index(1, 0, 0), index(2, 0, 0), index(3, 0, 0)]
+        );
+        assert_eq!(
+            b.random_ticks(),
+            [index(3, 0, 0), index(2, 0, 0), index(1, 0, 0)]
+        );
+        assert_eq!(a, b);
+
+        // A removal moves the last entry into the gap; a write between two ticking states
+        // keeps the position where it is.
+        a.set_block(1, 0, 0, stone);
+        assert_eq!(a.random_ticks(), [index(3, 0, 0), index(2, 0, 0)]);
+        a.set_block(3, 0, 0, wheat);
+        assert_eq!(a.random_ticks(), [index(3, 0, 0), index(2, 0, 0)]);
+        let rebuilt = Section::from_containers(a.blocks().clone(), a.biomes().clone());
+        assert_eq!(rebuilt.random_ticks(), [index(2, 0, 0), index(3, 0, 0)]);
+        assert_eq!(a, rebuilt);
+
+        // Content still matters.
+        let mut c = rebuilt.clone();
+        c.set_block(5, 5, 5, stone);
+        assert_ne!(c, rebuilt);
     }
 
     #[test]

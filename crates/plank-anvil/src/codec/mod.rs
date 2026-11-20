@@ -12,7 +12,8 @@
 //! 3. the position (R12): a chunk stored in the wrong slot is relocated, as vanilla does;
 //! 4. sections, containers and counts (R13-R15), heightmaps (R16), block entities (R17,
 //!    validated against their blocks, M7 D15), light (R30-R31; untrusted light is not read and
-//!    the chunk comes back unlit for the server's lighting step, M8 D34), scheduled ticks read like vanilla (M7 D9, [`ticks`]) and every key
+//!    the chunk comes back unlit for the server's lighting step, M8 D34), scheduled ticks read like
+//!    vanilla into the chunk's tick containers (M7 D9, M9 D3, [`ticks`]) and every key
 //!    Plank does not own, carried verbatim and in order (R18).
 //!
 //! Decoding never panics: every value comes from disk and is checked. Problems vanilla fixes
@@ -102,10 +103,11 @@ pub struct CodecContext<'a> {
 ///
 /// The root is taken by value so carried tags are moved into the chunk, not copied.
 pub fn decode_chunk(mut root: Compound, slot: ChunkPos, ctx: &CodecContext<'_>) -> ChunkLoadResult {
-    ticks::normalise(&mut root, slot);
+    let scheduled = ticks::load(&mut root, slot);
     match decode::decode(root, slot, ctx) {
         ChunkLoadResult::Loaded(mut chunk) => {
             block_entities::validate(&mut chunk, ctx);
+            *chunk.scheduled_ticks_mut() = scheduled;
             chunk.mark_saved();
             ChunkLoadResult::Loaded(chunk)
         }
@@ -129,56 +131,9 @@ pub fn encode_chunk(
     ctx: &CodecContext<'_>,
 ) -> Result<Compound, EncodeError> {
     let mut root = encode::encode(chunk, game_time, ctx)?;
-    let pos = chunk.pos();
-    let (block, fluid) = scheduled_ticks(chunk, game_time);
-    for (kind, scheduled) in [
-        (ticks::TickKind::Block, block),
-        (ticks::TickKind::Fluid, fluid),
-    ] {
-        if scheduled.is_empty() {
-            continue;
-        }
-        let loaded = ticks::read(root.get(kind.key()), pos, kind);
-        root.insert(
-            kind.key(),
-            ticks::write(&ticks::merge(loaded, scheduled), kind),
-        );
-    }
+    // M9 D3: the tick lists are the containers' packs at the save's game time.
+    ticks::store(&mut root, chunk.scheduled_ticks(), game_time);
     Ok(root)
-}
-
-/// The block and fluid ticks scheduled in `chunk` since it was loaded, merged after the loaded
-/// lists when the chunk is saved (D9).
-///
-/// Only the ticks scheduled since the load come from the chunk's record; the loaded ones are
-/// read back from the carried lists, so they keep their disk form. Each is written with
-/// `delay = trigger - game_time`, by sub-tick order, like vanilla's `pack`.
-fn scheduled_ticks(
-    chunk: &Chunk,
-    game_time: i64,
-) -> (Vec<ticks::SavedTick>, Vec<ticks::SavedTick>) {
-    let saved = |list: &plank_world::scheduled_ticks::TickList| {
-        let mut scheduled: Vec<_> = list.scheduled().iter().collect();
-        scheduled.sort_by_key(|tick| tick.sub_tick_order);
-        scheduled
-            .into_iter()
-            .map(|tick| {
-                let delay = tick.trigger_tick.saturating_sub(game_time);
-                ticks::SavedTick {
-                    id: tick.kind,
-                    pos: tick.pos,
-                    delay: i32::try_from(delay).unwrap_or(if delay < 0 {
-                        i32::MIN
-                    } else {
-                        i32::MAX
-                    }),
-                    priority: tick.priority,
-                }
-            })
-            .collect()
-    };
-    let lists = chunk.scheduled_ticks();
-    (saved(&lists.blocks), saved(&lists.fluids))
 }
 
 /// Parses a vanilla identifier (`Identifier.parse`): `namespace:path`, with the namespace
