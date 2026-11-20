@@ -3,7 +3,8 @@
 //! Both tests are one-off research runs: `#[ignore]`, Docker only.
 //!
 //! ```text
-//! cargo nextest run -p plank-testkit --features docker --test paper_commands --run-ignored only -j 1
+//! cargo nextest run -p plank-testkit --features docker --test docker --ignore-default-filter \
+//!     --run-ignored only -E 'test(/^paper_commands::/)'
 //! ```
 //!
 //! * [`stage_m6_command_fixtures`] stages the M6 packet fixtures in

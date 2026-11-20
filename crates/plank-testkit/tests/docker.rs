@@ -1,0 +1,35 @@
+//! The Docker suites of `plank-testkit` (built only with the `docker` feature): differential
+//! tests against throwaway Paper servers and the long-lived reference containers, interop with
+//! Java in JDK containers, and the one-off fixture staging and capture runs.
+//!
+//! Each file stays a module of its own, so tests are named after their file
+//! (`differential_blocks::blocks_differential`). `.config/nextest.toml` puts the tests that share
+//! a long-lived container in the `paper-long-lived` test group (one at a time) and the others in
+//! `paper-throwaway` (two at a time); its `docker` profile selects every suite except the one-off
+//! runs:
+//!
+//! ```text
+//! cargo nextest run --workspace --features plank-testkit/docker --profile docker --run-ignored all
+//! cargo nextest run -p plank-testkit --features docker --profile docker --run-ignored all \
+//!     -E 'test(/^differential_recipes::/)'
+//! ```
+
+// The regular suites.
+mod differential;
+mod differential_blocks;
+mod differential_commands;
+mod differential_interop;
+mod differential_inventory;
+mod differential_multiplayer;
+mod differential_online;
+mod differential_proxy;
+mod differential_recipes;
+mod differential_save;
+mod differential_signed_chat;
+mod differential_worlds;
+mod paper_smoke;
+
+// One-off staging and research runs: `#[ignore]`, outside the `docker` profile's default set.
+mod fixture_pull;
+mod paper_commands;
+mod paper_m7;

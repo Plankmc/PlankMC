@@ -1,6 +1,7 @@
 //! Differential tests: the same scripted client against Paper 26.3 (Docker) and Plank.
 //!
-//! Run with `cargo test -p plank-testkit --features docker --test differential -- --nocapture`.
+//! Run with `cargo nextest run -p plank-testkit --features docker --test docker --profile docker
+//! -E 'test(/^differential::/)'`.
 //! The Paper container is started (or reused) through `docker/paper/compose.yml`.
 
 #![cfg(feature = "docker")]

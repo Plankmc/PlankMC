@@ -1,13 +1,71 @@
 # cargo-nextest configuration.
 #
-# Tests that start Docker containers (throwaway Paper servers, the fixture staging pull) run one
-# at a time: each throwaway needs about 1.5 GB of memory and a long, CPU-heavy startup, and
-# parallel starts make health checks time out.
+# `plank-testkit` has two integration test binaries: `inprocess` (no Docker) and `docker` (built
+# only with its `docker` feature). Test names carry their file as a module, for example
+# `differential_blocks::blocks_differential`. One build serves the gates and the Docker suites:
+#
+#   cargo nextest run --workspace --features plank-testkit/docker                      # no Docker
+#   cargo nextest run --workspace --features plank-testkit/docker --profile docker --run-ignored all
+#
+# Plain `cargo nextest run --workspace` (no feature) runs the same tests as the first command.
+
+# `default-filter` 0.9.84, `priority` 0.9.91, profile `inherits` 0.9.115.
+nextest-version = "0.9.115"
 
 [test-groups]
-docker = { max-threads = 1 }
+# Tests that share a long-lived container run one at a time: the M2 tests (`differential::`)
+# join `plank-paper-reference` on its fixed port with fixed player names behind Paper's 4 s
+# reconnection throttle and run `docker compose up`. The one-off runs (fixture staging and
+# research captures) flush and copy the long-lived worlds and were always run one at a time.
+paper-long-lived = { max-threads = 1 }
+# Tests that start throwaway Paper servers, one at a time per test (about 1.1 GiB each at
+# `MEMORY=768M`): two slots fit next to the long-lived containers on an 8 GB machine.
+# `terrain_world_parity` belongs here although it also flushes and copies `plank-paper-terrain`:
+# no other suite touches that container, and its throwaway must count against the slots.
+paper-throwaway = { max-threads = 2 }
+# Profile `docker-wide`: as many throwaway tests as `-j` allows.
+paper-throwaway-wide = { max-threads = "num-cpus" }
+
+[profile.default]
+# The Docker suites need `--profile docker`, so a build with `--features plank-testkit/docker`
+# runs only the tests without Docker by default.
+default-filter = 'not binary_id(plank-testkit::docker)'
+
+# Longest tests first, so that they do not start late and end the run: the light property test
+# (about 45 s), then the packages whose tests take seconds each (in-process servers, the light
+# engine, the world lab's captures, the codec fuzzing).
+[[profile.default.overrides]]
+filter = 'package(plank-world) & test(=light::tests::prop::incremental_equals_from_scratch)'
+priority = 100
 
 [[profile.default.overrides]]
-filter = 'package(plank-testkit) & (binary(/^differential/) | binary(paper_smoke) | binary(fixture_pull))'
-test-group = 'docker'
+filter = 'package(plank-testkit) | package(plank-worldlab) | binary_id(plank-anvil::codec_golden) | (package(plank-world) & test(/^light::tests::/))'
+priority = 50
+
+# Test groups are assigned in the default profile, so every profile inherits them.
+[[profile.default.overrides]]
+filter = 'binary_id(plank-testkit::docker) & test(/^(differential|fixture_pull|paper_commands|paper_m7)::/)'
+test-group = 'paper-long-lived'
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+[[profile.default.overrides]]
+filter = 'binary_id(plank-testkit::docker)'
+test-group = 'paper-throwaway'
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+# The Docker suites: every test of the `docker` binary except the one-off staging and research
+# runs (`fixture_pull::`, `paper_commands::`, `paper_m7::`). Most suites are `#[ignore]`, so run
+# this profile with `--run-ignored all`.
+[profile.docker]
+default-filter = 'binary_id(plank-testkit::docker) & not test(/^(fixture_pull|paper_commands|paper_m7)::/)'
+fail-fast = false
+
+# The Docker suites on a bigger machine: `-j N` runs up to N Docker tests at once (the
+# long-lived group still one at a time). Every slot needs about 1.1 GiB of free memory.
+[profile.docker-wide]
+inherits = "docker"
+
+[[profile.docker-wide.overrides]]
+filter = 'binary_id(plank-testkit::docker) & not test(/^(differential|fixture_pull|paper_commands|paper_m7)::/)'
+test-group = 'paper-throwaway-wide'
 slow-timeout = { period = "120s", terminate-after = 15 }

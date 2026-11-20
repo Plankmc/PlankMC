@@ -2,7 +2,8 @@
 //! streams Plank writes decode with lz4-java, and Plank's session lock conflicts with a Java
 //! `FileChannel.tryLock` holder.
 //!
-//! Run with `cargo nextest run -p plank-testkit --features docker -E 'binary(differential_interop)'`.
+//! Run with `cargo nextest run -p plank-testkit --features docker --test docker --profile docker
+//! -E 'test(/^differential_interop::/)'`.
 //! lz4-java comes from the Paper runtime cache (copied from `plank-paper-reference`, read only).
 
 #![cfg(feature = "docker")]

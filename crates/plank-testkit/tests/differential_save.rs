@@ -1,6 +1,7 @@
 //! Worlds Plank writes open in Paper (M3 W4-C, design §7.4 "B" and "B-vanilla").
 //!
-//! Run with `cargo nextest run -p plank-testkit --features docker -E 'binary(differential_save)'`.
+//! Run with `cargo nextest run -p plank-testkit --features docker --test docker --profile docker
+//! -E 'test(/^differential_save::/)'`.
 //! Every Paper process is a throwaway; the long-lived reference containers are never joined.
 
 #![cfg(feature = "docker")]

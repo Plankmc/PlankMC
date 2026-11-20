@@ -4,7 +4,8 @@
 //! One-off research run: `#[ignore]`, Docker only, one Paper at a time.
 //!
 //! ```text
-//! cargo nextest run -p plank-testkit --features docker --test paper_m7 --run-ignored only -j 1
+//! cargo nextest run -p plank-testkit --features docker --test docker --ignore-default-filter \
+//!     --run-ignored only -E 'test(/^paper_m7::/)'
 //! ```
 //!
 //! [`capture_m7`] starts a throwaway flat Paper 26.3 (offline, view distance 4, simulation

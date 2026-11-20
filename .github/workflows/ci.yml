@@ -27,7 +27,8 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The feature adds the `docker` test binary of plank-testkit (built only with it).
+      - run: cargo clippy --workspace --all-targets --features plank-testkit/docker -- -D warnings
       - run: cargo nextest run --workspace
       - run: cargo doc --workspace --no-deps
         env:
@@ -67,12 +68,14 @@ jobs:
           tool: cargo-nextest
       - name: Start Paper 26.3 (reference)
         run: docker compose -f docker/paper/compose.yml up -d --wait --wait-timeout 900
-      # Every differential* binary and the throwaway smoke test; .config/nextest.toml runs them
-      # one at a time (test group `docker`).
+      # The `docker` test binary's default set (profile `docker`: the differential suites and the
+      # throwaway smoke test, not the one-off staging runs), without the `#[ignore]`d suites
+      # (`--run-ignored all` adds them). .config/nextest.toml runs the tests that share the
+      # reference container one at a time and two throwaway tests at a time.
       - name: Differential suite
         run: >-
-          cargo nextest run -p plank-testkit --features docker
-          -E 'binary(/^differential/) | binary(paper_smoke)'
+          cargo nextest run -p plank-testkit --features docker --test docker
+          --profile docker
           --partition hash:${{ matrix.shard }}/3
       - name: Collect Paper logs
         if: failure()

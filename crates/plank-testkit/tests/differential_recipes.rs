@@ -25,8 +25,8 @@
 //! [`KNOWN_RECIPES`] pins both values with the reason.
 //!
 //! ```text
-//! cargo nextest run -p plank-testkit --features docker --test differential_recipes \
-//!     --run-ignored all -j 1
+//! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_recipes::/)'
 //! ```
 
 #![cfg(feature = "docker")]

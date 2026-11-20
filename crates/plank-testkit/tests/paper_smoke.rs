@@ -1,6 +1,7 @@
 //! Smoke test of the throwaway Paper harness (M3 design §7.4, work package W0-C).
 //!
-//! Run with `cargo nextest run -p plank-testkit --features docker -E 'binary(paper_smoke)'`.
+//! Run with `cargo nextest run -p plank-testkit --features docker --test docker --profile docker
+//! -E 'test(/^paper_smoke::/)'`.
 //! The Paper runtime is copied from the long-lived `plank-paper-reference` container (started
 //! with `docker compose -f docker/paper/compose.yml up -d --wait`), which is only read.
 

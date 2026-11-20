@@ -1,7 +1,8 @@
 //! Worlds Paper saved, served by Plank exactly as Paper serves them (M3 W4-B, design §7.4
 //! "A-lite" and "A + A2").
 //!
-//! Run with `cargo nextest run -p plank-testkit --features docker -E 'binary(differential_worlds)'`.
+//! Run with `cargo nextest run -p plank-testkit --features docker --test docker --profile docker
+//! -E 'test(/^differential_worlds::/)'`.
 //! Joins go only to throwaways and Plank; the long-lived `plank-paper-terrain` container is only
 //! flushed and copied.
 

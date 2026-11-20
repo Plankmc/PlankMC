@@ -45,7 +45,7 @@ Requirements:
   the MSVC toolchain and the Visual Studio Build Tools on Windows.
 - Docker for the tooling that needs Java and for the differential tests: Docker Engine on Linux
   (add your user to the `docker` group), Docker Desktop with the WSL2 backend on Windows.
-- [`cargo-nextest`](https://nexte.st) to run the tests.
+- [`cargo-nextest`](https://nexte.st) 0.9.115 or newer to run the tests.
 
 Every command below works the same in a Linux shell and in PowerShell.
 
@@ -119,6 +119,14 @@ cargo nextest run --workspace                     # unit, property and golden te
 cargo xtask check-arch                            # enforce the hexagonal dependency rules
 cargo xtask codegen --check                       # generated code is up to date
 cargo deny check                                  # licenses and advisories
+```
+
+The differential suites compare Plank with Paper servers in Docker
+([`docs/testing.md`](docs/testing.md)):
+
+```sh
+docker compose -f docker/paper/compose.yml up -d --wait
+cargo nextest run --workspace --features plank-testkit/docker --profile docker --run-ignored all
 ```
 
 Tooling that needs Java runs in Docker:

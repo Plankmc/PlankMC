@@ -3,7 +3,8 @@
 //! Docker.
 //!
 //! ```text
-//! cargo nextest run -p plank-testkit --features docker --test fixture_pull --run-ignored only
+//! cargo nextest run -p plank-testkit --features docker --test docker --ignore-default-filter \
+//!     --run-ignored only -E 'test(/^fixture_pull::/)'
 //! cargo xtask fixtures extract && cargo xtask fixtures repack && cargo xtask fixtures verify
 //! ```
 //!

@@ -39,8 +39,8 @@
 //! values with the reason, so a change on either side is noticed.
 //!
 //! ```text
-//! cargo nextest run -p plank-testkit --features docker --test differential_inventory \
-//!     --run-ignored all -j 1
+//! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_inventory::/)'
 //! ```
 
 #![cfg(feature = "docker")]

@@ -36,8 +36,8 @@
 //! so a change on either side is noticed. Everything else must be equal.
 //!
 //! ```text
-//! cargo nextest run -p plank-testkit --features docker --test differential_blocks \
-//!     --run-ignored all -j 1
+//! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_blocks::/)'
 //! ```
 
 #![cfg(feature = "docker")]

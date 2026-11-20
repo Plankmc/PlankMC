@@ -1,0 +1,22 @@
+//! The in-process suites of `plank-testkit`: end-to-end tests against Plank started in this
+//! process, the golden codec checks and the relighting of the fixture chunks. No Docker.
+//!
+//! Each file stays a module of its own, so tests are named after their file:
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --test inprocess -E 'test(/^persistence_e2e::/)'
+//! ```
+
+mod blocks_e2e;
+mod chat_e2e;
+mod commands_e2e;
+mod golden_codec;
+mod inventory_e2e;
+mod light_relight;
+mod movement_e2e;
+mod multiplayer_e2e;
+mod online_e2e;
+mod persistence_e2e;
+mod plank_e2e;
+mod proxy_e2e;
+mod world_e2e;
