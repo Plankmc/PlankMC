@@ -68,11 +68,18 @@ they need nine positions of one chunk sharing their low hash bits.
   write into it and check its edges.
 - A chunk whose light was trusted from disk gets Starlight's load-time treatment instead
   (emptiness maps, the 3×3×3 set of initialised nibbles, edge checks).
+- A neighbour that is not lit (or not loaded) is unknown, not dark: an edge check does not lower
+  a position whose expected level was computed with it; it still raises one. Paper never meets
+  the case (its LIGHT step has the 8 neighbours loaded, and a chunk loaded with trusted light is
+  readable at any load status), but Plank lights the outermost loaded ring without the ring
+  beyond, where Starlight's rule would darken the outer faces of the loaded square for good. The
+  missing chunk's own edge checks cover those positions once it is lit; with every neighbour
+  present the engine is Starlight's.
 - A chunk is sent once it and its 8 neighbours are lit, so its light is complete when a client
   first sees it. The loaded square needs no extra ring: the outermost sent chunks are one ring
   inside it.
-- Pregeneration writes unlit chunks, unless `write-trusted` is on (below), in which case each
-  region is lit with a one-chunk margin and written with trusted light.
+- Pregeneration lights each region with a one-chunk margin and writes it with trusted light
+  while `write-trusted` is on (the default, below); with it off it writes unlit chunks.
 
 ### Incremental light (D35)
 
@@ -92,15 +99,23 @@ they need nine positions of one chunk sharing their low hash bits.
 
 - Reading is unchanged from M3: light is trusted only when `isLightOn` is present and
   `starlight.light_version` is exactly 10, with per-section states deciding each nibble.
-- New `plank.toml` setting `[light] write-trusted`, **off by default**. Off: the light Plank's
+- New `plank.toml` setting `[light] write-trusted`, **on by default** (see the last bullet).
+  Off: the light Plank's
   engine computed is written without Starlight states, so Paper and vanilla relight those
   chunks when they load them; a chunk whose trusted Paper light the engine changed is rewritten
   the same way, so a stale trusted copy never stays on disk. On: computed light is written in
   Starlight form (`isLightOn:0b`, `starlight.light_version:10`, section states) and trusted on
   reload. Plank never writes `isLightOn:1b`, which would make vanilla trust light without
   Starlight's states.
-- The default stays off until the world lab's relight and edit runs show no light difference
-  against Paper; it is revisited at milestone close.
+- The default stayed off until the world lab's relight and edit runs showed no light
+  difference against Paper. At the M7+M8 close they did (Paper noise terrain of radius 12
+  relit in both orders: 441 interior chunks equal; the edits script equal on disk, in the
+  rejoin and at the border; a Plank flat world written trusted and read by Paper equal), once
+  the two rules of the next bullets were in place, so the default is **on**.
+- A chunk's light counts as changed, and the rules above apply, only when it differs as saved
+  from what it held before the engine operation: a section's saved state or a level. Starlight's
+  change notifications, which also count a level written and restored or rewritten with the same
+  value, still decide the `light_update` packets.
 
 ## Consequences
 
@@ -114,7 +129,13 @@ they need nine positions of one chunk sharing their low hash bits.
   benchmarks in `plank-world`.
 - The ported files are GPLv3 with their attribution; they must not be relicensed or moved into
   code with another license.
-- With `write-trusted` off, Paper relights chunks Plank lit; worlds stay correct either way, and
-  switching the default on only saves Paper that work.
+- With `write-trusted` on (the default), Paper trusts the light Plank saved and does not relight
+  those chunks; turned off, Paper relights them. The one known gap is light near the edge of
+  the loaded area (Paper always holds one more ring of chunks with their disk light): a block
+  change there can clear light that came from a chunk that is not loaded, and a save before
+  that chunk is lit keeps the lower light.
+- Loading a Paper world and looking around rewrites no chunk, as with Paper: trusted light at the
+  edge of the loaded area keeps what came from beyond it, and light that ends up as it was is not
+  saved again.
 - The engine also carries Starlight's batch relighting (behind Paper's `/paper fixlight`), tested
   against lighting chunk by chunk; Plank has no command for it yet.

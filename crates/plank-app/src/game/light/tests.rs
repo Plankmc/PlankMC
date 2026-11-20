@@ -101,7 +101,7 @@ fn trusted_chunk_gets_edge_checks() {
     assert_eq!(block_level(&stale, 16, -60, 8), 0);
     assert_eq!(block_level(&reference, 16, -60, 8), 14);
 
-    let mut chunks = manager(LightSettings::default());
+    let mut chunks = manager(LightSettings::UNTRUSTED);
     let b_pos = stale.pos();
     add_ready(&mut chunks, a, true);
     add_ready(&mut chunks, stale, false);
@@ -146,6 +146,98 @@ fn a_trusted_chunk_that_needs_nothing_stays_trusted_and_saved() {
     assert!(chunks.lighting.changed.is_empty());
 }
 
+/// Trusted light at the edge of the loaded area that came from a chunk which is not loaded
+/// stays as it is: the missing chunk is unknown, not dark.
+#[test]
+fn a_trusted_chunk_lit_with_absent_neighbours_stays_trusted_and_saved() {
+    let dimension = overworld();
+    // Glowstone in the corner of (0, 0) that touches (1, 0) and (0, 1); the corners of the
+    // face between (1, 0) and (1, 1) are lit from x = 15.
+    let order = [
+        ChunkPos::new(0, 0),
+        ChunkPos::new(0, 1),
+        ChunkPos::new(1, 0),
+        ChunkPos::new(1, 1),
+    ];
+    let mut all: HashMap<ChunkPos, Chunk> = order
+        .iter()
+        .map(|&pos| (pos, Chunk::empty(pos, dimension, 0)))
+        .collect();
+    if let Some(corner) = all.get_mut(&order[0]) {
+        corner.set_block(15, -60, 15, glowstone());
+    }
+    light_in_order(&mut LightEngine::new(), &mut all, dimension, &order);
+
+    // Only the chunks at x = 1 are loaded; (1, 1) is lit, (1, 0) comes with trusted light.
+    let b_pos = ChunkPos::new(1, 0);
+    let n_pos = ChunkPos::new(1, 1);
+    let mut b = all.remove(&b_pos).unwrap();
+    assert_eq!(block_level(&b, 16, -60, 15), 14);
+    with_origin(&mut b, LightOrigin::Trusted);
+    b.mark_saved();
+    let mut n = all.remove(&n_pos).unwrap();
+    with_origin(&mut n, LightOrigin::Trusted);
+    n.mark_saved();
+    let (b_light, n_light) = (b.light().clone(), n.light().clone());
+
+    let mut chunks = manager(LightSettings::default());
+    add_ready(&mut chunks, n, true);
+    add_ready(&mut chunks, b, false);
+    chunks.queue_lighting(b_pos);
+    assert_eq!(chunks.run_lighting(), 1);
+    for (pos, light) in [(b_pos, b_light), (n_pos, n_light)] {
+        let chunk = chunks.get(pos).unwrap();
+        assert_eq!(chunk.light(), &light, "light of {pos}");
+        assert_eq!(chunk.light().origin(), LightOrigin::Trusted, "{pos}");
+        assert!(!chunk.is_unsaved(), "{pos}");
+    }
+    assert!(chunks.lighting.changed.is_empty());
+}
+
+/// A light pass that clears a trusted chunk's light and puts it back reports its sections for
+/// `light_update` (as Starlight does) but leaves it trusted and saved.
+#[test]
+fn light_written_and_restored_keeps_a_trusted_chunk_trusted_and_saved() {
+    let dimension = overworld();
+    let a_pos = ChunkPos::new(0, 0);
+    let b_pos = ChunkPos::new(1, 0);
+    let mut a = Chunk::empty(a_pos, dimension, 0);
+    a.set_block(15, -60, 8, glowstone());
+    let mut both = HashMap::from([(a_pos, a), (b_pos, Chunk::empty(b_pos, dimension, 0))]);
+    light_in_order(
+        &mut LightEngine::new(),
+        &mut both,
+        dimension,
+        &[a_pos, b_pos],
+    );
+
+    for settings in [LightSettings::UNTRUSTED, LightSettings::default()] {
+        let mut chunks = manager(settings);
+        for pos in [a_pos, b_pos] {
+            let mut chunk = both[&pos].clone();
+            with_origin(&mut chunk, LightOrigin::Trusted);
+            chunk.mark_saved();
+            add_ready(&mut chunks, chunk, true);
+        }
+        // The glowstone checked again (its block did not change).
+        let glowstone_pos = BlockPos::new(15, -60, 8);
+        super::pass(
+            &mut chunks,
+            vec![plank_game::world::events::LightWork::CheckBlock(
+                glowstone_pos,
+            )],
+        );
+        for pos in [a_pos, b_pos] {
+            let chunk = chunks.get(pos).unwrap();
+            assert_eq!(chunk.light().block(), both[&pos].light().block(), "{pos}");
+            assert_eq!(chunk.light().origin(), LightOrigin::Trusted, "{pos}");
+            assert!(!chunk.is_unsaved(), "{pos}");
+            assert!(chunks.lighting.changed.contains(&pos), "{pos}");
+            assert!(!chunks.holders[&pos].light.block.is_empty(), "{pos}");
+        }
+    }
+}
+
 #[test]
 fn write_trusted_marks_computed_light_trusted_and_unsaved() {
     let settings = LightSettings {
@@ -178,7 +270,7 @@ fn write_trusted_marks_computed_light_trusted_and_unsaved() {
     assert_eq!(block_level(chunk, 83, -60, 83), 15);
 
     // Without write-trusted, a chunk lit from scratch stays computed and saved.
-    let mut chunks = manager(LightSettings::default());
+    let mut chunks = manager(LightSettings::UNTRUSTED);
     let mut chunk = Chunk::empty(fresh, overworld(), 0);
     chunk.set_block(3, -60, 3, glowstone());
     chunk.mark_saved();

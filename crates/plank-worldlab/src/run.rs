@@ -19,9 +19,9 @@
 //! 2. `paper-gen` (unless `--skip-disk`): a throwaway container pregenerates the square and
 //!    its world is copied to `<out>/paper/world`;
 //! 3. `plank-gen` (unless `--skip-disk`): Plank's side, written as a dump to `<out>/plank`, or
-//!    with `--plank-anvil` the real server's Anvil world in `<out>/plank/world` (with
-//!    `--write-trusted` the server runs with `[light] write-trusted`, D36, and no
-//!    `light.unknown` row excuses its light; without it the D36 pin does);
+//!    with `--plank-anvil` the real server's Anvil world in `<out>/plank/world` (by default
+//!    the server runs with `[light] write-trusted`, D36, and no `light.unknown` row excuses
+//!    its light; with `--no-write-trusted` the D36 pin does);
 //! 4. `compare-disk` (unless `--skip-disk`, and only when 2 and 3 succeeded);
 //! 5. `paper-ready`: waits for the play container;
 //! 6. `compare-net`.

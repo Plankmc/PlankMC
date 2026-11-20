@@ -17,9 +17,10 @@
 //! **Plank's own worlds.** [`plank_server_gen`] (`plank-gen --anvil`, `run --plank-anvil`)
 //! starts the real server on a new world, lets it pregenerate the square and stops it; the
 //! world is then read like any [`PlankSource::AnvilWorld`] with the independent region reader.
-//! By default Plank does not mark its computed light as trusted, so that light reads as unknown
-//! (the D36 pin, [`crate::known::WRITE_TRUSTED_DEFAULT`]); with `write_trusted` the server runs
-//! with `[light] write-trusted` and its light is written in Starlight form and compared.
+//! With `write_trusted` (the server's default `[light] write-trusted`, D36) its light is
+//! written in Starlight form and compared; without it Plank does not mark its computed light
+//! as trusted, so that light reads as unknown (the D36 pin,
+//! [`crate::known::WRITE_TRUSTED_DEFAULT`]).
 //! Blocks, biomes and heightmaps compare as usual.
 //!
 //! **Owner: WP-B.**

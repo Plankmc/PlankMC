@@ -52,8 +52,12 @@ const LEVEL_KEYS: &[&str] = &[
     "version_history",
     "paperSpawnDimension",
 ];
-/// Player file keys a Plank save owns (R64).
+/// Player file keys a Plank save owns (R64; since M7 also the inventory, the ender chest and
+/// the recipe book, which vanilla writes on every player save even when they are empty).
 const PLAYER_KEYS: &[&str] = &[
+    "Inventory",
+    "EnderItems",
+    "recipeBook",
     "Pos",
     "Rotation",
     "Motion",

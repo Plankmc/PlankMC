@@ -48,23 +48,29 @@ impl LightChunks for HolderSource<'_> {
         let HolderState::Ready { chunk: stored, .. } = &mut holder.state else {
             return;
         };
+        let modified = chunk.light_modified();
         let AreaChunk {
             light,
             changed_sky,
             changed_block,
             ..
         } = chunk;
-        if changed_sky.is_empty() && changed_block.is_empty() {
+        // Every section Starlight reports goes into the next `light_update`, even when its
+        // light ended up as it was.
+        if !changed_sky.is_empty() || !changed_block.is_empty() {
+            for index in changed_sky.iter() {
+                holder.light.sky.insert(index);
+            }
+            for index in changed_block.iter() {
+                holder.light.block.insert(index);
+            }
+            self.changed.insert(pos);
+        }
+        // Only light that really changed is saved again.
+        if !modified {
             stored.put_light(light);
             return;
         }
-        for index in changed_sky.iter() {
-            holder.light.sky.insert(index);
-        }
-        for index in changed_block.iter() {
-            holder.light.block.insert(index);
-        }
-        self.changed.insert(pos);
         let (light, unsaved) = light_after_change(light, self.write_trusted);
         stored.put_light(light);
         if unsaved {
@@ -73,8 +79,9 @@ impl LightChunks for HolderSource<'_> {
     }
 }
 
-/// The origin policy of the module documentation for light the engine just changed: the new
-/// light, and whether the chunk must be saved again.
+/// The origin policy of the module documentation for light the engine just changed (as it is
+/// saved, [`AreaChunk::light_modified`]): the new light, and whether the chunk must be saved
+/// again.
 fn light_after_change(light: ChunkLight, write_trusted: bool) -> (ChunkLight, bool) {
     if write_trusted {
         let light = if light.origin() == LightOrigin::Trusted {

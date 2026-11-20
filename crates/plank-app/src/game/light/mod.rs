@@ -7,11 +7,14 @@
 //!   `[light] chunks-per-tick` per tick, first `Ready` first. A chunk whose light was trusted
 //!   from disk gets Starlight's load-time treatment (emptiness maps, the 3×3×3 nibble set,
 //!   edge checks); any other chunk is lit from scratch. Like Paper's Starlight (its LIGHT step
-//!   needs no neighbours), a chunk is lit as soon as it is loaded, with whichever neighbours
-//!   are already lit; neighbours lit later write into it and check its edges. A chunk may be
-//!   sent once it and its 8 neighbours are lit ([`ChunkManager::is_sendable`]), so its light
-//!   is complete when a client first sees it, and the loaded square needs no extra ring (the
-//!   outermost sent chunks are one ring inside it).
+//!   needs no lit neighbours), a chunk is lit as soon as it is loaded, with whichever neighbours
+//!   are already lit; neighbours lit later write into it and check its edges. Until then a
+//!   missing neighbour's light is unknown, not dark: edge checks do not lower the positions
+//!   whose expected level depends on it, so the outermost loaded ring keeps the light that
+//!   reached it from beyond (where Paper has its neighbours loaded with their saved light). A
+//!   chunk may be sent once it and its 8 neighbours are lit ([`ChunkManager::is_sendable`]), so
+//!   its light is complete when a client first sees it, and the loaded square needs no extra
+//!   ring (the outermost sent chunks are one ring inside it).
 //! * **Light pass** ([`pass`], tick step 6d): the light work the world outbox collected since
 //!   the last pass ([`LightWork`] records, in push order) is grouped per chunk in a
 //!   [`PendingLight`] (changed positions in Paper's `HashSet` order, D33; the latest emptiness
@@ -28,13 +31,16 @@
 //!
 //! A chunk's [`LightOrigin`](plank_world::LightOrigin) says how its light is saved: `Trusted`
 //! light is written in Starlight form and trusted again on reload, `Computed` light is written
-//! so that Paper and vanilla relight the chunk. When the engine changes a chunk's light:
+//! so that Paper and vanilla relight the chunk. When the engine changes a chunk's light, as
+//! it is saved ([`AreaChunk::light_modified`](plank_world::light::AreaChunk::light_modified):
+//! a level written and restored, or rewritten with the same value, is no change, although its
+//! section still goes into the next `light_update`):
 //!
-//! * with `[light] write-trusted = false` (the default) the chunk becomes `Computed`; a chunk
-//!   that was `Trusted` (Paper's light) is also marked unsaved, so the stale trusted copy on
-//!   disk is replaced by one Paper relights. Plank's own light is never worth saving then.
-//! * with `write-trusted = true` the chunk becomes `Trusted` and is marked unsaved, so its
-//!   light is written in Starlight form.
+//! * with `[light] write-trusted = true` (the default since the M7+M8 close) the chunk becomes
+//!   `Trusted` and is marked unsaved, so its light is written in Starlight form;
+//! * with `write-trusted = false` the chunk becomes `Computed`; a chunk that was `Trusted`
+//!   (Paper's light) is also marked unsaved, so the stale trusted copy on disk is replaced by
+//!   one Paper relights. Plank's own light is never worth saving then.
 //!
 //! A block change makes the chunk `Computed` at once (R35); with `write-trusted` the light
 //! pass that follows makes it `Trusted` again if its light changed.
@@ -70,15 +76,24 @@ pub const DEFAULT_CHUNKS_PER_TICK: usize = 32;
 pub struct LightSettings {
     /// How many chunks the lighting step may light per tick (at least one is lit).
     pub chunks_per_tick: usize,
-    /// Whether light Plank computed is saved as trusted Starlight light (D36).
+    /// Whether light Plank computed is saved as trusted Starlight light (D36, on by default).
     pub write_trusted: bool,
+}
+
+impl LightSettings {
+    /// The default budget with `write-trusted` off: computed light is saved so that Paper and
+    /// vanilla relight it.
+    pub const UNTRUSTED: Self = Self {
+        chunks_per_tick: DEFAULT_CHUNKS_PER_TICK,
+        write_trusted: false,
+    };
 }
 
 impl Default for LightSettings {
     fn default() -> Self {
         Self {
             chunks_per_tick: DEFAULT_CHUNKS_PER_TICK,
-            write_trusted: false,
+            write_trusted: true,
         }
     }
 }

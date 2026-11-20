@@ -118,7 +118,7 @@ pub fn pregenerate(
     generator: &dyn ChunkGenerator,
     storage: &dyn WorldStorage,
 ) -> PregenReport {
-    pregenerate_with_light(r, LightSettings::default(), generator, storage)
+    pregenerate_with_light(r, LightSettings::UNTRUSTED, generator, storage)
 }
 
 /// [`pregenerate`] under the `[light]` settings: with `write_trusted` the chunks are lit and

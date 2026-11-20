@@ -4,6 +4,17 @@
 //!
 //! Ported from Starlight (Moonrise) by Spottedleaf, as shipped in Paper 26.3
 //! (`0003-Moonrise-optimisation-patches.patch`), GPLv3.
+//!
+//! One deviation: an edge check does not lower a boundary position whose expected level was
+//! computed with a chunk that is not in the working set (`LightEngine::needs_check`). Paper
+//! always has that chunk: its LIGHT step waits for the 8 neighbours to be loaded (to
+//! `INITIALIZE_LIGHT`), and a chunk loaded from disk with trusted light can be read whatever
+//! its load status, so the neighbours are there with their saved light. Plank lights the
+//! outermost loaded ring without the ring beyond it, which Starlight would read as dark,
+//! lowering light that came from there for good. The missing chunk checks the same positions
+//! when it is lit (its edge checks cover its neighbours' faces too), so nothing stays
+//! unchecked once it is there; with every neighbour present nothing is skipped. Positions
+//! whose expected level is higher are still raised: a missing chunk could only raise it more.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -92,7 +103,37 @@ impl LightEngine {
         self.perform_light_decrease(table);
     }
 
-    /// `checkChunkEdge` for one light section of the centre chunk.
+    /// Whether an edge check must re-check a boundary position holding `level`: its expected
+    /// level differs, except that a lower expected level does not count when it was computed
+    /// with a chunk missing from the working set (Plank only, see the module documentation).
+    /// A missing chunk reads as dark, so it can only lower the expected level: a higher one
+    /// stands (Starlight relies on those checks to pull in a lit neighbour's light), a lower
+    /// one is unknown.
+    fn needs_check<T: LightTable + ?Sized>(
+        &self,
+        table: &T,
+        x: i32,
+        y: i32,
+        z: i32,
+        level: u8,
+    ) -> bool {
+        let expected = self.calculate_light_value(table, x, y, z, level);
+        expected > level || (expected < level && !self.reads_absent_chunk(x, z))
+    }
+
+    /// Whether a horizontal neighbour of block column `(x, z)` lies in a chunk that is not in
+    /// the working set (not loaded, or not lit yet). Only the corner columns of a chunk face
+    /// can read a chunk other than the two the face separates.
+    pub(super) fn reads_absent_chunk(&self, x: i32, z: i32) -> bool {
+        Direction::HORIZONTAL.iter().any(|direction| {
+            let [dx, _, dz] = direction.offset();
+            !self.present_at((x + dx) >> 4, (z + dz) >> 4)
+        })
+    }
+
+    /// `checkChunkEdge` for one light section of the centre chunk. A position whose expected
+    /// level is lower only because of a chunk absent from the working set is not checked
+    /// (Plank only).
     fn check_chunk_edge<T: LightTable + ?Sized>(&mut self, table: &T, cx: i32, cy: i32, cz: i32) {
         let Some(current) = self.nibble(cx, cy, cz) else {
             return;
@@ -120,12 +161,10 @@ impl LightEngine {
                     let neighbour_index = Self::local(nx, y, nz);
                     let neighbour_level = self.level_in(neighbour, neighbour_index);
                     // Delayed: checkBlock clobbers levels that later calculations would read.
-                    if self.calculate_light_value(table, x, y, z, current_level) != current_level {
+                    if self.needs_check(table, x, y, z, current_level) {
                         center_checks.push(current_index as u16);
                     }
-                    if self.calculate_light_value(table, nx, y, nz, neighbour_level)
-                        != neighbour_level
-                    {
+                    if self.needs_check(table, nx, y, nz, neighbour_level) {
                         neighbour_checks.push(neighbour_index as u16);
                     }
                     x += step_x;

@@ -103,12 +103,12 @@ vanilla. The light engine is configured in `plank.toml`:
 ```toml
 [light]
 chunks-per-tick = 32    # chunks the server may light per tick
-write-trusted = false   # save Plank's own light in Paper's Starlight form
+write-trusted = true    # save Plank's own light in Paper's Starlight form
 ```
 
-With `write-trusted = false` (the default), chunks whose light Plank computed are saved so that
-Paper relights them when it opens the world; light Paper saved is kept as it is unless Plank's
-engine changes it.
+With `write-trusted = true` (the default), the light Plank computed is saved the way Paper saves
+its own, so Paper trusts it when it opens the world. With `false`, those chunks are saved so that
+Paper relights them. Light Paper saved is kept as it is unless Plank's engine changes it.
 
 ## Development
 

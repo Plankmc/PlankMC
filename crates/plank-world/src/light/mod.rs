@@ -19,13 +19,19 @@
 //! | [`LightEngine::relight_chunks`] | `relightChunks` | batch relight (`/paper fixlight`) |
 //!
 //! Every entry point runs the sky engine first, then the block engine (the sky engine only in
-//! dimensions with sky light). Light sections whose data or state changed are reported in
-//! [`AreaChunk::changed_sky`] / [`AreaChunk::changed_block`] (Starlight's `onLightUpdate`).
+//! dimensions with sky light). Light sections written into or whose state changed are
+//! reported in [`AreaChunk::changed_sky`] / [`AreaChunk::changed_block`] (Starlight's
+//! `onLightUpdate`, which decides `light_update` packets), even when they end up as they were;
+//! [`AreaChunk::light_modified`] tells whether the light really differs, as it is saved
+//! (which decides whether the chunk must be saved again).
 //! Block facts come from a [`LightTable`]. [`PendingLight`] collects a chunk's block and
 //! section changes between light passes, in Paper's order (D33).
 //!
 //! The direction order, queue layout and FIFO order are Starlight's (L9), so the same
-//! positions are written in the same order, which decides which nibbles become `Init`.
+//! positions are written in the same order, which decides which nibbles become `Init`. The one
+//! deviation is in edge checks: a position is not lowered when its expected level was
+//! computed with a chunk missing from the area, as that chunk's light is unknown rather than
+//! dark (see the `edges` module); with every neighbour present the engine is Starlight's.
 
 mod block;
 mod edges;

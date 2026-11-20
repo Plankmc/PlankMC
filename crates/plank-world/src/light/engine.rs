@@ -26,7 +26,7 @@ use super::queue::{
     self, COORDINATE_MASK, FLAG_RECHECK_LEVEL, FLAG_SIDED, FLAG_WRITE_LEVEL, all_but_opposite,
     payload,
 };
-use super::storage::{ChunkLight, LightKind, LightNibble};
+use super::storage::{ChunkLight, LightKind, LightLayer, LightNibble};
 use super::table::{FaceMask, LightTable, faces_occlude};
 use crate::Section;
 
@@ -80,6 +80,12 @@ impl SectionBits {
 
 /// One chunk of a [`LightArea`]: its sections (shared, read only) and its light (moved in, and
 /// changed in place).
+///
+/// Two kinds of change are tracked since the value was created. `changed_sky` and
+/// `changed_block` are Starlight's change notifications (`onLightUpdate`): a section counts
+/// once a level was written into it or its state changed, even when it ends up as it was; they
+/// decide the `light_update` packets. [`AreaChunk::light_modified`] compares the light with
+/// what it held before, as it is saved; it decides whether the chunk must be saved again.
 #[derive(Debug, Clone)]
 pub struct AreaChunk {
     /// The chunk's sections, bottom first (`Chunk::sections`).
@@ -90,6 +96,9 @@ pub struct AreaChunk {
     pub changed_sky: SectionBits,
     /// Block light sections changed by engine operations since this value was created.
     pub changed_block: SectionBits,
+    /// Per kind (sky, block) and light section: the nibble as it was before engine operations
+    /// first changed it.
+    originals: [Vec<Option<LightNibble>>; 2],
 }
 
 impl AreaChunk {
@@ -100,6 +109,45 @@ impl AreaChunk {
             light,
             changed_sky: SectionBits::default(),
             changed_block: SectionBits::default(),
+            originals: [Vec::new(), Vec::new()],
+        }
+    }
+
+    /// Whether engine operations changed the light since this value was created, as it is
+    /// saved ([`LightNibble::saves_like`]): a state or level differs from what the nibble held
+    /// before its first change. A level written and restored, or rewritten with the same
+    /// value, is no change, although its section is in `changed_sky` / `changed_block`.
+    pub fn light_modified(&self) -> bool {
+        [LightKind::Sky, LightKind::Block].into_iter().any(|kind| {
+            let current = self.light.nibbles(kind);
+            self.originals[Self::kind_index(kind)]
+                .iter()
+                .enumerate()
+                .any(|(index, original)| {
+                    original.as_ref().is_some_and(|original| {
+                        current
+                            .get(index)
+                            .is_none_or(|nibble| !original.saves_like(nibble))
+                    })
+                })
+        })
+    }
+
+    /// Keeps `nibble` as the original of a light section, unless one is kept already.
+    pub(super) fn record_original(&mut self, kind: LightKind, index: usize, nibble: LightNibble) {
+        let originals = &mut self.originals[Self::kind_index(kind)];
+        if originals.len() <= index {
+            originals.resize(index + 1, None);
+        }
+        if originals[index].is_none() {
+            originals[index] = Some(nibble);
+        }
+    }
+
+    fn kind_index(kind: LightKind) -> usize {
+        match kind {
+            LightKind::Sky => 0,
+            LightKind::Block => 1,
         }
     }
 
@@ -234,6 +282,10 @@ pub(super) struct Slot {
     start: u8,
     /// A level was written (Starlight's `updatingDirty`).
     written: bool,
+    /// The nibble as the chunk held it when the operation started, kept on its first change
+    /// (and for a centre lit from scratch, the nibble its fresh one replaced); `None` while
+    /// unchanged. Not part of Starlight: it decides persistence (`AreaChunk::light_modified`).
+    original: Option<LightNibble>,
     /// Area slot and light section index of the chunk the nibble belongs to; `None` for the
     /// temporary nibbles `checkNullSection` creates, which are never stored.
     home: Option<(usize, usize)>,
@@ -242,6 +294,14 @@ pub(super) struct Slot {
 impl Slot {
     fn dirty(&self) -> bool {
         self.written || self.nibble.state_id() != self.start
+    }
+
+    /// Keeps the nibble as it is now, before its first change.
+    #[inline]
+    fn keep_original(&mut self) {
+        if self.original.is_none() {
+            self.original = Some(self.nibble.clone());
+        }
     }
 }
 
@@ -511,11 +571,14 @@ impl LightEngine {
             if two {
                 continue;
             }
-            let mut nibbles = chunk.light.take_nibbles(kind);
+            let taken = chunk.light.take_nibbles(kind);
             let fresh = fresh_center && slot == 12;
-            if fresh || nibbles.len() != light_sections {
-                nibbles = vec![LightNibble::Null; light_sections];
-            }
+            // Fresh nibbles start `Null`; the ones they replace are the originals.
+            let (nibbles, mut replaced) = if fresh || taken.len() != light_sections {
+                (vec![LightNibble::Null; light_sections], Some(taken))
+            } else {
+                (taken, None)
+            };
             let (cx, cz) = (self.center.x + dx, self.center.z + dz);
             for (index, nibble) in nibbles.into_iter().enumerate() {
                 let cy = self.min_light + index as i32;
@@ -523,11 +586,15 @@ impl LightEngine {
                     continue;
                 };
                 let start = if fresh { 0 } else { nibble.state_id() };
+                let original = replaced
+                    .as_mut()
+                    .map(|old| old.get_mut(index).map_or(LightNibble::Null, std::mem::take));
                 self.nibble_cache[cache] = Some(self.arena.len());
                 self.arena.push(Slot {
                     nibble,
                     start,
                     written: false,
+                    original,
                     home: Some((slot, index)),
                 });
                 if (self.min_section..=self.max_section).contains(&cy) {
@@ -541,8 +608,8 @@ impl LightEngine {
         true
     }
 
-    /// Reports changed sections (`updateVisible`), moves the light back into the area and
-    /// clears the caches (`destroyCaches`).
+    /// Reports changed sections (`updateVisible`), moves the light back into the area with the
+    /// originals of the nibbles that changed, and clears the caches (`destroyCaches`).
     pub(super) fn end(&mut self, area: &mut LightArea) {
         let kind = self.kind;
         for (index, entry) in self.nibble_cache.iter().enumerate() {
@@ -568,6 +635,9 @@ impl LightEngine {
             let Some((slot, index)) = entry.home else {
                 continue;
             };
+            if let (Some(original), Some(chunk)) = (entry.original, area.slots[slot].as_mut()) {
+                chunk.record_original(kind, index, original);
+            }
             let nibbles =
                 returned[slot].get_or_insert_with(|| vec![LightNibble::Null; light_sections]);
             nibbles[index] = entry.nibble;
@@ -658,6 +728,7 @@ impl LightEngine {
             start: nibble.state_id(),
             nibble,
             written: false,
+            original: None,
             home: None,
         });
         self.nibble_cache[cache] = Some(index);
@@ -674,23 +745,41 @@ impl LightEngine {
     #[inline]
     pub(super) fn write(&mut self, arena: usize, local: usize, level: u8) {
         let slot = &mut self.arena[arena];
+        slot.keep_original();
         slot.nibble.set_level(local, level);
         slot.written = true;
     }
 
-    /// Changes the state of an arena nibble.
-    pub(super) fn modify(&mut self, arena: usize, change: impl FnOnce(&mut LightNibble)) {
-        change(&mut self.arena[arena].nibble);
+    /// Changes the state of an arena nibble (`setNonNull`, `setNull`, `setHidden`), never its
+    /// levels.
+    pub(super) fn modify(&mut self, arena: usize, change: fn(&mut LightNibble)) {
+        let slot = &mut self.arena[arena];
+        if slot.original.is_none() {
+            // Most calls change nothing: try the change on the state alone before copying the
+            // levels.
+            let mut probe = match &slot.nibble {
+                LightNibble::Init(_) => LightNibble::Init(LightLayer::filled(0)),
+                LightNibble::Hidden(_) => LightNibble::Hidden(LightLayer::filled(0)),
+                other => other.clone(),
+            };
+            change(&mut probe);
+            if probe.state_id() != slot.nibble.state_id() {
+                slot.keep_original();
+            }
+        }
+        change(&mut slot.nibble);
     }
 
     /// Changes an arena nibble's data (`setFull`, `extrudeLower`), which marks it dirty.
     pub(super) fn rewrite(&mut self, arena: usize, change: impl FnOnce(&mut LightNibble)) {
         let slot = &mut self.arena[arena];
+        slot.keep_original();
         change(&mut slot.nibble);
         slot.written = true;
     }
 
-    /// Forgets that an arena nibble changed (it was published without a notification).
+    /// Forgets that an arena nibble changed (it was published without a notification). Its
+    /// original is kept: the change still counts for persistence.
     pub(super) fn publish_silently(&mut self, arena: usize) {
         let slot = &mut self.arena[arena];
         slot.start = slot.nibble.state_id();

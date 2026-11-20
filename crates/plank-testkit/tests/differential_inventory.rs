@@ -502,8 +502,10 @@ const WHY_ATTRIBUTES: &str = "Plank does not apply equipped item attribute modif
     sends no update_attributes (M7 W3 known difference)";
 /// Item entities do not merge.
 const WHY_NO_MERGE: &str = "Paper merges two item entities of the same stack lying together \
-    (remove_entities of one, the other's count in set_entity_data, one pickup of 2); Plank's \
-    simplified item entities never merge (D26, known difference \"Item entity physics\")";
+    (remove_entities of one, the other's count in set_entity_data, one pickup of 2; which of \
+    the two survives depends on the tick its merge check runs on, so both orders are pinned); \
+    Plank's simplified item entities never merge (D26, known difference \"Item entity \
+    physics\")";
 /// A spear dropped and picked up again.
 const WHY_SPEAR_SEEN: &str = "Equipped item attributes (WHY_ATTRIBUTES; where Paper's \
     update_attributes falls among the item's packets depends on the tick, so both sides are \
@@ -513,9 +515,10 @@ const WHY_SPEAR_SEEN: &str = "Equipped item attributes (WHY_ATTRIBUTES; where Pa
 const KNOWN_ITEMS: &[Known] = &[
     Known {
         label: "two Q drops (merging) @Alpha",
-        paper: Expect::Is(
+        paper: Expect::OneOf(&[
             "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | add_entity E2 type 72 at (0.50, -58.68, 0.50) | entity_data E2 [8=1 stone] | entity_data E1 [8=1 stone] | entity_data E2 [8=1 stone] | remove [E2] | entity_data E1 [8=2 stone] | take E1 by Alpha amount 2 | slot w0 s77 #36 20 stone | remove [E1]",
-        ),
+            "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | add_entity E2 type 72 at (0.50, -58.68, 0.50) | entity_data E2 [8=1 stone] | entity_data E1 [8=1 stone] | entity_data E2 [8=1 stone] | remove [E1] | entity_data E2 [8=2 stone] | take E2 by Alpha amount 2 | slot w0 s77 #36 20 stone | remove [E2]",
+        ]),
         plank: Expect::Is(
             "add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | add_entity E2 type 72 at (0.50, -58.68, 0.50) | entity_data E2 [8=1 stone] | entity_data E1 [8=1 stone] | entity_data E2 [8=1 stone] | take E1 by Alpha amount 1 | take E2 by Alpha amount 1 | slot w0 s77 #36 20 stone | remove [E1] | remove [E2]",
         ),
@@ -523,9 +526,10 @@ const KNOWN_ITEMS: &[Known] = &[
     },
     Known {
         label: "two Q drops (merging) @Bravo",
-        paper: Expect::Is(
+        paper: Expect::OneOf(&[
             "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | equipment Alpha [0=19 stone] | swing Alpha hand 0 kind 1 duration 6 | add_entity E2 type 72 at (0.50, -58.68, 0.50) | entity_data E2 [8=1 stone] | equipment Alpha [0=18 stone] | entity_data E1 [8=1 stone] | entity_data E2 [8=1 stone] | remove [E2] | entity_data E1 [8=2 stone] | take E1 by Alpha amount 2 | remove [E1] | equipment Alpha [0=20 stone]",
-        ),
+            "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | equipment Alpha [0=19 stone] | swing Alpha hand 0 kind 1 duration 6 | add_entity E2 type 72 at (0.50, -58.68, 0.50) | entity_data E2 [8=1 stone] | equipment Alpha [0=18 stone] | entity_data E1 [8=1 stone] | entity_data E2 [8=1 stone] | remove [E1] | entity_data E2 [8=2 stone] | take E2 by Alpha amount 2 | remove [E2] | equipment Alpha [0=20 stone]",
+        ]),
         plank: Expect::Is(
             "swing Alpha hand 0 kind 1 duration 6 | add_entity E1 type 72 at (0.50, -58.68, 0.50) | entity_data E1 [8=1 stone] | equipment Alpha [0=19 stone] | swing Alpha hand 0 kind 1 duration 6 | add_entity E2 type 72 at (0.50, -58.68, 0.50) | entity_data E2 [8=1 stone] | equipment Alpha [0=18 stone] | entity_data E1 [8=1 stone] | entity_data E2 [8=1 stone] | take E1 by Alpha amount 1 | take E2 by Alpha amount 1 | remove [E1] | remove [E2] | equipment Alpha [0=20 stone]",
         ),

@@ -208,10 +208,10 @@ struct PlankGenArgs {
     /// `<out>/world` instead of writing a dump of the in-process generator.
     #[arg(long)]
     anvil: bool,
-    /// With `--anvil`: run the server with `[light] write-trusted` (its light is saved in
-    /// Starlight form, D36).
+    /// With `--anvil`: run the server with `[light] write-trusted` off (the default is on,
+    /// D36), so its light is saved untrusted.
     #[arg(long, requires = "anvil")]
-    write_trusted: bool,
+    no_write_trusted: bool,
 }
 
 #[derive(Debug, Args)]
@@ -279,10 +279,11 @@ struct RunArgs {
     /// only) instead of Plank's in-process generator.
     #[arg(long)]
     plank_anvil: bool,
-    /// With `--plank-anvil`: run the server with `[light] write-trusted`, so its light is
-    /// saved in Starlight form and compared (D36); without it that light reads as unknown.
+    /// With `--plank-anvil`: run the server with `[light] write-trusted` off (the default is
+    /// on, D36), so its light is saved untrusted and reads as unknown; with the default it is
+    /// saved in Starlight form and compared.
     #[arg(long, requires = "plank_anvil")]
-    write_trusted: bool,
+    no_write_trusted: bool,
     /// Skip compare-net.
     #[arg(long)]
     skip_net: bool,
@@ -328,8 +329,8 @@ struct EditsArgs {
     paper: PaperArgs,
     #[command(flatten)]
     diff: DiffArgs,
-    /// Run Plank with `[light] write-trusted` off (the default of `plank.toml`): its light on
-    /// disk then reads as unknown (D36).
+    /// Run Plank with `[light] write-trusted` off (the default of `plank.toml` is on, D36):
+    /// its light on disk then reads as unknown.
     #[arg(long)]
     no_write_trusted: bool,
     /// Radius of the square around the edited chunk compared on disk and after the rejoin.
@@ -373,7 +374,7 @@ fn paper_gen(args: PaperGenArgs) -> Result<ExitCode> {
 fn plank_gen(args: &PlankGenArgs) -> Result<ExitCode> {
     if args.anvil {
         let world =
-            plank_source::plank_server_gen(&args.world.spec(), &args.out, args.write_trusted)?;
+            plank_source::plank_server_gen(&args.world.spec(), &args.out, !args.no_write_trusted)?;
         println!("Plank Anvil world: {}", world.display());
         return Ok(ExitCode::SUCCESS);
     }
@@ -448,7 +449,7 @@ fn run_all(args: RunArgs) -> Result<ExitCode> {
         diff: args.diff.options(),
         skip_disk: args.skip_disk,
         plank_anvil: args.plank_anvil,
-        write_trusted: args.write_trusted,
+        write_trusted: !args.no_write_trusted,
         skip_net: args.skip_net,
         positions: args.positions,
         out_dir: out.clone(),
@@ -622,21 +623,25 @@ mod tests {
     #[test]
     fn light_commands_parse() {
         assert!(matches!(
-            parse(&["plank-gen", "--out", "o", "--anvil", "--write-trusted"]),
+            parse(&["plank-gen", "--out", "o", "--anvil", "--no-write-trusted"]),
             Command::PlankGen(PlankGenArgs {
                 anvil: true,
-                write_trusted: true,
+                no_write_trusted: true,
                 ..
             })
         ));
         assert!(
-            Cli::try_parse_from(["worldlab", "plank-gen", "--out", "o", "--write-trusted"])
+            Cli::try_parse_from(["worldlab", "plank-gen", "--out", "o", "--no-write-trusted"])
                 .is_err()
         );
-        let Command::Run(anvil) = parse(&["run", "--plank-anvil", "--write-trusted"]) else {
+        let Command::Run(anvil) = parse(&["run", "--plank-anvil", "--no-write-trusted"]) else {
             panic!("not run");
         };
-        assert!(anvil.plank_anvil && anvil.write_trusted);
+        assert!(anvil.plank_anvil && anvil.no_write_trusted);
+        let Command::Run(default) = parse(&["run", "--plank-anvil"]) else {
+            panic!("not run");
+        };
+        assert!(!default.no_write_trusted);
         let Command::RelightDisk(relight) = parse(&[
             "relight-disk",
             "--paper",

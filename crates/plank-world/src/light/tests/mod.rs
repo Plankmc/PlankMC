@@ -11,6 +11,7 @@
 )]
 
 mod cases;
+mod changes;
 mod prop;
 mod states;
 
@@ -286,6 +287,49 @@ impl TestWorld {
         for pos in self.positions() {
             self.light(pos, table);
         }
+    }
+
+    /// Gives a chunk Starlight's load-time treatment for trusted light
+    /// (`load_trusted_chunk`) and marks it lit.
+    pub fn load_trusted(&mut self, pos: ChunkPos, table: &impl LightTable) {
+        self.store.forced = Some(pos);
+        let mut area = LightArea::gather(&mut self.store, pos, self.dim);
+        self.store.forced = None;
+        self.engine.load_trusted_chunk(&mut area, table);
+        area.scatter(&mut self.store);
+        self.store.chunks.get_mut(&pos).unwrap().lit = true;
+    }
+
+    /// Marks a chunk lit or not; chunks that are not lit stay out of the engine's areas (like
+    /// chunks that are not loaded).
+    pub fn set_lit(&mut self, pos: ChunkPos, lit: bool) {
+        self.store.chunks.get_mut(&pos).unwrap().lit = lit;
+    }
+
+    /// `blocks_changed_in_chunk` for positions of one chunk whose blocks are already set (or
+    /// unchanged), without section changes.
+    pub fn check_blocks(&mut self, table: &impl LightTable, positions: &[BlockPos]) {
+        let pos = ChunkPos::new(positions[0].x >> 4, positions[0].z >> 4);
+        let mut area = LightArea::gather(&mut self.store, pos, self.dim);
+        self.engine
+            .blocks_changed_in_chunk(&mut area, table, positions, None);
+        area.scatter(&mut self.store);
+    }
+
+    /// Forgets every change recorded so far (changed sections and originals), as if each
+    /// chunk had just been moved out of its storage.
+    pub fn forget_changes(&mut self) {
+        for entry in self.store.chunks.values_mut() {
+            if let Some(chunk) = entry.chunk.take() {
+                entry.chunk = Some(AreaChunk::new(chunk.sections, chunk.light));
+            }
+        }
+    }
+
+    /// Whether engine operations changed a chunk's light as it is saved since the last
+    /// [`TestWorld::forget_changes`].
+    pub fn modified(&self, pos: ChunkPos) -> bool {
+        self.chunk(pos).light_modified()
     }
 
     /// Applies block changes like a tick's light pass: blocks are set, then each changed chunk

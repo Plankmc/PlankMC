@@ -25,8 +25,9 @@
 //!   Paper in the same tick before them (spike S6) or later when its light worker lags;
 //! * [`LIGHT_BY_CONTENT`]: `light_update`s are compared by content (the light a client holds
 //!   once every update is applied), never per packet or per tick;
-//! * [`WRITE_TRUSTED_DEFAULT`]: with `[light] write-trusted` off (the default, D36) Plank's
-//!   own Anvil worlds carry no trusted light, so their light reads as unknown on disk;
+//! * [`WRITE_TRUSTED_DEFAULT`]: with `[light] write-trusted` turned off (it is on by default
+//!   since the M7+M8 close, D36) Plank's own Anvil worlds carry no trusted light, so their
+//!   light reads as unknown on disk;
 //!   [`KnownDifferences::for_light_trust`] adds the row for such runs and drops every
 //!   `light.unknown` row for runs with `write-trusted` on.
 //!
@@ -71,14 +72,14 @@ impl Pin {
     }
 }
 
-/// D36: Plank's computed light is saved untrusted unless `[light] write-trusted` is on.
+/// D36: Plank's computed light is saved untrusted when `[light] write-trusted` is turned off.
 pub const WRITE_TRUSTED_DEFAULT: Pin = Pin {
     scope: "disk",
     category: LIGHT_UNKNOWN,
-    reason: "`[light] write-trusted` is off (the default, D36): Plank writes the light it \
-             computed without `isLightOn` / `starlight.light_version`, so Paper relights such \
-             chunks and their light reads as unknown",
-    status: "By design until the W6 decision (D36)",
+    reason: "`[light] write-trusted` is off (it is on by default, D36): Plank writes the light \
+             it computed without `isLightOn` / `starlight.light_version`, so Paper relights \
+             such chunks and their light reads as unknown",
+    status: "By design for runs with write-trusted off (D36)",
 };
 
 /// Design §4: `light_update`s are compared by content.
@@ -474,9 +475,13 @@ Some text.
         let path = crate::util::default_known_differences();
         let known = KnownDifferences::load(&path).unwrap();
         assert_eq!(known.source.as_deref(), Some(path.as_path()));
-        // Plank sends vanilla's chunk set since M3, so chunk-set differences are real failures.
-        assert!(known.lookup(Scope::Net, "chunk.only_left").is_none());
-        assert!(known.lookup(Scope::Net, "chunk.only_right").is_none());
+        // Plank sends vanilla's chunk set since M3: chunk-set differences are known on the
+        // network only (chunks outside the awaited squares arrive by streaming speed), never
+        // on disk.
+        for side in ["chunk.only_left", "chunk.only_right"] {
+            assert!(known.lookup(Scope::Net, side).is_some(), "{side}");
+            assert!(known.lookup(Scope::Disk, side).is_none(), "{side}");
+        }
         assert!(
             known.entries.iter().all(|e| {
                 ["disk", "net", "*"].contains(&e.scope.as_str()) && !e.reason.is_empty()

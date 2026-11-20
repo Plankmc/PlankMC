@@ -288,6 +288,8 @@ pub enum Expect {
     Has(&'static str),
     /// A value not containing this text.
     Lacks(&'static str),
+    /// Exactly one of these values (a side whose order depends on the server's tick timing).
+    OneOf(&'static [&'static str]),
 }
 
 impl Expect {
@@ -297,6 +299,7 @@ impl Expect {
             Self::Is(expected) => value == expected,
             Self::Has(part) => value.contains(part),
             Self::Lacks(part) => !value.contains(part),
+            Self::OneOf(values) => values.contains(&value),
         }
     }
 }

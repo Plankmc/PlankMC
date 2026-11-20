@@ -16,7 +16,8 @@
 //!    unlit chunks: the game's light engine lights every chunk it loads (M8 D34).
 //! 3. The storage engine starts, reporting to the game loop's inbox.
 //! 4. A world created by this start is pregenerated around the spawn (cancellable), under
-//!    the `[light]` settings of `plank.toml` (lit and trusted only with `write-trusted`).
+//!    the `[light]` settings of `plank.toml` (lit and trusted with `write-trusted`, the
+//!    default; unlit with it off).
 //! 5. The admin lists (`ops.json`, `whitelist.json`, `banned-players.json`,
 //!    `banned-ips.json`) are loaded from the server folder.
 //! 6. The game loop, the network and the game thread start; `Done` is logged; then the remote
@@ -1097,7 +1098,7 @@ mod tests {
         assert_eq!(config.settings.light, LightSettings::default());
         std::fs::write(
             dir.path().join("plank.toml"),
-            "[light]\nchunks-per-tick = 8\nwrite-trusted = true\n",
+            "[light]\nchunks-per-tick = 8\nwrite-trusted = false\n",
         )
         .unwrap();
         let config = LaunchConfig::load_with_env(dir.path(), |_| None).unwrap();
@@ -1105,7 +1106,7 @@ mod tests {
             config.settings.light,
             LightSettings {
                 chunks_per_tick: 8,
-                write_trusted: true,
+                write_trusted: false,
             }
         );
     }
@@ -1115,7 +1116,7 @@ mod tests {
         // A config built in code that sets only `plank.light` starts like a loaded one.
         let dir = tempfile::tempdir().unwrap();
         let mut config = LaunchConfig::load(dir.path()).unwrap();
-        config.plank.light.write_trusted = true;
+        config.plank.light.write_trusted = false;
         config.plank.light.chunks_per_tick = 3;
         assert_eq!(config.settings.light, LightSettings::default());
         let config = apply_plank_settings(config);
@@ -1123,7 +1124,7 @@ mod tests {
             config.settings.light,
             LightSettings {
                 chunks_per_tick: 3,
-                write_trusted: true,
+                write_trusted: false,
             }
         );
     }

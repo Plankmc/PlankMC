@@ -74,7 +74,7 @@ pub struct LightConfig {
     /// `chunks-per-tick`: how many chunks the lighting step may light per tick (D34).
     pub chunks_per_tick: u32,
     /// `write-trusted`: whether light Plank computed is written in Starlight form and trusted
-    /// again on reload (D36). Off by default: computed light is written untrusted, so Paper
+    /// again on reload (D36). On by default; off, computed light is written untrusted, so Paper
     /// and vanilla relight those chunks.
     pub write_trusted: bool,
 }
@@ -83,7 +83,7 @@ impl Default for LightConfig {
     fn default() -> Self {
         Self {
             chunks_per_tick: DEFAULT_LIGHT_CHUNKS_PER_TICK,
-            write_trusted: false,
+            write_trusted: true,
         }
     }
 }
@@ -243,7 +243,7 @@ mod tests {
         );
         assert_eq!(config.auth.discovery_url, None);
         assert_eq!(config.light.chunks_per_tick, 32);
-        assert!(!config.light.write_trusted);
+        assert!(config.light.write_trusted);
         assert!(!config.effective_velocity_enabled());
         assert!(!config.effective_bungee_enabled());
         assert!(!config.proxy_online_mode(false));
@@ -316,18 +316,20 @@ mod tests {
 
     #[test]
     fn light_table_is_read_with_defaults() {
-        let config = load_text("[light]\nchunks-per-tick = 8\nwrite-trusted = true\n").unwrap();
+        let config = load_text("[light]\nchunks-per-tick = 8\nwrite-trusted = false\n").unwrap();
         assert_eq!(
             config.light,
             LightConfig {
                 chunks_per_tick: 8,
-                write_trusted: true,
+                write_trusted: false,
             }
         );
-        let partial = load_text("[light]\nwrite-trusted = true\n").unwrap();
+        let partial = load_text("[light]\nwrite-trusted = false\n").unwrap();
         assert_eq!(partial.light.chunks_per_tick, DEFAULT_LIGHT_CHUNKS_PER_TICK);
-        assert!(partial.light.write_trusted);
+        assert!(!partial.light.write_trusted);
+        // D36: trusted light is written by default.
         assert_eq!(load_text("").unwrap().light, LightConfig::default());
+        assert!(LightConfig::default().write_trusted);
         assert!(matches!(
             load_text("[light]\nchunks-per-tik = 8\n"),
             Err(ConfigError::Toml {

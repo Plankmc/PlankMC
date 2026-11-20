@@ -195,6 +195,25 @@ impl LightNibble {
         matches!(self, Self::Init(_))
     }
 
+    /// Whether `self` and `other` are saved alike (`SWMRNibbleArray.getSaveState`): an
+    /// all-zero `Init` is saved like `Uninit` and an all-zero `Hidden` like `Null`; otherwise
+    /// the state and every level must match. Light that saves alike reloads alike.
+    pub fn saves_like(&self, other: &Self) -> bool {
+        self.saved_form() == other.saved_form()
+    }
+
+    /// The saved state number and the saved levels.
+    fn saved_form(&self) -> (u8, Option<&LightLayer>) {
+        match self {
+            Self::Null => (0, None),
+            Self::Uninit => (1, None),
+            Self::Init(layer) if layer.is_zero() => (1, None),
+            Self::Init(layer) => (2, Some(layer)),
+            Self::Hidden(layer) if layer.is_zero() => (0, None),
+            Self::Hidden(layer) => (3, Some(layer)),
+        }
+    }
+
     /// The level at index `x | z << 4 | y << 8`; 0 without data (`Null`, `Uninit`).
     pub fn level(&self, index: usize) -> u8 {
         self.layer().map_or(0, |layer| layer.get_index(index))
@@ -576,6 +595,34 @@ mod tests {
         assert_eq!(hidden, LightNibble::Hidden(LightLayer::filled(15)));
         hidden.extrude_lower(&LightNibble::Uninit);
         assert_eq!(hidden, LightNibble::Uninit);
+    }
+
+    #[test]
+    fn saves_like_follows_the_saved_form() {
+        let zero = LightLayer::filled(0);
+        let mut lit = LightLayer::filled(0);
+        lit.set(1, 2, 3, 9);
+        let init = LightNibble::Init(lit.clone());
+        // All-zero data saves like no data.
+        assert!(LightNibble::Init(zero.clone()).saves_like(&LightNibble::Uninit));
+        assert!(LightNibble::Hidden(zero.clone()).saves_like(&LightNibble::Null));
+        assert!(!LightNibble::Uninit.saves_like(&LightNibble::Null));
+        assert!(!LightNibble::Init(zero).saves_like(&LightNibble::Null));
+        // Otherwise the state and the levels count, not the representation.
+        assert!(init.saves_like(&LightNibble::Init(lit.clone())));
+        assert!(!init.saves_like(&LightNibble::Hidden(lit.clone())));
+        let mut other = lit.clone();
+        other.set(1, 2, 3, 8);
+        assert!(!init.saves_like(&LightNibble::Init(other)));
+        let mut restored = lit;
+        restored.set(0, 0, 0, 4);
+        restored.set(0, 0, 0, 0);
+        assert!(init.saves_like(&LightNibble::Init(restored)));
+        assert!(
+            LightNibble::Init(LightLayer::filled(15)).saves_like(&LightNibble::Init(
+                LightLayer::from_bytes(&[0xFF; LAYER_BYTES]).unwrap()
+            ))
+        );
     }
 
     #[test]

@@ -90,11 +90,11 @@ plus one ring is generated unlit and lit from the centre like the server's light
 custom flat presets with water or emitting layers compare too. `--type normal` is unsupported
 until milestone M12 (noise world generation).
 
-`--anvil` starts the real server instead and keeps its Anvil world in `<out>/world`;
-`--anvil --write-trusted` runs it with `plank.toml`'s `[light] write-trusted`, so its light is
-written in Starlight form. `run --plank-anvil --write-trusted` does the same inside `run`: no
-`light.unknown` row excuses Plank's light then, while without `--write-trusted` the D36 pin
-(`known::WRITE_TRUSTED_DEFAULT`) does.
+`--anvil` starts the real server instead and keeps its Anvil world in `<out>/world`, with
+`plank.toml`'s default `[light] write-trusted`, so its light is written in Starlight form.
+`run --plank-anvil` does the same inside `run`: no `light.unknown` row excuses Plank's light
+then. `--no-write-trusted` (on both) turns the setting off; the D36 pin
+(`known::WRITE_TRUSTED_DEFAULT`) then excuses the untrusted light.
 
 ### `compare-disk`
 
@@ -146,8 +146,8 @@ see (`Hidden` vs `Null`) are counted in `light.*.state` with a note. The square 
 ### `edits`: the light edits script (M8)
 
 ```sh
-worldlab edits --view-distance 6                     # Plank with [light] write-trusted
-worldlab edits --view-distance 4 --no-write-trusted  # Plank's default light persistence
+worldlab edits --view-distance 6                     # Plank's default: write-trusted on
+worldlab edits --view-distance 4 --no-write-trusted  # Plank with write-trusted off
 ```
 
 Sends the same `/setblock` and `/fill` list (light sources next to chunk borders, a roof placed

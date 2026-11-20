@@ -37,7 +37,8 @@ impl LightEngine {
     /// Relights `positions` (in the given order; a breadth-first order from the centre of the
     /// region is fastest), sky first, then block. Chunks that `chunks` does not offer are
     /// skipped. Every relit chunk gets new nibbles of both kinds, its emptiness maps, and all
-    /// its light sections marked changed (Paper then sends it a full `light_update`).
+    /// its light sections marked changed (Paper then sends it a full `light_update`);
+    /// [`AreaChunk::light_modified`] tells whether its light differs from what it held.
     /// Neighbours outside the set are lit in the batch to provide light but keep their own.
     /// Returns the number of chunks relit.
     pub fn relight_chunks<W: LightChunks + ?Sized, T: LightTable + ?Sized>(
@@ -144,7 +145,11 @@ impl LightEngine {
             let Some(mut chunk) = chunks.take_chunk(pos) else {
                 continue;
             };
+            let old = chunk.light.take_nibbles(kind);
             chunk.light.put_nibbles(kind, lit.nibbles.clone());
+            for (index, nibble) in old.into_iter().enumerate() {
+                chunk.record_original(kind, index, nibble);
+            }
             let changed = match kind {
                 LightKind::Sky => &mut chunk.changed_sky,
                 LightKind::Block => &mut chunk.changed_block,

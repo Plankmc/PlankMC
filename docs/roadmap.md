@@ -76,8 +76,8 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
 - Item entities have simplified physics (no merging, fluids or hopper pickup); there are no
   experience orbs, and no other entity is simulated (M10, M11).
 - Light is Paper's (a port of Starlight). Light updates follow block updates by one tick, and
-  Plank's own light is saved untrusted (Paper relights it) unless `[light] write-trusted` is on;
-  the default is revisited at milestone close.
+  Plank's own light is saved trusted, in Starlight form, as Paper does (`[light] write-trusted`,
+  on by default since the M7+M8 close).
 - Commands cover lobby administration, players, chat, world state and, since M7, `/give`,
   `/clear`, `/setblock`, `/fill` and `/recipe`; commands that need entities, the scoreboard or
   datapacks come with those milestones, and signed command arguments are relayed unsigned.

@@ -126,7 +126,7 @@ when light is computed and how Plank's own light is saved.
 | Light update timing | Light is computed on worker threads: a `light_update` usually reaches players one tick or more after the block change, under load later, and in the same tick for an edit made between ticks | One light pass per tick, after the tick's block changes; its `light_update`s open the next tick's broadcast, before that tick's block updates. A block changed by a packet or a command is therefore lit one tick after its `block_update` | Intentional (deterministic); tests compare light by content, not by tick |
 | Lighting loaded chunks | On worker threads, as the chunk's LIGHT step | On the game thread, at most `[light] chunks-per-tick` (default 32) chunks per tick, first loaded first | Equivalent result; scheduling differs |
 | Order of light work | A chunk's changed positions are walked in Java `HashSet<BlockPos>` order | The same order, emulated, except Java's tree bins (a bucket holding more than eight positions in a table of at least 64 buckets) | Equivalent in practice (needs nine positions sharing their low hash bits) |
-| Light Plank computed, on disk | Paper writes its light in Starlight form (`isLightOn:0b`, `starlight.light_version:10`, section states) and trusts it on reload | With `[light] write-trusted = false` (the default) the light the engine computed is written without Starlight states, so Paper relights those chunks when it loads them; Paper's trusted light that Plank's engine changed is rewritten the same way. With `true` it is written in Starlight form and trusted on reload. Never `isLightOn:1b` | Off by default; revisited at milestone close |
+| Light Plank computed, on disk | Paper writes its light in Starlight form (`isLightOn:0b`, `starlight.light_version:10`, section states) and trusts it on reload | With `[light] write-trusted = true` (the default since the M7+M8 close) the light the engine computed is written in Starlight form and trusted on reload, like Paper's. With `false` it is written without Starlight states, so Paper relights those chunks when it loads them; Paper's trusted light that Plank's engine changed is rewritten the same way. Never `isLightOn:1b`. Remaining gap: a block change near the edge of the loaded area can clear light that came from a chunk that is not loaded (Paper always has that ring loaded); it comes back when that chunk is lit, but a save before then keeps the lower light | Trusted by default (D36); edge ring: M13 chunk system |
 
 ## World data
 
@@ -155,7 +155,7 @@ lit by Plank's port of Starlight, as Paper does (see [Light](#light)).
 | World border | Simulated and saved | The default border is sent; the saved border is left untouched on disk (weather and game rules are simulated and saved since M6) | Later milestones |
 | Loot random sequences | Positions saved in `random_sequences.dat` and continued after a restart | Every sequence starts again from the world seed in each session; the file is left untouched | Later |
 | Stopping | A JVM shutdown hook saves on SIGINT, SIGTERM and SIGHUP and on console close | `stop`, Ctrl-C, SIGTERM and SIGHUP (Unix) and console close, Ctrl-Break and system shutdown (Windows) run the full save (players, chunks, `level.dat`, IO drain). The save can take longer than the default grace periods: use `docker stop -t 60` (or `stop_grace_period`) and a systemd `TimeoutStopSec` of a minute or more. Windows kills a process about 5 s after its console window is closed, so stop with `stop` or Ctrl-C there. SIGKILL loses everything since the last autosave | Equivalent |
-| Pregeneration | None built in | A new world is pregenerated before the network binds; an interrupted run is **not** resumed on a later start. Chunks are written unlit and lit when they load, unless `[light] write-trusted` is on: each region is then lit with a one-chunk margin and written with trusted light | Intentional (D18) |
+| Pregeneration | None built in | A new world is pregenerated before the network binds; an interrupted run is **not** resumed on a later start. With `[light] write-trusted` on (the default) each region is lit with a one-chunk margin and written with trusted light; with it off, chunks are written unlit and lit when they load | Intentional (D18) |
 
 ## Players
 
@@ -190,9 +190,14 @@ Difference categories that `worldlab` (`crates/plank-worldlab`, see `docs/testin
 from the report (`blocks.state`, `light.sky.state`, `chunk.only_left`, ...). Rows are added only
 after a real run, and only with an explanation.
 
-The former `chunk.only_left` / `chunk.only_right` rows are gone: Plank now sends vanilla's
-473-chunk view (213 at view distance 6), the same set Paper sends.
+Plank sends vanilla's 473-chunk view (213 at view distance 6), the same set Paper sends; the
+join differentials check that set. The `net` rows `chunk.only_left` / `chunk.only_right` below
+only cover chunks outside the squares `compare-net` awaits: which of those arrived before the
+capture ended depends on how fast each server streams (Paper sends slower), not on what it
+sends. A chunk of an awaited square is never excused (`chunk.missing`).
 
 | Scope | Category | Reason | Status |
 |---|---|---|---|
-| disk | `light.unknown` | With `[light] write-trusted` off (the default), Plank writes the light it computed without Starlight states (no `isLightOn` / `starlight.light_version`), so its own Anvil worlds carry no trusted light and Paper relights such chunks on load (`run --plank-anvil`). Blocks, biomes and heightmaps are equal | Off by default; revisited at milestone close |
+| net | `chunk.only_left` | Outside the awaited squares a chunk is in a capture only if it arrived before the capture ended: streaming speed, not the chunk set (measured at M7+M8 close: Plank 3 chunks ahead at radius 7) | Timing; permanent |
+| net | `chunk.only_right` | Same as `chunk.only_left`, for chunks only Plank had sent when the capture ended | Timing; permanent |
+| disk | `light.unknown` | With `[light] write-trusted` turned off (`--no-write-trusted`; on by default since the M7+M8 close), Plank writes the light it computed without Starlight states (no `isLightOn` / `starlight.light_version`), so its own Anvil worlds carry no trusted light and Paper relights such chunks on load (`run --plank-anvil --no-write-trusted`). Blocks, biomes and heightmaps are equal | Only with write-trusted off |
