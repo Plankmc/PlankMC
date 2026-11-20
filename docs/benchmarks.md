@@ -100,3 +100,171 @@ tick can lower it to 16 (about 8–10 ms on terrain). Incremental light is small
 tick: a torch or a 16 × 16 roof costs 0.1–0.4 ms per light pass, and only very large edits
 (the 64 × 64 × 8 fill: 20 ms, two fifths of a tick) are worth spreading over ticks, which the
 game does not do yet (one light pass per tick, D35).
+
+## T1 baseline (2026-11-19)
+
+- Machine: the Linux QA host (AMD Ryzen 5 5500U, 6 cores / 12 threads, 7.2 GB RAM, 12.6 GB
+  swap, NVMe 84 % full, Linux 6.6); rustc 1.100.0, cargo-nextest 0.9.152, image
+  `itzg/minecraft-server:java25`, Paper 26.3-256. Commit c65a827, the QA lock held,
+  `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=6`.
+- Always running: `plank-paper-reference` (0.6–1.2 GiB resident), `plank-paper-terrain`
+  (0.8–0.95 GiB) and a desktop session. With no throwaway the host had about 4.0 GB used,
+  3.2 GB available and 6.7 GB of swap in use; during the rebuilds below swap stood at
+  7.1–8.3 GB.
+- Docker suite totals come from the full runs of the same day (nextest output). The breakdowns
+  come from single-suite runs with temporary timers around the throwaway lifecycle, the settle
+  helpers and the quiet waits, plus `docker events` and `docker stats` sampling.
+
+### Builds
+
+| Build | Wall | Notes |
+|---|---|---|
+| `cargo nextest run --workspace --no-run`, nothing changed | 1.8 s | |
+| `cargo nextest run -p plank-testkit --features docker --no-run`, nothing changed | 0.8 s | |
+| Workspace test build after a checkout that touched `plank-world`, `plank-app`, `plank-config`, `plank-server`, `plank-testkit` and `plank-worldlab` (18:32) | 9 min 16 s | |
+| Docker test build after the same checkout | 27 min 45 s | |
+| Release `plank-worldlab` after the same change set (world lab log) | 7 min 54 s | |
+| `plank-types/src/lib.rs` touched: workspace test build (20:13) | 1 min 41 s | 84 units, every workspace crate; longest unit the `plank-app` unit-test binary, 65.6 s |
+| `plank-types/src/lib.rs` touched: Docker test build | 7 min 5 s | 46 units; the 14 library units done after 13 s, the rest is the 30 test binaries |
+| `plank-testkit` library and 5 Docker test binaries, nothing else running | 18.7 s | library 3.4 s; each binary 2.3–15.2 s, link included |
+| `plank-testkit` library and the other 25 Docker test binaries, 6 jobs | 15 min 18 s | single links of 3–9 min |
+
+| Test build | Binaries | Size | |
+|---|---|---|---|
+| Workspace | 73 | 5.7 GB | 18 over 100 MB (`plank-testkit`, `plank-worldlab`, `plank-app`, `plank-server`) |
+| Docker (`-p plank-testkit --features docker`) | 30 | 6.9 GB | 195–243 MB each |
+
+- Linker: the bundled `rust-lld` (LLD 23.1.5), rustc's default on x86_64 Linux. mold, a
+  system lld or clang and sccache are not installed.
+- A test binary of `plank-testkit` (`inventory_e2e`, 236 MB) is 82 % DWARF: `.debug_info`
+  70 MB, `.debug_str` 65 MB, `.debug_loc` 30 MB, `.debug_line` 13 MB, `.debug_ranges` 13 MB,
+  against 17 MB of `.text`. The dev profile keeps full debug info, also for the dependencies
+  built at `opt-level = 2`.
+- The two test builds share no workspace crate: with `-p plank-testkit --features docker`
+  cargo resolves other features for 12 packages (`serde_core` and `memchr` default,
+  `serde_json` `unbounded_depth`, `num-traits` `std`, `indexmap` `serde`, `getrandom`,
+  `zeroize` `derive`, `regex-syntax` `unicode*`, `syn` `visit`, `crc32fast` default,
+  `plank-ports` `testing`, `plank-testkit` `docker`), so everything above them is compiled a
+  second time (13 s of library units in the 7 min 5 s build). Without the feature the 14
+  Docker test files compile to empty binaries.
+- The test binaries dominate. In the 7 min 5 s Docker build the 32 `plank-testkit` units sum
+  to 2447 s: six binaries compiled and linked side by side took 300–332 s each, the others
+  28–50 s. The same scope of rebuild varied by a factor of 4–5 with the memory state (9 min 16 s
+  against 1 min 41 s, 27 min 45 s against 7 min 5 s).
+- During the 18:32 rebuild the CPUs were 75–90 % idle and I/O pressure ("full") was about
+  20 %; each `rust-lld` held 0.4–0.8 GB and wrote 1.4–1.6 GB for a 225 MB binary.
+- `target/debug` holds 37 GB, 20 GB of it in 442 artifact directories of `plank-testkit`.
+
+### Workspace tests
+
+`cargo nextest run --workspace` (12 threads): 2470 tests, 93.1 s wall, 754.5 s of test time.
+The 95 tests of 1 s or more take 583.8 s, the 39 of 5 s or more 452.6 s. By package:
+`plank-testkit` 449.5 s (199 tests), `plank-world` 92.8 s, `plank-app` 92.4 s, `plank-anvil`
+41.6 s, `plank-worldlab` 37.1 s, `plank-game` 22.7 s. The slowest test starts after about 51 s
+and is the last to finish.
+
+| Test | Time |
+|---|---|
+| `plank-world` `light::tests::prop::incremental_equals_from_scratch` | 42.0 s |
+| `plank-testkit::inventory_e2e` `join_and_window_zero_clicks` | 23.8 s |
+| `plank-testkit::blocks_e2e` `survival_stone_by_hand_follows_the_wall_clock` | 20.7 s |
+| `plank-testkit::inventory_e2e` `thrown_items_are_picked_up_again_and_drops_kick` | 20.6 s |
+| `plank-testkit::plank_e2e` `player_joins_flat_world_and_receives_chunks` | 16.7 s |
+| `plank-anvil::codec_golden` `decode_never_panics_on_mutated_fixtures` | 15.4 s |
+| `plank-testkit::persistence_e2e` `a_new_world_keeps_players_and_chunks_across_a_restart` | 15.2 s |
+| `plank-testkit::inventory_e2e` `crafting_table_recipe_book_and_place_recipe_limiter` | 14.6 s |
+| `plank-testkit::persistence_e2e` `unloaded_chunks_reach_disk_before_shutdown` | 14.4 s |
+| `plank-testkit::world_e2e` `cancelling_pregeneration_returns_none_and_releases_the_lock` | 14.3 s |
+| `plank-testkit::movement_e2e` `creative_players_are_not_kicked_for_flying` | 11.6 s |
+| `plank-testkit::movement_e2e` `allow_flight_keeps_floating_players` | 11.5 s |
+| `plank-testkit::world_e2e` `stored_chunks_are_reloaded_not_regenerated` | 11.4 s |
+| `plank-world` `light::tests::states::three_by_three_by_three_rule` | 11.1 s |
+| `plank-testkit::persistence_e2e` `pregenerated_chunks_are_served_without_rewrites` | 11.0 s |
+| `plank-testkit::movement_e2e` `floating_survival_players_are_kicked_for_flying` | 10.8 s |
+| `plank-testkit::persistence_e2e` `a_dead_player_respawns_and_keeps_its_keys` | 9.9 s |
+| `plank-testkit::persistence_e2e` `a_refused_player_file_joins_at_spawn_and_stays_untouched` | 9.8 s |
+| `plank-testkit::inventory_e2e` `chest_and_inventory_survive_a_restart` | 9.6 s |
+| `plank-testkit::persistence_e2e` `a_duplicate_login_kicks_the_first_session_after_saving_it` | 9.6 s |
+
+### Docker suites
+
+One test at a time (test group `docker`). Every M6–M7 suite runs its Plank half, then its
+Paper half. A *settle* reads each player until no rendered packet arrived for a quiet period:
+700 ms per player, one player after the other (`inventory_cases`); 500 ms slices, both
+players at once (`differential_blocks.rs`); any packet restarts the 800 ms window, one player
+after the other (`differential_commands.rs`).
+
+| Test | Time | Paper starts | Where the time goes |
+|---|---|---|---|
+| `commands_differential` | 1013–1074 s | 1 | 536 quiet waits 970 s (96 %). Plank half 290 s: 266 waits, mean 1.04 s. Paper half 722 s (start 18.7 s): 270 waits, mean 2.56 s, median 2.0 s, 81 at the 5 s cap |
+| `blocks_differential` | 579–580 s | 1 | 364 settles 356 s (61 %, median 1.00 s = two slices). 6 quiet waits of 1.5 s take 104 s: both Paper joins run to their 20 s cap, both rejoin captures to 30 s. Paper start 20.2 s with a fixed 2 s sleep. Plank half 256 s, Paper half 324 s |
+| `inventory_differential` | 539–541 s | 1 | not instrumented; the Paper container was alive 272 s |
+| `containers_differential` | 424–427 s | 2 | 519 per-player settles 373 s (87 %, mean 719 ms against 700 ms of quiet). 2 starts 38 s. Plank 163 s, Paper 218 s, Plank cross-load 18 s, Paper cross-load 28 s |
+| `recipes_differential` | 120 s | 1 | 116 settles 81 s (67 %, mean 0.70 s), fixed waits 14.6 s, start 18.2 s, fixed 2 s sleep. Plank half 50 s, Paper half 69 s |
+| `terrain_world_parity` | 124–125 s | 3 | settle procedure about 22 s |
+| `movement_checks_match_paper` | 85 s | 1 | |
+| `admin_files_differential` | 80 s | 2 | |
+| `flat_world_parity` | 70 s | 1, restarted once | |
+| `signed_chat_matches_paper` | 62 s | 1 | |
+| `differential` (4 M2 tests) | 61 s | 0 | the long-lived reference container; joins wait out its 4 s throttle |
+| `movement_relay`, `join_and_quit`, `chat` (multiplayer) | 47, 43, 43 s | 1 each | |
+| `plank_world_opens_in_paper`, `vanilla_layout_import_opens_in_paper` | 45, 27 s | 1 each | |
+| `online_login`, `prevent_proxy_connections` | 32, 22 s | 1 each | |
+| `bungee_forwarding`, `velocity_forwarding` | 25, 24 s | 1 each | |
+| `paper_smoke` | 36–41 s | 1, restarted once | |
+| `differential_interop` (2) | 7 s | 0 | JDK containers |
+| **Total** | **3575 s (59.6 min)** | **24 containers, 26 starts** | |
+
+### Paper startup
+
+A `ThrowawayPaper` start, measured in `paper_smoke` on a quiet host (ranges: the suites above):
+
+| Phase | Time |
+|---|---|
+| `RuntimeCache::ensure` (`docker exec ls` in the reference container) | 0.07–0.49 s |
+| `docker create` | 0.12–1.30 s |
+| Runtime copy (216 MB: jar, `libraries/`, `cache/`, `versions/`, `config/`) | 0.6–2.3 s |
+| World, `bukkit.yml`, `paper-global.yml` and extra files | 0–2.2 s |
+| `docker start` | 0.3–0.5 s |
+| itzg init until `server.properties` is written | 3.9 s |
+| Until the JVM's first line | about 1 s |
+| Paper boot (its `Done`) | 8.9 s; 7.9 s mean, 7–11 s over 102 starts |
+| `Done` until Docker reports healthy (`mc-health`, every 2 s) | 2.7 s |
+| Until the harness notices (polls every 2 s) | 0.5 s |
+| **`ThrowawayPaper::start`** | **21.4 s; 18.0–20.2 s in the suites** |
+| Clean stop (`docker stop`) | 1.0–1.5 s |
+| Removal (`save_logs`, `docker rm -f -v`) | 0.1–0.9 s |
+
+- Over the 102 starts logged that day, Paper spent 6.0 s from the JVM to `Loading properties`
+  (class loading, DataConverter, data packs, 1866 advancements), 0.8 s preparing the level and
+  at most 0.7 s on the spawn area. No start patched the jar: the paperclip output in `cache/`
+  and `versions/` comes with the runtime cache.
+- RCON through `docker exec rcon-cli` costs 57–90 ms per short command; the native client
+  2–8 ms.
+
+### Memory
+
+| Process | Resident |
+|---|---|
+| Throwaway, `MEMORY=1500M` | peak 1.75–1.87 GiB (blocks 1.75, recipes 1.83, containers 1.86, commands 1.87); up to 370 % CPU while booting |
+| Throwaway, `MEMORY=768M` | peak 1.09–1.15 GiB |
+| World lab container, `MEMORY=2G` | 2.34 GiB once healthy |
+| `plank-paper-reference`, `plank-paper-terrain` | 0.63–1.18 GiB, 0.78–0.95 GiB |
+
+At `MEMORY=768M`, `paper_smoke` (36.2 s), `recipes_differential` (119.2 s),
+`flat_world_parity` (70.2 s) and `terrain_world_parity` (123.9 s) pass in the same time as at
+1500M, with no OutOfMemoryError and no "Can't keep up" in the logs. Free memory with the
+long-lived containers up and no throwaway: 3.2 GB.
+
+### World lab
+
+- The milestone-close set of the same day (`run` on flat, flat with custom generator settings,
+  noise `paper-gen` at radius 12 with two relights, `edits`, `run --plank-anvil`) took about
+  7 minutes. Its five Paper containers were ready after 53–69 s each (`run` starts two at a
+  time, `MEMORY=2G`); Chunky took 2.0 s for 289 chunks and 8.1 s for 625, the network captures
+  6.5–12 s, Plank's generation and the comparisons under 1 s.
+- One container started as the world lab starts it (`TYPE=PAPER`, Chunky from Modrinth), alone:
+  healthy after 48.6 s. Paper jar download 12.8 s, Chunky download 4.4 s, configuration
+  defaults downloaded from GitHub 4.5 s, the rest of the image init 4.2 s, `mojang_26.3.jar`
+  download 7.7 s, patching 2.4 s, Paper boot 9.9 s, health check 2.7 s. Each container
+  downloads and patches Paper again.
