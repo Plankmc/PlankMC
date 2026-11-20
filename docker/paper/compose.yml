@@ -20,7 +20,9 @@ services:
       TYPE: "PAPER"
       VERSION: "26.3"
       PAPER_BUILD: "${PAPER_BUILD:-}"
-      MEMORY: "2G"
+      # 1 GB of heap (was 2G): the long-lived containers stay up next to the throwaway Paper
+      # servers of the Docker suites on the 7 GB QA host.
+      MEMORY: "1G"
       ONLINE_MODE: "FALSE"
       ENFORCE_SECURE_PROFILE: "FALSE"
       MOTD: "A Minecraft Server"
@@ -62,7 +64,9 @@ services:
       TYPE: "PAPER"
       VERSION: "26.3"
       PAPER_BUILD: "${PAPER_BUILD:-}"
-      MEMORY: "2G"
+      # 1 GB of heap (was 2G): the long-lived containers stay up next to the throwaway Paper
+      # servers of the Docker suites on the 7 GB QA host.
+      MEMORY: "1G"
       ONLINE_MODE: "FALSE"
       ENFORCE_SECURE_PROFILE: "FALSE"
       MOTD: "A Minecraft Server"
