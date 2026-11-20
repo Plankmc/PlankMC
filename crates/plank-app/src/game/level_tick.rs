@@ -720,7 +720,8 @@ mod tests {
         assert_eq!(ticks.blocks.peek().unwrap().trigger_tick, now + 100);
         assert_eq!(ticks.fluids.peek().unwrap().trigger_tick, now + 50);
         assert_eq!(ticks.blocks.pack(now + 1)[0].delay, 99);
-        assert!(chunk.is_unsaved());
+        // Unpacking alone does not make the chunk unsaved (vanilla: tick containers never do).
+        assert!(!chunk.is_unsaved());
         // The runners index the new heads.
         let context = &game.state.block_changes.context;
         assert_eq!(

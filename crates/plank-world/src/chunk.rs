@@ -687,9 +687,11 @@ impl Chunk {
         &self.ticks
     }
 
-    /// Mutable scheduled ticks (unshared on first write). The chunk becomes unsaved.
+    /// Mutable scheduled ticks (unshared on first write). The unsaved flag is untouched: as in
+    /// vanilla, scheduling, unpacking and running ticks never make a chunk unsaved on their own
+    /// (vanilla's tick containers only notify the level's tick index); the block changes that
+    /// schedule ticks do, and the ticks are saved with whatever else the chunk saves.
     pub fn scheduled_ticks_mut(&mut self) -> &mut ScheduledTicks {
-        self.unsaved = true;
         Arc::make_mut(&mut self.ticks)
     }
 
@@ -1739,7 +1741,7 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_ticks_are_shared_and_mark_unsaved() {
+    fn scheduled_ticks_are_shared_and_leave_the_unsaved_flag() {
         use crate::scheduled_ticks::{SavedTick, TickList};
         use plank_types::BlockPos;
         let ticks = ScheduledTicks {
@@ -1756,7 +1758,7 @@ mod tests {
         assert_eq!(chunk.scheduled_ticks(), &ticks);
         let mut copy = chunk.clone();
         copy.scheduled_ticks_mut().fluids = TickList::new();
-        assert!(copy.is_unsaved());
+        assert!(!copy.is_unsaved());
         assert_eq!(chunk.scheduled_ticks(), &ticks);
     }
 }

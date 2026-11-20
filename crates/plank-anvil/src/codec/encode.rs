@@ -60,7 +60,8 @@ pub(super) fn encode(
         root.insert(IS_LIGHT_ON, false);
     }
     root.insert(BLOCK_ENTITIES, block_entities::write(chunk)?);
-    // Ticks keep their stored `t` (a1 §4): Plank never unpacks them.
+    // Placeholders: `encode_chunk` then writes both lists from the chunk's tick containers
+    // (`ticks::store`, packed at the save's game time).
     root.insert(
         "block_ticks",
         carried_or("block_ticks", |_| Tag::List(Vec::new())),
