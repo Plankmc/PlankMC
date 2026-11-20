@@ -1,6 +1,6 @@
 //! Pregeneration of the square inside a Paper container.
 //!
-//! * **Chunky** (plugin from Modrinth, `MODRINTH_PROJECTS=chunky`): `chunky world world`,
+//! * **Chunky** (the pinned plugin jar, see [`crate::paper::runtime`]): `chunky world world`,
 //!   `chunky shape square`, `chunky center <cx*16+8> <cz*16+8>`, `chunky radius <r*16>`,
 //!   `chunky start`, then poll `chunky progress` until no task runs (and/or the log line
 //!   `Task finished for ...`).
@@ -73,7 +73,9 @@ const FORCELOAD_NOTHING: &str = "No chunks were marked";
 /// The status of a fully generated chunk.
 const FULL: &str = "minecraft:full";
 
-/// How often Chunky's progress is polled.
+/// How often Chunky's progress is polled. Do not poll sooner: Chunky reports a small flat square
+/// done within half a second, before every chunk reached the disk, and the top-up with
+/// forceload then changes the strategy the report records (seen with a 500 ms poll).
 const CHUNKY_POLL: Duration = Duration::from_secs(2);
 /// How often forceloaded chunks are checked on disk.
 const FORCELOAD_POLL: Duration = Duration::from_secs(3);

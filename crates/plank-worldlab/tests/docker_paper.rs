@@ -4,8 +4,8 @@
 //! cargo nextest run -p plank-worldlab --features docker
 //! ```
 //!
-//! Each test starts its own `plank-worldlab-<n>` container (first start downloads Paper) and
-//! removes it.
+//! Each test starts its own `plank-worldlab-<n>` container (from the cached Paper runtime, or a
+//! download when there is none) and removes it.
 
 #![cfg(feature = "docker")]
 

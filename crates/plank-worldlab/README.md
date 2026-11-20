@@ -20,9 +20,19 @@ Tooling layer: it may depend on anything and is never a dependency of the server
 
 * **Docker Desktop** running, with the `docker` CLI on `PATH`. The image
   `itzg/minecraft-server:java25` is pulled on first use (about 1 GB).
-* Network access: every throwaway container starts from a fresh volume and downloads Paper 26.3
-  (and the Chunky plugin from Modrinth). Startup takes about 40 s on a warm connection, a few
-  minutes the first time.
+* The Paper runtime cache of the test kit, `target/plank-paper-cache/<build>/` (the server
+  jar with its libraries and the patched server, about 220 MB). It is copied out of the
+  reference container (`docker compose -f docker/paper/compose.yml up -d --wait`) the first time
+  a world lab container or a differential test needs it; an existing cache is reused when the
+  reference container is not running.
+* `curl` on `PATH` and network access once, to download the pinned Chunky plugin
+  (`Chunky-Paper-1.5.66.jar`, checked against its SHA-256) into `target/plank-worldlab-cache/`.
+
+A container then starts from a fresh volume with the cached runtime copied in (`TYPE=CUSTOM`):
+nothing is downloaded or patched and it is ready about 15 s after it was created. Without a
+runtime cache, with a `--paper-build` other than the cached build, or when Chunky cannot be
+downloaded, the container downloads Paper 26.3 (and Chunky from Modrinth) itself as before,
+which takes about 50 s on a warm connection.
 
 Build once (release is recommended for large squares):
 
@@ -38,7 +48,7 @@ Shared options:
 | Group | Options (defaults) |
 |---|---|
 | world | `--type flat\|normal` (flat), `--seed` (1234567890), `--radius` chunks (8), `--center x,z` chunk (0,0), `--generator-settings JSON`, `--structures` |
-| paper | `--image` (`itzg/minecraft-server:java25`), `--paper-build` (latest), `--memory` (2G), `--view-distance` (6, also used for Plank), `--keep-container`, `--startup-timeout` seconds (600) |
+| paper | `--image` (`itzg/minecraft-server:java25`), `--paper-build` (the runtime cache's build; another build is downloaded), `--memory` (2G), `--view-distance` (6, also used for Plank), `--keep-container`, `--startup-timeout` seconds (600) |
 | diff | `--max-examples` (20), `--known-differences PATH` (`docs/known-differences.md`), `--no-light`, `--no-block-entities` |
 
 The square is `center ± radius` chunks on both axes: radius 8 is 17 × 17 = 289 chunks.
@@ -64,10 +74,12 @@ worldlab paper-gen --radius 32 --pregen forceload --out target/paper-r32
 ```
 
 Starts a container `plank-worldlab-<n>` (label `plank.worldlab`, free host ports from 25600,
-fresh anonymous volume, offline, no mobs, structures off unless `--structures`), pregenerates
-the square, runs `save-all flush`, stops the server, copies `/data/world` to `<out>/world`,
-writes `<out>/worldlab-paper.json` (spec, Paper version, pregeneration strategy, chunk counts,
-timings) and removes the container and its volume.
+fresh anonymous volume with the cached runtime and Chunky, offline, no mobs, structures off
+unless `--structures`), waits for Paper's `Done` line, pregenerates the square, runs
+`save-all flush`, stops the server, copies `/data/world` to `<out>/world`, writes
+`<out>/worldlab-paper.json` (spec, Paper version and build, where Paper came from
+(`paper_source`: `cache` or `download`), pregeneration strategy, chunk counts, timings) and
+removes the container and its volume.
 
 `--pregen`:
 

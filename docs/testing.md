@@ -83,6 +83,13 @@ Known differences are pinned in `KNOWN` and `KNOWN_ADMIN`: a pinned row fails wh
 changes, and an unpinned difference fails as usual. Both tests use a throwaway Paper with RCON
 enabled (`RCON_PASSWORD=plank-throwaway`).
 
+Both tests run the Plank half and the Paper half at the same time (two threads, one runtime
+each). After each action every player is read at once until no packet a row shows arrived for
+500 ms (`QUIET`); `Session::pump_until_signal_quiet` implements the filtered wait. Rain and
+thunder level changes also keep the wait going, because a weather change sends one per tick
+until its start or stop event; periodic packets (keep-alives, time and latency updates), chunks
+and entity motion do not. Both tests are `#[ignore]`, so run them with `--run-ignored all`.
+
 ## Blocks, items and light (M7, M8)
 
 | Suite | File | What it checks |
@@ -108,6 +115,17 @@ orders (property sets, the initial `recipe_book_add`, heightmaps, chunks within 
 updates) as sets; `stateId` exactly (the block suite shows per-step increments so that one
 missing send fails only its own step); stacks as maps; `light_update` by content, not by tick
 (Paper lights asynchronously, Plank one tick after the change).
+
+The differential suites run their Paper and Plank halves at the same time
+(`inventory_cases::side_by_side`: the in-process Plank half starts on its own thread once the
+throwaway Paper is up), so a suite takes about as long as its Paper half. A step is complete
+when every player, all read at the same time, has received no rendered packet for a quiet
+period: 700 ms in `inventory_differential` and `inventory_e2e`, 450 ms in
+`containers_differential` and `blocks_differential` (sliding, connection noise ignored), 300 ms
+in `recipes_differential`. The windows come from gaps measured on the QA host: the longest wait
+between two rendered packets of one step was 248–252 ms on Paper (its 5-tick chest and lid
+timers) and 49 ms in the recipe script. The block suite's join and rejoin waits ignore the
+periodic packets of an idle connection (time, keep-alives) but count chunks.
 
 Rules for these tests:
 
@@ -192,9 +210,10 @@ the vanilla client would read differently) is `chunk.skipped`; a chunk of the sq
 around a visited position that a server did not send in time is `chunk.missing`; neither is
 covered by the known `chunk.only_*` rows, and a comparison that compared nothing fails.
 
-A run of `run --radius 8 --positions "200,-40"` takes a little over a minute: two Paper
-containers start in about 40 s each (overlapped), Chunky pregenerates the square in about 2 s,
-and both network captures take a few seconds.
+A run of `run --radius 8 --positions "200,-40"` takes well under a minute: two Paper containers
+start in about 20 s each (overlapped) from the runtime cache, with no network after the one-time
+Chunky download, Chunky pregenerates the square in about 2 s, and both network captures take a
+few seconds.
 
 Usage details: `crates/plank-worldlab/README.md`. The crate's Docker integration tests run with
 `cargo nextest run -p plank-worldlab --features docker`.
@@ -292,9 +311,19 @@ copied from the fixtures:
   harmless for those tests.
 - Everything else runs in a `ThrowawayPaper` (`plank_testkit::paper`): a fresh container with a
   unique name and the label `plank.throwaway`, its own anonymous volume, an ephemeral loopback
-  port, RCON, the nether and end disabled, 1500 MB of memory, `TZ=UTC`, and the world copied in
+  port, RCON, the nether and end disabled, 768 MB of heap, `TZ=UTC`, and the world copied in
   without `session.lock`. Dropping the value removes the container and its volume
-  (`docker rm -f -v`), also on panics.
+  (`docker rm -f -v`), also on panics. `PLANK_PAPER_MEMORY=1500M` raises the heap for a whole
+  run, `PaperProps::with_env("MEMORY", …)` for one throwaway.
+- The runtime, world and configuration files reach each throwaway in one `docker cp -` tar
+  stream. A start is ready on Paper's `Done (…)! For help` line in `docker logs --follow`; the
+  containers have no health check.
+- The first start after a Paper or image change trains a JDK AOT cache (about 30 s and 2 GB,
+  once) in `target/plank-paper-cache/aot/`; later throwaways boot about 3 s faster with it
+  (`PLANK_PAPER_AOT=0` turns it off).
+- The first start of each test process removes `plank-throwaway-*` leftovers whose test process
+  is gone or that have been stopped for 30 minutes, with their volumes. Containers without the
+  `plank.throwaway` label are never touched.
 - The Paper runtime (jar, `libraries/`, `cache/`, `versions/`, `config/`) is copied once from the
   reference container into `target/plank-paper-cache/<paper-build>/` (atomically, through a
   temp folder and a rename) and from there into each throwaway, so throwaways start offline.
@@ -446,6 +475,38 @@ levels:
   the world lab run once more at milestone close.
 
 The T1 milestone (see the roadmap) aims to make the full run cheap enough to run more often.
+
+### What a change affects
+
+`cargo xtask affected [BASE]` lists what a change can break: the files changed since
+`git merge-base BASE HEAD` (default `feat/foundation`) plus the working tree (staged, unstaged and
+untracked files), the crates they belong to, every crate that depends on those (normal, dev and
+build dependencies), the Docker suites and the policy gates. The summary prints ready-to-run
+commands; `--print` gives one piece for scripts:
+
+```sh
+cargo xtask affected c65a827                      # summary
+cargo xtask affected HEAD                         # uncommitted changes only
+cargo clippy $(cargo xtask affected --print packages) --all-targets -- -D warnings
+cargo nextest run $(cargo xtask affected --print packages)
+cargo nextest run -E "$(cargo xtask affected --print filter)"
+cargo xtask affected --print docker               # plank-testkit and/or plank-worldlab
+```
+
+`--print packages` prints one `--package=<name>` per line (so PowerShell's `(...)` works too),
+`--workspace` when everything is affected, and nothing when no crate is: do not run cargo with
+empty package arguments, it would fall back to the default members. `--print filter` prints
+`all()` or `none()` in those cases.
+
+Files outside the crates follow conservative rules (`classify` in `xtask/src/affected.rs`):
+workspace build configuration (`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`,
+`.config/`, `deny.toml`, `clippy.toml`, `rustfmt.toml`, `.gitattributes`) and any path no rule
+names affect everything; `docs/`, Markdown outside the crates, `.github/` and repository metadata
+need no tests, except `docs/known-differences.md`, which the world lab's tests parse; `data/`
+affects the crates codegen writes into plus `plank-app` and xtask; `tests/fixtures/` affects the
+crates whose tests read the fixtures; `docker/` and `xtask/fixtures/` affect the `plank-testkit`
+Docker suite. A crate that starts reading one of these folders must be added to its rule.
+Packages run what this prints; the full suite still runs once per batch.
 
 ## Sharding
 

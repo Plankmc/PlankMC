@@ -1,12 +1,14 @@
 //! Throwaway Paper 26.3 containers (itzg image) and `worldlab paper-gen`.
 //!
-//! Every container is created with `docker run -d` (never compose): name
-//! `plank-worldlab-<n>` (smallest free `n`), label [`LABEL`]`=1` plus the owner labels
-//! [`LABEL_PID`] (this process), [`LABEL_STARTED`] and, with `keep_container`, [`LABEL_KEEP`];
-//! a fresh anonymous volume for `/data`; and free host ports `>= 25600` for the game (25565)
-//! and RCON (25575), published on `127.0.0.1` only (the offline game and the RCON console are
-//! not reachable from the network). The container is tracked by the id `docker run` prints, so
-//! a name reused by another run is never touched, and removed with `docker rm -f -v` (container
+//! Every container is created with `docker create` and started with `docker start` (never
+//! compose): name `plank-worldlab-<n>` (smallest free `n`), label [`LABEL`]`=1` plus the owner
+//! labels [`LABEL_PID`] (this process), [`LABEL_STARTED`] and, with `keep_container`,
+//! [`LABEL_KEEP`]; a fresh anonymous volume for `/data`; and free host ports `>= 25600` for the
+//! game (25565) and RCON (25575), published on `127.0.0.1` only (the offline game and the RCON
+//! console are not reachable from the network). Between the two, the Paper runtime and the
+//! Chunky plugin are copied in (one tar stream, see [`runtime`]), so the container starts
+//! without network access. The container is tracked by the id `docker create` prints, so a
+//! name reused by another run is never touched, and removed with `docker rm -f -v` (container
 //! and anonymous volume) unless `keep_container` is set. The long-lived containers in
 //! [`PROTECTED`] are never touched, whatever their labels.
 //!
@@ -17,15 +19,18 @@
 //! autostop), so an orphan does not keep a JVM running forever.
 //!
 //! See `DESIGN.md` of the world lab for the environment variables and the procedure. Notes
-//! from real runs (Paper 26.3 build 252, itzg `java25`):
+//! from real runs (Paper 26.3 builds 252 and 256, itzg `java25`):
 //!
-//! * a fresh container downloads Paper (and Chunky) and is ready in well under a minute on a
-//!   warm network; the image's own health check runs every 30 s, so the container is created
-//!   with a 5 s health interval instead;
+//! * from the runtime cache a container is ready about 15 s after `docker create` (the image's
+//!   init about 5 s, Paper's boot about 9 s); downloading Paper, Chunky and the image's default
+//!   configuration took about 50 s (`TYPE=PAPER`, still used without a cache);
+//! * readiness is Paper's `Done (...)! For help` line, read from `docker logs --follow` as it
+//!   is written ([`DoneWatch`]), then the game port and an RCON login; the container has no
+//!   health check;
 //! * the overworld lives in `/data/world/dimensions/minecraft/overworld/region`;
-//! * the first RCON `version` only answers `Checking version, please wait...`; the version
-//!   line is taken from a later `version` or from the startup log
-//!   (`This server is running Paper version ...`);
+//! * the first RCON `version` only answers `Checking version, please wait...` (and asks
+//!   Paper's update service); the version line is taken from the startup log
+//!   (`This server is running Paper version ...`), RCON only when the log lacks it;
 //! * `save-all flush` answers `Saving the game (this may take a moment!)Saved the game`.
 //!
 //! A [`PaperContainer`] removes its container when dropped (best effort), so errors and panics
@@ -34,6 +39,7 @@
 //! **Owner: WP-A.** Private fields and child modules are yours; the public API is shared.
 
 pub mod pregen;
+pub mod runtime;
 
 /// The synchronous Source RCON client, shared with the test kit (it lives in
 /// [`plank_testkit::rcon`] so differential tests can drive Paper and Plank with it too).
@@ -52,8 +58,10 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use plank_testkit::paper::{DoneEvent, DoneWatch};
 
 use crate::paper::rcon::Rcon;
+use crate::paper::runtime::Source;
 use crate::report::PaperRunInfo;
 use crate::settings::{
     MINECRAFT_VERSION, PaperGenOptions, PaperOptions, PregenStrategy, WorldSpec,
@@ -86,15 +94,23 @@ const GAME_PORT: u16 = 25_565;
 const RCON_PORT: u16 = 25_575;
 /// The server directory inside the container.
 const DATA_DIR: &str = "/data";
-/// How often `wait_ready` and `stop` poll the container.
-const POLL: Duration = Duration::from_secs(2);
+/// How often `wait_ready` retries the game port and RCON after Paper's `Done` line, and how
+/// often `stop` polls the container.
+const POLL: Duration = Duration::from_millis(250);
+/// How long the game port and RCON may take to answer after Paper's `Done` line.
+const PORTS_TIMEOUT: Duration = Duration::from_secs(30);
+/// Connect timeout of one readiness RCON login (a port without a listener behind it must not
+/// stall the wait).
+const RCON_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a waiting start prints that it is still waiting.
+const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 /// RCON connect and read timeout (`save-all flush` of a large square takes a while).
 const RCON_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long `stop` waits for the server to exit before `docker stop`.
 const STOP_TIMEOUT: Duration = Duration::from_secs(120);
 /// Log lines included in startup errors.
 const LOG_TAIL: usize = 60;
-/// `docker run` attempts (a parallel run may take the chosen name or ports first).
+/// Container creation attempts (a parallel run may take the chosen name or ports first).
 const START_ATTEMPTS: usize = 5;
 /// Prefix of Paper's version line (startup log and `version` reply).
 const VERSION_MARKER: &str = "This server is running ";
@@ -103,7 +119,7 @@ const VERSION_MARKER: &str = "This server is running ";
 #[derive(Debug)]
 pub struct PaperContainer {
     name: String,
-    /// The id `docker run -d` printed: every docker command uses it, never the name.
+    /// The id `docker create` printed: every docker command uses it, never the name.
     id: String,
     game_port: u16,
     rcon_port: u16,
@@ -113,6 +129,10 @@ pub struct PaperContainer {
     world: WorldSpec,
     /// Whether the Chunky plugin was requested.
     with_chunky: bool,
+    /// Where the server came from (`cache` or `download`, see [`runtime`]).
+    source: &'static str,
+    /// The Paper build when known before start-up (from the runtime cache).
+    build: Option<String>,
     /// The RCON connection, opened lazily and reopened once when broken.
     rcon: Mutex<Option<Rcon>>,
     /// Cached `paper_version`.
@@ -141,7 +161,8 @@ impl From<ReadyError> for anyhow::Error {
 }
 
 impl PaperContainer {
-    /// Creates and starts a container for `world` (returns once `docker run` succeeded; see
+    /// Creates a container for `world`, copies the Paper runtime into it (unless it downloads
+    /// Paper, see [`runtime`]) and starts it; returns once `docker start` succeeded (see
     /// [`PaperContainer::wait_ready`]). `with_chunky` adds the Chunky plugin.
     pub fn start(world: &WorldSpec, options: &PaperOptions, with_chunky: bool) -> Result<Self> {
         let password = format!(
@@ -152,6 +173,8 @@ impl PaperContainer {
                 .map_or(0, |d| d.subsec_nanos())
         );
         reap_orphans();
+        let source = Source::choose(options, with_chunky);
+        let plan = source.plan()?;
         let mut skip_names = BTreeSet::new();
         let mut skip_ports = BTreeSet::new();
         let mut last_error = None;
@@ -164,7 +187,7 @@ impl PaperContainer {
             let mut taken = published_ports(&docker_ok(["ps", "--format", "{{.Ports}}"])?);
             taken.extend(&skip_ports);
             let [game_port, rcon_port] = pick_ports(&taken)?;
-            let args = run_args(
+            let args = create_args(
                 &name,
                 game_port,
                 rcon_port,
@@ -172,44 +195,66 @@ impl PaperContainer {
                 world,
                 options,
                 with_chunky,
+                &source,
             );
             let output = docker_raw(&args)?;
-            if output.status.success() {
-                let id = container_id(&String::from_utf8_lossy(&output.stdout))
-                    .unwrap_or_else(|| name.clone());
-                println!(
-                    "[paper] started {name} (game 127.0.0.1:{game_port}, rcon {rcon_port}, {})",
-                    options.image
-                );
-                if !options.keep_container {
-                    crate::interrupt::register_container(&id, &name);
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                if stderr.contains("is already in use") && stderr.contains("container name") {
+                    // Someone else's container took the name in between: never remove it.
+                    skip_names.insert(name);
+                    last_error = Some(stderr);
+                    continue;
                 }
-                return Ok(Self {
-                    name,
-                    id,
-                    game_port,
-                    rcon_port,
-                    rcon_password: password,
-                    options: options.clone(),
-                    world: world.clone(),
-                    with_chunky,
-                    rcon: Mutex::new(None),
-                    version: Mutex::new(None),
-                    removed: false,
-                });
+                bail!("`docker create` for {name} failed: {stderr}");
             }
+            let id = container_id(&String::from_utf8_lossy(&output.stdout))
+                .unwrap_or_else(|| name.clone());
+            if !options.keep_container {
+                crate::interrupt::register_container(&id, &name);
+            }
+            let output = match copy_and_start(&id, plan.as_ref()) {
+                Ok(output) if output.status.success() => {
+                    println!(
+                        "[paper] started {name} (game 127.0.0.1:{game_port}, rcon {rcon_port}, {}, Paper from the {})",
+                        options.image,
+                        if plan.is_some() {
+                            "runtime cache"
+                        } else {
+                            "network"
+                        }
+                    );
+                    return Ok(Self {
+                        name,
+                        id,
+                        game_port,
+                        rcon_port,
+                        rcon_password: password,
+                        options: options.clone(),
+                        world: world.clone(),
+                        with_chunky,
+                        source: source.label(),
+                        build: source.build().map(str::to_owned),
+                        rcon: Mutex::new(None),
+                        version: Mutex::new(None),
+                        removed: false,
+                    });
+                }
+                Ok(output) => output,
+                Err(e) => {
+                    crate::interrupt::unregister_container(&id);
+                    remove_owned(&id).ok();
+                    return Err(e.context(format!("starting {name}")));
+                }
+            };
+            // The container exists but did not start: remove it and maybe try other ports.
+            crate::interrupt::unregister_container(&id);
+            remove_owned(&id).ok();
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            if stderr.contains("is already in use") && stderr.contains("container name") {
-                // Someone else's container took the name in between: never remove it.
-                skip_names.insert(name);
-            } else if is_port_conflict(&stderr) {
-                // The container was created but could not start: remove it and move on.
-                remove_container(&name).ok();
-                skip_ports.extend([game_port, rcon_port]);
-            } else {
-                remove_container(&name).ok();
-                bail!("`docker run` for {name} failed: {stderr}");
+            if !is_port_conflict(&stderr) {
+                bail!("`docker start` for {name} failed: {stderr}");
             }
+            skip_ports.extend([game_port, rcon_port]);
             last_error = Some(stderr);
         }
         bail!(
@@ -218,63 +263,76 @@ impl PaperContainer {
         )
     }
 
-    /// Waits until the container is healthy and the game and RCON ports answer; fails early
-    /// with the log tail if it exits.
+    /// Waits until Paper logged `Done (...)! For help` and the game and RCON ports answer;
+    /// fails early with the log tail if the container exits.
     pub fn wait_ready(&self) -> Result<()> {
         self.wait_ready_detailed().map_err(anyhow::Error::from)
     }
 
     fn wait_ready_detailed(&self) -> Result<(), ReadyError> {
         let started = Instant::now();
-        let mut last_report = Instant::now();
+        let timeout = self.options.startup_timeout;
+        let not_ready = |problem: &str| {
+            let tail = self.log_tail(LOG_TAIL).unwrap_or_else(|e| format!("{e:#}"));
+            ReadyError::Failed(anyhow!(
+                "{} not ready after {:.0} s ({problem}); last log lines:\n{tail}",
+                self.name,
+                started.elapsed().as_secs_f64()
+            ))
+        };
+        let mut watch = DoneWatch::follow(&self.id).map_err(ReadyError::Failed)?;
+        let mut refollows = 0;
         loop {
-            let (status, health) = self.state().map_err(ReadyError::Failed)?;
-            let last_problem;
-            match status.as_str() {
-                "exited" | "dead" => {
-                    let tail = self.log_tail(LOG_TAIL).unwrap_or_else(|e| format!("{e:#}"));
-                    return Err(ReadyError::Exited(tail));
-                }
-                "running" if health == "healthy" || health.is_empty() => {
-                    if TcpStream::connect_timeout(&self.game_addr(), Duration::from_secs(2))
-                        .is_err()
-                    {
-                        last_problem = "game port closed".to_owned();
-                    } else {
-                        // A short timeout: a port without a listener behind it must not
-                        // stall the poll.
-                        match Rcon::connect(self.rcon_addr(), &self.rcon_password, POLL * 5) {
-                            Ok(mut rcon) => {
-                                rcon.set_timeout(RCON_TIMEOUT).map_err(ReadyError::Failed)?;
-                                *lock(&self.rcon) = Some(rcon);
-                                println!(
-                                    "[paper] {} ready after {:.0} s",
-                                    self.name,
-                                    started.elapsed().as_secs_f64()
-                                );
-                                return Ok(());
-                            }
-                            Err(e) => last_problem = format!("RCON: {e:#}"),
-                        }
+            let left = timeout.saturating_sub(started.elapsed());
+            match watch.next(left.min(PROGRESS_EVERY)) {
+                DoneEvent::Done => break,
+                DoneEvent::Stopped => {
+                    let (status, _) = self.state().map_err(ReadyError::Failed)?;
+                    if status == "exited" || status == "dead" {
+                        let tail = self.log_tail(LOG_TAIL).unwrap_or_else(|e| format!("{e:#}"));
+                        return Err(ReadyError::Exited(tail));
                     }
+                    // `docker logs` ended although the container runs: follow it again.
+                    if status == "running" && refollows < 3 {
+                        refollows += 1;
+                        watch = DoneWatch::follow(&self.id).map_err(ReadyError::Failed)?;
+                        continue;
+                    }
+                    return Err(not_ready(&format!("the log ended, status {status}")));
                 }
-                _ => last_problem = format!("status {status}, health {health}"),
-            }
-            if started.elapsed() >= self.options.startup_timeout {
-                let tail = self.log_tail(LOG_TAIL).unwrap_or_else(|e| format!("{e:#}"));
-                return Err(ReadyError::Failed(anyhow!(
-                    "{} not ready after {} s ({last_problem}); last log lines:\n{tail}",
-                    self.name,
-                    self.options.startup_timeout.as_secs()
-                )));
-            }
-            if last_report.elapsed() >= Duration::from_secs(30) {
-                println!(
-                    "[paper] waiting for {} ({:.0} s, {last_problem})",
+                DoneEvent::Pending if started.elapsed() >= timeout => {
+                    return Err(not_ready("no `Done` line"));
+                }
+                DoneEvent::Pending => println!(
+                    "[paper] waiting for {} ({:.0} s, no `Done` line yet)",
                     self.name,
                     started.elapsed().as_secs_f64()
-                );
-                last_report = Instant::now();
+                ),
+            }
+        }
+        drop(watch);
+        let ports_deadline = Instant::now() + PORTS_TIMEOUT;
+        loop {
+            let problem =
+                if TcpStream::connect_timeout(&self.game_addr(), Duration::from_secs(2)).is_err() {
+                    "game port closed".to_owned()
+                } else {
+                    match Rcon::connect(self.rcon_addr(), &self.rcon_password, RCON_PROBE_TIMEOUT) {
+                        Ok(mut rcon) => {
+                            rcon.set_timeout(RCON_TIMEOUT).map_err(ReadyError::Failed)?;
+                            *lock(&self.rcon) = Some(rcon);
+                            println!(
+                                "[paper] {} ready after {:.1} s",
+                                self.name,
+                                started.elapsed().as_secs_f64()
+                            );
+                            return Ok(());
+                        }
+                        Err(e) => format!("RCON: {e:#}"),
+                    }
+                };
+            if Instant::now() >= ports_deadline {
+                return Err(not_ready(&problem));
             }
             thread::sleep(POLL);
         }
@@ -365,27 +423,24 @@ impl PaperContainer {
         Ok(text)
     }
 
-    /// The server version line (`version` over RCON).
+    /// The server version line: from the startup log (`This server is running Paper version
+    /// ...`), else from `version` over RCON (which also asks Paper's update service).
     pub fn paper_version(&self) -> Result<String> {
         if let Some(version) = lock(&self.version).clone() {
             return Ok(version);
         }
+        let mut version = parse_version(&self.logs()?);
         // The first `version` only starts an asynchronous check; a later one answers.
-        let mut version = None;
         for attempt in 0..4 {
+            if version.is_some() {
+                break;
+            }
             if attempt > 0 {
                 thread::sleep(Duration::from_secs(1));
             }
-            if let Some(found) = parse_version(&self.command("version")?) {
-                version = Some(found);
-                break;
-            }
+            version = parse_version(&self.command("version")?);
         }
-        let version = match version {
-            Some(version) => version,
-            None => parse_version(&self.logs()?)
-                .with_context(|| format!("no version line from {}", self.name))?,
-        };
+        let version = version.with_context(|| format!("no version line from {}", self.name))?;
         *lock(&self.version) = Some(version.clone());
         Ok(version)
     }
@@ -501,11 +556,12 @@ impl PaperContainer {
             ("minecraft_version", MINECRAFT_VERSION.to_owned()),
             (
                 "paper_build",
-                self.options
-                    .paper_build
+                self.build
                     .clone()
+                    .or_else(|| self.options.paper_build.clone())
                     .unwrap_or_else(|| "latest".to_owned()),
             ),
+            ("paper_source", self.source.to_owned()),
             ("game_port", self.game_port.to_string()),
             ("rcon_port", self.rcon_port.to_string()),
             ("view_distance", self.options.view_distance.to_string()),
@@ -774,14 +830,23 @@ fn reap_orphans() {
     }
 }
 
-/// The container id printed by `docker run -d` (its last non-empty stdout line).
+/// Copies `plan` into the created container `id` (if any) and runs `docker start`.
+fn copy_and_start(id: &str, plan: Option<&plank_testkit::paper::TarPlan>) -> Result<Output> {
+    if let Some(plan) = plan {
+        plan.copy_into(id, DATA_DIR)
+            .context("copying the Paper runtime into the container")?;
+    }
+    docker_raw(["start", id])
+}
+
+/// The container id printed by `docker create` (its last non-empty stdout line).
 fn container_id(stdout: &str) -> Option<String> {
     let line = stdout.lines().map(str::trim).rfind(|l| !l.is_empty())?;
     (line.len() >= 12 && line.chars().all(|c| c.is_ascii_hexdigit())).then(|| line.to_owned())
 }
 
 /// `docker rm -f -v` of a container this process created, by id (a missing container is fine;
-/// the name check of [`remove_container`] is not needed, ids are never reused).
+/// ids are never reused, so no name check is needed).
 pub(crate) fn remove_owned(id: &str) -> Result<()> {
     let output = docker_raw(["rm", "-f", "-v", id])?;
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -834,21 +899,6 @@ where
 /// Whether the world lab may remove a container of this name.
 fn is_removable(name: &str) -> bool {
     name.starts_with(NAME_PREFIX) && !PROTECTED.contains(&name)
-}
-
-/// `docker rm -f -v` (container and anonymous volumes); a missing container is fine.
-fn remove_container(name: &str) -> Result<()> {
-    ensure!(
-        is_removable(name),
-        "refusing to remove `{name}`: not a world lab container"
-    );
-    let output = docker_raw(["rm", "-f", "-v", name])?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if output.status.success() || stderr.contains("No such container") {
-        println!("[paper] removed {name}");
-        return Ok(());
-    }
-    bail!("`docker rm -f -v {name}` failed: {}", stderr.trim())
 }
 
 /// The smallest `plank-worldlab-<n>` (`n >= 1`) in neither set.
@@ -907,7 +957,7 @@ fn pick_ports(taken: &BTreeSet<u16>) -> Result<[u16; 2]> {
     bail!("no two free host ports >= {FIRST_HOST_PORT}")
 }
 
-/// Whether `docker run` failed because a host port was taken.
+/// Whether `docker start` failed because a host port was taken.
 fn is_port_conflict(stderr: &str) -> bool {
     stderr.contains("port is already allocated")
         || stderr.contains("address already in use")
@@ -937,8 +987,12 @@ fn parse_version(text: &str) -> Option<String> {
     })
 }
 
-/// The `docker run` arguments of a container.
-fn run_args(
+/// The `docker create` arguments of a container whose server comes from `source`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "every part of the container's settings"
+)]
+fn create_args(
     name: &str,
     game_port: u16,
     rcon_port: u16,
@@ -946,14 +1000,14 @@ fn run_args(
     world: &WorldSpec,
     options: &PaperOptions,
     with_chunky: bool,
+    source: &Source,
 ) -> Vec<String> {
     let flag = |b: bool| if b { "TRUE" } else { "FALSE" };
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let mut args: Vec<String> = [
-        "run",
-        "-d",
+        "create",
         "--name",
         name,
         "--label",
@@ -970,33 +1024,34 @@ fn run_args(
         // A fresh anonymous volume, removed by `docker rm -v`.
         "-v",
         DATA_DIR,
-        // The image checks every 30 s; poll faster so readiness is noticed sooner.
-        "--health-cmd",
-        "mc-health",
-        "--health-interval",
-        "5s",
-        "--health-timeout",
-        "5s",
-        "--health-retries",
-        "60",
-        "--health-start-period",
-        "30s",
+        // Readiness is Paper's `Done` line (`DoneWatch`), not the image's health check.
+        "--no-healthcheck",
     ]
     .into_iter()
     .map(str::to_owned)
     .collect();
     if options.keep_container {
-        // Right after `run -d --name NAME`.
-        args.splice(4..4, ["--label".to_owned(), format!("{LABEL_KEEP}=true")]);
+        // Right after `create --name NAME`.
+        args.splice(3..3, ["--label".to_owned(), format!("{LABEL_KEEP}=true")]);
     }
     let distance = options.view_distance.to_string();
-    let mut env: Vec<(&str, String)> = vec![
-        ("EULA", "TRUE".to_owned()),
-        ("TYPE", "PAPER".to_owned()),
-        ("VERSION", MINECRAFT_VERSION.to_owned()),
-    ];
-    if let Some(build) = &options.paper_build {
-        env.push(("PAPER_BUILD", build.clone()));
+    let mut env: Vec<(&str, String)> = vec![("EULA", "TRUE".to_owned())];
+    match source {
+        // The copied runtime (`runtime::Source::plan`); the image downloads nothing.
+        Source::Cache { cache, .. } => env.extend([
+            ("TYPE", "CUSTOM".to_owned()),
+            ("CUSTOM_SERVER", format!("{DATA_DIR}/{}", cache.jar)),
+            ("VERSION", MINECRAFT_VERSION.to_owned()),
+        ]),
+        Source::Download => {
+            env.extend([
+                ("TYPE", "PAPER".to_owned()),
+                ("VERSION", MINECRAFT_VERSION.to_owned()),
+            ]);
+            if let Some(build) = &options.paper_build {
+                env.push(("PAPER_BUILD", build.clone()));
+            }
+        }
     }
     env.extend([
         ("MEMORY", options.memory.clone()),
@@ -1029,7 +1084,8 @@ fn run_args(
         ("AUTOSTOP_TIMEOUT_EST", AUTOSTOP_SECONDS.to_string()),
         ("TZ", "UTC".to_owned()),
     ]);
-    if with_chunky {
+    // With the runtime cache the Chunky jar is copied into `plugins/` instead.
+    if with_chunky && matches!(source, Source::Download) {
         env.push(("MODRINTH_PROJECTS", "chunky".to_owned()));
     }
     env.push((
@@ -1070,10 +1126,20 @@ mod tests {
         })
     }
 
+    fn cached() -> Source {
+        Source::Cache {
+            cache: plank_testkit::paper::RuntimeCache {
+                dir: PathBuf::from("cache"),
+                jar: "paper-26.3-256.jar".to_owned(),
+            },
+            chunky: Some(PathBuf::from("Chunky.jar")),
+        }
+    }
+
     #[test]
-    fn run_arguments() {
+    fn create_arguments() {
         let options = PaperOptions::default();
-        let args = run_args(
+        let args = create_args(
             "plank-worldlab-3",
             25_600,
             25_601,
@@ -1081,8 +1147,10 @@ mod tests {
             &spec(),
             &options,
             true,
+            &Source::Download,
         );
-        assert_eq!(&args[..4], ["run", "-d", "--name", "plank-worldlab-3"]);
+        assert_eq!(&args[..3], ["create", "--name", "plank-worldlab-3"]);
+        assert!(args.iter().any(|a| a == "--no-healthcheck"));
         assert!(
             args.windows(2)
                 .any(|p| p == ["--label", "plank.worldlab=1"])
@@ -1134,6 +1202,7 @@ mod tests {
         );
         assert_eq!(env(&args, "PAPER_BUILD"), None);
         assert_eq!(env(&args, "GENERATOR_SETTINGS"), None);
+        assert_eq!(env(&args, "CUSTOM_SERVER"), None);
 
         let mut world = spec();
         world.level_type = LevelType::Normal;
@@ -1145,12 +1214,11 @@ mod tests {
             keep_container: true,
             ..PaperOptions::default()
         };
-        let args = run_args("n", 1, 2, "pw", &world, &options, false);
+        let args = create_args("n", 1, 2, "pw", &world, &options, false, &Source::Download);
         assert_eq!(
-            &args[..6],
+            &args[..5],
             [
-                "run",
-                "-d",
+                "create",
                 "--name",
                 "n",
                 "--label",
@@ -1163,6 +1231,45 @@ mod tests {
         assert_eq!(env(&args, "PAPER_BUILD"), Some("252"));
         assert_eq!(env(&args, "VIEW_DISTANCE"), Some("10"));
         assert_eq!(env(&args, "MODRINTH_PROJECTS"), None);
+    }
+
+    /// From the runtime cache: the same settings, `TYPE=CUSTOM`, Chunky copied in.
+    #[test]
+    fn create_arguments_from_the_runtime_cache() {
+        let options = PaperOptions::default();
+        let args = create_args(
+            "plank-worldlab-3",
+            25_600,
+            25_601,
+            "pw",
+            &spec(),
+            &options,
+            true,
+            &Source::Download,
+        );
+        let from_cache = create_args(
+            "plank-worldlab-3",
+            25_600,
+            25_601,
+            "pw",
+            &spec(),
+            &options,
+            true,
+            &cached(),
+        );
+        assert_eq!(env(&from_cache, "TYPE"), Some("CUSTOM"));
+        assert_eq!(
+            env(&from_cache, "CUSTOM_SERVER"),
+            Some("/data/paper-26.3-256.jar")
+        );
+        assert_eq!(env(&from_cache, "VERSION"), Some("26.3"));
+        assert_eq!(env(&from_cache, "MODRINTH_PROJECTS"), None);
+        let differing: Vec<&String> = args
+            .iter()
+            .filter(|a| !from_cache.contains(a))
+            .filter(|a| !a.starts_with("plank.worldlab.started="))
+            .collect();
+        assert_eq!(differing, ["TYPE=PAPER", "MODRINTH_PROJECTS=chunky"]);
     }
 
     #[test]
@@ -1184,7 +1291,6 @@ mod tests {
         assert!(!is_removable("plank-paper-reference"));
         assert!(!is_removable("plank-paper-terrain"));
         assert!(!is_removable("pterodactyl-panel-dev-db"));
-        assert!(remove_container("plank-paper-reference").is_err());
     }
 
     #[test]

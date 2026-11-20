@@ -8,22 +8,41 @@
 //!
 //! The Paper runtime (server jar, `libraries/`, `cache/`, `versions/`, `config/`) is copied once
 //! from the reference container into `target/plank-paper-cache/<paper-build>/` and then into each
-//! throwaway, so throwaways start offline in about 40 s instead of downloading Paper. The image
-//! runs it with `TYPE=CUSTOM`.
+//! throwaway, so throwaways start offline instead of downloading Paper. The image runs it with
+//! `TYPE=CUSTOM`.
+//!
+//! A start, step by step (Linux QA host, Paper 26.3-256):
+//!
+//! 1. `docker create` with [`PaperProps`]' environment (heap [`DEFAULT_MEMORY`], or
+//!    [`MEMORY_ENV`] when set), no health check and the JDK AOT cache bind-mounted (Linux; see
+//!    `aot_cache`);
+//! 2. one `docker cp -` of a tar stream holding the runtime, the world, `bukkit.yml`, the patched
+//!    `paper-global.yml` and every extra file ([`TarPlan`]; the AOT cache too where it cannot be
+//!    mounted);
+//! 3. `docker start`; the image writes `server.properties` and starts the JVM (about 5 s), Paper
+//!    boots (about 5.5 s with the AOT cache, 9 s without);
+//! 4. the start returns as soon as `docker logs --follow` shows Paper's `Done (...)! For help`
+//!    line ([`DoneWatch`]), not on a health-check poll.
+//!
+//! The first start of each test process also removes throwaways that killed runs left behind
+//! ([`remove_orphaned_throwaways`]).
 
+use std::collections::HashMap;
 use std::fs;
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use plank_types::GameMode;
 
-use crate::fixtures::{copy_tree_filtered, target_dir};
-use crate::rcon::RconTarget;
+use crate::fixtures::target_dir;
+use crate::rcon::{Rcon, RconTarget};
 
 /// The long-lived flat reference container (`docker/paper/compose.yml`, service `paper`). It is
 /// only read: the runtime cache is copied out of it.
@@ -40,11 +59,48 @@ const DEFAULT_IMAGE_TAG: &str = "java25";
 /// (`docker ps -a --filter label=plank.throwaway`).
 const LABEL: &str = "plank.throwaway";
 
+/// Label with the owning test process id (also the first number of the name).
+const LABEL_PID: &str = "plank.throwaway.pid";
+
+/// Label naming the machine boot and PID namespace the owning process id belongs to (Linux
+/// only, see [`host_identity`]). The orphan check trusts the process id only when this matches
+/// its own: a test process in another namespace (WSL, a CI container sharing the daemon) has
+/// process ids this one cannot see.
+const LABEL_HOST: &str = "plank.throwaway.host";
+
+/// The name prefix of every throwaway (`plank-throwaway-<pid>-<n>-<suffix>`).
+const NAME_PREFIX: &str = "plank-throwaway-";
+
+/// The heap of a throwaway (`MEMORY`, also the initial heap) unless [`MEMORY_ENV`] or an explicit
+/// `PaperProps::with_env("MEMORY", ...)` says otherwise. 768 MiB keep a throwaway near 1.1 GiB
+/// resident (1500M: up to 1.9 GiB) and the differential suites run as fast as with more.
+pub const DEFAULT_MEMORY: &str = "768M";
+
+/// Environment variable of the test process that replaces [`DEFAULT_MEMORY`] for every throwaway
+/// it starts, for example `PLANK_PAPER_MEMORY=1500M` (digits with an optional `K`, `M` or `G`).
+pub const MEMORY_ENV: &str = "PLANK_PAPER_MEMORY";
+
 /// Seconds Paper gets to save and stop (`docker create --stop-timeout`, `docker stop -t`).
 const STOP_TIMEOUT_SECS: u32 = 180;
 
-/// How long a start may take before it fails (health checks every 2 s, 300 retries).
-const HEALTHY_TIMEOUT: Duration = Duration::from_mins(10);
+/// How long a start may take before it fails (Paper's `Done` line, see [`DoneWatch`]).
+const START_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// RCON read timeout of [`ThrowawayPaper::rcon`] (`save-all flush` of a large world takes a
+/// while); connecting gets [`RCON_CONNECT_TIMEOUT`].
+const RCON_TIMEOUT: Duration = Duration::from_mins(2);
+
+/// RCON connect and login timeout of [`ThrowawayPaper::rcon`].
+const RCON_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A throwaway that is not running and has not been for this long is an orphan, whoever owns
+/// it: a live test only leaves its throwaway stopped (or created but not yet started) for a few
+/// seconds while it provisions or restarts it.
+const ORPHAN_IDLE: Duration = Duration::from_mins(30);
+
+/// A running throwaway without a [`LABEL_HOST`] label (made by an older harness) whose owner
+/// process id is gone is an orphan once it is this old (no test runs for two hours).
+const LEGACY_ORPHAN_AGE: Duration = Duration::from_hours(2);
 
 /// The line Paper logs at the end of a clean stop, once every level was saved and the region
 /// I/O queue was flushed (Moonrise, after `MoonriseRegionFileIO.flush`).
@@ -232,8 +288,14 @@ impl PaperProps {
         Ok(opts)
     }
 
-    /// The environment of the container (`-e KEY=VALUE`), in a stable order.
+    /// The environment of the container (`-e KEY=VALUE`), in a stable order, with the heap of
+    /// [`throwaway_memory`].
     fn environment(&self, jar: &str) -> Result<Vec<(String, String)>> {
+        self.environment_with(jar, &throwaway_memory()?)
+    }
+
+    /// [`PaperProps::environment`] with `MEMORY` defaulting to `memory`.
+    fn environment_with(&self, jar: &str, memory: &str) -> Result<Vec<(String, String)>> {
         let jvm_dd_opts = self.jvm_dd_opts()?;
         let mut env: Vec<(String, String)> = [
             ("EULA", "TRUE"),
@@ -243,7 +305,7 @@ impl PaperProps {
             ("ENABLE_RCON", "TRUE"),
             ("RCON_PASSWORD", THROWAWAY_RCON_PASSWORD),
             ("ALLOW_NETHER", "FALSE"),
-            ("MEMORY", "1500M"),
+            ("MEMORY", memory),
             ("TZ", "UTC"),
             ("JVM_DD_OPTS", jvm_dd_opts.as_str()),
             // `docker cp` creates root-owned files and the image only re-owns /data when /data
@@ -339,6 +401,29 @@ fn replace_once(text: &str, from: &str, to: &str) -> Result<String> {
     }
 }
 
+/// The default heap of this process' throwaways: [`MEMORY_ENV`] when set (and not empty), else
+/// [`DEFAULT_MEMORY`].
+pub fn throwaway_memory() -> Result<String> {
+    memory_setting(std::env::var(MEMORY_ENV).ok().as_deref())
+}
+
+/// [`throwaway_memory`] for a given value of [`MEMORY_ENV`].
+fn memory_setting(value: Option<&str>) -> Result<String> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(DEFAULT_MEMORY.to_owned()),
+        Some(value) => {
+            let digits = value.trim_end_matches(['k', 'K', 'm', 'M', 'g', 'G']);
+            if digits.is_empty()
+                || value.len() - digits.len() > 1
+                || !digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                bail!("{MEMORY_ENV}={value:?} is not a heap size such as 768M or 2G");
+            }
+            Ok(value.to_owned())
+        }
+    }
+}
+
 /// Extra inputs of [`ThrowawayPaper::start_with`]: files put into `/data` before the first
 /// start and further container environment variables.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -385,12 +470,14 @@ pub struct ThrowawayPaper {
     jar: String,
     frozen: bool,
     running: bool,
+    /// The container was started at least once (its log may hold earlier `Done` lines).
+    started_before: bool,
 }
 
 impl ThrowawayPaper {
     /// Creates and starts a throwaway on a copy of `world` (copied to `/data/world` without its
-    /// `session.lock`; a missing or empty directory starts a new world) and waits until it is
-    /// healthy (at most 10 minutes).
+    /// `session.lock`; a missing or empty directory starts a new world) and waits until Paper
+    /// logged `Done` (at most 10 minutes).
     pub fn start(world: &Path, props: &PaperProps) -> Result<Self> {
         Self::start_with(world, props, &ThrowawayExtras::default())
     }
@@ -398,12 +485,47 @@ impl ThrowawayPaper {
     /// Like [`ThrowawayPaper::start`], with extra files in `/data` (for example an `ops.json`
     /// with levels) and extra environment variables.
     pub fn start_with(world: &Path, props: &PaperProps, extras: &ThrowawayExtras) -> Result<Self> {
+        static ORPHANS: Once = Once::new();
+        ORPHANS.call_once(|| {
+            remove_orphaned_throwaways();
+        });
+        let started = Instant::now();
         let cache = RuntimeCache::ensure()?;
-        let name = unique_name();
-        let image = format!(
-            "itzg/minecraft-server:{}",
-            std::env::var("PAPER_IMAGE_TAG").unwrap_or_else(|_| DEFAULT_IMAGE_TAG.to_owned())
+        let image = image();
+        let aot = aot_cache(&cache, &image);
+        let prepared = Instant::now();
+        let (mut paper, copy) = Self::create(&cache, &image, aot.as_deref(), world, props, extras)?;
+        let booting = Instant::now();
+        paper.boot()?;
+        println!(
+            "[paper] {} ready after {:.1} s (runtime cache and AOT lookup {:.1} s, docker create \
+             {:.1} s, copy {:.1} s, start until Done {:.1} s, AOT cache {})",
+            paper.name,
+            started.elapsed().as_secs_f64(),
+            prepared.duration_since(started).as_secs_f64(),
+            booting
+                .duration_since(prepared)
+                .saturating_sub(copy)
+                .as_secs_f64(),
+            copy.as_secs_f64(),
+            booting.elapsed().as_secs_f64(),
+            if aot.is_some() { "used" } else { "not used" }
         );
+        Ok(paper)
+    }
+
+    /// Creates the container (not started) and copies everything into it; with `aot`, the JVM
+    /// loads its classes from that AOT cache ([`aot_cache`]). Also returns how long the copy
+    /// took.
+    fn create(
+        cache: &RuntimeCache,
+        image: &str,
+        aot: Option<&Path>,
+        world: &Path,
+        props: &PaperProps,
+        extras: &ThrowawayExtras,
+    ) -> Result<(Self, Duration)> {
+        let name = unique_name();
         let mut args: Vec<String> = [
             "create",
             "--name",
@@ -411,34 +533,51 @@ impl ThrowawayPaper {
             "--label",
             &format!("{LABEL}=1"),
             "--label",
-            &format!("{LABEL}.pid={}", std::process::id()),
+            &format!("{LABEL_PID}={}", std::process::id()),
             "--stop-timeout",
             &STOP_TIMEOUT_SECS.to_string(),
             "-p",
             "127.0.0.1::25565",
             "-p",
             "127.0.0.1::25575",
-            "--health-cmd",
-            "mc-health",
-            "--health-interval",
-            "2s",
-            "--health-retries",
-            "300",
+            // Readiness is Paper's `Done` line (`DoneWatch`); a health check would only run
+            // `mc-health` in the container every few seconds for nothing.
+            "--no-healthcheck",
         ]
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
+        if let Some(host) = host_identity() {
+            args.push("--label".to_owned());
+            args.push(format!("{LABEL_HOST}={host}"));
+        }
         // Validate and build everything before the container exists.
-        let environment = props.environment(&cache.jar)?;
+        let mut environment = props.environment(&cache.jar)?;
         let cached_global = fs::read_to_string(cache.dir.join("config/paper-global.yml"))
             .context("reading the cached paper-global.yml")?;
         let global = props.paper_global(&cached_global)?;
+        let mut plan = provision_plan(cache, world, &global, props.spigot_yml(), extras)?;
+        if let Some(aot) = aot {
+            let in_container = if let Some(mount) = aot_mount(aot) {
+                args.push("--mount".to_owned());
+                args.push(mount);
+                AOT_MOUNT.to_owned()
+            } else {
+                plan.add_file(AOT_FILE, aot)?;
+                format!("/data/{AOT_FILE}")
+            };
+            // Before the extras, so a test's own `JVM_XX_OPTS` would still win.
+            environment.push((
+                "JVM_XX_OPTS".to_owned(),
+                format!("-XX:AOTCache={in_container}"),
+            ));
+        }
         args.extend(props.create_args());
         for (key, value) in environment.iter().chain(&extras.env) {
             args.push("-e".to_owned());
             args.push(format!("{key}={value}"));
         }
-        args.push(image);
+        args.push(image.to_owned());
         let id = docker(&args)
             .context("creating the throwaway Paper container (is Docker running?)")?
             .trim()
@@ -447,7 +586,7 @@ impl ThrowawayPaper {
             bail!("docker create printed no container id");
         }
         // From here on, `Drop` removes the container whatever fails.
-        let mut paper = Self {
+        let paper = Self {
             id,
             name,
             addr: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -455,64 +594,43 @@ impl ThrowawayPaper {
             rcon_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
             frozen: false,
             running: false,
+            started_before: false,
         };
-        paper.provision(&cache, world, &global, props.spigot_yml())?;
-        if !extras.files.is_empty() {
-            let staging = tempfile::tempdir()?;
-            for (index, (path, contents)) in extras.files.iter().enumerate() {
-                let local = staging.path().join(index.to_string());
-                fs::write(&local, contents)?;
-                docker_cp_in(&local, &paper.id, &format!("/data/{path}"))
-                    .with_context(|| format!("copying {path} into the throwaway"))?;
-            }
-        }
-        paper.boot()?;
-        Ok(paper)
+        // Root-owned files (`TarPlan::new(0, 0)`): the server runs as root (`UID=0`, see
+        // `PaperProps::environment`).
+        let copying = Instant::now();
+        plan.copy_into(&paper.id, "/data").context(
+            "copying the Paper runtime, the world and the configuration into the throwaway",
+        )?;
+        Ok((paper, copying.elapsed()))
     }
 
-    /// Copies the runtime, the world, `bukkit.yml`, the patched `paper-global.yml` and the
-    /// optional `spigot.yml` into the created (not yet started) container.
-    fn provision(
-        &self,
-        cache: &RuntimeCache,
-        world: &Path,
-        global: &str,
-        spigot: Option<&str>,
-    ) -> Result<()> {
-        docker_cp_in(&cache.dir.join("."), &self.id, "/data")
-            .context("copying the Paper runtime into the throwaway")?;
-        let staging = tempfile::tempdir()?;
-        if world.is_dir() && fs::read_dir(world)?.next().is_some() {
-            let copy = staging.path().join("world");
-            copy_tree_filtered(world, &copy, &|rel| rel != Path::new("session.lock"))?;
-            docker_cp_in(&copy.join("."), &self.id, "/data/world")
-                .context("copying the world into the throwaway")?;
-        }
-        let bukkit = staging.path().join("bukkit.yml");
-        fs::write(&bukkit, BUKKIT_YML)?;
-        docker_cp_in(&bukkit, &self.id, "/data/bukkit.yml")?;
-        // Paper 26.3 reads the nether switch from `paper-global.yml` (`misc.enable-nether`); the
-        // `allow-nether` property (`ALLOW_NETHER`) is only migrated into it from configs older
-        // than version 31, and the cached config is already current. `PaperProps::paper_global`
-        // disables it so `login.levels` holds only the overworld (D1), and patches the proxies.
-        let patched = staging.path().join("paper-global.yml");
-        fs::write(&patched, global)?;
-        docker_cp_in(&patched, &self.id, "/data/config/paper-global.yml")?;
-        if let Some(spigot) = spigot {
-            let file = staging.path().join("spigot.yml");
-            fs::write(&file, spigot)?;
-            docker_cp_in(&file, &self.id, "/data/spigot.yml")?;
-        }
-        Ok(())
-    }
-
-    /// Starts the container, waits for `healthy` and reads the published port.
+    /// Starts the container, waits for Paper's `Done` line of this run and reads the published
+    /// ports.
     fn boot(&mut self) -> Result<()> {
+        // A restarted container's log still holds the earlier runs' `Done` lines.
+        let seen = if self.started_before {
+            done_lines(&docker_output_text(["logs", self.id.as_str()])?)
+        } else {
+            0
+        };
         docker(["start", self.id.as_str()])?;
         self.running = true;
-        self.wait_healthy()?;
-        self.addr = self.read_addr()?;
-        self.rcon_addr = self.read_published("25575")?;
+        self.started_before = true;
+        self.wait_done(seen)?;
+        let ports = docker(["port", self.id.as_str()])?;
+        self.addr = published_port(&ports, 25565).with_context(|| {
+            format!(
+                "unexpected `docker port` output {ports:?} for {}",
+                self.name
+            )
+        })?;
+        self.rcon_addr = published_port(&ports, 25575).with_context(|| {
+            format!(
+                "unexpected `docker port` output {ports:?} for {}",
+                self.name
+            )
+        })?;
         Ok(())
     }
 
@@ -567,15 +685,27 @@ impl ThrowawayPaper {
         docker_cp_in(source, &self.id, container_path)
     }
 
-    /// Runs a console command through RCON (`docker exec <id> rcon-cli <cmd>`) and returns its
-    /// output with colour codes removed.
+    /// Runs a console command through RCON and returns its output with colour codes removed and
+    /// surrounding whitespace trimmed.
+    ///
+    /// Each call opens its own connection to the published RCON port with the native client
+    /// ([`crate::rcon`], a few milliseconds), as `docker exec <id> rcon-cli <cmd>` did before
+    /// (one connection per command, 60–90 ms); the reply text is the same.
     pub fn rcon(&self, cmd: &str) -> Result<String> {
         if !self.running {
             bail!("rcon `{cmd}`: throwaway {} is stopped", self.name);
         }
-        let out = docker(["exec", self.id.as_str(), "rcon-cli", cmd])
-            .with_context(|| format!("rcon `{cmd}` in {}", self.name))?;
-        Ok(strip_colours(&out))
+        let reply = (|| -> Result<String> {
+            let mut rcon = Rcon::connect(
+                self.rcon_addr,
+                THROWAWAY_RCON_PASSWORD,
+                RCON_CONNECT_TIMEOUT,
+            )?;
+            rcon.set_timeout(RCON_TIMEOUT)?;
+            rcon.command(cmd)
+        })()
+        .with_context(|| format!("rcon `{cmd}` in {}", self.name))?;
+        Ok(strip_colours(&reply))
     }
 
     /// `save-all flush`: every dirty chunk and level file is written before it returns.
@@ -684,51 +814,47 @@ impl ThrowawayPaper {
         Ok(())
     }
 
-    /// Polls the health status until `healthy`, failing early when the container exits.
-    fn wait_healthy(&self) -> Result<()> {
-        let deadline = Instant::now() + HEALTHY_TIMEOUT;
+    /// Waits until the log holds more than `seen` `Done` lines (this run's), failing early when
+    /// the container stops and after [`START_TIMEOUT`], with the end of `docker logs`.
+    fn wait_done(&self, seen: usize) -> Result<()> {
+        let deadline = Instant::now() + START_TIMEOUT;
+        let mut watch = DoneWatch::follow(&self.id)?;
+        let mut done = 0;
+        let mut refollows = 0;
         loop {
-            let state = docker([
-                "inspect",
-                "--format",
-                "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
-                self.id.as_str(),
-            ])?;
-            let mut words = state.split_whitespace();
-            let status = words.next().unwrap_or_default();
-            let health = words.next().unwrap_or_default();
-            if health == "healthy" {
-                return Ok(());
-            }
-            if status == "exited" || status == "dead" || health == "unhealthy" {
-                bail!(
-                    "throwaway {} did not become healthy ({status}, {health}); docker logs:\n{}",
+            match watch.next(deadline.saturating_duration_since(Instant::now())) {
+                DoneEvent::Done => {
+                    done += 1;
+                    if done > seen {
+                        return Ok(());
+                    }
+                }
+                DoneEvent::Stopped => {
+                    let state = docker(["inspect", "--format", "{{.State.Status}}", &self.id])
+                        .map_or_else(|e| format!("{e:#}"), |s| s.trim().to_owned());
+                    // `docker logs` ended although the container runs: follow it again (from
+                    // its first line, so the count starts over).
+                    if state == "running" && refollows < 3 {
+                        refollows += 1;
+                        watch = DoneWatch::follow(&self.id)?;
+                        done = 0;
+                        continue;
+                    }
+                    bail!(
+                        "throwaway {} stopped before Paper was ready ({state}); docker logs:\n{}",
+                        self.name,
+                        tail(&docker_logs(&self.id), 40)
+                    );
+                }
+                DoneEvent::Pending if Instant::now() >= deadline => bail!(
+                    "throwaway {} was not ready after {} s (no `Done` line); docker logs:\n{}",
                     self.name,
+                    START_TIMEOUT.as_secs(),
                     tail(&docker_logs(&self.id), 40)
-                );
+                ),
+                DoneEvent::Pending => {}
             }
-            if Instant::now() > deadline {
-                bail!(
-                    "throwaway {} was not healthy after {} s; docker logs:\n{}",
-                    self.name,
-                    HEALTHY_TIMEOUT.as_secs(),
-                    tail(&docker_logs(&self.id), 40)
-                );
-            }
-            std::thread::sleep(Duration::from_secs(2));
         }
-    }
-
-    /// Reads the published game port with `docker port <id> 25565`.
-    fn read_addr(&self) -> Result<SocketAddr> {
-        self.read_published("25565")
-    }
-
-    /// Reads the host address a container port is published on (`docker port <id> <port>`).
-    fn read_published(&self, port: &str) -> Result<SocketAddr> {
-        let out = docker(["port", self.id.as_str(), port])?;
-        parse_port_line(&out)
-            .with_context(|| format!("unexpected `docker port` output {out:?} for {}", self.name))
     }
 
     /// Saves `latest.log` and `docker logs` under `target/plank-paper-logs/<name>/`.
@@ -754,6 +880,887 @@ impl Drop for ThrowawayPaper {
             );
         }
     }
+}
+
+/// The image every throwaway runs (`itzg/minecraft-server:<PAPER_IMAGE_TAG or java25>`).
+fn image() -> String {
+    format!(
+        "itzg/minecraft-server:{}",
+        std::env::var("PAPER_IMAGE_TAG").unwrap_or_else(|_| DEFAULT_IMAGE_TAG.to_owned())
+    )
+}
+
+/// Environment variable of the test process that turns the AOT cache off
+/// (`PLANK_PAPER_AOT=0`, also `false` or `off`).
+pub const AOT_ENV: &str = "PLANK_PAPER_AOT";
+
+/// Where a throwaway finds its AOT cache when it is copied in, relative to `/data`.
+const AOT_FILE: &str = ".plank-aot/paper.aot";
+
+/// Where a throwaway finds its AOT cache when it is bind-mounted (read-only).
+const AOT_MOUNT: &str = "/plank-aot/paper.aot";
+
+/// The `--mount` value that shares the AOT cache file read-only with a throwaway, when that is
+/// possible: on Linux with a local daemon (`DOCKER_HOST` unset or a `unix://` socket), where
+/// the file is shared without a copy (copying its 160 MB took 1–1.7 s per start on the QA
+/// host) and every throwaway maps the same pages. Docker Desktop shares host files through a
+/// slower file system, and a remote daemon cannot see them: there the file is copied in.
+fn aot_mount(aot: &Path) -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let local = match std::env::var("DOCKER_HOST") {
+        Ok(host) => host.trim().is_empty() || host.trim().starts_with("unix://"),
+        Err(_) => true,
+    };
+    let source = aot.to_str()?;
+    (local && aot.is_absolute() && !source.contains([',', '"', '\n']))
+        .then(|| format!("type=bind,source={source},target={AOT_MOUNT},readonly"))
+}
+
+/// A training run that stopped this long ago without finishing left its lock behind.
+const AOT_LOCK_STALE: Duration = Duration::from_mins(20);
+
+/// The JDK ahead-of-time cache of the throwaway JVM (JEP 483 and 514, JDK 25), made on first
+/// use: Paper then finds its classes already loaded and linked and logs `Done` about 10.8 s
+/// after `docker start` instead of 14.1 s (the image's init included; Linux QA host, Paper
+/// 26.3-256), and the throwaway's resident memory drops slightly (1.07 GiB against 1.10–1.15 GiB
+/// at 768M). It changes how classes get into the JVM, not what runs. The file (about 160 MB) is
+/// bind-mounted read-only where possible ([`aot_mount`]), else copied in with the runtime.
+///
+/// The cache file is `target/plank-paper-cache/aot/<build>/<jar size>-<jar mtime>-<image>.aot`:
+/// keyed by the server jar (the runtime cache's, copied with its size and modification time,
+/// which the JVM checks too) and the image id (its JDK), so a stale cache is never used. A
+/// missing cache is made by one training throwaway (a new flat world booted to `Done` with
+/// `-XX:AOTCacheOutput` and stopped; about 30 s, once per build and image); a concurrent test
+/// process that finds the training running starts without the cache. The JVM itself refuses a
+/// cache that does not match and then boots as without one. `PLANK_PAPER_AOT=0` turns it off.
+fn aot_cache(cache: &RuntimeCache, image: &str) -> Option<PathBuf> {
+    let setting = std::env::var(AOT_ENV).unwrap_or_default();
+    if matches!(
+        setting.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "off"
+    ) {
+        return None;
+    }
+    let image_id = docker(["image", "inspect", "--format", "{{.Id}}", image]).ok()?;
+    let image_id: String = image_id
+        .trim()
+        .trim_start_matches("sha256:")
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(16)
+        .collect();
+    let jar = fs::metadata(cache.dir.join(&cache.jar)).ok()?;
+    let build = cache.jar.trim_end_matches(".jar");
+    let dir = target_dir()
+        .join("plank-paper-cache")
+        .join("aot")
+        .join(build);
+    let path = dir.join(format!("{}-{}-{image_id}.aot", jar.len(), mtime(&jar)));
+    if path.is_file() {
+        return Some(path);
+    }
+    fs::create_dir_all(&dir).ok()?;
+    let lock = path.with_extension("lock");
+    let stale = fs::metadata(&lock)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > AOT_LOCK_STALE);
+    if stale {
+        fs::remove_file(&lock).ok();
+    }
+    // Another test process is training: start without the cache rather than wait.
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+        .ok()?;
+    let started = Instant::now();
+    let trained = train_aot(cache, image, &path);
+    fs::remove_file(&lock).ok();
+    match trained {
+        Ok(size) => {
+            println!(
+                "[paper] made the JDK AOT cache {} ({} MB) in {:.1} s",
+                path.display(),
+                size / 1_000_000,
+                started.elapsed().as_secs_f64()
+            );
+            Some(path)
+        }
+        Err(e) => {
+            eprintln!("warning: no JDK AOT cache for the throwaways ({e:#}); starting without it");
+            None
+        }
+    }
+}
+
+/// Boots a training throwaway with `-XX:AOTCacheOutput`, stops it (the JVM writes the cache
+/// as it exits) and moves the cache to `path`; returns its size.
+fn train_aot(cache: &RuntimeCache, image: &str, path: &Path) -> Result<u64> {
+    let empty = tempfile::tempdir()?;
+    let extras = ThrowawayExtras::default()
+        .env("JVM_XX_OPTS", "-XX:AOTCacheOutput=/data/plank-training.aot");
+    let (mut paper, _) = ThrowawayPaper::create(
+        cache,
+        image,
+        None,
+        empty.path(),
+        &PaperProps::flat(2),
+        &extras,
+    )?;
+    paper.boot()?;
+    paper.stop_cleanly()?;
+    let partial = path.with_extension(format!("{}.part", std::process::id()));
+    fs::remove_file(&partial).ok();
+    paper.copy_out("/data/plank-training.aot", &partial)?;
+    drop(paper);
+    let size = fs::metadata(&partial)?.len();
+    if size < 1_000_000 {
+        fs::remove_file(&partial).ok();
+        bail!("the training run wrote an AOT cache of only {size} bytes");
+    }
+    fs::rename(&partial, path)
+        .with_context(|| format!("moving the AOT cache to {}", path.display()))?;
+    Ok(size)
+}
+
+/// Everything a new throwaway gets in `/data` before its first start, as one tar stream: the
+/// runtime cache, the world (without its `session.lock`), `bukkit.yml`, the patched
+/// `config/paper-global.yml`, the optional `spigot.yml` and the extra files, in that order. A
+/// later entry replaces an earlier one with the same path, so the extra files win.
+fn provision_plan(
+    cache: &RuntimeCache,
+    world: &Path,
+    global: &str,
+    spigot: Option<&str>,
+    extras: &ThrowawayExtras,
+) -> Result<TarPlan> {
+    let mut plan = TarPlan::new(0, 0);
+    plan.add_tree(&cache.dir, "", &|_| true)?;
+    if world.is_dir() && fs::read_dir(world)?.next().is_some() {
+        plan.add_tree(world, "world", &|rel| rel != Path::new("session.lock"))?;
+    }
+    plan.add_bytes("bukkit.yml", BUKKIT_YML);
+    // Paper 26.3 reads the nether switch from `paper-global.yml` (`misc.enable-nether`); the
+    // `allow-nether` property (`ALLOW_NETHER`) is only migrated into it from configs older
+    // than version 31, and the cached config is already current. `PaperProps::paper_global`
+    // disables it so `login.levels` holds only the overworld (D1), and patches the proxies.
+    plan.add_bytes("config/paper-global.yml", global);
+    if let Some(spigot) = spigot {
+        plan.add_bytes("spigot.yml", spigot);
+    }
+    for (path, contents) in &extras.files {
+        plan.add_bytes(path.trim_start_matches('/'), contents.clone());
+    }
+    Ok(plan)
+}
+
+/// A tar archive (POSIX ustar, PAX headers for long paths) streamed into a container with one
+/// `docker cp - <container>:<dir>`: one Docker round trip for a whole runtime, world and
+/// configuration instead of one `docker cp` per file or folder, and no staging copy on disk.
+///
+/// Docker keeps the archive's owner, so entries carry the owner given to [`TarPlan::new`].
+/// Files keep their permission bits and modification time.
+#[derive(Debug, Clone)]
+pub struct TarPlan {
+    entries: Vec<TarEntry>,
+    uid: u32,
+    gid: u32,
+}
+
+#[derive(Debug, Clone)]
+struct TarEntry {
+    /// `/`-separated path inside the archive; directories end with `/`.
+    name: String,
+    body: TarBody,
+    mode: u32,
+    mtime: u64,
+}
+
+#[derive(Debug, Clone)]
+enum TarBody {
+    Dir,
+    File { path: PathBuf, size: u64 },
+    Bytes(Vec<u8>),
+}
+
+impl TarPlan {
+    /// An empty archive whose entries belong to `uid:gid`.
+    pub fn new(uid: u32, gid: u32) -> Self {
+        Self {
+            entries: Vec::new(),
+            uid,
+            gid,
+        }
+    }
+
+    /// Adds the directory `source` as `prefix` (`""`: its contents go to the destination
+    /// directory itself) with everything below it: directories always, files when
+    /// `keep(path relative to source)` holds. Symbolic links are followed.
+    pub fn add_tree(
+        &mut self,
+        source: &Path,
+        prefix: &str,
+        keep: &dyn Fn(&Path) -> bool,
+    ) -> Result<()> {
+        let prefix = prefix.trim_matches('/');
+        if !prefix.is_empty() {
+            let meta =
+                fs::metadata(source).with_context(|| format!("reading {}", source.display()))?;
+            self.push_dir(prefix, &meta);
+        }
+        self.walk(source, source, prefix, keep)
+    }
+
+    fn walk(
+        &mut self,
+        base: &Path,
+        dir: &Path,
+        prefix: &str,
+        keep: &dyn Fn(&Path) -> bool,
+    ) -> Result<()> {
+        let mut entries = fs::read_dir(dir)
+            .with_context(|| format!("listing {}", dir.display()))?
+            .collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            let path = entry.path();
+            let relative = path.strip_prefix(base).unwrap_or(&path).to_path_buf();
+            let mut name = prefix.to_owned();
+            for part in relative.components() {
+                if !name.is_empty() {
+                    name.push('/');
+                }
+                name.push_str(&part.as_os_str().to_string_lossy());
+            }
+            let meta =
+                fs::metadata(&path).with_context(|| format!("reading {}", path.display()))?;
+            if meta.is_dir() {
+                self.push_dir(&name, &meta);
+                self.walk(base, &path, prefix, keep)?;
+            } else if meta.is_file() && keep(&relative) {
+                self.entries.push(TarEntry {
+                    name,
+                    body: TarBody::File {
+                        path: path.clone(),
+                        size: meta.len(),
+                    },
+                    mode: file_mode(&meta, 0o644),
+                    mtime: mtime(&meta),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn push_dir(&mut self, name: &str, meta: &fs::Metadata) {
+        self.entries.push(TarEntry {
+            name: format!("{}/", name.trim_end_matches('/')),
+            body: TarBody::Dir,
+            mode: file_mode(meta, 0o755),
+            mtime: mtime(meta),
+        });
+    }
+
+    /// Adds the directory `name` (mode 0755). Docker creates missing parent directories of an
+    /// entry itself, but owned by root: add them when the owner matters.
+    pub fn add_dir(&mut self, name: &str) {
+        self.entries.push(TarEntry {
+            name: format!("{}/", name.trim_matches('/')),
+            body: TarBody::Dir,
+            mode: 0o755,
+            mtime: unix_now(),
+        });
+    }
+
+    /// Adds the host file `source` as `name`.
+    pub fn add_file(&mut self, name: &str, source: &Path) -> Result<()> {
+        let meta = fs::metadata(source).with_context(|| format!("reading {}", source.display()))?;
+        if !meta.is_file() {
+            bail!("{} is not a file", source.display());
+        }
+        self.entries.push(TarEntry {
+            name: name.trim_start_matches('/').to_owned(),
+            body: TarBody::File {
+                path: source.to_path_buf(),
+                size: meta.len(),
+            },
+            mode: file_mode(&meta, 0o644),
+            mtime: mtime(&meta),
+        });
+        Ok(())
+    }
+
+    /// Adds a file with these contents as `name` (mode 0644, modified now).
+    pub fn add_bytes(&mut self, name: &str, contents: impl Into<Vec<u8>>) {
+        self.entries.push(TarEntry {
+            name: name.trim_start_matches('/').to_owned(),
+            body: TarBody::Bytes(contents.into()),
+            mode: 0o644,
+            mtime: unix_now(),
+        });
+    }
+
+    /// The paths in the archive, in order, without the entries a later one replaces.
+    pub fn names(&self) -> Vec<&str> {
+        self.effective().map(|e| e.name.as_str()).collect()
+    }
+
+    /// The entries that end up in the archive: the last one of each path.
+    fn effective(&self) -> impl Iterator<Item = &TarEntry> {
+        let mut last: HashMap<&str, usize> = HashMap::new();
+        for (index, entry) in self.entries.iter().enumerate() {
+            last.insert(entry.name.as_str(), index);
+        }
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(move |(index, entry)| last.get(entry.name.as_str()) == Some(index))
+            .map(|(_, entry)| entry)
+    }
+
+    /// Writes the archive.
+    pub fn write_to(&self, out: &mut dyn std::io::Write) -> Result<()> {
+        for entry in self.effective() {
+            match &entry.body {
+                TarBody::Dir => {
+                    self.write_header(out, &entry.name, b'5', entry.mode, 0, entry.mtime)?;
+                }
+                TarBody::Bytes(bytes) => {
+                    self.write_header(
+                        out,
+                        &entry.name,
+                        b'0',
+                        entry.mode,
+                        len64(bytes.len()),
+                        entry.mtime,
+                    )?;
+                    out.write_all(bytes)?;
+                    write_padding(out, len64(bytes.len()))?;
+                }
+                TarBody::File { path, size } => {
+                    self.write_header(out, &entry.name, b'0', entry.mode, *size, entry.mtime)?;
+                    let file = fs::File::open(path)
+                        .with_context(|| format!("opening {}", path.display()))?;
+                    let copied = std::io::copy(&mut file.take(*size), out)
+                        .with_context(|| format!("streaming {}", path.display()))?;
+                    if copied != *size {
+                        bail!("{} shrank while it was copied", path.display());
+                    }
+                    write_padding(out, *size)?;
+                }
+            }
+        }
+        out.write_all(&[0; 1024])?;
+        Ok(())
+    }
+
+    /// Streams the archive into `container` (created, running or stopped) below `dir` with
+    /// `docker cp - <container>:<dir>`.
+    pub fn copy_into(&self, container: &str, dir: &str) -> Result<()> {
+        let mut child = Command::new("docker")
+            .args(["cp", "-", &format!("{container}:{dir}")])
+            // Git Bash on Windows rewrites arguments that look like POSIX paths (`/data/...`).
+            .env("MSYS_NO_PATHCONV", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("running docker cp (is Docker installed and on PATH?)")?;
+        let written = match child.stdin.take() {
+            Some(stdin) => {
+                let mut stdin = std::io::BufWriter::with_capacity(1 << 20, stdin);
+                self.write_to(&mut stdin)
+                    .and_then(|()| stdin.flush().map_err(anyhow::Error::from))
+            }
+            None => Err(anyhow::anyhow!("docker cp has no standard input")),
+        };
+        let output = child.wait_with_output().context("waiting for docker cp")?;
+        if !output.status.success() {
+            bail!(
+                "`docker cp - {container}:{dir}` failed with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        written.with_context(|| format!("streaming the archive to {container}:{dir}"))
+    }
+
+    /// One header (with a PAX header before it when the path does not fit the ustar fields).
+    fn write_header(
+        &self,
+        out: &mut dyn std::io::Write,
+        name: &str,
+        kind: u8,
+        mode: u32,
+        size: u64,
+        mtime: u64,
+    ) -> Result<()> {
+        let (prefix, short) = if let Some(split) = split_ustar_name(name) {
+            split
+        } else {
+            let record = pax_record("path", name);
+            let pax_name = format!("PaxHeaders/{}", tail_bytes(name, 80));
+            out.write_all(&ustar_header(
+                "",
+                &pax_name,
+                b'x',
+                0o644,
+                len64(record.len()),
+                mtime,
+                self.uid,
+                self.gid,
+            )?)?;
+            out.write_all(record.as_bytes())?;
+            write_padding(out, len64(record.len()))?;
+            ("", tail_bytes(name, 100))
+        };
+        out.write_all(&ustar_header(
+            prefix, short, kind, mode, size, mtime, self.uid, self.gid,
+        )?)?;
+        Ok(())
+    }
+}
+
+/// Splits a path into the ustar `prefix` (at most 155 bytes) and `name` (at most 100 bytes)
+/// fields, or `None` when it cannot be split at a `/` that way.
+fn split_ustar_name(name: &str) -> Option<(&str, &str)> {
+    if name.len() <= 100 {
+        return Some(("", name));
+    }
+    // A directory's trailing `/` belongs to the name part.
+    let search = name.strip_suffix('/').unwrap_or(name);
+    search
+        .char_indices()
+        .filter(|&(i, c)| c == '/' && i <= 155 && name.len() - i - 1 <= 100 && i > 0)
+        .map(|(i, _)| (&name[..i], &name[i + 1..]))
+        .next()
+}
+
+/// The last at most `max` bytes of `text`, cut at a character boundary.
+fn tail_bytes(text: &str, max: usize) -> &str {
+    let mut start = text.len().saturating_sub(max);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+/// One PAX extended header record: `<length> <key>=<value>\n`, the length counting itself.
+fn pax_record(key: &str, value: &str) -> String {
+    let body = format!(" {key}={value}\n");
+    let mut length = body.len() + 1;
+    while (length.to_string().len() + body.len()) != length {
+        length = length.to_string().len() + body.len();
+    }
+    format!("{length}{body}")
+}
+
+/// A 512-byte ustar header.
+#[allow(clippy::too_many_arguments, reason = "the fields of one ustar header")]
+fn ustar_header(
+    prefix: &str,
+    name: &str,
+    kind: u8,
+    mode: u32,
+    size: u64,
+    mtime: u64,
+    uid: u32,
+    gid: u32,
+) -> Result<[u8; 512]> {
+    let mut header = [0_u8; 512];
+    put_bytes(&mut header[0..100], name)?;
+    put_octal(&mut header[100..108], u64::from(mode))?;
+    put_octal(&mut header[108..116], u64::from(uid))?;
+    put_octal(&mut header[116..124], u64::from(gid))?;
+    put_octal(&mut header[124..136], size)?;
+    put_octal(&mut header[136..148], mtime)?;
+    header[148..156].fill(b' ');
+    header[156] = kind;
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    put_bytes(&mut header[345..500], prefix)?;
+    let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+    put_bytes(&mut header[148..156], &format!("{sum:06o}\0 "))?;
+    Ok(header)
+}
+
+fn put_bytes(field: &mut [u8], text: &str) -> Result<()> {
+    let bytes = text.as_bytes();
+    if bytes.len() > field.len() {
+        bail!(
+            "{text:?} does not fit a {}-byte tar header field",
+            field.len()
+        );
+    }
+    field[..bytes.len()].copy_from_slice(bytes);
+    Ok(())
+}
+
+/// An octal number filling the field but its last byte (a NUL).
+fn put_octal(field: &mut [u8], value: u64) -> Result<()> {
+    let digits = field.len() - 1;
+    let text = format!("{value:0digits$o}");
+    if text.len() > digits {
+        bail!(
+            "{value} does not fit a {}-byte tar header field",
+            field.len()
+        );
+    }
+    put_bytes(field, &text)
+}
+
+/// Zero bytes up to the next 512-byte boundary after `size` bytes of data.
+fn write_padding(out: &mut dyn std::io::Write, size: u64) -> Result<()> {
+    let rest = usize::try_from(size % 512).unwrap_or(0);
+    if rest != 0 {
+        out.write_all(&[0; 512][rest..])?;
+    }
+    Ok(())
+}
+
+fn len64(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
+}
+
+/// The permission bits of a file or directory (`default` where the platform has none).
+#[cfg(unix)]
+fn file_mode(meta: &fs::Metadata, _default: u32) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    meta.permissions().mode() & 0o7777
+}
+
+/// The permission bits of a file or directory (`default` where the platform has none).
+#[cfg(not(unix))]
+fn file_mode(_meta: &fs::Metadata, default: u32) -> u32 {
+    default
+}
+
+/// Modification time in Unix seconds (0 when unknown).
+fn mtime(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Whether a log line is Paper's start-up summary (`Done (8.123s)! For help, type "help"`).
+fn is_done_line(line: &str) -> bool {
+    line.contains("Done (") && line.contains(")! For help")
+}
+
+/// How many [`is_done_line`] lines `text` holds (one per completed server start).
+fn done_lines(text: &str) -> usize {
+    text.lines().filter(|line| is_done_line(line)).count()
+}
+
+/// What [`DoneWatch::next`] saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoneEvent {
+    /// A `Done (...)! For help` line.
+    Done,
+    /// The log stream ended: the container stopped (or `docker logs` failed).
+    Stopped,
+    /// Nothing within the wait.
+    Pending,
+}
+
+/// Follows `docker logs --follow <container>` and reports every Paper `Done (...)! For help`
+/// line as soon as it is written: a start is noticed within milliseconds instead of on the
+/// next health check (`mc-health` every few seconds) and the next poll of the health status.
+/// The stream starts at the container's first log line, so a restarted container shows its
+/// earlier runs' `Done` lines first. Dropping the watch ends `docker logs`.
+#[derive(Debug)]
+pub struct DoneWatch {
+    child: Child,
+    events: Receiver<bool>,
+}
+
+impl DoneWatch {
+    /// Starts following the log of `container` (which should be running).
+    pub fn follow(container: &str) -> Result<Self> {
+        let mut child = Command::new("docker")
+            .args(["logs", "--follow", container])
+            .env("MSYS_NO_PATHCONV", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("running docker logs --follow (is Docker installed and on PATH?)")?;
+        let stdout = child
+            .stdout
+            .take()
+            .context("docker logs --follow has no standard output")?;
+        let (sender, events) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if is_done_line(&String::from_utf8_lossy(&line))
+                            && sender.send(true).is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+            let _ = sender.send(false);
+        });
+        Ok(Self { child, events })
+    }
+
+    /// Waits at most `wait` for the next `Done` line.
+    pub fn next(&self, wait: Duration) -> DoneEvent {
+        match self.events.recv_timeout(wait) {
+            Ok(true) => DoneEvent::Done,
+            Ok(false) | Err(RecvTimeoutError::Disconnected) => DoneEvent::Stopped,
+            Err(RecvTimeoutError::Timeout) => DoneEvent::Pending,
+        }
+    }
+}
+
+impl Drop for DoneWatch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Removes throwaways that killed test runs left behind, with their anonymous volumes, and
+/// returns their names. The first [`ThrowawayPaper::start`] of every test process runs it.
+///
+/// Only containers named `plank-throwaway-*` that carry the `plank.throwaway` label are looked
+/// at (never the long-lived reference containers, never anything else), and of those only:
+///
+/// * a throwaway whose owning test process (label `plank.throwaway.pid`, also in the name) is
+///   gone, when it was made in this machine boot and PID namespace (label
+///   `plank.throwaway.host`; Linux only: elsewhere process ids are not checked at all);
+/// * a throwaway that is not running and has not been for 30 minutes (a live test leaves its
+///   throwaway stopped, or created but not started, for seconds only);
+/// * a running throwaway of an older harness (no host label) whose process id is gone here,
+///   once it is two hours old.
+///
+/// Parallel test processes start throwaways side by side: a live sibling's container never
+/// matches (its owner is alive, and it is never stopped for long).
+pub fn remove_orphaned_throwaways() -> Vec<String> {
+    let listing = match docker([
+        "ps",
+        "-a",
+        "--filter",
+        &format!("label={LABEL}"),
+        "--format",
+        "{{.ID}}\t{{.Names}}",
+    ]) {
+        Ok(listing) => listing,
+        Err(e) => {
+            eprintln!("warning: could not list leftover throwaways: {e:#}");
+            return Vec::new();
+        }
+    };
+    let ids: Vec<&str> = listing
+        .lines()
+        .filter_map(|line| {
+            let (id, name) = line.split_once('\t')?;
+            name.trim().starts_with(NAME_PREFIX).then_some(id.trim())
+        })
+        .collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let format = format!(
+        "{{{{.Id}}}}\t{{{{.Name}}}}\t{{{{.State.Status}}}}\t{{{{.Created}}}}\t\
+         {{{{.State.FinishedAt}}}}\t{{{{index .Config.Labels \"{LABEL_PID}\"}}}}\t\
+         {{{{index .Config.Labels \"{LABEL_HOST}\"}}}}"
+    );
+    let mut args = vec!["inspect", "--format", format.as_str()];
+    args.extend(ids);
+    // A container removed in between makes `docker inspect` fail for that id only.
+    let inspected = match docker_raw(&args) {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Err(e) => {
+            eprintln!("warning: could not inspect leftover throwaways: {e:#}");
+            return Vec::new();
+        }
+    };
+    let own_host = host_identity();
+    let now = unix_now();
+    let mut removed = Vec::new();
+    for leftover in inspected.lines().filter_map(Leftover::parse) {
+        let Some(reason) = orphan_reason(&leftover, now, own_host.as_deref(), &process_alive)
+        else {
+            continue;
+        };
+        match docker(["rm", "-f", "-v", leftover.id.as_str()]) {
+            Ok(_) => {
+                eprintln!(
+                    "[paper] removed leftover throwaway {} ({reason})",
+                    leftover.name
+                );
+                removed.push(leftover.name);
+            }
+            Err(e) if format!("{e:#}").contains("No such container") => {}
+            Err(e) => eprintln!(
+                "warning: could not remove leftover throwaway {}: {e:#}",
+                leftover.name
+            ),
+        }
+    }
+    removed
+}
+
+/// One throwaway as [`remove_orphaned_throwaways`] inspects it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Leftover {
+    id: String,
+    name: String,
+    /// `created`, `exited` or `dead`: not running and not about to.
+    stopped: bool,
+    /// Creation time (Unix seconds).
+    created: Option<u64>,
+    /// When it last stopped (Unix seconds); `None` if it never ran.
+    finished: Option<u64>,
+    /// The owning process id (label, else the name).
+    pid: Option<u32>,
+    /// The host label.
+    host: Option<String>,
+}
+
+impl Leftover {
+    /// One line of the `docker inspect` format of [`remove_orphaned_throwaways`].
+    fn parse(line: &str) -> Option<Self> {
+        let fields: Vec<&str> = line.split('\t').map(str::trim).collect();
+        let [id, name, status, created, finished, pid, host] = fields[..] else {
+            return None;
+        };
+        let name = name.trim_start_matches('/').to_owned();
+        if id.is_empty() || !name.starts_with(NAME_PREFIX) {
+            return None;
+        }
+        let pid = pid.parse().ok().or_else(|| pid_from_name(&name));
+        Some(Self {
+            id: id.to_owned(),
+            name,
+            stopped: matches!(status, "created" | "exited" | "dead"),
+            created: unix_seconds(created),
+            finished: unix_seconds(finished),
+            pid,
+            host: (!host.is_empty() && host != "<no value>").then(|| host.to_owned()),
+        })
+    }
+}
+
+/// Why `leftover` is an orphan, or `None` if it may still belong to a live test (see
+/// [`remove_orphaned_throwaways`]). `alive` tells whether a process id runs here (`None`: it
+/// cannot tell).
+fn orphan_reason(
+    leftover: &Leftover,
+    now: u64,
+    own_host: Option<&str>,
+    alive: &dyn Fn(u32) -> Option<bool>,
+) -> Option<String> {
+    if !leftover.name.starts_with(NAME_PREFIX) {
+        return None;
+    }
+    let gone = |pid: u32| alive(pid) == Some(false);
+    let age = |since: Option<u64>| since.map(|t| now.saturating_sub(t));
+    if let (Some(own), Some(host), Some(pid)) = (own_host, leftover.host.as_deref(), leftover.pid)
+        && own == host
+        && gone(pid)
+    {
+        return Some(format!("its test process {pid} is gone"));
+    }
+    if leftover.stopped {
+        let idle_since = leftover.finished.max(leftover.created);
+        if let Some(idle) = age(idle_since)
+            && idle >= ORPHAN_IDLE.as_secs()
+        {
+            return Some(format!("not running for {} min", idle / 60));
+        }
+    }
+    if leftover.host.is_none()
+        && own_host.is_some()
+        && let Some(pid) = leftover.pid
+        && gone(pid)
+        && age(leftover.created).is_some_and(|a| a >= LEGACY_ORPHAN_AGE.as_secs())
+    {
+        return Some(format!(
+            "made by an older harness more than two hours ago; its test process {pid} is gone"
+        ));
+    }
+    None
+}
+
+/// The process id in a throwaway name (`plank-throwaway-<pid>-<n>-<suffix>`).
+fn pid_from_name(name: &str) -> Option<u32> {
+    name.strip_prefix(NAME_PREFIX)?
+        .split('-')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Whether a process with this id runs (Linux: `/proc/<pid>` exists); `None` where that cannot
+/// be told.
+fn process_alive(pid: u32) -> Option<bool> {
+    if pid == std::process::id() {
+        return Some(true);
+    }
+    if cfg!(target_os = "linux") && Path::new("/proc/self").exists() {
+        return Some(Path::new("/proc").join(pid.to_string()).exists());
+    }
+    None
+}
+
+/// The machine boot and PID namespace this process' id belongs to
+/// (`<boot id>/pid:[<namespace inode>]`), on Linux; `None` elsewhere. Two processes with the
+/// same identity see each other's process ids.
+fn host_identity() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let namespace = fs::read_link("/proc/self/ns/pid").ok()?;
+    Some(format!("{}/{}", boot.trim(), namespace.to_string_lossy()))
+}
+
+/// Unix seconds of a UTC timestamp as Docker prints it (`2026-11-19T20:31:02.123456789Z`);
+/// `None` for anything else, including Docker's zero time (`0001-01-01T00:00:00Z`).
+fn unix_seconds(text: &str) -> Option<u64> {
+    let (date, time) = text.trim().split_once('T')?;
+    let time = time.strip_suffix('Z')?;
+    let mut date = date.split('-');
+    let year: i64 = date.next()?.parse().ok()?;
+    let month: i64 = date.next()?.parse().ok()?;
+    let day: i64 = date.next()?.parse().ok()?;
+    let mut clock = time.split('.').next()?.split(':');
+    let hour: i64 = clock.next()?.parse().ok()?;
+    let minute: i64 = clock.next()?.parse().ok()?;
+    let second: i64 = clock.next()?.parse().ok()?;
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's `days_from_civil`).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let year_of_era = y - era * 400;
+    let month_from_march = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
 }
 
 /// The Paper runtime copied out of the reference container: `target/plank-paper-cache/<build>/`
@@ -921,6 +1928,40 @@ fn docker_logs(id: &str) -> String {
     }
 }
 
+/// Runs `docker <args>` and returns its standard output followed by its standard error,
+/// failing when it fails (for `docker logs`, whose two streams are the container's).
+fn docker_output_text<I, S>(args: I) -> Result<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let out = docker_raw(args)?;
+    if !out.status.success() {
+        bail!(
+            "docker failed with {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    Ok(text)
+}
+
+/// The IPv4 host address `port/tcp` is published on, from `docker port <id>` output
+/// (`25565/tcp -> 127.0.0.1:49153`, one line per published address).
+fn published_port(text: &str, port: u16) -> Option<SocketAddr> {
+    let wanted = format!("{port}/tcp");
+    text.lines()
+        .filter_map(|line| {
+            let (container, host) = line.split_once("->")?;
+            (container.trim() == wanted)
+                .then(|| host.trim().parse::<SocketAddr>().ok())
+                .flatten()
+        })
+        .find(SocketAddr::is_ipv4)
+}
+
 /// Runs `docker <args>` and returns its standard output, failing with its standard error.
 pub fn docker<I, S>(args: I) -> Result<String>
 where
@@ -961,7 +2002,7 @@ where
 fn unique_name() -> String {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     format!(
-        "plank-throwaway-{}-{}-{}",
+        "{NAME_PREFIX}{}-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed),
         random_suffix()
@@ -980,13 +2021,6 @@ fn random_suffix() -> String {
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_mul(0x9E37_79B9);
     format!("{mixed:08x}")
-}
-
-/// Parses `docker port` output (`127.0.0.1:49153`, one line per published address).
-fn parse_port_line(text: &str) -> Option<SocketAddr> {
-    text.lines()
-        .filter_map(|line| line.trim().parse::<SocketAddr>().ok())
-        .find(SocketAddr::is_ipv4)
 }
 
 /// The part of a `latest.log` that belongs to the last server run.
@@ -1038,7 +2072,9 @@ mod tests {
     #[test]
     fn environment_has_the_specified_settings() {
         let props = PaperProps::flat(10).with("region-file-compression", "lz4");
-        let env = props.environment("paper-26.3-251.jar").unwrap();
+        let env = props
+            .environment_with("paper-26.3-251.jar", DEFAULT_MEMORY)
+            .unwrap();
         let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         assert_eq!(get("TYPE"), Some("CUSTOM"));
         assert_eq!(get("CUSTOM_SERVER"), Some("/data/paper-26.3-251.jar"));
@@ -1048,7 +2084,7 @@ mod tests {
         assert_eq!(get("VIEW_DISTANCE"), Some("10"));
         assert_eq!(get("SIMULATION_DISTANCE"), Some("10"));
         assert_eq!(get("ALLOW_NETHER"), Some("FALSE"));
-        assert_eq!(get("MEMORY"), Some("1500M"));
+        assert_eq!(get("MEMORY"), Some("768M"));
         assert_eq!(get("JVM_DD_OPTS"), Some("paper.disableMigrationDelay=true"));
         assert_eq!(get("RCON_PASSWORD"), Some(THROWAWAY_RCON_PASSWORD));
         assert_eq!(
@@ -1056,7 +2092,11 @@ mod tests {
             Some("region-file-compression=lz4")
         );
         assert_eq!(
-            PaperProps::flat(6).environment("x.jar").unwrap().len() + 1,
+            PaperProps::flat(6)
+                .environment_with("x.jar", DEFAULT_MEMORY)
+                .unwrap()
+                .len()
+                + 1,
             env.len(),
             "CUSTOM_SERVER_PROPERTIES only when extras exist"
         );
@@ -1069,7 +2109,7 @@ mod tests {
     fn defaults_are_unchanged_by_the_m5_builders() {
         let props = PaperProps::flat(4);
         let env: Vec<String> = props
-            .environment("paper-26.3-252.jar")
+            .environment_with("paper-26.3-252.jar", DEFAULT_MEMORY)
             .unwrap()
             .into_iter()
             .map(|(k, v)| format!("{k}={v}"))
@@ -1084,7 +2124,7 @@ mod tests {
                 "ENABLE_RCON=TRUE",
                 "RCON_PASSWORD=plank-throwaway",
                 "ALLOW_NETHER=FALSE",
-                "MEMORY=1500M",
+                "MEMORY=768M",
                 "TZ=UTC",
                 "JVM_DD_OPTS=paper.disableMigrationDelay=true",
                 "UID=0",
@@ -1114,8 +2154,10 @@ mod tests {
             .with_env("ONLINE_MODE", "TRUE")
             .with_env("ENFORCE_SECURE_PROFILE", "TRUE")
             .with_env("EXTRA_FLAG", "1");
-        let base = PaperProps::flat(4).environment("x.jar").unwrap();
-        let env = props.environment("x.jar").unwrap();
+        let base = PaperProps::flat(4)
+            .environment_with("x.jar", DEFAULT_MEMORY)
+            .unwrap();
+        let env = props.environment_with("x.jar", DEFAULT_MEMORY).unwrap();
         assert_eq!(env.len(), base.len() + 1);
         assert_eq!(env[2], ("ONLINE_MODE".to_owned(), "TRUE".to_owned()));
         assert_eq!(
@@ -1129,7 +2171,7 @@ mod tests {
         assert!(
             PaperProps::flat(4)
                 .with_env("BAD=KEY", "x")
-                .environment("x.jar")
+                .environment_with("x.jar", DEFAULT_MEMORY)
                 .is_err()
         );
     }
@@ -1138,7 +2180,7 @@ mod tests {
     fn jvm_props_use_colon_separators() {
         let url = "http://host.docker.internal:18080/minecraft/client";
         let props = PaperProps::flat(4).with_discovery(url);
-        let env = props.environment("x.jar").unwrap();
+        let env = props.environment_with("x.jar", DEFAULT_MEMORY).unwrap();
         let opts = &env.iter().find(|(k, _)| k == "JVM_DD_OPTS").unwrap().1;
         // The spike's exact value: the image maps only the first colon of an entry to `=`.
         assert_eq!(
@@ -1154,7 +2196,7 @@ mod tests {
             assert!(
                 PaperProps::flat(4)
                     .with_jvm_prop(key, value)
-                    .environment("x.jar")
+                    .environment_with("x.jar", DEFAULT_MEMORY)
                     .is_err(),
                 "{key:?}={value:?} must be rejected"
             );
@@ -1214,15 +2256,307 @@ mod tests {
 
     #[test]
     fn port_lines() {
+        let ports = "25565/tcp -> 127.0.0.1:49153\n25575/tcp -> [::1]:5000\n\
+                     25575/tcp -> 127.0.0.1:6000\n";
         assert_eq!(
-            parse_port_line("127.0.0.1:49153\n"),
+            published_port(ports, 25565),
             Some(SocketAddr::from(([127, 0, 0, 1], 49153)))
         );
         assert_eq!(
-            parse_port_line("[::1]:5000\n127.0.0.1:6000\n"),
+            published_port(ports, 25575),
             Some(SocketAddr::from(([127, 0, 0, 1], 6000)))
         );
-        assert_eq!(parse_port_line("Error: no public port"), None);
+        assert_eq!(published_port(ports, 8080), None);
+        assert_eq!(published_port("Error: no public port", 25565), None);
+    }
+
+    #[test]
+    fn memory_defaults_and_overrides() {
+        assert_eq!(memory_setting(None).unwrap(), DEFAULT_MEMORY);
+        assert_eq!(memory_setting(Some(" ")).unwrap(), DEFAULT_MEMORY);
+        assert_eq!(memory_setting(Some("1500M")).unwrap(), "1500M");
+        assert_eq!(memory_setting(Some("2g")).unwrap(), "2g");
+        assert_eq!(memory_setting(Some("1048576")).unwrap(), "1048576");
+        for bad in ["15MB", "M", "1 5M", "lots", "-1G"] {
+            assert!(memory_setting(Some(bad)).is_err(), "{bad:?}");
+        }
+        // An explicit per-test value still replaces the default in place.
+        let env = PaperProps::flat(4)
+            .with_env("MEMORY", "1500M")
+            .environment_with("x.jar", DEFAULT_MEMORY)
+            .unwrap();
+        assert_eq!(env[7], ("MEMORY".to_owned(), "1500M".to_owned()));
+    }
+
+    #[test]
+    fn done_lines_are_counted() {
+        let log = "[01:12:33 INFO]: Done preparing level \"world\" (1.685s)\n\
+                   [01:12:33 INFO]: Done (9.938s)! For help, type \"help\"\n\
+                   [01:12:40 INFO]: Stopping server\n\
+                   [01:13:01 INFO]: Done (7.512s)! For help, type \"help\"\n";
+        assert_eq!(done_lines(log), 2);
+        assert!(!is_done_line(
+            "[01:12:33 INFO]: Done preparing level \"world\" (1.685s)"
+        ));
+        assert_eq!(done_lines(""), 0);
+    }
+
+    /// A minimal reader: `(path, type flag, contents)` per entry, checking every checksum and
+    /// applying PAX `path` records.
+    fn read_tar(bytes: &[u8]) -> Vec<(String, u8, Vec<u8>)> {
+        let octal = |field: &[u8]| {
+            let text = std::str::from_utf8(field)
+                .unwrap()
+                .trim_matches(['\0', ' ']);
+            u64::from_str_radix(text, 8).unwrap()
+        };
+        let text = |field: &[u8]| {
+            let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+            String::from_utf8(field[..end].to_vec()).unwrap()
+        };
+        let mut out = Vec::new();
+        let mut at = 0;
+        let mut pax_path = None;
+        loop {
+            let header = &bytes[at..at + 512];
+            if header.iter().all(|&b| b == 0) {
+                assert!(bytes[at + 512..at + 1024].iter().all(|&b| b == 0));
+                assert_eq!(bytes.len(), at + 1024);
+                return out;
+            }
+            let mut sum_header = header.to_vec();
+            sum_header[148..156].fill(b' ');
+            let sum: u64 = sum_header.iter().map(|&b| u64::from(b)).sum();
+            assert_eq!(octal(&header[148..156]), sum, "checksum at {at}");
+            assert_eq!(&header[257..263], b"ustar\0");
+            let size = usize::try_from(octal(&header[124..136])).unwrap();
+            let kind = header[156];
+            let data = bytes[at + 512..at + 512 + size].to_vec();
+            at += 512 + size.div_ceil(512) * 512;
+            if kind == b'x' {
+                let record = String::from_utf8(data).unwrap();
+                let (length, rest) = record.split_once(' ').unwrap();
+                assert_eq!(length.parse::<usize>().unwrap(), record.len());
+                pax_path = Some(rest.strip_prefix("path=").unwrap().trim_end().to_owned());
+                continue;
+            }
+            let prefix = text(&header[345..500]);
+            let name = text(&header[0..100]);
+            let path = pax_path.take().unwrap_or(if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            });
+            out.push((path, kind, data));
+        }
+    }
+
+    #[test]
+    fn tar_plans_hold_trees_files_and_replacements() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("runtime");
+        let deep = format!("libraries/{}/{}", "a".repeat(70), "b".repeat(60));
+        fs::create_dir_all(runtime.join(&deep)).unwrap();
+        fs::write(runtime.join("paper.jar"), b"jar").unwrap();
+        fs::write(runtime.join(&deep).join("lib.jar"), vec![7_u8; 1000]).unwrap();
+        fs::create_dir_all(runtime.join("config")).unwrap();
+        fs::write(runtime.join("config/paper-global.yml"), b"cached").unwrap();
+        let world = dir.path().join("world");
+        fs::create_dir_all(world.join("region")).unwrap();
+        fs::write(world.join("level.dat"), b"level").unwrap();
+        fs::write(world.join("session.lock"), b"lock").unwrap();
+        fs::write(world.join("region/r.0.0.mca"), vec![1_u8; 4096]).unwrap();
+
+        let mut plan = TarPlan::new(0, 0);
+        plan.add_tree(&runtime, "", &|_| true).unwrap();
+        plan.add_tree(&world, "world", &|rel| rel != Path::new("session.lock"))
+            .unwrap();
+        plan.add_bytes("config/paper-global.yml", "patched");
+        plan.add_bytes("ops.json", "[]");
+        plan.add_bytes("/ops.json", "[{}]");
+        let long_file = format!("plugins/{}.jar", "c".repeat(120));
+        plan.add_bytes(&long_file, "long");
+        let mut bytes = Vec::new();
+        plan.write_to(&mut bytes).unwrap();
+        let entries = read_tar(&bytes);
+        let get = |path: &str| {
+            entries
+                .iter()
+                .filter(|(p, _, _)| p == path)
+                .map(|(_, kind, data)| (*kind, data.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(get("paper.jar"), [(b'0', b"jar".to_vec())]);
+        assert_eq!(get(&format!("{deep}/lib.jar")), [(b'0', vec![7_u8; 1000])]);
+        assert_eq!(get(&format!("{deep}/")), [(b'5', Vec::new())]);
+        assert_eq!(
+            get("config/paper-global.yml"),
+            [(b'0', b"patched".to_vec())]
+        );
+        assert_eq!(get("world/"), [(b'5', Vec::new())]);
+        assert_eq!(get("world/level.dat"), [(b'0', b"level".to_vec())]);
+        assert_eq!(get("world/region/r.0.0.mca"), [(b'0', vec![1_u8; 4096])]);
+        assert!(get("world/session.lock").is_empty());
+        assert_eq!(get("ops.json"), [(b'0', b"[{}]".to_vec())]);
+        assert_eq!(get(&long_file), [(b'0', b"long".to_vec())]);
+        // No entry for the destination directory itself; directories before their contents.
+        assert!(
+            entries
+                .iter()
+                .all(|(p, _, _)| !p.is_empty() && p != "/" && p != "./")
+        );
+        let position = |path: &str| entries.iter().position(|(p, _, _)| p == path).unwrap();
+        assert!(position("world/") < position("world/level.dat"));
+        assert_eq!(plan.names().len(), entries.len());
+    }
+
+    #[test]
+    fn ustar_names_and_pax_records() {
+        assert_eq!(split_ustar_name("a/b"), Some(("", "a/b")));
+        let long = format!("{}/{}", "d".repeat(120), "f".repeat(90));
+        assert_eq!(split_ustar_name(&long), Some((&long[..120], &long[121..])));
+        let dir = format!("{}/{}/", "d".repeat(120), "e".repeat(99));
+        assert_eq!(split_ustar_name(&dir), Some((&dir[..120], &dir[121..])));
+        assert_eq!(split_ustar_name(&"x".repeat(101)), None);
+        assert_eq!(pax_record("path", "x"), "9 path=x\n");
+        for len in [80, 89, 90, 91, 98, 99, 990, 995, 999] {
+            let record = pax_record("path", &"p".repeat(len));
+            let (length, _) = record.split_once(' ').unwrap();
+            assert_eq!(length.parse::<usize>().unwrap(), record.len(), "{len}");
+        }
+    }
+
+    #[test]
+    fn docker_timestamps() {
+        assert_eq!(unix_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(unix_seconds("2000-02-29T00:00:00Z"), Some(951_782_400));
+        assert_eq!(
+            unix_seconds("2026-11-19T20:31:02.123456789Z"),
+            Some(1_795_120_262)
+        );
+        assert_eq!(unix_seconds("0001-01-01T00:00:00Z"), None);
+        assert_eq!(unix_seconds("2026-11-19T20:31:02+00:00"), None);
+        assert_eq!(unix_seconds("<no value>"), None);
+    }
+
+    fn leftover(name: &str, stopped: bool, created_ago: u64, host: Option<&str>) -> Leftover {
+        Leftover {
+            id: "abc".to_owned(),
+            name: name.to_owned(),
+            stopped,
+            created: Some(NOW - created_ago),
+            finished: None,
+            pid: pid_from_name(name),
+            host: host.map(str::to_owned),
+        }
+    }
+
+    const NOW: u64 = 1_795_120_262;
+    const HOST: &str = "f2a7f78b/pid:[4026531836]";
+
+    #[test]
+    fn orphans_are_only_dead_owners_and_long_idle_throwaways() {
+        // Process 100 is alive, 200 is gone, 300 cannot be checked.
+        let alive = |pid: u32| match pid {
+            100 => Some(true),
+            200 => Some(false),
+            _ => None,
+        };
+        let reason = |c: &Leftover, own: Option<&str>| orphan_reason(c, NOW, own, &alive);
+        let min = 60;
+        let live = "plank-throwaway-100-0-aaaaaaaa";
+        let dead = "plank-throwaway-200-0-bbbbbbbb";
+        let unknown = "plank-throwaway-300-0-cccccccc";
+
+        // Same boot and namespace: a dead owner's throwaway goes, running or not.
+        assert!(reason(&leftover(dead, false, min, Some(HOST)), Some(HOST)).is_some());
+        assert!(reason(&leftover(dead, true, min, Some(HOST)), Some(HOST)).is_some());
+        // A live sibling's throwaway stays: running, just created, or stopped for a restart.
+        assert_eq!(
+            reason(&leftover(live, false, 3 * 3600, Some(HOST)), Some(HOST)),
+            None
+        );
+        assert_eq!(
+            reason(&leftover(live, true, 5, Some(HOST)), Some(HOST)),
+            None
+        );
+        let mut restarting = leftover(live, true, 20 * min, Some(HOST));
+        restarting.finished = Some(NOW - 2);
+        assert_eq!(reason(&restarting, Some(HOST)), None);
+        // An owner that cannot be checked counts as alive.
+        assert_eq!(
+            reason(&leftover(unknown, false, 3 * 3600, Some(HOST)), Some(HOST)),
+            None
+        );
+        // ...until its throwaway has been stopped for half an hour.
+        let mut idle = leftover(unknown, true, 3 * 3600, Some(HOST));
+        idle.finished = Some(NOW - 31 * min);
+        assert!(reason(&idle, Some(HOST)).is_some());
+        assert!(reason(&leftover(live, true, 31 * min, Some(HOST)), Some(HOST)).is_some());
+
+        // Another boot or namespace (WSL, a CI container): process ids are not trusted.
+        let other = Some("other/pid:[1]");
+        assert_eq!(
+            reason(&leftover(dead, false, 3 * 3600, other), Some(HOST)),
+            None
+        );
+        assert_eq!(
+            reason(&leftover(dead, true, 10 * min, other), Some(HOST)),
+            None
+        );
+        assert!(reason(&leftover(dead, true, 40 * min, other), Some(HOST)).is_some());
+
+        // An older harness (no host label): a dead owner counts only after two hours.
+        assert_eq!(reason(&leftover(dead, false, 3600, None), Some(HOST)), None);
+        assert!(reason(&leftover(dead, false, 3 * 3600, None), Some(HOST)).is_some());
+        assert_eq!(
+            reason(&leftover(live, false, 3 * 3600, None), Some(HOST)),
+            None
+        );
+
+        // Windows and macOS (no identity): age of a stopped throwaway only.
+        assert_eq!(reason(&leftover(dead, false, 3 * 3600, None), None), None);
+        assert_eq!(reason(&leftover(dead, true, 10 * min, None), None), None);
+        assert!(reason(&leftover(dead, true, 40 * min, None), None).is_some());
+
+        // Never anything that is not named like a throwaway.
+        for name in [
+            "plank-paper-reference",
+            "plank-paper-terrain",
+            "plank-worldlab-1",
+        ] {
+            let mut other = leftover(name, true, 3 * 3600, Some(HOST));
+            other.pid = Some(200);
+            assert_eq!(reason(&other, Some(HOST)), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn inspected_leftovers() {
+        let line = "0123abcd\t/plank-throwaway-589672-0-40c31027\texited\t\
+                    2026-11-18T20:31:02.5Z\t2026-11-18T21:00:00.1Z\t589672\t";
+        let parsed = Leftover::parse(line).unwrap();
+        assert_eq!(parsed.name, "plank-throwaway-589672-0-40c31027");
+        assert!(parsed.stopped);
+        assert_eq!(parsed.pid, Some(589_672));
+        assert_eq!(parsed.host, None);
+        assert_eq!(parsed.finished, unix_seconds("2026-11-18T21:00:00Z"));
+        let created = "f\t/plank-throwaway-7-1-x\tcreated\t2026-11-18T20:31:02Z\t\
+                       0001-01-01T00:00:00Z\t\tboot/pid:[4]";
+        let parsed = Leftover::parse(created).unwrap();
+        assert!(parsed.stopped);
+        assert_eq!((parsed.finished, parsed.pid), (None, Some(7)));
+        assert_eq!(parsed.host.as_deref(), Some("boot/pid:[4]"));
+        let running = "f\t/plank-throwaway-7-1-x\trunning\t2026-11-18T20:31:02Z\t\
+                       0001-01-01T00:00:00Z\t7\tboot/pid:[4]";
+        assert!(!Leftover::parse(running).unwrap().stopped);
+        assert_eq!(
+            Leftover::parse("f\t/plank-paper-reference\texited\tx\tx\t\t"),
+            None
+        );
+        assert_eq!(Leftover::parse("garbage"), None);
+        assert_eq!(pid_from_name("plank-throwaway-42-3-ab"), Some(42));
+        assert_eq!(pid_from_name("plank-throwaway-x-3-ab"), None);
     }
 
     #[test]
@@ -1248,5 +2582,6 @@ mod tests {
     fn names_are_unique() {
         assert_ne!(unique_name(), unique_name());
         assert!(unique_name().starts_with("plank-throwaway-"));
+        assert_eq!(pid_from_name(&unique_name()), Some(std::process::id()));
     }
 }
