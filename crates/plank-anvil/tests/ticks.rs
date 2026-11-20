@@ -151,7 +151,7 @@ fn missing_lists_are_written_empty() {
 #[test]
 fn scheduled_ticks_merge_after_the_loaded_ones() {
     let at = |x: i32, id: &str| SavedTick {
-        id: id.to_owned(),
+        id: TickKind::Block.id_of(id).unwrap(),
         pos: BlockPos::new(x, 64, 0),
         delay: 1,
         priority: 0,
@@ -173,7 +173,7 @@ fn scheduled_ticks_merge_after_the_loaded_ones() {
             at(1, "minecraft:water")
         ]
     );
-    let written = ticks::write(&merged);
+    let written = ticks::write(&merged, TickKind::Block);
     assert_eq!(
         ticks::read(Some(&written), ChunkPos::new(0, 0), TickKind::Block),
         merged

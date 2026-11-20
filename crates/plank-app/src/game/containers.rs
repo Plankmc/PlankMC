@@ -57,9 +57,9 @@ use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::PlayerInventory;
 use plank_game::loot::random::LegacyRandom;
 use plank_game::menu::{Menu, MenuOutput, PlayerMenus, Storage};
-use plank_game::world::BlockWorld;
 use plank_game::world::events::WorldEvent;
 use plank_game::world::flags::UpdateFlags;
+use plank_game::world::{BlockWorld, ContainerViewer};
 use plank_items::{ItemSlot, ItemStack};
 use plank_nbt::Tag;
 use plank_ports::ConnectionId;
@@ -768,6 +768,17 @@ pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, pla
         state.containers.flush(&mut state.world.chunks);
     }
     stop_open(state, &viewing);
+}
+
+/// The players with a container menu open, as the opener rechecks of the block world see them
+/// (M9 design D17): built each time the server creates a `LevelBlocks`. W0 stub (package C):
+/// nobody.
+pub(crate) fn viewer_snapshot(
+    containers: &Containers,
+    players: &FxHashMap<ConnectionId, Player>,
+) -> Vec<ContainerViewer> {
+    let _ = (containers, players);
+    Vec::new()
 }
 
 /// D7 step 6b, after the menu broadcasts; see the module documentation.

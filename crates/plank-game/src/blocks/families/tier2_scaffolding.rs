@@ -16,7 +16,7 @@ use plank_types::BlockPos;
 use super::state::{get_int, name, sturdy, with_bool, with_int};
 use crate::interaction::place_context::PlaceContext;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, block_id, relative};
 
 /// The scaffolding block.
 const SCAFFOLDING: &str = "minecraft:scaffolding";
@@ -81,7 +81,7 @@ pub fn schedule_check(world: &mut dyn BlockWorld, pos: BlockPos) {
         world,
         TickKind::Block,
         pos,
-        SCAFFOLDING,
+        block_id(plank_data::blocks::default_state(SCAFFOLDING).unwrap_or(0)),
         1,
         TickPriority::Normal,
     );

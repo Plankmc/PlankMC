@@ -1,5 +1,8 @@
-//! Player interaction with blocks: digging and placement rules.
+//! Player interaction with blocks: digging and placement rules, buckets and the ray trace of
+//! item uses.
 
+pub mod bucket;
+pub mod clip;
 pub mod destroy_speed;
 pub mod dig;
 pub mod place;

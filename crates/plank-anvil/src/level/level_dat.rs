@@ -354,11 +354,60 @@ pub(super) fn difficulty(data: &Compound) -> DifficultySettings {
     DifficultySettings::read(data).unwrap_or(DifficultySettings::DEFAULT)
 }
 
+/// Whether `level.dat`'s `Data` enables the `redstone_experiments` feature: its data pack is
+/// in `DataPacks.Enabled` or the flag is in `enabled_features` (M9 design D24: Plank warns and
+/// runs vanilla redstone).
+pub(super) fn redstone_experiments(data: &Compound) -> bool {
+    let named = |tags: Option<&[Tag]>, names: &[&str]| {
+        tags.unwrap_or_default()
+            .iter()
+            .any(|tag| matches!(tag, Tag::String(s) if names.contains(&s.as_str())))
+    };
+    let packs = data
+        .compound("DataPacks")
+        .and_then(|packs| packs.list("Enabled"));
+    named(
+        packs,
+        &["redstone_experiments", "minecraft:redstone_experiments"],
+    ) || named(
+        data.list("enabled_features"),
+        &["minecraft:redstone_experiments"],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use plank_types::{Difficulty, GameMode};
 
     use super::*;
+
+    #[test]
+    fn redstone_experiments_from_packs_or_features() {
+        let options = NewWorldOptions {
+            seed: 0,
+            game_mode: GameMode::Survival,
+            difficulty: Difficulty::Normal,
+            hardcore: false,
+            flat: plank_ports::FlatSettings::classic(),
+            spawn_y: -60,
+        };
+        let root = new_world("world", &options, 0);
+        let data = root.compound("Data").unwrap();
+        // A new world lists the pack as disabled.
+        assert!(!redstone_experiments(data));
+        let enabled =
+            |list: Vec<&str>| Tag::List(list.into_iter().map(Tag::from).collect::<Vec<_>>());
+        let packs = Compound::new().with(
+            "DataPacks",
+            Compound::new().with("Enabled", enabled(vec!["vanilla", "redstone_experiments"])),
+        );
+        assert!(redstone_experiments(&packs));
+        let features = Compound::new().with(
+            "enabled_features",
+            enabled(vec!["minecraft:vanilla", "minecraft:redstone_experiments"]),
+        );
+        assert!(redstone_experiments(&features));
+    }
 
     #[test]
     fn brands_append_plank_once() {

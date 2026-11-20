@@ -14,8 +14,7 @@
 
 use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
 use plank_game::world::flags::{UPDATE_LIMIT, UpdateFlags};
-use plank_game::world::updater::update_neighbors_at;
-use plank_game::world::{BlockWorld, block_id, destroy_block};
+use plank_game::world::{BlockWorld, destroy_block, update_neighbours_on_block_set};
 use plank_types::BlockPos;
 use plank_types::text::{TextComponent, TranslationArg};
 
@@ -92,19 +91,6 @@ pub(super) fn place_flags(strict: bool) -> UpdateFlags {
         } else {
             UpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS
         }
-}
-
-/// `ServerLevel.updateNeighboursOnBlockSet(pos, oldState)`: a replaced block tells its
-/// neighbours it is gone (`affectNeighborsAfterRemoval`), then the six neighbours get a
-/// neighbour update from the new block.
-pub(super) fn update_neighbours_on_block_set(world: &mut dyn BlockWorld, pos: BlockPos, old: u16) {
-    let new = world.state(pos);
-    if block_id(old) != block_id(new) {
-        world
-            .behaviour()
-            .affect_neighbors_after_removal(world, old, pos, false);
-    }
-    update_neighbors_at(world, pos, block_id(new), None);
 }
 
 fn failed() -> CommandSyntaxError {

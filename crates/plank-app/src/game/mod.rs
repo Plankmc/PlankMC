@@ -19,10 +19,17 @@ mod chunk_view;
 mod chunks;
 pub mod commands;
 mod containers;
+// The `debug_subscription_request` arm (W0 integration) and package DTC call the rest.
+#[allow(
+    dead_code,
+    reason = "the debug_subscription_request arm (M9 W0 integration) calls this API"
+)]
+mod debug;
 mod entities;
 mod interaction;
 mod inventory;
 mod level;
+mod level_tick;
 pub mod light;
 mod player;
 mod player_data;
@@ -295,6 +302,8 @@ pub(crate) struct ServerState {
     interaction: interaction::InteractionState,
     /// Open containers: decoded contents, viewers and lids (M7 D22).
     containers: containers::Containers,
+    /// Debug subscriptions (M9 D30).
+    debug: debug::DebugSubscriptions,
 }
 
 impl ServerState {
@@ -358,10 +367,12 @@ impl ServerState {
             admin,
             tick_rate: TickRateManager::default(),
             tick_samples: TickSamples::default(),
-            block_changes: block_world::BlockChanges::new(max_chained_neighbor_updates),
+            // Vanilla seeds the level's randoms from the clock (M9 D12).
+            block_changes: block_world::BlockChanges::new(max_chained_neighbor_updates, now_ms()),
             entities: entities::Entities::default(),
             interaction: interaction::InteractionState::new(world_seed),
             containers: containers::Containers::default(),
+            debug: debug::DebugSubscriptions::default(),
         }
     }
 
@@ -448,6 +459,9 @@ impl ServerState {
             S::UseItemOn(packet) => self.handle_use_item_on(connection, &packet),
             S::UseItem(packet) => self.handle_use_item(connection, &packet),
             S::SignUpdate(packet) => self.handle_sign_update(connection, &packet),
+            // W0 integration: the `debug_subscription_request` arm goes here once package X1's
+            // packet lands (M9 D30): store the requested `minecraft:debug_subscription` ids
+            // with `self.debug.request(connection, ids)`.
             packet => {
                 let Some(player) = self.players.get_mut(&connection) else {
                     return;
@@ -734,6 +748,7 @@ impl ServerState {
         };
         info!("{} lost connection: {reason}", player.name());
         self.command_players.remove(&connection);
+        self.debug.player_left(connection);
         self.entities.remove_player(connection);
         // Paper closes the open menu and drops the carried stack before the save (M7 D21).
         containers::player_left(self, connection, &mut player);
@@ -769,7 +784,7 @@ impl ServerState {
         self.world.level_state.game_time()
     }
 
-    /// One tick, in the order of §4.2.
+    /// One tick, in the order of §4.2 with M9's phases (design D7; `level_tick`).
     fn tick(&mut self, now: Instant) {
         // 1. Time: the tick rate manager first, then game time, clocks and weather while the
         // game runs normally (M6 D16).
@@ -810,9 +825,21 @@ impl ServerState {
         };
         self.world.chunks.tick(self.tick_count, &ctx);
 
-        // 6a. Chunk broadcast (M7 D7): the outbox's packet side effects, then the light
-        // updates of the holders whose light changed (M8 D35), then each changed chunk's block
-        // updates and block entity data. Light work stays in the outbox until step 6d.
+        // 5a–5c (M9 D7): scheduled block and fluid ticks while the game runs normally, the
+        // ticking-level update always, then random ticks.
+        let runs = self.tick_rate.runs_normally();
+        if runs {
+            self.tick_scheduled();
+        }
+        self.update_ticking_levels();
+        if runs {
+            self.tick_random();
+        }
+
+        // 6a. Outbox drain 1 and the chunk broadcast (M7 D7): the outbox's packet side effects,
+        // then the light updates of the holders whose light changed (M8 D35), then each changed
+        // chunk's block updates and block entity data. Light work stays in the outbox until
+        // step 6d.
         self.prepare_world_outbox();
         let item_events = broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
         // M7 W3-K: the outbox's item spawns and block drops, after its packets.
@@ -823,6 +850,13 @@ impl ServerState {
             &self.world.chunks,
             &mut self.players,
         );
+
+        // 6a′ (M9 D7). Block events, then outbox drain 2.
+        if runs {
+            let mark = self.outbox_len();
+            self.tick_block_events();
+            self.drain_phase_outbox(mark);
+        }
 
         // 6b. Digging (M7 D12): its level events and crack stages go out at once, block
         // changes and drops with the next tick's broadcast, like vanilla.
@@ -846,6 +880,13 @@ impl ServerState {
         recipes::tick(self);
         // Item entity removals and trackers (M7 D26).
         self.sync_items();
+
+        // 6b′ (M9 D7). Block-entity tickers, then outbox drain 3.
+        if runs {
+            let mark = self.outbox_len();
+            self.tick_block_entities();
+            self.drain_phase_outbox(mark);
+        }
 
         // 6d. Light pass (M8 D35) over this tick's light work; its light updates go out in the
         // next tick's broadcast.

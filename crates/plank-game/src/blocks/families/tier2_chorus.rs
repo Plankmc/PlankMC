@@ -16,7 +16,7 @@ use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, block_id, relative};
 
 const PLANT: &str = "minecraft:chorus_plant";
 const FLOWER: &str = "minecraft:chorus_flower";
@@ -137,7 +137,7 @@ fn schedule_break(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         world,
         TickKind::Block,
         pos,
-        name(state),
+        block_id(state),
         1,
         TickPriority::Normal,
     );

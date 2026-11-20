@@ -2,8 +2,9 @@
 //! rules (this crate's and the application's).
 //!
 //! Every chunk is loaded (created empty on first write) unless [`MemoryWorld::unload`] marked
-//! it; clients updates are recorded in order ([`MemoryWorld::changed`]); obstruction boxes are
-//! given by the test.
+//! it, and every loaded chunk is block and entity ticking; clients updates are recorded in
+//! order ([`MemoryWorld::changed`]); obstruction boxes and container viewers are given by the
+//! test. [`MemoryWorld::step`] runs whole ticks of the M9 phases (design D38).
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,7 +13,7 @@ use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{BlockEntity, BlockWrite, Chunk, LocalPos, ScheduledTicks};
 
-use super::{BlockWorld, WorldContext};
+use super::{BlockWorld, ContainerViewer, WorldContext, level};
 use crate::blocks::{self, BlockBehaviour};
 
 /// An in-memory world; see the module documentation.
@@ -23,6 +24,7 @@ pub struct MemoryWorld {
     unloaded: HashSet<ChunkPos>,
     changed: Vec<BlockPos>,
     obstacles: Vec<Aabb>,
+    viewers: Vec<ContainerViewer>,
     game_time: i64,
     context: WorldContext,
     behaviour: &'static dyn BlockBehaviour,
@@ -49,15 +51,16 @@ impl MemoryWorld {
             unloaded: HashSet::new(),
             changed: Vec::new(),
             obstacles: Vec::new(),
+            viewers: Vec::new(),
             game_time: 0,
             context: WorldContext::default(),
             behaviour,
         }
     }
 
-    /// Replaces the neighbour updater's cap.
+    /// Replaces the neighbour updater's cap (with a fresh context).
     pub fn set_max_chained_updates(&mut self, max: i32) {
-        self.context = WorldContext::new(max);
+        self.context = WorldContext::new(max, 0);
     }
 
     /// Sets the game time.
@@ -74,6 +77,26 @@ impl MemoryWorld {
     /// Adds a box that blocks building.
     pub fn add_obstacle(&mut self, aabb: Aabb) {
         self.obstacles.push(aabb);
+    }
+
+    /// Sets the players with a container menu open ([`BlockWorld::container_viewers`]).
+    pub fn set_container_viewers(&mut self, viewers: Vec<ContainerViewer>) {
+        self.viewers = viewers;
+    }
+
+    /// Runs `n` whole ticks (M9 design D38): game time + 1, then the scheduled ticks, the
+    /// random ticks over every created chunk (in chunk order), the block events and the
+    /// block-entity tickers, like the server's phases 5a, 5c, 6a′ and 6b′.
+    pub fn step(&mut self, n: u32) {
+        for _ in 0..n {
+            self.game_time += 1;
+            level::scheduled_ticks(self);
+            let mut chunks: Vec<ChunkPos> = self.chunks.keys().copied().collect();
+            chunks.sort_unstable();
+            level::random_ticks(self, &chunks);
+            level::block_events(self);
+            level::block_entities(self);
+        }
     }
 
     /// Writes a state with no side effect at all (test setup).
@@ -154,6 +177,7 @@ impl BlockWorld for MemoryWorld {
     }
 
     fn block_entity_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
+        self.context.block_entities.invalidate(pos);
         self.chunks
             .get_mut(&pos.chunk())?
             .block_entities_mut()
@@ -161,12 +185,14 @@ impl BlockWorld for MemoryWorld {
     }
 
     fn put_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> Option<BlockEntity> {
+        self.context.block_entities.invalidate(pos);
         self.chunk_mut(pos)?
             .block_entities_mut()
             .insert(LocalPos::from_block(pos.x, pos.y, pos.z), entity)
     }
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
+        self.context.block_entities.invalidate(pos);
         self.chunks
             .get_mut(&pos.chunk())?
             .block_entities_mut()
@@ -206,7 +232,23 @@ impl BlockWorld for MemoryWorld {
         &mut self.context
     }
 
+    fn context_ref(&self) -> &WorldContext {
+        &self.context
+    }
+
     fn behaviour(&self) -> &'static dyn BlockBehaviour {
         self.behaviour
+    }
+
+    fn chunk_at(&self, pos: ChunkPos) -> Option<&Chunk> {
+        self.chunks.get(&pos)
+    }
+
+    fn is_block_ticking(&self, pos: ChunkPos) -> bool {
+        !self.unloaded.contains(&pos)
+    }
+
+    fn container_viewers(&self) -> &[ContainerViewer] {
+        &self.viewers
     }
 }

@@ -15,27 +15,47 @@
 //! 3. `onPlace` (unless [`UpdateFlags::SKIP_ON_PLACE`]), then the new block entity: a
 //!    mismatched one is replaced, a missing one created;
 //! 4. if the state is still the one written: the client update ([`UpdateFlags::CLIENTS`]),
-//!    neighbour updates ([`UpdateFlags::NEIGHBORS`]), shape updates of the six neighbours
+//!    neighbour updates ([`UpdateFlags::NEIGHBORS`]) followed by the output-signal step for a
+//!    state with an analog output ([`notify_neighbors`]), shape updates of the six neighbours
 //!    (unless [`UpdateFlags::KNOWN_SHAPE`] or the limit is spent) and the POI record.
 //!
 //! Side effects go to the [`WorldEvents`] outbox of the [`WorldContext`], which also holds
-//! the neighbour updater and the scheduled-tick counter that live as long as the level.
+//! what lives as long as the level: the neighbour updater, the scheduled-tick counter and
+//! runners, block events, block-entity tickers, the live block-entity store, the randoms, the
+//! rules and the redstone state (M9 design D37).
+//!
+//! M9 adds the tick machinery around it: [`ticks`] (scheduled ticks), [`block_events`],
+//! [`be_tickers`], [`random_ticks`] with [`precipitation`], [`random`] and the phase driver
+//! [`level`].
 
+pub mod be_tickers;
+pub mod block_events;
 pub mod events;
 pub mod flags;
+pub mod level;
 pub mod memory;
+pub mod precipitation;
+pub mod random;
+pub mod random_ticks;
 pub mod ticks;
 pub mod updater;
 
 use plank_data::shapes::Aabb;
-use plank_types::BlockPos;
-use plank_world::{BlockEntity, BlockWrite, ScheduledTicks};
+use plank_types::{BlockPos, ChunkPos, Vec3};
+use plank_world::{BlockEntity, BlockWrite, Chunk, ScheduledTicks};
 
 pub use plank_data::shapes::Face as Direction;
 
+use crate::block_entity::BlockEntityStore;
 use crate::blocks::{self, BlockBehaviour};
+use crate::loot::random::{LegacyRandom, RandomSource};
+use crate::redstone::RedstoneState;
+use be_tickers::BlockEntityTickers;
+use block_events::BlockEvents;
 use events::{LightWork, WorldEvent, WorldEvents};
-use flags::{UPDATE_LIMIT, UpdateFlags};
+use flags::{DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES, UPDATE_LIMIT, UpdateFlags};
+use random::{PositionLcg, SimpleRandom};
+use ticks::level::{DEFAULT_MAX_TICKS, LevelTicks};
 use updater::NeighborUpdater;
 
 /// Neighbour update order (`NeighborUpdater.UPDATE_ORDER`): W E D U N S.
@@ -82,9 +102,8 @@ pub fn block_id(state: u16) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
-/// What the rules keep for as long as the level lives: the side-effect outbox, the neighbour
-/// updater and the level-wide scheduled-tick counter.
-#[derive(Debug, Default)]
+/// What the rules keep for as long as the level lives (M9 design D37).
+#[derive(Debug)]
 pub struct WorldContext {
     /// The outbox.
     pub events: WorldEvents,
@@ -92,17 +111,107 @@ pub struct WorldContext {
     pub updater: NeighborUpdater,
     /// The next scheduled tick's sub-tick order (`LevelTicks` `nextSubTickCount`).
     pub sub_tick: i64,
+    /// The runner of scheduled block ticks (D4).
+    pub block_ticks: LevelTicks,
+    /// The runner of scheduled fluid ticks (D4).
+    pub fluid_ticks: LevelTicks,
+    /// Queued block events (D8).
+    pub block_events: BlockEvents,
+    /// Block-entity tickers (D9).
+    pub tickers: BlockEntityTickers,
+    /// The live block-entity store (D15).
+    pub block_entities: BlockEntityStore,
+    /// The level random (`LegacyRandom`, D12): block ticks, sound pitches, dispensers.
+    pub random: LegacyRandom,
+    /// The random of random ticks and the precipitation trigger (D12).
+    pub tick_random: SimpleRandom,
+    /// The position generator of precipitation hits (D11).
+    pub position_lcg: PositionLcg,
+    /// `handlingTick`: set from the block ticks to the end of the block events (D38).
+    pub handling_tick: bool,
+    /// The game rules the rules read (D13), refreshed by the application.
+    pub rules: Rules,
+    /// The dimension's fluid attributes (D13, D22), refreshed by the application.
+    pub environment: Environment,
+    /// Wires muted and the torches' burnout list (D25, D27).
+    pub redstone: RedstoneState,
+}
+
+impl Default for WorldContext {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES, 0)
+    }
 }
 
 impl WorldContext {
-    /// A context whose updater caps runs at `max_chained_neighbor_updates`.
-    pub fn new(max_chained_neighbor_updates: i32) -> Self {
+    /// A context whose updater caps runs at `max_chained_neighbor_updates`, with its randoms
+    /// seeded from `seed` (the application seeds it from the clock, like vanilla).
+    pub fn new(max_chained_neighbor_updates: i32, seed: i64) -> Self {
+        let mut seeder = LegacyRandom::new(seed);
         Self {
             events: WorldEvents::new(),
             updater: NeighborUpdater::new(max_chained_neighbor_updates),
             sub_tick: 0,
+            block_ticks: LevelTicks::new(DEFAULT_MAX_TICKS),
+            fluid_ticks: LevelTicks::new(DEFAULT_MAX_TICKS),
+            block_events: BlockEvents::new(),
+            tickers: BlockEntityTickers::new(),
+            block_entities: BlockEntityStore::new(),
+            random: LegacyRandom::new(seeder.next_long()),
+            tick_random: SimpleRandom::new(seeder.next_long()),
+            position_lcg: PositionLcg::new(seeder.next_int()),
+            handling_tick: false,
+            rules: Rules::default(),
+            environment: Environment::default(),
+            redstone: RedstoneState::default(),
         }
     }
+}
+
+/// The game rules the block rules read (M9 design D13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    /// `random_tick_speed` (vanilla default 3).
+    pub random_tick_speed: i32,
+    /// `water_source_conversion` (default on).
+    pub water_source_conversion: bool,
+    /// `lava_source_conversion` (default off).
+    pub lava_source_conversion: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            random_tick_speed: 3,
+            water_source_conversion: true,
+            lava_source_conversion: false,
+        }
+    }
+}
+
+/// The level's dimension attributes the fluid rules read (M9 design D13, D22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Environment {
+    /// `gameplay/fast_lava` (the nether).
+    pub fast_lava: bool,
+    /// `gameplay/water_evaporates` (the nether).
+    pub water_evaporates: bool,
+}
+
+/// A player who has a container menu open, as the opener rechecks see them (M9 design D17):
+/// the application builds the snapshot when it creates a block world.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContainerViewer {
+    /// The player's entity id.
+    pub entity_id: i32,
+    /// The container block the menu shows.
+    pub target: BlockPos,
+    /// The other half, when the menu shows a double chest.
+    pub other_half: Option<BlockPos>,
+    /// The player's eye position.
+    pub eyes: Vec3,
+    /// The player's `minecraft:block_interaction_range`.
+    pub interaction_range: f64,
 }
 
 /// A level's blocks, block entities and scheduled ticks, as the game rules see them.
@@ -127,11 +236,13 @@ pub trait BlockWorld {
     fn write_state(&mut self, pos: BlockPos, state: u16) -> Option<BlockWrite>;
     /// The block entity at `pos`.
     fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntity>;
-    /// The block entity at `pos`, mutable (the chunk becomes unsaved).
+    /// The block entity at `pos`, mutable (the chunk becomes unsaved). Drops the live entry
+    /// at `pos` ([`BlockEntityStore::invalidate`], D15).
     fn block_entity_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity>;
-    /// Stores a block entity at `pos`, returning the one it replaced.
+    /// Stores a block entity at `pos`, returning the one it replaced. Drops the live entry at
+    /// `pos` (D15).
     fn put_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> Option<BlockEntity>;
-    /// Removes the block entity at `pos`.
+    /// Removes the block entity at `pos`. Drops the live entry at `pos` (D15).
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity>;
     /// `sendBlockUpdated`: queue `pos` for the next chunk broadcast.
     fn block_changed(&mut self, pos: BlockPos);
@@ -144,10 +255,24 @@ pub trait BlockWorld {
     fn ticks_mut(&mut self, pos: BlockPos) -> Option<&mut ScheduledTicks>;
     /// The level's game time.
     fn game_time(&self) -> i64;
-    /// The rules' long-lived state: outbox, updater, sub-tick counter.
+    /// The rules' long-lived state ([`WorldContext`]).
     fn context(&mut self) -> &mut WorldContext;
+    /// The rules' long-lived state, read-only.
+    fn context_ref(&self) -> &WorldContext;
     /// The per-block behaviour (normally [`blocks::vanilla`]).
     fn behaviour(&self) -> &'static dyn BlockBehaviour;
+    /// The loaded chunk at `pos` (the random-tick lists of its sections).
+    fn chunk_at(&self, pos: ChunkPos) -> Option<&Chunk>;
+    /// Whether the chunk at `pos` is block ticking (D5): scheduled ticks, block events and
+    /// block entities run there.
+    fn is_block_ticking(&self, pos: ChunkPos) -> bool;
+    /// The players with a container menu open (D17), as of the world's creation.
+    fn container_viewers(&self) -> &[ContainerViewer];
+
+    /// Paper's `getBlockStateIfLoaded`: the state at `pos`, `None` in an unloaded chunk.
+    fn state_if_loaded(&self, pos: BlockPos) -> Option<u16> {
+        self.is_loaded(pos).then(|| self.state(pos))
+    }
 
     /// `Level.setBlock(pos, state, flags, limit)`; see the module documentation. Returns
     /// whether the state was written (vanilla's result).
@@ -194,7 +319,7 @@ pub fn set_block(
         world.block_changed(pos);
     }
     if flags.contains(UpdateFlags::NEIGHBORS) {
-        updater::update_neighbors_at(world, pos, block_id(old), None);
+        notify_neighbors(world, pos, old, state);
     }
     if !flags.contains(UpdateFlags::KNOWN_SHAPE) && limit > 0 {
         let neighbour_flags = flags.without(UpdateFlags::SUPPRESS_DROPS | UpdateFlags::NEIGHBORS);
@@ -213,6 +338,34 @@ pub fn set_block(
         world.context().events.poi_changed(pos.section());
     }
     true
+}
+
+/// Step 7 of `setBlock` with [`UpdateFlags::NEIGHBORS`] (`notifyAndUpdatePhysics`, RS §1.2):
+/// the six neighbours hear that the `old` block changed, then, when `state` (the new state)
+/// has an analog output, the comparators around `pos` are told
+/// ([`crate::redstone::signal::update_neighbour_for_output_signal`]).
+pub fn notify_neighbors(world: &mut dyn BlockWorld, pos: BlockPos, old: u16, state: u16) {
+    updater::update_neighbors_at(world, pos, block_id(old), None);
+    if world.behaviour().has_analog_output(state) {
+        crate::redstone::signal::update_neighbour_for_output_signal(world, pos, block_id(state));
+    }
+}
+
+/// `ServerLevel.updateNeighboursOnBlockSet(pos, oldState)` (what `/setblock` and `/fill` run
+/// after placing, unless `strict`): a replaced block tells its neighbours it is gone
+/// (`affectNeighborsAfterRemoval`), the six neighbours get a neighbour update from the new
+/// block, then the output-signal step for a new state with an analog output (RS §1.2).
+pub fn update_neighbours_on_block_set(world: &mut dyn BlockWorld, pos: BlockPos, old: u16) {
+    let new = world.state(pos);
+    if block_id(old) != block_id(new) {
+        world
+            .behaviour()
+            .affect_neighbors_after_removal(world, old, pos, false);
+    }
+    updater::update_neighbors_at(world, pos, block_id(new), None);
+    if world.behaviour().has_analog_output(new) {
+        crate::redstone::signal::update_neighbour_for_output_signal(world, pos, block_id(new));
+    }
 }
 
 /// The rules part of `LevelChunk.setBlockState` after the section write: light work, block

@@ -8,7 +8,7 @@ use super::{Family, Soil, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, block_id, relative};
 
 /// `LeavesBlock` distance: 7 means no log within reach.
 const MAX_DISTANCE: i32 = 7;
@@ -111,7 +111,7 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
             // The distance itself is updated by the scheduled tick (M9).
             let distance = distance_at(update.neighbor_state) + 1;
             if distance != 1 || get_int(state, "distance") != Some(distance) {
-                let block = state::name(state);
+                let block = block_id(state);
                 schedule_tick(
                     world,
                     TickKind::Block,

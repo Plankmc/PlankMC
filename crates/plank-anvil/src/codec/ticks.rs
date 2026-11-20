@@ -9,6 +9,11 @@
 //! since, at most one per position and type (vanilla never schedules a tick that
 //! `hasScheduledTick` already finds).
 //!
+//! Tick types are numeric in memory (M9 design D3): an id names a `minecraft:block` registry
+//! entry in `block_ticks` and a `minecraft:fluid` entry in `fluid_ticks`. Names exist only
+//! here: [`read`] maps each name to its registry id (unknown names are dropped, as vanilla
+//! drops them) and [`write`] maps the ids back.
+//!
 //! Plank runs no scheduled tick before M9: delays are kept as stored, which is what a chunk
 //! that never ticked keeps in vanilla too.
 
@@ -48,13 +53,23 @@ impl TickKind {
         }
     }
 
-    /// Whether `id` (canonical) names an entry of this kind's registry.
-    fn knows(self, id: &str) -> bool {
+    /// The registry id of `name` (canonical) in this kind's registry.
+    pub fn id_of(self, name: &str) -> Option<u32> {
         match self {
-            Self::Block => plank_data::blocks::block(id).is_some(),
-            Self::Fluid => {
-                static_registry("minecraft:fluid").is_some_and(|r| r.id_of(id).is_some())
-            }
+            Self::Block => plank_data::blocks::block(name)
+                .and_then(|b| plank_data::blocks::block_index(b.default_state))
+                .and_then(|index| u32::try_from(index).ok()),
+            Self::Fluid => static_registry("minecraft:fluid").and_then(|r| r.id_of(name)),
+        }
+    }
+
+    /// The name of registry id `id` in this kind's registry.
+    pub fn name_of(self, id: u32) -> Option<&'static str> {
+        match self {
+            Self::Block => plank_data::blocks::BLOCKS
+                .get(usize::try_from(id).ok()?)
+                .map(|b| b.name),
+            Self::Fluid => static_registry("minecraft:fluid").and_then(|r| r.entry(id)),
         }
     }
 }
@@ -62,8 +77,8 @@ impl TickKind {
 /// One saved tick.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SavedTick {
-    /// The block or fluid id, canonical (`minecraft:water`).
-    pub id: String,
+    /// The `minecraft:block` or `minecraft:fluid` registry id (saved by name, `i`).
+    pub id: u32,
     /// The ticked position.
     pub pos: BlockPos,
     /// Ticks left until it fires (`t`), relative to the save.
@@ -83,10 +98,7 @@ pub fn read(tag: Option<&Tag>, pos: ChunkPos, kind: TickKind) -> Vec<SavedTick> 
         .iter()
         .filter_map(Tag::as_compound)
         .filter_map(|tick| {
-            let id = parse_identifier(tick.string("i")?)?;
-            if !kind.knows(&id) {
-                return None;
-            }
+            let id = kind.id_of(&parse_identifier(tick.string("i")?)?)?;
             let at = BlockPos::new(
                 tick.int("x").unwrap_or(0),
                 tick.int("y").unwrap_or(0),
@@ -102,21 +114,23 @@ pub fn read(tag: Option<&Tag>, pos: ChunkPos, kind: TickKind) -> Vec<SavedTick> 
         .collect()
 }
 
-/// A tick list as vanilla's `SavedTick.save` writes it.
-pub fn write(ticks: &[SavedTick]) -> Tag {
+/// A tick list of `kind` as vanilla's `SavedTick.save` writes it. A tick whose id names no
+/// entry of the kind's registry cannot be named and is left out (vanilla could not load it).
+pub fn write(ticks: &[SavedTick], kind: TickKind) -> Tag {
     Tag::List(
         ticks
             .iter()
-            .map(|tick| {
-                Tag::Compound(
+            .filter_map(|tick| {
+                let name = kind.name_of(tick.id)?;
+                Some(Tag::Compound(
                     Compound::new()
-                        .with("i", tick.id.as_str())
+                        .with("i", name)
                         .with("x", tick.pos.x)
                         .with("y", tick.pos.y)
                         .with("z", tick.pos.z)
                         .with("t", tick.delay)
                         .with("p", tick.priority),
-                )
+                ))
             })
             .collect(),
     )
@@ -143,7 +157,7 @@ pub(super) fn normalise(root: &mut Compound, pos: ChunkPos) {
     for kind in [TickKind::Block, TickKind::Fluid] {
         if root.contains_key(kind.key()) {
             let ticks = read(root.get(kind.key()), pos, kind);
-            root.insert(kind.key(), write(&ticks));
+            root.insert(kind.key(), write(&ticks, kind));
         }
     }
 }
@@ -165,6 +179,10 @@ mod tests {
         )
     }
 
+    fn block(name: &str) -> u32 {
+        TickKind::Block.id_of(name).unwrap()
+    }
+
     #[test]
     fn reads_like_vanilla() {
         let list = Tag::List(vec![
@@ -180,19 +198,19 @@ mod tests {
             ticks,
             [
                 SavedTick {
-                    id: "minecraft:sand".into(),
+                    id: block("minecraft:sand"),
                     pos: BlockPos::new(1, 64, 2),
                     delay: 3,
                     priority: 0,
                 },
                 SavedTick {
-                    id: "minecraft:sand".into(),
+                    id: block("minecraft:sand"),
                     pos: BlockPos::new(15, -64, 15),
                     delay: 0,
                     priority: 3,
                 },
                 SavedTick {
-                    id: "minecraft:water".into(),
+                    id: block("minecraft:water"),
                     pos: BlockPos::new(1, 64, 2),
                     delay: 1,
                     priority: 0,
@@ -201,6 +219,9 @@ mod tests {
         );
         let fluids = read(Some(&list), ChunkPos::new(0, 0), TickKind::Fluid);
         assert_eq!(fluids.len(), 1, "only minecraft:water is a fluid");
+        // `minecraft:water` is fluid 2 (`flowing_water` is 1).
+        assert_eq!(fluids[0].id, 2);
+        assert_eq!(TickKind::Fluid.name_of(1), Some("minecraft:flowing_water"));
         assert!(read(None, ChunkPos::new(0, 0), TickKind::Block).is_empty());
         assert!(read(Some(&Tag::Int(1)), ChunkPos::new(0, 0), TickKind::Block).is_empty());
     }
@@ -209,13 +230,18 @@ mod tests {
     fn writes_vanillas_keys_and_round_trips() {
         let list = Tag::List(vec![tick("minecraft:lava", -1, 10, -16, 20, -1)]);
         let ticks = read(Some(&list), ChunkPos::new(-1, -1), TickKind::Fluid);
-        assert_eq!(write(&ticks), list);
+        assert_eq!(write(&ticks, TickKind::Fluid), list);
+        let unnamed = SavedTick {
+            id: u32::MAX,
+            ..ticks[0].clone()
+        };
+        assert_eq!(write(&[unnamed], TickKind::Fluid), Tag::List(Vec::new()));
     }
 
     #[test]
     fn merge_keeps_one_tick_per_position_and_type() {
         let at = |x, id: &str, delay| SavedTick {
-            id: id.into(),
+            id: block(id),
             pos: BlockPos::new(x, 0, 0),
             delay,
             priority: 0,

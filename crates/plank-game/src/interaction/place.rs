@@ -11,7 +11,9 @@
 //!    block-entity blocks. A position keeps the old state and flags of its first write.
 //!    Two-high items first clear the block above (water or air, flags 27); the item's
 //!    `block_state` and block entity components are applied; `setPlacedBy` writes the other
-//!    half of doors, beds and plants;
+//!    half of doors, beds and plants, then runs the block's
+//!    [`BlockBehaviour::set_placed_by`](crate::blocks::BlockBehaviour::set_placed_by) hook
+//!    (diodes, pistons);
 //! 3. then each captured position is **replayed** in capture order: `onPlace` (moved by
 //!    piston) for blocks without a block entity, then `notifyAndUpdatePhysics` with the
 //!    captured flags (client update, neighbour updates, shape updates);
@@ -38,7 +40,7 @@ use crate::blocks::families::{self, Family, attach, block_entity, double, family
 use crate::blocks::{self, sign};
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
-use crate::world::{BlockWorld, Direction, block_id, relative, updater};
+use crate::world::{BlockWorld, Direction, block_id, notify_neighbors, relative, updater};
 
 /// Flags of `BlockItem.placeBlock` (`UPDATE_ALL_IMMEDIATE`).
 pub const PLACE_FLAGS: UpdateFlags = UpdateFlags::ALL_IMMEDIATE;
@@ -125,7 +127,7 @@ pub fn notify_and_update_physics(
         world.block_changed(pos);
     }
     if flags.contains(UpdateFlags::NEIGHBORS) {
-        updater::update_neighbors_at(world, pos, block_id(old), None);
+        notify_neighbors(world, pos, old, current);
     }
     if !flags.contains(UpdateFlags::KNOWN_SHAPE) && limit > 0 {
         let neighbour_flags = flags.without(UpdateFlags::SUPPRESS_DROPS | UpdateFlags::NEIGHBORS);
@@ -279,7 +281,7 @@ pub fn place_block_item(
     if same_block(placed, state) {
         let placed = apply_block_state_component(world, &mut capture, pos, placed, &held);
         data_applied = apply_block_entity_components(world, pos, &held, placer);
-        set_placed_by(world, &mut capture, pos, placed);
+        set_placed_by(world, &mut capture, pos, placed, placer);
     }
 
     capture.replay(world);
@@ -369,9 +371,20 @@ fn apply_block_entity_components(
 }
 
 /// `setPlacedBy`: doors and two-high plants write their upper half, beds their head (then
-/// the foot's neighbours are updated at once, like vanilla's bed).
-fn set_placed_by(world: &mut dyn BlockWorld, capture: &mut Capture, pos: BlockPos, state: u16) {
+/// the foot's neighbours are updated at once, like vanilla's bed); every other block runs its
+/// [`BlockBehaviour::set_placed_by`](crate::blocks::BlockBehaviour::set_placed_by) hook, whose
+/// writes (none in M9: diodes schedule ticks, pistons queue block events) are not captured.
+fn set_placed_by(
+    world: &mut dyn BlockWorld,
+    capture: &mut Capture,
+    pos: BlockPos,
+    state: u16,
+    placer: &Placer,
+) {
     let Some((other, other_state)) = double::other_half(world.as_dyn(), state, pos) else {
+        world
+            .behaviour()
+            .set_placed_by(world, state, pos, Some(placer));
         return;
     };
     capture.set_block(world, other, other_state, UpdateFlags::ALL);

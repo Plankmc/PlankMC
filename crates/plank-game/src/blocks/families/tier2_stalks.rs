@@ -11,11 +11,11 @@
 use plank_data::physics::SupportType;
 use plank_types::BlockPos;
 
-use super::state::{in_tag, is_solid, name, same_block, sturdy_as};
+use super::state::{in_tag, is_solid, same_block, sturdy_as};
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, block_id, relative};
 
 /// `Direction.Plane.HORIZONTAL` iteration order: north, east, south, west.
 const SIDES: [Direction; 4] = [
@@ -85,7 +85,7 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         world,
         TickKind::Block,
         update.pos,
-        name(state),
+        block_id(state),
         1,
         TickPriority::Normal,
     );

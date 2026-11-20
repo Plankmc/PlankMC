@@ -7,9 +7,13 @@
 //! the next broadcast, and the per-player acknowledgement sequence numbers).
 //!
 //! A chunk that is not `Ready` counts as unloaded: reads give air and writes are refused.
-//! Vanilla only queues client updates for chunks at the block-ticking level; Plank keeps no
-//! ticking levels, so every loaded chunk's changes are broadcast (the players who can see
-//! them are exactly those the chunk was sent to).
+//! Vanilla only queues client updates for chunks at the block-ticking level; until M9's
+//! package K3 every loaded chunk's changes are broadcast (the players who can see them are
+//! exactly those the chunk was sent to), and every `Ready` chunk counts as block ticking.
+//!
+//! The raw block-entity mutators drop the live entry of their position from the domain's
+//! block-entity store (M9 design D15). The players with a container menu open are a snapshot
+//! taken when the view is built ([`super::containers::viewer_snapshot`], D17).
 
 use indexmap::IndexMap;
 use plank_data::dimension::DimensionType;
@@ -17,7 +21,7 @@ use plank_data::shapes::Aabb;
 use plank_game::blocks::{self, BlockBehaviour};
 use plank_game::world::events::ChangedBlocks;
 use plank_game::world::flags::DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES;
-use plank_game::world::{BlockWorld, WorldContext};
+use plank_game::world::{BlockWorld, ContainerViewer, WorldContext};
 use plank_ports::ConnectionId;
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{BlockEntity, BlockWrite, Chunk, LocalPos, ScheduledTicks};
@@ -47,16 +51,16 @@ pub(crate) struct BlockChanges {
 
 impl Default for BlockChanges {
     fn default() -> Self {
-        Self::new(DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES)
+        Self::new(DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES, 0)
     }
 }
 
 impl BlockChanges {
     /// Nothing changed yet; neighbour update runs are capped at `max_chained_neighbor_updates`
-    /// (`server.properties`, negative for no cap).
-    pub fn new(max_chained_neighbor_updates: i32) -> Self {
+    /// (`server.properties`, negative for no cap); the level's randoms are seeded from `seed`.
+    pub fn new(max_chained_neighbor_updates: i32, seed: i64) -> Self {
         Self {
-            context: WorldContext::new(max_chained_neighbor_updates),
+            context: WorldContext::new(max_chained_neighbor_updates, seed),
             changed: IndexMap::new(),
             acks: FxHashMap::default(),
             seed: 0x5DEE_CE66_D1CE_4E5B,
@@ -106,6 +110,8 @@ pub(crate) struct LevelBlocks<'a> {
     game_time: i64,
     /// Bounding boxes of the players that block building.
     obstacles: Vec<Aabb>,
+    /// The players with a container menu open (D17).
+    viewers: Vec<ContainerViewer>,
     behaviour: &'static dyn BlockBehaviour,
 }
 
@@ -122,8 +128,16 @@ impl<'a> LevelBlocks<'a> {
             changes,
             game_time,
             obstacles,
+            viewers: Vec::new(),
             behaviour: blocks::vanilla(),
         }
+    }
+
+    /// The same view with the players who have a container menu open.
+    #[must_use]
+    pub fn with_viewers(mut self, viewers: Vec<ContainerViewer>) -> Self {
+        self.viewers = viewers;
+        self
     }
 
     fn chunk(&self, pos: BlockPos) -> Option<&Chunk> {
@@ -182,18 +196,21 @@ impl BlockWorld for LevelBlocks<'_> {
     }
 
     fn block_entity_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
+        self.changes.context.block_entities.invalidate(pos);
         self.chunk_mut(pos)?
             .block_entities_mut()
             .get_mut(local_pos(pos))
     }
 
     fn put_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> Option<BlockEntity> {
+        self.changes.context.block_entities.invalidate(pos);
         self.chunk_mut(pos)?
             .block_entities_mut()
             .insert(local_pos(pos), entity)
     }
 
     fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
+        self.changes.context.block_entities.invalidate(pos);
         let chunk = self.chunk_mut(pos)?;
         // Only unshare (and dirty) the block entities when there is one to remove.
         chunk.block_entities().get(local_pos(pos))?;
@@ -228,15 +245,33 @@ impl BlockWorld for LevelBlocks<'_> {
         &mut self.changes.context
     }
 
+    fn context_ref(&self) -> &WorldContext {
+        &self.changes.context
+    }
+
     fn behaviour(&self) -> &'static dyn BlockBehaviour {
         self.behaviour
+    }
+
+    fn chunk_at(&self, pos: ChunkPos) -> Option<&Chunk> {
+        self.chunks.get(pos)
+    }
+
+    fn is_block_ticking(&self, pos: ChunkPos) -> bool {
+        self.chunks.is_block_ticking(pos)
+    }
+
+    fn container_viewers(&self) -> &[ContainerViewer] {
+        &self.viewers
     }
 }
 
 impl ServerState {
     /// The overworld's blocks as a [`BlockWorld`]: players that are not spectators block
-    /// building with a standing player's box.
+    /// building with a standing player's box; the players with a container menu open are
+    /// snapshotted for the opener rechecks.
     pub(crate) fn level_blocks(&mut self) -> LevelBlocks<'_> {
+        let viewers = super::containers::viewer_snapshot(&self.containers, &self.players);
         let obstacles = self
             .players
             .values()
@@ -260,6 +295,7 @@ impl ServerState {
             game_time,
             obstacles,
         )
+        .with_viewers(viewers)
     }
 }
 

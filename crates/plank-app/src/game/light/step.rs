@@ -141,6 +141,7 @@ impl ChunkManager {
             area.scatter(&mut source);
             if let Some(holder) = self.holders.get_mut(&pos) {
                 holder.light.lit = true;
+                self.push_transition(super::super::chunks::ChunkTransition::Lit(pos));
             }
             lit += 1;
         }

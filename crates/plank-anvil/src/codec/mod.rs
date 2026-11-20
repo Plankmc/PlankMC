@@ -139,7 +139,10 @@ pub fn encode_chunk(
             continue;
         }
         let loaded = ticks::read(root.get(kind.key()), pos, kind);
-        root.insert(kind.key(), ticks::write(&ticks::merge(loaded, scheduled)));
+        root.insert(
+            kind.key(),
+            ticks::write(&ticks::merge(loaded, scheduled), kind),
+        );
     }
     Ok(root)
 }
@@ -162,7 +165,7 @@ fn scheduled_ticks(
             .map(|tick| {
                 let delay = tick.trigger_tick.saturating_sub(game_time);
                 ticks::SavedTick {
-                    id: tick.kind.clone(),
+                    id: tick.kind,
                     pos: tick.pos,
                     delay: i32::try_from(delay).unwrap_or(if delay < 0 {
                         i32::MIN

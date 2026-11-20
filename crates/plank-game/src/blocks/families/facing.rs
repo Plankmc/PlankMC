@@ -11,7 +11,7 @@ use super::{FacingRule, Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, block_id, relative};
 
 /// `FallingBlock.getDelayAfterPlace`.
 pub const FALL_DELAY: i32 = 2;
@@ -182,8 +182,8 @@ fn chest_update(update: &ShapeUpdate) -> u16 {
 
 /// `scheduleTick(pos, block, 2)` of a falling block.
 pub fn schedule_fall(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let block = name(state);
-    if !block.is_empty() {
+    let block = block_id(state);
+    if block != u32::MAX {
         schedule_tick(
             world,
             TickKind::Block,

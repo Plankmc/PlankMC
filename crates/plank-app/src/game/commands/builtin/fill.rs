@@ -15,11 +15,11 @@
 
 use plank_brigadier::{Requirement, argument, literal};
 use plank_game::world::flags::UPDATE_LIMIT;
-use plank_game::world::{BlockWorld, destroy_block};
+use plank_game::world::{BlockWorld, destroy_block, update_neighbours_on_block_set};
 use plank_types::BlockPos;
 use plank_types::text::{TextComponent, TranslationArg};
 
-use super::setblock::{loaded_block_pos, place_flags, update_neighbours_on_block_set};
+use super::setblock::{loaded_block_pos, place_flags};
 use crate::game::commands::arguments::{
     BlockInput, BlockPosArgument, BlockPredicate, BlockPredicateArgument, BlockStateArgument,
 };

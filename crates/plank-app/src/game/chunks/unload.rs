@@ -7,7 +7,7 @@
 //! unload hundreds of chunks in one tick.
 
 use super::{
-    ChunkCtx, ChunkManager, ChunkTickStats, HolderState, Scheduled, needs_save,
+    ChunkCtx, ChunkManager, ChunkTickStats, ChunkTransition, HolderState, Scheduled, needs_save,
     save_holder_entities,
 };
 
@@ -73,6 +73,9 @@ impl ChunkManager {
             return;
         };
         stats.unloaded += 1;
+        if holder.is_ready() {
+            self.push_transition(ChunkTransition::Unloaded(pos));
+        }
         // M7 D27: the entities first (they read the holder's state), then the chunk; the
         // chunk's items leave the store.
         save_holder_entities(&mut holder, &self.items, self.key(pos), ctx.storage);

@@ -17,11 +17,18 @@
 //! * [`update_shape`] — `updateShape`, through [`FamiliesBehaviour`], the server's
 //!   [`BlockBehaviour`](super::BlockBehaviour);
 //! * `setPlacedBy` (doors, beds, two-high plants) lives with the placement code
-//!   (`interaction::place`), because Paper captures its writes.
+//!   (`interaction::place`), because Paper captures its writes; the M9 blocks' `setPlacedBy`
+//!   (diodes, pistons) is the [`BlockBehaviour::set_placed_by`](super::BlockBehaviour) hook.
+//!
+//! Every other hook of [`FamiliesBehaviour`] (ticks, neighbour changes, block events,
+//! redstone) dispatches on the M9 reaction table ([`super::reactor`]), which is orthogonal to
+//! the family. The M9 blocks that also need placement (wire, diodes, observers, pistons, note
+//! blocks, lamps, liquids, bubble columns, water plants, the crafter) have families routed to
+//! the same modules ([`crate::fluids`], [`crate::redstone`], [`crate::piston`]).
 //!
 //! Waterloggable blocks are placed waterlogged in a water source and schedule a water tick on
-//! every shape update while waterlogged (the tick is recorded, not run: D9). No family reads
-//! redstone power (D10): doors, trapdoors and gates place closed and unpowered.
+//! every shape update while waterlogged. No family reads redstone power yet: doors, trapdoors
+//! and gates place closed and unpowered until M9's package R4.
 //!
 //! The `tier2_*` modules hold the tier-2 families of D14 (W5): multiface sheets and vines,
 //! mushroom blocks, chorus, scaffolding, campfires, lecterns, bells, tripwire, farmland and
@@ -38,6 +45,7 @@ pub mod facing;
 pub mod plants;
 pub mod stairs;
 pub mod state;
+pub mod ticked;
 pub mod tier2_bell;
 pub mod tier2_campfire;
 pub mod tier2_chorus;
@@ -50,6 +58,7 @@ pub mod tier2_stalks;
 pub mod tier2_tilled;
 pub mod tier2_tools;
 pub mod tier2_tripwire;
+pub mod water_plants;
 
 #[cfg(test)]
 mod tests;
@@ -62,10 +71,19 @@ use plank_data::blocks::{BLOCKS, block_index};
 use plank_types::BlockPos;
 
 use super::BlockBehaviour;
+use super::reactor::{AnalogKind, Reactor, reactor};
 use super::shape_update::ShapeUpdate;
-use crate::interaction::place_context::PlaceContext;
-use crate::world::BlockWorld;
+use crate::interaction::place_context::{PlaceContext, Placer};
+use crate::piston;
+use crate::redstone::{
+    bell, bulb, button, comparator, crafter, diode, dispenser, hopper, lamp, lever, note, observer,
+    openable, ore, repeater, signal, torch, trapped, wire,
+};
+use crate::world::flags::UpdateFlags;
+use crate::world::random::SimpleRandom;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
+use crate::world::{BlockWorld, Direction};
+use crate::{container, fluids};
 use state::{get_bool, has, with_bool};
 
 /// How a block picks its facing at placement.
@@ -189,59 +207,64 @@ pub enum Family {
     Cocoa,
     Jigsaw,
     Frogspawn,
+    // M9 (design D36): placement and shapes routed to the M9 modules.
+    /// Water and lava.
+    Liquid,
+    BubbleColumn,
+    /// Seagrass, tall seagrass, kelp and kelp plants.
+    WaterPlant,
+    /// Redstone wire.
+    Wire,
+    Repeater,
+    Comparator,
+    Observer,
+    /// Pistons and sticky pistons.
+    Piston,
+    PistonHead,
+    MovingPiston,
+    NoteBlock,
+    /// Redstone lamps (lit at placement by power).
+    Lamp,
+    Crafter,
 }
 
 /// Probe classes that are not implemented yet, with the milestone that implements them
-/// (`M9` = redstone, fluids, scheduled and random ticks, growing plants; `M11` = mobs).
+/// (`M9b` = growth, fire, rails and the daylight detector; `M10` = entities; `M11` = mobs and
+/// sculk; `M12` = world generation features).
 pub const DEFERRED: &[(&str, &str)] = &[
-    ("AttachedStemBlock", "M9"),
-    ("BambooSaplingBlock", "M9"),
-    ("BambooStalkBlock", "M9"),
-    ("BigDripleafBlock", "M9"),
-    ("BigDripleafStemBlock", "M9"),
-    ("BubbleColumnBlock", "M9"),
-    ("CalibratedSculkSensorBlock", "M9"),
-    ("CaveVinesBlock", "M9"),
-    ("CaveVinesPlantBlock", "M9"),
-    ("ComparatorBlock", "M9"),
-    ("CrafterBlock", "M9"),
-    ("DaylightDetectorBlock", "M9"),
-    ("DetectorRailBlock", "M9"),
-    ("DriedGhastBlock", "M9"),
-    ("FireBlock", "M9"),
-    ("HangingMossBlock", "M9"),
-    ("KelpBlock", "M9"),
-    ("KelpPlantBlock", "M9"),
-    ("LiquidBlock", "M9"),
-    ("MangrovePropaguleBlock", "M9"),
-    ("MossyCarpetBlock", "M9"),
-    ("MovingPistonBlock", "M9"),
-    ("MushroomBlock", "M9"),
-    ("NetherPortalBlock", "M9"),
-    ("NoteBlock", "M9"),
-    ("ObserverBlock", "M9"),
-    ("PistonBaseBlock", "M9"),
-    ("PistonHeadBlock", "M9"),
-    ("PitcherCropBlock", "M9"),
-    ("PointedDripstoneBlock", "M9"),
-    ("PotentSulfurBlock", "M9"),
-    ("PoweredRailBlock", "M9"),
-    ("RailBlock", "M9"),
-    ("RedstoneWireBlock", "M9"),
-    ("RepeaterBlock", "M9"),
-    ("SculkSensorBlock", "M9"),
-    ("SculkShriekerBlock", "M9"),
-    ("SeagrassBlock", "M9"),
-    ("ShelfBlock", "M9"),
-    ("ShelfMushroomBlock", "M9"),
-    ("SmallDripleafBlock", "M9"),
-    ("SoulFireBlock", "M9"),
-    ("SulfurSpikeBlock", "M9"),
-    ("TallSeagrassBlock", "M9"),
-    ("TwistingVinesBlock", "M9"),
-    ("TwistingVinesPlantBlock", "M9"),
-    ("WeepingVinesBlock", "M9"),
-    ("WeepingVinesPlantBlock", "M9"),
+    ("AttachedStemBlock", "M9b"),
+    ("BambooSaplingBlock", "M9b"),
+    ("BambooStalkBlock", "M9b"),
+    ("BigDripleafBlock", "M10"),
+    ("BigDripleafStemBlock", "M10"),
+    ("CalibratedSculkSensorBlock", "M11"),
+    ("CaveVinesBlock", "M9b"),
+    ("CaveVinesPlantBlock", "M9b"),
+    ("DaylightDetectorBlock", "M9b"),
+    ("DetectorRailBlock", "M10"),
+    ("DriedGhastBlock", "M9b"),
+    ("FireBlock", "M9b"),
+    ("HangingMossBlock", "M9b"),
+    ("MangrovePropaguleBlock", "M9b"),
+    ("MossyCarpetBlock", "M9b"),
+    ("MushroomBlock", "M9b"),
+    ("NetherPortalBlock", "M9b"),
+    ("PitcherCropBlock", "M9b"),
+    ("PointedDripstoneBlock", "M9b"),
+    ("PotentSulfurBlock", "M9b"),
+    ("PoweredRailBlock", "M9b"),
+    ("RailBlock", "M9b"),
+    ("SculkSensorBlock", "M11"),
+    ("SculkShriekerBlock", "M11"),
+    ("ShelfBlock", "M9b"),
+    ("ShelfMushroomBlock", "M9b"),
+    ("SmallDripleafBlock", "M9b"),
+    ("SoulFireBlock", "M9b"),
+    ("SulfurSpikeBlock", "M9b"),
+    ("TwistingVinesBlock", "M9b"),
+    ("TwistingVinesPlantBlock", "M9b"),
+    ("WeepingVinesBlock", "M9b"),
+    ("WeepingVinesPlantBlock", "M9b"),
 ];
 
 /// The family of a probe class, `None` for classes that need the block name or are deferred.
@@ -303,7 +326,6 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         | "WeatheringCopperBulbBlock"
         | "CopperBulbBlock"
         | "PoweredBlock"
-        | "RedstoneLampBlock"
         | "BrewingStandBlock"
         | "SnifferEggBlock"
         | "BonemealableFeaturePlacerBlock"
@@ -450,6 +472,20 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         "CocoaBlock" => F::Cocoa,
         "JigsawBlock" => F::Jigsaw,
         "FrogspawnBlock" => F::Frogspawn,
+        // M9 (design D36).
+        "LiquidBlock" => F::Liquid,
+        "BubbleColumnBlock" => F::BubbleColumn,
+        "SeagrassBlock" | "TallSeagrassBlock" | "KelpBlock" | "KelpPlantBlock" => F::WaterPlant,
+        "RedstoneWireBlock" => F::Wire,
+        "RepeaterBlock" => F::Repeater,
+        "ComparatorBlock" => F::Comparator,
+        "ObserverBlock" => F::Observer,
+        "PistonBaseBlock" => F::Piston,
+        "PistonHeadBlock" => F::PistonHead,
+        "MovingPistonBlock" => F::MovingPiston,
+        "NoteBlock" => F::NoteBlock,
+        "RedstoneLampBlock" => F::Lamp,
+        "CrafterBlock" => F::Crafter,
         _ => return None,
     })
 }
@@ -506,9 +542,16 @@ pub fn state_for_placement(
     let pos = context.clicked_pos();
     let fresh = with_water(world, default, pos);
     match family(default) {
-        F::Plain | F::Deferred | F::Unreplaceable | F::SugarCane | F::Cactus | F::CactusFlower => {
-            Some(default)
-        }
+        F::Plain
+        | F::Deferred
+        | F::Unreplaceable
+        | F::SugarCane
+        | F::Cactus
+        | F::CactusFlower
+        | F::Liquid
+        | F::BubbleColumn
+        | F::PistonHead
+        | F::MovingPiston => Some(default),
         F::Waterlogged => Some(fresh),
         F::Axis
         | F::Facing(_)
@@ -567,6 +610,15 @@ pub fn state_for_placement(
         F::Cocoa | F::Jigsaw | F::Frogspawn => {
             tier2_misc::state_for_placement(world, fresh, context)
         }
+        F::WaterPlant => water_plants::state_for_placement(world, fresh, context),
+        F::Wire => wire::state_for_placement(world, fresh, context),
+        F::Repeater => repeater::state_for_placement(world, fresh, context),
+        F::Comparator => comparator::state_for_placement(world, fresh, context),
+        F::Observer => observer::state_for_placement(world, fresh, context),
+        F::Piston => piston::base::state_for_placement(world, fresh, context),
+        F::NoteBlock => note::state_for_placement(world, fresh, context),
+        F::Lamp => lamp::state_for_placement(world, fresh, context),
+        F::Crafter => crafter::state_for_placement(world, fresh, context),
     }
 }
 
@@ -604,6 +656,11 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
         F::Tilled => tier2_tilled::can_survive(world, state, pos),
         F::SugarCane | F::Cactus | F::CactusFlower => tier2_stalks::can_survive(world, state, pos),
         F::Cocoa | F::Frogspawn => tier2_misc::can_survive(world, state, pos),
+        F::WaterPlant => water_plants::can_survive(world, state, pos),
+        F::BubbleColumn => fluids::bubble::can_survive(world, state, pos),
+        F::Wire => wire::can_survive(world, state, pos),
+        F::Repeater | F::Comparator => diode::can_survive(world, state, pos),
+        F::PistonHead => piston::head::can_survive(world, state, pos),
         _ => true,
     }
 }
@@ -646,7 +703,11 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         | F::Rod
         | F::TurtleEgg
         | F::Lectern
-        | F::Jigsaw => state,
+        | F::Jigsaw
+        | F::Piston
+        | F::MovingPiston
+        | F::Lamp
+        | F::Crafter => state,
         F::Chest if tier2_tools::is_copper_chest(state) => tier2_tools::copper_chest_update(update),
         F::Anvil | F::Falling | F::ConcretePowder | F::Chest | F::AmethystCluster => {
             facing::update_shape(world, update)
@@ -696,6 +757,15 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         F::Tilled => tier2_tilled::update_shape(world, update),
         F::SugarCane | F::Cactus | F::CactusFlower => tier2_stalks::update_shape(world, update),
         F::Cocoa | F::Frogspawn => tier2_misc::update_shape(world, update),
+        F::Liquid => fluids::block::update_shape(world, update),
+        F::BubbleColumn => fluids::bubble::update_shape(world, update),
+        F::WaterPlant => water_plants::update_shape(world, update),
+        F::Wire => wire::update_shape(world, update),
+        F::Repeater => repeater::update_shape(world, update),
+        F::Comparator => comparator::update_shape(world, update),
+        F::Observer => observer::update_shape(world, update),
+        F::PistonHead => piston::head::update_shape(world, update),
+        F::NoteBlock => note::update_shape(world, update),
     }
 }
 
@@ -716,7 +786,7 @@ pub fn schedule_water_tick(world: &mut dyn BlockWorld, pos: BlockPos) {
         world,
         TickKind::Fluid,
         pos,
-        "minecraft:water",
+        fluids::WATER,
         WATER_TICK_DELAY,
         TickPriority::Normal,
     );
@@ -725,14 +795,52 @@ pub fn schedule_water_tick(world: &mut dyn BlockWorld, pos: BlockPos) {
 /// `Fluids.WATER.getTickDelay`.
 pub const WATER_TICK_DELAY: i32 = 5;
 
-/// The block behaviour the server runs: shape updates and `onPlace` by family; everything
-/// else keeps vanilla's base behaviour (the trait defaults).
+/// The block behaviour the server runs: shape updates and placement by family, every other
+/// hook by the M9 reaction table ([`reactor`]); a hook nothing reacts to keeps vanilla's base
+/// behaviour (the trait default).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FamiliesBehaviour;
 
 impl BlockBehaviour for FamiliesBehaviour {
     fn update_shape(&self, world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         update_shape(world, update)
+    }
+
+    fn neighbor_changed(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        source_block: u32,
+        moved_by_piston: bool,
+    ) {
+        use Reactor as R;
+        let (source, moved) = (source_block, moved_by_piston);
+        match reactor(state) {
+            R::Liquid => fluids::block::neighbor_changed(world, state, pos),
+            R::Sponge => fluids::sponge::neighbor_changed(world, state, pos),
+            R::Wire => wire::neighbor_changed(world, state, pos, source, moved),
+            R::RedstoneTorch => torch::neighbor_changed(world, state, pos, source, moved),
+            R::Repeater => repeater::neighbor_changed(world, state, pos, source, moved),
+            R::Comparator => comparator::neighbor_changed(world, state, pos, source, moved),
+            R::Lamp => lamp::neighbor_changed(world, state, pos, source, moved),
+            R::CopperBulb => bulb::neighbor_changed(world, state, pos, source, moved),
+            R::NoteBlock => note::neighbor_changed(world, state, pos, source, moved),
+            R::Bell => bell::neighbor_changed(world, state, pos, source, moved),
+            R::Door | R::Trapdoor | R::FenceGate => {
+                openable::neighbor_changed(world, state, pos, source, moved);
+            }
+            R::Hopper => hopper::neighbor_changed(world, state, pos, source, moved),
+            R::Dispenser | R::Dropper => {
+                dispenser::neighbor_changed(world, state, pos, source, moved);
+            }
+            R::Crafter => crafter::neighbor_changed(world, state, pos, source, moved),
+            R::PistonBase { .. } => {
+                piston::base::neighbor_changed(world, state, pos, source, moved);
+            }
+            R::PistonHead => piston::head::neighbor_changed(world, state, pos, source, moved),
+            _ => {}
+        }
     }
 
     fn on_place(
@@ -743,7 +851,236 @@ impl BlockBehaviour for FamiliesBehaviour {
         old_state: u16,
         moved_by_piston: bool,
     ) {
-        let _ = (old_state, moved_by_piston);
+        use Reactor as R;
         on_place(world, state, pos);
+        let (old, moved) = (old_state, moved_by_piston);
+        match reactor(state) {
+            R::Liquid => fluids::block::on_place(world, state, pos, old),
+            R::BubbleColumn => fluids::bubble::on_place(world, state, pos),
+            R::Sponge => fluids::sponge::on_place(world, state, pos, old),
+            R::WetSponge => fluids::sponge::wet_on_place(world, state, pos),
+            R::Wire => wire::on_place(world, state, pos, old, moved),
+            R::RedstoneTorch => torch::on_place(world, state, pos, old, moved),
+            R::Repeater => repeater::on_place(world, state, pos, old, moved),
+            R::Comparator => comparator::on_place(world, state, pos, old, moved),
+            R::Observer => observer::on_place(world, state, pos, old, moved),
+            R::CopperBulb => bulb::on_place(world, state, pos, old, moved),
+            R::Hopper => hopper::on_place(world, state, pos, old, moved),
+            R::PistonBase { .. } => piston::base::on_place(world, state, pos, old, moved),
+            _ => {}
+        }
+    }
+
+    fn affect_neighbors_after_removal(
+        &self,
+        world: &mut dyn BlockWorld,
+        old_state: u16,
+        pos: BlockPos,
+        moved_by_piston: bool,
+    ) {
+        use Reactor as R;
+        let (old, moved) = (old_state, moved_by_piston);
+        match reactor(old_state) {
+            R::Wire => wire::affect_neighbors_after_removal(world, old, pos, moved),
+            R::RedstoneTorch => torch::affect_neighbors_after_removal(world, old, pos, moved),
+            R::Repeater | R::Comparator => {
+                diode::affect_neighbors_after_removal(world, old, pos, moved);
+            }
+            R::Observer => observer::affect_neighbors_after_removal(world, old, pos, moved),
+            R::Lever => lever::affect_neighbors_after_removal(world, old, pos, moved),
+            R::Button => button::affect_neighbors_after_removal(world, old, pos, moved),
+            R::PistonHead => piston::head::affect_neighbors_after_removal(world, old, pos, moved),
+            R::MovingPiston => {
+                piston::moving::affect_neighbors_after_removal(world, old, pos, moved);
+            }
+            // Containers tell the comparators around them (`updateNeighboursAfterDestroy`).
+            R::TrappedChest
+            | R::OpenerContainer
+            | R::Hopper
+            | R::Dispenser
+            | R::Dropper
+            | R::Crafter
+            | R::Analog(_) => {
+                crate::redstone::analog::affect_neighbors_after_removal(world, old, pos, moved);
+            }
+            _ => {}
+        }
+    }
+
+    fn update_indirect_neighbour_shapes(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        flags: UpdateFlags,
+        limit: i32,
+    ) {
+        if reactor(state) == Reactor::Wire {
+            wire::update_indirect_neighbour_shapes(world, state, pos, flags, limit);
+        }
+    }
+
+    fn tick(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+        use Reactor as R;
+        match reactor(state) {
+            R::Liquid => fluids::block::tick(world, state, pos),
+            R::BubbleColumn => fluids::bubble::tick(world, state, pos),
+            R::Seagrass | R::TallSeagrass | R::Kelp | R::KelpPlant => {
+                water_plants::tick(world, state, pos);
+            }
+            R::RedstoneTorch => torch::tick(world, state, pos),
+            R::Repeater => repeater::tick(world, state, pos),
+            R::Comparator => comparator::tick(world, state, pos),
+            R::Observer => observer::tick(world, state, pos),
+            R::Button => button::tick(world, state, pos),
+            R::Lamp => lamp::tick(world, state, pos),
+            R::Dispenser | R::Dropper => dispenser::tick(world, state, pos),
+            R::Crafter => crafter::tick(world, state, pos),
+            R::TrappedChest | R::OpenerContainer => container::openers::tick(world, state, pos),
+            R::Leaves => ticked::leaves(world, state, pos),
+            R::Stalk => ticked::stalk(world, state, pos),
+            R::Chorus => ticked::chorus(world, state, pos),
+            R::Tilled => ticked::tilled(world, state, pos),
+            R::Scaffolding => ticked::scaffolding(world, state, pos),
+            R::Falling => ticked::falling(world, state, pos),
+            _ => {}
+        }
+    }
+
+    fn random_tick(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        random: &mut SimpleRandom,
+    ) {
+        match reactor(state) {
+            Reactor::RedstoneOre => ore::random_tick(world, state, pos, random),
+            Reactor::Liquid => fluids::lava::random_tick(world, state, pos, random),
+            _ => {}
+        }
+    }
+
+    fn fluid_tick(&self, world: &mut dyn BlockWorld, pos: BlockPos, state: u16, fluid: u32) {
+        fluids::tick(world, pos, state, fluid);
+    }
+
+    fn trigger_event(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        b0: i32,
+        b1: i32,
+    ) -> bool {
+        use Reactor as R;
+        match reactor(state) {
+            R::NoteBlock => note::trigger_event(world, state, pos, b0, b1),
+            R::Bell => bell::trigger_event(world, state, pos, b0, b1),
+            R::PistonBase { .. } => piston::base::trigger_event(world, state, pos, b0, b1),
+            R::TrappedChest | R::OpenerContainer | R::Analog(AnalogKind::ShulkerBox) => {
+                container::openers::trigger_event(world, state, pos, b0, b1)
+            }
+            _ => false,
+        }
+    }
+
+    fn set_placed_by(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        placer: Option<&Placer>,
+    ) {
+        match reactor(state) {
+            Reactor::Repeater => repeater::set_placed_by(world, state, pos, placer),
+            Reactor::Comparator => comparator::set_placed_by(world, state, pos, placer),
+            Reactor::PistonBase { .. } => piston::base::set_placed_by(world, state, pos, placer),
+            _ => {}
+        }
+    }
+
+    fn attack(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos, player: i32) {
+        match reactor(state) {
+            Reactor::NoteBlock => note::attack(world, state, pos, player),
+            Reactor::RedstoneOre => ore::attack(world, state, pos, player),
+            _ => {}
+        }
+    }
+
+    fn is_signal_source(&self, state: u16) -> bool {
+        use Reactor as R;
+        match reactor(state) {
+            R::Wire => wire::is_signal_source(state),
+            R::RedstoneTorch => torch::is_signal_source(state),
+            R::Repeater => repeater::is_signal_source(state),
+            R::Comparator => comparator::is_signal_source(state),
+            R::Observer => observer::is_signal_source(state),
+            R::Lever => lever::is_signal_source(state),
+            R::Button => button::is_signal_source(state),
+            R::TrappedChest => trapped::is_signal_source(state),
+            R::RedstoneBlock => signal::powered_block_is_signal_source(state),
+            _ => false,
+        }
+    }
+
+    fn signal(
+        &self,
+        world: &dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        direction: Direction,
+    ) -> i32 {
+        use Reactor as R;
+        match reactor(state) {
+            R::Wire => wire::signal(world, state, pos, direction),
+            R::RedstoneTorch => torch::signal(world, state, pos, direction),
+            R::Repeater => repeater::signal(world, state, pos, direction),
+            R::Comparator => comparator::signal(world, state, pos, direction),
+            R::Observer => observer::signal(world, state, pos, direction),
+            R::Lever => lever::signal(world, state, pos, direction),
+            R::Button => button::signal(world, state, pos, direction),
+            R::TrappedChest => trapped::signal(world, state, pos, direction),
+            R::RedstoneBlock => signal::powered_block_signal(state, direction),
+            _ => 0,
+        }
+    }
+
+    fn direct_signal(
+        &self,
+        world: &dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        direction: Direction,
+    ) -> i32 {
+        use Reactor as R;
+        match reactor(state) {
+            R::Wire => wire::direct_signal(world, state, pos, direction),
+            R::RedstoneTorch => torch::direct_signal(world, state, pos, direction),
+            R::Repeater => repeater::direct_signal(world, state, pos, direction),
+            R::Comparator => comparator::direct_signal(world, state, pos, direction),
+            R::Observer => observer::direct_signal(world, state, pos, direction),
+            R::Lever => lever::direct_signal(world, state, pos, direction),
+            R::Button => button::direct_signal(world, state, pos, direction),
+            R::TrappedChest => trapped::direct_signal(world, state, pos, direction),
+            _ => 0,
+        }
+    }
+
+    fn has_analog_output(&self, state: u16) -> bool {
+        crate::redstone::analog::has_analog_output(state)
+    }
+
+    fn analog_output(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i32 {
+        crate::redstone::analog::analog_output(world, state, pos)
+    }
+
+    fn wire_connects(&self, state: u16, direction: Option<Direction>) -> bool {
+        match reactor(state) {
+            Reactor::Wire => true,
+            Reactor::Repeater => repeater::wire_connects(state, direction),
+            Reactor::Observer => observer::wire_connects(state, direction),
+            _ => direction.is_some() && self.is_signal_source(state),
+        }
     }
 }

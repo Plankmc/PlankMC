@@ -18,6 +18,7 @@
 
 pub mod chest;
 pub mod click;
+pub mod crafter;
 pub mod crafting;
 pub mod generic_3x3;
 pub mod hopper;

@@ -20,7 +20,7 @@ use plank_types::BlockPos;
 
 use super::{ContainerKind, connected_direction, facing_step};
 use crate::loot::random::RandomSource;
-use crate::world::block_id;
+use crate::world::{BlockWorld, block_id};
 
 /// Ticks between two rechecks of the openers (`ContainerOpenersCounter.CHECK_TICK_DELAY`).
 pub const RECHECK_DELAY: u64 = 5;
@@ -313,6 +313,25 @@ pub fn shulker_effects(
         ));
     }
     effects
+}
+
+/// The block tick of chests, trapped chests, barrels and ender chests: `recheckOpeners` over
+/// [`BlockWorld::container_viewers`] (M9 design D17). W0 stub (package C): nothing.
+pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let _ = (world, state, pos);
+}
+
+/// `triggerEvent` of the containers with a lid (chests, ender chests, shulker boxes): the lid
+/// count event ([`EVENT_SET_OPEN_COUNT`]) is sent, any other is not.
+pub fn trigger_event(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    b0: i32,
+    b1: i32,
+) -> bool {
+    let _ = (world, state, pos, b1);
+    b0 == i32::from(EVENT_SET_OPEN_COUNT)
 }
 
 #[cfg(test)]

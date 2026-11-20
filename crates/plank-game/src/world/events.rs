@@ -185,6 +185,20 @@ impl WorldEvents {
         self.events.drain(..)
     }
 
+    /// Removes and returns the first `count` side effects (all of them when fewer are
+    /// queued), in push order; the later ones stay. With [`WorldEvents::prepend`], a tick
+    /// phase drains only its own side effects (M9 design D7).
+    pub fn split_off_front(&mut self, count: usize) -> Vec<WorldEvent> {
+        let count = count.min(self.events.len());
+        self.events.drain(..count).collect()
+    }
+
+    /// Puts `earlier` side effects back in front of the queued ones.
+    pub fn prepend(&mut self, mut earlier: Vec<WorldEvent>) {
+        earlier.append(&mut self.events);
+        self.events = earlier;
+    }
+
     /// Appends light work.
     pub fn push_light(&mut self, work: LightWork) {
         self.light.push(work);

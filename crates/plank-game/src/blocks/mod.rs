@@ -1,12 +1,15 @@
-//! Block behaviour: shape updates, support queries, placement families and signs.
+//! Block behaviour: the hooks, the M9 reaction table, shape updates, support queries,
+//! placement families and signs.
 //!
-//! [`BlockBehaviour`] is the dispatch hook through which `set_block` and the neighbour updater
-//! reach per-block behaviour (vanilla's `BlockBehaviour` overrides). Every method defaults to
-//! vanilla's base behaviour, which for these hooks is "do nothing" / "keep the state", so
-//! [`NoBehaviour`] is a complete, inert implementation. The placement families (W4-L) provide
-//! the real one; [`vanilla`] returns the implementation the server uses.
+//! [`BlockBehaviour`] is the dispatch hook through which `set_block`, the neighbour updater,
+//! the tick runners, block events and redstone reach per-block behaviour (vanilla's
+//! `BlockBehaviour` overrides). Every method defaults to vanilla's base behaviour, which for
+//! these hooks is "do nothing" / "keep the state" / "no signal", so [`NoBehaviour`] is a
+//! complete, inert implementation. The placement families and the M9 reaction table
+//! ([`reactor`]) provide the real one; [`vanilla`] returns the implementation the server uses.
 
 pub mod families;
+pub mod reactor;
 pub mod shape_update;
 pub mod sign;
 pub mod support;
@@ -16,8 +19,11 @@ use plank_world::BlockEntity;
 
 pub use shape_update::ShapeUpdate;
 
-use crate::world::BlockWorld;
+use crate::interaction::place_context::Placer;
 use crate::world::flags::UpdateFlags;
+use crate::world::precipitation::Precipitation;
+use crate::world::random::SimpleRandom;
+use crate::world::{BlockWorld, Direction};
 
 /// Per-block reactions to world changes. Implementations dispatch on the block of the state
 /// they are given; the defaults are vanilla's base-class behaviour.
@@ -90,6 +96,128 @@ pub trait BlockBehaviour: Sync + std::fmt::Debug {
         limit: i32,
     ) {
         let _ = (world, state, pos, flags, limit);
+    }
+
+    /// `tick`: a scheduled block tick of the block of `state` at `pos` runs (D4; the runner
+    /// only dispatches it while the block there is still the tick's block). The level random
+    /// is `world.context().random`.
+    fn tick(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+        let _ = (world, state, pos);
+    }
+
+    /// `randomTick`: the random tick of `state` at `pos` (D10), with the random-tick random.
+    fn random_tick(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        random: &mut SimpleRandom,
+    ) {
+        let _ = (world, state, pos, random);
+    }
+
+    /// The fluid tick of `fluid` (a `minecraft:fluid` id) at `pos`, whose block state is
+    /// `state` (D4; dispatched only when the position's fluid type is exactly `fluid`).
+    fn fluid_tick(&self, world: &mut dyn BlockWorld, pos: BlockPos, state: u16, fluid: u32) {
+        let _ = (world, pos, state, fluid);
+    }
+
+    /// `triggerEvent`: a queued block event `(b0, b1)` runs for `state` at `pos` (D8);
+    /// `true` sends the `block_event` packet.
+    fn trigger_event(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        b0: i32,
+        b1: i32,
+    ) -> bool {
+        let _ = (world, state, pos, b0, b1);
+        false
+    }
+
+    /// `handlePrecipitation`: rain or snow fell on `state` at `pos` (D11; M9b fills it).
+    fn handle_precipitation(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        kind: Precipitation,
+    ) {
+        let _ = (world, state, pos, kind);
+    }
+
+    /// `setPlacedBy`: `state` was just placed at `pos` by `placer` (`None`: a dispenser).
+    fn set_placed_by(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        placer: Option<&Placer>,
+    ) {
+        let _ = (world, state, pos, placer);
+    }
+
+    /// `attack`: the player with entity id `player` started digging `state` at `pos`.
+    fn attack(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos, player: i32) {
+        let _ = (world, state, pos, player);
+    }
+
+    /// `isSignalSource`.
+    fn is_signal_source(&self, state: u16) -> bool {
+        let _ = state;
+        false
+    }
+
+    /// `getSignal`: the weak power of `state` at `pos` towards the receiver at
+    /// `pos - direction` (RS §1.4's direction convention), 0–15.
+    fn signal(
+        &self,
+        world: &dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        direction: Direction,
+    ) -> i32 {
+        let _ = (world, state, pos, direction);
+        0
+    }
+
+    /// `getDirectSignal`: the strong power of `state` at `pos` towards the receiver at
+    /// `pos - direction`, 0–15.
+    fn direct_signal(
+        &self,
+        world: &dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        direction: Direction,
+    ) -> i32 {
+        let _ = (world, state, pos, direction);
+        0
+    }
+
+    /// `hasAnalogOutputSignal`.
+    fn has_analog_output(&self, state: u16) -> bool {
+        let _ = state;
+        false
+    }
+
+    /// `getAnalogOutputSignal`, 0–15 (mutable: it may decode a container into the live store).
+    fn analog_output(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i32 {
+        let _ = (world, state, pos);
+        0
+    }
+
+    /// `isRedstoneConductor` of `state` at `pos` (the probe's flag,
+    /// [`crate::redstone::signal::is_conductor`]).
+    fn is_conductor(&self, world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+        crate::redstone::signal::is_conductor(world, state, pos)
+    }
+
+    /// `RedStoneWireBlock.shouldConnectTo(state, direction)`: whether wire connects to
+    /// `state` from `direction` (`None`: the step up or down a block). Vanilla's base: a
+    /// signal source, for a horizontal direction.
+    fn wire_connects(&self, state: u16, direction: Option<Direction>) -> bool {
+        direction.is_some() && self.is_signal_source(state)
     }
 }
 

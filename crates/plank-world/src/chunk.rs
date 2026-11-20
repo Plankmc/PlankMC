@@ -1456,7 +1456,7 @@ mod tests {
         use plank_types::BlockPos;
         let ticks = ScheduledTicks {
             blocks: TickList::from_saved(vec![SavedTick {
-                kind: "minecraft:sand".into(),
+                kind: 37,
                 pos: BlockPos::new(1, 70, 1),
                 delay: 2,
                 priority: 0,

@@ -622,7 +622,7 @@ fn scaffolding_counts_its_distance_from_support() {
         &world,
         TickKind::Block,
         p(0, 0, 0),
-        "minecraft:scaffolding"
+        crate::world::block_id(s("scaffolding"))
     ));
     // Off the side of a supported scaffolding in the air: one further, a bottom piece.
     world.put(
@@ -809,7 +809,7 @@ fn farmland_and_paths_are_dirt_under_solid_blocks() {
         &world,
         TickKind::Block,
         p(2, 0, 0),
-        "minecraft:dirt_path"
+        crate::world::block_id(s("dirt_path"))
     ));
     // A fence gate may stand on a path.
     world.put(p(4, 1, 0), s("oak_fence_gate"));
@@ -843,7 +843,7 @@ fn sugar_cane_needs_water_beside_its_soil_and_cactus_open_sides() {
         &world,
         TickKind::Block,
         p(0, 0, 0),
-        "minecraft:sugar_cane"
+        crate::world::block_id(s("sugar_cane"))
     ));
 
     // Cactus: on sand with free sides; not beside a solid block.

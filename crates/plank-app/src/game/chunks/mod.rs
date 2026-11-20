@@ -26,10 +26,18 @@
 //! opaque ones as loaded, then the simulated items in the chunk (entity id order: loaded ones
 //! first, in disk order, then new ones). A slot whose list became empty is cleared once.
 //! Unloading a chunk removes its items from the store (the game loop untracks them).
+//!
+//! # Ticking levels (M9 D5)
+//!
+//! The lifecycle changes the ticking levels react to (a holder becoming `Ready`, being lit,
+//! a `Ready` holder unloading) are queued as [`ChunkTransition`]s and taken by the game loop's
+//! step 5b ([`ChunkManager::take_transitions`]); the levels themselves live in
+//! [`ticking::TickingAreas`].
 
 mod autosave;
 mod holder;
 mod tickets;
+pub(crate) mod ticking;
 mod unload;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -49,6 +57,17 @@ use super::entities::ItemStore;
 use super::light::{LightSettings, Lighting};
 use crate::StorageTuning;
 pub(crate) use holder::{ChunkHolder, EntitySlot, HolderState, Persistence, VolatileReason};
+
+/// A lifecycle change the ticking levels react to (M9 design D5), queued for step 5b.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChunkTransition {
+    /// The holder became `Ready` (Plank's FULL): its tick containers are registered.
+    Ready(ChunkPos),
+    /// The `Ready` holder was lit.
+    Lit(ChunkPos),
+    /// A holder that had been `Ready` was unloaded.
+    Unloaded(ChunkPos),
+}
 
 /// What a lifecycle step needs from outside the manager.
 #[derive(Clone, Copy)]
@@ -123,6 +142,10 @@ pub(crate) struct ChunkManager {
     pub items: ItemStore,
     /// The light engine, the lighting queue and the changed-light holders (M8).
     pub(in crate::game) lighting: Lighting,
+    /// The ticking levels (M9 D5).
+    pub(in crate::game) ticking: ticking::TickingAreas,
+    /// Lifecycle transitions not taken yet, in order (M9 D5).
+    transitions: Vec<ChunkTransition>,
 }
 
 impl ChunkManager {
@@ -150,7 +173,24 @@ impl ChunkManager {
             autosave: true,
             items: ItemStore::default(),
             lighting: Lighting::default(),
+            ticking: ticking::TickingAreas::default(),
+            transitions: Vec::new(),
         }
+    }
+
+    /// Takes the lifecycle transitions queued since the last call, in order (step 5b).
+    pub fn take_transitions(&mut self) -> Vec<ChunkTransition> {
+        std::mem::take(&mut self.transitions)
+    }
+
+    /// Queues a lifecycle transition for step 5b.
+    pub(in crate::game) fn push_transition(&mut self, transition: ChunkTransition) {
+        self.transitions.push(transition);
+    }
+
+    /// Whether the chunk at `pos` is block ticking (M9 D5).
+    pub fn is_block_ticking(&self, pos: ChunkPos) -> bool {
+        self.ticking.is_block_ticking(&self.holders, pos)
     }
 
     /// Applies the `[light]` settings of `plank.toml`.
@@ -263,6 +303,7 @@ impl ChunkManager {
         };
         holder.entities = Some(EntitySlot::from_load(entities));
         if holder.is_ready() {
+            self.push_transition(ChunkTransition::Ready(pos));
             self.adopt_pending_items(pos);
             self.schedule_autosave(pos, now);
             self.queue_lighting(pos);
@@ -314,6 +355,7 @@ impl ChunkManager {
             &mut self.items,
             LoadedBlocks {
                 holders: &self.holders,
+                ticking: &self.ticking,
                 min_y: self.dimension.min_y,
             },
         )
@@ -394,6 +436,7 @@ impl ChunkManager {
             };
             budget -= 1;
             stats.generated += 1;
+            self.push_transition(ChunkTransition::Ready(pos));
             self.adopt_pending_items(pos);
             self.schedule_autosave(pos, now);
             self.queue_lighting(pos);
@@ -588,20 +631,14 @@ pub(super) fn save_holder_entities(
 /// [`ChunkManager::items_and_blocks`]). Unloaded chunks read as air.
 pub(crate) struct LoadedBlocks<'a> {
     holders: &'a FxHashMap<ChunkPos, ChunkHolder>,
+    ticking: &'a ticking::TickingAreas,
     min_y: i32,
 }
 
 impl LoadedBlocks<'_> {
-    /// Whether entities in `pos` tick: it and its 8 neighbours are `Ready`, so one tick of
-    /// movement can never take an item into a chunk that is not loaded.
+    /// Whether item entities in `pos` tick ([`ticking::TickingAreas::items_tick`]).
     pub fn is_ticking(&self, pos: ChunkPos) -> bool {
-        (-1..=1).all(|dx| {
-            (-1..=1).all(|dz| {
-                self.holders
-                    .get(&ChunkPos::new(pos.x + dx, pos.z + dz))
-                    .is_some_and(ChunkHolder::is_ready)
-            })
-        })
+        self.ticking.items_tick(self.holders, pos)
     }
 }
 

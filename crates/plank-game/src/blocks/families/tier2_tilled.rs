@@ -11,7 +11,7 @@ use super::state::{self, in_tag, is_solid, name};
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, block_id, relative};
 
 /// The block both revert to.
 const BASE: &str = "minecraft:dirt";
@@ -45,7 +45,7 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
             world,
             TickKind::Block,
             update.pos,
-            name(update.state),
+            block_id(update.state),
             1,
             TickPriority::Normal,
         );

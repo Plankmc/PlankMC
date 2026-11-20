@@ -38,6 +38,7 @@
 //!   rolls the loot first). Spectators get `container.spectatorCantOpen`, like vanilla.
 
 pub mod block_entity;
+pub mod insert;
 pub mod openers;
 
 use plank_data::shapes::Aabb;

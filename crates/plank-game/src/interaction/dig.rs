@@ -295,8 +295,13 @@ impl DigState {
         self.destroy_progress_start = self.game_ticks;
         let state = world.state(pos);
         let air = plank_data::blocks::is_air(state);
-        // `attack` (note blocks play, redstone ore lights up) is M9; no enchantment reacts to a
-        // hit block here.
+        // `attack` (note blocks play, redstone ore lights up); no enchantment reacts to a hit
+        // block here. The progress is the one of the state before the attack, as in vanilla.
+        if !air {
+            world
+                .behaviour()
+                .attack(world, state, pos, digger.entity_id);
+        }
         let progress = if air { 1.0 } else { progress_of(digger, state) };
         if !air && progress >= 1.0 {
             Self::destroy_and_ack(world, random, digger, pos, out);

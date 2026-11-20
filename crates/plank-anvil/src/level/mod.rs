@@ -242,6 +242,13 @@ pub(crate) fn read_level(
         world_uuid = world_uuid.or(imported.world_uuid);
     }
 
+    if level_dat::redstone_experiments(level_data) {
+        warn!(
+            "The world enables the redstone_experiments feature; Plank ignores it and runs \
+             vanilla redstone"
+        );
+    }
+
     let override_data = overrides.data();
     let settings = difficulty(override_data, level_data);
     let info = WorldInfo {

@@ -5,17 +5,19 @@
 //!
 //! 1. spectators only open menus (the container hook) and do nothing else;
 //! 2. unless the player sneaks with something in a hand, the clicked block reacts first:
-//!    its `useItemOn` (sign applicators; a hanging sign item clicked under a hanging sign
-//!    passes through; lecterns; a shovel douses a lit campfire), then, for the main hand,
-//!    its `useWithoutItem` (sign editor, doors, trapdoors and fence gates opened by hand, and
-//!    containers and other menu blocks through [`ContainerUse`]);
+//!    its `useItemOn` (redstone ore and note blocks through [`redstone::interact`]; sign
+//!    applicators; a hanging sign item clicked under a hanging sign passes through; lecterns;
+//!    a shovel douses a lit campfire), then, for the main hand, its `useWithoutItem` (sign
+//!    editor, doors, trapdoors and fence gates opened by hand, the redstone blocks through
+//!    [`redstone::interact`], and containers and other menu blocks through
+//!    [`ContainerUse`]);
 //! 3. otherwise the item is used on the block (`ItemStack.useOn`): adventure players need a
 //!    matching `can_place_on`; block items place their block with Paper's capture and
 //!    replay ([`super::place`]); items with a `block_transformer` (axes, hoes, shovels) swap
 //!    the clicked block's state, also under the capture; creative players keep their count.
 //!
-//! [`use_item`] handles items used without a block target; of those only the items that
-//! place on water (lily pads, frogspawn) affect blocks in M7.
+//! [`use_item`] handles items used without a block target: buckets
+//! ([`super::bucket::use_item`], M9) and the items that place on water (lily pads, frogspawn).
 //!
 //! Containers are another package's: the app passes `plank_game::container::use_block` (or
 //! anything with the [`ContainerUse`] signature) and it is asked whenever a block's
@@ -31,6 +33,7 @@ use crate::blocks::families::state::{self, get, get_bool, get_dir, name, with_bo
 use crate::blocks::families::{self, Family, family, tier2_campfire, tier2_lectern, tier2_tools};
 use crate::blocks::sign::{self, Applicator, SignEditors};
 use crate::loot::random::RandomSource;
+use crate::redstone;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
 use crate::world::{BlockWorld, Direction, relative};
@@ -252,6 +255,10 @@ fn block_use_item_on(
     state: u16,
     hit: Hit,
 ) -> UseOutcome {
+    if let Some(outcome) = redstone::interact::use_item_on(world, context, hand, stack, state, hit)
+    {
+        return outcome;
+    }
     match family(state) {
         Family::Lectern => {
             return UseOutcome::of(tier2_lectern::use_item_on(state, hand, stack));
@@ -339,9 +346,15 @@ fn block_use_without_item(
         Family::Door | Family::Trapdoor | Family::FenceGate => {
             UseOutcome::of(toggle_open(world, context, state, pos))
         }
-        _ => UseOutcome::of(
-            (context.containers)(world, placer, pos, state).unwrap_or(InteractionResult::Pass),
-        ),
+        _ => {
+            if let Some(outcome) = redstone::interact::use_without_item(world, context, state, hit)
+            {
+                return outcome;
+            }
+            UseOutcome::of(
+                (context.containers)(world, placer, pos, state).unwrap_or(InteractionResult::Pass),
+            )
+        }
     }
 }
 
@@ -460,9 +473,9 @@ fn toggle_open(
     InteractionResult::Success(SwingSource::Client)
 }
 
-/// `ServerPlayerGameMode.useItem`: items used without a block target. Lily pads and
-/// frogspawn are placed on the water source the player looks at (`PlaceOnWaterBlockItem`);
-/// other items do nothing to blocks in M7.
+/// `ServerPlayerGameMode.useItem`: items used without a block target. Buckets fill and empty
+/// ([`super::bucket::use_item`]); lily pads and frogspawn are placed on the water source the
+/// player looks at (`PlaceOnWaterBlockItem`); other items do nothing to blocks.
 pub fn use_item(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
@@ -473,6 +486,9 @@ pub fn use_item(
     let placer = context.placer;
     if placer.mode == GameMode::Spectator || stack.is_empty() {
         return UseOutcome::of(InteractionResult::Pass);
+    }
+    if let Some(outcome) = super::bucket::use_item(world, context, hand, stack, range) {
+        return outcome;
     }
     let Some(block) = super::place::block_of_item(stack) else {
         return UseOutcome::of(InteractionResult::Pass);

@@ -97,12 +97,18 @@ fn families_cover_every_probe_class() {
             (0..BLOCKS.len()).any(|i| plank_data::physics::block(i).unwrap().class == *class),
             "{class} is not a probe class"
         );
-        assert!(matches!(*milestone, "M9" | "M11"), "{class}: {milestone}");
+        assert!(
+            matches!(*milestone, "M9b" | "M10" | "M11" | "M12"),
+            "{class}: {milestone}"
+        );
     }
     assert_eq!(family(s("stone")), Family::Plain);
     assert_eq!(family(s("oak_log")), Family::Axis);
     assert_eq!(family(s("oak_stairs")), Family::Stairs);
-    assert_eq!(family(s("redstone_wire")), Family::Deferred);
+    assert_eq!(family(s("redstone_wire")), Family::Wire);
+    assert_eq!(family(s("sticky_piston")), Family::Piston);
+    assert_eq!(family(s("water")), Family::Liquid);
+    assert_eq!(family(s("rail")), Family::Deferred);
 }
 
 #[test]
@@ -413,14 +419,14 @@ fn waterlogged_in_water_source() {
         &world,
         TickKind::Fluid,
         p(0, 0, 0),
-        "minecraft:water"
+        crate::fluids::WATER
     ));
     world.set_block_default(p(0, 0, 1), s("stone"), UpdateFlags::ALL);
     assert!(has_scheduled_tick(
         &world,
         TickKind::Fluid,
         p(0, 0, 0),
-        "minecraft:water"
+        crate::fluids::WATER
     ));
 }
 
@@ -468,7 +474,7 @@ fn capture_replay_order_and_sound_at_clicked_pos() {
         &world,
         TickKind::Block,
         p(2, 0, 0),
-        "minecraft:sand"
+        crate::world::block_id(s("sand"))
     ));
 
     // A sign opens the editor for the placer, front side, and its block entity carries
