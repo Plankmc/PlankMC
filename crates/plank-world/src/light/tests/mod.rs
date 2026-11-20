@@ -37,6 +37,8 @@ pub(super) static SMALL: DimensionType = DimensionType {
     has_skylight: true,
     has_ceiling: false,
     coordinate_scale: 1.0,
+    fast_lava: false,
+    water_evaporates: false,
 };
 
 /// A dimension of four sections (y 0..64), with sky light.
@@ -48,6 +50,8 @@ pub(super) static MEDIUM: DimensionType = DimensionType {
     has_skylight: true,
     has_ceiling: false,
     coordinate_scale: 1.0,
+    fast_lava: false,
+    water_evaporates: false,
 };
 
 pub(super) fn overworld() -> &'static DimensionType {
