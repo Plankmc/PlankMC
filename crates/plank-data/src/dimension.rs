@@ -1,7 +1,11 @@
-//! Dimension types (world height, sky light, ...).
+//! Dimension types (world height, sky light, the fluid attributes, ...).
 
 /// The subset of a vanilla dimension type the server needs.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the vanilla dimension type"
+)]
 pub struct DimensionType {
     /// Identifier, e.g. `minecraft:overworld`.
     pub name: &'static str,
@@ -17,6 +21,14 @@ pub struct DimensionType {
     pub has_ceiling: bool,
     /// Coordinate scale relative to the overworld.
     pub coordinate_scale: f64,
+    /// The `minecraft:gameplay/fast_lava` environment attribute (default `false`): lava flows
+    /// faster and farther (the nether). Vanilla reads the dimension's value, never a biome's.
+    pub fast_lava: bool,
+    /// The `minecraft:gameplay/water_evaporates` environment attribute (default `false`): water
+    /// buckets evaporate, broken or melting ice leaves no water and wet sponges dry (the
+    /// nether). Vanilla reads it at a position, so a biome could override it, but no vanilla
+    /// biome sets it: the dimension's value is the answer everywhere.
+    pub water_evaporates: bool,
 }
 
 impl DimensionType {
@@ -53,5 +65,17 @@ mod tests {
         assert_eq!(overworld.height, 384);
         assert_eq!(overworld.section_count(), 24);
         assert!(overworld.has_skylight);
+    }
+
+    #[test]
+    fn dimension_fluid_attributes() {
+        let fluids = |name| {
+            let d = dimension_type(name).unwrap();
+            (d.fast_lava, d.water_evaporates)
+        };
+        assert_eq!(fluids("minecraft:overworld"), (false, false));
+        assert_eq!(fluids("minecraft:overworld_caves"), (false, false));
+        assert_eq!(fluids("minecraft:the_end"), (false, false));
+        assert_eq!(fluids("minecraft:the_nether"), (true, true));
     }
 }

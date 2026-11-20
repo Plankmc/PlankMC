@@ -4,12 +4,14 @@
 //! Per block ([`BlockPhysics`], indexed like [`crate::blocks::BLOCKS`]): destroy time
 //! (hardness), explosion resistance, whether drops need the correct tool, the `replaceable`
 //! property, the block's item and the clone (pick block) item of its default state, its block
-//! entity type, piston push reaction, note block instrument, random offset type and the vanilla
-//! class name (used to check the hand-written behaviour family table, D14).
+//! entity type, piston push reaction, note block instrument, random offset type, the `liquid`
+//! property and the vanilla class name (used to check the hand-written behaviour family table,
+//! D14).
 //!
 //! Per state ([`StatePhysics`], shared by every state with the same facts): collision, outline,
 //! occlusion and support shapes (see [`crate::shapes`]), `isFaceSturdy` for six faces × three
-//! support types, `isCollisionShapeFullBlock`, random ticking, fluid, sound type and the reasons
+//! support types, `isCollisionShapeFullBlock`, the legacy `isSolid`, the redstone conductor,
+//! signal source and analog output predicates, random ticking, fluid, sound type and the reasons
 //! why its shapes are *dynamic*. A dynamic state's shapes depend on more than the state (its
 //! position, the level or the entity asking); the tables hold vanilla's answer for an empty level
 //! at the origin, without the random offset, and the behaviour must be ported by hand.
@@ -91,13 +93,19 @@ pub enum SupportType {
 pub const DYNAMIC_SHAPE: u8 = 1;
 /// The block has a random offset; shapes are stored without it.
 pub const DYNAMIC_OFFSET: u8 = 2;
-/// A shape query read the level (block entity, neighbours).
+/// A shape query or the redstone conductor predicate read the level (block entity,
+/// neighbours). Shulker boxes are the only such conductors: their collision shape follows the
+/// lid, so only a closed box conducts (the table holds the closed answer).
 pub const DYNAMIC_LEVEL: u8 = 4;
 /// A shape depends on the entity asking (collision context).
 pub const DYNAMIC_ENTITY: u8 = 8;
 
 /// The per-block facts.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the probe reads from the game"
+)]
 pub struct BlockPhysics {
     /// Hardness (`destroyTime`); −1 for unbreakable blocks.
     pub destroy_time: f32,
@@ -109,6 +117,10 @@ pub struct BlockPhysics {
     pub replaceable: bool,
     /// Vanilla marks the shapes as dynamic (`hasDynamicShape`).
     pub dynamic_shape: bool,
+    /// The `liquid` property (`BlockState.liquid()`): water, lava and bubble columns. A bucket
+    /// emptied into a replaceable block breaks it first (with drops) unless it is a liquid;
+    /// falling blocks fall through liquids.
+    pub liquid: bool,
     /// `minecraft:item` id of `Block.asItem()` (0, air, when the block has no item).
     pub item: u16,
     /// `minecraft:item` id of the default state's clone (pick block) item (0 for none).
@@ -131,6 +143,10 @@ pub struct BlockPhysics {
 
 /// The per-state facts (one entry per distinct combination).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the probe reads from the game"
+)]
 pub struct StatePhysics {
     /// Collision shape index.
     pub collision: u16,
@@ -144,6 +160,19 @@ pub struct StatePhysics {
     pub sturdy: u32,
     /// `isCollisionShapeFullBlock`.
     pub full_collision: bool,
+    /// The legacy `BlockState.isSolid()`: forced on or off by a few blocks, `false` for blocks
+    /// with dynamic shapes (vanilla caches no shapes for them), otherwise a collision shape
+    /// whose bounds average at least 0.7292 blocks per axis or reach a full block in height.
+    pub solid: bool,
+    /// `isRedstoneConductor` at the origin of an empty level: the full collision test unless the
+    /// block overrides it (never for glass, leaves, ice, observers, redstone blocks, TNT, ...;
+    /// always for soul sand and mud). A shulker box's answer depends on its lid
+    /// ([`DYNAMIC_LEVEL`]); the table holds the closed box.
+    pub conductor: bool,
+    /// `isSignalSource`.
+    pub signal_source: bool,
+    /// `hasAnalogOutputSignal` (comparators read the block).
+    pub analog_output: bool,
     /// `isRandomlyTicking`.
     pub random_ticks: bool,
     /// The fluid.
@@ -167,6 +196,10 @@ impl StatePhysics {
         support: u16,
         sturdy: u32,
         full_collision: bool,
+        solid: bool,
+        conductor: bool,
+        signal_source: bool,
+        analog_output: bool,
         random_ticks: bool,
         fluid: Fluid,
         fluid_source: bool,
@@ -181,6 +214,10 @@ impl StatePhysics {
             support,
             sturdy,
             full_collision,
+            solid,
+            conductor,
+            signal_source,
+            analog_output,
             random_ticks,
             fluid,
             fluid_source,
@@ -428,6 +465,251 @@ mod tests {
                 .unwrap()
                 .random_ticks
         );
+    }
+
+    /// The per-state physics of the default state of `name`.
+    fn default_physics(name: &str) -> &'static StatePhysics {
+        state(default_state(name).unwrap()).unwrap()
+    }
+
+    /// The per-state physics of every state of `name`.
+    fn all_states(name: &str) -> impl Iterator<Item = &'static StatePhysics> {
+        let block = block_def(name).unwrap();
+        let count = u16::try_from(block.state_count()).unwrap();
+        (block.first_state..block.first_state + count).map(|s| state(s).unwrap())
+    }
+
+    /// The blocks (without `minecraft:`) for which `test` holds in at least one state.
+    fn blocks_where(test: impl Fn(&StatePhysics) -> bool) -> Vec<&'static str> {
+        BLOCKS
+            .iter()
+            .filter(|b| all_states(b.name).any(&test))
+            .map(|b| b.name.trim_start_matches("minecraft:"))
+            .collect()
+    }
+
+    #[test]
+    fn solid_is_probed_per_state() {
+        // The plank-game helper's edge cases live next to it
+        // (`families::state::tests::solid_matches_vanilla_edge_cases`); here the raw table.
+        assert!(default_physics("minecraft:stone").solid);
+        assert!(!default_physics("minecraft:air").solid);
+        // Forced on without any collision.
+        assert!(default_physics("minecraft:oak_sign").solid);
+        assert_eq!(default_physics("minecraft:oak_sign").collision, EMPTY_SHAPE);
+        // Forced off with a full-height collision box.
+        assert!(!default_physics("minecraft:ladder").solid);
+    }
+
+    #[test]
+    fn conductor_overrides() {
+        let conductor = |name| default_physics(name).conductor;
+        // The default predicate is the full collision cube.
+        assert!(conductor("minecraft:stone"));
+        assert!(conductor("minecraft:target"));
+        assert!(!conductor("minecraft:air"));
+        assert!(!conductor("minecraft:oak_slab"));
+        // Full cubes that never conduct.
+        for name in [
+            "minecraft:glass",
+            "minecraft:white_stained_glass",
+            "minecraft:tinted_glass",
+            "minecraft:oak_leaves",
+            "minecraft:cherry_leaves",
+            "minecraft:pale_oak_leaves",
+            "minecraft:observer",
+            "minecraft:redstone_block",
+            "minecraft:tnt",
+            "minecraft:ice",
+            "minecraft:glowstone",
+            "minecraft:sea_lantern",
+            "minecraft:beacon",
+            "minecraft:piston",
+            "minecraft:copper_bulb",
+            "minecraft:copper_grate",
+        ] {
+            let physics = default_physics(name);
+            assert!(physics.full_collision, "{name} is a full cube");
+            assert!(!physics.conductor, "{name} never conducts");
+        }
+        // Not full cubes, yet always conductors.
+        for name in ["minecraft:soul_sand", "minecraft:mud"] {
+            let physics = default_physics(name);
+            assert!(!physics.full_collision, "{name} is lower than a block");
+            assert!(physics.conductor, "{name} always conducts");
+        }
+        // Shulker boxes: the lid decides (only a closed box conducts); the table holds the
+        // closed box and flags the level read.
+        for physics in all_states("minecraft:shulker_box") {
+            assert!(physics.conductor);
+            assert_ne!(physics.dynamic & DYNAMIC_LEVEL, 0);
+        }
+        // Every override the table shows, by family. Blocks that never conduct and are never a
+        // full cube (bamboo, scaffolding, powder snow, moving pistons, ...) look like the default.
+        let named = [
+            "beacon",
+            "chorus_flower",
+            "frosted_ice",
+            "glowstone",
+            "ice",
+            "mud",
+            "observer",
+            "piston",
+            "redstone_block",
+            "sea_lantern",
+            "soul_sand",
+            "sticky_piston",
+            "tnt",
+        ];
+        for name in blocks_where(|p| p.conductor != p.full_collision) {
+            assert!(
+                named.contains(&name)
+                    || name.ends_with("_leaves")
+                    || name.ends_with("glass")
+                    || name.ends_with("copper_bulb")
+                    || name.ends_with("copper_grate"),
+                "unexpected conductor override: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn signal_sources() {
+        for name in [
+            "redstone_wire",
+            "redstone_torch",
+            "redstone_wall_torch",
+            "lever",
+            "stone_button",
+            "oak_button",
+            "stone_pressure_plate",
+            "light_weighted_pressure_plate",
+            "tripwire_hook",
+            "detector_rail",
+            "repeater",
+            "comparator",
+            "observer",
+            "redstone_block",
+            "target",
+            "daylight_detector",
+            "trapped_chest",
+            "lectern",
+            "jukebox",
+            "lightning_rod",
+            "waxed_oxidized_lightning_rod",
+            "sculk_sensor",
+            "calibrated_sculk_sensor",
+        ] {
+            assert!(
+                all_states(&format!("minecraft:{name}")).all(|p| p.signal_source),
+                "{name} is a signal source in every state"
+            );
+        }
+        for name in [
+            "stone",
+            "air",
+            "chest",
+            "note_block",
+            "piston",
+            "dispenser",
+            "redstone_lamp",
+            "copper_bulb",
+            "tnt",
+        ] {
+            assert!(
+                !default_physics(&format!("minecraft:{name}")).signal_source,
+                "{name}"
+            );
+        }
+        // No block's answer depends on its state.
+        for name in blocks_where(|p| p.signal_source) {
+            assert!(
+                all_states(&format!("minecraft:{name}")).all(|p| p.signal_source),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn analog_outputs() {
+        for name in [
+            "chest",
+            "trapped_chest",
+            "copper_chest",
+            "barrel",
+            "shulker_box",
+            "red_shulker_box",
+            "dispenser",
+            "dropper",
+            "hopper",
+            "furnace",
+            "blast_furnace",
+            "smoker",
+            "brewing_stand",
+            "decorated_pot",
+            "crafter",
+            "cauldron",
+            "water_cauldron",
+            "lava_cauldron",
+            "powder_snow_cauldron",
+            "composter",
+            "cake",
+            "candle_cake",
+            "end_portal_frame",
+            "respawn_anchor",
+            "beehive",
+            "bee_nest",
+            "jukebox",
+            "chiseled_bookshelf",
+            "oak_shelf",
+            "lectern",
+            "copper_bulb",
+            "copper_golem_statue",
+            "creaking_heart",
+            "command_block",
+            "sculk_sensor",
+            "detector_rail",
+        ] {
+            assert!(
+                all_states(&format!("minecraft:{name}")).all(|p| p.analog_output),
+                "{name} has an analog output in every state"
+            );
+        }
+        for name in [
+            "stone",
+            "air",
+            "ender_chest",
+            "redstone_block",
+            "comparator",
+            "note_block",
+            "daylight_detector",
+        ] {
+            assert!(
+                !default_physics(&format!("minecraft:{name}")).analog_output,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn liquid_blocks() {
+        let liquid: Vec<&str> = BLOCKS
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| block(*index).unwrap().liquid)
+            .map(|(_, b)| b.name)
+            .collect();
+        assert_eq!(
+            liquid,
+            [
+                "minecraft:water",
+                "minecraft:lava",
+                "minecraft:bubble_column"
+            ]
+        );
+        // Waterlogged blocks and water plants hold water but are not liquids.
+        assert!(!block_named("minecraft:kelp").unwrap().liquid);
+        assert!(!block_named("minecraft:oak_stairs").unwrap().liquid);
     }
 
     #[test]

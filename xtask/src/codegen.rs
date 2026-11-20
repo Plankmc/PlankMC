@@ -442,10 +442,20 @@ fn gen_dimension_types(types: &Value) -> Result<String> {
     for (name, t) in entries {
         let int = |k: &str| t[k].as_i64().with_context(|| format!("{name}.{k}"));
         let bool_ = |k: &str| t[k].as_bool().with_context(|| format!("{name}.{k}"));
+        // A boolean environment attribute set by the dimension type; absent means the
+        // attribute's default, `false` for both fluid attributes.
+        let attribute = |k: &str| -> Result<bool> {
+            match &t["attributes"][k] {
+                Value::Null => Ok(false),
+                Value::Bool(value) => Ok(*value),
+                other => bail!("{name}: attribute {k} is not a boolean: {other}"),
+            }
+        };
         let _ = writeln!(
             out,
             "    DimensionType {{ name: {}, min_y: {}, height: {}, logical_height: {}, \
-             has_skylight: {}, has_ceiling: {}, coordinate_scale: {:?}_f64 }},",
+             has_skylight: {}, has_ceiling: {}, coordinate_scale: {:?}_f64, fast_lava: {}, \
+             water_evaporates: {} }},",
             lit(name),
             int("min_y")?,
             int("height")?,
@@ -453,6 +463,8 @@ fn gen_dimension_types(types: &Value) -> Result<String> {
             bool_("has_skylight")?,
             bool_("has_ceiling")?,
             t["coordinate_scale"].as_f64().context("coordinate_scale")?,
+            attribute("minecraft:gameplay/fast_lava")?,
+            attribute("minecraft:gameplay/water_evaporates")?,
         );
     }
     out.push_str("];\n");
@@ -724,15 +736,16 @@ fn gen_block_physics(
         let _ = writeln!(
             out,
             "    B {{ destroy_time: {}, explosion_resistance: {}, requires_correct_tool: {}, \
-             replaceable: {}, dynamic_shape: {}, item: {item}, clone_item: {clone}, \
-             block_entity: {block_entity}, push_reaction: P::{push}, instrument: {}, \
-             offset: O::{offset}, max_horizontal_offset: {}, max_vertical_offset: {}, \
-             class: {} }},",
+             replaceable: {}, dynamic_shape: {}, liquid: {}, item: {item}, \
+             clone_item: {clone}, block_entity: {block_entity}, push_reaction: P::{push}, \
+             instrument: {}, offset: O::{offset}, max_horizontal_offset: {}, \
+             max_vertical_offset: {}, class: {} }},",
             f32_lit(&block["destroy_time"])?,
             f32_lit(&block["explosion_resistance"])?,
             flag("requires_correct_tool")?,
             flag("replaceable")?,
             flag("dynamic_shape")?,
+            flag("liquid")?,
             lit(block["instrument"].as_str().context("instrument")?),
             f32_lit(&block["max_horizontal_offset"])?,
             f32_lit(&block["max_vertical_offset"])?,
@@ -756,6 +769,10 @@ fn gen_block_physics(
     let support = fields.get("support")?;
     let sturdy = fields.get("sturdy")?;
     let full = fields.get("full_collision")?;
+    let solid = fields.get("solid")?;
+    let conductor = fields.get("conductor")?;
+    let signal_source = fields.get("signal_source")?;
+    let analog_output = fields.get("analog_output")?;
     let ticks = fields.get("random_ticks")?;
     let sound = fields.get("sound")?;
     let dynamic = fields.get("dynamic")?;
@@ -764,7 +781,8 @@ fn gen_block_physics(
     let amount = fields.get("fluid_amount")?;
     out.push_str(
         "/// Distinct per-state physics: `S::new(collision, outline, occlusion, support, sturdy,\n\
-         /// full_collision, random_ticks, fluid, fluid_source, fluid_amount, sound, dynamic)`.\n",
+         /// full_collision, solid, conductor, signal_source, analog_output, random_ticks, fluid,\n\
+         /// fluid_source, fluid_amount, sound, dynamic)`.\n",
     );
     out.push_str("pub static STATE_PHYSICS: &[S] = &[\n");
     for kind in kinds {
@@ -781,13 +799,18 @@ fn gen_block_physics(
         };
         let _ = writeln!(
             out,
-            "    S::new({}, {}, {}, {}, {:#x}, {}, {}, Fluid::{fluid}, {}, {}, {}, {}),",
+            "    S::new({}, {}, {}, {}, {:#x}, {}, {}, {}, {}, {}, {}, Fluid::{fluid}, {}, {}, {}, \
+             {}),",
             num(collision)?,
             num(outline)?,
             num(occlusion)?,
             num(support)?,
             num(sturdy)?,
             flag(full)?,
+            flag(solid)?,
+            flag(conductor)?,
+            flag(signal_source)?,
+            flag(analog_output)?,
             flag(ticks)?,
             flag(source)?,
             num(amount)?,

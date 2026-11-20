@@ -163,26 +163,14 @@ pub fn supports_center(world: &dyn BlockWorld, pos: BlockPos, face: Face) -> boo
     sturdy_as(world.state(pos), face, SupportType::Center)
 }
 
-/// The legacy `BlockState.isSolid()`: a collision shape whose bounds average at least
-/// 0.7292 blocks per axis or reach a full block in height.
+/// The legacy `BlockState.isSolid()`, as the data probe read it (`false` for unknown states).
 ///
-/// Vanilla also lets a few blocks force the answer (`forceSolidOn`/`forceSolidOff`); those
-/// flags are not in the extracted data, so the shape rule decides for every block.
+/// Vanilla's rule: a block that forces the answer gets it (`forceSolidOn`: signs, pressure
+/// plates, cakes and others; `forceSolidOff`: ladders, snow layers, end rods, chorus plants,
+/// azaleas and big dripleaves); a block with a dynamic shape is not solid; otherwise a collision
+/// shape whose bounds average at least 0.7292 blocks per axis or reach a full block in height is.
 pub fn is_solid(state: u16) -> bool {
-    let shape = crate::blocks::support::collision_shape(state);
-    if shape.is_empty() {
-        return false;
-    }
-    let mut min = [f64::MAX; 3];
-    let mut max = [f64::MIN; 3];
-    for b in shape {
-        for axis in 0..3 {
-            min[axis] = min[axis].min(b[axis]);
-            max[axis] = max[axis].max(b[axis + 3]);
-        }
-    }
-    let sizes = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
-    (sizes[0] + sizes[1] + sizes[2]) / 3.0 >= 0.729_166_666_666_666_6 || sizes[1] >= 1.0
+    physics::state(state).is_some_and(|p| p.solid)
 }
 
 /// The block next to `pos`.
@@ -362,6 +350,40 @@ mod tests {
             with_bool(stairs, "waterlogged", true),
             "waterlogged"
         ));
+    }
+
+    #[test]
+    fn solid_matches_vanilla_edge_cases() {
+        let solid = |name: &str| is_solid(default_of(name).unwrap());
+        let solid_with = |name: &str, property: &str, value: &str| {
+            is_solid(with(default_of(name).unwrap(), property, value))
+        };
+        // Too flat: a carpet's box averages below 0.7292 per axis.
+        assert!(!solid("minecraft:white_carpet"));
+        assert!(!solid("minecraft:moss_carpet"));
+        // Forced on: no collision at all, still solid.
+        assert!(solid("minecraft:oak_sign"));
+        assert!(solid("minecraft:oak_wall_sign"));
+        assert!(solid("minecraft:oak_hanging_sign"));
+        assert!(solid("minecraft:stone_pressure_plate"));
+        assert!(solid("minecraft:light_weighted_pressure_plate"));
+        assert!(solid_with("minecraft:oak_fence_gate", "open", "true"));
+        // Forced off despite a full-height or large box.
+        assert!(!solid("minecraft:ladder"));
+        assert!(!solid("minecraft:end_rod"));
+        assert!(!solid_with("minecraft:snow", "layers", "8"));
+        assert!(!solid("minecraft:chorus_plant"));
+        // Scaffolding has a dynamic shape: no shape cache, not solid.
+        assert!(!solid("minecraft:scaffolding"));
+        // Full cubes count whether or not they occlude.
+        assert!(solid("minecraft:glass"));
+        assert!(solid("minecraft:oak_leaves"));
+        // Slabs: half a block is large enough.
+        assert!(solid_with("minecraft:oak_slab", "type", "bottom"));
+        assert!(solid_with("minecraft:oak_slab", "type", "top"));
+        assert!(solid_with("minecraft:oak_slab", "type", "double"));
+        assert!(!solid("minecraft:air"));
+        assert!(!is_solid(u16::MAX));
     }
 
     #[test]

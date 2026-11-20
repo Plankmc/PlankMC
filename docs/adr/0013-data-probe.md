@@ -1,6 +1,8 @@
 # ADR 0013: Data probe
 
-- Status: Accepted (2026-11-18)
+- Status: Accepted (2026-11-18); extended 2026-11-20 for M9 (D33): per state the legacy
+  `isSolid`, `isRedstoneConductor` (a level read sets the `dynamic` level bit),
+  `isSignalSource` and `hasAnalogOutputSignal`; per block the `liquid` property
 - Amends: [ADR 0006](0006-clean-room-policy.md)
 
 ## Context

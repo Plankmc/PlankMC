@@ -15,8 +15,12 @@
 // `blocks` (in registry order, each with its states in state id order) and `items` (in registry
 // order). A state is `dynamic` when its shapes depend on more than the state: bit 1 the block is
 // marked as having a dynamic shape, bit 2 it has a random offset (shapes are reported without the
-// offset), bit 4 a shape query read the level, bit 8 a shape query consulted the collision
-// context or gave a different answer for a non-empty context.
+// offset), bit 4 a shape query or the redstone conductor predicate read the level, bit 8 a shape
+// query consulted the collision context or gave a different answer for a non-empty context.
+//
+// Redstone and fluid facts (M9): per state the legacy `isSolid` (force flags included),
+// `isRedstoneConductor` at the origin of the empty level, `isSignalSource` and
+// `hasAnalogOutputSignal`; per block the `liquid` property.
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -282,6 +286,7 @@ public class DataProbe {
         .append(",\"max_horizontal_offset\":").append(maxH)
         .append(",\"max_vertical_offset\":").append(maxV)
         .append(",\"dynamic_shape\":").append(block.hasDynamicShape())
+        .append(",\"liquid\":").append(liquid(name, block))
         .append(",\"first_state\":").append(Block.BLOCK_STATE_REGISTRY.getId(def) - stateIndex(block, def))
         .append(",\"states\":[");
     boolean first = true;
@@ -291,6 +296,16 @@ public class DataProbe {
       state(name, state);
     }
     out.append("]}");
+  }
+
+  /** The block's `liquid` property, which every state copies from the block's properties. */
+  @SuppressWarnings("deprecation") // `liquid()` is marked legacy but still used by the game.
+  static boolean liquid(String name, Block block) {
+    boolean liquid = block.defaultBlockState().liquid();
+    for (BlockState state : block.getStateDefinition().getPossibleStates()) {
+      if (state.liquid() != liquid) throw new IllegalStateException(name + ": liquid differs by state");
+    }
+    return liquid;
   }
 
   static int stateIndex(Block block, BlockState state) {
@@ -303,6 +318,7 @@ public class DataProbe {
     return (Float) m.invoke(target);
   }
 
+  @SuppressWarnings("deprecation") // `isSolid()` is marked legacy but still used by the game.
   void state(String blockName, BlockState state) {
     int id = Block.BLOCK_STATE_REGISTRY.getId(state);
     int dynamic = 0;
@@ -329,6 +345,9 @@ public class DataProbe {
       }
     }
     boolean fullCollision = state.isCollisionShapeFullBlock(LEVEL, ORIGIN);
+    // The default predicate is the full collision test, which reads the level for shulker boxes
+    // (their block entity decides the lid); the others are constants.
+    boolean conductor = state.isRedstoneConductor(LEVEL, ORIGIN);
     if (levelRead) dynamic |= 4;
     RecordingContext context = new RecordingContext();
     VoxelShape collision2 = state.getCollisionShape(LEVEL, ORIGIN, context);
@@ -358,6 +377,10 @@ public class DataProbe {
             state.getBlockSupportShape(LEVEL, SECOND)))
         .append(",\"sturdy\":").append(sturdy)
         .append(",\"full_collision\":").append(fullCollision)
+        .append(",\"solid\":").append(state.isSolid())
+        .append(",\"conductor\":").append(conductor)
+        .append(",\"signal_source\":").append(state.isSignalSource())
+        .append(",\"analog_output\":").append(state.hasAnalogOutputSignal())
         .append(",\"random_ticks\":").append(state.isRandomlyTicking())
         .append(",\"sound\":").append(soundId(state.getSoundType()))
         .append(",\"dynamic\":").append(dynamic);

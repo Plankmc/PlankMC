@@ -8,9 +8,10 @@
 //!
 //! * `block_physics.json`: per block (destroy time, explosion resistance, tool requirement,
 //!   replaceable, item, clone item, block entity type, piston reaction, note block instrument,
-//!   random offset, vanilla class name) and, through a table of distinct state *kinds*, per state
-//!   (light emission and dampening, occlusion flags, fluid, shape indices, face sturdiness,
-//!   random ticking, sound type, `dynamic` reasons, light face set).
+//!   random offset, the `liquid` property, vanilla class name) and, through a table of distinct
+//!   state *kinds*, per state (light emission and dampening, occlusion flags, fluid, shape
+//!   indices, face sturdiness, legacy `isSolid`, redstone conductor, signal source and analog
+//!   output, random ticking, sound type, `dynamic` reasons, light face set).
 //! * `block_shapes.json`: distinct box lists (index 0 empty, 1 the full cube), the 16×16 face
 //!   occlusion masks (0 empty, 1 full) and the six-mask face sets of conditionally opaque states.
 //! * `sound_types.json`: every block sound type with its five sound events.
@@ -65,6 +66,10 @@ pub const STATE_FIELDS: &[&str] = &[
     "support",
     "sturdy",
     "full_collision",
+    "solid",
+    "conductor",
+    "signal_source",
+    "analog_output",
     "random_ticks",
     "sound",
     "dynamic",
@@ -249,6 +254,8 @@ fn convert(raw: &Value, version: &str, data: &Inputs) -> Result<Vec<(&'static st
     let mut kinds: Vec<Value> = Vec::new();
     let mut kind_ids: HashMap<String, usize> = HashMap::new();
     let mut dynamic: BTreeMap<String, u64> = BTreeMap::new();
+    // Blocks whose conductor answer differs from `isCollisionShapeFullBlock` in some state.
+    let mut conductor_overrides: BTreeSet<String> = BTreeSet::new();
 
     let blocks = raw["blocks"].as_array().context("blocks")?;
     ensure!(
@@ -284,6 +291,9 @@ fn convert(raw: &Value, version: &str, data: &Inputs) -> Result<Vec<(&'static st
             let flags = state["dynamic"].as_u64().context("dynamic")?;
             if flags != 0 {
                 *dynamic.entry(name.clone()).or_default() |= flags;
+            }
+            if state["conductor"] != state["full_collision"] {
+                conductor_overrides.insert(name.clone());
             }
             let key = serde_json::to_string(&kind)?;
             let id = *kind_ids.entry(key).or_insert_with(|| {
@@ -339,6 +349,14 @@ fn convert(raw: &Value, version: &str, data: &Inputs) -> Result<Vec<(&'static st
     for (name, flags) in &dynamic {
         eprintln!("  {name}: {}", dynamic_reasons(*flags));
     }
+    eprintln!(
+        "probe: redstone conductor differs from the full collision test (overrides) for: {}",
+        conductor_overrides
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 
     Ok(vec![
         (PHYSICS_FILE, physics),
@@ -353,7 +371,7 @@ fn dynamic_reasons(flags: u64) -> String {
     for (bit, reason) in [
         (1, "dynamic shape"),
         (2, "random offset"),
-        (4, "reads the level"),
+        (4, "reads the level (shape or conductor)"),
         (8, "depends on the entity"),
     ] {
         if flags & bit != 0 {
@@ -405,7 +423,12 @@ fn block_entry(name: &str, block: &Value, data: &Inputs, states: &[usize]) -> Re
         "explosion_resistance".into(),
         json!(float("explosion_resistance")?),
     );
-    for key in ["requires_correct_tool", "replaceable", "dynamic_shape"] {
+    for key in [
+        "requires_correct_tool",
+        "replaceable",
+        "dynamic_shape",
+        "liquid",
+    ] {
         let value = block[key]
             .as_bool()
             .with_context(|| format!("{name}.{key}"))?;
@@ -430,6 +453,10 @@ fn block_entry(name: &str, block: &Value, data: &Inputs, states: &[usize]) -> Re
 }
 
 /// One state as a positional array in [`STATE_FIELDS`] order, with shapes renumbered.
+#[allow(
+    clippy::too_many_lines,
+    reason = "checks and outputs every state field, in order"
+)]
 fn state_kind(
     name: &str,
     state: &Value,
@@ -536,6 +563,10 @@ fn state_kind(
         support,
         sturdy,
         flag("full_collision")?,
+        flag("solid")?,
+        flag("conductor")?,
+        flag("signal_source")?,
+        flag("analog_output")?,
         flag("random_ticks")?,
         sound,
         state["dynamic"].as_u64().context("dynamic")?,
