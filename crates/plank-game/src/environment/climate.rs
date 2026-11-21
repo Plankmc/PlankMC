@@ -1,14 +1,27 @@
 //! Biome climate (M9b design D7; GR §1.6, TK §1.7): each biome's `temperature`, `downfall`,
 //! `has_precipitation` and `temperature_modifier` from `data/26.3/registry_data.json`, and
-//! vanilla's temperature at a position (`Biome.getTemperature`): the base temperature, the
-//! frozen modifier, then the height adjustment above sea level + 17.
+//! vanilla's temperature at a position (`Biome.getTemperature`):
 //!
-//! W0 stub: every biome answers plains' climate (0.8, with precipitation) and the temperature
-//! is the base temperature, so rain can be tested before package TS lands the real climate.
+//! 1. the base temperature, or for the `frozen` modifier 0.2 inside the ice patches: where the
+//!    frozen-temperature stack at (0.05 x, 0.05 z) times 7 plus the biome-info noise at
+//!    (0.2 x, 0.2 z) is below 0.3 and the biome-info noise at (0.09 x, 0.09 z) below 0.8;
+//! 2. above sea level + 17, minus `(8 · noise(x / 8, z / 8) + y − (sea level + 17)) · 0.05 / 40`
+//!    with the temperature noise, in `f32`.
+//!
+//! It is warm enough to rain from 0.15. The per-biome cache of 1024 temperatures vanilla keeps
+//! changes no result and is omitted. Pinned bit for bit by the climate probe (D36).
+
+use std::sync::OnceLock;
 
 use plank_types::BlockPos;
+use serde_json::Value as Json;
 
+use super::attributes::json_f32;
+use super::noise;
 use crate::world::precipitation::Precipitation;
+
+/// The biome registry.
+const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
 
 /// `Biome.TemperatureModifier`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -33,7 +46,7 @@ pub struct Climate {
     pub temperature_modifier: TemperatureModifier,
 }
 
-/// Plains' climate.
+/// Plains' climate (the answer for an id the registry does not know).
 pub const PLAINS: Climate = Climate {
     temperature: 0.8,
     downfall: 0.4,
@@ -44,17 +57,98 @@ pub const PLAINS: Climate = Climate {
 /// `Biome.warmEnoughToRain`'s threshold.
 pub const RAIN_TEMPERATURE: f32 = 0.15;
 
-/// The climate of the biome with `minecraft:worldgen/biome` id `biome`. W0 stub: plains.
+/// The frozen modifier's temperature inside an ice patch.
+const ICE_PATCH_TEMPERATURE: f32 = 0.2;
+
+/// The `minecraft:worldgen/biome` network id of `name` (a full identifier).
+pub fn biome_id(name: &str) -> Option<u32> {
+    plank_data::registry::synced_registry(BIOME_REGISTRY)?.id_of(name)
+}
+
+/// Every biome's climate, by network id.
+fn climates() -> &'static [Climate] {
+    static CLIMATES: OnceLock<Vec<Climate>> = OnceLock::new();
+    CLIMATES.get_or_init(|| {
+        let data = plank_data::registry::registry_data(BIOME_REGISTRY).unwrap_or_default();
+        let Some(registry) = plank_data::registry::synced_registry(BIOME_REGISTRY) else {
+            return Vec::new();
+        };
+        registry
+            .entries
+            .iter()
+            .map(|name| {
+                data.iter()
+                    .find(|(id, _)| id == name)
+                    .and_then(|(_, json)| parse_climate(&serde_json::from_str(json).ok()?))
+                    .unwrap_or(PLAINS)
+            })
+            .collect()
+    })
+}
+
+/// A biome's climate from its registry JSON.
+fn parse_climate(json: &Json) -> Option<Climate> {
+    let temperature_modifier = match json.get("temperature_modifier").and_then(Json::as_str) {
+        None | Some("none") => TemperatureModifier::None,
+        Some("frozen") => TemperatureModifier::Frozen,
+        Some(_) => return None,
+    };
+    Some(Climate {
+        temperature: json_f32(json.get("temperature")?)?,
+        downfall: json_f32(json.get("downfall")?)?,
+        has_precipitation: json.get("has_precipitation")?.as_bool()?,
+        temperature_modifier,
+    })
+}
+
+/// The climate of the biome with `minecraft:worldgen/biome` id `biome` (plains' for an unknown
+/// id).
 pub fn climate(biome: u32) -> Climate {
-    let _ = biome;
-    PLAINS
+    usize::try_from(biome)
+        .ok()
+        .and_then(|index| climates().get(index).copied())
+        .unwrap_or(PLAINS)
+}
+
+/// `TemperatureModifier.FROZEN.modifyTemperature(pos, base)`: 0.2 inside the ice patches at
+/// column (`x`, `z`), else `base`.
+pub fn frozen_modifier(x: i32, z: i32, base: f32) -> f32 {
+    let (x, z) = (f64::from(x), f64::from(z));
+    let large = f64::from(noise::frozen_temperature_noise().get(x * 0.05, z * 0.05) * 7.0);
+    let edge = f64::from(noise::biome_info_noise().get(x * 0.2, z * 0.2));
+    if large + edge < 0.3 {
+        let small = f64::from(noise::biome_info_noise().get(x * 0.09, z * 0.09));
+        if small < 0.8 {
+            return ICE_PATCH_TEMPERATURE;
+        }
+    }
+    base
+}
+
+/// `Biome.getHeightAdjustedTemperature(pos, seaLevel)` of a biome with `climate`.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "Java's int-to-float promotions, the same rounding"
+)]
+pub fn height_adjusted_temperature(climate: Climate, pos: BlockPos, sea_level: i32) -> f32 {
+    let adjusted = match climate.temperature_modifier {
+        TemperatureModifier::None => climate.temperature,
+        TemperatureModifier::Frozen => frozen_modifier(pos.x, pos.z, climate.temperature),
+    };
+    let snow_level = sea_level.wrapping_add(17);
+    if pos.y <= snow_level {
+        return adjusted;
+    }
+    let sample = noise::temperature_noise()
+        .get(f64::from(pos.x as f32 / 8.0), f64::from(pos.z as f32 / 8.0));
+    let v = sample * 8.0;
+    adjusted - (v + pos.y as f32 - snow_level as f32) * 0.05 / 40.0
 }
 
 /// `Biome.getTemperature(pos, seaLevel)`: the biome's temperature at `pos` (frozen modifier,
-/// then the height adjustment). W0 stub: the base temperature.
+/// then the height adjustment).
 pub fn temperature(biome: u32, pos: BlockPos, sea_level: i32) -> f32 {
-    let _ = (pos, sea_level);
-    climate(biome).temperature
+    height_adjusted_temperature(climate(biome), pos, sea_level)
 }
 
 /// `Biome.warmEnoughToRain(pos, seaLevel)`: the temperature is at least 0.15.
@@ -71,5 +165,52 @@ pub fn precipitation_at(biome: u32, pos: BlockPos, sea_level: i32) -> Precipitat
         Precipitation::Rain
     } else {
         Precipitation::Snow
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn climates_from_the_registry() {
+        let plains = climate(biome_id("minecraft:plains").unwrap());
+        assert_eq!(plains, PLAINS);
+        let frozen = climate(biome_id("minecraft:frozen_ocean").unwrap());
+        assert_eq!(frozen.temperature_modifier, TemperatureModifier::Frozen);
+        assert!(frozen.has_precipitation);
+        let desert = climate(biome_id("minecraft:desert").unwrap());
+        assert!(!desert.has_precipitation);
+        assert_eq!(desert.temperature.to_bits(), 2.0f32.to_bits());
+        // Badlands is id 0 (the noise biome of an unloaded chunk): hot and dry.
+        assert!(!climate(0).has_precipitation);
+        assert_eq!(climate(u32::MAX), PLAINS);
+        let count = plank_data::registry::synced_registry(BIOME_REGISTRY)
+            .unwrap()
+            .len();
+        assert_eq!(climates().len(), count);
+    }
+
+    #[test]
+    fn height_adjustment_starts_above_sea_level_plus_17() {
+        let plains = biome_id("minecraft:plains").unwrap();
+        let base = PLAINS.temperature.to_bits();
+        assert_eq!(
+            temperature(plains, BlockPos::new(0, 80, 0), 63).to_bits(),
+            base
+        );
+        assert_ne!(
+            temperature(plains, BlockPos::new(0, 81, 0), 63).to_bits(),
+            base
+        );
+        assert!(temperature(plains, BlockPos::new(0, 300, 0), 63) < 0.8);
+        assert_eq!(
+            precipitation_at(
+                biome_id("minecraft:snowy_plains").unwrap(),
+                BlockPos::new(0, 0, 0),
+                63
+            ),
+            Precipitation::Snow
+        );
     }
 }

@@ -2,8 +2,10 @@
 //! time markers they register (`ClockTimeMarker`), read once from the generated registry data.
 //!
 //! `/time` uses them for `time set <marker>` (`day`, `noon`, `night`, `midnight`, ...) and
-//! `time query <timeline> [repetition]`. Only the parts `/time` needs are read: the clock,
-//! the period and the time markers; the attribute tracks are ignored.
+//! `time query <timeline> [repetition]`. Only the parts `/time` needs are read here: the clock,
+//! the period and the time markers. The attribute tracks the rules read (sky light, sun angle,
+//! eyeblossoms, turtle eggs) are parsed by the domain (`plank_game::environment::timeline`,
+//! M9b D6) and sampled once per tick for the rules' snapshot (`game::environment`).
 
 use std::sync::OnceLock;
 
@@ -223,6 +225,18 @@ mod tests {
         };
         assert!(absolute.occurs_at(50));
         assert_eq!(absolute.resolve_time_to_move_to(1000), 50);
+    }
+
+    /// The markers' timelines are the domain's timelines (M9b D6): same ids, clocks and periods.
+    #[test]
+    fn timelines_agree_with_the_domain() {
+        let domain = plank_game::environment::timeline::timelines();
+        assert_eq!(domain.len(), timelines().len());
+        for (ours, theirs) in timelines().iter().zip(domain) {
+            assert_eq!(ours.id, theirs.id);
+            assert_eq!(ours.clock, theirs.clock);
+            assert_eq!(ours.period_ticks, theirs.period_ticks);
+        }
     }
 
     #[test]

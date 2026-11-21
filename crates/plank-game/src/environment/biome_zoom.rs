@@ -1,14 +1,32 @@
 //! Biome lookup (M9b design D7): the noise biome of a quart cell (the section's biome
 //! container) and the block biome by vanilla's fuzzy zoom (`BiomeManager.getBiome`) with the
-//! hashed seed ([`crate::world::Environment::biome_zoom_seed`]).
+//! hashed seed ([`crate::world::Environment::biome_zoom_seed`], [`hashed_seed`]).
 //!
-//! W0 stub: [`biome_at`] answers the noise biome of the cell that holds `pos`, without the
-//! zoom; package TS ports the zoom.
+//! The zoom picks, for a block, one of the eight quart cells around the block shifted by −2:
+//! the cell whose corner, jittered by up to ±0.45 of a cell from a linear congruential hash of
+//! the seed and the cell, is nearest (squared distance, the first minimum in the order
+//! x-major, then y, then z). Pinned bit for bit by the climate probe (D36).
 
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::ContainerKind;
+use sha2::{Digest, Sha256};
 
 use crate::world::BlockWorld;
+
+/// `LinearCongruentialGenerator`'s multiplier.
+const LCG_MULTIPLIER: i64 = 6_364_136_223_846_793_005;
+/// `LinearCongruentialGenerator`'s increment.
+const LCG_INCREMENT: i64 = 1_442_695_040_888_963_407;
+
+/// `BiomeManager.obfuscateSeed`: Guava's `sha256().hashLong(seed).asLong()`, the first eight
+/// bytes (little-endian) of SHA-256 over the seed's little-endian bytes. The application sends
+/// it in the login packet and copies it into the rules' snapshot.
+pub fn hashed_seed(seed: i64) -> i64 {
+    let digest = Sha256::digest(seed.to_le_bytes());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    i64::from_le_bytes(first)
+}
 
 /// The noise biome (`minecraft:worldgen/biome` id) of the quart cell at quart coordinates
 /// (`x >> 2`, `y >> 2`, `z >> 2` of a block), clamped to the chunk's sections like vanilla's
@@ -35,8 +53,122 @@ pub fn noise_biome(world: &dyn BlockWorld, quart_x: i32, quart_y: i32, quart_z: 
         .get(ContainerKind::Biomes.index(x, offset & 3, z))
 }
 
-/// `BiomeManager.getBiome(pos)`: the biome at a block position. W0 stub: the noise biome of
-/// the cell that holds `pos` (no fuzzy zoom).
+/// `LinearCongruentialGenerator.next(rval, c)`.
+fn lcg(rval: i64, c: i64) -> i64 {
+    rval.wrapping_mul(
+        rval.wrapping_mul(LCG_MULTIPLIER)
+            .wrapping_add(LCG_INCREMENT),
+    )
+    .wrapping_add(c)
+}
+
+/// `BiomeManager.getFiddle`: −0.45..0.45 from ten bits of the hash.
+#[allow(clippy::cast_precision_loss, reason = "0..1024 is exact in a double")]
+fn fiddle(rval: i64) -> f64 {
+    let uniform = (rval >> 24).rem_euclid(1024) as f64 / 1024.0;
+    (uniform - 0.5) * 0.9
+}
+
+/// `BiomeManager.getFiddledDistance`: the squared distance to the jittered corner of cell
+/// (`x`, `y`, `z`) from the block at (`dx`, `dy`, `dz`) relative to that corner.
+fn fiddled_distance(seed: i64, (x, y, z): (i32, i32, i32), (dx, dy, dz): (f64, f64, f64)) -> f64 {
+    let (x, y, z) = (i64::from(x), i64::from(y), i64::from(z));
+    let mut rval = lcg(seed, x);
+    rval = lcg(rval, y);
+    rval = lcg(rval, z);
+    rval = lcg(rval, x);
+    rval = lcg(rval, y);
+    rval = lcg(rval, z);
+    let fiddle_x = fiddle(rval);
+    rval = lcg(rval, seed);
+    let fiddle_y = fiddle(rval);
+    rval = lcg(rval, seed);
+    let fiddle_z = fiddle(rval);
+    let square = |v: f64| v * v;
+    square(dz + fiddle_z) + square(dy + fiddle_y) + square(dx + fiddle_x)
+}
+
+/// The quart cell `BiomeManager.getBiome(x, y, z)` reads for the hashed seed `seed`.
+pub fn zoomed_cell(seed: i64, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+    let (abs_x, abs_y, abs_z) = (x.wrapping_sub(2), y.wrapping_sub(2), z.wrapping_sub(2));
+    let (parent_x, parent_y, parent_z) = (abs_x >> 2, abs_y >> 2, abs_z >> 2);
+    let fract = |v: i32| f64::from(v & 3) / 4.0;
+    let (fract_x, fract_y, fract_z) = (fract(abs_x), fract(abs_y), fract(abs_z));
+    let mut best = 0;
+    let mut best_distance = f64::INFINITY;
+    for corner in 0..8 {
+        let (x_even, y_even, z_even) = (corner & 4 == 0, corner & 2 == 0, corner & 1 == 0);
+        let cell = (
+            if x_even { parent_x } else { parent_x + 1 },
+            if y_even { parent_y } else { parent_y + 1 },
+            if z_even { parent_z } else { parent_z + 1 },
+        );
+        let offset = (
+            if x_even { fract_x } else { fract_x - 1.0 },
+            if y_even { fract_y } else { fract_y - 1.0 },
+            if z_even { fract_z } else { fract_z - 1.0 },
+        );
+        let distance = fiddled_distance(seed, cell, offset);
+        if best_distance > distance {
+            best = corner;
+            best_distance = distance;
+        }
+    }
+    (
+        if best & 4 == 0 {
+            parent_x
+        } else {
+            parent_x + 1
+        },
+        if best & 2 == 0 {
+            parent_y
+        } else {
+            parent_y + 1
+        },
+        if best & 1 == 0 {
+            parent_z
+        } else {
+            parent_z + 1
+        },
+    )
+}
+
+/// `BiomeManager.getBiome(pos)`: the biome at a block position, the noise biome of the cell
+/// the zoom picks with the level's hashed seed.
 pub fn biome_at(world: &dyn BlockWorld, pos: BlockPos) -> u32 {
-    noise_biome(world, pos.x >> 2, pos.y >> 2, pos.z >> 2)
+    let seed = world.context_ref().environment.biome_zoom_seed;
+    let (x, y, z) = zoomed_cell(seed, pos.x, pos.y, pos.z);
+    noise_biome(world, x, y, z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::memory::MemoryWorld;
+
+    #[test]
+    fn hashed_seed_is_stable() {
+        // SHA-256 of eight zero bytes starts with af5570f5a1810b7a.
+        assert_eq!(
+            hashed_seed(0),
+            i64::from_le_bytes([0xaf, 0x55, 0x70, 0xf5, 0xa1, 0x81, 0x0b, 0x7a])
+        );
+    }
+
+    #[test]
+    fn zoom_stays_within_the_neighbouring_cells() {
+        for (x, y, z) in [(0, 64, 0), (-7, -63, 13), (1_000_003, 300, -999_999)] {
+            let (cx, cy, cz) = zoomed_cell(hashed_seed(42), x, y, z);
+            let parent = ((x - 2) >> 2, (y - 2) >> 2, (z - 2) >> 2);
+            assert!((0..=1).contains(&(cx - parent.0)));
+            assert!((0..=1).contains(&(cy - parent.1)));
+            assert!((0..=1).contains(&(cz - parent.2)));
+        }
+        // A uniform biome reads the same through the zoom.
+        let mut world = MemoryWorld::new();
+        world.fill_biome(7);
+        world.put(BlockPos::new(8, 64, 8), 0);
+        world.context().environment.biome_zoom_seed = hashed_seed(1);
+        assert_eq!(biome_at(&world, BlockPos::new(8, 64, 8)), 7);
+    }
 }

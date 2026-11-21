@@ -15,11 +15,11 @@
 //! [`plank_game::world::Environment`] (the fluid attributes, sky light, `infiniburn`) are
 //! refreshed whenever a view is built, its time and weather facts once per tick
 //! (`game::environment`, M9b D4), and the game rules ([`plank_game::world::Rules`]) whenever a
-//! rule changes
-//! ([`ServerState::refresh_rules`], from `set_game_rule`) and whenever
+//! rule changes ([`ServerState::refresh_rules`], from `set_game_rule`) and whenever
 //! [`ServerState::level_blocks`] builds a view, so a `/gamerule` applies at once to the next
 //! view, including the ones built directly with [`LevelBlocks::new`] (digging, signs, block
-//! use, container decisions), as in vanilla.
+//! use, container decisions), as in vanilla. The difficulty is refreshed with every
+//! [`ServerState::level_blocks`] view and every tick.
 //!
 //! The raw block-entity mutators drop the live entry of their position from the domain's
 //! block-entity store (M9 design D15) and keep the block-entity tickers in step (D9): storing
@@ -32,6 +32,7 @@ use indexmap::IndexMap;
 use plank_data::dimension::DimensionType;
 use plank_data::shapes::Aabb;
 use plank_game::blocks::{self, BlockBehaviour};
+use plank_game::environment::attributes;
 use plank_game::world::events::ChangedBlocks;
 use plank_game::world::flags::DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES;
 use plank_game::world::{
@@ -195,13 +196,12 @@ fn refresh_dimension(environment: &mut Environment, dimension: &DimensionType) {
     environment.infiniburn = infiniburn(dimension);
 }
 
-/// The dimension type's `infiniburn` tag (the three vanilla dimension types' values).
+/// The dimension type's `infiniburn` block tag, from its registry data (the overworld's for a
+/// dimension type the data does not know).
 fn infiniburn(dimension: &DimensionType) -> &'static str {
-    match dimension.name {
-        "minecraft:the_nether" => "minecraft:infiniburn_nether",
-        "minecraft:the_end" => "minecraft:infiniburn_end",
-        _ => "minecraft:infiniburn_overworld",
-    }
+    attributes::dimension(dimension.name).map_or("minecraft:infiniburn_overworld", |facts| {
+        facts.infiniburn.as_str()
+    })
 }
 
 /// The game rules the block rules read (D13; M9b D4), as they are now.
@@ -370,9 +370,11 @@ impl ServerState {
     /// The overworld's blocks as a [`BlockWorld`]: players that are not spectators block
     /// building with a standing player's box; the players with a container menu open are
     /// snapshotted for the opener rechecks, and every player for the fire and growth rules
-    /// (M9b D4); the rules' game-rule snapshot is refreshed (D13).
+    /// (M9b D4); the rules' game-rule snapshot (D13) and the difficulty (M9b D4) are
+    /// refreshed.
     pub(crate) fn level_blocks(&mut self) -> LevelBlocks<'_> {
         self.refresh_rules();
+        self.refresh_difficulty();
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players);
         let players = player_snapshot(&self.players);
         let obstacles = self

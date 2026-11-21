@@ -15,6 +15,7 @@ plank-data.workspace = true
 plank-world.workspace = true
 plank-items.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

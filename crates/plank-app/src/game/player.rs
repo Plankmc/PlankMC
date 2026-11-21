@@ -20,9 +20,12 @@ use plank_protocol::packets::play::{
 use plank_protocol::types::{VarInt, VarLong};
 use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{BlockPos, ChunkPos, GameMode, GameProfile, Identifier, TextComponent, Vec3};
-use sha2::{Digest, Sha256};
 use tracing::{debug, trace, warn};
 use uuid::Uuid;
+
+/// Vanilla `BiomeManager.obfuscateSeed`, the hashed seed of the login packet (M9b D7 moved it
+/// to the domain, where the biome zoom reads it too).
+pub use plank_game::environment::biome_zoom::hashed_seed;
 
 use super::chat::{ChatState, ChatVisibility};
 use super::chunk_packet::{encode_chunk, excess_block_entities};
@@ -874,27 +877,9 @@ fn id(text: &str) -> Identifier {
     Identifier::parse(text).unwrap_or_else(|e| panic!("static identifier {text}: {e}"))
 }
 
-/// Vanilla `BiomeManager.obfuscateSeed`: Guava `sha256().hashLong(seed).asLong()`, i.e. the
-/// first 8 bytes (little-endian) of SHA-256 over the seed's little-endian bytes.
-pub fn hashed_seed(seed: i64) -> i64 {
-    let digest = Sha256::digest(seed.to_le_bytes());
-    let mut first = [0u8; 8];
-    first.copy_from_slice(&digest[..8]);
-    i64::from_le_bytes(first)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hashed_seed_is_stable() {
-        // SHA-256 of eight zero bytes starts with af5570f5a1810b7a.
-        assert_eq!(
-            hashed_seed(0),
-            i64::from_le_bytes([0xaf, 0x55, 0x70, 0xf5, 0xa1, 0x81, 0x0b, 0x7a])
-        );
-    }
 
     #[test]
     fn chunk_of_negative_coordinates() {

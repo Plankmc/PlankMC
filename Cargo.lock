@@ -961,7 +961,6 @@ dependencies = [
  "proptest",
  "rustc-hash",
  "serde_json",
- "sha2",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -1018,6 +1017,7 @@ dependencies = [
  "plank-types",
  "plank-world",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
