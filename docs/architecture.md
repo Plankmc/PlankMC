@@ -124,6 +124,20 @@ clip}`), redstone (`redstone`), pistons (`piston`), and the live block-entity st
 to its module, beside the placement families. `MemoryWorld::step(n)` runs the four phases in
 order, so every rule is tested tick by tick in process.
 
+M9b fills those phases with the blocks that grow, decay and burn and the block entities that tick
+([ADR 0019](adr/0019-growth-fire-and-ticking-block-entities.md)): the environment the rules read
+(`environment`: attributes along the day timelines, biome climate and temperature noise, the
+fuzzy biome zoom) and the light and weather reads (`world::{light, weather}`); plants, spread,
+decay, ice, snow and precipitation (`growth`); fire, lava ignition, fire starters and nether
+portals (`fire`); rails (`rail`) and the daylight detector (`redstone::daylight`); the
+ticking block entities (`block_entity::{furnace, brewing, campfire, hopper, jukebox, lectern,
+gateway, shulker}`) with their menus (`menu::{furnace, brewing, lectern}`) and recipes
+(`recipe::{cooking, brewing}`); the faces hoppers and droppers use (`container::{faces,
+insert}`); the change-over-time blocks and the composter (`blocks::{coral, amethyst,
+weathering, dripstone, cauldron, composter, shelf}`); bone meal (`interaction::bone_meal`);
+and the data pack's context providers (`providers`), which give fuel times, compost chances
+and brewing fuel.
+
 `plank-app` adapts them to the server: it owns the players, the chunk manager, entity ids and
 packet encoding, and calls the rules from its packet handlers and its tick. For the level tick
 it computes which chunks tick (`game/chunks/ticking.rs`), calls the phases at their steps
@@ -160,14 +174,15 @@ and `/tick step` and sprints run whole ticks.
 | Step | What | Gate |
 |---|---|---|
 | 1–4 | Tick rate, game time + 1, clocks and weather; keep-alives and teleports; command throttles; disconnected players removed; expired joins | — |
+| 4b | The rules' environment snapshot: weather levels, difficulty, sky darkening, sun angle, eyeblossom window, turtle hatch chance (M9b) | Always (frozen ticks too) |
 | 5 | Chunks: unloads (their tick lists packed with the current game time), loads, generation, the lighting step, autosave | — |
 | 5a | `handling_tick` set; scheduled block ticks, then scheduled fluid ticks | Runs |
 | 5b | Ticking levels: the entity-ticking and block-ticking squares recomputed after joins, leaves, chunk changes and holder transitions; chunks registered with the tick runners when Ready, their saved ticks unpacked the first time they block tick, unregistered with their live block entities and tickers dropped at unload; tickers added for the block entities of new chunks | Always |
-| 5c | Random ticks and the precipitation trigger over the entity-ticking chunks, in Paper's list order | Runs |
+| 5c | Random ticks (growth, spread, decay, melting, fire from lava, copper, amethyst, dripstone since M9b) and precipitation (freezing, snow, cauldrons) over the entity-ticking chunks, in Paper's list order | Runs |
 | 6a | Outbox drain 1, then the broadcast: the outbox's sounds, level events and crack stages from packets, 5a and 5c in push order; item spawns and block drops; per chunk holder its `light_update` (from the previous light pass), then `block_update` / `section_blocks_update` and `block_entity_data` | Always |
 | 6a′ | Block events (pistons, note blocks, bells, container lids), then outbox drain 2: their sounds, then the `block_event` packets to players within 64 blocks; `handling_tick` cleared | Runs |
 | 6b | Digging (wall-clock progress, delayed destroys); item entities in entity-ticking chunks (physics, despawn, pickup); chunk batches; entity tracking; open menus' `broadcastChanges` and equipment; container validity; recipe unlocks; item entity removals and trackers | — |
-| 6b′ | Block-entity tickers (moving pistons, crafters), then outbox drain 3 | Runs |
+| 6b′ | Block-entity tickers (moving pistons, crafters; since M9b furnaces, smokers, blast furnaces, brewing stands, campfires, hoppers, daylight detectors, jukebox songs, end gateways and shulker lids), then outbox drain 3 | Runs |
 | — | Debug subscriptions advance, frozen or not | — |
 | 6d | Light pass over this tick's light work (its packets go out at the next 6a) | — |
 | 6c | Tab list latencies every 601 ticks | — |
@@ -175,6 +190,8 @@ and `/tick step` and sprints run whole ticks.
 | 9a | One `block_changed_ack` per player, with the highest sequence seen | — |
 | 9 | Flush | — |
 
+The block changes a broadcast sends carry each block's state at broadcast time, as Paper's do,
+so a write the same tick made later without sending (a cane's age) shows in that packet.
 Packets are handled between ticks and flush their own outbox at once; block changes they make
 are broadcast at the next 6a, like vanilla's chunk holder broadcast. Changes made in 6a′, 6b
 and 6b′ are broadcast at the next tick's 6a, as in vanilla. Each drain sends only what its own
@@ -185,33 +202,99 @@ phase pushed.
 Since M9 the decoded state of block entities lives in the domain, in
 `plank_game::block_entity::BlockEntityStore`, a field of `WorldContext` that lives as long as the
 level ([ADR 0018](adr/0018-fluids-redstone-and-live-block-entities.md)). It is the one source of
-truth for containers (chests of every kind, barrels, shulker boxes, dispensers, droppers,
-hoppers), ender chest openers, moving pistons and crafters:
+truth for containers (chests of every kind, barrels, shulker boxes, dispensers, droppers),
+ender chest openers, moving pistons and crafters, and since M9b
+([ADR 0019](adr/0019-growth-fire-and-ticking-block-entities.md)) for furnaces, smokers and blast
+furnaces, brewing stands, campfires, hoppers, jukeboxes and lecterns:
 
 - **Layout.** Per chunk, per local position: the block entity kind, a generation and the live
-  state (container contents with their opener counter, shulker lid and change count; an ender
-  chest's openers; a moving piston; a crafter).
+  state, one `LiveState` variant per kind: `Container` (contents with their opener counter,
+  shulker lid and change count), `EnderChest`, `MovingPiston`, `Crafter`, and since M9b
+  `Furnace` and `Brewing` (contents plus timers), `Campfire` (four slots and their cooking
+  times), `Hopper` (contents plus the transfer cooldown), `Jukebox` (the disc and the song's
+  progress) and `Lectern` (the book and the page). Shelves keep their items in their NBT and
+  write every change at once; end gateways and shulker boxes tick on their NBT and the live
+  lid.
 - **Life cycle.** An entry is decoded on first use from the block entity's NBT when its type is
   the one the block expects; nothing is decoded at load; a chunk's entries are dropped when it
   unloads (5b). The raw `BlockWorld` block-entity mutators drop the entry at their position, so
   `set_block`, `/setblock` NBT merges and placement components invalidate it; an invalidated
   entry stays readable by its generation until the menus that showed it are closed.
 - **Write-through.** Every committed change re-encodes the keys the kind owns into the NBT at
-  once (`Items` with M7's rules, the moving piston's and the crafter's keys), so saves, drops,
-  chunk packets and Paper always see current data without a flush. A commit then replays the
-  comparator notification once per vanilla `setChanged` the change counted.
+  once (`Items` with M7's rules, the moving piston's and the crafter's keys, the timers and
+  counters of the M9b kinds with the types Paper writes), so saves, drops, chunk packets and
+  Paper always see current data without a flush. A commit then replays the comparator
+  notification once per vanilla `setChanged` the change counted.
+- **The dirty rule (M9b).** Vanilla marks a chunk unsaved only through `setChanged`, and a
+  furnace's timers, a hopper's cooldown, a jukebox's song counter or an end gateway's age change
+  on ticks that call none: Paper saves such a chunk again only when something else changes it
+  (spike S2). Tickers run inside `block_entity::with_live_ticking`: a tick that counted a
+  `setChanged` (in the slots, or through `BlockEntityStore::set_changed` for kinds without
+  slots) commits as above; a tick that only changed the entry writes its keys through quietly,
+  with `BlockWorld::block_entity_quiet_mut`, which neither drops the live entry nor marks the
+  chunk unsaved. Brewing stands and working campfires call `setChanged` on every tick in
+  vanilla, so they commit every tick. The furnace and the hopper replicate these steps where an
+  update must read the live entry in the middle of the tick.
+- **Kind-aware lending.** Whoever writes a furnace or brewing stand slot (a menu, a hopper, a
+  dropper) borrows a kind-aware storage instead of raw contents, so the furnace's
+  slot-0 rule (a different input resets the cooking timer and recomputes the total) and the
+  brewing stand's slot rules apply to every writer.
 - **Menus.** The application's `Containers` keeps only viewers (the target and the generations
   they opened); menus borrow the contents from the store and commit after each operation (a
   double chest's first half, then its second). A viewer whose generations no longer match is
   closed at the next 6b.
-- **Readers.** Comparators (`container_fill`), droppers and crafters (`container::insert`),
-  dispensers, opener rechecks (scheduled block ticks) and the block-entity tickers all use the
-  same entries.
+- **Readers.** Comparators (`container_fill`, and since M9b the live furnace, brewing stand,
+  jukebox and lectern), hoppers, droppers and crafters (`container::insert` with the per-face
+  slots of `container::faces`), dispensers, opener rechecks (scheduled block ticks) and the
+  block-entity tickers all use the same entries.
+- **Tickers.** `world::be_tickers` keeps one list in insertion order. `be_tickers::ticks(kind,
+  state, environment)` decides whether a block entity ticks (daylight detectors only where the
+  dimension has sky light, jukeboxes only while they hold a record), and a state change that keeps
+  the block entity asks again, as vanilla's `updateBlockEntityTicker` does. Block entities of a
+  loaded chunk join in the iteration order of Paper's chunk map, a fastutil open hash map filled
+  in the saved list's order (spike S1b), rebuilt from the positions; placed ones append.
 
 ```
  menu click ──▶ Containers (viewers) ──lend──▶ BlockEntityStore ──commit──▶ block entity NBT
  comparator, dropper, crafter, dispenser, ticker ──▶     ▲                  (saves, packets, drops)
  raw block-entity write ──────────── invalidate ─────────┘
+```
+
+### Environment, light and weather reads
+
+M9b's rules read the level through three services, all over the same `BlockWorld` seam:
+
+- **Environment snapshot.** `WorldContext.environment` (`world::Environment`) holds the level's
+  facts: the dimension's (sky light, the `infiniburn` tag, fast lava, water evaporation, sea
+  level, the hashed seed of the biome zoom), refreshed with every view like the game rules, and
+  the time and weather part (raining, thundering, the rain level and the thunder level times the
+  rain level, the difficulty, the sky darkening, the sun angle, the eyeblossom window, the
+  turtle hatch chance), computed once per tick at step 4b, after the clocks and the weather and
+  before any phase, so every phase of a tick sees one value. The application evaluates the
+  environment attributes in vanilla's layer order (the default, the dimension, the biome, the
+  dimension's timelines at their clocks' ticks, then rain and thunder) with
+  `plank_game::environment::attributes` (`game/environment.rs`); it refreshes on frozen ticks
+  too, as vanilla recomputes the darkening then. `BlockWorld::players()` lists the players'
+  feet and spectator flags for the fire gate.
+- **Light reads.** `world::light` reads the light M8 stores per chunk the way Paper's engine
+  answers it in every nibble state (sky light 15 above the top section and in chunks that are not
+  loaded, 0 without sky light; block light 0 where nothing is stored): `brightness`,
+  `raw_brightness` (sky minus darkening, or block light), `max_local_raw_brightness` and
+  `effective_sky_brightness`. Light lags block changes by one light pass, so reads see the last
+  pass (6d), and suites let one step pass after building.
+- **Climate and weather.** `environment::climate` decodes each biome's temperature, downfall,
+  precipitation and temperature modifier from the registry; temperature adds the frozen
+  modifier and the height adjustment above sea level from simplex noise seeded as vanilla
+  seeds it (`environment::noise`, reused by world generation later); the block's biome comes
+  from the noise biome through vanilla's fuzzy zoom (`environment::biome_zoom`).
+  `world::weather` answers where it rains or snows (raining, sky light 15, nothing
+  motion-blocking above, the biome's precipitation), `should_freeze` and `should_snow`.
+
+```
+ clocks and weather (1–4) ──▶ 4b snapshot ────────────┐
+ each view: rules, dimension facts, difficulty ───────┴──▶ Environment ──┐
+ light pass (6d) ──▶ chunk light ──▶ world::light ───────────────────────┼──▶ 5a, 5c, 6b′ rules
+ biome sections, hashed seed ──▶ climate, biome_zoom ──▶ world::weather ─┘
 ```
 
 ## Storage threads

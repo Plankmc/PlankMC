@@ -15,7 +15,8 @@ Goals:
 
 > **Status: pre-alpha.** Plank can host a flat Anvil world that vanilla clients join and build
 > in: breaking and placing blocks, inventories, storage containers, crafting, Paper's light,
-> scheduled ticks, water and lava, redstone and pistons.
+> scheduled ticks, water and lava, redstone and pistons, crops and other plants, fire,
+> furnaces, brewing stands and hoppers.
 > See [`docs/roadmap.md`](docs/roadmap.md) for what works today and what comes next.
 
 ## Non-goals
@@ -95,8 +96,9 @@ inventory (creative mode included), storage containers (chests, barrels, ender c
 boxes, dispensers, droppers and hoppers) and the crafting table with the recipe book; dropped
 items fall, are picked up and are saved with their chunk. The commands `/give`, `/clear`,
 `/setblock`, `/fill` and `/recipe` are available. Light is computed by a port of Paper's
-Starlight engine. Growing plants, fire, furnaces and other workstations, and mobs come later;
-what differs from Paper is listed in `docs/known-differences.md`.
+Starlight engine. Furnaces, smokers, blast furnaces, brewing stands and lecterns open their
+menus; the other workstations, trees, and mobs come later; what differs from Paper is listed in
+`docs/known-differences.md`.
 
 `spawn-protection` and `max-chained-neighbor-updates` in `server.properties` work as in
 vanilla. The light engine is configured in `plank.toml`:
@@ -125,6 +127,19 @@ rules `random_tick_speed`, `water_source_conversion` and `lava_source_conversion
 Operators can subscribe to the `minecraft:neighbor_updates` debug channel to watch the update
 order. Things that need entities (pistons pushing mobs, dispensers firing arrows, pressure
 plates) wait for the entity milestones.
+
+Blocks grow, decay and burn as on Paper: crops, stems, berries, cocoa, sugar cane, cactus,
+bamboo, kelp, vines, chorus, mushrooms and eyeblossoms grow, farmland dries and gets wet, grass,
+mycelium and nylium spread, leaves decay, ice and snow melt by block light, rain and snow freeze
+water, pile snow and fill cauldrons by biome temperature, and fire spreads, burns out and is
+lit by lava, flint and steel and fire charges (nether portals light in their frames). Coral
+dies out of water, budding amethyst grows, copper weathers and pointed dripstone grows and drips;
+bone meal grows what does not need world generation. Furnaces, smokers and blast furnaces cook,
+campfires cook food, brewing stands brew, hoppers move items between containers (the composter
+included), and the daylight detector, rails, jukeboxes, lecterns and shelves work. Saplings only
+advance their stage until world generation arrives, and mob eggs hatch no mob. The game rules
+`fire_spread_radius_around_player`, `max_snow_accumulation_height` and `spread_vines` apply;
+Paper's growth, fire, frosted-ice and hopper settings are fixed to their defaults.
 
 Paper's per-tick caps on scheduled ticks are set in `plank.toml`:
 

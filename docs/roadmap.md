@@ -17,7 +17,7 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 | **T1** | Test speed: warm and shared build caches, tests selected by changed crates, one test build run as shards on several nodes, reusable Paper containers (details below) | High | ✅ Done on one host: one test build for the gates and Docker (line-table debug info, two testkit test binaries), `cargo xtask affected`, cheaper Paper starts, filtered and concurrent settles, two Docker slots; the full suite with Docker and the world lab went from well over an hour to under 20 minutes (`docs/benchmarks.md`). Distributing shards to several nodes waits for a second machine |
 | M9 | Scheduled ticks, fluids, random ticks, redstone with exact update order: the tick runner and chunk ticking levels, block events, random ticks (Paper's per-section model), water and lava with buckets, redstone components and pistons | Medium | ✅ Done: vanilla's scheduled block and fluid ticks with their saved lists and `plank.toml [ticks]` caps, Paper's ticking squares, block events, block-entity tickers and per-section random ticks; water and lava with waterlogging, conversions, bubble columns, Paper's sponge and buckets; vanilla redstone in Java's hash order (wire, torches, repeaters, comparators, observers, levers, buttons, lamps, copper bulbs, note blocks, bells, powered doors, trapdoors and gates, dispensers, droppers and the crafter) over one live block-entity store; pistons with Paper's changes; the `neighbor_updates` order oracle served to operators; tick, fluid and redstone differential tests against Paper stepped one tick at a time |
 | ★ **v0.2 "Build/Creative"** | | — | |
-| M9b | Blocks that grow and burn, and ticking block entities: crops and other plants, grass and leaves, fire, ice and snow, furnaces, campfires, brewing stands, hoppers moving items, the daylight detector; saplings only advance their stage until M12 | Medium | |
+| M9b | Blocks that grow and burn, and ticking block entities: crops and the other plants, grass, mycelium and nylium, leaf decay, fire, lava ignition and nether portals, ice and snow with precipitation, furnaces, smokers, blast furnaces, campfires, brewing stands, hoppers moving items with the composter, the daylight detector and rails; the blocks M9 left over (coral, budding amethyst, copper weathering, pointed dripstone, bone meal, jukeboxes, end gateways, shulker lids, lecterns, shelves); saplings only advance their stage until M12 | Medium | |
 | M10 | Entity physics: items, XP, projectiles, damage, combat | Medium | |
 | M11 | Mobs: goals and brains, pathfinding, spawning | Low-Medium (compare statistically) | |
 | M12 | Vanilla-seed noise worldgen and structures (until then: pregenerate on Paper) | Low-Medium | |
@@ -65,31 +65,37 @@ the archive to several nodes and merges their reports (`cargo nextest archive` a
 Measured but not adopted: starting Paper without the image's init (about 4 s per start) and
 reusing warm Paper containers between tests.
 
-## Known gaps after M9
+## Known gaps after M9b
 
 Details and the Paper behaviour for each item are in [`known-differences.md`](known-differences.md).
 
 - Blocks: players break and place blocks with Paper's timing, packet order and limits, and the
   tier-1 and tier-2 block families and the tool transformations behave like vanilla; the
-  families still listed in `DEFERRED` (growing plants, rails, fire, the daylight detector,
-  shelves, sculk) place their default state.
+  families still listed in `DEFERRED` (big dripleaf, detector rails, sculk) place their default
+  state.
 - Ticks: scheduled ticks, block events and random ticks run in vanilla's order inside Paper's
-  ticking squares, but nothing grows, decays, melts or burns yet (crops, saplings, grass, leaf
-  decay, ice and snow, fire and lava ignition: M9b), and falling blocks stay where they are
-  (M10). Only moving pistons and crafters tick as block entities: furnaces, brewing stands,
-  campfires, hoppers moving items and the daylight detector wait for M9b. Paper keeps ticking
-  a chunk a player left for a while and unloads nothing while frozen; Plank stops ticking such a
-  chunk at once and unloads while frozen.
+  ticking squares. Plants grow, grass spreads, leaves decay, ice and snow melt and freeze, rain
+  and snow fill cauldrons, fire spreads and burns out, and copper, amethyst, coral and dripstone
+  change over time; growth and fire are random on both servers, so they are compared with
+  Paper by end state and rate. Saplings stop at stage 1 and mushrooms never grow huge (world
+  generation features, M12), mob eggs never hatch (M10, M11), fire never primes TNT and falling
+  blocks stay where they are (M10). Furnaces, smokers, blast furnaces, campfires, brewing
+  stands, hoppers, daylight detectors, jukeboxes, end gateways and shulker lids tick; furnaces
+  pay no experience (M10). Paper keeps ticking a chunk a player left for a while and unloads
+  nothing while frozen; Plank stops ticking such a chunk at once and unloads while frozen.
 - Fluids and redstone: water and lava flow, convert and waterlog, buckets fill and pour, and
   redstone, pistons, dispensers, droppers and the crafter follow vanilla with Paper's changes.
   Nothing involving entities happens yet: pistons and water move no entity, dispensers spawn no
   entity, pressure plates, tripwires, targets and detector rails give no power, mob buckets do
-  nothing and powered TNT stays (M10, M11). Rails keep their default shape (M9b).
+  nothing and powered TNT stays (M10, M11). Rails take their shapes and powered and activator
+  rails carry power; detector rails give none (M10).
 - Menus: the player inventory, creative mode, the crafting table, the crafter and the storage
   containers work (chests, barrels, ender chests, shulker boxes, dispensers, droppers and
-  hoppers). Furnaces, brewing stands and lecterns (M9b), anvils, stonecutters, smithing tables,
-  looms and the other workstations consume the click without opening a menu. Containers with a
-  pending loot table cannot be opened.
+  hoppers), and so do furnaces, smokers, blast furnaces, brewing stands and lecterns. Anvils,
+  stonecutters, smithing tables, looms and the other workstations consume the click without
+  opening a menu. Containers with a pending loot table cannot be opened. Hoppers move items
+  between container blocks but do not reach chiseled bookshelves, decorated pots, jukeboxes or
+  shelves.
 - Items: every data component is modelled; a stack Plank cannot decode stays locked in its slot
   and is written back unchanged. Equipped items' attributes are not applied, bundles have no
   click rules of their own, and item hashes are verified against Paper with the scripted client
