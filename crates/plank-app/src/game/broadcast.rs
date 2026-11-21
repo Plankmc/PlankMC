@@ -189,6 +189,67 @@ fn distance_squared(a: Vec3, b: [f64; 3]) -> f64 {
     dx * dx + dy * dy + dz * dz
 }
 
+/// A domain particle as the protocol's particle option.
+fn particle_options(particle: &Particle) -> ParticleOptions {
+    match *particle {
+        Particle::Trail {
+            target,
+            color,
+            duration,
+        } => ParticleOptions::Trail(TrailParticle {
+            target: Vec3 {
+                x: target[0],
+                y: target[1],
+                z: target[2],
+            },
+            color,
+            duration: VarInt(duration),
+        }),
+    }
+}
+
+/// `ServerLevel.sendParticles`: the players within 32 blocks of the particle (512 with
+/// `override_limiter`) get one `level_particles`, with the default randomization.
+fn send_particles(players: &mut FxHashMap<ConnectionId, Player>, event: &WorldEvent) {
+    let WorldEvent::Particles {
+        particle,
+        override_limiter,
+        always_show,
+        pos,
+        dist,
+        max_speed,
+        count,
+    } = event
+    else {
+        return;
+    };
+    let (override_limiter, pos) = (*override_limiter, *pos);
+    let packet = LevelParticles {
+        particle: particle_options(particle),
+        override_limiter,
+        always_show: *always_show,
+        x: pos[0],
+        y: pos[1],
+        z: pos[2],
+        x_dist: dist[0],
+        y_dist: dist[1],
+        z_dist: dist[2],
+        x_max_speed: max_speed[0],
+        y_max_speed: max_speed[1],
+        z_max_speed: max_speed[2],
+        count: VarInt(*count),
+        randomization: VarInt(particle_randomization::DEFAULT),
+    };
+    let range = if override_limiter {
+        PARTICLE_RANGE_OVERRIDE
+    } else {
+        PARTICLE_RANGE
+    };
+    if let Some(bytes) = encode(&packet) {
+        broadcast_near(players, None, pos, range, &bytes);
+    }
+}
+
 fn corner(pos: BlockPos) -> [f64; 3] {
     [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)]
 }
@@ -353,55 +414,7 @@ pub(crate) fn dispatch_events(
             // M9b D12, D40: `ServerLevel.sendParticles` — the players within 32 blocks of
             // `pos` (512 with `override_limiter`) get one `level_particles` with the default
             // randomization.
-            WorldEvent::Particles {
-                particle,
-                override_limiter,
-                always_show,
-                pos,
-                dist,
-                max_speed,
-                count,
-            } => {
-                let particle = match particle {
-                    Particle::Trail {
-                        target,
-                        color,
-                        duration,
-                    } => ParticleOptions::Trail(TrailParticle {
-                        target: Vec3 {
-                            x: target[0],
-                            y: target[1],
-                            z: target[2],
-                        },
-                        color,
-                        duration: VarInt(duration),
-                    }),
-                };
-                let Some(packet) = encode(&LevelParticles {
-                    particle,
-                    override_limiter,
-                    always_show,
-                    x: pos[0],
-                    y: pos[1],
-                    z: pos[2],
-                    x_dist: dist[0],
-                    y_dist: dist[1],
-                    z_dist: dist[2],
-                    x_max_speed: max_speed[0],
-                    y_max_speed: max_speed[1],
-                    z_max_speed: max_speed[2],
-                    count: VarInt(count),
-                    randomization: VarInt(particle_randomization::DEFAULT),
-                }) else {
-                    continue;
-                };
-                let range = if override_limiter {
-                    PARTICLE_RANGE_OVERRIDE
-                } else {
-                    PARTICLE_RANGE
-                };
-                broadcast_near(players, None, pos, range, &packet);
-            }
+            event @ WorldEvent::Particles { .. } => send_particles(players, &event),
         }
     }
     items
