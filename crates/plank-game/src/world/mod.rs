@@ -531,29 +531,11 @@ pub fn remove_block(world: &mut dyn BlockWorld, pos: BlockPos, moved_by_piston: 
 }
 
 /// `getFluidState().createLegacyBlock()`: what a block leaves behind when removed. Water and
-/// lava blocks keep their state, waterlogged and other water-holding blocks leave a water
-/// source, everything else air.
+/// lava blocks keep their state, except that levels 9–15 (the same falling fluid as level 8)
+/// come back as level 8; waterlogged and other water-holding blocks leave a water source,
+/// everything else air ([`crate::fluids::state::FluidState::legacy_block`]).
 pub fn fluid_block(state: u16) -> u16 {
-    use plank_data::blocks::{block_of_state, default_state};
-    let Some(physics) = plank_data::physics::state(state) else {
-        return 0;
-    };
-    let name = block_of_state(state).map_or("", |b| b.name);
-    if physics.fluid.is_water() {
-        if name == "minecraft:water" {
-            state
-        } else {
-            default_state("minecraft:water").unwrap_or(0)
-        }
-    } else if physics.fluid.is_lava() {
-        if name == "minecraft:lava" {
-            state
-        } else {
-            default_state("minecraft:lava").unwrap_or(0)
-        }
-    } else {
-        0
-    }
+    crate::fluids::state::fluid_state(state).legacy_block()
 }
 
 #[cfg(test)]
