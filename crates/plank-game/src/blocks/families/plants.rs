@@ -1,17 +1,31 @@
 //! Families that depend on the block below or above: plants on their soil, leaves
 //! (distance), snowy grass, carpets, pressure plates, cakes and lily pads.
+//!
+//! Crops (`CropBlock`: wheat, carrots, potatoes, beetroots, torchflower crops) also need raw
+//! light without darkening of 8 or more where they stand (M9b design D11). Survival is only
+//! checked at placement and on shape updates, so darkness alone never removes a crop.
 
 use plank_types::BlockPos;
 
 use super::state::{self, get_int, has, in_tag, is_air, with_bool, with_int};
 use super::{Family, Soil, family};
+use crate::blocks::reactor::{Reactor, reactor};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
+use crate::world::light::raw_brightness;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
 use crate::world::{BlockWorld, Direction, block_id, relative};
 
 /// `LeavesBlock` distance: 7 means no log within reach.
 const MAX_DISTANCE: i32 = 7;
+/// The raw light a crop needs to survive (`CropBlock.hasSufficientLight`).
+const CROP_SURVIVAL_LIGHT: i32 = 8;
+
+/// `CropBlock.hasSufficientLight`: raw light without darkening of 8 or more at `pos` (crops
+/// and the pitcher crop's lower half).
+pub fn has_crop_light(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    raw_brightness(world, pos, 0) >= CROP_SURVIVAL_LIGHT
+}
 
 /// `getStateForPlacement` of the families of this module.
 pub fn state_for_placement(
@@ -73,7 +87,9 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
     let below_pos = relative(pos, Direction::Down);
     let below = world.state(below_pos);
     match family(state) {
-        Family::Plant(Soil::Tag(tag)) => in_tag(below, tag),
+        Family::Plant(Soil::Tag(tag)) => {
+            in_tag(below, tag) && (reactor(state) != Reactor::Crop || has_crop_light(world, pos))
+        }
         Family::Plant(Soil::SturdyTop) => state::sturdy(below, Direction::Up),
         Family::Carpet => !is_air(below),
         Family::PressurePlate => {

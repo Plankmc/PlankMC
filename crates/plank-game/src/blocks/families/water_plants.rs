@@ -1,7 +1,8 @@
 //! Seagrass, tall seagrass, kelp and kelp plants (M9 design D19, FL §1.17): placement and
 //! survival in water, always water sources, fluid containers that accept nothing
-//! ([`crate::fluids::hold`]), water ticks on shape updates. Kelp growth and the random age of
-//! a new kelp head are M9b: a placed head and a body turned into a head get age 0.
+//! ([`crate::fluids::hold`]), water ticks on shape updates. Kelp growth is
+//! [`crate::growth::growing`]'s; a placed head gets a random age from 0 to 24 and a body turned
+//! into a head one from the level random (M9b design D12, [`super::growth_plants`]).
 //!
 //! * **Seagrass** (`SeagrassBlock`): placed only into full water (a source or falling water);
 //!   survives on a sturdy top that is not `#cannot_support_seagrass` (magma); a shape update
@@ -22,7 +23,9 @@
 
 use plank_types::BlockPos;
 
-use super::state::{default_of, get, in_tag, name, sturdy};
+use super::growth_plants;
+use super::state::{default_of, get, in_tag, name, sturdy, with_int};
+use crate::blocks::reactor::GrowingKind;
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::fluids::state::{AMOUNT_FULL, fluid_state};
 use crate::interaction::place_context::PlaceContext;
@@ -82,12 +85,13 @@ pub fn state_for_placement(
     }
 }
 
-/// `GrowingPlantBlock.getStateForPlacement`: a body under kelp, a head (age 0, M9b) otherwise.
+/// `GrowingPlantBlock.getStateForPlacement`: a body under kelp, otherwise a head with its
+/// random placement age ([`growth_plants::placement_head_age`]; `setPlacedBy` draws it).
 fn kelp_for_placement(world: &dyn BlockWorld, pos: BlockPos) -> u16 {
     if is_kelp(world.state(relative(pos, Direction::Up))) {
         kelp_plant()
     } else {
-        kelp_head()
+        with_int(kelp_head(), "age", growth_plants::placement_head_age(world))
     }
 }
 
@@ -174,7 +178,8 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
                 schedule_block_tick(world, pos, state, 1);
             }
             if direction == Direction::Up && !is_kelp(neighbour) {
-                return kelp_head();
+                // `getStateForPlacement(random)` with the level random.
+                return growth_plants::random_head(world, GrowingKind::Kelp);
             }
             super::schedule_water_tick(world, pos);
             state
@@ -198,11 +203,13 @@ mod tests {
     use plank_types::{GameMode, Vec3};
 
     use super::*;
+    use crate::blocks::families::state::same_block;
     use crate::blocks::families::{self, Family, family};
     use crate::blocks::sign::SignEditors;
     use crate::fluids::WATER;
     use crate::interaction::place::{Placed, place_block_item};
     use crate::interaction::place_context::{Hand, Hit, Placer};
+    use crate::loot::random::RandomSource;
     use crate::world::events::WorldEvent;
     use crate::world::flags::UpdateFlags;
     use crate::world::memory::MemoryWorld;
@@ -293,7 +300,12 @@ mod tests {
                 world.put(floor, s("stone"));
                 world.put(at, liquid);
                 place_on(&mut world, &format!("minecraft:{item}"), floor);
-                assert_eq!(world.state(at) == s(item), placed, "{item} into {liquid}");
+                // Kelp heads get a random age (M9b), so compare the block.
+                assert_eq!(
+                    same_block(world.state(at), s(item)),
+                    placed,
+                    "{item} into {liquid}"
+                );
             }
         }
         for item in ["seagrass", "kelp"] {
@@ -304,7 +316,7 @@ mod tests {
             assert_eq!(world.state(at), s("water"), "{item} on magma");
             world.put(floor, s("sand"));
             place_on(&mut world, &format!("minecraft:{item}"), floor);
-            assert_eq!(world.state(at), s(item), "{item} on sand");
+            assert!(same_block(world.state(at), s(item)), "{item} on sand");
         }
         // Kelp placed under kelp is a body; kelp grows on kelp.
         let mut world = MemoryWorld::new();
@@ -414,7 +426,7 @@ mod tests {
         );
 
         // A head under new kelp becomes a body; a body that loses its head becomes a head
-        // (age 0).
+        // with a random age from the level random (M9b).
         let mut world = MemoryWorld::new();
         world.put(floor, s("stone"));
         world.put(at, s("kelp"));
@@ -423,13 +435,13 @@ mod tests {
             s("kelp_plant")
         );
         world.put(at, s("kelp_plant"));
-        assert_eq!(
-            update_shape(
-                &mut world,
-                &shape(s("kelp_plant"), at, Direction::Up, s("water"))
-            ),
-            s("kelp")
+        let expected = world.context_ref().random.clone().next_int_bounded(25);
+        let head = update_shape(
+            &mut world,
+            &shape(s("kelp_plant"), at, Direction::Up, s("water")),
         );
+        assert!(same_block(head, s("kelp")));
+        assert_eq!(get(head, "age"), Some(expected.to_string().as_str()));
         assert!(
             !water_tick(&world, at),
             "turning into a head schedules no water tick"

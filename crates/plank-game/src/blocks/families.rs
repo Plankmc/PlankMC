@@ -43,7 +43,10 @@
 //! spikes ([`dripstone`]), fire and soul fire and the nether portal ([`crate::fire`]), rails
 //! ([`crate::rail`]), the daylight detector ([`crate::redstone::daylight`]) and shelves
 //! ([`crate::blocks::shelf`]); living corals schedule their death from [`coral`]. Only M10's and
-//! M11's classes stay deferred.
+//! M11's classes stay deferred. The M9b plants' and coral blocks' `setPlacedBy` (a head's
+//! random age, the small dripleaf's upper half, the mossy carpet's topper, the dried ghast's
+//! sound, a dry coral block's death tick) is the [`BlockBehaviour::set_placed_by`] hook, and
+//! crops and mushrooms read the light where they stand ([`crate::world::light`]).
 
 pub mod attach;
 pub mod block_entity;
@@ -782,6 +785,10 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         schedule_water_tick(world, update.pos);
     }
     let new_state = match family(state) {
+        // Living coral blocks schedule their death while dry (D19).
+        F::Plain if matches!(reactor(state), Reactor::Coral(_)) => {
+            coral::update_shape(world, update)
+        }
         F::Plain
         | F::Deferred
         | F::Unreplaceable
@@ -818,12 +825,11 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         | F::WallBanner
         | F::StandingSkull
         | F::WallSkull
-        | F::CoralPlant
-        | F::CoralWallFan
         | F::Ladder
         | F::FaceAttached { .. }
         | F::Lantern
         | F::Hanging { .. } => attach::update_shape(world, update),
+        F::CoralPlant | F::CoralWallFan => coral::update_shape(world, update),
         F::SnowLayer | F::Candle | F::SeaPickle | F::Segmented(_) => {
             counters::update_shape(world, update)
         }
@@ -1101,7 +1107,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Scaffolding => ticked::scaffolding(world, state, pos),
             R::Falling => ticked::falling(world, state, pos),
             R::Fire => fire::tick::tick(world, state, pos),
-            R::Bamboo | R::BambooSapling | R::GrowingHead(_) | R::GrowingBody(_) | R::Propagule => {
+            R::Bamboo | R::GrowingHead(_) | R::GrowingBody(_) => {
                 growth_plants::tick(world, state, pos);
             }
             R::Eyeblossom | R::PottedEyeblossom => growth::eyeblossom::tick(world, state, pos),
@@ -1112,11 +1118,9 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Cauldron(_) => cauldron::tick(world, state, pos),
             R::Composter => composter::tick(world, state, pos),
             R::Lectern => lectern::tick(world, state, pos),
-            // Small dripleaf and hanging moss have no reaction of their own: their survival
-            // tick comes with their family.
-            _ if matches!(family(state), Family::SmallDripleaf | Family::HangingMoss) => {
-                growth_plants::tick(world, state, pos);
-            }
+            // Hanging moss has no reaction of its own: its survival tick comes with its
+            // family.
+            _ if family(state) == Family::HangingMoss => growth_plants::tick(world, state, pos),
             _ => {}
         }
     }
@@ -1237,6 +1241,12 @@ impl BlockBehaviour for FamiliesBehaviour {
             Reactor::Comparator => comparator::set_placed_by(world, state, pos, placer),
             Reactor::PistonBase { .. } => piston::base::set_placed_by(world, state, pos, placer),
             Reactor::Crafter => crafter::set_placed_by(world, state, pos, placer),
+            // A placed kelp head draws its random age (`growth_plants::placement_head_age`).
+            Reactor::Kelp => growth_plants::draw_head_age(world),
+            Reactor::Coral(_) => coral::set_placed_by(world, state, pos),
+            _ if is_growth_plant(family(state)) => {
+                growth_plants::set_placed_by(world, state, pos);
+            }
             _ => {}
         }
     }

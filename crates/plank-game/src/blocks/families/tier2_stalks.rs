@@ -1,12 +1,13 @@
-//! Sugar cane, cactus and cactus flowers (tier 2): survival only (growth is M9b).
+//! Sugar cane, cactus and cactus flowers (tier 2): survival only (their growth is
+//! [`crate::growth::stalks`]').
 //!
 //! Sugar cane stands on sugar cane, or on a `#supports_sugar_cane` block with water (any water
 //! fluid, `#supports_sugar_cane_adjacently`) or a `#supports_sugar_cane_adjacently` block
 //! beside that block. Cactus stands on cactus or `#supports_cactus`, with nothing solid and no
 //! lava beside it and no liquid block above. Both are broken by a scheduled tick when they can
-//! no longer survive ([`super::ticked::stalk`], M9 D14); placement checks survival like vanilla. A cactus
-//! flower needs a centre-sturdy top below (or `#support_override_cactus_flower`) and goes at
-//! once without it.
+//! no longer survive ([`super::ticked::stalk`], M9 D14); placement checks survival like
+//! vanilla. A cactus flower needs a centre-sturdy top below (or
+//! `#support_override_cactus_flower`) and goes at once without it.
 
 use plank_data::physics::SupportType;
 use plank_types::BlockPos;
