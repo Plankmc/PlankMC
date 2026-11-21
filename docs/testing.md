@@ -183,11 +183,11 @@ The differential suites:
 | Suite | What it compares |
 |---|---|
 | `differential_ticks` (`ticks_scenes`, `ticks_area`, `ticks_cap`, `ticks_saved`) | Leaves waves across chunk and section borders, sub-tick order across chunks, priority over sub-tick, dropped duplicates, block events after the block changes of their step, chest lids while frozen, no random ticks at speed 0; block ticks in the square T + 1 and random ticks in the square T, an overdue tick after walking closer, a chunk walked away from; `max-block-ticks` 3 on both servers; saved lists after `save-all flush`, restarts, pending ticks blocking their key, saved delays running at step max(t, 1), and each server continuing the other's save |
-| `differential_fluids` | Water and lava scenarios step by step (flows, conversions, waterlogging, bubble columns, sponges, buckets), with the area's `fluid_ticks` and `block_ticks` compared after `save-all flush` (D23's stale-lava rule excused) |
-| `differential_redstone` | Redstone and piston scenarios with Paper's and Plank's `neighbor_updates` streams compared exactly per step, plus their packets and the saved block entities and ticks; the decay rate of lit redstone ore at a high `random_tick_speed`, each server against `exp(−speed·t/4096)` |
+| `differential_fluids` (`fluids_flow`, `fluids_shapes`, `fluids_lava_water`, `fluids_columns_sponge`, `fluids_buckets`) | Water and lava scenarios step by step (flows, conversions, waterlogging, bubble columns, sponges, buckets), with the area's `fluid_ticks` and `block_ticks` compared after `save-all flush` (D23's stale-lava rule excused) |
+| `differential_redstone` (`redstone_wires`, `redstone_diodes`, `redstone_pistons`, `redstone_devices`, `redstone_random_ticks`) | Redstone and piston scenarios with Paper's and Plank's `neighbor_updates` streams compared exactly per step, plus their packets and the saved block entities and ticks; the decay rate of lit redstone ore at a high `random_tick_speed`, each server against `exp(−speed·t/4096)` |
 
-Known differences are pinned in `KNOWN_TICKS` and `KNOWN_TRACES` (`differential_ticks`),
-`KNOWN_FLUIDS` and `KNOWN_REDSTONE`, like the earlier suites: a pin fails when either side
+Known differences are pinned in `KNOWN_TICKS`, `KNOWN_FLUIDS` and `KNOWN_REDSTONE` (each suite
+also has a `KNOWN_TRACES` table for update traces), like the earlier suites: a pin fails when either side
 changes, and any other difference fails. Each suite runs its Paper and Plank halves at the same
 time.
 
