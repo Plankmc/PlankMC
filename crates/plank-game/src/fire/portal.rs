@@ -1,19 +1,258 @@
-//! The nether portal block (design D22; package FI): placed only by a lit frame, removed by
-//! its `updateShape` when the frame along its axis is no longer complete; its random tick
-//! (piglins, M11) does nothing.
+//! Nether portals (design D22; package FI): `PortalShape` (finding an obsidian frame around a
+//! position and filling it) and the nether portal block, which only a lit frame places.
 //!
-//! W0 stubs: the portal still behaves as a deferred block.
+//! **Finding a shape** along an axis ([`find_any_shape`]; the frame's right is west for the X
+//! axis, south for Z): from the position, go down through empty blocks (air, `#fire`, portal
+//! blocks) at most 21; walk left over empty blocks standing on frame blocks until a frame
+//! block: the bottom-left corner is the last empty one (none without a frame within 21). The
+//! width is the same walk to the right from the corner (2..21, else 0). The height counts the
+//! rows, bottom up and at most 21, whose two side blocks are frame blocks and whose inner
+//! blocks are all empty (portal blocks among them are counted); it is kept when it is 3..21
+//! and the row above is all frame blocks, else 0. A shape is valid when both sizes are in
+//! range; an empty shape ([`find_empty_portal_shape`]) is a valid one holding no portal
+//! block, tried on the preferred axis first, then on the other.
+//!
+//! **Lighting** ([`create_portal_blocks`]): every block of the shape becomes `nether_portal`
+//! with the shape's axis (flags 18: clients and known shape; no neighbour or shape updates),
+//! in `BlockPos.betweenClosed` order (x, then y, then z, ascending).
+//!
+//! **The portal block** ([`update_shape`]): an update from its own axis or from above or
+//! below, by a block that is not a portal block, removes it unless the shape along its axis is
+//! still complete (valid and full of portal blocks). Removing one frame block therefore
+//! removes the whole portal in the same action, block by block through the shape updates. Its
+//! random tick (piglins, M11) and entity travel (M10) do nothing.
 
 use plank_types::BlockPos;
 
+use super::{in_fire_tag, is_portal, is_portal_frame, portal_default};
 use crate::blocks::ShapeUpdate;
-use crate::blocks::families::state;
+use crate::blocks::families::state::{self, Axis, axis, get, is_horizontal, with};
 use crate::interaction::place_context::PlaceContext;
-use crate::world::BlockWorld;
+use crate::world::flags::UpdateFlags;
 use crate::world::random::SimpleRandom;
+use crate::world::{BlockWorld, Direction, relative};
 
-/// `getStateForPlacement` (`state` is the default state, waterlogged in a water source when
-/// the block has the property). W0 stub: the default state.
+/// `PortalShape.MIN_WIDTH`.
+pub const MIN_WIDTH: i32 = 2;
+/// `PortalShape.MAX_WIDTH`.
+pub const MAX_WIDTH: i32 = 21;
+/// `PortalShape.MIN_HEIGHT`.
+pub const MIN_HEIGHT: i32 = 3;
+/// `PortalShape.MAX_HEIGHT`.
+pub const MAX_HEIGHT: i32 = 21;
+/// The flags of the portal blocks a lit frame writes (clients, known shape).
+pub const PORTAL_FLAGS: UpdateFlags = UpdateFlags(18);
+
+/// A portal frame along one axis (`PortalShape`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortalShape {
+    /// The portal's axis (X or Z).
+    pub axis: Axis,
+    /// The portal blocks already inside the frame.
+    pub portal_blocks: i32,
+    /// The frame's right (west for X, south for Z).
+    pub right: Direction,
+    /// The bottom-left inner block.
+    pub bottom_left: BlockPos,
+    /// The inner width (0 when there is none).
+    pub width: i32,
+    /// The inner height (0 when there is none).
+    pub height: i32,
+}
+
+impl PortalShape {
+    /// `isValid`: width 2..21 and height 3..21.
+    pub const fn is_valid(&self) -> bool {
+        self.width >= MIN_WIDTH
+            && self.width <= MAX_WIDTH
+            && self.height >= MIN_HEIGHT
+            && self.height <= MAX_HEIGHT
+    }
+
+    /// `isComplete`: valid and full of portal blocks.
+    pub const fn is_complete(&self) -> bool {
+        self.is_valid() && self.portal_blocks == self.width * self.height
+    }
+}
+
+/// `pos` moved `distance` blocks towards `direction`.
+fn offset(pos: BlockPos, direction: Direction, distance: i32) -> BlockPos {
+    let [dx, dy, dz] = state::step(direction);
+    BlockPos::new(
+        pos.x + dx * distance,
+        pos.y + dy * distance,
+        pos.z + dz * distance,
+    )
+}
+
+/// `PortalShape.isEmpty`: air, `#fire` or a portal block.
+fn is_empty(state: u16) -> bool {
+    state::is_air(state) || in_fire_tag(state) || is_portal(state)
+}
+
+/// `PortalShape.findEmptyPortalShape`: a valid shape without portal blocks around `pos`, on
+/// `preferred` first, then on the other horizontal axis.
+pub fn find_empty_portal_shape(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    preferred: Axis,
+) -> Option<PortalShape> {
+    let empty = |shape: &PortalShape| shape.is_valid() && shape.portal_blocks == 0;
+    let first = find_any_shape(world, pos, preferred);
+    if empty(&first) {
+        return Some(first);
+    }
+    let other = if preferred == Axis::X {
+        Axis::Z
+    } else {
+        Axis::X
+    };
+    Some(find_any_shape(world, pos, other)).filter(empty)
+}
+
+/// `PortalShape.findAnyShape`; see the module documentation.
+pub fn find_any_shape(world: &dyn BlockWorld, pos: BlockPos, axis: Axis) -> PortalShape {
+    let right = if axis == Axis::X {
+        Direction::West
+    } else {
+        Direction::South
+    };
+    let mut shape = PortalShape {
+        axis,
+        portal_blocks: 0,
+        right,
+        bottom_left: pos,
+        width: 0,
+        height: 0,
+    };
+    let Some(bottom_left) = bottom_left(world, right, pos) else {
+        return shape;
+    };
+    shape.bottom_left = bottom_left;
+    let width = distance_until_edge_above_frame(world, bottom_left, right);
+    if !(MIN_WIDTH..=MAX_WIDTH).contains(&width) {
+        return shape;
+    }
+    shape.width = width;
+    let height = distance_until_top(world, bottom_left, right, width, &mut shape.portal_blocks);
+    if (MIN_HEIGHT..=MAX_HEIGHT).contains(&height)
+        && has_top_frame(world, bottom_left, right, width, height)
+    {
+        shape.height = height;
+    }
+    shape
+}
+
+/// `PortalShape.calculateBottomLeft`.
+fn bottom_left(world: &dyn BlockWorld, right: Direction, mut pos: BlockPos) -> Option<BlockPos> {
+    let min_y = world.min_y().max(pos.y - MAX_HEIGHT);
+    while pos.y > min_y && is_empty(world.state(relative(pos, Direction::Down))) {
+        pos = relative(pos, Direction::Down);
+    }
+    let left = right.opposite();
+    let edge = distance_until_edge_above_frame(world, pos, left) - 1;
+    (edge >= 0).then(|| offset(pos, left, edge))
+}
+
+/// `PortalShape.getDistanceUntilEdgeAboveFrame`: how many empty blocks standing on frame
+/// blocks lie between `pos` and a frame block towards `direction` (0 when the walk meets
+/// anything else first, or goes past 21).
+fn distance_until_edge_above_frame(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    direction: Direction,
+) -> i32 {
+    for width in 0..=MAX_WIDTH {
+        let at = offset(pos, direction, width);
+        let state = world.state(at);
+        if !is_empty(state) {
+            return if is_portal_frame(state) { width } else { 0 };
+        }
+        if !is_portal_frame(world.state(relative(at, Direction::Down))) {
+            return 0;
+        }
+    }
+    0
+}
+
+/// `PortalShape.getDistanceUntilTop`: the rows from the bottom whose sides are frame blocks
+/// and whose inside is empty, counting the portal blocks inside into `portal_blocks`.
+fn distance_until_top(
+    world: &dyn BlockWorld,
+    bottom_left: BlockPos,
+    right: Direction,
+    width: i32,
+    portal_blocks: &mut i32,
+) -> i32 {
+    for height in 0..MAX_HEIGHT {
+        let row = offset(bottom_left, Direction::Up, height);
+        if !is_portal_frame(world.state(offset(row, right, -1)))
+            || !is_portal_frame(world.state(offset(row, right, width)))
+        {
+            return height;
+        }
+        for i in 0..width {
+            let state = world.state(offset(row, right, i));
+            if !is_empty(state) {
+                return height;
+            }
+            if is_portal(state) {
+                *portal_blocks += 1;
+            }
+        }
+    }
+    MAX_HEIGHT
+}
+
+/// `PortalShape.hasTopFrame`: the row above the shape is all frame blocks.
+fn has_top_frame(
+    world: &dyn BlockWorld,
+    bottom_left: BlockPos,
+    right: Direction,
+    width: i32,
+    height: i32,
+) -> bool {
+    let top = offset(bottom_left, Direction::Up, height);
+    (0..width).all(|i| is_portal_frame(world.state(offset(top, right, i))))
+}
+
+/// The portal block of `axis`.
+fn portal_state(axis: Axis) -> u16 {
+    with(portal_default(), "axis", axis.name())
+}
+
+/// `PortalShape.createPortalBlocks`; see the module documentation.
+pub fn create_portal_blocks(world: &mut dyn BlockWorld, shape: &PortalShape) {
+    let portal = portal_state(shape.axis);
+    let far = offset(
+        offset(shape.bottom_left, Direction::Up, shape.height - 1),
+        shape.right,
+        shape.width - 1,
+    );
+    let near = shape.bottom_left;
+    let (min, max) = (
+        BlockPos::new(near.x.min(far.x), near.y.min(far.y), near.z.min(far.z)),
+        BlockPos::new(near.x.max(far.x), near.y.max(far.y), near.z.max(far.z)),
+    );
+    for z in min.z..=max.z {
+        for y in min.y..=max.y {
+            for x in min.x..=max.x {
+                world.set_block_default(BlockPos::new(x, y, z), portal, PORTAL_FLAGS);
+            }
+        }
+    }
+}
+
+/// The axis of a portal state.
+fn portal_axis(state: u16) -> Axis {
+    if get(state, "axis") == Some("z") {
+        Axis::Z
+    } else {
+        Axis::X
+    }
+}
+
+/// `getStateForPlacement` (the block's default state; only a lit frame places portals).
 pub fn state_for_placement(
     world: &dyn BlockWorld,
     state: u16,
@@ -23,10 +262,20 @@ pub fn state_for_placement(
     Some(state::default_state(state))
 }
 
-/// `updateShape`. W0 stub: the state is kept.
+/// `NetherPortalBlock.updateShape`; see the module documentation.
 pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
-    let _ = world;
-    update.state
+    let state = update.state;
+    let update_axis = axis(update.direction);
+    let own = portal_axis(state);
+    let wrong_axis = own != update_axis && is_horizontal(update.direction);
+    if !wrong_axis
+        && !is_portal(update.neighbor_state)
+        && !find_any_shape(world.as_dyn(), update.pos, own).is_complete()
+    {
+        0
+    } else {
+        state
+    }
 }
 
 /// The random tick of the portal block (piglins, M11): nothing.

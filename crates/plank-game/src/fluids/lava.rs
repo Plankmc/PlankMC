@@ -18,11 +18,12 @@ use plank_types::BlockPos;
 
 use super::flow::Params;
 use super::state::{FluidState, fluid_state, is_liquid_block};
+use crate::fire;
 use crate::loot::random::RandomSource;
 use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
 use crate::world::random::SimpleRandom;
-use crate::world::{BlockWorld, Environment};
+use crate::world::{BlockWorld, Direction, Environment, can_spread_fire_around, relative};
 
 /// `LavaFluid.getTickDelay` (overworld and end).
 pub const LAVA_TICK_DELAY: i32 = 30;
@@ -96,14 +97,92 @@ pub fn flow_down_into_water(world: &mut dyn BlockWorld, pos: BlockPos, state: u1
 }
 
 /// The random tick of a liquid block (`LavaFluid.randomTick`; water does nothing): lava sets
-/// fire in M9b, so this does nothing in M9.
+/// fire (M9b design D21, FL §1.14) with the random tick's random; see [`ignite`].
 pub fn random_tick(
     world: &mut dyn BlockWorld,
     state: u16,
     pos: BlockPos,
     random: &mut SimpleRandom,
 ) {
-    let _ = (world, state, pos, random);
+    if fluid_state(state).is_lava() {
+        ignite(world, pos, random);
+    }
+}
+
+/// Lava's fire starting at `pos` (`LavaFluid.randomTick`'s body), only where
+/// [`can_spread_fire_around`] allows it:
+///
+/// 1. `passes = nextInt(3)`;
+/// 2. passes > 0: `passes` times, the test position moves by (`nextInt(3) − 1`, +1,
+///    `nextInt(3) − 1`), x drawn first, from where it was; outside the level or in an unloaded
+///    chunk → stop; air with a neighbour that lava ignites → the fire placement state there
+///    (flags 3) and stop; a non-air block of `#blocks_lava_fire_spread` → stop;
+/// 3. passes = 0: three times, a test position at (`nextInt(3) − 1`, 0, `nextInt(3) − 1`)
+///    from the lava; outside the level or unloaded → stop; when the block above it is air and
+///    lava ignites the test block, fire goes above it with the placement state judged **for
+///    the test position** (vanilla's quirk, kept: soul fire and the side flags one block too
+///    low), flags 3.
+///
+/// A block in an unloaded chunk inside the build height is not ignited by lava.
+pub fn ignite(world: &mut dyn BlockWorld, pos: BlockPos, random: &mut dyn RandomSource) {
+    if !can_spread_fire_around(world.as_dyn(), pos) {
+        return;
+    }
+    let loaded = |world: &dyn BlockWorld, at: BlockPos| world.in_bounds(at) && world.is_loaded(at);
+    let passes = random.next_int_bounded(3);
+    if passes > 0 {
+        let mut test = pos;
+        for _ in 0..passes {
+            let dx = random.next_int_bounded(3) - 1;
+            let dz = random.next_int_bounded(3) - 1;
+            test = BlockPos::new(test.x + dx, test.y + 1, test.z + dz);
+            if !loaded(world.as_dyn(), test) {
+                return;
+            }
+            let state = world.state(test);
+            if plank_data::blocks::is_air(state) {
+                if has_flammable_neighbours(world.as_dyn(), test) {
+                    let fire = fire::place::get_state(world.as_dyn(), test);
+                    world.set_block_default(test, fire, UpdateFlags::ALL);
+                    return;
+                }
+            } else if fire::blocks_lava_fire_spread(state) {
+                return;
+            }
+        }
+    } else {
+        for _ in 0..3 {
+            let dx = random.next_int_bounded(3) - 1;
+            let dz = random.next_int_bounded(3) - 1;
+            let test = BlockPos::new(pos.x + dx, pos.y, pos.z + dz);
+            if !loaded(world.as_dyn(), test) {
+                return;
+            }
+            let above = relative(test, Direction::Up);
+            if plank_data::blocks::is_air(world.state(above)) && is_flammable(world.as_dyn(), test)
+            {
+                let fire = fire::place::get_state(world.as_dyn(), test);
+                world.set_block_default(above, fire, UpdateFlags::ALL);
+            }
+        }
+    }
+}
+
+/// `LavaFluid.hasFlammableNeighbours`: lava ignites one of the six neighbours.
+fn has_flammable_neighbours(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    Direction::ALL
+        .iter()
+        .any(|&direction| is_flammable(world, relative(pos, direction)))
+}
+
+/// `LavaFluid.isFlammable`: not in an unloaded chunk inside the build height, and the block is
+/// `ignitedByLava`.
+fn is_flammable(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let inside = (0..world.height()).contains(&(pos.y - world.min_y()));
+    if inside && !world.is_loaded(pos) {
+        return false;
+    }
+    fire::ignited_by_lava(world.state(pos))
 }
 
 /// `LavaFluid.fizz`: level event 1501 at `pos` (data 0) for the players within 64 blocks.
@@ -122,6 +201,7 @@ mod tests {
     use super::*;
     use crate::world::memory::MemoryWorld;
     use plank_data::blocks::{block, default_state};
+    use plank_types::ChunkPos;
 
     #[test]
     fn params_by_environment() {
@@ -173,5 +253,211 @@ mod tests {
         world.put(pos, 0);
         assert!(!flow_down_into_water(&mut world, pos, 0));
         assert_eq!(fizzes(&mut world), 0);
+    }
+
+    /// A random that answers `next_int_bounded` from a script (checking each bound) and
+    /// fails on anything else.
+    struct Script {
+        values: Vec<i32>,
+        next: usize,
+    }
+
+    impl Script {
+        fn new(values: &[i32]) -> Self {
+            Self {
+                values: values.to_vec(),
+                next: 0,
+            }
+        }
+
+        fn done(&self) -> bool {
+            self.next == self.values.len()
+        }
+    }
+
+    impl RandomSource for Script {
+        fn next_long(&mut self) -> i64 {
+            unreachable!("nextLong")
+        }
+
+        fn next_int(&mut self) -> i32 {
+            unreachable!("nextInt()")
+        }
+
+        fn next_int_bounded(&mut self, bound: i32) -> i32 {
+            let value = *self.values.get(self.next).expect("script exhausted");
+            assert!((0..bound).contains(&value), "{value} out of 0..{bound}");
+            self.next += 1;
+            value
+        }
+
+        fn next_float(&mut self) -> f32 {
+            unreachable!("nextFloat")
+        }
+
+        fn next_double(&mut self) -> f64 {
+            unreachable!("nextDouble")
+        }
+    }
+
+    const L: BlockPos = BlockPos::new(8, 64, 8);
+
+    fn s(name: &str) -> u16 {
+        default_state(&format!("minecraft:{name}")).unwrap()
+    }
+
+    const fn p(x: i32, y: i32, z: i32) -> BlockPos {
+        BlockPos::new(x, y, z)
+    }
+
+    /// A world with fire spreading everywhere and a lava source at `L`.
+    fn lava_world() -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        world.context().rules.fire_spread_radius_around_player = -1;
+        world.put(L, s("lava"));
+        world
+    }
+
+    fn east_fire() -> u16 {
+        crate::blocks::families::state::with_bool(fire::fire_default(), "east", true)
+    }
+
+    #[test]
+    fn lava_ignition_branches() {
+        // Rising: the first step (+1, +1, 0) is air beside planks: fire there, and stop.
+        let mut world = lava_world();
+        world.put(p(10, 65, 8), s("oak_planks"));
+        let mut script = Script::new(&[2, 2, 1]);
+        ignite(&mut world, L, &mut script);
+        assert!(script.done());
+        assert_eq!(world.state(p(9, 65, 8)), east_fire());
+
+        // Air with nothing lava ignites beside it goes on, and so does a torch (not in
+        // `#blocks_lava_fire_spread`); each step starts where the last one ended.
+        let mut world = lava_world();
+        world.put(p(8, 66, 9), s("torch"));
+        let mut script = Script::new(&[2, 1, 1, 1, 2]);
+        ignite(&mut world, L, &mut script);
+        assert!(script.done());
+        assert_eq!(world.state(p(8, 65, 8)), 0);
+        assert_eq!(world.state(p(8, 66, 9)), s("torch"));
+        // The second step reaches air below wool: fire there.
+        let mut world = lava_world();
+        world.put(p(7, 67, 9), s("white_wool"));
+        let mut script = Script::new(&[2, 1, 1, 0, 2]);
+        ignite(&mut world, L, &mut script);
+        assert!(script.done());
+        assert_eq!(world.state(p(8, 65, 8)), 0);
+        assert!(fire::is_fire(world.state(p(7, 66, 9))));
+
+        // A block of `#blocks_lava_fire_spread` stops the walk: no further draws.
+        let mut world = lava_world();
+        world.put(p(8, 65, 8), s("stone"));
+        world.put(p(8, 67, 8), s("white_wool"));
+        let mut script = Script::new(&[2, 1, 1]);
+        ignite(&mut world, L, &mut script);
+        assert!(script.done());
+        assert_eq!(world.state(p(8, 66, 8)), 0);
+
+        // Flat: three probes; fire above a block lava ignites whose top is air, with the
+        // state judged for the probed block (its east neighbour burns, so the fire above it
+        // gets `east` although nothing burns east of the fire itself).
+        let mut world = lava_world();
+        world.put(p(9, 64, 8), s("oak_planks"));
+        world.put(p(10, 64, 8), s("white_wool"));
+        world.put(p(7, 64, 8), s("stone"));
+        let mut script = Script::new(&[0, 2, 1, 1, 1, 0, 1]);
+        ignite(&mut world, L, &mut script);
+        assert!(script.done());
+        assert_eq!(world.state(p(9, 65, 8)), east_fire());
+        assert_eq!(world.state(p(8, 65, 8)), 0);
+        assert_eq!(world.state(p(7, 65, 8)), 0);
+        // The soul quirk: planks on soul soil get soul fire above them, which cannot stay.
+        let mut world = lava_world();
+        world.put(p(9, 63, 8), s("soul_soil"));
+        world.put(p(9, 64, 8), s("oak_planks"));
+        let mut script = Script::new(&[0, 2, 1, 1, 1, 1, 1]);
+        ignite(&mut world, L, &mut script);
+        assert!(script.done());
+        assert_eq!(world.state(p(9, 65, 8)), 0);
+        // The placement is not sent (the block changed under it); the removal is.
+        assert_eq!(world.changed(), [p(9, 65, 8)]);
+        // Something on top: nothing.
+        let mut world = lava_world();
+        world.put(p(9, 64, 8), s("oak_planks"));
+        world.put(p(9, 65, 8), s("stone"));
+        let mut script = Script::new(&[0, 2, 1, 1, 1, 1, 1]);
+        ignite(&mut world, L, &mut script);
+        assert!(script.done());
+        assert_eq!(world.state(p(9, 65, 8)), s("stone"));
+
+        // An unloaded chunk or the top of the world stops at once.
+        let mut world = MemoryWorld::new();
+        world.context().rules.fire_spread_radius_around_player = -1;
+        let edge = p(15, 64, 8);
+        world.put(edge, s("lava"));
+        world.unload(ChunkPos::new(1, 0));
+        let mut script = Script::new(&[0, 2, 1]);
+        ignite(&mut world, edge, &mut script);
+        assert!(script.done());
+        let mut script = Script::new(&[1, 2, 1]);
+        ignite(&mut world, edge, &mut script);
+        assert!(script.done());
+        let top = p(8, 319, 8);
+        world.put(top, s("lava"));
+        let mut script = Script::new(&[2, 1, 1]);
+        ignite(&mut world, top, &mut script);
+        assert!(script.done());
+        // A block in an unloaded chunk is not ignited by lava.
+        assert!(!is_flammable(&world, p(16, 65, 8)));
+        assert!(!has_flammable_neighbours(&world, p(15, 65, 8)));
+
+        // Water's random tick does nothing and draws nothing; lava's draws from the random
+        // tick's random.
+        let mut world = lava_world();
+        let water = s("water");
+        world.put(L, water);
+        let mut random = SimpleRandom::new(5);
+        random_tick(&mut world, water, L, &mut random);
+        assert_eq!(random, SimpleRandom::new(5));
+        let mut world = lava_world();
+        let mut random = SimpleRandom::new(5);
+        random_tick(&mut world, s("lava"), L, &mut random);
+        assert_ne!(random, SimpleRandom::new(5));
+    }
+
+    #[test]
+    fn lava_ignition_gate() {
+        use crate::world::PlayerFacts;
+        use plank_types::Vec3;
+        let player = |x: f64, spectator: bool| PlayerFacts {
+            entity_id: 1,
+            feet: Vec3::new(x, 64.0, 8.0),
+            spectator,
+        };
+        // Radius 0: nothing is drawn (the empty script would fail on a draw).
+        let mut world = lava_world();
+        world.context().rules.fire_spread_radius_around_player = 0;
+        world.set_players(vec![player(8.0, false)]);
+        ignite(&mut world, L, &mut Script::new(&[]));
+        // The default 128: nobody near, only a spectator, or a player too far: nothing.
+        world.context().rules.fire_spread_radius_around_player = 128;
+        world.set_players(Vec::new());
+        ignite(&mut world, L, &mut Script::new(&[]));
+        world.set_players(vec![player(9.0, true)]);
+        ignite(&mut world, L, &mut Script::new(&[]));
+        world.set_players(vec![player(8.0 + 128.5, false)]);
+        ignite(&mut world, L, &mut Script::new(&[]));
+        // A player within 128 of the corner: the draws start.
+        world.set_players(vec![player(8.0 + 127.5, false)]);
+        let mut script = Script::new(&[1, 1, 1]);
+        ignite(&mut world, L, &mut script);
+        assert!(script.done());
+        // −1: everywhere, with nobody around.
+        world.set_players(Vec::new());
+        world.context().rules.fire_spread_radius_around_player = -1;
+        let mut script = Script::new(&[1, 1, 1]);
+        ignite(&mut world, L, &mut script);
+        assert!(script.done());
     }
 }

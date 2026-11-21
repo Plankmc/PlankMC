@@ -28,7 +28,10 @@
 //!   event): projectiles, spawn eggs, armour stands, primed TNT, mob buckets, and boats and
 //!   minecarts where they would be placed (where vanilla drops them instead, on land or away
 //!   from rails, they are dropped);
-//! * bone meal and flint and steel are inert until M9b;
+//! * bone meal is inert until M9b's bone meal package;
+//! * flint and steel (M9b D22): fire placed in front, or a campfire, candle or candle cake lit
+//!   ([`fire::starter::dispense_flint_and_steel`]), one durability point on success; TNT in
+//!   front fails (1001) and stays (no primed TNT, M10);
 //! * the default drop: one item spawned at the dispense position (0.7 blocks out of the centre,
 //!   lowered by 0.125 vertically or 0.15625 horizontally) with vanilla's spread from the level
 //!   random (accuracy 6), no pickup delay;
@@ -75,6 +78,7 @@ use crate::blocks::families::state::{
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::blocks::sign::play_block_sound;
 use crate::container::insert::{self, insert_into, receiver_at, set_quietly};
+use crate::fire;
 use crate::fluids;
 use crate::interaction::bucket;
 use crate::interaction::place::{PLACE_FLAGS, block_of_item, placement_state};
@@ -392,7 +396,7 @@ enum Behaviour {
     /// `DefaultDispenseItemBehavior`: drop one (also equippable items, chests and sulfur-cube
     /// food, whose entity lookups find nothing).
     Default,
-    /// Nothing happens (entity spawns; bone meal and flint and steel until M9b).
+    /// Nothing happens (entity spawns; bone meal until M9b's bone meal package).
     Inert,
     /// A boat or minecart that vanilla drops instead of placing: a nested default dispense.
     NestedDefault,
@@ -415,11 +419,13 @@ enum Behaviour {
     Honeycomb,
     /// Potions (water bottles make mud).
     Potion,
+    /// Flint and steel (M9b D22).
+    FlintAndSteel,
 }
 
 /// Items whose behaviour spawns an entity (projectiles, armour stands, primed TNT, mob
 /// buckets) or waits for M9b.
-const INERT_ITEMS: [&str; 24] = [
+const INERT_ITEMS: [&str; 23] = [
     "arrow",
     "tipped_arrow",
     "spectral_arrow",
@@ -443,7 +449,6 @@ const INERT_ITEMS: [&str; 24] = [
     "sulfur_cube_bucket",
     "tadpole_bucket",
     "bone_meal",
-    "flint_and_steel",
 ];
 
 /// The behaviour of `stack` in the dispenser `source` (`getDispenseMethod`, with the M9
@@ -462,6 +467,7 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         "shears" => Behaviour::Shears,
         "honeycomb" => Behaviour::Honeycomb,
         "potion" => Behaviour::Potion,
+        "flint_and_steel" => Behaviour::FlintAndSteel,
         "brush" | "carved_pumpkin" | "wither_skeleton_skull" => Behaviour::Fail,
         "chest" => Behaviour::Default,
         _ if insert::is_shulker_box_item(stack) => Behaviour::ShulkerBox,
@@ -620,6 +626,14 @@ fn execute(
             (stack, true)
         }
         Behaviour::Potion => (potion(world, source, slot, stack), true),
+        Behaviour::FlintAndSteel => {
+            let success =
+                fire::starter::dispense_flint_and_steel(world, source.target(), source.facing);
+            if success {
+                hurt_and_break(&mut stack, 1, false, &mut world.context().random);
+            }
+            (stack, success)
+        }
     }
 }
 
@@ -1102,7 +1116,6 @@ mod tests {
             "pig_spawn_egg",
             "salmon_bucket",
             "bone_meal",
-            "flint_and_steel",
         ] {
             dispenser(&mut world, "north", &[(0, stack(name, 1))]);
             let before = world.block_entity(P).unwrap().nbt.clone();
@@ -1112,6 +1125,68 @@ mod tests {
             assert_eq!(summary(&mut world, P), vec![(0, name.to_owned(), 1)]);
             assert_eq!(world.block_entity(P).unwrap().nbt, before, "{name}");
         }
+    }
+
+    #[test]
+    fn dispenser_flint_and_steel() {
+        let front = BlockPos::new(0, 64, -1);
+        let damage =
+            |world: &mut MemoryWorld| slots(world, P)[0].stack().map_or(-1, ItemStack::damage);
+        let burning = sw("fire", &[]);
+        // Fire where it can go (flags 3, its first tick), a click and one durability point.
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 63, -1), sw("stone", &[]));
+        dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
+        fire(&mut world);
+        assert_eq!(world.state(front), burning);
+        assert!(world.changed().contains(&front));
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(damage(&mut world), 1);
+        // A campfire or candle in front is lit.
+        for (name, properties) in [
+            ("campfire", vec![("lit", "false")]),
+            ("candle", vec![("lit", "false")]),
+            ("candle_cake", vec![("lit", "false")]),
+        ] {
+            let mut world = MemoryWorld::new();
+            let unlit = sw(name, &properties);
+            world.put(front, unlit);
+            dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
+            fire(&mut world);
+            assert_eq!(world.state(front), with_bool(unlit, "lit", true), "{name}");
+            assert_eq!(events(&world), vec![CLICK, SMOKE], "{name}");
+            assert_eq!(damage(&mut world), 1, "{name}");
+        }
+        // TNT stays (no primed TNT, M10): the behaviour fails, no durability is used.
+        let mut world = MemoryWorld::new();
+        world.put(front, sw("tnt", &[]));
+        dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
+        fire(&mut world);
+        assert_eq!(world.state(front), sw("tnt", &[]));
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        assert_eq!(damage(&mut world), 0);
+        // Nothing to do (a solid block, or air where fire would not survive) still succeeds,
+        // as in vanilla: a click and one durability point.
+        for (front_state, below) in [(sw("stone", &[]), 0), (0, 0)] {
+            let mut world = MemoryWorld::new();
+            world.put(front, front_state);
+            world.put(BlockPos::new(0, 63, -1), below);
+            dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
+            fire(&mut world);
+            assert_eq!(world.state(front), front_state);
+            assert_eq!(events(&world), vec![CLICK, SMOKE]);
+            assert_eq!(damage(&mut world), 1);
+        }
+        // The last durability point breaks it.
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 63, -1), sw("stone", &[]));
+        let mut worn = stack("flint_and_steel", 1);
+        let max = worn.max_damage().unwrap();
+        worn.set(ComponentType::DAMAGE, ComponentValue::Int(max - 1));
+        dispenser(&mut world, "north", &[(0, worn)]);
+        fire(&mut world);
+        assert_eq!(world.state(front), burning);
+        assert!(summary(&mut world, P).is_empty());
     }
 
     #[test]
