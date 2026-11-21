@@ -81,12 +81,6 @@ use plank_types::{BlockPos, ChunkPos};
 // Known differences
 // =============================================================================================
 
-/// Why the dropper facing the furnace differs (M9 design D29, §5 "Dispensers").
-const NON_M9_CONTAINER: &str = "droppers treat furnaces (and the other containers M9 does not \
-    model) as no container until M9b and drop the item (level events 1000 and 2000); Paper puts \
-    the coal into the furnace's fuel slot, so nothing is sent and the furnace saves it (Plank also \
-    saves a furnace's timers as shorts until M9b)";
-
 /// Why the dispenser with arrows differs (M9 design D29, §5 "Dispensers").
 const INERT_ENTITY_BEHAVIOUR: &str = "dispense behaviours that spawn entities are inert in M9: \
     nothing happens, no item is used and no level event is sent; Paper shoots an arrow (level \
@@ -95,27 +89,6 @@ const INERT_ENTITY_BEHAVIOUR: &str = "dispense behaviours that spawn entities ar
 /// Rows where Plank differs from Paper on purpose, per test (`(test, pin)`); a pin must cover a
 /// row of its test.
 const KNOWN_REDSTONE: &[(&str, Known)] = &[
-    (
-        "redstone_devices",
-        Known {
-            label: "dropper into a furnace on 4/6 @Alpha",
-            paper: Expect::Is("-"),
-            plank: Expect::Is("level_event 1000 (4, -60, 12) 0 | level_event 2000 (4, -60, 12) 5"),
-            why: NON_M9_CONTAINER,
-        },
-    ),
-    (
-        "redstone_devices",
-        Known {
-            label: "saved (0, 0) block entity (5, -60, 12)",
-            paper: Expect::Has("Items: [{Slot: 1b, count: 1, id: \"minecraft:coal\"}]"),
-            plank: Expect::Is(
-                "furnace {Items: [], RecipesUsed: {}, cooking_time_spent: 0s, cooking_total_time: \
-                 0s, keepPacked: 0b, lit_time_remaining: 0s, lit_total_time: 0s}",
-            ),
-            why: NON_M9_CONTAINER,
-        },
-    ),
     (
         "redstone_devices",
         Known {
@@ -130,10 +103,12 @@ const KNOWN_REDSTONE: &[(&str, Known)] = &[
         Known {
             label: "saved (0, 0) block entity (8, -60, 12)",
             paper: Expect::Is(
-                "dispenser {Items: [{Slot: 0b, count: 1, id: \"minecraft:arrow\"}], keepPacked: 0b}",
+                "dispenser {Items: [{Slot: 0b, count: 1, id: \"minecraft:arrow\"}], components: {}, \
+                 keepPacked: 0b}",
             ),
             plank: Expect::Is(
-                "dispenser {Items: [{Slot: 0b, count: 2, id: \"minecraft:arrow\"}], keepPacked: 0b}",
+                "dispenser {Items: [{Slot: 0b, count: 2, id: \"minecraft:arrow\"}], components: {}, \
+                 keepPacked: 0b}",
             ),
             why: INERT_ENTITY_BEHAVIOUR,
         },
@@ -393,10 +368,8 @@ fn strict(pos: BlockPos, block: &str) -> String {
     format!("{} strict", setblock(pos, block))
 }
 
-/// A saved block entity as `<id> {fields}` (its id and position left out of the fields). An
-/// empty `components` compound is left out too: Paper writes `components: {}` for every block
-/// entity, Plank writes no key when there are no components (both load as no components; not an
-/// M9 matter, reported to the lead).
+/// A saved block entity as `<id> {fields}` (its id and position left out of the fields; both
+/// servers write `components: {}` for every block entity without components, M9b D23).
 fn block_entity_text(entity: &Compound) -> String {
     let id = entity
         .string("id")
@@ -406,12 +379,6 @@ fn block_entity_text(entity: &Compound) -> String {
     let mut fields = entity.clone();
     for key in ["id", "x", "y", "z"] {
         fields.remove(key);
-    }
-    if fields
-        .compound("components")
-        .is_some_and(Compound::is_empty)
-    {
-        fields.remove("components");
     }
     format!("{id} {}", canon(&Tag::Compound(fields)))
 }

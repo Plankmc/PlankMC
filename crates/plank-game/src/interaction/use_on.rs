@@ -643,7 +643,7 @@ pub fn use_item(
 
 /// `ServerPlayerGameMode.useItem`: items used without a block target. Buckets fill and empty
 /// ([`super::bucket::use_item_with`]); lily pads and frogspawn are placed on the water the
-/// player looks at (`PlaceOnWaterBlockItem`, [`place_on_water`]); other items do nothing to
+/// player looks at (`PlaceOnWaterBlockItem`, `place_on_water`); other items do nothing to
 /// blocks.
 pub fn use_item_with(
     world: &mut dyn BlockWorld,

@@ -22,7 +22,7 @@
 //!   with `snbt.parser.invalid_character_name`.
 //! * Strings are Rust strings: a lone surrogate produced by an escape (`\uD800`) becomes
 //!   U+FFFD.
-//! * Nesting deeper than [`MAX_DEPTH`](crate::MAX_DEPTH) compounds/lists/operations fails with
+//! * Nesting deeper than [`MAX_DEPTH`] compounds/lists/operations fails with
 //!   [`SnbtErrorKind::TooDeep`] (vanilla would overflow its stack).
 //! * Lists keep elements of different types as they are ([`Tag::List`]); vanilla's list tag
 //!   accepts them too and wraps them when writing.
@@ -47,7 +47,7 @@ pub enum SnbtErrorKind {
     TrailingData,
     /// The value is not a compound where one is required (`argument.nbt.expected.compound`).
     ExpectedCompound,
-    /// Nesting deeper than [`MAX_DEPTH`](crate::MAX_DEPTH) (no vanilla key; reported as
+    /// Nesting deeper than [`MAX_DEPTH`] (no vanilla key; reported as
     /// `snbt.parser.too_deep`).
     TooDeep,
 }

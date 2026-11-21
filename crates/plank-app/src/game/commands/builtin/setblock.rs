@@ -428,8 +428,13 @@ mod tests {
         };
         let mut keys: Vec<&str> = nbt.iter().map(|(key, _)| key).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["Items", "id", "x", "y", "z"]);
+        assert_eq!(keys, ["Items", "components", "id", "x", "y", "z"]);
         assert_eq!(nbt.list("Items"), Some(&[][..]));
+        // Every block entity saves its (here empty) components (M9b D23).
+        assert_eq!(
+            nbt.compound("components"),
+            Some(&plank_nbt::Compound::new())
+        );
         // A fresh chest already saves `Items: []`: loading the same data changes nothing.
         server.run("setblock 0 -60 4 chest{Items:[]}");
         assert_eq!(server.only_key(), "commands.setblock.failed");

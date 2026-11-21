@@ -20,8 +20,8 @@
 //!   `update_shape` does it for every waterlogged state).
 //!
 //! Detector rails keep their deferred family (M10) but count as rails for their neighbours,
-//! which reshape them like any straight rail ([`state::is_rail`]); their own hooks are not
-//! routed here.
+//! which reshape them like any straight rail ([`state::is_rail`]); of their own hooks only the
+//! removal updates ([`affect_neighbors_after_removal`]) are routed here.
 
 pub mod powered;
 pub mod state;

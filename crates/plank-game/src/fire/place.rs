@@ -196,7 +196,7 @@ pub fn spawns_destroy_particles(state: u16) -> bool {
 }
 
 /// `BaseFireBlock.canBePlacedAt(level, pos, forward)`: `pos` is air, and fire placed there
-/// survives or completes a portal frame ([`is_portal`]). `random` is the level random (a
+/// survives or completes a portal frame (`is_portal`). `random` is the level random (a
 /// vertical `forward` draws the portal's preferred axis).
 pub fn can_be_placed_at(
     world: &dyn BlockWorld,

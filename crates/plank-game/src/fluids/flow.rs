@@ -4,7 +4,7 @@
 //! neighbours ([`new_liquid`]: two side sources over a solid block or a source of the same fluid
 //! make a source when the game rule allows it; the same fluid above makes it fall; otherwise the
 //! best side amount minus the drop-off); an emptied cell becomes air, a changed one is written
-//! (flags 3) and re-ticked. Then the cell spreads ([`spread`]): **down first**; sideways only
+//! (flags 3) and re-ticked. Then the cell spreads (`spread`): **down first**; sideways only
 //! when it is a source, or nothing could go down and the cell below is not a "hole", or (after
 //! going down) it has at least three side sources.
 //!

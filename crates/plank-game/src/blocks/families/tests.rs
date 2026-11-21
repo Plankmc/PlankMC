@@ -479,7 +479,7 @@ fn capture_replay_order_and_sound_at_clicked_pos() {
     ));
 
     // A sign opens the editor for the placer, front side, and its block entity carries
-    // vanilla's saved keys.
+    // vanilla's saved keys (with the empty `components` every block entity saves, M9b D23).
     let mut stack = ItemStack::of(ItemId::from_name("oak_sign").unwrap(), 1);
     let mut signs = SignEditors::new();
     let survival = Placer {
@@ -508,7 +508,16 @@ fn capture_replay_order_and_sound_at_clicked_pos() {
     let keys: Vec<&str> = entity.nbt.iter().map(|(k, _)| k).collect();
     assert_eq!(
         keys,
-        ["front_text", "back_text", "is_waxed", "id", "x", "y", "z"]
+        [
+            "front_text",
+            "back_text",
+            "is_waxed",
+            "components",
+            "id",
+            "x",
+            "y",
+            "z"
+        ]
     );
 }
 

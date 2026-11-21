@@ -29,8 +29,9 @@ const LEVEL_EVENT_DESTROY_BLOCK: i32 = 2001;
 /// broken block's own break effects:
 ///
 /// * `DoorBlock`: a player who prevents block drops (creative) or does not hold the correct
-///   tool for the door, and `DoublePlantBlock`: a creative player, breaking the **upper**
-///   half (`DoublePlantBlock.preventDropFromBottomPart`);
+///   tool for the door, and `DoublePlantBlock` (with its subclasses `SmallDripleafBlock` and
+///   `PitcherCropBlock`): a creative player, breaking the **upper** half
+///   (`DoublePlantBlock.preventDropFromBottomPart`);
 /// * `AbstractBedBlock`: a creative player breaking the **foot**.
 ///
 /// The half that carries the drops (the lower half, the head) becomes air (water for a
@@ -49,7 +50,9 @@ pub fn prevent_other_half_drop(
 ) {
     let other = match family(state) {
         Family::Door if prevents_drops || !correct_tool => bottom_part(world.as_dyn(), pos, state),
-        Family::DoublePlant if prevents_drops => bottom_part(world.as_dyn(), pos, state),
+        Family::DoublePlant | Family::SmallDripleaf | Family::PitcherCrop if prevents_drops => {
+            bottom_part(world.as_dyn(), pos, state)
+        }
         Family::Bed if prevents_drops => bed_head(world.as_dyn(), pos, state),
         _ => None,
     };
@@ -257,8 +260,8 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     }
 }
 
-/// The second block a two-block family writes in `setPlacedBy`: the upper half of a door or
-/// plant above `pos`, the head of a bed in its facing direction.
+/// The second block a two-block family writes in `setPlacedBy`: the upper half of a door,
+/// two-high plant or small dripleaf above `pos`, the head of a bed in its facing direction.
 pub fn other_half(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> Option<(BlockPos, u16)> {
     match family(state) {
         Family::Door => Some((relative(pos, Direction::Up), with(state, "half", "upper"))),
@@ -267,6 +270,16 @@ pub fn other_half(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> Option<(
             let upper = with(state::default_state(state), "half", "upper");
             // `copyWaterloggedFrom`: waterlogged when the upper position holds a water source.
             Some((above, super::with_water(world, upper, above)))
+        }
+        Family::SmallDripleaf => {
+            // `SmallDripleafBlock.setPlacedBy`: the upper half keeps the lower half's facing
+            // and is waterlogged in water (`copyWaterloggedFrom`, `isWaterAt`).
+            let above = relative(pos, Direction::Up);
+            let facing = get_dir(state, "facing")?;
+            let upper = with(state::default_state(state), "half", "upper");
+            let upper = with_dir(upper, "facing", facing);
+            let wet = state::is_water(world.state(above));
+            Some((above, with_bool(upper, "waterlogged", wet)))
         }
         Family::Bed => {
             let facing = get_dir(state, "facing")?;

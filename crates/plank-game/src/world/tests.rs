@@ -328,6 +328,47 @@ fn removed_blocks_leave_their_fluid() {
     assert_eq!(fluid_block(state("minecraft:stone")), 0);
 }
 
+/// M9b S6: `Level.destroyBlock` sends no break particles (2001) for fire and soul fire; any
+/// other block still sends them to everyone.
+#[test]
+fn destroying_fire_sends_no_break_particles() {
+    let level_events = |world: &mut MemoryWorld| -> Vec<i32> {
+        world
+            .context()
+            .events
+            .drain()
+            .filter_map(|e| match e {
+                WorldEvent::LevelEvent { event, .. } => Some(event),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut world = MemoryWorld::new();
+    for name in ["minecraft:fire", "minecraft:soul_fire"] {
+        world.put(P, state(name));
+        level_events(&mut world);
+        assert!(destroy_block(&mut world, P, true, None, UPDATE_LIMIT));
+        assert_eq!(world.state(P), 0);
+        assert!(level_events(&mut world).is_empty(), "{name}");
+    }
+    world.put(P, state("minecraft:stone"));
+    assert!(destroy_block(&mut world, P, true, None, UPDATE_LIMIT));
+    assert_eq!(level_events(&mut world), [2001]);
+}
+
+/// The default environment holds vanilla's attribute defaults (M9b D41).
+#[test]
+fn default_environment_uses_vanilla_defaults() {
+    let environment = Environment::default();
+    assert_eq!(environment.turtle_egg_hatch_chance, 0.002);
+    assert_eq!(environment.eyeblossom_open, None);
+    assert!(environment.has_skylight);
+    assert_eq!(
+        (environment.rain_level, environment.thunder_level),
+        (0.0, 0.0)
+    );
+}
+
 #[test]
 fn obstruction_uses_the_given_boxes() {
     let mut world = MemoryWorld::new();

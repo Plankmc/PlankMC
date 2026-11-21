@@ -1427,10 +1427,11 @@ async fn blocks_script(server: &Server) -> Report {
     )
     .await;
 
-    // ---- Menus Plank does not open (station 0, 30) -----------------------------------------
-    // Last of the inventory steps: Paper's menus advance the window-0 state id (the off-hand
-    // slot follows every full send, spike S4), Plank's refusals do not. The loot chest is out
-    // of Alpha's pickup reach.
+    // ---- Menus (station 0, 30) ----------------------------------------------------------
+    // The furnace opens its menu on both servers (M9b D30); the loot-table chest only on
+    // Paper. Last of the inventory steps: Paper's menus advance the window-0 state id (the
+    // off-hand slot follows every full send, spike S4), Plank's refusals do not. The loot
+    // chest is out of Alpha's pickup reach.
     s.station(0, 30).await;
     s.setup(&[
         "setblock -1 -60 32 minecraft:furnace".to_owned(),
@@ -1440,7 +1441,7 @@ async fn blocks_script(server: &Server) -> Report {
     .await;
     s.hold(Some("stone")).await;
     s.place(
-        "stone against a furnace (workstation without a menu)",
+        "stone against a furnace (opens its menu)",
         Who::Alpha,
         p(-1, FLOOR, 32),
         direction::UP,
@@ -1768,15 +1769,6 @@ const KNOWN_BLOCKS: &[Known] = &[
         paper: Expect::Is("air"),
         plank: Expect::Is("stone"),
         why: "as above",
-    },
-    // ---- Workstations (design §5): no furnace menu, the click is consumed (W5-V) -----------
-    Known {
-        label: "stone against a furnace (workstation without a menu) @Alpha menu",
-        paper: Expect::Has("container.furnace"),
-        plank: Expect::Is(NOTHING),
-        why: "workstations without an M7 menu (furnace, anvil, stonecutter, ...) consume the \
-              click without opening anything; Paper opens the furnace (open_screen, contents, \
-              data, off-hand slot)",
     },
     // ---- Loot-table containers (design §5, D23) ---------------------------------------------
     Known {

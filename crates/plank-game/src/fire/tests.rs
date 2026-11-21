@@ -486,6 +486,46 @@ fn burnout_odds_and_replacement() {
     assert_eq!(tick::burn_out_chance(250, true), 200);
 }
 
+/// `gameplay/increased_fire_burnout` read from the world's biomes (M9b D6, D20): in a jungle
+/// the burn-out bases drop by 50, so wool east of a fire burns with 60 / 250 instead of
+/// 60 / 300 per tick. The fire stands at chunk-local 2..13, so the biome zoom reads only the
+/// filled chunk's cells.
+#[test]
+fn increased_burnout_in_a_jungle_world() {
+    let biome = |name: &str| {
+        plank_data::registry::synced_registry("minecraft:worldgen/biome")
+            .and_then(|biomes| biomes.id_of(name))
+            .unwrap()
+    };
+    for (name, base, other) in [
+        ("minecraft:plains", 300.0, 250.0),
+        ("minecraft:jungle", 250.0, 300.0),
+    ] {
+        let n = 10_000;
+        let mut burnt = 0;
+        let mut world = fire_world();
+        world.put(F, 0);
+        world.fill_biome(biome(name));
+        assert_eq!(
+            crate::environment::attributes::increased_fire_burnout(&world, F),
+            name == "minecraft:jungle"
+        );
+        for trial in 0..n {
+            clear(&mut world, p(6, 63, 6), p(10, 69, 10));
+            world.put(F.below(), s("stone"));
+            world.put(F.east().below(), s("stone"));
+            world.put(F.east(), s("white_wool"));
+            world.put(F, fire_age(0));
+            seed(&mut world, i64::from(trial));
+            run_tick(&mut world, F);
+            world.context().events.drain();
+            burnt += u32::from(world.state(F.east()) != s("white_wool"));
+        }
+        assert!(within_5_sigma(burnt, n, 60.0 / base), "{name}: {burnt}");
+        assert!(!within_5_sigma(burnt, n, 60.0 / other), "{name}: {burnt}");
+    }
+}
+
 #[test]
 fn spread_odds_table() {
     // (max ignite odds + 40 + difficulty × 7) / (age + 30), halved with increased burnout.

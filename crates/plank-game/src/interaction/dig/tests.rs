@@ -465,6 +465,71 @@ fn creative_break_of_a_bed_foot_drops_nothing() {
     assert_eq!(drop_positions(&events), [POS]);
 }
 
+/// `SmallDripleafBlock` and `PitcherCropBlock` are two-high plants (`DoublePlantBlock`): a
+/// creative player breaking the upper half removes the lower half first without drops.
+#[test]
+fn creative_break_of_an_upper_dripleaf_or_pitcher_half_drops_nothing() {
+    use crate::blocks::families::state::with;
+    let hand = ItemStack::EMPTY;
+    let below = BlockPos::new(POS.x, POS.y - 1, POS.z);
+    let upper = BlockPos::new(POS.x, POS.y + 1, POS.z);
+    let pitcher = with(state("minecraft:pitcher_crop"), "age", "4");
+    for (soil, plant) in [
+        ("minecraft:clay", state("minecraft:small_dripleaf")),
+        ("minecraft:farmland", pitcher),
+    ] {
+        let mut world = MemoryWorld::new();
+        world.put(below, state(soil));
+        world.put(POS, with(plant, "half", "lower"));
+        world.put(upper, with(plant, "half", "upper"));
+        let mut random = DropRandom::new(1, 1);
+        let d = digger(GameMode::Creative, &hand);
+        let mut out = DigOutcome::default();
+        assert!(destroy_block(&mut world, &mut random, &d, upper, &mut out));
+        assert_eq!((world.state(POS), world.state(upper)), (0, 0), "{soil}");
+        let events = events(&mut world);
+        assert_eq!(
+            level_events_at(&events),
+            [
+                (2001, upper, None),
+                (2001, POS, Some(ID)),
+                (2001, upper, Some(ID))
+            ],
+            "{soil}"
+        );
+        // Only the upper half is destroyed with drops (its loot table gives nothing).
+        assert_eq!(drop_positions(&events), [upper], "{soil}");
+    }
+}
+
+/// M9b S6: breaking fire or soul fire by hand sends level event 1009 to everyone and no break
+/// particles (2001), in creative and in survival.
+#[test]
+fn breaking_fire_sends_1009_and_no_break_particles() {
+    let hand = ItemStack::EMPTY;
+    let below = BlockPos::new(POS.x, POS.y - 1, POS.z);
+    for (mode, soil, fire) in [
+        (GameMode::Creative, "minecraft:netherrack", "minecraft:fire"),
+        (GameMode::Survival, "minecraft:netherrack", "minecraft:fire"),
+        (
+            GameMode::Survival,
+            "minecraft:soul_soil",
+            "minecraft:soul_fire",
+        ),
+    ] {
+        let mut world = MemoryWorld::new();
+        world.put(below, state(soil));
+        world.put(POS, state(fire));
+        let mut random = DropRandom::new(1, 1);
+        let d = digger(mode, &hand);
+        let mut out = DigOutcome::default();
+        assert!(destroy_block(&mut world, &mut random, &d, POS, &mut out));
+        assert_eq!(world.state(POS), 0);
+        let events = events(&mut world);
+        assert_eq!(level_events_at(&events), [(1009, POS, None)], "{fire}");
+    }
+}
+
 /// An extended piston at [`POS`] facing up with its head above; returns the head's position.
 fn extended_piston(world: &mut MemoryWorld, base: &str) -> BlockPos {
     use crate::blocks::families::state::{with, with_bool, with_dir};

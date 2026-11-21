@@ -15,7 +15,7 @@
 //! | Argument | Type | Parsed value | Read with |
 //! |---|---|---|---|
 //! | `entity` | [`EntityArgument`] | [`EntitySelector`] | [`EntitySelector::find_players`] and friends |
-//! | `game_profile` | [`GameProfileArgument`] | [`GameProfileTarget`] | [`GameProfileTarget::players`] / name lookup |
+//! | `game_profile` | [`GameProfileArgument`] | [`GameProfileTarget`] | [`GameProfileTarget::selected_players`] / name lookup |
 //! | `message` | [`MessageArgument`] | [`ParsedMessage`] | [`ParsedMessage::resolve`] |
 //! | `component` | [`ComponentArgument`] | [`ParsedComponent`] | [`ParsedComponent::resolve`] |
 //! | `style` | [`StyleArgument`] | [`Style`](plank_types::text::Style) | the value |

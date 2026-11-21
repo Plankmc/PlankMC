@@ -1,4 +1,4 @@
-//! Running commands: the one entry point ([`ServerState::dispatch_command`]), the execution
+//! Running commands: the one entry point (`ServerState::dispatch_command`), the execution
 //! context handed to game commands ([`Exec`]), Paper's merged parse errors and pending
 //! commands (M6 D18).
 //!
@@ -13,7 +13,7 @@
 //! state before the command runs.
 //!
 //! Feedback pushed through [`Exec`] is delivered at once by
-//! [`ServerState::deliver_feedback`], so messages keep their order relative to the packets a
+//! `ServerState::deliver_feedback`, so messages keep their order relative to the packets a
 //! command sends.
 
 use std::any::Any;
@@ -112,7 +112,7 @@ impl<'a> Exec<'a> {
         self.feedback(Feedback::System { to, message });
     }
 
-    /// Suspends the command until [`ServerState::complete_command`] is called with the
+    /// Suspends the command until `ServerState::complete_command` is called with the
     /// returned token (D18); `continuation` then finishes it with the same source (and RCON
     /// response). Return the result from the executor.
     pub fn pending(

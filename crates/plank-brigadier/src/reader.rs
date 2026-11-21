@@ -295,7 +295,7 @@ impl StringReader {
         }
     }
 
-    /// Consumes `unit` or fails with "Expected '<unit>'" (`expect(c)`).
+    /// Consumes `unit` or fails with `"Expected '<unit>'"` (`expect(c)`).
     pub fn expect(&mut self, unit: u16) -> Result<(), CommandSyntaxError> {
         if !self.can_read() || self.peek() != unit {
             let symbol = String::from_utf16_lossy(&[unit]);

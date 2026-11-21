@@ -31,7 +31,7 @@
 //! target is written with flags 2 when the block is still the given state, and then each of
 //! seven positions — the wire and its six neighbours, collected into a Java `HashSet` — sends a
 //! six-neighbour update, in that set's iteration order
-//! ([`BlockPosSet`](crate::util::java_hash::BlockPosSet), RS §1.6.4).
+//! ([`BlockPosSet`], RS §1.6.4).
 //!
 //! **Signals.** A wire signals its power to the block below it and to each side it connects
 //! towards (connections recomputed from the world), never upwards, and nothing while wires are

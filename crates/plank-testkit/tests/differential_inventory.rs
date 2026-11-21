@@ -22,9 +22,10 @@
 //!   dispenser, dropper, hopper and ender chest: opening (sound, lid, Paper's off-hand slot),
 //!   clicks and quick moves both ways, swaps (Paper's off-hand resend), throws, closing,
 //!   opening a menu while another is open (no `container_close`, spike S4), two viewers, a
-//!   locked chest, a blocked chest, a spectator, a chest removed while open, a spear's swing,
-//!   and the menus M7 does not open (loot-table chest, furnace, stonecutter, smithing table,
-//!   loom; pinned), also with a block in hand (consumed: nothing is placed). Then the saved-state cross-load: Paper saves a player
+//!   locked chest, a blocked chest, a spectator, a chest removed while open, a furnace (M9b
+//!   D30), also with a block in hand (the menu opens: nothing is placed), a spear's swing, and
+//!   the menus Plank does not open (loot-table chest, stonecutter, smithing table, loom;
+//!   pinned). Then the saved-state cross-load: Paper saves a player
 //!   (inventory, equipment, ender items, selected slot, recipe book) and containers, Plank
 //!   loads them and must send the same join and open packets, Plank saves after changing
 //!   them and Paper must read back what Plank showed; undecodable ("locked", D19) stacks stay
@@ -737,7 +738,7 @@ async fn close(s: &mut Script<'_>, label: &str, who: &str) -> Result<()> {
     Ok(())
 }
 
-/// Closes whatever `who` has open, recording nothing (after the pinned menus Plank lacks).
+/// Closes whatever `who` has open, recording nothing.
 async fn close_quietly(s: &mut Script<'_>, who: &str) -> Result<()> {
     if let Some(window) = s.view(who)?.open {
         s.session(who)?.close(window).await?;
@@ -1045,10 +1046,21 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     open(s, "open the chest that goes away", "Alpha", VICTIM).await?;
     s.rcon("setblock 0 -60 2 minecraft:air").await?;
 
+    // ---- Furnace (M9b D30): its menu opens on both servers ---------------------------------
+    // Before the menus Plank lacks, so both window counters agree. First with an empty hand,
+    // then holding a block (the menu opens, so nothing is placed).
+    s.quietly("clear Alpha").await?;
+    open(s, "furnace", "Alpha", FURNACE).await?;
+    close_quietly(s, "Alpha").await?;
+    s.session("Alpha")?.set_carried_item(0).await?;
+    s.settle().await?;
+    s.quietly("give Alpha minecraft:oak_planks 1").await?;
+    open(s, "furnace with a block in hand", "Alpha", FURNACE).await?;
+    close_quietly(s, "Alpha").await?;
+
     // ---- Menus Plank does not open (pinned) --------------------------------------------
     // Last: Paper's menu counter moves on where Plank's does not, which shifts every later
-    // window id. First with an empty hand, then holding a block (the click is consumed on
-    // both servers, so nothing is placed).
+    // window id.
     s.quietly("clear Alpha").await?;
     // A spear in hand (attack_animation stab): the swings viewers see when it opens a chest.
     s.quietly("give Alpha minecraft:wooden_spear 1").await?;
@@ -1059,8 +1071,6 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
     s.quietly("clear Alpha").await?;
     open(s, "loot table chest", "Alpha", LOOT).await?;
     close_quietly(s, "Alpha").await?;
-    open(s, "furnace", "Alpha", FURNACE).await?;
-    close_quietly(s, "Alpha").await?;
     for (label, pos) in [
         ("stonecutter", STONECUTTER),
         ("smithing table", SMITHING),
@@ -1069,9 +1079,6 @@ async fn containers(s: &mut Script<'_>) -> Result<()> {
         open(s, label, "Alpha", pos).await?;
         close_quietly(s, "Alpha").await?;
     }
-    s.quietly("give Alpha minecraft:oak_planks 1").await?;
-    open(s, "furnace with a block in hand", "Alpha", FURNACE).await?;
-    close_quietly(s, "Alpha").await?;
     Ok(())
 }
 
@@ -1275,13 +1282,9 @@ fn disk_rows(world: &Path) -> Vec<(String, String)> {
 const WHY_LOOT: &str = "A container with a pending loot table cannot be opened on Plank \
     (D23, known difference \"Loot-table containers\"): Paper rolls the loot and opens it";
 /// Menus M7 does not open (D22).
-const WHY_NO_MENU: &str = "Furnaces and the should-tier stonecutter, smithing table and \
-    loom have no menu on Plank (D22; M7 W4-N known difference): Paper opens them; Plank \
-    consumes the click (M7 W5-V), so viewers see the same swings";
-/// The same with a block in hand.
-const WHY_NO_MENU_HELD: &str = "The furnace has no menu on Plank (WHY_NO_MENU); the click is \
-    consumed all the same (M7 W5-V), so the held planks are not placed on top of it: only \
-    the block resync and the acknowledgement";
+const WHY_NO_MENU: &str = "The should-tier stonecutter, smithing table and loom have no \
+    menu on Plank (D22; M7 W4-N known difference): Paper opens them; Plank consumes the \
+    click (M7 W5-V), so viewers see the same swings";
 
 /// A locked stack (D19) is shown as its bare item.
 const WHY_LOCKED_BARE: &str = "Plank keeps a stack it cannot decode (here an item \
@@ -1330,12 +1333,6 @@ const KNOWN_CONTAINERS: &[Known] = &[
         why: WHY_LOOT,
     },
     Known {
-        label: "furnace @Alpha",
-        paper: Expect::Has(r#"key: "container.furnace""#),
-        plank: Expect::Lacks("open_screen"),
-        why: WHY_NO_MENU,
-    },
-    Known {
         label: "stonecutter @Alpha",
         paper: Expect::Has(r#"key: "container.stonecutter""#),
         plank: Expect::Lacks("open_screen"),
@@ -1352,12 +1349,6 @@ const KNOWN_CONTAINERS: &[Known] = &[
         paper: Expect::Has(r#"key: "container.loom""#),
         plank: Expect::Lacks("open_screen"),
         why: WHY_NO_MENU,
-    },
-    Known {
-        label: "furnace with a block in hand @Alpha",
-        paper: Expect::Has(r#"key: "container.furnace""#),
-        plank: Expect::Is("block (-3, -60, -1) 6890 | block (-3, -59, -1) 0 | ack 23"),
-        why: WHY_NO_MENU_HELD,
     },
     Known {
         label: "crossload Paper-saved open chest Y @Alpha",

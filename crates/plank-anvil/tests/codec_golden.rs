@@ -1197,6 +1197,13 @@ fn block_entities_are_relocated_validated_and_packed_ones_kept() {
             .iter()
             .all(|c| c.string("id") == Some("minecraft:chest"))
     );
+    // Every live entity saves its components, an empty compound when it has none (vanilla's
+    // `saveWithoutMetadata`, M9b D23).
+    assert!(
+        written[..3]
+            .iter()
+            .all(|c| c.compound("components").is_some_and(Compound::is_empty))
+    );
     // Then the pending one, verbatim.
     assert_eq!(written[3], &packed);
 }

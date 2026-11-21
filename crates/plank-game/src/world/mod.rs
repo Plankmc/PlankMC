@@ -8,7 +8,7 @@
 //!
 //! 1. bounds and loaded checks; the chunk write ([`BlockWorld::write_state`]), which reports
 //!    the old state and whether the section's emptiness or the light properties changed
-//!    (recorded as [`LightWork`](events::LightWork));
+//!    (recorded as [`LightWork`]);
 //! 2. when the block (not just the state) changed: the old block entity's side effects
 //!    (unless [`UpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS`]) and its removal, then
 //!    `affectNeighborsAfterRemoval` (with [`UpdateFlags::NEIGHBORS`] or a piston move);
@@ -240,7 +240,7 @@ pub struct Environment {
     pub sun_angle: f32,
     /// `gameplay/eyeblossom_open`: open, closed, or neither (`None`, the default state).
     pub eyeblossom_open: Option<bool>,
-    /// `gameplay/turtle_egg_hatch_chance`.
+    /// `gameplay/turtle_egg_hatch_chance` (vanilla's default 0.002 when no timeline lifts it).
     pub turtle_egg_hatch_chance: f32,
     /// `Level.isRaining`: the dimension can have weather and the rain level is above 0.2.
     pub raining: bool,
@@ -248,7 +248,8 @@ pub struct Environment {
     pub thundering: bool,
     /// The rain level, 0–1.
     pub rain_level: f32,
-    /// The thunder level, 0–1.
+    /// The thunder level times the rain level, 0–1 (`Level.getThunderLevel`, which already
+    /// multiplies by the rain level).
     pub thunder_level: f32,
     /// The difficulty id (0 peaceful, 1 easy, 2 normal, 3 hard).
     pub difficulty: i32,
@@ -266,7 +267,7 @@ impl Default for Environment {
             sky_darken: 0,
             sun_angle: 0.0,
             eyeblossom_open: None,
-            turtle_egg_hatch_chance: 0.0,
+            turtle_egg_hatch_chance: 0.002,
             raining: false,
             thundering: false,
             rain_level: 0.0,
@@ -605,9 +606,10 @@ pub fn update_or_destroy(
     }
 }
 
-/// `Level.destroyBlock`: break particles and sound for everyone (level event 2001), the drops
-/// when `drop` ([`WorldEvent::DropResources`]), then the block becomes its fluid (or air)
-/// with [`UpdateFlags::ALL`]. `false` for air or when nothing was written.
+/// `Level.destroyBlock`: break particles and sound for everyone (level event 2001, none for
+/// fire and soul fire: [`crate::fire::place::spawns_destroy_particles`]), the drops when
+/// `drop` ([`WorldEvent::DropResources`]), then the block becomes its fluid (or air) with
+/// [`UpdateFlags::ALL`]. `false` for air or when nothing was written.
 pub fn destroy_block(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
@@ -619,14 +621,15 @@ pub fn destroy_block(
     if plank_data::blocks::is_air(state) {
         return false;
     }
-    let global_id = i32::from(state);
-    world.context().events.push(WorldEvent::LevelEvent {
-        event: 2001,
-        pos,
-        data: global_id,
-        global: false,
-        except: None,
-    });
+    if crate::fire::place::spawns_destroy_particles(state) {
+        world.context().events.push(WorldEvent::LevelEvent {
+            event: 2001,
+            pos,
+            data: i32::from(state),
+            global: false,
+            except: None,
+        });
+    }
     if drop {
         let block_entity = if blocks::has_block_entity(state) {
             world.block_entity(pos).cloned()

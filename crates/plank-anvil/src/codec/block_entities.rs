@@ -113,8 +113,9 @@ pub(super) fn validate(chunk: &mut Chunk, ctx: &CodecContext<'_>) {
 }
 
 /// The `block_entities` list of a chunk (R24): live entities in `(y, z, x)` order, each its
-/// stored compound with `id` (the registry name of its type), absolute `x`/`y`/`z` in this
-/// chunk and `keepPacked:0b`, as vanilla's `saveWithFullMetadata` plus
+/// stored compound with `components` (an empty compound when it has none: vanilla's
+/// `saveWithoutMetadata` always writes them), `id` (the registry name of its type), absolute
+/// `x`/`y`/`z` in this chunk and `keepPacked:0b`, as vanilla's `saveWithFullMetadata` plus
 /// `getBlockEntityNbtForSaving` write them; then the pending compounds, verbatim, in the order
 /// they were loaded.
 pub(super) fn write(chunk: &Chunk) -> Result<Tag, EncodeError> {
@@ -130,6 +131,9 @@ pub(super) fn write(chunk: &Chunk) -> Result<Tag, EncodeError> {
             ))
         })?;
         let mut nbt: Compound = entity.nbt.clone();
+        if !nbt.contains_key("components") {
+            nbt.insert("components", Tag::Compound(Compound::new()));
+        }
         nbt.insert("id", name);
         nbt.insert("x", pos.min_block_x().wrapping_add(i32::from(local.x)));
         nbt.insert("y", local.y);

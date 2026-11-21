@@ -6,7 +6,7 @@
 //! what the server uses to render translatable components as plain English for the console and
 //! RCON; clients translate on their side.
 //!
-//! [`decompose`] and [`format`] follow vanilla's `TranslatableContents`: `%s` takes the next
+//! [`decompose`] and [`format()`] follow vanilla's `TranslatableContents`: `%s` takes the next
 //! argument, `%<n>$s` takes argument `n` (1-based), `%%` is a literal `%`. Any other `%`
 //! sequence, or a reference to a missing argument, makes the whole template render verbatim.
 

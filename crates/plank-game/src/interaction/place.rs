@@ -15,8 +15,9 @@
 //!    [`BlockBehaviour::set_placed_by`](crate::blocks::BlockBehaviour::set_placed_by) hook
 //!    (diodes, pistons);
 //! 3. then each captured position is **replayed** in capture order: `onPlace` (moved by
-//!    piston) for blocks without a block entity, then `notifyAndUpdatePhysics` with the
-//!    captured flags (client update, neighbour updates, shape updates);
+//!    piston) for blocks without a block entity, then, when the position still holds the
+//!    state read before `onPlace`, `notifyAndUpdatePhysics` with the captured flags (client
+//!    update, neighbour updates, shape updates);
 //! 4. a sign whose front is still empty opens the editor for the placer;
 //! 5. the place sound plays at the centre of the **clicked** block (Paper), for everyone but
 //!    the placer; the stack shrinks unless the placer has infinite materials.
@@ -102,14 +103,19 @@ impl Capture {
     }
 
     /// The replay: `onPlace` (moved by piston) for blocks without a block entity, then
-    /// `notifyAndUpdatePhysics` with the captured flags, position by position.
+    /// `notifyAndUpdatePhysics` with the captured flags, position by position. Paper notifies
+    /// only while the world still holds the state read before `onPlace`: a block whose
+    /// `onPlace` rewrote itself (a rail that curves, a sponge that soaks up water) skips the
+    /// placement's client, neighbour and shape updates, its own write having sent them.
     pub fn replay(&mut self, world: &mut dyn BlockWorld) {
         for (pos, old, flags) in std::mem::take(&mut self.entries) {
-            let current = world.state(pos);
-            if !blocks::has_block_entity(current) {
-                world.behaviour().on_place(world, current, pos, old, true);
+            let placed = world.state(pos);
+            if !blocks::has_block_entity(placed) {
+                world.behaviour().on_place(world, placed, pos, old, true);
             }
-            notify_and_update_physics(world, pos, old, flags, UPDATE_LIMIT);
+            if world.state(pos) == placed {
+                notify_and_update_physics(world, pos, old, flags, UPDATE_LIMIT);
+            }
         }
     }
 }
@@ -259,7 +265,7 @@ pub fn place_block_item(
 
     // `placeBlock`.
     let flags = match family(state) {
-        Family::Door | Family::DoublePlant => {
+        Family::Door | Family::DoublePlant | Family::SmallDripleaf => {
             let above = relative(pos, Direction::Up);
             let cleared = if state::is_water_source(world.state(above)) {
                 state::default_of("minecraft:water").unwrap_or(0)

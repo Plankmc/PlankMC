@@ -14,7 +14,7 @@
 //! * failures reach senders that accept failures, wrapped red (`empty().append(msg)` red);
 //! * system messages go to one player regardless of the source.
 //!
-//! [`ServerState::deliver`] applies the deliveries: players get `system_chat` (when their chat
+//! `ServerState::deliver` applies the deliveries: players get `system_chat` (when their chat
 //! visibility accepts system messages, like `ServerPlayer.sendSystemMessage`), the console
 //! logs `System chat: <English text>`, RCON appends the English text to its response.
 

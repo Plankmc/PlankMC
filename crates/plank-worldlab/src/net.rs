@@ -654,7 +654,7 @@ pub(crate) fn normalize_trace(
 /// The client's view at the end of a trace (M8 light parity): the last
 /// `level_chunk_with_light` of every position with every `light_update`, `block_update` and
 /// `section_blocks_update` received after it applied in arrival order, the way the client
-/// applies them (see [`apply_light_update`]; a block change replaces the state at its
+/// applies them (see `apply_light_update`; a block change replaces the state at its
 /// position and leaves the section's counts unknown, since the client recounts them).
 /// Heightmaps and block entities stay as the chunk packet sent them. Chunks are kept after a
 /// `forget_level_chunk`, like the network comparison does.

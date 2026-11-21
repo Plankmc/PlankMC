@@ -3,7 +3,7 @@
 //!
 //! A press (only of an unpowered button; a pressed one consumes the click) writes `powered`
 //! (flags 3), sends the lever's two six-neighbour updates
-//! ([`update_attached_neighbours`](super::lever::update_attached_neighbours)), schedules the
+//! ([`update_attached_neighbours`]), schedules the
 //! release and plays the set's click-on sound for everyone but the presser. The tick of a
 //! pressed button re-checks it: no arrow keeps a wooden button down until M10, so it is
 //! released (flags 3), the same updates run and the click-off sound plays for everyone. The

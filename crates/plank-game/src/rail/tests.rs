@@ -440,10 +440,9 @@ fn curve_matches_s8() {
 
 /// S8 A2's trace: a player placement whose `onPlace` changed the state skips the placing
 /// write's own neighbour and shape updates; only the solve's write reports (12 positions).
-/// Paper's capture replay compares the state before and after `onPlace`; Plank's
-/// [`crate::interaction::place::Capture::replay`] does not yet.
+/// Paper's capture replay compares the state before and after `onPlace`, and so does
+/// [`crate::interaction::place::Capture::replay`].
 #[test]
-#[ignore = "needs Capture::replay to skip notify_and_update_physics when onPlace changed the state (RD hand-off)"]
 fn player_placed_curve_trace() {
     let mut world = s8_world();
     setup(
@@ -938,10 +937,9 @@ fn detector_rail_counts_as_neighbour() {
 }
 
 /// S8 J's trace: the detector's write sends its old straight state's removal updates (self,
-/// below). Detector rails keep their deferred family, so `affectNeighborsAfterRemoval` of a
-/// detector state does not reach [`super::affect_neighbors_after_removal`] yet.
+/// below): a detector state's `affectNeighborsAfterRemoval` reaches
+/// [`super::affect_neighbors_after_removal`] although its family stays deferred.
 #[test]
-#[ignore = "needs DetectorRailBlock's affect_neighbors_after_removal routed to rail (RD hand-off)"]
 fn detector_rail_neighbour_trace() {
     let mut world = s8_world();
     setup(

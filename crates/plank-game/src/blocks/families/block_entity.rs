@@ -10,8 +10,10 @@
 //! game-master/ticking blocks whose fields are not modelled yet (spawners, command blocks,
 //! vaults, sculk sensors). A crafter also takes the block's `triggered` ([`new_for_block`]).
 //! Furnaces, smokers, blast furnaces, brewing stands, campfires and hoppers save what Paper
-//! saves (M9b design D23, spikes S1–S4): Int timers and counts, Float speed multipliers,
-//! Paper's own keys and an empty `components`, through the live store's codecs.
+//! saves (M9b design D23, spikes S1–S4): Int timers and counts, Float speed multipliers and
+//! Paper's own keys, through the live store's codecs. Every block entity also saves its
+//! `components` after its custom fields, an empty compound when it has none
+//! (`BlockEntity.saveWithoutMetadata`, D23's amendment).
 //!
 //! The item's components follow `BlockItem.updateCustomBlockEntityTag` and
 //! `BlockEntity.applyComponentsFromItemStack`: `block_entity_data` is merged first (op-only
@@ -52,7 +54,11 @@ const FURNACES: [&str; 3] = [
     "minecraft:blast_furnace",
 ];
 
-/// The custom fields a fresh block entity of type `kind` saves (before `id`, `x`, `y`, `z`).
+/// The key of a block entity's components (`BlockEntity.saveWithoutMetadata`).
+pub const COMPONENTS: &str = "components";
+
+/// The custom fields a fresh block entity of type `kind` saves, then its empty `components`
+/// (before `id`, `x`, `y`, `z`).
 pub fn default_fields(kind: u32) -> Compound {
     let name = kind_name(kind);
     let mut c = Compound::new();
@@ -65,7 +71,6 @@ pub fn default_fields(kind: u32) -> Compound {
             c.insert("Items", empty_list());
             if n == "minecraft:hopper" {
                 HopperLive::default().encode(&mut c);
-                c.insert("components", Tag::Compound(Compound::new()));
             }
         }
         n if FURNACES.contains(&n) => {
@@ -88,7 +93,6 @@ pub fn default_fields(kind: u32) -> Compound {
             );
             c.insert("Items", empty_list());
             fresh.encode(&mut c);
-            c.insert("components", Tag::Compound(Compound::new()));
         }
         "minecraft:brewing_stand" => {
             // `saveAdditional`'s order (spike S4): a fresh stand's totals are 0.
@@ -97,14 +101,12 @@ pub fn default_fields(kind: u32) -> Compound {
             c.insert(brewing::TOTAL_BREW_TIME, Tag::Int(fresh.total_brew_time));
             c.insert("Items", empty_list());
             fresh.encode(&mut c);
-            c.insert("components", Tag::Compound(Compound::new()));
         }
         "minecraft:campfire" => {
             // Spike S3: `Items` even when empty, the two arrays and Paper's `StopCooking`.
             if CampfireLive::default().encode(&mut c).is_err() {
                 c.insert("Items", empty_list());
             }
-            c.insert("components", Tag::Compound(Compound::new()));
         }
         "minecraft:beehive" => {
             c.insert("bees", empty_list());
@@ -124,6 +126,7 @@ pub fn default_fields(kind: u32) -> Compound {
         }
         _ => {}
     }
+    c.insert(COMPONENTS, Tag::Compound(Compound::new()));
     c
 }
 

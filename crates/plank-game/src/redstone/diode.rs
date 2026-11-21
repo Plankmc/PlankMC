@@ -593,7 +593,8 @@ mod tests {
         // A redstone block behind: 15.
         world.put(p(1, 0), state("redstone_block", &[]));
         assert_eq!(input_signal(&world, comparator, at), 15);
-        // A daylight detector's `power` is not a wire's.
+        // A daylight detector is a signal source with its `power` toward every side (M9b D31,
+        // vanilla's `getSignal`): the diode reads it as a signal, not as a wire's power.
         world.put(
             p(1, 0),
             state(
@@ -601,7 +602,7 @@ mod tests {
                 &[("power", "7"), ("inverted", "false")],
             ),
         );
-        assert_eq!(input_signal(&world, comparator, at), 0);
+        assert_eq!(input_signal(&world, comparator, at), 7);
         // Sides: north (counter-clockwise of east) and south (clockwise).
         world.put(p(0, 1), state("redstone_block", &[]));
         assert_eq!(alternate_signal(&world, comparator, at, false), 15);

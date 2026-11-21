@@ -2,7 +2,7 @@
 //!
 //! The server jar ships `assets/minecraft/lang/en_us.json`. Plank renders command feedback for
 //! the console and RCON in English, so it keeps the keys whose prefix is in
-//! [`LANG_PREFIXES`](crate::LANG_PREFIXES), sorted by key, in a committed JSON file that
+//! [`LANG_PREFIXES`], sorted by key, in a committed JSON file that
 //! `cargo xtask codegen` turns into `plank-data/src/generated/lang.rs`.
 //!
 //! The subset is refreshed by `cargo xtask extract-data` (from the downloaded jar) or by

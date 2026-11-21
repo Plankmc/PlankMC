@@ -15,7 +15,7 @@
 //! * [`can_survive`] — `canSurvive` (placement checks it for every block item);
 //! * [`can_be_replaced`] — `canBeReplaced(state, context)`;
 //! * [`update_shape`] — `updateShape`, through [`FamiliesBehaviour`], the server's
-//!   [`BlockBehaviour`](super::BlockBehaviour);
+//!   [`BlockBehaviour`];
 //! * `setPlacedBy` (doors, beds, two-high plants) lives with the placement code
 //!   (`interaction::place`), because Paper captures its writes; the M9 blocks' `setPlacedBy`
 //!   (diodes, pistons) is the [`BlockBehaviour::set_placed_by`](super::BlockBehaviour) hook.
@@ -86,7 +86,7 @@ use plank_data::blocks::{BLOCKS, block_index};
 use plank_types::BlockPos;
 
 use super::BlockBehaviour;
-use super::reactor::{AnalogKind, GrowingKind, Reactor, reactor};
+use super::reactor::{AnalogKind, GrowingKind, RailKind, Reactor, reactor};
 use super::shape_update::ShapeUpdate;
 use super::{amethyst, cauldron, composter, coral as coral_blocks, shelf, weathering};
 use crate::block_entity::{gateway, lectern};
@@ -775,7 +775,7 @@ pub fn default_can_be_replaced(state: u16, context: &PlaceContext<'_>) -> bool {
 ///
 /// A waterlogged state schedules its water tick where its vanilla class does (FL §5 audit):
 /// most classes schedule it first, whatever the shape update does next; the classes that
-/// check survival first ([`water_tick_after_survival`]) schedule it only when the block stays.
+/// check survival first (`water_tick_after_survival`) schedule it only when the block stays.
 #[allow(clippy::too_many_lines, reason = "one arm per family")]
 pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     use Family as F;
@@ -985,6 +985,8 @@ impl BlockBehaviour for FamiliesBehaviour {
             }
             R::PistonHead => piston::head::neighbor_changed(world, state, pos, source, moved),
             R::FrostedIce => growth::ice::neighbor_changed(world, state, pos, source, moved),
+            // Detector rails keep their deferred family (M10): only their removal is routed.
+            R::Rail(RailKind::Detector) => {}
             R::Rail(_) => rail::neighbor_changed(world, state, pos, source, moved),
             R::Shelf => shelf::neighbor_changed(world, state, pos, source, moved),
             _ => {}
@@ -1021,6 +1023,7 @@ impl BlockBehaviour for FamiliesBehaviour {
                 growth::eggs::on_place(world, state, pos, old, moved);
             }
             R::Coral(_) => coral::on_place(world, state, pos, old, moved),
+            R::Rail(RailKind::Detector) => {}
             R::Rail(_) => rail::on_place(world, state, pos, old, moved),
             R::Shelf => shelf::on_place(world, state, pos, old, moved),
             _ => {}

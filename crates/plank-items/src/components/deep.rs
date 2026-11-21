@@ -1,7 +1,7 @@
 //! Deeply structured types (`blocks_attacks`, weapons, banners, trims, ...).
 //!
-//! Also the [`named_enum!`] helper the other modules of this group use for small enumerations
-//! written by name on disk and by id on the wire, and [`sound`] for sound defaults.
+//! Also the `named_enum!` helper the other modules of this group use for small enumerations
+//! written by name on disk and by id on the wire, and `sound` for sound defaults.
 
 use plank_types::Identifier;
 

@@ -112,7 +112,7 @@ pub fn state_for_placement(
     ))
 }
 
-/// `canSurvive`: the base side holds ([`holds`]).
+/// `canSurvive`: the base side holds (`holds`).
 pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
     tip_of(state).is_some_and(|tip| holds(world, state, pos, tip))
 }

@@ -12,7 +12,7 @@
 //! Tick types are numeric in memory: an id names a `minecraft:block` registry entry in
 //! `block_ticks` and a `minecraft:fluid` entry in `fluid_ticks` (`flowing_water` 1 and
 //! `water` 2 are different types). Names exist only here: [`read`] maps each name to its
-//! registry id (unknown names are dropped, as vanilla drops them) and [`write`] maps the ids
+//! registry id (unknown names are dropped, as vanilla drops them) and [`write()`] maps the ids
 //! back (an id with no name is left out).
 //!
 //! The stored lists also stay in the chunk's carried root, normalised to what vanilla would

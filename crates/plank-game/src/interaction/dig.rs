@@ -36,9 +36,9 @@ use super::rules::{
 };
 use crate::blocks::families::double;
 use crate::loot::drops::{self, Breaker, DropRandom};
-use crate::piston;
 use crate::world::events::WorldEvent;
 use crate::world::{self, BlockWorld};
+use crate::{fire, piston};
 
 /// Level event: break particles and sound (data: the broken state).
 pub const LEVEL_EVENT_DESTROY_BLOCK: i32 = 2001;
@@ -522,7 +522,8 @@ pub fn destroy_block(
 /// ([`double::prevent_other_half_drop`]); then the block's own part runs
 /// ([`BlockBehaviour::player_will_destroy`](crate::blocks::BlockBehaviour::player_will_destroy):
 /// fire's level event 1009, M9b D39) and the break particles and sound go to everyone but the
-/// breaker. (Otherwise the other half goes with its own shape update, after the removal.)
+/// breaker (none for fire and soul fire: [`fire::place::spawns_destroy_particles`]).
+/// (Otherwise the other half goes with its own shape update, after the removal.)
 fn player_will_destroy(
     world: &mut dyn BlockWorld,
     digger: &Digger<'_>,
@@ -549,13 +550,15 @@ fn player_will_destroy(
     world
         .behaviour()
         .player_will_destroy(world, state, pos, digger.entity_id);
-    world.context().events.push(WorldEvent::LevelEvent {
-        event: LEVEL_EVENT_DESTROY_BLOCK,
-        pos,
-        data: i32::from(state),
-        global: false,
-        except: Some(digger.entity_id),
-    });
+    if fire::place::spawns_destroy_particles(state) {
+        world.context().events.push(WorldEvent::LevelEvent {
+            event: LEVEL_EVENT_DESTROY_BLOCK,
+            pos,
+            data: i32::from(state),
+            global: false,
+            except: Some(digger.entity_id),
+        });
+    }
     state
 }
 

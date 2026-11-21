@@ -7,7 +7,7 @@
 //!
 //! The adapter is synchronous and blocking: it reaches the network through bounded `ureq`
 //! agents (one for [`AuthClient`], one for the key refresher) configured with the production
-//! limits in [`http`]; the network layer calls the ports inside `spawn_blocking`. It never uses
+//! limits in `http`; the network layer calls the ports inside `spawn_blocking`. It never uses
 //! tokio and never depends on `plank-config` or `plank-app`; adapters do not depend on each
 //! other. Secrets, keys and ciphertext are never logged.
 

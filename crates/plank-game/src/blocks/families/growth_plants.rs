@@ -45,10 +45,10 @@
 //! Vanilla draws a head's placement age from the level random in `getStateForPlacement`;
 //! placement sees the world read-only here, so [`state_for_placement`] reads the number from a
 //! copy of the level random and [`set_placed_by`] draws it from the level random itself, which
-//! leaves the random where vanilla's draw does. The other `setPlacedBy` writes (the small
-//! dripleaf's upper half, the mossy carpet's topper) apply at once rather than through
-//! Paper's capture; the upper half uses the flags of the capture entry it would join (the
-//! two-high item's clearing write, 27), so its neighbours hear of it in Paper's order.
+//! leaves the random where vanilla's draw does. The small dripleaf's upper half is written by
+//! the placement like any two-high plant's (`interaction::place`, through
+//! [`super::double::other_half`]); the mossy carpet's topper applies at once rather than
+//! through Paper's capture.
 
 use plank_data::light::SOLID_RENDER;
 use plank_types::BlockPos;
@@ -84,10 +84,6 @@ const PROPAGULE_PLACED_AGE: i32 = 4;
 const STEM_MAX_AGE: i32 = 7;
 /// Mushrooms need raw light below this (unless their soil overrides it).
 const MUSHROOM_MAX_LIGHT: i32 = 13;
-/// The flags of the small dripleaf's upper half: the two-high item's clearing write
-/// (`DoubleHighBlockItem.placeBlock`: all, immediate, known shape), whose capture entry the
-/// upper half joins in Paper.
-const UPPER_HALF_FLAGS: UpdateFlags = UpdateFlags(27);
 
 const BAMBOO: &str = "minecraft:bamboo";
 const BAMBOO_SAPLING: &str = "minecraft:bamboo_sapling";
@@ -296,19 +292,12 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 }
 
 /// `setPlacedBy` of these families: a growing plant's head draws its placement age from the
-/// level random (see the module documentation), a small dripleaf writes its upper half, a
-/// base mossy carpet its topper, a dried ghast plays its place sound.
+/// level random (see the module documentation), a base mossy carpet writes its topper, a
+/// dried ghast plays its place sound. (The small dripleaf's upper half is the placement's,
+/// like every two-high plant's.)
 pub fn set_placed_by(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     match family(state) {
         Family::GrowingHead => draw_head_age(world),
-        Family::SmallDripleaf => {
-            let above = relative(pos, Direction::Up);
-            let facing = get_dir(state, "facing").unwrap_or(Direction::North);
-            let upper = with(state::default_state(state), "half", "upper");
-            let upper = with_dir(upper, "facing", facing);
-            let upper = with_bool(upper, "waterlogged", state::is_water(world.state(above)));
-            world.set_block(above, upper, UPPER_HALF_FLAGS, UPDATE_LIMIT);
-        }
         Family::MossyCarpet => {
             let Some((previous, mut topper)) = topper_candidate(world.as_dyn(), pos) else {
                 return;

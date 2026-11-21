@@ -243,6 +243,9 @@ pub enum RailKind {
     Powered,
     /// The activator rail.
     Activator,
+    /// The detector rail: its family stays deferred (M10); only its removal updates
+    /// (`BaseRailBlock.affectNeighborsAfterRemoval`) are routed to [`crate::rail`].
+    Detector,
 }
 
 /// Which analog output a [`Reactor::Analog`] block has (RS §1.5). The M9b blocks with an analog
@@ -430,6 +433,7 @@ fn m9b_reactor_of_class(class: &str, name: &str) -> Reactor {
         "RailBlock" => R::Rail(RailKind::Plain),
         "PoweredRailBlock" if name == "minecraft:activator_rail" => R::Rail(RailKind::Activator),
         "PoweredRailBlock" => R::Rail(RailKind::Powered),
+        "DetectorRailBlock" => R::Rail(RailKind::Detector),
         "JukeboxBlock" => R::Jukebox,
         "LecternBlock" => R::Lectern,
         "ShelfBlock" => R::Shelf,
@@ -601,7 +605,7 @@ mod tests {
             ("rail", R::Rail(RailKind::Plain)),
             ("powered_rail", R::Rail(RailKind::Powered)),
             ("activator_rail", R::Rail(RailKind::Activator)),
-            ("detector_rail", R::None),
+            ("detector_rail", R::Rail(RailKind::Detector)),
             ("jukebox", R::Jukebox),
             ("lectern", R::Lectern),
             ("oak_shelf", R::Shelf),

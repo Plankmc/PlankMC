@@ -4,7 +4,7 @@
 //! A sponge absorbs when it is placed (unless it replaced a sponge) and on every neighbour
 //! update. The absorption runs in two phases, as Paper runs it:
 //!
-//! 1. **The search, on an overlay** ([`Overlay`]): a breadth-first search from the sponge over
+//! 1. **The search, on an overlay** (`Overlay`): a breadth-first search from the sponge over
 //!    the six neighbours in `Direction` order (down, up, north, south, west, east), at most 6
 //!    deep, stopping once 65 nodes were accepted (the sponge counts as one). A node without
 //!    water is skipped and not expanded; a water source, a waterlogged block (dried, and

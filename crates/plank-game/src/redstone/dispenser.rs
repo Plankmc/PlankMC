@@ -1559,32 +1559,48 @@ mod tests {
         assert_eq!(summary(&mut world, P).len(), 1);
     }
 
+    /// Furnaces and composters are receivers since M9b (D25): a dropper inserts into them (or
+    /// keeps the item when the face refuses it) without a level event, as Paper does; only
+    /// where no container is in front does it drop.
     #[test]
-    fn non_m9_container_gets_drop() {
+    fn receivers_take_or_keep_the_item_else_drop() {
         let mut world = MemoryWorld::new();
         let front = BlockPos::new(1, 64, 0);
-        for (name, entity) in [
-            ("furnace", Some("furnace")),
-            ("composter", None),
-            ("air", None),
-        ] {
-            world.take_block_entity(front);
-            if let Some(entity) = entity {
-                container(&mut world, front, sw(name, &[]), entity, &[]);
-            } else {
-                world.put(front, sw(name, &[]));
-            }
-            // Droppers drop with the default behaviour, never a dispenser's (a water bucket).
-            dropper(&mut world, "east", &[(0, stack("water_bucket", 1))]);
-            clear_events(&mut world);
-            fire(&mut world);
-            assert_eq!(
-                level_events(&world),
-                vec![(CLICK, P, 0), (SMOKE, P, EAST)],
-                "{name}"
-            );
-            assert_eq!(spawned(&world)[0].item, "water_bucket");
-            assert!(summary(&mut world, P).is_empty());
-        }
+        // The furnace's side is its fuel slot: coal goes in.
+        container(&mut world, front, sw("furnace", &[]), "furnace", &[]);
+        dropper(&mut world, "east", &[(0, stack("coal", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert!(level_events(&world).is_empty());
+        assert!(spawned(&world).is_empty());
+        assert!(summary(&mut world, P).is_empty());
+        assert_eq!(summary(&mut world, front), vec![(1, "coal".into(), 1)]);
+        // A water bucket is no fuel: refused, kept, nothing dropped and nothing sent.
+        container(&mut world, front, sw("furnace", &[]), "furnace", &[]);
+        dropper(&mut world, "east", &[(0, stack("water_bucket", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert!(level_events(&world).is_empty());
+        assert!(spawned(&world).is_empty());
+        assert_eq!(summary(&mut world, P), vec![(0, "water_bucket".into(), 1)]);
+        assert!(summary(&mut world, front).is_empty());
+        // A composter takes items through its top only: from the side it keeps them too.
+        world.take_block_entity(front);
+        world.put(front, sw("composter", &[]));
+        dropper(&mut world, "east", &[(0, stack("wheat_seeds", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert!(level_events(&world).is_empty());
+        assert!(spawned(&world).is_empty());
+        assert_eq!(summary(&mut world, P), vec![(0, "wheat_seeds".into(), 1)]);
+        assert_eq!(world.state(front), sw("composter", &[]));
+        // No container: the default behaviour drops it, never a dispenser's (a water bucket).
+        world.put(front, 0);
+        dropper(&mut world, "east", &[(0, stack("water_bucket", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(level_events(&world), vec![(CLICK, P, 0), (SMOKE, P, EAST)]);
+        assert_eq!(spawned(&world)[0].item, "water_bucket");
+        assert!(summary(&mut world, P).is_empty());
     }
 }

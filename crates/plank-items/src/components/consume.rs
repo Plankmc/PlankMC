@@ -1,8 +1,8 @@
 //! Consumables and consume effects (`consumable`, `food`, `use_remainder`,
 //! `death_protection`).
 //!
-//! `use_remainder` is a bare [`ItemStackTemplate`] (vanilla `UseRemainder` wraps one), so it
-//! has no type of its own here.
+//! `use_remainder` is a bare [`ItemStackTemplate`](crate::ItemStackTemplate) (vanilla
+//! `UseRemainder` wraps one), so it has no type of its own here.
 
 use crate::codec::{Codec, Error, MapReader, MapWriter, Result, check_float, check_int};
 use crate::components::deep::{named_enum, sound};
