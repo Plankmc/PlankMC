@@ -42,7 +42,10 @@
 //! shared cell ([`DataView`]) refreshed from the store before every menu operation, so a change
 //! a ticker made in tick N reaches the viewer with tick N + 1's menu broadcast, after the
 //! menu's slot updates and after the tick's block changes (spikes S2, S4); only changed slots
-//! go out after the opening.
+//! go out after the opening. A furnace menu's result slot awards the furnace's used recipes to
+//! the player's recipe book (D26): the view keeps the menu's awards and refreshes their
+//! `RecipesUsed` ids with the data slots; the click handler sends the new recipes'
+//! `recipe_book_add` right after the click (`recipes::flush_crafted`).
 //!
 //! # Lecterns (M9b D35)
 //!
@@ -95,6 +98,7 @@ use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::ItemDrop;
 use plank_game::inventory::player::PlayerInventory;
 use plank_game::menu::crafter::{self as crafter_menu, CrafterData};
+use plank_game::menu::furnace::{self as furnace_menu, FurnaceAwards};
 use plank_game::menu::lectern::{self as lectern_menu, Button as LecternButton};
 use plank_game::menu::{Menu, MenuOutput, PlayerMenus, SharedData, Storage};
 use plank_game::redstone::crafter::{self, CrafterLive};
@@ -158,6 +162,9 @@ struct DataView {
     container_id: i32,
     /// The data slots the menu shows.
     data: Arc<SharedData>,
+    /// A furnace menu's result-slot awards (D26): the player's recipe book and the furnace's
+    /// `RecipesUsed` ids, refreshed with the data slots.
+    awards: Option<FurnaceAwards>,
 }
 
 /// The containers' viewers between ticks (their state is the domain's, D16).
@@ -514,8 +521,9 @@ fn live_data(live: &Live) -> Option<[i32; 4]> {
 }
 
 /// Before a furnace or brewing stand menu's operation (its clicks and its broadcast): its data
-/// slots follow the live block entity it opened. Nothing for another menu, nor for an entry
-/// decoded again since (the menu is closed at the next validity pass).
+/// slots, and a furnace menu's `RecipesUsed` ids for the result slot's awards, follow the live
+/// block entity it opened. Nothing for another menu, nor for an entry decoded again since (the
+/// menu is closed at the next validity pass).
 fn refresh_data(state: &ServerState, connection: ConnectionId, viewing: &Viewing) {
     let Some(view) = state
         .containers
@@ -529,12 +537,17 @@ fn refresh_data(state: &ServerState, connection: ConnectionId, viewing: &Viewing
         return;
     };
     let store = &state.block_changes.context.block_entities;
-    if let Some(values) = store
+    let Some(live) = store
         .get(pos)
         .filter(|live| live.generation == viewing.generations[0])
-        .and_then(live_data)
-    {
+    else {
+        return;
+    };
+    if let Some(values) = live_data(live) {
         view.data.set(&values);
+    }
+    if let (Some(awards), LiveState::Furnace(_, keys)) = (&view.awards, &live.state) {
+        awards.set_used(keys.used_ids());
     }
 }
 
@@ -611,10 +624,14 @@ pub(crate) fn open_lectern(state: &mut ServerState, connection: ConnectionId, po
     let data = SharedData::new(&[page]);
     let menu = lectern_menu::new_menu_with(container_id, Arc::clone(&data));
     let menu_type = menu.logic.menu_type().unwrap_or_default();
-    state
-        .containers
-        .data_views
-        .insert(connection, DataView { container_id, data });
+    state.containers.data_views.insert(
+        connection,
+        DataView {
+            container_id,
+            data,
+            awards: None,
+        },
+    );
     let mut out = MenuOutput::default();
     close_previous_menu(state, connection, &mut out);
     state.containers.viewers.insert(
@@ -1020,8 +1037,19 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     deliver_now(state, connection, out);
 }
 
+/// The furnace menu type of `kind`; `None` for the other menus.
+const fn furnace_menu_type(kind: MenuKind) -> Option<&'static str> {
+    match kind {
+        MenuKind::Furnace => Some("minecraft:furnace"),
+        MenuKind::Smoker => Some("minecraft:smoker"),
+        MenuKind::BlastFurnace => Some("minecraft:blast_furnace"),
+        _ => None,
+    }
+}
+
 /// The menu of `kind` with window id `container_id`: a furnace's or brewing stand's shows
-/// `values` (its live keys) through a [`DataView`] registered for `connection`.
+/// `values` (its live keys) through a [`DataView`] registered for `connection`; a furnace's
+/// result slot awards the furnace's used recipes to the player's recipe book (D26).
 fn data_menu(
     state: &mut ServerState,
     connection: ConnectionId,
@@ -1032,14 +1060,30 @@ fn data_menu(
     match values.filter(|_| kind.has_data()) {
         Some(values) => {
             let data = SharedData::new(&values);
+            let furnace = furnace_menu_type(kind).zip(
+                state
+                    .players
+                    .get(&connection)
+                    .map(|player| FurnaceAwards::new(player.recipes().ctx.clone())),
+            );
+            let menu = match &furnace {
+                Some((menu_type, awards)) => furnace_menu::new_menu_with_awards(
+                    container_id,
+                    menu_type,
+                    Arc::clone(&data),
+                    awards.clone(),
+                ),
+                None => kind.new_menu_with(container_id, Arc::clone(&data)),
+            };
             state.containers.data_views.insert(
                 connection,
                 DataView {
                     container_id,
-                    data: Arc::clone(&data),
+                    data,
+                    awards: furnace.map(|(_, awards)| awards),
                 },
             );
-            kind.new_menu_with(container_id, data)
+            menu
         }
         None => kind.new_menu(container_id),
     }

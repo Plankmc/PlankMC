@@ -60,8 +60,8 @@ use plank_protocol::packets::play::{ClickType, InteractionHand};
 use plank_protocol::types::direction;
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{
-    Expect, Known, Options, PICKUP_WAIT, Report, Row, STONE_FLOOR, Script, Server, assert_rows,
-    blind, rows, side_by_side,
+    Expect, Kind, Known, Options, PICKUP_WAIT, Report, Row, STONE_FLOOR, Script, Server,
+    assert_rows, blind, rows, side_by_side,
 };
 use plank_testkit::stacks::stack;
 use plank_testkit::world_scan;
@@ -399,6 +399,7 @@ async fn window0(s: &mut Script<'_>) -> Result<()> {
     // ---- Kicks ---------------------------------------------------------------------------
     s.join("Charlie").await?;
     s.quietly("tp Charlie 200.5 -60 0.5 0 90").await?;
+    remove_far_animals(s).await?;
     step!(s, "Charlie: held slot 9", "Charlie", |p| p
         .set_carried_item(9));
     s.join("Charlie").await?;
@@ -408,6 +409,30 @@ async fn window0(s: &mut Script<'_>) -> Result<()> {
     step!(s, "Charlie: 25 drops at once", "Charlie", |p| p
         .drop_items_at_once(25));
     Ok(())
+}
+
+/// How long the animal removal waits for chunk entities to load and for deaths to end (a
+/// killed mob is removed 20 ticks after its death event, longer than a settle's quiet period).
+const ANIMALS_WAIT: Duration = Duration::from_millis(1500);
+
+/// Paper's flat world generates animals with every new chunk, and [`Server::prepare`] removed
+/// only those around the spawn: the chunks Charlie loads far away bring their own, whose
+/// grazing (a grass block turned into dirt once, in the W2 gate), eating animations, eggs and
+/// sounds would land in Charlie's rows at random. Paper only (Plank has no mobs): they are
+/// killed once the chunks' entities have loaded, again for any that loaded later, and the
+/// deaths are waited out so their packets stay out of the next row.
+async fn remove_far_animals(s: &mut Script<'_>) -> Result<()> {
+    if s.kind() != Kind::Paper {
+        return Ok(());
+    }
+    for _ in 0..2 {
+        s.wait(ANIMALS_WAIT).await?;
+        let answer = s
+            .quietly("kill @e[type=!minecraft:player,type=!minecraft:item]")
+            .await?;
+        println!("far animals: {}", answer.trim());
+    }
+    s.wait(ANIMALS_WAIT).await
 }
 
 /// Stacks with deep components, given with `/give` on both servers.

@@ -11,6 +11,7 @@ use bytes::Bytes;
 use plank_game::block_entity::LiveState;
 use plank_game::container::block_entity::{ContainerContents, ITEMS, LOCK, LOOT_TABLE};
 use plank_game::menu::Storage;
+use plank_game::recipe::manager;
 use plank_game::world::BlockWorld;
 use plank_game::world::flags::UpdateFlags;
 use plank_items::{ItemId, ItemSlot, ItemStack};
@@ -23,7 +24,8 @@ use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::inventory::ClickType;
 use plank_protocol::packets::play::{
     self, BlockEvent, ContainerClick, ContainerClose, ContainerSetContent, ContainerSetSlot,
-    OpenScreen, ServerboundContainerClose, SetActionBarText, Sound, SoundEventRef,
+    OpenScreen, PlaceGhostRecipe, PlaceRecipe, RecipeBookAdd, ServerboundContainerClose,
+    SetActionBarText, Sound, SoundEventRef,
 };
 use plank_protocol::types::{HashedStack, VarInt};
 use plank_types::{BlockPos, Difficulty, GameProfile, TextComponent};
@@ -1186,36 +1188,35 @@ fn data_slots_refreshed_before_broadcast() {
     assert!(game.use_block(ALEX, pos));
     let id = game.open_id(ALEX).unwrap();
     game.take(ALEX);
-    // A ticker's change reaches the viewer with the next menu broadcast, changed slots only,
-    // in index order.
+    // A change of the live block entity reaches the viewer with the next menu broadcast,
+    // changed slots only, in index order. Only values the furnace's own ticker leaves alone
+    // on an idle furnace (unlit, timer 0, no input) are changed: the lit total and the
+    // cooking total, so the real ticker running in the same ticks changes nothing more.
     tick_keys(&mut game, pos, |state| {
         if let LiveState::Furnace(_, keys) = state {
-            keys.lit_time_remaining = 1600;
             keys.lit_total_time = 1600;
-            keys.cooking_timer = 1;
+            keys.cooking_total_time = 200;
         }
     });
     game.ticks(1);
-    assert_eq!(
-        data_updates(&game.take(ALEX)),
-        vec![(0, 1600), (1, 1600), (2, 1)]
-    );
+    assert_eq!(data_updates(&game.take(ALEX)), vec![(1, 1600), (3, 200)]);
     tick_keys(&mut game, pos, |state| {
         if let LiveState::Furnace(_, keys) = state {
-            keys.lit_time_remaining = 1599;
-            keys.cooking_timer = 2;
+            keys.lit_total_time = 1200;
+            keys.cooking_total_time = 100;
         }
     });
     game.ticks(1);
-    assert_eq!(data_updates(&game.take(ALEX)), vec![(0, 1599), (2, 2)]);
-    // A slot and the data together: the slot update first, then the data.
+    assert_eq!(data_updates(&game.take(ALEX)), vec![(1, 1200), (3, 100)]);
+    // A slot and the data together: the slot update first, then the data (fuel without an
+    // input leaves the furnace idle).
     tick_keys(&mut game, pos, |state| {
         if let LiveState::Furnace(container, keys) = state {
             container
                 .contents
                 .set(1, ItemSlot::from_stack(stack("minecraft:coal", 3)));
             container.contents.take_changes();
-            keys.lit_time_remaining = 1598;
+            keys.lit_total_time = 800;
         }
     });
     game.ticks(1);
@@ -1230,19 +1231,19 @@ fn data_slots_refreshed_before_broadcast() {
     );
     let slot = &decode::<ContainerSetSlot>(&sent, cb::CONTAINER_SET_SLOT)[0];
     assert_eq!((slot.container_id, slot.slot), (VarInt(id), 1));
-    assert_eq!(data_updates(&sent), vec![(0, 1598)]);
+    assert_eq!(data_updates(&sent), vec![(1, 800)]);
     // Nothing changed: nothing sent.
     game.ticks(1);
     assert!(data_updates(&game.take(ALEX)).is_empty());
 
-    // A brewing stand's counts, in its order.
+    // A brewing stand's counts, in its order. Again only values an idle stand's ticker leaves
+    // alone (no brew running, fuel left, no reagent): the fuel and the totals.
     let stand = BlockPos::new(pos.x, pos.y, pos.z + 1);
     game.place(stand, state_of("minecraft:brewing_stand", &[]));
     assert!(game.use_block(ALEX, stand));
     game.take(ALEX);
     tick_keys(&mut game, stand, |state| {
         if let LiveState::Brewing(_, keys) = state {
-            keys.brew_time = 400;
             keys.fuel = 19;
             keys.total_brew_time = 400;
             keys.total_fuel = 20;
@@ -1251,6 +1252,146 @@ fn data_slots_refreshed_before_broadcast() {
     game.ticks(1);
     assert_eq!(
         data_updates(&game.take(ALEX)),
-        vec![(0, 400), (1, 19), (2, 400), (3, 20)]
+        vec![(1, 19), (2, 400), (3, 20)]
     );
+    tick_keys(&mut game, stand, |state| {
+        if let LiveState::Brewing(_, keys) = state {
+            keys.fuel = 18;
+        }
+    });
+    game.ticks(1);
+    assert_eq!(data_updates(&game.take(ALEX)), vec![(1, 18)]);
+    game.ticks(1);
+    assert!(data_updates(&game.take(ALEX)).is_empty());
+}
+
+/// D26 (lead): taking a smelted result from a furnace menu awards the furnace's used recipes
+/// the player did not know, in one `recipe_book_add` right after the click and before its
+/// slot updates; `RecipesUsed` keeps its counts (M10 pays the experience from them).
+#[test]
+fn furnace_result_take_awards_recipes() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:furnace", &[]));
+    let used = Compound::new()
+        .with("minecraft:iron_ingot_from_smelting_iron_ore", 2)
+        .with("minecraft:iron_ingot_from_smelting_raw_iron", 1);
+    game.edit_nbt(pos, |nbt| {
+        nbt.insert(ITEMS, items_list(&[(2, "minecraft:iron_ingot", 3)]));
+        nbt.insert("RecipesUsed", Tag::Compound(used.clone()));
+    });
+    let recipes = [
+        manager()
+            .by_id("minecraft:iron_ingot_from_smelting_iron_ore")
+            .unwrap(),
+        manager()
+            .by_id("minecraft:iron_ingot_from_smelting_raw_iron")
+            .unwrap(),
+    ];
+    let known = |game: &Game| {
+        let ctx = game.state.players[&ALEX].recipes().ctx.clone();
+        let shared = ctx.lock();
+        recipes.map(|recipe| shared.book.contains(recipe))
+    };
+    assert_eq!(known(&game), [false, false]);
+    assert!(game.use_block(ALEX, pos));
+    game.take(ALEX);
+    // The result (menu slot 2) shift-clicked into the hotbar.
+    game.shift_click(ALEX, 2);
+    let sent = game.take(ALEX);
+    assert_eq!(sent[0].0, cb::RECIPE_BOOK_ADD, "{:?}", ids(&sent));
+    let add = &decode::<RecipeBookAdd>(&sent, cb::RECIPE_BOOK_ADD)[0];
+    assert!(!add.replace);
+    let mut shown: Vec<i32> = add.entries.iter().map(|e| e.contents.id.0).collect();
+    shown.sort_unstable();
+    let mut expected: Vec<i32> = recipes
+        .iter()
+        .flat_map(|&recipe| manager().displays_of(recipe))
+        .map(|display| i32::try_from(display.id).unwrap())
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(shown, expected);
+    assert!(ids(&sent)[1..].contains(&cb::CONTAINER_SET_SLOT));
+    assert_eq!(known(&game), [true, true]);
+    assert_eq!(
+        game.state.players[&ALEX].inventory().items.stack(8),
+        Some(stack("minecraft:iron_ingot", 3))
+    );
+    // Written through: the result is gone, the counts stay.
+    let nbt = game.nbt(pos);
+    let (contents, _) = ContainerContents::decode(&nbt, 3);
+    assert!(contents.get(2).is_empty());
+    assert_eq!(nbt.get("RecipesUsed"), Some(&Tag::Compound(used)));
+    // Nothing left for the tick to announce about them.
+    game.ticks(1);
+    let later = decode::<RecipeBookAdd>(&game.take(ALEX), cb::RECIPE_BOOK_ADD);
+    assert!(
+        later
+            .iter()
+            .flat_map(|add| &add.entries)
+            .all(|e| !expected.contains(&e.contents.id.0)),
+        "{later:?}"
+    );
+}
+
+/// D26 (should): the recipe book places a cooking recipe into the open furnace's input
+/// (written through, with the slot-0 rule; the slots reach the client with the next
+/// broadcast), and answers a recipe whose ingredient is missing with `place_ghost_recipe`
+/// after clearing the input into the inventory.
+#[test]
+fn furnace_recipe_book_places_the_input() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:furnace", &[]));
+    let iron = manager()
+        .by_id("minecraft:iron_ingot_from_smelting_iron_ore")
+        .unwrap();
+    let beef = manager().by_id("minecraft:cooked_beef").unwrap();
+    let player = game.state.players.get_mut(&ALEX).unwrap();
+    crate::game::recipes::award(player, &[iron, beef]);
+    game.set_item(ALEX, 0, stack("minecraft:iron_ore", 5));
+    assert!(game.use_block(ALEX, pos));
+    let id = game.open_id(ALEX).unwrap();
+    game.take(ALEX);
+    let place = |game: &mut Game, recipe: u16| {
+        let display = manager().displays_of(recipe)[0].id;
+        game.packet(
+            ALEX,
+            play::Serverbound::PlaceRecipe(PlaceRecipe {
+                container_id: VarInt(id),
+                recipe: VarInt(i32::try_from(display).unwrap()),
+                use_max_items: false,
+            }),
+        );
+    };
+    let hotbar = |game: &Game| game.state.players[&ALEX].inventory().items.stack(0);
+    place(&mut game, iron);
+    let nbt = game.nbt(pos);
+    let (contents, _) = ContainerContents::decode(&nbt, 3);
+    assert_eq!(
+        contents.get(0).stack(),
+        Some(&stack("minecraft:iron_ore", 1))
+    );
+    assert_eq!(nbt.get("cooking_total_time"), Some(&Tag::Int(200)));
+    assert_eq!(hotbar(&game), Some(stack("minecraft:iron_ore", 4)));
+    assert!(decode::<PlaceGhostRecipe>(&game.take(ALEX), cb::PLACE_GHOST_RECIPE).is_empty());
+    game.ticks(1);
+    let input: Vec<ContainerSetSlot> =
+        decode::<ContainerSetSlot>(&game.take(ALEX), cb::CONTAINER_SET_SLOT)
+            .into_iter()
+            .filter(|slot| slot.container_id == VarInt(id) && slot.slot == 0)
+            .collect();
+    assert_eq!(input.len(), 1);
+    assert_eq!(
+        input[0].stack,
+        encode_stack(&stack("minecraft:iron_ore", 1))
+    );
+    // No beef: the ore goes back to the inventory, then the ghost recipe.
+    place(&mut game, beef);
+    let ghosts = decode::<PlaceGhostRecipe>(&game.take(ALEX), cb::PLACE_GHOST_RECIPE);
+    assert_eq!(ghosts.len(), 1);
+    assert_eq!(ghosts[0].container_id, VarInt(id));
+    let (contents, _) = ContainerContents::decode(&game.nbt(pos), 3);
+    assert!(contents.get(0).is_empty());
+    assert_eq!(hotbar(&game), Some(stack("minecraft:iron_ore", 5)));
 }

@@ -63,8 +63,8 @@ pub const MAX: Duration = Duration::from_secs(8);
 /// Long enough for a thrown item (40 ticks of pickup delay) to be picked up again.
 pub const PICKUP_WAIT: Duration = Duration::from_millis(2800);
 /// A stone floor around the spawn, laid once a player has loaded the chunks: blocks placed on
-/// grass turn it into dirt and dirt next to grass turns into grass on Paper's random ticks
-/// (not run by Plank before M9), which would add block updates at random steps.
+/// grass turn it into dirt and dirt next to grass turns into grass on random ticks, which
+/// would add block updates at random steps ([`Server::prepare`] also turns random ticks off).
 pub const STONE_FLOOR: &str = "fill -8 -61 -8 8 -61 8 minecraft:smooth_stone";
 /// `minecraft:entity_type` id of `minecraft:player` (26.3).
 const PLAYER_TYPE: i32 = 159;
@@ -154,7 +154,16 @@ impl Server {
     }
 
     /// The same world rules on both servers: no mobs, no random respawn offset, clear
-    /// weather; Paper's flat world also starts with animals, which are removed.
+    /// weather, no random ticks and no mob griefing; Paper's flat world also starts with
+    /// animals, which are removed.
+    ///
+    /// Without random ticks (`random_tick_speed 0`, as the tick suites and the settled
+    /// reference worlds use) nothing changes a block at random on either server: grass under a
+    /// placed block turning into dirt, dirt next to grass turning into grass (both servers run
+    /// them since M9b), at whatever step the tick happens to fall. Without mob griefing (as on
+    /// the long-lived Paper reference) an animal Paper generates with a chunk loaded later
+    /// cannot graze grass into dirt (`remove_far_animals` in the window 0 suite removes those
+    /// animals too).
     pub fn prepare(&self) -> Result<()> {
         let mut rcon = self.connect()?;
         for rule in [
@@ -162,6 +171,8 @@ impl Server {
             "gamerule spawn_monsters false",
             "gamerule mob_drops false",
             "gamerule respawn_radius 0",
+            "gamerule random_tick_speed 0",
+            "gamerule mob_griefing false",
             "weather clear 1000000",
         ] {
             rcon.command(rule)?;

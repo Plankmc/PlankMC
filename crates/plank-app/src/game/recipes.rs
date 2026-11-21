@@ -22,16 +22,21 @@
 //!   `ResultSlot.onTake`, before the click's slot updates.
 //! * **`place_recipe`**: Paper's packet limiter drops the 20th and later packets within 4 s;
 //!   the recipe-spam throttler (+1 per packet, −1 per tick) kicks with `disconnect.spam` at
-//!   20; then vanilla's checks and the placement ([`plank_game::recipe::place`]).
+//!   20; then vanilla's checks and the placement ([`plank_game::recipe::place`]): into the
+//!   crafting grid of window 0 or a crafting table, or (M9b D26) into the input of an open
+//!   furnace, smoker or blast furnace, whose slots are lent with the menu's `stillValid`
+//!   (`containers::with_menus`).
 
 use std::collections::VecDeque;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use plank_game::menu::chest::menu_type_id;
 use plank_game::menu::crafting::{
     CraftingContext, crafting_menu_type, crafting_table_menu, handle_placement, player_logic,
 };
+use plank_game::menu::furnace as furnace_menu;
 use plank_game::menu::{Menu, MenuOutput};
 use plank_game::recipe::book::{RecipeBook, TypeSettings};
 use plank_game::recipe::place::PostPlace;
@@ -431,13 +436,13 @@ pub(crate) fn take(player: &mut Player, recipes: &[RecipeIdx]) -> usize {
     count
 }
 
-/// Sends the `recipe_book_add` of recipes unlocked by crafting since the last call (the
-/// click handler may call this right after a click; the tick does it otherwise).
+/// Sends the `recipe_book_add` of recipes unlocked by taking a result since the last call
+/// (the click handler calls this right after a click; the tick catches whatever is left): one
+/// packet for all of them, like vanilla's `awardRecipes` of one take's list (a crafting result
+/// awards its recipe, a furnace result every recipe of `RecipesUsed`, M9b D26).
 pub(crate) fn flush_crafted(player: &mut Player) {
     let pending = player.recipes().ctx.lock().book.take_pending();
-    for recipe in pending {
-        send_added(player, &[recipe]);
-    }
+    send_added(player, &pending);
 }
 
 // =============================================================================================
@@ -778,7 +783,21 @@ fn place_recipe(
     }
     let creative = player.game_mode() == GameMode::Creative;
     let mut out = MenuOutput::default();
-    let action = {
+    let furnace = player
+        .inventory()
+        .menus
+        .open_menu()
+        .is_some_and(is_furnace_menu);
+    let action = if furnace {
+        place_in_furnace(
+            state,
+            connection,
+            recipe_idx,
+            packet.use_max_items,
+            creative,
+            &mut out,
+        )
+    } else {
         let inv = player.inventory_mut();
         let InventoryState { items, menus, .. } = inv;
         let menu: &mut Menu = match menus.open_menu_mut() {
@@ -805,6 +824,49 @@ fn place_recipe(
             display: entry.display.clone(),
         });
     }
+}
+
+/// Whether `menu` is a furnace, smoker or blast furnace menu (M9b D26).
+fn is_furnace_menu(menu: &Menu) -> bool {
+    let id = menu.logic.menu_type();
+    id.is_some()
+        && [
+            "minecraft:furnace",
+            "minecraft:smoker",
+            "minecraft:blast_furnace",
+        ]
+        .into_iter()
+        .any(|name| menu_type_id(name) == id)
+}
+
+/// The recipe book's placement into the open furnace menu (M9b D26, should): the furnace's
+/// slots are lent with the menu's `stillValid` (`containers::with_menus`, which commits the
+/// writes), then `AbstractFurnaceMenu.handlePlacement`. `None` when the menu is no longer
+/// valid or the recipe is not of the furnace's type.
+fn place_in_furnace(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    recipe: RecipeIdx,
+    use_max_items: bool,
+    creative: bool,
+    out: &mut MenuOutput,
+) -> Option<PostPlace> {
+    super::containers::with_menus(state, connection, |menus, items, external, valid| {
+        if !valid {
+            debug!("place_recipe for an invalid menu");
+            return None;
+        }
+        furnace_menu::handle_placement(
+            menus.open_menu()?,
+            external?,
+            items,
+            recipe,
+            use_max_items,
+            creative,
+            out,
+        )
+    })
+    .flatten()
 }
 
 /// Encodes a packet body (tests compare bodies with Paper's).
