@@ -533,3 +533,131 @@ fn light_settings_reach_the_chunk_manager() {
         LightSettings::default()
     );
 }
+
+/// A light pass over block changes that leave a chunk's light as it was (glowstone replaced
+/// and put back within one tick, like a redstone lamp switched off and on): with
+/// `write-trusted` the chunk is trusted again afterwards and saved again, since its light
+/// matches its blocks; without it, the block change left it computed and nothing changes.
+#[test]
+fn block_changes_that_restore_the_light_leave_the_chunk_trusted() {
+    let dimension = overworld();
+    let pos = ChunkPos::new(0, 0);
+    let mut chunk = Chunk::empty(pos, dimension, 0);
+    chunk.set_block(8, -60, 8, glowstone());
+    let mut lit = HashMap::from([(pos, chunk)]);
+    light_in_order(&mut LightEngine::new(), &mut lit, dimension, &[pos]);
+    let lit = lit.remove(&pos).unwrap();
+    let glowstone_pos = BlockPos::new(8, -60, 8);
+    let stone = default_state("minecraft:stone").unwrap();
+
+    for (settings, origin, unsaved) in [
+        (LightSettings::default(), LightOrigin::Trusted, true),
+        (LightSettings::UNTRUSTED, LightOrigin::Computed, false),
+    ] {
+        let mut chunks = manager(settings);
+        let mut chunk = lit.clone();
+        with_origin(&mut chunk, LightOrigin::Trusted);
+        add_ready(&mut chunks, chunk, true);
+        let chunk = chunks.get_mut(pos).unwrap();
+        for state in [stone, glowstone()] {
+            assert!(
+                chunk
+                    .set_block_state(8, -60, 8, state)
+                    .unwrap()
+                    .light_changed
+            );
+        }
+        assert_eq!(chunk.light().origin(), LightOrigin::Computed);
+        // Saved before the pass (with the light it held, as computed light).
+        chunk.mark_saved();
+        super::pass(
+            &mut chunks,
+            vec![
+                plank_game::world::events::LightWork::CheckBlock(glowstone_pos),
+                plank_game::world::events::LightWork::CheckBlock(glowstone_pos),
+            ],
+        );
+        let chunk = chunks.get(pos).unwrap();
+        assert_eq!(chunk.light().block(), lit.light().block(), "{settings:?}");
+        assert_eq!(chunk.light().origin(), origin, "{settings:?}");
+        assert_eq!(chunk.is_unsaved(), unsaved, "{settings:?}");
+    }
+}
+
+fn block_state(name: &str, properties: &[(&str, &str)]) -> u16 {
+    plank_data::blocks::block(name)
+        .unwrap()
+        .state_with(properties)
+        .unwrap()
+}
+
+/// The world lab's `observer-clock` scenario through the game loop (M9 close): observer A at
+/// (0, -60, 16) faces east, observer B, placed with updates at (1, -60, 16), faces west, and
+/// each powers a redstone lamp behind it. The observers flip without light work, and every
+/// few ticks lamp A's off tick runs just before observer A pulses again, so the lamp goes off
+/// and back on within one tick and its light ends up as it was. With `write-trusted` both
+/// chunks stay trusted after every tick, so their light is saved like Paper's.
+#[test]
+fn an_observer_clock_keeps_its_chunks_trusted() {
+    let (mut state, _recorder) = full_view();
+    let lamp = block_state("minecraft:redstone_lamp", &[("lit", "false")]);
+    let observer = |facing| {
+        block_state(
+            "minecraft:observer",
+            &[("facing", facing), ("powered", "false")],
+        )
+    };
+    let clock = ChunkPos::new(0, 1);
+    let lamp_a = ChunkPos::new(-1, 1);
+    {
+        // The scenario's strict builds: no neighbour updates.
+        let mut blocks = state.level_blocks();
+        for (pos, block) in [
+            (BlockPos::new(0, -60, 16), observer("east")),
+            (BlockPos::new(-1, -60, 16), lamp),
+            (BlockPos::new(2, -60, 16), lamp),
+        ] {
+            assert!(blocks.set_block_default(pos, block, UpdateFlags::CLIENTS));
+        }
+    }
+    state.tick(Instant::now());
+    for pos in [clock, lamp_a] {
+        assert!(state.world.chunks.is_block_ticking(pos), "{pos}");
+    }
+    assert!(state.level_blocks().set_block_default(
+        BlockPos::new(1, -60, 16),
+        observer("west"),
+        UpdateFlags::ALL
+    ));
+    let mut observer_flips = 0;
+    let mut last = 0;
+    for step in 1..=21 {
+        state.tick(Instant::now());
+        let observers = state.world.chunks.get(clock).unwrap();
+        let now = observers.block(0, -60, 0);
+        observer_flips += usize::from(now != last && step > 1);
+        last = now;
+        for pos in [clock, lamp_a] {
+            let chunk = state.world.chunks.get(pos).unwrap();
+            assert_eq!(
+                chunk.light().origin(),
+                LightOrigin::Trusted,
+                "{pos} after step {step}"
+            );
+        }
+    }
+    // Observer A flips at steps 2, 4, 8, 10, 14, 16 and 20.
+    assert!(observer_flips >= 6, "the clock runs: {observer_flips}");
+    let lit = |pos: ChunkPos, x: usize| {
+        let state = state.world.chunks.get(pos).unwrap().block(x, -60, 0);
+        plank_data::blocks::property_of(state, "lit")
+    };
+    assert_eq!(
+        (lit(lamp_a, 15), lit(clock, 2)),
+        (Some("true"), Some("true"))
+    );
+    assert_eq!(
+        block_level(state.world.chunks.get(lamp_a).unwrap(), -2, -60, 16),
+        14
+    );
+}

@@ -79,6 +79,29 @@ impl LightChunks for HolderSource<'_> {
     }
 }
 
+impl HolderSource<'_> {
+    /// After the light pass ran the block changes of the chunk at `pos`: with `write-trusted`
+    /// its light now matches its blocks, so it is trusted again even when it ended up as it
+    /// was (a lamp switched off and back on within one tick made the chunk `Computed` but
+    /// changed nothing as saved). The chunk is saved again when that changes its origin.
+    fn ran_block_changes(&mut self, pos: ChunkPos) {
+        if !self.write_trusted {
+            return;
+        }
+        let Some(holder) = self.holders.get_mut(&pos) else {
+            return;
+        };
+        let HolderState::Ready { chunk, .. } = &mut holder.state else {
+            return;
+        };
+        if chunk.light().origin() != LightOrigin::Trusted {
+            let light = chunk.take_light();
+            chunk.put_light(light.with_origin(LightOrigin::Trusted));
+            chunk.mark_unsaved();
+        }
+    }
+}
+
 /// The origin policy of the module documentation for light the engine just changed (as it is
 /// saved, [`AreaChunk::light_modified`]): the new light, and whether the chunk must be saved
 /// again.
@@ -205,6 +228,7 @@ pub(crate) fn pass(chunks: &mut ChunkManager, work: Vec<LightWork>) {
             task.sections_mut(),
         );
         area.scatter(&mut source);
+        source.ran_block_changes(pos);
     }
 }
 

@@ -42,8 +42,12 @@
 //!   (Paper's light) is also marked unsaved, so the stale trusted copy on disk is replaced by
 //!   one Paper relights. Plank's own light is never worth saving then.
 //!
-//! A block change makes the chunk `Computed` at once (R35); with `write-trusted` the light
-//! pass that follows makes it `Trusted` again if its light changed.
+//! A block change that needs light work (different light properties, or a section whose
+//! emptiness flips) makes the chunk `Computed` at once (R35); one that needs none, like an
+//! observer powering up, leaves the light and its origin as they are. With `write-trusted` the
+//! light pass that runs a chunk's block changes makes it `Trusted` again (saved again if that
+//! changes its origin), whether or not its light changed as saved: a lamp switched off and
+//! back on within one tick leaves the light as it was, and it matches the blocks.
 
 mod packets;
 mod step;

@@ -116,6 +116,12 @@ they need nine positions of one chunk sharing their low hash bits.
   from what it held before the engine operation: a section's saved state or a level. Starlight's
   change notifications, which also count a level written and restored or rewritten with the same
   value, still decide the `light_update` packets.
+- A block change that needs no light work (the same light properties, no section whose
+  emptiness flips) keeps the chunk's light origin: its light still matches the blocks. One that
+  needs light work makes the light computed until the light pass has run it; with
+  `write-trusted` the pass then makes it trusted again even when the light ended up as it was
+  (a redstone lamp switched off and back on within one tick). The M9 world lab's observer clock
+  found both cases: its chunks were saved untrusted while Paper's light was known.
 
 ## Consequences
 

@@ -300,10 +300,13 @@ pub enum LightKind {
 /// Where a chunk's light came from, which decides how it is saved (R36).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LightOrigin {
-    /// Loaded from disk under Paper's trust rule (R30) and never changed since: written back
-    /// in Starlight form, unchanged.
+    /// Written in Starlight form and trusted on reload: light loaded under Paper's trust rule
+    /// (R30) that no block change has made stale since, or light the server's engine computed
+    /// under `[light] write-trusted` (M8 D36).
     Trusted,
-    /// Computed or changed by Plank.
+    /// Light that may not match the blocks (a block change waiting for its light work), or
+    /// light Plank computed without `write-trusted`: written so that Paper and vanilla relight
+    /// it.
     Computed,
 }
 

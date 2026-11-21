@@ -13,13 +13,15 @@
 //! 1. the world rules of the M9 suites (no mob spawning, `random_tick_speed` 0, no griefing or
 //!    fire spread, clear weather that stays clear), then `tick freeze` **before anyone joins
 //!    and before the build**, so no tick runs early;
-//! 2. one client ([`PLAYER`]) joins, is teleported to the scenario's `player` position with
-//!    RCON `tp` and waits until it holds every chunk within `view distance - 1` of its chunk
-//!    (the area and the builds must lie there, so they are loaded and block ticking), then
-//!    [`SETTLE`]; the game time must not have moved (the server is frozen);
+//! 2. one client ([`PLAYER`]) joins, is put in creative mode ([`GAME_MODE`]) and teleported to
+//!    the scenario's `player` position with RCON `tp`, and waits until it holds every chunk
+//!    within `view distance - 1` of its chunk (the area and the builds must lie there, so they
+//!    are loaded and block ticking), then [`SETTLE`]; the game time must not have moved (the
+//!    server is frozen);
 //! 3. on a `normal` world only, Paper's terrain is saved (`save-all flush`) and its world
 //!    folder copied: Plank cannot generate noise terrain (M12), so it runs on that copy, taken
-//!    before anything was built;
+//!    before anything was built, without the players' files (the client joins Plank as a new
+//!    player, as it joined Paper);
 //! 4. the builds, each `setblock … strict` or `fill … strict` (no neighbour updates, no
 //!    `onPlace`, no scheduled tick); every one must succeed on both servers;
 //! 5. the trigger, sent as written (normally a `setblock` or `fill` with updates);
@@ -84,6 +86,11 @@ use crate::settings::{ColumnPos, DEFAULT_SEED, DiffOptions, LevelType, OVERWORLD
 
 /// The client standing next to the scenario on both servers.
 pub const PLAYER: &str = "Ticker";
+/// Sent on both servers after the join and before the teleport. A creative player may fly, so
+/// neither server kicks the client for floating (`multiplayer.disconnect.flying` after 80
+/// ticks in the air, which a `player` position above noise terrain is). Creative changes
+/// nothing the comparison sees: the player still loads and ticks the chunks around it.
+pub const GAME_MODE: &str = "gamemode creative Ticker";
 /// The most game ticks a scenario may run.
 pub const MAX_STEPS: u32 = 24_000;
 /// `fill`'s default `max_block_modifications`.
@@ -545,7 +552,7 @@ impl Target for PlankTarget {
 /// What one server's run of a scenario gave.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capture {
-    /// Replies to the world rules and the freeze.
+    /// Replies to the world rules, the freeze and [`GAME_MODE`].
     pub setup: Vec<(String, String)>,
     /// Reply per build, in order.
     pub builds: Vec<String>,
@@ -698,9 +705,12 @@ fn start_plank(
 ) -> Result<PlankTarget> {
     let world = TempWorld::empty()?;
     if let Some(terrain) = terrain {
-        // Paper's lock file stays behind; Plank writes its own.
+        // Paper's lock file stays behind; Plank writes its own. So do the players' files
+        // (`players/`): the client joins Plank for the first time, as it joined Paper, instead
+        // of with the game mode and position Paper saved for it in the snapshot.
         plank_testkit::fixtures::copy_tree_filtered(terrain, world.path(), &|path| {
             path.file_name().is_none_or(|name| name != "session.lock")
+                && !path.starts_with("players")
         })?;
     }
     let config = reference_world(world.path());
@@ -785,6 +795,15 @@ fn drive(
         runtime.block_on(crate::net::wait_spawned(&mut session))?,
         "{PLAYER} got no join teleport on {label}"
     );
+    let reply = target.command(GAME_MODE)?;
+    ensure!(
+        reply.contains("game mode"),
+        "`{GAME_MODE}` on {label} answered `{}`",
+        reply.trim()
+    );
+    capture
+        .setup
+        .push((GAME_MODE.to_owned(), reply.trim().to_owned()));
     let [x, y, z] = scenario.player;
     let column = ColumnPos { x, z };
     let (feet_x, feet_z) = crate::net::block_center(column);
@@ -1081,6 +1100,12 @@ steps 20
                 .contains("build 1")
         );
         far_build.check(8).unwrap();
+    }
+
+    /// The game mode command names the client that joins.
+    #[test]
+    fn the_ticker_is_made_creative() {
+        assert_eq!(GAME_MODE, format!("gamemode creative {PLAYER}"));
     }
 
     #[test]

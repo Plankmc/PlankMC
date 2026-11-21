@@ -195,10 +195,13 @@ over RCON) and on Plank in-process (RCON too), both at view and simulation dista
 1. the world rules of the M9 suites (`spawn_mobs`, `spawn_monsters`, `mob_griefing` false,
    `random_tick_speed` 0, `fire_spread_radius_around_player` 0, `advance_weather` false,
    clear weather), then `tick freeze`, before anyone joins and before anything is built;
-2. one client (`Ticker`) joins, is teleported to the scenario's `player` position and waits for
-   every chunk within `view distance - 1` of its chunk; the game time must not have moved;
-3. on a `normal` world, Paper's terrain is saved and its world copied: Plank, which cannot
-   generate noise terrain yet (M12), runs on that copy;
+2. one client (`Ticker`) joins, is put in creative mode (`gamemode creative Ticker`, so that
+   neither server kicks it for floating above noise terrain), is teleported to the scenario's
+   `player` position and waits for every chunk within `view distance - 1` of its chunk; the
+   game time must not have moved;
+3. on a `normal` world, Paper's terrain is saved and its world copied without the players'
+   files: Plank, which cannot generate noise terrain yet (M12), runs on that copy, and the
+   client joins it as a new player, as it joined Paper;
 4. the builds, as `setblock … strict` / `fill … strict` (no updates, no `onPlace`, nothing
    scheduled); each must succeed on both servers;
 5. the one trigger command, sent as written;

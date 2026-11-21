@@ -26,8 +26,8 @@ pub(super) fn encode(
 ) -> Result<Compound, EncodeError> {
     let pos = chunk.pos();
     let carried = chunk.carried().root();
-    // R36: only light loaded under Paper's trust rule and never touched since is marked as
-    // trusted again; light Plank computed must be relit by Paper and vanilla.
+    // R36: trusted light (Paper's, or what Plank's engine computed under `write-trusted`) is
+    // written in Starlight form; computed light must be relit by Paper and vanilla.
     let trusted = chunk.light().origin() == LightOrigin::Trusted;
     let carried_or = |key: &str, default: fn(usize) -> Tag| {
         carried

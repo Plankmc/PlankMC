@@ -26,6 +26,15 @@ pub struct BlockWrite {
     pub light_changed: bool,
 }
 
+impl BlockWrite {
+    /// Whether the light engine has anything to do for this write: the light properties
+    /// differ or the section's emptiness flipped. Without either, the chunk's light is still
+    /// exactly what it was before the write.
+    pub fn needs_light_work(&self) -> bool {
+        self.light_changed || self.emptiness.is_some()
+    }
+}
+
 /// `LightEngine.hasDifferentLightProperties`: different dampening or emission, or either
 /// state uses its shape for light occlusion.
 fn different_light_properties(old: u16, new: u16) -> bool {
@@ -456,14 +465,22 @@ impl Chunk {
     /// untouched), the chunk becomes unsaved and its light origin becomes
     /// [`LightOrigin::Computed`] (R35). Light levels themselves are not recomputed.
     pub fn set_block(&mut self, x: usize, y: i32, z: usize, state: u16) {
+        if self.store_block(x, y, z, state) {
+            self.touched();
+        }
+    }
+
+    /// The section write and the heightmap update of [`Chunk::set_block`], without the unsaved
+    /// flag and the light origin; whether the state changed.
+    fn store_block(&mut self, x: usize, y: i32, z: usize, state: u16) -> bool {
         if x >= 16 || z >= 16 {
-            return;
+            return false;
         }
         let Some((index, local_y)) = self.section_at(y) else {
-            return;
+            return false;
         };
         if self.sections[index].block(x, local_y, z) == state {
-            return;
+            return false;
         }
         Arc::make_mut(&mut self.sections[index]).set_block(x, local_y, z, state);
         let sections = &self.sections;
@@ -473,7 +490,7 @@ impl Chunk {
                 heightmap::update(storage, kind, sections, column, state);
             }
         }
-        self.touched();
+        true
     }
 
     /// Writes a block like the storage part of vanilla's `LevelChunk.setBlockState`, at
@@ -481,10 +498,13 @@ impl Chunk {
     /// outside the chunk, when the state is already there, or when an air state is written
     /// into a section with only air.
     ///
-    /// Like [`Chunk::set_block`] it updates the FINAL heightmaps, makes the chunk unsaved and
-    /// its light origin [`LightOrigin::Computed`]. Block entities, neighbour effects and light
-    /// work are the caller's: the result says whether the section's emptiness flipped and
-    /// whether the light properties differ.
+    /// Like [`Chunk::set_block`] it updates the FINAL heightmaps and makes the chunk unsaved.
+    /// The light origin becomes [`LightOrigin::Computed`] (R35) only when the write needs light
+    /// work ([`BlockWrite::needs_light_work`]); a write that needs none (an observer or a
+    /// repeater changing state, stone into dirt) leaves the light exactly right for the new
+    /// blocks, so it keeps its origin, as Paper keeps its light. Block entities, neighbour
+    /// effects and light work are the caller's: the result says whether the section's
+    /// emptiness flipped and whether the light properties differ.
     pub fn set_block_state(
         &mut self,
         x: usize,
@@ -504,13 +524,19 @@ impl Chunk {
         if old == state {
             return None;
         }
-        self.set_block(x, y, z, state);
+        self.store_block(x, y, z, state);
         let is_empty = self.sections[index].is_empty();
-        Some(BlockWrite {
+        let write = BlockWrite {
             old,
             emptiness: (was_empty != is_empty).then_some(is_empty),
             light_changed: different_light_properties(old, state),
-        })
+        };
+        if write.needs_light_work() {
+            self.touched();
+        } else {
+            self.unsaved = true;
+        }
+        Some(write)
     }
 
     fn section_at(&self, y: i32) -> Option<(usize, usize)> {
@@ -1732,6 +1758,62 @@ mod tests {
         // Heightmaps follow, as with `set_block`.
         chunk.set_block_state(2, -64, 2, stone);
         assert_eq!(column(&chunk, HeightmapKind::WorldSurface, 2, 2), 1);
+    }
+
+    /// R35 for the game's writes: only a write that needs light work makes trusted light
+    /// computed; every write makes the chunk unsaved.
+    #[test]
+    fn set_block_state_keeps_the_light_origin_without_light_work() {
+        let flat = classic_flat();
+        let trusted = |chunk: &Chunk| {
+            let mut parts = parts_of(chunk);
+            parts.light = chunk.light().with_origin(LightOrigin::Trusted);
+            Chunk::from_parts(parts).unwrap()
+        };
+        let observer = |powered| {
+            plank_data::blocks::block("minecraft:observer")
+                .unwrap()
+                .state_with(&[("facing", "east"), ("powered", powered)])
+                .unwrap()
+        };
+
+        // Air above the grass into an opaque block: light work.
+        let mut chunk = trusted(&flat);
+        let write = chunk.set_block_state(0, -60, 0, observer("false")).unwrap();
+        assert!(write.needs_light_work());
+        assert_eq!(chunk.light().origin(), LightOrigin::Computed);
+
+        // The grass into an observer, then the observer powering up: the same light
+        // properties, so the trusted light stays trusted (and the chunk is saved again).
+        let mut chunk = trusted(&flat);
+        assert!(
+            !chunk
+                .set_block_state(0, -61, 0, observer("false"))
+                .unwrap()
+                .needs_light_work()
+        );
+        assert_eq!(chunk.light().origin(), LightOrigin::Trusted);
+        chunk.mark_saved();
+        let write = chunk.set_block_state(0, -61, 0, observer("true")).unwrap();
+        assert!(!write.needs_light_work());
+        assert!(chunk.is_unsaved());
+        assert_eq!(chunk.light().origin(), LightOrigin::Trusted);
+        assert_eq!(chunk.light().sky(), flat.light().sky());
+        // Dirt into stone keeps it too; a torch (emission) does not.
+        chunk.set_block_state(1, -62, 1, state("minecraft:stone"));
+        assert_eq!(chunk.light().origin(), LightOrigin::Trusted);
+        chunk.set_block_state(1, -62, 1, state("minecraft:torch"));
+        assert_eq!(chunk.light().origin(), LightOrigin::Computed);
+
+        // A section whose emptiness flips needs light work without different light
+        // properties.
+        let mut chunk = trusted(&flat);
+        let write = chunk
+            .set_block_state(0, 100, 0, state("minecraft:glass"))
+            .unwrap();
+        assert_eq!((write.light_changed, write.emptiness), (false, Some(false)));
+        assert!(write.needs_light_work());
+        assert_eq!(chunk.light().origin(), LightOrigin::Computed);
     }
 
     #[test]

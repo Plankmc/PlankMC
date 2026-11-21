@@ -2,33 +2,42 @@
 #
 # The same sources on Paper's noise terrain (seed 1234567890, structures off). Plank cannot
 # generate noise terrain yet (M12): it runs on the copy of Paper's world taken before the
-# build. Positions are baked from chunk (2, 1) of that seed (the fixture
-# `tests/fixtures/26.3/chunks/terrain.full.2.1`): a grass and sand slope falling east towards
-# a narrow stone pit (x 43..45, floor at y 62..63), with oak and jungle leaves around. That
-# fixture's world had structures on; where a structure adapted the terrain the heights may
-# differ a little, which changes the picture but not the comparison (both servers start from
-# the same copy).
+# build. Positions are baked from that copy, around chunk (0, 1): a jungle floor of grass at
+# y 62 (x -2..5 at z 19) rising east up a slope to a plateau of grass at y 70 (x 12..16),
+# with bushes and jungle trees around. No sand, gravel or fluid lies near the surface around
+# either source: the nearest is gravel buried at y 48..49 under x 10..15, z 9..14.
 #
-# * water at (41, 69, 19), on the grass at y 68; east of it sand at y 68, then the pit: the
-#   water falls into it;
-# * lava at (36, 70, 21), on the grass at y 69, at the top of the slope: it runs down east and
-#   south over grass, short grass and ferns (lava removes plants without drops) towards the
-#   water.
+# Why these positions (M9 close): the first ones were baked from the fixture
+# `tests/fixtures/26.3/chunks/terrain.full.2.1` (chunk (2, 1), a world with structures on): a
+# grass and sand slope falling towards a stone pit. With structures off Paper grows other
+# vegetation there, and the run showed the water reaching overhanging sand, which Paper drops
+# as falling blocks while Plank keeps it in place (known difference "Falling blocks", M10);
+# the water then took other paths on each server. These positions keep every gravity block out
+# of the flows' reach, so the run compares fluids, leaves and the tick lists only.
 #
-# Each source is held by a glass plug (water: south of it; lava: north of it, replacing a short
-# grass). The trigger turns both plugs into air with one `fill` (only glass is replaced).
-# Leaves next to changed blocks schedule their distance ticks; fluid ticks run on both lists.
+# * water at (3, 63, 19), on the jungle floor (grass at y 62): it spreads over the floor, around
+#   ferns and short grass (which it washes away);
+# * lava at (12, 71, 19), on the grass at the edge of the plateau: it spreads over the plateau,
+#   next to a bush (leaves at y 71, z 20), and runs west down the slope towards the water.
+#
+# After 100 steps the water has settled on the floor (about x -2..9, z 14..21) and the lava has
+# run one block west and two down the slope; its next fluid ticks are pending.
+#
+# Each source is held by a glass plug south of it (both in air). The trigger turns both plugs
+# into air with one `fill` (only glass is replaced). Leaves next to changed blocks schedule
+# their distance ticks; fluid ticks run on both lists. The client stands in the air above the
+# area (`player`), in creative mode on both servers so that neither kicks it for flying.
 
 name    water and lava sources on noise terrain
 world   normal
 seed    1234567890
-player  44 120 28
-area    40 24 1
+player  8 120 24
+area    8 24 1
 
-set     41 69 19 minecraft:water
-set     41 69 20 minecraft:glass
-set     36 70 21 minecraft:lava
-set     36 70 20 minecraft:glass
+set     3 63 19 minecraft:water
+set     3 63 20 minecraft:glass
+set     12 71 19 minecraft:lava
+set     12 71 20 minecraft:glass
 
-trigger fill 36 69 20 41 70 20 minecraft:air replace minecraft:glass
+trigger fill 3 63 20 12 71 20 minecraft:air replace minecraft:glass
 steps   100
