@@ -1,6 +1,8 @@
-//! Inserting items into a container block (`HopperBlockEntity.addItem` rules, M9 design D29,
-//! M9b design D25): the slots exposed on the face, `canPlaceItemThroughFace`, merging, shulker
-//! boxes refusing shulker boxes. Droppers and crafters use it, hoppers from M9b W2.
+//! Inserting items into a container block and taking them out (`HopperBlockEntity.addItem`
+//! rules, M9 design D29, M9b design D25 and D29): the slots exposed on the face,
+//! `canPlaceItemThroughFace`, merging, shulker boxes refusing shulker boxes, the receiving
+//! hopper's cooldown; and the extraction side hoppers pull through. Droppers, crafters and
+//! hoppers ([`crate::block_entity::hopper`]) use it.
 //!
 //! # Which blocks are containers
 //!
@@ -20,12 +22,22 @@
 //! every slot for a container without faces): a slot the container accepts the item in
 //! (`canPlaceItem` with `canPlaceItemThroughFace`, [`super::faces::can_place_through_face`])
 //! takes the whole stack when empty (`setItem`, limited to the stack's maximum), or merges
-//! into the same item with the same components up to the item's maximum stack size; a slot
-//! that took anything then counts one `setChanged`, its only one: Paper's "Optimize Hoppers"
-//! change suppresses the block entity's own `setChanged` inside that `setItem` (vanilla counts
-//! two for an empty slot). The crafter accepts an item in a slot that is not disabled and not
-//! full, and, for a slot that holds something, only when no later enabled slot is empty or
-//! holds a smaller stack of the same item (`CrafterBlockEntity.canPlaceItem`).
+//! into the same item with the same components while that slot's stack is below the item's
+//! maximum stack size (Paper's merge rule: vanilla also tries a stack at its maximum, which
+//! takes nothing); a slot that took anything then counts one `setChanged`, its only one:
+//! Paper's "Optimize Hoppers" change suppresses the block entity's own `setChanged` inside
+//! that `setItem` (vanilla counts two for an empty slot). The crafter accepts an item in a
+//! slot that is not disabled and not full, and, for a slot that holds something, only when no
+//! later enabled slot is empty or holds a smaller stack of the same item
+//! (`CrafterBlockEntity.canPlaceItem`).
+//!
+//! **The receiving hopper** (`tryMoveInItem`, D29). A hopper that was empty before an
+//! insertion that moved anything gets the transfer cooldown (8, Spigot
+//! `ticks-per.hopper-transfer`), one less when the sender is a hopper and the receiver
+//! already ticked in this game tick relative to it (its last tick's game time is not before
+//! the sender's), unless its cooldown is above 8 (a custom cooldown). Droppers and crafters
+//! are no hopper: their insertion gives 8, and the receiver's own tick later in the same game
+//! tick makes it 7 (spike S1). [`Sender`] tells the two apart.
 //!
 //! A furnace whose empty input slot is filled applies the slot-0 rule
 //! (`block_entity::furnace`): the cooking total is recomputed for the new input and the timer
@@ -35,19 +47,42 @@
 //!
 //! The composter takes one compostable item through its top below level 7: Paper splits the
 //! stack to the container's maximum of one and hands the rest back; the item's `setChanged`
-//! adds a layer with the item's chance (the `compostable` providers with the level random),
-//! level event 1500 (data 1 when the level rose) and, at level 7, the 20-tick tick to level 8.
+//! adds a layer with the item's chance ([`composter::add_layer`]), level event 1500 (data 1
+//! when the level rose) and, at level 7, the 20-tick tick to level 8.
 //!
 //! The containers' slots live in the block-entity store (D15): an insertion is a
 //! [`block_entity::with_live`] (a double chest takes both halves and commits the first, then
 //! the second), so the change is written through and the comparators hear each `setChanged`.
-//! A receiving hopper's transfer cooldown is package HO's (M9b W2).
+//!
+//! # Hoppers' side of it (D25, D29)
+//!
+//! A hopper's push first asks [`is_full`] (`isFullContainer`: every slot the face exposes holds
+//! a stack at its maximum; a face that exposes no slot is full) and, after a move, marks the
+//! destination changed once more ([`set_changed`]: Paper's push calls `setChanged` on top of
+//! the insertion's own, so comparators hear two updates per push).
+//!
+//! The extraction side: [`exposed_slots`] (`getSlots` for the face), [`slot`] (`getItem`),
+//! [`can_take`] (`canTakeItem`, true for every block container, with
+//! `canTakeItemThroughFace`), then, as Paper's `hopperPull` does, [`take`] after a move (the
+//! slot shrinks with its own `setChanged` suppressed, then one `setChanged` of the whole
+//! container, both halves of a double chest) or [`mark_changed`] after an item that did not
+//! fit (the container holding the slot, a double chest's half, counts a `setChanged`: the
+//! comparators hear a failed pull). A furnace exposes its input to no extraction face, so
+//! its slot-0 rule never runs on a take.
+//!
+//! The composter is no block entity: its container is made from its level on each access
+//! (`ComposterBlock.getContainer`). Below level 7 it is one empty slot that takes a
+//! compostable item through the top; at level 7 it has no slot; at level 8 it is one bone
+//! meal that only the bottom gives up. Taking the bone meal empties the composter (its
+//! container's `setChanged`, level 0 with flags 3); marking it changed after a failed pull
+//! rewrites the same state (Paper's version of that `setChanged` when the bone meal is still
+//! there), which changes nothing.
 
 use plank_items::{ItemSlot, ItemStack};
 use plank_types::BlockPos;
 
 use crate::block_entity::{self, LiveState, furnace};
-use crate::blocks::families::state::{get_int, with_int};
+use crate::blocks::composter;
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::container::block_entity::{ContainerContents, DoubleStorage};
 use crate::container::{ChestCombine, ContainerKind, faces, resolve_chest};
@@ -55,16 +90,24 @@ use crate::interaction::place::block_of_item;
 use crate::menu::Storage;
 use crate::menu::slot::CONTAINER_MAX_STACK;
 use crate::world::events::WorldEvent;
-use crate::world::flags::UpdateFlags;
-use crate::world::ticks::schedule_block_tick;
 use crate::world::{BlockWorld, Direction};
 
-/// The composter's level event of an item put in (`1500`, data 1 when a layer was added).
-pub const COMPOSTER_FILL_EVENT: i32 = 1500;
-/// The composter's level from which it takes nothing (7: waiting for its tick to 8).
-const COMPOSTER_READY_LEVEL: i32 = 7;
-/// The delay of the composter's tick from level 7 to 8.
-const COMPOSTER_READY_DELAY: i32 = 20;
+/// The composter's insertion (W1's names, kept for callers): [`composter::add_layer`] and its
+/// level event.
+pub use crate::blocks::composter::{FILL_EVENT as COMPOSTER_FILL_EVENT, add_layer};
+
+/// Who hands an item to a container (`tryMoveInItem`'s `from`): a receiving hopper's cooldown
+/// depends on it (see the module documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sender {
+    /// A dropper, a crafter, or anything else that is not a hopper.
+    Other,
+    /// A hopper whose last tick ran at this game time (its `tickedGameTime`).
+    Hopper {
+        /// The sender's `tickedGameTime`.
+        ticked_game_time: i64,
+    },
+}
 
 /// The rules of a single receiving container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,10 +220,23 @@ pub fn insert(
     }
 }
 
-/// `HopperBlockEntity.addItem(from, container, stack, face)` into `receiver`; returns what did
-/// not fit. The live entries are committed (write-through and comparator updates).
+/// `HopperBlockEntity.addItem(from, container, stack, face)` into `receiver` from a sender that
+/// is not a hopper (droppers, crafters); returns what did not fit. The live entries are
+/// committed (write-through and comparator updates).
 pub fn insert_into(
     world: &mut dyn BlockWorld,
+    receiver: Receiver,
+    face: Direction,
+    stack: ItemStack,
+) -> ItemStack {
+    insert_from(world, Sender::Other, receiver, face, stack)
+}
+
+/// [`insert_into`] with the sender named: a receiving hopper that was empty gets its cooldown
+/// from it (see the module documentation).
+pub fn insert_from(
+    world: &mut dyn BlockWorld,
+    sender: Sender,
     receiver: Receiver,
     face: Direction,
     stack: ItemStack,
@@ -204,13 +260,20 @@ pub fn insert_into(
                             crafter_accepts(slots, disabled, slot)
                         });
                     }
-                    LiveState::Container(container)
-                    | LiveState::Hopper(container, _)
-                    | LiveState::Brewing(container, _) => {
+                    LiveState::Container(container) | LiveState::Brewing(container, _) => {
                         let mut slots = Slots::One(&mut container.contents);
                         add_item_through(&mut slots, &mut stack, order, |slots, slot, item| {
                             faces::can_place_through_face(state, slot, item, face, slots.current())
                         });
+                    }
+                    LiveState::Hopper(container, keys) => {
+                        let was_empty = container.contents.is_empty();
+                        let before = stack.count();
+                        let mut slots = Slots::One(&mut container.contents);
+                        add_item(&mut slots, &mut stack, |_, _, _| true);
+                        if was_empty && stack.count() < before {
+                            keys.receive(sender);
+                        }
                     }
                     LiveState::Furnace(container, keys) => {
                         let input_was_empty =
@@ -287,9 +350,9 @@ fn compost(
     // handed back; the `setItem` of the one item composts it at once (`InputContainer`).
     let mut rest = stack;
     let item = rest.split(1);
-    let new_state = add_layer(world, pos, state, &item);
+    let new_state = composter::add_layer(world, pos, state, &item);
     world.context().events.push(WorldEvent::LevelEvent {
-        event: COMPOSTER_FILL_EVENT,
+        event: composter::FILL_EVENT,
         pos,
         data: i32::from(new_state != state),
         global: false,
@@ -298,25 +361,173 @@ fn compost(
     rest
 }
 
-/// `ComposterBlock.addLayer`: the item's layers (the `compostable` providers with the
-/// composter's state and the level random); when it adds any, the level rises (at most to 7,
-/// flags 3) and reaching 7 schedules the tick to 8. Returns the composter's new state.
-pub fn add_layer(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, item: &ItemStack) -> u16 {
-    let level = get_int(state, "level").unwrap_or(0);
-    let layers = {
-        let random = &mut world.context().random;
-        crate::providers::compost_layers(item, state, random).unwrap_or(0)
+/// `isFullContainer(container, face)`: every slot `face` exposes ([`exposed_slots`]) holds a
+/// stack at its maximum size (a locked slot counts as full); a face that exposes no slot is
+/// full.
+pub fn is_full(world: &dyn BlockWorld, receiver: Receiver, face: Direction) -> bool {
+    exposed_slots(world, receiver, face)
+        .into_iter()
+        .all(|index| match slot(world, receiver, index) {
+            ItemSlot::Empty => false,
+            ItemSlot::Stack(stack) => stack.count() >= stack.max_stack_size(),
+            ItemSlot::Locked(_) => true,
+        })
+}
+
+/// `Container.setChanged` on `receiver`, committed: Paper's hopper push marks its destination
+/// changed once more after the insertion's own (D29). A double chest marks its first half,
+/// then its second. The composter's container composted its item in its `setItem` and is
+/// empty again, so its `setChanged` does nothing.
+pub fn set_changed(world: &mut dyn BlockWorld, receiver: Receiver) {
+    match receiver {
+        Receiver::Single {
+            kind: ReceiverKind::Composter,
+            ..
+        } => {}
+        Receiver::Single { pos, .. } => mark(world, pos),
+        Receiver::Double { first, second } => {
+            mark(world, first);
+            mark(world, second);
+        }
+    }
+}
+
+/// One counted `setChanged` of the container block entity at `pos`, committed.
+fn mark(world: &mut dyn BlockWorld, pos: BlockPos) {
+    block_entity::with_live(world, pos, |_, live| {
+        if let Some(contents) = live.contents_mut() {
+            contents.set_changed();
+        }
+    });
+}
+
+/// `getSlots(container, face)`: the slots `face` exposes, in order (a container without
+/// faces: every slot).
+pub fn exposed_slots(world: &dyn BlockWorld, receiver: Receiver, face: Direction) -> Vec<usize> {
+    let state = match receiver {
+        Receiver::Single { pos, .. } => world.state(pos),
+        Receiver::Double { first, .. } => world.state(first),
     };
-    if layers <= 0 {
-        return state;
+    faces::slots_for_face(state, face)
+        .map_or_else(|| (0..size(world, receiver)).collect(), <[usize]>::to_vec)
+}
+
+/// The number of slots of `receiver` (`getContainerSize`).
+fn size(world: &dyn BlockWorld, receiver: Receiver) -> usize {
+    let size_at = |pos| {
+        world
+            .context_ref()
+            .block_entities
+            .get(pos)
+            .and_then(block_entity::Live::contents)
+            .map_or(0, ContainerContents::size)
+    };
+    match receiver {
+        Receiver::Single {
+            pos,
+            kind: ReceiverKind::Composter,
+        } => usize::from(composter::level(world.state(pos)) != composter::READY_LEVEL),
+        Receiver::Single { pos, .. } => size_at(pos),
+        Receiver::Double { first, second } => size_at(first) + size_at(second),
     }
-    let new_level = level.saturating_add(layers).clamp(0, COMPOSTER_READY_LEVEL);
-    let new_state = with_int(state, "level", new_level);
-    world.set_block_default(pos, new_state, UpdateFlags::ALL);
-    if new_level == COMPOSTER_READY_LEVEL {
-        schedule_block_tick(world, pos, state, COMPOSTER_READY_DELAY);
+}
+
+/// `getItem(index)` of `receiver` (a copy; empty outside the container).
+pub fn slot(world: &dyn BlockWorld, receiver: Receiver, index: usize) -> ItemSlot {
+    if let Receiver::Single {
+        pos,
+        kind: ReceiverKind::Composter,
+    } = receiver
+    {
+        return composter::container_slot(world.state(pos), index);
     }
-    new_state
+    half(world, receiver, index)
+        .and_then(|(pos, index)| {
+            let contents = world.context_ref().block_entities.get(pos)?.contents()?;
+            Some(contents.get(index).clone())
+        })
+        .unwrap_or_default()
+}
+
+/// The block entity holding slot `index` of `receiver` and the slot's index there (a double
+/// chest's half); `None` for the composter and outside the container.
+fn half(world: &dyn BlockWorld, receiver: Receiver, index: usize) -> Option<(BlockPos, usize)> {
+    match receiver {
+        Receiver::Single {
+            kind: ReceiverKind::Composter,
+            ..
+        } => None,
+        Receiver::Single { pos, .. } => Some((pos, index)),
+        Receiver::Double { first, second } => {
+            let split = size(
+                world,
+                Receiver::Single {
+                    pos: first,
+                    kind: ReceiverKind::Plain,
+                },
+            );
+            Some(if index < split {
+                (first, index)
+            } else {
+                (second, index - split)
+            })
+        }
+    }
+}
+
+/// `canTakeItemFromContainer`: `canTakeItem` (true for every block container) and, for a
+/// container with faces, `canTakeItemThroughFace`.
+pub fn can_take(
+    world: &dyn BlockWorld,
+    receiver: Receiver,
+    index: usize,
+    stack: &ItemStack,
+    face: Direction,
+) -> bool {
+    let state = match receiver {
+        Receiver::Single { pos, .. } => world.state(pos),
+        Receiver::Double { first, .. } => world.state(first),
+    };
+    faces::can_take_through_face(state, index, stack, face)
+}
+
+/// Paper's write after a pull moved `count` items out of slot `index` (`hopperPull`): the slot
+/// keeps the rest with its own `setChanged` suppressed, then the whole container counts one
+/// `setChanged` (a double chest: its first half, then its second), committed. The composter's
+/// bone meal leaves it empty (level 0, flags 3).
+pub fn take(world: &mut dyn BlockWorld, receiver: Receiver, index: usize, count: i32) {
+    if let Receiver::Single {
+        pos,
+        kind: ReceiverKind::Composter,
+    } = receiver
+    {
+        let state = world.state(pos);
+        composter::empty(world, state, pos);
+        return;
+    }
+    let Some((holder, local)) = half(world, receiver, index) else {
+        return;
+    };
+    if let Some(contents) = world
+        .context()
+        .block_entities
+        .get_mut(holder)
+        .and_then(block_entity::Live::contents_mut)
+        && let ItemSlot::Stack(current) = contents.get(local).clone()
+    {
+        let rest = current.copy_with_count(current.count() - count);
+        set_quietly(contents, local, ItemSlot::from_stack(rest));
+    }
+    set_changed(world, receiver);
+}
+
+/// Paper's `setChanged` after a pull whose item from slot `index` did not fit (`hopperPull`):
+/// the container holding the slot (a double chest's half) counts one, committed, so the
+/// comparators hear it. Nothing for the composter (see the module documentation).
+pub fn mark_changed(world: &mut dyn BlockWorld, receiver: Receiver, index: usize) {
+    if let Some((holder, _)) = half(world, receiver, index) {
+        mark(world, holder);
+    }
 }
 
 /// The slots an insertion writes: one container's, or a double chest's.
@@ -451,10 +662,10 @@ fn try_move_in(slots: &mut Slots<'_>, index: usize, stack: &mut ItemStack) {
     }
 }
 
-/// `canMergeItems`: the slot's stack is not over its maximum and is the same item with the
-/// same components.
+/// `canMergeItems` with Paper's merge rule: the slot's stack is below its maximum and is the
+/// same item with the same components.
 fn can_merge(current: &ItemStack, stack: &ItemStack) -> bool {
-    current.count() <= current.max_stack_size() && current.is_same_item_same_components(stack)
+    current.count() < current.max_stack_size() && current.is_same_item_same_components(stack)
 }
 
 /// `CrafterBlockEntity.canPlaceItem`; see the module documentation.

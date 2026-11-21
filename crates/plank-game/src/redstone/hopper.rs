@@ -1,5 +1,5 @@
-//! The hopper's `enabled` state (M9 design D27, RS §1.12): powered hoppers are disabled. Moving
-//! items is M9b.
+//! The hopper's `enabled` state (M9 design D27, RS §1.12): powered hoppers are disabled. A
+//! disabled hopper's ticker moves nothing ([`crate::block_entity::hopper`], M9b design D29).
 //!
 //! `checkPoweredState`, run by `onPlace` when the block changed (so a hopper placed next to
 //! power is disabled at once) and by every `neighborChanged`: `enabled` becomes "no neighbour
