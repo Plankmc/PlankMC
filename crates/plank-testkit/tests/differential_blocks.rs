@@ -870,8 +870,12 @@ async fn blocks_script(server: &Server) -> Report {
         Duration::from_millis(5000),
     )
     .await;
+    // The cobblestone dropped by the previous break lies one block away: Paper merges the next
+    // drop into it when its merge check falls inside the step (timing), Plank has no item
+    // merging yet (M10). Removing it keeps the row about breaking.
     s.setup(&[
         "effect clear Alpha".to_owned(),
+        "kill @e[type=minecraft:item]".to_owned(),
         "give Alpha minecraft:diamond_pickaxe[minecraft:enchantments={\"minecraft:efficiency\":5}]"
             .to_owned(),
     ])
