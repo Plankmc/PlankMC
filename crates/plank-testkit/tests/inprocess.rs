@@ -19,5 +19,6 @@ mod online_e2e;
 mod persistence_e2e;
 mod plank_e2e;
 mod proxy_e2e;
+mod redstone_e2e;
 mod ticks_e2e;
 mod world_e2e;

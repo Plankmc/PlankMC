@@ -24,6 +24,7 @@ mod differential_multiplayer;
 mod differential_online;
 mod differential_proxy;
 mod differential_recipes;
+mod differential_redstone;
 mod differential_save;
 mod differential_signed_chat;
 mod differential_ticks;
