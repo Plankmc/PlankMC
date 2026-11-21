@@ -12,18 +12,37 @@
 //!   the other kind;
 //! * a lava cauldron does nothing and draws nothing.
 //!
-//! Paper's `CauldronLevelChangeEvent` is not modelled (D2); game events neither (M11).
+//! The drip (`AbstractCauldronBlock.tick`, D33): a dripping stalactite schedules a block tick
+//! of the cauldron's block at 50 + the fall distance ([`crate::blocks::dripstone`]). The tick
+//! looks for the first free-hanging stalactite tip within 10 above, through blocks a drip
+//! passes, and the fluid above that stalactite's root; a cauldron that can take it
+//! ([`can_receive_drip`]: an empty one any fluid, a water cauldron water) receives it:
 //!
-//! W0 stub: the stalactite's tick does nothing (package CA, W3).
+//! * an empty cauldron becomes a water cauldron of level 1 (level event 1047) or a lava
+//!   cauldron (level event 1046);
+//! * a water cauldron below level 3 gains a level (level event 1047); a full one stays;
+//!
+//! written with `setBlockAndUpdate`. The tick runs only while the block is still the one it
+//! was scheduled for (a cauldron filled by rain meanwhile ignores it).
+//!
+//! Paper's `CauldronLevelChangeEvent` is not modelled (D2); game events neither (M11).
 
 use plank_types::BlockPos;
 
+use crate::blocks::dripstone::{self, DripFluid};
 use crate::blocks::families::state::{default_of, get_int, with_int};
 use crate::blocks::reactor::{CauldronKind, Reactor, reactor};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
+use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
 use crate::world::precipitation::Precipitation;
+
+/// Level event of water dripping into a cauldron (`SOUND_DRIP_WATER_INTO_CAULDRON`).
+pub const LEVEL_EVENT_DRIP_WATER: i32 = 1047;
+
+/// Level event of lava dripping into a cauldron (`SOUND_DRIP_LAVA_INTO_CAULDRON`).
+pub const LEVEL_EVENT_DRIP_LAVA: i32 = 1046;
 
 /// The chance that rain fills an empty cauldron or raises a water cauldron's level per hit.
 pub const RAIN_FILL_CHANCE: f32 = 0.05;
@@ -88,9 +107,59 @@ pub fn handle_precipitation(
     world.set_block_default(pos, new_state, UpdateFlags::ALL);
 }
 
-/// The scheduled tick (the drip of a stalactite above fills it). W0 stub: nothing.
+/// `canReceiveStalactiteDrip`: an empty cauldron takes either fluid, a water cauldron water;
+/// powder snow and lava cauldrons (and other blocks) take nothing.
+pub fn can_receive_drip(state: u16, fluid: DripFluid) -> bool {
+    match reactor(state) {
+        Reactor::Cauldron(CauldronKind::Empty) => true,
+        Reactor::Cauldron(CauldronKind::Water) => fluid == DripFluid::Water,
+        _ => false,
+    }
+}
+
+/// The scheduled tick: the drip of a stalactite above fills it (see the module
+/// documentation).
 pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let _ = (world, state, pos);
+    let Some(tip) = dripstone::find_stalactite_tip_above_cauldron(world.as_dyn(), pos) else {
+        return;
+    };
+    let Some(fluid) = dripstone::cauldron_fill_fluid(world.as_dyn(), tip) else {
+        return;
+    };
+    if !can_receive_drip(state, fluid) {
+        return;
+    }
+    let (new_state, event) = match (reactor(state), fluid) {
+        (Reactor::Cauldron(CauldronKind::Empty), DripFluid::Water) => (
+            default_of("minecraft:water_cauldron"),
+            LEVEL_EVENT_DRIP_WATER,
+        ),
+        (Reactor::Cauldron(CauldronKind::Empty), DripFluid::Lava) => {
+            (default_of("minecraft:lava_cauldron"), LEVEL_EVENT_DRIP_LAVA)
+        }
+        (Reactor::Cauldron(CauldronKind::Water), _) => {
+            let level = get_int(state, "level").unwrap_or(MAX_FILL_LEVEL);
+            if level >= MAX_FILL_LEVEL {
+                return;
+            }
+            (
+                Some(with_int(state, "level", level + 1)),
+                LEVEL_EVENT_DRIP_WATER,
+            )
+        }
+        _ => return,
+    };
+    let Some(new_state) = new_state else {
+        return;
+    };
+    world.set_block_default(pos, new_state, UpdateFlags::ALL);
+    world.context().events.push(WorldEvent::LevelEvent {
+        event,
+        pos,
+        data: 0,
+        global: false,
+        except: None,
+    });
 }
 
 #[cfg(test)]
@@ -169,5 +238,146 @@ mod tests {
                 assert!(fills > 0, "{state} {kind:?} fills sometimes");
             }
         }
+    }
+
+    /// The level events in the outbox: `(event, pos)`.
+    fn level_events(world: &MemoryWorld) -> Vec<(i32, BlockPos)> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match *event {
+                WorldEvent::LevelEvent { event, pos, .. } => Some((event, pos)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A free-hanging stalactite tip of `block` at (8, 70, 8) under a root at 71 with
+    /// `above` at 72; the tick of `cauldron` at `C` (six below the tip); returns the state
+    /// after the tick and the level events.
+    fn drip_tick(block: &str, above: u16, cauldron: u16) -> (u16, Vec<(i32, BlockPos)>) {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(8, 72, 8), above);
+        world.put(BlockPos::new(8, 71, 8), s("stone"));
+        world.put(
+            BlockPos::new(8, 70, 8),
+            crate::blocks::families::state::with(s(block), "vertical_direction", "down"),
+        );
+        world.put(C, cauldron);
+        tick(&mut world, cauldron, C);
+        (world.state(C), level_events(&world))
+    }
+
+    #[test]
+    fn drip_tick_fills_by_kind() {
+        let water = |level: i32| with_int(s("water_cauldron"), "level", level);
+        let drip = |event| vec![(event, C)];
+        let cases = [
+            (
+                "pointed_dripstone",
+                s("water"),
+                s("cauldron"),
+                water(1),
+                drip(1047),
+            ),
+            (
+                "pointed_dripstone",
+                s("lava"),
+                s("cauldron"),
+                s("lava_cauldron"),
+                drip(1046),
+            ),
+            (
+                "pointed_dripstone",
+                s("mud"),
+                s("cauldron"),
+                water(1),
+                drip(1047),
+            ),
+            (
+                "pointed_dripstone",
+                s("water"),
+                water(1),
+                water(2),
+                drip(1047),
+            ),
+            ("pointed_dripstone", s("water"), water(3), water(3), vec![]),
+            ("pointed_dripstone", s("lava"), water(1), water(1), vec![]),
+            (
+                "pointed_dripstone",
+                s("water"),
+                s("powder_snow_cauldron"),
+                s("powder_snow_cauldron"),
+                vec![],
+            ),
+            (
+                "pointed_dripstone",
+                s("lava"),
+                s("lava_cauldron"),
+                s("lava_cauldron"),
+                vec![],
+            ),
+            (
+                "pointed_dripstone",
+                s("stone"),
+                s("cauldron"),
+                s("cauldron"),
+                vec![],
+            ),
+            (
+                "pointed_dripstone",
+                with_int(s("water"), "level", 1),
+                s("cauldron"),
+                s("cauldron"),
+                vec![],
+            ),
+            // Any free-hanging speleothem tip carries the fluid at the tick.
+            (
+                "sulfur_spike",
+                s("water"),
+                s("cauldron"),
+                water(1),
+                drip(1047),
+            ),
+        ];
+        for (block, above, cauldron, after, events) in cases {
+            assert_eq!(
+                drip_tick(block, above, cauldron),
+                (after, events),
+                "{block} under {above}, cauldron {cauldron}"
+            );
+        }
+    }
+
+    /// No tip above, a blocked path, a waterlogged tip: nothing.
+    #[test]
+    fn drip_tick_needs_a_free_tip() {
+        let mut world = MemoryWorld::new();
+        world.put(C, s("cauldron"));
+        tick(&mut world, s("cauldron"), C);
+        assert_eq!(world.state(C), s("cauldron"));
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(8, 72, 8), s("water"));
+        world.put(BlockPos::new(8, 71, 8), s("stone"));
+        let tip = crate::blocks::families::state::with(
+            s("pointed_dripstone"),
+            "vertical_direction",
+            "down",
+        );
+        world.put(BlockPos::new(8, 70, 8), tip);
+        world.put(BlockPos::new(8, 67, 8), s("glass"));
+        world.put(C, s("cauldron"));
+        tick(&mut world, s("cauldron"), C);
+        assert_eq!(world.state(C), s("cauldron"));
+        world.put(BlockPos::new(8, 67, 8), s("air"));
+        world.put(
+            BlockPos::new(8, 70, 8),
+            crate::blocks::families::state::with_bool(tip, "waterlogged", true),
+        );
+        tick(&mut world, s("cauldron"), C);
+        assert_eq!(world.state(C), s("cauldron"));
+        assert!(level_events(&world).is_empty());
     }
 }
