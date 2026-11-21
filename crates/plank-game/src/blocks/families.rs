@@ -27,7 +27,8 @@
 //! the same modules ([`crate::fluids`], [`crate::redstone`], [`crate::piston`]).
 //!
 //! Waterloggable blocks are placed waterlogged in a water source and schedule a water tick on
-//! every shape update while waterlogged. Doors, trapdoors, fence gates and lamps read redstone
+//! shape updates while waterlogged (unless the update removes a block whose class checks
+//! survival first, [`update_shape`]). Doors, trapdoors, fence gates and lamps read redstone
 //! power when placed (M9 R4, `redstone::openable` and `redstone::lamp`).
 //!
 //! The `tier2_*` modules hold the tier-2 families of D14 (W5): multiface sheets and vines,
@@ -686,13 +687,18 @@ pub fn default_can_be_replaced(state: u16, context: &PlaceContext<'_>) -> bool {
 }
 
 /// `updateShape`; see [`BlockBehaviour::update_shape`].
+///
+/// A waterlogged state schedules its water tick where its vanilla class does (FL §5 audit):
+/// most classes schedule it first, whatever the shape update does next; the classes that
+/// check survival first ([`water_tick_after_survival`]) schedule it only when the block stays.
 pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     use Family as F;
     let state = update.state;
-    if waterlogged(state) {
+    let water_after_survival = waterlogged(state) && water_tick_after_survival(state);
+    if waterlogged(state) && !water_after_survival {
         schedule_water_tick(world, update.pos);
     }
-    match family(state) {
+    let new_state = match family(state) {
         F::Plain
         | F::Deferred
         | F::Unreplaceable
@@ -766,6 +772,37 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         F::Observer => observer::update_shape(world, update),
         F::PistonHead => piston::head::update_shape(world, update),
         F::NoteBlock => note::update_shape(world, update),
+    };
+    if water_after_survival && !state::is_air(new_state) {
+        schedule_water_tick(world, update.pos);
+    }
+    new_state
+}
+
+/// Whether the vanilla class of the waterloggable `state` checks survival before it schedules
+/// the water tick of a waterlogged state, so that a block the shape update removes schedules
+/// none: sea pickles, ladders, the four kinds of signs, hanging roots and the living corals
+/// (plants, fans and wall fans; dead corals schedule first). In these classes the update
+/// returns air exactly when that first check fails.
+fn water_tick_after_survival(state: u16) -> bool {
+    use Family as F;
+    match family(state) {
+        F::SeaPickle
+        | F::Ladder
+        | F::StandingSign
+        | F::WallSign
+        | F::CeilingHangingSign
+        | F::WallHangingSign
+        | F::Hanging { center: false } => true,
+        F::CoralPlant | F::CoralWallFan => {
+            plank_data::physics::block_of_state(state).is_some_and(|b| {
+                matches!(
+                    b.class,
+                    "CoralPlantBlock" | "CoralFanBlock" | "CoralWallFanBlock"
+                )
+            })
+        }
+        _ => false,
     }
 }
 

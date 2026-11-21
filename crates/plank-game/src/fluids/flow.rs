@@ -620,7 +620,6 @@ mod tests {
 
     use super::*;
     use crate::blocks::families::state::get_bool;
-    use crate::fluids::test_hooks;
     use crate::loot::random::{LegacyRandom, RandomSource};
     use crate::world::memory::MemoryWorld;
 
@@ -847,7 +846,7 @@ mod tests {
     fn one_spread_schedules_n_p_s_w_e() {
         // FL §1.13: the first ring's writes schedule their own ticks (onPlace) and, through
         // the neighbour update of the first write, the source's: N, P, S, W, E.
-        let mut world = test_hooks::world();
+        let mut world = MemoryWorld::new();
         floor(&mut world, 8, 8, 14);
         let c = BlockPos::new(8, Y, 8);
         world.set_block_default(c, water(0), UpdateFlags::ALL);
@@ -870,7 +869,7 @@ mod tests {
     #[test]
     fn water_source_diamond_one_ring_per_5_ticks() {
         // FL §1.13 / F1: one ring every 5 ticks, ring d at level d, radius 7 at T+35.
-        let mut world = test_hooks::world();
+        let mut world = MemoryWorld::new();
         floor(&mut world, 0, 0, 14);
         world.set_block_default(p(0, 0), water(0), UpdateFlags::ALL);
         for ring in 0..=8 {
@@ -900,7 +899,7 @@ mod tests {
     #[test]
     fn lava_rings_every_30_ticks() {
         // F2 / SP1: rings at 30-tick intervals (never 120), levels 2, 4, 6, radius 3.
-        let mut world = test_hooks::world();
+        let mut world = MemoryWorld::new();
         floor(&mut world, 0, 0, 8);
         world.set_block_default(p(0, 0), lava(0), UpdateFlags::ALL);
         for ring in 0..=4 {
@@ -1108,10 +1107,13 @@ mod tests {
             .find(|&seed| LegacyRandom::new(seed).next_int_bounded(4) != 0)
             .unwrap();
         let (source, cell) = (p(0, 0), p(1, 0));
-        let setup = |mut world: MemoryWorld| {
+        let setup = |mut world: MemoryWorld, water_east: bool| {
             floor(&mut world, 0, 0, 6);
             world.put(source, lava(0));
             world.put(cell, lava(4));
+            if water_east {
+                world.put(p(2, 0), water(0));
+            }
             world.context().random = LegacyRandom::new(seed);
             ticks::schedule_tick(
                 &mut world,
@@ -1134,19 +1136,20 @@ mod tests {
             at_cell[0].delay
         };
 
-        let world = setup(test_hooks::world());
+        let world = setup(MemoryWorld::new(), false);
         assert_eq!(world.state(cell), lava(2));
         assert_eq!(world.context_ref().random, drawn, "one draw");
         assert_eq!(saved_delay(&world), 30);
 
-        // When `onPlace` schedules nothing (lava it converts), the drawn delay stays: the
-        // stale tick of D23.
-        let world = setup(test_hooks::world_without_on_place());
+        // When `onPlace` schedules nothing because it converted the lava (water east of the
+        // cell: cobblestone), the drawn delay stays: the stale tick of D23.
+        let world = setup(MemoryWorld::new(), true);
+        assert_eq!(world.state(cell), s("cobblestone"));
         assert_eq!(world.context_ref().random, drawn);
         assert_eq!(saved_delay(&world), 120);
 
         // No rise, no draw: the same cell already at 6 re-ticks without touching the random.
-        let mut world = test_hooks::world();
+        let mut world = MemoryWorld::new();
         floor(&mut world, 0, 0, 6);
         world.put(source, lava(0));
         world.put(cell, lava(2));
@@ -1191,7 +1194,7 @@ mod tests {
         // A hole four blocks east: beyond normal lava's search (every side flows, amount 6),
         // within fast lava's (only east flows, amount 7, re-ticked after 10).
         for fast in [false, true] {
-            let mut world = test_hooks::world();
+            let mut world = MemoryWorld::new();
             world.context().environment.fast_lava = fast;
             floor(&mut world, 0, 0, 8);
             world.put(BlockPos::new(4, Y - 1, 0), 0);
