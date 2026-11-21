@@ -741,6 +741,18 @@
       "from": "m9b/climate/climate_cases.txt",
       "kind": "text",
       "reason": "climate vectors from xtask/probe/ClimateCases.java run against the official 26.3 server jar (M9b D36): temperature, biome-info and frozen-stack simplex samples, height-adjusted temperatures and precipitation of seven biomes at sea levels 63 and -63, frozen-modifier grids and BiomeManager zoom grids at three seeds"
+    },
+    {
+      "out": "m9b/level_particles.eyeblossom_open.bin",
+      "from": "m9b-world/eyeblossom/level_particles.open.0.bin",
+      "kind": "packet",
+      "reason": "a closed eyeblossom at (4, -59, 2) opening on a random tick at time 12600 (M9b S5): one trail particle at the block centre, colour 0xfc7812, duration 21"
+    },
+    {
+      "out": "m9b/level_particles.eyeblossom_close.bin",
+      "from": "m9b-world/eyeblossom/level_particles.close.0.bin",
+      "kind": "packet",
+      "reason": "an open eyeblossom at (4, -60, 7) closing on a random tick at time 23500 (M9b S5): one trail particle at the block centre, colour 0x5f5f5f, duration 22"
     }
   ],
   "derived": [

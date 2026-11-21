@@ -19,13 +19,15 @@
 //!   64 blocks of the block's corner.
 
 use bytes::Bytes;
-use plank_game::world::events::{SoundSource, WorldEvent, relative_to_block};
+use plank_game::world::events::{Particle, SoundSource, WorldEvent, relative_to_block};
 use plank_nbt::Tag;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
+use plank_protocol::packets::play::particles::particle_randomization;
 use plank_protocol::packets::play::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, LevelEvent,
-    SectionBlockChange, SectionBlocksUpdate, Sound, SoundEventRef,
+    LevelParticles, ParticleOptions, SectionBlockChange, SectionBlocksUpdate, Sound, SoundEventRef,
+    TrailParticle,
 };
 use plank_protocol::types::{Nbt, VarInt};
 use plank_protocol::{Encode, Packet, encode_packet};
@@ -41,6 +43,10 @@ use super::update_tags::update_tag;
 
 /// Range of level events and block events (blocks).
 const LEVEL_EVENT_RANGE: f64 = 64.0;
+/// `ServerLevel.sendParticles`: players within this many blocks see a particle.
+const PARTICLE_RANGE: f64 = 32.0;
+/// The same with `overrideLimiter`.
+const PARTICLE_RANGE_OVERRIDE: f64 = 512.0;
 /// Range of `block_destruction` overlays (blocks).
 const DESTRUCTION_RANGE: f64 = 32.0;
 
@@ -344,11 +350,58 @@ pub(crate) fn dispatch_events(
             item @ (WorldEvent::DropResources { .. } | WorldEvent::SpawnItem { .. }) => {
                 items.push(item);
             }
-            // M9b W0 integration: send `level_particles` (package X2's packet) with the
-            // particle, the flags, position, spread, maximum speed and count to the players
-            // within 32 blocks of `pos` (512 with `override_limiter`), the default
-            // randomization, as `ServerLevel.sendParticles` does (M9b D12, D40).
-            WorldEvent::Particles { .. } => {}
+            // M9b D12, D40: `ServerLevel.sendParticles` — the players within 32 blocks of
+            // `pos` (512 with `override_limiter`) get one `level_particles` with the default
+            // randomization.
+            WorldEvent::Particles {
+                particle,
+                override_limiter,
+                always_show,
+                pos,
+                dist,
+                max_speed,
+                count,
+            } => {
+                let particle = match particle {
+                    Particle::Trail {
+                        target,
+                        color,
+                        duration,
+                    } => ParticleOptions::Trail(TrailParticle {
+                        target: Vec3 {
+                            x: target[0],
+                            y: target[1],
+                            z: target[2],
+                        },
+                        color,
+                        duration: VarInt(duration),
+                    }),
+                };
+                let Some(packet) = encode(&LevelParticles {
+                    particle,
+                    override_limiter,
+                    always_show,
+                    x: pos[0],
+                    y: pos[1],
+                    z: pos[2],
+                    x_dist: dist[0],
+                    y_dist: dist[1],
+                    z_dist: dist[2],
+                    x_max_speed: max_speed[0],
+                    y_max_speed: max_speed[1],
+                    z_max_speed: max_speed[2],
+                    count: VarInt(count),
+                    randomization: VarInt(particle_randomization::DEFAULT),
+                }) else {
+                    continue;
+                };
+                let range = if override_limiter {
+                    PARTICLE_RANGE_OVERRIDE
+                } else {
+                    PARTICLE_RANGE
+                };
+                broadcast_near(players, None, pos, range, &packet);
+            }
         }
     }
     items

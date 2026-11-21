@@ -4,7 +4,9 @@
 //! command feedback), and of the M7/M8 packets (`tests/fixtures/26.3/m7/`: block changes,
 //! sounds, signs, menus, stacks with components, item entities, the recipe book and light
 //! updates), and of the M9 packets (`tests/fixtures/26.3/m9/`: `neighbor_updates` debug events,
-//! the ticking state and step packets of a frozen server, a note block's block event and sound).
+//! the ticking state and step packets of a frozen server, a note block's block event and sound),
+//! and of the M9b packets (`tests/fixtures/26.3/m9b/`: the trail particles of an eyeblossom that
+//! opens and one that closes).
 //! Stacks are measured and decoded with `plank-items`; stacks whose component hashes Paper
 //! accepted from the scripted client pin those hashes.
 //!
@@ -28,6 +30,7 @@ use plank_items::{ComponentType, ItemId, ItemStack};
 use plank_nbt::Tag;
 use plank_protocol::packets::play::block::{level_event, sound_source};
 use plank_protocol::packets::play::command::parser_id;
+use plank_protocol::packets::play::particles::particle_randomization;
 use plank_protocol::packets::play::recipe::recipe_book_flags;
 use plank_protocol::packets::play::{
     AddEntity, ArgumentParser, BundleDelimiter, ChatTypeBound, CommandNode, CommandNodeKind,
@@ -44,6 +47,7 @@ use plank_protocol::packets::play::{
     SectionBlocksUpdate, SetCursorItem, SetEntityMotion, SetEquipment, SetPlayerInventory,
     SignSide, Sound, SwingAnimation, TakeItemEntity, UpdateRecipes,
 };
+use plank_protocol::packets::play::{LevelParticles, ParticleOptions};
 use plank_protocol::types::{EncodedStack, LpVec3, VarInt, install_component_value_length};
 use plank_protocol::{Decode, Encode, decode_exact};
 use plank_types::text::{ClickEvent, HoverEvent, NamedColor, TextColor};
@@ -1308,4 +1312,66 @@ fn m9_note_block_event_and_sound() {
     #[allow(clippy::cast_possible_truncation)]
     let pitch = 2f64.powf(-11.0 / 12.0) as f32;
     assert_eq!(p.pitch, pitch);
+}
+
+// ---------------------------------------------------------------------------------------------
+// M9b: the eyeblossom's trail particle (`tests/fixtures/26.3/m9b/`, Paper 26.3-257)
+// ---------------------------------------------------------------------------------------------
+
+fn golden_m9b<T: Decode + Encode + Debug>(name: &str) -> T {
+    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    path.extend(["..", "..", "tests", "fixtures", "26.3", "m9b", name]);
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    round_trip(&bytes, name)
+}
+
+/// Checks an eyeblossom's trail at the centre of `block`: one particle, no spread or speed, the
+/// default randomization, and a target that is the centre moved by a velocity (x and z in
+/// [-0.5, 0.5), y in [1, 2)) over a lifetime in [0.5, 1.5) whose 20-tick floor is the duration.
+fn check_eyeblossom_trail(p: &LevelParticles, block: (i32, i32, i32), color: i32, duration: i32) {
+    let ParticleOptions::Trail(trail) = p.particle;
+    assert_eq!(
+        plank_items::registry::entry_of(
+            "minecraft:particle_type",
+            u32::try_from(p.particle.type_id()).unwrap()
+        ),
+        Some("minecraft:trail")
+    );
+    let centre = (
+        f64::from(block.0) + 0.5,
+        f64::from(block.1) + 0.5,
+        f64::from(block.2) + 0.5,
+    );
+    assert_eq!((p.x, p.y, p.z), centre);
+    assert_eq!(trail.color, color);
+    assert_eq!(trail.duration, VarInt(duration));
+    // The lifetime l satisfies floor(20 l) = duration.
+    let low = f64::from(duration) / 20.0;
+    let high = f64::from(duration + 1) / 20.0;
+    let (dx, dy, dz) = (
+        trail.target.x - p.x,
+        trail.target.y - p.y,
+        trail.target.z - p.z,
+    );
+    assert!(dy >= low && dy < 2.0 * high, "{dy}");
+    assert!(
+        dx.abs() <= 0.5 * high && dz.abs() <= 0.5 * high,
+        "{dx} {dz}"
+    );
+    // Everything else is what `LevelParticles::single` writes.
+    assert_eq!(
+        *p,
+        LevelParticles::single(p.particle, centre.0, centre.1, centre.2)
+    );
+    assert_eq!(p.randomization, VarInt(particle_randomization::DEFAULT));
+}
+
+#[test]
+fn m9b_level_particles_eyeblossom() {
+    // A closed eyeblossom at (4, -59, 2) opening on a random tick at time 12600.
+    let p: LevelParticles = golden_m9b("level_particles.eyeblossom_open.bin");
+    check_eyeblossom_trail(&p, (4, -59, 2), 0x00FC_7812, 21);
+    // An open eyeblossom at (4, -60, 7) closing on a random tick at time 23500.
+    let p: LevelParticles = golden_m9b("level_particles.eyeblossom_close.bin");
+    check_eyeblossom_trail(&p, (4, -60, 7), 0x005F_5F5F, 22);
 }

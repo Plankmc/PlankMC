@@ -3,9 +3,10 @@
 Real data written by **Paper 26.3-251-da964e3** (protocol 777, DataVersion 5023), cut down to
 what the M3 (Anvil worlds) and M4 (multiplayer packets) tests need; the M6 command packets (`m6/`)
 and the M7 packets (`m7/`) come from **Paper 26.3-252** (same protocol), the M9 packets (`m9/`)
-from **Paper 26.3-256**, `m9/java_hash_cases.txt` from the JDK 25 collections and
-`m9b/climate_cases.txt` from the official 26.3 server jar (Plank's climate probe). The whole folder
-stays under 578 KiB: 450 KiB, plus 64 KiB added in M9 for `m9/` and 64 KiB in M9b for `m9b/`
+from **Paper 26.3-256**, `m9/java_hash_cases.txt` from the JDK 25 collections,
+`m9b/climate_cases.txt` from the official 26.3 server jar (Plank's climate probe) and the M9b
+particles (`m9b/level_particles.*`) from **Paper 26.3-257**. The whole folder stays under 578 KiB:
+450 KiB, plus 64 KiB added in M9 for `m9/` and 64 KiB in M9b for `m9b/`
 (`cargo xtask fixtures verify` enforces it).
 
 Rules:
@@ -56,6 +57,7 @@ fixtures never depend on the code they test.
 | `m9/ticks/` | `plank-testkit` `tests/paper_m9.rs` `capture_m9_ticks` (spikes S1, S7): a throwaway flat Paper 26.3-256-1eda666 (offline, view and simulation distance 4, `spawn-protection=0`, no mobs, `random_tick_speed 0`, `ops.json` with Alpha at level 4) started through `plank_testkit::tick_cases`, frozen before Alpha and Bravo joined; redstone contraptions built with RCON, then frozen steps (`tick step 1`), a note block click, lever clicks with and without `neighbor_updates` subscriptions; one folder per step with every body each player received (at most five `debug/event`s per step), plus `capture.txt`, `notes.txt` and `report.txt` |
 | `m9/java_hash/` | `plank-testkit` `tests/paper_m9.rs` `java_hash_cases` (spike S6): `xtask/probe/JavaHashCases.java` run with `java --add-opens java.base/java.util=ALL-UNNAMED` in a throwaway `eclipse-temurin:25-jdk` (Java 25.0.5) |
 | `m9b/climate/` | `cargo xtask extract-data --probe-only` (M9b D36): `xtask/probe/ClimateCases.java` run next to the data probe in `eclipse-temurin:25-jdk` against the cached official 26.3 server jar (ADR 0013); `xtask/src/probe.rs` checks its shape and stages it |
+| `m9b-world/eyeblossom/` | `plank-testkit` `tests/paper_m9b_world.rs` `s5_eyeblossom` (M9b spike S5): a throwaway flat Paper 26.3-257 (offline, view and simulation distance 4, `spawn-protection=0`, no structures, no mobs) started through `plank_testkit::tick_cases`, frozen before Alpha joined; closed eyeblossoms placed with RCON at time 6000, then `time set 12600` (later 23500) with `random_tick_speed 64` until the first flip and 0 after it; every `level_particles` and `sound` body Alpha received in the flipping steps |
 
 A throwaway's clean stop is detected by Paper's `All RegionFile I/O tasks to complete` line:
 26.3 no longer logs vanilla's `ThreadedAnvilChunkStorage: All dimensions are saved`.
@@ -292,6 +294,20 @@ Printed by Plank's own `xtask/probe/ClimateCases.java`, which calls the official
 | Fixture | Why |
 |---|---|
 | `m9b/climate_cases.txt` | the climate numbers Plank's `environment` port must reproduce bit for bit (format in its header; floats as IEEE 754 bits): 80 samples of the temperature noise (seed 1234), 84 of the biome-info noise (2345) and 80 of the frozen-temperature stack (3456) with its three layers; height-adjusted temperatures and precipitation of plains, windswept hills, taiga, snowy plains, frozen and deep frozen ocean and desert in 8 columns at 10 heights for sea levels 63 and -63; the frozen modifier on a 64 × 64 grid near the origin and a 32 × 32 grid near (1000000, -2000000); `BiomeManager.getBiome`'s chosen quart cell on 24 × 24 grids at two heights for world seeds 0, 8008135 and -4172144997902289642 (with their hashed seeds) |
+
+### Particle fixtures (`m9b/`)
+
+The `.bin` files are `level_particles` bodies exactly as Paper 26.3-257 sent them, without the
+packet id or length prefix, copied from the staging folder written by `plank-testkit`
+`tests/paper_m9b_world.rs` (`s5_eyeblossom`; the manifest `source` is the staged
+`m9b-world/eyeblossom/level_particles.<open|close>.<n>.bin`). Each must decode into
+`LevelParticles` and re-encode to the same bytes (`crates/plank-protocol/tests/packet_golden.rs`,
+`m9b_level_particles_eyeblossom`). The spike answers are in `reference/m9-research/spikes-m9b.md`.
+
+| Fixture | Why |
+|---|---|
+| `m9b/level_particles.eyeblossom_open.bin` | a closed eyeblossom at (4, -59, 2) opening on a random tick at time 12600: one `minecraft:trail` particle at the block centre, colour 0xfc7812, duration 21, no spread or speed, count 1 |
+| `m9b/level_particles.eyeblossom_close.bin` | an open eyeblossom at (4, -60, 7) closing on a random tick at time 23500: colour 0x5f5f5f, duration 22 |
 
 ### Worlds (`worlds/`)
 

@@ -4,8 +4,8 @@
 //! Entity packets live in [`entity`], chat packets in [`chat`], commands in [`command`],
 //! titles and the play-state transfer in [`title`], the locator bar in [`waypoint`], block
 //! interaction in [`block`], inventories and menus in [`inventory`], recipes in [`recipe`],
-//! light updates in [`light`] and debug subscriptions in [`debug`]; all of them are re-exported
-//! here.
+//! light updates in [`light`], debug subscriptions in [`debug`] and server-sent particles in
+//! [`particles`]; all of them are re-exported here.
 
 use plank_types::{BlockPos, GameProfile, Identifier, TextComponent};
 use uuid::Uuid;
@@ -27,6 +27,7 @@ pub mod debug;
 pub mod entity;
 pub mod inventory;
 pub mod light;
+pub mod particles;
 pub mod recipe;
 pub mod title;
 pub mod waypoint;
@@ -65,6 +66,7 @@ pub use inventory::{
     SetPlayerInventory,
 };
 pub use light::LightUpdate;
+pub use particles::{LevelParticles, ParticleOptions, TrailParticle};
 pub use recipe::{
     OptionalVarInt, PlaceGhostRecipe, PlaceRecipe, PropertySet, RecipeBookAdd, RecipeBookAddEntry,
     RecipeBookChangeSettings, RecipeBookRemove, RecipeBookSeenRecipe, RecipeBookSettings,
