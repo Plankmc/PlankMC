@@ -1,6 +1,7 @@
 //! Connection families, whose sides follow their neighbours on every shape update: fences,
 //! fence gates (`in_wall`), walls (low/tall sides and the post, from the block above) and
-//! panes/bars.
+//! panes/bars. A fence gate placed next to a neighbour signal is placed `open` and `powered`
+//! (M9 design D27); power changes afterwards are [`crate::redstone::openable`]'s.
 
 use plank_data::shapes::Aabb;
 use plank_types::BlockPos;
@@ -12,6 +13,7 @@ use super::state::{
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
+use crate::redstone::signal::has_neighbor_signal;
 use crate::world::{BlockWorld, Direction, relative};
 
 const SIDES: [Direction; 4] = [
@@ -99,7 +101,7 @@ pub fn state_for_placement(
             Some(wall_shape(world, fresh, pos, sides))
         }
         Family::FenceGate => {
-            // No redstone power yet (D10): placed closed and unpowered.
+            let powered = has_neighbor_signal(world, pos);
             let direction = context.horizontal_direction();
             let in_wall = match axis(direction) {
                 Axis::Z => {
@@ -111,11 +113,9 @@ pub fn state_for_placement(
                         || is_wall_at(world, relative(pos, Direction::South))
                 }
             };
-            Some(with_bool(
-                state::with_dir(fresh, "facing", direction),
-                "in_wall",
-                in_wall,
-            ))
+            let state = state::with_dir(fresh, "facing", direction);
+            let state = with_bool(with_bool(state, "open", powered), "powered", powered);
+            Some(with_bool(state, "in_wall", in_wall))
         }
         _ => Some(fresh),
     }

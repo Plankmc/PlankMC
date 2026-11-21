@@ -1,61 +1,264 @@
 //! Buttons (M9 design D27, RS §1.10): pressed by a player, released by their tick (stone and
 //! polished blackstone 20 ticks, every other button 30; arrows are M10).
 //!
-//! W0 stubs (package R4).
+//! A press (only of an unpowered button; a pressed one consumes the click) writes `powered`
+//! (flags 3), sends the lever's two six-neighbour updates
+//! ([`update_attached_neighbours`](super::lever::update_attached_neighbours)), schedules the
+//! release and plays the set's click-on sound for everyone but the presser. The tick of a
+//! pressed button re-checks it: no arrow keeps a wooden button down until M10, so it is
+//! released (flags 3), the same updates run and the click-off sound plays for everyone. The
+//! press durations and the sound sets are hand tables (D33).
 
 use plank_types::BlockPos;
 
+use super::interact::play_sound;
+use super::lever::{connected_direction, update_attached_neighbours};
+use crate::blocks::families::state::{get_bool, name, with_bool};
 use crate::interaction::place_context::Placer;
-use crate::interaction::use_on::InteractionResult;
+use crate::interaction::use_on::{InteractionResult, SwingSource};
+use crate::redstone::signal::MAX_SIGNAL;
+use crate::world::events::SoundSource;
+use crate::world::flags::UpdateFlags;
+use crate::world::ticks::schedule_block_tick;
 use crate::world::{BlockWorld, Direction};
 
-/// `affectNeighborsAfterRemoval` (buttons). W0 stub: nothing.
+/// `ticksToStayPressed`: 20 for the stone and polished blackstone buttons, 30 for the wooden
+/// ones.
+pub fn ticks_to_stay_pressed(state: u16) -> i32 {
+    match name(state) {
+        "minecraft:stone_button" | "minecraft:polished_blackstone_button" => 20,
+        _ => 30,
+    }
+}
+
+/// The button's `BlockSetType` sound family (`block.<family>_button.click_on`).
+fn sound_family(state: u16) -> &'static str {
+    let block = name(state);
+    if matches!(
+        block,
+        "minecraft:stone_button" | "minecraft:polished_blackstone_button"
+    ) {
+        "stone"
+    } else if block.contains("cherry") {
+        "cherry_wood"
+    } else if block.contains("bamboo") {
+        "bamboo_wood"
+    } else if block.contains("crimson") || block.contains("warped") {
+        "nether_wood"
+    } else {
+        "wooden"
+    }
+}
+
+/// `getSound(pressed)`: the set's click-on or click-off sound.
+fn click_sound(state: u16, pressed: bool) -> String {
+    let suffix = if pressed { "on" } else { "off" };
+    format!(
+        "minecraft:block.{}_button.click_{suffix}",
+        sound_family(state)
+    )
+}
+
+/// `playSound(player, pos, pressed)`: volume 1, pitch 1; the presser (`except`) does not hear
+/// a press, everyone hears a release.
+fn play_click(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    pressed: bool,
+    except: Option<i32>,
+) {
+    play_sound(
+        world,
+        pos,
+        &click_sound(state, pressed),
+        SoundSource::Blocks,
+        1.0,
+        1.0,
+        except,
+    );
+}
+
+/// `affectNeighborsAfterRemoval` (buttons): a pressed button tells its neighbours and those of
+/// its block that it is gone, unless a piston moved it.
 pub fn affect_neighbors_after_removal(
     world: &mut dyn BlockWorld,
     old_state: u16,
     pos: BlockPos,
     moved_by_piston: bool,
 ) {
-    let _ = (world, old_state, pos, moved_by_piston);
+    if !moved_by_piston && get_bool(old_state, "powered") {
+        update_attached_neighbours(world, old_state, pos);
+    }
 }
 
-/// The scheduled block tick (buttons). W0 stub: nothing.
+/// The scheduled block tick (buttons): `checkPressed` of a pressed button. Without arrows (M10)
+/// nothing keeps it pressed: released with flags 3, the two updates, the click-off for
+/// everyone.
 pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let _ = (world, state, pos);
+    if !get_bool(state, "powered") {
+        return;
+    }
+    world.set_block_default(pos, with_bool(state, "powered", false), UpdateFlags::ALL);
+    update_attached_neighbours(world, state, pos);
+    play_click(world, state, pos, false, None);
 }
 
-/// `isSignalSource` (buttons). W0 stub: `false`.
+/// `isSignalSource` (buttons): always.
 pub fn is_signal_source(state: u16) -> bool {
     let _ = state;
-    false
+    true
 }
 
-/// `getSignal` (buttons): the weak power towards the receiver at `pos - direction`.
-/// W0 stub: 0.
+/// `getSignal` (buttons): 15 to every side while pressed.
 pub fn signal(world: &dyn BlockWorld, state: u16, pos: BlockPos, direction: Direction) -> i32 {
-    let _ = (world, state, pos, direction);
-    0
+    let _ = (world, pos, direction);
+    if get_bool(state, "powered") {
+        MAX_SIGNAL
+    } else {
+        0
+    }
 }
 
-/// `getDirectSignal` (buttons): the strong power towards the receiver at
-/// `pos - direction`. W0 stub: 0.
+/// `getDirectSignal` (buttons): 15 while pressed, only into the block it is attached to.
 pub fn direct_signal(
     world: &dyn BlockWorld,
     state: u16,
     pos: BlockPos,
     direction: Direction,
 ) -> i32 {
-    let _ = (world, state, pos, direction);
-    0
+    if connected_direction(state) == direction {
+        signal(world, state, pos, direction)
+    } else {
+        0
+    }
 }
 
-/// `useWithoutItem` (buttons). W0 stub: `Pass`.
+/// `useWithoutItem` (buttons): a pressed button consumes the click; otherwise `press`, a
+/// success with the client's swing.
 pub fn use_without_item(
     world: &mut dyn BlockWorld,
     placer: &Placer,
     state: u16,
     pos: BlockPos,
 ) -> InteractionResult {
-    let _ = (world, placer, state, pos);
-    InteractionResult::Pass
+    if get_bool(state, "powered") {
+        return InteractionResult::Consume;
+    }
+    press(world, state, pos, Some(placer.entity_id));
+    InteractionResult::Success(SwingSource::Client)
+}
+
+/// `ButtonBlock.press`: `powered` (flags 3), the two updates, the release tick, the click-on
+/// sound for everyone but `presser`.
+pub fn press(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, presser: Option<i32>) {
+    world.set_block_default(pos, with_bool(state, "powered", true), UpdateFlags::ALL);
+    update_attached_neighbours(world, state, pos);
+    schedule_block_tick(world, pos, state, ticks_to_stay_pressed(state));
+    play_click(world, state, pos, true, presser);
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_data::blocks::BLOCKS;
+
+    use super::*;
+    use crate::blocks::reactor::{Reactor, reactor};
+    use crate::redstone::interact::testing::{p, placer, s, sound_names, sounds, sw};
+    use crate::redstone::signal::has_neighbor_signal;
+    use crate::world::memory::MemoryWorld;
+
+    #[test]
+    fn button_20_and_30() {
+        let mut timings = Vec::new();
+        for block in BLOCKS {
+            let state = block.default_state;
+            if reactor(state) == Reactor::Button {
+                timings.push((block.name, ticks_to_stay_pressed(state)));
+                let sound = click_sound(state, true);
+                assert!(
+                    crate::blocks::sign::sound_id(&sound).is_some(),
+                    "{}: {sound}",
+                    block.name
+                );
+                assert!(crate::blocks::sign::sound_id(&click_sound(state, false)).is_some());
+            }
+        }
+        assert_eq!(timings.len(), 15);
+        for (name, ticks) in timings {
+            let stone = matches!(
+                name,
+                "minecraft:stone_button" | "minecraft:polished_blackstone_button"
+            );
+            assert_eq!(ticks, if stone { 20 } else { 30 }, "{name}");
+        }
+        // Pressed at game time 0: a stone button is released at 20, an oak one at 30.
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("stone"));
+        world.put(p(5, -1, 0), s("stone"));
+        let stone = p(0, 0, 0);
+        let oak = p(5, 0, 0);
+        world.put(stone, sw("stone_button", &[("face", "floor")]));
+        world.put(oak, sw("oak_button", &[("face", "floor")]));
+        for pos in [stone, oak] {
+            let state = world.state(pos);
+            use_without_item(&mut world, &placer(), state, pos);
+        }
+        // A click on a pressed button consumes it and changes nothing.
+        let pressed = world.state(stone);
+        assert_eq!(
+            use_without_item(&mut world, &placer(), pressed, stone),
+            InteractionResult::Consume
+        );
+        assert!(has_neighbor_signal(&world, p(0, -1, 1)));
+        let pressed_at =
+            |world: &MemoryWorld| [stone, oak].map(|pos| get_bool(world.state(pos), "powered"));
+        world.step(19);
+        assert_eq!(pressed_at(&world), [true, true]);
+        world.step(1);
+        assert_eq!(pressed_at(&world), [false, true]);
+        world.step(9);
+        assert_eq!(pressed_at(&world), [false, true]);
+        world.step(1);
+        assert_eq!(pressed_at(&world), [false, false]);
+        assert!(!has_neighbor_signal(&world, p(0, -1, 1)));
+        // Click-on sounds skip the presser; click-off sounds are for everyone.
+        assert_eq!(
+            sound_names(&world),
+            [
+                "minecraft:block.stone_button.click_on",
+                "minecraft:block.wooden_button.click_on",
+                "minecraft:block.stone_button.click_off",
+                "minecraft:block.wooden_button.click_off",
+            ]
+        );
+        let excepts: Vec<Option<i32>> = sounds(&world).iter().map(|h| h.except).collect();
+        assert_eq!(excepts, [Some(7), Some(7), None, None]);
+    }
+
+    #[test]
+    fn button_sound_families() {
+        let family = |name: &str| sound_family(s(name));
+        assert_eq!(family("polished_blackstone_button"), "stone");
+        assert_eq!(family("cherry_button"), "cherry_wood");
+        assert_eq!(family("bamboo_button"), "bamboo_wood");
+        assert_eq!(family("warped_button"), "nether_wood");
+        assert_eq!(family("pale_oak_button"), "wooden");
+        assert_eq!(family("poplar_button"), "wooden");
+    }
+
+    #[test]
+    fn pressed_button_signals() {
+        let world = MemoryWorld::new();
+        let pos = p(0, 0, 0);
+        let up = sw("oak_button", &[("face", "ceiling"), ("powered", "true")]);
+        for direction in Direction::ALL {
+            assert_eq!(signal(&world, up, pos, direction), 15);
+            let strong = if direction == Direction::Down { 15 } else { 0 };
+            assert_eq!(direct_signal(&world, up, pos, direction), strong);
+        }
+        let released = with_bool(up, "powered", false);
+        assert_eq!(signal(&world, released, pos, Direction::Down), 0);
+        assert!(is_signal_source(released));
+    }
 }

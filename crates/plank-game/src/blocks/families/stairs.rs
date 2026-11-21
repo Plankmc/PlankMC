@@ -1,5 +1,7 @@
 //! Families whose half follows the click height: stairs (with corner shapes from their
-//! neighbours), slabs (merging into a double slab) and trapdoors.
+//! neighbours), slabs (merging into a double slab) and trapdoors. A trapdoor placed next to
+//! a neighbour signal is placed `open` and `powered` (M9 design D27); power changes
+//! afterwards are [`crate::redstone::openable`]'s.
 
 use plank_types::BlockPos;
 
@@ -9,6 +11,7 @@ use super::state::{
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
+use crate::redstone::signal::has_neighbor_signal;
 use crate::world::{BlockWorld, Direction, relative};
 
 /// `face != DOWN && (face == UP || click height <= 0.5)`: the lower half.
@@ -67,7 +70,9 @@ pub fn state_for_placement(
                     half,
                 )
             };
-            // No redstone power yet (D10): never placed open.
+            if has_neighbor_signal(world, pos) {
+                return Some(with_bool(with_bool(state, "open", true), "powered", true));
+            }
             Some(state)
         }
         _ => Some(fresh),

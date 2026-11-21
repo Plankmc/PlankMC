@@ -3,16 +3,21 @@
 //! `setPlacedBy` (`interaction::place`); each half's shape update removes it when the other
 //! half is gone. A player who breaks the half that does not drop removes the other half first
 //! without drops ([`prevent_other_half_drop`]).
+//!
+//! A door placed where either half would have a neighbour signal is placed `powered` and
+//! `open` (M9 design D27); the upper half copies the lower one. Power changes afterwards are
+//! [`crate::redstone::openable`]'s.
 
 use plank_types::BlockPos;
 
 use super::state::{
-    self, clockwise, counter_clockwise, get, get_dir, same_block, step, with, with_dir,
+    self, clockwise, counter_clockwise, get, get_dir, same_block, step, with, with_bool, with_dir,
 };
 use super::{Family, family};
 use crate::blocks::shape_update::ShapeUpdate;
 use crate::blocks::support::is_collision_shape_full_block;
 use crate::interaction::place_context::PlaceContext;
+use crate::redstone::openable::door_powered;
 use crate::world::events::WorldEvent;
 use crate::world::flags::UpdateFlags;
 use crate::world::{BlockWorld, Direction, relative};
@@ -107,9 +112,11 @@ pub fn state_for_placement(
             if !above_free() {
                 return None;
             }
-            // No redstone power yet (D10): `powered` and `open` stay false.
+            // Powered (and open) when either half's position has a neighbour signal (M9 D27).
+            let powered = door_powered(world, pos, Direction::Up);
             let state = with_dir(fresh, "facing", context.horizontal_direction());
             let state = with(state, "hinge", door_hinge(world, context));
+            let state = with_bool(with_bool(state, "powered", powered), "open", powered);
             Some(with(state, "half", "lower"))
         }
         Family::Bed => {
