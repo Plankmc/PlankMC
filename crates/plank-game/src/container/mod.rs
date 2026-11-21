@@ -2,7 +2,8 @@
 //!
 //! The M7 storage containers are chests (plain, trapped and the eight copper chests, single or
 //! double), barrels, ender chests, the 17 shulker boxes, dispensers, droppers and hoppers (the
-//! last three as storage only). This module decides what using one does ([`use_block`]); the
+//! last three as storage only); M9b adds furnaces, smokers, blast furnaces and brewing stands
+//! with their menus (design D30). This module decides what using one does ([`use_block`]); the
 //! viewers are counted by [`openers`] (rechecks are scheduled block ticks, M9 D17), and the
 //! decoded contents ([`block_entity`]) live in the level's block-entity store
 //! ([`crate::block_entity`], D15), written through to the chunk on every committed change.
@@ -38,11 +39,15 @@
 //! * A `lock` that the main-hand stack does not satisfy refuses with `container.isLocked`.
 //! * A pending `LootTable` refuses without anything sent (D23, a known difference: vanilla
 //!   rolls the loot first). Spectators get `container.spectatorCantOpen`, like vanilla.
+//!   Furnaces and brewing stands have no loot table (they are not randomizable containers):
+//!   only their lock is checked.
 
 pub mod block_entity;
 pub mod faces;
 pub mod insert;
 pub mod openers;
+
+use std::sync::Arc;
 
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
@@ -51,7 +56,7 @@ use plank_types::{BlockPos, TextComponent, Vec3};
 use plank_world::BlockEntity;
 
 use crate::interaction::rules::within_block_interaction_range;
-use crate::menu::Menu;
+use crate::menu::{Menu, SharedData};
 use crate::world::BlockWorld;
 
 /// The extra distance a container stays usable at (`Container.stillValidBlockEntity`).
@@ -70,7 +75,7 @@ pub enum Weather {
     Oxidized,
 }
 
-/// The storage containers of M7.
+/// The storage containers of M7, and the M9b containers with menus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContainerKind {
     /// `minecraft:chest`.
@@ -91,6 +96,14 @@ pub enum ContainerKind {
     Dropper,
     /// `minecraft:hopper`.
     Hopper,
+    /// `minecraft:furnace` (M9b D30).
+    Furnace,
+    /// `minecraft:smoker`.
+    Smoker,
+    /// `minecraft:blast_furnace`.
+    BlastFurnace,
+    /// `minecraft:brewing_stand`.
+    BrewingStand,
 }
 
 /// The menu a container opens.
@@ -131,20 +144,38 @@ impl MenuKind {
         }
     }
 
-    /// A new menu of this kind with window id `container_id`.
+    /// Whether the menu has data slots its block entity's live keys fill (furnaces, brewing
+    /// stands: [`MenuKind::new_menu_with`]).
+    pub const fn has_data(self) -> bool {
+        matches!(
+            self,
+            Self::Furnace | Self::Smoker | Self::BlastFurnace | Self::BrewingStand
+        )
+    }
+
+    /// A new menu of this kind with window id `container_id` (data slots showing zeros).
     pub fn new_menu(self, container_id: i32) -> Menu {
+        let data = match self {
+            Self::BrewingStand => crate::menu::brewing::empty_data(),
+            _ => crate::menu::furnace::empty_data(),
+        };
+        self.new_menu_with(container_id, data)
+    }
+
+    /// A new menu of this kind with window id `container_id`, its data slots (furnaces and
+    /// brewing stands; ignored otherwise) showing `data`.
+    pub fn new_menu_with(self, container_id: i32, data: Arc<SharedData>) -> Menu {
+        use crate::menu::{brewing, furnace};
         match self {
             Self::Generic9x3 => crate::menu::chest::new_menu(container_id, 3),
             Self::Generic9x6 => crate::menu::chest::new_menu(container_id, 6),
             Self::Generic3x3 => crate::menu::generic_3x3::new_menu(container_id),
             Self::Hopper => crate::menu::hopper::new_menu(container_id),
             Self::ShulkerBox => crate::menu::shulker::new_menu(container_id),
-            Self::Furnace => crate::menu::furnace::new_menu(container_id, "minecraft:furnace"),
-            Self::Smoker => crate::menu::furnace::new_menu(container_id, "minecraft:smoker"),
-            Self::BlastFurnace => {
-                crate::menu::furnace::new_menu(container_id, "minecraft:blast_furnace")
-            }
-            Self::BrewingStand => crate::menu::brewing::new_menu(container_id),
+            Self::Furnace => furnace::new_menu(container_id, "minecraft:furnace", data),
+            Self::Smoker => furnace::new_menu(container_id, "minecraft:smoker", data),
+            Self::BlastFurnace => furnace::new_menu(container_id, "minecraft:blast_furnace", data),
+            Self::BrewingStand => brewing::new_menu(container_id, data),
             Self::Lectern => crate::menu::lectern::new_menu(container_id),
         }
     }
@@ -163,6 +194,10 @@ impl ContainerKind {
             "dispenser" => Self::Dispenser,
             "dropper" => Self::Dropper,
             "hopper" => Self::Hopper,
+            "furnace" => Self::Furnace,
+            "smoker" => Self::Smoker,
+            "blast_furnace" => Self::BlastFurnace,
+            "brewing_stand" => Self::BrewingStand,
             _ if name.ends_with("shulker_box") => Self::ShulkerBox,
             _ if name.ends_with("copper_chest") => {
                 let stage = name.strip_prefix("waxed_").unwrap_or(name);
@@ -190,6 +225,19 @@ impl ContainerKind {
         !matches!(self, Self::EnderChest)
     }
 
+    /// Whether a pending `LootTable` keeps it closed (`RandomizableContainer`): every M7
+    /// container but the ender chest; not furnaces and brewing stands.
+    pub const fn randomizable(self) -> bool {
+        !matches!(
+            self,
+            Self::EnderChest
+                | Self::Furnace
+                | Self::Smoker
+                | Self::BlastFurnace
+                | Self::BrewingStand
+        )
+    }
+
     /// Whether the viewers are counted with `ContainerOpenersCounter` (with rechecks).
     pub const fn counts_openers(self) -> bool {
         matches!(
@@ -206,7 +254,8 @@ impl ContainerKind {
     pub const fn size(self) -> usize {
         match self {
             Self::Dispenser | Self::Dropper => 9,
-            Self::Hopper => 5,
+            Self::Hopper | Self::BrewingStand => 5,
+            Self::Furnace | Self::Smoker | Self::BlastFurnace => 3,
             Self::EnderChest => 0,
             _ => 27,
         }
@@ -223,6 +272,10 @@ impl ContainerKind {
             Self::Dispenser => "minecraft:dispenser",
             Self::Dropper => "minecraft:dropper",
             Self::Hopper => "minecraft:hopper",
+            Self::Furnace => "minecraft:furnace",
+            Self::Smoker => "minecraft:smoker",
+            Self::BlastFurnace => "minecraft:blast_furnace",
+            Self::BrewingStand => "minecraft:brewing_stand",
         }
     }
 
@@ -236,6 +289,10 @@ impl ContainerKind {
             Self::Dispenser => "container.dispenser",
             Self::Dropper => "container.dropper",
             Self::Hopper => "container.hopper",
+            Self::Furnace => "container.furnace",
+            Self::Smoker => "container.smoker",
+            Self::BlastFurnace => "container.blast_furnace",
+            Self::BrewingStand => "container.brewing",
         }
     }
 
@@ -245,6 +302,10 @@ impl ContainerKind {
             Self::ShulkerBox => MenuKind::ShulkerBox,
             Self::Dispenser | Self::Dropper => MenuKind::Generic3x3,
             Self::Hopper => MenuKind::Hopper,
+            Self::Furnace => MenuKind::Furnace,
+            Self::Smoker => MenuKind::Smoker,
+            Self::BlastFurnace => MenuKind::BlastFurnace,
+            Self::BrewingStand => MenuKind::BrewingStand,
             _ => MenuKind::Generic9x3,
         }
     }
@@ -284,7 +345,13 @@ impl ContainerKind {
                 "minecraft:block.shulker_box.open",
                 "minecraft:block.shulker_box.close",
             ),
-            Self::Dispenser | Self::Dropper | Self::Hopper => return None,
+            Self::Dispenser
+            | Self::Dropper
+            | Self::Hopper
+            | Self::Furnace
+            | Self::Smoker
+            | Self::BlastFurnace
+            | Self::BrewingStand => return None,
         })
     }
 
@@ -628,7 +695,7 @@ fn open_single(
         return UseBlock::Consumed;
     };
     let title = title_of(nbt, kind);
-    let loot = block_entity::has_loot_table(nbt);
+    let loot = kind.randomizable() && block_entity::has_loot_table(nbt);
     if loot && opener.spectator {
         return UseBlock::SpectatorCantOpen;
     }
@@ -772,7 +839,17 @@ mod tests {
             of("minecraft:lime_shulker_box"),
             Some(ContainerKind::ShulkerBox)
         );
-        assert_eq!(of("minecraft:furnace"), None);
+        assert_eq!(of("minecraft:furnace"), Some(ContainerKind::Furnace));
+        assert_eq!(
+            of("minecraft:blast_furnace"),
+            Some(ContainerKind::BlastFurnace)
+        );
+        assert_eq!(of("minecraft:smoker"), Some(ContainerKind::Smoker));
+        assert_eq!(
+            of("minecraft:brewing_stand"),
+            Some(ContainerKind::BrewingStand)
+        );
+        assert_eq!(of("minecraft:composter"), None);
         assert_eq!(of("minecraft:stone"), None);
         let sounds = plank_data::registry::static_registry("minecraft:sound_event").unwrap();
         for kind in [
@@ -1081,8 +1158,83 @@ mod tests {
     fn non_containers_pass() {
         let mut world = MemoryWorld::new();
         let pos = BlockPos::new(0, 64, 0);
-        world.put(pos, state("minecraft:furnace", &[]));
+        for name in [
+            "minecraft:composter",
+            "minecraft:lectern",
+            "minecraft:stone",
+        ] {
+            world.put(pos, state(name, &[]));
+            let empty = ItemStack::EMPTY;
+            assert_eq!(
+                use_block(&world, pos, &opener(&empty)),
+                UseBlock::Pass,
+                "{name}"
+            );
+        }
+    }
+
+    /// M9b D30: furnaces, smokers, blast furnaces and brewing stands open their menus with
+    /// their titles; a loot table does not keep them closed, a lock does, a missing block
+    /// entity consumes the click.
+    #[test]
+    fn furnaces_and_brewing_stands_open_their_menus() {
+        let mut world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 64, 0);
         let empty = ItemStack::EMPTY;
-        assert_eq!(use_block(&world, pos, &opener(&empty)), UseBlock::Pass);
+        for (name, menu, title) in [
+            ("furnace", MenuKind::Furnace, "container.furnace"),
+            ("smoker", MenuKind::Smoker, "container.smoker"),
+            (
+                "blast_furnace",
+                MenuKind::BlastFurnace,
+                "container.blast_furnace",
+            ),
+            ("brewing_stand", MenuKind::BrewingStand, "container.brewing"),
+        ] {
+            let block = format!("minecraft:{name}");
+            world.take_block_entity(pos);
+            world.put(pos, state(&block, &[]));
+            assert_eq!(
+                use_block(&world, pos, &opener(&empty)),
+                UseBlock::Consumed,
+                "{name}"
+            );
+            place(&mut world, pos, state(&block, &[]), &block);
+            let request = open(&world, pos, &opener(&empty));
+            assert_eq!(request.menu, menu, "{name}");
+            assert_eq!(
+                request.title,
+                TextComponent::translatable(title, Vec::new())
+            );
+            assert!(menu.has_data());
+            assert_eq!(menu.new_menu(1).logic.data_slots(), vec![0; 4]);
+            // Not randomizable: a loot table key is ignored. Spectators open it too.
+            let mut world_loot = MemoryWorld::new();
+            place(&mut world_loot, pos, state(&block, &[]), &block);
+            world_loot
+                .block_entity_mut(pos)
+                .unwrap()
+                .nbt
+                .insert("LootTable", "minecraft:chests/simple_dungeon");
+            open(&world_loot, pos, &opener(&empty));
+            let spectator = Opener {
+                spectator: true,
+                ..opener(&empty)
+            };
+            open(&world_loot, pos, &spectator);
+            // A lock that the hand does not satisfy refuses.
+            world_loot.block_entity_mut(pos).unwrap().nbt.insert(
+                "lock",
+                Tag::Compound(Compound::new().with("items", "minecraft:diamond")),
+            );
+            assert!(matches!(
+                use_block(&world_loot, pos, &opener(&empty)),
+                UseBlock::Locked { .. }
+            ));
+        }
+        let data = SharedData::new(&[5, 6, 7, 8]);
+        let menu = MenuKind::Furnace.new_menu_with(1, Arc::clone(&data));
+        assert_eq!(menu.logic.data_slots(), vec![5, 6, 7, 8]);
+        assert!(!MenuKind::Hopper.has_data());
     }
 }

@@ -35,6 +35,9 @@ pub mod slot;
 pub mod smithing;
 pub mod stonecutter;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use plank_items::components::equippable::EquipmentSlot;
 use plank_items::components::records::SoundHolder;
 use plank_items::hash::{HashCache, HashedStackRef};
@@ -158,6 +161,35 @@ impl MenuOutput {
     }
 }
 
+/// A block entity's data slots shared between its menus and whoever refreshes them from the
+/// live store (`ContainerData`; M9b design D30): furnaces and brewing stands. The application
+/// refreshes the values before each menu operation and broadcast, so a change a ticker made in
+/// one tick reaches the viewers with the next tick's menu broadcast.
+#[derive(Debug, Default)]
+pub struct SharedData(Vec<AtomicI32>);
+
+impl SharedData {
+    /// Data slots showing `values`.
+    pub fn new(values: &[i32]) -> Arc<Self> {
+        Arc::new(Self(values.iter().map(|&v| AtomicI32::new(v)).collect()))
+    }
+
+    /// Shows `values` (extra values are ignored, missing ones keep theirs).
+    pub fn set(&self, values: &[i32]) {
+        for (slot, &value) in self.0.iter().zip(values) {
+            slot.store(value, Ordering::Relaxed);
+        }
+    }
+
+    /// The current values.
+    pub fn values(&self) -> Vec<i32> {
+        self.0
+            .iter()
+            .map(|slot| slot.load(Ordering::Relaxed))
+            .collect()
+    }
+}
+
 /// A storage outside the player and the menu (a container block's items).
 pub trait Storage {
     /// Number of slots.
@@ -174,6 +206,13 @@ pub trait Storage {
     fn remove_item(&mut self, index: usize, rest: ItemSlot) {
         self.set(index, rest);
         self.set_changed();
+    }
+    /// The data slots of the block entity behind the storage, when the lending carries its
+    /// keys (a furnace's kind-aware slots): menus with data slots read them in their slot
+    /// listener, so a click that changed them (the slot-0 rule) shows them in its own
+    /// broadcast, as vanilla's live `ContainerData` does. `None` otherwise.
+    fn data_slots(&self) -> Option<Vec<i32>> {
+        None
     }
 }
 

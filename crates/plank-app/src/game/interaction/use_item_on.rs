@@ -25,18 +25,19 @@
 //! # Menus
 //!
 //! A block's `useWithoutItem` (and a spectator's `getMenuProvider`) reaches the rules'
-//! container hook when no block family consumed the click ([`block_menu`]): crafting tables
-//! and the M7 containers (`game::containers`, decided by `plank_game::container::use_block`)
-//! consume it with `SUCCESS`. The rules hold the world while they run, so the hook only
+//! container hook when no block family consumed the click ([`block_menu`]): crafting tables,
+//! the M7 containers, and furnaces, smokers, blast furnaces and brewing stands (M9b D30;
+//! `game::containers`, decided by `plank_game::container::use_block`) consume it with
+//! `SUCCESS`. The rules hold the world while they run, so the hook only
 //! records what to open ([`BlockMenu`]); the handler opens it once the rules returned and the
 //! use's world events went out, before the arm swings and the resyncs, which is where
 //! vanilla's `openMenu` inside the block's use puts its packets. Opening the menu leaves the
 //! world events of the opening (the lid's block event, the barrel's state) to the next
 //! broadcast, like vanilla's block events.
 //!
-//! Blocks whose use opens a menu Plank does not have yet ([`menu_outside_m7`]: furnaces,
-//! brewing stands, anvils, the work tables, beacons, lecterns, and the game-master
-//! screens of command, structure, jigsaw and test blocks) still consume the click with
+//! Blocks whose use opens a menu Plank does not have yet ([`menu_outside_m7`]: anvils, the
+//! work tables, beacons, lecterns, and the game-master screens of command, structure, jigsaw
+//! and test blocks) still consume the click with
 //! vanilla's result, so a held block is not placed against them; nothing opens. The rules
 //! skip block use for a sneaking player with something in a hand, like for every block.
 
@@ -622,20 +623,18 @@ fn block_menu(
     }
 }
 
-/// Probe classes of the blocks whose `useWithoutItem` opens a container menu that M7 does not
-/// implement (vanilla returns `SUCCESS`, and their `getMenuProvider` lets spectators in).
+/// Probe classes of the blocks whose `useWithoutItem` opens a container menu that Plank does
+/// not implement yet (vanilla returns `SUCCESS`, and their `getMenuProvider` lets spectators
+/// in). Furnaces, smokers, blast furnaces and brewing stands left it in M9b (D30): the
+/// containers open them.
 pub(crate) const MENU_CLASSES_OUTSIDE_M7: &[&str] = &[
     "AnvilBlock",
     "BeaconBlock",
-    "BlastFurnaceBlock",
-    "BrewingStandBlock",
     "CartographyTableBlock",
     "EnchantingTableBlock",
-    "FurnaceBlock",
     "GrindstoneBlock",
     "LoomBlock",
     "SmithingTableBlock",
-    "SmokerBlock",
     "StonecutterBlock",
 ];
 

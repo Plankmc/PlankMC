@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
+use plank_game::block_entity::LiveState;
 use plank_game::container::block_entity::{ContainerContents, ITEMS, LOCK, LOOT_TABLE};
 use plank_game::menu::Storage;
 use plank_game::world::BlockWorld;
@@ -1093,4 +1094,163 @@ fn crafter_trigger_shows_in_the_menu() {
     );
     game.ticks(1);
     assert_eq!(data_updates(&game.take(ALEX)), vec![(9, 1)]);
+}
+
+// =============================================================================================
+// Furnaces and brewing stands (M9b D30)
+// =============================================================================================
+
+/// Changes the live block entity at `pos` as a ticker would (no `setChanged`).
+fn tick_keys(game: &mut Game, pos: BlockPos, change: impl FnOnce(&mut LiveState)) {
+    let mut world = game.state.level_blocks();
+    plank_game::block_entity::with_live_ticking(&mut world, pos, |_, live| change(&mut live.state))
+        .unwrap();
+}
+
+#[test]
+fn menus_open_for_furnaces_and_brewing() {
+    for (name, menu_type, title, slots) in [
+        ("minecraft:furnace", 14, "container.furnace", 39),
+        ("minecraft:smoker", 22, "container.smoker", 39),
+        ("minecraft:blast_furnace", 10, "container.blast_furnace", 39),
+        ("minecraft:brewing_stand", 11, "container.brewing", 41),
+    ] {
+        let mut game = Game::new();
+        let pos = game.base;
+        game.place(pos, state_of(name, &[]));
+        assert!(game.use_block(ALEX, pos), "{name}");
+        let sent = game.take(ALEX);
+        // No open sound; the content, then the four data slots in index order.
+        assert_eq!(
+            ids(&sent)[..6],
+            [
+                cb::OPEN_SCREEN,
+                cb::CONTAINER_SET_CONTENT,
+                cb::CONTAINER_SET_DATA,
+                cb::CONTAINER_SET_DATA,
+                cb::CONTAINER_SET_DATA,
+                cb::CONTAINER_SET_DATA
+            ],
+            "{name}"
+        );
+        let screen = &decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0];
+        assert_eq!(screen.menu_type, VarInt(menu_type), "{name}");
+        assert_eq!(screen.title, TextComponent::translatable(title, Vec::new()));
+        let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
+        assert_eq!(content.items.len(), slots, "{name}");
+        assert_eq!(data_updates(&sent), vec![(0, 0), (1, 0), (2, 0), (3, 0)]);
+        // Nothing changes: nothing more.
+        game.ticks(2);
+        assert!(data_updates(&game.take(ALEX)).is_empty(), "{name}");
+    }
+
+    // A burning furnace shows its keys at once; a click into its input applies the slot-0
+    // rule, written through and shown with the next broadcast.
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:furnace", &[]));
+    game.edit_nbt(pos, |nbt| {
+        nbt.insert("lit_time_remaining", 1500);
+        nbt.insert("lit_total_time", 1600);
+        nbt.insert("cooking_time_spent", 5);
+        nbt.insert("cooking_total_time", 1);
+    });
+    game.set_item(ALEX, 0, stack("minecraft:raw_iron", 1));
+    assert!(game.use_block(ALEX, pos));
+    let sent = game.take(ALEX);
+    assert_eq!(
+        data_updates(&sent),
+        vec![(0, 1500), (1, 1600), (2, 5), (3, 1)]
+    );
+    // The hotbar's first slot is menu slot 30: the click's own broadcast shows the rule's
+    // timer and total, after the slot updates.
+    game.shift_click(ALEX, 30);
+    let sent = game.take(ALEX);
+    assert_eq!(data_updates(&sent), vec![(2, 0), (3, 200)]);
+    let order = ids(&sent);
+    let last_slot = order.iter().rposition(|&id| id == cb::CONTAINER_SET_SLOT);
+    let first_data = order.iter().position(|&id| id == cb::CONTAINER_SET_DATA);
+    assert!(last_slot.is_some_and(|slot| first_data.is_some_and(|data| slot < data)));
+    let nbt = game.nbt(pos);
+    assert_eq!(nbt.get("cooking_time_spent"), Some(&Tag::Int(0)));
+    assert_eq!(nbt.get("cooking_total_time"), Some(&Tag::Int(200)));
+    game.ticks(1);
+    assert!(data_updates(&game.take(ALEX)).is_empty());
+}
+
+#[test]
+fn data_slots_refreshed_before_broadcast() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:furnace", &[]));
+    assert!(game.use_block(ALEX, pos));
+    let id = game.open_id(ALEX).unwrap();
+    game.take(ALEX);
+    // A ticker's change reaches the viewer with the next menu broadcast, changed slots only,
+    // in index order.
+    tick_keys(&mut game, pos, |state| {
+        if let LiveState::Furnace(_, keys) = state {
+            keys.lit_time_remaining = 1600;
+            keys.lit_total_time = 1600;
+            keys.cooking_timer = 1;
+        }
+    });
+    game.ticks(1);
+    assert_eq!(
+        data_updates(&game.take(ALEX)),
+        vec![(0, 1600), (1, 1600), (2, 1)]
+    );
+    tick_keys(&mut game, pos, |state| {
+        if let LiveState::Furnace(_, keys) = state {
+            keys.lit_time_remaining = 1599;
+            keys.cooking_timer = 2;
+        }
+    });
+    game.ticks(1);
+    assert_eq!(data_updates(&game.take(ALEX)), vec![(0, 1599), (2, 2)]);
+    // A slot and the data together: the slot update first, then the data.
+    tick_keys(&mut game, pos, |state| {
+        if let LiveState::Furnace(container, keys) = state {
+            container
+                .contents
+                .set(1, ItemSlot::from_stack(stack("minecraft:coal", 3)));
+            container.contents.take_changes();
+            keys.lit_time_remaining = 1598;
+        }
+    });
+    game.ticks(1);
+    let sent = game.take(ALEX);
+    let menu_packets: Vec<i32> = ids(&sent)
+        .into_iter()
+        .filter(|&id| id == cb::CONTAINER_SET_SLOT || id == cb::CONTAINER_SET_DATA)
+        .collect();
+    assert_eq!(
+        menu_packets,
+        [cb::CONTAINER_SET_SLOT, cb::CONTAINER_SET_DATA]
+    );
+    let slot = &decode::<ContainerSetSlot>(&sent, cb::CONTAINER_SET_SLOT)[0];
+    assert_eq!((slot.container_id, slot.slot), (VarInt(id), 1));
+    assert_eq!(data_updates(&sent), vec![(0, 1598)]);
+    // Nothing changed: nothing sent.
+    game.ticks(1);
+    assert!(data_updates(&game.take(ALEX)).is_empty());
+
+    // A brewing stand's counts, in its order.
+    let stand = BlockPos::new(pos.x, pos.y, pos.z + 1);
+    game.place(stand, state_of("minecraft:brewing_stand", &[]));
+    assert!(game.use_block(ALEX, stand));
+    game.take(ALEX);
+    tick_keys(&mut game, stand, |state| {
+        if let LiveState::Brewing(_, keys) = state {
+            keys.brew_time = 400;
+            keys.fuel = 19;
+            keys.total_brew_time = 400;
+            keys.total_fuel = 20;
+        }
+    });
+    game.ticks(1);
+    assert_eq!(
+        data_updates(&game.take(ALEX)),
+        vec![(0, 400), (1, 19), (2, 400), (3, 20)]
+    );
 }

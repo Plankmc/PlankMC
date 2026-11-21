@@ -35,11 +35,33 @@
 //! counted ([`ContainerContents::changes`]), unless the block is air: comparators hear a menu
 //! click inside the click handler (spike S9).
 //!
-//! # Ticking block entities (M9b)
+//! Block entities without container slots (campfires, jukeboxes, lecterns) count their
+//! `setChanged` calls in the store instead ([`BlockEntityStore::set_changed`]); a commit
+//! replays both counts.
+//!
+//! # Ticking block entities (M9b design D23)
 //!
 //! The M9b kinds' live structs, codecs and tickers live in their modules: [`furnace`],
-//! [`brewing`], [`campfire`], [`hopper`] (design D23), [`jukebox`], [`lectern`], [`gateway`]
-//! and [`shulker`] (D35); [`crate::world::be_tickers::dispatch`] runs their tickers.
+//! [`brewing`], [`campfire`], [`hopper`] (D23), [`jukebox`], [`lectern`], [`gateway`] and
+//! [`shulker`] (D35); [`crate::world::be_tickers::dispatch`] runs their tickers. The store
+//! keeps furnaces, smokers and blast furnaces ([`LiveState::Furnace`]), brewing stands
+//! ([`LiveState::Brewing`]), campfires ([`LiveState::Campfire`]), hoppers
+//! ([`LiveState::Hopper`]), jukeboxes ([`LiveState::Jukebox`]) and lecterns
+//! ([`LiveState::Lectern`]); shelves are plain containers.
+//!
+//! **The dirty rule.** Vanilla marks a chunk unsaved only through `setChanged`: a furnace's
+//! timers or a hopper's cooldown change every tick without it, so a save writes them only
+//! when the chunk is saved for another reason (spike S2). A ticker runs inside
+//! [`with_live_ticking`]: a tick that counted a `setChanged` commits as above (the chunk
+//! becomes unsaved, comparators hear it); a tick that only changed the entry's keys writes
+//! them through quietly ([`quiet_write_through`], `BlockWorld::block_entity_quiet_mut`): the
+//! NBT is current, the live entry stays and the chunk keeps its saved state. Brewing stands
+//! and campfires call `setChanged` on every working tick, so their chunks stay unsaved.
+//!
+//! **Kind-aware lending.** A furnace's `setItem` applies the slot-0 rule
+//! ([`furnace::FurnaceSlots`]): whoever writes its slots borrows them through
+//! [`Live::storage`] (menus) or `container::insert` (hoppers, droppers, crafters). Every other
+//! container lends its contents as they are.
 
 pub mod brewing;
 pub mod campfire;
@@ -52,13 +74,21 @@ pub mod shulker;
 
 use std::collections::HashMap;
 
-use plank_nbt::Compound;
+use plank_items::ItemSlot;
+use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::LocalPos;
 
+use self::brewing::BrewingLive;
+use self::campfire::CampfireLive;
+use self::furnace::{FurnaceLive, FurnaceSlots};
+use self::hopper::HopperLive;
+use self::jukebox::JukeboxLive;
+use self::lectern::LecternLive;
 use crate::container::block_entity::{ContainerContents, write_items};
 use crate::container::openers::{OpenersCounter, ShulkerLid};
 use crate::container::{ChestCombine, ContainerKind, resolve_chest};
+use crate::menu::Storage;
 use crate::piston::moving::MovingPiston;
 use crate::redstone::analog::fill_signal;
 use crate::redstone::crafter::CrafterLive;
@@ -87,6 +117,72 @@ pub enum LiveState {
     MovingPiston(MovingPiston),
     /// A crafter: its nine slots (`Items`) and its own keys (package R8).
     Crafter(ContainerLive, CrafterLive),
+    /// A furnace, smoker or blast furnace: its three slots and its timers (M9b D23).
+    Furnace(ContainerLive, FurnaceLive),
+    /// A brewing stand: its five slots and its counts.
+    Brewing(ContainerLive, BrewingLive),
+    /// A campfire or soul campfire (its four slots are its own keys).
+    Campfire(CampfireLive),
+    /// A hopper: its five slots and its transfer cooldown.
+    Hopper(ContainerLive, HopperLive),
+    /// A jukebox (package ST).
+    Jukebox(JukeboxLive),
+    /// A lectern (package ST).
+    Lectern(LecternLive),
+}
+
+/// A live entry's slots lent to a writer (D23's kind-aware lending): a furnace applies the
+/// slot-0 rule, every other container is its contents.
+#[derive(Debug)]
+pub enum LiveStorage<'a> {
+    /// A container's contents as they are.
+    Plain(&'a mut ContainerContents),
+    /// A furnace's slots.
+    Furnace(FurnaceSlots<'a>),
+}
+
+impl Storage for LiveStorage<'_> {
+    fn size(&self) -> usize {
+        match self {
+            Self::Plain(contents) => contents.size(),
+            Self::Furnace(slots) => slots.size(),
+        }
+    }
+
+    fn get(&self, index: usize) -> &ItemSlot {
+        match self {
+            Self::Plain(contents) => contents.get(index),
+            Self::Furnace(slots) => slots.get(index),
+        }
+    }
+
+    fn set(&mut self, index: usize, slot: ItemSlot) {
+        match self {
+            Self::Plain(contents) => contents.set(index, slot),
+            Self::Furnace(slots) => slots.set(index, slot),
+        }
+    }
+
+    fn set_changed(&mut self) {
+        match self {
+            Self::Plain(contents) => contents.set_changed(),
+            Self::Furnace(slots) => slots.set_changed(),
+        }
+    }
+
+    fn remove_item(&mut self, index: usize, rest: ItemSlot) {
+        match self {
+            Self::Plain(contents) => contents.remove_item(index, rest),
+            Self::Furnace(slots) => slots.remove_item(index, rest),
+        }
+    }
+
+    fn data_slots(&self) -> Option<Vec<i32>> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Furnace(slots) => slots.data_slots(),
+        }
+    }
 }
 
 /// A container's live state.
@@ -102,23 +198,47 @@ pub struct ContainerLive {
 }
 
 impl Live {
-    /// The container slots, for containers and crafters.
+    /// The container slots, for containers, crafters, furnaces, brewing stands and hoppers.
     pub fn contents(&self) -> Option<&ContainerContents> {
         match &self.state {
-            LiveState::Container(container) | LiveState::Crafter(container, _) => {
-                Some(&container.contents)
-            }
+            LiveState::Container(container)
+            | LiveState::Crafter(container, _)
+            | LiveState::Furnace(container, _)
+            | LiveState::Brewing(container, _)
+            | LiveState::Hopper(container, _) => Some(&container.contents),
             _ => None,
         }
     }
 
-    /// The container slots, mutable, for containers and crafters (no write-through: the caller
-    /// commits).
+    /// The container slots, mutable, for containers, crafters, furnaces, brewing stands and
+    /// hoppers (no write-through: the caller commits). Writers that must obey a kind's
+    /// `setItem` rules use [`Live::storage`].
     pub fn contents_mut(&mut self) -> Option<&mut ContainerContents> {
         match &mut self.state {
-            LiveState::Container(container) | LiveState::Crafter(container, _) => {
-                Some(&mut container.contents)
-            }
+            LiveState::Container(container)
+            | LiveState::Crafter(container, _)
+            | LiveState::Furnace(container, _)
+            | LiveState::Brewing(container, _)
+            | LiveState::Hopper(container, _) => Some(&mut container.contents),
+            _ => None,
+        }
+    }
+
+    /// The container slots lent kind-aware (D23): a furnace's through its slot-0 rule, the
+    /// others' as they are. `None` for kinds without container slots. A crafter's grid is
+    /// lent by its owner (its disabled slots).
+    pub fn storage(&mut self) -> Option<LiveStorage<'_>> {
+        let kind = self.kind;
+        match &mut self.state {
+            LiveState::Furnace(container, keys) => Some(LiveStorage::Furnace(FurnaceSlots {
+                contents: &mut container.contents,
+                keys,
+                recipe_type: furnace::recipe_type(kind),
+            })),
+            LiveState::Container(container)
+            | LiveState::Crafter(container, _)
+            | LiveState::Brewing(container, _)
+            | LiveState::Hopper(container, _) => Some(LiveStorage::Plain(&mut container.contents)),
             _ => None,
         }
     }
@@ -166,13 +286,38 @@ impl Live {
     /// Writes the keys this kind owns into `nbt`.
     fn encode(&self, nbt: &mut Compound) -> Result<(), String> {
         let omit_empty = layout(self.kind).is_some_and(|layout| layout.omit_empty);
+        let items = |nbt: &mut Compound, container: &ContainerLive| {
+            write_items(nbt, &container.contents, omit_empty).map_err(|e| e.to_string())
+        };
         match &self.state {
-            LiveState::Container(container) => {
-                write_items(nbt, &container.contents, omit_empty).map_err(|e| e.to_string())
-            }
+            LiveState::Container(container) => items(nbt, container),
             LiveState::Crafter(container, crafter) => {
-                write_items(nbt, &container.contents, omit_empty).map_err(|e| e.to_string())?;
+                items(nbt, container)?;
                 crafter.encode(nbt);
+                Ok(())
+            }
+            LiveState::Furnace(container, keys) => {
+                items(nbt, container)?;
+                keys.encode(nbt);
+                Ok(())
+            }
+            LiveState::Brewing(container, keys) => {
+                items(nbt, container)?;
+                keys.encode(nbt);
+                Ok(())
+            }
+            LiveState::Hopper(container, keys) => {
+                items(nbt, container)?;
+                keys.encode(nbt);
+                Ok(())
+            }
+            LiveState::Campfire(campfire) => campfire.encode(nbt).map_err(|e| e.to_string()),
+            LiveState::Jukebox(jukebox) => {
+                jukebox.encode(nbt);
+                Ok(())
+            }
+            LiveState::Lectern(lectern) => {
+                lectern.encode(nbt);
                 Ok(())
             }
             LiveState::MovingPiston(piston) => {
@@ -212,6 +357,8 @@ pub struct BlockEntityStore {
     warnings: Vec<StoreWarning>,
     /// Invalidated entries by generation, with their position, until released.
     detached: HashMap<u64, (BlockPos, Live)>,
+    /// `setChanged` calls of block entities without container slots, until committed.
+    set_changes: HashMap<BlockPos, u32>,
 }
 
 fn local(pos: BlockPos) -> LocalPos {
@@ -275,9 +422,24 @@ impl BlockEntityStore {
     /// Drops the live entry at `pos` (the raw block-entity mutators call it); it stays
     /// detached until [`BlockEntityStore::clear_detached`].
     pub fn invalidate(&mut self, pos: BlockPos) {
+        self.set_changes.remove(&pos);
         if let Some(live) = self.take(pos) {
             self.detached.insert(live.generation, (pos, live));
         }
+    }
+
+    /// Counts a `setChanged` of the block entity at `pos` (live or lent out), for kinds whose
+    /// calls are not counted by container slots (campfires, jukeboxes, lecterns); the next
+    /// [`commit`] at `pos` replays it with the slots' count.
+    pub fn set_changed(&mut self, pos: BlockPos) {
+        let count = self.set_changes.entry(pos).or_default();
+        *count = count.saturating_add(1);
+    }
+
+    /// Clears and returns the `setChanged` count [`BlockEntityStore::set_changed`] kept for
+    /// `pos`.
+    fn take_set_changes(&mut self, pos: BlockPos) -> u32 {
+        self.set_changes.remove(&pos).unwrap_or(0)
     }
 
     /// Takes the detached entry of `generation` (an invalidated entry an open menu may still
@@ -300,6 +462,7 @@ impl BlockEntityStore {
     /// Drops every live entry of `chunk` (it unloads).
     pub fn unload_chunk(&mut self, chunk: ChunkPos) {
         self.entries.remove(&chunk);
+        self.set_changes.retain(|pos, _| pos.chunk() != chunk);
     }
 
     /// The next generation number.
@@ -363,8 +526,12 @@ fn layout(kind: u32) -> Option<ContainerLayout> {
         "minecraft:dispenser" | "minecraft:dropper" | "minecraft:crafter" => plain(9),
         "minecraft:hopper" => ContainerLayout {
             set_counts: false,
-            ..plain(5)
+            ..plain(hopper::SLOTS)
         },
+        "minecraft:furnace" | "minecraft:smoker" | "minecraft:blast_furnace" => {
+            plain(furnace::SLOTS)
+        }
+        "minecraft:brewing_stand" => plain(brewing::SLOTS),
         _ => return None,
     })
 }
@@ -379,6 +546,12 @@ fn decode(kind: u32, nbt: &Compound) -> Option<(LiveState, usize)> {
         "minecraft:piston" => {
             return MovingPiston::decode(nbt).map(|piston| (LiveState::MovingPiston(piston), 0));
         }
+        "minecraft:campfire" => {
+            let (campfire, locked) = CampfireLive::decode_counting(nbt);
+            return Some((LiveState::Campfire(campfire), locked));
+        }
+        "minecraft:jukebox" => return Some((LiveState::Jukebox(JukeboxLive::decode(nbt)), 0)),
+        "minecraft:lectern" => return Some((LiveState::Lectern(LecternLive::decode(nbt)), 0)),
         _ => {}
     }
     let layout = layout(kind)?;
@@ -391,10 +564,25 @@ fn decode(kind: u32, nbt: &Compound) -> Option<(LiveState, usize)> {
         openers: layout.openers.then(OpenersCounter::default),
         lid: layout.lid.then(ShulkerLid::default),
     };
-    let state = if name == "minecraft:crafter" {
-        LiveState::Crafter(container, CrafterLive::decode(nbt))
-    } else {
-        LiveState::Container(container)
+    let state = match name {
+        "minecraft:crafter" => LiveState::Crafter(container, CrafterLive::decode(nbt)),
+        "minecraft:furnace" | "minecraft:smoker" | "minecraft:blast_furnace" => {
+            LiveState::Furnace(container, FurnaceLive::decode(nbt))
+        }
+        "minecraft:brewing_stand" => {
+            let mut keys = BrewingLive::decode(nbt);
+            // `loadAdditional`: a running brew's reagent is the item in slot 3.
+            if keys.brew_time > 0 {
+                keys.ingredient = container
+                    .contents
+                    .get(brewing::REAGENT_SLOT)
+                    .stack()
+                    .map(plank_items::ItemStack::item);
+            }
+            LiveState::Brewing(container, keys)
+        }
+        "minecraft:hopper" => LiveState::Hopper(container, HopperLive::decode(nbt)),
+        _ => LiveState::Container(container),
     };
     Some((state, locked))
 }
@@ -452,10 +640,12 @@ pub fn with_live<R>(
 /// to the block entity's NBT, then replays one `updateNeighbourForOutputSignal` per call
 /// (unless the block is air) and resets the count.
 pub fn commit(world: &mut dyn BlockWorld, pos: BlockPos) {
-    let Some(live) = world.context().block_entities.get_mut(pos) else {
+    let store = &mut world.context().block_entities;
+    let Some(live) = store.get_mut(pos) else {
         return;
     };
     let changes = live.take_changes();
+    let changes = changes.saturating_add(store.take_set_changes(pos));
     if changes == 0 {
         return;
     }
@@ -489,11 +679,61 @@ pub fn write_through(world: &mut dyn BlockWorld, pos: BlockPos) {
     store.put(pos, live);
 }
 
+/// Re-encodes the keys the live entry at `pos` owns into its block entity's NBT through the
+/// quiet mutator (`BlockWorld::block_entity_quiet_mut`): the live entry stays and the chunk
+/// keeps its saved state (the dirty rule, see the module documentation).
+pub fn quiet_write_through(world: &mut dyn BlockWorld, pos: BlockPos) {
+    let Some(live) = world.context().block_entities.take(pos) else {
+        return;
+    };
+    let result = world
+        .block_entity_quiet_mut(pos)
+        .map_or(Ok(()), |entity| live.encode(&mut entity.nbt));
+    let store = &mut world.context().block_entities;
+    if let Err(error) = result {
+        store
+            .warnings
+            .push(StoreWarning::EncodeFailed { pos, error });
+    }
+    store.put(pos, live);
+}
+
+/// A ticker's [`with_live`] (the dirty rule, see the module documentation): [`ensure`], then
+/// `f` on the entry taken out of the store, then the entry put back; a tick that counted a
+/// `setChanged` (in the slots or [`BlockEntityStore::set_changed`]) is [`commit`]ted, a tick
+/// that only changed the entry is written through quietly ([`quiet_write_through`]). `None`
+/// when nothing is live at `pos`.
+pub fn with_live_ticking<R>(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    f: impl FnOnce(&mut dyn BlockWorld, &mut Live) -> R,
+) -> Option<R> {
+    ensure(world, pos)?;
+    let mut live = world.context().block_entities.take(pos)?;
+    let before = live.state.clone();
+    let result = f(world, &mut live);
+    let changed = live.state != before;
+    let counted = live.contents().is_some_and(ContainerContents::is_changed)
+        || world
+            .context_ref()
+            .block_entities
+            .set_changes
+            .contains_key(&pos);
+    world.context().block_entities.put(pos, live);
+    if counted {
+        commit(world, pos);
+    } else if changed {
+        quiet_write_through(world, pos);
+    }
+    Some(result)
+}
+
 /// The comparator value of the container at `pos` (`getAnalogOutputSignal`): a chest is
 /// combined with its other half the way a menu would open it (`ChestBlock.getContainer` with
 /// the blocked test: a blocked chest reads 0) and reads the first half's slots, then the
-/// second's; a crafter counts its filled or disabled slots; every other container reads its
-/// fill ([`fill_signal`]); 0 for anything else.
+/// second's; a crafter counts its filled or disabled slots; every other container (furnaces,
+/// brewing stands and hoppers included) reads its fill ([`fill_signal`]); 0 for anything
+/// else.
 ///
 /// A container whose `LootTable` is still pending reads the `Items` it holds: vanilla rolls
 /// the loot when a comparator reads it, Plank does not roll container loot (M7 D23's known
@@ -516,7 +756,12 @@ pub fn container_fill(world: &mut dyn BlockWorld, pos: BlockPos) -> i32 {
         .get(pos)
         .map(|l| &l.state)
     {
-        Some(LiveState::Container(container)) => fill_signal(container.contents.slots()),
+        Some(
+            LiveState::Container(container)
+            | LiveState::Furnace(container, _)
+            | LiveState::Brewing(container, _)
+            | LiveState::Hopper(container, _),
+        ) => fill_signal(container.contents.slots()),
         Some(LiveState::Crafter(container, crafter)) => {
             let slots = container.contents.slots();
             let filled = (0..slots.len())
@@ -544,6 +789,57 @@ fn fill_of(world: &mut dyn BlockWorld, positions: &[BlockPos]) -> i32 {
         .filter_map(|&pos| store.get(pos)?.contents())
         .collect();
     fill_signal(halves.iter().flat_map(|contents| contents.slots()))
+}
+
+/// A numeric tag's `int` value (`NumericTag.intValue`, as vanilla's `getIntOr` reads any
+/// numeric type): integral tags convert, floating ones floor (saturating); `None` when the
+/// key is missing or not numeric.
+pub(crate) fn numeric_int(nbt: &Compound, key: &str) -> Option<i32> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Java's (int) long and saturating Mth.floor"
+    )]
+    Some(match *nbt.get(key)? {
+        Tag::Byte(v) => i32::from(v),
+        Tag::Short(v) => i32::from(v),
+        Tag::Int(v) => v,
+        Tag::Long(v) => v as i32,
+        Tag::Float(v) => f64::from(v).floor() as i32,
+        Tag::Double(v) => v.floor() as i32,
+        _ => return None,
+    })
+}
+
+/// A numeric tag's `float` value (`NumericTag.floatValue`).
+pub(crate) fn numeric_float(nbt: &Compound, key: &str) -> Option<f32> {
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "Java's (float) widening and narrowing"
+    )]
+    Some(match *nbt.get(key)? {
+        Tag::Byte(v) => f32::from(v),
+        Tag::Short(v) => f32::from(v),
+        Tag::Int(v) => v as f32,
+        Tag::Long(v) => v as f32,
+        Tag::Float(v) => v,
+        Tag::Double(v) => v as f32,
+        _ => return None,
+    })
+}
+
+/// A numeric tag's `double` value (`NumericTag.doubleValue`).
+pub(crate) fn numeric_double(nbt: &Compound, key: &str) -> Option<f64> {
+    #[allow(clippy::cast_precision_loss, reason = "Java's (double) long")]
+    Some(match *nbt.get(key)? {
+        Tag::Byte(v) => f64::from(v),
+        Tag::Short(v) => f64::from(v),
+        Tag::Int(v) => f64::from(v),
+        Tag::Long(v) => v as f64,
+        Tag::Float(v) => f64::from(v),
+        Tag::Double(v) => v,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

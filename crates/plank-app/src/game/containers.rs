@@ -33,6 +33,17 @@
 //! slots. The result preview (slot 45) is the menu's own slot: the menu computes it from the
 //! grid it is lent, and it reaches the client with the menu's content and broadcasts.
 //!
+//! # Furnaces and brewing stands (M9b D30)
+//!
+//! Furnaces, smokers, blast furnaces and brewing stands open like the other containers (their
+//! lock; no loot table), with the domain's menus over their slots: a furnace's slots are lent
+//! kind-aware (`plank_game::block_entity::furnace::FurnaceSlots`), so a click that writes its
+//! input applies the slot-0 rule. Their data slots show the block entity's live keys through a
+//! shared cell ([`DataView`]) refreshed from the store before every menu operation, so a change
+//! a ticker made in tick N reaches the viewer with tick N + 1's menu broadcast, after the
+//! menu's slot updates and after the tick's block changes (spikes S2, S4); only changed slots
+//! go out after the opening.
+//!
 //! # Contents live in the domain (D15, D16)
 //!
 //! A container's items, opener counter and shulker lid live in
@@ -60,6 +71,7 @@
 
 use std::sync::Arc;
 
+use plank_game::block_entity::furnace::{self as furnace_entity, FurnaceSlots};
 use plank_game::block_entity::{self, Live, LiveState, StoreWarning};
 use plank_game::blocks::reactor::{Reactor, reactor};
 use plank_game::container::block_entity::{
@@ -73,7 +85,7 @@ use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_E
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::PlayerInventory;
 use plank_game::menu::crafter::{self as crafter_menu, CrafterData};
-use plank_game::menu::{Menu, MenuOutput, PlayerMenus, Storage};
+use plank_game::menu::{Menu, MenuOutput, PlayerMenus, SharedData, Storage};
 use plank_game::redstone::crafter::{self, CrafterLive};
 use plank_game::world::{BlockWorld, ContainerViewer};
 use plank_items::{ItemSlot, ItemStack};
@@ -127,12 +139,24 @@ struct CrafterView {
     data: Arc<CrafterData>,
 }
 
+/// A furnace or brewing stand menu's view of its block entity (M9b D30): what its data slots
+/// show.
+#[derive(Debug)]
+struct DataView {
+    /// The menu's window id.
+    container_id: i32,
+    /// The data slots the menu shows.
+    data: Arc<SharedData>,
+}
+
 /// The containers' viewers between ticks (their state is the domain's, D16).
 #[derive(Debug, Default)]
 pub(crate) struct Containers {
     viewers: FxHashMap<ConnectionId, Viewing>,
     /// The crafter menus among them.
     crafters: FxHashMap<ConnectionId, CrafterView>,
+    /// The furnace and brewing stand menus among them.
+    data_views: FxHashMap<ConnectionId, DataView>,
 }
 
 /// A container's storage lent to the menu engine.
@@ -145,6 +169,8 @@ enum Lent<'a> {
         contents: &'a mut ContainerContents,
         keys: &'a mut CrafterLive,
     },
+    /// A furnace's slots: writing the input applies the slot-0 rule (M9b D23).
+    Furnace(FurnaceSlots<'a>),
 }
 
 impl Storage for Lent<'_> {
@@ -153,6 +179,7 @@ impl Storage for Lent<'_> {
             Self::One(s) | Self::Crafter { contents: s, .. } => s.size(),
             Self::Two(s) => s.size(),
             Self::Ender(s) => s.size(),
+            Self::Furnace(s) => s.size(),
         }
     }
 
@@ -161,6 +188,7 @@ impl Storage for Lent<'_> {
             Self::One(s) | Self::Crafter { contents: s, .. } => s.get(index),
             Self::Two(s) => s.get(index),
             Self::Ender(s) => s.get(index),
+            Self::Furnace(s) => s.get(index),
         }
     }
 
@@ -170,6 +198,7 @@ impl Storage for Lent<'_> {
             Self::Two(s) => s.set(index, slot),
             Self::Ender(s) => s.set(index, slot),
             Self::Crafter { contents, keys } => keys.set_item(contents, index, slot),
+            Self::Furnace(s) => s.set(index, slot),
         }
     }
 
@@ -178,6 +207,7 @@ impl Storage for Lent<'_> {
             Self::One(s) | Self::Crafter { contents: s, .. } => s.set_changed(),
             Self::Two(s) => s.set_changed(),
             Self::Ender(s) => s.set_changed(),
+            Self::Furnace(s) => s.set_changed(),
         }
     }
 
@@ -187,6 +217,14 @@ impl Storage for Lent<'_> {
             Self::One(s) | Self::Crafter { contents: s, .. } => s.remove_item(index, rest),
             Self::Two(s) => s.remove_item(index, rest),
             Self::Ender(s) => s.remove_item(index, rest),
+            Self::Furnace(s) => s.remove_item(index, rest),
+        }
+    }
+
+    fn data_slots(&self) -> Option<Vec<i32>> {
+        match self {
+            Self::Furnace(s) => s.data_slots(),
+            _ => None,
         }
     }
 }
@@ -274,14 +312,24 @@ fn lend<'a>(
     match target {
         Target::EnderChest { .. } => Some(Lent::Ender(ender)),
         Target::Block { .. } => match entries {
-            [one] => match &mut one.live.state {
-                LiveState::Crafter(container, keys) => Some(Lent::Crafter {
-                    contents: &mut container.contents,
-                    keys,
-                }),
-                LiveState::Container(container) => Some(Lent::One(&mut container.contents)),
-                _ => None,
-            },
+            [one] => {
+                let kind = one.live.kind;
+                match &mut one.live.state {
+                    LiveState::Crafter(container, keys) => Some(Lent::Crafter {
+                        contents: &mut container.contents,
+                        keys,
+                    }),
+                    LiveState::Furnace(container, keys) => Some(Lent::Furnace(FurnaceSlots {
+                        contents: &mut container.contents,
+                        keys,
+                        recipe_type: furnace_entity::recipe_type(kind),
+                    })),
+                    LiveState::Container(container)
+                    | LiveState::Brewing(container, _)
+                    | LiveState::Hopper(container, _) => Some(Lent::One(&mut container.contents)),
+                    _ => None,
+                }
+            }
             [first, second] => Some(Lent::Two(DoubleStorage {
                 first: first.live.contents_mut()?,
                 second: second.live.contents_mut()?,
@@ -370,6 +418,7 @@ pub(crate) fn with_menus<R>(
         .filter(|viewing| open_id == Some(viewing.container_id));
     if let Some(viewing) = viewing {
         refresh_crafter(state, connection, &viewing);
+        refresh_data(state, connection, &viewing);
     }
     let ServerState {
         players,
@@ -426,6 +475,41 @@ fn refresh_crafter(state: &mut ServerState, connection: ConnectionId, viewing: &
         .filter(|menu| menu.container_id() == viewing.container_id)
     {
         crafter_menu::sync_slot_kinds(menu, &data);
+    }
+}
+
+/// The data slot values of a live furnace or brewing stand (M9b D30); `None` for the other
+/// kinds.
+fn live_data(live: &Live) -> Option<[i32; 4]> {
+    match &live.state {
+        LiveState::Furnace(_, keys) => Some(keys.data_slots()),
+        LiveState::Brewing(_, keys) => Some(keys.data_slots()),
+        _ => None,
+    }
+}
+
+/// Before a furnace or brewing stand menu's operation (its clicks and its broadcast): its data
+/// slots follow the live block entity it opened. Nothing for another menu, nor for an entry
+/// decoded again since (the menu is closed at the next validity pass).
+fn refresh_data(state: &ServerState, connection: ConnectionId, viewing: &Viewing) {
+    let Some(view) = state
+        .containers
+        .data_views
+        .get(&connection)
+        .filter(|view| view.container_id == viewing.container_id)
+    else {
+        return;
+    };
+    let Some(pos) = viewing.target.positions().next() else {
+        return;
+    };
+    let store = &state.block_changes.context.block_entities;
+    if let Some(values) = store
+        .get(pos)
+        .filter(|live| live.generation == viewing.generations[0])
+        .and_then(live_data)
+    {
+        view.data.set(&values);
     }
 }
 
@@ -649,6 +733,8 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     let mut generations = [0; 2];
     // A crafter's keys (its menu's data slots) and grid (its menu's preview).
     let mut crafter_keys = None;
+    // A furnace's or brewing stand's data slots (M9b D30).
+    let mut data_values = None;
     {
         let mut world = state.level_blocks();
         for (slot, pos) in generations.iter_mut().zip(request.target.positions()) {
@@ -656,6 +742,11 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
                 return;
             };
             *slot = generation;
+            data_values = world
+                .context_ref()
+                .block_entities
+                .get(pos)
+                .and_then(live_data);
             if reactor(world.state(pos)) == Reactor::Crafter {
                 let keys = crafter::keys(&mut world, pos);
                 let grid = world
@@ -686,7 +777,7 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             );
             crafter_menu::new_menu(container_id, data, &grid)
         }
-        None => request.menu.new_menu(container_id),
+        None => data_menu(state, connection, container_id, request.menu, data_values),
     };
     let menu_type = menu.logic.menu_type().unwrap_or_default();
     if counted {
@@ -731,6 +822,31 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
         menus.send_all_data(items, external, &mut out);
     });
     deliver_now(state, connection, out);
+}
+
+/// The menu of `kind` with window id `container_id`: a furnace's or brewing stand's shows
+/// `values` (its live keys) through a [`DataView`] registered for `connection`.
+fn data_menu(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    container_id: i32,
+    kind: MenuKind,
+    values: Option<[i32; 4]>,
+) -> Menu {
+    match values.filter(|_| kind.has_data()) {
+        Some(values) => {
+            let data = SharedData::new(&values);
+            state.containers.data_views.insert(
+                connection,
+                DataView {
+                    container_id,
+                    data: Arc::clone(&data),
+                },
+            );
+            kind.new_menu_with(container_id, data)
+        }
+        None => kind.new_menu(container_id),
+    }
 }
 
 /// `stopOpen` of every block of `viewing` (nothing for a block entity that is gone, was
@@ -805,10 +921,18 @@ fn reconcile(state: &mut ServerState, connection: ConnectionId) {
     stop_open(state, &viewing);
 }
 
-/// Forgets the crafter view of `viewing` (a crafter menu that closed).
+/// Forgets the crafter and data views of `viewing` (a menu that closed).
 fn forget_crafter(state: &mut ServerState, connection: ConnectionId, viewing: &Viewing) {
     if crafter_view(&state.containers, connection, viewing).is_some() {
         state.containers.crafters.remove(&connection);
+    }
+    if state
+        .containers
+        .data_views
+        .get(&connection)
+        .is_some_and(|view| view.container_id == viewing.container_id)
+    {
+        state.containers.data_views.remove(&connection);
     }
 }
 
@@ -823,6 +947,7 @@ pub(crate) fn menu_closed(state: &mut ServerState, connection: ConnectionId) {
 /// taken out of the player map.
 pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, player: &mut Player) {
     state.containers.crafters.remove(&connection);
+    state.containers.data_views.remove(&connection);
     let Some(viewing) = state.containers.viewers.remove(&connection) else {
         return;
     };

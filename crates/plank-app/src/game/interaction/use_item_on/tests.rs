@@ -947,12 +947,7 @@ fn sneak(state: &mut ServerState) {
 
 #[test]
 fn menu_blocks_outside_m7_consume_the_click_without_a_menu() {
-    for block in [
-        "minecraft:furnace",
-        "minecraft:stonecutter",
-        "minecraft:anvil",
-        "minecraft:brewing_stand",
-    ] {
+    for block in ["minecraft:stonecutter", "minecraft:anvil"] {
         let mut setup = setup("stone");
         let target = setup.target;
         put_block(&mut setup, target, block);
@@ -1059,8 +1054,6 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
     let pos = BlockPos::new(0, 0, 0);
     let survival = placer(GameMode::Survival, 0);
     for name in [
-        "minecraft:blast_furnace",
-        "minecraft:smoker",
         "minecraft:grindstone",
         "minecraft:cartography_table",
         "minecraft:loom",
@@ -1078,12 +1071,17 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
         menu_outside_m7(&world, &survival, pos, state("minecraft:lectern")),
         Some(InteractionResult::Consume)
     );
-    // Crafters have their menu (M9 R8): the containers open them.
+    // Crafters (M9 R8), furnaces and brewing stands (M9b D30) have their menus: the
+    // containers open them.
     for name in [
         "minecraft:stone",
         "minecraft:bell",
         "minecraft:chiseled_bookshelf",
         "minecraft:crafter",
+        "minecraft:furnace",
+        "minecraft:blast_furnace",
+        "minecraft:smoker",
+        "minecraft:brewing_stand",
     ] {
         assert_eq!(
             menu_outside_m7(&world, &survival, pos, state(name)),

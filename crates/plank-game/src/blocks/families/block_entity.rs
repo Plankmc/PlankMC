@@ -9,6 +9,9 @@
 //! custom field when fresh (beds, bells, banners and skulls without data, ...) or are
 //! game-master/ticking blocks whose fields are not modelled yet (spawners, command blocks,
 //! vaults, sculk sensors). A crafter also takes the block's `triggered` ([`new_for_block`]).
+//! Furnaces, smokers, blast furnaces, brewing stands, campfires and hoppers save what Paper
+//! saves (M9b design D23, spikes S1–S4): Int timers and counts, Float speed multipliers,
+//! Paper's own keys and an empty `components`, through the live store's codecs.
 //!
 //! The item's components follow `BlockItem.updateCustomBlockEntityTag` and
 //! `BlockEntity.applyComponentsFromItemStack`: `block_entity_data` is merged first (op-only
@@ -21,6 +24,11 @@ use plank_items::components::{ComponentType, ComponentValue};
 use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 use plank_world::BlockEntity;
+
+use crate::block_entity::brewing::{self, BrewingLive};
+use crate::block_entity::campfire::CampfireLive;
+use crate::block_entity::furnace::{self, FurnaceLive};
+use crate::block_entity::hopper::HopperLive;
 
 /// The registry name of a block entity type id.
 pub fn kind_name(kind: u32) -> &'static str {
@@ -56,26 +64,47 @@ pub fn default_fields(kind: u32) -> Compound {
         n if CONTAINERS.contains(&n) || n.ends_with("copper_chest") => {
             c.insert("Items", empty_list());
             if n == "minecraft:hopper" {
-                c.insert("TransferCooldown", Tag::Int(-1));
+                HopperLive::default().encode(&mut c);
+                c.insert("components", Tag::Compound(Compound::new()));
             }
         }
         n if FURNACES.contains(&n) => {
-            c.insert("cooking_time_spent", Tag::Short(0));
-            c.insert("cooking_total_time", Tag::Short(0));
-            c.insert("lit_time_remaining", Tag::Short(0));
-            c.insert("lit_total_time", Tag::Short(0));
+            // `saveAdditional`'s order: the timers, the speed, `Items`, `RecipesUsed`, then
+            // Paper's multiplier (spike S2).
+            let fresh = FurnaceLive::default();
+            c.insert(furnace::COOKING_TIMER, Tag::Int(fresh.cooking_timer));
+            c.insert(
+                furnace::COOKING_TOTAL_TIME,
+                Tag::Int(fresh.cooking_total_time),
+            );
+            c.insert(
+                furnace::LIT_TIME_REMAINING,
+                Tag::Int(fresh.lit_time_remaining),
+            );
+            c.insert(furnace::LIT_TOTAL_TIME, Tag::Int(fresh.lit_total_time));
+            c.insert(
+                furnace::SPEED_MULTIPLIER,
+                Tag::Float(fresh.speed_multiplier),
+            );
             c.insert("Items", empty_list());
-            c.insert("RecipesUsed", Tag::Compound(Compound::new()));
+            fresh.encode(&mut c);
+            c.insert("components", Tag::Compound(Compound::new()));
         }
         "minecraft:brewing_stand" => {
-            c.insert("BrewTime", Tag::Short(0));
+            // `saveAdditional`'s order (spike S4): a fresh stand's totals are 0.
+            let fresh = BrewingLive::default();
+            c.insert(brewing::BREW_TIME, Tag::Int(fresh.brew_time));
+            c.insert(brewing::TOTAL_BREW_TIME, Tag::Int(fresh.total_brew_time));
             c.insert("Items", empty_list());
-            c.insert("Fuel", Tag::Byte(0));
+            fresh.encode(&mut c);
+            c.insert("components", Tag::Compound(Compound::new()));
         }
         "minecraft:campfire" => {
-            c.insert("Items", empty_list());
-            c.insert("CookingTimes", Tag::IntArray(vec![0; 4]));
-            c.insert("CookingTotalTimes", Tag::IntArray(vec![0; 4]));
+            // Spike S3: `Items` even when empty, the two arrays and Paper's `StopCooking`.
+            if CampfireLive::default().encode(&mut c).is_err() {
+                c.insert("Items", empty_list());
+            }
+            c.insert("components", Tag::Compound(Compound::new()));
         }
         "minecraft:beehive" => {
             c.insert("bees", empty_list());

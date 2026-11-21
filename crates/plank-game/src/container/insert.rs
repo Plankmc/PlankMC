@@ -1,47 +1,70 @@
-//! Inserting items into a container block (`HopperBlockEntity.addItem` rules, M9 design D29):
-//! the slots exposed on the face, `canPlaceItemThroughFace`, merging, shulker boxes refusing
-//! shulker boxes. Droppers and crafters use it now, hoppers in M9b.
+//! Inserting items into a container block (`HopperBlockEntity.addItem` rules, M9 design D29,
+//! M9b design D25): the slots exposed on the face, `canPlaceItemThroughFace`, merging, shulker
+//! boxes refusing shulker boxes. Droppers and crafters use it, hoppers from M9b W2.
 //!
 //! # Which blocks are containers
 //!
-//! [`receiver_at`] is `HopperBlockEntity.getContainerAt` for the M9 containers: chests of
-//! every kind (a double chest combined regardless of a block above it, as
-//! `ChestBlock.getContainer` with its blocked test off), barrels, shulker boxes, dispensers,
-//! droppers, hoppers and crafters, each only with its block entity. Ender chests hold no
-//! container. Every other block, including those vanilla treats as containers (furnaces,
-//! smokers, blast furnaces, brewing stands, composters, chiseled bookshelves, ...), counts as
-//! no container until M9b, and so do container entities (minecarts with chests or hoppers,
-//! chest boats: M10). Both are known differences.
+//! [`receiver_at`] (and [`source_at`], the same lookup for extraction) is
+//! `HopperBlockEntity.getContainerAt` for blocks: chests of every kind (a double chest
+//! combined regardless of a block above it, as `ChestBlock.getContainer` with its blocked test
+//! off), barrels, shulker boxes, dispensers, droppers, hoppers, crafters, furnaces, smokers,
+//! blast furnaces and brewing stands, each only with its block entity, and the composter
+//! (always: its block makes a container for its level, [`super::faces`]). Ender chests hold no
+//! container. Chiseled bookshelves, decorated pots, lecterns (and, until package ST, jukeboxes
+//! and shelves) count as no container, and so do container entities (minecarts with chests or
+//! hoppers, chest boats: M10). Both are known differences.
 //!
 //! # The insertion
 //!
-//! `addItem` tries the slots in order (a shulker box exposes all of its slots on every face and
-//! refuses items whose block is a shulker box): a slot the container accepts the item in
-//! (`canPlaceItem`) takes the whole stack when empty (`setItem`, limited to the stack's
-//! maximum), or merges into the same item with the same components up to the item's maximum
-//! stack size; a slot that took anything then counts one `setChanged`, its only one: Paper's
-//! "Optimize Hoppers" change suppresses the block entity's own `setChanged` inside that
-//! `setItem` (vanilla counts two for an empty slot). The crafter accepts an item in a slot
-//! that is not disabled and not full, and, for a slot that holds something, only when no later
-//! enabled slot is empty or holds a smaller stack of the same item
-//! (`CrafterBlockEntity.canPlaceItem`).
+//! `addItem` tries the slots the face exposes, in order ([`super::faces::slots_for_face`];
+//! every slot for a container without faces): a slot the container accepts the item in
+//! (`canPlaceItem` with `canPlaceItemThroughFace`, [`super::faces::can_place_through_face`])
+//! takes the whole stack when empty (`setItem`, limited to the stack's maximum), or merges
+//! into the same item with the same components up to the item's maximum stack size; a slot
+//! that took anything then counts one `setChanged`, its only one: Paper's "Optimize Hoppers"
+//! change suppresses the block entity's own `setChanged` inside that `setItem` (vanilla counts
+//! two for an empty slot). The crafter accepts an item in a slot that is not disabled and not
+//! full, and, for a slot that holds something, only when no later enabled slot is empty or
+//! holds a smaller stack of the same item (`CrafterBlockEntity.canPlaceItem`).
+//!
+//! A furnace whose empty input slot is filled applies the slot-0 rule
+//! (`block_entity::furnace`): the cooking total is recomputed for the new input and the timer
+//! reset, its `setChanged` suppressed like the rest of that `setItem` (spike S1: a hopper's
+//! ore arrives with the total already set). A merge into the input is no `setItem` and keeps
+//! the timer.
+//!
+//! The composter takes one compostable item through its top below level 7: Paper splits the
+//! stack to the container's maximum of one and hands the rest back; the item's `setChanged`
+//! adds a layer with the item's chance (the `compostable` providers with the level random),
+//! level event 1500 (data 1 when the level rose) and, at level 7, the 20-tick tick to level 8.
 //!
 //! The containers' slots live in the block-entity store (D15): an insertion is a
 //! [`block_entity::with_live`] (a double chest takes both halves and commits the first, then
 //! the second), so the change is written through and the comparators hear each `setChanged`.
-//! A receiving hopper's transfer cooldown is left alone (M9b).
+//! A receiving hopper's transfer cooldown is package HO's (M9b W2).
 
 use plank_items::{ItemSlot, ItemStack};
 use plank_types::BlockPos;
 
-use crate::block_entity::{self, LiveState};
+use crate::block_entity::{self, LiveState, furnace};
+use crate::blocks::families::state::{get_int, with_int};
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::container::block_entity::{ContainerContents, DoubleStorage};
-use crate::container::{ChestCombine, ContainerKind, resolve_chest};
+use crate::container::{ChestCombine, ContainerKind, faces, resolve_chest};
 use crate::interaction::place::block_of_item;
 use crate::menu::Storage;
 use crate::menu::slot::CONTAINER_MAX_STACK;
+use crate::world::events::WorldEvent;
+use crate::world::flags::UpdateFlags;
+use crate::world::ticks::schedule_block_tick;
 use crate::world::{BlockWorld, Direction};
+
+/// The composter's level event of an item put in (`1500`, data 1 when a layer was added).
+pub const COMPOSTER_FILL_EVENT: i32 = 1500;
+/// The composter's level from which it takes nothing (7: waiting for its tick to 8).
+const COMPOSTER_READY_LEVEL: i32 = 7;
+/// The delay of the composter's tick from level 7 to 8.
+const COMPOSTER_READY_DELAY: i32 = 20;
 
 /// The rules of a single receiving container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +75,14 @@ pub enum ReceiverKind {
     ShulkerBox,
     /// A crafter: disabled slots and the balancing rule.
     Crafter,
+    /// A furnace, smoker or blast furnace (`WorldlyContainer`, M9b D25): its faces, its slot
+    /// rules and the slot-0 rule.
+    Furnace,
+    /// A brewing stand (`WorldlyContainer`): its faces and slot rules.
+    BrewingStand,
+    /// The composter (`WorldlyContainerHolder`): the container its level makes, no block
+    /// entity.
+    Composter,
 }
 
 /// The container at a position, as `HopperBlockEntity.getContainerAt` finds it.
@@ -87,10 +118,11 @@ impl Receiver {
     }
 }
 
-/// The M9 container at `pos` (see the module documentation), with its live entries decoded;
-/// `None` when `pos` holds none.
+/// The container block at `pos` (see the module documentation), with its live entries
+/// decoded; `None` when `pos` holds none.
 pub fn receiver_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver> {
     let state = world.state(pos);
+    let single = |kind| Receiver::Single { pos, kind };
     let receiver = match ContainerKind::of_state(state) {
         Some(ContainerKind::EnderChest) => return None,
         Some(kind) if kind.is_chest() => match resolve_chest(world.as_dyn(), pos, state, true) {
@@ -101,19 +133,18 @@ pub fn receiver_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver
             },
             ChestCombine::Double { first, second } => Receiver::Double { first, second },
         },
-        Some(ContainerKind::ShulkerBox) => Receiver::Single {
-            pos,
-            kind: ReceiverKind::ShulkerBox,
+        Some(ContainerKind::ShulkerBox) => single(ReceiverKind::ShulkerBox),
+        Some(ContainerKind::Furnace | ContainerKind::Smoker | ContainerKind::BlastFurnace) => {
+            single(ReceiverKind::Furnace)
+        }
+        Some(ContainerKind::BrewingStand) => single(ReceiverKind::BrewingStand),
+        Some(_) => single(ReceiverKind::Plain),
+        None => match reactor(state) {
+            Reactor::Crafter => single(ReceiverKind::Crafter),
+            // The block's own container: no block entity to decode.
+            Reactor::Composter => return Some(single(ReceiverKind::Composter)),
+            _ => return None,
         },
-        Some(_) => Receiver::Single {
-            pos,
-            kind: ReceiverKind::Plain,
-        },
-        None if reactor(state) == Reactor::Crafter => Receiver::Single {
-            pos,
-            kind: ReceiverKind::Crafter,
-        },
-        None => return None,
     };
     let decoded = match receiver {
         Receiver::Single { pos, .. } => block_entity::ensure(world, pos).is_some(),
@@ -125,8 +156,15 @@ pub fn receiver_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver
     decoded.then_some(receiver)
 }
 
+/// The container block at `pos` a hopper pulls from (`getSourceContainer`): the same lookup
+/// as [`receiver_at`] (vanilla's `getContainerAt` serves both); extraction obeys
+/// [`faces::slots_for_face`] and [`faces::can_take_through_face`].
+pub fn source_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver> {
+    receiver_at(world, pos)
+}
+
 /// Inserts `stack` into the container at `pos` through its `face`; returns what did not fit
-/// (the whole stack when `pos` holds no M9 container: [`receiver_at`] tells the two apart).
+/// (the whole stack when `pos` holds no container: [`receiver_at`] tells the two apart).
 pub fn insert(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
@@ -147,27 +185,54 @@ pub fn insert_into(
     face: Direction,
     stack: ItemStack,
 ) -> ItemStack {
-    // Every M9 container exposes all of its slots on every face.
-    let _ = face;
     let mut stack = stack;
     match receiver {
-        Receiver::Single { pos, kind } => {
-            block_entity::with_live(world, pos, |_, live| match &mut live.state {
-                LiveState::Crafter(container, crafter) => {
-                    let disabled = &crafter.disabled_slots;
-                    let mut slots = Slots::One(&mut container.contents);
-                    add_item(&mut slots, &mut stack, |slots, slot, _| {
-                        crafter_accepts(slots, disabled, slot)
-                    });
+        Receiver::Single {
+            pos,
+            kind: ReceiverKind::Composter,
+        } => return compost(world, pos, face, stack),
+        Receiver::Single { pos, .. } => {
+            let state = world.state(pos);
+            let order = faces::slots_for_face(state, face);
+            block_entity::with_live(world, pos, |_, live| {
+                let kind = live.kind;
+                match &mut live.state {
+                    LiveState::Crafter(container, crafter) => {
+                        let disabled = &crafter.disabled_slots;
+                        let mut slots = Slots::One(&mut container.contents);
+                        add_item(&mut slots, &mut stack, |slots, slot, _| {
+                            crafter_accepts(slots, disabled, slot)
+                        });
+                    }
+                    LiveState::Container(container)
+                    | LiveState::Hopper(container, _)
+                    | LiveState::Brewing(container, _) => {
+                        let mut slots = Slots::One(&mut container.contents);
+                        add_item_through(&mut slots, &mut stack, order, |slots, slot, item| {
+                            faces::can_place_through_face(state, slot, item, face, slots.current())
+                        });
+                    }
+                    LiveState::Furnace(container, keys) => {
+                        let input_was_empty =
+                            container.contents.get(furnace::INPUT_SLOT).is_empty();
+                        let mut slots = Slots::One(&mut container.contents);
+                        add_item_through(&mut slots, &mut stack, order, |slots, slot, item| {
+                            faces::can_place_through_face(state, slot, item, face, slots.current())
+                        });
+                        // The slot-0 rule of the `setItem` into the empty input, its
+                        // `setChanged` suppressed (see the module documentation).
+                        if input_was_empty
+                            && let Some(input) = container.contents.get(furnace::INPUT_SLOT).stack()
+                        {
+                            keys.input_changed(furnace::recipe_type(kind), input);
+                        }
+                    }
+                    LiveState::EnderChest(_)
+                    | LiveState::MovingPiston(_)
+                    | LiveState::Campfire(_)
+                    | LiveState::Jukebox(_)
+                    | LiveState::Lectern(_) => {}
                 }
-                LiveState::Container(container) => {
-                    let mut slots = Slots::One(&mut container.contents);
-                    let shulker = kind == ReceiverKind::ShulkerBox;
-                    add_item(&mut slots, &mut stack, |_, _, item| {
-                        !shulker || !is_shulker_box_item(item)
-                    });
-                }
-                LiveState::EnderChest(_) | LiveState::MovingPiston(_) => {}
             });
         }
         Receiver::Double { first, second } => {
@@ -202,6 +267,58 @@ pub fn is_shulker_box_item(stack: &ItemStack) -> bool {
     block_of_item(stack).and_then(ContainerKind::of_state) == Some(ContainerKind::ShulkerBox)
 }
 
+/// `addItem` into the composter at `pos` through `face` (see the module documentation):
+/// returns what did not go in.
+fn compost(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    face: Direction,
+    stack: ItemStack,
+) -> ItemStack {
+    let state = world.state(pos);
+    let exposed = faces::slots_for_face(state, face).unwrap_or(&[]);
+    if stack.is_empty()
+        || exposed.is_empty()
+        || !faces::can_place_through_face(state, 0, &stack, face, &[])
+    {
+        return stack;
+    }
+    // Paper's `tryMoveInItem`: a stack over the container's maximum (1) is split, the rest
+    // handed back; the `setItem` of the one item composts it at once (`InputContainer`).
+    let mut rest = stack;
+    let item = rest.split(1);
+    let new_state = add_layer(world, pos, state, &item);
+    world.context().events.push(WorldEvent::LevelEvent {
+        event: COMPOSTER_FILL_EVENT,
+        pos,
+        data: i32::from(new_state != state),
+        global: false,
+        except: None,
+    });
+    rest
+}
+
+/// `ComposterBlock.addLayer`: the item's layers (the `compostable` providers with the
+/// composter's state and the level random); when it adds any, the level rises (at most to 7,
+/// flags 3) and reaching 7 schedules the tick to 8. Returns the composter's new state.
+pub fn add_layer(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, item: &ItemStack) -> u16 {
+    let level = get_int(state, "level").unwrap_or(0);
+    let layers = {
+        let random = &mut world.context().random;
+        crate::providers::compost_layers(item, state, random).unwrap_or(0)
+    };
+    if layers <= 0 {
+        return state;
+    }
+    let new_level = level.saturating_add(layers).clamp(0, COMPOSTER_READY_LEVEL);
+    let new_state = with_int(state, "level", new_level);
+    world.set_block_default(pos, new_state, UpdateFlags::ALL);
+    if new_level == COMPOSTER_READY_LEVEL {
+        schedule_block_tick(world, pos, state, COMPOSTER_READY_DELAY);
+    }
+    new_state
+}
+
 /// The slots an insertion writes: one container's, or a double chest's.
 enum Slots<'a> {
     One(&'a mut ContainerContents),
@@ -209,6 +326,14 @@ enum Slots<'a> {
 }
 
 impl Slots<'_> {
+    /// The slots as they are now (a double chest's first half only: no face rule reads it).
+    fn current(&self) -> &[ItemSlot] {
+        match self {
+            Self::One(contents) => contents.slots(),
+            Self::Two(double) => double.first.slots(),
+        }
+    }
+
     fn size(&self) -> usize {
         match self {
             Self::One(contents) => contents.size(),
@@ -265,11 +390,29 @@ fn add_item(
     stack: &mut ItemStack,
     accepts: impl Fn(&Slots<'_>, usize, &ItemStack) -> bool,
 ) {
-    for index in 0..slots.size() {
+    add_item_through(slots, stack, None, accepts);
+}
+
+/// `addItem` over the slots of `order` (a face's, [`faces::slots_for_face`]), or every slot
+/// in order when `None`.
+fn add_item_through(
+    slots: &mut Slots<'_>,
+    stack: &mut ItemStack,
+    order: Option<&[usize]>,
+    accepts: impl Fn(&Slots<'_>, usize, &ItemStack) -> bool,
+) {
+    let every: Vec<usize>;
+    let order = if let Some(order) = order {
+        order
+    } else {
+        every = (0..slots.size()).collect();
+        &every
+    };
+    for &index in order {
         if stack.is_empty() {
             break;
         }
-        if accepts(slots, index, stack) {
+        if index < slots.size() && accepts(slots, index, stack) {
             try_move_in(slots, index, stack);
         }
     }
@@ -630,12 +773,11 @@ mod tests {
     }
 
     #[test]
-    fn non_m9_containers_are_not_receivers() {
+    fn non_containers_are_not_receivers() {
         let mut world = MemoryWorld::new();
         for (name, entity) in [
-            ("furnace", Some("furnace")),
-            ("brewing_stand", Some("brewing_stand")),
-            ("composter", None),
+            ("chiseled_bookshelf", Some("chiseled_bookshelf")),
+            ("lectern", Some("lectern")),
             ("ender_chest", Some("ender_chest")),
             ("stone", None),
         ] {
@@ -649,10 +791,222 @@ mod tests {
             let left = insert(&mut world, P, Direction::Up, stack("dirt", 1));
             assert_eq!(left, stack("dirt", 1), "{name}");
         }
-        // A chest without its block entity is no container.
+        // A chest without its block entity is no container; nor is a furnace.
         world.take_block_entity(P);
         world.put(P, sw("chest", &[]));
         assert_eq!(receiver_at(&mut world, P), None);
+        world.put(P, sw("furnace", &[]));
+        assert_eq!(receiver_at(&mut world, P), None);
+    }
+
+    /// The live furnace keys at `pos`.
+    fn furnace_keys(
+        world: &MemoryWorld,
+        pos: BlockPos,
+    ) -> crate::block_entity::furnace::FurnaceLive {
+        match &world.context_ref().block_entities.get(pos).unwrap().state {
+            LiveState::Furnace(_, keys) => keys.clone(),
+            _ => panic!("not a furnace"),
+        }
+    }
+
+    /// M9b D25: furnaces, smokers, blast furnaces and brewing stands are receivers, the
+    /// composter too (without a block entity), and their sources are the same lookup.
+    #[test]
+    fn m9b_containers_are_receivers_and_sources() {
+        let mut world = MemoryWorld::new();
+        for (name, kind) in [
+            ("furnace", ReceiverKind::Furnace),
+            ("smoker", ReceiverKind::Furnace),
+            ("blast_furnace", ReceiverKind::Furnace),
+            ("brewing_stand", ReceiverKind::BrewingStand),
+        ] {
+            world.take_block_entity(P);
+            container(&mut world, P, sw(name, &[]), name, &[]);
+            let expected = Some(Receiver::Single { pos: P, kind });
+            assert_eq!(receiver_at(&mut world, P), expected, "{name}");
+            assert_eq!(source_at(&mut world, P), expected, "{name}");
+        }
+        world.take_block_entity(P);
+        world.put(P, sw("composter", &[("level", "7")]));
+        assert_eq!(
+            receiver_at(&mut world, P),
+            Some(Receiver::Single {
+                pos: P,
+                kind: ReceiverKind::Composter
+            })
+        );
+    }
+
+    /// M9b D25: a dropper inserts into a furnace by the face it reaches (above: the input;
+    /// beside: the fuel; below: the fuel through the bottom's 2, 1), into a brewing stand by
+    /// its slot rules, and into a composter through its top only.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one scenario per container and face")]
+    fn dropper_inserts_into_furnace_by_face() {
+        use crate::redstone::dispenser;
+
+        let fire = |world: &mut MemoryWorld, dropper: BlockPos| {
+            let state = world.state(dropper);
+            dispenser::tick(world, state, dropper);
+        };
+        let furnace = BlockPos::new(0, 64, 0);
+        let above = BlockPos::new(0, 65, 0);
+        let west = BlockPos::new(-1, 64, 0);
+        let below = BlockPos::new(0, 63, 0);
+        let mut world = MemoryWorld::new();
+        container(&mut world, furnace, sw("furnace", &[]), "furnace", &[]);
+        // From above (facing down): the input, with the slot-0 rule's total.
+        container(
+            &mut world,
+            above,
+            sw("dropper", &[("facing", "down")]),
+            "dropper",
+            &[(0, stack("iron_ore", 2))],
+        );
+        fire(&mut world, above);
+        assert_eq!(
+            summary(&mut world, furnace),
+            vec![(0, "iron_ore".into(), 1)]
+        );
+        assert_eq!(furnace_keys(&world, furnace).cooking_total_time, 200);
+        assert!(level_events(&world).is_empty());
+        // From the side (facing east): the fuel slot takes coal and refuses cobblestone,
+        // which stays in the dropper (a container was there: no drop).
+        container(
+            &mut world,
+            west,
+            sw("dropper", &[("facing", "east")]),
+            "dropper",
+            &[(0, stack("cobblestone", 1))],
+        );
+        clear_events(&mut world);
+        fire(&mut world, west);
+        assert!(spawned(&world).is_empty());
+        assert_eq!(
+            summary(&mut world, west),
+            vec![(0, "cobblestone".into(), 1)]
+        );
+        container(
+            &mut world,
+            west,
+            sw("dropper", &[("facing", "east")]),
+            "dropper",
+            &[(0, stack("coal", 1))],
+        );
+        fire(&mut world, west);
+        assert_eq!(
+            summary(&mut world, furnace),
+            vec![(0, "iron_ore".into(), 1), (1, "coal".into(), 1)]
+        );
+        // From below (facing up): the result refuses, the fuel slot takes more coal.
+        container(
+            &mut world,
+            below,
+            sw("dropper", &[("facing", "up")]),
+            "dropper",
+            &[(0, stack("coal", 1))],
+        );
+        fire(&mut world, below);
+        assert_eq!(summary(&mut world, furnace)[1], (1, "coal".into(), 2));
+        assert!(summary(&mut world, below).is_empty());
+        // Written through.
+        let saved = world.block_entity(furnace).unwrap().nbt.clone();
+        assert_eq!(saved.list("Items").map(<[_]>::len), Some(2));
+        assert_eq!(saved.int("cooking_total_time"), Some(200));
+
+        // A brewing stand from the side: blaze powder into the fuel slot, a potion into the
+        // first bottle slot, a second potion into the next one.
+        let stand = BlockPos::new(8, 64, 0);
+        let side = BlockPos::new(7, 64, 0);
+        container(
+            &mut world,
+            stand,
+            sw("brewing_stand", &[]),
+            "brewing_stand",
+            &[],
+        );
+        for item in ["blaze_powder", "potion", "potion", "nether_wart"] {
+            container(
+                &mut world,
+                side,
+                sw("dropper", &[("facing", "east")]),
+                "dropper",
+                &[(0, stack(item, 1))],
+            );
+            fire(&mut world, side);
+        }
+        assert_eq!(
+            summary(&mut world, stand),
+            vec![
+                (0, "potion".into(), 1),
+                (1, "potion".into(), 1),
+                (4, "blaze_powder".into(), 1)
+            ]
+        );
+        // The reagent goes in only through the top.
+        assert_eq!(
+            summary(&mut world, side),
+            vec![(0, "nether_wart".into(), 1)]
+        );
+
+        // A composter through its top: one item composted (level event 1500), the rest of a
+        // larger stack handed back; through a side, nothing.
+        let composter = BlockPos::new(16, 64, 0);
+        world.put(composter, sw("composter", &[("level", "0")]));
+        clear_events(&mut world);
+        let left = insert(
+            &mut world,
+            composter,
+            Direction::North,
+            stack("wheat_seeds", 1),
+        );
+        assert_eq!(left, stack("wheat_seeds", 1));
+        assert!(level_events(&world).is_empty());
+        let mut raised = false;
+        for _ in 0..40 {
+            let left = insert(
+                &mut world,
+                composter,
+                Direction::Up,
+                stack("wheat_seeds", 3),
+            );
+            assert_eq!(left, stack("wheat_seeds", 2));
+            raised |= world.state(composter) != sw("composter", &[("level", "0")]);
+            if raised {
+                break;
+            }
+        }
+        assert!(raised, "a 30 % chance never added a layer in 40 tries");
+        let events = level_events(&world);
+        assert!(
+            events
+                .iter()
+                .all(|&(event, pos, _)| event == 1500 && pos == composter)
+        );
+        assert_eq!(events.last().map(|e| e.2), Some(1));
+        assert!(events[..events.len() - 1].iter().all(|e| e.2 == 0));
+        // Level 7 (and 8) take nothing.
+        world.put(composter, sw("composter", &[("level", "7")]));
+        let left = insert(
+            &mut world,
+            composter,
+            Direction::Up,
+            stack("wheat_seeds", 1),
+        );
+        assert_eq!(left, stack("wheat_seeds", 1));
+        // An item that raises the level to 7 schedules the tick to 8.
+        world.put(composter, sw("composter", &[("level", "6")]));
+        let pie = stack("pumpkin_pie", 1);
+        assert!(insert(&mut world, composter, Direction::Up, pie).is_empty());
+        assert_eq!(world.state(composter), sw("composter", &[("level", "7")]));
+        let block = crate::world::block_id(world.state(composter));
+        assert!(crate::world::ticks::has_scheduled_tick(
+            &world,
+            crate::world::ticks::TickKind::Block,
+            composter,
+            block
+        ));
     }
 
     #[test]

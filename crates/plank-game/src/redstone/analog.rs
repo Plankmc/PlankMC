@@ -4,14 +4,11 @@
 //! block:
 //!
 //! * containers of the live store (chests of every kind, barrels, shulker boxes, dispensers,
-//!   droppers, hoppers): [`block_entity::container_fill`](crate::block_entity::container_fill),
-//!   the fill formula ([`fill_signal`]) over the container, a chest combined with its other
-//!   half. A chest that cannot be opened (a conductor above it or above its other half) reads 0,
-//!   as vanilla's comparator reads chests through the same combiner as the menu;
-//! * furnaces, smokers, blast furnaces and brewing stands ([`Reactor::Furnace`],
-//!   [`Reactor::BrewingStand`]): the same formula over the `Items` of their block entity's NBT. Decision (R2): they have no live
-//!   state until M9b, and nothing in M9 changes their items except commands that write the NBT,
-//!   so the saved compound is always current; M9b moves them into the store with their menus;
+//!   droppers, hoppers, and since M9b furnaces, smokers, blast furnaces and brewing stands,
+//!   design D25): [`block_entity::container_fill`](crate::block_entity::container_fill), the
+//!   fill formula ([`fill_signal`]) over the container's live slots, a chest combined with its
+//!   other half. A chest that cannot be opened (a conductor above it or above its other half)
+//!   reads 0, as vanilla's comparator reads chests through the same combiner as the menu;
 //! * the crafter: the number of slots that hold an item or are disabled, from its NBT
 //!   (`Items`, `disabled_slots`), which the store's write-through keeps current (D15);
 //! * from the state: cauldrons (`level`, lava 3), the composter, cakes (`(7 − bites) × 2`),
@@ -58,6 +55,8 @@ pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i
         | R::Hopper
         | R::Dispenser
         | R::Dropper
+        | R::Furnace
+        | R::BrewingStand
         | R::Analog(A::ShulkerBox) => store_container(world, state, pos),
         R::Crafter => crafter(world.as_dyn(), state, pos),
         R::CopperBulb => {
@@ -69,7 +68,6 @@ pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i
             }
         }
         R::Analog(kind) => by_kind(world.as_dyn(), state, pos, kind),
-        R::Furnace | R::BrewingStand => nbt_container(world.as_dyn(), state, pos),
         R::Cauldron(kind) => cauldron(state, kind),
         R::Composter => int_property(state, "level"),
         R::Lectern => lectern(world.as_dyn(), state, pos),
@@ -251,21 +249,6 @@ fn by_kind(world: &dyn BlockWorld, state: u16, pos: BlockPos, kind: AnalogKind) 
             fill_signal([&item])
         }),
     }
-}
-
-/// Furnaces, smokers and blast furnaces (3 slots) and brewing stands (5): the fill formula
-/// over the `Items` of their NBT (see the module documentation).
-fn nbt_container(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> i32 {
-    let Some(nbt) = entity_nbt(world, pos, state) else {
-        return 0;
-    };
-    let name = plank_data::blocks::block_of_state(state).map_or("", |b| b.name);
-    let size = if name == "minecraft:brewing_stand" {
-        5
-    } else {
-        3
-    };
-    fill_signal(&items(nbt, size))
 }
 
 /// `LecternBlockEntity.getRedstoneSignal` for a lectern with `has_book`: the page's progress
@@ -591,9 +574,9 @@ mod tests {
     }
 
     #[test]
-    fn nbt_containers_read_their_items() {
-        // R2's decision for furnaces and brewing stands: the fill formula over the saved
-        // `Items` (3 slots for furnaces, 5 for brewing stands).
+    fn furnaces_and_brewing_stands_read_their_slots() {
+        // The fill formula over the slots (3 for furnaces, 5 for brewing stands), decoded into
+        // the live store from the saved `Items`.
         let mut world = MemoryWorld::new();
         for name in ["furnace", "smoker", "blast_furnace"] {
             let furnace = state(name);
@@ -615,6 +598,51 @@ mod tests {
         past[5] = stack("coal", 64);
         let furnace = state("furnace");
         place(&mut world, P, furnace, vec![("Items", items_tag(&past))]);
+        assert_eq!(output(&mut world, furnace, P), 0);
+    }
+
+    /// M9b D25: a comparator reads a furnace's live slots, not its saved `Items` (the
+    /// `AnalogKind::NbtContainer` reading retired).
+    #[test]
+    fn comparator_reads_live_furnace() {
+        use crate::menu::Storage;
+
+        let mut world = MemoryWorld::new();
+        for name in ["furnace", "smoker", "blast_furnace", "brewing_stand"] {
+            let block = state(name);
+            place(&mut world, P, block, vec![]);
+            assert_eq!(output(&mut world, block, P), 0, "{name}");
+            // A live change not written to the NBT yet (a ticker's, before its commit).
+            crate::block_entity::ensure(&mut world, P).unwrap();
+            world
+                .context()
+                .block_entities
+                .get_mut(P)
+                .and_then(crate::block_entity::Live::contents_mut)
+                .unwrap()
+                .set(1, stack("coal", 64));
+            assert!(
+                world
+                    .block_entity(P)
+                    .unwrap()
+                    .nbt
+                    .list("Items")
+                    .is_none_or(<[_]>::is_empty)
+            );
+            let expected = if name == "brewing_stand" { 3 } else { 5 };
+            assert_eq!(output(&mut world, block, P), expected, "{name}");
+        }
+        // A mismatched block entity reads nothing.
+        let furnace = state("furnace");
+        world.put(P, furnace);
+        let chest = BlockEntity::new_at(
+            plank_world::expected_block_entity(state("chest")).unwrap(),
+            P.x,
+            P.y,
+            P.z,
+        )
+        .unwrap();
+        world.put_block_entity(P, chest);
         assert_eq!(output(&mut world, furnace, P), 0);
     }
 
