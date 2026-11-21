@@ -24,8 +24,10 @@
 //! chunk's `block_ticks`; the lid events wait for the block-event phase.
 //!
 //! Shulker boxes keep their own simpler count ([`ShulkerLid`]): a lid event on every open and
-//! close, the sound on the first open and the last close, no recheck. Dispensers, droppers and
-//! hoppers have no viewers count.
+//! close, the sound on the first open and the last close, no recheck. Their lid moves once
+//! that event runs ([`trigger_event`]), with the shulker box's ticker
+//! ([`crate::block_entity::shulker`], M9b design D35). Dispensers, droppers and hoppers have
+//! no viewers count.
 //!
 //! Sounds go to the world outbox: the application sends the ones its open and close handlers
 //! cause at once (vanilla plays them before `open_screen`).
@@ -126,12 +128,32 @@ impl OpenersCounter {
     }
 }
 
-/// The shulker box's own count and lid animation (`ShulkerBoxBlockEntity`).
+/// A shulker box lid's animation (`ShulkerBoxBlockEntity.AnimationStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AnimationStatus {
+    /// Closed (the box conducts redstone and needs room to open).
+    #[default]
+    Closed,
+    /// Opening.
+    Opening,
+    /// Fully open.
+    Opened,
+    /// Closing.
+    Closing,
+}
+
+/// The shulker box's own count and lid animation (`ShulkerBoxBlockEntity`, M9b design D35).
+///
+/// [`ShulkerLid::start_open`] and [`ShulkerLid::stop_open`] count the viewers; the lid moves
+/// only once the lid block event they queue runs ([`ShulkerLid::set_open_count`], at the
+/// block-event phase, on the server too), then with the shulker box's ticker
+/// ([`ShulkerLid::advance`], [`ShulkerLid::settle`]): 0.1 per tick, in `float` like vanilla.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ShulkerLid {
     open_count: i32,
-    /// Game time at which the lid started closing.
-    closing_since: Option<i64>,
+    status: AnimationStatus,
+    progress: f32,
+    progress_old: f32,
 }
 
 impl ShulkerLid {
@@ -140,11 +162,20 @@ impl ShulkerLid {
         self.open_count
     }
 
-    /// `startOpen`.
+    /// The animation's status.
+    pub const fn status(&self) -> AnimationStatus {
+        self.status
+    }
+
+    /// The lid's opening, 0 (closed) to 1 (open).
+    pub const fn progress(&self) -> f32 {
+        self.progress
+    }
+
+    /// `startOpen`: the count goes up (from at least 0); the caller queues the lid event.
     pub fn start_open(&mut self) -> OpenerChange {
         let previous = self.open_count.max(0);
         self.open_count = previous + 1;
-        self.closing_since = None;
         OpenerChange {
             previous,
             current: self.open_count,
@@ -153,29 +184,86 @@ impl ShulkerLid {
         }
     }
 
-    /// `stopOpen` at game time `now`.
+    /// `stopOpen`: the count goes down; the caller queues the lid event. `now` is not read
+    /// (the ticker moves the lid since M9b; the parameter stays for M9's callers).
     pub fn stop_open(&mut self, now: i64) -> OpenerChange {
+        let _ = now;
         let previous = self.open_count;
         self.open_count -= 1;
-        let closed = self.open_count <= 0;
-        if closed {
-            self.closing_since = Some(now);
-        }
         OpenerChange {
             previous,
             current: self.open_count,
             opened: false,
-            closed,
+            closed: self.open_count <= 0,
         }
     }
 
-    /// Whether the lid is fully closed at game time `now` (`AnimationStatus.CLOSED`): nobody
-    /// has it open and the closing animation (10 ticks) is over.
+    /// `triggerEvent(1, count)`: the lid event runs: the count is `count`; 0 starts closing,
+    /// 1 starts opening (also when fully open, as vanilla's does), any other count leaves the
+    /// animation alone.
+    pub fn set_open_count(&mut self, count: i32) {
+        self.open_count = count;
+        match count {
+            0 => self.status = AnimationStatus::Closing,
+            1 => self.status = AnimationStatus::Opening,
+            _ => {}
+        }
+    }
+
+    /// The first half of `updateAnimation`: the progress moves by 0.1 (opening or closing) or
+    /// stays at its end. Returns whether the lid just started to open or to close (vanilla's
+    /// neighbour updates).
+    #[allow(
+        clippy::float_cmp,
+        reason = "vanilla compares the old progress with 0 and 1 exactly"
+    )]
+    pub fn advance(&mut self) -> bool {
+        self.progress_old = self.progress;
+        match self.status {
+            AnimationStatus::Closed => {
+                self.progress = 0.0;
+                false
+            }
+            AnimationStatus::Opened => {
+                self.progress = 1.0;
+                false
+            }
+            AnimationStatus::Opening => {
+                self.progress += 0.1;
+                self.progress_old == 0.0
+            }
+            AnimationStatus::Closing => {
+                self.progress -= 0.1;
+                self.progress_old == 1.0
+            }
+        }
+    }
+
+    /// The second half of `updateAnimation`: an opening lid at 1 or more is open, a closing
+    /// lid at 0 or less is closed. Returns whether it just got there (vanilla's neighbour
+    /// updates).
+    pub fn settle(&mut self) -> bool {
+        match self.status {
+            AnimationStatus::Opening if self.progress >= 1.0 => {
+                self.status = AnimationStatus::Opened;
+                self.progress = 1.0;
+                true
+            }
+            AnimationStatus::Closing if self.progress <= 0.0 => {
+                self.status = AnimationStatus::Closed;
+                self.progress = 0.0;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `isClosed` (`AnimationStatus.CLOSED`): the box conducts redstone and needs room to
+    /// open. `now` is not read (the ticker moves the lid since M9b; the parameter stays for
+    /// M9's callers).
     pub fn is_closed(&self, now: i64) -> bool {
-        self.open_count <= 0
-            && self.closing_since.is_none_or(|since| {
-                now.saturating_sub(since) >= i64::try_from(SHULKER_CLOSE_TICKS).unwrap_or(0)
-            })
+        let _ = now;
+        self.status == AnimationStatus::Closed
     }
 }
 
@@ -438,7 +526,8 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 
 /// `triggerEvent` of the containers with a lid (chests, ender chests, shulker boxes): with
 /// its block entity there, the lid count event ([`EVENT_SET_OPEN_COUNT`]) is sent, any other
-/// is not.
+/// is not. A shulker box's lid takes the count and starts opening or closing
+/// ([`ShulkerLid::set_open_count`], M9b design D35).
 pub fn trigger_event(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -446,8 +535,16 @@ pub fn trigger_event(
     b0: i32,
     b1: i32,
 ) -> bool {
-    let _ = (state, b1);
-    b0 == i32::from(EVENT_SET_OPEN_COUNT) && world.block_entity(pos).is_some()
+    if b0 != i32::from(EVENT_SET_OPEN_COUNT) || world.block_entity(pos).is_none() {
+        return false;
+    }
+    if ContainerKind::of_state(state) == Some(ContainerKind::ShulkerBox)
+        && block_entity::ensure(world, pos).is_some()
+        && let Some(lid) = lid_mut(world, pos)
+    {
+        lid.set_open_count(b1);
+    }
+    true
 }
 
 #[cfg(test)]
@@ -585,15 +682,55 @@ mod tests {
         assert_eq!(counter.count(), 0);
     }
 
+    /// The lid moves 0.1 per tick in `float` once its event ran: the neighbour updates come
+    /// when it starts to open (tick 1), is open (tick 10), starts to close and is closed (ten
+    /// ticks later); a count back to 1 while open re-opens it in one tick (vanilla's
+    /// `OPENING` from 1.0).
     #[test]
     fn shulker_lid_closes_after_ten_ticks() {
         let mut lid = ShulkerLid::default();
         assert!(lid.is_closed(0));
         assert!(lid.start_open().opened);
-        assert!(!lid.is_closed(1));
-        assert!(lid.stop_open(5).closed);
-        assert!(!lid.is_closed(14));
-        assert!(lid.is_closed(15));
+        assert!(lid.is_closed(0), "the event has not run");
+        lid.set_open_count(1);
+        assert!(!lid.is_closed(0));
+        let mut updates = Vec::new();
+        for tick in 1..=12 {
+            if lid.advance() {
+                updates.push(tick);
+            }
+            if lid.settle() {
+                updates.push(tick);
+            }
+        }
+        assert_eq!(updates, [1, 10]);
+        assert_eq!(lid.status(), AnimationStatus::Opened);
+        assert!(lid.stop_open(0).closed);
+        lid.set_open_count(0);
+        let mut updates = Vec::new();
+        for tick in 1..=12 {
+            if lid.advance() {
+                updates.push(tick);
+            }
+            if lid.settle() {
+                updates.push(tick);
+            }
+        }
+        assert_eq!(updates, [1, 10]);
+        assert!(lid.is_closed(0));
+        // Two viewers, one leaves: the count event (1, 1) re-opens the open lid.
+        lid.set_open_count(1);
+        for _ in 0..10 {
+            lid.advance();
+            lid.settle();
+        }
+        lid.set_open_count(2);
+        assert_eq!(lid.status(), AnimationStatus::Opened);
+        lid.set_open_count(1);
+        assert_eq!(lid.status(), AnimationStatus::Opening);
+        assert!(!lid.advance());
+        assert!(lid.settle());
+        assert_eq!(lid.status(), AnimationStatus::Opened);
     }
 
     #[test]
@@ -777,16 +914,21 @@ mod tests {
         );
         assert_eq!(take_lids(&mut world), [(pos, 1)]);
         assert!(saved(&world, pos).is_empty());
+        // The count changed; the lid itself waits for its event and the ticker (M9b D35).
         let lid = world.context().block_entities.shulker_lid(pos).copied();
-        assert!(lid.is_some_and(|lid| !lid.is_closed(20)));
+        assert!(lid.is_some_and(|lid| lid.count() == 1 && lid.is_closed(20)));
+        assert!(trigger_event(&mut world, shulker, pos, 1, 1));
+        let lid = world.context().block_entities.shulker_lid(pos).copied();
+        assert_eq!(lid.map(|lid| lid.status()), Some(AnimationStatus::Opening));
         stop_open(&mut world, pos);
         assert_eq!(
             take_sounds(&mut world),
             ["minecraft:block.shulker_box.close"]
         );
         assert_eq!(take_lids(&mut world), [(pos, 0)]);
+        assert!(trigger_event(&mut world, shulker, pos, 1, 0));
         let lid = world.context().block_entities.shulker_lid(pos).copied();
-        assert!(lid.is_some_and(|lid| lid.is_closed(30) && !lid.is_closed(29)));
+        assert_eq!(lid.map(|lid| lid.status()), Some(AnimationStatus::Closing));
     }
 
     #[test]

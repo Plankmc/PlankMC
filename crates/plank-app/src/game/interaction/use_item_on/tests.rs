@@ -987,7 +987,7 @@ fn sneaking_with_a_block_places_it_against_a_furnace() {
 }
 
 #[test]
-fn lecterns_consume_held_blocks_and_open_nothing() {
+fn lecterns_consume_held_blocks_and_open_the_book_menu() {
     let mut setup = setup("stone");
     let lectern = setup.target;
     put_block(&mut setup, lectern, "minecraft:lectern");
@@ -997,7 +997,8 @@ fn lecterns_consume_held_blocks_and_open_nothing() {
     place_on_top(&mut setup.state, lectern, 1);
     assert_eq!(state_name(&mut setup.state, up(lectern)), "minecraft:air");
     assert!(menu_ids(&observer).is_empty());
-    // With a book: `SUCCESS` (the book's menu, not implemented).
+    // With `has_book`: `SUCCESS`, the book's menu (M9b D35); a lectern whose block entity has
+    // no book closes it at the next tick (`stillValid`).
     let with_book = plank_game::blocks::families::state::with_bool(
         plank_data::blocks::default_state("minecraft:lectern").unwrap(),
         "has_book",
@@ -1013,11 +1014,175 @@ fn lecterns_consume_held_blocks_and_open_nothing() {
     clear(&observer);
     place_on_top(&mut setup.state, lectern, 2);
     assert_eq!(state_name(&mut setup.state, up(lectern)), "minecraft:air");
-    assert!(open_menu(&setup.state).is_none());
+    assert!(open_menu(&setup.state).is_some());
     assert_eq!(
         menu_ids(&observer),
         [ids::SWING_ANIMATION, ids::SWING_ANIMATION]
     );
+    clear(&setup.recorder);
+    setup.state.tick(Instant::now());
+    assert!(open_menu(&setup.state).is_none());
+    assert!(menu_ids(&setup.recorder).contains(&ids::CONTAINER_CLOSE));
+}
+
+fn writable_book(pages: usize) -> ItemStack {
+    use plank_items::components::book::{Filterable, WritableBookContent};
+    use plank_items::components::{ComponentType, ComponentValue};
+    let mut book = stack("minecraft:writable_book", 1);
+    book.set(
+        ComponentType::WRITABLE_BOOK_CONTENT,
+        ComponentValue::WritableBook(Arc::new(WritableBookContent {
+            pages: vec![Filterable::pass_through("page".to_owned()); pages],
+        })),
+    );
+    book
+}
+
+fn button(setup: &mut Setup, container_id: i32, button_id: i32) {
+    super::super::super::containers::button_click(&mut setup.state, 1, container_id, button_id);
+}
+
+fn set_data(recorder: &Recorder) -> Vec<(i16, i16)> {
+    sent::<play::ContainerSetData>(recorder)
+        .into_iter()
+        .map(|packet| (packet.id, packet.value))
+        .collect()
+}
+
+fn lectern_powered(setup: &mut Setup, pos: BlockPos) -> bool {
+    let state = setup.state.level_blocks().state(pos);
+    plank_game::blocks::families::state::get_bool(state, "powered")
+}
+
+/// D35: a book goes on the lectern by use, the next use opens the `lectern` menu (its book
+/// and the page data slot); the page buttons (previous, next, jump) change the page (the page
+/// turn's level event, then `container_set_data`; the 2-tick pulse), clamped to the book; a
+/// spectator's or a stale window's click is ignored; the take button gives the book back and
+/// the menu closes at the next tick.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one lectern menu through its buttons"
+)]
+fn lectern_buttons() {
+    let mut setup = setup("stone");
+    let lectern = setup.target;
+    put_block(&mut setup, lectern, "minecraft:lectern");
+    assert!(
+        setup
+            .state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_main_hand(writable_book(3))
+    );
+    place_on_top(&mut setup.state, lectern, 1);
+    let lectern_state = setup.state.level_blocks().state(lectern);
+    assert!(plank_game::blocks::families::state::get_bool(
+        lectern_state,
+        "has_book"
+    ));
+    assert!(open_menu(&setup.state).is_none());
+    setup.state.tick(Instant::now());
+    pump(&mut setup.state, &setup.storage, &setup.channel);
+    clear(&setup.recorder);
+
+    // The book's menu: the screen, its one slot and the page.
+    place_on_top(&mut setup.state, lectern, 2);
+    let ids_sent = menu_ids(&setup.recorder);
+    let screen_at = ids_sent
+        .iter()
+        .position(|id| *id == ids::OPEN_SCREEN)
+        .unwrap();
+    assert_eq!(ids_sent[screen_at + 1], ids::CONTAINER_SET_CONTENT);
+    let screen = &sent::<play::OpenScreen>(&setup.recorder)[0];
+    let lectern_menu = plank_data::registry::static_registry("minecraft:menu")
+        .and_then(|registry| registry.id_of("minecraft:lectern"))
+        .unwrap();
+    assert_eq!(
+        screen.menu_type,
+        VarInt(i32::try_from(lectern_menu).unwrap())
+    );
+    assert_eq!(
+        screen.title,
+        plank_types::TextComponent::translatable("container.lectern", Vec::new())
+    );
+    // The content (one slot: the book) is not decoded here (it needs the component reader).
+    let menu = open_menu(&setup.state).unwrap();
+    assert_eq!(menu.core.slots.len(), 1);
+    assert_eq!(set_data(&setup.recorder), [(0, 0)]);
+    let id = menu.container_id();
+    assert_eq!(screen.container_id, VarInt(id));
+    clear(&setup.recorder);
+
+    // Next page: the page turn (1043), then the data slot; the lectern pulses for 2 ticks.
+    button(&mut setup, id, 2);
+    let order: Vec<i32> = packets(&setup.recorder)
+        .into_iter()
+        .map(|(packet, _)| packet)
+        .filter(|packet| [ids::LEVEL_EVENT, ids::CONTAINER_SET_DATA].contains(packet))
+        .collect();
+    assert_eq!(order, [ids::LEVEL_EVENT, ids::CONTAINER_SET_DATA]);
+    assert_eq!(sent::<play::LevelEvent>(&setup.recorder)[0].event, 1043);
+    assert_eq!(set_data(&setup.recorder), [(0, 1)]);
+    assert!(lectern_powered(&mut setup, lectern));
+    setup.state.tick(Instant::now());
+    setup.state.tick(Instant::now());
+    assert!(!lectern_powered(&mut setup, lectern));
+    clear(&setup.recorder);
+    // Jump to page 2 (the last), then next and a jump beyond: clamped, nothing changes.
+    button(&mut setup, id, 102);
+    assert_eq!(set_data(&setup.recorder), [(0, 2)]);
+    clear(&setup.recorder);
+    button(&mut setup, id, 2);
+    button(&mut setup, id, 109);
+    assert!(set_data(&setup.recorder).is_empty());
+    // Previous; an unknown button and a stale window do nothing.
+    button(&mut setup, id, 1);
+    assert_eq!(set_data(&setup.recorder), [(0, 1)]);
+    clear(&setup.recorder);
+    button(&mut setup, id, 4);
+    button(&mut setup, id + 1, 1);
+    assert!(set_data(&setup.recorder).is_empty());
+    // A spectator's click is ignored.
+    setup
+        .state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(GameMode::Spectator);
+    button(&mut setup, id, 100);
+    assert!(set_data(&setup.recorder).is_empty());
+    setup
+        .state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .change_game_mode(GameMode::Survival);
+
+    // Take: the book goes to the inventory, the lectern has none, the menu closes next tick.
+    button(&mut setup, id, 3);
+    let lectern_state = setup.state.level_blocks().state(lectern);
+    assert!(!plank_game::blocks::families::state::get_bool(
+        lectern_state,
+        "has_book"
+    ));
+    let books = (0..36)
+        .filter(|&slot| {
+            setup.state.players[&1]
+                .inventory()
+                .items
+                .stack(slot)
+                .is_some_and(|stack| stack.item().name() == "minecraft:writable_book")
+        })
+        .count();
+    assert_eq!(books, 2, "the held book and the one taken");
+    clear(&setup.recorder);
+    setup.state.tick(Instant::now());
+    assert!(open_menu(&setup.state).is_none());
+    assert!(menu_ids(&setup.recorder).contains(&ids::CONTAINER_CLOSE));
 }
 
 #[test]
@@ -1067,13 +1232,10 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
             "{name}"
         );
     }
-    assert_eq!(
-        menu_outside_m7(&world, &survival, pos, state("minecraft:lectern")),
-        Some(InteractionResult::Consume)
-    );
     // Crafters (M9 R8), furnaces and brewing stands (M9b D30) have their menus: the
-    // containers open them.
+    // containers open them; lecterns are decided before (M9b D35).
     for name in [
+        "minecraft:lectern",
         "minecraft:stone",
         "minecraft:bell",
         "minecraft:chiseled_bookshelf",

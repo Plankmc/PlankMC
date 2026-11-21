@@ -28,18 +28,19 @@
 //! container hook when no block family consumed the click ([`block_menu`]): crafting tables,
 //! the M7 containers, and furnaces, smokers, blast furnaces and brewing stands (M9b D30;
 //! `game::containers`, decided by `plank_game::container::use_block`) consume it with
-//! `SUCCESS`. The rules hold the world while they run, so the hook only
-//! records what to open ([`BlockMenu`]); the handler opens it once the rules returned and the
-//! use's world events went out, before the arm swings and the resyncs, which is where
-//! vanilla's `openMenu` inside the block's use puts its packets. Opening the menu leaves the
-//! world events of the opening (the lid's block event, the barrel's state) to the next
-//! broadcast, like vanilla's block events.
+//! `SUCCESS`; so does a lectern with a book (its book's menu, M9b D35), while one without a
+//! book consumes it (`CONSUME`) and gives spectators no menu. The rules hold the world while
+//! they run, so the hook only records what to open ([`BlockMenu`]); the handler opens it once
+//! the rules returned and the use's world events went out, before the arm swings and the
+//! resyncs, which is where vanilla's `openMenu` inside the block's use puts its packets.
+//! Opening the menu leaves the world events of the opening (the lid's block event, the
+//! barrel's state) to the next broadcast, like vanilla's block events.
 //!
 //! Blocks whose use opens a menu Plank does not have yet ([`menu_outside_m7`]: anvils, the
-//! work tables, beacons, lecterns, and the game-master screens of command, structure, jigsaw
-//! and test blocks) still consume the click with
-//! vanilla's result, so a held block is not placed against them; nothing opens. The rules
-//! skip block use for a sneaking player with something in a hand, like for every block.
+//! work tables, beacons, and the game-master screens of command, structure, jigsaw and test
+//! blocks) still consume the click with vanilla's result, so a held block is not placed
+//! against them; nothing opens. The rules skip block use for a sneaking player with something
+//! in a hand, like for every block.
 
 use plank_data::shapes::{Aabb, Face};
 use plank_game::container::UseBlock;
@@ -92,6 +93,8 @@ pub(crate) enum BlockMenu {
     Container(Box<UseBlock>),
     /// The crafting table at this position.
     CraftingTable(BlockPos),
+    /// The lectern at this position, with a book (M9b D35).
+    Lectern(BlockPos),
     /// A block whose menu is not implemented ([`menu_outside_m7`]): the click is consumed
     /// with this result and nothing opens.
     Unimplemented(InteractionResult),
@@ -101,7 +104,7 @@ impl BlockMenu {
     /// The result the block's use returns to the rules.
     const fn result(&self) -> InteractionResult {
         match self {
-            Self::Container(_) | Self::CraftingTable(_) => {
+            Self::Container(_) | Self::CraftingTable(_) | Self::Lectern(_) => {
                 InteractionResult::Success(SwingSource::Client)
             }
             Self::Unimplemented(result) => *result,
@@ -355,6 +358,7 @@ impl ServerState {
                 containers::apply_use(self, connection, *decision);
             }
             BlockMenu::CraftingTable(pos) => recipes::open_crafting_table(self, connection, pos),
+            BlockMenu::Lectern(pos) => containers::open_lectern(self, connection, pos),
             BlockMenu::Unimplemented(_) => {}
         }
     }
@@ -602,8 +606,9 @@ const OFFHAND_BREAK_EVENT: i8 = 48;
 /// The container hook of block use (`useWithoutItem` of a block with a menu, or a
 /// spectator's `getMenuProvider`): the menu a click on `pos` (`state`) opens, `None` when the
 /// block has no M7 menu (D22) and the dispatch goes on. A crafting table opens for everyone,
-/// spectators included (its menu provider); the containers decide with
-/// `plank_game::container::use_block`.
+/// spectators included (its menu provider); a lectern opens its book's menu when it has one
+/// (`useWithoutItem`'s `SUCCESS`; without a book `CONSUME`, and no menu provider for
+/// spectators); the containers decide with `plank_game::container::use_block`.
 fn block_menu(
     containers: &Containers,
     world: &dyn BlockWorld,
@@ -617,6 +622,15 @@ fn block_menu(
         return Some(BlockMenu::CraftingTable(pos));
     }
     let spectator = placer.mode == GameMode::Spectator;
+    if plank_data::physics::block_of_state(state).is_some_and(|block| block.class == LECTERN_CLASS)
+    {
+        let has_book = plank_game::blocks::families::state::get_bool(state, "has_book");
+        return match (has_book, spectator) {
+            (true, _) => Some(BlockMenu::Lectern(pos)),
+            (false, false) => Some(BlockMenu::Unimplemented(InteractionResult::Consume)),
+            (false, true) => None,
+        };
+    }
     match containers.decide(world, pos, spectator, main_hand, game_time) {
         UseBlock::Pass => menu_outside_m7(world, placer, pos, state).map(BlockMenu::Unimplemented),
         decision => Some(BlockMenu::Container(Box::new(decision))),
@@ -626,7 +640,7 @@ fn block_menu(
 /// Probe classes of the blocks whose `useWithoutItem` opens a container menu that Plank does
 /// not implement yet (vanilla returns `SUCCESS`, and their `getMenuProvider` lets spectators
 /// in). Furnaces, smokers, blast furnaces and brewing stands left it in M9b (D30): the
-/// containers open them.
+/// containers open them; lecterns too (D35, [`block_menu`]).
 pub(crate) const MENU_CLASSES_OUTSIDE_M7: &[&str] = &[
     "AnvilBlock",
     "BeaconBlock",
@@ -638,7 +652,7 @@ pub(crate) const MENU_CLASSES_OUTSIDE_M7: &[&str] = &[
     "StonecutterBlock",
 ];
 
-/// The probe class of lecterns: their menu opens only with a book on them.
+/// The probe class of lecterns: their menu opens only with a book on them ([`block_menu`]).
 const LECTERN_CLASS: &str = "LecternBlock";
 
 /// `useWithoutItem` of a block whose menu or screen Plank does not have yet: the result
@@ -646,8 +660,6 @@ const LECTERN_CLASS: &str = "LecternBlock";
 /// block), or `None` when vanilla passes.
 ///
 /// * The classes of [`MENU_CLASSES_OUTSIDE_M7`]: `SUCCESS`.
-/// * Lecterns: `SUCCESS` with a book (the book's menu), `CONSUME` without. (The lectern's
-///   `useItemOn`, which decides whether this runs at all, is in the rules.)
 /// * Game-master blocks (command, structure, jigsaw and test blocks): `SUCCESS` for a player
 ///   who may use them (creative, op level 2) when the block entity is there; their screens are
 ///   client-side, opened from block entity data Plank does not send.
@@ -660,15 +672,6 @@ pub(crate) fn menu_outside_m7(
     let class = plank_data::physics::block_of_state(state)?.class;
     if MENU_CLASSES_OUTSIDE_M7.contains(&class) {
         return Some(InteractionResult::Success(SwingSource::Client));
-    }
-    if class == LECTERN_CLASS {
-        return Some(
-            if plank_game::blocks::families::state::get_bool(state, "has_book") {
-                InteractionResult::Success(SwingSource::Client)
-            } else {
-                InteractionResult::Consume
-            },
-        );
     }
     (is_game_master_block(state)
         && can_use_game_master_blocks(placer.mode, placer.op_level)

@@ -14,24 +14,31 @@
 //! * from the state: cauldrons (`level`, lava 3), the composter, cakes (`(7 − bites) × 2`),
 //!   candle cakes (14), end portal frames, respawn anchors (scaled charges), beehives and bee
 //!   nests (`honey_level`), copper golem statues (pose + 1), copper bulbs (15 when lit);
-//! * from the block entity's NBT: chiseled bookshelves (last interacted slot + 1), lecterns
-//!   (the page of the book), command blocks (`SuccessCount`), active sculk sensors (the last
-//!   vibration frequency), decorated pots (the fill formula over their one item);
-//! * 0: creaking hearts (the value follows a creaking, an entity), jukeboxes (the playing disc,
-//!   M9b), shelves (they answer only towards their front, which this hook does not know; M9b),
-//!   detector rails (minecarts, M10). Item frames are entities (M10).
+//! * from the block entity's NBT: chiseled bookshelves (last interacted slot + 1), command
+//!   blocks (`SuccessCount`), active sculk sensors (the last vibration frequency), decorated
+//!   pots (the fill formula over their one item);
+//! * from the live store (M9b design D35): jukeboxes (their disc's song's comparator output,
+//!   [`jukebox::analog_output`]) and lecterns with a book (the page's progress through it,
+//!   [`lectern::analog_output`]);
+//! * shelves answer only a reader behind them ([`analog_output_towards`] with the direction
+//!   from the shelf to its reader: the bits of their three occupied slots,
+//!   [`shelf::analog_output`]); the direction-less hook gives them 0;
+//! * 0: creaking hearts (the value follows a creaking, an entity) and detector rails
+//!   (minecarts, M10). Item frames are entities (M10).
 //!
 //! [`affect_neighbors_after_removal`] is the removal side: containers and the other blocks
 //! vanilla routes through `Containers.updateNeighboursAfterDestroy` tell the comparators around
 //! them; powered lecterns and active sculk sensors update their neighbours.
 
+use plank_items::ItemSlot;
 use plank_items::slot::decode_slot_list;
-use plank_items::{ComponentType, ComponentValue, ItemSlot, ItemStack};
 use plank_nbt::Compound;
 use plank_types::BlockPos;
 
 use super::signal::{MAX_SIGNAL, update_neighbour_for_output_signal};
+use crate::block_entity::{jukebox, lectern};
 use crate::blocks::reactor::{AnalogKind, CauldronKind, Reactor, reactor};
+use crate::blocks::shelf;
 use crate::container::{ChestCombine, ContainerKind, resolve_chest};
 use crate::world::{BlockWorld, Direction, block_id, relative, updater};
 
@@ -70,9 +77,25 @@ pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i
         R::Analog(kind) => by_kind(world.as_dyn(), state, pos, kind),
         R::Cauldron(kind) => cauldron(state, kind),
         R::Composter => int_property(state, "level"),
-        R::Lectern => lectern(world.as_dyn(), state, pos),
+        R::Lectern => lectern::analog_output(world, state, pos),
+        R::Jukebox => jukebox::analog_output(world, pos),
         _ => 0,
     }
+}
+
+/// `getAnalogOutputSignal(level, pos, direction)`: [`analog_output`], except that a shelf
+/// answers by `direction`, the direction from the block to the reader (a comparator passes
+/// the opposite of its facing).
+pub fn analog_output_towards(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    direction: Direction,
+) -> i32 {
+    if reactor(state) == Reactor::Shelf {
+        return shelf::analog_output(world.as_dyn(), state, pos, direction);
+    }
+    analog_output(world, state, pos)
 }
 
 /// A cauldron's level (lava 3; the empty cauldron 0).
@@ -251,45 +274,6 @@ fn by_kind(world: &dyn BlockWorld, state: u16, pos: BlockPos, kind: AnalogKind) 
     }
 }
 
-/// `LecternBlockEntity.getRedstoneSignal` for a lectern with `has_book`: the page's progress
-/// through the book, `floor(progress × 14)`, plus 1 when it holds a writable or written book.
-/// A book of at most one page is at progress 1.
-fn lectern(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> i32 {
-    if property(state, "has_book") != Some("true") {
-        return 0;
-    }
-    let Some(nbt) = entity_nbt(world, pos, state) else {
-        return 0;
-    };
-    let book = nbt
-        .compound("Book")
-        .and_then(|book| ItemStack::from_nbt(book).ok())
-        .unwrap_or(ItemStack::EMPTY);
-    let has_book = book.has(ComponentType::WRITABLE_BOOK_CONTENT)
-        || book.has(ComponentType::WRITTEN_BOOK_CONTENT);
-    let page_count = page_count(&book);
-    // `Mth.clamp(page, 0, pageCount - 1)`: the upper bound wins when the book has no page.
-    let page = nbt.int("Page").unwrap_or(0).max(0).min(page_count - 1);
-    let progress = if page_count > 1 {
-        java_float(page) / (java_float(page_count) - 1.0)
-    } else {
-        1.0
-    };
-    java_floor(progress * 14.0) + i32::from(has_book)
-}
-
-/// `LecternBlockEntity.getPageCount`: the written book's pages, else the writable book's, else 0.
-fn page_count(book: &ItemStack) -> i32 {
-    let pages = match book.get(ComponentType::WRITTEN_BOOK_CONTENT) {
-        Some(ComponentValue::WrittenBook(content)) => content.pages.len(),
-        _ => match book.get(ComponentType::WRITABLE_BOOK_CONTENT) {
-            Some(ComponentValue::WritableBook(content)) => content.pages.len(),
-            _ => 0,
-        },
-    };
-    i32::try_from(pages).unwrap_or(i32::MAX)
-}
-
 /// `affectNeighborsAfterRemoval` of containers and analog blocks (the reactor routes chests,
 /// barrels, ender chests, trapped chests, hoppers, dispensers, droppers, crafters, furnaces,
 /// brewing stands, cauldrons, composters, jukeboxes, lecterns and every [`Reactor::Analog`]
@@ -354,9 +338,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use plank_data::blocks::{block, default_state};
-    use plank_items::ItemId;
     use plank_items::components::book::{Filterable, WritableBookContent};
     use plank_items::slot::encode_slot_list;
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
     use plank_nbt::Tag;
     use plank_world::BlockEntity;
 
@@ -722,7 +706,8 @@ mod tests {
     #[test]
     fn store_containers_and_blocked_chests() {
         let mut world = MemoryWorld::new();
-        // The ender chest has no analog output; shelves answer 0 here (front only, M9b).
+        // The ender chest has no analog output; shelves answer 0 without a direction (only a
+        // reader behind them hears them, `analog_output_towards`).
         assert!(!has_analog_output(state("ender_chest")));
         assert_eq!(analog_output(&mut world, state("ender_chest"), P), 0);
         assert!(has_analog_output(state("oak_shelf")));

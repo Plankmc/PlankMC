@@ -44,6 +44,15 @@
 //! menu's slot updates and after the tick's block changes (spikes S2, S4); only changed slots
 //! go out after the opening.
 //!
+//! # Lecterns (M9b D35)
+//!
+//! A lectern with a book opens the domain's lectern menu ([`open_lectern`]; the use dispatch
+//! records it as its own block menu): no opener count, `container.lectern`, the book as the
+//! menu's one display slot and the page as its data slot, refreshed from the live lectern like
+//! a furnace's. [`button_click`] runs the menu's buttons (`container_button_click`): a page
+//! change or the book taken goes to the lectern (its pulse, comparators and level event go out
+//! at once), then the menu broadcasts. The menu stays valid while the lectern holds a book.
+//!
 //! # Contents live in the domain (D15, D16)
 //!
 //! A container's items, opener counter and shulker lid live in
@@ -72,7 +81,7 @@
 use std::sync::Arc;
 
 use plank_game::block_entity::furnace::{self as furnace_entity, FurnaceSlots};
-use plank_game::block_entity::{self, Live, LiveState, StoreWarning};
+use plank_game::block_entity::{self, Live, LiveState, StoreWarning, lectern};
 use plank_game::blocks::reactor::{Reactor, reactor};
 use plank_game::container::block_entity::{
     ContainerContents, DoubleStorage, custom_name, has_loot_table, lock_allows,
@@ -83,8 +92,10 @@ use plank_game::container::{
 };
 use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT};
 use plank_game::inventory::ender::EnderItems;
+use plank_game::inventory::player::ItemDrop;
 use plank_game::inventory::player::PlayerInventory;
 use plank_game::menu::crafter::{self as crafter_menu, CrafterData};
+use plank_game::menu::lectern::{self as lectern_menu, Button as LecternButton};
 use plank_game::menu::{Menu, MenuOutput, PlayerMenus, SharedData, Storage};
 use plank_game::redstone::crafter::{self, CrafterLive};
 use plank_game::world::{BlockWorld, ContainerViewer};
@@ -155,7 +166,7 @@ pub(crate) struct Containers {
     viewers: FxHashMap<ConnectionId, Viewing>,
     /// The crafter menus among them.
     crafters: FxHashMap<ConnectionId, CrafterView>,
-    /// The furnace and brewing stand menus among them.
+    /// The furnace, brewing stand and lectern menus among them.
     data_views: FxHashMap<ConnectionId, DataView>,
 }
 
@@ -171,6 +182,8 @@ enum Lent<'a> {
     },
     /// A furnace's slots: writing the input applies the slot-0 rule (M9b D23).
     Furnace(FurnaceSlots<'a>),
+    /// A lectern's book (M9b D35): its menu only shows it (`setItem` does nothing).
+    Lectern(&'a mut ItemSlot),
 }
 
 impl Storage for Lent<'_> {
@@ -180,6 +193,7 @@ impl Storage for Lent<'_> {
             Self::Two(s) => s.size(),
             Self::Ender(s) => s.size(),
             Self::Furnace(s) => s.size(),
+            Self::Lectern(_) => 1,
         }
     }
 
@@ -189,6 +203,8 @@ impl Storage for Lent<'_> {
             Self::Two(s) => s.get(index),
             Self::Ender(s) => s.get(index),
             Self::Furnace(s) => s.get(index),
+            Self::Lectern(book) if index == 0 => book,
+            Self::Lectern(_) => &ItemSlot::Empty,
         }
     }
 
@@ -199,6 +215,7 @@ impl Storage for Lent<'_> {
             Self::Ender(s) => s.set(index, slot),
             Self::Crafter { contents, keys } => keys.set_item(contents, index, slot),
             Self::Furnace(s) => s.set(index, slot),
+            Self::Lectern(_) => {}
         }
     }
 
@@ -208,6 +225,7 @@ impl Storage for Lent<'_> {
             Self::Two(s) => s.set_changed(),
             Self::Ender(s) => s.set_changed(),
             Self::Furnace(s) => s.set_changed(),
+            Self::Lectern(_) => {}
         }
     }
 
@@ -218,6 +236,8 @@ impl Storage for Lent<'_> {
             Self::Two(s) => s.remove_item(index, rest),
             Self::Ender(s) => s.remove_item(index, rest),
             Self::Furnace(s) => s.remove_item(index, rest),
+            // The lectern's book slot is a display slot: nothing takes from it.
+            Self::Lectern(_) => {}
         }
     }
 
@@ -327,6 +347,7 @@ fn lend<'a>(
                     LiveState::Container(container)
                     | LiveState::Brewing(container, _)
                     | LiveState::Hopper(container, _) => Some(Lent::One(&mut container.contents)),
+                    LiveState::Lectern(keys) => Some(Lent::Lectern(&mut keys.book)),
                     _ => None,
                 }
             }
@@ -395,7 +416,9 @@ fn still_valid(state: &ServerState, connection: ConnectionId) -> bool {
     let range = interaction_range(player);
     let store = &state.block_changes.context.block_entities;
     viewing.blocks().all(|(pos, generation)| {
-        store.generation(pos) == Some(generation) && within_still_valid_range(eyes, pos, range)
+        store.generation(pos) == Some(generation)
+            && within_still_valid_range(eyes, pos, range)
+            && lectern_has_book(store.get(pos))
     })
 }
 
@@ -478,12 +501,14 @@ fn refresh_crafter(state: &mut ServerState, connection: ConnectionId, viewing: &
     }
 }
 
-/// The data slot values of a live furnace or brewing stand (M9b D30); `None` for the other
-/// kinds.
+/// The data slot values of a live furnace or brewing stand (M9b D30), or of a lectern (its
+/// page, D35); `None` for the other kinds.
 fn live_data(live: &Live) -> Option<[i32; 4]> {
     match &live.state {
         LiveState::Furnace(_, keys) => Some(keys.data_slots()),
         LiveState::Brewing(_, keys) => Some(keys.data_slots()),
+        // A lectern's one data slot: its page (M9b D35).
+        LiveState::Lectern(keys) => Some([keys.page, 0, 0, 0]),
         _ => None,
     }
 }
@@ -548,6 +573,177 @@ pub(crate) fn slot_state_changed(
             keys.set_slot_state(&mut container.contents, slot, enabled);
         }
     });
+}
+
+/// Whether a live entry may stay in a menu as far as lecterns go: a lectern's menu needs a
+/// book on it (the book access's `stillValid` and Paper's check); any other entry may.
+fn lectern_has_book(live: Option<&Live>) -> bool {
+    match live.map(|live| &live.state) {
+        Some(LiveState::Lectern(keys)) => keys.has_book(),
+        _ => true,
+    }
+}
+
+/// `openMenu` for the lectern at `pos` (M9b D35; see the module documentation): the previous
+/// menu closes, then `open_screen` (`container.lectern`) and the full content with the page.
+/// Nothing when the lectern's block entity is not there.
+pub(crate) fn open_lectern(state: &mut ServerState, connection: ConnectionId, pos: BlockPos) {
+    let (generation, page) = {
+        let mut world = state.level_blocks();
+        let Some(generation) = block_entity::ensure(&mut world, pos) else {
+            return;
+        };
+        let page = match world
+            .context_ref()
+            .block_entities
+            .get(pos)
+            .map(|live| &live.state)
+        {
+            Some(LiveState::Lectern(keys)) => keys.page,
+            _ => return,
+        };
+        (generation, page)
+    };
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let container_id = player.inventory_mut().menus.next_container_id();
+    let data = SharedData::new(&[page]);
+    let menu = lectern_menu::new_menu_with(container_id, Arc::clone(&data));
+    let menu_type = menu.logic.menu_type().unwrap_or_default();
+    state
+        .containers
+        .data_views
+        .insert(connection, DataView { container_id, data });
+    let mut out = MenuOutput::default();
+    close_previous_menu(state, connection, &mut out);
+    state.containers.viewers.insert(
+        connection,
+        Viewing {
+            container_id,
+            target: Target::Block {
+                first: pos,
+                second: None,
+            },
+            generations: [generation, 0],
+            counted: false,
+        },
+    );
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let menu_state = player_state(player);
+    let inv = player.inventory_mut();
+    inv.menus
+        .set_open(menu, &mut inv.items, None, &menu_state, &mut out);
+    deliver_now(state, connection, out);
+    if let Some(player) = state.players.get_mut(&connection) {
+        player.send(&OpenScreen {
+            container_id: VarInt(container_id),
+            menu_type: VarInt(menu_type),
+            title: TextComponent::translatable("container.lectern", Vec::new()),
+        });
+    }
+    let mut out = MenuOutput::default();
+    with_menus(state, connection, |menus, items, external, _| {
+        menus.send_all_data(items, external, &mut out);
+    });
+    deliver_now(state, connection, out);
+}
+
+/// `handleContainerButtonClick` for the open lectern menu `container_id` (M9b D35): a player
+/// who is not a spectator, with the menu still valid (a book on the lectern, in range), clicks
+/// a button: a page change goes to the lectern (`setPage`), the take button (players who may
+/// build) gives them the book or drops it; the world's side effects go out at once, then the
+/// menu broadcasts (`setData`'s and the handler's `broadcastChanges`). Any other menu or button
+/// is ignored.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "`game::handle_packet` routes `container_button_click` here (M9b W3 hand-off)"
+    )
+)]
+pub(crate) fn button_click(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    container_id: i32,
+    button_id: i32,
+) {
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    if player.is_spectator() || open_container_id(player) != Some(container_id) {
+        return;
+    }
+    let may_build = !matches!(
+        player.game_mode(),
+        GameMode::Adventure | GameMode::Spectator
+    );
+    let Some(viewing) = state
+        .containers
+        .viewers
+        .get(&connection)
+        .copied()
+        .filter(|viewing| viewing.container_id == container_id)
+    else {
+        return;
+    };
+    let Some(pos) = viewing.target.positions().next() else {
+        return;
+    };
+    let page = match state
+        .block_changes
+        .context
+        .block_entities
+        .get(pos)
+        .filter(|live| live.generation == viewing.generations[0])
+        .map(|live| &live.state)
+    {
+        Some(LiveState::Lectern(keys)) => keys.page,
+        _ => return,
+    };
+    if !still_valid(state, connection) {
+        return;
+    }
+    let Some(button) = lectern_menu::button(button_id, page) else {
+        return;
+    };
+    let mark = state.outbox_len();
+    let mut out = MenuOutput::default();
+    match button {
+        LecternButton::SetPage(page) => {
+            let mut world = state.level_blocks();
+            lectern::set_page(&mut world, pos, page);
+        }
+        LecternButton::TakeBook => {
+            if !may_build {
+                return;
+            }
+            let book = {
+                let mut world = state.level_blocks();
+                lectern::take_book(&mut world, pos)
+            };
+            if let Some(mut book) = book
+                && let Some(player) = state.players.get_mut(&connection)
+            {
+                let infinite = player.game_mode() == GameMode::Creative;
+                if !player.inventory_mut().items.add(&mut book, infinite) && !book.is_empty() {
+                    out.push_drop(ItemDrop {
+                        stack: book,
+                        thrown_from_hand: false,
+                        predicted: true,
+                    });
+                }
+            }
+        }
+    }
+    // `levelEvent` and `playSound` send at once.
+    state.drain_phase_outbox(mark);
+    with_menus(state, connection, |menus, items, external, _| {
+        menus.broadcast_changes(items, external, &mut out);
+    });
+    deliver_now(state, connection, out);
 }
 
 /// `useWithoutItem` of a crafter (and a spectator's `getMenuProvider`): opened like a
