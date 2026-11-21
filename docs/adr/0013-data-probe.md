@@ -2,7 +2,11 @@
 
 - Status: Accepted (2026-11-18); extended 2026-11-20 for M9 (D33): per state the legacy
   `isSolid`, `isRedstoneConductor` (a level read sets the `dynamic` level bit),
-  `isSignalSource` and `hasAnalogOutputSignal`; per block the `liquid` property
+  `isSignalSource` and `hasAnalogOutputSignal`; per block the `liquid` property; extended
+  2026-11-21 for M9b (D36): per state the fire block's ignite and burn odds and `ignitedByLava`,
+  per block the next weathering stage; a second probe program, `ClimateCases.java`, prints the
+  climate vectors committed as `tests/fixtures/26.3/m9b/climate_cases.txt`, and the step copies
+  the context number providers from the jar's data pack into `context_providers.json`
 - Amends: [ADR 0006](0006-clean-room-policy.md)
 
 ## Context

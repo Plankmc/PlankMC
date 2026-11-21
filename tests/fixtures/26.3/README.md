@@ -3,9 +3,10 @@
 Real data written by **Paper 26.3-251-da964e3** (protocol 777, DataVersion 5023), cut down to
 what the M3 (Anvil worlds) and M4 (multiplayer packets) tests need; the M6 command packets (`m6/`)
 and the M7 packets (`m7/`) come from **Paper 26.3-252** (same protocol), the M9 packets (`m9/`)
-from **Paper 26.3-256**, and `m9/java_hash_cases.txt` from the JDK 25 collections. The whole
-folder stays under 514 KiB: 450 KiB, plus 64 KiB added in M9 for `m9/` (`cargo xtask fixtures
-verify` enforces it).
+from **Paper 26.3-256**, `m9/java_hash_cases.txt` from the JDK 25 collections and
+`m9b/climate_cases.txt` from the official 26.3 server jar (Plank's climate probe). The whole folder
+stays under 578 KiB: 450 KiB, plus 64 KiB added in M9 for `m9/` and 64 KiB in M9b for `m9b/`
+(`cargo xtask fixtures verify` enforces it).
 
 Rules:
 
@@ -54,6 +55,7 @@ fixtures never depend on the code they test.
 | `m7/` | `plank-testkit` `tests/paper_m7.rs` `capture_m7`: a throwaway flat Paper 26.3-252 (offline, view distance 4, simulation distance 2, `spawn-protection=0`, no mobs); Alpha and Bravo joined, then Alpha placed, dug, clicked, opened containers and used the recipe book while Bravo watched; one folder per step with every body each player received, plus `capture.txt` and `notes.txt` |
 | `m9/ticks/` | `plank-testkit` `tests/paper_m9.rs` `capture_m9_ticks` (spikes S1, S7): a throwaway flat Paper 26.3-256-1eda666 (offline, view and simulation distance 4, `spawn-protection=0`, no mobs, `random_tick_speed 0`, `ops.json` with Alpha at level 4) started through `plank_testkit::tick_cases`, frozen before Alpha and Bravo joined; redstone contraptions built with RCON, then frozen steps (`tick step 1`), a note block click, lever clicks with and without `neighbor_updates` subscriptions; one folder per step with every body each player received (at most five `debug/event`s per step), plus `capture.txt`, `notes.txt` and `report.txt` |
 | `m9/java_hash/` | `plank-testkit` `tests/paper_m9.rs` `java_hash_cases` (spike S6): `xtask/probe/JavaHashCases.java` run with `java --add-opens java.base/java.util=ALL-UNNAMED` in a throwaway `eclipse-temurin:25-jdk` (Java 25.0.5) |
+| `m9b/climate/` | `cargo xtask extract-data --probe-only` (M9b D36): `xtask/probe/ClimateCases.java` run next to the data probe in `eclipse-temurin:25-jdk` against the cached official 26.3 server jar (ADR 0013); `xtask/src/probe.rs` checks its shape and stages it |
 
 A throwaway's clean stop is detected by Paper's `All RegionFile I/O tasks to complete` line:
 26.3 no longer logs vanilla's `ThreadedAnvilChunkStorage: All dimensions are saved`.
@@ -280,6 +282,16 @@ struct and re-encode to the same bytes (`crates/plank-protocol/tests/packet_gold
 | `m9/block_event.note_block.bin` | note block clicked while frozen: block event 0/0 at the first step |
 | `m9/sound.note_block.bin` | its sound (before the block event): basedrum, record source, volume 3, note 1 |
 | `m9/java_hash_cases.txt` | the JDK's `HashSet`/`HashMap` iteration orders of block positions (format in its header): 656 seven-position wire sets at chosen, swept and random positions (negative ones included) and 154 map cases with puts, removals, repeated puts, the bucket-of-9 doubling under 64, the load-factor doubling at 13 keys and one treeified bucket (marked `tree`); `plank_game::util::java_hash` is tested against it |
+
+### Climate cases (`m9b/`)
+
+Printed by Plank's own `xtask/probe/ClimateCases.java`, which calls the official 26.3 server jar
+(only its output is committed, ADR 0013); `cargo xtask extract-data` stages it and `xtask`'s
+`climate_cases_parse` test checks its shape.
+
+| Fixture | Why |
+|---|---|
+| `m9b/climate_cases.txt` | the climate numbers Plank's `environment` port must reproduce bit for bit (format in its header; floats as IEEE 754 bits): 80 samples of the temperature noise (seed 1234), 84 of the biome-info noise (2345) and 80 of the frozen-temperature stack (3456) with its three layers; height-adjusted temperatures and precipitation of plains, windswept hills, taiga, snowy plains, frozen and deep frozen ocean and desert in 8 columns at 10 heights for sea levels 63 and -63; the frozen modifier on a 64 × 64 grid near the origin and a 32 × 32 grid near (1000000, -2000000); `BiomeManager.getBiome`'s chosen quart cell on 24 × 24 grids at two heights for world seeds 0, 8008135 and -4172144997902289642 (with their hashed seeds) |
 
 ### Worlds (`worlds/`)
 

@@ -21,6 +21,11 @@
 // Redstone and fluid facts (M9): per state the legacy `isSolid` (force flags included),
 // `isRedstoneConductor` at the origin of the empty level, `isSignalSource` and
 // `hasAnalogOutputSignal`; per block the `liquid` property.
+//
+// Fire and weathering facts (M9b): per state the fire block's ignite and burn odds (its table read
+// through the fire block's own per-state accessors, so a waterlogged state reports 0) and
+// `ignitedByLava`; per block the next weathering stage of a copper block (`WeatheringCopper`'s
+// map, absent for the last stage and for waxed blocks).
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -35,6 +40,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -52,8 +58,10 @@ import net.minecraft.world.level.CollisionGetter;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FireBlock;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.SupportType;
+import net.minecraft.world.level.block.WeatheringCopper;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
@@ -73,6 +81,10 @@ public class DataProbe {
 
   /** The built-in registries, for the few clone items that look blocks up by key. */
   static RegistryAccess REGISTRIES;
+
+  /** The fire block's per-state ignite and burn odds (private accessors, read by reflection). */
+  static Method IGNITE_ODDS;
+  static Method BURN_ODDS;
 
   /** Set when the probing level answered a read (anything but its height). */
   static boolean levelRead;
@@ -160,6 +172,10 @@ public class DataProbe {
         .build(VanillaRegistries.createWorldLookup())
         .forEach(DataComponentInitializers.PendingComponents::apply);
     REGISTRIES = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+    IGNITE_ODDS = FireBlock.class.getDeclaredMethod("getIgniteOdds", BlockState.class);
+    IGNITE_ODDS.setAccessible(true);
+    BURN_ODDS = FireBlock.class.getDeclaredMethod("getBurnOdds", BlockState.class);
+    BURN_ODDS.setAccessible(true);
     DataProbe probe = new DataProbe();
     probe.run();
     Files.writeString(Path.of(args[0]), probe.out, StandardCharsets.UTF_8);
@@ -287,6 +303,7 @@ public class DataProbe {
         .append(",\"max_vertical_offset\":").append(maxV)
         .append(",\"dynamic_shape\":").append(block.hasDynamicShape())
         .append(",\"liquid\":").append(liquid(name, block))
+        .append(",\"weathering_next\":").append(weatheringNext(block))
         .append(",\"first_state\":").append(Block.BLOCK_STATE_REGISTRY.getId(def) - stateIndex(block, def))
         .append(",\"states\":[");
     boolean first = true;
@@ -308,6 +325,12 @@ public class DataProbe {
     return liquid;
   }
 
+  /** The next weathering stage of `block` as a JSON string, or `null`. */
+  static String weatheringNext(Block block) {
+    Optional<Block> next = WeatheringCopper.getNext(block);
+    return next.isPresent() ? str(BuiltInRegistries.BLOCK.getKey(next.get()).toString()) : "null";
+  }
+
   static int stateIndex(Block block, BlockState state) {
     return block.getStateDefinition().getPossibleStates().indexOf(state);
   }
@@ -319,7 +342,7 @@ public class DataProbe {
   }
 
   @SuppressWarnings("deprecation") // `isSolid()` is marked legacy but still used by the game.
-  void state(String blockName, BlockState state) {
+  void state(String blockName, BlockState state) throws Exception {
     int id = Block.BLOCK_STATE_REGISTRY.getId(state);
     int dynamic = 0;
     if (state.getBlock().hasDynamicShape()) dynamic |= 1;
@@ -358,6 +381,9 @@ public class DataProbe {
     }
 
     FluidState fluid = state.getFluidState();
+    FireBlock fire = (FireBlock) Blocks.FIRE;
+    int igniteOdds = (Integer) IGNITE_ODDS.invoke(fire, state);
+    int burnOdds = (Integer) BURN_ODDS.invoke(fire, state);
     out.append("{\"id\":").append(id)
         .append(",\"emission\":").append(state.getLightEmission())
         .append(",\"dampening\":").append(state.getLightDampening())
@@ -383,7 +409,10 @@ public class DataProbe {
         .append(",\"analog_output\":").append(state.hasAnalogOutputSignal())
         .append(",\"random_ticks\":").append(state.isRandomlyTicking())
         .append(",\"sound\":").append(soundId(state.getSoundType()))
-        .append(",\"dynamic\":").append(dynamic);
+        .append(",\"dynamic\":").append(dynamic)
+        .append(",\"ignite_odds\":").append(igniteOdds)
+        .append(",\"burn_odds\":").append(burnOdds)
+        .append(",\"ignited_by_lava\":").append(state.ignitedByLava());
     if (state.canOcclude() && state.useShapeForLightOcclusion()) {
       out.append(",\"faces\":[");
       for (Direction d : DIRECTIONS) {

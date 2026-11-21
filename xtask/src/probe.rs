@@ -11,7 +11,8 @@
 //!   random offset, the `liquid` property, vanilla class name) and, through a table of distinct
 //!   state *kinds*, per state (light emission and dampening, occlusion flags, fluid, shape
 //!   indices, face sturdiness, legacy `isSolid`, redstone conductor, signal source and analog
-//!   output, random ticking, sound type, `dynamic` reasons, light face set).
+//!   output, random ticking, sound type, `dynamic` reasons, the fire block's ignite and burn odds,
+//!   `ignitedByLava`, light face set) and per block the next weathering stage.
 //! * `block_shapes.json`: distinct box lists (index 0 empty, 1 the full cube), the 16×16 face
 //!   occlusion masks (0 empty, 1 full) and the six-mask face sets of conditionally opaque states.
 //! * `sound_types.json`: every block sound type with its five sound events.
@@ -25,6 +26,12 @@
 //! shape spans the full block along its own axis. Collision, outline and support shapes are kept
 //! as exact coordinates: several of them (chains, bamboo, lily pads, pressure plate and wall
 //! sign outlines, the lectern) are not on the 1/16 grid.
+//!
+//! The same step (M9b, D36) runs `xtask/probe/ClimateCases.java`, which prints the climate
+//! vectors Plank's environment port is tested against; its output is checked here ([`climate`])
+//! and staged as `target/fixture-staging/m9b/climate/climate_cases.txt` for `cargo xtask fixtures
+//! extract` (the committed copy is `tests/fixtures/26.3/m9b/climate_cases.txt`). It also writes
+//! `context_providers.json` from the jar's data pack ([`crate::extract::context_providers`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -42,6 +49,16 @@ const JDK_IMAGE: &str = "eclipse-temurin:25-jdk";
 
 /// The probe source, relative to the workspace root.
 const PROBE_SOURCE: &str = "xtask/probe/DataProbe.java";
+
+/// The climate probe source, relative to the workspace root.
+const CLIMATE_SOURCE: &str = "xtask/probe/ClimateCases.java";
+
+/// Where the climate cases are staged, relative to the workspace root.
+const CLIMATE_STAGING: &str = "target/fixture-staging/m9b/climate/climate_cases.txt";
+
+/// The committed climate cases, relative to the workspace root.
+#[cfg(test)]
+const CLIMATE_FIXTURE: &str = "tests/fixtures/26.3/m9b/climate_cases.txt";
 
 /// Committed outputs.
 pub const PHYSICS_FILE: &str = "block_physics.json";
@@ -73,6 +90,9 @@ pub const STATE_FIELDS: &[&str] = &[
     "random_ticks",
     "sound",
     "dynamic",
+    "ignite_odds",
+    "burn_odds",
+    "ignited_by_lava",
     "faces",
 ];
 
@@ -80,25 +100,60 @@ pub const STATE_FIELDS: &[&str] = &[
 /// committed files in `out`. `dir` is the version's cache directory (`server.jar`, the
 /// bundler's `libraries/`, see [`crate::extract::ensure_server_jar`]).
 pub fn run(dir: &Path, version: &str, out: &Path, force: bool) -> Result<()> {
-    let raw_path = run_probe(dir, version, force)?;
+    let raw_path = run_java(dir, version, PROBE_SOURCE, "probe", "probe.json", force)?;
     let raw = read_json(&raw_path)?;
     let data = Inputs::load(out)?;
     let files = convert(&raw, version, &data)?;
     for (name, text) in files {
         util::write_if_changed(&out.join(name), &text)?;
     }
-    Ok(())
+
+    let climate_path = run_java(
+        dir,
+        version,
+        CLIMATE_SOURCE,
+        "climate",
+        "climate_cases.txt",
+        force,
+    )?;
+    let climate_text = fs::read_to_string(&climate_path)?;
+    let summary = climate::parse(&climate_text).context("checking the climate cases")?;
+    ensure!(
+        summary.version == version,
+        "the climate probe ran against version {}, expected {version}",
+        summary.version
+    );
+    let staged = workspace_root().join(CLIMATE_STAGING);
+    if util::write_if_changed(&staged, &climate_text)? {
+        eprintln!(
+            "climate cases staged in {} (copy them with `cargo xtask fixtures extract`)",
+            staged.display()
+        );
+    }
+    eprintln!("climate: {summary}");
+
+    let inner = crate::extract::extract_inner_jar(dir, version)?;
+    crate::extract::context_providers(&inner, out)
 }
 
-/// Compiles and runs `DataProbe.java` in Docker. Returns the raw output file.
-fn run_probe(dir: &Path, version: &str, force: bool) -> Result<PathBuf> {
-    let source = workspace_root().join(PROBE_SOURCE);
+/// Compiles and runs one of Plank's probe programs (`source`, relative to the workspace root) in
+/// Docker. It writes `output` into `<dir>/<name>/`, which is reused while the source is
+/// unchanged. Returns the output file.
+fn run_java(
+    dir: &Path,
+    version: &str,
+    source: &str,
+    name: &str,
+    output: &str,
+    force: bool,
+) -> Result<PathBuf> {
+    let source = workspace_root().join(source);
     let source_hash = util::sha1_file(&source)?;
-    let probe_dir = dir.join("probe");
-    let raw = probe_dir.join("probe.json");
-    let stamp = probe_dir.join("probe.sha1");
+    let probe_dir = dir.join(name);
+    let raw = probe_dir.join(output);
+    let stamp = probe_dir.join(format!("{name}.sha1"));
     if !force && raw.exists() && fs::read_to_string(&stamp).ok().as_deref() == Some(&source_hash) {
-        eprintln!("Using cached probe output in {}", raw.display());
+        eprintln!("Using cached {name} output in {}", raw.display());
         return Ok(raw);
     }
 
@@ -130,6 +185,11 @@ fn run_probe(dir: &Path, version: &str, force: bool) -> Result<PathBuf> {
     }
     fs::create_dir_all(&probe_dir)?;
     let probe_src_dir = source.parent().context("probe source folder")?;
+    let file_name = source
+        .file_name()
+        .context("probe source file")?
+        .to_string_lossy()
+        .into_owned();
     let mut docker = Command::new("docker");
     docker.args(["run", "--rm"]);
     // Run as the calling user so the output (and the server's logs) are not owned by root.
@@ -152,9 +212,10 @@ fn run_probe(dir: &Path, version: &str, force: bool) -> Result<PathBuf> {
             // The server logs to `logs/` under the working directory.
             .args(["-w", "/out", JDK_IMAGE, "java", "-cp"])
             .arg(classpath.join(":"))
-            .args(["/probe/DataProbe.java", "/out/probe.json"]),
+            .arg(format!("/probe/{file_name}"))
+            .arg(format!("/out/{output}")),
     )?;
-    ensure!(raw.exists(), "the probe wrote no output");
+    ensure!(raw.exists(), "{file_name} wrote no output");
     fs::write(&stamp, &source_hash)?;
     Ok(raw)
 }
@@ -448,6 +509,16 @@ fn block_entry(name: &str, block: &Value, data: &Inputs, states: &[usize]) -> Re
         "max_vertical_offset".into(),
         json!(float("max_vertical_offset")?),
     );
+    let weathering_next = &block["weathering_next"];
+    if let Some(next) = weathering_next.as_str() {
+        ensure!(
+            data.blocks.iter().any(|b| b.0 == next) && next != name,
+            "{name}: weathering stage {next} is not another block"
+        );
+    } else {
+        ensure!(weathering_next.is_null(), "{name}: weathering_next");
+    }
+    out.insert("weathering_next".into(), weathering_next.clone());
     out.insert("states".into(), json!(states));
     Ok(Value::Object(out))
 }
@@ -518,6 +589,16 @@ fn state_kind(
         ctx()
     );
 
+    let odds = |key: &str| -> Result<u64> {
+        let v = state[key]
+            .as_u64()
+            .with_context(|| format!("{}: {key}", ctx()))?;
+        ensure!(v <= 255, "{}: {key} {v} out of range", ctx());
+        Ok(v)
+    };
+    let ignite_odds = odds("ignite_odds")?;
+    let burn_odds = odds("burn_odds")?;
+
     let faces = match state.get("faces") {
         None => {
             ensure!(
@@ -570,6 +651,9 @@ fn state_kind(
         flag("random_ticks")?,
         sound,
         state["dynamic"].as_u64().context("dynamic")?,
+        ignite_odds,
+        burn_odds,
+        flag("ignited_by_lava")?,
         faces
     ]))
 }
@@ -808,9 +892,291 @@ fn push_array(text: &mut String, values: &[Value]) -> Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// Climate cases
+// ---------------------------------------------------------------------------------------------
+
+/// The climate cases `ClimateCases.java` prints (format in its header): a shape check shared by
+/// the extraction and the `climate_cases_parse` test. Plank's environment module reads the
+/// values; this only makes sure every record is well formed and every section is present.
+pub mod climate {
+    use std::collections::BTreeSet;
+    use std::fmt;
+
+    use anyhow::{Context, Result, bail, ensure};
+
+    /// The seeds of the simplex samples, in [`Summary::simplex`] order.
+    pub const SIMPLEX_SEEDS: [&str; 3] = ["1234", "2345", "3456"];
+
+    /// What a climate cases file holds.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    pub struct Summary {
+        /// The game version that printed it.
+        pub version: String,
+        /// The biomes of the temperature rows, in order.
+        pub biomes: Vec<String>,
+        /// Layers of the frozen-temperature stack.
+        pub layers: usize,
+        /// Simplex samples per seed, in [`SIMPLEX_SEEDS`] order.
+        pub simplex: [usize; 3],
+        /// Block columns of the temperature rows.
+        pub columns: usize,
+        /// Temperature rows.
+        pub temps: usize,
+        /// Frozen-modifier grids.
+        pub frozen_grids: usize,
+        /// Frozen-modifier cells over all grids.
+        pub frozen_cells: usize,
+        /// Zoom grids.
+        pub zoom_grids: usize,
+        /// Zoom cells over all grids.
+        pub zoom_cells: usize,
+    }
+
+    impl fmt::Display for Summary {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(
+                f,
+                "{} biomes, {} stack layers, simplex samples {:?}, {} temperature rows of {} \
+                 columns, {} frozen grids ({} cells), {} zoom grids ({} cells)",
+                self.biomes.len(),
+                self.layers,
+                self.simplex,
+                self.temps,
+                self.columns,
+                self.frozen_grids,
+                self.frozen_cells,
+                self.zoom_grids,
+                self.zoom_cells
+            )
+        }
+    }
+
+    fn bits(text: &str) -> Result<u32> {
+        ensure!(
+            text.len() == 8 && text.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{text:?} is not 8 hex digits"
+        );
+        Ok(u32::from_str_radix(text, 16)?)
+    }
+
+    fn number<T: std::str::FromStr>(text: &str) -> Result<T>
+    where
+        T::Err: std::error::Error + Send + Sync + 'static,
+    {
+        text.parse::<T>()
+            .with_context(|| format!("{text:?} is not a number"))
+    }
+
+    /// Checks one grid row: `cols` characters, each `x` or `.` (frozen) or a digit 0–7 (zoom).
+    fn grid_row(row: &str, cols: usize, frozen: bool) -> bool {
+        let valid = |b: u8| {
+            if frozen {
+                b == b'x' || b == b'.'
+            } else {
+                (b'0'..=b'7').contains(&b)
+            }
+        };
+        row.len() == cols && row.bytes().all(valid)
+    }
+
+    /// Checks every record of a climate cases file and counts them.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per record kind, in the order the header lists them"
+    )]
+    pub fn parse(text: &str) -> Result<Summary> {
+        let mut summary = Summary::default();
+        let mut lines = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.starts_with('#'));
+        let mut seen_layers = BTreeSet::new();
+        while let Some((index, line)) = lines.next() {
+            let at = || format!("line {}: {line}", index + 1);
+            let fields: Vec<&str> = line.split(' ').collect();
+            let arity = |n: usize| -> Result<()> {
+                ensure!(fields.len() == n, "{}: expected {n} fields", at());
+                Ok(())
+            };
+            match fields[0] {
+                "version" => {
+                    arity(2)?;
+                    fields[1].clone_into(&mut summary.version);
+                }
+                "biome" => {
+                    arity(5)?;
+                    bits(fields[2]).with_context(at)?;
+                    ensure!(
+                        ["none", "frozen"].contains(&fields[3])
+                            && ["true", "false"].contains(&fields[4]),
+                        "{}",
+                        at()
+                    );
+                    summary.biomes.push(fields[1].to_owned());
+                }
+                "layer" => {
+                    arity(5)?;
+                    ensure!(fields[1] == "3456", "{}: layer of seed {}", at(), fields[1]);
+                    ensure!(seen_layers.insert(fields[2].to_owned()), "{}", at());
+                    number::<usize>(fields[2]).with_context(at)?;
+                    number::<f64>(fields[3]).with_context(at)?;
+                    bits(fields[4]).with_context(at)?;
+                    summary.layers += 1;
+                }
+                "simplex" => {
+                    let seed = SIMPLEX_SEEDS
+                        .iter()
+                        .position(|s| Some(*s) == fields.get(1).copied())
+                        .with_context(|| format!("{}: unknown seed", at()))?;
+                    arity(if seed == 2 { 5 + summary.layers } else { 5 })?;
+                    for field in &fields[2..4] {
+                        let v = number::<f64>(field).with_context(at)?;
+                        ensure!(v.is_finite(), "{}", at());
+                    }
+                    for field in &fields[4..] {
+                        bits(field).with_context(at)?;
+                    }
+                    summary.simplex[seed] += 1;
+                }
+                "columns" => {
+                    ensure!(fields.len() > 1, "{}: no columns", at());
+                    for column in &fields[1..] {
+                        let (x, z) = column
+                            .split_once(':')
+                            .with_context(|| format!("{}: column {column}", at()))?;
+                        number::<i32>(x).with_context(at)?;
+                        number::<i32>(z).with_context(at)?;
+                    }
+                    summary.columns = fields.len() - 1;
+                }
+                "temp" => {
+                    ensure!(summary.columns > 0, "{}: temp before columns", at());
+                    arity(4 + summary.columns)?;
+                    ensure!(
+                        summary.biomes.iter().any(|b| b == fields[1]),
+                        "{}: undeclared biome",
+                        at()
+                    );
+                    number::<i32>(fields[2]).with_context(at)?;
+                    number::<i32>(fields[3]).with_context(at)?;
+                    for value in &fields[4..] {
+                        let (t, p) = value
+                            .split_once(':')
+                            .with_context(|| format!("{}: value {value}", at()))?;
+                        bits(t).with_context(at)?;
+                        ensure!(["n", "r", "s"].contains(&p), "{}: precipitation {p}", at());
+                    }
+                    summary.temps += 1;
+                }
+                "frozen" | "zoom" => {
+                    let frozen = fields[0] == "frozen";
+                    arity(if frozen { 7 } else { 8 })?;
+                    if frozen {
+                        bits(fields[1]).with_context(at)?;
+                    } else {
+                        number::<i64>(fields[1]).with_context(at)?;
+                        number::<i64>(fields[2]).with_context(at)?;
+                    }
+                    let start = if frozen { 2 } else { 3 };
+                    for field in &fields[start..start + 3] {
+                        number::<i32>(field).with_context(at)?;
+                    }
+                    let cols = number::<usize>(fields[start + 3]).with_context(at)?;
+                    let rows = number::<usize>(fields[start + 4]).with_context(at)?;
+                    ensure!(cols > 0 && rows > 0, "{}: empty grid", at());
+                    for _ in 0..rows {
+                        let Some((_, row)) = lines.next() else {
+                            bail!("{}: the grid ends early", at());
+                        };
+                        ensure!(
+                            grid_row(row, cols, frozen),
+                            "{}: bad grid row {row:?}",
+                            at()
+                        );
+                    }
+                    if frozen {
+                        summary.frozen_grids += 1;
+                        summary.frozen_cells += cols * rows;
+                    } else {
+                        summary.zoom_grids += 1;
+                        summary.zoom_cells += cols * rows;
+                    }
+                }
+                other => bail!("line {}: unknown record {other:?}", index + 1),
+            }
+        }
+        ensure!(!summary.version.is_empty(), "no version record");
+        ensure!(!summary.biomes.is_empty(), "no biomes");
+        ensure!(summary.layers > 0, "no stack layers");
+        ensure!(
+            summary.simplex.iter().all(|n| *n > 0),
+            "simplex samples missing for a seed: {:?}",
+            summary.simplex
+        );
+        ensure!(summary.temps > 0, "no temperature rows");
+        ensure!(summary.frozen_grids > 0, "no frozen-modifier grids");
+        ensure!(summary.zoom_grids > 0, "no zoom grids");
+        Ok(summary)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn climate_cases_parse() {
+        let path = workspace_root().join(CLIMATE_FIXTURE);
+        let text = fs::read_to_string(&path).unwrap();
+        let summary = climate::parse(&text).unwrap();
+        assert_eq!(summary.version, crate::TARGET_VERSION);
+        assert_eq!(
+            summary.biomes,
+            [
+                "plains",
+                "windswept_hills",
+                "taiga",
+                "snowy_plains",
+                "frozen_ocean",
+                "deep_frozen_ocean",
+                "desert"
+            ]
+        );
+        assert_eq!(summary.layers, 3);
+        assert_eq!(summary.simplex, [80, 84, 80]);
+        assert_eq!(summary.columns, 8);
+        // Seven biomes, two sea levels, ten heights each.
+        assert_eq!(summary.temps, 7 * 2 * 10);
+        assert_eq!(summary.frozen_grids, 2);
+        assert_eq!(summary.frozen_cells, 64 * 64 + 32 * 32);
+        // Three seeds, two heights each.
+        assert_eq!(summary.zoom_grids, 6);
+        assert_eq!(summary.zoom_cells, 6 * 24 * 24);
+    }
+
+    #[test]
+    fn climate_parse_rejects_malformed_records() {
+        let good = "version 26.3\nbiome plains 3f4ccccd none true\nlayer 3456 0 1.0 3e124925\n\
+                    simplex 1234 0.5 -1.0 3eba98fd\nsimplex 2345 0.5 -1.0 3eba98fd\n\
+                    simplex 3456 0.5 -1.0 3eba98fd 3eba98fd\ncolumns 0:0\n\
+                    temp plains 63 100 3f4ccccd:r\nfrozen 3f000000 0 0 2 2 1\nx.\n\
+                    zoom 0 1 -8 70 -8 2 1\n07\n";
+        climate::parse(good).unwrap();
+        for (from, to) in [
+            ("3f4ccccd:r", "3f4ccccd:q"),
+            ("x.\n", "x#\n"),
+            ("07\n", "08\n"),
+            ("3eba98fd 3eba98fd", "3eba98fd"),
+            ("temp plains", "temp lowlands"),
+            ("2 1\n07\n", "2 2\n07\n"),
+        ] {
+            assert!(
+                climate::parse(&good.replace(from, to)).is_err(),
+                "{from} -> {to}"
+            );
+        }
+    }
 
     #[test]
     fn face_mask_of_bottom_half_side() {

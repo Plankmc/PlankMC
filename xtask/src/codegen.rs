@@ -5,6 +5,8 @@
 //!   registries, network tags, dimension types and the English translation subset.
 //! * `crates/plank-data/src/generated/{block_physics,shapes,light,items,sound_types}.rs`: the
 //!   data probe's per-block and per-state tables (ADR 0013, see `probe`).
+//! * `crates/plank-data/src/generated/context_providers.rs`: the context number providers and the
+//!   predicates they name, one minified JSON string per entry (M9b D36).
 //! * `crates/plank-protocol/src/generated/packet_ids.rs`: packet ids per state and direction.
 //! * Structured game data as minified JSON next to the crate that decodes it with its own codecs
 //!   (`plank-items`: item component defaults; `plank-game`: recipes, recipe unlocks and block
@@ -97,6 +99,10 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
             data_out.join("lang.rs"),
             gen_lang(&read(data, crate::lang::DATA_FILE)?)?,
         ),
+        (
+            data_out.join("context_providers.rs"),
+            gen_context_providers(&read(data, crate::extract::PROVIDERS_FILE)?)?,
+        ),
     ];
     files.extend(gen_probe_tables(data, &data_out, &static_registries)?);
     for (out, name) in [
@@ -140,6 +146,48 @@ fn gen_registry_data(data: &Value, dynamic: &Value) -> Result<String> {
         out.push_str("    ]),\n");
     }
     out.push_str("];\n");
+    Ok(out)
+}
+
+/// The context number providers and their predicates: `(id, JSON)` per entry, sorted by id.
+fn gen_context_providers(providers: &Value) -> Result<String> {
+    let mut out = header(crate::extract::PROVIDERS_FILE);
+    for (key, name, what) in [
+        (
+            "context_int_provider",
+            "INT_PROVIDERS",
+            "`minecraft:context_int_provider` entries",
+        ),
+        (
+            "context_float_provider",
+            "FLOAT_PROVIDERS",
+            "`minecraft:context_float_provider` entries",
+        ),
+        (
+            "predicate",
+            "PREDICATES",
+            "The `minecraft:predicate` entries the providers name",
+        ),
+    ] {
+        let entries = providers[key]
+            .as_object()
+            .with_context(|| format!("{key} missing from {}", crate::extract::PROVIDERS_FILE))?;
+        let _ = writeln!(
+            out,
+            "/// {what}: `(id, value as minified JSON)`, sorted by id (byte order)."
+        );
+        let _ = writeln!(out, "pub static {name}: &[(&str, &str)] = &[");
+        let mut entries: Vec<_> = entries.iter().collect();
+        entries.sort_by_key(|(id, _)| id.as_str());
+        for (id, value) in entries {
+            let json = serde_json::to_string(value)?;
+            let _ = writeln!(out, "    ({}, {}),", lit(id), lit(&json));
+        }
+        out.push_str("];\n");
+        if key != "predicate" {
+            out.push('\n');
+        }
+    }
     Ok(out)
 }
 
@@ -658,6 +706,7 @@ fn gen_probe_tables(data: &Path, out: &Path, registries: &Value) -> Result<Vec<(
                 &fields,
                 &item_ids,
                 &be_ids,
+                &block_ids,
             )?,
         ),
         (out.join("shapes.rs"), gen_shapes(&shapes)?),
@@ -687,6 +736,7 @@ fn gen_block_physics(
     fields: &KindFields,
     item_ids: &IndexMap<&str, usize>,
     be_ids: &IndexMap<&str, usize>,
+    block_ids: &IndexMap<&str, usize>,
 ) -> Result<String> {
     let mut out = header(crate::probe::PHYSICS_FILE);
     out.push_str(
@@ -733,13 +783,17 @@ fn gen_block_physics(
                 .as_bool()
                 .with_context(|| format!("{name}.{key}"))
         };
+        let weathering_next = match block["weathering_next"].as_str() {
+            Some(next) => format!("Some({})", id_of(block_ids, "minecraft:block", next)?),
+            None => "None".to_owned(),
+        };
         let _ = writeln!(
             out,
             "    B {{ destroy_time: {}, explosion_resistance: {}, requires_correct_tool: {}, \
              replaceable: {}, dynamic_shape: {}, liquid: {}, item: {item}, \
              clone_item: {clone}, block_entity: {block_entity}, push_reaction: P::{push}, \
              instrument: {}, offset: O::{offset}, max_horizontal_offset: {}, \
-             max_vertical_offset: {}, class: {} }},",
+             max_vertical_offset: {}, weathering_next: {weathering_next}, class: {} }},",
             f32_lit(&block["destroy_time"])?,
             f32_lit(&block["explosion_resistance"])?,
             flag("requires_correct_tool")?,
@@ -779,10 +833,13 @@ fn gen_block_physics(
     let fluid = fields.get("fluid")?;
     let source = fields.get("fluid_source")?;
     let amount = fields.get("fluid_amount")?;
+    let ignite = fields.get("ignite_odds")?;
+    let burn = fields.get("burn_odds")?;
+    let lava = fields.get("ignited_by_lava")?;
     out.push_str(
         "/// Distinct per-state physics: `S::new(collision, outline, occlusion, support, sturdy,\n\
          /// full_collision, solid, conductor, signal_source, analog_output, random_ticks, fluid,\n\
-         /// fluid_source, fluid_amount, sound, dynamic)`.\n",
+         /// fluid_source, fluid_amount, sound, dynamic, ignite_odds, burn_odds, ignited_by_lava)`.\n",
     );
     out.push_str("pub static STATE_PHYSICS: &[S] = &[\n");
     for kind in kinds {
@@ -800,7 +857,7 @@ fn gen_block_physics(
         let _ = writeln!(
             out,
             "    S::new({}, {}, {}, {}, {:#x}, {}, {}, {}, {}, {}, {}, Fluid::{fluid}, {}, {}, {}, \
-             {}),",
+             {}, {}, {}, {}),",
             num(collision)?,
             num(outline)?,
             num(occlusion)?,
@@ -816,6 +873,9 @@ fn gen_block_physics(
             num(amount)?,
             num(sound)?,
             num(dynamic)?,
+            num(ignite)?,
+            num(burn)?,
+            flag(lava)?,
         );
     }
     out.push_str("];\n");

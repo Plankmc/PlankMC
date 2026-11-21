@@ -735,6 +735,12 @@
       "from": "m9/java_hash/java_hash_cases.txt",
       "kind": "text",
       "reason": "JDK 25 HashSet/HashMap iteration orders of block positions from xtask/probe/JavaHashCases.java (S6): the wire's seven-position sets and map puts, removals and resizes"
+    },
+    {
+      "out": "m9b/climate_cases.txt",
+      "from": "m9b/climate/climate_cases.txt",
+      "kind": "text",
+      "reason": "climate vectors from xtask/probe/ClimateCases.java run against the official 26.3 server jar (M9b D36): temperature, biome-info and frozen-stack simplex samples, height-adjusted temperatures and precipitation of seven biomes at sea levels 63 and -63, frozen-modifier grids and BiomeManager zoom grids at three seeds"
     }
   ],
   "derived": [

@@ -16,6 +16,7 @@
 //! * [`loot`]: block loot tables;
 //! * [`menu`], [`inventory`], [`container`]: menus, player inventories and container blocks;
 //! * [`recipe`]: the recipe manager, matching and unlocks;
+//! * [`providers`]: the context number providers of compost, furnace and brewing fuel (M9b);
 //! * [`entity`]: item entities;
 //! * [`util`]: Java hash iteration order.
 //!
@@ -35,6 +36,7 @@ pub mod inventory;
 pub mod loot;
 pub mod menu;
 pub mod piston;
+pub mod providers;
 pub mod recipe;
 pub mod redstone;
 pub mod util;

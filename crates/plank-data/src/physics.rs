@@ -5,14 +5,14 @@
 //! (hardness), explosion resistance, whether drops need the correct tool, the `replaceable`
 //! property, the block's item and the clone (pick block) item of its default state, its block
 //! entity type, piston push reaction, note block instrument, random offset type, the `liquid`
-//! property and the vanilla class name (used to check the hand-written behaviour family table,
-//! D14).
+//! property, the next weathering stage of copper blocks and the vanilla class name (used to check
+//! the hand-written behaviour family table, D14).
 //!
 //! Per state ([`StatePhysics`], shared by every state with the same facts): collision, outline,
 //! occlusion and support shapes (see [`crate::shapes`]), `isFaceSturdy` for six faces × three
 //! support types, `isCollisionShapeFullBlock`, the legacy `isSolid`, the redstone conductor,
-//! signal source and analog output predicates, random ticking, fluid, sound type and the reasons
-//! why its shapes are *dynamic*. A dynamic state's shapes depend on more than the state (its
+//! signal source and analog output predicates, random ticking, fluid, sound type, the fire
+//! block's ignite and burn odds, `ignitedByLava` and the reasons why its shapes are *dynamic*. A dynamic state's shapes depend on more than the state (its
 //! position, the level or the entity asking); the tables hold vanilla's answer for an empty level
 //! at the origin, without the random offset, and the behaviour must be ported by hand.
 
@@ -137,8 +137,20 @@ pub struct BlockPhysics {
     pub max_horizontal_offset: f32,
     /// Largest vertical offset (0 without an offset).
     pub max_vertical_offset: f32,
+    /// The next weathering stage (`WeatheringCopper.getNext`) as a block index, unaffected →
+    /// exposed → weathered → oxidized, for the 15 copper families (block, chiseled, cut, cut
+    /// slab and stairs, door, trapdoor, grate, bulb, chain, bars, lantern, chest, golem statue,
+    /// lightning rod). `None` for the oxidized stage, waxed blocks and every other block.
+    pub weathering_next: Option<u16>,
     /// Simple name of the vanilla block class (`Block`, `SlabBlock`, ...).
     pub class: &'static str,
+}
+
+impl BlockPhysics {
+    /// The block index of the next weathering stage (see [`BlockPhysics::weathering_next`]).
+    pub fn weathering_next_index(&self) -> Option<usize> {
+        self.weathering_next.map(usize::from)
+    }
 }
 
 /// The per-state facts (one entry per distinct combination).
@@ -185,6 +197,14 @@ pub struct StatePhysics {
     pub sound: u8,
     /// `DYNAMIC_*` bits (0 when the shapes depend on the state alone).
     pub dynamic: u8,
+    /// The fire block's ignite odds (chance to catch fire from a neighbouring fire): its table
+    /// for the block, 0 for blocks it does not list and for waterlogged states.
+    pub ignite_odds: u8,
+    /// The fire block's burn odds (chance to be consumed by fire): its table for the block, 0
+    /// for blocks it does not list and for waterlogged states.
+    pub burn_odds: u8,
+    /// `ignitedByLava`: lava may set fire next to or above the block.
+    pub ignited_by_lava: bool,
 }
 
 impl StatePhysics {
@@ -206,6 +226,9 @@ impl StatePhysics {
         fluid_amount: u8,
         sound: u8,
         dynamic: u8,
+        ignite_odds: u8,
+        burn_odds: u8,
+        ignited_by_lava: bool,
     ) -> Self {
         Self {
             collision,
@@ -224,7 +247,15 @@ impl StatePhysics {
             fluid_amount,
             sound,
             dynamic,
+            ignite_odds,
+            burn_odds,
+            ignited_by_lava,
         }
+    }
+
+    /// Whether fire can burn the state (`FireBlock.canBurn`: ignite odds above 0).
+    pub fn can_burn(&self) -> bool {
+        self.ignite_odds > 0
     }
 
     /// The collision boxes.
@@ -710,6 +741,150 @@ mod tests {
         // Waterlogged blocks and water plants hold water but are not liquids.
         assert!(!block_named("minecraft:kelp").unwrap().liquid);
         assert!(!block_named("minecraft:oak_stairs").unwrap().liquid);
+    }
+
+    /// `(ignite, burn)` odds of the default state of `name`.
+    fn odds(name: &str) -> (u8, u8) {
+        let physics = default_physics(name);
+        (physics.ignite_odds, physics.burn_odds)
+    }
+
+    #[test]
+    fn flammability_spot_values() {
+        for name in [
+            "oak_planks",
+            "spruce_planks",
+            "bamboo_planks",
+            "oak_slab",
+            "oak_fence",
+        ] {
+            assert_eq!(odds(&format!("minecraft:{name}")), (5, 20), "{name}");
+        }
+        for name in ["oak_log", "stripped_birch_log", "oak_wood", "bamboo_block"] {
+            assert_eq!(odds(&format!("minecraft:{name}")), (5, 5), "{name}");
+        }
+        for name in ["oak_leaves", "azalea_leaves", "white_wool", "red_wool"] {
+            assert_eq!(odds(&format!("minecraft:{name}")), (30, 60), "{name}");
+        }
+        for name in ["white_carpet", "black_carpet"] {
+            assert_eq!(odds(&format!("minecraft:{name}")), (60, 20), "{name}");
+        }
+        assert_eq!(odds("minecraft:tnt"), (15, 100));
+        for name in [
+            "stone",
+            "air",
+            "crimson_planks",
+            "warped_stem",
+            "netherrack",
+            "glass",
+        ] {
+            assert_eq!(odds(&format!("minecraft:{name}")), (0, 0), "{name}");
+            assert!(!default_physics(&format!("minecraft:{name}")).can_burn());
+        }
+        assert!(default_physics("minecraft:oak_planks").can_burn());
+        // Waterlogged states never burn; the dry states of the same block do.
+        for name in ["oak_slab", "oak_stairs", "oak_leaves", "oak_fence"] {
+            let block = block_def(&format!("minecraft:{name}")).unwrap();
+            let wet = state(block.state_with(&[("waterlogged", "true")]).unwrap()).unwrap();
+            let dry = state(block.state_with(&[("waterlogged", "false")]).unwrap()).unwrap();
+            assert_eq!((wet.ignite_odds, wet.burn_odds), (0, 0), "{name}");
+            assert!(dry.ignite_odds > 0 && dry.burn_odds > 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn ignited_by_lava_spot() {
+        for name in [
+            "oak_planks",
+            "oak_log",
+            "oak_leaves",
+            "white_wool",
+            "white_carpet",
+            "bookshelf",
+            "short_grass",
+        ] {
+            assert!(
+                default_physics(&format!("minecraft:{name}")).ignited_by_lava,
+                "{name}"
+            );
+        }
+        for name in [
+            "stone",
+            "air",
+            "glass",
+            "crimson_planks",
+            "warped_stem",
+            "obsidian",
+            "water",
+        ] {
+            assert!(
+                !default_physics(&format!("minecraft:{name}")).ignited_by_lava,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn weathering_next_chain() {
+        let next = |name: &str| {
+            block_named(name)
+                .unwrap()
+                .weathering_next_index()
+                .map(|index| BLOCKS[index].name)
+        };
+        for chain in [
+            [
+                "minecraft:copper_block",
+                "minecraft:exposed_copper",
+                "minecraft:weathered_copper",
+                "minecraft:oxidized_copper",
+            ],
+            [
+                "minecraft:cut_copper_slab",
+                "minecraft:exposed_cut_copper_slab",
+                "minecraft:weathered_cut_copper_slab",
+                "minecraft:oxidized_cut_copper_slab",
+            ],
+        ] {
+            for pair in chain.windows(2) {
+                assert_eq!(next(pair[0]), Some(pair[1]), "{}", pair[0]);
+            }
+            assert_eq!(next(chain[3]), None, "{}", chain[3]);
+        }
+        for name in [
+            "minecraft:waxed_copper_block",
+            "minecraft:waxed_exposed_copper",
+            "minecraft:waxed_oxidized_cut_copper_slab",
+            "minecraft:stone",
+            "minecraft:raw_copper_block",
+        ] {
+            assert_eq!(next(name), None, "{name}");
+        }
+        assert_eq!(
+            generated::BLOCK_PHYSICS
+                .iter()
+                .filter(|p| p.weathering_next.is_some())
+                .count(),
+            15 * 3
+        );
+        // Every stage advances to a different block whose own chain ends within three steps.
+        for (index, physics) in generated::BLOCK_PHYSICS.iter().enumerate() {
+            let mut current = index;
+            let mut steps = 0;
+            while let Some(next) = generated::BLOCK_PHYSICS[current].weathering_next_index() {
+                assert_ne!(next, current);
+                current = next;
+                steps += 1;
+                assert!(steps <= 3, "{}", BLOCKS[index].name);
+            }
+            if physics.weathering_next.is_some() {
+                assert!(
+                    !BLOCKS[index].name.contains("waxed"),
+                    "{}",
+                    BLOCKS[index].name
+                );
+            }
+        }
     }
 
     #[test]

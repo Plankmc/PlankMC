@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "paper_build": "26.3-251-da964e3",
-  "created": "2026-11-20",
+  "created": "2026-11-21",
   "files": [
     {
       "path": "block_entities/probe_be.rcon.txt",
@@ -1050,6 +1050,14 @@
       "kind": "packet",
       "source": "m9/ticks/s7_03_note_step1/alpha.0000.ticking_step.bin",
       "note": "tick step 1: the step delimiter of the tick harness (S7)"
+    },
+    {
+      "path": "m9b/climate_cases.txt",
+      "bytes": 38985,
+      "sha256": "9e9a69fd3168a4373f9c9a61fa4088ed747d852ea9f6e52ee51ef3644ede3265",
+      "kind": "text",
+      "source": "m9b/climate/climate_cases.txt",
+      "note": "climate vectors from xtask/probe/ClimateCases.java run against the official 26.3 server jar (M9b D36): temperature, biome-info and frozen-stack simplex samples, height-adjusted temperatures and precipitation of seven biomes at sea levels 63 and -63, frozen-modifier grids and BiomeManager zoom grids at three seeds"
     },
     {
       "path": "region/entities.r.0.0.mca",

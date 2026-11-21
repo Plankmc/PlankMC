@@ -1,0 +1,661 @@
+# Plank climate cases (M9b design D36): xtask/probe/ClimateCases.java run against the
+# official server jar. Floats are IEEE 754 bits (8 hex digits); doubles are Java's shortest
+# round-trip decimal form. Records:
+#   version NAME
+#   biome NAME BASE_TEMPERATURE MODIFIER HAS_PRECIPITATION   (none|frozen, true|false)
+#   layer 3456 INDEX FREQUENCY AMPLITUDE   (the layers of the frozen-temperature stack)
+#   simplex SEED X Y VALUE [L0 L1 L2]   Noise.get(x, y) of the temperature noise (1234),
+#     the biome-info noise (2345) or the frozen-temperature stack (3456, followed by each
+#     layer's own value at (x * frequency, y * frequency))
+#   columns X:Z ...   the block columns of the temp records, in order
+#   temp BIOME SEA_LEVEL Y T:P ...   per column the height-adjusted temperature and the
+#     precipitation (n none, r rain, s snow) at (x, Y, z) with that sea level
+#   frozen BASE X0 Z0 STEP COLS ROWS   then ROWS lines of COLS characters: the frozen
+#     modifier of BASE at (X0 + STEP * col, Z0 + STEP * row): 'x' 0.2, '.' BASE
+#   zoom SEED HASHED X0 Y Z0 COLS ROWS   then ROWS lines of COLS digits: the quart cell
+#     BiomeManager.getBiome picks at (X0 + col, Y, Z0 + row) for the hashed seed, relative
+#     to ((x - 2) >> 2, (y - 2) >> 2, (z - 2) >> 2): 4 * dx + 2 * dy + dz
+version 26.3
+biome plains 3f4ccccd none true
+biome windswept_hills 3e4ccccd none true
+biome taiga 3e800000 none true
+biome snowy_plains 00000000 none true
+biome frozen_ocean 00000000 frozen true
+biome deep_frozen_ocean 3f000000 frozen true
+biome desert 40000000 none false
+layer 3456 0 1.0 3e124925
+layer 3456 1 0.5 3e924925
+layer 3456 2 0.25 3f124925
+simplex 1234 -37.625 -37.625 3eba98fd
+simplex 1234 -37.625 -8.0 3e6d295f
+simplex 1234 -37.625 -2.125 be716b7a
+simplex 1234 -37.625 -0.375 bdc2abfe
+simplex 1234 -37.625 0.0 be25541d
+simplex 1234 -37.625 0.625 3eff6ab4
+simplex 1234 -37.625 5.25 3d74c673
+simplex 1234 -37.625 97.125 3f579d35
+simplex 1234 -8.0 -37.625 3d74d180
+simplex 1234 -8.0 -8.0 3ea61bfe
+simplex 1234 -8.0 -2.125 bf1880c5
+simplex 1234 -8.0 -0.375 bf1d231d
+simplex 1234 -8.0 0.0 3eb4a6c4
+simplex 1234 -8.0 0.625 3eb181ec
+simplex 1234 -8.0 5.25 3f1c145f
+simplex 1234 -8.0 97.125 3eb05170
+simplex 1234 -2.125 -37.625 3f036ae3
+simplex 1234 -2.125 -8.0 3e5f84c2
+simplex 1234 -2.125 -2.125 bd1683f6
+simplex 1234 -2.125 -0.375 bf21547d
+simplex 1234 -2.125 0.0 3f0d554c
+simplex 1234 -2.125 0.625 bf2252ad
+simplex 1234 -2.125 5.25 3af2ae34
+simplex 1234 -2.125 97.125 3f2b0e84
+simplex 1234 -0.375 -37.625 bd8ae7e5
+simplex 1234 -0.375 -8.0 3ebd21bd
+simplex 1234 -0.375 -2.125 3f25b472
+simplex 1234 -0.375 -0.375 bf3edb07
+simplex 1234 -0.375 0.0 3f1cf7fa
+simplex 1234 -0.375 0.625 3ef22a70
+simplex 1234 -0.375 5.25 be1659a5
+simplex 1234 -0.375 97.125 3ede8736
+simplex 1234 0.0 -37.625 be21333d
+simplex 1234 0.0 -8.0 be34a6c4
+simplex 1234 0.0 -2.125 bf0d5be4
+simplex 1234 0.0 -0.375 3f1cf7fa
+simplex 1234 0.0 0.0 00000000
+simplex 1234 0.0 0.625 3ec3e7bf
+simplex 1234 0.0 5.25 bf0254b8
+simplex 1234 0.0 97.125 bf298a48
+simplex 1234 0.625 -37.625 3f567d76
+simplex 1234 0.625 -8.0 beb17ea8
+simplex 1234 0.625 -2.125 bf2ad937
+simplex 1234 0.625 -0.375 bedfce1c
+simplex 1234 0.625 0.0 3eed2599
+simplex 1234 0.625 0.625 3e4dd223
+simplex 1234 0.625 5.25 becf090b
+simplex 1234 0.625 97.125 3ef397d9
+simplex 1234 5.25 -37.625 bf313b57
+simplex 1234 5.25 -8.0 bf19bd93
+simplex 1234 5.25 -2.125 bd209cdd
+simplex 1234 5.25 -0.375 3d06591e
+simplex 1234 5.25 0.0 3ea8a236
+simplex 1234 5.25 0.625 3e038ad8
+simplex 1234 5.25 5.25 00000000
+simplex 1234 5.25 97.125 bea71cfe
+simplex 1234 97.125 -37.625 bef2f368
+simplex 1234 97.125 -8.0 be6e8027
+simplex 1234 97.125 -2.125 bf1bc442
+simplex 1234 97.125 -0.375 bf2c8a50
+simplex 1234 97.125 0.0 bf13c6c9
+simplex 1234 97.125 0.625 3e376959
+simplex 1234 97.125 5.25 bf689056
+simplex 1234 97.125 97.125 3b4d6aed
+simplex 1234 0.6685636222493869 1.5926753974872536 3f0c0f8c
+simplex 1234 -1.44807948055748 2.4502802454871215 bec697ee
+simplex 1234 0.16368080247500938 0.4627572496635439 be3bf536
+simplex 1234 -3.4247880297338575 -3.7996725577043495 bf1e6234
+simplex 1234 1.5420396984916334 3.678608051089312 bef1a9c9
+simplex 1234 -0.575626530104226 3.417885659741051 3de5e041
+simplex 1234 596.0344775239357 -214.7361418699838 3f19fcde
+simplex 1234 94.72256357166219 -19.254488103179092 be375c57
+simplex 1234 735.2934399427257 -930.6184740784382 be2fd0a7
+simplex 1234 -852.7027933505989 863.4480171221437 3f14a76a
+simplex 1234 640.6783140081958 318.5852961759321 3e9a670f
+simplex 1234 660.8861716907833 -756.4400865395334 3f2e3b61
+simplex 1234 488480.8776365233 26237.032363733982 3ef4c4c5
+simplex 1234 76496.58109238878 922563.9687401106 bea3f44b
+simplex 1234 -749530.988870855 281698.4460279397 bdf5baee
+simplex 1234 -328942.1819010467 524544.460086398 bf6c2187
+simplex 2345 -60.2 -60.2 3ef4f89a
+simplex 2345 -60.2 -12.8 3efdbe06
+simplex 2345 -60.2 -3.4000000000000004 be8be568
+simplex 2345 -60.2 -0.6000000000000001 bcefed58
+simplex 2345 -60.2 0.0 3d9a8049
+simplex 2345 -60.2 1.0 3f2720d8
+simplex 2345 -60.2 8.4 bdbafeee
+simplex 2345 -60.2 155.4 3ea1c8da
+simplex 2345 -12.8 -60.2 be847189
+simplex 2345 -12.8 -12.8 3ebc108b
+simplex 2345 -12.8 -3.4000000000000004 be9f6f3b
+simplex 2345 -12.8 -0.6000000000000001 3ec0417c
+simplex 2345 -12.8 0.0 3e871492
+simplex 2345 -12.8 1.0 bf0ef4f6
+simplex 2345 -12.8 8.4 be4c45b8
+simplex 2345 -12.8 155.4 bd12ac0f
+simplex 2345 -3.4000000000000004 -60.2 bd355f2a
+simplex 2345 -3.4000000000000004 -12.8 3e04823b
+simplex 2345 -3.4000000000000004 -3.4000000000000004 3e8660b4
+simplex 2345 -3.4000000000000004 -0.6000000000000001 3e95b60d
+simplex 2345 -3.4000000000000004 0.0 be977e3b
+simplex 2345 -3.4000000000000004 1.0 3f053dfb
+simplex 2345 -3.4000000000000004 8.4 bebd31e8
+simplex 2345 -3.4000000000000004 155.4 3f19c3e8
+simplex 2345 -0.6000000000000001 -60.2 bdf96c0a
+simplex 2345 -0.6000000000000001 -12.8 bd7624af
+simplex 2345 -0.6000000000000001 -3.4000000000000004 3ee40984
+simplex 2345 -0.6000000000000001 -0.6000000000000001 bdc947eb
+simplex 2345 -0.6000000000000001 0.0 3ef29c50
+simplex 2345 -0.6000000000000001 1.0 3df08298
+simplex 2345 -0.6000000000000001 8.4 3ee9d8b2
+simplex 2345 -0.6000000000000001 155.4 3e1a04db
+simplex 2345 0.0 -60.2 3f18ef2b
+simplex 2345 0.0 -12.8 3f136233
+simplex 2345 0.0 -3.4000000000000004 bd1e682f
+simplex 2345 0.0 -0.6000000000000001 bed2858b
+simplex 2345 0.0 0.0 00000000
+simplex 2345 0.0 1.0 3eb169ce
+simplex 2345 0.0 8.4 3f2ba336
+simplex 2345 0.0 155.4 beea53de
+simplex 2345 1.0 -60.2 3f21c9dc
+simplex 2345 1.0 -12.8 bf134ee3
+simplex 2345 1.0 -3.4000000000000004 bf02ca08
+simplex 2345 1.0 -0.6000000000000001 3e0fac05
+simplex 2345 1.0 0.0 3eb169ce
+simplex 2345 1.0 1.0 3eedfddd
+simplex 2345 1.0 8.4 bdfdc427
+simplex 2345 1.0 155.4 3e9e22fb
+simplex 2345 8.4 -60.2 be7174f5
+simplex 2345 8.4 -12.8 bed3317e
+simplex 2345 8.4 -3.4000000000000004 3f3f399b
+simplex 2345 8.4 -0.6000000000000001 bee57232
+simplex 2345 8.4 0.0 bf404c10
+simplex 2345 8.4 1.0 ba3a5626
+simplex 2345 8.4 8.4 3ea4b64f
+simplex 2345 8.4 155.4 bf4b9506
+simplex 2345 155.4 -60.2 be9cac8e
+simplex 2345 155.4 -12.8 be7c5d59
+simplex 2345 155.4 -3.4000000000000004 bf0784c7
+simplex 2345 155.4 -0.6000000000000001 be1a04db
+simplex 2345 155.4 0.0 bea7fc86
+simplex 2345 155.4 1.0 be9011f3
+simplex 2345 155.4 8.4 bebb310c
+simplex 2345 155.4 155.4 3eb4a501
+simplex 2345 -27.09 -5.76 3ec6a4c3
+simplex 2345 -1.53 -0.27 be9f0456
+simplex 2345 0.0 0.44999999999999996 bea5c562
+simplex 2345 3.78 69.92999999999999 bd8df7e7
+simplex 2345 2.2619827953903986 1.9336080622902747 3e1dc5a1
+simplex 2345 3.0632478917539254 2.9278418609906307 3f3a0043
+simplex 2345 3.797191901728504 1.3139249415700531 be96d587
+simplex 2345 -0.1333971630811126 2.6319763691064475 3f3321ca
+simplex 2345 3.9141352107308043 -3.4192627401434956 beb470dc
+simplex 2345 3.684312867227961 0.11257402359122803 bea0c9c7
+simplex 2345 110.49369661850461 300.3093230558371 bf24a9ec
+simplex 2345 -991.8784811390242 -334.00618565519056 bf53941f
+simplex 2345 137.81707989715787 -107.58445303510999 bf248fbf
+simplex 2345 -378.350858666 412.86598348891346 3e1679c7
+simplex 2345 927.93124616305 232.5810998965665 3e4a8d1f
+simplex 2345 -735.7992140731886 58.3091938558955 be84a89d
+simplex 2345 -940175.8407639997 717992.2600083966 bf59bbfd
+simplex 2345 537569.9131393206 -881832.880431062 3ea6caf7
+simplex 2345 -753849.6574885973 -380334.2483492291 bc9c0b86
+simplex 2345 -701976.7759162221 -630784.6360894445 3f1cc3c5
+simplex 3456 -15.05 -15.05 bda47296 3e2a0fca 3dad3053 be65b44b
+simplex 3456 -15.05 -3.2 bd3b2130 bf1a4fdd 3ec3264b bdf569e6
+simplex 3456 -15.05 -0.8500000000000001 bdd911bc 3f24d020 3f5e6d19 bf47e675
+simplex 3456 -15.05 -0.15000000000000002 be66994f 3f1dfc35 3e8b91a5 bf2f4689
+simplex 3456 -15.05 0.0 be828bbd 3f2905e2 3e022c35 bf2cc144
+simplex 3456 -15.05 0.25 be8b4eb8 3f09aea4 3d395ac4 bf221b60
+simplex 3456 -15.05 2.1 3e30133c bf20f484 be864f4d 3f16d95e
+simplex 3456 -15.05 38.85 3db54c56 3f1224a7 3e358b71 bd9c8f2a
+simplex 3456 -3.2 -15.05 be9f6d2a bef94965 3d9c7785 beec3b9f
+simplex 3456 -3.2 -3.2 be22d8e6 3e009879 bb69aa4f be9da72e
+simplex 3456 -3.2 -0.8500000000000001 3ea68ae3 bea5d06d 3e2f5960 3f108868
+simplex 3456 -3.2 -0.15000000000000002 3ed4ac14 3f0a2ac3 be1430b2 3f2a11f7
+simplex 3456 -3.2 0.0 3efbc838 3f1cb7b9 3e04d231 3f2486fc
+simplex 3456 -3.2 0.25 3f086c09 3ec2fc89 3f16db06 3f0aeffb
+simplex 3456 -3.2 2.1 beaaabd8 3eb84080 bed135e0 bef021e9
+simplex 3456 -3.2 38.85 3ebdb223 3e4b7ae4 3e9f5d1a 3ee2d9d2
+simplex 3456 -0.8500000000000001 -15.05 be381188 bf215e77 3e8bf600 be965b1b
+simplex 3456 -0.8500000000000001 -3.2 bd81f1f0 bdbfe908 3e2f3306 be315013
+simplex 3456 -0.8500000000000001 -0.8500000000000001 bf1e1d73 bebf26fe bee71ca1 bf430781
+simplex 3456 -0.8500000000000001 -0.15000000000000002 bf088dfd 3ef1702e bf214948 bf3c81dc
+simplex 3456 -0.8500000000000001 0.0 befc4376 3f1d3ad3 bf43e346 bf221819
+simplex 3456 -0.8500000000000001 0.25 bf038c4c be2617b3 bf5bc77d bedbe094
+simplex 3456 -0.8500000000000001 2.1 bf0df528 3e8ebcfc bf5cc3dc bf1be2b8
+simplex 3456 -0.8500000000000001 38.85 bda55711 3f0ed4e4 3d3ec826 be9bad0c
+simplex 3456 -0.15000000000000002 -15.05 3cee719a 3f0ae661 be446432 3c37491c
+simplex 3456 -0.15000000000000002 -3.2 be38756d beea4e05 bee03f15 3c94c4c7
+simplex 3456 -0.15000000000000002 -0.8500000000000001 be981949 3f0c5ee2 3e326e62 bf3e7ba4
+simplex 3456 -0.15000000000000002 -0.15000000000000002 be7aa9ce bedc507b 00000000 bea44074
+simplex 3456 -0.15000000000000002 0.0 be3aaa7c 389d131e bea0910e be261e33
+simplex 3456 -0.15000000000000002 0.25 bdb1f5a4 3ee2e5a7 bf3c3d3e 3dd6a172
+simplex 3456 -0.15000000000000002 2.1 bec01357 3f15f242 be4dd2d4 bf33d322
+simplex 3456 -0.15000000000000002 38.85 be8dd18c 26d1bdef beff31d5 be712b94
+simplex 3456 0.0 -15.05 3cf5f152 3e717362 bde4c437 3d4a83fb
+simplex 3456 0.0 -3.2 be1b05f9 be0cfb66 bf05dcf3 3cfd7264
+simplex 3456 0.0 -0.8500000000000001 be4ec86a 3f4aee10 3e4156eb bf255e0f
+simplex 3456 0.0 -0.15000000000000002 bda617a2 bf0bc789 3ea0910e be261e33
+simplex 3456 0.0 0.0 00000000 00000000 00000000 00000000
+simplex 3456 0.0 0.25 3dcc47a6 3f19ff80 bef69aed 3e87ad0f
+simplex 3456 0.0 2.1 be8e196f 3f0ad04f 3d4cc6ef bf25708c
+simplex 3456 0.0 38.85 be55c029 3f0879a6 bef7af0e be836d6f
+simplex 3456 0.25 -15.05 3d636952 bf0fcec5 3e970e4a 3db87d1d
+simplex 3456 0.25 -3.2 bdd5d0fe 3ecbe851 bf25a393 3d28f07d
+simplex 3456 0.25 -0.8500000000000001 be7aa994 3dc28a87 3a1e098a bee7a48b
+simplex 3456 0.25 -0.15000000000000002 3e67a69d be9d21dc 3f3c51e3 3dd6a172
+simplex 3456 0.25 0.0 3e94c5df 3c2fad88 3ef69bb6 3e87ad0f
+simplex 3456 0.25 0.25 3ea4b1d4 3e4613d9 3b0cccb3 3f0373f5
+simplex 3456 0.25 2.1 be8897ee bec19600 3e9176fa bf03afee
+simplex 3456 0.25 38.85 be81e9f2 3e3f97b4 beaa4211 bea62b54
+simplex 3456 2.1 -15.05 3d2a7f57 bf19ec5a 3e38e70a 3e08108b
+simplex 3456 2.1 -3.2 bdae4315 bdc0ebc8 beff3a02 3dfdb994
+simplex 3456 2.1 -0.8500000000000001 3e25d384 be84aa5f bf1ec23f 3f2882f5
+simplex 3456 2.1 -0.15000000000000002 bba3f040 bf162a74 be4b236c 3e72c507
+simplex 3456 2.1 0.0 3ca1ecbc bf0ad84d 3d4cfccf 3e14a47c
+simplex 3456 2.1 0.25 3dffb9de 3ec19600 3e925ad1 bc9b1978
+simplex 3456 2.1 2.1 bdebd266 3d91a38d b98afec2 be6069cb
+simplex 3456 2.1 38.85 beb379c6 3f565094 bf38195f beed2404
+simplex 3456 38.85 -15.05 3de2f3f2 bef4383a 3f4a15f2 bda6f4a9
+simplex 3456 38.85 -3.2 3d9841b6 bf144090 bddabb19 3ea8146b
+simplex 3456 38.85 -0.8500000000000001 3e5993aa 3f150598 be12e933 3e9898b5
+simplex 3456 38.85 -0.15000000000000002 3e9d0e0a a6d1bdef 3f44207d 3e1d7028
+simplex 3456 38.85 0.0 3e4ca585 bf089cbf 3f28f532 3e1cd402
+simplex 3456 38.85 0.25 3dcd5113 bf1b01e1 3e969953 3e380f7e
+simplex 3456 38.85 2.1 3da1f24a 3e1146d8 3f496dcc be94bca7
+simplex 3456 38.85 38.85 bd0f53ef 3f5e699e bf0ec132 39c818f8
+simplex 3456 0.06624682835810347 0.13648544704416476 3e1daa7e 3efd2156 be163743 3e607553
+simplex 3456 2.9527221406217423 -0.2634733954159172 be33d432 3f206a79 be786686 beaf7546
+simplex 3456 -3.845820160755194 -0.8406543247379492 3d2fa161 befcf016 3d683d80 3e2e46f6
+simplex 3456 3.856879038228551 1.6313081098400115 3eb33dad 3f0bb4ad 3efa15d8 3e6d8d54
+simplex 3456 -1.3402492735236242 1.8113270731273738 bebbab42 bdb08ea9 bf15dc02 bea786c5
+simplex 3456 -0.9751510793503222 -3.896274674318458 be1a07cc bf084f27 3ee3dfab beb48f14
+simplex 3456 822.6864811043899 741.7511819815014 3e7f168f bf67dfa2 3e3dd53a 3f11d720
+simplex 3456 631.033955708399 198.4919404842487 bdbea57a bead63cc 3dbc74c8 bdfe782b
+simplex 3456 -804.6997850639906 641.3154839690578 3e5f0d51 be8072a3 3f61d768 3b3873c9
+simplex 3456 71.43946110233279 -133.2890729270093 3e791e5f be65c7c7 3d81738c 3ee6851a
+simplex 3456 -198.15670157153932 294.04466794050245 3e90e4f2 3f3d4f23 bdcd250e 3eb88db7
+simplex 3456 841.5253412043369 -912.1897608914662 bd88a742 bf30a0d7 befab952 3e99e3e8
+simplex 3456 538203.3903788199 353660.1067018925 be9a7083 3f5f7cb3 be5718b1 bf241e89
+simplex 3456 677950.4664064744 12881.617352660025 be900732 be8bd799 bf1171ea be0f498d
+simplex 3456 21759.114073904628 -100407.75510128119 be8185ec 3e48ef9b befab6af be7cd9f1
+simplex 3456 -672077.6252654308 -5157.68899130542 3ebed6ac bdd3e587 3efd2a61 3edca0d5
+columns 0:0 5:-8 -37:23 -1000:999 123:-517 64:64 -9:-1 29999:-30017
+temp plains 63 -64 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r
+temp plains 63 63 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r
+temp plains 63 80 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r
+temp plains 63 81 3f4c7ae1:r 3f4cb386:r 3f4b3f9a:r 3f4b3f39:r 3f4d4b49:r 3f4ad1a4:r 3f4be19b:r 3f4c26eb:r
+temp plains 63 100 3f466667:r 3f469f0b:r 3f452b1f:r 3f452abe:r 3f4736ce:r 3f44bd29:r 3f45cd20:r 3f461270:r
+temp plains 63 120 3f400000:r 3f4038a4:r 3f3ec4b9:r 3f3ec458:r 3f40d067:r 3f3e56c3:r 3f3f66b9:r 3f3fac0a:r
+temp plains 63 140 3f39999a:r 3f39d23e:r 3f385e52:r 3f385df2:r 3f3a6a01:r 3f37f05c:r 3f390053:r 3f3945a4:r
+temp plains 63 160 3f333333:r 3f336bd8:r 3f31f7ec:r 3f31f78b:r 3f34039a:r 3f3189f6:r 3f3299ed:r 3f32df3d:r
+temp plains 63 200 3f266666:r 3f269f0b:r 3f252b1f:r 3f252abe:r 3f2736ce:r 3f24bd29:r 3f25cd20:r 3f261270:r
+temp plains 63 319 3f0051ec:r 3f008a90:r 3efe2d48:r 3efe2c87:r 3f012252:r 3efd515c:r 3eff7149:r 3efffbeb:r
+temp plains -63 -64 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r
+temp plains -63 -63 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r
+temp plains -63 -46 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r 3f4ccccd:r
+temp plains -63 -45 3f4c7ae1:r 3f4cb386:r 3f4b3f9a:r 3f4b3f39:r 3f4d4b49:r 3f4ad1a4:r 3f4be19b:r 3f4c26eb:r
+temp plains -63 -20 3f447ae1:r 3f44b386:r 3f433f9a:r 3f433f39:r 3f454b49:r 3f42d1a4:r 3f43e19b:r 3f4426eb:r
+temp plains -63 0 3f3e147b:r 3f3e4d1f:r 3f3cd934:r 3f3cd8d3:r 3f3ee4e2:r 3f3c6b3e:r 3f3d7b34:r 3f3dc085:r
+temp plains -63 40 3f3147ae:r 3f318052:r 3f300c67:r 3f300c06:r 3f321815:r 3f2f9e71:r 3f30ae67:r 3f30f3b8:r
+temp plains -63 80 3f247ae2:r 3f24b386:r 3f233f9a:r 3f233f39:r 3f254b48:r 3f22d1a4:r 3f23e19a:r 3f2426eb:r
+temp plains -63 160 3f0ae148:r 3f0b19ec:r 3f09a600:r 3f09a5a0:r 3f0bb1af:r 3f09380a:r 3f0a4801:r 3f0a8d52:r
+temp plains -63 319 3eb00000:r 3eb07148:r 3ead8970:r 3ead88af:r 3eb1a0cf:r 3eacad85:r 3eaecd72:r 3eaf5814:r
+temp windswept_hills 63 -64 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r
+temp windswept_hills 63 63 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r
+temp windswept_hills 63 80 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r
+temp windswept_hills 63 81 3e4b851f:r 3e4c67b0:r 3e469801:r 3e46967e:r 3e4ec6bc:r 3e44e028:r 3e492003:r 3e4a3546:r
+temp windswept_hills 63 100 3e333333:r 3e3415c4:r 3e2e4615:r 3e2e4492:r 3e3674d0:r 3e2c8e3d:r 3e30ce18:r 3e31e35a:r
+temp windswept_hills 63 120 3e19999a:r 3e1a7c2a:r 3e14ac7c:s 3e14aaf8:s 3e1cdb36:r 3e12f4a4:s 3e17347e:s 3e1849c0:s
+temp windswept_hills 63 140 3e000000:s 3e00e290:s 3df625c5:s 3df622be:s 3e03419c:s 3df2b614:s 3dfb35cb:s 3dfd6050:s
+temp windswept_hills 63 160 3dcccccd:s 3dce91ee:s 3dc2f292:s 3dc2ef8a:s 3dd35005:s 3dbf82e2:s 3dc80297:s 3dca2d1c:s
+temp windswept_hills 63 200 3d4ccccc:s 3d505710:s 3d391858:s 3d391248:s 3d59d33c:s 3d3238f8:s 3d433860:s 3d478d6c:s
+temp windswept_hills 63 319 bdca3d6e:s bdc87852:s bdd417ae:s bdd41ab2:s bdc3ba3a:s bdd7875e:s bdcf07aa:s bdccdd22:s
+temp windswept_hills -63 -64 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r
+temp windswept_hills -63 -63 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r
+temp windswept_hills -63 -46 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r
+temp windswept_hills -63 -45 3e4b851f:r 3e4c67af:r 3e469801:r 3e46967e:r 3e4ec6bb:r 3e44e028:r 3e492003:r 3e4a3546:r
+temp windswept_hills -63 -20 3e2b851f:r 3e2c67b0:r 3e269801:r 3e26967e:r 3e2ec6bb:r 3e24e028:r 3e292004:r 3e2a3546:r
+temp windswept_hills -63 0 3e11eb86:s 3e12ce16:s 3e0cfe68:s 3e0cfce4:s 3e152d22:s 3e0b468f:s 3e0f866a:s 3e109bac:s
+temp windswept_hills -63 40 3dbd70a4:s 3dbf35c5:s 3db39668:s 3db39362:s 3dc3f3dc:s 3db026b7:s 3db8a66d:s 3dbad0f2:s
+temp windswept_hills -63 80 3d2e147c:r 3d319ebc:r 3d1a6000:r 3d1a59f8:r 3d3b1aec:r 3d1380a4:r 3d24800c:r 3d28d518:r
+temp windswept_hills -63 160 bd6b851c:s bd67fadc:s bd7f3994:s bd7f3fa4:s bd5e7eac:s bd830c7e:s bd75198c:s bd70c47c:s
+temp windswept_hills -63 319 be833334:s be82c1ec:s be85a9c4:s be85aa84:s be819264:s be8685ae:s be8465c2:s be83db20:s
+temp taiga 63 -64 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r
+temp taiga 63 63 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r
+temp taiga 63 80 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r
+temp taiga 63 81 3e7eb852:r 3e7f9ae3:r 3e79cb34:r 3e79c9b1:r 3e80fcf7:r 3e78135c:r 3e7c5336:r 3e7d6879:r
+temp taiga 63 100 3e666666:r 3e6748f7:r 3e617948:r 3e6177c5:r 3e69a803:r 3e5fc170:r 3e64014b:r 3e65168d:r
+temp taiga 63 120 3e4ccccd:r 3e4daf5e:r 3e47dfaf:r 3e47de2c:r 3e500e6a:r 3e4627d6:r 3e4a67b1:r 3e4b7cf4:r
+temp taiga 63 140 3e333333:r 3e3415c4:r 3e2e4616:r 3e2e4492:r 3e3674cf:r 3e2c8e3d:r 3e30ce18:r 3e31e35b:r
+temp taiga 63 160 3e19999a:r 3e1a7c2a:r 3e14ac7c:s 3e14aaf8:s 3e1cdb36:r 3e12f4a4:s 3e17347e:s 3e1849c1:s
+temp taiga 63 200 3dcccccc:s 3dce91ee:s 3dc2f292:s 3dc2ef8a:s 3dd35004:s 3dbf82e2:s 3dc80296:s 3dca2d1c:s
+temp taiga 63 319 bd47ae10:s bd4423d8:s bd5b6290:s bd5b6898:s bd3aa7a8:s bd6241f0:s bd514288:s bd4ced78:s
+temp taiga -63 -64 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r
+temp taiga -63 -63 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r
+temp taiga -63 -46 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r 3e800000:r
+temp taiga -63 -45 3e7eb852:r 3e7f9ae2:r 3e79cb34:r 3e79c9b1:r 3e80fcf7:r 3e78135c:r 3e7c5336:r 3e7d6879:r
+temp taiga -63 -20 3e5eb852:r 3e5f9ae2:r 3e59cb34:r 3e59c9b0:r 3e61f9ee:r 3e58135c:r 3e5c5336:r 3e5d6879:r
+temp taiga -63 0 3e451eb8:r 3e460148:r 3e40319a:r 3e403017:r 3e486055:r 3e3e79c2:r 3e42b99d:r 3e43cedf:r
+temp taiga -63 40 3e11eb85:s 3e12ce16:s 3e0cfe67:s 3e0cfce4:s 3e152d21:s 3e0b468e:s 3e0f866a:s 3e109bac:s
+temp taiga -63 80 3dbd70a4:r 3dbf35c4:r 3db39666:r 3db39362:r 3dc3f3dc:r 3db026b8:r 3db8a66c:r 3dbad0f2:r
+temp taiga -63 160 bbf5c280:r bbd97080:r bc49b320:s bc49cb60:s bb8d8f00:r bc6530c0:s bc213300:s bc0fdec0:s
+temp taiga -63 319 be533334:s be5250a4:s be582054:s be5821d6:s be4ff196:s be59d82a:s be559850:s be54830c:s
+temp snowy_plains 63 -64 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s
+temp snowy_plains 63 63 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s
+temp snowy_plains 63 80 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s
+temp snowy_plains 63 81 baa3d70a:s b9ca3ae2:s bbc69986:s bbc6c9ec:s 3afcf75d:s bbfd9490:s bb6b3266:s bb25e1c2:s
+temp snowy_plains 63 100 bccccccd:s bcc5b848:s bcf435be:s bcf441d8:s bcb2bfe6:s bd00fa40:s bcdff5aa:s bcd74b95:s
+temp snowy_plains 63 120 bd4ccccd:s bd49428a:s bd608145:s bd608752:s bd3fc65a:s bd6760a6:s bd56613b:s bd520c32:s
+temp snowy_plains 63 140 bd99999a:s bd97d479:s bda373d5:s bda376dc:s bd931662:s bda6e386:s bd9e63cf:s bd9c394a:s
+temp snowy_plains 63 160 bdcccccd:s bdcb07ac:s bdd6a708:s bdd6aa10:s bdc64995:s bdda16b8:s bdd19703:s bdcf6c7e:s
+temp snowy_plains 63 200 be19999a:s be18b709:s be1e86b7:s be1e883b:s be1657fe:s be203e8f:s be1bfeb5:s be1ae972:s
+temp snowy_plains 63 319 be98f5c2:s be98847b:s be9b6c52:s be9b6d13:s be9754f5:s be9c483e:s be9a2851:s be999daf:s
+temp snowy_plains -63 -64 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s
+temp snowy_plains -63 -63 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s
+temp snowy_plains -63 -46 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s 00000000:s
+temp snowy_plains -63 -45 baa3d70a:s b9ca3b86:s bbc6997b:s bbc6c9ec:s 3afcf733:s bbfd9490:s bb6b3266:s bb25e1c2:s
+temp snowy_plains -63 -20 bd051eb9:s bd019476:s bd18d32f:s bd18d93e:s bcf0308d:s bd1fb292:s bd0eb326:s bd0a5e1c:s
+temp snowy_plains -63 0 bd6b851e:s bd67fade:s bd7f3996:s bd7f3fa5:s bd5e7ead:s bd830c7c:s bd75198d:s bd70c483:s
+temp snowy_plains -63 40 bddc28f6:s bdda63d5:s bde60332:s bde60638:s bdd5a5be:s bde972e3:s bde0f32d:s bddec8a8:s
+temp snowy_plains -63 80 be2147ae:s be20651e:s be2634cd:s be26364f:s be1e0612:s be27eca4:s be23acca:s be229787:s
+temp snowy_plains -63 160 be83d70a:s be8365c2:s be864d99:s be864e5b:s be82363c:s be872986:s be850998:s be847ef6:s
+temp snowy_plains -63 319 bee9999a:s bee92852:s beec102a:s beec10eb:s bee7f8cb:s beecec15:s beeacc28:s beea4186:s
+temp frozen_ocean 63 -64 3e4ccccd:r 3e4ccccd:r 00000000:s 00000000:s 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 00000000:s
+temp frozen_ocean 63 63 3e4ccccd:r 3e4ccccd:r 00000000:s 00000000:s 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 00000000:s
+temp frozen_ocean 63 80 3e4ccccd:r 3e4ccccd:r 00000000:s 00000000:s 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 00000000:s
+temp frozen_ocean 63 81 3e4b851f:r 3e4c67b0:r bbc69986:s bbc6c9ec:s 3e4ec6bc:r 3e44e028:r 3e492003:r bb25e1c2:s
+temp frozen_ocean 63 100 3e333333:r 3e3415c4:r bcf435be:s bcf441d8:s 3e3674d0:r 3e2c8e3d:r 3e30ce18:r bcd74b95:s
+temp frozen_ocean 63 120 3e19999a:r 3e1a7c2a:r bd608145:s bd608752:s 3e1cdb36:r 3e12f4a4:s 3e17347e:s bd520c32:s
+temp frozen_ocean 63 140 3e000000:s 3e00e290:s bda373d5:s bda376dc:s 3e03419c:s 3df2b614:s 3dfb35cb:s bd9c394a:s
+temp frozen_ocean 63 160 3dcccccd:s 3dce91ee:s bdd6a708:s bdd6aa10:s 3dd35005:s 3dbf82e2:s 3dc80297:s bdcf6c7e:s
+temp frozen_ocean 63 200 3d4ccccc:s 3d505710:s be1e86b7:s be1e883b:s 3d59d33c:s 3d3238f8:s 3d433860:s be1ae972:s
+temp frozen_ocean 63 319 bdca3d6e:s bdc87852:s be9b6c52:s be9b6d13:s bdc3ba3a:s bdd7875e:s bdcf07aa:s be999daf:s
+temp frozen_ocean -63 -64 3e4ccccd:r 3e4ccccd:r 00000000:s 00000000:s 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 00000000:s
+temp frozen_ocean -63 -63 3e4ccccd:r 3e4ccccd:r 00000000:s 00000000:s 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 00000000:s
+temp frozen_ocean -63 -46 3e4ccccd:r 3e4ccccd:r 00000000:s 00000000:s 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 00000000:s
+temp frozen_ocean -63 -45 3e4b851f:r 3e4c67af:r bbc6997b:s bbc6c9ec:s 3e4ec6bb:r 3e44e028:r 3e492003:r bb25e1c2:s
+temp frozen_ocean -63 -20 3e2b851f:r 3e2c67b0:r bd18d32f:s bd18d93e:s 3e2ec6bb:r 3e24e028:r 3e292004:r bd0a5e1c:s
+temp frozen_ocean -63 0 3e11eb86:s 3e12ce16:s bd7f3996:s bd7f3fa5:s 3e152d22:s 3e0b468f:s 3e0f866a:s bd70c483:s
+temp frozen_ocean -63 40 3dbd70a4:s 3dbf35c5:s bde60332:s bde60638:s 3dc3f3dc:s 3db026b7:s 3db8a66d:s bddec8a8:s
+temp frozen_ocean -63 80 3d2e147c:r 3d319ebc:r be2634cd:s be26364f:s 3d3b1aec:r 3d1380a4:r 3d24800c:r be229787:s
+temp frozen_ocean -63 160 bd6b851c:s bd67fadc:s be864d99:s be864e5b:s bd5e7eac:s bd830c7e:s bd75198c:s be847ef6:s
+temp frozen_ocean -63 319 be833334:s be82c1ec:s beec102a:s beec10eb:s be819264:s be8685ae:s be8465c2:s beea4186:s
+temp deep_frozen_ocean 63 -64 3e4ccccd:r 3e4ccccd:r 3f000000:r 3f000000:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3f000000:r
+temp deep_frozen_ocean 63 63 3e4ccccd:r 3e4ccccd:r 3f000000:r 3f000000:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3f000000:r
+temp deep_frozen_ocean 63 80 3e4ccccd:r 3e4ccccd:r 3f000000:r 3f000000:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3f000000:r
+temp deep_frozen_ocean 63 81 3e4b851f:r 3e4c67b0:r 3efce59a:r 3efce4d8:r 3e4ec6bc:r 3e44e028:r 3e492003:r 3efeb43c:r
+temp deep_frozen_ocean 63 100 3e333333:r 3e3415c4:r 3ef0bca4:r 3ef0bbe2:r 3e3674d0:r 3e2c8e3d:r 3e30ce18:r 3ef28b47:r
+temp deep_frozen_ocean 63 120 3e19999a:r 3e1a7c2a:r 3ee3efd7:r 3ee3ef16:r 3e1cdb36:r 3e12f4a4:s 3e17347e:s 3ee5be7a:r
+temp deep_frozen_ocean 63 140 3e000000:s 3e00e290:s 3ed7230b:r 3ed72249:r 3e03419c:s 3df2b614:s 3dfb35cb:s 3ed8f1ae:r
+temp deep_frozen_ocean 63 160 3dcccccd:s 3dce91ee:s 3eca563e:r 3eca557c:r 3dd35005:s 3dbf82e2:s 3dc80297:s 3ecc24e0:r
+temp deep_frozen_ocean 63 200 3d4ccccc:s 3d505710:s 3eb0bca4:r 3eb0bbe2:r 3d59d33c:s 3d3238f8:s 3d433860:s 3eb28b47:r
+temp deep_frozen_ocean 63 319 bdca3d6e:s bdc87852:s 3e49275c:r 3e4925da:r bdc3ba3a:s bdd7875e:s bdcf07aa:s 3e4cc4a2:r
+temp deep_frozen_ocean -63 -64 3e4ccccd:r 3e4ccccd:r 3f000000:r 3f000000:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3f000000:r
+temp deep_frozen_ocean -63 -63 3e4ccccd:r 3e4ccccd:r 3f000000:r 3f000000:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3f000000:r
+temp deep_frozen_ocean -63 -46 3e4ccccd:r 3e4ccccd:r 3f000000:r 3f000000:r 3e4ccccd:r 3e4ccccd:r 3e4ccccd:r 3f000000:r
+temp deep_frozen_ocean -63 -45 3e4b851f:r 3e4c67af:r 3efce59a:r 3efce4d8:r 3e4ec6bb:r 3e44e028:r 3e492003:r 3efeb43c:r
+temp deep_frozen_ocean -63 -20 3e2b851f:r 3e2c67b0:r 3eece59a:r 3eece4d8:r 3e2ec6bb:r 3e24e028:r 3e292004:r 3eeeb43c:r
+temp deep_frozen_ocean -63 0 3e11eb86:s 3e12ce16:s 3ee018cd:r 3ee0180b:r 3e152d22:s 3e0b468f:s 3e0f866a:s 3ee1e770:r
+temp deep_frozen_ocean -63 40 3dbd70a4:s 3dbf35c5:s 3ec67f34:r 3ec67e72:r 3dc3f3dc:s 3db026b7:s 3db8a66d:s 3ec84dd6:r
+temp deep_frozen_ocean -63 80 3d2e147c:r 3d319ebc:r 3eace59a:r 3eace4d8:r 3d3b1aec:r 3d1380a4:r 3d24800c:r 3eaeb43c:r
+temp deep_frozen_ocean -63 160 bd6b851c:s bd67fadc:s 3e7364ce:r 3e73634a:r bd5e7eac:s bd830c7e:s bd75198c:s 3e770214:r
+temp deep_frozen_ocean -63 319 be833334:s be82c1ec:s 3d1f7eb0:r 3d1f78a8:r be819264:s be8685ae:s be8465c2:s 3d2df3d0:r
+temp desert 63 -64 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n
+temp desert 63 63 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n
+temp desert 63 80 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n
+temp desert 63 81 3fffd70a:n 3ffff35c:n 3fff3966:n 3fff3936:n 40001f9f:n 3fff026b:n 3fff8a67:n 3fffad0f:n
+temp desert 63 100 3ffccccd:n 3ffce91f:n 3ffc2f29:n 3ffc2ef9:n 3ffd3500:n 3ffbf82e:n 3ffc8029:n 3ffca2d2:n
+temp desert 63 120 3ff9999a:n 3ff9b5ec:n 3ff8fbf6:n 3ff8fbc5:n 3ffa01cd:n 3ff8c4fb:n 3ff94cf6:n 3ff96f9e:n
+temp desert 63 140 3ff66666:n 3ff682b8:n 3ff5c8c3:n 3ff5c892:n 3ff6ce9a:n 3ff591c8:n 3ff619c3:n 3ff63c6b:n
+temp desert 63 160 3ff33333:n 3ff34f85:n 3ff29590:n 3ff2955f:n 3ff39b67:n 3ff25e94:n 3ff2e690:n 3ff30938:n
+temp desert 63 200 3feccccd:n 3fece91f:n 3fec2f29:n 3fec2ef9:n 3fed3500:n 3febf82e:n 3fec8029:n 3feca2d2:n
+temp desert 63 319 3fd9c290:n 3fd9dee1:n 3fd924ec:n 3fd924bb:n 3fda2ac3:n 3fd8edf0:n 3fd975ec:n 3fd99894:n
+temp desert -63 -64 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n
+temp desert -63 -63 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n
+temp desert -63 -46 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n 40000000:n
+temp desert -63 -45 3fffd70a:n 3ffff35c:n 3fff3967:n 3fff3936:n 40001f9f:n 3fff026b:n 3fff8a67:n 3fffad0f:n
+temp desert -63 -20 3ffbd70a:n 3ffbf35c:n 3ffb3967:n 3ffb3936:n 3ffc3f3e:n 3ffb026b:n 3ffb8a67:n 3ffbad0f:n
+temp desert -63 0 3ff8a3d7:n 3ff8c029:n 3ff80633:n 3ff80603:n 3ff90c0b:n 3ff7cf38:n 3ff85734:n 3ff879dc:n
+temp desert -63 40 3ff23d71:n 3ff259c3:n 3ff19fcd:n 3ff19f9c:n 3ff2a5a4:n 3ff168d2:n 3ff1f0cd:n 3ff21376:n
+temp desert -63 80 3febd70a:n 3febf35c:n 3feb3966:n 3feb3936:n 3fec3f3e:n 3feb026c:n 3feb8a67:n 3febad0f:n
+temp desert -63 160 3fdf0a3e:n 3fdf2690:n 3fde6c9a:n 3fde6c69:n 3fdf7271:n 3fde359e:n 3fdebd9a:n 3fdee042:n
+temp desert -63 319 3fc5999a:n 3fc5b5ec:n 3fc4fbf6:n 3fc4fbc5:n 3fc601cd:n 3fc4c4fb:n 3fc54cf6:n 3fc56f9e:n
+frozen 3f000000 -64 -64 2 64 64
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.........xxxxxxxx.......
+xxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx......xxxxxxxxxxx..x..
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...xxxxxxxx...x.....
+.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.x..xxxx.xxxx......
+...xxxxxxxxxxxx.xxx.xxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxx......
+xxxxxxxxxxxxxx...xxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxx.....
+xxxxxxxxxx..xx....xxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.....
+xxxxxxxxxxxxx.......xxx.x.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...
+.xxxxxxxx.x.......x.x.x.xxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxx.....
+xxxxxxxxxx.........xx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxx.xx....
+.xxx.xxxxx........xx.xxxxxxxxxxxxxxxxxxxxxxxxxxxx..xxxx.xx......
+...xxxxxx..x.......xxx.xxxxxxxxxxxxxxxxxxxxxx.xxx..x.xx.x.......
+.xxxxxxxx................xxxxx.xxxxxxxxxxx.xxxxx................
+.x..xx................x.....xxxxxxxxxxxxxxxxxx..................
+...x......................xxx.x.xxxxxxxxxxxxxxx.................
+.........................xx.xxxxxxxxxxxxxxxxxx..................
+............................xxxxxxxxxxxxxxxxxx..................
+.......................x.xxxxxxxx.xxxxxxxxx.x...................
+....................x.xxxxxxxxxxxxxxxxxxxxxxxx..................
+...................xxxxxxxxxxxxxxxxxxxxxxxxxxxx.................
+.................x.xxxxxxxxxxxxxxxxxxxxxxxxxxxx.................
+...............x.x.xxxxxxxxxxxxxxxxxxxxxxxxxxx..................
+...............x.xxxxxxxxxxxxxxxxxxxxxxxxxxxx...................
+...............xxxxxxxxxxxxxxxxxxxxxxxxxxxx..x..................
+..............xxxxxxxxxxxxxxxxxxxxxxxxxxx...........x..........x
+...............xxxxxxxxxxxxxxxxxxxxxxxx...............x........x
+.............xxxxxxxxx..xxxxxxxxxxxxxx.............xxx.......xxx
+.............xxxxxxxxxxxxxxxxxxxxxx..................xx......xxx
+..........xxxxxxxxxxxxxxxxxxxxxxxxxx..................xx..x.xxxx
+..........x.xxxxxx.xxxxxxxxxxxxxx....................xxx....xxxx
+...........xxxxxxxxxxxxxxxxxxxxxxx...................x.xxxxxxxxx
+..............xxxxxxxxxxxxxxxxxxxx...................x.xxx.xxxxx
+......x.......xxxxxxxxxxxxxxxxxxx....................xxxxxxxxxxx
+..............xxxxxxxxxxxxxxxxxxx.....................x.xx..xxxx
+..............xxxxxxxxxxxxxxxxxx.......................x..xxxxxx
+...............xxxxxxxxxxxxxxxxx.....................x...xxxxxxx
+................xxxxxxxxxxxxxxxxx.......................x.xxxxxx
+.................xxxxxxxxxxxxxxxx...................x..xxxxxxxxx
+..................xxxxxxxxxxxxxx....................x.xxxxxxxxxx
+....x..xx...........xxxxxx.x..x.....................xxxx.xxxxxxx
+.xxxxxxx.x.......x.xxxxxxx........................x.xxxxxxxxxxxx
+xxxxxxxxxx.........x..xxxx.......................xxxxxxxxxxxxxxx
+xxxxxxxxxx...........xxxxx.......................xxxxxxxxxxxxxxx
+xxxxxxxxx.x.........xxxxxx.....................xxx.xxxxxxxxxxxxx
+xxxxxxxxxxx..x......xxxxxx................x.x..xxxxxxxxxxxxxxxxx
+xxxxxxx.xxx..xxx.xxxxxxxxx...................xxxxxxxxxxxxxxxxxxx
+xxxxxxx.x..xx.xxxxxxxxxxxxx.x..........x.xxxxxxxxxxxxxxxxxxxxxxx
+xx.xxxxx....xxxxxxxxxxxxxxxxxx........x..xxxxxxxxxxxxxxx.xxxxxxx
+.xxxxxxxx.xxxxxxxxxxxxxxxxxxxxx......x.xx.xxxxxxxxx..xxxxxxxxxxx
+xxxxxxxx..xxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxx.xxxxxxxxxxxxxx
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+xxxxxxxxx..xxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxx..
+xxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxx.xx..
+x.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..xxxx
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxx
+xxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxx...xx.x
+.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxx.x.....x
+..xxxxxx..xxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxx.x.x....xxx..
+....x.xxxxxxxxxxxxxxxxxxxxxx.xxxx.xxxxxxxxxxxxxxxxxxx...xx....x.
+..........xxxxxxxxxxxxxxxx.xxxxxx.xxxxxxxxxxxxx.xxxxxx......x.x.
+............xx..xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.x..x.x....x.x...
+............x...x.xxxxxxx.xxxxxxxxxxxxxxxxxxxxx...xx.......x....
+....................xxxxx...xxxxxxxxxxxxxxxxxxxx..x.............
+...................xxxxxx.xxxxxxxxxxxxx.xxxxxxxxx..x............
+frozen 3f000000 1000000 -2000000 3 32 32
+...xxxxxxxxxxxxxxx..xxxxxxxx.xxx
+...xxxxxxxxxxxxxxxx.xxxxxxxxxxxx
+....xxxxxxxxxxxxxxxxxxxxxxxxxxxx
+....xxxxxxxxx.xxxxxxxxxxxxxxxxxx
+.....xxxxxx.xxx.xxxxxxxxxxxxxxxx
+.....xxxxxxxxxxxxxxxxxxxxxxxxxxx
+......xxxxxxxxxxxxxxxxxxxxxxxxxx
+......xxxxxxxxxxxxxxxxxxx.xxxxxx
+......xxxxxxxxxxxxxxx.xxxxxxxxxx
+.......xxxxxxxxxxxxxxxxxxxxxxxxx
+xx....xxxxxxxxxxxxxxxxxxxxxxxxx.
+x.x...xxxxxxxxxxxxxxxxxxxxxxxxx.
+x..xxxxxxxxx.xxxxxxxxxxxxxxxxxxx
+...xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+...xxxxxxxxxxx.xxx.xxxxx.xxxxxxx
+....xxxxxxxxxxxxxxxxxxxxxxxxxxxx
+...x.xx.xxxxxxxx.xxxxxxxxxxxxxx.
+....xxx..xxx.x.....xxxx.xxxxxxxx
+....................xx.xxxxxxxx.
+......x.............xxxxxxxxxxx.
+....................xxxxxxxxxxx.
+....................xxxxxxx.xx..
+........x............xxxxxxxxxx.
+....x.x.x.............xxxxxxxx..
+...xxxxx.............xxxxx.xxx..
+.xxxxxxxx.............xxx.xxxx..
+.xxxxxxxx..............xxxxxx...
+x.xxxxxxxxx.............xxxx....
+xxxxxxxxx.x..............xxx....
+xxxxxxxx..x.xx...........x......
+xxx.xx.xxxx.x.x.........xx......
+xxxxxxxx.xxxxxxx.........x......
+zoom 0 8794265229978523055 -8 70 -8 24 24
+751111444411150444011400
+151115114511151335111511
+040044000400440054000400
+001144000400440555000000
+051114000511440555100514
+051115115511445555155511
+040004000400040444044400
+000004011400440044044400
+001005111114440055144401
+151155111511441155114511
+040004000400440044004400
+040004004401540004005400
+040007344411551000055500
+110077311511551177555510
+040066000000440064044400
+440155110000440044004411
+451155111515551144005511
+551115115515551155105511
+040004004404440044004400
+040055114401440244000400
+051155111511141144000511
+551115111511151115005511
+440004004400040044014400
+440000004400440044111400
+zoom 0 8794265229978523055 -8 -63 -8 24 24
+662277117733773376222677
+332777337733773377111777
+222266226620662264000406
+242266217730002277333400
+462226117733000377333400
+373331117733051177333733
+262200222622440006222622
+260006222733440007322622
+140006227733340077333733
+173336227733773077333733
+040022066622662266222622
+040000006626662777224422
+240000333333662777344400
+540055333333333777314403
+444444222222222666000622
+454444222722222664000622
+551444227732221344037722
+553347377733551335117732
+662266226622442224006606
+662266222623462227000606
+662266222533362277311736
+362377333533331777317733
+220066222422262006006622
+240066222426662000006622
+zoom 8008135 2947628619602068327 -8 70 -8 24 24
+660044001122551111104400
+661145111111151111114511
+440004000400040444004400
+540000001400004444005400
+550000111400004444015514
+551107111100051444115511
+440006000000040004004400
+440005111400040004044400
+151055111101140004044401
+151115111111110005144411
+440004000500040044000400
+440004055511440044000400
+440115155511440044111510
+351111115511140055115511
+640000004400040004004400
+740000000401140000114400
+751111105511140005111401
+771115115511151115111511
+660044004400040004000400
+661444005400000004000400
+151114055511551004111100
+151111115515551115111515
+550000000004440004000400
+551204000014440004004400
+zoom 8008135 2947628619602068327 -8 -63 -8 24 24
+333305333336662334007732
+333335133733673337377733
+262224022600362226226622
+262224004403332236226622
+773327334433333333226633
+773337333433333333335733
+662006222722262222226622
+440000227737772222333622
+440033277737773227333322
+343333777737773357333333
+222222266626662244222222
+273336206626663377222733
+273336200026773377317733
+773337330513773377317733
+262226222403262226206622
+273266222433342226206622
+273337333733373337117733
+273337333733373337337733
+362226222622662226226622
+332226222733362226266622
+333375117733333335116622
+333375111733373335117733
+222264000622262224006622
+262364000022262224006622
+zoom -4172144997902289642 2159143436479834350 -8 70 -8 24 24
+000111444401440000000511
+111115114411140000111511
+000004000400040044000400
+000004000400440044001100
+110004000400440044011114
+111114000514440114111511
+040000000400060000004404
+040000000400550000144404
+151000000400551000111404
+151111000011551000111511
+040004001400040024000400
+000444011400000055115500
+054444011100000555115511
+151144111111111555115511
+440000000000000044004400
+440000000000040004005511
+440005110510550004055511
+551155111515551105115511
+440004000400440004000400
+440004000402240004000000
+440004000401151054000005
+140111100511151155100055
+000004001400040044000544
+000004001500040444000514
+zoom -4172144997902289642 2159143436479834350 -8 -63 -8 24 24
+462222222232273366222626
+462227222731773336222626
+462666200620662222222222
+662666200026662226222222
+362666220026662227222622
+333666233737773377377731
+262226222226662266266620
+262226222211662266666633
+762227322711162236666733
+773227337733173333337733
+662266226622262226222622
+662244336622272226222223
+330447333633773377222233
+373377333733373777322733
+662266222402262666222622
+662336222400066666222422
+373337333400005555225737
+373337333300055555135733
+262226222222240444222622
+262266222222242266222732
+333337333733142266227733
+333337333731173366227733
+222226226600072266206622
+222224006400772116330733

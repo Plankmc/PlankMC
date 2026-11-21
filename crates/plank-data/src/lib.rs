@@ -7,7 +7,7 @@
 //! types, game rules ([`game_rules`]) and the English translations the server renders itself
 //! ([`lang`]). From Plank's data probe (ADR 0013): block physics ([`physics`]), shapes
 //! ([`shapes`]), light properties ([`light`]), per-item facts ([`items`]) and block sound types
-//! ([`sound`]).
+//! ([`sound`]). The context number providers item components name ([`providers`]).
 //!
 //! The tables under `src/generated/` are produced by `cargo xtask codegen` from the JSON in
 //! `data/<version>/`, which `cargo xtask extract-data` obtains by running the vanilla server's
@@ -23,6 +23,7 @@ pub mod items;
 pub mod lang;
 pub mod light;
 pub mod physics;
+pub mod providers;
 pub mod registry;
 pub mod shapes;
 pub mod sound;
