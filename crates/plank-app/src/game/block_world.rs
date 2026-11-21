@@ -11,12 +11,13 @@
 //! the chunk was sent to, block ticking or not: Paper does the same (M9 spike S2, D6 dropped).
 //! Block ticking comes from the ticking levels ([`super::chunks::ticking`], D5).
 //!
-//! Each view refreshes the rules' snapshot of the level (D13): the dimension's fluid
-//! attributes ([`plank_game::world::Environment`]) whenever a view is built, and the game
-//! rules ([`plank_game::world::Rules`]) whenever [`ServerState::level_blocks`] builds it, so a
-//! `/gamerule` between ticks applies to the next view, as in vanilla. Views built directly
-//! with [`LevelBlocks::new`] (digging, signs, block use, container decisions) keep the rules
-//! of the last `level_blocks` view; none of them runs the fluid or random ticks that read them.
+//! The rules read a snapshot of the level (D13): the dimension's fluid attributes
+//! ([`plank_game::world::Environment`]) are refreshed whenever a view is built, and the game
+//! rules ([`plank_game::world::Rules`]) whenever a rule changes
+//! ([`ServerState::refresh_rules`], from `set_game_rule`) and whenever
+//! [`ServerState::level_blocks`] builds a view, so a `/gamerule` applies at once to the next
+//! view, including the ones built directly with [`LevelBlocks::new`] (digging, signs, block
+//! use, container decisions), as in vanilla.
 //!
 //! The raw block-entity mutators drop the live entry of their position from the domain's
 //! block-entity store (M9 design D15) and keep the block-entity tickers in step (D9): storing
@@ -312,11 +313,16 @@ impl BlockWorld for LevelBlocks<'_> {
 }
 
 impl ServerState {
+    /// Refreshes the rules' game-rule snapshot (D13) from the level's game rules.
+    pub(crate) fn refresh_rules(&mut self) {
+        self.block_changes.context.rules = rules(self.game_rules());
+    }
+
     /// The overworld's blocks as a [`BlockWorld`]: players that are not spectators block
     /// building with a standing player's box; the players with a container menu open are
     /// snapshotted for the opener rechecks; the rules' game-rule snapshot is refreshed (D13).
     pub(crate) fn level_blocks(&mut self) -> LevelBlocks<'_> {
-        self.block_changes.context.rules = rules(self.game_rules());
+        self.refresh_rules();
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players);
         let obstacles = self
             .players
@@ -400,8 +406,9 @@ mod tests {
         state
             .set_game_rule("water_source_conversion", RuleValue::Bool(false))
             .unwrap();
-        // The context keeps the old snapshot until a view is built.
-        assert_eq!(state.block_changes.context.rules, Rules::default());
+        // The snapshot follows each change at once.
+        assert_eq!(state.block_changes.context.rules.random_tick_speed, 7);
+        assert!(!state.block_changes.context.rules.water_source_conversion);
         let world = state.level_blocks();
         assert_eq!(
             world.context_ref().rules,
@@ -436,6 +443,41 @@ mod tests {
                 water_evaporates: true,
             }
         );
+    }
+
+    /// A `/gamerule` reaches the rules at once: the next handler's view, built directly with
+    /// [`LevelBlocks::new`] like digging's, sees it without a `level_blocks` view in between.
+    #[test]
+    fn gamerule_command_reaches_the_next_direct_view() {
+        use plank_ports::{SpawnPoint, WorldInfo};
+        use plank_types::{BlockPos, Difficulty};
+
+        use super::super::tests::state_with;
+
+        let info = WorldInfo::transient(
+            "world",
+            5,
+            SpawnPoint {
+                pos: BlockPos::new(0, -60, 0),
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            Difficulty::Easy,
+            false,
+        );
+        let (mut state, _storage, _channel) = state_with(2, |_| {}, info);
+        assert_eq!(state.level_blocks().context_ref().rules, Rules::default());
+        state.console_command("gamerule random_tick_speed 9");
+        state.console_command("/gamerule lava_source_conversion true");
+        let game_time = state.game_time();
+        let world = LevelBlocks::new(
+            &mut state.world.chunks,
+            &mut state.block_changes,
+            game_time,
+            Vec::new(),
+        );
+        assert_eq!(world.context_ref().rules.random_tick_speed, 9);
+        assert!(world.context_ref().rules.lava_source_conversion);
     }
 
     /// D9: storing a block entity adds, rebinds or drops its position's ticker; removing one

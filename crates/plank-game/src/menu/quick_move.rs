@@ -82,6 +82,19 @@ pub fn chest_like_quick_move(
     container_slots: usize,
     out: &mut MenuOutput,
 ) -> ItemStack {
+    quick_move_within(core, access, index, container_slots, core.slots.len(), out)
+}
+
+/// [`chest_like_quick_move`] with the player's slots ending at `player_end` (the crafter's
+/// result preview, slot 45, comes after them and is never a target).
+pub fn quick_move_within(
+    core: &MenuCore,
+    access: &mut Access<'_>,
+    index: usize,
+    container_slots: usize,
+    player_end: usize,
+    out: &mut MenuOutput,
+) -> ItemStack {
     let Some(slot) = core.slots.get(index).copied() else {
         return ItemStack::EMPTY;
     };
@@ -93,9 +106,16 @@ pub fn chest_like_quick_move(
         return ItemStack::EMPTY;
     }
     let clicked = stack.clone();
-    let total = core.slots.len();
     let moved = if index < container_slots {
-        move_item_stack_to(core, access, out, &mut stack, container_slots, total, true)
+        move_item_stack_to(
+            core,
+            access,
+            out,
+            &mut stack,
+            container_slots,
+            player_end,
+            true,
+        )
     } else {
         move_item_stack_to(core, access, out, &mut stack, 0, container_slots, false)
     };

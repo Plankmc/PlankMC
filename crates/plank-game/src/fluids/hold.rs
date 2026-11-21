@@ -101,15 +101,15 @@ pub fn can_hold(world: &dyn BlockWorld, pos: BlockPos, state: u16, fluid: u32) -
 
 /// `LiquidBlockContainer.canPlaceLiquid(owner, level, pos, state, fluid)`: whether the
 /// container `state` accepts `fluid` (a `minecraft:fluid` id); `creative_player` is whether the
-/// owner is a player in creative mode (only barriers ask). `false` for a block that is not a
-/// container.
+/// owner is a player in creative mode (only barriers ask: they take water from a creative
+/// player and nothing otherwise). `false` for a block that is not a container.
 pub fn can_place_liquid(state: u16, fluid: u32, creative_player: bool) -> bool {
     match holder(state) {
         Holder::Waterloggable | Holder::Campfire | Holder::Candle | Holder::DriedGhast => {
             fluid == WATER
         }
         Holder::Slab => fluid == WATER && !is_double_slab(state),
-        Holder::Barrier => creative_player,
+        Holder::Barrier => creative_player && fluid == WATER,
         Holder::Submerged | Holder::None | Holder::WashedAway => false,
     }
 }
@@ -322,6 +322,17 @@ mod tests {
                 assert!(is_container(b.default_state), "{}", b.name);
             }
         }
+    }
+
+    #[test]
+    fn barriers_take_only_water_and_only_from_creative_players() {
+        // `BarrierBlock.canPlaceLiquid`: a creative player falls back to the waterloggable
+        // rule (water only); anyone else is refused.
+        let barrier = default_state("minecraft:barrier").unwrap();
+        assert!(can_place_liquid(barrier, WATER, true));
+        assert!(!can_place_liquid(barrier, WATER, false));
+        assert!(!can_place_liquid(barrier, LAVA, true));
+        assert!(!can_place_liquid(barrier, FLOWING_WATER, true));
     }
 
     #[test]

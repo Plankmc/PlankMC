@@ -13,13 +13,14 @@
 //! * `triggerEvent` (in the block-event phase, D8): the instrument's sound at the block's
 //!   centre, category `record`, volume 3, pitch `2^((note − 12) / 12)` for tunable instruments
 //!   (computed in double precision and rounded once to `f32`, as Paper does; 1 otherwise). A
-//!   player head plays the `note_block_sound` of its block entity and sends nothing without
-//!   one.
+//!   player head plays the `note_block_sound` of its block entity inline by name (a direct
+//!   holder, registered name or not: [`WorldEvent::DirectSound`]) and sends nothing without a
+//!   valid one.
 //!
 //! Placement and shape updates are routed from `Family::NoteBlock`.
 
 use plank_items::ItemStack;
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Identifier};
 
 use super::interact::play_sound;
 use crate::blocks::families::state::{get, get_bool, get_int, is_air, with, with_bool, with_int};
@@ -28,7 +29,7 @@ use crate::interaction::place_context::{Hand, Hit, PlaceContext, Placer};
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::redstone::signal::has_neighbor_signal;
 use crate::world::block_events::block_event;
-use crate::world::events::SoundSource;
+use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
 use crate::world::{BlockWorld, Direction, relative};
 
@@ -179,18 +180,29 @@ pub fn trigger_event(
     } else {
         1.0
     };
-    let sound = if kind == InstrumentKind::Custom {
-        let Some(sound) = custom_sound(world.as_dyn(), pos) else {
+    if kind == InstrumentKind::Custom {
+        // `Holder.direct(SoundEvent.createVariableRangeEvent(id))`: always inline.
+        let Some(location) = custom_sound(world.as_dyn(), pos) else {
             return false;
         };
-        sound
-    } else {
-        instrument_sound(instrument)
-    };
+        world.context().events.push(WorldEvent::DirectSound {
+            location,
+            source: SoundSource::Records,
+            pos: [
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            ],
+            volume: NOTE_VOLUME,
+            pitch,
+            except: None,
+        });
+        return true;
+    }
     play_sound(
         world,
         pos,
-        &sound,
+        &instrument_sound(instrument),
         SoundSource::Records,
         NOTE_VOLUME,
         pitch,
@@ -199,21 +211,16 @@ pub fn trigger_event(
     true
 }
 
-/// `getCustomSoundId`: the `note_block_sound` of the skull block entity above, as a full
-/// identifier.
-fn custom_sound(world: &dyn BlockWorld, pos: BlockPos) -> Option<String> {
+/// `getCustomSoundId`: the `note_block_sound` of the skull block entity above, `None` without
+/// one or when it is not a valid identifier (the skull does not load it).
+fn custom_sound(world: &dyn BlockWorld, pos: BlockPos) -> Option<Identifier> {
     let skull = plank_data::registry::static_registry("minecraft:block_entity_type")?
         .id_of("minecraft:skull")?;
     let entity = world.block_entity(relative(pos, Direction::Up))?;
     if entity.kind != skull {
         return None;
     }
-    let sound = entity.nbt.string(NOTE_BLOCK_SOUND)?;
-    Some(if sound.contains(':') {
-        sound.to_owned()
-    } else {
-        format!("minecraft:{sound}")
-    })
+    Identifier::parse(entity.nbt.string(NOTE_BLOCK_SOUND)?).ok()
 }
 
 /// `attack` (note blocks): a player started digging the block, which plays it.
@@ -459,21 +466,59 @@ mod tests {
         assert!(queued(&world).is_empty());
         assert!(sounds(&world).is_empty());
         assert!(block_event_packets(&world).is_empty());
-        // With a `note_block_sound`, that sound at pitch 1 and the packet.
+        // With a `note_block_sound`, that sound inline by name (registered or not) at pitch 1,
+        // and the packet.
+        for (sound, location) in [
+            ("entity.pig.ambient", "minecraft:entity.pig.ambient"),
+            ("plank:custom.tune", "plank:custom.tune"),
+        ] {
+            clear_events(&mut world);
+            let mut head = world.block_entity(p(0, 1, 0)).cloned().unwrap();
+            head.nbt.insert(NOTE_BLOCK_SOUND, sound);
+            world.put_block_entity(p(0, 1, 0), head);
+            let state = world.state(note);
+            attack(&mut world, state, note, 7);
+            world.step(1);
+            assert!(sounds(&world).is_empty());
+            assert_eq!(
+                direct_sounds(&world),
+                [(location.to_owned(), SoundSource::Records, 3.0, 1.0)]
+            );
+            assert_eq!(
+                block_event_packets(&world),
+                [(note, "minecraft:note_block", 0, 0)]
+            );
+        }
+        // A name that is not an identifier is not loaded: nothing, like no sound at all.
+        clear_events(&mut world);
         let mut head = world.block_entity(p(0, 1, 0)).cloned().unwrap();
-        head.nbt.insert(NOTE_BLOCK_SOUND, "entity.pig.ambient");
+        head.nbt.insert(NOTE_BLOCK_SOUND, "Not An Id");
         world.put_block_entity(p(0, 1, 0), head);
         let state = world.state(note);
         attack(&mut world, state, note, 7);
         world.step(1);
-        let heard = sounds(&world);
-        assert_eq!(heard.len(), 1);
-        assert_eq!(heard[0].name, "minecraft:entity.pig.ambient");
-        assert_eq!(heard[0].pitch, 1.0);
-        assert_eq!(
-            block_event_packets(&world),
-            [(note, "minecraft:note_block", 0, 0)]
-        );
+        assert!(direct_sounds(&world).is_empty());
+        assert!(block_event_packets(&world).is_empty());
+    }
+
+    /// The inline sounds in the outbox: `(location, source, volume, pitch)`.
+    fn direct_sounds(world: &MemoryWorld) -> Vec<(String, SoundSource, f32, f32)> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::DirectSound {
+                    location,
+                    source,
+                    volume,
+                    pitch,
+                    ..
+                } => Some((location.to_string(), *source, *volume, *pitch)),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]

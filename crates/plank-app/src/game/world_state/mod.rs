@@ -86,6 +86,8 @@ impl ServerState {
         value: RuleValue,
     ) -> Result<RuleValue, GameRuleError> {
         let rule = self.world.level_state.rules_mut().set(name, value)?;
+        // The block rules read the change at once, also through views that do not refresh it.
+        self.refresh_rules();
         match (rule.name, value) {
             ("reduced_debug_info", RuleValue::Bool(on)) => {
                 let event = if on {

@@ -211,3 +211,42 @@ fn level_events_reach_players_in_range_except_the_source() {
     assert_eq!(event.pos, near);
     assert!(state.block_changes.context.events.events().is_empty());
 }
+
+#[test]
+fn direct_sounds_go_inline_by_name() {
+    use plank_game::world::events::SoundSource;
+    use plank_protocol::packets::play::{Sound, SoundEventRef};
+    use plank_types::Identifier;
+
+    let (mut state, _storage, _channel, recorder) = ready();
+    let location = Identifier::parse("plank:custom.tune").unwrap();
+    for z in [10.5, 100.5] {
+        state
+            .block_changes
+            .context
+            .events
+            .push(WorldEvent::DirectSound {
+                location: location.clone(),
+                source: SoundSource::Records,
+                pos: [0.5, -59.5, z],
+                volume: 3.0,
+                pitch: 1.0,
+                except: None,
+            });
+    }
+    state.tick(Instant::now());
+    // Within 16 × 3 blocks only: holder id 0, the name, no fixed range.
+    let sent = only(&packets(&recorder), &[cb::SOUND]);
+    assert_eq!(sent.len(), 1);
+    let sound: Sound = decode(&sent[0].1);
+    assert_eq!(
+        sound.sound,
+        SoundEventRef::Direct {
+            location,
+            fixed_range: None,
+        }
+    );
+    assert_eq!(sound.source, VarInt(SoundSource::Records as i32));
+    assert_eq!((sound.volume, sound.pitch), (3.0, 1.0));
+    assert_eq!(sent[0].1[0], 0);
+}

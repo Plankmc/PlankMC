@@ -6,8 +6,8 @@
 //! (a retraction never does: the base is a moving piston by then). A neighbour update reaching
 //! a surviving head is passed on to the block behind it. Paper's rule for non-sticky
 //! retractions (the head goes only when it is exactly the default head of the facing) is the
-//! base's ([`super::base`]); the creative break of a head (`playerWillDestroy`, which destroys a
-//! fitting base without drops) belongs to digging.
+//! base's ([`super::base`]). A creative player breaking a head destroys a fitting base first,
+//! without drops ([`player_will_destroy`], called by digging).
 
 use plank_types::BlockPos;
 
@@ -61,6 +61,16 @@ pub fn neighbor_changed(
     let _ = moved_by_piston;
     if can_survive(world.as_dyn(), state, pos) {
         updater::neighbor_changed(world, base_pos(state, pos), source_block);
+    }
+}
+
+/// `playerWillDestroy` (piston heads), for a player who prevents block drops (creative): a
+/// fitting base behind the head is destroyed first, without drops. The head then goes with its
+/// own shape update; digging's removal of it finds air.
+pub fn player_will_destroy(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let base = base_pos(state, pos);
+    if is_fitting_base(state, world.state(base)) {
+        destroy_block(world, base, false, None, UPDATE_LIMIT);
     }
 }
 

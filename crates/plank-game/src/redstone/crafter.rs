@@ -76,6 +76,21 @@ const DISABLED_KEY: &str = "disabled_slots";
 /// The NBT key of the trigger.
 const TRIGGERED_KEY: &str = "triggered";
 
+/// The fields a fresh crafter block entity saves (`saveAdditional` with the defaults, in its
+/// order): no countdown, the empty `Items`, no disabled slot and `triggered` as given
+/// (`newBlockEntity` copies the block's).
+pub fn fresh_fields(triggered: bool) -> Compound {
+    let mut nbt = Compound::new();
+    nbt.insert(TICKS_KEY, Tag::Int(0));
+    nbt.insert(ITEMS, Tag::List(Vec::new()));
+    CrafterLive {
+        triggered,
+        ..CrafterLive::default()
+    }
+    .encode(&mut nbt);
+    nbt
+}
+
 /// A crafter's live state in the block-entity store (D15).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CrafterLive {
@@ -256,9 +271,8 @@ fn set_triggered(world: &mut dyn BlockWorld, pos: BlockPos, triggered: bool) {
 }
 
 /// The crafter keys at `pos` (decoded if needed; the menu shows them), `None` without the
-/// block entity. A block entity created without them (vanilla's `newBlockEntity` copies the
-/// block's `triggered` into a fresh one) takes `triggered` from the block state, written
-/// through.
+/// block entity. A block change creates the block entity with them ([`fresh_fields`]); one
+/// that lacks them anyway takes `triggered` from the block state, written through.
 pub fn keys(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<CrafterLive> {
     let fresh = world
         .block_entity(pos)
@@ -416,6 +430,24 @@ mod tests {
 
     fn planks_grid() -> Vec<(i8, ItemStack)> {
         vec![(4, stack("oak_log", 2))]
+    }
+
+    #[test]
+    fn a_fresh_block_entity_saves_the_vanilla_keys() {
+        // `saveAdditional` of a new crafter, in its order: the countdown, the empty items, no
+        // disabled slot and the block's `triggered` (`newBlockEntity`), then the metadata.
+        let mut world = MemoryWorld::new();
+        for (pos, triggered) in [(P, false), (BlockPos::new(2, 64, 0), true)] {
+            let state = with_bool(crafter_state("north", "up"), "triggered", triggered);
+            world.set_block_default(pos, state, UpdateFlags::ALL);
+            let nbt = &world.block_entity(pos).unwrap().nbt;
+            let keys: Vec<&str> = nbt.iter().map(|(key, _)| key).take(4).collect();
+            assert_eq!(keys, [TICKS_KEY, ITEMS, DISABLED_KEY, TRIGGERED_KEY]);
+            assert_eq!(nbt.int(TICKS_KEY), Some(0));
+            assert_eq!(nbt.list(ITEMS), Some(&[][..]));
+            assert_eq!(nbt.int_array(DISABLED_KEY), Some(&[][..]));
+            assert_eq!(nbt.int(TRIGGERED_KEY), Some(i32::from(triggered)));
+        }
     }
 
     #[test]

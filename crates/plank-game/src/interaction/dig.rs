@@ -36,6 +36,7 @@ use super::rules::{
 };
 use crate::blocks::families::double;
 use crate::loot::drops::{self, Breaker, DropRandom};
+use crate::piston;
 use crate::world::events::WorldEvent;
 use crate::world::{self, BlockWorld};
 
@@ -515,10 +516,12 @@ pub fn destroy_block(
 }
 
 /// `Block.playerWillDestroy`: a creative player's non-empty shulker box drops itself first;
-/// a door's upper half, a two-high plant's upper half or a bed's foot broken without drops
-/// removes the other half first without drops ([`double::prevent_other_half_drop`]); then
-/// the break particles and sound go to everyone but the breaker. (Otherwise the other half
-/// goes with its own shape update, after the removal.)
+/// a creative player's piston head destroys its fitting base first without drops
+/// ([`piston::head::player_will_destroy`]); a door's upper half, a two-high plant's upper half
+/// or a bed's foot broken without drops removes the other half first without drops
+/// ([`double::prevent_other_half_drop`]); then the break particles and sound go to everyone
+/// but the breaker. (Otherwise the other half goes with its own shape update, after the
+/// removal.)
 fn player_will_destroy(
     world: &mut dyn BlockWorld,
     digger: &Digger<'_>,
@@ -530,6 +533,9 @@ fn player_will_destroy(
         && let Some(entity) = block_entity
     {
         drops::creative_shulker_drop(world, pos, state, entity);
+    }
+    if instabuild(digger.mode) && piston::is_head(state) {
+        piston::head::player_will_destroy(world, state, pos);
     }
     double::prevent_other_half_drop(
         world,

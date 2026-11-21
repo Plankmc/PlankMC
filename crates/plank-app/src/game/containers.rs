@@ -30,9 +30,8 @@
 //! with the domain's crafter menu (`plank_game::menu::crafter`) over its nine slots. The menu's
 //! data slots show the crafter's disabled slots and trigger ([`CrafterView`]), refreshed from
 //! the live block entity before every menu operation, together with the rules of the disabled
-//! slots. After every operation the result preview (the client's slot 45, outside the engine's
-//! slots) is sent as `container_set_slot` when it changed, with the menu's current state id,
-//! ahead of the operation's own packets.
+//! slots. The result preview (slot 45) is the menu's own slot: the menu computes it from the
+//! grid it is lent, and it reaches the client with the menu's content and broadcasts.
 //!
 //! # Contents live in the domain (D15, D16)
 //!
@@ -74,14 +73,14 @@ use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_E
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::PlayerInventory;
 use plank_game::menu::crafter::{self as crafter_menu, CrafterData};
-use plank_game::menu::{Menu, MenuOutput, PlayerMenus, Storage, same_stack};
+use plank_game::menu::{Menu, MenuOutput, PlayerMenus, Storage};
 use plank_game::redstone::crafter::{self, CrafterLive};
 use plank_game::world::{BlockWorld, ContainerViewer};
 use plank_items::{ItemSlot, ItemStack};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
-    ContainerSetSlot, OpenScreen, SetActionBarText, Sound, SoundEventRef, SystemChat,
+    OpenScreen, SetActionBarText, Sound, SoundEventRef, SystemChat,
 };
 use plank_protocol::types::VarInt;
 use plank_types::text::{NamedColor, TextColor};
@@ -91,7 +90,7 @@ use tracing::warn;
 
 use super::ServerState;
 use super::block_world::BlockChanges;
-use super::inventory::{deliver_now, deliver_to, encode_stack, player_state};
+use super::inventory::{deliver_now, deliver_to, player_state};
 use super::player::Player;
 
 /// The creative mode bonus of `block_interaction_range`.
@@ -119,16 +118,13 @@ impl Viewing {
     }
 }
 
-/// A crafter menu's view of its block entity (M9 D29): what its data slots show and the result
-/// preview last sent.
+/// A crafter menu's view of its block entity (M9 D29): what its data slots show.
 #[derive(Debug)]
 struct CrafterView {
     /// The menu's window id.
     container_id: i32,
     /// The disabled slots and the trigger the menu shows.
     data: Arc<CrafterData>,
-    /// The client's slot 45.
-    preview: ItemStack,
 }
 
 /// The containers' viewers between ticks (their state is the domain's, D16).
@@ -363,7 +359,9 @@ pub(crate) fn with_menus<R>(
         .get(&connection)
         .copied()
         .filter(|viewing| open_id == Some(viewing.container_id));
-    let crafter = viewing.is_some_and(|viewing| refresh_crafter(state, connection, &viewing));
+    if let Some(viewing) = viewing {
+        refresh_crafter(state, connection, &viewing);
+    }
     let ServerState {
         players,
         block_changes,
@@ -375,9 +373,6 @@ pub(crate) fn with_menus<R>(
         f(&mut inv.menus, &mut inv.items, external, valid)
     });
     commit(state, &positions);
-    if crafter {
-        send_crafter_preview(state, connection);
-    }
     Some(result)
 }
 
@@ -403,10 +398,10 @@ fn live_crafter(state: &ServerState, pos: BlockPos, generation: u64) -> Option<&
 }
 
 /// Before a crafter menu's operation: its data slots and the rules of its disabled slots
-/// follow the live block entity. Returns whether `viewing` is a crafter menu.
-fn refresh_crafter(state: &mut ServerState, connection: ConnectionId, viewing: &Viewing) -> bool {
+/// follow the live block entity. Nothing for another menu.
+fn refresh_crafter(state: &mut ServerState, connection: ConnectionId, viewing: &Viewing) {
     let Some(view) = crafter_view(&state.containers, connection, viewing) else {
-        return false;
+        return;
     };
     let data = Arc::clone(&view.data);
     let first = viewing.target.positions().next();
@@ -423,55 +418,6 @@ fn refresh_crafter(state: &mut ServerState, connection: ConnectionId, viewing: &
     {
         crafter_menu::sync_slot_kinds(menu, &data);
     }
-    true
-}
-
-/// After a crafter menu's operation: the result preview (slot 45) when it changed, with the
-/// menu's current state id.
-fn send_crafter_preview(state: &mut ServerState, connection: ConnectionId) {
-    let Some(viewing) = state.containers.viewers.get(&connection).copied() else {
-        return;
-    };
-    let Some(pos) = viewing.target.positions().next() else {
-        return;
-    };
-    let Some(grid) = live_crafter(state, pos, viewing.generations[0])
-        .and_then(Live::contents)
-        .map(|contents| contents.slots().to_vec())
-    else {
-        return;
-    };
-    let preview = crafter_menu::preview(&grid);
-    let Some(player) = state.players.get_mut(&connection) else {
-        return;
-    };
-    let Some(state_id) = player
-        .inventory()
-        .menus
-        .open_menu()
-        .filter(|menu| menu.container_id() == viewing.container_id)
-        .map(|menu| menu.core.state_id())
-    else {
-        return;
-    };
-    let Some(view) = state
-        .containers
-        .crafters
-        .get_mut(&connection)
-        .filter(|view| view.container_id == viewing.container_id)
-    else {
-        return;
-    };
-    if same_stack(&view.preview, &preview) {
-        return;
-    }
-    player.send(&ContainerSetSlot {
-        container_id: VarInt(viewing.container_id),
-        state_id: VarInt(state_id),
-        slot: crafter_menu::RESULT_SLOT,
-        stack: encode_stack(&preview),
-    });
-    view.preview = preview;
 }
 
 /// `handleContainerSlotStateChanged`: a crafter grid slot toggled by a player who is not a
@@ -692,7 +638,7 @@ pub(crate) fn close_previous_menu(
 /// `container_close` (M7 spike S4), then `open_screen` and the full content.
 fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest) {
     let mut generations = [0; 2];
-    // A crafter's keys (its menu's data slots).
+    // A crafter's keys (its menu's data slots) and grid (its menu's preview).
     let mut crafter_keys = None;
     {
         let mut world = state.level_blocks();
@@ -702,7 +648,14 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
             };
             *slot = generation;
             if reactor(world.state(pos)) == Reactor::Crafter {
-                crafter_keys = crafter::keys(&mut world, pos);
+                let keys = crafter::keys(&mut world, pos);
+                let grid = world
+                    .context_ref()
+                    .block_entities
+                    .get(pos)
+                    .and_then(Live::contents)
+                    .map_or_else(Vec::new, |contents| contents.slots().to_vec());
+                crafter_keys = keys.map(|keys| (keys, grid));
             }
         }
     }
@@ -713,17 +666,16 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     let counted = !player.is_spectator();
     let container_id = player.inventory_mut().menus.next_container_id();
     let menu = match crafter_keys {
-        Some(keys) => {
+        Some((keys, grid)) => {
             let data = CrafterData::of(&keys);
             state.containers.crafters.insert(
                 connection,
                 CrafterView {
                     container_id,
                     data: Arc::clone(&data),
-                    preview: ItemStack::EMPTY,
                 },
             );
-            crafter_menu::new_menu(container_id, data)
+            crafter_menu::new_menu(container_id, data, &grid)
         }
         None => request.menu.new_menu(container_id),
     };

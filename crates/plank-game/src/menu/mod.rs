@@ -374,6 +374,11 @@ pub trait MenuLogic: Send + std::fmt::Debug {
     fn data_slots(&self) -> Vec<i32> {
         Vec::new()
     }
+
+    /// The menu's own slot listener (`ContainerListener.slotChanged`, which `broadcastChanges`
+    /// and `broadcastFullState` trigger before the slots reach the client): a slot derived
+    /// from the others (the crafter's result preview) catches up with them.
+    fn update_derived_slots(&mut self, _access: &mut Access<'_>) {}
 }
 
 /// The synchronisation state of a menu (vanilla `AbstractContainerMenu` minus the type's
@@ -740,11 +745,29 @@ impl PlayerMenus {
         external: Option<&mut dyn Storage>,
         out: &mut MenuOutput,
     ) {
+        self.send_all(inventory, external, false, out);
+    }
+
+    /// [`PlayerMenus::send_all_data`], first running the menu's slot listener when
+    /// `listeners` ([`MenuLogic::update_derived_slots`]).
+    fn send_all(
+        &mut self,
+        inventory: &mut PlayerInventory,
+        external: Option<&mut dyn Storage>,
+        listeners: bool,
+        out: &mut MenuOutput,
+    ) {
         if let Some(menu) = self.open.as_mut() {
-            let (core, logic, access) = split!(menu, inventory, external);
+            let (core, logic, mut access) = split!(menu, inventory, external);
+            if listeners {
+                logic.update_derived_slots(&mut access);
+            }
             core.send_all_data(logic.as_ref(), &access, out);
         } else {
-            let (core, logic, access) = split!(&mut self.inventory, inventory, None);
+            let (core, logic, mut access) = split!(&mut self.inventory, inventory, None);
+            if listeners {
+                logic.update_derived_slots(&mut access);
+            }
             core.send_all_data(logic.as_ref(), &access, out);
         }
         self.send_off_hand(inventory, out);
@@ -785,17 +808,19 @@ impl PlayerMenus {
         });
     }
 
-    /// `broadcastFullState` of the container menu (no slot listeners in Plank: a full send).
+    /// `broadcastFullState` of the container menu: the menu's slot listener
+    /// ([`MenuLogic::update_derived_slots`]), then a full send.
     pub fn broadcast_full_state(
         &mut self,
         inventory: &mut PlayerInventory,
         external: Option<&mut dyn Storage>,
         out: &mut MenuOutput,
     ) {
-        self.send_all_data(inventory, external, out);
+        self.send_all(inventory, external, true, out);
     }
 
-    /// `containerMenu.broadcastChanges()`.
+    /// `containerMenu.broadcastChanges()`, after the menu's slot listener
+    /// ([`MenuLogic::update_derived_slots`]).
     pub fn broadcast_changes(
         &mut self,
         inventory: &mut PlayerInventory,
@@ -804,7 +829,8 @@ impl PlayerMenus {
     ) {
         let cache = &mut self.cache;
         let menu = self.open.as_mut().unwrap_or(&mut self.inventory);
-        let (core, logic, access) = split!(menu, inventory, external);
+        let (core, logic, mut access) = split!(menu, inventory, external);
+        logic.update_derived_slots(&mut access);
         core.broadcast_changes(logic.as_ref(), &access, cache, out);
     }
 

@@ -8,7 +8,7 @@
 //! [`default_fields`] lists them for the types a builder places; types not listed save no
 //! custom field when fresh (beds, bells, banners and skulls without data, ...) or are
 //! game-master/ticking blocks whose fields are not modelled yet (spawners, command blocks,
-//! crafters, vaults, sculk sensors).
+//! vaults, sculk sensors). A crafter also takes the block's `triggered` ([`new_for_block`]).
 //!
 //! The item's components follow `BlockItem.updateCustomBlockEntityTag` and
 //! `BlockEntity.applyComponentsFromItemStack`: `block_entity_data` is merged first (op-only
@@ -19,6 +19,7 @@
 use plank_items::ItemStack;
 use plank_items::components::{ComponentType, ComponentValue};
 use plank_nbt::{Compound, Tag};
+use plank_types::BlockPos;
 use plank_world::BlockEntity;
 
 /// The registry name of a block entity type id.
@@ -89,6 +90,9 @@ pub fn default_fields(kind: u32) -> Compound {
         "minecraft:beacon" => {
             c.insert("Levels", Tag::Int(0));
         }
+        "minecraft:crafter" => {
+            c = crate::redstone::crafter::fresh_fields(false);
+        }
         _ => {}
     }
     c
@@ -103,6 +107,19 @@ pub fn new_with_defaults(kind: u32, x: i32, y: i32, z: i32) -> Option<BlockEntit
         nbt.insert(key, value.clone());
     }
     Some(BlockEntity { kind, nbt })
+}
+
+/// [`new_with_defaults`] for the block entity a block change to `state` creates at `pos`
+/// (`EntityBlock.newBlockEntity`): a crafter also takes the block's `triggered`.
+pub fn new_for_block(kind: u32, state: u16, pos: BlockPos) -> Option<BlockEntity> {
+    let mut entity = new_with_defaults(kind, pos.x, pos.y, pos.z)?;
+    if kind_name(kind) == "minecraft:crafter" {
+        let triggered = crate::blocks::families::state::get_bool(state, "triggered");
+        for (key, value) in crate::redstone::crafter::fresh_fields(triggered).iter() {
+            entity.nbt.insert(key, value.clone());
+        }
+    }
+    Some(entity)
 }
 
 /// Adds the default fields to a block entity that has only its metadata keys (one built by

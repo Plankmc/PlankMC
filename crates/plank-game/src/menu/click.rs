@@ -186,6 +186,8 @@ fn handle(
     core.set_remote_carried(click.carried.clone());
     core.resume_remote_updates();
     let refused = out.refused_locked;
+    // `broadcastFullState` and `broadcastChanges` both run the menu's slot listener first.
+    logic.update_derived_slots(&mut access);
     if full_resync || refused {
         core.send_all_data(logic.as_ref(), &access, out);
         send_off_hand(core, &access, out);

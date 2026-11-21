@@ -1,6 +1,6 @@
 //! Menu slots: where a slot's stack lives and the rules for placing and taking stacks
-//! (vanilla `Slot`, `ArmorSlot`, the off-hand slot of `InventoryMenu`, `ResultSlot` and
-//! `ShulkerBoxSlot`).
+//! (vanilla `Slot`, `ArmorSlot`, the off-hand slot of `InventoryMenu`, `ResultSlot`,
+//! `NonInteractiveResultSlot` and `ShulkerBoxSlot`).
 
 use std::sync::OnceLock;
 
@@ -42,6 +42,10 @@ pub enum SlotKind {
     /// A shulker box slot (`ShulkerBoxSlot`): refuses items that cannot go inside container
     /// items.
     Shulker,
+    /// A display slot (`NonInteractiveResultSlot`, the crafter's result preview): nothing may
+    /// be placed into it or taken from it, so clicks, drags, swaps, throws and quick moves on
+    /// it do nothing. A creative player's clone still copies its stack, as in vanilla.
+    NonInteractive,
 }
 
 /// One menu slot.
@@ -83,18 +87,19 @@ impl Slot {
         match self.kind {
             SlotKind::Plain | SlotKind::Offhand => true,
             SlotKind::Armor(slot) => is_equippable_in(stack, slot),
-            SlotKind::Result => false,
+            SlotKind::Result | SlotKind::NonInteractive => false,
             SlotKind::Shulker => fits_inside_container_items(stack),
         }
     }
 
     /// `mayPickup`: an armor slot holding a binding-cursed item refuses unless the player is in
-    /// creative mode.
+    /// creative mode; a non-interactive slot always refuses.
     pub fn may_pickup(&self, item: &ItemStack, player: &PlayerState) -> bool {
         match self.kind {
             SlotKind::Armor(_) => {
                 item.is_empty() || player.creative || !prevents_armor_change(item)
             }
+            SlotKind::NonInteractive => false,
             _ => true,
         }
     }
@@ -231,6 +236,21 @@ mod tests {
             equipment_slot_for_item(&stack("minecraft:stone", 1)),
             EquipmentSlot::Mainhand
         );
+    }
+
+    #[test]
+    fn non_interactive_slot_takes_and_gives_nothing() {
+        let slot = Slot::new(Source::Local, 0, SlotKind::NonInteractive);
+        let creative = PlayerState {
+            creative: true,
+            spectator: false,
+            present: true,
+        };
+        let planks = stack("minecraft:oak_planks", 4);
+        assert!(!slot.may_place(&planks));
+        assert!(!slot.may_pickup(&planks, &creative));
+        assert!(!slot.allow_modification(&planks, &creative));
+        assert_eq!(slot.max_stack_size(), CONTAINER_MAX_STACK);
     }
 
     #[test]

@@ -19,7 +19,7 @@
 //!   64 blocks of the block's corner.
 
 use bytes::Bytes;
-use plank_game::world::events::{WorldEvent, relative_to_block};
+use plank_game::world::events::{SoundSource, WorldEvent, relative_to_block};
 use plank_nbt::Tag;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
@@ -210,6 +210,35 @@ fn broadcast_near(
     }
 }
 
+/// `playSeededSound`: `sound` to the players within its range (`SoundEvent.getRange`: 16
+/// blocks, more for louder sounds; Plank models no fixed-range event) but `except`.
+#[allow(clippy::too_many_arguments)] // the packet's fields
+fn send_sound(
+    players: &mut FxHashMap<ConnectionId, Player>,
+    sound: SoundEventRef,
+    source: SoundSource,
+    pos: [f64; 3],
+    volume: f32,
+    pitch: f32,
+    except: Option<i32>,
+    seed: i64,
+) {
+    let Some(packet) = encode(&Sound {
+        sound,
+        source: VarInt(source as i32),
+        x: sound_coord(pos[0]),
+        y: sound_coord(pos[1]),
+        z: sound_coord(pos[2]),
+        volume,
+        pitch,
+        seed,
+    }) else {
+        return;
+    };
+    let range = 16.0 * f64::from(volume.max(1.0));
+    broadcast_near(players, except, pos, range, &packet);
+}
+
 /// Sends the outbox's packet side effects, in push order (see the module documentation), and
 /// returns the item events (`DropResources`, `SpawnItem`) in push order.
 pub(crate) fn dispatch_events(
@@ -250,22 +279,24 @@ pub(crate) fn dispatch_events(
                 pitch,
                 except,
             } => {
+                let sound = SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX));
                 let seed = changes.next_seed();
-                let Some(packet) = encode(&Sound {
-                    sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
-                    source: VarInt(source as i32),
-                    x: sound_coord(pos[0]),
-                    y: sound_coord(pos[1]),
-                    z: sound_coord(pos[2]),
-                    volume,
-                    pitch,
-                    seed,
-                }) else {
-                    continue;
+                send_sound(players, sound, source, pos, volume, pitch, except, seed);
+            }
+            WorldEvent::DirectSound {
+                location,
+                source,
+                pos,
+                volume,
+                pitch,
+                except,
+            } => {
+                let sound = SoundEventRef::Direct {
+                    location,
+                    fixed_range: None,
                 };
-                // `SoundEvent.getRange`: 16 blocks, more for louder sounds.
-                let range = 16.0 * f64::from(volume.max(1.0));
-                broadcast_near(players, except, pos, range, &packet);
+                let seed = changes.next_seed();
+                send_sound(players, sound, source, pos, volume, pitch, except, seed);
             }
             // D8: a block event whose handler returned true (`ServerLevel.runBlockEvents`).
             WorldEvent::BlockEvent { pos, block, b0, b1 } => {

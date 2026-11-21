@@ -465,6 +465,61 @@ fn creative_break_of_a_bed_foot_drops_nothing() {
     assert_eq!(drop_positions(&events), [POS]);
 }
 
+/// An extended piston at [`POS`] facing up with its head above; returns the head's position.
+fn extended_piston(world: &mut MemoryWorld, base: &str) -> BlockPos {
+    use crate::blocks::families::state::{with, with_bool, with_dir};
+    use crate::world::Direction;
+    let head = BlockPos::new(POS.x, POS.y + 1, POS.z);
+    let piston = with_bool(state(base), "extended", true);
+    world.put(POS, with_dir(piston, "facing", Direction::Up));
+    let sticky = if base == "minecraft:sticky_piston" {
+        "sticky"
+    } else {
+        "normal"
+    };
+    let arm = with(state("minecraft:piston_head"), "type", sticky);
+    world.put(head, with_dir(arm, "facing", Direction::Up));
+    head
+}
+
+#[test]
+fn creative_break_of_a_piston_head_destroys_the_base_without_drops() {
+    // `PistonHeadBlock.playerWillDestroy`: the fitting base goes first without drops; the
+    // head follows by its shape update, then the breaker's particles.
+    let hand = ItemStack::EMPTY;
+    let mut world = MemoryWorld::new();
+    let head = extended_piston(&mut world, "minecraft:sticky_piston");
+    let mut random = DropRandom::new(1, 1);
+    let d = digger(GameMode::Creative, &hand);
+    let mut out = DigOutcome::default();
+    assert!(destroy_block(&mut world, &mut random, &d, head, &mut out));
+    assert_eq!((world.state(POS), world.state(head)), (0, 0));
+    let events = events(&mut world);
+    assert_eq!(
+        level_events_at(&events),
+        [
+            (2001, POS, None),
+            (2001, head, None),
+            (2001, head, Some(ID))
+        ]
+    );
+    assert!(!drop_positions(&events).contains(&POS));
+}
+
+#[test]
+fn survival_break_of_a_piston_head_drops_the_base() {
+    // Without the creative rule the head's removal destroys the base with its drops.
+    let hand = ItemStack::EMPTY;
+    let mut world = MemoryWorld::new();
+    let head = extended_piston(&mut world, "minecraft:piston");
+    let mut random = DropRandom::new(1, 1);
+    let d = digger(GameMode::Survival, &hand);
+    let mut out = DigOutcome::default();
+    assert!(destroy_block(&mut world, &mut random, &d, head, &mut out));
+    assert_eq!((world.state(POS), world.state(head)), (0, 0));
+    assert!(drop_positions(&events(&mut world)).contains(&POS));
+}
+
 /// A session on a chest at [`POS`] whose `LootTable` was never rolled.
 fn loot_chest() -> Session {
     let mut s = Session::new("minecraft:air");

@@ -961,12 +961,11 @@ fn crafter_menu_opens_with_data_and_preview() {
     });
     assert!(game.use_block(ALEX, pos));
     let sent = game.take(ALEX);
-    // No open sound; the preview goes out ahead of the full content.
+    // No open sound; the preview is slot 45 of the full content, not a packet of its own.
     assert_eq!(
-        ids(&sent)[..4],
+        ids(&sent)[..3],
         [
             cb::OPEN_SCREEN,
-            cb::CONTAINER_SET_SLOT,
             cb::CONTAINER_SET_CONTENT,
             cb::CONTAINER_SET_DATA
         ]
@@ -981,13 +980,13 @@ fn crafter_menu_opens_with_data_and_preview() {
         TextComponent::translatable("container.crafter", Vec::new())
     );
     let id = screen.container_id.0;
-    let preview = &previews(&sent, id)[0];
+    assert!(previews(&sent, id).is_empty());
+    let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
+    assert_eq!(content.items.len(), 46);
     assert_eq!(
-        preview.stack,
+        content.items[45],
         encode_stack(&stack("minecraft:oak_planks", 4))
     );
-    let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
-    assert_eq!(content.items.len(), 45);
     assert_eq!(
         data_updates(&sent),
         vec![
@@ -1025,8 +1024,14 @@ fn crafter_preview_follows_the_grid() {
         preview.stack,
         encode_stack(&stack("minecraft:oak_planks", 4))
     );
-    // The current state id, the one of the click's last update.
+    // After the grid slot, with the click's last state id.
     assert_eq!(preview.state_id, VarInt(game.state_id(ALEX)));
+    let slots: Vec<i16> = decode::<ContainerSetSlot>(&sent, cb::CONTAINER_SET_SLOT)
+        .into_iter()
+        .filter(|slot| slot.container_id == VarInt(id))
+        .map(|slot| slot.slot)
+        .collect();
+    assert_eq!(slots.last(), Some(&45));
     // And back: the preview empties.
     game.shift_click(ALEX, 0);
     let sent = game.take(ALEX);

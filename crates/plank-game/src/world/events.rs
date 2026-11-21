@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 
 use plank_items::ItemStack;
-use plank_types::{BlockPos, SectionPos};
+use plank_types::{BlockPos, Identifier, SectionPos};
 use plank_world::BlockEntity;
 
 /// A sound category (`SoundSource`), by ordinal.
@@ -58,6 +58,24 @@ pub enum WorldEvent {
     Sound {
         /// `minecraft:sound_event` registry id.
         sound: u32,
+        /// Category.
+        source: SoundSource,
+        /// Position.
+        pos: [f64; 3],
+        /// Volume.
+        volume: f32,
+        /// Pitch.
+        pitch: f32,
+        /// Entity id of the player the sound is not sent to.
+        except: Option<i32>,
+    },
+    /// A sound event sent inline by name (`playSeededSound` with a direct holder of a
+    /// variable-range event: the packet's holder id 0, the name and no fixed range), whether or
+    /// not the name is a registry entry; heard within `16 × max(volume, 1)` blocks. A player
+    /// head's `note_block_sound` plays this way.
+    DirectSound {
+        /// The sound's identifier.
+        location: Identifier,
         /// Category.
         source: SoundSource,
         /// Position.

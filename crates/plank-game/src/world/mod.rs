@@ -441,9 +441,7 @@ fn ensure_block_entity(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, ki
         }
         None => {}
     }
-    if let Some(entity) =
-        blocks::families::block_entity::new_with_defaults(kind, pos.x, pos.y, pos.z)
-    {
+    if let Some(entity) = blocks::families::block_entity::new_for_block(kind, state, pos) {
         world.put_block_entity(pos, entity);
     }
 }
