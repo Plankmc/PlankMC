@@ -26,6 +26,7 @@ mod differential_proxy;
 mod differential_recipes;
 mod differential_save;
 mod differential_signed_chat;
+mod differential_ticks;
 mod differential_worlds;
 mod paper_smoke;
 

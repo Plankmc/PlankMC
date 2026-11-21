@@ -2,10 +2,12 @@
 //! D7, D8, D30; spikes S1 and S7 in `reference/m9-research/spikes.md`).
 //!
 //! * [`TickServer`] starts a throwaway Paper or an in-process Plank with the same settings
-//!   ([`TickSetup`]: flat world, offline, RCON, spawn protection off, the view and simulation
-//!   distances, an `ops.json` naming the operators) and the same world rules (no mob spawning,
-//!   `random_tick_speed` 0 unless asked, clear weather, the world spawn at (0, -60, 0); Paper's
-//!   flat-world animals are killed).
+//!   ([`TickSetup`]: flat world without structures, offline, RCON, spawn protection off, the
+//!   view and simulation distances, an `ops.json` naming the operators, optionally a small
+//!   `max-block-ticks` cap) and the same world rules (no mob spawning, `random_tick_speed` 0
+//!   unless asked, clear weather that stays clear, the world spawn at (0, -60, 0); Paper's
+//!   flat-world animals are killed). [`TickServer::chunk_records`] reads the saved chunks
+//!   (after `save-all flush`) and [`saved_ticks`] renders their `block_ticks` / `fluid_ticks`.
 //! * [`TickScript`] freezes the game (`tick freeze`) **before** anyone joins, then joins the
 //!   players: operators wait until they hold permission level 4 ([`Session::join_op`]). From
 //!   then on the game only advances when the script says so:
@@ -21,6 +23,8 @@
 //!     ticks; scheduled ticks, block events and block entities wait for the next step.
 //!   * [`TickScript::subscribe`] sends a `debug_subscription_request` (an operator receives
 //!     `minecraft:neighbor_updates` events from the third tick after it on, spike S1).
+//!   * [`TickScript::settle_chunks`] waits until the chunks a teleport asks for have arrived;
+//!     [`TickScript::put`] adds a row of the script's own (an RCON answer, a summary).
 //! * [`render`] turns the packets of a step into lines, in arrival order: block changes
 //!   (`block_update`, `section_blocks_update` with its changes sorted, runs of consecutive
 //!   updates sorted by chunk because Paper broadcasts chunk by chunk in hash order), block
@@ -47,8 +51,10 @@
 //! # }
 //! ```
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::Poll;
@@ -56,6 +62,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use plank_config::PlankConfig;
+use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
@@ -64,7 +71,7 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, State, decode_exact};
-use plank_types::BlockPos;
+use plank_types::{BlockPos, ChunkPos};
 
 use crate::blocks_cases::{canon, pos_text, state_name};
 use crate::client::{Captured, JoinTrace, Session, operators_json};
@@ -74,8 +81,11 @@ use crate::harness::{
 };
 pub use crate::inventory_cases::Kind;
 use crate::inventory_cases::Report;
-use crate::paper::{PaperProps, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper};
+use crate::paper::{
+    PaperProps, RuntimeCache, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper,
+};
 use crate::rcon::{Rcon, RconTarget};
+use crate::world_scan::{self, ChunkRecord};
 
 /// The permission level operators get from [`operators_json`] and wait for at the join.
 pub const OPERATOR_LEVEL: u8 = 4;
@@ -104,6 +114,9 @@ pub const SUBSCRIBE_WAIT: Duration = Duration::from_millis(500);
 /// How long the RCON connection waits for a server to accept it.
 const RCON_READY: Duration = Duration::from_secs(60);
 
+/// The overworld's region folder inside a 26.3 world folder.
+pub const OVERWORLD_REGIONS: &str = "dimensions/minecraft/overworld/region";
+
 // =============================================================================================
 // Servers
 // =============================================================================================
@@ -122,11 +135,15 @@ pub struct TickSetup {
     /// A world folder to start from (copied; the copy is the server's); `None` creates a new
     /// flat world.
     pub world: Option<PathBuf>,
+    /// The most scheduled block ticks one game tick runs (M9 design D4): Paper's
+    /// `environment.max-block-ticks` (in its `config/paper-world-defaults.yml`) and Plank's
+    /// `plank.toml [ticks] max-block-ticks`. `None` keeps both defaults (65 536).
+    pub max_block_ticks: Option<NonZeroU32>,
 }
 
 impl Default for TickSetup {
     /// View and simulation distance 4, Alpha as the only operator, no random ticks, a new
-    /// world.
+    /// world, the default tick caps.
     fn default() -> Self {
         Self {
             view_distance: 4,
@@ -134,6 +151,7 @@ impl Default for TickSetup {
             operators: vec!["Alpha".to_owned()],
             random_tick_speed: 0,
             world: None,
+            max_block_ticks: None,
         }
     }
 }
@@ -167,6 +185,45 @@ impl TickSetup {
         self.world = Some(world.into());
         self
     }
+
+    /// The same setup with this `max-block-ticks` cap on both servers.
+    #[must_use]
+    pub fn with_max_block_ticks(mut self, cap: NonZeroU32) -> Self {
+        self.max_block_ticks = Some(cap);
+        self
+    }
+}
+
+/// Paper's per-world defaults (`config/paper-world-defaults.yml` of the runtime cache) with
+/// `environment.max-block-ticks` set to `cap`.
+fn paper_world_defaults(cap: NonZeroU32) -> Result<String> {
+    let cache = RuntimeCache::ensure()?;
+    let path = cache.file("config/paper-world-defaults.yml");
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    with_max_block_ticks(&text, cap).with_context(|| format!("patching {}", path.display()))
+}
+
+/// `text` (a `paper-world-defaults.yml`) with its `max-block-ticks` entry set to `cap`.
+fn with_max_block_ticks(text: &str, cap: NonZeroU32) -> Result<String> {
+    let mut found = false;
+    let patched: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("max-block-ticks:") {
+                found = true;
+                let indent = &line[..line.len() - trimmed.len()];
+                format!("{indent}max-block-ticks: {cap}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    if !found {
+        bail!("no max-block-ticks entry");
+    }
+    Ok(patched.join("\n") + "\n")
 }
 
 enum Backend {
@@ -188,9 +245,19 @@ impl TickServer {
         let ops = operators_json(&names, OPERATOR_LEVEL);
         let backend = match kind {
             Kind::Paper => {
-                let mut props = PaperProps::flat(setup.view_distance).with("spawn-protection", "0");
+                // No structures: the flat preset's villages bring trees whose leaves tick as
+                // soon as the game is stepped (M9 design §3, W0 results).
+                let mut props = PaperProps::flat(setup.view_distance)
+                    .with("spawn-protection", "0")
+                    .with("generate-structures", "false");
                 props.simulation_distance = setup.simulation_distance;
-                let extras = ThrowawayExtras::default().file("ops.json", ops.as_bytes());
+                let mut extras = ThrowawayExtras::default().file("ops.json", ops.as_bytes());
+                if let Some(cap) = setup.max_block_ticks {
+                    extras = extras.file(
+                        "config/paper-world-defaults.yml",
+                        paper_world_defaults(cap)?.into_bytes(),
+                    );
+                }
                 // A missing folder makes Paper create a new world.
                 let empty = tempfile::tempdir().context("creating a temporary folder")?;
                 let world = setup
@@ -213,8 +280,11 @@ impl TickServer {
                 settings.simulation_distance = setup.simulation_distance;
                 settings.spawn_protection = 0;
                 let config = reference_world(world.path());
-                let mut launch =
-                    launch_config_with(&world, settings, config, None, PlankConfig::default())?;
+                let mut plank = PlankConfig::default();
+                if let Some(cap) = setup.max_block_ticks {
+                    plank.ticks.max_block_ticks = cap;
+                }
+                let mut launch = launch_config_with(&world, settings, config, None, plank)?;
                 launch.rcon = Some(RconSettings {
                     bind: SocketAddr::from(([127, 0, 0, 1], 0)),
                     password: THROWAWAY_RCON_PASSWORD.to_owned(),
@@ -275,6 +345,35 @@ impl TickServer {
         self.rcon_target()?.wait_ready(RCON_READY)
     }
 
+    /// The saved records of `chunks` as the region files hold them now (run `save-all flush`
+    /// first): Plank's files are read in place, Paper's are copied out of the container. A chunk
+    /// that was never saved is missing from the map.
+    pub fn chunk_records(&self, chunks: &[ChunkPos]) -> Result<BTreeMap<ChunkPos, ChunkRecord>> {
+        let regions: BTreeSet<(i32, i32)> = chunks.iter().map(|c| (c.x >> 5, c.z >> 5)).collect();
+        let copies = tempfile::tempdir().context("creating a temporary folder")?;
+        let mut records = BTreeMap::new();
+        for (rx, rz) in regions {
+            let name = format!("r.{rx}.{rz}.mca");
+            let path = match &self.backend {
+                Backend::Plank(plank) => plank.world_path().join(OVERWORLD_REGIONS).join(&name),
+                Backend::Paper(paper) => {
+                    let dest = copies.path().join(&name);
+                    paper.copy_out(&format!("/data/world/{OVERWORLD_REGIONS}/{name}"), &dest)?;
+                    dest
+                }
+            };
+            if !path.is_file() {
+                continue;
+            }
+            for record in world_scan::read_region(&path)? {
+                if chunks.contains(&record.pos) {
+                    records.insert(record.pos, record);
+                }
+            }
+        }
+        Ok(records)
+    }
+
     /// The shared world rules (see the module documentation).
     fn prepare(&self, setup: &TickSetup) -> Result<()> {
         let mut rcon = self.connect()?;
@@ -284,6 +383,7 @@ impl TickServer {
             "gamerule spawn_monsters false",
             "gamerule respawn_radius 0",
             random_ticks.as_str(),
+            "gamerule advance_weather false",
             "weather clear 1000000",
             "setworldspawn 0 -60 0",
         ] {
@@ -538,6 +638,71 @@ fn sort_update_runs(lines: &mut [(String, Option<(i32, i32)>)]) {
     }
 }
 
+/// The entries of a saved chunk's `key` list (`block_ticks` or `fluid_ticks`) in stored order,
+/// each as `<id> (x, y, z) t=<delay> p=<priority>` with the id's `minecraft:` dropped (M9 design
+/// §4: tick lists compare as ordered `(id, pos, delay, priority)`). A missing list is empty.
+pub fn saved_ticks(root: &Compound, key: &str) -> Vec<String> {
+    let list = match root.get(key) {
+        Some(Tag::List(list)) => list,
+        Some(other) => return vec![format!("<{key} is not a list: {other:?}>")],
+        None => return Vec::new(),
+    };
+    list.iter()
+        .map(|entry| {
+            let Tag::Compound(tick) = entry else {
+                return format!("<{entry:?}>");
+            };
+            let int = |k: &str| match tick.get(k) {
+                Some(Tag::Int(v)) => v.to_string(),
+                Some(other) => format!("<{other:?}>"),
+                None => "-".to_owned(),
+            };
+            let id = tick
+                .get("i")
+                .and_then(Tag::as_str)
+                .unwrap_or("?")
+                .trim_start_matches("minecraft:");
+            format!(
+                "{id} ({}, {}, {}) t={} p={}",
+                int("x"),
+                int("y"),
+                int("z"),
+                int("t"),
+                int("p")
+            )
+        })
+        .collect()
+}
+
+/// `(label, value)` rows of the saved tick lists of `chunks` (named by their labels):
+/// `<prefix> <label> block_ticks` and `<prefix> <label> fluid_ticks`, the entries of
+/// [`saved_ticks`] joined by ` | ` (`-` when empty, `<not saved>` when the chunk has no record).
+pub fn tick_list_rows(
+    records: &BTreeMap<ChunkPos, ChunkRecord>,
+    prefix: &str,
+    chunks: &[(&str, ChunkPos)],
+) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    for (label, pos) in chunks {
+        for key in ["block_ticks", "fluid_ticks"] {
+            let value = match records.get(pos).map(ChunkRecord::nbt) {
+                None => "<not saved>".to_owned(),
+                Some(None) => "<undecodable record>".to_owned(),
+                Some(Some(root)) => {
+                    let entries = saved_ticks(root, key);
+                    if entries.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        entries.join(" | ")
+                    }
+                }
+            };
+            rows.push((format!("{prefix} {label} {key}"), value));
+        }
+    }
+    rows
+}
+
 /// The trace index of the first `ticking_step` with `steps` remaining at or after `from`.
 pub fn find_ticking_step(trace: &JoinTrace, from: usize, steps: i32) -> Option<usize> {
     trace
@@ -629,7 +794,12 @@ pub struct TickScript<'a> {
     quiet: Duration,
     records: Vec<StepRecord>,
     steps_run: u32,
+    /// Rows of the script's own ([`TickScript::put`]), reported after the records.
+    extra: Vec<(String, String)>,
 }
+
+/// How long [`TickScript::settle_chunks`] waits for the chunks of a teleport at most.
+pub const CHUNKS_MAX: Duration = Duration::from_secs(60);
 
 impl<'a> TickScript<'a> {
     /// Freezes the game, then joins `players` in order (operators of the server's setup as
@@ -662,6 +832,7 @@ impl<'a> TickScript<'a> {
             quiet: STEP_QUIET,
             records: Vec::new(),
             steps_run: 0,
+            extra: Vec::new(),
         };
         script.settle().await?;
         Ok(script)
@@ -672,6 +843,12 @@ impl<'a> TickScript<'a> {
     pub fn with_options(mut self, options: RenderOptions) -> Self {
         self.options = options;
         self
+    }
+
+    /// Renders the next records with `options` (for example without pitches while a scene's
+    /// sounds draw them from the level random).
+    pub fn set_options(&mut self, options: RenderOptions) {
+        self.options = options;
     }
 
     /// The same script settling after `quiet` instead of [`STEP_QUIET`].
@@ -725,6 +902,45 @@ impl<'a> TickScript<'a> {
         let answer = self.rcon.command(command)?;
         self.settle().await?;
         Ok(answer)
+    }
+
+    /// Runs `commands` through RCON one after the other, then settles once; nothing is
+    /// recorded (set-up whose packets nobody compares). Returns the answers.
+    pub async fn commands(&mut self, commands: &[&str]) -> Result<Vec<String>> {
+        let mut answers = Vec::new();
+        for command in commands {
+            answers.push(self.rcon.command(command)?);
+        }
+        self.settle().await?;
+        Ok(answers)
+    }
+
+    /// Adds a row of the script's own, reported after the records (labels used before get a
+    /// ` #n` suffix, as in [`Report::put`]).
+    pub fn put(&mut self, label: impl Into<String>, value: impl Into<String>) {
+        self.extra.push((label.into(), value.into()));
+    }
+
+    /// Reads every player until no chunk arrived for `quiet` (at most [`CHUNKS_MAX`]), then
+    /// settles: the end of the chunk loading a teleport started.
+    pub async fn settle_chunks(&mut self, quiet: Duration) -> Result<()> {
+        let reads = self.players.iter_mut().map(|player| async move {
+            let read = player
+                .session
+                .pump_until_signal_quiet(quiet, CHUNKS_MAX, &mut |p| {
+                    p.state == State::Play && p.id == cb::LEVEL_CHUNK_WITH_LIGHT
+                })
+                .await;
+            (player.name.as_str(), read)
+        });
+        for (name, read) in join_all(reads).await {
+            match read {
+                Ok(true) => {}
+                Ok(false) => bail!("{name} still received chunks after {CHUNKS_MAX:?}"),
+                Err(e) => bail!("{name} lost its connection: {e:#}"),
+            }
+        }
+        self.settle().await
     }
 
     /// Runs `command` through RCON between ticks and records what every player received
@@ -892,24 +1108,37 @@ impl<'a> TickScript<'a> {
     }
 
     /// The records as report rows: `<label> @<name>` with the lines joined by ` | ` (`-` when
-    /// empty), plus `<label> (before ticking_step) @<name>` when a step had early packets.
+    /// empty), plus `<label> (before ticking_step) @<name>` when a step had early packets,
+    /// then the rows added with [`TickScript::put`].
     pub fn report(&self) -> Report {
+        self.report_with(<[String]>::to_vec)
+    }
+
+    /// Like [`TickScript::report`], with each player's lines passed through `keep` first (for
+    /// example [`debug_trace::without_updates`](crate::debug_trace::without_updates), so a
+    /// suite compares the `neighbor_updates` traces apart from the packets).
+    pub fn report_with(&self, keep: impl Fn(&[String]) -> Vec<String>) -> Report {
         let mut report = Report::default();
         for record in &self.records {
             for player in &record.players {
-                if !player.early.is_empty() {
+                let early = keep(&player.early);
+                if !early.is_empty() {
                     report.put(
                         format!("{} (before ticking_step) @{}", record.label, player.name),
-                        player.early.join(" | "),
+                        early.join(" | "),
                     );
                 }
-                let value = if player.lines.is_empty() {
+                let lines = keep(&player.lines);
+                let value = if lines.is_empty() {
                     "-".to_owned()
                 } else {
-                    player.lines.join(" | ")
+                    lines.join(" | ")
                 };
                 report.put(format!("{} @{}", record.label, player.name), value);
             }
+        }
+        for (label, value) in &self.extra {
+            report.put(label.clone(), value.clone());
         }
         report
     }
@@ -1066,6 +1295,75 @@ mod tests {
         assert_eq!(find_ticking_step(&trace, 1, 1), Some(3));
         assert_eq!(find_ticking_step(&trace, 1, 0), Some(2));
         assert_eq!(find_ticking_step(&trace, 4, 1), None);
+    }
+
+    #[test]
+    fn m9_max_block_ticks_patch() {
+        let text = "environment:\n  frosted-ice:\n    enabled: true\n  max-block-ticks: 65536\n  \
+                    max-fluid-ticks: 65536\n";
+        let cap = NonZeroU32::new(3).unwrap();
+        let patched = with_max_block_ticks(text, cap).unwrap();
+        assert!(patched.contains("\n  max-block-ticks: 3\n"), "{patched}");
+        assert!(
+            patched.contains("\n  max-fluid-ticks: 65536\n"),
+            "{patched}"
+        );
+        assert!(with_max_block_ticks("environment: {}\n", cap).is_err());
+    }
+
+    fn tick(id: &str, pos: (i32, i32, i32), delay: i32, priority: i32) -> Tag {
+        let mut entry = Compound::new();
+        entry.insert("i", Tag::String(id.to_owned()));
+        entry.insert("x", Tag::Int(pos.0));
+        entry.insert("y", Tag::Int(pos.1));
+        entry.insert("z", Tag::Int(pos.2));
+        entry.insert("t", Tag::Int(delay));
+        entry.insert("p", Tag::Int(priority));
+        Tag::Compound(entry)
+    }
+
+    #[test]
+    fn m9_saved_ticks_in_stored_order() {
+        let mut root = Compound::new();
+        root.insert(
+            "block_ticks",
+            Tag::List(vec![
+                tick("minecraft:repeater", (51, -60, 3), -1, -1),
+                tick("minecraft:farmland", (57, -61, 3), -2, 0),
+            ]),
+        );
+        assert_eq!(
+            saved_ticks(&root, "block_ticks"),
+            [
+                "repeater (51, -60, 3) t=-1 p=-1",
+                "farmland (57, -61, 3) t=-2 p=0"
+            ]
+        );
+        assert!(saved_ticks(&root, "fluid_ticks").is_empty());
+
+        let record = ChunkRecord {
+            pos: ChunkPos::new(3, 0),
+            timestamp: 0,
+            sectors: (2, 1),
+            compression: 2,
+            external: false,
+            raw: Vec::new(),
+            body: world_scan::RecordBody::Nbt(root),
+        };
+        let records = BTreeMap::from([(record.pos, record)]);
+        let rows = tick_list_rows(
+            &records,
+            "saved",
+            &[("F", ChunkPos::new(3, 0)), ("G", ChunkPos::new(4, 0))],
+        );
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].0, "saved F block_ticks");
+        assert!(rows[0].1.contains(" | farmland (57, -61, 3) t=-2 p=0"));
+        assert_eq!(rows[1], ("saved F fluid_ticks".to_owned(), "-".to_owned()));
+        assert_eq!(
+            rows[2],
+            ("saved G block_ticks".to_owned(), "<not saved>".to_owned())
+        );
     }
 
     fn runtime() -> tokio::runtime::Runtime {
