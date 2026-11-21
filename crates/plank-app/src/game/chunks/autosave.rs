@@ -65,7 +65,7 @@ impl ChunkManager {
                 // Volatile chunks are never saved, so they need no further checks.
                 continue;
             };
-            if chunk.is_unsaved() {
+            if chunk.is_unsaved_at(ctx.game_time) {
                 ctx.storage.save_chunk(
                     plank_ports::ChunkKey::new(key_level, entry.pos),
                     ChunkSave {
@@ -74,7 +74,7 @@ impl ChunkManager {
                         intent: *intent,
                     },
                 );
-                chunk.mark_saved();
+                chunk.mark_saved_at(ctx.game_time);
                 saved += 1;
             }
             // M7 D27: the chunk's entities when they may have changed (not counted).

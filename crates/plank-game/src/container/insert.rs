@@ -17,12 +17,14 @@
 //!
 //! `addItem` tries the slots in order (a shulker box exposes all of its slots on every face and
 //! refuses items whose block is a shulker box): a slot the container accepts the item in
-//! (`canPlaceItem`) takes the whole stack when empty (`setItem`: limited to the stack's
-//! maximum, one `setChanged` except for hoppers), or merges into the same item with the same
-//! components up to the item's maximum stack size; a slot that took anything then counts one
-//! more `setChanged`. The crafter accepts an item in a slot that is not disabled and not full,
-//! and, for a slot that holds something, only when no later enabled slot is empty or holds a
-//! smaller stack of the same item (`CrafterBlockEntity.canPlaceItem`).
+//! (`canPlaceItem`) takes the whole stack when empty (`setItem`, limited to the stack's
+//! maximum), or merges into the same item with the same components up to the item's maximum
+//! stack size; a slot that took anything then counts one `setChanged`, its only one: Paper's
+//! "Optimize Hoppers" change suppresses the block entity's own `setChanged` inside that
+//! `setItem` (vanilla counts two for an empty slot). The crafter accepts an item in a slot
+//! that is not disabled and not full, and, for a slot that holds something, only when no later
+//! enabled slot is empty or holds a smaller stack of the same item
+//! (`CrafterBlockEntity.canPlaceItem`).
 //!
 //! The containers' slots live in the block-entity store (D15): an insertion is a
 //! [`block_entity::with_live`] (a double chest takes both halves and commits the first, then
@@ -221,15 +223,8 @@ impl Slots<'_> {
         }
     }
 
-    /// `setItem`: counts a `setChanged` (except for hoppers).
-    fn set(&mut self, index: usize, slot: ItemSlot) {
-        match self {
-            Self::One(contents) => contents.set(index, slot),
-            Self::Two(double) => double.set(index, slot),
-        }
-    }
-
-    /// A stack grown in place: no `setChanged`.
+    /// A slot written without a `setChanged`: a stack grown in place, or an empty slot's
+    /// `setItem` under Paper's suppression.
     fn set_quietly(&mut self, index: usize, slot: ItemSlot) {
         match self {
             Self::One(contents) => set_quietly(contents, index, slot),
@@ -290,7 +285,9 @@ fn try_move_in(slots: &mut Slots<'_>, index: usize, stack: &mut ItemStack) {
             if placed.count() > limit {
                 placed.set_count(limit);
             }
-            slots.set(index, ItemSlot::from_stack(placed));
+            // Paper ("Optimize Hoppers") suppresses the block entity's `setChanged` inside
+            // this `setItem`: only the `setChanged` below counts.
+            slots.set_quietly(index, ItemSlot::from_stack(placed));
             true
         }
         ItemSlot::Stack(current) if can_merge(current, stack) => {
@@ -671,6 +668,60 @@ mod tests {
         // `HopperBlockEntity.setItem` skips `setChanged`; `tryMoveInItem` adds one.
         assert_eq!(live.contents().unwrap().changes(), 1);
         world.context().block_entities.put(P, live);
+    }
+
+    /// Paper's "Optimize Hoppers": inside `tryMoveInItem` the `setItem` of an empty slot does
+    /// not count, so an insertion counts one `setChanged` whether the slot was empty or not
+    /// (vanilla: two for an empty chest slot).
+    #[test]
+    fn an_insertion_counts_one_set_changed_empty_slot_or_not() {
+        for (block, entity) in [
+            ("chest", "chest"),
+            ("barrel", "barrel"),
+            ("dropper", "dropper"),
+            ("shulker_box", "shulker_box"),
+            ("hopper", "hopper"),
+            ("crafter", "crafter"),
+        ] {
+            let mut world = MemoryWorld::new();
+            container(&mut world, P, sw(block, &[]), entity, &[]);
+            block_entity::ensure(&mut world, P).unwrap();
+            let mut live = world.context().block_entities.take(P).unwrap();
+            let contents = live.contents_mut().unwrap();
+            // Into the empty slot 0.
+            let mut item = stack("dirt", 1);
+            add_item(&mut Slots::One(contents), &mut item, |_, _, _| true);
+            assert!(item.is_empty());
+            assert_eq!(contents.take_changes(), 1, "{block}: empty slot");
+            // Merged into slot 0.
+            let mut item = stack("dirt", 1);
+            add_item(&mut Slots::One(contents), &mut item, |_, _, _| true);
+            assert_eq!(contents.take_changes(), 1, "{block}: merged");
+            assert_eq!(
+                contents.get(0).stack().map(ItemStack::count),
+                Some(2),
+                "{block}"
+            );
+            world.context().block_entities.put(P, live);
+        }
+    }
+
+    /// A double chest's empty slot: each half counts the compound's one `setChanged`.
+    #[test]
+    fn a_double_chest_insertion_counts_one_set_changed_per_half() {
+        let mut first = ContainerContents::empty(27);
+        let mut second = ContainerContents::empty(27);
+        let mut item = stack("dirt", 1);
+        {
+            let mut slots = Slots::Two(DoubleStorage {
+                first: &mut first,
+                second: &mut second,
+            });
+            add_item(&mut slots, &mut item, |_, _, _| true);
+        }
+        assert!(item.is_empty());
+        assert!(!first.get(0).is_empty());
+        assert_eq!((first.changes(), second.changes()), (1, 1));
     }
 
     #[test]

@@ -374,9 +374,20 @@ impl Chunk {
         Ok(chunk)
     }
 
-    /// Whether the chunk changed since it was last saved (a new chunk was never saved).
+    /// Whether the chunk's own content changed since it was last saved (a new chunk was never
+    /// saved). The scheduled ticks are not part of it: the save paths ask
+    /// [`Chunk::is_unsaved_at`].
     pub fn is_unsaved(&self) -> bool {
         self.unsaved
+    }
+
+    /// Whether the chunk must be saved at game time `game_time` (Paper's rule, from its chunk
+    /// system): its own content changed ([`Chunk::is_unsaved`]) or either tick list is dirty
+    /// at `game_time` ([`ScheduledTicks::is_dirty`]: a tick was scheduled or polled since the
+    /// last save, or ticks are queued and the game time moved since the last save or the
+    /// unpack). Pending ticks never count.
+    pub fn is_unsaved_at(&self, game_time: i64) -> bool {
+        self.unsaved || self.ticks.is_dirty(game_time)
     }
 
     /// Records that the chunk has changes that are not saved yet.
@@ -384,9 +395,23 @@ impl Chunk {
         self.unsaved = true;
     }
 
-    /// Records that the chunk's current content was handed to storage.
+    /// Records that the chunk's current content was handed to storage; the tick lists' save
+    /// state is left alone (the save paths use [`Chunk::mark_saved_at`]).
     pub fn mark_saved(&mut self) {
         self.unsaved = false;
+    }
+
+    /// Records that the chunk, its ticks packed at game time `game_time`, was handed to
+    /// storage: the chunk and both tick lists are clean at `game_time`
+    /// ([`ScheduledTicks::mark_saved`]). Clean tick lists are not touched (they stay shared
+    /// with the save's snapshot): their queue is empty, so the time of their last save does
+    /// not matter until a tick is scheduled (dirty) or unpacked (a new time), or it already
+    /// is `game_time`.
+    pub fn mark_saved_at(&mut self, game_time: i64) {
+        self.unsaved = false;
+        if self.ticks.is_dirty(game_time) {
+            Arc::make_mut(&mut self.ticks).mark_saved(game_time);
+        }
     }
 
     /// The chunk position.
@@ -687,10 +712,11 @@ impl Chunk {
         &self.ticks
     }
 
-    /// Mutable scheduled ticks (unshared on first write). The unsaved flag is untouched: as in
-    /// vanilla, scheduling, unpacking and running ticks never make a chunk unsaved on their own
-    /// (vanilla's tick containers only notify the level's tick index); the block changes that
-    /// schedule ticks do, and the ticks are saved with whatever else the chunk saves.
+    /// Mutable scheduled ticks (unshared on first write). The chunk's own unsaved flag is
+    /// untouched: the tick lists keep their own save state (Paper's rule), which
+    /// [`Chunk::is_unsaved_at`] adds. Scheduling or polling a tick makes the chunk need a save;
+    /// unpacking does not by itself (it counts as a save at the unpack's game time), but once
+    /// the game time moves on, queued ticks do; pending ticks never do.
     pub fn scheduled_ticks_mut(&mut self) -> &mut ScheduledTicks {
         Arc::make_mut(&mut self.ticks)
     }
@@ -1759,6 +1785,106 @@ mod tests {
         let mut copy = chunk.clone();
         copy.scheduled_ticks_mut().fluids = TickList::new();
         assert!(!copy.is_unsaved());
+        // Pending ticks never need a save.
+        assert!(!copy.is_unsaved_at(0));
+        assert!(!copy.is_unsaved_at(1_000));
         assert_eq!(chunk.scheduled_ticks(), &ticks);
+    }
+
+    /// Paper's save rule: the chunk needs a save when its own content changed or a tick list
+    /// is dirty at the game time of the save; a save clears both.
+    #[test]
+    fn unsaved_at_game_time_follows_the_tick_lists() {
+        use crate::scheduled_ticks::{SavedTick, ScheduledTick, TickList};
+        use plank_types::BlockPos;
+        let tick = |x: i32, trigger: i64, order: i64| ScheduledTick {
+            kind: 37,
+            pos: BlockPos::new(x, 70, 1),
+            trigger_tick: trigger,
+            priority: 0,
+            sub_tick_order: order,
+        };
+        let loaded = ScheduledTicks {
+            blocks: TickList::from_saved(vec![SavedTick {
+                kind: 37,
+                pos: BlockPos::new(1, 70, 1),
+                delay: 2,
+                priority: 0,
+            }]),
+            fluids: TickList::new(),
+        };
+        let mut chunk = saved_chunk().with_scheduled_ticks(loaded);
+        assert!(!chunk.is_unsaved_at(100));
+
+        // Unpacked at 100 (a frozen server): saving at 100 would rewrite nothing.
+        chunk.scheduled_ticks_mut().unpack(100);
+        assert!(!chunk.is_unsaved_at(100));
+        assert!(!chunk.is_unsaved());
+        // One game tick later the queued delays are stale.
+        assert!(chunk.is_unsaved_at(101));
+        assert!(!chunk.is_unsaved(), "the chunk's own flag is untouched");
+
+        // Saved at 101: clean at 101, the snapshot keeps its own state.
+        let snapshot = chunk.clone();
+        chunk.mark_saved_at(101);
+        assert!(!chunk.is_unsaved_at(101));
+        assert!(chunk.is_unsaved_at(102));
+        assert!(snapshot.is_unsaved_at(101));
+
+        // Polling makes it dirty at the same game time.
+        assert!(chunk.scheduled_ticks_mut().blocks.poll().is_some());
+        assert!(chunk.scheduled_ticks().is_empty());
+        assert!(chunk.is_unsaved_at(101));
+        chunk.mark_saved_at(101);
+        // Nothing queued: clean at any game time.
+        assert!(!chunk.is_unsaved_at(101));
+        assert!(!chunk.is_unsaved_at(5_000));
+
+        // Scheduling makes it dirty; so does the chunk's own flag, cleared with the lists.
+        assert!(chunk.scheduled_ticks_mut().fluids.schedule(tick(2, 110, 0)));
+        assert!(chunk.is_unsaved_at(101));
+        chunk.mark_unsaved();
+        chunk.mark_saved_at(103);
+        assert!(!chunk.is_unsaved());
+        assert!(!chunk.is_unsaved_at(103));
+        assert!(chunk.is_unsaved_at(104));
+
+        // `mark_saved` alone leaves the lists' state.
+        assert!(chunk.scheduled_ticks_mut().fluids.schedule(tick(3, 110, 1)));
+        chunk.mark_saved();
+        assert!(chunk.is_unsaved_at(103));
+    }
+
+    #[test]
+    fn mark_saved_at_leaves_clean_tick_lists_shared() {
+        use crate::scheduled_ticks::{SavedTick, TickList};
+        use plank_types::BlockPos;
+        let mut chunk = saved_chunk().with_scheduled_ticks(ScheduledTicks {
+            blocks: TickList::from_saved(vec![SavedTick {
+                kind: 37,
+                pos: BlockPos::new(1, 70, 1),
+                delay: 2,
+                priority: 0,
+            }]),
+            fluids: TickList::new(),
+        });
+        chunk.mark_unsaved();
+        let snapshot = chunk.clone();
+        chunk.mark_saved_at(7);
+        assert!(!chunk.is_unsaved_at(7));
+        assert!(
+            std::ptr::eq(chunk.scheduled_ticks(), snapshot.scheduled_ticks()),
+            "clean lists are not copied"
+        );
+        // A dirty list is copied and marked; the snapshot keeps its own.
+        chunk.scheduled_ticks_mut().unpack(7);
+        let snapshot = chunk.clone();
+        chunk.mark_saved_at(9);
+        assert!(!chunk.is_unsaved_at(9));
+        assert!(snapshot.is_unsaved_at(9));
+        assert!(!std::ptr::eq(
+            chunk.scheduled_ticks(),
+            snapshot.scheduled_ticks()
+        ));
     }
 }

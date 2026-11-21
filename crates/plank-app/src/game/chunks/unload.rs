@@ -80,7 +80,7 @@ impl ChunkManager {
         // chunk's items leave the store.
         save_holder_entities(&mut holder, &self.items, self.key(pos), ctx.storage);
         self.items.unload_chunk(pos);
-        if needs_save(&holder.state) {
+        if needs_save(&holder.state, ctx.game_time) {
             stats.saved_on_unload += 1;
             self.save_moved(pos, holder.state, ctx);
         }

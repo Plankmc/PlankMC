@@ -15,8 +15,9 @@
 //!
 //! [`ContainerContents`] counts vanilla's `setChanged` calls ([`ContainerContents::changes`]):
 //! the store replays one comparator update per call when it commits (D15). Writing a slot
-//! through [`Storage::set`] counts as one, like `BaseContainerBlockEntity.setItem` (hoppers
-//! override `setItem` without it: [`ContainerContents::without_set_counts`]), and
+//! through [`Storage::set`] counts as one, like `BaseContainerBlockEntity.setItem`, and so does
+//! a removal through [`Storage::remove_item`], like `BaseContainerBlockEntity.removeItem`
+//! (hoppers override both without it: [`ContainerContents::without_set_counts`]);
 //! [`Storage::set_changed`] counts as one more.
 
 use plank_items::components::text::decode_component;
@@ -73,8 +74,8 @@ impl ContainerContents {
         )
     }
 
-    /// The same contents, but [`Storage::set`] does not count as a `setChanged` (hoppers:
-    /// `HopperBlockEntity.setItem` skips it).
+    /// The same contents, but [`Storage::set`] and [`Storage::remove_item`] do not count as a
+    /// `setChanged` (hoppers: `HopperBlockEntity.setItem` and `removeItem` skip it).
     #[must_use]
     pub const fn without_set_counts(mut self) -> Self {
         self.set_counts = false;
@@ -129,6 +130,15 @@ impl Storage for ContainerContents {
     fn set_changed(&mut self) {
         self.changes = self.changes.saturating_add(1);
     }
+
+    fn remove_item(&mut self, index: usize, rest: ItemSlot) {
+        if let Some(target) = self.slots.get_mut(index) {
+            *target = rest;
+            if self.set_counts {
+                self.changes = self.changes.saturating_add(1);
+            }
+        }
+    }
 }
 
 /// A double chest (`CompoundContainer`): the first half's slots, then the second's. The first
@@ -168,6 +178,16 @@ impl Storage for DoubleStorage<'_> {
         // `CompoundContainer.setChanged` marks both halves.
         self.first.set_changed();
         self.second.set_changed();
+    }
+
+    fn remove_item(&mut self, index: usize, rest: ItemSlot) {
+        // `CompoundContainer.removeItem` is the half's own removal.
+        let split = self.first.size();
+        if index < split {
+            self.first.remove_item(index, rest);
+        } else {
+            self.second.remove_item(index - split, rest);
+        }
     }
 }
 
@@ -382,6 +402,34 @@ mod tests {
         assert!(!hopper.is_changed());
         hopper.set_changed();
         assert_eq!(hopper.take_changes(), 1);
+        // `HopperBlockEntity.removeItem` skips it too.
+        hopper.remove_item(0, ItemSlot::Empty);
+        assert!(hopper.get(0).is_empty());
+        assert!(!hopper.is_changed());
+    }
+
+    #[test]
+    fn a_removal_counts_once_on_the_slot_half() {
+        // `BaseContainerBlockEntity.removeItem`: the stack shrinks in place, one `setChanged`.
+        let mut chest = ContainerContents::empty(27);
+        chest.set(4, ItemSlot::from_stack(stack("minecraft:dirt", 5)));
+        chest.take_changes();
+        chest.remove_item(4, ItemSlot::from_stack(stack("minecraft:dirt", 2)));
+        assert_eq!(chest.get(4).stack().map(ItemStack::count), Some(2));
+        assert_eq!(chest.take_changes(), 1);
+        // `CompoundContainer.removeItem` is the half's own.
+        let mut first = ContainerContents::empty(27);
+        let mut second = ContainerContents::empty(27);
+        {
+            let mut double = DoubleStorage {
+                first: &mut first,
+                second: &mut second,
+            };
+            double.set(30, ItemSlot::from_stack(stack("minecraft:dirt", 1)));
+            double.remove_item(30, ItemSlot::Empty);
+            assert!(double.get(30).is_empty());
+        }
+        assert_eq!((first.changes(), second.changes()), (0, 2));
     }
 
     #[test]

@@ -26,6 +26,17 @@
 //! `minecraft:fluid` registry id for fluid ticks (`flowing_water` 1 and `water` 2 are
 //! different types). Names exist only in the chunk codec (`plank-anvil`'s `codec::ticks`).
 //!
+//! # Saving
+//!
+//! Each list also keeps Paper's save state (the rule of its chunk system, not vanilla's): a
+//! list is **dirty** ([`TickList::is_dirty`]) when a tick was scheduled or polled since the
+//! last save, or when its queue is not empty and the game time differs from the one of the
+//! last save, because the saved delays are relative to the save. The first
+//! [`TickList::unpack`] counts as a save at the unpack's game time, and
+//! [`TickList::mark_saved`] records a save (the chunk was packed at that game time and marked
+//! saved). Pending ticks never make a list dirty: they are written back exactly as loaded. The
+//! chunk adds this to its own unsaved flag (`Chunk::is_unsaved_at`).
+//!
 //! The level's runner (`plank-game`'s `LevelTicks`) owns the cross-chunk order, the per-tick cap
 //! and the "will tick this tick" set; this module is the storage only.
 
@@ -91,7 +102,7 @@ fn delay_at(trigger: i64, now: i64) -> i32 {
 }
 
 /// One kind of scheduled ticks (blocks or fluids) of a chunk; see the module documentation.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct TickList {
     /// The ticks as loaded, in disk order, until [`TickList::unpack`] (then empty).
     pending: Vec<SavedTick>,
@@ -99,11 +110,31 @@ pub struct TickList {
     queue: Vec<ScheduledTick>,
     /// `(type, position)` of every pending and queued tick (`ticksPerPosition`).
     keys: HashSet<(u32, BlockPos)>,
+    /// [`TickList::unpack`] ran (vanilla's pending list is gone from then on).
+    unpacked: bool,
+    /// A tick was scheduled or polled since the last save.
+    dirty: bool,
+    /// The game time of the last save or of the unpack (`Long.MIN_VALUE` before either).
+    last_saved: i64,
+}
+
+impl Default for TickList {
+    fn default() -> Self {
+        Self {
+            pending: Vec::new(),
+            queue: Vec::new(),
+            keys: HashSet::new(),
+            unpacked: false,
+            dirty: false,
+            last_saved: i64::MIN,
+        }
+    }
 }
 
 impl PartialEq for TickList {
     /// Equal pending lists (in order) and equal queued ticks and keys; the heap's internal
-    /// layout, which depends on the insertion history, does not matter.
+    /// layout, which depends on the insertion history, and the save state (dirty flag, last
+    /// save, whether the unpack ran) do not matter.
     fn eq(&self, other: &Self) -> bool {
         if self.pending != other.pending
             || self.queue.len() != other.queue.len()
@@ -125,20 +156,21 @@ fn drain_sorted(queue: &[ScheduledTick]) -> Vec<&ScheduledTick> {
 impl Eq for TickList {}
 
 impl TickList {
-    /// No ticks.
+    /// No ticks: a new chunk's container, with an empty pending list still to unpack (like a
+    /// generated chunk's).
     pub fn new() -> Self {
         Self::default()
     }
 
     /// The container of a loaded chunk: `ticks` become the pending list, in disk order, and
     /// their keys block new ticks of the same type at the same position. Duplicates of one
-    /// `(type, position)` are all kept (and later all unpacked and run).
+    /// `(type, position)` are all kept (and later all unpacked and run). It is not dirty.
     pub fn from_saved(ticks: Vec<SavedTick>) -> Self {
         let keys = ticks.iter().map(|t| (t.kind, t.pos)).collect();
         Self {
             pending: ticks,
-            queue: Vec::new(),
             keys,
+            ..Self::default()
         }
     }
 
@@ -149,13 +181,14 @@ impl TickList {
     }
 
     /// Queues a tick unless one of the same type is already pending or queued at its position
-    /// (`LevelChunkTicks.schedule`). Returns whether it was added; whether it became the next
-    /// tick to run is `peek() == Some(&tick)`.
+    /// (`LevelChunkTicks.schedule`). Returns whether it was added (the list is then dirty);
+    /// whether it became the next tick to run is `peek() == Some(&tick)`.
     pub fn schedule(&mut self, tick: ScheduledTick) -> bool {
         if !self.keys.insert((tick.kind, tick.pos)) {
             return false;
         }
         self.push(tick);
+        self.dirty = true;
         true
     }
 
@@ -188,17 +221,25 @@ impl TickList {
 
     /// Removes and returns the next tick to run (`poll`) and removes its `(type, position)`
     /// key: from now on [`TickList::has`] is `false` for it, even while a saved duplicate of
-    /// it is still queued.
+    /// it is still queued. A polled tick makes the list dirty.
     pub fn poll(&mut self) -> Option<ScheduledTick> {
         let tick = self.pop()?;
         self.keys.remove(&(tick.kind, tick.pos));
+        self.dirty = true;
         Some(tick)
     }
 
     /// `unpack(now)`: each pending tick is queued with `trigger = now + delay` and the
     /// sub-ticks −n … −1 in list order; the pending list is dropped, so later calls do
-    /// nothing. Called when the chunk first becomes block ticking.
+    /// nothing. Called when the chunk first becomes block ticking. The first call counts as a
+    /// save at `now`, with or without pending ticks (the queued delays are what a save at
+    /// `now` would write); it does not make the list dirty.
     pub fn unpack(&mut self, now: i64) {
+        if self.unpacked {
+            return;
+        }
+        self.unpacked = true;
+        self.last_saved = now;
         let pending = std::mem::take(&mut self.pending);
         let count = i64::try_from(pending.len()).unwrap_or(i64::MAX);
         for (index, tick) in (0i64..).zip(pending) {
@@ -234,6 +275,21 @@ impl TickList {
     /// The saved form at game time `game_time`: [`TickList::pack`].
     pub fn to_saved(&self, game_time: i64) -> Vec<SavedTick> {
         self.pack(game_time)
+    }
+
+    /// Whether the list must be saved again at game time `now`: a tick was scheduled or polled
+    /// since the last save, or the queue is not empty and `now` is not the game time of the
+    /// last save (or of the unpack), so the saved delays are stale. Pending ticks never count.
+    pub fn is_dirty(&self, now: i64) -> bool {
+        self.dirty || (!self.queue.is_empty() && now != self.last_saved)
+    }
+
+    /// Records a save at game time `now`: the list was packed at `now` ([`TickList::pack`])
+    /// and its chunk marked saved, so it stays clean until a tick is scheduled or polled or
+    /// the game time moves on with ticks queued.
+    pub fn mark_saved(&mut self, now: i64) {
+        self.dirty = false;
+        self.last_saved = now;
     }
 
     /// Adds a tick to the heap (sift up).
@@ -305,6 +361,17 @@ impl ScheduledTicks {
     pub fn unpack(&mut self, now: i64) {
         self.blocks.unpack(now);
         self.fluids.unpack(now);
+    }
+
+    /// Whether either list is dirty at game time `now` ([`TickList::is_dirty`]).
+    pub fn is_dirty(&self, now: i64) -> bool {
+        self.blocks.is_dirty(now) || self.fluids.is_dirty(now)
+    }
+
+    /// [`TickList::mark_saved`] on both lists.
+    pub fn mark_saved(&mut self, now: i64) {
+        self.blocks.mark_saved(now);
+        self.fluids.mark_saved(now);
     }
 }
 
@@ -601,6 +668,108 @@ mod tests {
         assert_eq!(ticks.blocks.peek().map(|t| t.trigger_tick), Some(12));
         assert_eq!(ticks.fluids.peek().map(|t| t.trigger_tick), Some(15));
         assert!(ScheduledTicks::new().is_empty());
+    }
+
+    #[test]
+    fn dirty_after_schedule_and_poll_only() {
+        let mut list = TickList::new();
+        assert!(!list.is_dirty(0), "a new list is clean");
+        assert!(list.schedule(queued(SAND, 1, 10, 0, 0)));
+        assert!(list.is_dirty(0), "scheduled");
+        list.mark_saved(0);
+        assert!(!list.is_dirty(0), "saved at 0");
+        // A dropped tick (same key) changes nothing.
+        assert!(!list.schedule(queued(SAND, 1, 12, 0, 1)));
+        assert!(!list.is_dirty(0));
+        // Peeking and asking change nothing.
+        assert!(list.peek().is_some());
+        assert!(list.has(at(1), SAND));
+        assert!(!list.is_dirty(0));
+        // Polling does, even when the queue is then empty.
+        assert!(list.poll().is_some());
+        assert!(list.is_empty());
+        assert!(list.is_dirty(0), "polled");
+        list.mark_saved(0);
+        assert!(!list.is_dirty(0));
+        // Polling an empty queue does not.
+        assert!(list.poll().is_none());
+        assert!(!list.is_dirty(0));
+    }
+
+    #[test]
+    fn queued_ticks_are_dirty_once_the_game_time_moves() {
+        let mut list = TickList::new();
+        list.schedule(queued(SAND, 1, 50, 0, 0));
+        list.mark_saved(10);
+        // Saved at 10: clean at 10, stale at any other game time (the delays moved).
+        assert!(!list.is_dirty(10));
+        assert!(list.is_dirty(11));
+        assert!(list.is_dirty(9));
+        // A save at 11 makes 11 the clean time.
+        list.mark_saved(11);
+        assert!(!list.is_dirty(11));
+        assert!(list.is_dirty(12));
+        // An empty queue never goes stale.
+        let mut empty = TickList::new();
+        empty.mark_saved(10);
+        assert!(!empty.is_dirty(10));
+        assert!(!empty.is_dirty(1_000));
+    }
+
+    #[test]
+    fn pending_ticks_never_make_a_list_dirty() {
+        let list = TickList::from_saved(vec![saved(SAND, 1, 5, 0), saved(WATER, 2, 0, 0)]);
+        assert!(!list.is_dirty(0));
+        assert!(!list.is_dirty(i64::MAX));
+        assert!(!list.is_dirty(i64::MIN));
+    }
+
+    #[test]
+    fn unpack_counts_as_a_save_at_its_game_time() {
+        // A frozen server: unpacked at 100 and saved at 100 has nothing to rewrite.
+        let mut list = TickList::from_saved(vec![saved(SAND, 1, 5, 0), saved(GRAVEL, 2, 0, 0)]);
+        list.unpack(100);
+        assert_eq!(list.len(), 2);
+        assert!(
+            !list.is_dirty(100),
+            "no tick scheduled or polled, no time passed"
+        );
+        assert!(list.is_dirty(101), "one tick later the delays are stale");
+        // Only the first unpack counts.
+        list.mark_saved(101);
+        list.unpack(200);
+        assert!(!list.is_dirty(101));
+        assert!(list.is_dirty(200));
+        // An unpack without pending ticks also records its game time, so ticks queued before
+        // it and saved since are clean at the unpack's game time.
+        let mut list = TickList::new();
+        list.schedule(queued(SAND, 1, 50, 0, 0));
+        list.mark_saved(10);
+        list.unpack(20);
+        assert!(!list.is_dirty(20));
+        assert!(list.is_dirty(10));
+        // The unpack itself never makes a list dirty.
+        let mut list = TickList::from_saved(vec![saved(SAND, 1, 5, 0)]);
+        list.unpack(7);
+        assert!(!list.is_dirty(7));
+    }
+
+    #[test]
+    fn both_lists_share_the_save_state() {
+        let mut ticks = ScheduledTicks::new();
+        assert!(!ticks.is_dirty(0));
+        ticks.fluids.schedule(queued(WATER, 1, 5, 0, 0));
+        assert!(ticks.is_dirty(0), "one dirty list makes both dirty");
+        ticks.mark_saved(0);
+        assert!(!ticks.blocks.is_dirty(0) && !ticks.fluids.is_dirty(0));
+        assert!(ticks.is_dirty(1), "the fluid queue goes stale");
+        ticks.blocks.schedule(queued(SAND, 1, 5, 0, 1));
+        ticks.mark_saved(1);
+        assert!(!ticks.is_dirty(1));
+        // Equality ignores the save state.
+        let mut other = ticks.clone();
+        other.mark_saved(50);
+        assert_eq!(ticks, other);
     }
 
     proptest! {

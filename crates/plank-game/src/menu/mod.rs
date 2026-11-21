@@ -165,6 +165,13 @@ pub trait Storage {
     fn set(&mut self, index: usize, slot: ItemSlot);
     /// `Container.setChanged` (block entities mark their chunk dirty).
     fn set_changed(&mut self) {}
+    /// `Container.removeItem` after the caller split the taken items off slot `index`: `rest`
+    /// is what stays (the stack shrank in place: no `setItem`), then the removal's own
+    /// `setChanged`. Storages whose [`Storage::set`] counts a `setChanged` override it.
+    fn remove_item(&mut self, index: usize, rest: ItemSlot) {
+        self.set(index, rest);
+        self.set_changed();
+    }
 }
 
 impl Storage for Vec<ItemSlot> {
@@ -256,6 +263,32 @@ impl Access<'_> {
         self.put(slot, stack);
     }
 
+    /// `Slot.remove` (`Container.removeItem`) after the caller split the taken items off the
+    /// slot's stack: `rest` stays in the slot, written without a `setItem` (the stack shrank
+    /// in place), and an external storage counts the removal's own `setChanged` (block-entity
+    /// containers one, hoppers none). A locked slot is never overwritten.
+    pub fn remove(&mut self, slot: &Slot, rest: ItemStack) {
+        if self.slot(slot).is_locked() {
+            debug_assert!(false, "removal from a locked slot");
+            return;
+        }
+        let value = ItemSlot::from_stack(rest);
+        match slot.source {
+            Source::Inventory => self.inventory.set(slot.index, value),
+            Source::Local => {
+                if let Some(target) = self.local.get_mut(slot.index) {
+                    *target = value;
+                    self.local_changed = true;
+                }
+            }
+            Source::External => {
+                if let Some(storage) = self.external.as_deref_mut() {
+                    storage.remove_item(slot.index, value);
+                }
+            }
+        }
+    }
+
     /// `Slot.setChanged` for a slot whose stack was modified in place.
     pub fn set_changed(&mut self, slot: &Slot) {
         if slot.source == Source::External
@@ -315,15 +348,22 @@ pub trait MenuLogic: Send + std::fmt::Debug {
         true
     }
 
-    /// `Slot.onTake` for slot `index` after `taken` left it (result slots craft here).
+    /// `Slot.onTake` for slot `index` after `taken` left it (result slots craft here). The
+    /// default is the plain slot's: one `Slot.setChanged` (a result slot's own `onTake`, and
+    /// the crafter's display slot, have none).
     fn on_take(
         &mut self,
-        _core: &mut MenuCore,
-        _access: &mut Access<'_>,
-        _index: usize,
+        core: &mut MenuCore,
+        access: &mut Access<'_>,
+        index: usize,
         _taken: &ItemStack,
         _out: &mut MenuOutput,
     ) {
+        if let Some(slot) = core.slots.get(index)
+            && !matches!(slot.kind, SlotKind::Result | SlotKind::NonInteractive)
+        {
+            access.set_changed(slot);
+        }
     }
 
     /// `slotsChanged`: called after an operation that wrote one of the menu's local slots

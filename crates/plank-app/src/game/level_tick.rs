@@ -110,20 +110,22 @@ impl ServerState {
 
     /// A chunk is block ticking for the first time since it became `Ready`: its saved ticks
     /// become runnable at game time `now` and the runners index it again (their index reads
-    /// the new heads). A chunk without saved ticks is left untouched (it stays saved).
+    /// the new heads). The unpack counts as a save of the tick lists at `now`, even without
+    /// saved ticks (Paper's save rule: the chunk needs no save at `now` for it, only once the
+    /// game time moves on with ticks queued).
     fn unpack_saved_ticks(&mut self, pos: ChunkPos, now: i64) {
         let Some(chunk) = self.world.chunks.get_mut(pos) else {
             return;
         };
         let held = chunk.scheduled_ticks();
-        if held.blocks.loaded().is_empty() && held.fluids.loaded().is_empty() {
-            return;
-        }
+        let had_saved = !(held.blocks.loaded().is_empty() && held.fluids.loaded().is_empty());
         let ticks = chunk.scheduled_ticks_mut();
         ticks.unpack(now);
-        let context = &mut self.block_changes.context;
-        context.block_ticks.register_chunk(pos, &ticks.blocks);
-        context.fluid_ticks.register_chunk(pos, &ticks.fluids);
+        if had_saved {
+            let context = &mut self.block_changes.context;
+            context.block_ticks.register_chunk(pos, &ticks.blocks);
+            context.fluid_ticks.register_chunk(pos, &ticks.fluids);
+        }
     }
 
     /// Step 5c: random ticks and the precipitation trigger over the entity-ticking chunks, in
@@ -720,8 +722,12 @@ mod tests {
         assert_eq!(ticks.blocks.peek().unwrap().trigger_tick, now + 100);
         assert_eq!(ticks.fluids.peek().unwrap().trigger_tick, now + 50);
         assert_eq!(ticks.blocks.pack(now + 1)[0].delay, 99);
-        // Unpacking alone does not make the chunk unsaved (vanilla: tick containers never do).
+        // Unpacking counts as a save of the tick lists at `now` (Paper's rule): nothing to
+        // write at `now` (a frozen server rewrites nothing), but the queued delays are stale
+        // one game tick later. The chunk's own flag is untouched.
         assert!(!chunk.is_unsaved());
+        assert!(!chunk.is_unsaved_at(now));
+        assert!(chunk.is_unsaved_at(now + 1));
         // The runners index the new heads.
         let context = &game.state.block_changes.context;
         assert_eq!(
@@ -729,19 +735,35 @@ mod tests {
             Some(now + 100)
         );
         assert_eq!(context.fluid_ticks.next_trigger(with_ticks), Some(now + 50));
-        // A chunk without ticks is not touched.
+        // A chunk without ticks has nothing queued: it never needs a save for its ticks.
         assert!(chunks.is_block_ticking(without));
-        assert!(!chunks.get(without).unwrap().is_unsaved());
+        let chunk = chunks.get(without).unwrap();
+        assert!(!chunk.is_unsaved());
+        assert!(!chunk.is_unsaved_at(now));
+        assert!(!chunk.is_unsaved_at(now + 1));
 
-        // Saved, then out of block ticking and back in: no second unpack.
+        // Saved, then out of block ticking and back in: no second unpack (a second one would
+        // re-base nothing, but would count as a save at the new game time).
         let chunk = game.state.world.chunks.get_mut(with_ticks).unwrap();
-        chunk.mark_saved();
+        chunk.mark_saved_at(now);
+        assert!(!chunk.is_unsaved_at(now));
         game.move_tickets(ChunkPos::new(0, 0));
         assert!(!game.state.world.chunks.is_block_ticking(with_ticks));
         game.move_tickets(ChunkPos::new(1, 0));
+        let later = game.state.game_time();
+        assert!(later > now);
         let chunks = &game.state.world.chunks;
         assert!(chunks.is_block_ticking(with_ticks));
-        assert!(!chunks.get(with_ticks).unwrap().is_unsaved());
+        let chunk = chunks.get(with_ticks).unwrap();
+        assert_eq!(
+            chunk.scheduled_ticks().blocks.peek().unwrap().trigger_tick,
+            now + 100
+        );
+        assert!(!chunk.is_unsaved());
+        assert!(
+            chunk.is_unsaved_at(later),
+            "queued ticks and a later game time"
+        );
     }
 
     /// D5: item entities tick only in entity-ticking chunks (M7's "3×3 Ready" rule is gone).

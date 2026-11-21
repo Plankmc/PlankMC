@@ -44,6 +44,7 @@ use plank_ports::{
     PoiInvalidation, SaveIntent, StorageError, StorageErrorKind,
 };
 use plank_types::{BlockPos, ChunkPos};
+use plank_world::{ScheduledTicks, TickList};
 use tracing::{debug, error, warn};
 
 use super::region_cache::RegionCache;
@@ -498,6 +499,14 @@ impl ChunkWorker {
                 .or_else(|| self.failed.get(&key).map(|(_, s)| s))
         {
             let mut chunk = (*save.chunk).clone();
+            // What reading the record back gives: the ticks, packed at the save's game time,
+            // are pending again (and so not dirty), and the chunk is clean.
+            let ticks = chunk.scheduled_ticks();
+            let reread = ScheduledTicks {
+                blocks: TickList::from_saved(ticks.blocks.pack(save.game_time)),
+                fluids: TickList::from_saved(ticks.fluids.pack(save.game_time)),
+            };
+            *chunk.scheduled_ticks_mut() = reread;
             chunk.mark_saved();
             return ChunkLoadResult::Loaded(Box::new(chunk));
         }

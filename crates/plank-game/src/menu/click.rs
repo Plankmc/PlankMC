@@ -427,7 +427,10 @@ fn quick_move(
     }
 }
 
-/// `tryRemove(amount, maxAmount)`.
+/// `tryRemove(amount, maxAmount)`: `Slot.remove` (the storage's `removeItem`: the stack
+/// shrinks in place and a block-entity container counts one `setChanged`), then, when the slot
+/// is left empty, `setByPlayer(EMPTY)` (`Slot.set`: `setItem` and `Slot.setChanged`; an
+/// emptied armor slot plays no equip sound).
 pub fn try_remove(
     access: &mut Access<'_>,
     slot: &Slot,
@@ -454,7 +457,11 @@ pub fn try_remove(
     if result.is_empty() {
         return None;
     }
-    access.put(slot, item);
+    let emptied = item.is_empty();
+    access.remove(slot, item);
+    if emptied {
+        access.put(slot, ItemStack::EMPTY);
+    }
     Some(result)
 }
 

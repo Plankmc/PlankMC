@@ -34,7 +34,7 @@ use plank_ports::{
     StorageBacklog, StorageError, StorageErrorKind, StoredAbilities, WorldStorage,
 };
 use plank_types::{ChunkPos, Difficulty, GameMode};
-use plank_world::{BlockEntity, Chunk, LocalPos};
+use plank_world::{BlockEntity, Chunk, LocalPos, SavedTick, ScheduledTick};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -494,6 +494,61 @@ fn loads_read_their_writes_from_pending_saves_and_from_disk() {
     engine.flush(1);
     assert_eq!(marker(&engine.load(a)), 5);
     assert!(engine.hook.saw(FaultPoint::ChunkLoad(a)));
+    engine.assert_no_failures();
+}
+
+/// A chunk served from its pending save carries its ticks as reading the record back would:
+/// packed at the save's game time and pending again, so they do not make it dirty.
+#[test]
+fn a_pending_save_serves_its_ticks_pending_like_the_disk() {
+    let engine = Engine::new(1);
+    let a = key(3, 5);
+    let sand_state = plank_data::blocks::default_state("minecraft:sand").unwrap();
+    let sand = u32::try_from(plank_data::blocks::block_index(sand_state).unwrap()).unwrap();
+    let mut saved = chunk(a, 6);
+    let ticks = saved.scheduled_ticks_mut();
+    ticks.unpack(3);
+    assert!(ticks.blocks.schedule(ScheduledTick {
+        kind: sand,
+        pos: plank_types::BlockPos::new(48, -63, 80),
+        trigger_tick: 20,
+        priority: 0,
+        sub_tick_order: 0,
+    }));
+    let game_time = 7;
+    engine.park();
+    engine.storage.save_chunk(
+        a,
+        ChunkSave {
+            chunk: Box::new(saved),
+            game_time,
+            intent: SaveIntent::Update,
+        },
+    );
+    engine.storage.load_chunk(a);
+    engine.unpark();
+    let ChunkLoadResult::Loaded(served) = engine.sink.loaded(a) else {
+        panic!("not served");
+    };
+    let expected = vec![SavedTick {
+        kind: sand,
+        pos: plank_types::BlockPos::new(48, -63, 80),
+        delay: 13,
+        priority: 0,
+    }];
+    assert_eq!(
+        served.scheduled_ticks().blocks.loaded(),
+        expected.as_slice()
+    );
+    assert!(served.scheduled_ticks().blocks.peek().is_none());
+    assert!(!served.is_unsaved_at(game_time));
+    assert!(!served.is_unsaved_at(1_000));
+
+    engine.flush(1);
+    let ChunkLoadResult::Loaded(disk) = engine.load(a) else {
+        panic!("not on disk");
+    };
+    assert_eq!(disk.scheduled_ticks(), served.scheduled_ticks());
     engine.assert_no_failures();
 }
 

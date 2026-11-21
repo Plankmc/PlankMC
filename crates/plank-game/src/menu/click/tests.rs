@@ -943,6 +943,124 @@ fn creative_slot_is_not_echoed() {
     assert_eq!(out.packets, vec![set_slot(0, 3, 37, item("dirt", 2))]);
 }
 
+// ---------------------------------------------------------------------------------------------
+// `setChanged` counts (each one is a comparator update through the block-entity store)
+// ---------------------------------------------------------------------------------------------
+
+/// A chest menu's core: 27 external slots, then the player's.
+fn chest_core() -> MenuCore {
+    let mut slots: Vec<Slot> = (0..27)
+        .map(|i| Slot::new(Source::External, i, SlotKind::Plain))
+        .collect();
+    slots.extend((9..36).map(|i| Slot::new(Source::Inventory, i, SlotKind::Plain)));
+    slots.extend((0..9).map(|i| Slot::new(Source::Inventory, i, SlotKind::Plain)));
+    MenuCore::new(1, slots)
+}
+
+/// Runs one click on `core` over `contents` and returns the `setChanged` count it left.
+fn changes_of(
+    core: &mut MenuCore,
+    inv: &mut PlayerInventory,
+    contents: &mut crate::container::block_entity::ContainerContents,
+    slot: i32,
+    button: i32,
+    input: ClickInput,
+) -> u32 {
+    let player = PlayerState {
+        creative: false,
+        spectator: false,
+        present: true,
+    };
+    let mut local = Vec::new();
+    let mut out = MenuOutput::default();
+    {
+        let mut access = Access {
+            inventory: inv,
+            local: &mut local,
+            external: Some(&mut *contents),
+            local_changed: false,
+        };
+        super::do_click(
+            core,
+            &mut TestChest,
+            &mut access,
+            &player,
+            &mut out,
+            slot,
+            button,
+            input,
+        );
+    }
+    contents.take_changes()
+}
+
+/// Vanilla's counts for a chest: a whole stack taken (`removeItem`, `setByPlayer(EMPTY)`'s
+/// `setItem` and `Slot.setChanged`, `onTake`, `doClick`'s final `Slot.setChanged`) is 5; half a
+/// stack (no `setByPlayer`) 3; a stack put into an empty slot or merged 3 (S9: Paper 5 and 3).
+#[test]
+fn pickup_counts_set_changed_like_vanilla() {
+    use crate::container::block_entity::ContainerContents;
+    let mut contents = ContainerContents::empty(27);
+    contents.set(0, ItemSlot::from_stack(item("stone", 64)));
+    contents.take_changes();
+    let mut inv = PlayerInventory::new();
+    let mut core = chest_core();
+    // The whole stack out.
+    let n = changes_of(&mut core, &mut inv, &mut contents, 0, 0, ClickInput::Pickup);
+    assert_eq!(n, 5);
+    assert_eq!(core.carried, item("stone", 64));
+    assert!(contents.get(0).is_empty());
+    // Back into the empty slot.
+    let n = changes_of(&mut core, &mut inv, &mut contents, 0, 0, ClickInput::Pickup);
+    assert_eq!(n, 3);
+    assert!(core.carried.is_empty());
+    // Half of it out.
+    let n = changes_of(&mut core, &mut inv, &mut contents, 0, 1, ClickInput::Pickup);
+    assert_eq!(n, 3);
+    assert_eq!(core.carried, item("stone", 32));
+    assert_eq!(contents.get(0).stack().map(ItemStack::count), Some(32));
+    // Merged back.
+    let n = changes_of(&mut core, &mut inv, &mut contents, 0, 0, ClickInput::Pickup);
+    assert_eq!(n, 3);
+    assert_eq!(contents.get(0).stack().map(ItemStack::count), Some(64));
+}
+
+/// A hopper's `removeItem` and `setItem` count nothing: a whole stack taken is 3.
+#[test]
+fn pickup_from_a_hopper_counts_slot_set_changed_only() {
+    use crate::container::block_entity::ContainerContents;
+    let mut contents = ContainerContents::empty(27).without_set_counts();
+    contents.set(0, ItemSlot::from_stack(item("stone", 64)));
+    let mut inv = PlayerInventory::new();
+    let mut core = chest_core();
+    let n = changes_of(&mut core, &mut inv, &mut contents, 0, 0, ClickInput::Pickup);
+    assert_eq!(n, 3);
+    let n = changes_of(&mut core, &mut inv, &mut contents, 0, 0, ClickInput::Pickup);
+    assert_eq!(
+        n, 2,
+        "put back: `Slot.set`'s `setChanged` and the final one"
+    );
+}
+
+/// A swap out of a chest slot (`setByPlayer(EMPTY)`, then `onTake`) is 3; a whole stack
+/// thrown (`safeTake`: `tryRemove` and `onTake`) is 4.
+#[test]
+fn swap_and_throw_count_set_changed_like_vanilla() {
+    use crate::container::block_entity::ContainerContents;
+    let mut contents = ContainerContents::empty(27);
+    contents.set(0, ItemSlot::from_stack(item("stone", 64)));
+    contents.set(1, ItemSlot::from_stack(item("dirt", 10)));
+    contents.take_changes();
+    let mut inv = PlayerInventory::new();
+    let mut core = chest_core();
+    let n = changes_of(&mut core, &mut inv, &mut contents, 0, 0, ClickInput::Swap);
+    assert_eq!(n, 3);
+    assert_eq!(inv.stack(0).unwrap(), item("stone", 64));
+    let n = changes_of(&mut core, &mut inv, &mut contents, 1, 1, ClickInput::Throw);
+    assert_eq!(n, 4);
+    assert!(contents.get(1).is_empty());
+}
+
 #[test]
 fn container_counter_cycles_1_to_100() {
     let mut menus = PlayerMenus::new();

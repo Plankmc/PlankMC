@@ -465,7 +465,7 @@ impl ChunkManager {
         let mut dirty: Vec<ChunkPos> = self
             .holders
             .iter()
-            .filter(|(_, h)| needs_save(&h.state))
+            .filter(|(_, h)| needs_save(&h.state, ctx.game_time))
             .map(|(pos, _)| *pos)
             .collect();
         dirty.sort_unstable();
@@ -481,7 +481,7 @@ impl ChunkManager {
                         intent: *intent,
                     },
                 );
-                chunk.mark_saved();
+                chunk.mark_saved_at(ctx.game_time);
             }
         }
         dirty.len()
@@ -503,7 +503,7 @@ impl ChunkManager {
         let mut dirty: Vec<ChunkPos> = self
             .holders
             .iter()
-            .filter(|(_, h)| needs_save(&h.state))
+            .filter(|(_, h)| needs_save(&h.state, ctx.game_time))
             .map(|(pos, _)| *pos)
             .collect();
         dirty.sort_unstable();
@@ -660,15 +660,16 @@ impl BlockGetter for LoadedBlocks<'_> {
     }
 }
 
-/// Whether a holder state is a dirty, persistent chunk that must be saved.
-fn needs_save(state: &HolderState) -> bool {
+/// Whether a holder state is a dirty, persistent chunk that must be saved at game time
+/// `game_time` (its content changed or its tick lists are dirty: `Chunk::is_unsaved_at`).
+fn needs_save(state: &HolderState, game_time: i64) -> bool {
     matches!(
         state,
         HolderState::Ready {
             chunk,
             persistence: Persistence::Persistent,
             ..
-        } if chunk.is_unsaved()
+        } if chunk.is_unsaved_at(game_time)
     )
 }
 

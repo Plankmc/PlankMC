@@ -180,6 +180,15 @@ impl Storage for Lent<'_> {
             Self::Ender(s) => s.set_changed(),
         }
     }
+
+    fn remove_item(&mut self, index: usize, rest: ItemSlot) {
+        // The crafter's `removeItem` is the base container's (no slot state change).
+        match self {
+            Self::One(s) | Self::Crafter { contents: s, .. } => s.remove_item(index, rest),
+            Self::Two(s) => s.remove_item(index, rest),
+            Self::Ender(s) => s.remove_item(index, rest),
+        }
+    }
 }
 
 /// `block_interaction_range` of a player (4.5, 5 in creative mode).

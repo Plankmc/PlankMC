@@ -803,6 +803,165 @@ fn a_shutdown_save_failure_is_ignored() {
     assert!(!h.chunks.get(pos).unwrap().is_unsaved());
 }
 
+// ---------------------------------------------------------------------------------------------
+// Tick lists and saving (Paper's rule)
+// ---------------------------------------------------------------------------------------------
+
+fn queued_tick(x: i32, trigger: i64) -> plank_world::ScheduledTick {
+    plank_world::ScheduledTick {
+        kind: 37,
+        pos: plank_types::BlockPos::new(x, -60, 0),
+        trigger_tick: trigger,
+        priority: 0,
+        sub_tick_order: 0,
+    }
+}
+
+/// A stored chunk with one pending block tick (as loaded).
+fn stored_with_ticks(pos: ChunkPos) -> Box<Chunk> {
+    let mut chunk = stored_chunk(pos);
+    chunk.scheduled_ticks_mut().blocks =
+        plank_world::TickList::from_saved(vec![plank_world::SavedTick {
+            kind: 37,
+            pos: plank_types::BlockPos::new(pos.min_block_x(), -60, pos.min_block_z()),
+            delay: 5,
+            priority: 0,
+        }]);
+    chunk
+}
+
+impl Harness {
+    /// `/save-all` at game time `game_time`; returns the chunks handed to storage.
+    fn save_dirty_at(&mut self, game_time: i64) -> BTreeSet<ChunkPos> {
+        self.storage.clear_requests();
+        let ctx = ChunkCtx {
+            storage: &self.storage,
+            generator: &self.generator,
+            game_time,
+        };
+        self.chunks.save_dirty(&ctx);
+        self.saves().into_iter().map(|(pos, _)| pos).collect()
+    }
+
+    /// A settled vd-2 harness whose chunks at `stored` load with one pending tick each, all
+    /// saved at the returned game time.
+    fn with_stored_ticks(stored: &[ChunkPos]) -> (Self, i64) {
+        let mut h = Self::new(2, StorageTuning::default());
+        for &pos in stored {
+            h.storage
+                .script_chunk(key(pos), ChunkLoadResult::Loaded(stored_with_ticks(pos)));
+        }
+        h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+        h.settle();
+        let t = i64::try_from(h.now).unwrap();
+        // Everything else (generated, relit) is saved once.
+        h.save_dirty_at(t);
+        assert!(h.save_dirty_at(t).is_empty());
+        (h, t)
+    }
+}
+
+#[test]
+fn save_all_writes_chunks_whose_tick_lists_are_dirty_at_the_game_time() {
+    let queued = ChunkPos::new(0, 0);
+    let pending = ChunkPos::new(1, 0);
+    let unpacked = ChunkPos::new(0, 1);
+    let (mut h, t) = Harness::with_stored_ticks(&[queued, pending, unpacked]);
+
+    // A scheduled tick makes the chunk need a save at once; pending ticks never do.
+    let chunk = h.chunks.get_mut(queued).unwrap();
+    chunk.scheduled_ticks_mut().unpack(t);
+    assert!(
+        chunk
+            .scheduled_ticks_mut()
+            .blocks
+            .schedule(queued_tick(3, t + 40))
+    );
+    assert!(!chunk.is_unsaved(), "the chunk's own flag is untouched");
+    assert_eq!(h.save_dirty_at(t), BTreeSet::from([queued]));
+    assert!(
+        h.save_dirty_at(t).is_empty(),
+        "clean at the game time of the save"
+    );
+    // The game time moved: queued ticks are written again, pending ones are not.
+    assert_eq!(h.save_dirty_at(t + 1), BTreeSet::from([queued]));
+
+    // Unpacked at t + 5: nothing to write at t + 5, rewritten at t + 6.
+    h.chunks
+        .get_mut(unpacked)
+        .unwrap()
+        .scheduled_ticks_mut()
+        .unpack(t + 5);
+    assert_eq!(h.save_dirty_at(t + 5), BTreeSet::from([queued]));
+    assert_eq!(h.save_dirty_at(t + 6), BTreeSet::from([queued, unpacked]));
+    assert!(h.save_dirty_at(t + 6).is_empty());
+
+    // A polled tick needs a save even at the same game time.
+    let chunk = h.chunks.get_mut(unpacked).unwrap();
+    assert!(chunk.scheduled_ticks_mut().blocks.poll().is_some());
+    assert_eq!(h.save_dirty_at(t + 6), BTreeSet::from([unpacked]));
+    // Its queue is empty now: clean whatever the game time; the pending chunk never shows.
+    assert_eq!(h.save_dirty_at(t + 50), BTreeSet::from([queued]));
+}
+
+#[test]
+fn shutdown_and_unload_saves_use_the_game_time() {
+    let queued = ChunkPos::new(0, 0);
+    let pending = ChunkPos::new(1, 0);
+    // Unpacked at the game time of the shutdown: nothing to write (a frozen server).
+    let (mut h, t) = Harness::with_stored_ticks(&[queued, pending]);
+    h.chunks
+        .get_mut(queued)
+        .unwrap()
+        .scheduled_ticks_mut()
+        .unpack(t);
+    h.storage.clear_requests();
+    assert_eq!(h.save_all(), 0);
+    assert!(h.saves().is_empty());
+
+    // Unloaded at later game times: the unpacked chunk's delays are stale; the pending one
+    // has nothing to write.
+    let (mut h, t) = Harness::with_stored_ticks(&[queued, pending]);
+    h.chunks
+        .get_mut(queued)
+        .unwrap()
+        .scheduled_ticks_mut()
+        .unpack(t);
+    h.storage.clear_requests();
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..=200 {
+        h.tick();
+    }
+    assert_eq!(h.chunks.loaded_count(), 0);
+    let saved: BTreeSet<ChunkPos> = h.saves().into_iter().map(|(pos, _)| pos).collect();
+    assert!(saved.contains(&queued), "{saved:?}");
+    assert!(!saved.contains(&pending), "{saved:?}");
+}
+
+#[test]
+fn autosave_rewrites_queued_ticks_while_the_game_time_moves() {
+    let mut h = autosaving_harness();
+    // The generated chunks' first autosave.
+    assert_eq!(autosave_once(&mut h), 81);
+    let pos = ChunkPos::new(0, 0);
+    let t = i64::try_from(h.now).unwrap();
+    let chunk = h.chunks.get_mut(pos).unwrap();
+    chunk.scheduled_ticks_mut().unpack(t);
+    assert!(
+        chunk
+            .scheduled_ticks_mut()
+            .blocks
+            .schedule(queued_tick(1, t + 1_000))
+    );
+    // Each autosave writes it again (scheduled, then the game time moved), nothing else.
+    for _ in 0..2 {
+        h.storage.clear_requests();
+        assert_eq!(autosave_once(&mut h), 1);
+        let saved: Vec<ChunkPos> = h.saves().into_iter().map(|(p, _)| p).collect();
+        assert_eq!(saved, [pos]);
+    }
+}
+
 #[test]
 fn a_completion_for_a_holder_that_is_not_loading_is_ignored() {
     let mut h = Harness::new(2, StorageTuning::default());
