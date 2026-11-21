@@ -3,9 +3,9 @@
 //!
 //! The lectern's `useItemOn` decides whether its menu use runs: with a book on it, the
 //! empty-hand use runs (the book's menu); a lectern book in hand would be put on the lectern
-//! (vanilla `SUCCESS`; Plank consumes the click and does nothing); an empty main hand passes;
-//! anything else asks for the empty-hand use, which consumes the click without a book. The
-//! menu itself is not implemented (the application consumes the click).
+//! (vanilla `SUCCESS`; `block_entity::lectern` puts it on, M9b D35); an empty main hand
+//! passes; anything else asks for the empty-hand use, which consumes the click without a book.
+//! The book menu lives in `menu::lectern` and the application's containers.
 
 use plank_items::ItemStack;
 use plank_items::components::{ComponentType, ComponentValue};

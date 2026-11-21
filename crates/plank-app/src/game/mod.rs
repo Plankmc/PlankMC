@@ -430,6 +430,10 @@ impl ServerState {
             | S::BundleItemSelected(_) => {
                 inventory::handlers::handle_packet(self, connection, packet);
             }
+            // M9b D35: the lectern menu's buttons (other button menus do not exist yet).
+            S::ContainerButtonClick(p) => {
+                containers::button_click(self, connection, p.container_id.0, p.button_id.0);
+            }
             // M9 R8: the crafter menu's slot toggles.
             S::ContainerSlotStateChanged(p) => containers::slot_state_changed(
                 self,

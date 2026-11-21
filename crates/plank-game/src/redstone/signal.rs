@@ -558,15 +558,19 @@ mod tests {
         assert!(!crate::blocks::vanilla().is_conductor(&world, state("glass"), R));
         // Shulker boxes: closed (no live lid, never opened since loaded) conducts.
         assert!(conducts("shulker_box") && conducts("red_shulker_box"));
-        // A live lid: open does not conduct; closing conducts once the 10-tick animation is
-        // over.
+        // A live lid (M9b D35): open does not conduct; closing conducts once the lid's
+        // animation has settled to closed.
         let mut lid = ShulkerLid::default();
         assert!(shulker_lid_conducts(&lid, 0));
         lid.start_open();
-        assert!(!shulker_lid_conducts(&lid, 5));
-        lid.stop_open(100);
-        assert!(!shulker_lid_conducts(&lid, 105));
-        assert!(shulker_lid_conducts(&lid, 110));
+        lid.set_open_count(1);
+        assert!(!shulker_lid_conducts(&lid, 0));
+        lid.stop_open(0);
+        lid.set_open_count(0);
+        lid.advance();
+        assert!(!shulker_lid_conducts(&lid, 0));
+        lid.settle();
+        assert!(shulker_lid_conducts(&lid, 0));
     }
 
     #[test]

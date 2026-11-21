@@ -705,7 +705,7 @@ fn lecterns_face_the_player_and_decide_their_use_like_vanilla() {
         use_with(with_book, Hand::Main, &book),
         InteractionResult::TryWithEmptyHand
     );
-    // Through the dispatch, a book is taken without effect: nothing is placed or changed.
+    // Through the dispatch, a book goes on the lectern (M9b D35).
     let mut book = item("writable_book");
     let out = use_main(
         &mut world,
@@ -715,7 +715,7 @@ fn lecterns_face_the_player_and_decide_their_use_like_vanilla() {
         top(p(0, 0, 0)),
     );
     assert_eq!(out.result, SUCCESS);
-    assert_eq!(world.state(p(0, 0, 0)), lectern);
+    assert!(super::state::get_bool(world.state(p(0, 0, 0)), "has_book"));
 }
 
 #[test]

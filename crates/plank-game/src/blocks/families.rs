@@ -89,7 +89,7 @@ use super::BlockBehaviour;
 use super::reactor::{AnalogKind, GrowingKind, RailKind, Reactor, reactor};
 use super::shape_update::ShapeUpdate;
 use super::{amethyst, cauldron, composter, coral as coral_blocks, shelf, weathering};
-use crate::block_entity::{gateway, lectern};
+use crate::block_entity::{gateway, jukebox, lectern};
 use crate::growth;
 use crate::interaction::place_context::{PlaceContext, Placer};
 use crate::redstone::{
@@ -1070,6 +1070,7 @@ impl BlockBehaviour for FamiliesBehaviour {
                 crate::redstone::analog::affect_neighbors_after_removal(world, old, pos, moved);
             }
             R::Rail(_) => rail::affect_neighbors_after_removal(world, old, pos, moved),
+            R::Shelf => shelf::affect_neighbors_after_removal(world, old, pos, moved),
             _ => {}
         }
     }
@@ -1248,6 +1249,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             // A placed kelp head draws its random age (`growth_plants::placement_head_age`).
             Reactor::Kelp => growth_plants::draw_head_age(world),
             Reactor::Coral(_) => coral::set_placed_by(world, state, pos),
+            Reactor::Jukebox => jukebox::set_placed_by(world, state, pos),
             _ if is_growth_plant(family(state)) => {
                 growth_plants::set_placed_by(world, state, pos);
             }
@@ -1277,6 +1279,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::RedstoneBlock => signal::powered_block_is_signal_source(state),
             R::DaylightDetector => daylight::is_signal_source(state),
             R::Lectern => lectern::is_signal_source(state),
+            R::Jukebox => jukebox::is_signal_source(state),
             _ => false,
         }
     }
@@ -1301,6 +1304,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::RedstoneBlock => signal::powered_block_signal(state, direction),
             R::DaylightDetector => daylight::signal(world, state, pos, direction),
             R::Lectern => lectern::signal(world, state, pos, direction),
+            R::Jukebox => jukebox::signal(world, state, pos, direction),
             _ => 0,
         }
     }

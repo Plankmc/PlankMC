@@ -674,13 +674,6 @@ pub(crate) fn open_lectern(state: &mut ServerState, connection: ConnectionId, po
 /// build) gives them the book or drops it; the world's side effects go out at once, then the
 /// menu broadcasts (`setData`'s and the handler's `broadcastChanges`). Any other menu or button
 /// is ignored.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "`game::handle_packet` routes `container_button_click` here (M9b W3 hand-off)"
-    )
-)]
 pub(crate) fn button_click(
     state: &mut ServerState,
     connection: ConnectionId,
