@@ -376,6 +376,7 @@ fn m9b_block_use_item_on(
         Reactor::Composter => composter::use_item_on(world, context, hand, stack, state, hit),
         Reactor::Jukebox => jukebox::use_item_on(world, context, hand, stack, state, hit),
         Reactor::Lectern => lectern::use_item_on(world, context, hand, stack, state, hit),
+        Reactor::SweetBerry => crate::growth::berries::use_item_on(stack, state),
         _ if name(state) == "minecraft:tnt"
             && matches!(
                 stack.item().name(),
