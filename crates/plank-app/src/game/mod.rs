@@ -19,8 +19,6 @@ mod chunk_view;
 mod chunks;
 pub mod commands;
 mod containers;
-// Package DTC (M9 W2) calls the rest of this API.
-#[allow(dead_code, reason = "package DTC (M9 W2) calls the rest of this API")]
 mod debug;
 mod entities;
 mod interaction;
@@ -458,7 +456,7 @@ impl ServerState {
             S::SignUpdate(packet) => self.handle_sign_update(connection, &packet),
             // M9 D30: the `minecraft:debug_subscription` ids a client asks for (kept per
             // connection; only operators receive the events).
-            S::DebugSubscriptionRequest(request) => self.debug.request(
+            S::DebugSubscriptionRequest(request) => self.request_debug_subscriptions(
                 connection,
                 request.subscriptions.iter().map(|id| id.0).collect(),
             ),
@@ -887,6 +885,9 @@ impl ServerState {
             self.tick_block_entities();
             self.drain_phase_outbox(mark);
         }
+
+        // M9 D30: the debug subscriptions advance every tick, frozen or not.
+        self.tick_debug_subscriptions();
 
         // 6d. Light pass (M8 D35) over this tick's light work; its light updates go out in the
         // next tick's broadcast.

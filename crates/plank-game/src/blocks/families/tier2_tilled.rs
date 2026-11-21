@@ -2,8 +2,9 @@
 //!
 //! Both survive only without a solid block above (a fence gate may stand on a path,
 //! `#maintains_farmland` blocks on farmland); placed under one they become dirt. A solid
-//! block put on top schedules the tick that turns them back into dirt (recorded, not run:
-//! D9). Moisture and trampling are M9.
+//! block put on top schedules the tick that turns them back into dirt
+//! ([`super::ticked::tilled`], M9 D14). Moisture is M9b, trampling and pushing entities up
+//! M10.
 
 use plank_types::BlockPos;
 

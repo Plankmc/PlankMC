@@ -45,6 +45,7 @@ pub mod auth_server;
 pub mod blocks_cases;
 pub mod client;
 pub mod compare;
+pub mod debug_trace;
 pub mod fixtures;
 pub mod harness;
 pub mod interaction;

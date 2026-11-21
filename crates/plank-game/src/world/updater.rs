@@ -18,12 +18,30 @@
 //!
 //! The run executes through [`BlockWorld`], so the state the updater keeps between steps is
 //! only its stack, the current layer and the count.
+//!
+//! # The debug listener (M9 design D30, spike S1)
+//!
+//! An [`UpdateListener`] sees every update as it starts: at the top of each outer iteration of
+//! the run (after the layer was pushed), every position of the entry on top of the stack is
+//! reported, the order oracle of vanilla's `minecraft:neighbor_updates` debug subscription:
+//!
+//! * a shape update reports the position being updated (not the changed neighbour), a single
+//!   neighbour update its position;
+//! * a six-neighbour update reports its targets in [`UPDATE_ORDER`] (W E D U N S), without the
+//!   skipped face, and reports them all again, in full, each time it resumes after a nested
+//!   layer ran (Paper does both, S1);
+//! * updates dropped by the cap are never reported.
+//!
+//! The application turns the listener on for the ticks an operator is subscribed
+//! ([`UpdateListener::Outbox`]: one [`WorldEvent::NeighborUpdate`] per position, in push order
+//! with the other side effects); in-process order tests collect the positions instead
+//! ([`UpdateListener::Collect`], read with [`NeighborUpdater::take_trace`]).
 
 use plank_types::BlockPos;
 
 use super::events::WorldEvent;
 use super::flags::{DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES, UpdateFlags};
-use super::{BlockWorld, Direction, UPDATE_ORDER, relative};
+use super::{BlockWorld, Direction, UPDATE_ORDER, WorldContext, relative};
 use crate::blocks::shape_update::{ShapeUpdate, execute_shape_update};
 
 /// One queued update.
@@ -54,6 +72,23 @@ enum Update {
 }
 
 impl Update {
+    /// The positions the debug listener reports when this entry starts or resumes: the
+    /// updated position, or every target of a six-neighbour update (W E D U N S, without the
+    /// skipped face), whatever step it is at.
+    fn report(&self, out: &mut impl FnMut(BlockPos)) {
+        match self {
+            Update::Shape { update, .. } => out(update.pos),
+            Update::Simple { pos, .. } | Update::Full { pos, .. } => out(*pos),
+            Update::Multi { source, skip, .. } => {
+                for direction in UPDATE_ORDER {
+                    if Some(direction) != *skip {
+                        out(relative(*source, direction));
+                    }
+                }
+            }
+        }
+    }
+
     /// Runs one step; `true` when the entry has more steps.
     fn run_next(&mut self, world: &mut dyn BlockWorld) -> bool {
         match self {
@@ -109,6 +144,20 @@ impl Update {
     }
 }
 
+/// Where the debug listener's positions go (see the module documentation).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateListener {
+    /// No listener: nothing is reported.
+    #[default]
+    Off,
+    /// Each reported position is appended here, in order (in-process order tests; read with
+    /// [`NeighborUpdater::take_trace`]).
+    Collect(Vec<BlockPos>),
+    /// Each reported position is pushed onto the outbox as a [`WorldEvent::NeighborUpdate`]
+    /// (the application's `minecraft:neighbor_updates` subscription, D30).
+    Outbox,
+}
+
 /// The collecting neighbour updater of one level.
 #[derive(Debug, Clone)]
 pub struct NeighborUpdater {
@@ -116,6 +165,7 @@ pub struct NeighborUpdater {
     stack: Vec<Update>,
     added: Vec<Update>,
     count: i64,
+    listener: UpdateListener,
 }
 
 impl Default for NeighborUpdater {
@@ -132,6 +182,7 @@ impl NeighborUpdater {
             stack: Vec::new(),
             added: Vec::new(),
             count: 0,
+            listener: UpdateListener::Off,
         }
     }
 
@@ -143,6 +194,30 @@ impl NeighborUpdater {
     /// Whether a run is going.
     pub fn is_running(&self) -> bool {
         self.count > 0
+    }
+
+    /// The debug listener.
+    pub fn listener(&self) -> &UpdateListener {
+        &self.listener
+    }
+
+    /// Replaces the debug listener (positions collected so far go with the old one).
+    pub fn set_listener(&mut self, listener: UpdateListener) {
+        self.listener = listener;
+    }
+
+    /// Whether a debug listener is on.
+    pub fn is_listening(&self) -> bool {
+        self.listener != UpdateListener::Off
+    }
+
+    /// Takes the positions an [`UpdateListener::Collect`] listener gathered so far, in order;
+    /// the listener keeps collecting. Empty for any other listener.
+    pub fn take_trace(&mut self) -> Vec<BlockPos> {
+        match &mut self.listener {
+            UpdateListener::Collect(trace) => std::mem::take(trace),
+            UpdateListener::Off | UpdateListener::Outbox => Vec::new(),
+        }
     }
 }
 
@@ -244,6 +319,8 @@ fn run_updates(world: &mut dyn BlockWorld) {
         while let Some(update) = updater.added.pop() {
             updater.stack.push(update);
         }
+        // The entry about to start or resume is reported (D30).
+        report_top(world.context());
         // The top entry is moved out while it runs: updates it adds go to the layer.
         while let Some(mut top) = world.context().updater.stack.pop() {
             let more = top.run_next(world);
@@ -261,6 +338,23 @@ fn run_updates(world: &mut dyn BlockWorld) {
     updater.stack.clear();
     updater.added.clear();
     updater.count = 0;
+}
+
+/// Hands the positions of the entry on top of the stack to the debug listener.
+fn report_top(context: &mut WorldContext) {
+    let WorldContext {
+        updater, events, ..
+    } = context;
+    let Some(top) = updater.stack.last() else {
+        return;
+    };
+    match &mut updater.listener {
+        UpdateListener::Off => {}
+        UpdateListener::Collect(trace) => top.report(&mut |pos| trace.push(pos)),
+        UpdateListener::Outbox => {
+            top.report(&mut |pos| events.push(WorldEvent::NeighborUpdate { pos }));
+        }
+    }
 }
 
 #[cfg(test)]

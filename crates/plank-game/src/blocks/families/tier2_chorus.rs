@@ -6,8 +6,8 @@
 //! plant when something is both above and below it. A chorus flower survives on a plant or a
 //! supporting block, or in the air beside exactly one plant with nothing else around.
 //!
-//! A plant or flower that can no longer survive is broken by its scheduled tick (recorded,
-//! not run: D9); placement checks survival like vanilla.
+//! A plant or flower that can no longer survive is broken by its scheduled tick
+//! ([`super::ticked::chorus`], M9 D14); placement checks survival like vanilla. Growth is M9b.
 
 use plank_types::BlockPos;
 

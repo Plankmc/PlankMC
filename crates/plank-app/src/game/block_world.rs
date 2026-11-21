@@ -56,6 +56,8 @@ pub(crate) struct BlockChanges {
     acks: FxHashMap<ConnectionId, i32>,
     /// Source of sound seeds.
     seed: u64,
+    /// Who receives the `minecraft:neighbor_updates` debug events (M9 D30, `game::debug`).
+    pub debug_audience: super::debug::NeighborUpdateAudience,
     /// What the tick phases did and the side effects tests push into them
     /// (`level_tick::TickProbe`).
     #[cfg(test)]
@@ -77,6 +79,7 @@ impl BlockChanges {
             changed: IndexMap::new(),
             acks: FxHashMap::default(),
             seed: 0x5DEE_CE66_D1CE_4E5B,
+            debug_audience: super::debug::NeighborUpdateAudience::default(),
             #[cfg(test)]
             probe: super::level_tick::TickProbe::default(),
         }

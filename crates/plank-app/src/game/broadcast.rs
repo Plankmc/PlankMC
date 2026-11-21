@@ -300,6 +300,8 @@ pub(crate) fn dispatch_events(
                     );
                 }
             }
+            // D30: the neighbour updater's debug listener.
+            WorldEvent::NeighborUpdate { pos } => changes.debug_audience.send(players, pos),
             WorldEvent::ChainedUpdatesCapped { pos } => {
                 error!(
                     "Too many chained neighbor updates. Skipping the rest. First skipped position: {pos}"

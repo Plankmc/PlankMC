@@ -5,11 +5,11 @@
 //! cannot be placed). A scaffolding with a distance that does not stand on another is a
 //! `bottom` one. It is waterlogged in a water source.
 //!
-//! Vanilla recomputes both in a scheduled tick after every placement and shape update, and
-//! breaks or drops the scaffolding there; the tick is recorded, not run (D9), so the state
-//! stays what placement chose. The scaffolding item's column extension (clicking a scaffolding
-//! with scaffolding builds at the end of its column) is not implemented: the item places next
-//! to the clicked face like other blocks.
+//! Both are recomputed in a scheduled tick after every placement and shape update
+//! ([`super::ticked::scaffolding`], M9 D14), which breaks a scaffolding that lost its support
+//! (a falling one stays until M10). The scaffolding item's column extension (clicking a
+//! scaffolding with scaffolding builds at the end of its column) is not implemented: the item
+//! places next to the clicked face like other blocks.
 
 use plank_types::BlockPos;
 
@@ -52,6 +52,17 @@ pub fn distance(world: &dyn BlockWorld, pos: BlockPos) -> i32 {
         }
     }
     distance
+}
+
+/// `state` with the `distance` and `bottom` its surroundings give it now (the scaffolding's
+/// scheduled tick, [`super::ticked::scaffolding`]).
+pub(super) fn recomputed(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> u16 {
+    let distance = distance(world, pos);
+    with_bool(
+        with_int(state, "distance", distance),
+        "bottom",
+        is_bottom(world, pos, distance),
+    )
 }
 
 /// `ScaffoldingBlock.isBottom`.

@@ -45,7 +45,13 @@ fn distance_at(state: u16) -> i32 {
     }
 }
 
-/// `LeavesBlock.updateDistance`: one more than the nearest neighbour's distance.
+/// `LeavesBlock.updateDistance`: `state` with the distance its neighbours give it now (the
+/// leaves' scheduled tick, [`super::ticked::leaves`]).
+pub(super) fn with_updated_distance(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> u16 {
+    with_int(state, "distance", leaf_distance(world, pos))
+}
+
+/// One more than the nearest neighbour's distance (`LeavesBlock.updateDistance`).
 fn leaf_distance(world: &dyn BlockWorld, pos: BlockPos) -> i32 {
     let mut distance = MAX_DISTANCE;
     for direction in Direction::ALL {
@@ -108,7 +114,7 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
             with_bool(state, "snowy", is_snowy_setting(update.neighbor_state))
         }
         Family::Leaves => {
-            // The distance itself is updated by the scheduled tick (M9).
+            // The distance itself is updated by the scheduled tick (`ticked::leaves`).
             let distance = distance_at(update.neighbor_state) + 1;
             if distance != 1 || get_int(state, "distance") != Some(distance) {
                 let block = block_id(state);

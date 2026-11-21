@@ -129,6 +129,12 @@ pub enum WorldEvent {
         /// The first position whose update was skipped.
         pos: BlockPos,
     },
+    /// A position the neighbour updater's debug listener reported (M9 design D30): one
+    /// `minecraft:neighbor_updates` `debug/event` to the subscribed operators tracking its chunk.
+    NeighborUpdate {
+        /// The position whose update starts.
+        pos: BlockPos,
+    },
     /// A block entity did not fit its new block state and was replaced (vanilla's "Found
     /// mismatched block entity" warning).
     MismatchedBlockEntity {

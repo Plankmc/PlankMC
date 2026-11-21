@@ -1,5 +1,7 @@
 //! Orientation families: axis from the clicked face, facing rules, chests (pairing), hoppers,
-//! rods, amethyst clusters, and falling blocks (sand, anvils, concrete powder).
+//! rods, amethyst clusters, and falling blocks (sand, anvils, concrete powder), which schedule
+//! their fall tick like vanilla; the tick runs and does nothing until M10
+//! ([`super::ticked::falling`], M9 D1).
 
 use plank_types::BlockPos;
 
