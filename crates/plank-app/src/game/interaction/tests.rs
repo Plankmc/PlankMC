@@ -1,4 +1,4 @@
-//! Digging through the game loop: packets in, outbox and acknowledgements out.
+//! Digging and buckets through the game loop: packets in, outbox and acknowledgements out.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -32,11 +32,21 @@ fn world_info() -> WorldInfo {
 }
 
 fn join(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel) -> Recorder {
+    join_as(state, storage, channel, 1, "Digger")
+}
+
+fn join_as(
+    state: &mut ServerState,
+    storage: &MemoryStorage,
+    channel: &Channel,
+    connection: ConnectionId,
+    name: &str,
+) -> Recorder {
     let recorder = Recorder::default();
     state.handle(
         Inbound::Join(JoinRequest {
-            connection: 1,
-            profile: GameProfile::offline("Digger"),
+            connection,
+            profile: GameProfile::offline(name),
             client_info: None,
             address: None,
             sink: Box::new(recorder.clone()),
@@ -46,7 +56,7 @@ fn join(state: &mut ServerState, storage: &MemoryStorage, channel: &Channel) -> 
     pump(state, storage, channel);
     state.handle(
         Inbound::Packet {
-            connection: 1,
+            connection,
             packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
         },
         Instant::now(),
@@ -322,4 +332,267 @@ fn a_block_destroyed_with_drops_drops_once() {
     let items = state.world.chunks.items.snapshot();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].0.item().name(), "minecraft:dirt");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Buckets (M9 D21): `use_item` with Paper's packet order
+// ---------------------------------------------------------------------------------------------
+
+/// A survival player looking down at a stone block under their feet while holding `count` of
+/// `item`, watched by a second player; recordings cleared. Returns the cell above the stone
+/// (where the player stands and where a full bucket pours).
+fn bucket_setup(
+    item: &str,
+    count: i32,
+    configure: impl FnOnce(&mut crate::ServerSettings),
+) -> (
+    ServerState,
+    Arc<MemoryStorage>,
+    Channel,
+    Recorder,
+    Recorder,
+    BlockPos,
+) {
+    let (mut state, storage, channel) =
+        state_full(2, |_| {}, world_info(), configure, test_ports());
+    let recorder = join(&mut state, &storage, &channel);
+    let feet = state.players[&1].pos();
+    #[allow(clippy::cast_possible_truncation)]
+    let target = BlockPos::new(
+        feet.x.floor() as i32,
+        feet.y.floor() as i32,
+        feet.z.floor() as i32,
+    );
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    let below = BlockPos::new(target.x, target.y - 1, target.z);
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(below, stone, UpdateFlags::ALL)
+    );
+    hold(&mut state, 0, item, count);
+    let observer = join_as(&mut state, &storage, &channel, 2, "Observer");
+    for _ in 0..3 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+    }
+    recorder.0.lock().unwrap().clear();
+    observer.0.lock().unwrap().clear();
+    (state, storage, channel, recorder, observer, target)
+}
+
+fn stack_of(item: &str, count: i32) -> plank_items::ItemStack {
+    plank_items::ItemStack::of(plank_items::ItemId::from_name(item).unwrap(), count)
+}
+
+/// Puts `count` of `item` into inventory slot `slot` of player 1.
+fn hold(state: &mut ServerState, slot: usize, item: &str, count: i32) {
+    let player = state.players.get_mut(&1).unwrap();
+    player
+        .inventory_mut()
+        .items
+        .set_stack(slot, stack_of(item, count));
+}
+
+/// Player 1 uses the main-hand item looking straight down.
+fn use_item(state: &mut ServerState, sequence: i32) {
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::UseItem(play::UseItem {
+                hand: play::InteractionHand::MainHand,
+                sequence: VarInt(sequence),
+                yaw: 0.0,
+                pitch: 90.0,
+            }),
+        },
+        Instant::now(),
+    );
+}
+
+/// The packets of a use sent so far (other traffic filtered out), and clears the recording.
+fn use_ids(recorder: &Recorder) -> Vec<i32> {
+    let interesting = [
+        ids::BLOCK_UPDATE,
+        ids::BLOCK_CHANGED_ACK,
+        ids::CONTAINER_SET_SLOT,
+        ids::CONTAINER_SET_CONTENT,
+        ids::LEVEL_EVENT,
+        ids::SOUND,
+        ids::SWING_ANIMATION,
+    ];
+    let ids = ids_of(recorder)
+        .into_iter()
+        .filter(|id| interesting.contains(id))
+        .collect();
+    recorder.0.lock().unwrap().clear();
+    ids
+}
+
+/// The `container_set_slot`s sent so far: slot and stack.
+fn set_slots(recorder: &Recorder) -> Vec<(i16, plank_protocol::types::EncodedStack)> {
+    packets(recorder)
+        .into_iter()
+        .filter(|(id, _)| *id == ids::CONTAINER_SET_SLOT)
+        .map(|(_, body)| {
+            let slot: play::ContainerSetSlot = plank_protocol::decode_exact(&body).unwrap();
+            assert_eq!(slot.container_id.0, 0);
+            (slot.slot, slot.stack)
+        })
+        .collect()
+}
+
+fn encoded(item: &str, count: i32) -> plank_protocol::types::EncodedStack {
+    super::super::inventory::encode_stack(&stack_of(item, count))
+}
+
+fn inventory_slot(state: &ServerState, slot: usize) -> (&'static str, i32) {
+    let stack = state.players[&1].inventory().items.stack(slot).unwrap();
+    if stack.is_empty() {
+        return ("air", 0);
+    }
+    (stack.item().name(), stack.count())
+}
+
+#[test]
+fn a_water_bucket_pours_in_paper_order() {
+    let (mut state, _storage, _channel, recorder, observer, target) =
+        bucket_setup("minecraft:water_bucket", 1, |_| {});
+    use_item(&mut state, 4);
+    // At once: the user's held slot (the hotbar's first slot, menu slot 36) holds the empty
+    // bucket; the others hear the bucket at the block and see the arm swing.
+    assert_eq!(set_slots(&recorder), [(36, encoded("minecraft:bucket", 1))]);
+    assert_eq!(use_ids(&recorder), [ids::CONTAINER_SET_SLOT]);
+    let sound = packets(&observer)
+        .into_iter()
+        .find(|(id, _)| *id == ids::SOUND)
+        .map(|(_, body)| plank_protocol::decode_exact::<play::Sound>(&body).unwrap())
+        .expect("the bucket sound");
+    assert_eq!(
+        (sound.x, sound.y, sound.z),
+        (target.x * 8 + 4, target.y * 8 + 4, target.z * 8 + 4)
+    );
+    assert_eq!(use_ids(&observer), [ids::SOUND, ids::SWING_ANIMATION]);
+    assert_eq!(inventory_slot(&state, 0), ("minecraft:bucket", 1));
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    assert_eq!(state.level_blocks().state(target), water);
+    // The next tick: the source for everyone, then the user's acknowledgement.
+    state.tick(Instant::now());
+    assert_eq!(
+        use_ids(&recorder),
+        [ids::BLOCK_UPDATE, ids::BLOCK_CHANGED_ACK]
+    );
+    assert_eq!(use_ids(&observer), [ids::BLOCK_UPDATE]);
+}
+
+#[test]
+fn a_bucket_from_a_stack_fills_into_the_inventory() {
+    let (mut state, _storage, _channel, recorder, observer, target) =
+        bucket_setup("minecraft:bucket", 3, |_| {});
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(target, water, UpdateFlags::ALL)
+    );
+    state.tick(Instant::now());
+    recorder.0.lock().unwrap().clear();
+    observer.0.lock().unwrap().clear();
+    use_item(&mut state, 5);
+    // The client predicted the use (several buckets): Paper forces the held slot, then the
+    // menu's other change (the filled bucket in the next free slot, menu slot 37).
+    assert_eq!(
+        set_slots(&recorder),
+        [
+            (36, encoded("minecraft:bucket", 2)),
+            (37, encoded("minecraft:water_bucket", 1))
+        ]
+    );
+    assert_eq!(
+        use_ids(&recorder),
+        [ids::CONTAINER_SET_SLOT, ids::CONTAINER_SET_SLOT]
+    );
+    assert_eq!(inventory_slot(&state, 1), ("minecraft:water_bucket", 1));
+    assert_eq!(use_ids(&observer), [ids::SOUND, ids::SWING_ANIMATION]);
+    assert_eq!(state.level_blocks().state(target), 0);
+    state.tick(Instant::now());
+    assert_eq!(
+        use_ids(&recorder),
+        [ids::BLOCK_UPDATE, ids::BLOCK_CHANGED_ACK]
+    );
+}
+
+#[test]
+fn a_filled_bucket_that_does_not_fit_is_thrown() {
+    let (mut state, _storage, _channel, _recorder, observer, target) =
+        bucket_setup("minecraft:bucket", 2, |_| {});
+    for slot in 1..36 {
+        hold(&mut state, slot, "minecraft:stone", 64);
+    }
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(target, water, UpdateFlags::ALL)
+    );
+    state.tick(Instant::now());
+    observer.0.lock().unwrap().clear();
+    use_item(&mut state, 6);
+    assert_eq!(inventory_slot(&state, 0), ("minecraft:bucket", 1));
+    // The others hear the pickup, see the throw's swing and the use's swing.
+    assert_eq!(
+        use_ids(&observer),
+        [ids::SOUND, ids::SWING_ANIMATION, ids::SWING_ANIMATION]
+    );
+    let items = state.world.chunks.items.snapshot();
+    let thrown: Vec<(&str, i32)> = items
+        .iter()
+        .map(|(stack, _, _)| (stack.item().name(), stack.count()))
+        .collect();
+    assert_eq!(thrown, [("minecraft:water_bucket", 1)]);
+}
+
+#[test]
+fn creative_buckets_stay_and_fill_the_inventory_once() {
+    let (mut state, _storage, _channel, recorder, _observer, target) =
+        bucket_setup("minecraft:bucket", 1, |_| {});
+    set_mode(&mut state, 1, GameMode::Creative);
+    let water = plank_data::blocks::default_state("minecraft:water").unwrap();
+    for sequence in [7, 8] {
+        assert!(
+            state
+                .level_blocks()
+                .set_block_default(target, water, UpdateFlags::ALL)
+        );
+        state.tick(Instant::now());
+        recorder.0.lock().unwrap().clear();
+        use_item(&mut state, sequence);
+        // The held stack did not change: nothing is sent at once.
+        assert!(set_slots(&recorder).is_empty());
+        assert_eq!(state.level_blocks().state(target), 0);
+        assert_eq!(inventory_slot(&state, 0), ("minecraft:bucket", 1));
+    }
+    // The filled bucket went to the inventory once.
+    assert_eq!(inventory_slot(&state, 1), ("minecraft:water_bucket", 1));
+    assert_eq!(inventory_slot(&state, 2), ("air", 0));
+}
+
+#[test]
+fn spawn_protection_refuses_a_bucket() {
+    let (mut state, _storage, _channel, recorder, observer, target) =
+        bucket_setup("minecraft:water_bucket", 1, |settings| {
+            settings.spawn_protection = 16;
+        });
+    // Someone else is an operator, so protection applies to this player.
+    state.admin.op(plank_ports::NameAndId {
+        id: GameProfile::offline("Admin").id,
+        name: "Admin".to_owned(),
+    });
+    use_item(&mut state, 9);
+    assert!(use_ids(&recorder).is_empty());
+    assert!(use_ids(&observer).is_empty());
+    assert_eq!(state.level_blocks().state(target), 0);
+    assert_eq!(inventory_slot(&state, 0), ("minecraft:water_bucket", 1));
+    state.tick(Instant::now());
+    assert_eq!(use_ids(&recorder), [ids::BLOCK_CHANGED_ACK]);
 }

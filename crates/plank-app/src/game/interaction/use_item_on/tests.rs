@@ -1067,7 +1067,6 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
         "minecraft:damaged_anvil",
         "minecraft:enchanting_table",
         "minecraft:beacon",
-        "minecraft:crafter",
     ] {
         assert_eq!(
             menu_outside_m7(&world, &survival, pos, state(name)),
@@ -1079,10 +1078,12 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
         menu_outside_m7(&world, &survival, pos, state("minecraft:lectern")),
         Some(InteractionResult::Consume)
     );
+    // Crafters have their menu (M9 R8): the containers open them.
     for name in [
         "minecraft:stone",
         "minecraft:bell",
         "minecraft:chiseled_bookshelf",
+        "minecraft:crafter",
     ] {
         assert_eq!(
             menu_outside_m7(&world, &survival, pos, state(name)),

@@ -1,20 +1,52 @@
 //! `use_item`: Paper's `handleUseItem` (an item used without a block target).
 //!
 //! The limiter, the loaded check and the acknowledgement work as for `use_item_on`. The
-//! player's rotation is taken from the packet for the use (vanilla snaps the player to it).
-//! In M7 only items placed on the water the player looks at (lily pads, frogspawn) change
-//! blocks (without a place sound, as in Paper); everything else passes. A successful use
-//! swings the arm for the players tracking the user (vanilla's `handleUseItem`), and for the
-//! user too when the server swings; no block is resent.
+//! player's rotation is taken from the packet for the use, wrapped like vanilla's (which snaps
+//! the player to it).
+//! Buckets fill and empty (M9 design D21) and lily pads and frogspawn are placed on the water
+//! the player looks at; both aim with the server's ray trace over the player's
+//! `block_interaction_range` (4.5, 5 in creative mode) and respect the level's spawn
+//! protection. Everything else passes.
+//!
+//! What the players see, in order (Paper's `useItem`):
+//!
+//! 1. the direct replies of the use (a refused lily pad resends the held slot);
+//! 2. the use's world events at once: bucket sounds for everyone but the user, the break
+//!    event of picked-up powder snow, drops of blocks a bucket replaced;
+//! 3. a stack for the inventory (`ItemUtils.createFilledResult`): a creative player's filled
+//!    bucket unless the inventory holds one already, or the filled bucket of one taken from a
+//!    stack of several; when it does not fit it is thrown from the player (the others see the
+//!    arm swing);
+//! 4. when the held stack changed, the inventory menu at once: Paper forces the held slot when
+//!    the client predicted the use (`MCUtil.clientPredictsInteraction` with air: buckets in a
+//!    stack of several or in creative mode), then sends the menu's changes
+//!    (`inventoryMenu.broadcastChanges`, which replaces vanilla's `sendAllDataToRemote`);
+//! 5. the arm swing of a successful use for the players tracking the user (and for the user
+//!    too when the server swings).
+//!
+//! No block is resent; the changed blocks go out with the next chunk broadcast, then the
+//! acknowledgement.
 
-use plank_game::interaction::place_context::Hand;
-use plank_game::interaction::rules::DEFAULT_BLOCK_INTERACTION_RANGE;
-use plank_game::interaction::use_on;
+use plank_game::interaction::place_context::{Hand, Placer};
+use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection};
+use plank_game::interaction::use_on::{self, GiveItem, ItemUse};
+use plank_game::inventory::player::{CONTAINER_SIZE, PlayerInventory};
+use plank_game::menu::MenuOutput;
+use plank_items::ItemStack;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::UseItem;
 use plank_protocol::packets::play::block::InteractionHand;
+use plank_types::GameMode;
 
 use super::super::ServerState;
+use super::super::containers;
+use super::super::inventory::deliver_to;
+
+/// The creative mode bonus to `block_interaction_range`.
+const CREATIVE_RANGE_BONUS: f64 = 0.5;
+
+/// `Blocks.AIR.defaultBlockState()`.
+const AIR: u16 = 0;
 
 impl ServerState {
     /// Paper's `handleUseItem`; see the module documentation.
@@ -27,7 +59,12 @@ impl ServerState {
             InteractionHand::OffHand => Hand::Off,
         };
         let (yaw, pitch) = if packet.yaw.is_finite() && packet.pitch.is_finite() {
-            (packet.yaw, packet.pitch.clamp(-90.0, 90.0))
+            // `Mth.wrapDegrees` of both; `absSnapRotationTo` clamps the pitch. The ray's sine
+            // table lookups depend on the wrapped angles.
+            (
+                wrap_degrees(packet.yaw),
+                wrap_degrees(packet.pitch).clamp(-90.0, 90.0),
+            )
         } else {
             let Some(player) = self.players.get(&connection) else {
                 return;
@@ -41,23 +78,107 @@ impl ServerState {
         if before.is_empty() {
             return;
         }
+        let range = if placer.mode == GameMode::Creative {
+            DEFAULT_BLOCK_INTERACTION_RANGE + CREATIVE_RANGE_BONUS
+        } else {
+            DEFAULT_BLOCK_INTERACTION_RANGE
+        };
+        let mut item_use = ItemUse {
+            protection: self.spawn_protection_of(connection),
+            ..ItemUse::new(range)
+        };
         let mut stack = before.clone();
         // An item used without a block target never reaches a block's menu.
         let (outcome, _) = self.run_use(connection, &placer, |world, context| {
-            use_on::use_item(
-                world,
-                context,
-                hand,
-                &mut stack,
-                DEFAULT_BLOCK_INTERACTION_RANGE,
-            )
+            use_on::use_item_with(world, context, hand, &mut stack, &mut item_use)
         });
-        if stack != before {
-            self.store_hand_stack(connection, hand, stack);
-        }
         self.send_use_replies(connection, &outcome);
         self.flush_world_events();
+        if let Some(give) = item_use.give.take() {
+            self.give_after_use(connection, give);
+        }
+        if stack != before {
+            self.store_hand_stack(connection, hand, stack);
+            self.sync_inventory_after_use(connection, &placer, hand, &before);
+        }
         // `success.shouldSwing()`: a predicted swing goes to the trackers only.
         self.swing(connection, hand, outcome.result.swing());
     }
+
+    /// The level's spawn protection as it applies to the player (`isUnderSpawnProtection`).
+    fn spawn_protection_of(&self, connection: ConnectionId) -> Option<SpawnProtection> {
+        let uuid = self.players.get(&connection)?.uuid();
+        Some(SpawnProtection {
+            spawn: self.world.level_state.spawn().pos,
+            radius: self.settings.spawn_protection,
+            any_ops: self.admin.snapshot().ops().next().is_some(),
+            is_op: self.is_op(uuid),
+            in_spawn_dimension: true,
+        })
+    }
+
+    /// `ItemUtils.createFilledResult`'s inventory part: a creative player's stack is added
+    /// unless an equal one is there (`Inventory.contains`; what does not fit is destroyed);
+    /// otherwise what does not fit is thrown from the player (`drop(stack, false, PREDICTED)`).
+    fn give_after_use(&mut self, connection: ConnectionId, give: GiveItem) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let infinite_materials = player.game_mode() == GameMode::Creative;
+        let items = &mut player.inventory_mut().items;
+        let mut stack = give.stack;
+        if give.unless_present {
+            if !inventory_contains(items, &stack) {
+                items.add(&mut stack, infinite_materials);
+            }
+            return;
+        }
+        if !items.add(&mut stack, infinite_materials) {
+            self.drop_from_player(connection, stack, false);
+        }
+    }
+
+    /// The end of Paper's `useItem` when the held stack changed: the held slot forced when the
+    /// client predicted the use, then the inventory menu's changes, sent at once.
+    fn sync_inventory_after_use(
+        &mut self,
+        connection: ConnectionId,
+        placer: &Placer,
+        hand: Hand,
+        before: &ItemStack,
+    ) {
+        let predicted = use_on::client_predicts_interaction(placer, AIR, before);
+        let mut out = MenuOutput::default();
+        containers::with_menus(self, connection, |menus, items, external, _| {
+            if predicted {
+                menus.force_held_slot(items, external, hand == Hand::Off, &mut out);
+            }
+            menus.broadcast_inventory_changes(items, &mut out);
+        });
+        if let Some(player) = self.players.get_mut(&connection) {
+            deliver_to(player, &mut self.block_changes.context.events, out);
+        }
+    }
+}
+
+/// `Mth.wrapDegrees(float)`: into `[-180, 180)`.
+fn wrap_degrees(degrees: f32) -> f32 {
+    let mut wrapped = degrees % 360.0;
+    if wrapped >= 180.0 {
+        wrapped -= 360.0;
+    }
+    if wrapped < -180.0 {
+        wrapped += 360.0;
+    }
+    wrapped
+}
+
+/// `Inventory.contains(stack)`: a slot (items, armour, off hand) holds the same item with the
+/// same components.
+fn inventory_contains(items: &PlayerInventory, stack: &ItemStack) -> bool {
+    (0..CONTAINER_SIZE).any(|index| {
+        items
+            .stack(index)
+            .is_some_and(|held| !held.is_empty() && held.is_same_item_same_components(stack))
+    })
 }

@@ -8,16 +8,20 @@
 //!    its `useItemOn` (redstone ore and note blocks through [`redstone::interact`]; sign
 //!    applicators; a hanging sign item clicked under a hanging sign passes through; lecterns;
 //!    a shovel douses a lit campfire), then, for the main hand, its `useWithoutItem` (sign
-//!    editor, doors, trapdoors and fence gates opened by hand, the redstone blocks through
-//!    [`redstone::interact`], and containers and other menu blocks through
-//!    [`ContainerUse`]);
+//!    editor, doors, trapdoors and fence gates opened by hand, a moving piston without its
+//!    block entity removed, the redstone blocks through [`redstone::interact`], and
+//!    containers and other menu blocks through [`ContainerUse`]);
 //! 3. otherwise the item is used on the block (`ItemStack.useOn`): adventure players need a
 //!    matching `can_place_on`; block items place their block with Paper's capture and
 //!    replay ([`super::place`]); items with a `block_transformer` (axes, hoes, shovels) swap
 //!    the clicked block's state, also under the capture; creative players keep their count.
 //!
-//! [`use_item`] handles items used without a block target: buckets
-//! ([`super::bucket::use_item`], M9) and the items that place on water (lily pads, frogspawn).
+//!    The powder snow bucket places powder snow like a block item, with its own sound
+//!    (`item.bucket.empty_powder_snow`), and survival players get an empty bucket back.
+//!
+//! [`use_item_with`] handles items used without a block target: buckets
+//! ([`super::bucket::use_item_with`], M9 D21) and the items that place on water (lily pads,
+//! frogspawn), which aim with the same ray trace ([`super::clip`]) as buckets.
 //!
 //! Containers are another package's: the app passes `plank_game::container::use_block` (or
 //! anything with the [`ContainerUse`] signature) and it is asked whenever a block's
@@ -25,18 +29,20 @@
 
 use plank_items::ItemStack;
 use plank_items::components::{ComponentType, ComponentValue};
-use plank_types::{BlockPos, GameMode, Vec3};
+use plank_types::{BlockPos, GameMode};
 
+use super::clip::{self, ClipFluid};
 use super::place::{Placed, place_block_item};
-use super::place_context::{Hand, Hit, Placer};
-use crate::blocks::families::state::{self, get, get_bool, get_dir, name, with_bool, with_dir};
+use super::place_context::{Hand, Hit, PlaceContext, Placer};
+use super::rules::{SpawnProtection, within_world_border};
+use crate::blocks::families::state::{self, get_bool, get_dir, name, with_bool, with_dir};
 use crate::blocks::families::{self, Family, family, tier2_campfire, tier2_lectern, tier2_tools};
 use crate::blocks::sign::{self, Applicator, SignEditors};
 use crate::loot::random::RandomSource;
 use crate::redstone;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, relative, remove_block};
 
 /// Who swings the arm after a successful interaction (`InteractionResult.SwingSource`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +122,8 @@ pub struct UseOutcome {
 }
 
 impl UseOutcome {
-    const fn of(result: InteractionResult) -> Self {
+    /// A result without replies.
+    pub const fn of(result: InteractionResult) -> Self {
         Self {
             result,
             replies: Vec::new(),
@@ -221,9 +228,14 @@ fn item_use_on(
     if !placer.may_build() && !can_place_on(stack, world.as_dyn(), hit.pos) {
         return UseOutcome::of(InteractionResult::Pass);
     }
+    let powder_snow_bucket = stack.item().name() == "minecraft:powder_snow_bucket";
+    let events_before = world.context_ref().events.events().len();
     let Placed { result, replies } =
         place_block_item(world, placer, hand, stack, hit, context.signs, true);
     if result.consumes_action() {
+        if powder_snow_bucket {
+            solid_bucket_placed(world, placer, stack, events_before);
+        }
         return UseOutcome { result, replies };
     }
     if let Some(transformed) =
@@ -232,6 +244,37 @@ fn item_use_on(
         return transformed;
     }
     UseOutcome { result, replies }
+}
+
+/// `SolidBucketItem.useOn` after its block was placed: Paper's replay played the item's place
+/// sound (`getPlaceSound` is `item.bucket.empty_powder_snow`, with the placed block's volume
+/// and pitch), so the block sound [`place_block_item`] pushed after `events_before` takes its
+/// id; then the hand holds `getEmptySuccessItem`: one empty bucket in survival (the rest of
+/// a larger stack would be lost, like vanilla's), the stack itself in creative.
+fn solid_bucket_placed(
+    world: &mut dyn BlockWorld,
+    placer: &Placer,
+    stack: &mut ItemStack,
+    events_before: usize,
+) {
+    if let Some(bucket_sound) = sign::sound_id("minecraft:item.bucket.empty_powder_snow") {
+        let events = &mut world.context().events;
+        let mut all: Vec<WorldEvent> = events.drain().collect();
+        let place_sound = all.iter_mut().skip(events_before).rev().find(|event| {
+            matches!(event, WorldEvent::Sound { except, .. } if *except == Some(placer.entity_id))
+        });
+        if let Some(WorldEvent::Sound { sound, .. }) = place_sound {
+            *sound = bucket_sound;
+        }
+        for event in all {
+            events.push(event);
+        }
+    }
+    if !placer.infinite_materials()
+        && let Some(bucket) = plank_items::ItemId::from_name("minecraft:bucket")
+    {
+        *stack = ItemStack::of(bucket, 1);
+    }
 }
 
 /// `ItemStack.canPlaceOnBlockInAdventureMode`.
@@ -346,6 +389,7 @@ fn block_use_without_item(
         Family::Door | Family::Trapdoor | Family::FenceGate => {
             UseOutcome::of(toggle_open(world, context, state, pos))
         }
+        Family::MovingPiston => UseOutcome::of(moving_piston_use(world, pos)),
         _ => {
             if let Some(outcome) = redstone::interact::use_without_item(world, context, state, hit)
             {
@@ -356,6 +400,17 @@ fn block_use_without_item(
             )
         }
     }
+}
+
+/// `MovingPistonBlock.useWithoutItem`: a moving piston without its block entity (left by an
+/// edited save or a command) is removed (`removeBlock`: air, flags 3) and the click is
+/// consumed; one with its block entity passes.
+fn moving_piston_use(world: &mut dyn BlockWorld, pos: BlockPos) -> InteractionResult {
+    if world.block_entity(pos).is_some() {
+        return InteractionResult::Pass;
+    }
+    remove_block(world, pos, false);
+    InteractionResult::Consume
 }
 
 /// `SignBlock.useWithoutItem`: a waxed sign plays its refusal sound; otherwise the editor
@@ -388,39 +443,6 @@ fn sign_use_without_item(
         };
     }
     UseOutcome::of(InteractionResult::Pass)
-}
-
-/// The wood family of a door, trapdoor or gate, for its sounds.
-fn wood_sound_family(block: &str) -> &'static str {
-    if block.contains("cherry") {
-        "cherry_wood"
-    } else if block.contains("bamboo") {
-        "bamboo_wood"
-    } else if block.contains("crimson") || block.contains("warped") {
-        "nether_wood"
-    } else if block.contains("copper") {
-        "copper"
-    } else {
-        "wooden"
-    }
-}
-
-/// The open or close sound of a door, trapdoor or fence gate.
-fn toggle_sound(state: u16, open: bool) -> String {
-    let block = name(state);
-    let wood = wood_sound_family(block);
-    let suffix = if open { "open" } else { "close" };
-    match family(state) {
-        Family::Door => format!("minecraft:block.{wood}_door.{suffix}"),
-        Family::Trapdoor => format!("minecraft:block.{wood}_trapdoor.{suffix}"),
-        _ => {
-            if wood == "wooden" || wood == "copper" {
-                format!("minecraft:block.fence_gate.{suffix}")
-            } else {
-                format!("minecraft:block.{wood}_fence_gate.{suffix}")
-            }
-        }
-    }
 }
 
 /// `useWithoutItem` of doors, trapdoors and fence gates: opened or closed by hand (iron
@@ -456,7 +478,7 @@ fn toggle_open(
         families::schedule_water_tick(world, pos);
     }
     let pitch = context.random.next_float() * 0.1 + 0.9;
-    if let Some(sound) = sign::sound_id(&toggle_sound(state, open)) {
+    if let Some(sound) = sign::sound_id(&redstone::openable::toggle_sound(state, open)) {
         world.context().events.push(WorldEvent::Sound {
             sound,
             source: SoundSource::Blocks,
@@ -473,9 +495,47 @@ fn toggle_open(
     InteractionResult::Success(SwingSource::Client)
 }
 
-/// `ServerPlayerGameMode.useItem`: items used without a block target. Buckets fill and empty
-/// ([`super::bucket::use_item`]); lily pads and frogspawn are placed on the water source the
-/// player looks at (`PlaceOnWaterBlockItem`); other items do nothing to blocks.
+/// What `useItem` needs besides the player and the hand, and what it hands back to the
+/// application (M9 design D21).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemUse {
+    /// The player's `block_interaction_range` (4.5, 5 in creative mode).
+    pub range: f64,
+    /// The spawn protection `level.mayInteract` applies; `None` protects nothing.
+    pub protection: Option<SpawnProtection>,
+    /// Out: a stack `ItemUtils.createFilledResult` puts into the player's inventory.
+    pub give: Option<GiveItem>,
+}
+
+impl ItemUse {
+    /// A use with `range` and no spawn protection.
+    pub const fn new(range: f64) -> Self {
+        Self {
+            range,
+            protection: None,
+            give: None,
+        }
+    }
+}
+
+/// A stack for the player's inventory (`Inventory.add`; dropped by the player when it does not
+/// fit, `player.drop(stack, false, PREDICTED)`: the arm swings for the others only).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GiveItem {
+    /// The stack.
+    pub stack: ItemStack,
+    /// Skip it when the inventory already holds an equal stack (a creative player's filled
+    /// bucket: `Inventory.contains`, same item and components).
+    pub unless_present: bool,
+}
+
+/// `ServerLevel.mayInteract(player, pos)`: `pos` is not spawn protected for the player and lies
+/// inside the world border.
+pub fn may_interact(protection: Option<&SpawnProtection>, pos: BlockPos) -> bool {
+    protection.is_none_or(|p| !p.protects(pos)) && within_world_border(pos)
+}
+
+/// [`use_item_with`] with no spawn protection.
 pub fn use_item(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
@@ -483,11 +543,25 @@ pub fn use_item(
     stack: &mut ItemStack,
     range: f64,
 ) -> UseOutcome {
+    use_item_with(world, context, hand, stack, &mut ItemUse::new(range))
+}
+
+/// `ServerPlayerGameMode.useItem`: items used without a block target. Buckets fill and empty
+/// ([`super::bucket::use_item_with`]); lily pads and frogspawn are placed on the water the
+/// player looks at (`PlaceOnWaterBlockItem`, [`place_on_water`]); other items do nothing to
+/// blocks.
+pub fn use_item_with(
+    world: &mut dyn BlockWorld,
+    context: &mut UseContext<'_, '_>,
+    hand: Hand,
+    stack: &mut ItemStack,
+    item_use: &mut ItemUse,
+) -> UseOutcome {
     let placer = context.placer;
     if placer.mode == GameMode::Spectator || stack.is_empty() {
         return UseOutcome::of(InteractionResult::Pass);
     }
-    if let Some(outcome) = super::bucket::use_item(world, context, hand, stack, range) {
+    if let Some(outcome) = super::bucket::use_item_with(world, context, stack, item_use) {
         return outcome;
     }
     let Some(block) = super::place::block_of_item(stack) else {
@@ -496,19 +570,52 @@ pub fn use_item(
     if !matches!(name(block), "minecraft:lily_pad" | "minecraft:frogspawn") {
         return UseOutcome::of(InteractionResult::Pass);
     }
-    let Some(water) = water_source_in_view(world.as_dyn(), placer, range) else {
-        return UseOutcome::of(InteractionResult::Pass);
-    };
+    place_on_water(world, context, hand, stack, item_use)
+}
+
+/// The flags of Paper's `CraftBlockState.revertPlace`: clients, known shape, no drops, no
+/// `onPlace`, no block-entity side effects.
+const REVERT_PLACE_FLAGS: UpdateFlags = UpdateFlags(818);
+
+/// `PlaceOnWaterBlockItem.use`: the ray trace with `SOURCE_ONLY` (a miss counts as aimed at
+/// the cell where the ray ended), moved up one block, then `BlockItem.useOn` there without
+/// capture and without a place sound (Paper plays it only from `ItemStack.useOn`'s replay).
+/// The block must survive where it goes, so it lands on water sources and ice.
+///
+/// Paper then fires its `BlockPlaceEvent`, whose `canBuild` is the spawn protection of the
+/// placed block (not the world border): on protected ground the block is reverted
+/// ([`REVERT_PLACE_FLAGS`]), the held slot is resent (`forceHeldSlot`) and the use fails
+/// without using the item.
+fn place_on_water(
+    world: &mut dyn BlockWorld,
+    context: &mut UseContext<'_, '_>,
+    hand: Hand,
+    stack: &mut ItemStack,
+    item_use: &ItemUse,
+) -> UseOutcome {
+    let placer = context.placer;
+    let (from, to) = clip::hand_ray(placer, item_use.range);
+    let aimed = clip::clip(world.as_dyn(), from, to, ClipFluid::SourceOnly)
+        .unwrap_or_else(|| clip::miss(from, to));
     let hit = Hit {
-        pos: relative(water.pos, Direction::Up),
-        face: water.face,
-        location: water.location,
-        inside: false,
+        pos: relative(aimed.pos, Direction::Up),
+        ..aimed
     };
-    let count = stack.count();
+    let held = stack.clone();
+    let target = PlaceContext::new(world.as_dyn(), placer, hand, &held, hit).clicked_pos();
+    let previous = world.state(target);
     let placed = place_block_item(world, placer, hand, stack, hit, context.signs, false);
-    if placer.infinite_materials() && !stack.is_empty() {
-        stack.set_count(count);
+    let protected = item_use
+        .protection
+        .as_ref()
+        .is_some_and(|p| p.protects(target));
+    if placed.result.consumes_action() && protected {
+        world.set_block_default(target, previous, REVERT_PLACE_FLAGS);
+        *stack = held;
+        return UseOutcome {
+            result: InteractionResult::Fail,
+            replies: vec![UseReply::ResyncHeldSlot { hand, all: false }],
+        };
     }
     UseOutcome {
         result: placed.result,
@@ -526,8 +633,8 @@ fn is_portal(state: u16) -> bool {
 
 /// Paper's `MCUtil.clientPredictsInteraction(player, state, stack)`: whether the client
 /// changed its inventory itself for this click, so a refused click resends the whole menu
-/// instead of the held slot.
-fn client_predicts_interaction(placer: &Placer, state: u16, stack: &ItemStack) -> bool {
+/// instead of the held slot (and a used item forces the held slot, with air as `state`).
+pub fn client_predicts_interaction(placer: &Placer, state: u16, stack: &ItemStack) -> bool {
     let class = plank_data::physics::block_of_state(state).map_or("", |b| b.class);
     if class == "FlowerPotBlock" && name(state) != "minecraft:flower_pot" {
         return true;
@@ -564,56 +671,349 @@ fn client_predicts_interaction(placer: &Placer, state: u16, stack: &ItemStack) -
         || item == "minecraft:glass_bottle"
 }
 
-/// The look vector of a yaw and pitch (`calculateViewVector`).
-pub fn view_vector(yaw: f32, pitch: f32) -> Vec3 {
-    let pitch = f64::from(pitch).to_radians();
-    let yaw = f64::from(-yaw).to_radians();
-    let (yaw_sin, yaw_cos) = yaw.sin_cos();
-    let (pitch_sin, pitch_cos) = pitch.sin_cos();
-    Vec3::new(yaw_sin * pitch_cos, -pitch_sin, yaw_cos * pitch_cos)
-}
+#[cfg(test)]
+mod tests {
+    use plank_data::blocks::{block, default_state};
+    use plank_types::Vec3;
 
-/// `getPlayerPOVHitResult(level, player, SOURCE_ONLY)`, simplified: walks the blocks along
-/// the look ray and returns the first water source it meets, unless a block outline stops
-/// the ray first.
-fn water_source_in_view(world: &dyn BlockWorld, placer: &Placer, range: f64) -> Option<Hit> {
-    let start = placer.eyes;
-    let dir = view_vector(placer.yaw, placer.pitch);
-    let steps = (range * 20.0).ceil();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let steps = steps as u32;
-    let mut last: Option<BlockPos> = None;
-    for i in 0..=steps {
-        let t = f64::from(i) / 20.0;
-        let point = Vec3::new(
-            start.x + dir.x * t,
-            start.y + dir.y * t,
-            start.z + dir.z * t,
-        );
-        #[allow(clippy::cast_possible_truncation)]
-        let pos = BlockPos::new(
-            point.x.floor() as i32,
-            point.y.floor() as i32,
-            point.z.floor() as i32,
-        );
-        if last == Some(pos) {
-            continue;
-        }
-        last = Some(pos);
-        let s = world.state(pos);
-        if state::is_water_source(s) && get(s, "level").is_none_or(|l| l == "0") {
-            return Some(Hit {
-                pos,
-                face: Direction::Up,
-                location: point,
-                inside: false,
-            });
-        }
-        if !crate::blocks::support::collision_shape(s).is_empty()
-            || plank_data::physics::state(s).is_some_and(|p| !p.outline_shape().is_empty())
-        {
-            return None;
+    use super::*;
+    use crate::loot::random::LegacyRandom;
+    use crate::piston::moving::{self, MovingPiston};
+    use crate::world::memory::MemoryWorld;
+
+    /// The user's entity id.
+    const ME: i32 = 7;
+
+    const SUCCESS: InteractionResult = InteractionResult::Success(SwingSource::Client);
+
+    fn s(name: &str) -> u16 {
+        default_state(&format!("minecraft:{name}")).unwrap()
+    }
+
+    fn sw(name: &str, properties: &[(&str, &str)]) -> u16 {
+        block(&format!("minecraft:{name}"))
+            .unwrap()
+            .state_with(properties)
+            .unwrap()
+    }
+
+    const fn p(x: i32, y: i32, z: i32) -> BlockPos {
+        BlockPos::new(x, y, z)
+    }
+
+    fn item(name: &str, count: i32) -> ItemStack {
+        ItemStack::of(plank_items::ItemId::from_name(name).unwrap(), count)
+    }
+
+    /// A player standing at y 0 with their eyes over (`x`, `z`), looking straight down.
+    fn looking_down(mode: GameMode, x: f64, z: f64) -> Placer {
+        Placer {
+            entity_id: ME,
+            uuid: 0xAB,
+            mode,
+            yaw: 0.0,
+            pitch: 90.0,
+            eyes: Vec3::new(x, 1.62, z),
+            feet: Vec3::new(x, 0.0, z),
+            secondary_use: false,
+            op_level: 0,
         }
     }
-    None
+
+    /// Runs `f` with a use context for `who` and no container hook.
+    fn with_context<T>(who: &Placer, f: impl FnOnce(&mut UseContext<'_, '_>) -> T) -> T {
+        let mut signs = SignEditors::new();
+        let mut random = LegacyRandom::new(1);
+        let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
+        let mut context = UseContext {
+            placer: who,
+            signs: &mut signs,
+            random: &mut random,
+            containers: &mut hook,
+        };
+        f(&mut context)
+    }
+
+    /// `use_item_with` for `who` holding `stack` in the main hand.
+    fn use_held(
+        world: &mut MemoryWorld,
+        who: &Placer,
+        stack: &mut ItemStack,
+        item_use: &mut ItemUse,
+    ) -> UseOutcome {
+        with_context(who, |context| {
+            use_item_with(world, context, Hand::Main, stack, item_use)
+        })
+    }
+
+    /// The top face of `pos`, clicked in its centre.
+    fn top(pos: BlockPos) -> Hit {
+        Hit {
+            pos,
+            face: Direction::Up,
+            location: Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 1.0,
+                f64::from(pos.z) + 0.5,
+            ),
+            inside: false,
+        }
+    }
+
+    /// A sound in the outbox: name, position, volume, pitch, the player left out.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Heard {
+        name: String,
+        pos: [f64; 3],
+        volume: f32,
+        pitch: f32,
+        except: Option<i32>,
+    }
+
+    /// The sounds in the outbox, in order.
+    fn sounds(world: &MemoryWorld) -> Vec<Heard> {
+        let registry = plank_data::registry::static_registry("minecraft:sound_event").unwrap();
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match *event {
+                WorldEvent::Sound {
+                    sound,
+                    pos,
+                    volume,
+                    pitch,
+                    except,
+                    ..
+                } => Some(Heard {
+                    name: registry.entry(sound).unwrap().to_owned(),
+                    pos,
+                    volume,
+                    pitch,
+                    except,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lily_pad_uses_clip() {
+        let mut world = MemoryWorld::new();
+        for x in -3..=3 {
+            world.put(p(x, -2, 0), s("stone"));
+        }
+        world.put(p(0, -1, 0), s("water"));
+        world.put(p(1, -1, 0), s("water"));
+        world.put(p(2, -1, 0), sw("water", &[("level", "1")]));
+        world.put(p(-2, -1, 0), s("ice"));
+        // Straight down onto a source: the ray stops at its surface, the pad goes on top
+        // without a place sound and survival uses one.
+        let mut stack = item("lily_pad", 2);
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(4.5));
+        assert_eq!(outcome, UseOutcome::of(SUCCESS));
+        assert_eq!(world.state(p(0, 0, 0)), s("lily_pad"));
+        assert_eq!(stack.count(), 1);
+        assert!(sounds(&world).is_empty());
+        // Flowing water does not stop the ray: it reaches the stone, and the pad cannot
+        // survive in the flowing water above it.
+        let who = looking_down(GameMode::Survival, 2.5, 0.5);
+        let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(4.5));
+        assert!(!outcome.result.consumes_action(), "{outcome:?}");
+        assert_eq!(world.state(p(2, -1, 0)), sw("water", &[("level", "1")]));
+        assert_eq!(world.state(p(2, 0, 0)), 0);
+        assert_eq!(stack.count(), 1);
+        // Ice holds a pad too; creative players keep their count.
+        let who = looking_down(GameMode::Creative, -1.5, 0.5);
+        let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(4.5));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(p(-2, 0, 0)), s("lily_pad"));
+        assert_eq!(stack.count(), 1);
+        // A miss aims at the cell where the ray ended: nothing survives in the air.
+        let sky = Placer {
+            pitch: -90.0,
+            ..looking_down(GameMode::Survival, 0.5, 0.5)
+        };
+        let outcome = use_held(&mut world, &sky, &mut stack, &mut ItemUse::new(4.5));
+        assert!(!outcome.result.consumes_action(), "{outcome:?}");
+        assert_eq!(world.state(p(0, 7, 0)), 0);
+        // Out of reach: the ray ends a block above the water and nothing is placed.
+        let far = Placer {
+            eyes: Vec3::new(1.5, 5.0, 0.5),
+            ..looking_down(GameMode::Survival, 1.5, 0.5)
+        };
+        let outcome = use_held(&mut world, &far, &mut stack, &mut ItemUse::new(4.5));
+        assert!(!outcome.result.consumes_action(), "{outcome:?}");
+        assert_eq!((world.state(p(1, 0, 0)), world.state(p(1, 1, 0))), (0, 0));
+        // Vanilla's quirk: a miss that ends inside the water's cell, above its surface,
+        // still counts as aimed at that cell, so the pad lands on the water.
+        world.put(p(-1, -1, 0), s("water"));
+        let short = Placer {
+            eyes: Vec3::new(-0.5, 4.45, 0.5),
+            ..looking_down(GameMode::Creative, -0.5, 0.5)
+        };
+        let outcome = use_held(&mut world, &short, &mut stack, &mut ItemUse::new(4.5));
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(p(-1, 0, 0)), s("lily_pad"));
+
+        // Paper's place event refuses a spawn-protected cell: the pad is reverted, the held
+        // slot resent and nothing used.
+        let mut protected = ItemUse {
+            protection: Some(SpawnProtection {
+                spawn: p(0, 0, 0),
+                radius: 16,
+                any_ops: true,
+                is_op: false,
+                in_spawn_dimension: true,
+            }),
+            ..ItemUse::new(4.5)
+        };
+        let who = looking_down(GameMode::Survival, 1.5, 0.5);
+        let outcome = use_held(&mut world, &who, &mut stack, &mut protected);
+        assert_eq!(
+            outcome,
+            UseOutcome {
+                result: InteractionResult::Fail,
+                replies: vec![UseReply::ResyncHeldSlot {
+                    hand: Hand::Main,
+                    all: false
+                }],
+            }
+        );
+        assert_eq!(world.state(p(1, 0, 0)), 0);
+        assert_eq!(stack.count(), 1);
+    }
+
+    #[test]
+    fn powder_snow_bucket() {
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("stone"));
+        world.put(p(1, -1, 0), s("stone"));
+        // Placed like a block item, with the bucket's sound (the block's volume and pitch) at
+        // the clicked block for the others; survival gets the empty bucket.
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let mut stack = item("powder_snow_bucket", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(p(0, -1, 0)),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(p(0, 0, 0)), s("powder_snow"));
+        assert_eq!(
+            (stack.item().name(), stack.count()),
+            ("minecraft:bucket", 1)
+        );
+        assert_eq!(
+            sounds(&world),
+            [Heard {
+                name: "minecraft:item.bucket.empty_powder_snow".to_owned(),
+                pos: [0.5, -0.5, 0.5],
+                volume: 1.0,
+                pitch: 0.8,
+                except: Some(ME)
+            }]
+        );
+        // Creative players keep it.
+        let who = looking_down(GameMode::Creative, 1.5, 0.5);
+        let mut stack = item("powder_snow_bucket", 1);
+        let outcome = with_context(&who, |context| {
+            use_item_on(
+                &mut world,
+                context,
+                Hand::Main,
+                &mut stack,
+                &ItemStack::EMPTY,
+                top(p(1, -1, 0)),
+            )
+        });
+        assert_eq!(outcome.result, SUCCESS);
+        assert_eq!(world.state(p(1, 0, 0)), s("powder_snow"));
+        assert_eq!(
+            (stack.item().name(), stack.count()),
+            ("minecraft:powder_snow_bucket", 1)
+        );
+        // Used without a block target it does nothing.
+        let mut stack = item("powder_snow_bucket", 1);
+        let outcome = use_held(&mut world, &who, &mut stack, &mut ItemUse::new(5.0));
+        assert_eq!(outcome.result, InteractionResult::Pass);
+    }
+
+    #[test]
+    fn moving_piston_without_its_block_entity_is_removed() {
+        let mut world = MemoryWorld::new();
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        let click = |world: &mut MemoryWorld, pos: BlockPos| {
+            let mut empty = ItemStack::EMPTY;
+            with_context(&who, |context| {
+                use_item_on(
+                    world,
+                    context,
+                    Hand::Main,
+                    &mut empty,
+                    &ItemStack::EMPTY,
+                    top(pos),
+                )
+            })
+        };
+        world.put(p(0, 0, 0), s("moving_piston"));
+        assert_eq!(
+            click(&mut world, p(0, 0, 0)).result,
+            InteractionResult::Consume
+        );
+        assert_eq!(world.state(p(0, 0, 0)), 0);
+        // With its block entity the click passes and the block stays.
+        let moving_state = s("moving_piston");
+        world.put(p(1, 0, 0), moving_state);
+        moving::create(
+            &mut world,
+            p(1, 0, 0),
+            MovingPiston::new(s("stone"), Direction::North, true, false),
+        );
+        assert!(world.block_entity(p(1, 0, 0)).is_some());
+        assert_eq!(
+            click(&mut world, p(1, 0, 0)).result,
+            InteractionResult::Pass
+        );
+        assert_eq!(world.state(p(1, 0, 0)), moving_state);
+    }
+
+    #[test]
+    fn doors_and_gates_toggle_with_their_sounds() {
+        let mut world = MemoryWorld::new();
+        world.put(p(0, -1, 0), s("stone"));
+        world.put(p(0, 0, 0), sw("bamboo_fence_gate", &[("facing", "south")]));
+        world.put(p(1, -1, 0), s("stone"));
+        world.put(p(1, 0, 0), sw("oak_fence_gate", &[("facing", "south")]));
+        let who = looking_down(GameMode::Survival, 0.5, 0.5);
+        for (pos, sound) in [
+            (p(0, 0, 0), "minecraft:block.bamboo_wood_fence_gate.open"),
+            (p(1, 0, 0), "minecraft:block.fence_gate.open"),
+        ] {
+            world.context().events.drain();
+            let mut empty = ItemStack::EMPTY;
+            let outcome = with_context(&who, |context| {
+                use_item_on(
+                    &mut world,
+                    context,
+                    Hand::Main,
+                    &mut empty,
+                    &ItemStack::EMPTY,
+                    top(pos),
+                )
+            });
+            assert_eq!(outcome.result, SUCCESS);
+            assert!(get_bool(world.state(pos), "open"));
+            let heard = sounds(&world);
+            assert_eq!(heard.len(), 1);
+            assert_eq!((heard[0].name.as_str(), heard[0].except), (sound, Some(ME)));
+        }
+    }
 }

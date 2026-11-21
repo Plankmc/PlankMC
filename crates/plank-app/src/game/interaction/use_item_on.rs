@@ -35,7 +35,7 @@
 //! broadcast, like vanilla's block events.
 //!
 //! Blocks whose use opens a menu Plank does not have yet ([`menu_outside_m7`]: furnaces,
-//! brewing stands, anvils, the work tables, beacons, crafters, lecterns, and the game-master
+//! brewing stands, anvils, the work tables, beacons, lecterns, and the game-master
 //! screens of command, structure, jigsaw and test blocks) still consume the click with
 //! vanilla's result, so a held block is not placed against them; nothing opens. The rules
 //! skip block use for a sneaking player with something in a hand, like for every block.
@@ -630,7 +630,6 @@ pub(crate) const MENU_CLASSES_OUTSIDE_M7: &[&str] = &[
     "BlastFurnaceBlock",
     "BrewingStandBlock",
     "CartographyTableBlock",
-    "CrafterBlock",
     "EnchantingTableBlock",
     "FurnaceBlock",
     "GrindstoneBlock",
