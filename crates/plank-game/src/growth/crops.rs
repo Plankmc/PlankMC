@@ -258,7 +258,14 @@ fn pitcher_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, random: &
     if !roll_double(random, pitcher_growth_chance(speed)) {
         return;
     }
-    let new_age = (age(state) + 1).min(PITCHER_MAX_AGE);
+    pitcher_grow(world, state, pos, 1);
+}
+
+/// `PitcherCropBlock.grow`: the lower half `state` at `pos` grows by `increase` (at most to
+/// age 4) when it can, with flags 2, and from age 3 writes its upper half
+/// (`setBlockAndUpdate`).
+fn pitcher_grow(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, increase: i32) {
+    let new_age = (age(state) + increase).min(PITCHER_MAX_AGE);
     if !pitcher_can_grow(world.as_dyn(), state, pos, new_age) {
         return;
     }
@@ -283,8 +290,9 @@ fn pitcher_can_grow(world: &dyn BlockWorld, state: u16, pos: BlockPos, new_age: 
         })
 }
 
-/// `StemBlock.randomTick`.
-fn stem_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, random: &mut SimpleRandom) {
+/// `StemBlock.randomTick` (also run by bone meal on a stem reaching age 7, with the level
+/// random).
+fn stem_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, random: &mut dyn RandomSource) {
     if raw_brightness(world.as_dyn(), pos, 0) < GROWTH_LIGHT {
         return;
     }
@@ -341,6 +349,98 @@ fn cocoa_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     if age < COCOA_MAX_AGE {
         world.set_block_default(pos, with_int(state, "age", age + 1), UpdateFlags::CLIENTS);
     }
+}
+
+// --- Bone meal (M9b design D34; package BM) ----------------------------------------------
+
+/// `isValidBonemealTarget` of crops, stems, pitcher crops and cocoa (every one succeeds):
+/// a crop below its maximum age, a stem below 7, cocoa below 2, and a pitcher crop whose
+/// lower half (itself or the block below) could grow one age now.
+pub fn is_valid_bonemeal_target(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    match class(state) {
+        class @ ("CropBlock"
+        | "CarrotBlock"
+        | "PotatoBlock"
+        | "BeetrootBlock"
+        | "TorchflowerCropBlock") => age(state) < crop_max_age(class),
+        "StemBlock" => age(state) != CROP_MAX_AGE,
+        "PitcherCropBlock" => {
+            pitcher_lower_half(world, state, pos).is_some_and(|(lower_pos, lower)| {
+                pitcher_can_grow(world, lower, lower_pos, age(lower) + 1)
+            })
+        }
+        "CocoaBlock" => age(state) < COCOA_MAX_AGE,
+        _ => false,
+    }
+}
+
+/// `performBonemeal` of crops, stems, pitcher crops and cocoa, drawing from the level random:
+/// * a crop grows by `Mth.nextInt(2, 5)` (a beetroot by a third of it, rounded down, so
+///   possibly 0; a torchflower crop by 1 without a draw), capped at its maximum age, flags 2
+///   (torchflower age 2 is the flower);
+/// * a stem grows by `Mth.nextInt(2, 5)` up to 7 with flags 2 and, at 7, runs its random tick
+///   with the level random (light, growth roll, then the fruit on a random side);
+/// * a pitcher crop's lower half grows one age as in its random tick (no roll);
+/// * cocoa grows one age, flags 2.
+pub fn perform_bonemeal(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    match class(state) {
+        class @ ("CropBlock"
+        | "CarrotBlock"
+        | "PotatoBlock"
+        | "BeetrootBlock"
+        | "TorchflowerCropBlock") => {
+            let increase = match class {
+                "TorchflowerCropBlock" => 1,
+                "BeetrootBlock" => world.context().random.next_int_between(2, 5) / 3,
+                _ => world.context().random.next_int_between(2, 5),
+            };
+            let grown = (age(state) + increase).min(crop_max_age(class));
+            world.set_block_default(pos, crop_state_for_age(state, grown), UpdateFlags::CLIENTS);
+        }
+        "StemBlock" => {
+            let increase = world.context().random.next_int_between(2, 5);
+            let grown_age = (age(state) + increase).min(CROP_MAX_AGE);
+            let grown = with_int(state, "age", grown_age);
+            world.set_block_default(pos, grown, UpdateFlags::CLIENTS);
+            if grown_age == CROP_MAX_AGE {
+                // The tick draws from the level random; nothing else draws from it meanwhile
+                // (bone meal's writes are captured, so they run no block behaviour).
+                let mut random = world.context_ref().random.clone();
+                stem_tick(world, grown, pos, &mut random);
+                world.context().random = random;
+            }
+        }
+        "PitcherCropBlock" => {
+            if let Some((lower_pos, lower)) = pitcher_lower_half(world.as_dyn(), state, pos) {
+                pitcher_grow(world, lower, lower_pos, 1);
+            }
+        }
+        "CocoaBlock" => {
+            world.set_block_default(
+                pos,
+                with_int(state, "age", age(state) + 1),
+                UpdateFlags::CLIENTS,
+            );
+        }
+        _ => {}
+    }
+}
+
+/// `PitcherCropBlock.getLowerHalf`: the pitcher crop's lower half, `state` itself or the
+/// block below.
+fn pitcher_lower_half(
+    world: &dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+) -> Option<(BlockPos, u16)> {
+    let is_lower =
+        |state: u16| class(state) == "PitcherCropBlock" && get(state, "half") == Some("lower");
+    if is_lower(state) {
+        return Some((pos, state));
+    }
+    let below = relative(pos, Direction::Down);
+    let below_state = world.state(below);
+    is_lower(below_state).then_some((below, below_state))
 }
 
 #[cfg(test)]

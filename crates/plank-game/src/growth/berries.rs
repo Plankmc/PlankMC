@@ -131,6 +131,18 @@ pub fn use_without_item(
     )))
 }
 
+/// `isValidBonemealTarget` (M9b design D34; package BM): a bush below age 3 (bone meal
+/// always succeeds on it).
+pub fn is_valid_bonemeal_target(state: u16) -> bool {
+    age(state) < MAX_AGE
+}
+
+/// `performBonemeal`: age + 1 (at most 3) with flags 2, no draw.
+pub fn perform_bonemeal(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let grown = (age(state) + 1).min(MAX_AGE);
+    world.set_block_default(pos, with_int(state, "age", grown), UpdateFlags::CLIENTS);
+}
+
 #[cfg(test)]
 mod tests {
     use plank_data::blocks::default_state;

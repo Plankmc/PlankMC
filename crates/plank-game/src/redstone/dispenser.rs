@@ -28,7 +28,9 @@
 //!   event): projectiles, spawn eggs, armour stands, primed TNT, mob buckets, and boats and
 //!   minecarts where they would be placed (where vanilla drops them instead, on land or away
 //!   from rails, they are dropped);
-//! * bone meal is inert until M9b's bone meal package;
+//! * bone meal (M9b D34): `growCrop`, else `growWaterPlant`, on the block in front
+//!   ([`bone_meal::dispense`]): level event 1505 there and the click when it did something,
+//!   the failed click (1001) otherwise;
 //! * flint and steel (M9b D22): fire placed in front, or a campfire, candle or candle cake lit
 //!   ([`fire::starter::dispense_flint_and_steel`]), one durability point on success; TNT in
 //!   front fails (1001) and stays (no primed TNT, M10);
@@ -80,9 +82,9 @@ use crate::blocks::sign::play_block_sound;
 use crate::container::insert::{self, insert_into, receiver_at, set_quietly};
 use crate::fire;
 use crate::fluids;
-use crate::interaction::bucket;
 use crate::interaction::place::{PLACE_FLAGS, block_of_item, placement_state};
 use crate::interaction::place_context::{Hand, Hit, PlaceContext, Placer};
+use crate::interaction::{bone_meal, bucket};
 use crate::inventory::durability::hurt_and_break;
 use crate::loot::random::RandomSource;
 use crate::menu::Storage;
@@ -396,7 +398,7 @@ enum Behaviour {
     /// `DefaultDispenseItemBehavior`: drop one (also equippable items, chests and sulfur-cube
     /// food, whose entity lookups find nothing).
     Default,
-    /// Nothing happens (entity spawns; bone meal until M9b's bone meal package).
+    /// Nothing happens (entity spawns).
     Inert,
     /// A boat or minecart that vanilla drops instead of placing: a nested default dispense.
     NestedDefault,
@@ -421,11 +423,13 @@ enum Behaviour {
     Potion,
     /// Flint and steel (M9b D22).
     FlintAndSteel,
+    /// Bone meal (M9b D34).
+    BoneMeal,
 }
 
 /// Items whose behaviour spawns an entity (projectiles, armour stands, primed TNT, mob
-/// buckets) or waits for M9b.
-const INERT_ITEMS: [&str; 23] = [
+/// buckets).
+const INERT_ITEMS: [&str; 22] = [
     "arrow",
     "tipped_arrow",
     "spectral_arrow",
@@ -448,7 +452,6 @@ const INERT_ITEMS: [&str; 23] = [
     "axolotl_bucket",
     "sulfur_cube_bucket",
     "tadpole_bucket",
-    "bone_meal",
 ];
 
 /// The behaviour of `stack` in the dispenser `source` (`getDispenseMethod`, with the M9
@@ -468,6 +471,7 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         "honeycomb" => Behaviour::Honeycomb,
         "potion" => Behaviour::Potion,
         "flint_and_steel" => Behaviour::FlintAndSteel,
+        "bone_meal" => Behaviour::BoneMeal,
         "brush" | "carved_pumpkin" | "wither_skeleton_skull" => Behaviour::Fail,
         "chest" => Behaviour::Default,
         _ if insert::is_shulker_box_item(stack) => Behaviour::ShulkerBox,
@@ -633,6 +637,10 @@ fn execute(
                 hurt_and_break(&mut stack, 1, false, &mut world.context().random);
             }
             (stack, success)
+        }
+        Behaviour::BoneMeal => {
+            let grown = bone_meal::dispense(world, source.target(), &mut stack);
+            (stack, grown)
         }
     }
 }
@@ -1115,7 +1123,6 @@ mod tests {
             "tnt",
             "pig_spawn_egg",
             "salmon_bucket",
-            "bone_meal",
         ] {
             dispenser(&mut world, "north", &[(0, stack(name, 1))]);
             let before = world.block_entity(P).unwrap().nbt.clone();
@@ -1186,6 +1193,58 @@ mod tests {
         dispenser(&mut world, "north", &[(0, worn)]);
         fire(&mut world);
         assert_eq!(world.state(front), burning);
+        assert!(summary(&mut world, P).is_empty());
+    }
+
+    /// Bone meal (M9b D34): on a valid target the growth, level event 1505 at the target, the
+    /// click and the smoke, one bone meal used; on nothing to grow the failed click (1001) and
+    /// the smoke, the stack kept. Feature-backed targets fail like anything else.
+    #[test]
+    fn dispenser_bone_meal_1505_1001() {
+        let front = BlockPos::new(0, 64, -1);
+        let wheat = |age: i32| with_int(sw("wheat", &[]), "age", age);
+        // Wheat at age 0: 2..5 older, flags 2 (sent).
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 63, -1), sw("farmland", &[]));
+        world.put(front, wheat(0));
+        dispenser(&mut world, "north", &[(0, stack("bone_meal", 3))]);
+        fire(&mut world);
+        let age = get_int(world.state(front), "age").unwrap();
+        assert!((2..=5).contains(&age), "age {age}");
+        assert!(world.changed().contains(&front));
+        assert_eq!(
+            level_events(&world),
+            vec![
+                (bone_meal::GROWTH_EVENT, front, bone_meal::GROWTH_EVENT_DATA),
+                (CLICK, P, 0),
+                (SMOKE, P, NORTH),
+            ]
+        );
+        assert_eq!(summary(&mut world, P), vec![(0, "bone_meal".into(), 2)]);
+        // A mature crop is no target: 1001, nothing used.
+        world.put(front, wheat(7));
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(world.state(front), wheat(7));
+        assert_eq!(level_events(&world), vec![(FAIL, P, 0), (SMOKE, P, NORTH)]);
+        assert_eq!(summary(&mut world, P), vec![(0, "bone_meal".into(), 2)]);
+        // Stone, air, a grass block (feature-backed, M12): the same failure.
+        for state in [sw("stone", &[]), 0, sw("grass_block", &[])] {
+            world.put(front, state);
+            clear_events(&mut world);
+            fire(&mut world);
+            assert_eq!(world.state(front), state);
+            assert_eq!(events(&world), vec![FAIL, SMOKE]);
+            assert_eq!(summary(&mut world, P), vec![(0, "bone_meal".into(), 2)]);
+        }
+        // Water in front: the water plants path (no face), 1505 and the click; one used.
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 63, -1), sw("sand", &[]));
+        world.put(front, sw("water", &[]));
+        dispenser(&mut world, "north", &[(0, stack("bone_meal", 1))]);
+        fire(&mut world);
+        assert_eq!(world.state(front), sw("seagrass", &[]));
+        assert_eq!(events(&world), vec![bone_meal::GROWTH_EVENT, CLICK, SMOKE]);
         assert!(summary(&mut world, P).is_empty());
     }
 

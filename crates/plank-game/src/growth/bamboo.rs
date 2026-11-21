@@ -20,6 +20,7 @@
 use plank_types::BlockPos;
 
 use crate::blocks::families::state::{default_of, get, get_int, is_air, name, with, with_int};
+use crate::loot::random::RandomSource;
 use crate::world::flags::UpdateFlags;
 use crate::world::light::raw_brightness;
 use crate::world::random::SimpleRandom;
@@ -98,7 +99,7 @@ fn grow(
     world: &mut dyn BlockWorld,
     state: u16,
     pos: BlockPos,
-    random: &mut SimpleRandom,
+    random: &mut dyn RandomSource,
     height: i32,
 ) {
     let below_pos = relative(pos, Direction::Down);
@@ -132,6 +133,89 @@ fn grow(
             with(two_below, "leaves", "none"),
             UpdateFlags::ALL,
         );
+    }
+}
+
+// --- Bone meal (M9b design D34; package BM) ----------------------------------------------
+
+/// Whether `y` is inside the build height (`isInsideBuildHeight`).
+fn inside_build_height(world: &dyn BlockWorld, y: i32) -> bool {
+    (world.min_y()..world.min_y() + world.height()).contains(&y)
+}
+
+/// `getHeightAboveUpToMax`: bamboo blocks right above `pos`, at most Paper's maximum.
+fn height_above(world: &dyn BlockWorld, pos: BlockPos) -> i32 {
+    let mut height = 0;
+    while height < MAX_BAMBOO_HEIGHT
+        && is_bamboo(world.state(BlockPos::new(pos.x, pos.y + height + 1, pos.z)))
+    {
+        height += 1;
+    }
+    height
+}
+
+/// `isValidBonemealTarget` of bamboo and its sapling (bone meal always succeeds on them): a
+/// sapling with air above inside the build height; a stalk whose column (counted up and down
+/// to Paper's maximum) is below 16, whose top is not at `stage` 1, and with air inside the
+/// build height above the top.
+pub fn is_valid_bonemeal_target(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    match name(state) {
+        BAMBOO_SAPLING => {
+            let above = relative(pos, Direction::Up);
+            is_air(world.state(above)) && inside_build_height(world, above.y)
+        }
+        BAMBOO => {
+            let above = height_above(world, pos);
+            let below = height_below(world, pos);
+            let top = BlockPos::new(pos.x, pos.y + above, pos.z);
+            let growth = relative(top, Direction::Up);
+            above + below + 1 < MAX_BAMBOO_HEIGHT
+                && get_int(world.state(top), "stage") != Some(1)
+                && inside_build_height(world, growth.y)
+                && is_air(world.state(growth))
+        }
+        _ => false,
+    }
+}
+
+/// `performBonemeal` of bamboo and its sapling, drawing from the level random: a sapling puts
+/// bamboo with small leaves above (`setBlockAndUpdate`); a stalk grows its column by
+/// `1 + nextInt(2)` blocks, each one `growBamboo` on the current top (Paper's order and
+/// heights) while the column stays below 16, the top is bamboo at `stage` 0 and the block
+/// above it is air inside the build height.
+pub fn perform_bonemeal(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    match name(state) {
+        BAMBOO_SAPLING => {
+            if let Some(bamboo) = default_of(BAMBOO) {
+                let above = relative(pos, Direction::Up);
+                world.set_block_default(above, with(bamboo, "leaves", "small"), UpdateFlags::ALL);
+            }
+        }
+        BAMBOO => {
+            let above = height_above(world.as_dyn(), pos);
+            let below = height_below(world.as_dyn(), pos);
+            // Every draw comes from the level random; bone meal's writes are captured, so
+            // nothing else draws from it meanwhile.
+            let mut random = world.context_ref().random.clone();
+            let count = 1 + random.next_int_bounded(2);
+            for grown in 0..count {
+                let top_pos = BlockPos::new(pos.x, pos.y + above + grown, pos.z);
+                let total = above + grown + below + 1;
+                let top = world.state(top_pos);
+                let growth = relative(top_pos, Direction::Up);
+                if total >= MAX_BAMBOO_HEIGHT
+                    || !is_bamboo(top)
+                    || get_int(top, "stage") == Some(1)
+                    || !is_air(world.state(growth))
+                    || !inside_build_height(world.as_dyn(), growth.y)
+                {
+                    break;
+                }
+                grow(world, top, top_pos, &mut random, total);
+            }
+            world.context().random = random;
+        }
+        _ => {}
     }
 }
 

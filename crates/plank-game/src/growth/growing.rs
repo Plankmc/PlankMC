@@ -21,7 +21,7 @@ use plank_items::{ItemId, ItemStack};
 use plank_types::BlockPos;
 
 use crate::blocks::families::state::{get_bool, get_int, is_air, name, with_bool, with_int};
-use crate::blocks::reactor::GrowingKind;
+use crate::blocks::reactor::{GrowingKind, Reactor, reactor};
 use crate::interaction::place_context::Hit;
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::loot::drops::pop_resource;
@@ -136,6 +136,124 @@ pub fn use_without_item(
     Some(UseOutcome::of(InteractionResult::Success(
         SwingSource::Client,
     )))
+}
+
+// --- Bone meal (M9b design D34; package BM) ----------------------------------------------
+
+/// Bone meal on twisting and weeping vines grows another block while `next_double()` stays
+/// below a chance that starts at 1 and shrinks by this factor each time
+/// (`NetherVines.BONEMEAL_GROW_PROBABILITY_DECREASE_RATE`).
+const NETHER_VINES_BONEMEAL_DECREASE: f64 = 0.826;
+
+/// The growing plant `state` belongs to, and whether it is the head.
+fn part(state: u16) -> Option<(GrowingKind, bool)> {
+    match reactor(state) {
+        Reactor::GrowingHead(kind) => Some((kind, true)),
+        Reactor::GrowingBody(kind) => Some((kind, false)),
+        Reactor::Kelp => Some((GrowingKind::Kelp, true)),
+        Reactor::KelpPlant => Some((GrowingKind::Kelp, false)),
+        _ => None,
+    }
+}
+
+/// Whether `y` is inside the build height (`isInsideBuildHeight`).
+fn inside_build_height(world: &dyn BlockWorld, y: i32) -> bool {
+    (world.min_y()..world.min_y() + world.height()).contains(&y)
+}
+
+/// `GrowingPlantBodyBlock.getHeadPos` (`BlockUtil.getTopConnectedBlock`): past the run of
+/// the body block `body` in the growth direction, the position of the plant's head, if that
+/// is where the run ends.
+fn head_of(
+    world: &dyn BlockWorld,
+    body: u16,
+    pos: BlockPos,
+    kind: GrowingKind,
+) -> Option<BlockPos> {
+    let direction = growth_direction(kind);
+    let mut forward = relative(pos, direction);
+    loop {
+        let state = world.state(forward);
+        if name(state) == name(body) {
+            forward = relative(forward, direction);
+            continue;
+        }
+        return (part(state) == Some((kind, true))).then_some(forward);
+    }
+}
+
+/// `isValidBonemealTarget` of growing plants (bone meal always succeeds on them): cave vines
+/// (head or body) without berries; kelp, twisting and weeping vines when the block in front
+/// of the head (the clicked head, or the head the clicked body's run ends in) can take a new
+/// head and is inside the build height.
+pub fn is_valid_bonemeal_target(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    let Some((kind, head)) = part(state) else {
+        return false;
+    };
+    if kind == GrowingKind::CaveVines {
+        return !get_bool(state, "berries");
+    }
+    let head_pos = if head {
+        Some(pos)
+    } else {
+        head_of(world, state, pos, kind)
+    };
+    head_pos.is_some_and(|head_pos| {
+        let growth = relative(head_pos, growth_direction(kind));
+        can_grow_into(kind, world.state(growth)) && inside_build_height(world, growth.y)
+    })
+}
+
+/// `performBonemeal` of growing plants, drawing from the level random: cave vines get
+/// `berries` (flags 2); otherwise the head (a body passes the bone meal to its head) grows
+/// new heads in front of it (`setBlockAndUpdate`), each one age older (at most 25), while the
+/// block in front can take one and is inside the build height: one block for kelp, for
+/// twisting and weeping vines as many as `next_double()` draws stay below 1, 0.826,
+/// 0.826², ...
+pub fn perform_bonemeal(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let Some((kind, head)) = part(state) else {
+        return;
+    };
+    if kind == GrowingKind::CaveVines {
+        world.set_block_default(pos, with_bool(state, "berries", true), UpdateFlags::CLIENTS);
+        return;
+    }
+    if head {
+        grow_head(world, state, pos, kind);
+    } else if let Some(head_pos) = head_of(world.as_dyn(), state, pos, kind) {
+        let head_state = world.state(head_pos);
+        grow_head(world, head_state, head_pos, kind);
+    }
+}
+
+/// `GrowingPlantHeadBlock.performBonemeal` for the head `state` at `pos`.
+fn grow_head(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, kind: GrowingKind) {
+    let direction = growth_direction(kind);
+    let mut forward = relative(pos, direction);
+    let mut next_age = (get_int(state, "age").unwrap_or(0) + 1).min(MAX_AGE);
+    let blocks = match kind {
+        GrowingKind::TwistingVines | GrowingKind::WeepingVines => {
+            let random = &mut world.context().random;
+            let mut chance = 1.0;
+            let mut count = 0;
+            while random.next_double() < chance {
+                chance *= NETHER_VINES_BONEMEAL_DECREASE;
+                count += 1;
+            }
+            count
+        }
+        GrowingKind::Kelp | GrowingKind::CaveVines => 1,
+    };
+    let mut grown = 0;
+    while grown < blocks
+        && can_grow_into(kind, world.state(forward))
+        && inside_build_height(world.as_dyn(), forward.y)
+    {
+        world.set_block_default(forward, with_int(state, "age", next_age), UpdateFlags::ALL);
+        forward = relative(forward, direction);
+        next_age = (next_age + 1).min(MAX_AGE);
+        grown += 1;
+    }
 }
 
 #[cfg(test)]
