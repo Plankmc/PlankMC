@@ -1,0 +1,20 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks").
+#
+# A stone basin on the flat world (outer x 0..6, z 0..6, walls up to y -57) holding 75 water
+# sources (x 1..5, z 1..5, y -60..-58), written strict: none of them ticks. The trigger breaks
+# a hole three wide and three high into the east wall, the dam (x 6, z 2..4, y -60..-58). The
+# sources behind it get neighbour updates, the water pours out and spreads over the grass;
+# every new flowing block updates its neighbours' shapes, so the sources further in follow.
+# After 30 steps the front is about six blocks out and still moving.
+
+name    dam break
+world   flat
+player  8 -60 24
+area    3 3 1
+
+fill    0 -60 0 6 -57 6 minecraft:stone
+fill    1 -60 1 5 -57 5 minecraft:air
+fill    1 -60 1 5 -58 5 minecraft:water
+
+trigger fill 6 -60 2 6 -58 4 minecraft:air
+steps   30

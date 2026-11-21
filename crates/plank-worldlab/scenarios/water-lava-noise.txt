@@ -1,0 +1,34 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks").
+#
+# The same sources on Paper's noise terrain (seed 1234567890, structures off). Plank cannot
+# generate noise terrain yet (M12): it runs on the copy of Paper's world taken before the
+# build. Positions are baked from chunk (2, 1) of that seed (the fixture
+# `tests/fixtures/26.3/chunks/terrain.full.2.1`): a grass and sand slope falling east towards
+# a narrow stone pit (x 43..45, floor at y 62..63), with oak and jungle leaves around. That
+# fixture's world had structures on; where a structure adapted the terrain the heights may
+# differ a little, which changes the picture but not the comparison (both servers start from
+# the same copy).
+#
+# * water at (41, 69, 19), on the grass at y 68; east of it sand at y 68, then the pit: the
+#   water falls into it;
+# * lava at (36, 70, 21), on the grass at y 69, at the top of the slope: it runs down east and
+#   south over grass, short grass and ferns (lava removes plants without drops) towards the
+#   water.
+#
+# Each source is held by a glass plug (water: south of it; lava: north of it, replacing a short
+# grass). The trigger turns both plugs into air with one `fill` (only glass is replaced).
+# Leaves next to changed blocks schedule their distance ticks; fluid ticks run on both lists.
+
+name    water and lava sources on noise terrain
+world   normal
+seed    1234567890
+player  44 120 28
+area    40 24 1
+
+set     41 69 19 minecraft:water
+set     41 69 20 minecraft:glass
+set     36 70 21 minecraft:lava
+set     36 70 20 minecraft:glass
+
+trigger fill 36 69 20 41 70 20 minecraft:air replace minecraft:glass
+steps   100

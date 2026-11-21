@@ -1,0 +1,20 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks").
+#
+# Two observers facing each other: A at (0, -60, 16) facing east (it watches x 1), and B,
+# placed by the trigger at (1, -60, 16) facing west (it watches A). Placing B with updates
+# changes the block A watches, so A pulses; A's state change is what B watches, so B pulses,
+# and so on: a clock with one pulse every two ticks. Each observer powers a redstone lamp
+# behind it (lamps turn on at once and off 4 ticks after losing power). After 21 steps both
+# observers and the lamps have pending block ticks.
+
+name    observer clock
+world   flat
+player  8 -60 24
+area    0 16 1
+
+set     0 -60 16 minecraft:observer[facing=east,powered=false]
+set     -1 -60 16 minecraft:redstone_lamp[lit=false]
+set     2 -60 16 minecraft:redstone_lamp[lit=false]
+
+trigger setblock 1 -60 16 minecraft:observer[facing=west,powered=false]
+steps   21

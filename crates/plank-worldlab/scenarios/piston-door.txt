@@ -1,0 +1,44 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks").
+#
+# A 2x2 piston door in the plane z = 8: the opening is x 1..2, y -60..-59. Open, each door
+# block sits in front of a retracted sticky piston (left: pistons at x -1 facing east, door
+# blocks at x 0; right: pistons at x 4 facing west, door blocks at x 3). Each piston pair is
+# fed by two repeaters behind it: the lower repeater powers the lower piston directly, the
+# upper one (on a stone, one block higher) powers the upper piston through quasi-connectivity
+# (it outputs into the block above that piston). The left repeaters have delay 1 (2 ticks),
+# the right ones delay 4 (8 ticks).
+#
+# The trigger turns the four glass placeholders behind the repeaters into redstone blocks with
+# one `fill` (only glass is replaced). The left repeaters fire at step 2 and the left pistons
+# push their door blocks into the opening (block events, moving pistons); after 4 steps the
+# right repeaters' ticks are still pending.
+
+name    2x2 piston door
+world   flat
+player  8 -60 24
+area    1 8 1
+
+# Left side.
+set     -1 -60 8 minecraft:sticky_piston[extended=false,facing=east]
+set     -1 -59 8 minecraft:sticky_piston[extended=false,facing=east]
+set     0 -60 8 minecraft:smooth_stone
+set     0 -59 8 minecraft:smooth_stone
+set     -2 -60 8 minecraft:repeater[delay=1,facing=west,locked=false,powered=false]
+set     -2 -59 8 minecraft:stone
+set     -2 -58 8 minecraft:repeater[delay=1,facing=west,locked=false,powered=false]
+set     -3 -60 8 minecraft:glass
+set     -3 -58 8 minecraft:glass
+
+# Right side.
+set     4 -60 8 minecraft:sticky_piston[extended=false,facing=west]
+set     4 -59 8 minecraft:sticky_piston[extended=false,facing=west]
+set     3 -60 8 minecraft:smooth_stone
+set     3 -59 8 minecraft:smooth_stone
+set     5 -60 8 minecraft:repeater[delay=4,facing=east,locked=false,powered=false]
+set     5 -59 8 minecraft:stone
+set     5 -58 8 minecraft:repeater[delay=4,facing=east,locked=false,powered=false]
+set     6 -60 8 minecraft:glass
+set     6 -58 8 minecraft:glass
+
+trigger fill -3 -60 8 6 -58 8 minecraft:redstone_block replace minecraft:glass
+steps   4

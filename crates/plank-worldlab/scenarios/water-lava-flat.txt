@@ -1,0 +1,21 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks").
+#
+# A water source and a lava source on the classic flat world's grass, ten blocks apart, each
+# held by a glass plug on its south side. The trigger removes both plugs with one `fill`
+# (their neighbour updates schedule both fluid ticks). Water spreads seven blocks, one ring
+# every 5 ticks; lava three blocks, one ring every 30 ticks; they meet between the sources
+# (cobblestone and obsidian, possibly stale flowing-lava ticks: D23). After 100 steps the third
+# lava ring has spread and the edges still hold pending fluid ticks.
+
+name    water and lava sources on flat
+world   flat
+player  8 -60 24
+area    7 8 1
+
+set     2 -60 8 minecraft:water
+set     2 -60 9 minecraft:glass
+set     12 -60 8 minecraft:lava
+set     12 -60 9 minecraft:glass
+
+trigger fill 2 -60 9 12 -60 9 minecraft:air replace minecraft:glass
+steps   100

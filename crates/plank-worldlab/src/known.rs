@@ -31,8 +31,21 @@
 //!   [`KnownDifferences::for_light_trust`] adds the row for such runs and drops every
 //!   `light.unknown` row for runs with `write-trusted` on.
 //!
+//! **Tick pin (M9).** [`STALE_LAVA`] is D23's one rule for the saved tick lists, which are
+//! otherwise compared exactly (`ticks.block`, `ticks.fluid`): a `flowing_lava` tick left on a
+//! cell that its own fluid tick raised and whose `onPlace` then converted it (to cobblestone,
+//! obsidian or basalt) keeps the delay the level random drew, 30 or 120 (spike SP1). Only that
+//! delay is excused: such an entry is counted as `ticks.fluid.stale_lava` instead of
+//! `ticks.fluid` when everything else about it (type, position, priority, list position) is
+//! equal. The category is known through the document's row when it has one, else through
+//! the pin itself ([`KnownDifferences::lookup_or_pin`]). The document may name the rule either
+//! by its own token (`ticks.fluid.stale_lava`) or by the list it applies to (`ticks.fluid`, the
+//! D23 row): both rows only explain the stale-lava entries. A row for a whole tick list
+//! (`ticks.block`, `ticks.fluid`) never makes that list's category known
+//! ([`KnownDifferences::lookup`] skips them): every other difference in the lists fails.
+//!
 //! **Owner: WP-B** (this file and the `## World lab` section of the document); the light pins
-//! belong to M8 W5-S.
+//! belong to M8 W5-S, the tick pin to M9 W4-TL.
 
 use std::path::{Path, PathBuf};
 
@@ -40,6 +53,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::diff::Scope;
+use crate::model::SavedTickEntry;
 
 /// The heading of the section that holds the table.
 pub const SECTION: &str = "World lab";
@@ -152,6 +166,85 @@ pub const LIGHT_TIMING: TimingPin = TimingPin {
     },
 };
 
+/// The `ticks.fluid.stale_lava` category token.
+pub const STALE_LAVA_CATEGORY: &str = "ticks.fluid.stale_lava";
+
+/// D23 (amended after spike SP1): which saved fluid tick may differ in its delay only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaleLavaRule {
+    /// The tick type: `minecraft:flowing_lava`.
+    pub fluid: &'static str,
+    /// The delays the level random gives the stale tick.
+    pub delays: &'static [i32],
+    /// What `onPlace` converts a raised lava cell into (water at UP, N, S, W or E): the block
+    /// names (any properties) the stale tick may sit on.
+    pub blocks: &'static [&'static str],
+    /// The row reported for it.
+    pub pin: Pin,
+}
+
+impl StaleLavaRule {
+    /// Whether the saved entries `paper` and `plank` at the same list position differ only in
+    /// the excused delay: both of [`StaleLavaRule::fluid`], same position and priority,
+    /// different delays both in [`StaleLavaRule::delays`], and on each side the block at the
+    /// position (canonical state name) is a conversion product.
+    pub fn excuses(
+        &self,
+        paper: &SavedTickEntry,
+        plank: &SavedTickEntry,
+        paper_block: Option<&str>,
+        plank_block: Option<&str>,
+    ) -> bool {
+        let converted = |block: Option<&str>| {
+            block.is_some_and(|block| {
+                let name = block.split('[').next().unwrap_or(block);
+                self.blocks.contains(&name)
+            })
+        };
+        paper.id == self.fluid
+            && plank.id == self.fluid
+            && paper.pos == plank.pos
+            && paper.priority == plank.priority
+            && paper.delay != plank.delay
+            && self.delays.contains(&paper.delay)
+            && self.delays.contains(&plank.delay)
+            && converted(paper_block)
+            && converted(plank_block)
+    }
+}
+
+/// D23: the stale `flowing_lava` tick's delay (30 or 120, spike SP1) is excused, nothing else.
+pub const STALE_LAVA: StaleLavaRule = StaleLavaRule {
+    fluid: "minecraft:flowing_lava",
+    delays: &[30, 120],
+    blocks: &[
+        "minecraft:cobblestone",
+        "minecraft:obsidian",
+        "minecraft:basalt",
+    ],
+    pin: Pin {
+        scope: "disk",
+        category: STALE_LAVA_CATEGORY,
+        reason: "A flowing-lava cell whose own fluid tick raised it and whose `onPlace` then \
+                 converted it (water at UP, N, S, W or E) keeps the tick's schedule on the new \
+                 block with a delay drawn from the level random, 30 or 120 (D23, spike SP1: \
+                 Paper and vanilla draw differently too); type, position, priority and list \
+                 position are still compared",
+        status: "By design (M9 D23)",
+    },
+};
+
+/// The built-in rows [`KnownDifferences::lookup_or_pin`] falls back to.
+const PINS: [Pin; 1] = [STALE_LAVA.pin];
+
+/// The saved tick list categories, compared exactly: a document row naming one never excuses
+/// the whole list (D23). A `ticks.fluid` row is read as the stale-lava rule's row.
+pub const EXACT_TICK_LISTS: [&str; 2] = ["ticks.block", "ticks.fluid"];
+
+/// The list D23's stale-lava rule applies to: a document row for it explains
+/// [`STALE_LAVA_CATEGORY`].
+const STALE_LAVA_LIST: &str = "ticks.fluid";
+
 /// One row of the `## World lab` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownDifference {
@@ -257,11 +350,41 @@ impl KnownDifferences {
         }
     }
 
-    /// The row for `token` in `scope` (or scope `*`).
+    /// The row for `token` in `scope` (or scope `*`). The exact tick lists
+    /// ([`EXACT_TICK_LISTS`]) have none: their rows never excuse a whole list.
     pub fn lookup(&self, scope: Scope, token: &str) -> Option<&KnownDifference> {
+        if EXACT_TICK_LISTS.contains(&token) {
+            return None;
+        }
+        self.row(scope, token)
+    }
+
+    /// The document's row for `token` in `scope` (or scope `*`), whatever the token.
+    fn row(&self, scope: Scope, token: &str) -> Option<&KnownDifference> {
         self.entries
             .iter()
             .find(|e| e.category == token && (e.scope == "*" || e.scope == scope.token()))
+    }
+
+    /// The row for `token` in `scope` from the document, else the built-in pin for it (today
+    /// only [`STALE_LAVA`]'s `ticks.fluid.stale_lava` on disk). For the stale-lava category the
+    /// document's `ticks.fluid` row (D23's rule, named by its list) counts too, relabelled
+    /// with the category it explains.
+    pub fn lookup_or_pin(&self, scope: Scope, token: &str) -> Option<KnownDifference> {
+        if let Some(row) = self.lookup(scope, token) {
+            return Some(row.clone());
+        }
+        if token == STALE_LAVA_CATEGORY
+            && let Some(row) = self.row(scope, STALE_LAVA_LIST)
+        {
+            return Some(KnownDifference {
+                category: STALE_LAVA_CATEGORY.to_owned(),
+                ..row.clone()
+            });
+        }
+        PINS.iter()
+            .find(|pin| pin.category == token && (pin.scope == "*" || pin.scope == scope.token()))
+            .map(Pin::row)
     }
 
     /// The table for a comparison against light Plank saved itself, under `[light]
@@ -470,6 +593,77 @@ Some text.
         assert!(!LIGHT_BY_CONTENT.reason.is_empty());
     }
 
+    fn tick(id: &str, delay: i32) -> SavedTickEntry {
+        SavedTickEntry {
+            id: id.to_owned(),
+            pos: [31, -60, 30],
+            delay,
+            priority: 0,
+        }
+    }
+
+    #[test]
+    fn stale_lava_excuses_only_the_delay() {
+        let lava = "minecraft:flowing_lava";
+        let cobble = Some("minecraft:cobblestone");
+        // SP1: Paper 120, Plank 30 on the converted cell (either way round).
+        assert!(STALE_LAVA.excuses(&tick(lava, 120), &tick(lava, 30), cobble, cobble));
+        assert!(STALE_LAVA.excuses(&tick(lava, 30), &tick(lava, 120), cobble, cobble));
+        let basalt = Some("minecraft:basalt[axis=y]");
+        assert!(STALE_LAVA.excuses(&tick(lava, 30), &tick(lava, 120), basalt, basalt));
+        // Equal delays are not a difference; other delays, fluids, blocks, positions and
+        // priorities are not excused.
+        assert!(!STALE_LAVA.excuses(&tick(lava, 30), &tick(lava, 30), cobble, cobble));
+        assert!(!STALE_LAVA.excuses(&tick(lava, 30), &tick(lava, 10), cobble, cobble));
+        let water = "minecraft:flowing_water";
+        assert!(!STALE_LAVA.excuses(&tick(water, 30), &tick(water, 120), cobble, cobble));
+        let lava_block = Some("minecraft:lava[level=4]");
+        assert!(!STALE_LAVA.excuses(&tick(lava, 30), &tick(lava, 120), lava_block, cobble));
+        assert!(!STALE_LAVA.excuses(&tick(lava, 30), &tick(lava, 120), cobble, None));
+        let mut moved = tick(lava, 120);
+        moved.pos[0] += 1;
+        assert!(!STALE_LAVA.excuses(&tick(lava, 30), &moved, cobble, cobble));
+        let mut urgent = tick(lava, 120);
+        urgent.priority = -1;
+        assert!(!STALE_LAVA.excuses(&tick(lava, 30), &urgent, cobble, cobble));
+    }
+
+    #[test]
+    fn stale_lava_pin_backs_a_missing_row() {
+        let empty = KnownDifferences::default();
+        let row = empty
+            .lookup_or_pin(Scope::Disk, STALE_LAVA_CATEGORY)
+            .unwrap();
+        assert_eq!(row, STALE_LAVA.pin.row());
+        assert!(
+            empty
+                .lookup_or_pin(Scope::Net, STALE_LAVA_CATEGORY)
+                .is_none()
+        );
+        assert!(empty.lookup_or_pin(Scope::Disk, "ticks.fluid").is_none());
+        // The document's row wins, under the rule's own token or under the list's (the D23
+        // row); a list row never excuses the whole list.
+        for token in ["ticks.fluid.stale_lava", "ticks.fluid"] {
+            let doc = format!(
+                "## World lab\n| Scope | Category | Reason | Status |\n|-|-|-|-|\n\
+                 | disk | `{token}` | from the doc | x |\n| disk | `ticks.block` | no | y |\n"
+            );
+            let known = KnownDifferences::parse(&doc);
+            let row = known
+                .lookup_or_pin(Scope::Disk, STALE_LAVA_CATEGORY)
+                .unwrap();
+            assert_eq!(
+                (row.category.as_str(), row.reason.as_str()),
+                (STALE_LAVA_CATEGORY, "from the doc"),
+                "{token}"
+            );
+            for list in EXACT_TICK_LISTS {
+                assert!(known.lookup(Scope::Disk, list).is_none(), "{list}");
+                assert!(known.lookup_or_pin(Scope::Disk, list).is_none(), "{list}");
+            }
+        }
+    }
+
     #[test]
     fn the_repository_document_parses() {
         let path = crate::util::default_known_differences();
@@ -486,6 +680,18 @@ Some text.
             known.entries.iter().all(|e| {
                 ["disk", "net", "*"].contains(&e.scope.as_str()) && !e.reason.is_empty()
             })
+        );
+        // The saved tick lists are compared exactly (D23): no row excuses a whole list. Only
+        // the stale-lava delays are known (the document's D23 row, or the pin).
+        for list in EXACT_TICK_LISTS {
+            for scope in [Scope::Disk, Scope::Net] {
+                assert!(known.lookup(scope, list).is_none(), "{list}");
+            }
+        }
+        assert!(
+            known
+                .lookup_or_pin(Scope::Disk, STALE_LAVA_CATEGORY)
+                .is_some()
         );
     }
 }

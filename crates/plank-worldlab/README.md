@@ -11,7 +11,7 @@ chunk:
 
 Every source is reduced to one model (`model::NormalizedChunk`: block state names with all
 properties, biome names, the three client heightmaps, light as the client sees it, block
-entities) and compared by `diff`. Reports are written as Markdown, JSON and a self-contained
+entities; for Anvil worlds also the saved scheduled tick lists) and compared by `diff`. Reports are written as Markdown, JSON and a self-contained
 HTML page with a chunk map per comparison.
 
 Tooling layer: it may depend on anything and is never a dependency of the server.
@@ -120,6 +120,11 @@ compares every chunk that is `minecraft:full` on both sides, inside the square o
 of the world options with `--plank-inprocess`). `--plank DIR` also accepts an Anvil world
 written by Plank. `--report DIR` sets the report directory.
 
+When both sides are Anvil worlds (Paper's and Plank's `--plank DIR` world, and in `run
+--plank-anvil`, `edits` and `ticks`) the chunks' saved `block_ticks` and `fluid_ticks` are
+compared too (`ticks.block`, `ticks.fluid`, see "Output"); against the generator or a dump,
+which store none, a note says they were not compared.
+
 ### `compare-net`
 
 ```sh
@@ -176,6 +181,67 @@ client gets none, and per edit light and block updates come in the same order or
 `known::LIGHT_TIMING` pins it (Plank one tick after the block update, D35). Failed checks are
 errors of the run. Both worlds' region files are kept under `<out>/paper` and `<out>/plank`.
 
+### `ticks`: scheduled ticks on disk (M9)
+
+```sh
+worldlab ticks --scenario crates/plank-worldlab/scenarios/torch-tower.txt
+worldlab ticks --scenario crates/plank-worldlab/scenarios/dam-break.txt --view-distance 4 --steps 60
+```
+
+Runs one scenario file on a throwaway Paper (a world lab container, structures off, driven
+over RCON) and on Plank in-process (RCON too), both at view and simulation distance
+`--view-distance` (6; at least 3):
+
+1. the world rules of the M9 suites (`spawn_mobs`, `spawn_monsters`, `mob_griefing` false,
+   `random_tick_speed` 0, `fire_spread_radius_around_player` 0, `advance_weather` false,
+   clear weather), then `tick freeze`, before anyone joins and before anything is built;
+2. one client (`Ticker`) joins, is teleported to the scenario's `player` position and waits for
+   every chunk within `view distance - 1` of its chunk; the game time must not have moved;
+3. on a `normal` world, Paper's terrain is saved and its world copied: Plank, which cannot
+   generate noise terrain yet (M12), runs on that copy;
+4. the builds, as `setblock … strict` / `fill … strict` (no updates, no `onPlace`, nothing
+   scheduled); each must succeed on both servers;
+5. the one trigger command, sent as written;
+6. `tick step N` (`--steps` overrides the scenario's), waiting until the game time advanced by
+   exactly N, then a second of frozen ticks;
+7. `save-all flush`; both worlds' region files are kept under `<out>/paper` and `<out>/plank`.
+
+The report's `disk` comparison covers the scenario's `area` (every chunk of it required) like
+`compare-disk`: blocks, heightmaps, light, block entities and the saved tick lists. The
+scenarios of the milestone close are in `scenarios/`: water and lava sources on flat
+(`water-lava-flat`) and on Paper's noise terrain with baked positions (`water-lava-noise`), a
+dam break, a 2×2 piston door, an observer clock, a torch tower and a slime contraption.
+
+Scenario format: one entry per line, a key and its values separated by spaces; lines starting
+with `#` are comments.
+
+| Key | Values | |
+|---|---|---|
+| `name` | free text | optional (default: the file name without extension) |
+| `world` | `flat` or `normal` | optional, default `flat` (classic superflat); `normal` is Paper's noise terrain, copied for Plank (step 3) |
+| `seed` | integer | optional, default 1234567890 |
+| `player` | `x y z` | required: where the client stands (feet) |
+| `area` | `x z radius` | required: the compared chunks, the square of `radius` chunks around the chunk of block column `(x, z)` |
+| `set` | `x y z block` | a build, sent as `setblock x y z block strict` |
+| `fill` | `x1 y1 z1 x2 y2 z2 block` | a build, sent as `fill … block strict` (at most 32768 blocks) |
+| `trigger` | a command | exactly one, after the builds; sent as written |
+| `steps` | 1..=24000 | required: game ticks after the trigger |
+
+Coordinates are absolute integers; `block` is a block state as commands take it
+(`minecraft:repeater[delay=2,facing=west]`), checked against Plank's block data when the file
+is read. Every build and the whole area must lie within `view distance - 1` chunks of the
+player's chunk. Example:
+
+```text
+name    torch tower
+player  8 -60 24
+area    0 -8 1
+fill    0 -60 -8 0 -46 -8 minecraft:stone
+set     0 -59 -8 minecraft:redstone_torch[lit=true]
+trigger setblock 0 -60 -8 minecraft:redstone_block
+steps   9
+```
+
 ### `paper-cleanup`
 
 ```sh
@@ -202,7 +268,19 @@ The long-lived `plank-paper-reference` and `plank-paper-terrain` containers are 
 Differences are grouped by category (`blocks.state`, `biomes.biome`, `heightmap.*`,
 `light.sky.state`, `light.block.level`, `chunk.only_left`, ...), each with a count, the chunks
 affected and the first `--max-examples` concrete examples (chunk, block position, Paper value,
-Plank value). A chunk a side holds but cannot compare (not `minecraft:full`, unreadable, a
+Plank value).
+
+The saved tick lists (M9 design D23) are compared per chunk as ordered lists of
+`(id, position, delay, priority)`, entry by entry at the same list position:
+
+| Category | Counts |
+|---|---|
+| `ticks.block` | an entry of `block_ticks` that differs from the other side's at the same position in the list, or that the other side lacks |
+| `ticks.fluid` | the same for `fluid_ticks` |
+| `ticks.fluid.stale_lava` | a `fluid_ticks` entry that differs only by D23's excused delay: a `flowing_lava` tick on a cell its own tick raised and `onPlace` converted (cobblestone, obsidian or basalt on both sides), delays 30 and 120 (the level random, spike SP1). Known by the built-in pin `known::STALE_LAVA` |
+
+Examples show both entries (`minecraft:water (3, -60, 4) t=5 p=0`) and the list position, and
+say when two lists hold the same entries in another order. A chunk a side holds but cannot compare (not `minecraft:full`, unreadable, a
 `DataVersion` other than 26.3's, a malformed packet) is `chunk.skipped`, counted once per side,
 so chunks dropped on both sides never disappear from the verdict.
 
@@ -228,6 +306,11 @@ Categories listed in the `## World lab` table of `docs/known-differences.md` are
 
 `Scope` is `disk`, `net` or `*`; `Category` is a token from the report. Add a row
 only after a real run, with the reason the difference is expected.
+
+The tick lists are the exception: a row for `ticks.block` or `ticks.fluid` never makes the
+whole list known. A `ticks.fluid` row (or one for `ticks.fluid.stale_lava`) documents D23's
+stale-lava rule and labels only the `ticks.fluid.stale_lava` entries; without such a row the
+built-in pin labels them.
 
 ## Containers and cleanup
 

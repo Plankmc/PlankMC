@@ -8,6 +8,7 @@
 //! worldlab compare-net [--positions "x,z;x,z"] [--report DIR]
 //! worldlab relight-disk --paper DIR/world [--radius R] [--interior N] [--order load|fixlight]
 //! worldlab edits [--view-distance V] [--no-write-trusted] [--compare-radius N] [--out DIR]
+//! worldlab ticks --scenario FILE [--view-distance V] [--steps N] [--out DIR]
 //! worldlab paper-cleanup [--force]
 //! ```
 //!
@@ -35,6 +36,7 @@ use plank_worldlab::settings::{
     LevelType, OVERWORLD, PaperGenOptions, PaperOptions, PlankSource, PregenStrategy, RunOptions,
     WorldSpec,
 };
+use plank_worldlab::ticks::{self, Scenario, TicksOptions};
 use plank_worldlab::util::{self, parse_chunk_coord, parse_column};
 use plank_worldlab::{disk, dump, interrupt, net, paper, plank_source, run};
 
@@ -64,6 +66,9 @@ enum Command {
     /// Send the same block edits to Paper and Plank and compare their light on disk, in the
     /// chunk packets of a rejoin and through a border player's light updates (M8).
     Edits(EditsArgs),
+    /// Run a tick scenario (strict builds, one trigger, N frozen tick steps) on Paper and
+    /// Plank and compare the saved worlds, scheduled tick lists included (M9).
+    Ticks(TicksArgs),
     /// Remove leftover world lab containers (never the long-lived reference containers).
     PaperCleanup(CleanupArgs),
 }
@@ -342,6 +347,24 @@ struct EditsArgs {
     out: Option<PathBuf>,
 }
 
+#[derive(Debug, Args)]
+struct TicksArgs {
+    /// The scenario file (format: `crates/plank-worldlab/README.md`, "ticks").
+    #[arg(long)]
+    scenario: PathBuf,
+    #[command(flatten)]
+    paper: PaperArgs,
+    #[command(flatten)]
+    diff: DiffArgs,
+    /// Run this many tick steps after the trigger instead of the scenario's `steps`.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(ticks::MAX_STEPS)))]
+    steps: Option<u32>,
+    /// Output directory: the report and both worlds' region files (default:
+    /// target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
 /// Writes the report, prints the summary and maps the outcome to an exit status.
 fn finish(report: &RunReport, dir: &Path) -> Result<ExitCode> {
     let paths = report::write_report(report, dir)
@@ -510,6 +533,20 @@ fn run_edits(args: EditsArgs) -> Result<ExitCode> {
     finish(&report, &out)
 }
 
+fn run_ticks(args: TicksArgs) -> Result<ExitCode> {
+    let scenario = Scenario::load(&args.scenario)?;
+    let out = args.out.unwrap_or_else(util::default_run_dir);
+    let options = TicksOptions {
+        scenario,
+        paper: args.paper.options(),
+        diff: args.diff.options(),
+        steps: args.steps,
+        out_dir: out.clone(),
+    };
+    let report = ticks::run_ticks(&options, &args.diff.known())?;
+    finish(&report, &out)
+}
+
 fn paper_cleanup(args: &CleanupArgs) -> Result<ExitCode> {
     let removed = paper::cleanup(args.force)?;
     if removed.is_empty() {
@@ -527,6 +564,7 @@ fn execute(command: Command) -> Result<ExitCode> {
         Command::Run(args) => run_all(args),
         Command::RelightDisk(args) => relight_disk(args),
         Command::Edits(args) => run_edits(args),
+        Command::Ticks(args) => run_ticks(args),
         Command::PaperCleanup(args) => paper_cleanup(&args),
     }
 }
@@ -677,5 +715,33 @@ mod tests {
             parse(&["paper-cleanup", "--force"]),
             Command::PaperCleanup(CleanupArgs { force: true })
         ));
+    }
+
+    #[test]
+    fn ticks_command_parses() {
+        let Command::Ticks(ticks) = parse(&[
+            "ticks",
+            "--scenario",
+            "scenarios/torch-tower.txt",
+            "--view-distance",
+            "4",
+            "--steps",
+            "12",
+            "--no-light",
+        ]) else {
+            panic!("not ticks");
+        };
+        assert_eq!(ticks.scenario, PathBuf::from("scenarios/torch-tower.txt"));
+        assert_eq!(ticks.paper.options().view_distance, 4);
+        assert_eq!(ticks.steps, Some(12));
+        assert!(!ticks.diff.options().compare_light);
+        let Command::Ticks(defaults) = parse(&["ticks", "--scenario", "s.txt"]) else {
+            panic!("not ticks");
+        };
+        assert_eq!((defaults.steps, defaults.out), (None, None));
+        assert!(Cli::try_parse_from(["worldlab", "ticks"]).is_err());
+        assert!(
+            Cli::try_parse_from(["worldlab", "ticks", "--scenario", "s", "--steps", "0"]).is_err()
+        );
     }
 }

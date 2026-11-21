@@ -9,7 +9,9 @@
 //! * biomes as identifiers;
 //! * the three client heightmaps as absolute Y of the first free block per column;
 //! * light per light section (`sections + 2`) as the client would see it: [`LightState`];
-//! * block entities as a sorted set.
+//! * block entities as a sorted set;
+//! * on disk only, per world: the saved scheduled tick lists of each chunk ([`ChunkTicks`],
+//!   M9), kept in [`NormalizedWorld::ticks`] because only Anvil worlds carry them.
 //!
 //! **Owner: WP-B.** The type definitions are shared by every work package: do not change
 //! existing fields or variants without agreeing with the other packages (adding `impl` blocks
@@ -355,6 +357,73 @@ pub struct NormalizedChunk {
     pub block_entities: Vec<NormalizedBlockEntity>,
 }
 
+impl NormalizedChunk {
+    /// The canonical block state at absolute block position `(x, y, z)`, if the position lies
+    /// in this chunk's sections (shared).
+    pub fn block_at(&self, [x, y, z]: [i32; 3]) -> Option<&str> {
+        if ChunkCoord::of_block(x, z) != self.pos {
+            return None;
+        }
+        let section = usize::try_from((y >> 4) - self.min_section_y).ok()?;
+        let section = self.sections.get(section)?;
+        let local = |v: i32| usize::try_from(v & 15).unwrap_or_default();
+        Some(
+            section
+                .blocks
+                .get((local(y) << 8) | (local(z) << 4) | local(x)),
+        )
+    }
+}
+
+/// One saved scheduled tick: an entry of a chunk's `block_ticks` or `fluid_ticks` list (M9
+/// design D3, D23).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SavedTickEntry {
+    /// The tick's type as stored (`i`): a block id in `block_ticks`, a fluid id in
+    /// `fluid_ticks` (`minecraft:flowing_water` and `minecraft:water` are different types).
+    pub id: String,
+    /// Absolute block position (`x`, `y`, `z`).
+    pub pos: [i32; 3],
+    /// Delay in game ticks from the save (`t`; saved ticks that are overdue are negative).
+    pub delay: i32,
+    /// Priority (`p`, -3 = extremely high .. 3 = extremely low).
+    pub priority: i32,
+}
+
+impl SavedTickEntry {
+    /// `minecraft:water (1, -60, 2) t=5 p=0`, for examples.
+    pub fn describe(&self) -> String {
+        let [x, y, z] = self.pos;
+        format!(
+            "{} ({x}, {y}, {z}) t={} p={}",
+            self.id, self.delay, self.priority
+        )
+    }
+}
+
+/// The saved tick lists of one chunk, each in stored order (the order is part of the
+/// comparison: it decides which tick runs first after a load).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunkTicks {
+    /// `block_ticks`.
+    pub block: Vec<SavedTickEntry>,
+    /// `fluid_ticks`.
+    pub fluid: Vec<SavedTickEntry>,
+}
+
+impl ChunkTicks {
+    /// No saved tick.
+    pub const EMPTY: Self = Self {
+        block: Vec::new(),
+        fluid: Vec::new(),
+    };
+
+    /// Whether both lists are empty.
+    pub fn is_empty(&self) -> bool {
+        self.block.is_empty() && self.fluid.is_empty()
+    }
+}
+
 /// Where a normalized world comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -437,10 +506,14 @@ pub struct NormalizedWorld {
     pub chunks: BTreeMap<ChunkCoord, NormalizedChunk>,
     /// Chunks that exist but cannot be compared.
     pub skipped: Vec<SkippedChunk>,
+    /// The saved tick lists of the FULL chunks, when the source stores them (Anvil worlds read
+    /// by [`crate::disk::read_world`]); `None` for sources without tick lists (the generator,
+    /// dumps, chunk packets). A FULL chunk without an entry has empty lists.
+    pub ticks: Option<BTreeMap<ChunkCoord, ChunkTicks>>,
 }
 
 impl NormalizedWorld {
-    /// An empty world.
+    /// An empty world without tick lists.
     pub fn new(
         source: SourceInfo,
         dimension: impl Into<String>,
@@ -454,15 +527,30 @@ impl NormalizedWorld {
             section_count,
             chunks: BTreeMap::new(),
             skipped: Vec::new(),
+            ticks: None,
         }
     }
 
-    /// Drops chunks (and skipped entries) outside the square of `spec`.
+    /// Drops chunks (skipped entries and tick lists too) outside the square of `spec`.
     pub fn retain_square(&mut self, spec: &WorldSpec) {
         self.chunks.retain(|&pos, _| spec.contains(pos));
         self.skipped.retain(|s| spec.contains(s.pos));
+        if let Some(ticks) = &mut self.ticks {
+            ticks.retain(|&pos, _| spec.contains(pos));
+        }
+    }
+
+    /// The saved tick lists of the chunk at `pos`: `None` when the source stores none, empty
+    /// lists for a chunk without an entry.
+    pub fn ticks_at(&self, pos: ChunkCoord) -> Option<&ChunkTicks> {
+        self.ticks
+            .as_ref()
+            .map(|ticks| ticks.get(&pos).unwrap_or(&NO_TICKS))
     }
 }
+
+/// The lists of a chunk without saved ticks (a `static`: `Vec` values are not promoted).
+static NO_TICKS: ChunkTicks = ChunkTicks::EMPTY;
 
 /// The canonical name of a global block state id, `minecraft:name[k=v,...]` with every
 /// property sorted by name; `None` for an unknown id (shared).

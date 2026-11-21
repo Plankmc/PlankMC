@@ -20,7 +20,13 @@
 //!   non-integer tag reads as 0, like Paper's `getIntOr`): absent or negative, 0 or 3 → `Null`;
 //!   1 → `Empty`; 2 → `Data(SkyLight | BlockLight)`. Sky is all `Null` without skylight;
 //! * block entities: `id`, `x`/`y`/`z` (made local), the rest of the compound minus
-//!   `keepPacked` as canonical NBT text; `keepPacked: 1b` entries are skipped (not sent).
+//!   `keepPacked` as canonical NBT text; `keepPacked: 1b` entries are skipped (not sent);
+//! * saved scheduled ticks (M9, [`normalize_ticks`]): `block_ticks` and `fluid_ticks` as
+//!   ordered lists of `(i, x, y, z, t, p)` ([`crate::model::SavedTickEntry`]), kept in
+//!   [`crate::model::NormalizedWorld::ticks`] by [`read_world`]. Nothing is dropped or
+//!   repaired: an entry vanilla would drop on load (an unknown id, a position in another
+//!   chunk) is compared as stored, and an entry without one of its six fields fails the
+//!   chunk.
 //!
 //! Where vanilla would quietly repair a chunk, the normalizer makes the problem visible
 //! instead (the reader also checks Plank's future Anvil writer):
@@ -59,9 +65,10 @@ use crate::anvil::{self, RegionFile, full_identifier};
 use crate::diff::{DiffReport, Scope, diff_worlds};
 use crate::known::KnownDifferences;
 use crate::model::{
-    ChunkCoord, ChunkLight, HeightmapType, LIGHT_BYTES, LightState, NormalizedBlockEntity,
-    NormalizedChunk, NormalizedSection, NormalizedWorld, Paletted, SECTION_BIOMES, SECTION_BLOCKS,
-    SkippedChunk, SourceInfo, SourceKind, decode_heightmap, unpack, words_from_longs,
+    ChunkCoord, ChunkLight, ChunkTicks, HeightmapType, LIGHT_BYTES, LightState,
+    NormalizedBlockEntity, NormalizedChunk, NormalizedSection, NormalizedWorld, Paletted,
+    SECTION_BIOMES, SECTION_BLOCKS, SavedTickEntry, SkippedChunk, SourceInfo, SourceKind,
+    decode_heightmap, unpack, words_from_longs,
 };
 use crate::plank_source;
 use crate::settings::{CompareDiskOptions, WorldSpec};
@@ -487,6 +494,48 @@ fn normalize_block_entities(nbt: &Compound) -> Result<Vec<NormalizedBlockEntity>
     Ok(out)
 }
 
+/// The chunk root key of the saved block ticks.
+pub const BLOCK_TICKS: &str = "block_ticks";
+/// The chunk root key of the saved fluid ticks.
+pub const FLUID_TICKS: &str = "fluid_ticks";
+
+/// The saved tick lists of a chunk compound, in stored order (see the module docs). A missing
+/// list is empty.
+pub fn normalize_ticks(nbt: &Compound) -> Result<ChunkTicks> {
+    Ok(ChunkTicks {
+        block: tick_list(nbt, BLOCK_TICKS)?,
+        fluid: tick_list(nbt, FLUID_TICKS)?,
+    })
+}
+
+fn tick_list(nbt: &Compound, key: &str) -> Result<Vec<SavedTickEntry>> {
+    let list = match nbt.get(key) {
+        None => return Ok(Vec::new()),
+        Some(Tag::List(list)) => list,
+        Some(other) => bail!("`{key}` is a {:?}, not a list", other.tag_type()),
+    };
+    list.iter()
+        .enumerate()
+        .map(|(i, tag)| {
+            let entry = unwrap_element(tag)
+                .as_compound()
+                .with_context(|| format!("{key}[{i}] is not a compound"))?;
+            let field = |name: &str| int_field(entry, name).with_context(|| format!("{key}[{i}]"));
+            let id = match entry.get("i") {
+                Some(Tag::String(id)) => full_identifier(id),
+                Some(other) => format!("?{}", canonical_nbt(other)),
+                None => bail!("{key}[{i}]: missing `i`"),
+            };
+            Ok(SavedTickEntry {
+                id,
+                pos: [field("x")?, field("y")?, field("z")?],
+                delay: field("t")?,
+                priority: field("p")?,
+            })
+        })
+        .collect()
+}
+
 /// Canonical text of an NBT value: compound keys sorted, numbers with their type suffix
 /// (SNBT-like). Used for block entity NBT here and in `net.rs`.
 pub fn canonical_nbt(tag: &Tag) -> String {
@@ -574,7 +623,8 @@ fn write_string(s: &str, out: &mut String) {
 
 /// What reading one stored chunk gave.
 enum Outcome {
-    Full(Box<NormalizedChunk>),
+    /// A FULL chunk with its saved tick lists.
+    Full(Box<NormalizedChunk>, ChunkTicks),
     /// Not comparable: why, and whether only because it is not fully generated.
     Skipped(String, bool),
 }
@@ -629,7 +679,10 @@ fn classify(pos: ChunkCoord, nbt: &Compound, dimension: &DimensionType) -> Outco
             "stored in the slot of {pos} but its NBT says {}",
             chunk.pos
         )),
-        Ok(chunk) => Outcome::Full(Box::new(chunk)),
+        Ok(chunk) => match normalize_ticks(nbt) {
+            Ok(ticks) => Outcome::Full(Box::new(chunk), ticks),
+            Err(e) => Outcome::error(format!("{e:#}")),
+        },
         Err(e) => Outcome::error(format!("{e:#}")),
     }
 }
@@ -687,11 +740,15 @@ pub fn read_world(
         dim.min_section_y(),
         dim.section_count(),
     );
+    let mut ticks = BTreeMap::new();
     for result in results {
         for (pos, outcome) in result? {
             match outcome {
-                Outcome::Full(chunk) => {
+                Outcome::Full(chunk, chunk_ticks) => {
                     world.chunks.insert(pos, *chunk);
+                    if !chunk_ticks.is_empty() {
+                        ticks.insert(pos, chunk_ticks);
+                    }
                 }
                 Outcome::Skipped(reason, unfinished) => world.skipped.push(SkippedChunk {
                     pos,
@@ -702,6 +759,7 @@ pub fn read_world(
         }
     }
     world.skipped.sort_by_key(|s| s.pos);
+    world.ticks = Some(ticks);
     let details = &mut world.source.details;
     details.insert("path".to_owned(), world_dir.display().to_string());
     details.insert("region_dir".to_owned(), dir.display().to_string());
@@ -1226,7 +1284,7 @@ mod tests {
     fn data_version_is_checked_when_reading() {
         let pos = ChunkCoord::new(0, 0);
         let reason = |nbt: &Compound| match classify(pos, nbt, overworld()) {
-            Outcome::Full(_) => None,
+            Outcome::Full(..) => None,
             Outcome::Skipped(reason, unfinished) => {
                 assert!(!unfinished);
                 Some(reason)
@@ -1558,6 +1616,11 @@ mod tests {
     }
 
     fn write_paper_world(world: &Path, radius: i32) {
+        write_paper_world_with(world, radius, &|_, _| {});
+    }
+
+    /// [`write_paper_world`] with `edit` applied to every chunk compound.
+    fn write_paper_world_with(world: &Path, radius: i32, edit: &dyn Fn(ChunkCoord, &mut Compound)) {
         let dir = world.join("dimensions/minecraft/overworld/region");
         std::fs::create_dir_all(&dir).unwrap();
         let mut regions: BTreeMap<(i32, i32), RegionBuilder> = BTreeMap::new();
@@ -1571,6 +1634,7 @@ mod tests {
                     // The border of a pregenerated square: proto chunks.
                     nbt.insert("Status", "minecraft:structure_starts");
                 }
+                edit(pos, &mut nbt);
                 let compression = if (x + z) % 2 == 0 {
                     Compression::Zlib
                 } else {
@@ -1719,5 +1783,152 @@ mod tests {
         assert!(read_world(&world, OVERWORLD, None, "paper").is_err());
         assert!(read_world(&world, "minecraft:nowhere", None, "paper").is_err());
         let _ = std::fs::remove_dir_all(&world);
+    }
+
+    fn saved_tick(id: &str, pos: [i32; 3], delay: i32, priority: i32) -> Tag {
+        Tag::Compound(
+            Compound::new()
+                .with("i", id)
+                .with("x", pos[0])
+                .with("y", pos[1])
+                .with("z", pos[2])
+                .with("t", delay)
+                .with("p", priority),
+        )
+    }
+
+    #[test]
+    fn saved_ticks_are_read_in_order() {
+        let mut nbt = paper_flat_chunk();
+        assert_eq!(normalize_ticks(&nbt).unwrap(), ChunkTicks::default());
+        nbt.insert(
+            "fluid_ticks",
+            Tag::List(vec![
+                saved_tick("minecraft:flowing_lava", [30, -60, 29], 30, 0),
+                saved_tick("lava", [30, -60, 30], 30, 0),
+                saved_tick("minecraft:water", [31, -59, 30], -2, 0),
+            ]),
+        );
+        nbt.insert(
+            "block_ticks",
+            Tag::List(vec![saved_tick("minecraft:repeater", [3, -60, 4], 2, -1)]),
+        );
+        let ticks = normalize_ticks(&nbt).unwrap();
+        let fluid: Vec<String> = ticks.fluid.iter().map(SavedTickEntry::describe).collect();
+        assert_eq!(
+            fluid,
+            [
+                "minecraft:flowing_lava (30, -60, 29) t=30 p=0",
+                "minecraft:lava (30, -60, 30) t=30 p=0",
+                "minecraft:water (31, -59, 30) t=-2 p=0",
+            ]
+        );
+        assert_eq!(
+            ticks.block[0].describe(),
+            "minecraft:repeater (3, -60, 4) t=2 p=-1"
+        );
+
+        // Malformed lists fail; an id that is not a string is kept visible.
+        let mut bad = paper_flat_chunk();
+        bad.insert("block_ticks", Tag::from("x"));
+        assert!(normalize_ticks(&bad).is_err());
+        let mut missing = paper_flat_chunk();
+        let entry = Compound::new()
+            .with("i", "minecraft:stone")
+            .with("x", 1)
+            .with("y", 2)
+            .with("z", 3)
+            .with("t", 4);
+        missing.insert("block_ticks", Tag::List(vec![Tag::Compound(entry)]));
+        let error = format!("{:#}", normalize_ticks(&missing).unwrap_err());
+        assert!(
+            error.contains("block_ticks[0]") && error.contains("`p`"),
+            "{error}"
+        );
+        let mut odd = paper_flat_chunk();
+        let entry = Compound::new()
+            .with("i", 7)
+            .with("x", 1)
+            .with("y", 2)
+            .with("z", 3)
+            .with("t", 4)
+            .with("p", 0);
+        odd.insert("fluid_ticks", Tag::List(vec![Tag::Compound(entry)]));
+        assert_eq!(normalize_ticks(&odd).unwrap().fluid[0].id, "?7");
+    }
+
+    /// One saved tick changed in one chunk of Plank's Anvil world is one `ticks.fluid`
+    /// difference at its block; tick lists are not compared against the generator.
+    #[test]
+    fn a_single_saved_tick_change_is_reported() {
+        let ticks = |delay: i32| {
+            Tag::List(vec![
+                saved_tick("minecraft:water", [17, -60, 1], 5, 0),
+                saved_tick("minecraft:flowing_water", [18, -60, 1], delay, 0),
+            ])
+        };
+        let paper = temp_world("ticks-paper");
+        let plank = temp_world("ticks-plank");
+        let at = ChunkCoord::new(1, 0);
+        write_paper_world_with(&paper, 1, &|pos, nbt| {
+            if pos == at {
+                nbt.insert("fluid_ticks", ticks(5));
+            }
+        });
+        write_paper_world_with(&plank, 1, &|pos, nbt| {
+            if pos == at {
+                nbt.insert("fluid_ticks", ticks(4));
+            }
+        });
+        let read = read_world(&paper, OVERWORLD, Some(&spec(1)), "paper").unwrap();
+        let saved = read.ticks.as_ref().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[&at].fluid.len(), 2);
+        assert_eq!(
+            read.ticks_at(ChunkCoord::new(0, 0)),
+            Some(&ChunkTicks::default())
+        );
+
+        let compare = |plank_source| {
+            compare_disk(
+                &CompareDiskOptions {
+                    paper_world: paper.clone(),
+                    plank: plank_source,
+                    dimension: OVERWORLD.to_owned(),
+                    filter: Some(spec(1)),
+                    diff: DiffOptions::default(),
+                },
+                &KnownDifferences::default(),
+            )
+            .unwrap()
+        };
+        let report = compare(PlankSource::AnvilWorld(plank.clone()));
+        assert_eq!(report.categories.len(), 1, "{:#?}", report.categories);
+        let category = report.category(crate::diff::Category::TicksFluid).unwrap();
+        assert_eq!((category.count, category.chunks_affected), (1, 1));
+        let e = &category.examples[0];
+        assert_eq!((e.chunk, e.block), (at, Some([18, -60, 1])));
+        assert_eq!(
+            (e.left.as_str(), e.right.as_str()),
+            (
+                "minecraft:flowing_water (18, -60, 1) t=5 p=0",
+                "minecraft:flowing_water (18, -60, 1) t=4 p=0"
+            )
+        );
+        assert_eq!(e.note.as_deref(), Some("fluid_ticks[1]"));
+        assert!(report.compared.contains(&crate::diff::Category::TicksBlock));
+
+        // Against the in-process generator (no tick lists) the lists are not compared.
+        let report = compare(PlankSource::InProcess(spec(1)));
+        assert_eq!(report.verdict(), crate::diff::Verdict::Equal);
+        assert!(!report.compared.contains(&crate::diff::Category::TicksFluid));
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.starts_with("saved tick lists not compared"))
+        );
+        let _ = std::fs::remove_dir_all(&paper);
+        let _ = std::fs::remove_dir_all(&plank);
     }
 }

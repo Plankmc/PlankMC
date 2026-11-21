@@ -21,6 +21,14 @@
 //! | `light.{sky,block}.level` | block, where both sides have levels | the block |
 //! | `light.unknown` | chunk whose light is known on one side only | chunk |
 //! | `block_entities` | entry at a position/type on one side only, or whose NBT differs (only between sources of the same family; a missing tag counts as `{}`) | the block |
+//! | `ticks.block` / `ticks.fluid` | entry of a chunk's saved `block_ticks` / `fluid_ticks` list that differs from the other side's entry at the same list position (`(id, position, delay, priority)`), or that the other side lacks (M9 D23) | the tick's block |
+//! | `ticks.fluid.stale_lava` | a `ticks.fluid` entry that differs only by the delay D23's stale-lava rule excuses ([`crate::known::STALE_LAVA`]) | the tick's block |
+//!
+//! Tick lists are compared only when both sides store them (two Anvil worlds read by
+//! [`crate::disk::read_world`]); otherwise the three tick categories are not in
+//! [`DiffReport::compared`] and a note says why. The lists are ordered: the same entries in
+//! another order differ (the order decides which tick runs first after a load), and an example
+//! says when two lists hold the same entries in another order.
 //!
 //! `chunk.skipped` and `chunk.missing` are never excused by the `chunk.only_*` rows of
 //! `docs/known-differences.md`: a chunk a side could not decode, or did not send although it
@@ -38,10 +46,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::known::{KnownDifference, KnownDifferences};
+use crate::known::{KnownDifference, KnownDifferences, STALE_LAVA};
 use crate::model::{
-    COLUMNS, ChunkCoord, HeightmapType, LightState, NormalizedBlockEntity, NormalizedChunk,
-    NormalizedSection, NormalizedWorld, Paletted, SECTION_BIOMES, SECTION_BLOCKS,
+    COLUMNS, ChunkCoord, ChunkTicks, HeightmapType, LightState, NormalizedBlockEntity,
+    NormalizedChunk, NormalizedSection, NormalizedWorld, Paletted, SECTION_BIOMES, SECTION_BLOCKS,
+    SavedTickEntry,
 };
 use crate::settings::DiffOptions;
 
@@ -105,11 +114,17 @@ pub enum Category {
     LightUnknown,
     /// Block entity set.
     BlockEntity,
+    /// An entry of a saved `block_ticks` list (M9).
+    TicksBlock,
+    /// An entry of a saved `fluid_ticks` list (M9).
+    TicksFluid,
+    /// A `fluid_ticks` entry that differs only by D23's excused stale-lava delay (M9).
+    TicksStaleLava,
 }
 
 impl Category {
     /// Every category, in report order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 21] = [
         Self::OnlyLeft,
         Self::OnlyRight,
         Self::ChunkSkipped,
@@ -128,7 +143,13 @@ impl Category {
         Self::BlockLightLevel,
         Self::LightUnknown,
         Self::BlockEntity,
+        Self::TicksBlock,
+        Self::TicksFluid,
+        Self::TicksStaleLava,
     ];
+
+    /// The saved tick list categories (compared only when both sides store tick lists).
+    pub const TICKS: [Self; 3] = [Self::TicksBlock, Self::TicksFluid, Self::TicksStaleLava];
 
     /// The light categories (compared only with [`DiffOptions::compare_light`]).
     pub const LIGHT: [Self; 5] = [
@@ -171,6 +192,9 @@ impl Category {
             Self::BlockLightLevel => "light.block.level",
             Self::LightUnknown => "light.unknown",
             Self::BlockEntity => "block_entities",
+            Self::TicksBlock => "ticks.block",
+            Self::TicksFluid => "ticks.fluid",
+            Self::TicksStaleLava => crate::known::STALE_LAVA_CATEGORY,
         }
     }
 
@@ -194,6 +218,7 @@ impl Category {
             Self::Heightmap(_) => "column",
             Self::SkyLightState | Self::BlockLightState => "light section",
             Self::BlockEntity => "block entity",
+            Self::TicksBlock | Self::TicksFluid | Self::TicksStaleLava => "tick",
         }
     }
 }
@@ -362,6 +387,9 @@ pub struct ChunkSide<'a> {
     pub skipped: Option<&'a str>,
     /// Why the chunk counts as missing although it may be there (e.g. it arrived late).
     pub late: Option<&'a str>,
+    /// The chunk's saved tick lists, when the side stores them (compared only when both
+    /// sides have the chunk FULL and store tick lists).
+    pub ticks: Option<&'a ChunkTicks>,
 }
 
 impl ChunkSide<'_> {
@@ -408,6 +436,8 @@ pub fn diff_worlds_expecting(
 ) -> DiffReport {
     let mut acc = DiffAccumulator::new(options.max_examples);
     let compare_nbt = left.source.kind.same_family(right.source.kind);
+    let compare_ticks = left.ticks.is_some() && right.ticks.is_some();
+    acc.ticks_compared = compare_ticks;
     let skipped_of = |world: &NormalizedWorld| -> BTreeMap<ChunkCoord, String> {
         let mut map = BTreeMap::new();
         for skipped in &world.skipped {
@@ -463,7 +493,46 @@ pub fn diff_worlds_expecting(
                 .to_owned(),
         );
     }
+    match (&left.ticks, &right.ticks) {
+        (Some(_), Some(_)) => report.notes.push(format!(
+            "saved tick lists compared in order: {} {}, {} {}",
+            left.source.label,
+            tick_totals(left),
+            right.source.label,
+            tick_totals(right)
+        )),
+        (Some(_), None) | (None, Some(_)) => {
+            let (has, lacks) = if left.ticks.is_some() {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            report.notes.push(format!(
+                "saved tick lists not compared: only {} ({}) stores them, {} ({}) does not",
+                has.source.label,
+                has.source.kind.name(),
+                lacks.source.label,
+                lacks.source.kind.name()
+            ));
+        }
+        (None, None) => {}
+    }
     report
+}
+
+/// `N block ticks and M fluid ticks in K chunks` over a world's compared (FULL) chunks.
+fn tick_totals(world: &NormalizedWorld) -> String {
+    let (mut block, mut fluid, mut chunks) = (0, 0, 0);
+    for &pos in world.chunks.keys() {
+        if let Some(ticks) = world.ticks_at(pos)
+            && !ticks.is_empty()
+        {
+            block += ticks.block.len();
+            fluid += ticks.fluid.len();
+            chunks += 1;
+        }
+    }
+    format!("{block} block ticks and {fluid} fluid ticks in {chunks} chunks")
 }
 
 /// What `world` holds at `pos`.
@@ -477,6 +546,7 @@ fn side_at<'a>(
         chunk: world.chunks.get(&pos),
         skipped: skipped.get(&pos).map(String::as_str),
         late: late.get(&pos).map(String::as_str),
+        ticks: world.ticks_at(pos),
     }
 }
 
@@ -502,6 +572,10 @@ pub struct DiffAccumulator {
     light_unknown_both: usize,
     /// Categories touched by the chunk being compared.
     touched: BTreeSet<Category>,
+    /// Whether both sides store tick lists, so the tick categories count as compared (set by
+    /// [`diff_worlds_expecting`]; [`DiffAccumulator::add_position`] compares the lists of
+    /// every pair it gets either way).
+    pub ticks_compared: bool,
 }
 
 impl DiffAccumulator {
@@ -544,6 +618,9 @@ impl DiffAccumulator {
         match (left.chunk, right.chunk) {
             (Some(l), Some(r)) => {
                 self.compare_chunks(l, r, options, compare_block_entity_nbt);
+                if let (Some(lt), Some(rt)) = (left.ticks, right.ticks) {
+                    self.compare_ticks((l, lt), (r, rt));
+                }
                 self.chunks_compared += 1;
                 compared = true;
             }
@@ -664,6 +741,7 @@ impl DiffAccumulator {
             .into_iter()
             .filter(|c| options.compare_light || !Category::LIGHT.contains(c))
             .filter(|c| options.compare_block_entities || *c != Category::BlockEntity)
+            .filter(|c| self.ticks_compared || !Category::TICKS.contains(c))
             .collect();
         let mut notes = Vec::new();
         if options.compare_light && self.light_unknown_both > 0 {
@@ -682,7 +760,7 @@ impl DiffAccumulator {
                     category,
                     count: state.count,
                     chunks_affected: state.chunks_affected,
-                    known: known.lookup(scope, category.token()).cloned(),
+                    known: known.lookup_or_pin(scope, category.token()),
                     examples: state.examples,
                 })
             })
@@ -975,6 +1053,94 @@ impl DiffAccumulator {
         }
         self.add(Category::BlockEntity, count, examples);
     }
+
+    /// Compares the saved tick lists of a pair of FULL chunks entry by entry, in list order
+    /// (see the module docs); the chunks give the blocks the stale-lava rule looks at.
+    fn compare_ticks(
+        &mut self,
+        (left, left_ticks): (&NormalizedChunk, &ChunkTicks),
+        (right, right_ticks): (&NormalizedChunk, &ChunkTicks),
+    ) {
+        let lists = [
+            (
+                "block_ticks",
+                Category::TicksBlock,
+                &left_ticks.block,
+                &right_ticks.block,
+            ),
+            (
+                "fluid_ticks",
+                Category::TicksFluid,
+                &left_ticks.fluid,
+                &right_ticks.fluid,
+            ),
+        ];
+        for (key, category, l, r) in lists {
+            if l == r {
+                continue;
+            }
+            let reordered = same_entries(l, r);
+            let mut found = Vec::new();
+            for i in 0..l.len().max(r.len()) {
+                let (a, b) = (l.get(i), r.get(i));
+                if a == b {
+                    continue;
+                }
+                // The block under an excused stale lava tick (D23), if this entry is one.
+                let stale_on = match (a, b) {
+                    (Some(a), Some(b)) if category == Category::TicksFluid => {
+                        let (on_left, on_right) = (left.block_at(a.pos), right.block_at(b.pos));
+                        STALE_LAVA
+                            .excuses(a, b, on_left, on_right)
+                            .then(|| on_left.unwrap_or(MISSING).to_owned())
+                    }
+                    _ => None,
+                };
+                let mut e = example(
+                    left.pos,
+                    a.or(b).map(|t| t.pos),
+                    None,
+                    &a.map_or_else(|| MISSING.to_owned(), SavedTickEntry::describe),
+                    &b.map_or_else(|| MISSING.to_owned(), SavedTickEntry::describe),
+                );
+                e.note = Some(match &stale_on {
+                    Some(block) => format!("{key}[{i}]: stale lava tick on {block} (D23)"),
+                    None if reordered => {
+                        format!("{key}[{i}]: both lists hold the same entries in another order")
+                    }
+                    None => format!("{key}[{i}]"),
+                });
+                let counted = if stale_on.is_some() {
+                    Category::TicksStaleLava
+                } else {
+                    category
+                };
+                found.push((counted, e));
+            }
+            for wanted in [category, Category::TicksStaleLava] {
+                let examples: Vec<Example> = found
+                    .iter()
+                    .filter(|(c, _)| *c == wanted)
+                    .map(|(_, e)| e.clone())
+                    .collect();
+                let count = u64::try_from(examples.len()).unwrap_or(u64::MAX);
+                let room = self.room(wanted);
+                self.add(wanted, count, examples.into_iter().take(room).collect());
+            }
+        }
+    }
+}
+
+/// Whether two tick lists hold the same entries (with the same multiplicities).
+fn same_entries(left: &[SavedTickEntry], right: &[SavedTickEntry]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut a: Vec<&SavedTickEntry> = left.iter().collect();
+    let mut b: Vec<&SavedTickEntry> = right.iter().collect();
+    a.sort();
+    b.sort();
+    a == b
 }
 
 /// Block entities are matched by local position and type.
@@ -1185,7 +1351,12 @@ mod tests {
         assert_eq!(report.verdict_for(&Category::TERRAIN), Verdict::Equal);
         assert_eq!(report.chunk_map.len(), 25);
         assert!(report.chunk_map.iter().all(|(_, c)| c.is_empty()));
-        assert_eq!(report.compared.len(), Category::ALL.len());
+        // Without tick lists on either side the tick categories are not compared.
+        assert_eq!(
+            report.compared.len(),
+            Category::ALL.len() - Category::TICKS.len()
+        );
+        assert!(Category::TICKS.iter().all(|c| !report.compared.contains(c)));
         assert_eq!(
             (report.left_label.as_str(), report.right_label.as_str()),
             ("paper", "plank")
@@ -2002,6 +2173,189 @@ mod tests {
         assert_eq!(
             pair(Some(sign), None, SourceKind::PlankAnvil).verdict(),
             Verdict::Equal
+        );
+    }
+
+    fn entry(id: &str, pos: [i32; 3], delay: i32) -> SavedTickEntry {
+        SavedTickEntry {
+            id: id.to_owned(),
+            pos,
+            delay,
+            priority: 0,
+        }
+    }
+
+    /// Paper's and Plank's worlds with the given tick lists in chunk (0, 0).
+    fn tick_worlds(left: ChunkTicks, right: ChunkTicks) -> (NormalizedWorld, NormalizedWorld) {
+        let mut l = world(SourceKind::PaperDisk, "paper", &square(1));
+        let mut r = world(SourceKind::PlankAnvil, "plank", &square(1));
+        l.ticks = Some(BTreeMap::from([(ChunkCoord::new(0, 0), left)]));
+        r.ticks = Some(BTreeMap::from([(ChunkCoord::new(0, 0), right)]));
+        (l, r)
+    }
+
+    #[test]
+    fn equal_tick_lists() {
+        let ticks = ChunkTicks {
+            block: vec![entry("minecraft:repeater", [1, -60, 2], 2)],
+            fluid: vec![entry("minecraft:water", [3, -60, 4], 5)],
+        };
+        let (left, right) = tick_worlds(ticks.clone(), ticks);
+        let report = diff(&left, &right);
+        assert_eq!(report.verdict(), Verdict::Equal);
+        assert_eq!(report.compared.len(), Category::ALL.len());
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("paper 1 block ticks and 1 fluid ticks in 1 chunks"))
+        );
+        // A chunk without an entry has empty lists: equal to an empty entry.
+        let (mut left, right) = tick_worlds(ChunkTicks::default(), ChunkTicks::default());
+        left.ticks = Some(BTreeMap::new());
+        assert_eq!(diff(&left, &right).verdict(), Verdict::Equal);
+    }
+
+    #[test]
+    fn one_tick_difference_per_field() {
+        let base = entry("minecraft:water", [3, -60, 4], 5);
+        let changed = [
+            entry("minecraft:flowing_water", [3, -60, 4], 5),
+            entry("minecraft:water", [3, -59, 4], 5),
+            entry("minecraft:water", [3, -60, 4], 4),
+            SavedTickEntry {
+                priority: -1,
+                ..base.clone()
+            },
+        ];
+        for other in changed {
+            let (left, right) = tick_worlds(
+                ChunkTicks {
+                    block: Vec::new(),
+                    fluid: vec![base.clone()],
+                },
+                ChunkTicks {
+                    block: Vec::new(),
+                    fluid: vec![other.clone()],
+                },
+            );
+            let report = diff(&left, &right);
+            assert_eq!(report.categories.len(), 1, "{other:?}");
+            let ticks = report.category(Category::TicksFluid).unwrap();
+            assert_eq!((ticks.count, ticks.chunks_affected), (1, 1));
+            let e = &ticks.examples[0];
+            assert_eq!(e.chunk, ChunkCoord::new(0, 0));
+            assert_eq!(e.block, Some([3, -60, 4]));
+            assert_eq!(e.left, "minecraft:water (3, -60, 4) t=5 p=0");
+            assert_eq!(e.right, other.describe());
+            assert_eq!(e.note.as_deref(), Some("fluid_ticks[0]"));
+            assert_eq!(report.verdict(), Verdict::Different);
+            let map: BTreeMap<_, _> = report.chunk_map.iter().cloned().collect();
+            assert_eq!(map[&ChunkCoord::new(0, 0)], [Category::TicksFluid]);
+        }
+    }
+
+    #[test]
+    fn tick_lists_are_ordered() {
+        let a = entry("minecraft:repeater", [1, -60, 2], 2);
+        let b = entry("minecraft:comparator", [2, -60, 2], 2);
+        let (left, right) = tick_worlds(
+            ChunkTicks {
+                block: vec![a.clone(), b.clone()],
+                fluid: Vec::new(),
+            },
+            ChunkTicks {
+                block: vec![b.clone(), a.clone()],
+                fluid: Vec::new(),
+            },
+        );
+        let report = diff(&left, &right);
+        let ticks = report.category(Category::TicksBlock).unwrap();
+        assert_eq!(ticks.count, 2);
+        assert!(
+            ticks.examples[0]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("same entries in another order")
+        );
+        // A missing entry counts once, shown as missing.
+        let (left, right) = tick_worlds(
+            ChunkTicks {
+                block: vec![a.clone(), b],
+                fluid: Vec::new(),
+            },
+            ChunkTicks {
+                block: vec![a],
+                fluid: Vec::new(),
+            },
+        );
+        let report = diff(&left, &right);
+        let ticks = report.category(Category::TicksBlock).unwrap();
+        assert_eq!(ticks.count, 1);
+        assert_eq!(ticks.examples[0].right, MISSING);
+        assert_eq!(ticks.examples[0].note.as_deref(), Some("block_ticks[1]"));
+    }
+
+    #[test]
+    fn stale_lava_delay_is_known_only() {
+        // The stale tick sits on cobblestone at local (2, 3, 4) of section -4 on both sides.
+        let pos = [2, -64 + 3, 4];
+        let index = (3 << 8) | (4 << 4) | 2;
+        let stale = |delay| entry("minecraft:flowing_lava", pos, delay);
+        let lists = |delay| ChunkTicks {
+            block: Vec::new(),
+            fluid: vec![stale(delay)],
+        };
+        let (mut left, mut right) = tick_worlds(lists(120), lists(30));
+        for world in [&mut left, &mut right] {
+            let chunk = world.chunks.get_mut(&ChunkCoord::new(0, 0)).unwrap();
+            set_block(chunk, index, "minecraft:cobblestone");
+            assert_eq!(chunk.block_at(pos), Some("minecraft:cobblestone"));
+        }
+        let report = diff(&left, &right);
+        assert_eq!(report.categories.len(), 1);
+        let excused = report.category(Category::TicksStaleLava).unwrap();
+        assert_eq!(excused.count, 1);
+        assert_eq!(
+            excused.known.as_ref().unwrap().category,
+            "ticks.fluid.stale_lava"
+        );
+        assert!(
+            excused.examples[0]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("stale lava tick on minecraft:cobblestone")
+        );
+        assert_eq!(report.verdict(), Verdict::KnownOnly);
+
+        // On a cell that was not converted (grass here): a real difference.
+        let (left, right) = tick_worlds(lists(120), lists(30));
+        let report = diff(&left, &right);
+        assert!(report.category(Category::TicksFluid).is_some());
+        assert!(report.category(Category::TicksStaleLava).is_none());
+        assert_eq!(report.verdict(), Verdict::Different);
+    }
+
+    #[test]
+    fn ticks_on_one_side_only_are_not_compared() {
+        let (left, mut right) = tick_worlds(
+            ChunkTicks {
+                block: vec![entry("minecraft:repeater", [1, -60, 2], 2)],
+                fluid: Vec::new(),
+            },
+            ChunkTicks::default(),
+        );
+        right.ticks = None;
+        let report = diff(&left, &right);
+        assert_eq!(report.verdict(), Verdict::Equal);
+        assert!(Category::TICKS.iter().all(|c| !report.compared.contains(c)));
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("saved tick lists not compared: only paper"))
         );
     }
 }

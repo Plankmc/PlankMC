@@ -1,0 +1,33 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks").
+#
+# A sticky piston at (-1, -60, -16) facing up lifts a slime structure, driven by a pulse:
+#
+# * observer O at (-3, -60, -16) facing west watches (-4, -60, -16); the trigger places a
+#   stone there, so O pulses for two ticks;
+# * repeater R at (-2, -60, -16) (delay 4, 8 ticks) stretches the pulse and powers the piston
+#   from step 10 to about step 18;
+# * above the piston: slime S1 (-1, -59, -16), slime S2 east of it (sticks to S1), a stone
+#   south of S1 (sticks to it), a honey block west of S1 (slime and honey do not stick: it
+#   stays), white glazed terracotta north of S2 (does not stick: it stays) and a torch on top
+#   of S2 (in the way of the push: destroyed).
+#
+# The piston extends at step 10 and the structure lands about two ticks later; after 14 steps
+# the repeater's falling-edge tick is pending (the piston then pulls everything back down).
+
+name    slime contraption
+world   flat
+player  8 -60 24
+area    -1 -16 1
+
+set     -3 -60 -16 minecraft:observer[facing=west,powered=false]
+set     -2 -60 -16 minecraft:repeater[delay=4,facing=west,locked=false,powered=false]
+set     -1 -60 -16 minecraft:sticky_piston[extended=false,facing=up]
+set     -1 -59 -16 minecraft:slime_block
+set     0 -59 -16 minecraft:slime_block
+set     -1 -59 -15 minecraft:stone
+set     -2 -59 -16 minecraft:honey_block
+set     0 -59 -17 minecraft:white_glazed_terracotta[facing=north]
+set     0 -58 -16 minecraft:torch
+
+trigger setblock -4 -60 -16 minecraft:stone
+steps   14

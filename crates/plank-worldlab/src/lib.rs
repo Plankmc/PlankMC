@@ -16,6 +16,9 @@
 //!   and compares the interior's light with Paper's; [`edits`] sends the same block edits to
 //!   both servers and compares light on disk, after a rejoin and through a border player's
 //!   `light_update`s ([`net::fold_trace`]).
+//! * **Ticks (M9):** [`ticks`] runs a scenario file (strict builds, one trigger, N frozen
+//!   `tick step`s) on both servers and compares the saved worlds, the scheduled tick lists
+//!   included.
 //!
 //! Everything is reduced to one comparison model, [`model::NormalizedChunk`], compared by
 //! [`diff`] and written as Markdown, JSON and HTML by [`report`]. The `worldlab` binary
@@ -38,6 +41,7 @@
 //! worldlab compare-net --positions "320,0;-200,96"             # both servers live
 //! worldlab relight-disk --paper target/paper-r12/world           # M8 light oracle
 //! worldlab edits --view-distance 6                             # M8 light edits script
+//! worldlab ticks --scenario crates/plank-worldlab/scenarios/torch-tower.txt  # M9 ticks
 //! worldlab paper-cleanup                                       # leftover containers
 //! ```
 //!
@@ -79,4 +83,5 @@ pub mod relight;
 pub mod report;
 pub mod run;
 pub mod settings;
+pub mod ticks;
 pub mod util;
