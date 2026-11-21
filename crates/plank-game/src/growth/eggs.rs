@@ -372,7 +372,8 @@ mod tests {
         world.put(AT, s("turtle_egg"));
         let mut random = SimpleRandom::new(1);
 
-        // A chance of 0 draws nothing from the level random.
+        // A chance of 0 draws nothing from the level random (the default is vanilla's 0.002).
+        world.context().environment.turtle_egg_hatch_chance = 0.0;
         let level = world.context_ref().random.clone();
         random_tick_at(&mut world, AT, &mut random);
         assert_eq!(world.context_ref().random, level);
