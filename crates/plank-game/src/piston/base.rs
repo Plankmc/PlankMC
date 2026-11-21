@@ -1,36 +1,113 @@
-//! The piston base (M9 design D32, RS §1.13): quasi-connected power, `checkIfExtend` from
-//! `neighborChanged`, `setPlacedBy` and `onPlace`, the events 0, 1 and 2 with the moving-arm and
-//! `handling_tick` rules, `trigger_event` with Paper's facing check.
+//! The piston base (`PistonBaseBlock`, M9 design D32, RS §1.13.1–§1.13.4, spikes S3 and S4).
 //!
-//! W0 stubs (package R6); placement is routed from `Family::Piston`.
+//! # Power and queuing
+//!
+//! A piston is powered when a neighbour other than the one in front signals into it (D U N S
+//! W E), when it signals into itself from below (never: pistons are not conductors), or when a
+//! neighbour of the block *above* it other than the piston signals into that block
+//! (quasi-connectivity, [`neighbor_signal`]). It only looks when it is updated (a neighbour or
+//! placement update, or a change of block at its position without a block entity there), so
+//! power reaching the block above without updating the piston leaves it "budded".
+//!
+//! `checkIfExtend` queues block events: powered and retracted, and an extension would resolve
+//! → event 0; unpowered and extended → event 1, or 2 when the block two ahead is a moving
+//! piston of the same facing still extending whose previous progress is below 0.5, or that
+//! already ticked this game tick, or while the level handles its tick (`handling_tick`, the
+//! block ticks to the block events). Equal events are queued once.
+//!
+//! # The events (`triggerEvent`)
+//!
+//! Paper first drops an event whose facing is not the piston's current facing. Then a powered
+//! piston turns a retraction into an `extended` write with flags 2 and an unpowered one ignores
+//! an extension (no packet either way). Event 0 moves the blocks ([`move_blocks`]), writes the
+//! base extended (flags 67) and plays `block.piston.extend` (volume 0.5, pitch 0.6 + 0.25 ×
+//! the level random). Events 1 and 2 finish an arm still moving in front, turn the base into a
+//! moving piston (flags 276) carrying the retracted piston, update its neighbours and their
+//! shapes, then: a sticky piston finishes a block two ahead still moving out (the block is
+//! "spat" there), or pulls the block two ahead back (event 1 only, a block that moves with
+//! push-pull or a retracted piston), or else removes its head; a non-sticky piston removes its
+//! head — Paper: only when it is exactly the default head of this facing, otherwise it resends
+//! the head's position to clients. `block.piston.contract` follows (0.5, 0.6 + 0.15 × random).
+//! Every event that gets this far returns `true`: the `block_event` packet goes out after the
+//! sound.
+//!
+//! # The move ([`move_blocks`])
+//!
+//! Vanilla's sequence with Paper's change; see the function.
 
+use plank_data::physics::PushReaction;
 use plank_types::BlockPos;
 
+use super::moving::{self, MovingPiston};
+use super::resolver::{self, is_pushable, push_reaction};
+use super::{
+    data_3d, facing, from_3d_data, head_block, head_state, is_base, is_head, is_moving,
+    is_sticky_base, moving_state, offset,
+};
+use crate::blocks::families::state::{default_state, get_bool, is_air, with_bool, with_dir};
+use crate::blocks::shape_update::update_neighbour_shapes;
 use crate::interaction::place_context::{PlaceContext, Placer};
-use crate::world::BlockWorld;
+use crate::loot::random::RandomSource;
+use crate::redstone::interact::play_sound;
+use crate::redstone::signal::has_signal;
+use crate::util::java_hash::BlockPosMap;
+use crate::world::block_events::block_event;
+use crate::world::events::{SoundSource, WorldEvent};
+use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
+use crate::world::{BlockWorld, Direction, block_id, relative, remove_block, updater};
 
-/// `getStateForPlacement` (pistons); `state` is the default state, fitted to water. W0 stub:
-/// the state unchanged.
+/// The air state.
+const AIR: u16 = 0;
+
+/// Flags of the extended base: neighbours, clients, piston move (67).
+const EXTENDED: UpdateFlags = UpdateFlags(67);
+
+/// Flags of the base becoming a moving piston on a retraction, and of the head removed before
+/// a pull: invisible, known shape, no block-entity side effects (276).
+const QUIET: UpdateFlags = UpdateFlags(276);
+
+/// Flags of a moving piston written by a move: invisible, piston move, no block-entity side
+/// effects (324). Shape updates run.
+const MOVING: UpdateFlags = UpdateFlags(324);
+
+/// Flags of a destroyed block's air: clients, known shape (18).
+const DESTROYED: UpdateFlags = UpdateFlags(18);
+
+/// Flags of Paper's air at a moved block's old position: clients, known shape, piston move, no
+/// `onPlace` (594).
+const LEFT: UpdateFlags = UpdateFlags(594);
+
+/// Flags of a vacated position's air: clients, known shape, piston move (82).
+const VACATED: UpdateFlags = UpdateFlags(82);
+
+/// `getStateForPlacement` (pistons): facing away from where the player looks, retracted.
 pub fn state_for_placement(
     world: &dyn BlockWorld,
     state: u16,
     context: &PlaceContext<'_>,
 ) -> Option<u16> {
-    let _ = (world, context);
-    Some(state)
+    let _ = world;
+    let facing = context.nearest_looking_direction().opposite();
+    Some(with_bool(
+        with_dir(state, "facing", facing),
+        "extended",
+        false,
+    ))
 }
 
-/// `setPlacedBy` (pistons). W0 stub: nothing.
+/// `setPlacedBy` (pistons): `checkIfExtend`.
 pub fn set_placed_by(
     world: &mut dyn BlockWorld,
     state: u16,
     pos: BlockPos,
     placer: Option<&Placer>,
 ) {
-    let _ = (world, state, pos, placer);
+    let _ = placer;
+    check_if_extend(world, state, pos);
 }
 
-/// `onPlace` (pistons). W0 stub: nothing.
+/// `onPlace` (pistons): a new piston block (not a state change of one) with no block entity at
+/// its position runs `checkIfExtend` (a retracted base landing does).
 pub fn on_place(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -38,10 +115,13 @@ pub fn on_place(
     old_state: u16,
     moved_by_piston: bool,
 ) {
-    let _ = (world, state, pos, old_state, moved_by_piston);
+    let _ = moved_by_piston;
+    if block_id(old_state) != block_id(state) && world.block_entity(pos).is_none() {
+        check_if_extend(world, state, pos);
+    }
 }
 
-/// `neighborChanged` (pistons). W0 stub: nothing.
+/// `neighborChanged` (pistons): `checkIfExtend`.
 pub fn neighbor_changed(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -49,10 +129,59 @@ pub fn neighbor_changed(
     source_block: u32,
     moved_by_piston: bool,
 ) {
-    let _ = (world, state, pos, source_block, moved_by_piston);
+    let _ = (source_block, moved_by_piston);
+    check_if_extend(world, state, pos);
 }
 
-/// `triggerEvent` (pistons): `true` sends the `block_event` packet. W0 stub: `false`.
+/// `getNeighborSignal`: whether the piston at `pos` facing `facing` is powered, with
+/// quasi-connectivity; see the module documentation.
+pub fn neighbor_signal(world: &dyn BlockWorld, pos: BlockPos, facing: Direction) -> bool {
+    let powered_from =
+        |direction: Direction| has_signal(world, relative(pos, direction), direction);
+    if Direction::ALL
+        .into_iter()
+        .any(|direction| direction != facing && powered_from(direction))
+    {
+        return true;
+    }
+    if has_signal(world, pos, Direction::Down) {
+        return true;
+    }
+    let above = relative(pos, Direction::Up);
+    Direction::ALL.into_iter().any(|direction| {
+        direction != Direction::Down && has_signal(world, relative(above, direction), direction)
+    })
+}
+
+/// `checkIfExtend`: queues event 0, 1 or 2; see the module documentation.
+pub fn check_if_extend(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let facing = facing(state);
+    let powered = neighbor_signal(world.as_dyn(), pos, facing);
+    let extended = get_bool(state, "extended");
+    if powered && !extended {
+        if resolver::resolve(world.as_dyn(), pos, facing, true).is_some() {
+            block_event(world, pos, state, 0, data_3d(facing));
+        }
+    } else if !powered && extended {
+        let ahead = offset(pos, facing, 2);
+        let ahead_state = world.state(ahead);
+        let mut event = 1;
+        if is_moving(ahead_state)
+            && super::facing(ahead_state) == facing
+            && let Some(arm) = moving::get(world, ahead)
+            && arm.extending
+            && (arm.previous_progress < 0.5
+                || world.game_time() == arm.last_ticked
+                || world.context_ref().handling_tick)
+        {
+            event = 2;
+        }
+        block_event(world, pos, state, event, data_3d(facing));
+    }
+}
+
+/// `triggerEvent` (pistons): runs event 0, 1 or 2; `true` sends the `block_event` packet. See
+/// the module documentation.
 pub fn trigger_event(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -60,6 +189,237 @@ pub fn trigger_event(
     b0: i32,
     b1: i32,
 ) -> bool {
-    let _ = (world, state, pos, b0, b1);
-    false
+    let facing = facing(state);
+    let queued_as = from_3d_data(b1 & 7);
+    // Paper: the piston was replaced or turned since the event was queued.
+    if facing != queued_as {
+        return false;
+    }
+    let extended = with_bool(state, "extended", true);
+    let powered = neighbor_signal(world.as_dyn(), pos, facing);
+    if powered && (b0 == 1 || b0 == 2) {
+        world.set_block_default(pos, extended, UpdateFlags::CLIENTS);
+        return false;
+    }
+    if !powered && b0 == 0 {
+        return false;
+    }
+    let sticky = is_sticky_base(state);
+    if b0 == 0 {
+        if !move_blocks(world, pos, facing, true, sticky) {
+            return false;
+        }
+        world.set_block_default(pos, extended, EXTENDED);
+        let pitch = world.context().random.next_float() * 0.25 + 0.6;
+        play_sound(
+            world,
+            pos,
+            "minecraft:block.piston.extend",
+            SoundSource::Blocks,
+            0.5,
+            pitch,
+            None,
+        );
+    } else if b0 == 1 || b0 == 2 {
+        retract(world, state, pos, b0, queued_as);
+        let pitch = world.context().random.next_float() * 0.15 + 0.6;
+        play_sound(
+            world,
+            pos,
+            "minecraft:block.piston.contract",
+            SoundSource::Blocks,
+            0.5,
+            pitch,
+            None,
+        );
+    }
+    true
+}
+
+/// The body of events 1 and 2 before the sound; see the module documentation.
+fn retract(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, b0: i32, queued_as: Direction) {
+    let facing = facing(state);
+    let sticky = is_sticky_base(state);
+    let arm = relative(pos, facing);
+    // An extension still moving out in front ends where it is.
+    moving::final_tick(world, arm);
+    let base = moving_state(facing, sticky);
+    world.set_block_default(pos, base, QUIET);
+    let retracted = with_dir(default_state(state), "facing", queued_as);
+    moving::create(
+        world,
+        pos,
+        MovingPiston::new(retracted, facing, false, true),
+    );
+    updater::update_neighbors_at(world, pos, block_id(base), None);
+    update_neighbour_shapes(world, base, pos, UpdateFlags::CLIENTS, UPDATE_LIMIT);
+    if sticky {
+        let ahead = offset(pos, facing, 2);
+        let ahead_state = world.state(ahead);
+        if is_moving(ahead_state)
+            && let Some(moving) = moving::get(world, ahead)
+            && moving.direction == facing
+            && moving.extending
+        {
+            // A block still moving out is left where it is ("spat").
+            moving::final_tick(world, ahead);
+            return;
+        }
+        let pullable = b0 == 1
+            && !is_air(ahead_state)
+            && is_pushable(
+                world.as_dyn(),
+                ahead_state,
+                ahead,
+                facing.opposite(),
+                false,
+                facing,
+            )
+            && (push_reaction(ahead_state) == Some(PushReaction::PushPull) || is_base(ahead_state));
+        if pullable {
+            move_blocks(world, pos, facing, false, sticky);
+        } else {
+            remove_block(world, arm, false);
+        }
+    } else if world.state(arm) == head_state(facing, false) {
+        remove_block(world, arm, false);
+    } else {
+        // Paper: a headless piston breaks nothing; clients get the position again.
+        world.block_changed(arm);
+    }
+}
+
+/// `moveBlocks` for the piston at `pos` facing `facing`: `false` when the structure cannot
+/// move. In order:
+///
+/// 1. on a retraction, a head in front becomes air (flags 276);
+/// 2. the structure is resolved ([`resolver::resolve`]); each pushed position goes into the
+///    vacated map (Java `HashMap` order, [`BlockPosMap`]) with its state;
+/// 3. destroyed blocks, last found first: their drops, then air with flags 18;
+/// 4. pushed blocks, last listed first: the destination leaves the vacated map and becomes a
+///    moving piston (flags 324: its neighbours' shapes update); Paper then reads the block's
+///    state again (keeping it in the map), gives the moving piston its block entity with that
+///    state, and writes the old position air at once (flags 594: clients, so the broadcast
+///    after the tick shows what then stands there);
+/// 5. on an extension, the head position leaves the map and becomes a moving piston of the
+///    piston's type carrying the head (flags 324);
+/// 6. every position left in the map becomes air (flags 82; a no-op after Paper's writes), then
+///    in map order: the old state's indirect shape updates, air's six shape updates and air's
+///    indirect ones (flags 2);
+/// 7. destroyed blocks, last found first: their removal hook, indirect shape updates and a
+///    six-neighbour update with the destroyed block as source;
+/// 8. pushed blocks, last listed first: a six-neighbour update from each old position with the
+///    moved block as source; on an extension, one from the head position (source: the head).
+pub fn move_blocks(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    facing: Direction,
+    extending: bool,
+    sticky: bool,
+) -> bool {
+    let arm = relative(pos, facing);
+    if !extending && is_head(world.state(arm)) {
+        world.set_block_default(arm, AIR, QUIET);
+    }
+    let Some(structure) = resolver::resolve(world.as_dyn(), pos, facing, extending) else {
+        return false;
+    };
+    let mut vacated = BlockPosMap::new();
+    for &old in &structure.to_push {
+        vacated.insert(old, world.state(old));
+    }
+    let movement = if extending { facing } else { facing.opposite() };
+    // The source blocks of step 7 and 8, in the order they are used.
+    let mut sources = Vec::with_capacity(structure.to_push.len() + structure.to_destroy.len());
+
+    for &destroyed in structure.to_destroy.iter().rev() {
+        let state = world.state(destroyed);
+        let block_entity = if crate::blocks::has_block_entity(state) {
+            world.block_entity(destroyed).cloned()
+        } else {
+            None
+        };
+        world.context().events.push(WorldEvent::DropResources {
+            pos: destroyed,
+            state,
+            block_entity,
+            breaker: None,
+        });
+        world.set_block_default(destroyed, AIR, DESTROYED);
+        sources.push(state);
+    }
+
+    let moving_block = moving_state(facing, false);
+    for &old in structure.to_push.iter().rev() {
+        let destination = relative(old, movement);
+        vacated.remove(destination);
+        world.set_block_default(destination, moving_block, MOVING);
+        // Paper: the moved state as it is now (shape updates may have changed it).
+        let moved = world.state(old);
+        if let Some(entry) = vacated.get_mut(old) {
+            *entry = moved;
+        }
+        moving::create(
+            world,
+            destination,
+            MovingPiston::new(moved, facing, extending, false),
+        );
+        world.set_block_default(old, AIR, LEFT);
+        sources.push(moved);
+    }
+
+    if extending {
+        vacated.remove(arm);
+        world.set_block_default(arm, moving_state(facing, sticky), MOVING);
+        moving::create(
+            world,
+            arm,
+            MovingPiston::new(head_state(facing, sticky), facing, true, true),
+        );
+    }
+
+    let vacated: Vec<(BlockPos, u16)> = vacated.iter().map(|(p, &state)| (p, state)).collect();
+    for &(position, _) in &vacated {
+        world.set_block_default(position, AIR, VACATED);
+    }
+    let behaviour = world.behaviour();
+    for &(position, old_state) in &vacated {
+        behaviour.update_indirect_neighbour_shapes(
+            world,
+            old_state,
+            position,
+            UpdateFlags::CLIENTS,
+            UPDATE_LIMIT,
+        );
+        update_neighbour_shapes(world, AIR, position, UpdateFlags::CLIENTS, UPDATE_LIMIT);
+        behaviour.update_indirect_neighbour_shapes(
+            world,
+            AIR,
+            position,
+            UpdateFlags::CLIENTS,
+            UPDATE_LIMIT,
+        );
+    }
+
+    let mut sources = sources.into_iter();
+    for &destroyed in structure.to_destroy.iter().rev() {
+        let state = sources.next().unwrap_or(AIR);
+        behaviour.affect_neighbors_after_removal(world, state, destroyed, false);
+        behaviour.update_indirect_neighbour_shapes(
+            world,
+            state,
+            destroyed,
+            UpdateFlags::CLIENTS,
+            UPDATE_LIMIT,
+        );
+        updater::update_neighbors_at(world, destroyed, block_id(state), None);
+    }
+    for &old in structure.to_push.iter().rev() {
+        let state = sources.next().unwrap_or(AIR);
+        updater::update_neighbors_at(world, old, block_id(state), None);
+    }
+    if extending {
+        updater::update_neighbors_at(world, arm, head_block(), None);
+    }
+    true
 }
