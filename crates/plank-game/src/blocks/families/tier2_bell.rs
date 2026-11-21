@@ -6,8 +6,8 @@
 //! sturdy; a wall bell that cannot hold falls back to the floor (sturdy top below) or the
 //! ceiling. A floor or ceiling bell needs a centre support, a wall bell a sturdy face behind
 //! it; a double-wall bell loses one wall and becomes single when that wall goes, and a single
-//! wall bell gains the opposite wall when a sturdy block appears there. Ringing is not
-//! implemented.
+//! wall bell gains the opposite wall when a sturdy block appears there. Ringing (by power or a
+//! click) is `redstone::bell` (M9 R4); the shake animation's ticking is M9b.
 
 use plank_data::physics::SupportType;
 use plank_types::BlockPos;

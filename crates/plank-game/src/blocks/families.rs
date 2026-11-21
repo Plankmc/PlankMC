@@ -27,8 +27,8 @@
 //! the same modules ([`crate::fluids`], [`crate::redstone`], [`crate::piston`]).
 //!
 //! Waterloggable blocks are placed waterlogged in a water source and schedule a water tick on
-//! every shape update while waterlogged. No family reads redstone power yet: doors, trapdoors
-//! and gates place closed and unpowered until M9's package R4.
+//! every shape update while waterlogged. Doors, trapdoors, fence gates and lamps read redstone
+//! power when placed (M9 R4, `redstone::openable` and `redstone::lamp`).
 //!
 //! The `tier2_*` modules hold the tier-2 families of D14 (W5): multiface sheets and vines,
 //! mushroom blocks, chorus, scaffolding, campfires, lecterns, bells, tripwire, farmland and

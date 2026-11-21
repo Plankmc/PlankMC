@@ -18,16 +18,22 @@ use std::time::Duration;
 use plank_anvil::inspect;
 use plank_anvil::nbt_file::{encode_gzip_nbt, read_gzip_nbt};
 use plank_app::ServerSettings;
+use plank_config::PlankConfig;
 use plank_data::dimension::dimension_type;
 use plank_nbt::{Compound, Tag};
+use plank_net::RconSettings;
 use plank_server::WorldConfig;
 use plank_testkit::client::{JoinTrace, Session};
 use plank_testkit::compare::{self, ChunkView, OVERWORLD_SECTIONS};
 use plank_testkit::fixtures::{self, copy_tree, workspace_root};
-use plank_testkit::harness::{TempWorld, reference_settings, reference_world, start_plank_in};
+use plank_testkit::harness::{
+    PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
+    start_plank_in, start_plank_launch,
+};
 use plank_testkit::paper::{
     PaperProps, TERRAIN_CONTAINER, ThrowawayPaper, docker, docker_cp_out, reference_rcon,
 };
+use plank_testkit::rcon::RconTarget;
 use plank_testkit::world_scan::{self, SettleOptions};
 use plank_types::{ChunkPos, offline_uuid};
 
@@ -117,6 +123,32 @@ fn plank_settings(view_distance: u8) -> ServerSettings {
         simulation_distance: view_distance,
         ..reference_settings()
     }
+}
+
+/// RCON password of [`start_frozen_plank`].
+const FROZEN_RCON_PASSWORD: &str = "worlds-frozen";
+
+/// Plank on `world` with RCON on 127.0.0.1, frozen with `tick freeze` before anyone joins (no
+/// chunk ticks before then), like a frozen throwaway Paper: since M9 Plank runs the scheduled
+/// ticks a settled world still holds, and chunk packets must be compared before they run.
+fn start_frozen_plank(world: TempWorld, settings: ServerSettings) -> PlankUnderTest {
+    let config = reference_world(world.path());
+    let mut launch =
+        launch_config_with(&world, settings, config, None, PlankConfig::default()).unwrap();
+    launch.rcon = Some(RconSettings {
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        password: FROZEN_RCON_PASSWORD.to_owned(),
+    });
+    let plank = start_plank_launch(world, launch).unwrap();
+    let mut rcon = RconTarget::new(plank.rcon_addr().unwrap(), FROZEN_RCON_PASSWORD)
+        .wait_ready(Duration::from_secs(30))
+        .unwrap();
+    let out = rcon.command("tick freeze").unwrap();
+    assert!(
+        out.to_ascii_lowercase().contains("frozen"),
+        "tick freeze answered {out:?}"
+    );
+    plank
 }
 
 /// Joins, reads until the chunk count has not grown for 3 s (at least `min`), quits.
@@ -359,7 +391,8 @@ fn terrain_world_parity() {
     let level_before = read_nbt(&s.join("level.dat"));
     let player_name = format!("{}.dat", offline_uuid("DiffAnvil"));
     let player_before = read_nbt(&s.join("players/data").join(&player_name));
-    let plank = start_plank_in(copy_of(&s), plank_settings(6), plank_config(), None).unwrap();
+    // Frozen like T2, so the ticks left in S do not run before Plank sends the chunks.
+    let plank = start_frozen_plank(copy_of(&s), plank_settings(6));
     let plank_trace = runtime().block_on(capture(plank.local_addr(), "DiffAnvil", 150));
     let world = plank.shutdown();
 

@@ -1653,15 +1653,10 @@ fn world_rows(paper: &World, plank: &World) -> Vec<Row> {
 // Known differences
 // ---------------------------------------------------------------------------------------------
 
-/// Why the redstone rows differ.
-const NO_REDSTONE: &str = "D10: no redstone in M7/M8 (M9); has_neighbor_signal is false, so a lamp \
-                           places unlit next to a redstone block";
-/// Why the neighbour-update rows differ.
-const NO_NEIGHBOR_CHANGED: &str = "D8: neighborChanged is a no-op in M7/M8 (M9); the lamp does \
-                                   not react to the redstone block placed next to it";
 /// Why the falling sand rows differ.
-const NO_SCHEDULED_TICKS: &str = "D9: scheduled ticks are recorded and saved, never run (M9); \
-                                  Paper's sand falls two ticks after it was placed";
+const NO_SCHEDULED_TICKS: &str = "M9 D1: the sand's scheduled tick runs and does nothing, falling \
+                                  blocks wait for the entities of M10; Paper's sand falls two \
+                                  ticks after it was placed";
 /// Why the loot-table chest rows differ.
 const LOOT_TABLES: &str = "D23: a container with a pending LootTable is refused without anything \
                            sent and drops nothing when broken in creative; Paper rolls the loot \
@@ -1713,43 +1708,7 @@ const KNOWN_BLOCKS: &[Known] = &[
         why: "as above: an accepted STOP clears the crack overlay for the others, a delayed \
               destroy does not (as in Paper's own delayed destroy)",
     },
-    // ---- Redstone, neighbour updates, scheduled ticks (design §5, D8-D10) -------------------
-    Known {
-        label: "lamp beside a redstone block (redstone at placement) @Alpha",
-        paper: Expect::Has("redstone_lamp[lit=true]"),
-        plank: Expect::Lacks("lit=true"),
-        why: NO_REDSTONE,
-    },
-    Known {
-        label: "lamp beside a redstone block (redstone at placement) @Bravo",
-        paper: Expect::Has("redstone_lamp[lit=true]"),
-        plank: Expect::Lacks("lit=true"),
-        why: NO_REDSTONE,
-    },
-    Known {
-        label: "world (14, -60, 22)",
-        paper: Expect::Is("redstone_lamp[lit=true]"),
-        plank: Expect::Is("redstone_lamp[lit=false]"),
-        why: NO_REDSTONE,
-    },
-    Known {
-        label: "redstone block beside a lamp (neighbour update) @Alpha",
-        paper: Expect::Has("(16, -60, 24) redstone_lamp[lit=true]"),
-        plank: Expect::Lacks("(16, -60, 24)"),
-        why: NO_NEIGHBOR_CHANGED,
-    },
-    Known {
-        label: "redstone block beside a lamp (neighbour update) @Bravo",
-        paper: Expect::Has("(16, -60, 24) redstone_lamp[lit=true]"),
-        plank: Expect::Lacks("(16, -60, 24)"),
-        why: NO_NEIGHBOR_CHANGED,
-    },
-    Known {
-        label: "world (16, -60, 24)",
-        paper: Expect::Is("redstone_lamp[lit=true]"),
-        plank: Expect::Is("redstone_lamp[lit=false]"),
-        why: NO_NEIGHBOR_CHANGED,
-    },
+    // ---- Falling blocks (M9 D1: they wait for the entities of M10) ---------------------------
     Known {
         label: "sand beside a floating block (scheduled tick) @Alpha",
         paper: Expect::Has("add_entity e1 falling_block"),
@@ -1774,51 +1733,17 @@ const KNOWN_BLOCKS: &[Known] = &[
         plank: Expect::Is("sand"),
         why: NO_SCHEDULED_TICKS,
     },
-    // The light of the lit lamps (and of the fallen sand) as a rejoining player receives it;
-    // the rest of the touched area's light is byte-identical.
-    Known {
-        label: "world light (0, 0)",
-        paper: Expect::Is(PAPER_LIGHT),
-        plank: Expect::Is("light block 1: byte 639 differs (0x78 vs 0x56)"),
-        why: NO_REDSTONE,
-    },
+    // The light around the fallen sand as a rejoining player receives it; the rest of the
+    // touched area's light (the lit lamps included, M9) is byte-identical.
     Known {
         label: "world light (0, 1)",
         paper: Expect::Is(PAPER_LIGHT),
         plank: Expect::Is(
-            "light sky 1: byte 583 differs (0x00 vs 0x0e); light block 1: byte 518 differs \
-             (0x87 vs 0x67); light block 2: byte 39 differs (0x01 vs 0x00)",
+            "light sky 1: byte 583 differs (0x00 vs 0x0e); light block 1: byte 583 differs \
+             (0x00 vs 0x0d)",
         ),
-        why: "the lit lamps (D10, D8) and the sand that fell in Paper (D9)",
-    },
-    Known {
-        label: "world light (0, 2)",
-        paper: Expect::Is(PAPER_LIGHT),
-        plank: Expect::Is("light block 1: byte 518 differs (0x43 vs 0x23)"),
-        why: NO_REDSTONE,
-    },
-    Known {
-        label: "world light (1, 0)",
-        paper: Expect::Is(PAPER_LIGHT),
-        plank: Expect::Is("light block 1: byte 632 differs (0x56 vs 0x34)"),
-        why: NO_REDSTONE,
-    },
-    Known {
-        label: "world light (1, 1)",
-        paper: Expect::Is(PAPER_LIGHT),
-        plank: Expect::Is(
-            "light block_mask: bits [2] differ; light empty_block_mask: bits [2] differ; \
-             light block 1: byte 512 differs (0x67 vs 0x23)",
-        ),
-        why: NO_REDSTONE,
-    },
-    Known {
-        label: "world light (1, 2)",
-        paper: Expect::Is(PAPER_LIGHT),
-        plank: Expect::Is(
-            "light block_mask: bits [1] differ; light empty_block_mask: bits [1] differ",
-        ),
-        why: NO_REDSTONE,
+        why: "the sand that fell in Paper stays in place in Plank (falling blocks wait for the \
+              entities of M10, M9 D1): sky and lamp light around the two positions",
     },
     // ---- Obstruction (design §5, D13) ---------------------------------------------------------
     Known {
