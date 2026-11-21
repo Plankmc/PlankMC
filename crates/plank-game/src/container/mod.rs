@@ -1056,6 +1056,10 @@ mod tests {
         );
         assert!(is_chest_blocked(&world, pos));
         openers::start_open(&mut world, shulker, 4.5);
+        // The lid opens with its block event (M9b D35), not with the opener count alone.
+        assert!(is_chest_blocked(&world, pos));
+        let lid = world.state(shulker);
+        assert!(openers::trigger_event(&mut world, lid, shulker, 1, 1));
         assert!(!is_chest_blocked(&world, pos));
     }
 
