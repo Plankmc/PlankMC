@@ -7,6 +7,7 @@ use plank_items::ops::JsonOps;
 use plank_items::{ComponentPatch, ItemId, ItemStackTemplate};
 use serde_json::{Map, Value};
 
+use super::brewing::PotionsPredicate;
 use super::ingredient::{Ingredient, item};
 
 /// A recipe's index in registry (identifier) order.
@@ -296,12 +297,21 @@ pub enum RecipeKind {
         /// Trim pattern id.
         pattern: String,
     },
-    /// `brewing` (only its item ingredients are used: property sets).
+    /// `brewing` (M9b D28): a potion ingredient as input and as reagent (an item set with an
+    /// optional `potion_contents` predicate, vanilla `PotionIngredient`) and the output
+    /// template. The item sets also feed the `brewing_input` and `brewing_reagent` property
+    /// sets; matching is [`super::brewing::matches`].
     Brewing {
-        /// Input item.
+        /// The input's items (the bottle).
         input: Ingredient,
-        /// Reagent item.
+        /// The input's `potion_contents` predicate.
+        input_potions: Option<PotionsPredicate>,
+        /// The reagent's items.
         reagent: Ingredient,
+        /// The reagent's `potion_contents` predicate (no vanilla recipe has one).
+        reagent_potions: Option<PotionsPredicate>,
+        /// The output (`assemble` creates its stack).
+        output: ItemStackTemplate,
     },
 }
 
@@ -682,6 +692,22 @@ fn special(serializer: &str, o: &Obj) -> Result<Special, String> {
     })
 }
 
+/// `PotionIngredient.MAP_CODEC` of field `name`: `{item, potion_contents?}`.
+fn potion_ingredient(
+    o: &Obj,
+    name: &str,
+) -> Result<(Ingredient, Option<PotionsPredicate>), String> {
+    let part = field(o, name)?
+        .as_object()
+        .ok_or_else(|| format!("{name} is not an object"))?;
+    let items = ingredient(part, "item").map_err(|e| format!("{name}: {e}"))?;
+    let potions = part
+        .get("potion_contents")
+        .map(|v| PotionsPredicate::decode(v).map_err(|e| format!("{name}: {e}")))
+        .transpose()?;
+    Ok((items, potions))
+}
+
 fn cooking(o: &Obj, ty: RecipeType) -> Result<RecipeKind, String> {
     #[allow(clippy::cast_possible_truncation)] // vanilla's experience is a float
     let experience = o.get("experience").and_then(Value::as_f64).unwrap_or(0.0) as f32;
@@ -818,14 +844,15 @@ pub fn decode(id: &str, value: &Value) -> Result<Recipe, String> {
             Some(BookCategory::Smithing),
         ),
         "brewing" => {
-            let part = |name: &str| -> Result<Ingredient, String> {
-                let part = field(o, name)?.as_object().ok_or(name.to_owned())?;
-                ingredient(part, "item")
-            };
+            let (input, input_potions) = potion_ingredient(o, "input")?;
+            let (reagent, reagent_potions) = potion_ingredient(o, "reagent")?;
             (
                 RecipeKind::Brewing {
-                    input: part("input")?,
-                    reagent: part("reagent")?,
+                    input,
+                    input_potions,
+                    reagent,
+                    reagent_potions,
+                    output: template(o, "output")?,
                 },
                 None,
             )

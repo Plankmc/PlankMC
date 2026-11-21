@@ -1,6 +1,7 @@
 //! Menu slots: where a slot's stack lives and the rules for placing and taking stacks
 //! (vanilla `Slot`, `ArmorSlot`, the off-hand slot of `InventoryMenu`, `ResultSlot`,
-//! `NonInteractiveResultSlot`, `ShulkerBoxSlot`, `FurnaceFuelSlot` and `FurnaceResultSlot`).
+//! `NonInteractiveResultSlot`, `ShulkerBoxSlot`, `FurnaceFuelSlot`, `FurnaceResultSlot` and the
+//! brewing stand's `PotionSlot`, `IngredientsSlot` and `FuelSlot`).
 
 use std::sync::OnceLock;
 
@@ -53,6 +54,12 @@ pub enum SlotKind {
     /// unlike [`SlotKind::Result`] its stack can be taken in part (a container slot's
     /// `removeItem`); the menu awards the furnace's recipes on take.
     FurnaceResult,
+    /// A brewing stand's bottle slot (`PotionSlot`, M9b D28): a potion input, one item.
+    BrewingBottle,
+    /// A brewing stand's reagent slot (`IngredientsSlot`): a `brewing_reagent` item.
+    BrewingReagent,
+    /// A brewing stand's fuel slot (`FuelSlot`): a `brewing_fuel` item.
+    BrewingFuel,
 }
 
 /// One menu slot.
@@ -76,10 +83,10 @@ impl Slot {
         }
     }
 
-    /// `getMaxStackSize()`: 1 for armor slots, 99 otherwise.
+    /// `getMaxStackSize()`: 1 for armor and brewing bottle slots, 99 otherwise.
     pub const fn max_stack_size(&self) -> i32 {
         match self.kind {
-            SlotKind::Armor(_) => 1,
+            SlotKind::Armor(_) | SlotKind::BrewingBottle => 1,
             _ => CONTAINER_MAX_STACK,
         }
     }
@@ -101,6 +108,9 @@ impl Slot {
             SlotKind::Result | SlotKind::NonInteractive | SlotKind::FurnaceResult => false,
             SlotKind::Shulker => fits_inside_container_items(stack),
             SlotKind::FurnaceFuel => is_cooking_fuel(stack) || is_bucket(stack),
+            SlotKind::BrewingBottle | SlotKind::BrewingReagent | SlotKind::BrewingFuel => {
+                crate::menu::brewing::may_place(self.index, stack)
+            }
         }
     }
 
