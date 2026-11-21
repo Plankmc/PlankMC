@@ -1,14 +1,116 @@
 //! Dispensers and droppers (M9 design D29, RS §1.11): the trigger by power at the block or above
 //! (rising: tick 4, then `triggered`), the tick picking a slot with the level random, the
-//! behaviour table and droppers inserting through `container::insert`.
+//! behaviour table and droppers inserting through [`crate::container::insert`].
 //!
-//! W0 stubs (package R8).
+//! # Trigger and tick
+//!
+//! `neighborChanged`: the block is triggered when a neighbour signals into it or into the block
+//! above (quasi-connectivity). On the rising edge a block tick is scheduled in 4, then
+//! `triggered` is set (flags 2); on the falling edge `triggered` is cleared (flags 2).
+//! Placement does not trigger. The tick picks a slot by reservoir sampling over the non-empty
+//! slots with the level random (`nextInt(k)` for the k-th non-empty slot, kept when 0); with
+//! none, level event 1001 (the failed click).
+//!
+//! # Dispenser behaviours
+//!
+//! The chosen stack goes to the behaviour of its item (`DispenseItemBehavior`), then the slot is
+//! set to what the behaviour returns (one `setChanged`). A behaviour's `dispense` runs its
+//! action, then level event 1000 (the click; 1001 for an optional behaviour that failed) and
+//! level event 2000 (the smoke, data = facing). In M9 the domain sees no entities, so:
+//!
+//! * lookups of an entity in front (equipping armour, heads, saddles, a chest on a llama,
+//!   shearing a sheep, brushing an armadillo, feeding a sulfur cube) find nothing and take
+//!   vanilla's path for that case: equippable items, chests and sulfur-cube food are dropped;
+//!   shears without a full beehive, brushes, carved pumpkins and wither skeleton skulls fail
+//!   (1001; a pumpkin or skull is placed only when it completes a golem or a wither, which
+//!   needs entities: M10/M11);
+//! * behaviours that would spawn an entity are inert: nothing happens (no item used, no level
+//!   event): projectiles, spawn eggs, armour stands, primed TNT, mob buckets, and boats and
+//!   minecarts where they would be placed (where vanilla drops them instead, on land or away
+//!   from rails, they are dropped);
+//! * bone meal and flint and steel are inert until M9b;
+//! * the default drop: one item spawned at the dispense position (0.7 blocks out of the centre,
+//!   lowered by 0.125 vertically or 0.15625 horizontally) with vanilla's spread from the level
+//!   random (accuracy 6), no pickup delay;
+//! * filled buckets (water, lava, powder snow) pour through [`bucket::empty_contents`]; the
+//!   empty bucket picks up a liquid source, a waterlogged block, a bubble column or powder snow
+//!   (without the pickup sound, like vanilla's `pickupBlock`); shulker boxes are placed like
+//!   `BlockItem.place` with a directional context (facing the dispenser's facing, or up when the
+//!   block below the target is not air); glass bottles fill from water or a full beehive;
+//!   glowstone charges a respawn anchor; honeycomb waxes copper; shears harvest a full beehive;
+//!   a water bottle turns a block of `#convertible_to_mud` into mud (its splash particles are not
+//!   sent: the outbox has no particles). Bees in a harvested beehive stay in it (M10).
+//!
+//! A behaviour that gives a remainder (`consumeWithRemainder`: an emptied bucket, a filled
+//! bottle) puts it back into the dispenser (`insertItem`: the first empty slot or stack of the
+//! same item) or, when it does not fit, drops it with its own 1000 and 2000.
+//!
+//! # Droppers
+//!
+//! A dropper's chosen stack goes, one item at a time, into the M9 container in front
+//! ([`insert::receiver_at`]) through the facing's opposite face; when nothing is in front it is
+//! dropped like the default behaviour. A container that cannot take the item keeps the stack
+//! where it is, silently.
+//!
+//! # The store
+//!
+//! The dispenser's slots are copied out of the block-entity store before the behaviour runs
+//! (the behaviour changes the world, and the entry stays readable meanwhile) and written back
+//! afterwards with the `setChanged` count of vanilla's `setItem` calls, then committed
+//! (write-through, comparator updates). A block entity decoded again in between (replaced) is
+//! left alone.
 
-use plank_types::BlockPos;
+use std::sync::Arc;
 
-use crate::world::BlockWorld;
+use plank_items::components::potion::PotionContents;
+use plank_items::registry::Ref;
+use plank_items::{ComponentType, ComponentValue, ItemId, ItemSlot, ItemStack};
+use plank_types::{BlockPos, GameMode, Vec3};
 
-/// `neighborChanged` (dispensers and droppers). W0 stub: nothing.
+use crate::block_entity;
+use crate::blocks::families::block_entity::{apply_block_entity_data, apply_components};
+use crate::blocks::families::state::{
+    self, get_bool, get_dir, get_int, in_tag, same_block, step, with_bool, with_int,
+};
+use crate::blocks::reactor::{Reactor, reactor};
+use crate::blocks::sign::play_block_sound;
+use crate::container::insert::{self, insert_into, receiver_at, set_quietly};
+use crate::fluids;
+use crate::interaction::bucket;
+use crate::interaction::place::{PLACE_FLAGS, block_of_item, placement_state};
+use crate::interaction::place_context::{Hand, Hit, PlaceContext, Placer};
+use crate::inventory::durability::hurt_and_break;
+use crate::loot::random::RandomSource;
+use crate::menu::Storage;
+use crate::menu::slot::CONTAINER_MAX_STACK;
+use crate::redstone::signal::has_neighbor_signal;
+use crate::world::events::{SoundSource, WorldEvent};
+use crate::world::flags::UpdateFlags;
+use crate::world::ticks::schedule_block_tick;
+use crate::world::{BlockWorld, Direction, relative};
+
+/// `DispenserBlock.TRIGGER_DURATION`: the tick after the rising edge.
+pub const TRIGGER_DELAY: i32 = 4;
+/// `DefaultDispenseItemBehavior.DEFAULT_ACCURACY`.
+pub const ACCURACY: i32 = 6;
+/// Level event of the click (`SOUND_DISPENSER_DISPENSE`).
+pub const CLICK: i32 = 1000;
+/// Level event of the failed click (`SOUND_DISPENSER_FAIL`).
+pub const FAIL: i32 = 1001;
+/// Level event of the smoke (`PARTICLES_SHOOT_SMOKE`), data = facing.
+pub const SMOKE: i32 = 2000;
+/// Level event of a broken block (powder snow picked up).
+const BREAK: i32 = 2001;
+/// Level event of honeycomb waxing.
+const WAX_ON: i32 = 3003;
+/// How far out of the centre items are dispensed.
+const DISPENSE_SCALE: f64 = 0.7;
+/// The honey level at which a beehive can be harvested.
+const FULL_HONEY: i32 = 5;
+/// The honeycomb a harvested beehive drops (`harvest/beehive`: a constant count).
+const HARVEST_HONEYCOMB: i32 = 3;
+
+/// `neighborChanged` (dispensers and droppers); see the module documentation.
 pub fn neighbor_changed(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -16,10 +118,1398 @@ pub fn neighbor_changed(
     source_block: u32,
     moved_by_piston: bool,
 ) {
-    let _ = (world, state, pos, source_block, moved_by_piston);
+    let _ = (source_block, moved_by_piston);
+    let should_trigger = has_neighbor_signal(world.as_dyn(), pos)
+        || has_neighbor_signal(world.as_dyn(), relative(pos, Direction::Up));
+    let triggered = get_bool(state, "triggered");
+    if should_trigger && !triggered {
+        schedule_block_tick(world, pos, state, TRIGGER_DELAY);
+        world.set_block_default(
+            pos,
+            with_bool(state, "triggered", true),
+            UpdateFlags::CLIENTS,
+        );
+    } else if !should_trigger && triggered {
+        world.set_block_default(
+            pos,
+            with_bool(state, "triggered", false),
+            UpdateFlags::CLIENTS,
+        );
+    }
 }
 
-/// The scheduled block tick (dispensers and droppers). W0 stub: nothing.
+/// The scheduled block tick (dispensers and droppers): `dispenseFrom`.
 pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let _ = (world, state, pos);
+    if reactor(state) == Reactor::Dropper {
+        drop_from(world, state, pos);
+    } else {
+        dispense_from(world, state, pos);
+    }
+}
+
+/// `level.levelEvent(event, pos, data)`: for every player within 64 blocks.
+pub(crate) fn level_event(world: &mut dyn BlockWorld, event: i32, pos: BlockPos, data: i32) {
+    world.context().events.push(WorldEvent::LevelEvent {
+        event,
+        pos,
+        data,
+        global: false,
+        except: None,
+    });
+}
+
+/// The centre of `pos` moved `DISPENSE_SCALE` towards `direction` (`getDispensePosition`).
+pub(crate) fn dispense_position(pos: BlockPos, direction: Direction) -> [f64; 3] {
+    let [sx, sy, sz] = step(direction);
+    [
+        f64::from(pos.x) + 0.5 + DISPENSE_SCALE * f64::from(sx),
+        f64::from(pos.y) + 0.5 + DISPENSE_SCALE * f64::from(sy),
+        f64::from(pos.z) + 0.5 + DISPENSE_SCALE * f64::from(sz),
+    ]
+}
+
+/// `DefaultDispenseItemBehavior.spawnItem`: `stack` as an item entity at `position`, lowered by
+/// 0.125 (vertical `direction`) or 0.15625, with a motion drawn from the level random: a push
+/// of 0.2–0.3 along the direction and 0.2 up, each spread by a triangle of
+/// `0.0172275 × accuracy`. No pickup delay.
+pub(crate) fn spawn_item(
+    world: &mut dyn BlockWorld,
+    stack: ItemStack,
+    accuracy: i32,
+    direction: Direction,
+    position: [f64; 3],
+) {
+    let [sx, sy, sz] = step(direction);
+    let drop = if sy == 0 { 0.156_25 } else { 0.125 };
+    let random = &mut world.context().random;
+    let pow = random.next_double() * 0.1 + 0.2;
+    let deviation = 0.017_227_5 * f64::from(accuracy);
+    let motion = [
+        random.triangle(f64::from(sx) * pow, deviation),
+        random.triangle(0.2, deviation),
+        random.triangle(f64::from(sz) * pow, deviation),
+    ];
+    world.context().events.push(WorldEvent::SpawnItem {
+        pos: [position[0], position[1] - drop, position[2]],
+        stack,
+        motion: Some(motion),
+        pickup_delay: 0,
+        thrower: None,
+        owner: None,
+    });
+}
+
+/// `getRandomSlot`: reservoir sampling over the non-empty slots with the level random. Locked
+/// stacks (which vanilla would have dropped at load) count as empty.
+pub(crate) fn random_slot(slots: &[ItemSlot], random: &mut dyn RandomSource) -> Option<usize> {
+    let mut chosen = None;
+    let mut odds = 1;
+    for (index, slot) in slots.iter().enumerate() {
+        if matches!(slot, ItemSlot::Stack(_)) {
+            if random.next_int_bounded(odds) == 0 {
+                chosen = Some(index);
+            }
+            odds += 1;
+        }
+    }
+    chosen
+}
+
+/// The facing of a dispenser or dropper state.
+fn facing(state: u16) -> Direction {
+    get_dir(state, "facing").unwrap_or(Direction::North)
+}
+
+/// The dispensing block (`BlockSource`) with a copy of its slots.
+struct Source {
+    pos: BlockPos,
+    facing: Direction,
+    generation: u64,
+    slots: Vec<ItemSlot>,
+    /// `setChanged` calls since the copy.
+    changes: u32,
+}
+
+impl Source {
+    /// The dispenser at `pos` (in `state`), `None` without its block entity (vanilla logs a
+    /// warning and does nothing).
+    fn open(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> Option<Self> {
+        let generation = block_entity::ensure(world, pos)?;
+        let contents = world.context_ref().block_entities.get(pos)?.contents()?;
+        let slots = (0..contents.size())
+            .map(|i| contents.get(i).clone())
+            .collect();
+        Some(Self {
+            pos,
+            facing: facing(state),
+            generation,
+            slots,
+            changes: 0,
+        })
+    }
+
+    /// The block in front.
+    fn target(&self) -> BlockPos {
+        relative(self.pos, self.facing)
+    }
+
+    /// `getDispensePosition`.
+    fn dispense_position(&self) -> [f64; 3] {
+        dispense_position(self.pos, self.facing)
+    }
+
+    /// `BaseContainerBlockEntity.setItem`: limited to the slot's maximum, one `setChanged`.
+    fn set_item(&mut self, slot: usize, mut stack: ItemStack) {
+        let limit = stack.max_stack_size().min(CONTAINER_MAX_STACK);
+        if stack.count() > limit {
+            stack.set_count(limit);
+        }
+        if let Some(target) = self.slots.get_mut(slot) {
+            *target = ItemSlot::from_stack(stack);
+            self.changes += 1;
+        }
+    }
+
+    /// The dispensed stack, shrunk in place while the behaviour runs (no `setChanged`).
+    fn mirror(&mut self, slot: usize, stack: &ItemStack) {
+        if let Some(target) = self.slots.get_mut(slot) {
+            *target = ItemSlot::from_stack(stack.clone());
+        }
+    }
+
+    /// `DispenserBlockEntity.insertItem`: into the first empty slot or stack of the same item
+    /// with the same components, in slot order; returns what did not fit.
+    fn insert_item(&mut self, mut stack: ItemStack) -> ItemStack {
+        let max = stack.max_stack_size().min(CONTAINER_MAX_STACK);
+        for index in 0..self.slots.len() {
+            match &mut self.slots[index] {
+                ItemSlot::Empty => {
+                    let count = stack.count().min(max);
+                    if count > 0 {
+                        let part = stack.split(count);
+                        self.set_item(index, part);
+                    }
+                }
+                ItemSlot::Stack(target) if target.is_same_item_same_components(&stack) => {
+                    let count = stack.count().min(max - target.count());
+                    if count > 0 {
+                        stack.shrink(count);
+                        target.grow(count);
+                    }
+                }
+                _ => continue,
+            }
+            if stack.is_empty() {
+                break;
+            }
+        }
+        stack
+    }
+
+    /// Writes the slots back into the live entry and commits it.
+    fn close(self, world: &mut dyn BlockWorld) {
+        if world.context_ref().block_entities.generation(self.pos) != Some(self.generation) {
+            return;
+        }
+        let Self {
+            pos,
+            slots,
+            changes,
+            ..
+        } = self;
+        block_entity::with_live(world, pos, |_, live| {
+            let Some(contents) = live.contents_mut() else {
+                return;
+            };
+            for (index, slot) in slots.into_iter().enumerate() {
+                if *contents.get(index) != slot {
+                    set_quietly(contents, index, slot);
+                }
+            }
+            for _ in 0..changes {
+                contents.set_changed();
+            }
+        });
+    }
+}
+
+/// `DispenserBlock.dispenseFrom`.
+fn dispense_from(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let Some(mut source) = Source::open(world, state, pos) else {
+        return;
+    };
+    let Some(slot) = random_slot(&source.slots, &mut world.context().random) else {
+        level_event(world, FAIL, pos, 0);
+        return;
+    };
+    let Some(stack) = source.slots[slot].stack().cloned() else {
+        return;
+    };
+    let behaviour = behaviour_of(world.as_dyn(), &source, &stack);
+    if behaviour == Behaviour::Inert {
+        return;
+    }
+    let result = dispense(world, &mut source, slot, stack, behaviour);
+    source.set_item(slot, result);
+    source.close(world);
+}
+
+/// `DropperBlock.dispenseFrom`.
+fn drop_from(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let Some(mut source) = Source::open(world, state, pos) else {
+        return;
+    };
+    let Some(slot) = random_slot(&source.slots, &mut world.context().random) else {
+        level_event(world, FAIL, pos, 0);
+        return;
+    };
+    let Some(stack) = source.slots[slot].stack().cloned() else {
+        return;
+    };
+    let remaining = match receiver_at(world, source.target()) {
+        None => default_dispense(world, &source, stack),
+        Some(receiver) => {
+            let left = insert_into(
+                world,
+                receiver,
+                source.facing.opposite(),
+                stack.copy_with_count(1),
+            );
+            let mut remaining = stack;
+            if left.is_empty() {
+                remaining.shrink(1);
+            }
+            remaining
+        }
+    };
+    source.set_item(slot, remaining);
+    source.close(world);
+}
+
+/// What a dispenser does with an item (`DispenseItemBehavior`, as M9 runs it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behaviour {
+    /// `DefaultDispenseItemBehavior`: drop one (also equippable items, chests and sulfur-cube
+    /// food, whose entity lookups find nothing).
+    Default,
+    /// Nothing happens (entity spawns; bone meal and flint and steel until M9b).
+    Inert,
+    /// A boat or minecart that vanilla drops instead of placing: a nested default dispense.
+    NestedDefault,
+    /// An optional behaviour that always fails in M9 (brushes, carved pumpkins, wither
+    /// skeleton skulls).
+    Fail,
+    /// Water, lava and powder snow buckets.
+    FilledBucket,
+    /// The empty bucket.
+    EmptyBucket,
+    /// Shulker boxes.
+    ShulkerBox,
+    /// Glass bottles.
+    GlassBottle,
+    /// Glowstone.
+    Glowstone,
+    /// Shears.
+    Shears,
+    /// Honeycomb.
+    Honeycomb,
+    /// Potions (water bottles make mud).
+    Potion,
+}
+
+/// Items whose behaviour spawns an entity (projectiles, armour stands, primed TNT, mob
+/// buckets) or waits for M9b.
+const INERT_ITEMS: [&str; 24] = [
+    "arrow",
+    "tipped_arrow",
+    "spectral_arrow",
+    "egg",
+    "blue_egg",
+    "brown_egg",
+    "snowball",
+    "experience_bottle",
+    "splash_potion",
+    "lingering_potion",
+    "firework_rocket",
+    "fire_charge",
+    "wind_charge",
+    "armor_stand",
+    "tnt",
+    "salmon_bucket",
+    "cod_bucket",
+    "pufferfish_bucket",
+    "tropical_fish_bucket",
+    "axolotl_bucket",
+    "sulfur_cube_bucket",
+    "tadpole_bucket",
+    "bone_meal",
+    "flint_and_steel",
+];
+
+/// The behaviour of `stack` in the dispenser `source` (`getDispenseMethod`, with the M9
+/// resolutions of the module documentation).
+fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> Behaviour {
+    let name = stack.item().name();
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    if INERT_ITEMS.contains(&name) {
+        return Behaviour::Inert;
+    }
+    match name {
+        "water_bucket" | "lava_bucket" | "powder_snow_bucket" => Behaviour::FilledBucket,
+        "bucket" => Behaviour::EmptyBucket,
+        "glass_bottle" => Behaviour::GlassBottle,
+        "glowstone" => Behaviour::Glowstone,
+        "shears" => Behaviour::Shears,
+        "honeycomb" => Behaviour::Honeycomb,
+        "potion" => Behaviour::Potion,
+        "brush" | "carved_pumpkin" | "wither_skeleton_skull" => Behaviour::Fail,
+        "chest" => Behaviour::Default,
+        _ if insert::is_shulker_box_item(stack) => Behaviour::ShulkerBox,
+        _ if name.ends_with("_boat") || name.ends_with("_raft") => boat(world, source),
+        _ if name.ends_with("minecart") => minecart(world, source),
+        _ if name.ends_with("_spawn_egg") && stack.has(ComponentType::ENTITY_DATA) => {
+            Behaviour::Inert
+        }
+        // Equippable items and sulfur-cube food find no entity: dropped.
+        _ => Behaviour::Default,
+    }
+}
+
+/// `BoatDispenseItemBehavior`: a boat is placed on water in front, or on air above water;
+/// otherwise it is dropped (a nested default dispense).
+fn boat(world: &dyn BlockWorld, source: &Source) -> Behaviour {
+    let front = source.target();
+    if fluids::state::fluid_at(world, front).is_water() {
+        return Behaviour::Inert;
+    }
+    let below = relative(front, Direction::Down);
+    if !state::is_air(world.state(front)) || !fluids::state::fluid_at(world, below).is_water() {
+        return Behaviour::NestedDefault;
+    }
+    Behaviour::Inert
+}
+
+/// `MinecartDispenseItemBehavior`: a minecart is placed on a rail in front, or on air above a
+/// rail; otherwise it is dropped (a nested default dispense).
+fn minecart(world: &dyn BlockWorld, source: &Source) -> Behaviour {
+    let front = source.target();
+    let front_state = world.state(front);
+    if in_tag(front_state, "minecraft:rails") {
+        return Behaviour::Inert;
+    }
+    let below = world.state(relative(front, Direction::Down));
+    if !state::is_air(front_state) || !in_tag(below, "minecraft:rails") {
+        return Behaviour::NestedDefault;
+    }
+    Behaviour::Inert
+}
+
+/// `DefaultDispenseItemBehavior.dispense`: the behaviour's action, then the click (or the
+/// failed click) and the smoke.
+fn dispense(
+    world: &mut dyn BlockWorld,
+    source: &mut Source,
+    slot: usize,
+    stack: ItemStack,
+    behaviour: Behaviour,
+) -> ItemStack {
+    let (result, success) = execute(world, source, slot, stack, behaviour);
+    level_event(world, if success { CLICK } else { FAIL }, source.pos, 0);
+    level_event(world, SMOKE, source.pos, source.facing as i32);
+    result
+}
+
+/// `DefaultDispenseItemBehavior.execute`: one item dropped.
+fn default_execute(world: &mut dyn BlockWorld, source: &Source, mut stack: ItemStack) -> ItemStack {
+    let one = stack.split(1);
+    spawn_item(
+        world,
+        one,
+        ACCURACY,
+        source.facing,
+        source.dispense_position(),
+    );
+    stack
+}
+
+/// A whole `DefaultDispenseItemBehavior.dispense`: the drop, the click and the smoke.
+fn default_dispense(world: &mut dyn BlockWorld, source: &Source, stack: ItemStack) -> ItemStack {
+    let result = default_execute(world, source, stack);
+    level_event(world, CLICK, source.pos, 0);
+    level_event(world, SMOKE, source.pos, source.facing as i32);
+    result
+}
+
+/// The behaviour's `execute`: the stack left in the slot and whether it succeeded (optional
+/// behaviours; the others always click).
+fn execute(
+    world: &mut dyn BlockWorld,
+    source: &mut Source,
+    slot: usize,
+    mut stack: ItemStack,
+    behaviour: Behaviour,
+) -> (ItemStack, bool) {
+    match behaviour {
+        Behaviour::Default => (default_execute(world, source, stack), true),
+        Behaviour::Inert => (stack, true),
+        Behaviour::NestedDefault => (default_dispense(world, source, stack), true),
+        Behaviour::Fail => (stack, false),
+        Behaviour::FilledBucket => {
+            let target = source.target();
+            if bucket::empty_contents(world, None, &stack, target, None) {
+                let empty = item("bucket");
+                (
+                    consume_with_remainder(world, source, slot, stack, empty),
+                    true,
+                )
+            } else {
+                (default_dispense(world, source, stack), true)
+            }
+        }
+        Behaviour::EmptyBucket => match pickup(world, source.target()) {
+            Some(filled) if !filled.is_empty() => {
+                let filled = item_of(filled.item());
+                (
+                    consume_with_remainder(world, source, slot, stack, filled),
+                    true,
+                )
+            }
+            _ => (default_execute(world, source, stack), true),
+        },
+        Behaviour::ShulkerBox => {
+            let placed = place_shulker_box(world, source, &mut stack);
+            (stack, placed)
+        }
+        Behaviour::GlassBottle => glass_bottle(world, source, slot, stack),
+        Behaviour::Glowstone => {
+            let target = source.target();
+            let anchor = world.state(target);
+            if state::name(anchor) != "minecraft:respawn_anchor" {
+                return (default_execute(world, source, stack), true);
+            }
+            let charges = get_int(anchor, "charges").unwrap_or(0);
+            if charges == 4 {
+                return (stack, false);
+            }
+            // `RespawnAnchorBlock.charge`.
+            world.set_block_default(
+                target,
+                with_int(anchor, "charges", charges + 1),
+                UpdateFlags::ALL,
+            );
+            play_block_sound(world, target, "minecraft:block.respawn_anchor.charge");
+            stack.shrink(1);
+            (stack, true)
+        }
+        Behaviour::Shears => {
+            let harvested = shear_beehive(world, source.target());
+            if harvested {
+                hurt_and_break(&mut stack, 1, false, &mut world.context().random);
+            }
+            (stack, harvested)
+        }
+        Behaviour::Honeycomb => {
+            let target = source.target();
+            let Some(waxed) = waxed(world.state(target)) else {
+                return (default_execute(world, source, stack), true);
+            };
+            world.set_block_default(target, waxed, UpdateFlags::ALL);
+            level_event(world, WAX_ON, target, 0);
+            play_block_sound(world, target, "minecraft:item.honeycomb.wax_on");
+            stack.shrink(1);
+            (stack, true)
+        }
+        Behaviour::Potion => (potion(world, source, slot, stack), true),
+    }
+}
+
+/// One of a plain item.
+fn item(name: &str) -> ItemStack {
+    ItemId::from_name(&format!("minecraft:{name}"))
+        .map_or(ItemStack::EMPTY, |id| ItemStack::of(id, 1))
+}
+
+/// `new ItemStack(item)`.
+fn item_of(id: ItemId) -> ItemStack {
+    ItemStack::of(id, 1)
+}
+
+/// `PotionContents.createItemStack(POTION, WATER)`.
+fn water_bottle() -> ItemStack {
+    let mut bottle = item("potion");
+    bottle.set(
+        ComponentType::POTION_CONTENTS,
+        ComponentValue::PotionContents(Arc::new(PotionContents {
+            potion: Ref::from_name("minecraft:water"),
+            ..PotionContents::default()
+        })),
+    );
+    bottle
+}
+
+/// Whether a potion's contents are plain water (`PotionContents.is(WATER)`).
+fn is_water_bottle(stack: &ItemStack) -> bool {
+    matches!(
+        stack.get(ComponentType::POTION_CONTENTS),
+        Some(ComponentValue::PotionContents(contents))
+            if contents.potion.is_some_and(|p| p.name() == "minecraft:water")
+    )
+}
+
+/// `consumeWithRemainder`: one item used; the remainder replaces an emptied stack, or goes back
+/// into the dispenser (or out of it, with its own click and smoke).
+fn consume_with_remainder(
+    world: &mut dyn BlockWorld,
+    source: &mut Source,
+    slot: usize,
+    mut stack: ItemStack,
+    remainder: ItemStack,
+) -> ItemStack {
+    stack.shrink(1);
+    if stack.is_empty() {
+        return remainder;
+    }
+    source.mirror(slot, &stack);
+    let rest = source.insert_item(remainder);
+    if !rest.is_empty() {
+        spawn_item(
+            world,
+            rest,
+            ACCURACY,
+            source.facing,
+            source.dispense_position(),
+        );
+        level_event(world, CLICK, source.pos, 0);
+        level_event(world, SMOKE, source.pos, source.facing as i32);
+    }
+    stack
+}
+
+/// `BucketPickup.pickupBlock` of the block at `pos` (no sound): a liquid source or a
+/// waterlogged block ([`fluids::block::pickup_block`]), a bubble column
+/// ([`fluids::bubble::pickup_block`]) or powder snow (removed with flags 11 and level event
+/// 2001). `None` for any other block.
+fn pickup(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<ItemStack> {
+    let target = world.state(pos);
+    if reactor(target) == Reactor::BubbleColumn {
+        return fluids::bubble::pickup_block(world, pos, target);
+    }
+    if state::name(target) == "minecraft:powder_snow" {
+        world.set_block_default(pos, 0, UpdateFlags::ALL_IMMEDIATE);
+        level_event(world, BREAK, pos, i32::from(target));
+        return Some(item("powder_snow_bucket"));
+    }
+    if fluids::state::is_liquid_block(target) || state::has(target, "waterlogged") {
+        return fluids::block::pickup_block(world, pos, target);
+    }
+    None
+}
+
+/// A beehive or bee nest at `state` with a full honey level.
+fn full_beehive(state: u16) -> bool {
+    in_tag(state, "minecraft:beehives")
+        && get_int(state, "honey_level").is_some_and(|level| level >= FULL_HONEY)
+}
+
+/// `BeehiveBlock.releaseBeesAndResetHoneyLevel`: the honey level back to 0 (flags 3). The bees
+/// stay in the hive (M10).
+fn reset_honey_level(world: &mut dyn BlockWorld, pos: BlockPos, hive: u16) {
+    world.set_block_default(pos, with_int(hive, "honey_level", 0), UpdateFlags::ALL);
+}
+
+/// `ShearsDispenseItemBehavior.tryShearBeehive`: the shear sound, three honeycomb popped from
+/// the hive, the honey level reset.
+fn shear_beehive(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
+    let hive = world.state(pos);
+    if !full_beehive(hive) {
+        return false;
+    }
+    play_block_sound(world, pos, "minecraft:block.beehive.shear");
+    let mut honeycomb = item("honeycomb");
+    honeycomb.set_count(HARVEST_HONEYCOMB);
+    let random = &mut world.context().random;
+    if let Some(event) = crate::loot::drops::pop_resource(random, pos, honeycomb, true) {
+        world.context().events.push(event);
+    }
+    reset_honey_level(world, pos, hive);
+    true
+}
+
+/// The glass bottle's optional behaviour: a full beehive gives a honey bottle, water a water
+/// bottle; otherwise the bottle is dropped with the failed click.
+fn glass_bottle(
+    world: &mut dyn BlockWorld,
+    source: &mut Source,
+    slot: usize,
+    stack: ItemStack,
+) -> (ItemStack, bool) {
+    let target = source.target();
+    let block = world.state(target);
+    if full_beehive(block) {
+        reset_honey_level(world, target, block);
+        let honey = item("honey_bottle");
+        return (
+            consume_with_remainder(world, source, slot, stack, honey),
+            true,
+        );
+    }
+    if fluids::state::fluid_at(world.as_dyn(), target).is_water() {
+        return (
+            consume_with_remainder(world, source, slot, stack, water_bottle()),
+            true,
+        );
+    }
+    (default_execute(world, source, stack), false)
+}
+
+/// The potion behaviour: a water bottle turns a block of `#convertible_to_mud` in front into
+/// mud (the bottle-empty sound at the dispenser, a glass bottle back); any other potion, or
+/// another block, is dropped (a nested default dispense).
+fn potion(
+    world: &mut dyn BlockWorld,
+    source: &mut Source,
+    slot: usize,
+    stack: ItemStack,
+) -> ItemStack {
+    let target = source.target();
+    if !is_water_bottle(&stack) || !in_tag(world.state(target), "minecraft:convertible_to_mud") {
+        return default_dispense(world, source, stack);
+    }
+    // Five splash particles at random points above the dispenser: drawn, not sent.
+    let random = &mut world.context().random;
+    for _ in 0..5 {
+        let _ = (random.next_double(), random.next_double());
+    }
+    play_block_sound(world, source.pos, "minecraft:item.bottle.empty");
+    if let Some(mud) = state::default_of("minecraft:mud") {
+        world.set_block_default(target, mud, UpdateFlags::ALL);
+    }
+    consume_with_remainder(world, source, slot, stack, item("glass_bottle"))
+}
+
+/// `HoneycombItem.getWaxed`: the waxed form of a copper block (`waxed_` + its name) with the
+/// same properties; `None` for a block without one.
+fn waxed(block: u16) -> Option<u16> {
+    let name = state::name(block).strip_prefix("minecraft:")?;
+    if name.starts_with("waxed_") {
+        return None;
+    }
+    let mut waxed = state::default_of(&format!("minecraft:waxed_{name}"))?;
+    for (property, value) in state::block(block)?.property_values(block)? {
+        waxed = state::with(waxed, property, value);
+    }
+    Some(waxed)
+}
+
+/// The placer a dispenser's `DirectionalPlaceContext` stands for: no player.
+fn no_player() -> Placer {
+    Placer {
+        entity_id: -1,
+        uuid: 0,
+        mode: GameMode::Survival,
+        yaw: 0.0,
+        pitch: 0.0,
+        eyes: Vec3::new(0.0, 0.0, 0.0),
+        feet: Vec3::new(0.0, 0.0, 0.0),
+        secondary_use: false,
+        op_level: 0,
+    }
+}
+
+/// `ShulkerBoxDispenseBehavior`: `BlockItem.place` with a `DirectionalPlaceContext` at the
+/// block in front (clicked face: the facing, or up when the block below the target is not
+/// air): the target must be replaceable and the state must survive unobstructed; the block is
+/// set with flags 11, takes the stack's `block_state` and block entity components, the place
+/// sound plays for everyone at the target and one item is used. Returns whether it placed.
+fn place_shulker_box(world: &mut dyn BlockWorld, source: &Source, stack: &mut ItemStack) -> bool {
+    let Some(block) = block_of_item(stack) else {
+        return false;
+    };
+    let target = source.target();
+    let below = relative(target, Direction::Down);
+    let face = if state::is_air(world.state(below)) {
+        source.facing
+    } else {
+        Direction::Up
+    };
+    let placer = no_player();
+    let held = stack.clone();
+    let hit = Hit {
+        pos: target,
+        face,
+        location: Vec3::new(
+            f64::from(target.x) + 0.5,
+            f64::from(target.y),
+            f64::from(target.z) + 0.5,
+        ),
+        inside: false,
+    };
+    let context = PlaceContext::new(world.as_dyn(), &placer, Hand::Main, &held, hit);
+    if !context.replacing_clicked_on_block() {
+        return false;
+    }
+    let Some(placement) = placement_state(world.as_dyn(), block, &context) else {
+        return false;
+    };
+    if !world.set_block_default(target, placement, PLACE_FLAGS) {
+        return false;
+    }
+    let placed = world.state(target);
+    if same_block(placed, placement) {
+        // `updateBlockStateFromTag`.
+        if let Some(ComponentValue::BlockState(properties)) = held.get(ComponentType::BLOCK_STATE) {
+            let mut updated = placed;
+            for (name, value) in &properties.properties {
+                updated = state::with(updated, name, value);
+            }
+            if updated != placed {
+                world.set_block_default(target, updated, UpdateFlags::CLIENTS);
+            }
+        }
+        if let Some(entity) = world.block_entity_mut(target) {
+            apply_block_entity_data(entity, &held, false);
+            apply_components(entity, &held);
+        }
+        let current = world.state(target);
+        world
+            .behaviour()
+            .set_placed_by(world, current, target, None);
+    }
+    let final_state = world.state(target);
+    play_place_sound(world, final_state, target);
+    stack.shrink(1);
+    true
+}
+
+/// The place sound of `placed` at the centre of `pos`, for everyone (Paper keeps
+/// `BlockItem.place`'s sound for placements without a player).
+fn play_place_sound(world: &mut dyn BlockWorld, placed: u16, pos: BlockPos) {
+    let Some(sound) =
+        plank_data::physics::state(placed).map(plank_data::physics::StatePhysics::sound_type)
+    else {
+        return;
+    };
+    world.context().events.push(WorldEvent::Sound {
+        sound: sound.place_sound,
+        source: SoundSource::Blocks,
+        pos: [
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ],
+        volume: f32::midpoint(sound.volume, 1.0),
+        pitch: sound.pitch * 0.8,
+        except: None,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::insert::testing::*;
+    use crate::loot::random::LegacyRandom;
+    use crate::redstone::interact::testing::{lever_on_side, pull, set, sound_names};
+    use crate::world::memory::MemoryWorld;
+
+    const P: BlockPos = BlockPos::new(0, 64, 0);
+    const EAST: i32 = Direction::East as i32;
+    const NORTH: i32 = Direction::North as i32;
+
+    fn dispenser(world: &mut MemoryWorld, facing: &str, contents: &[(i8, ItemStack)]) {
+        let state = sw("dispenser", &[("facing", facing)]);
+        container(world, P, state, "dispenser", contents);
+    }
+
+    fn dropper(world: &mut MemoryWorld, facing: &str, contents: &[(i8, ItemStack)]) {
+        let state = sw("dropper", &[("facing", facing)]);
+        container(world, P, state, "dropper", contents);
+    }
+
+    /// Runs the scheduled tick of the block at `P` now.
+    fn fire(world: &mut MemoryWorld) {
+        let state = world.state(P);
+        tick(world, state, P);
+    }
+
+    fn events(world: &MemoryWorld) -> Vec<i32> {
+        level_events(world).into_iter().map(|(e, _, _)| e).collect()
+    }
+
+    #[test]
+    fn trigger_rising_falling_with_qc() {
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("stone", 3))]);
+        // Power into the block above (a redstone block two above): nothing until a neighbour
+        // update reaches the dispenser.
+        world.put(BlockPos::new(0, 66, 0), sw("redstone_block", &[]));
+        assert!(!get_bool(world.state(P), "triggered"));
+        set(&mut world, BlockPos::new(-1, 64, 0), sw("stone", &[]));
+        assert!(get_bool(world.state(P), "triggered"));
+        assert!(world.changed().contains(&P));
+        world.step(3);
+        assert!(level_events(&world).is_empty());
+        world.step(1);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(summary(&mut world, P), vec![(0, "stone".into(), 2)]);
+        // The power goes, but only an update reaching the dispenser clears `triggered`.
+        set(&mut world, BlockPos::new(0, 66, 0), 0);
+        assert!(get_bool(world.state(P), "triggered"));
+        set(&mut world, BlockPos::new(-1, 64, 0), 0);
+        assert!(!get_bool(world.state(P), "triggered"));
+        clear_events(&mut world);
+        world.step(8);
+        assert!(level_events(&world).is_empty());
+    }
+
+    #[test]
+    fn tick_after_4() {
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("stone", 3))]);
+        let lever = lever_on_side(&mut world, P, Direction::East);
+        pull(&mut world, lever);
+        // Off and on again while the tick is pending: the second schedule is dropped.
+        world.step(1);
+        pull(&mut world, lever);
+        assert!(!get_bool(world.state(P), "triggered"));
+        pull(&mut world, lever);
+        world.step(2);
+        assert!(level_events(&world).is_empty());
+        world.step(1);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        world.step(4);
+        assert_eq!(summary(&mut world, P), vec![(0, "stone".into(), 2)]);
+        // A dispenser that stays powered does not fire again.
+        world.step(10);
+        assert_eq!(summary(&mut world, P), vec![(0, "stone".into(), 2)]);
+    }
+
+    #[test]
+    fn reservoir_sampling_distribution() {
+        let filled = [1, 4, 5, 8];
+        let slots: Vec<ItemSlot> = (0..9)
+            .map(|i| {
+                if filled.contains(&i) {
+                    ItemSlot::from_stack(stack("stone", 1))
+                } else {
+                    ItemSlot::Empty
+                }
+            })
+            .collect();
+        // One draw per non-empty slot, bounds 1, 2, 3, 4.
+        let mut random = LegacyRandom::new(7);
+        let mut expected = random.clone();
+        let _ = random_slot(&slots, &mut random);
+        for bound in 1..=4 {
+            let _ = expected.next_int_bounded(bound);
+        }
+        assert_eq!(random, expected);
+        // Uniform over the non-empty slots (seeded; within 5 sigma).
+        let n = 40_000_u32;
+        let mut counts = [0_u32; 9];
+        let mut random = LegacyRandom::new(1234);
+        for _ in 0..n {
+            counts[random_slot(&slots, &mut random).unwrap()] += 1;
+        }
+        let p = 0.25;
+        let sigma = (f64::from(n) * p * (1.0 - p)).sqrt();
+        for (slot, &count) in counts.iter().enumerate() {
+            if filled.contains(&slot) {
+                assert!(
+                    (f64::from(count) - f64::from(n) * p).abs() < 5.0 * sigma,
+                    "slot {slot}: {count}"
+                );
+            } else {
+                assert_eq!(count, 0);
+            }
+        }
+        // Nothing to pick: no draw.
+        let empty = vec![ItemSlot::Empty; 9];
+        let mut random = LegacyRandom::new(7);
+        assert_eq!(random_slot(&empty, &mut random), None);
+        assert_eq!(random, LegacyRandom::new(7));
+    }
+
+    #[test]
+    fn default_drop_spread_1000_2000() {
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "east", &[(3, stack("dirt", 5))]);
+        world.context().random = LegacyRandom::new(42);
+        fire(&mut world);
+        // The drop's motion from the level random, after the slot draw.
+        let mut random = LegacyRandom::new(42);
+        let _ = random.next_int_bounded(1);
+        let pow = random.next_double() * 0.1 + 0.2;
+        let deviation = 0.017_227_5 * 6.0;
+        let motion = [
+            random.triangle(pow, deviation),
+            random.triangle(0.2, deviation),
+            random.triangle(0.0, deviation),
+        ];
+        let items = spawned(&world);
+        assert_eq!(items.len(), 1);
+        assert_eq!((items[0].item.as_str(), items[0].count), ("dirt", 1));
+        assert_eq!(items[0].pos, [0.5 + 0.7, 64.5 - 0.156_25, 0.5]);
+        assert_eq!(items[0].motion, Some(motion));
+        assert_eq!(items[0].pickup_delay, 0);
+        assert_eq!(level_events(&world), vec![(CLICK, P, 0), (SMOKE, P, EAST)]);
+        // One `setChanged`, committed: the NBT holds the four left.
+        assert_eq!(summary(&mut world, P), vec![(3, "dirt".into(), 4)]);
+        let nbt = &world.block_entity(P).unwrap().nbt;
+        let entry = match &nbt.list("Items").unwrap()[0] {
+            plank_nbt::Tag::Compound(c) => c.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(entry.int("count"), Some(4));
+        // Facing up: lowered by 0.125 only.
+        dispenser(&mut world, "up", &[(0, stack("dirt", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(spawned(&world)[0].pos, [0.5, 64.5 + 0.7 - 0.125, 0.5]);
+        assert!(summary(&mut world, P).is_empty());
+    }
+
+    #[test]
+    fn empty_fails_1001() {
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[]);
+        fire(&mut world);
+        assert_eq!(level_events(&world), vec![(FAIL, P, 0)]);
+        dropper(&mut world, "north", &[]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(level_events(&world), vec![(FAIL, P, 0)]);
+        assert!(spawned(&world).is_empty());
+        // Without its block entity nothing happens.
+        world.take_block_entity(P);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert!(level_events(&world).is_empty());
+    }
+
+    #[test]
+    fn entity_items_inert() {
+        let mut world = MemoryWorld::new();
+        for name in [
+            "arrow",
+            "egg",
+            "snowball",
+            "splash_potion",
+            "firework_rocket",
+            "fire_charge",
+            "wind_charge",
+            "armor_stand",
+            "tnt",
+            "pig_spawn_egg",
+            "salmon_bucket",
+            "bone_meal",
+            "flint_and_steel",
+        ] {
+            dispenser(&mut world, "north", &[(0, stack(name, 1))]);
+            let before = world.block_entity(P).unwrap().nbt.clone();
+            clear_events(&mut world);
+            fire(&mut world);
+            assert!(world.context_ref().events.events().is_empty(), "{name}");
+            assert_eq!(summary(&mut world, P), vec![(0, name.to_owned(), 1)]);
+            assert_eq!(world.block_entity(P).unwrap().nbt, before, "{name}");
+        }
+    }
+
+    #[test]
+    fn boats_and_minecarts_drop_where_vanilla_drops_them() {
+        let mut world = MemoryWorld::new();
+        let front = BlockPos::new(0, 64, -1);
+        let below = BlockPos::new(0, 63, -1);
+        let water = sw("water", &[]);
+        let rail = sw("rail", &[]);
+        let stone = sw("stone", &[]);
+        let cases = [
+            ("oak_boat", water, 0, false),
+            ("oak_boat", 0, water, false),
+            ("bamboo_chest_raft", 0, 0, true),
+            ("oak_boat", stone, water, true),
+            ("minecart", rail, 0, false),
+            ("hopper_minecart", 0, rail, false),
+            ("minecart", 0, 0, true),
+            ("tnt_minecart", stone, rail, true),
+        ];
+        for (name, front_state, below_state, drops) in cases {
+            world.put(front, front_state);
+            world.put(below, below_state);
+            dispenser(&mut world, "north", &[(0, stack(name, 1))]);
+            clear_events(&mut world);
+            fire(&mut world);
+            if drops {
+                // A nested default dispense: its click and smoke, then the outer ones.
+                assert_eq!(events(&world), vec![CLICK, SMOKE, CLICK, SMOKE], "{name}");
+                assert_eq!(spawned(&world).len(), 1, "{name}");
+                assert!(summary(&mut world, P).is_empty(), "{name}");
+            } else {
+                assert!(world.context_ref().events.events().is_empty(), "{name}");
+                assert_eq!(summary(&mut world, P).len(), 1, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn entity_lookups_find_nothing() {
+        let mut world = MemoryWorld::new();
+        // Equippable items, chests and anything without a behaviour are dropped.
+        for name in [
+            "iron_helmet",
+            "skeleton_skull",
+            "saddle",
+            "elytra",
+            "chest",
+            "stone",
+        ] {
+            dispenser(&mut world, "north", &[(0, stack(name, 1))]);
+            clear_events(&mut world);
+            fire(&mut world);
+            assert_eq!(events(&world), vec![CLICK, SMOKE], "{name}");
+            assert_eq!(spawned(&world).len(), 1, "{name}");
+        }
+        // Brushes, carved pumpkins and wither skeleton skulls fail and stay.
+        for name in ["brush", "carved_pumpkin", "wither_skeleton_skull"] {
+            dispenser(&mut world, "north", &[(0, stack(name, 1))]);
+            clear_events(&mut world);
+            fire(&mut world);
+            assert_eq!(level_events(&world), vec![(FAIL, P, 0), (SMOKE, P, NORTH)]);
+            assert!(spawned(&world).is_empty(), "{name}");
+            assert_eq!(summary(&mut world, P), vec![(0, name.to_owned(), 1)]);
+            assert!(state::is_air(world.state(BlockPos::new(0, 64, -1))));
+        }
+    }
+
+    #[test]
+    fn shears_harvest_a_full_beehive() {
+        let mut world = MemoryWorld::new();
+        let hive = BlockPos::new(0, 64, -1);
+        world.put(hive, sw("beehive", &[("honey_level", "4")]));
+        dispenser(&mut world, "north", &[(0, stack("shears", 1))]);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 0);
+        world.put(hive, sw("beehive", &[("honey_level", "5")]));
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(sound_names(&world), vec!["minecraft:block.beehive.shear"]);
+        let items = spawned(&world);
+        assert_eq!(
+            (
+                items[0].item.as_str(),
+                items[0].count,
+                items[0].pickup_delay
+            ),
+            ("honeycomb", 3, 10)
+        );
+        assert_eq!(get_int(world.state(hive), "honey_level"), Some(0));
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(slots(&mut world, P)[0].stack().unwrap().damage(), 1);
+    }
+
+    #[test]
+    fn glass_bottles_fill_from_water_and_full_hives() {
+        let mut world = MemoryWorld::new();
+        let front = BlockPos::new(0, 64, -1);
+        // Nothing to fill from: the bottle is dropped with the failed click.
+        dispenser(&mut world, "north", &[(0, stack("glass_bottle", 2))]);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        assert_eq!(spawned(&world)[0].item, "glass_bottle");
+        // Water: the water bottle goes into the first empty slot.
+        world.put(front, sw("water", &[]));
+        dispenser(&mut world, "north", &[(0, stack("glass_bottle", 2))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        let filled = slots(&mut world, P);
+        assert_eq!(filled[0].stack().unwrap().count(), 1);
+        assert!(is_water_bottle(filled[1].stack().unwrap()));
+        // A full beehive gives a honey bottle and loses its honey.
+        world.put(front, sw("bee_nest", &[("honey_level", "5")]));
+        dispenser(&mut world, "north", &[(0, stack("glass_bottle", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(summary(&mut world, P), vec![(0, "honey_bottle".into(), 1)]);
+        assert_eq!(get_int(world.state(front), "honey_level"), Some(0));
+    }
+
+    #[test]
+    fn remainder_that_does_not_fit_is_dropped() {
+        let mut world = MemoryWorld::new();
+        let front = BlockPos::new(0, 64, -1);
+        world.put(front, sw("water", &[]));
+        let mut full: Vec<(i8, ItemStack)> = vec![(0, stack("glass_bottle", 5))];
+        full.extend((1..9).map(|i| (i, stack("stone", 64))));
+        dispenser(&mut world, "north", &full);
+        let state = world.state(P);
+        let mut source = Source::open(&mut world, state, P).unwrap();
+        let result = dispense(
+            &mut world,
+            &mut source,
+            0,
+            stack("glass_bottle", 5),
+            Behaviour::GlassBottle,
+        );
+        assert_eq!(result.count(), 4);
+        assert_eq!(events(&world), vec![CLICK, SMOKE, CLICK, SMOKE]);
+        assert_eq!(spawned(&world)[0].item, "potion");
+    }
+
+    #[test]
+    fn glowstone_charges_respawn_anchors() {
+        let mut world = MemoryWorld::new();
+        let front = BlockPos::new(0, 64, -1);
+        world.put(front, sw("respawn_anchor", &[("charges", "3")]));
+        dispenser(&mut world, "north", &[(0, stack("glowstone", 2))]);
+        fire(&mut world);
+        assert_eq!(get_int(world.state(front), "charges"), Some(4));
+        assert_eq!(
+            sound_names(&world),
+            vec!["minecraft:block.respawn_anchor.charge"]
+        );
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        assert_eq!(summary(&mut world, P), vec![(0, "glowstone".into(), 1)]);
+        // Anything else: dropped.
+        world.put(front, 0);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(spawned(&world)[0].item, "glowstone");
+    }
+
+    #[test]
+    fn honeycomb_waxes_copper() {
+        let mut world = MemoryWorld::new();
+        let front = BlockPos::new(0, 64, -1);
+        world.put(
+            front,
+            sw(
+                "exposed_cut_copper_stairs",
+                &[("facing", "east"), ("half", "top")],
+            ),
+        );
+        dispenser(&mut world, "north", &[(0, stack("honeycomb", 2))]);
+        fire(&mut world);
+        let waxed_stairs = world.state(front);
+        assert_eq!(
+            state::name(waxed_stairs),
+            "minecraft:waxed_exposed_cut_copper_stairs"
+        );
+        assert_eq!(state::get(waxed_stairs, "facing"), Some("east"));
+        assert_eq!(state::get(waxed_stairs, "half"), Some("top"));
+        assert_eq!(
+            level_events(&world),
+            vec![(WAX_ON, front, 0), (CLICK, P, 0), (SMOKE, P, NORTH)]
+        );
+        assert_eq!(sound_names(&world), vec!["minecraft:item.honeycomb.wax_on"]);
+        // Already waxed: dropped.
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(spawned(&world)[0].item, "honeycomb");
+        // Every waxed block has its unwaxed copper form.
+        for block in plank_data::blocks::BLOCKS {
+            if let Some(name) = block.name.strip_prefix("minecraft:waxed_") {
+                let unwaxed = state::default_of(&format!("minecraft:{name}")).unwrap();
+                assert!(
+                    name.contains("copper") || name.contains("lightning_rod"),
+                    "{name}"
+                );
+                assert_eq!(waxed(unwaxed).map(state::name), Some(block.name));
+            }
+        }
+        assert_eq!(waxed(sw("stone", &[])), None);
+    }
+
+    #[test]
+    fn water_bottles_make_mud() {
+        let mut world = MemoryWorld::new();
+        let front = BlockPos::new(0, 64, -1);
+        world.put(front, sw("dirt", &[]));
+        dispenser(&mut world, "north", &[(0, water_bottle())]);
+        fire(&mut world);
+        assert_eq!(state::name(world.state(front)), "minecraft:mud");
+        assert_eq!(sound_names(&world), vec!["minecraft:item.bottle.empty"]);
+        assert_eq!(summary(&mut world, P), vec![(0, "glass_bottle".into(), 1)]);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        // A plain potion (no contents) is dropped: a nested default dispense.
+        world.put(front, sw("dirt", &[]));
+        dispenser(&mut world, "north", &[(0, stack("potion", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE, CLICK, SMOKE]);
+        assert_eq!(state::name(world.state(front)), "minecraft:dirt");
+    }
+
+    #[test]
+    fn buckets() {
+        let mut world = MemoryWorld::new();
+        let front = BlockPos::new(0, 64, -1);
+        // A filled bucket that cannot pour (stone in front) is dropped: nested dispense.
+        world.put(front, sw("stone", &[]));
+        dispenser(&mut world, "north", &[(0, stack("water_bucket", 1))]);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE, CLICK, SMOKE]);
+        assert_eq!(spawned(&world)[0].item, "water_bucket");
+        // The empty bucket picks up powder snow (level event 2001, no sound).
+        let snow = sw("powder_snow", &[]);
+        world.put(front, snow);
+        dispenser(&mut world, "north", &[(0, stack("bucket", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert!(state::is_air(world.state(front)));
+        assert_eq!(
+            level_events(&world),
+            vec![
+                (BREAK, front, i32::from(snow)),
+                (CLICK, P, 0),
+                (SMOKE, P, NORTH)
+            ]
+        );
+        assert!(sound_names(&world).is_empty());
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "powder_snow_bucket".into(), 1)]
+        );
+        // Nothing to pick up: the bucket is dropped.
+        world.put(front, sw("stone", &[]));
+        dispenser(&mut world, "north", &[(0, stack("bucket", 2))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(spawned(&world)[0].item, "bucket");
+        assert_eq!(summary(&mut world, P), vec![(0, "bucket".into(), 1)]);
+    }
+
+    #[test]
+    fn shulker_boxes_are_placed() {
+        let mut world = MemoryWorld::new();
+        let front = BlockPos::new(0, 64, -1);
+        dispenser(&mut world, "north", &[(0, stack("red_shulker_box", 2))]);
+        fire(&mut world);
+        // Air below the target: facing the dispenser's facing.
+        let placed = world.state(front);
+        assert_eq!(state::name(placed), "minecraft:red_shulker_box");
+        assert_eq!(state::get(placed, "facing"), Some("north"));
+        assert!(world.block_entity(front).is_some());
+        assert_eq!(sound_names(&world), vec!["minecraft:block.stone.place"]);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "red_shulker_box".into(), 1)]
+        );
+        // The target is taken: the failed click, the box stays.
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        assert_eq!(
+            summary(&mut world, P),
+            vec![(0, "red_shulker_box".into(), 1)]
+        );
+        // A block below the target: facing up.
+        world.take_block_entity(front);
+        world.put(front, 0);
+        world.put(BlockPos::new(0, 63, -1), sw("stone", &[]));
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(state::get(world.state(front), "facing"), Some("up"));
+        assert!(summary(&mut world, P).is_empty());
+    }
+
+    #[test]
+    fn dropper_inserts_into_m9_containers() {
+        let mut world = MemoryWorld::new();
+        let front = BlockPos::new(1, 64, 0);
+        for (state, entity) in [
+            (sw("chest", &[]), "chest"),
+            (sw("trapped_chest", &[]), "trapped_chest"),
+            (sw("copper_chest", &[]), "chest"),
+            (sw("barrel", &[]), "barrel"),
+            (sw("shulker_box", &[]), "shulker_box"),
+            (sw("dispenser", &[]), "dispenser"),
+            (sw("dropper", &[]), "dropper"),
+            (sw("hopper", &[]), "hopper"),
+            (sw("crafter", &[]), "crafter"),
+        ] {
+            container(&mut world, front, state, entity, &[]);
+            dropper(&mut world, "east", &[(2, stack("dirt", 3))]);
+            clear_events(&mut world);
+            fire(&mut world);
+            fire(&mut world);
+            // Silent: no click, no smoke.
+            assert!(level_events(&world).is_empty(), "{entity}");
+            assert_eq!(summary(&mut world, P), vec![(2, "dirt".into(), 1)]);
+            let expected = if entity == "crafter" {
+                // The crafter balances: the second item goes to the next empty slot.
+                vec![(0, "dirt".into(), 1), (1, "dirt".into(), 1)]
+            } else {
+                vec![(0, "dirt".into(), 2)]
+            };
+            assert_eq!(summary(&mut world, front), expected, "{entity}");
+            // Written through.
+            assert_eq!(
+                world
+                    .block_entity(front)
+                    .unwrap()
+                    .nbt
+                    .list("Items")
+                    .map(<[_]>::len),
+                Some(expected.len()),
+                "{entity}"
+            );
+        }
+        // A full container keeps the item in the dropper, silently.
+        let full: Vec<(i8, ItemStack)> = (0..5).map(|i| (i, stack("stone", 64))).collect();
+        container(&mut world, front, sw("hopper", &[]), "hopper", &full);
+        dropper(&mut world, "east", &[(0, stack("dirt", 1))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert!(world.context_ref().events.events().is_empty());
+        assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+        // A shulker box refuses a shulker box from a dropper.
+        container(
+            &mut world,
+            front,
+            sw("shulker_box", &[]),
+            "shulker_box",
+            &[],
+        );
+        dropper(&mut world, "east", &[(0, stack("blue_shulker_box", 1))]);
+        fire(&mut world);
+        assert!(summary(&mut world, front).is_empty());
+        assert_eq!(summary(&mut world, P).len(), 1);
+    }
+
+    #[test]
+    fn non_m9_container_gets_drop() {
+        let mut world = MemoryWorld::new();
+        let front = BlockPos::new(1, 64, 0);
+        for (name, entity) in [
+            ("furnace", Some("furnace")),
+            ("composter", None),
+            ("air", None),
+        ] {
+            world.take_block_entity(front);
+            if let Some(entity) = entity {
+                container(&mut world, front, sw(name, &[]), entity, &[]);
+            } else {
+                world.put(front, sw(name, &[]));
+            }
+            // Droppers drop with the default behaviour, never a dispenser's (a water bucket).
+            dropper(&mut world, "east", &[(0, stack("water_bucket", 1))]);
+            clear_events(&mut world);
+            fire(&mut world);
+            assert_eq!(
+                level_events(&world),
+                vec![(CLICK, P, 0), (SMOKE, P, EAST)],
+                "{name}"
+            );
+            assert_eq!(spawned(&world)[0].item, "water_bucket");
+            assert!(summary(&mut world, P).is_empty());
+        }
+    }
 }

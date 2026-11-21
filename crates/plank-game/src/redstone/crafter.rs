@@ -3,13 +3,78 @@
 //! animation by its ticker, and its live state (`crafting_ticks_remaining`, `triggered`,
 //! `disabled_slots`, `Items`).
 //!
-//! W0 stubs (package R8); placement is routed from `Family::Crafter`.
+//! # Placement and trigger
+//!
+//! `getStateForPlacement`: the front is the opposite of the nearest looking direction; the top
+//! is up for a horizontal front, the horizontal direction (front up) or its opposite (front
+//! down); `triggered` is the neighbour signal at the clicked position, and a crafter placed
+//! triggered schedules its tick in 4 (`setPlacedBy`, [`set_placed_by`]). `neighborChanged`
+//! (no quasi-connectivity): on the rising edge a tick in 4, then `triggered` (flags 2) and the
+//! block entity's `triggered`; on the falling edge `triggered` and `crafting` cleared (flags 2)
+//! and the block entity's `triggered` cleared.
+//!
+//! # The craft
+//!
+//! The tick crafts the 3×3 grid with the recipe manager (the first matching crafting recipe in
+//! registry order, like vanilla's recipe cache): without a recipe, or with an empty result,
+//! level event 1050. Otherwise `crafting_ticks_remaining` becomes 6, `crafting` is set
+//! (flags 2), the result and then each non-empty remaining item go out ([`dispense_item`]),
+//! every non-empty grid slot loses one item and the crafter counts one `setChanged`.
+//!
+//! An item goes out into the M9 container in front through the front's opposite face
+//! ([`crate::container::insert`]): one item at a time into a crafter, or when the stack is
+//! larger than the container's slots take; otherwise the stack, again and again while it
+//! shrinks. What is left is dropped 0.7 blocks out of the centre like a dispenser's item, then
+//! level events 1049 (the craft sound) and 2010 (the particles, data = front). The crafter
+//! advancement trigger and `onCraftedBySystem` (map post-processing) are not run.
+//!
+//! # The ticker
+//!
+//! Each tick of the block-entity phase counts `crafting_ticks_remaining` down; when it reaches
+//! 0, `crafting` is cleared (flags 3). The block entity's `triggered` and the countdown are not
+//! `setChanged` in vanilla: they are written through to the block entity's NBT without
+//! comparator updates ([`block_entity::write_through`]).
 
-use plank_nbt::Compound;
+use plank_items::{ItemSlot, ItemStack};
+use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
-use crate::interaction::place_context::PlaceContext;
-use crate::world::BlockWorld;
+use crate::block_entity::{self, LiveState};
+use crate::blocks::families::state::{dir_from_name, dir_name, get_bool, with, with_bool};
+use crate::container::block_entity::{ContainerContents, ITEMS};
+use crate::container::insert::{insert_into, receiver_at, set_quietly};
+use crate::interaction::place_context::{PlaceContext, Placer};
+use crate::menu::Storage;
+use crate::menu::slot::CONTAINER_MAX_STACK;
+use crate::recipe::CraftingInput;
+use crate::recipe::matching::{assemble, remaining};
+use crate::redstone::dispenser::{dispense_position, level_event, spawn_item};
+use crate::redstone::signal::has_neighbor_signal;
+use crate::world::flags::UpdateFlags;
+use crate::world::ticks::schedule_block_tick;
+use crate::world::{BlockWorld, Direction, relative};
+
+/// The tick after the rising edge (`CRAFTING_TICK_DELAY`).
+pub const TRIGGER_DELAY: i32 = 4;
+/// How long the `crafting` state lasts (`MAX_CRAFTING_TICKS`).
+pub const CRAFTING_TICKS: i32 = 6;
+/// The crafter's grid size.
+pub const GRID: usize = 9;
+/// Level event of a craft (`SOUND_CRAFTER_CRAFT`).
+pub const CRAFT: i32 = 1049;
+/// Level event of a failed craft (`SOUND_CRAFTER_FAIL`).
+pub const CRAFT_FAIL: i32 = 1050;
+/// Level event of the craft particles (`PARTICLES_CRAFTER`), data = front.
+pub const CRAFT_PARTICLES: i32 = 2010;
+/// The accuracy of a dropped result.
+const ACCURACY: i32 = 6;
+
+/// The NBT key of the countdown.
+const TICKS_KEY: &str = "crafting_ticks_remaining";
+/// The NBT key of the disabled slots.
+const DISABLED_KEY: &str = "disabled_slots";
+/// The NBT key of the trigger.
+const TRIGGERED_KEY: &str = "triggered";
 
 /// A crafter's live state in the block-entity store (D15).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -23,29 +88,126 @@ pub struct CrafterLive {
 }
 
 impl CrafterLive {
-    /// Decodes the crafter keys of a block entity's NBT. W0 stub: the default state.
+    /// Decodes the crafter keys of a block entity's NBT (`loadAdditional`): a disabled slot
+    /// must be in the grid and empty; `triggered` is set only by the value 1.
     pub fn decode(nbt: &Compound) -> Self {
-        let _ = nbt;
-        Self::default()
+        let occupied: Vec<i32> = nbt.list(ITEMS).map_or_else(Vec::new, |list| {
+            list.iter()
+                .filter_map(|entry| match entry {
+                    Tag::Compound(entry) => {
+                        Some(i32::from(entry.byte("Slot").unwrap_or(0).cast_unsigned()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+        let mut disabled_slots: Vec<i32> = nbt
+            .int_array(DISABLED_KEY)
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .filter(|slot| (0..9).contains(slot) && !occupied.contains(slot))
+            .collect();
+        disabled_slots.sort_unstable();
+        disabled_slots.dedup();
+        Self {
+            crafting_ticks_remaining: nbt.int(TICKS_KEY).unwrap_or(0),
+            triggered: nbt.int(TRIGGERED_KEY) == Some(1),
+            disabled_slots,
+        }
     }
 
-    /// Writes the crafter keys back into the block entity's NBT. W0 stub: nothing.
+    /// Writes the crafter keys back into the block entity's NBT (`saveAdditional`).
     pub fn encode(&self, nbt: &mut Compound) {
-        let _ = nbt;
+        nbt.insert(TICKS_KEY, Tag::Int(self.crafting_ticks_remaining));
+        nbt.insert(DISABLED_KEY, Tag::IntArray(self.disabled_slots.clone()));
+        nbt.insert(TRIGGERED_KEY, Tag::Int(i32::from(self.triggered)));
+    }
+
+    /// `isSlotDisabled`.
+    pub fn is_disabled(&self, slot: usize) -> bool {
+        i32::try_from(slot).is_ok_and(|slot| self.disabled_slots.contains(&slot))
+    }
+
+    /// `setSlotState(slot, enabled)`: changes a grid slot's state when it is empty (one
+    /// `setChanged`, even when the state was already that); anything else is ignored.
+    pub fn set_slot_state(&mut self, contents: &mut ContainerContents, slot: i32, enabled: bool) {
+        let Some(index) = usize::try_from(slot).ok().filter(|&i| i < GRID) else {
+            return;
+        };
+        if !contents.get(index).is_empty() {
+            return;
+        }
+        self.disabled_slots.retain(|&s| s != slot);
+        if !enabled {
+            self.disabled_slots.push(slot);
+            self.disabled_slots.sort_unstable();
+        }
+        contents.set_changed();
+    }
+
+    /// `CrafterBlockEntity.setItem` for `index`: a disabled slot is enabled first (one
+    /// `setChanged`), then the slot is set (one more).
+    pub fn set_item(&mut self, contents: &mut ContainerContents, index: usize, slot: ItemSlot) {
+        if self.is_disabled(index)
+            && let Ok(i) = i32::try_from(index)
+        {
+            self.set_slot_state(contents, i, true);
+        }
+        contents.set(index, slot);
+    }
+
+    /// The menu's data slots: one per grid slot (1 when disabled), then the trigger.
+    pub fn data_slots(&self) -> [i32; GRID + 1] {
+        let mut data = [0; GRID + 1];
+        for (index, value) in data.iter_mut().take(GRID).enumerate() {
+            *value = i32::from(self.is_disabled(index));
+        }
+        data[GRID] = i32::from(self.triggered);
+        data
     }
 }
 
-/// `getStateForPlacement` (crafters). W0 stub: the state unchanged.
+/// The crafter's front, from its `orientation` (`down_east` is front down, top east).
+pub fn front(state: u16) -> Direction {
+    crate::blocks::families::state::get(state, "orientation")
+        .and_then(|o| o.split('_').next())
+        .and_then(dir_from_name)
+        .unwrap_or(Direction::North)
+}
+
+/// `getStateForPlacement` (crafters); see the module documentation.
 pub fn state_for_placement(
     world: &dyn BlockWorld,
     state: u16,
     context: &PlaceContext<'_>,
 ) -> Option<u16> {
-    let _ = (world, context);
-    Some(state)
+    let front = context.nearest_looking_direction().opposite();
+    let top = match front {
+        Direction::Down => context.horizontal_direction().opposite(),
+        Direction::Up => context.horizontal_direction(),
+        _ => Direction::Up,
+    };
+    let orientation = format!("{}_{}", dir_name(front), dir_name(top));
+    let oriented = with(state, "orientation", &orientation);
+    let powered = has_neighbor_signal(world, context.clicked_pos());
+    Some(with_bool(oriented, "triggered", powered))
 }
 
-/// `neighborChanged` (crafters): the power trigger. W0 stub: nothing.
+/// `setPlacedBy` (crafters): a crafter placed triggered schedules its tick in 4.
+pub fn set_placed_by(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    placer: Option<&Placer>,
+) {
+    let _ = placer;
+    if get_bool(state, "triggered") {
+        schedule_block_tick(world, pos, state, TRIGGER_DELAY);
+    }
+}
+
+/// `neighborChanged` (crafters): the power trigger; see the module documentation.
 pub fn neighbor_changed(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -53,15 +215,506 @@ pub fn neighbor_changed(
     source_block: u32,
     moved_by_piston: bool,
 ) {
-    let _ = (world, state, pos, source_block, moved_by_piston);
+    let _ = (source_block, moved_by_piston);
+    let powered = has_neighbor_signal(world.as_dyn(), pos);
+    let triggered = get_bool(state, "triggered");
+    if powered && !triggered {
+        schedule_block_tick(world, pos, state, TRIGGER_DELAY);
+        world.set_block_default(
+            pos,
+            with_bool(state, "triggered", true),
+            UpdateFlags::CLIENTS,
+        );
+        set_triggered(world, pos, true);
+    } else if !powered && triggered {
+        let off = with_bool(with_bool(state, "triggered", false), "crafting", false);
+        world.set_block_default(pos, off, UpdateFlags::CLIENTS);
+        set_triggered(world, pos, false);
+    }
 }
 
-/// The crafter's scheduled tick (the craft). W0 stub: nothing.
+/// Runs `f` on the crafter's live keys at `pos` (decoded if needed), then writes them through
+/// without comparator updates. Returns `f`'s result, `None` without the block entity.
+fn update_keys<R>(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    f: impl FnOnce(&mut CrafterLive) -> R,
+) -> Option<R> {
+    block_entity::ensure(world, pos)?;
+    let live = world.context().block_entities.get_mut(pos)?;
+    let LiveState::Crafter(_, crafter) = &mut live.state else {
+        return None;
+    };
+    let result = f(crafter);
+    block_entity::write_through(world, pos);
+    Some(result)
+}
+
+/// `setBlockEntityTriggered`.
+fn set_triggered(world: &mut dyn BlockWorld, pos: BlockPos, triggered: bool) {
+    update_keys(world, pos, |crafter| crafter.triggered = triggered);
+}
+
+/// The crafter keys at `pos` (decoded if needed; the menu shows them), `None` without the
+/// block entity. A block entity created without them (vanilla's `newBlockEntity` copies the
+/// block's `triggered` into a fresh one) takes `triggered` from the block state, written
+/// through.
+pub fn keys(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<CrafterLive> {
+    let fresh = world
+        .block_entity(pos)
+        .is_some_and(|entity| !entity.nbt.contains_key(TRIGGERED_KEY));
+    if fresh && get_bool(world.state(pos), "triggered") {
+        set_triggered(world, pos, true);
+    }
+    block_entity::ensure(world, pos)?;
+    match &world.context_ref().block_entities.get(pos)?.state {
+        LiveState::Crafter(_, crafter) => Some(crafter.clone()),
+        _ => None,
+    }
+}
+
+/// The crafter's scheduled tick: `dispenseFrom`, the craft (see the module documentation).
 pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let _ = (world, state, pos);
+    if block_entity::ensure(world, pos).is_none() {
+        return;
+    }
+    let grid: Vec<ItemStack> = match world.context_ref().block_entities.get(pos) {
+        Some(live) => match live.contents() {
+            Some(contents) => (0..GRID)
+                .map(|i| contents.get(i).stack().cloned().unwrap_or_default())
+                .collect(),
+            None => return,
+        },
+        None => return,
+    };
+    let input = CraftingInput::of_grid(3, 3, &grid);
+    let manager = crate::recipe::manager();
+    let Some(recipe) = manager
+        .find_crafting(&input, None)
+        .and_then(|index| manager.get(index))
+    else {
+        level_event(world, CRAFT_FAIL, pos, 0);
+        return;
+    };
+    let result = assemble(recipe, &input);
+    if result.is_empty() {
+        level_event(world, CRAFT_FAIL, pos, 0);
+        return;
+    }
+    update_keys(world, pos, |crafter| {
+        crafter.crafting_ticks_remaining = CRAFTING_TICKS;
+    });
+    world.set_block_default(
+        pos,
+        with_bool(state, "crafting", true),
+        UpdateFlags::CLIENTS,
+    );
+    dispense_item(world, pos, state, result);
+    for item in remaining(recipe, &input) {
+        if !item.is_empty() {
+            dispense_item(world, pos, state, item);
+        }
+    }
+    block_entity::with_live(world, pos, |_, live| {
+        let Some(contents) = live.contents_mut() else {
+            return;
+        };
+        for index in 0..contents.size() {
+            if let ItemSlot::Stack(stack) = contents.get(index) {
+                let mut stack = stack.clone();
+                stack.shrink(1);
+                set_quietly(contents, index, ItemSlot::from_stack(stack));
+            }
+        }
+        contents.set_changed();
+    });
 }
 
-/// The crafter's block-entity ticker (the `crafting` animation). W0 stub: nothing.
+/// `CrafterBlock.dispenseItem`: `item` into the container in front, the rest dropped with the
+/// craft sound and particles; see the module documentation.
+pub fn dispense_item(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, item: ItemStack) {
+    let front = front(state);
+    let mut rest = item;
+    if let Some(receiver) = receiver_at(world, relative(pos, front)) {
+        let slot_limit = rest.max_stack_size().min(CONTAINER_MAX_STACK);
+        if receiver.is_crafter() || rest.count() > slot_limit {
+            while !rest.is_empty() {
+                let left = insert_into(world, receiver, front.opposite(), rest.copy_with_count(1));
+                if !left.is_empty() {
+                    break;
+                }
+                rest.shrink(1);
+            }
+        } else {
+            while !rest.is_empty() {
+                let before = rest.count();
+                rest = insert_into(world, receiver, front.opposite(), rest);
+                if rest.count() == before {
+                    break;
+                }
+            }
+        }
+    }
+    if !rest.is_empty() {
+        spawn_item(world, rest, ACCURACY, front, dispense_position(pos, front));
+        level_event(world, CRAFT, pos, 0);
+        level_event(world, CRAFT_PARTICLES, pos, front as i32);
+    }
+}
+
+/// The crafter's block-entity ticker: the `crafting` animation (see the module
+/// documentation).
 pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
-    let _ = (world, pos);
+    let state = world.state(pos);
+    let Some(remaining) = (match world.context_ref().block_entities.get(pos) {
+        Some(live) => match &live.state {
+            LiveState::Crafter(_, crafter) => Some(crafter.crafting_ticks_remaining - 1),
+            _ => None,
+        },
+        // Not decoded: the countdown is in the NBT.
+        None => world
+            .block_entity(pos)
+            .map(|entity| entity.nbt.int(TICKS_KEY).unwrap_or(0) - 1),
+    }) else {
+        return;
+    };
+    if remaining < 0 {
+        return;
+    }
+    update_keys(world, pos, |crafter| {
+        crafter.crafting_ticks_remaining = remaining;
+    });
+    if remaining == 0 {
+        world.set_block_default(pos, with_bool(state, "crafting", false), UpdateFlags::ALL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::insert::testing::*;
+    use crate::redstone::interact::testing::{lever_on_side, pull, set};
+    use crate::world::memory::MemoryWorld;
+
+    const P: BlockPos = BlockPos::new(0, 64, 0);
+
+    fn crafter_state(front: &str, top: &str) -> u16 {
+        sw("crafter", &[("orientation", &format!("{front}_{top}"))])
+    }
+
+    fn keys(world: &mut MemoryWorld, pos: BlockPos) -> CrafterLive {
+        block_entity::ensure(world, pos).unwrap();
+        match &world.context_ref().block_entities.get(pos).unwrap().state {
+            LiveState::Crafter(_, crafter) => crafter.clone(),
+            other => panic!("not a crafter: {other:?}"),
+        }
+    }
+
+    fn set_keys(world: &mut MemoryWorld, pos: BlockPos, keys: CrafterLive) {
+        update_keys(world, pos, |crafter| *crafter = keys);
+    }
+
+    fn planks_grid() -> Vec<(i8, ItemStack)> {
+        vec![(4, stack("oak_log", 2))]
+    }
+
+    #[test]
+    fn keys_round_trip_and_decode_rules() {
+        let mut nbt = Compound::new();
+        nbt.insert(ITEMS, items(&[(2, stack("stone", 1))]));
+        nbt.insert(TICKS_KEY, Tag::Int(3));
+        // Slot 2 holds an item and 11 is outside the grid: neither can be disabled.
+        nbt.insert(DISABLED_KEY, Tag::IntArray(vec![5, 2, 1, 11, 5]));
+        nbt.insert(TRIGGERED_KEY, Tag::Int(1));
+        let live = CrafterLive::decode(&nbt);
+        assert_eq!(
+            live,
+            CrafterLive {
+                crafting_ticks_remaining: 3,
+                triggered: true,
+                disabled_slots: vec![1, 5],
+            }
+        );
+        let mut out = Compound::new();
+        live.encode(&mut out);
+        assert_eq!(out.int(TICKS_KEY), Some(3));
+        assert_eq!(out.int_array(DISABLED_KEY), Some(&[1, 5][..]));
+        assert_eq!(out.int(TRIGGERED_KEY), Some(1));
+        assert_eq!(CrafterLive::decode(&out), live);
+        assert_eq!(live.data_slots(), [0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        // Missing keys are the defaults; `triggered` other than 1 is not triggered.
+        let mut odd = Compound::new();
+        odd.insert(TRIGGERED_KEY, Tag::Int(2));
+        assert_eq!(CrafterLive::decode(&odd), CrafterLive::default());
+    }
+
+    #[test]
+    fn slot_state_needs_an_empty_slot_and_set_item_enables() {
+        let mut contents = ContainerContents::empty(9);
+        contents.set(3, ItemSlot::from_stack(stack("stone", 1)));
+        contents.take_changes();
+        let mut live = CrafterLive::default();
+        live.set_slot_state(&mut contents, 3, false);
+        live.set_slot_state(&mut contents, 9, false);
+        assert!(live.disabled_slots.is_empty());
+        assert_eq!(contents.changes(), 0);
+        live.set_slot_state(&mut contents, 4, false);
+        live.set_slot_state(&mut contents, 0, false);
+        assert_eq!(live.disabled_slots, vec![0, 4]);
+        assert_eq!(contents.changes(), 2);
+        // Setting an item into a disabled slot enables it first.
+        live.set_item(&mut contents, 4, ItemSlot::from_stack(stack("dirt", 1)));
+        assert_eq!(live.disabled_slots, vec![0]);
+        assert_eq!(contents.changes(), 4);
+    }
+
+    #[test]
+    fn placement_orientation_and_trigger() {
+        use crate::interaction::place_context::{Hand, Hit};
+        use plank_types::{GameMode, Vec3};
+        let mut world = MemoryWorld::new();
+        let placer = |yaw: f32, pitch: f32| Placer {
+            entity_id: 1,
+            uuid: 1,
+            mode: GameMode::Survival,
+            yaw,
+            pitch,
+            eyes: Vec3::new(0.5, 1.62, 3.5),
+            feet: Vec3::new(0.5, 0.0, 3.5),
+            secondary_use: false,
+            op_level: 0,
+        };
+        let item = stack("crafter", 1);
+        let base = sw("crafter", &[]);
+        let place = |world: &MemoryWorld, placer: &Placer| {
+            let hit = Hit {
+                pos: P,
+                face: Direction::Up,
+                location: Vec3::new(0.5, 64.0, 0.5),
+                inside: false,
+            };
+            let context = PlaceContext::new(world, placer, Hand::Main, &item, hit);
+            state_for_placement(world, base, &context).unwrap()
+        };
+        // Looking north (yaw 180): the front faces the player (south), the top is up.
+        let state = place(&world, &placer(180.0, 0.0));
+        assert_eq!(
+            crate::blocks::families::state::get(state, "orientation"),
+            Some("south_up")
+        );
+        assert_eq!(front(state), Direction::South);
+        assert!(!get_bool(state, "triggered"));
+        // Looking down while facing north: front up, top north.
+        let state = place(&world, &placer(180.0, 90.0));
+        assert_eq!(
+            crate::blocks::families::state::get(state, "orientation"),
+            Some("up_north")
+        );
+        // Looking up while facing east: front down, top west.
+        let state = place(&world, &placer(270.0, -90.0));
+        assert_eq!(
+            crate::blocks::families::state::get(state, "orientation"),
+            Some("down_west")
+        );
+        // A redstone block next to the clicked position: placed triggered, tick in 4.
+        world.put(BlockPos::new(1, 64, 0), sw("redstone_block", &[]));
+        let state = place(&world, &placer(180.0, 0.0));
+        assert!(get_bool(state, "triggered"));
+        container(&mut world, P, state, "crafter", &planks_grid());
+        set_placed_by(&mut world, state, P, None);
+        world.step(3);
+        assert!(level_events(&world).is_empty());
+        world.step(1);
+        assert_eq!(summary(&mut world, P), vec![(4, "oak_log".into(), 1)]);
+    }
+
+    #[test]
+    fn trigger_without_quasi_connectivity() {
+        let mut world = MemoryWorld::new();
+        let state = crafter_state("north", "up");
+        container(&mut world, P, state, "crafter", &planks_grid());
+        // Power into the block above does not trigger a crafter (no quasi-connectivity),
+        // even when a neighbour update reaches it.
+        world.put(BlockPos::new(0, 66, 0), sw("redstone_block", &[]));
+        set(&mut world, BlockPos::new(-1, 64, 0), sw("stone", &[]));
+        assert!(!get_bool(world.state(P), "triggered"));
+        // A lever on its side does: triggered at once, the block entity too, the craft at 4.
+        let side = lever_on_side(&mut world, P, Direction::East);
+        pull(&mut world, side);
+        assert!(get_bool(world.state(P), "triggered"));
+        assert!(keys(&mut world, P).triggered);
+        assert_eq!(
+            world.block_entity(P).unwrap().nbt.int(TRIGGERED_KEY),
+            Some(1)
+        );
+        world.step(4);
+        assert!(get_bool(world.state(P), "crafting"));
+        // The falling edge clears both `triggered` and `crafting`.
+        pull(&mut world, side);
+        assert!(!get_bool(world.state(P), "triggered"));
+        assert!(!get_bool(world.state(P), "crafting"));
+        assert!(!keys(&mut world, P).triggered);
+    }
+
+    #[test]
+    fn crafts_into_container_or_drops() {
+        let mut world = MemoryWorld::new();
+        // Front north: the chest is at z − 1.
+        let state = crafter_state("north", "up");
+        container(&mut world, P, state, "crafter", &planks_grid());
+        let chest = BlockPos::new(0, 64, -1);
+        container(&mut world, chest, sw("chest", &[]), "chest", &[]);
+        tick(&mut world, state, P);
+        assert_eq!(
+            summary(&mut world, chest),
+            vec![(0, "oak_planks".into(), 4)]
+        );
+        assert_eq!(summary(&mut world, P), vec![(4, "oak_log".into(), 1)]);
+        assert!(spawned(&world).is_empty());
+        assert!(level_events(&world).is_empty());
+        assert!(get_bool(world.state(P), "crafting"));
+        assert_eq!(keys(&mut world, P).crafting_ticks_remaining, CRAFTING_TICKS);
+        // Written through: the grid and the countdown.
+        let nbt = &world.block_entity(P).unwrap().nbt;
+        assert_eq!(nbt.int(TICKS_KEY), Some(CRAFTING_TICKS));
+        // Without a container the result is dropped: the craft sound and particles.
+        world.take_block_entity(chest);
+        world.put(chest, 0);
+        clear_events(&mut world);
+        let current = world.state(P);
+        tick(&mut world, current, P);
+        assert!(summary(&mut world, P).is_empty());
+        let items = spawned(&world);
+        assert_eq!(items.len(), 1);
+        assert_eq!((items[0].item.as_str(), items[0].count), ("oak_planks", 4));
+        // 0.7 out of the centre towards the front, lowered by 0.15625.
+        assert_eq!(items[0].pos, [0.5, 64.5 - 0.156_25, 0.5 - 0.7]);
+        assert_eq!(items[0].pickup_delay, 0);
+        assert_eq!(
+            level_events(&world),
+            vec![(CRAFT, P, 0), (CRAFT_PARTICLES, P, Direction::North as i32)]
+        );
+    }
+
+    #[test]
+    fn level_events_1049_1050_2010() {
+        let mut world = MemoryWorld::new();
+        let state = crafter_state("up", "north");
+        // No recipe: 1050, nothing used, `crafting` stays off.
+        container(&mut world, P, state, "crafter", &[(0, stack("dirt", 1))]);
+        tick(&mut world, state, P);
+        assert_eq!(level_events(&world), vec![(CRAFT_FAIL, P, 0)]);
+        assert_eq!(summary(&mut world, P), vec![(0, "dirt".into(), 1)]);
+        assert!(!get_bool(world.state(P), "crafting"));
+        // An empty grid: 1050 too.
+        container(&mut world, P, state, "crafter", &[]);
+        clear_events(&mut world);
+        tick(&mut world, state, P);
+        assert_eq!(level_events(&world), vec![(CRAFT_FAIL, P, 0)]);
+        // A craft with a remainder: the cake's three milk buckets come back as buckets, each
+        // dropped with its own sound and particles (front up: lowered by 0.125).
+        let milk = stack("milk_bucket", 1);
+        let grid = [
+            (0, milk.clone()),
+            (1, milk.clone()),
+            (2, milk),
+            (3, stack("sugar", 1)),
+            (4, stack("egg", 1)),
+            (5, stack("sugar", 1)),
+            (6, stack("wheat", 1)),
+            (7, stack("wheat", 1)),
+            (8, stack("wheat", 1)),
+        ];
+        container(&mut world, P, state, "crafter", &grid);
+        clear_events(&mut world);
+        tick(&mut world, state, P);
+        let names: Vec<(String, i32)> = spawned(&world)
+            .into_iter()
+            .map(|s| (s.item, s.count))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("cake".into(), 1),
+                ("bucket".into(), 1),
+                ("bucket".into(), 1),
+                ("bucket".into(), 1)
+            ]
+        );
+        let up = Direction::Up as i32;
+        assert_eq!(
+            level_events(&world),
+            [(CRAFT, P, 0), (CRAFT_PARTICLES, P, up)].repeat(4)
+        );
+        assert_eq!(spawned(&world)[0].pos, [0.5, 64.5 + 0.7 - 0.125, 0.5]);
+        assert!(summary(&mut world, P).is_empty());
+    }
+
+    #[test]
+    fn crafting_animation_by_the_ticker() {
+        let mut world = MemoryWorld::new();
+        let state = crafter_state("north", "up");
+        container(&mut world, P, state, "crafter", &planks_grid());
+        // The craft in the tick phase; the ticker counts 6 down from the same tick.
+        let lever = lever_on_side(&mut world, P, Direction::East);
+        pull(&mut world, lever);
+        world.step(4);
+        assert!(get_bool(world.state(P), "crafting"));
+        assert_eq!(keys(&mut world, P).crafting_ticks_remaining, 5);
+        world.step(4);
+        assert!(get_bool(world.state(P), "crafting"));
+        assert_eq!(keys(&mut world, P).crafting_ticks_remaining, 1);
+        world.step(1);
+        assert!(!get_bool(world.state(P), "crafting"));
+        assert_eq!(keys(&mut world, P).crafting_ticks_remaining, 0);
+        assert_eq!(world.block_entity(P).unwrap().nbt.int(TICKS_KEY), Some(0));
+        world.step(3);
+        assert_eq!(keys(&mut world, P).crafting_ticks_remaining, 0);
+    }
+
+    #[test]
+    fn crafter_into_crafter_one_by_one() {
+        let mut world = MemoryWorld::new();
+        let state = crafter_state("east", "up");
+        container(&mut world, P, state, "crafter", &planks_grid());
+        let other = BlockPos::new(1, 64, 0);
+        container(
+            &mut world,
+            other,
+            crafter_state("north", "up"),
+            "crafter",
+            &[],
+        );
+        set_keys(
+            &mut world,
+            other,
+            CrafterLive {
+                disabled_slots: vec![0, 1, 2, 3, 4, 5, 6],
+                ..CrafterLive::default()
+            },
+        );
+        tick(&mut world, state, P);
+        // Two slots are enabled: the four planks go in one by one, balanced.
+        assert_eq!(
+            summary(&mut world, other),
+            vec![(7, "oak_planks".into(), 2), (8, "oak_planks".into(), 2)]
+        );
+        assert!(spawned(&world).is_empty());
+    }
+
+    #[test]
+    fn disabled_slots_count_for_comparators() {
+        let mut world = MemoryWorld::new();
+        let state = crafter_state("north", "up");
+        container(&mut world, P, state, "crafter", &[(0, stack("stone", 1))]);
+        set_keys(
+            &mut world,
+            P,
+            CrafterLive {
+                disabled_slots: vec![3, 4],
+                ..CrafterLive::default()
+            },
+        );
+        assert_eq!(block_entity::container_fill(&mut world, P), 3);
+    }
 }

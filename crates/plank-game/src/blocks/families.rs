@@ -1033,6 +1033,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             Reactor::Repeater => repeater::set_placed_by(world, state, pos, placer),
             Reactor::Comparator => comparator::set_placed_by(world, state, pos, placer),
             Reactor::PistonBase { .. } => piston::base::set_placed_by(world, state, pos, placer),
+            Reactor::Crafter => crafter::set_placed_by(world, state, pos, placer),
             _ => {}
         }
     }

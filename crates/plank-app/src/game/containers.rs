@@ -22,6 +22,17 @@
 //! * [`player_left`] closes a leaving player's container before the quit save.
 //! * [`viewer_snapshot`] lists the players with a container menu open for the opener rechecks
 //!   of the block world (D17).
+//! * [`slot_state_changed`] toggles a crafter's grid slot (`container_slot_state_changed`).
+//!
+//! # Crafters (M9 D29)
+//!
+//! A crafter opens like a dispenser (its lock, its pending loot table, `container.crafter`),
+//! with the domain's crafter menu (`plank_game::menu::crafter`) over its nine slots. The menu's
+//! data slots show the crafter's disabled slots and trigger ([`CrafterView`]), refreshed from
+//! the live block entity before every menu operation, together with the rules of the disabled
+//! slots. After every operation the result preview (the client's slot 45, outside the engine's
+//! slots) is sent as `container_set_slot` when it changed, with the menu's current state id,
+//! ahead of the operation's own packets.
 //!
 //! # Contents live in the domain (D15, D16)
 //!
@@ -48,20 +59,29 @@
 //! then `open_screen`, `container_set_content` (state id 1) and the off-hand
 //! `container_set_slot` of window 0.
 
-use plank_game::block_entity::{self, Live, StoreWarning};
-use plank_game::container::block_entity::{ContainerContents, DoubleStorage};
+use std::sync::Arc;
+
+use plank_game::block_entity::{self, Live, LiveState, StoreWarning};
+use plank_game::blocks::reactor::{Reactor, reactor};
+use plank_game::container::block_entity::{
+    ContainerContents, DoubleStorage, custom_name, has_loot_table, lock_allows,
+};
 use plank_game::container::openers;
-use plank_game::container::{OpenRequest, Opener, Target, UseBlock, within_still_valid_range};
+use plank_game::container::{
+    ContainerKind, MenuKind, OpenRequest, Opener, Target, UseBlock, within_still_valid_range,
+};
 use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, STANDING_EYE_HEIGHT};
 use plank_game::inventory::ender::EnderItems;
 use plank_game::inventory::player::PlayerInventory;
-use plank_game::menu::{Menu, MenuOutput, PlayerMenus, Storage};
+use plank_game::menu::crafter::{self as crafter_menu, CrafterData};
+use plank_game::menu::{Menu, MenuOutput, PlayerMenus, Storage, same_stack};
+use plank_game::redstone::crafter::{self, CrafterLive};
 use plank_game::world::{BlockWorld, ContainerViewer};
 use plank_items::{ItemSlot, ItemStack};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
-    OpenScreen, SetActionBarText, Sound, SoundEventRef, SystemChat,
+    ContainerSetSlot, OpenScreen, SetActionBarText, Sound, SoundEventRef, SystemChat,
 };
 use plank_protocol::types::VarInt;
 use plank_types::text::{NamedColor, TextColor};
@@ -71,7 +91,7 @@ use tracing::warn;
 
 use super::ServerState;
 use super::block_world::BlockChanges;
-use super::inventory::{deliver_now, deliver_to, player_state};
+use super::inventory::{deliver_now, deliver_to, encode_stack, player_state};
 use super::player::Player;
 
 /// The creative mode bonus of `block_interaction_range`.
@@ -99,10 +119,24 @@ impl Viewing {
     }
 }
 
+/// A crafter menu's view of its block entity (M9 D29): what its data slots show and the result
+/// preview last sent.
+#[derive(Debug)]
+struct CrafterView {
+    /// The menu's window id.
+    container_id: i32,
+    /// The disabled slots and the trigger the menu shows.
+    data: Arc<CrafterData>,
+    /// The client's slot 45.
+    preview: ItemStack,
+}
+
 /// The containers' viewers between ticks (their state is the domain's, D16).
 #[derive(Debug, Default)]
 pub(crate) struct Containers {
     viewers: FxHashMap<ConnectionId, Viewing>,
+    /// The crafter menus among them.
+    crafters: FxHashMap<ConnectionId, CrafterView>,
 }
 
 /// A container's storage lent to the menu engine.
@@ -110,12 +144,17 @@ enum Lent<'a> {
     One(&'a mut ContainerContents),
     Two(DoubleStorage<'a>),
     Ender(&'a mut EnderItems),
+    /// A crafter's grid: setting a disabled slot enables it (`CrafterBlockEntity.setItem`).
+    Crafter {
+        contents: &'a mut ContainerContents,
+        keys: &'a mut CrafterLive,
+    },
 }
 
 impl Storage for Lent<'_> {
     fn size(&self) -> usize {
         match self {
-            Self::One(s) => s.size(),
+            Self::One(s) | Self::Crafter { contents: s, .. } => s.size(),
             Self::Two(s) => s.size(),
             Self::Ender(s) => s.size(),
         }
@@ -123,7 +162,7 @@ impl Storage for Lent<'_> {
 
     fn get(&self, index: usize) -> &ItemSlot {
         match self {
-            Self::One(s) => s.get(index),
+            Self::One(s) | Self::Crafter { contents: s, .. } => s.get(index),
             Self::Two(s) => s.get(index),
             Self::Ender(s) => s.get(index),
         }
@@ -134,12 +173,13 @@ impl Storage for Lent<'_> {
             Self::One(s) => s.set(index, slot),
             Self::Two(s) => s.set(index, slot),
             Self::Ender(s) => s.set(index, slot),
+            Self::Crafter { contents, keys } => keys.set_item(contents, index, slot),
         }
     }
 
     fn set_changed(&mut self) {
         match self {
-            Self::One(s) => s.set_changed(),
+            Self::One(s) | Self::Crafter { contents: s, .. } => s.set_changed(),
             Self::Two(s) => s.set_changed(),
             Self::Ender(s) => s.set_changed(),
         }
@@ -229,7 +269,14 @@ fn lend<'a>(
     match target {
         Target::EnderChest { .. } => Some(Lent::Ender(ender)),
         Target::Block { .. } => match entries {
-            [one] => Some(Lent::One(one.live.contents_mut()?)),
+            [one] => match &mut one.live.state {
+                LiveState::Crafter(container, keys) => Some(Lent::Crafter {
+                    contents: &mut container.contents,
+                    keys,
+                }),
+                LiveState::Container(container) => Some(Lent::One(&mut container.contents)),
+                _ => None,
+            },
             [first, second] => Some(Lent::Two(DoubleStorage {
                 first: first.live.contents_mut()?,
                 second: second.live.contents_mut()?,
@@ -316,6 +363,7 @@ pub(crate) fn with_menus<R>(
         .get(&connection)
         .copied()
         .filter(|viewing| open_id == Some(viewing.container_id));
+    let crafter = viewing.is_some_and(|viewing| refresh_crafter(state, connection, &viewing));
     let ServerState {
         players,
         block_changes,
@@ -327,7 +375,192 @@ pub(crate) fn with_menus<R>(
         f(&mut inv.menus, &mut inv.items, external, valid)
     });
     commit(state, &positions);
+    if crafter {
+        send_crafter_preview(state, connection);
+    }
     Some(result)
+}
+
+/// The crafter view of `connection` when `viewing` is its open crafter menu.
+fn crafter_view<'a>(
+    containers: &'a Containers,
+    connection: ConnectionId,
+    viewing: &Viewing,
+) -> Option<&'a CrafterView> {
+    containers
+        .crafters
+        .get(&connection)
+        .filter(|view| view.container_id == viewing.container_id)
+}
+
+/// The live crafter keys at `pos` when the entry is the one of `generation` (not one decoded
+/// again since the menu opened).
+fn live_crafter(state: &ServerState, pos: BlockPos, generation: u64) -> Option<&Live> {
+    let store = &state.block_changes.context.block_entities;
+    store.get(pos).filter(|live| {
+        live.generation == generation && matches!(live.state, LiveState::Crafter(..))
+    })
+}
+
+/// Before a crafter menu's operation: its data slots and the rules of its disabled slots
+/// follow the live block entity. Returns whether `viewing` is a crafter menu.
+fn refresh_crafter(state: &mut ServerState, connection: ConnectionId, viewing: &Viewing) -> bool {
+    let Some(view) = crafter_view(&state.containers, connection, viewing) else {
+        return false;
+    };
+    let data = Arc::clone(&view.data);
+    let first = viewing.target.positions().next();
+    if let Some(live) = first.and_then(|pos| live_crafter(state, pos, viewing.generations[0]))
+        && let LiveState::Crafter(_, keys) = &live.state
+    {
+        data.set(keys);
+    }
+    if let Some(menu) = state
+        .players
+        .get_mut(&connection)
+        .and_then(|player| player.inventory_mut().menus.open_menu_mut())
+        .filter(|menu| menu.container_id() == viewing.container_id)
+    {
+        crafter_menu::sync_slot_kinds(menu, &data);
+    }
+    true
+}
+
+/// After a crafter menu's operation: the result preview (slot 45) when it changed, with the
+/// menu's current state id.
+fn send_crafter_preview(state: &mut ServerState, connection: ConnectionId) {
+    let Some(viewing) = state.containers.viewers.get(&connection).copied() else {
+        return;
+    };
+    let Some(pos) = viewing.target.positions().next() else {
+        return;
+    };
+    let Some(grid) = live_crafter(state, pos, viewing.generations[0])
+        .and_then(Live::contents)
+        .map(|contents| contents.slots().to_vec())
+    else {
+        return;
+    };
+    let preview = crafter_menu::preview(&grid);
+    let Some(player) = state.players.get_mut(&connection) else {
+        return;
+    };
+    let Some(state_id) = player
+        .inventory()
+        .menus
+        .open_menu()
+        .filter(|menu| menu.container_id() == viewing.container_id)
+        .map(|menu| menu.core.state_id())
+    else {
+        return;
+    };
+    let Some(view) = state
+        .containers
+        .crafters
+        .get_mut(&connection)
+        .filter(|view| view.container_id == viewing.container_id)
+    else {
+        return;
+    };
+    if same_stack(&view.preview, &preview) {
+        return;
+    }
+    player.send(&ContainerSetSlot {
+        container_id: VarInt(viewing.container_id),
+        state_id: VarInt(state_id),
+        slot: crafter_menu::RESULT_SLOT,
+        stack: encode_stack(&preview),
+    });
+    view.preview = preview;
+}
+
+/// `handleContainerSlotStateChanged`: a crafter grid slot toggled by a player who is not a
+/// spectator, in the open crafter menu `container_id`: `setSlotState` on the live block entity
+/// (an empty slot only; one `setChanged`, committed). The data slot reaches the viewers with
+/// the next broadcast. Anything else is ignored.
+pub(crate) fn slot_state_changed(
+    state: &mut ServerState,
+    connection: ConnectionId,
+    container_id: i32,
+    slot: i32,
+    enabled: bool,
+) {
+    let Some(player) = state.players.get(&connection) else {
+        return;
+    };
+    if player.is_spectator() || open_container_id(player) != Some(container_id) {
+        return;
+    }
+    let Some(viewing) = state.containers.viewers.get(&connection).copied() else {
+        return;
+    };
+    if crafter_view(&state.containers, connection, &viewing).is_none() {
+        return;
+    }
+    let Some(pos) = viewing.target.positions().next() else {
+        return;
+    };
+    if live_crafter(state, pos, viewing.generations[0]).is_none() {
+        return;
+    }
+    let mut world = state.level_blocks();
+    block_entity::with_live(&mut world, pos, |_, live| {
+        if let LiveState::Crafter(container, keys) = &mut live.state {
+            keys.set_slot_state(&mut container.contents, slot, enabled);
+        }
+    });
+}
+
+/// `useWithoutItem` of a crafter (and a spectator's `getMenuProvider`): opened like a
+/// dispenser, with its lock, its pending loot table and `container.crafter`. `Pass` for any
+/// other block. The request's kind and menu are placeholders: [`open`] builds the crafter
+/// menu for a crafter target.
+fn crafter_use(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    spectator: bool,
+    main_hand: &ItemStack,
+) -> UseBlock {
+    if reactor(world.state(pos)) != Reactor::Crafter {
+        return UseBlock::Pass;
+    }
+    let crafter_kind = plank_data::registry::static_registry("minecraft:block_entity_type")
+        .and_then(|registry| registry.id_of("minecraft:crafter"));
+    let Some(nbt) = world
+        .block_entity(pos)
+        .filter(|entity| Some(entity.kind) == crafter_kind)
+        .map(|entity| &entity.nbt)
+    else {
+        return UseBlock::Consumed;
+    };
+    let title = custom_name(nbt)
+        .unwrap_or_else(|| TextComponent::translatable("container.crafter", Vec::new()));
+    let loot = has_loot_table(nbt);
+    if loot && spectator {
+        return UseBlock::SpectatorCantOpen;
+    }
+    if !lock_allows(nbt, main_hand, spectator) {
+        return UseBlock::Locked {
+            title,
+            sound_pos: [
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            ],
+        };
+    }
+    if loot {
+        return UseBlock::Consumed;
+    }
+    UseBlock::Open(OpenRequest {
+        kind: ContainerKind::Dropper,
+        target: Target::Block {
+            first: pos,
+            second: None,
+        },
+        menu: MenuKind::Generic3x3,
+        title,
+    })
 }
 
 impl Containers {
@@ -357,7 +590,10 @@ impl Containers {
             main_hand,
             shulker_closed: &shulker_closed,
         };
-        plank_game::container::use_block(world, pos, &opener)
+        match plank_game::container::use_block(world, pos, &opener) {
+            UseBlock::Pass => crafter_use(world, pos, spectator, main_hand),
+            decision => decision,
+        }
     }
 }
 
@@ -456,6 +692,8 @@ pub(crate) fn close_previous_menu(
 /// `container_close` (M7 spike S4), then `open_screen` and the full content.
 fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest) {
     let mut generations = [0; 2];
+    // A crafter's keys (its menu's data slots).
+    let mut crafter_keys = None;
     {
         let mut world = state.level_blocks();
         for (slot, pos) in generations.iter_mut().zip(request.target.positions()) {
@@ -463,6 +701,9 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
                 return;
             };
             *slot = generation;
+            if reactor(world.state(pos)) == Reactor::Crafter {
+                crafter_keys = crafter::keys(&mut world, pos);
+            }
         }
     }
     let Some(player) = state.players.get_mut(&connection) else {
@@ -471,7 +712,21 @@ fn open(state: &mut ServerState, connection: ConnectionId, request: OpenRequest)
     let range = interaction_range(player);
     let counted = !player.is_spectator();
     let container_id = player.inventory_mut().menus.next_container_id();
-    let menu = request.menu.new_menu(container_id);
+    let menu = match crafter_keys {
+        Some(keys) => {
+            let data = CrafterData::of(&keys);
+            state.containers.crafters.insert(
+                connection,
+                CrafterView {
+                    container_id,
+                    data: Arc::clone(&data),
+                    preview: ItemStack::EMPTY,
+                },
+            );
+            crafter_menu::new_menu(container_id, data)
+        }
+        None => request.menu.new_menu(container_id),
+    };
     let menu_type = menu.logic.menu_type().unwrap_or_default();
     if counted {
         let mark = state.outbox_len();
@@ -585,7 +840,15 @@ fn reconcile(state: &mut ServerState, connection: ConnectionId) {
         return;
     }
     state.containers.viewers.remove(&connection);
+    forget_crafter(state, connection, &viewing);
     stop_open(state, &viewing);
+}
+
+/// Forgets the crafter view of `viewing` (a crafter menu that closed).
+fn forget_crafter(state: &mut ServerState, connection: ConnectionId, viewing: &Viewing) {
+    if crafter_view(&state.containers, connection, viewing).is_some() {
+        state.containers.crafters.remove(&connection);
+    }
 }
 
 /// After the client closed its menu (`handleContainerClose`, once the menu is closed): the
@@ -598,6 +861,7 @@ pub(crate) fn menu_closed(state: &mut ServerState, connection: ConnectionId) {
 /// dropped: the player is gone) and the container stops counting them. `player` was already
 /// taken out of the player map.
 pub(crate) fn player_left(state: &mut ServerState, connection: ConnectionId, player: &mut Player) {
+    state.containers.crafters.remove(&connection);
     let Some(viewing) = state.containers.viewers.remove(&connection) else {
         return;
     };

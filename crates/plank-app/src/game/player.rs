@@ -771,8 +771,9 @@ impl Player {
             | S::UseItemOn(_) => {
                 trace!("{}: packet handled by the game loop", self.profile.name);
             }
-            // Menu buttons (enchanting, stonecutter, loom, ...) and the crafter's slot toggles
-            // belong to menus M7 does not have (D22): no open menu accepts them, as in vanilla.
+            // Menu buttons (enchanting, stonecutter, loom, ...) belong to menus Plank does not
+            // have yet (M7 D22): no open menu accepts them, as in vanilla. The crafter's slot
+            // toggles are handled by the game state (M9 R8).
             ignored @ (S::ContainerButtonClick(_) | S::ContainerSlotStateChanged(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
             }

@@ -929,3 +929,163 @@ fn items_written_through_after_click() {
         Some(&stack("minecraft:oak_log", 4))
     );
 }
+
+// =============================================================================================
+// Crafters (M9 D29)
+// =============================================================================================
+
+/// The data slot updates in `packets`: `(id, value)`.
+fn data_updates(packets: &[(i32, Bytes)]) -> Vec<(i16, i16)> {
+    decode::<play::ContainerSetData>(packets, cb::CONTAINER_SET_DATA)
+        .iter()
+        .map(|data| (data.id, data.value))
+        .collect()
+}
+
+/// The result previews (slot 45 of window `container_id`) in `packets`.
+fn previews(packets: &[(i32, Bytes)], container_id: i32) -> Vec<ContainerSetSlot> {
+    decode::<ContainerSetSlot>(packets, cb::CONTAINER_SET_SLOT)
+        .into_iter()
+        .filter(|slot| slot.container_id == VarInt(container_id) && slot.slot == 45)
+        .collect()
+}
+
+#[test]
+fn crafter_menu_opens_with_data_and_preview() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:crafter", &[]));
+    game.edit_nbt(pos, |nbt| {
+        nbt.insert(ITEMS, items_list(&[(4, "minecraft:oak_log", 2)]));
+        nbt.insert("disabled_slots", Tag::IntArray(vec![0, 8]));
+    });
+    assert!(game.use_block(ALEX, pos));
+    let sent = game.take(ALEX);
+    // No open sound; the preview goes out ahead of the full content.
+    assert_eq!(
+        ids(&sent)[..4],
+        [
+            cb::OPEN_SCREEN,
+            cb::CONTAINER_SET_SLOT,
+            cb::CONTAINER_SET_CONTENT,
+            cb::CONTAINER_SET_DATA
+        ]
+    );
+    let screen = &decode::<OpenScreen>(&sent, cb::OPEN_SCREEN)[0];
+    assert_eq!(
+        Some(screen.menu_type.0),
+        plank_game::menu::chest::menu_type_id("minecraft:crafter_3x3")
+    );
+    assert_eq!(
+        screen.title,
+        TextComponent::translatable("container.crafter", Vec::new())
+    );
+    let id = screen.container_id.0;
+    let preview = &previews(&sent, id)[0];
+    assert_eq!(
+        preview.stack,
+        encode_stack(&stack("minecraft:oak_planks", 4))
+    );
+    let content = &decode::<ContainerSetContent>(&sent, cb::CONTAINER_SET_CONTENT)[0];
+    assert_eq!(content.items.len(), 45);
+    assert_eq!(
+        data_updates(&sent),
+        vec![
+            (0, 1),
+            (1, 0),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (5, 0),
+            (6, 0),
+            (7, 0),
+            (8, 1),
+            (9, 0)
+        ]
+    );
+    // Nothing changes: no preview again.
+    game.ticks(2);
+    assert!(previews(&game.take(ALEX), id).is_empty());
+}
+
+#[test]
+fn crafter_preview_follows_the_grid() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:crafter", &[]));
+    game.set_item(ALEX, 0, stack("minecraft:oak_log", 1));
+    assert!(game.use_block(ALEX, pos));
+    let id = game.open_id(ALEX).unwrap();
+    assert!(previews(&game.take(ALEX), id).is_empty());
+    // The hotbar's first slot is menu slot 36: the log goes into the grid.
+    game.shift_click(ALEX, 36);
+    let sent = game.take(ALEX);
+    let preview = &previews(&sent, id)[0];
+    assert_eq!(
+        preview.stack,
+        encode_stack(&stack("minecraft:oak_planks", 4))
+    );
+    // The current state id, the one of the click's last update.
+    assert_eq!(preview.state_id, VarInt(game.state_id(ALEX)));
+    // And back: the preview empties.
+    game.shift_click(ALEX, 0);
+    let sent = game.take(ALEX);
+    assert_eq!(
+        previews(&sent, id)[0].stack,
+        encode_stack(&ItemStack::EMPTY)
+    );
+}
+
+#[test]
+fn crafter_disabled_slots_from_packet() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:crafter", &[]));
+    game.edit_nbt(pos, |nbt| {
+        nbt.insert(ITEMS, items_list(&[(4, "minecraft:stone", 1)]));
+    });
+    assert!(game.use_block(ALEX, pos));
+    let id = game.open_id(ALEX).unwrap();
+    game.take(ALEX);
+    // Slot 2 disabled: written through at once, the data slot at the next broadcast.
+    super::slot_state_changed(&mut game.state, ALEX, id, 2, false);
+    assert_eq!(game.nbt(pos).int_array("disabled_slots"), Some(&[2][..]));
+    game.ticks(1);
+    assert_eq!(data_updates(&game.take(ALEX)), vec![(2, 1)]);
+    // A slot holding an item, a wrong window and slots outside the grid are ignored.
+    super::slot_state_changed(&mut game.state, ALEX, id, 4, false);
+    super::slot_state_changed(&mut game.state, ALEX, id + 1, 3, false);
+    super::slot_state_changed(&mut game.state, ALEX, id, 9, false);
+    game.ticks(1);
+    assert!(data_updates(&game.take(ALEX)).is_empty());
+    assert_eq!(game.nbt(pos).int_array("disabled_slots"), Some(&[2][..]));
+    // A disabled slot takes nothing: a shift-click from the hotbar skips it.
+    game.set_item(ALEX, 0, stack("minecraft:dirt", 1));
+    game.shift_click(ALEX, 36);
+    let (contents, _) = ContainerContents::decode(&game.nbt(pos), 9);
+    assert!(contents.get(2).is_empty());
+    assert_eq!(contents.get(0).stack(), Some(&stack("minecraft:dirt", 1)));
+    // Enabled again.
+    super::slot_state_changed(&mut game.state, ALEX, id, 2, true);
+    game.ticks(1);
+    assert_eq!(data_updates(&game.take(ALEX)), vec![(2, 0)]);
+}
+
+#[test]
+fn crafter_trigger_shows_in_the_menu() {
+    let mut game = Game::new();
+    let pos = game.base;
+    game.place(pos, state_of("minecraft:crafter", &[]));
+    assert!(game.use_block(ALEX, pos));
+    game.take(ALEX);
+    // A redstone block above powers it: `triggered` reaches the data slot 9.
+    let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
+    let redstone = state_of("minecraft:redstone_block", &[]);
+    assert!(
+        game.state
+            .level_blocks()
+            .set_block_default(above, redstone, UpdateFlags::ALL)
+    );
+    game.ticks(1);
+    assert_eq!(data_updates(&game.take(ALEX)), vec![(9, 1)]);
+}

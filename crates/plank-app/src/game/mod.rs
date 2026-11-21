@@ -429,6 +429,14 @@ impl ServerState {
             | S::BundleItemSelected(_) => {
                 inventory::handlers::handle_packet(self, connection, packet);
             }
+            // M9 R8: the crafter menu's slot toggles.
+            S::ContainerSlotStateChanged(p) => containers::slot_state_changed(
+                self,
+                connection,
+                p.container_id.0,
+                p.slot_id.0,
+                p.new_state,
+            ),
             // M7 W4-N: recipe book packets.
             S::PlaceRecipe(_) | S::RecipeBookChangeSettings(_) | S::RecipeBookSeenRecipe(_) => {
                 recipes::handle_packet(self, connection, &packet);
