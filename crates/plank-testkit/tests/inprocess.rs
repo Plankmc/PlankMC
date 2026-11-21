@@ -12,6 +12,7 @@ mod chat_e2e;
 mod commands_e2e;
 mod fluids_e2e;
 mod golden_codec;
+mod growth_e2e;
 mod inventory_e2e;
 mod light_relight;
 mod movement_e2e;

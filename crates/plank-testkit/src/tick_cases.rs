@@ -53,6 +53,17 @@
 //! * [`TickServer::restart`] stops and starts a Paper server on the same world (ticker order at
 //!   load).
 //!
+//! Growth (M9b design §3 W3, TG; §4):
+//!
+//! * [`TickSetup::with_biome`] starts both servers on a new flat world of one biome (cold
+//!   biomes for freezing and snow).
+//! * [`TickScript::save`] and [`TickScript::saved`] save between ticks and read the region
+//!   files back; [`saved_block_state`] / [`saved_states`] read single positions (the palette
+//!   forms 26.3 writes), [`saved_tick_entries`] the tick lists with their delays (random-delay
+//!   ticks compared by window).
+//! * [`block_changes`] and [`TickScript::changes`] list what a player saw change during a
+//!   record, for growth compared by count or end state rather than packet by packet.
+//!
 //! ```no_run
 //! # async fn demo() -> anyhow::Result<()> {
 //! use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
@@ -67,7 +78,7 @@
 //! # }
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
@@ -161,6 +172,12 @@ pub struct TickSetup {
     /// `environment.max-block-ticks` (in its `config/paper-world-defaults.yml`) and Plank's
     /// `plank.toml [ticks] max-block-ticks`. `None` keeps both defaults (65 536).
     pub max_block_ticks: Option<NonZeroU32>,
+    /// The one biome of a new flat world (`minecraft:<name>`; `None`: the classic preset's
+    /// plains). Paper gets it through `generator-settings` (the classic layers, no features,
+    /// lakes or structures), Plank through a world created with the same flat settings before
+    /// it starts (M9b design §3 W3, TG: precipitation and temperature need cold biomes).
+    /// Ignored with [`TickSetup::world`].
+    pub biome: Option<String>,
 }
 
 impl Default for TickSetup {
@@ -174,6 +191,7 @@ impl Default for TickSetup {
             random_tick_speed: 0,
             world: None,
             max_block_ticks: None,
+            biome: None,
         }
     }
 }
@@ -214,6 +232,58 @@ impl TickSetup {
         self.max_block_ticks = Some(cap);
         self
     }
+
+    /// The same setup on a new flat world of the one biome `name` (`windswept_hills` or
+    /// `minecraft:windswept_hills`).
+    #[must_use]
+    pub fn with_biome(mut self, name: &str) -> Self {
+        let id = if name.contains(':') {
+            name.to_owned()
+        } else {
+            format!("minecraft:{name}")
+        };
+        self.biome = Some(id);
+        self
+    }
+}
+
+/// The `generator-settings` of a classic flat world (bedrock, two dirt, grass) whose only
+/// biome is `biome`, without features, lakes or structures, as Paper reads them.
+pub fn flat_generator_settings(biome: &str) -> String {
+    format!(
+        "{{\"biome\":\"{biome}\",\"features\":false,\"lakes\":false,\"layers\":[\
+         {{\"block\":\"minecraft:bedrock\",\"height\":1}},{{\"block\":\"minecraft:dirt\",\"height\":2}},\
+         {{\"block\":\"minecraft:grass_block\",\"height\":1}}],\"structure_overrides\":[]}}"
+    )
+}
+
+/// Creates a new flat world in `world` whose only biome is `biome` (the classic layers and the
+/// settings Plank would store for a new world), so the server started on it generates that
+/// biome everywhere.
+fn create_flat_world(world: &TempWorld, biome: &str) -> Result<()> {
+    use plank_ports::ChunkGenerator as _;
+
+    let overworld = plank_data::dimension::dimension_type("minecraft:overworld")
+        .context("the generated data lacks the overworld dimension type")?;
+    let settings = reference_settings();
+    let new_world = plank_anvil::NewWorldOptions {
+        seed: settings.seed,
+        game_mode: settings.game_mode,
+        difficulty: settings.difficulty,
+        hardcore: settings.hardcore,
+        flat: plank_ports::FlatSettings {
+            biome: biome.to_owned(),
+            ..plank_ports::FlatSettings::classic()
+        },
+        spawn_y: plank_worldgen::FlatGenerator::classic().spawn_height(overworld),
+    };
+    let level_name = reference_world(world.path()).level_name;
+    let options = plank_anvil::AnvilOptions::new(world.path().to_path_buf(), level_name, new_world);
+    // Opening creates `level.dat`; dropping the opened world releases its lock.
+    let opened = plank_anvil::open_world(options)
+        .with_context(|| format!("creating a {biome} flat world"))?;
+    drop(opened);
+    Ok(())
 }
 
 /// Paper's per-world defaults (`config/paper-world-defaults.yml` of the runtime cache) with
@@ -272,6 +342,9 @@ impl TickServer {
                 let mut props = PaperProps::flat(setup.view_distance)
                     .with("spawn-protection", "0")
                     .with("generate-structures", "false");
+                if let (None, Some(biome)) = (&setup.world, &setup.biome) {
+                    props = props.with_env("GENERATOR_SETTINGS", &flat_generator_settings(biome));
+                }
                 props.simulation_distance = setup.simulation_distance;
                 let mut extras = ThrowawayExtras::default().file("ops.json", ops.as_bytes());
                 if let Some(cap) = setup.max_block_ticks {
@@ -294,6 +367,8 @@ impl TickServer {
                 let world = TempWorld::empty()?;
                 if let Some(source) = &setup.world {
                     crate::fixtures::copy_tree(source, world.path())?;
+                } else if let Some(biome) = &setup.biome {
+                    create_flat_world(&world, biome)?;
                 }
                 std::fs::write(world.server_dir().join("ops.json"), ops)
                     .context("writing ops.json")?;
@@ -976,14 +1051,27 @@ pub fn block_entity_rows(
         .collect()
 }
 
-/// A saved palette entry (`{Name, Properties}`) as [`state_name`] text, or `name[k=v,...]`
-/// (properties sorted) when `plank-data` does not know the state.
+/// A saved palette entry as [`state_name`] text, or `name[k=v,...]` (properties sorted) when
+/// `plank-data` does not know the state. 26.3 writes a block's default state as a bare String
+/// and any other state as `{id, properties}`; in a list that mixes both, the Strings are
+/// wrapped as `{"": name}` (spike S5's region reads). Older saves use `{Name, Properties}`.
 fn palette_state(entry: &Tag) -> String {
-    let Some(entry) = entry.as_compound() else {
-        return format!("<{entry:?}>");
+    let (name, properties) = match entry {
+        Tag::String(name) => (name.as_str(), None),
+        Tag::Compound(c) => {
+            if let Some(name) = c.string("") {
+                (name, None)
+            } else if let Some(name) = c.string("id") {
+                (name, c.compound("properties"))
+            } else if let Some(name) = c.string("Name") {
+                (name, c.compound("Properties"))
+            } else {
+                return format!("<{entry:?}>");
+            }
+        }
+        other => return format!("<{other:?}>"),
     };
-    let name = entry.string("Name").unwrap_or("?");
-    let mut properties: Vec<(&str, &str)> = entry.compound("Properties").map_or_default(|p| {
+    let mut properties: Vec<(&str, &str)> = properties.map_or_default(|p| {
         p.iter()
             .filter_map(|(k, v)| Some((k, v.as_str()?)))
             .collect()
@@ -1042,22 +1130,10 @@ pub fn block_state_histogram(
                     *counts.entry("<not saved>".to_owned()).or_default() += blocks;
                     continue;
                 };
-                let section = root
-                    .list("sections")
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(Tag::as_compound)
-                    .find(|s| s.get("Y").and_then(Tag::as_i64) == Some(i64::from(sy)));
-                let Some(states) = section.and_then(|s| s.compound("block_states")) else {
+                let Some((states, palette)) = section_palette(root, sy) else {
                     *counts.entry("<no section>".to_owned()).or_default() += blocks;
                     continue;
                 };
-                let palette: Vec<String> = states
-                    .list("palette")
-                    .unwrap_or_default()
-                    .iter()
-                    .map(palette_state)
-                    .collect();
                 for y in ys.clone() {
                     for z in zs.clone() {
                         for x in xs.clone() {
@@ -1074,6 +1150,138 @@ pub fn block_state_histogram(
         }
     }
     counts
+}
+
+/// The `block_states` of section `sy` of a saved chunk with its palette as state names.
+fn section_palette(root: &Compound, sy: i32) -> Option<(&Compound, Vec<String>)> {
+    let section = root
+        .list("sections")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Tag::as_compound)
+        .find(|s| s.get("Y").and_then(Tag::as_i64) == Some(i64::from(sy)))?;
+    let states = section.compound("block_states")?;
+    let palette = states
+        .list("palette")
+        .unwrap_or_default()
+        .iter()
+        .map(palette_state)
+        .collect();
+    Some((states, palette))
+}
+
+/// The saved block state at `pos` ([`state_name`] form) in `records`: `<not saved>` when its
+/// chunk has no record, `<no section>` when the record lacks its section.
+pub fn saved_block_state(records: &BTreeMap<ChunkPos, ChunkRecord>, pos: BlockPos) -> String {
+    let Some(root) = records
+        .get(&ChunkPos::new(pos.x >> 4, pos.z >> 4))
+        .and_then(ChunkRecord::nbt)
+    else {
+        return "<not saved>".to_owned();
+    };
+    let Some((states, palette)) = section_palette(root, pos.y >> 4) else {
+        return "<no section>".to_owned();
+    };
+    let index =
+        usize::try_from(((pos.y & 15) * 16 + (pos.z & 15)) * 16 + (pos.x & 15)).unwrap_or(0);
+    palette_index(states, palette.len(), index)
+        .and_then(|i| palette.get(i))
+        .map_or_else(|| "<bad data>".to_owned(), Clone::clone)
+}
+
+/// The saved block states of `positions` ([`saved_block_state`]).
+pub fn saved_states(
+    records: &BTreeMap<ChunkPos, ChunkRecord>,
+    positions: &[BlockPos],
+) -> HashMap<BlockPos, String> {
+    positions
+        .iter()
+        .map(|&pos| (pos, saved_block_state(records, pos)))
+        .collect()
+}
+
+/// The chunks holding `positions`, sorted, each once.
+pub fn chunks_of(positions: &[BlockPos]) -> Vec<ChunkPos> {
+    let chunks: BTreeSet<ChunkPos> = positions
+        .iter()
+        .map(|p| ChunkPos::new(p.x >> 4, p.z >> 4))
+        .collect();
+    chunks.into_iter().collect()
+}
+
+/// One entry of a saved chunk's `block_ticks` or `fluid_ticks` list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedTick {
+    /// The block or fluid id without `minecraft:`.
+    pub id: String,
+    /// The position.
+    pub pos: BlockPos,
+    /// The delay `t` (ticks from the saved game time).
+    pub delay: i32,
+    /// The priority `p`.
+    pub priority: i32,
+}
+
+/// The entries of the `key` lists (`block_ticks` or `fluid_ticks`) of every chunk of
+/// `records`, chunk by chunk in stored order; malformed entries are left out.
+pub fn saved_tick_entries(records: &BTreeMap<ChunkPos, ChunkRecord>, key: &str) -> Vec<SavedTick> {
+    records
+        .values()
+        .filter_map(ChunkRecord::nbt)
+        .filter_map(|root| root.list(key))
+        .flat_map(|list| list.iter().filter_map(Tag::as_compound))
+        .filter_map(|tick| {
+            Some(SavedTick {
+                id: tick
+                    .string("i")?
+                    .trim_start_matches("minecraft:")
+                    .to_owned(),
+                pos: BlockPos::new(tick.int("x")?, tick.int("y")?, tick.int("z")?),
+                delay: tick.int("t")?,
+                priority: tick.int("p")?,
+            })
+        })
+        .collect()
+}
+
+/// The block changes in `packets`, in arrival order: each `block_update`, and each change of a
+/// `section_blocks_update` (sorted by position inside the packet), as `(position, state)`
+/// with the state in [`state_name`] form. For counting what clients saw of random growth,
+/// which suites compare by count, invariant or end state (M9b design D3).
+pub fn block_changes(packets: &[Captured]) -> Vec<(BlockPos, String)> {
+    let mut changes = Vec::new();
+    for packet in packets {
+        if packet.state != State::Play {
+            continue;
+        }
+        match packet.id {
+            cb::BLOCK_UPDATE => {
+                if let Ok(u) = decode_exact::<BlockUpdate>(&packet.body) {
+                    changes.push((u.pos, state_name(u.state.0)));
+                }
+            }
+            cb::SECTION_BLOCKS_UPDATE => {
+                if let Ok(u) = decode_exact::<SectionBlocksUpdate>(&packet.body) {
+                    let mut section: Vec<(BlockPos, i32)> = u
+                        .changes
+                        .iter()
+                        .map(|c| {
+                            let pos = BlockPos::new(
+                                (u.section.x << 4) + i32::from(c.x),
+                                (u.section.y << 4) + i32::from(c.y),
+                                (u.section.z << 4) + i32::from(c.z),
+                            );
+                            (pos, c.state)
+                        })
+                        .collect();
+                    section.sort_unstable_by_key(|(p, _)| (p.x, p.y, p.z));
+                    changes.extend(section.into_iter().map(|(p, s)| (p, state_name(s))));
+                }
+            }
+            _ => {}
+        }
+    }
+    changes
 }
 
 /// A histogram as `state count, state count, ...` (`-` when empty).
@@ -1592,6 +1800,46 @@ impl<'a> TickScript<'a> {
         self.rcon.command(command)
     }
 
+    /// `save-all flush` between ticks (nothing recorded); fails unless the server says it
+    /// saved.
+    pub async fn save(&mut self) -> Result<()> {
+        let answer = self.command("save-all flush").await?;
+        if !answer.to_ascii_lowercase().contains("saved") {
+            bail!("save-all flush answered {answer:?}");
+        }
+        Ok(())
+    }
+
+    /// [`TickScript::save`], then the saved records of `chunks`
+    /// ([`TickServer::chunk_records`]).
+    pub async fn saved(&mut self, chunks: &[ChunkPos]) -> Result<BTreeMap<ChunkPos, ChunkRecord>> {
+        self.save().await?;
+        self.server.chunk_records(chunks)
+    }
+
+    /// [`TickScript::save`], then the saved states of `positions` ([`saved_states`]).
+    pub async fn saved_states(
+        &mut self,
+        positions: &[BlockPos],
+    ) -> Result<HashMap<BlockPos, String>> {
+        let records = self.saved(&chunks_of(positions)).await?;
+        Ok(saved_states(&records, positions))
+    }
+
+    /// The block changes `name` received during `record` ([`block_changes`]), from the
+    /// record's start (a tick's changes before its `ticking_step` included) to its end. Empty
+    /// when the player was not online.
+    pub fn changes(&self, record: &StepRecord, name: &str) -> Vec<(BlockPos, String)> {
+        let Some(step) = record.player(name) else {
+            return Vec::new();
+        };
+        let Some(player) = self.players.iter().find(|p| p.name == name) else {
+            return Vec::new();
+        };
+        let packets = &player.session.trace().packets;
+        block_changes(packets.get(step.start..step.end).unwrap_or_default())
+    }
+
     /// Reads every player until none received a rendered packet for the quiet period.
     pub async fn settle(&mut self) -> Result<()> {
         self.read_all(None).await
@@ -2003,17 +2251,52 @@ mod tests {
         }
     }
 
+    /// A palette entry as 26.3 writes it: a bare String for a default state, else
+    /// `{id, properties}`.
     fn palette_entry(name: &str, properties: &[(&str, &str)]) -> Tag {
-        let mut entry = Compound::new();
-        entry.insert("Name", Tag::String(name.to_owned()));
-        if !properties.is_empty() {
-            let mut props = Compound::new();
-            for (k, v) in properties {
-                props.insert(*k, Tag::String((*v).to_owned()));
-            }
-            entry.insert("Properties", Tag::Compound(props));
+        if properties.is_empty() {
+            return Tag::String(name.to_owned());
         }
+        let mut props = Compound::new();
+        for (k, v) in properties {
+            props.insert(*k, Tag::String((*v).to_owned()));
+        }
+        let mut entry = Compound::new();
+        entry.insert("id", Tag::String(name.to_owned()));
+        entry.insert("properties", Tag::Compound(props));
         Tag::Compound(entry)
+    }
+
+    #[test]
+    fn m9b_palette_entry_forms() {
+        let wrapped = {
+            let mut c = Compound::new();
+            c.insert("", Tag::String("minecraft:stone".to_owned()));
+            Tag::Compound(c)
+        };
+        let legacy = {
+            let mut props = Compound::new();
+            props.insert("age", Tag::String("2".to_owned()));
+            let mut c = Compound::new();
+            c.insert("Name", Tag::String("minecraft:wheat".to_owned()));
+            c.insert("Properties", Tag::Compound(props));
+            Tag::Compound(c)
+        };
+        assert_eq!(palette_state(&palette_entry("minecraft:air", &[])), "air");
+        assert_eq!(palette_state(&wrapped), "stone");
+        assert_eq!(palette_state(&legacy), "wheat[age=2]");
+        assert_eq!(
+            palette_state(&palette_entry("minecraft:sugar_cane", &[("age", "15")])),
+            "sugar_cane[age=15]"
+        );
+        // A state plank-data does not know keeps its properties, sorted.
+        assert_eq!(
+            palette_state(&palette_entry(
+                "minecraft:nothing",
+                &[("b", "1"), ("a", "2")]
+            )),
+            "nothing[a=2,b=1]"
+        );
     }
 
     #[test]
@@ -2065,6 +2348,108 @@ mod tests {
         let counts =
             block_state_histogram(&records, BlockPos::new(0, -40, 0), BlockPos::new(0, -40, 1));
         assert_eq!(histogram_text(&counts), "<no section> 2");
+
+        // Single positions.
+        let at = |x, y, z| saved_block_state(&records, BlockPos::new(x, y, z));
+        assert_eq!(at(1, -60, 2), "wheat[age=3]");
+        assert_eq!(at(2, -60, 2), "air");
+        assert_eq!(at(5, -70, 9), "stone");
+        assert_eq!(at(0, -40, 0), "<no section>");
+        assert_eq!(at(16, -60, 0), "<not saved>");
+        let positions = [BlockPos::new(3, -60, 3), BlockPos::new(17, -60, 0)];
+        let states = saved_states(&records, &positions);
+        assert_eq!(states[&positions[0]], "wheat[age=3]");
+        assert_eq!(states[&positions[1]], "<not saved>");
+        assert_eq!(
+            chunks_of(&[
+                BlockPos::new(17, -60, 0),
+                BlockPos::new(1, 0, 1),
+                BlockPos::new(-1, 0, 31)
+            ]),
+            [
+                ChunkPos::new(-1, 1),
+                ChunkPos::new(0, 0),
+                ChunkPos::new(1, 0)
+            ]
+        );
+    }
+
+    #[test]
+    fn m9b_saved_tick_entries_and_block_changes() {
+        let mut root = Compound::new();
+        root.insert(
+            "block_ticks",
+            Tag::List(vec![
+                tick("minecraft:frosted_ice", (4, -61, 5), 87, 0),
+                tick("minecraft:tube_coral_fan", (6, -60, 5), 61, 0),
+            ]),
+        );
+        let records = BTreeMap::from([(ChunkPos::new(0, 0), record(ChunkPos::new(0, 0), root))]);
+        let ticks = saved_tick_entries(&records, "block_ticks");
+        assert_eq!(
+            ticks,
+            [
+                SavedTick {
+                    id: "frosted_ice".to_owned(),
+                    pos: BlockPos::new(4, -61, 5),
+                    delay: 87,
+                    priority: 0
+                },
+                SavedTick {
+                    id: "tube_coral_fan".to_owned(),
+                    pos: BlockPos::new(6, -60, 5),
+                    delay: 61,
+                    priority: 0
+                },
+            ]
+        );
+        assert!(saved_tick_entries(&records, "fluid_ticks").is_empty());
+
+        let packets = vec![
+            captured(&BlockUpdate {
+                pos: BlockPos::new(2, -60, 0),
+                state: VarInt(stone()),
+            }),
+            captured(&SectionBlocksUpdate {
+                section: SectionPos::new(0, -4, 0),
+                changes: vec![
+                    SectionBlockChange {
+                        x: 5,
+                        y: 4,
+                        z: 1,
+                        state: 0,
+                    },
+                    SectionBlockChange {
+                        x: 3,
+                        y: 4,
+                        z: 1,
+                        state: stone(),
+                    },
+                ],
+            }),
+            captured(&TickingStep { steps: VarInt(1) }),
+        ];
+        assert_eq!(
+            block_changes(&packets),
+            [
+                (BlockPos::new(2, -60, 0), "stone".to_owned()),
+                (BlockPos::new(3, -60, 1), "stone".to_owned()),
+                (BlockPos::new(5, -60, 1), "air".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn m9b_biome_setup() {
+        let setup = TickSetup::default().with_biome("frozen_ocean");
+        assert_eq!(setup.biome.as_deref(), Some("minecraft:frozen_ocean"));
+        let same = TickSetup::default().with_biome("minecraft:frozen_ocean");
+        assert_eq!(setup, same);
+        let settings = flat_generator_settings("minecraft:frozen_ocean");
+        let json: serde_json::Value = serde_json::from_str(&settings).unwrap();
+        assert_eq!(json["biome"], "minecraft:frozen_ocean");
+        assert_eq!(json["layers"].as_array().unwrap().len(), 3);
+        assert_eq!(json["features"], false);
     }
 
     #[test]
