@@ -18,6 +18,7 @@
 mod differential;
 mod differential_blocks;
 mod differential_commands;
+mod differential_fluids;
 mod differential_interop;
 mod differential_inventory;
 mod differential_multiplayer;

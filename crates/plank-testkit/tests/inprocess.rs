@@ -10,6 +10,7 @@
 mod blocks_e2e;
 mod chat_e2e;
 mod commands_e2e;
+mod fluids_e2e;
 mod golden_codec;
 mod inventory_e2e;
 mod light_relight;
