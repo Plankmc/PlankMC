@@ -1,6 +1,7 @@
 //! Recipe-book placement (`ServerPlaceRecipe`, `PlaceRecipeHelper`, RC §4.4): clearing the
 //! grid into the inventory, choosing how many crafts to place, and moving items from the
-//! inventory into the grid cells, centred like vanilla.
+//! inventory into the grid cells, centred like vanilla. Furnaces place cooking recipes into
+//! their 1×1 input ([`place_cooking_recipe`], M9b D26).
 //!
 //! Which item satisfies a tag ingredient is chosen deterministically (inventory slot order,
 //! then the grid), where vanilla and Paper depend on hash order (D29).
@@ -158,10 +159,129 @@ pub fn place_recipe(
     PostPlace::Nothing
 }
 
+/// `ServerPlaceRecipe.placeRecipe` for a furnace (`AbstractFurnaceMenu.handlePlacement`, M9b
+/// D26): a 1×1 grid over the input (`slots[0]`), whose stack alone is tested by
+/// `testClearGrid`; `clearGrid` empties the input and the result (`slots[1]`) into the
+/// inventory (what does not fit is pushed to `drops`); the furnace's `fillStackedContents`
+/// counts its input and result beside the inventory's usable items (Paper leaves the fuel out,
+/// MC-243057). Returns the action and whether the slots were cleared, so the caller can replay
+/// vanilla's slot writes.
+pub fn place_cooking_recipe(
+    manager: &RecipeManager,
+    recipe: RecipeIdx,
+    slots: &mut [ItemStack; 2],
+    inventory: &mut PlayerInventory,
+    use_max_items: bool,
+    creative: bool,
+    drops: &mut Vec<ItemStack>,
+) -> (PostPlace, bool) {
+    let (Some(r), Some(placement)) = (manager.get(recipe), manager.placement(recipe)) else {
+        return (PostPlace::Nothing, false);
+    };
+    let RecipeKind::Cooking { ingredient, .. } = &r.kind else {
+        return (PostPlace::Nothing, false);
+    };
+    {
+        let grid = Grid {
+            width: 1,
+            height: 1,
+            cells: &mut slots[..1],
+            sets: None,
+        };
+        if !creative && !test_clear_grid(&grid, inventory) {
+            return (PostPlace::Nothing, false);
+        }
+    }
+    let mut available = StackedContents::new();
+    for slot in inventory.items() {
+        if let ItemSlot::Stack(stack) = slot {
+            account_simple(&mut available, stack);
+        }
+    }
+    for stack in slots.iter() {
+        account_stack(&mut available, stack);
+    }
+    let ingredients: Vec<&Ingredient> = placement.ingredients.iter().collect();
+    if placement.is_impossible() || available.try_pick(&ingredients, 1).is_none() {
+        clear_slots(slots, inventory, creative, drops);
+        return (PostPlace::PlaceGhostRecipe, true);
+    }
+    let input = &slots[0];
+    let matches_placed = !input.is_empty() && ingredient.test(input.item());
+    let (biggest, _) = available.try_pick_all(&ingredients, i32::MAX);
+    if matches_placed && biggest.min(input.max_stack_size()) < input.count() + 1 {
+        return (PostPlace::Nothing, false);
+    }
+    let amount = if use_max_items {
+        biggest
+    } else if matches_placed {
+        input.count() + 1
+    } else {
+        1
+    };
+    let Some(mut picked) = available.try_pick(&ingredients, amount) else {
+        return (PostPlace::Nothing, false);
+    };
+    let adjusted = picked
+        .iter()
+        .map(|item| default_max_stack_size(*item))
+        .fold(amount, i32::min);
+    if adjusted != amount {
+        match available.try_pick(&ingredients, adjusted) {
+            Some(again) => picked = again,
+            None => return (PostPlace::Nothing, false),
+        }
+    }
+    clear_slots(slots, inventory, creative, drops);
+    let entries = &placement.slots;
+    let [input, _] = slots;
+    place_cells(1, 1, 1, 1, entries.len(), |entry, _| {
+        let Some(index) = entries[entry] else {
+            return;
+        };
+        let item = picked[index];
+        let mut remaining = adjusted;
+        while remaining > 0 {
+            match move_item_to_grid(input, item, remaining, inventory) {
+                Some(left) => remaining = left,
+                None => return,
+            }
+        }
+    });
+    (PostPlace::Nothing, true)
+}
+
 /// `accountSimpleStack`.
 fn account_simple(available: &mut StackedContents, stack: &ItemStack) {
     if !stack.is_empty() && usable_for_crafting(stack) {
+        account_stack(available, stack);
+    }
+}
+
+/// `accountStack`: every non-empty stack, up to its maximum stack size.
+fn account_stack(available: &mut StackedContents, stack: &ItemStack) {
+    if !stack.is_empty() {
         available.account(stack.item(), stack.count().min(stack.max_stack_size()));
+    }
+}
+
+/// A furnace's `clearGrid`: the input, then the result, back into the inventory; what does not
+/// fit is dropped.
+fn clear_slots(
+    slots: &mut [ItemStack],
+    inventory: &mut PlayerInventory,
+    creative: bool,
+    drops: &mut Vec<ItemStack>,
+) {
+    for slot in slots {
+        let stack = std::mem::take(slot);
+        if !stack.is_empty() {
+            let mut filled = Vec::new();
+            let rest = inventory.place_back(stack, creative, &mut filled);
+            if !rest.is_empty() {
+                drops.push(rest);
+            }
+        }
     }
 }
 

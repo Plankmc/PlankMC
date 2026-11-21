@@ -1,6 +1,6 @@
 //! Menu slots: where a slot's stack lives and the rules for placing and taking stacks
 //! (vanilla `Slot`, `ArmorSlot`, the off-hand slot of `InventoryMenu`, `ResultSlot`,
-//! `NonInteractiveResultSlot` and `ShulkerBoxSlot`).
+//! `NonInteractiveResultSlot`, `ShulkerBoxSlot`, `FurnaceFuelSlot` and `FurnaceResultSlot`).
 
 use std::sync::OnceLock;
 
@@ -46,6 +46,13 @@ pub enum SlotKind {
     /// be placed into it or taken from it, so clicks, drags, swaps, throws and quick moves on
     /// it do nothing. A creative player's clone still copies its stack, as in vanilla.
     NonInteractive,
+    /// A furnace's fuel slot (`FurnaceFuelSlot`, M9b D30): takes cooking fuel or an empty
+    /// bucket, and holds one bucket at most.
+    FurnaceFuel,
+    /// A furnace's result slot (`FurnaceResultSlot`, M9b D30): nothing may be placed, but
+    /// unlike [`SlotKind::Result`] its stack can be taken in part (a container slot's
+    /// `removeItem`); the menu awards the furnace's recipes on take.
+    FurnaceResult,
 }
 
 /// One menu slot.
@@ -77,8 +84,12 @@ impl Slot {
         }
     }
 
-    /// `getMaxStackSize(stack)`: the slot limit capped by the stack's own maximum.
+    /// `getMaxStackSize(stack)`: the slot limit capped by the stack's own maximum (a bucket
+    /// in a furnace's fuel slot: 1).
     pub fn max_stack_size_for(&self, stack: &ItemStack) -> i32 {
+        if self.kind == SlotKind::FurnaceFuel && is_bucket(stack) {
+            return 1;
+        }
         self.max_stack_size().min(stack.max_stack_size())
     }
 
@@ -87,8 +98,9 @@ impl Slot {
         match self.kind {
             SlotKind::Plain | SlotKind::Offhand => true,
             SlotKind::Armor(slot) => is_equippable_in(stack, slot),
-            SlotKind::Result | SlotKind::NonInteractive => false,
+            SlotKind::Result | SlotKind::NonInteractive | SlotKind::FurnaceResult => false,
             SlotKind::Shulker => fits_inside_container_items(stack),
+            SlotKind::FurnaceFuel => is_cooking_fuel(stack) || is_bucket(stack),
         }
     }
 
@@ -208,6 +220,16 @@ pub fn fits_inside_container_items(stack: &ItemStack) -> bool {
     plank_data::items::item(stack.item().raw()).is_none_or(|info| info.fits_inside_container_items)
 }
 
+/// `AbstractFurnaceMenu.isFuel`: the stack has a `cooking_fuel` component.
+pub fn is_cooking_fuel(stack: &ItemStack) -> bool {
+    !stack.is_empty() && stack.has(ComponentType::COOKING_FUEL)
+}
+
+/// `FurnaceFuelSlot.isBucket`: an empty bucket.
+pub fn is_bucket(stack: &ItemStack) -> bool {
+    !stack.is_empty() && stack.item().name() == "minecraft:bucket"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +273,32 @@ mod tests {
         assert!(!slot.may_pickup(&planks, &creative));
         assert!(!slot.allow_modification(&planks, &creative));
         assert_eq!(slot.max_stack_size(), CONTAINER_MAX_STACK);
+    }
+
+    /// M9b D30: the fuel slot takes cooking fuel or an empty bucket (one at most); the result
+    /// slot takes nothing but gives, in part too (it is no [`SlotKind::Result`]).
+    #[test]
+    fn furnace_fuel_and_result_slots() {
+        let fuel = Slot::new(Source::External, 1, SlotKind::FurnaceFuel);
+        assert!(fuel.may_place(&stack("minecraft:coal", 64)));
+        assert!(fuel.may_place(&stack("minecraft:lava_bucket", 1)));
+        assert!(fuel.may_place(&stack("minecraft:bucket", 16)));
+        assert!(!fuel.may_place(&stack("minecraft:water_bucket", 1)));
+        assert!(!fuel.may_place(&stack("minecraft:iron_ore", 1)));
+        assert_eq!(fuel.max_stack_size_for(&stack("minecraft:bucket", 16)), 1);
+        assert_eq!(fuel.max_stack_size_for(&stack("minecraft:coal", 1)), 64);
+        assert_eq!(fuel.max_stack_size(), CONTAINER_MAX_STACK);
+        let result = Slot::new(Source::External, 2, SlotKind::FurnaceResult);
+        let ingot = stack("minecraft:iron_ingot", 3);
+        let survival = PlayerState {
+            creative: false,
+            spectator: false,
+            present: true,
+        };
+        assert!(!result.may_place(&ingot));
+        assert!(result.may_pickup(&ingot, &survival));
+        assert!(!result.allow_modification(&ingot, &survival));
+        assert_eq!(result.max_stack_size(), CONTAINER_MAX_STACK);
     }
 
     #[test]

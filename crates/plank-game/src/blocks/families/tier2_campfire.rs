@@ -2,9 +2,13 @@
 //! source (then waterlogged), with `signal_fire` over a hay block, which follows the block
 //! below on shape updates. Its use with a shovel (`#douses_campfires`) on a lit campfire
 //! puts it out: level event 1009 (the extinguish sound) for everyone, `lit = false` with flags
-//! 3, and one point of damage to the shovel.
+//! 3, and one point of damage to the shovel (the broadcast then carries the campfire's
+//! `block_entity_data`, as Paper's does).
 //!
-//! Cooking food on the campfire is not implemented: food passes to the item's own use.
+//! Food is placed by use before this runs (M9b D27: the use dispatch asks
+//! [`crate::block_entity::campfire::use_item_on`] first, which takes `campfire_input` items or
+//! consumes the click when the campfire is full). Cooking and cooling are the block entity's
+//! ticker. Contact damage is M10.
 
 use plank_items::ItemStack;
 use plank_types::BlockPos;
@@ -52,7 +56,7 @@ fn douses(stack: &ItemStack) -> bool {
             .is_some_and(|tag| tag.contains(u32::from(stack.item().raw())))
 }
 
-/// `CampfireBlock.useItemOn` without the cooking: `None` asks for the empty-hand use.
+/// `CampfireBlock.useItemOn` after the cooking (the douse): `None` asks for the empty-hand use.
 pub fn use_item_on(
     world: &mut dyn BlockWorld,
     placer: &Placer,
