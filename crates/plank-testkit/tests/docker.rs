@@ -39,3 +39,5 @@ mod paper_m7;
 mod paper_m9;
 mod paper_m9_area;
 mod paper_m9_moves;
+mod paper_m9b;
+mod paper_m9b_redstone;

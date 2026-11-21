@@ -62,9 +62,10 @@ test-group = 'worldlab-docker'
 slow-timeout = { period = "120s", terminate-after = 15 }
 
 # The Docker suites: every test of the `docker` binary except the one-off staging and research
-# runs (`fixture_pull::`, `paper_commands::`, `paper_m7::` and the M9 spike files `paper_m9::`,
-# `paper_m9_area::`, `paper_m9_moves::`, matched as `paper_m9\w*`). Most suites are `#[ignore]`,
-# so run this profile with `--run-ignored all`.
+# runs (`fixture_pull::`, `paper_commands::`, `paper_m7::`, the M9 spike files `paper_m9::`,
+# `paper_m9_area::`, `paper_m9_moves::` and the M9b ones `paper_m9b::`, `paper_m9b_world::`,
+# `paper_m9b_redstone::`, all matched as `paper_m9\w*`). Most suites are `#[ignore]`, so run this
+# profile with `--run-ignored all`.
 [profile.docker]
 default-filter = 'binary_id(plank-testkit::docker) & not test(/^(fixture_pull|paper_commands|paper_m7|paper_m9\w*)::/)'
 fail-fast = false

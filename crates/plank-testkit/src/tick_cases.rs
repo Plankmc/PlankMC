@@ -37,6 +37,22 @@
 //!   `(label, value)` rows of an [`inventory_cases::Report`](crate::inventory_cases::Report), so
 //!   the suites compare Paper and Plank with `inventory_cases::{rows, compare, assert_rows}`.
 //!
+//! Block entities (M9b design §3 W0-X1):
+//!
+//! * [`RenderExtras`] ([`TickScript::set_extras`], [`render_with`]) adds the menu packets of a
+//!   player with a menu open (`container_set_data` among them, in arrival order with the slot
+//!   updates) and item entity spawns (a campfire's drop) to the rendered lines;
+//!   [`TickScript::open_menu`] opens a block's menu between ticks.
+//! * [`TickScript::run_ticks`] runs many ticks at once (`tick step n`) and waits for them, for
+//!   the long stretches of a furnace or a brewing stand; [`TickScript::game_time`] reads the
+//!   clock.
+//! * [`TickScript::block_data`] reads a block entity as the server holds it (a `tellraw` with an
+//!   `nbt` component, Paper only); [`saved_block_entity`], [`block_entity_rows`] and [`saved_block_entities`] read
+//!   the saved ones from [`TickServer::chunk_records`]; [`block_state_histogram`] counts the
+//!   saved block states of a box (growth statistics without a packet per block).
+//! * [`TickServer::restart`] stops and starts a Paper server on the same world (ticker order at
+//!   load).
+//!
 //! ```no_run
 //! # async fn demo() -> anyhow::Result<()> {
 //! use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
@@ -66,8 +82,9 @@ use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    BlockEntityData, BlockEvent, BlockUpdate, DebugEvent, DebugEventValue, LevelEvent,
-    SectionBlocksUpdate, Sound, SoundEventRef, debug_subscription,
+    AddEntity, BlockEntityData, BlockEvent, BlockUpdate, ContainerClose, ContainerSetData,
+    DebugEvent, DebugEventValue, EntityDataValue, InteractionHand, LevelEvent, OpenScreen,
+    SectionBlocksUpdate, SetEntityData, Sound, SoundEventRef, debug_subscription,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, State, decode_exact};
@@ -79,12 +96,14 @@ use crate::harness::{
     PlankUnderTest, TempWorld, launch_config_with, reference_settings, reference_world,
     start_plank_launch,
 };
+use crate::interaction::face_centre;
 pub use crate::inventory_cases::Kind;
-use crate::inventory_cases::Report;
+use crate::inventory_cases::{Report, encoded_text};
 use crate::paper::{
     PaperProps, RuntimeCache, THROWAWAY_RCON_PASSWORD, ThrowawayExtras, ThrowawayPaper,
 };
 use crate::rcon::{Rcon, RconTarget};
+use crate::stacks;
 use crate::world_scan::{self, ChunkRecord};
 
 /// The permission level operators get from [`operators_json`] and wait for at the join.
@@ -110,6 +129,9 @@ pub const DELIMITER_TIMEOUT: Duration = Duration::from_secs(10);
 /// installs the neighbour-update listener at the end of the third tick after the request (spike
 /// S1), and frozen ticks still run that part of the tick.
 pub const SUBSCRIBE_WAIT: Duration = Duration::from_millis(500);
+
+/// What [`TickScript::run_ticks`] allows on top of the ticks' own time at 20 per second.
+pub const RUN_TICKS_MARGIN: Duration = Duration::from_secs(30);
 
 /// How long the RCON connection waits for a server to accept it.
 const RCON_READY: Duration = Duration::from_secs(60);
@@ -399,6 +421,18 @@ impl TickServer {
         Ok(())
     }
 
+    /// Restarts a Paper server on the same world: a clean stop (which saves every chunk), a new
+    /// start of the same container. No script may be running (each holds a borrow). The game
+    /// is not frozen again: the server runs from its start until the next
+    /// [`TickScript::start`], so set up what must not move in those ticks afterwards. Plank:
+    /// not supported (an error).
+    pub fn restart(&mut self) -> Result<()> {
+        match &mut self.backend {
+            Backend::Paper(paper) => paper.restart(),
+            Backend::Plank(_) => bail!("TickServer::restart supports Paper only"),
+        }
+    }
+
     /// Stops the server cleanly and returns its world: Plank's own folder, or a copy of
     /// Paper's `/data/world` (the container is removed).
     pub fn stop(self) -> Result<TempWorld> {
@@ -456,16 +490,188 @@ pub fn is_rendered(id: i32, options: RenderOptions) -> bool {
 /// The rendered lines of `packets`, in arrival order (see the module documentation); runs of
 /// consecutive block updates are sorted by chunk.
 pub fn render(packets: &[Captured], options: RenderOptions) -> Vec<String> {
+    render_with(packets, options, RenderExtras::default())
+}
+
+/// What [`render_with`] shows on top of [`render`] (M9b design §3 W0-X1): the menu packets a
+/// player with a menu open receives and the item entities that spawn. Everything is off by
+/// default, so scripts that do not ask render exactly as before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RenderExtras {
+    /// Menu packets, in arrival order: `open_screen` (`open w1 furnace`),
+    /// `container_set_content` (`content w1 s1 [0=2 iron_ore, 1=1 coal] carried -`, non-empty
+    /// slots only), `container_set_slot` (`slot w1 s2 #0 1 iron_ore`), `container_set_data`
+    /// (`data w1 2=1`) and `container_close` (`close w1`).
+    pub menus: bool,
+    /// Item entities: the `add_entity` of each `minecraft:item` (`item I1 at (x, y, z)`, the
+    /// labels counting spawns within the record) and the stack of its `set_entity_data`
+    /// (`item_data I1 1 cooked_beef`).
+    pub items: bool,
+    /// With `items`: each spawn's motion too (`motion (vx, vy, vz)`, three decimals). Off where
+    /// the motion is drawn from the level random.
+    pub item_motion: bool,
+}
+
+impl RenderExtras {
+    /// Menu packets only.
+    pub const MENUS: Self = Self {
+        menus: true,
+        items: false,
+        item_motion: false,
+    };
+    /// Menu packets and item spawns with their motion.
+    pub const ALL: Self = Self {
+        menus: true,
+        items: true,
+        item_motion: true,
+    };
+}
+
+/// Whether [`render_with`] shows `packet` with `options` and `extras`; only these keep a step's
+/// settle going. An item's `set_entity_data` does not count (its `add_entity` does).
+pub fn is_rendered_packet(packet: &Captured, options: RenderOptions, extras: RenderExtras) -> bool {
+    if packet.state != State::Play {
+        return false;
+    }
+    if is_rendered(packet.id, options) {
+        return true;
+    }
+    match packet.id {
+        cb::OPEN_SCREEN
+        | cb::CONTAINER_SET_CONTENT
+        | cb::CONTAINER_SET_SLOT
+        | cb::CONTAINER_SET_DATA
+        | cb::CONTAINER_CLOSE => extras.menus,
+        cb::ADD_ENTITY => extras.items && item_spawn(packet).is_some(),
+        _ => false,
+    }
+}
+
+/// [`render`] plus what `extras` asks for, all in arrival order.
+pub fn render_with(
+    packets: &[Captured],
+    options: RenderOptions,
+    extras: RenderExtras,
+) -> Vec<String> {
+    if extras.items {
+        // Entity data with stacks decodes through the process-wide component measure.
+        stacks::install();
+    }
+    // Item entity ids spawned in these packets and their labels.
+    let mut items: BTreeMap<i32, String> = BTreeMap::new();
     // Each line with the chunk of its block update (`None` for other lines).
     let mut lines: Vec<(String, Option<(i32, i32)>)> = Vec::new();
     for packet in packets {
-        if packet.state != State::Play || !is_rendered(packet.id, options) {
+        if packet.state != State::Play {
             continue;
         }
-        lines.push((line(packet, options), update_chunk(packet)));
+        let text = if is_rendered(packet.id, options) {
+            Some(line(packet, options))
+        } else {
+            extra_line(packet, extras, &mut items)
+        };
+        if let Some(text) = text {
+            lines.push((text, update_chunk(packet)));
+        }
     }
     sort_update_runs(&mut lines);
     lines.into_iter().map(|(line, _)| line).collect()
+}
+
+/// The `add_entity` of an item entity, decoded.
+fn item_spawn(packet: &Captured) -> Option<AddEntity> {
+    let add = decode_exact::<AddEntity>(&packet.body).ok()?;
+    (entry("minecraft:entity_type", add.entity_type.0) == "item").then_some(add)
+}
+
+/// A menu or item packet as a line (`None`: not shown with `extras`).
+fn extra_line(
+    packet: &Captured,
+    extras: RenderExtras,
+    items: &mut BTreeMap<i32, String>,
+) -> Option<String> {
+    let body = packet.body.as_slice();
+    let text = match packet.id {
+        cb::OPEN_SCREEN if extras.menus => decoded::<OpenScreen>(body).map(|open| {
+            format!(
+                "open w{} {}",
+                open.container_id.0,
+                entry("minecraft:menu", open.menu_type.0)
+            )
+        }),
+        cb::CONTAINER_SET_CONTENT if extras.menus => {
+            Ok(match stacks::decode_container_set_content(body) {
+                Ok(content) => {
+                    let slots: Vec<String> = content
+                        .items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, stack)| (i, encoded_text(stack)))
+                        .filter(|(_, text)| text != "-")
+                        .map(|(i, text)| format!("{i}={text}"))
+                        .collect();
+                    format!(
+                        "content w{} s{} [{}] carried {}",
+                        content.container_id.0,
+                        content.state_id.0,
+                        slots.join(", "),
+                        encoded_text(&content.carried)
+                    )
+                }
+                Err(e) => format!("content <undecodable: {e:#}> {}", hex(body)),
+            })
+        }
+        cb::CONTAINER_SET_SLOT if extras.menus => {
+            Ok(match stacks::decode_container_set_slot(body) {
+                Ok(set) => format!(
+                    "slot w{} s{} #{} {}",
+                    set.container_id.0,
+                    set.state_id.0,
+                    set.slot,
+                    encoded_text(&set.stack)
+                ),
+                Err(e) => format!("slot <undecodable: {e:#}> {}", hex(body)),
+            })
+        }
+        cb::CONTAINER_SET_DATA if extras.menus => decoded::<ContainerSetData>(body)
+            .map(|data| format!("data w{} {}={}", data.container_id.0, data.id, data.value)),
+        cb::CONTAINER_CLOSE if extras.menus => {
+            decoded::<ContainerClose>(body).map(|close| format!("close w{}", close.container_id.0))
+        }
+        cb::ADD_ENTITY if extras.items => {
+            let add = item_spawn(packet)?;
+            let label = format!("I{}", items.len() + 1);
+            items.insert(add.entity_id.0, label.clone());
+            let motion = if extras.item_motion {
+                let v = add.velocity.0;
+                format!(" motion ({:.3}, {:.3}, {:.3})", v.x, v.y, v.z)
+            } else {
+                String::new()
+            };
+            Ok(format!(
+                "item {label} at ({:.3}, {:.3}, {:.3}){motion}",
+                add.x, add.y, add.z
+            ))
+        }
+        cb::SET_ENTITY_DATA if extras.items => {
+            let data = decode_exact::<SetEntityData>(body).ok()?;
+            let label = items.get(&data.entity_id.0)?;
+            let stacks: Vec<String> = data
+                .items
+                .iter()
+                .filter_map(|item| match &item.value {
+                    EntityDataValue::ItemStack(stack) => Some(encoded_text(stack)),
+                    _ => None,
+                })
+                .collect();
+            if stacks.is_empty() {
+                return None;
+            }
+            Ok(format!("item_data {label} {}", stacks.join(", ")))
+        }
+        _ => return None,
+    };
+    Some(text.unwrap_or_else(|e| format!("{} {e}", packet.name())))
 }
 
 fn decoded<T: Decode>(body: &[u8]) -> Result<T, String> {
@@ -703,6 +909,185 @@ pub fn tick_list_rows(
     rows
 }
 
+/// The position stored in a saved block entity (`x`, `y`, `z`).
+fn saved_pos(entity: &Compound) -> Option<BlockPos> {
+    Some(BlockPos::new(
+        entity.int("x")?,
+        entity.int("y")?,
+        entity.int("z")?,
+    ))
+}
+
+/// The block entities of a saved chunk in stored order (its `block_entities` list), each with
+/// its position; an undecodable record or a missing list gives none.
+pub fn saved_block_entities(record: &ChunkRecord) -> Vec<(BlockPos, &Compound)> {
+    record
+        .nbt()
+        .and_then(|root| root.list("block_entities"))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Tag::as_compound)
+        .filter_map(|entity| Some((saved_pos(entity)?, entity)))
+        .collect()
+}
+
+/// The saved block entity at `pos`, if its chunk was saved with one there.
+pub fn saved_block_entity(
+    records: &BTreeMap<ChunkPos, ChunkRecord>,
+    pos: BlockPos,
+) -> Option<&Compound> {
+    let record = records.get(&ChunkPos::new(pos.x >> 4, pos.z >> 4))?;
+    saved_block_entities(record)
+        .into_iter()
+        .find(|(at, _)| *at == pos)
+        .map(|(_, entity)| entity)
+}
+
+/// A block entity compound as canonical SNBT ([`canon`]: keys sorted, numeric types suffixed)
+/// without the keys that only locate it (`x`, `y`, `z`, `keepPacked`).
+pub fn block_entity_text(entity: &Compound) -> String {
+    let mut entity = entity.clone();
+    for key in ["x", "y", "z", "keepPacked"] {
+        entity.remove(key);
+    }
+    canon(&Tag::Compound(entity))
+}
+
+/// `(label, value)` rows of the saved block entities at `positions` (named by their labels):
+/// `<prefix> <label>` with [`block_entity_text`], `<not saved>` when the chunk has no record and
+/// `<none>` when it has no block entity there.
+pub fn block_entity_rows(
+    records: &BTreeMap<ChunkPos, ChunkRecord>,
+    prefix: &str,
+    positions: &[(&str, BlockPos)],
+) -> Vec<(String, String)> {
+    positions
+        .iter()
+        .map(|(label, pos)| {
+            let chunk = ChunkPos::new(pos.x >> 4, pos.z >> 4);
+            let value = if records.contains_key(&chunk) {
+                saved_block_entity(records, *pos)
+                    .map_or_else(|| "<none>".to_owned(), block_entity_text)
+            } else {
+                "<not saved>".to_owned()
+            };
+            (format!("{prefix} {label}"), value)
+        })
+        .collect()
+}
+
+/// A saved palette entry (`{Name, Properties}`) as [`state_name`] text, or `name[k=v,...]`
+/// (properties sorted) when `plank-data` does not know the state.
+fn palette_state(entry: &Tag) -> String {
+    let Some(entry) = entry.as_compound() else {
+        return format!("<{entry:?}>");
+    };
+    let name = entry.string("Name").unwrap_or("?");
+    let mut properties: Vec<(&str, &str)> = entry.compound("Properties").map_or_default(|p| {
+        p.iter()
+            .filter_map(|(k, v)| Some((k, v.as_str()?)))
+            .collect()
+    });
+    properties.sort_unstable();
+    let known = plank_data::blocks::block(name)
+        .and_then(|block| block.state_with(&properties))
+        .map(|state| state_name(i32::from(state)));
+    known.unwrap_or_else(|| {
+        let short = name.trim_start_matches("minecraft:");
+        if properties.is_empty() {
+            short.to_owned()
+        } else {
+            let props: Vec<String> = properties.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            format!("{short}[{}]", props.join(","))
+        }
+    })
+}
+
+/// The palette index of block `index` (0..4096, `(y × 16 + z) × 16 + x`) of a section's
+/// `block_states`: 0 for a single-entry palette, else read from the packed `data` longs
+/// (entries never span two longs; at least 4 bits each).
+fn palette_index(states: &Compound, palette_len: usize, index: usize) -> Option<usize> {
+    if palette_len <= 1 {
+        return Some(0);
+    }
+    let bits = (palette_len - 1).bit_width().max(4) as usize;
+    let per_long = 64 / bits;
+    let data = states.long_array("data")?;
+    let word = data.get(index / per_long)?.cast_unsigned();
+    let shift = (index % per_long) * bits;
+    usize::try_from((word >> shift) & ((1_u64 << bits) - 1)).ok()
+}
+
+/// How many blocks of the box `min..=max` hold each block state in the saved chunks
+/// `records` (state names as [`state_name`]). Blocks of a chunk without a record count as
+/// `<not saved>`, of a missing section as `<no section>`.
+pub fn block_state_histogram(
+    records: &BTreeMap<ChunkPos, ChunkRecord>,
+    min: BlockPos,
+    max: BlockPos,
+) -> BTreeMap<String, u32> {
+    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+    for cx in (min.x >> 4)..=(max.x >> 4) {
+        for cz in (min.z >> 4)..=(max.z >> 4) {
+            let xs = min.x.max(cx << 4)..=max.x.min((cx << 4) + 15);
+            let zs = min.z.max(cz << 4)..=max.z.min((cz << 4) + 15);
+            let columns = u32::try_from(xs.clone().count() * zs.clone().count()).unwrap_or(0);
+            let root = records
+                .get(&ChunkPos::new(cx, cz))
+                .and_then(ChunkRecord::nbt);
+            for sy in (min.y >> 4)..=(max.y >> 4) {
+                let ys = min.y.max(sy << 4)..=max.y.min((sy << 4) + 15);
+                let blocks = columns * u32::try_from(ys.clone().count()).unwrap_or(0);
+                let Some(root) = root else {
+                    *counts.entry("<not saved>".to_owned()).or_default() += blocks;
+                    continue;
+                };
+                let section = root
+                    .list("sections")
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(Tag::as_compound)
+                    .find(|s| s.get("Y").and_then(Tag::as_i64) == Some(i64::from(sy)));
+                let Some(states) = section.and_then(|s| s.compound("block_states")) else {
+                    *counts.entry("<no section>".to_owned()).or_default() += blocks;
+                    continue;
+                };
+                let palette: Vec<String> = states
+                    .list("palette")
+                    .unwrap_or_default()
+                    .iter()
+                    .map(palette_state)
+                    .collect();
+                for y in ys.clone() {
+                    for z in zs.clone() {
+                        for x in xs.clone() {
+                            let index = usize::try_from(((y & 15) * 16 + (z & 15)) * 16 + (x & 15))
+                                .unwrap_or(0);
+                            let name = palette_index(states, palette.len(), index)
+                                .and_then(|i| palette.get(i))
+                                .map_or("<bad data>", String::as_str);
+                            *counts.entry(name.to_owned()).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    counts
+}
+
+/// A histogram as `state count, state count, ...` (`-` when empty).
+pub fn histogram_text(counts: &BTreeMap<String, u32>) -> String {
+    if counts.is_empty() {
+        return "-".to_owned();
+    }
+    counts
+        .iter()
+        .map(|(state, n)| format!("{state} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The trace index of the first `ticking_step` with `steps` remaining at or after `from`.
 pub fn find_ticking_step(trace: &JoinTrace, from: usize, steps: i32) -> Option<usize> {
     trace
@@ -791,9 +1176,12 @@ pub struct TickScript<'a> {
     rcon: Rcon,
     players: Vec<TickPlayer>,
     options: RenderOptions,
+    extras: RenderExtras,
     quiet: Duration,
     records: Vec<StepRecord>,
     steps_run: u32,
+    /// [`TickScript::block_data`] queries so far (their message markers).
+    queries: u32,
     /// Rows of the script's own ([`TickScript::put`]), reported after the records.
     extra: Vec<(String, String)>,
 }
@@ -829,9 +1217,11 @@ impl<'a> TickScript<'a> {
             rcon,
             players: joined,
             options: RenderOptions::default(),
+            extras: RenderExtras::default(),
             quiet: STEP_QUIET,
             records: Vec::new(),
             steps_run: 0,
+            queries: 0,
             extra: Vec::new(),
         };
         script.settle().await?;
@@ -849,6 +1239,23 @@ impl<'a> TickScript<'a> {
     /// sounds draw them from the level random).
     pub fn set_options(&mut self, options: RenderOptions) {
         self.options = options;
+    }
+
+    /// The same script rendering `extras` too (menus, item spawns).
+    #[must_use]
+    pub fn with_extras(mut self, extras: RenderExtras) -> Self {
+        self.extras = extras;
+        self
+    }
+
+    /// Renders the next records with `extras`.
+    pub fn set_extras(&mut self, extras: RenderExtras) {
+        self.extras = extras;
+    }
+
+    /// The render extras.
+    pub fn extras(&self) -> RenderExtras {
+        self.extras
     }
 
     /// The same script settling after `quiet` instead of [`STEP_QUIET`].
@@ -972,7 +1379,11 @@ impl<'a> TickScript<'a> {
                     delimiter: None,
                     end: packets.len(),
                     early: Vec::new(),
-                    lines: render(packets.get(start..).unwrap_or_default(), self.options),
+                    lines: render_with(
+                        packets.get(start..).unwrap_or_default(),
+                        self.options,
+                        self.extras,
+                    ),
                 }
             })
             .collect();
@@ -1030,13 +1441,15 @@ impl<'a> TickScript<'a> {
                     start,
                     delimiter: Some(delimiter),
                     end: packets.len(),
-                    early: render(
+                    early: render_with(
                         packets.get(start..delimiter).unwrap_or_default(),
                         self.options,
+                        self.extras,
                     ),
-                    lines: render(
+                    lines: render_with(
                         packets.get(delimiter + 1..).unwrap_or_default(),
                         self.options,
+                        self.extras,
                     ),
                 }
             })
@@ -1051,6 +1464,132 @@ impl<'a> TickScript<'a> {
             self.step(&format!("{label} {i}/{n}")).await?;
         }
         Ok(())
+    }
+
+    /// The game time (`time query gametime`, the last number of the answer).
+    pub fn game_time(&mut self) -> Result<i64> {
+        let answer = self.rcon.command("time query gametime")?;
+        answer
+            .split(|c: char| !c.is_ascii_digit() && c != '-')
+            .rfind(|t| !t.is_empty())
+            .and_then(|t| t.parse().ok())
+            .with_context(|| format!("time query gametime answered {answer:?}"))
+    }
+
+    /// Runs `n` game ticks at once (`tick step n`, at the normal rate), waits until the game
+    /// time advanced by `n` (at most `n` / 20 s plus [`RUN_TICKS_MARGIN`]) and settles; what
+    /// every player received meanwhile is recorded as an action labelled `label`. For the long
+    /// stretches of a timeline that no one compares tick by tick; [`TickScript::steps_run`]
+    /// counts the `n` ticks.
+    pub async fn run_ticks(&mut self, label: &str, n: u32) -> Result<&StepRecord> {
+        let start = self.game_time()?;
+        let marks = self.begin();
+        let answer = self.rcon.command(&format!("tick step {n}"))?;
+        if answer.to_ascii_lowercase().contains("unable") {
+            bail!("tick step {n} answered {answer:?}");
+        }
+        let deadline =
+            std::time::Instant::now() + Duration::from_millis(u64::from(n) * 50) + RUN_TICKS_MARGIN;
+        loop {
+            self.read_all(Some(Duration::from_millis(100))).await?;
+            let now = self.game_time()?;
+            if now >= start + i64::from(n) {
+                break;
+            }
+            if std::time::Instant::now() > deadline {
+                bail!("tick step {n}: the game time went from {start} to {now} only");
+            }
+        }
+        self.steps_run += n;
+        self.end(label, &marks).await
+    }
+
+    /// `name` uses its empty main hand on the top face of `pos` between ticks (opening the
+    /// block's menu); the action is recorded as `label`, with [`RenderExtras::menus`] switched
+    /// on for the rest of the script so the menu's packets show. Returns the container id of
+    /// the `open_screen` that came back.
+    pub async fn open_menu(&mut self, label: &str, name: &str, pos: BlockPos) -> Result<i32> {
+        self.extras.menus = true;
+        let marks = self.begin();
+        let session = self.session(name)?;
+        let mark = session.mark();
+        session
+            .use_item_on(InteractionHand::MainHand, pos, 1, face_centre(1))
+            .await?;
+        let mut opened = None;
+        session
+            .pump_until(DELIMITER_TIMEOUT, &mut |t| {
+                opened = t
+                    .play_since(mark, cb::OPEN_SCREEN)
+                    .find_map(|p| decode_exact::<OpenScreen>(&p.body).ok())
+                    .map(|open| open.container_id.0);
+                opened.is_some()
+            })
+            .await?;
+        let id = opened.with_context(|| format!("{name} got no open_screen for {pos:?}"))?;
+        self.end(label, &marks).await?;
+        Ok(id)
+    }
+
+    /// `name` closes menu `container_id` between ticks; recorded as `label`.
+    pub async fn close_menu(&mut self, label: &str, name: &str, container_id: i32) -> Result<()> {
+        let marks = self.begin();
+        self.session(name)?.close(container_id).await?;
+        self.end(label, &marks).await?;
+        Ok(())
+    }
+
+    /// The block entity at `pos` as the server holds it now (`None` when there is none), read
+    /// by the first player of the script: RCON sends it a `tellraw` whose `nbt` component
+    /// selects the whole block entity (path `{}`), and the reply is parsed from the
+    /// `system_chat` that player receives. Not `data get block`: Paper cuts the plain text of
+    /// a translatable message after 33 parts (its "Count visited parts" patch), so RCON gets
+    /// `data get` replies of more than a few keys truncated with `...`. Paper only (Plank's
+    /// `tellraw` resolves no `nbt` components).
+    pub async fn block_data(&mut self, pos: BlockPos) -> Result<Option<Compound>> {
+        self.queries += 1;
+        let marker = format!("plank-block-data-{} ", self.queries);
+        let player = self
+            .players
+            .first()
+            .map(|p| p.name.clone())
+            .context("block_data needs a player")?;
+        let command = format!(
+            "tellraw {player} [{{text:\"{marker}\"}},{{nbt:\"{{}}\",block:\"{} {} {}\"}}]",
+            pos.x, pos.y, pos.z
+        );
+        let answer = self.rcon.command(&command)?;
+        let session = self.session(&player)?;
+        let mark = session.mark();
+        let mut text = None;
+        session
+            .pump_until(DELIMITER_TIMEOUT, &mut |t| {
+                text = t.system_chats_since(mark).ok().and_then(|chats| {
+                    chats
+                        .iter()
+                        .map(crate::client::SystemMessage::plain)
+                        .find(|plain| plain.starts_with(&marker))
+                });
+                text.is_some()
+            })
+            .await?;
+        let text = text
+            .with_context(|| format!("`{command}` (answer {answer:?}) sent {player} no message"))?;
+        let snbt = text[marker.len()..].trim();
+        if snbt.is_empty() {
+            return Ok(None);
+        }
+        match plank_nbt::snbt::parse(snbt) {
+            Ok(Tag::Compound(entity)) => Ok(Some(entity)),
+            Ok(other) => bail!("`{command}` gave {other:?}"),
+            Err(e) => bail!("`{command}` gave {snbt:?}: {e:?}"),
+        }
+    }
+
+    /// Runs `command` through RCON between ticks without settling; nothing is recorded. For
+    /// queries whose answer is the point (`execute if`, `time query`).
+    pub fn query(&mut self, command: &str) -> Result<String> {
+        self.rcon.command(command)
     }
 
     /// Reads every player until none received a rendered packet for the quiet period.
@@ -1069,6 +1608,7 @@ impl<'a> TickScript<'a> {
     async fn read_all(&mut self, duration: Option<Duration>) -> Result<()> {
         let quiet = self.quiet;
         let options = self.options;
+        let extras = self.extras;
         let reads = self.players.iter_mut().map(|player| async move {
             let read = match duration {
                 Some(duration) => player.session.pump_for(duration).await.map(|()| true),
@@ -1076,7 +1616,7 @@ impl<'a> TickScript<'a> {
                     player
                         .session
                         .pump_until_signal_quiet(quiet, STEP_MAX, &mut |p| {
-                            p.state == State::Play && is_rendered(p.id, options)
+                            is_rendered_packet(p, options, extras)
                         })
                         .await
                 }
@@ -1363,6 +1903,211 @@ mod tests {
         assert_eq!(
             rows[2],
             ("saved G block_ticks".to_owned(), "<not saved>".to_owned())
+        );
+    }
+
+    #[test]
+    fn m9b_render_menus_and_items() {
+        use plank_protocol::packets::play::{ContainerSetContent, ContainerSetSlot};
+        use plank_protocol::types::{EncodedStack, LpVec3};
+        use plank_types::{TextComponent, Vec3};
+
+        let ore = stacks::encode_stack(&stacks::stack("iron_ore", 2).unwrap()).unwrap();
+        let beef = stacks::encode_stack(&stacks::stack("cooked_beef", 1).unwrap()).unwrap();
+        let furnace = plank_items::registry::id_of("minecraft:menu", "minecraft:furnace").unwrap();
+        let item = plank_items::registry::id_of("minecraft:entity_type", "minecraft:item").unwrap();
+        let packets = vec![
+            captured(&OpenScreen {
+                container_id: VarInt(1),
+                menu_type: VarInt(i32::try_from(furnace).unwrap()),
+                title: TextComponent::text("Furnace"),
+            }),
+            captured(&ContainerSetContent {
+                container_id: VarInt(1),
+                state_id: VarInt(1),
+                items: vec![ore.clone(), EncodedStack::EMPTY, EncodedStack::EMPTY],
+                carried: EncodedStack::EMPTY,
+            }),
+            captured(&ContainerSetSlot {
+                container_id: VarInt(1),
+                state_id: VarInt(2),
+                slot: 0,
+                stack: ore,
+            }),
+            captured(&ContainerSetData {
+                container_id: VarInt(1),
+                id: 2,
+                value: 1,
+            }),
+            captured(&AddEntity {
+                entity_id: VarInt(77),
+                uuid: uuid::Uuid::nil(),
+                entity_type: VarInt(i32::try_from(item).unwrap()),
+                x: 2.5,
+                y: -59.5,
+                z: 0.5,
+                velocity: LpVec3(Vec3 {
+                    x: 0.0,
+                    y: 0.2,
+                    z: 0.0,
+                }),
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: VarInt(0),
+            }),
+            captured(&SetEntityData {
+                entity_id: VarInt(77),
+                items: vec![plank_protocol::packets::play::EntityDataItem {
+                    index: 8,
+                    value: EntityDataValue::ItemStack(beef),
+                }],
+            }),
+            captured(&ContainerClose {
+                container_id: VarInt(1),
+            }),
+        ];
+        // Without extras nothing of this renders, as in M9.
+        assert!(render(&packets, RenderOptions::default()).is_empty());
+        let lines = render_with(&packets, RenderOptions::default(), RenderExtras::ALL);
+        assert_eq!(
+            lines,
+            [
+                "open w1 furnace",
+                "content w1 s1 [0=2 iron_ore] carried -",
+                "slot w1 s2 #0 2 iron_ore",
+                "data w1 2=1",
+                "item I1 at (2.500, -59.500, 0.500) motion (0.000, 0.200, 0.000)",
+                "item_data I1 1 cooked_beef",
+                "close w1",
+            ]
+        );
+        let menus = render_with(&packets, RenderOptions::default(), RenderExtras::MENUS);
+        assert_eq!(menus.len(), 5, "{menus:#?}");
+        for packet in &packets {
+            let shown = is_rendered_packet(packet, RenderOptions::default(), RenderExtras::ALL);
+            assert_eq!(shown, packet.id != cb::SET_ENTITY_DATA, "{}", packet.name());
+        }
+    }
+
+    /// A chunk record at `pos` with this root compound.
+    fn record(pos: ChunkPos, root: Compound) -> ChunkRecord {
+        ChunkRecord {
+            pos,
+            timestamp: 0,
+            sectors: (2, 1),
+            compression: 2,
+            external: false,
+            raw: Vec::new(),
+            body: world_scan::RecordBody::Nbt(root),
+        }
+    }
+
+    fn palette_entry(name: &str, properties: &[(&str, &str)]) -> Tag {
+        let mut entry = Compound::new();
+        entry.insert("Name", Tag::String(name.to_owned()));
+        if !properties.is_empty() {
+            let mut props = Compound::new();
+            for (k, v) in properties {
+                props.insert(*k, Tag::String((*v).to_owned()));
+            }
+            entry.insert("Properties", Tag::Compound(props));
+        }
+        Tag::Compound(entry)
+    }
+
+    #[test]
+    fn m9b_block_state_histogram() {
+        // Section y -4 (blocks -64..-49): air, with wheat age 3 at (1, -60, 2) and (3, -60, 3);
+        // 4 bits per entry, 16 entries per long.
+        let mut data = vec![0_i64; 256];
+        for (x, y, z) in [(1, -60, 2), (3, -60, 3)] {
+            let index = usize::try_from(((y & 15) * 16 + z) * 16 + x).unwrap();
+            data[index / 16] |= 1_i64 << ((index % 16) * 4);
+        }
+        let mut states = Compound::new();
+        states.insert(
+            "palette",
+            Tag::List(vec![
+                palette_entry("minecraft:air", &[]),
+                palette_entry("minecraft:wheat", &[("age", "3")]),
+            ]),
+        );
+        states.insert("data", Tag::LongArray(data));
+        let mut section = Compound::new();
+        section.insert("Y", Tag::Byte(-4));
+        section.insert("block_states", Tag::Compound(states));
+        let mut single = Compound::new();
+        single.insert(
+            "palette",
+            Tag::List(vec![palette_entry("minecraft:stone", &[])]),
+        );
+        let mut below = Compound::new();
+        below.insert("Y", Tag::Byte(-5));
+        below.insert("block_states", Tag::Compound(single));
+        let mut root = Compound::new();
+        root.insert(
+            "sections",
+            Tag::List(vec![Tag::Compound(below), Tag::Compound(section)]),
+        );
+        let records = BTreeMap::from([(ChunkPos::new(0, 0), record(ChunkPos::new(0, 0), root))]);
+
+        let counts =
+            block_state_histogram(&records, BlockPos::new(0, -60, 0), BlockPos::new(3, -60, 3));
+        assert_eq!(histogram_text(&counts), "air 14, wheat[age=3] 2");
+        // A box over a single-entry section, a missing section and a chunk without a record.
+        let counts = block_state_histogram(
+            &records,
+            BlockPos::new(14, -65, 0),
+            BlockPos::new(17, -65, 0),
+        );
+        assert_eq!(histogram_text(&counts), "<not saved> 2, stone 2");
+        let counts =
+            block_state_histogram(&records, BlockPos::new(0, -40, 0), BlockPos::new(0, -40, 1));
+        assert_eq!(histogram_text(&counts), "<no section> 2");
+    }
+
+    #[test]
+    fn m9b_saved_block_entities() {
+        let hopper = |x: i32, cooldown: i32| {
+            let mut entity = Compound::new();
+            entity.insert("id", Tag::String("minecraft:hopper".to_owned()));
+            entity.insert("x", Tag::Int(x));
+            entity.insert("y", Tag::Int(-60));
+            entity.insert("z", Tag::Int(4));
+            entity.insert("TransferCooldown", Tag::Int(cooldown));
+            Tag::Compound(entity)
+        };
+        let mut root = Compound::new();
+        root.insert(
+            "block_entities",
+            Tag::List(vec![hopper(3, 7), hopper(2, 8)]),
+        );
+        let records = BTreeMap::from([(ChunkPos::new(0, 0), record(ChunkPos::new(0, 0), root))]);
+        let order: Vec<BlockPos> = saved_block_entities(&records[&ChunkPos::new(0, 0)])
+            .iter()
+            .map(|(pos, _)| *pos)
+            .collect();
+        assert_eq!(order, [BlockPos::new(3, -60, 4), BlockPos::new(2, -60, 4)]);
+        let rows = block_entity_rows(
+            &records,
+            "saved",
+            &[
+                ("H1", BlockPos::new(2, -60, 4)),
+                ("none", BlockPos::new(5, -60, 4)),
+                ("far", BlockPos::new(40, -60, 4)),
+            ],
+        );
+        assert_eq!(
+            rows,
+            [
+                (
+                    "saved H1".to_owned(),
+                    "{TransferCooldown: 8, id: \"minecraft:hopper\"}".to_owned()
+                ),
+                ("saved none".to_owned(), "<none>".to_owned()),
+                ("saved far".to_owned(), "<not saved>".to_owned()),
+            ]
         );
     }
 
