@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use plank_data::blocks::{block, default_state};
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 use plank_world::BlockEntity;
 
 use super::events::{LightWork, WorldEvent};
@@ -334,4 +334,99 @@ fn obstruction_uses_the_given_boxes() {
     world.add_obstacle([0.2, 64.0, 0.2, 0.8, 65.8, 0.8]);
     assert!(world.obstructing(&[0.0, 64.0, 0.0, 1.0, 65.0, 1.0]));
     assert!(!world.obstructing(&[1.0, 64.0, 0.0, 2.0, 65.0, 1.0]));
+}
+
+/// M9b D4: −1 everywhere, otherwise a player who is not a spectator strictly closer than the
+/// radius to the block's lower corner (Euclidean, from the feet).
+#[test]
+fn fire_spread_gate_by_radius_and_players() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(10, 64, 10);
+    let player = |entity_id, x: f64, spectator| PlayerFacts {
+        entity_id,
+        feet: Vec3::new(x, 64.0, 10.0),
+        spectator,
+    };
+    // Nobody around: only −1 allows it.
+    assert!(!can_spread_fire_around(&world, pos));
+    world.context().rules.fire_spread_radius_around_player = -1;
+    assert!(can_spread_fire_around(&world, pos));
+    // 128 from the corner: 127.9 is inside, exactly 128 is not; spectators do not count.
+    world.context().rules.fire_spread_radius_around_player = 128;
+    world.set_players(vec![player(1, 10.0 + 128.0, false)]);
+    assert!(!can_spread_fire_around(&world, pos));
+    world.set_players(vec![player(1, 10.0 + 127.9, false)]);
+    assert!(can_spread_fire_around(&world, pos));
+    world.set_players(vec![player(1, 11.0, true), player(2, 10.0 + 200.0, false)]);
+    assert!(!can_spread_fire_around(&world, pos));
+    // Radius 0: never, even standing on the block.
+    world.context().rules.fire_spread_radius_around_player = 0;
+    world.set_players(vec![player(1, 10.0, false)]);
+    assert!(!can_spread_fire_around(&world, pos));
+}
+
+/// M9b D23: the quiet mutator writes the block entity without dropping its live entry and
+/// without making the chunk unsaved; the raw mutator does both.
+#[test]
+fn quiet_block_entity_mutator_keeps_live_entry_and_saved_state() {
+    let mut world = MemoryWorld::new();
+    world.set_block_default(P, state("minecraft:chest"), UpdateFlags::ALL);
+    let generation = crate::block_entity::ensure(&mut world, P).unwrap();
+    let chunk = P.chunk();
+    world.mark_saved(chunk);
+    world
+        .block_entity_quiet_mut(P)
+        .unwrap()
+        .nbt
+        .insert("TransferCooldown", 3);
+    assert_eq!(
+        world.block_entity(P).unwrap().nbt.int("TransferCooldown"),
+        Some(3)
+    );
+    assert_eq!(
+        world.context_ref().block_entities.generation(P),
+        Some(generation)
+    );
+    assert!(!world.chunk(chunk).unwrap().is_unsaved());
+    // Nothing to write where there is no block entity.
+    assert!(
+        world
+            .block_entity_quiet_mut(BlockPos::new(6, 70, -3))
+            .is_none()
+    );
+    assert!(!world.chunk(chunk).unwrap().is_unsaved());
+    world.block_entity_mut(P).unwrap();
+    assert_eq!(world.context_ref().block_entities.generation(P), None);
+    assert!(world.chunk(chunk).unwrap().is_unsaved());
+}
+
+/// M9b D24: a state change that keeps the block entity asks the ticker predicate again
+/// (`updateBlockEntityTicker`); the wrapper keeps its place in the list.
+#[test]
+fn kept_block_entities_rebind_their_ticker_on_state_changes() {
+    let mut world = MemoryWorld::new();
+    let crafter = state("minecraft:crafter");
+    let other = BlockPos::new(3, 70, 0);
+    world.set_block_default(P, crafter, UpdateFlags::ALL);
+    world.set_block_default(other, crafter, UpdateFlags::ALL);
+    let order = |world: &MemoryWorld| -> Vec<BlockPos> {
+        world
+            .context_ref()
+            .tickers
+            .tickers()
+            .iter()
+            .map(|t| t.pos)
+            .collect()
+    };
+    assert_eq!(order(&world), [P, other]);
+    // The ticker is dropped behind the rules' back; the next state change binds it again.
+    world.context().tickers.remove(P);
+    let triggered = state_with("minecraft:crafter", &[("triggered", "true")]);
+    world.set_block_default(P, triggered, UpdateFlags::ALL);
+    assert_eq!(order(&world), [other, P]);
+    // A kept block entity that still ticks is rebound in place.
+    world.set_block_default(other, crafter, UpdateFlags::ALL);
+    let rebound = state_with("minecraft:crafter", &[("crafting", "true")]);
+    world.set_block_default(other, rebound, UpdateFlags::ALL);
+    assert_eq!(order(&world), [other, P]);
 }

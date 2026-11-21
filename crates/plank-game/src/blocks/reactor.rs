@@ -1,5 +1,5 @@
-//! The M9 reaction table (M9 design D36): which block reacts to ticks, neighbour changes,
-//! block events and redstone, by block.
+//! The reaction table (M9 design D36, M9b design D39): which block reacts to ticks, neighbour
+//! changes, block events and redstone, by block.
 //!
 //! [`Reactor`] is orthogonal to the placement [`Family`](super::families::Family): a family
 //! decides how a block is placed and how its shape follows its neighbours, a reactor what it
@@ -9,7 +9,8 @@
 //! [`BlockBehaviour`](super::BlockBehaviour) hook as a `match` on [`reactor`] that calls the
 //! owning module (fluids, redstone, pistons, the ticked families, containers).
 //!
-//! The table is complete for M9; the per-block bodies arrive with their packages.
+//! The table is complete for M9 and M9b; the M9b bodies arrive with their packages (the W0
+//! routing calls their stubs).
 
 use std::sync::OnceLock;
 
@@ -87,13 +88,13 @@ pub enum Reactor {
     PistonHead,
     /// The moving piston block.
     MovingPiston,
-    /// Leaves (the `distance` tick).
+    /// Leaves (the `distance` tick; decay by random tick, M9b).
     Leaves,
-    /// Sugar cane, cactus and cactus flowers (the survival tick).
+    /// Sugar cane, cactus and cactus flowers (the survival tick; growth, M9b).
     Stalk,
-    /// Chorus plants and flowers (the survival tick).
+    /// Chorus plants and flowers (the survival tick; the flower's growth, M9b).
     Chorus,
-    /// Farmland and dirt paths (the tick back to dirt).
+    /// Farmland and dirt paths (the tick back to dirt; farmland's moisture, M9b).
     Tilled,
     /// Scaffolding (the distance tick).
     Scaffolding,
@@ -101,22 +102,156 @@ pub enum Reactor {
     Falling,
     /// A block whose only M9 reaction is its analog output (comparator input).
     Analog(AnalogKind),
-    /// No M9 reaction.
+    // M9b (design D39).
+    /// Wheat, carrots, potatoes, beetroots, torchflower and pitcher crops.
+    Crop,
+    /// Pumpkin and melon stems.
+    Stem,
+    /// Attached pumpkin and melon stems.
+    AttachedStem,
+    /// Nether wart.
+    NetherWart,
+    /// Sweet berry bushes.
+    SweetBerry,
+    /// Cocoa.
+    Cocoa,
+    /// Bamboo (the stalk).
+    Bamboo,
+    /// The bamboo sapling.
+    BambooSapling,
+    /// The head of a growing plant (twisting, weeping and cave vines; kelp is [`Reactor::Kelp`]).
+    GrowingHead(GrowingKind),
+    /// The body of a growing plant (kelp plants are [`Reactor::KelpPlant`]).
+    GrowingBody(GrowingKind),
+    /// Vines.
+    Vine,
+    /// Brown and red mushrooms.
+    Mushroom,
+    /// Saplings.
+    Sapling,
+    /// Mangrove propagules.
+    Propagule,
+    /// Open and closed eyeblossoms.
+    Eyeblossom,
+    /// Potted open and closed eyeblossoms.
+    PottedEyeblossom,
+    /// Turtle eggs.
+    TurtleEgg,
+    /// Sniffer eggs.
+    SnifferEgg,
+    /// Frogspawn.
+    Frogspawn,
+    /// Dried ghasts.
+    DriedGhast,
+    /// Grass blocks and mycelium (spread and decay).
+    SpreadingSnowy,
+    /// Crimson and warped nylium.
+    Nylium,
+    /// Ice.
+    Ice,
+    /// Snow layers.
+    SnowLayer,
+    /// Frosted ice.
+    FrostedIce,
+    /// Fire.
+    Fire,
+    /// Soul fire.
+    SoulFire,
+    /// The nether portal block.
+    NetherPortal,
+    /// Living corals (the dead variants do not react).
+    Coral(CoralKind),
+    /// Budding amethyst.
+    BuddingAmethyst,
+    /// Weathering copper blocks without another reaction (full blocks, stairs, slabs, grates,
+    /// chains, bars, lanterns, lightning rods). Weathering bulbs, doors, trapdoors, chests and
+    /// golem statues keep their own reactor and weather too.
+    Weathering,
+    /// Pointed dripstone and sulfur spikes.
+    Speleothem,
+    /// Cauldrons.
+    Cauldron(CauldronKind),
+    /// The composter.
+    Composter,
+    /// Furnaces, smokers and blast furnaces.
+    Furnace,
+    /// Brewing stands.
+    BrewingStand,
+    /// Campfires and soul campfires.
+    Campfire,
+    /// The daylight detector.
+    DaylightDetector,
+    /// Rails (detector rails stay inert until M10).
+    Rail(RailKind),
+    /// Jukeboxes.
+    Jukebox,
+    /// Lecterns.
+    Lectern,
+    /// Shelves.
+    Shelf,
+    /// The end gateway.
+    EndGateway,
+    /// No reaction.
     None,
 }
 
-/// Which analog output a [`Reactor::Analog`] block has (RS §1.5).
+/// Which growing plant a [`Reactor::GrowingHead`] or [`Reactor::GrowingBody`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrowingKind {
+    /// Kelp (its head's random tick is routed with this kind).
+    Kelp,
+    /// Twisting vines.
+    TwistingVines,
+    /// Weeping vines.
+    WeepingVines,
+    /// Cave vines.
+    CaveVines,
+}
+
+/// Which living coral a [`Reactor::Coral`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoralKind {
+    /// Coral blocks.
+    Block,
+    /// Coral plants.
+    Plant,
+    /// Standing coral fans.
+    Fan,
+    /// Coral wall fans.
+    WallFan,
+}
+
+/// Which cauldron a [`Reactor::Cauldron`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CauldronKind {
+    /// The empty cauldron.
+    Empty,
+    /// The water cauldron.
+    Water,
+    /// The lava cauldron.
+    Lava,
+    /// The powder snow cauldron.
+    PowderSnow,
+}
+
+/// Which rail a [`Reactor::Rail`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RailKind {
+    /// The plain rail (curves, the T switch).
+    Plain,
+    /// The powered rail.
+    Powered,
+    /// The activator rail.
+    Activator,
+}
+
+/// Which analog output a [`Reactor::Analog`] block has (RS §1.5). The M9b blocks with an analog
+/// output (furnaces, brewing stands, cauldrons, the composter, lecterns, jukeboxes) have their
+/// own reactor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalogKind {
     /// Shulker boxes (a container in the live store).
     ShulkerBox,
-    /// Furnaces, smokers, blast furnaces and brewing stands: containers outside the live store
-    /// until M9b (read from their NBT).
-    NbtContainer,
-    /// Empty, water, lava and powder snow cauldrons.
-    Cauldron,
-    /// The composter.
-    Composter,
     /// Cakes.
     Cake,
     /// Candle cakes.
@@ -129,8 +264,6 @@ pub enum AnalogKind {
     Beehive,
     /// Chiseled bookshelves.
     ChiseledBookshelf,
-    /// Lecterns.
-    Lectern,
     /// Copper golem statues.
     CopperGolemStatue,
     /// The creaking heart.
@@ -141,11 +274,10 @@ pub enum AnalogKind {
     SculkSensor,
     /// Decorated pots.
     DecoratedPot,
-    /// Jukeboxes (0 until M9b plays discs).
-    Jukebox,
 }
 
 /// The reactor of a probe class (`name` is the block's identifier).
+#[allow(clippy::too_many_lines)]
 fn reactor_of_class(class: &str, name: &str) -> Reactor {
     use AnalogKind as A;
     use Reactor as R;
@@ -204,18 +336,12 @@ fn reactor_of_class(class: &str, name: &str) -> Reactor {
         | "ConcretePowderBlock"
         | "AnvilBlock" => R::Falling,
         "ShulkerBoxBlock" => R::Analog(A::ShulkerBox),
-        "FurnaceBlock" | "SmokerBlock" | "BlastFurnaceBlock" | "BrewingStandBlock" => {
-            R::Analog(A::NbtContainer)
-        }
-        "CauldronBlock" | "LayeredCauldronBlock" | "LavaCauldronBlock" => R::Analog(A::Cauldron),
-        "ComposterBlock" => R::Analog(A::Composter),
         "CakeBlock" => R::Analog(A::Cake),
         "CandleCakeBlock" => R::Analog(A::CandleCake),
         "EndPortalFrameBlock" => R::Analog(A::EndPortalFrame),
         "RespawnAnchorBlock" => R::Analog(A::RespawnAnchor),
         "BeehiveBlock" => R::Analog(A::Beehive),
         "ChiseledBookShelfBlock" => R::Analog(A::ChiseledBookshelf),
-        "LecternBlock" => R::Analog(A::Lectern),
         "CopperGolemStatueBlock" | "WeatheringCopperGolemStatueBlock" => {
             R::Analog(A::CopperGolemStatue)
         }
@@ -223,7 +349,91 @@ fn reactor_of_class(class: &str, name: &str) -> Reactor {
         "CommandBlock" => R::Analog(A::CommandBlock),
         "SculkSensorBlock" | "CalibratedSculkSensorBlock" => R::Analog(A::SculkSensor),
         "DecoratedPotBlock" => R::Analog(A::DecoratedPot),
-        "JukeboxBlock" => R::Analog(A::Jukebox),
+        _ => m9b_reactor_of_class(class, name),
+    }
+}
+
+/// The M9b reactors (design D39).
+fn m9b_reactor_of_class(class: &str, name: &str) -> Reactor {
+    use GrowingKind as G;
+    use Reactor as R;
+    match class {
+        "CropBlock"
+        | "CarrotBlock"
+        | "PotatoBlock"
+        | "BeetrootBlock"
+        | "TorchflowerCropBlock"
+        | "PitcherCropBlock" => R::Crop,
+        "StemBlock" => R::Stem,
+        "AttachedStemBlock" => R::AttachedStem,
+        "NetherWartBlock" => R::NetherWart,
+        "SweetBerryBushBlock" => R::SweetBerry,
+        "CocoaBlock" => R::Cocoa,
+        "BambooStalkBlock" => R::Bamboo,
+        "BambooSaplingBlock" => R::BambooSapling,
+        "TwistingVinesBlock" => R::GrowingHead(G::TwistingVines),
+        "WeepingVinesBlock" => R::GrowingHead(G::WeepingVines),
+        "CaveVinesBlock" => R::GrowingHead(G::CaveVines),
+        "TwistingVinesPlantBlock" => R::GrowingBody(G::TwistingVines),
+        "WeepingVinesPlantBlock" => R::GrowingBody(G::WeepingVines),
+        "CaveVinesPlantBlock" => R::GrowingBody(G::CaveVines),
+        "VineBlock" => R::Vine,
+        "MushroomBlock" => R::Mushroom,
+        "SaplingBlock" => R::Sapling,
+        "MangrovePropaguleBlock" => R::Propagule,
+        "EyeblossomBlock" => R::Eyeblossom,
+        "FlowerPotBlock"
+            if matches!(
+                name,
+                "minecraft:potted_open_eyeblossom" | "minecraft:potted_closed_eyeblossom"
+            ) =>
+        {
+            R::PottedEyeblossom
+        }
+        "TurtleEggBlock" => R::TurtleEgg,
+        "SnifferEggBlock" => R::SnifferEgg,
+        "FrogspawnBlock" => R::Frogspawn,
+        "DriedGhastBlock" => R::DriedGhast,
+        "GrassBlock" | "MyceliumBlock" => R::SpreadingSnowy,
+        "NyliumBlock" => R::Nylium,
+        "IceBlock" => R::Ice,
+        "SnowLayerBlock" => R::SnowLayer,
+        "FrostedIceBlock" => R::FrostedIce,
+        "FireBlock" => R::Fire,
+        "SoulFireBlock" => R::SoulFire,
+        "NetherPortalBlock" => R::NetherPortal,
+        "CoralBlock" => R::Coral(CoralKind::Block),
+        "CoralPlantBlock" => R::Coral(CoralKind::Plant),
+        "CoralFanBlock" => R::Coral(CoralKind::Fan),
+        "CoralWallFanBlock" => R::Coral(CoralKind::WallFan),
+        "BuddingAmethystBlock" => R::BuddingAmethyst,
+        "WeatheringCopperFullBlock"
+        | "WeatheringCopperStairBlock"
+        | "WeatheringCopperSlabBlock"
+        | "WeatheringCopperGrateBlock"
+        | "WeatheringCopperChainBlock"
+        | "WeatheringCopperBarsBlock"
+        | "WeatheringLanternBlock"
+        | "WeatheringLightningRodBlock" => R::Weathering,
+        "PointedDripstoneBlock" | "SulfurSpikeBlock" => R::Speleothem,
+        "CauldronBlock" => R::Cauldron(CauldronKind::Empty),
+        "LayeredCauldronBlock" if name == "minecraft:powder_snow_cauldron" => {
+            R::Cauldron(CauldronKind::PowderSnow)
+        }
+        "LayeredCauldronBlock" => R::Cauldron(CauldronKind::Water),
+        "LavaCauldronBlock" => R::Cauldron(CauldronKind::Lava),
+        "ComposterBlock" => R::Composter,
+        "FurnaceBlock" | "SmokerBlock" | "BlastFurnaceBlock" => R::Furnace,
+        "BrewingStandBlock" => R::BrewingStand,
+        "CampfireBlock" => R::Campfire,
+        "DaylightDetectorBlock" => R::DaylightDetector,
+        "RailBlock" => R::Rail(RailKind::Plain),
+        "PoweredRailBlock" if name == "minecraft:activator_rail" => R::Rail(RailKind::Activator),
+        "PoweredRailBlock" => R::Rail(RailKind::Powered),
+        "JukeboxBlock" => R::Jukebox,
+        "LecternBlock" => R::Lectern,
+        "ShelfBlock" => R::Shelf,
+        "EndGatewayBlock" => R::EndGateway,
         _ => R::None,
     }
 }
@@ -316,14 +526,86 @@ mod tests {
             ("anvil", R::Falling),
             ("white_concrete_powder", R::Falling),
             ("shulker_box", R::Analog(A::ShulkerBox)),
-            ("furnace", R::Analog(A::NbtContainer)),
-            ("water_cauldron", R::Analog(A::Cauldron)),
-            ("composter", R::Analog(A::Composter)),
             ("cake", R::Analog(A::Cake)),
-            ("lectern", R::Analog(A::Lectern)),
-            ("jukebox", R::Analog(A::Jukebox)),
             ("stone", R::None),
             ("air", R::None),
+        ] {
+            assert_eq!(of(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn m9b_blocks_have_their_reactor() {
+        use Reactor as R;
+        for (name, expected) in [
+            ("wheat", R::Crop),
+            ("pitcher_crop", R::Crop),
+            ("melon_stem", R::Stem),
+            ("attached_pumpkin_stem", R::AttachedStem),
+            ("nether_wart", R::NetherWart),
+            ("sweet_berry_bush", R::SweetBerry),
+            ("cocoa", R::Cocoa),
+            ("bamboo", R::Bamboo),
+            ("bamboo_sapling", R::BambooSapling),
+            ("cave_vines", R::GrowingHead(GrowingKind::CaveVines)),
+            (
+                "weeping_vines_plant",
+                R::GrowingBody(GrowingKind::WeepingVines),
+            ),
+            ("vine", R::Vine),
+            ("red_mushroom", R::Mushroom),
+            ("oak_sapling", R::Sapling),
+            ("mangrove_propagule", R::Propagule),
+            ("open_eyeblossom", R::Eyeblossom),
+            ("potted_closed_eyeblossom", R::PottedEyeblossom),
+            ("potted_poppy", R::None),
+            ("turtle_egg", R::TurtleEgg),
+            ("sniffer_egg", R::SnifferEgg),
+            ("frogspawn", R::Frogspawn),
+            ("dried_ghast", R::DriedGhast),
+            ("grass_block", R::SpreadingSnowy),
+            ("mycelium", R::SpreadingSnowy),
+            ("warped_nylium", R::Nylium),
+            ("ice", R::Ice),
+            ("snow", R::SnowLayer),
+            ("frosted_ice", R::FrostedIce),
+            ("fire", R::Fire),
+            ("soul_fire", R::SoulFire),
+            ("nether_portal", R::NetherPortal),
+            ("tube_coral_block", R::Coral(CoralKind::Block)),
+            ("brain_coral", R::Coral(CoralKind::Plant)),
+            ("fire_coral_fan", R::Coral(CoralKind::Fan)),
+            ("horn_coral_wall_fan", R::Coral(CoralKind::WallFan)),
+            ("dead_tube_coral_block", R::None),
+            ("budding_amethyst", R::BuddingAmethyst),
+            ("copper_block", R::Weathering),
+            ("exposed_cut_copper_stairs", R::Weathering),
+            ("copper_lantern", R::Weathering),
+            ("waxed_copper_block", R::None),
+            ("pointed_dripstone", R::Speleothem),
+            ("sulfur_spike", R::Speleothem),
+            ("cauldron", R::Cauldron(CauldronKind::Empty)),
+            ("water_cauldron", R::Cauldron(CauldronKind::Water)),
+            ("lava_cauldron", R::Cauldron(CauldronKind::Lava)),
+            (
+                "powder_snow_cauldron",
+                R::Cauldron(CauldronKind::PowderSnow),
+            ),
+            ("composter", R::Composter),
+            ("furnace", R::Furnace),
+            ("smoker", R::Furnace),
+            ("blast_furnace", R::Furnace),
+            ("brewing_stand", R::BrewingStand),
+            ("soul_campfire", R::Campfire),
+            ("daylight_detector", R::DaylightDetector),
+            ("rail", R::Rail(RailKind::Plain)),
+            ("powered_rail", R::Rail(RailKind::Powered)),
+            ("activator_rail", R::Rail(RailKind::Activator)),
+            ("detector_rail", R::None),
+            ("jukebox", R::Jukebox),
+            ("lectern", R::Lectern),
+            ("oak_shelf", R::Shelf),
+            ("end_gateway", R::EndGateway),
         ] {
             assert_eq!(of(name), expected, "{name}");
         }

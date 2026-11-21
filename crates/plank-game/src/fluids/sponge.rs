@@ -47,7 +47,7 @@ use crate::blocks::sign::{play_block_sound, sound_id};
 use crate::loot::random::RandomSource;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
-use crate::world::{BlockWorld, ContainerViewer, Direction, WorldContext, relative};
+use crate::world::{BlockWorld, ContainerViewer, Direction, PlayerFacts, WorldContext, relative};
 
 /// `SpongeBlock.MAX_DEPTH`: how deep the search goes from the sponge.
 pub const MAX_DEPTH: i32 = 6;
@@ -319,6 +319,11 @@ impl BlockWorld for Overlay<'_> {
         None
     }
 
+    fn block_entity_quiet_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
+        let _ = pos;
+        None
+    }
+
     fn put_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> Option<BlockEntity> {
         let _ = (pos, entity);
         None
@@ -372,6 +377,10 @@ impl BlockWorld for Overlay<'_> {
 
     fn container_viewers(&self) -> &[ContainerViewer] {
         self.world.container_viewers()
+    }
+
+    fn players(&self) -> &[PlayerFacts] {
+        self.world.players()
     }
 }
 

@@ -11,9 +11,11 @@
 //! the chunk was sent to, block ticking or not: Paper does the same (M9 spike S2, D6 dropped).
 //! Block ticking comes from the ticking levels ([`super::chunks::ticking`], D5).
 //!
-//! The rules read a snapshot of the level (D13): the dimension's fluid attributes
-//! ([`plank_game::world::Environment`]) are refreshed whenever a view is built, and the game
-//! rules ([`plank_game::world::Rules`]) whenever a rule changes
+//! The rules read a snapshot of the level (D13): the dimension's facts in
+//! [`plank_game::world::Environment`] (the fluid attributes, sky light, `infiniburn`) are
+//! refreshed whenever a view is built, its time and weather facts once per tick
+//! (`game::environment`, M9b D4), and the game rules ([`plank_game::world::Rules`]) whenever a
+//! rule changes
 //! ([`ServerState::refresh_rules`], from `set_game_rule`) and whenever
 //! [`ServerState::level_blocks`] builds a view, so a `/gamerule` applies at once to the next
 //! view, including the ones built directly with [`LevelBlocks::new`] (digging, signs, block
@@ -21,8 +23,10 @@
 //!
 //! The raw block-entity mutators drop the live entry of their position from the domain's
 //! block-entity store (M9 design D15) and keep the block-entity tickers in step (D9): storing
-//! a block entity adds, rebinds or drops the ticker of its position, removing one drops it. The players with a container menu open are a snapshot
-//! taken when the view is built ([`super::containers::viewer_snapshot`], D17).
+//! a block entity adds, rebinds or drops the ticker of its position, removing one drops it; the
+//! quiet mutator (M9b D23) neither drops the live entry nor makes the chunk unsaved. The players
+//! with a container menu open ([`super::containers::viewer_snapshot`], D17) and the players in
+//! the level (M9b D4) are snapshots taken when [`ServerState::level_blocks`] builds the view.
 
 use indexmap::IndexMap;
 use plank_data::dimension::DimensionType;
@@ -30,7 +34,9 @@ use plank_data::shapes::Aabb;
 use plank_game::blocks::{self, BlockBehaviour};
 use plank_game::world::events::ChangedBlocks;
 use plank_game::world::flags::DEFAULT_MAX_CHAINED_NEIGHBOR_UPDATES;
-use plank_game::world::{BlockWorld, ContainerViewer, Environment, Rules, WorldContext};
+use plank_game::world::{
+    BlockWorld, ContainerViewer, Environment, PlayerFacts, Rules, WorldContext,
+};
 use plank_ports::ConnectionId;
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{BlockEntity, BlockWrite, Chunk, LocalPos, ScheduledTicks};
@@ -131,25 +137,29 @@ pub(crate) struct LevelBlocks<'a> {
     obstacles: Vec<Aabb>,
     /// The players with a container menu open (D17).
     viewers: Vec<ContainerViewer>,
+    /// The players in the level (M9b D4).
+    players: Vec<PlayerFacts>,
     behaviour: &'static dyn BlockBehaviour,
 }
 
 impl<'a> LevelBlocks<'a> {
     /// A view over `chunks` at `game_time`, with the given entity boxes blocking building.
-    /// The rules' environment snapshot is refreshed from the level's dimension (D13).
+    /// The dimension's facts in the rules' environment snapshot are refreshed (D13); its time
+    /// and weather facts stay as the tick computed them.
     pub fn new(
         chunks: &'a mut ChunkManager,
         changes: &'a mut BlockChanges,
         game_time: i64,
         obstacles: Vec<Aabb>,
     ) -> Self {
-        changes.context.environment = environment(chunks.dimension());
+        refresh_dimension(&mut changes.context.environment, chunks.dimension());
         Self {
             chunks,
             changes,
             game_time,
             obstacles,
             viewers: Vec::new(),
+            players: Vec::new(),
             behaviour: blocks::vanilla(),
         }
     }
@@ -158,6 +168,13 @@ impl<'a> LevelBlocks<'a> {
     #[must_use]
     pub fn with_viewers(mut self, viewers: Vec<ContainerViewer>) -> Self {
         self.viewers = viewers;
+        self
+    }
+
+    /// The same view with the players in the level.
+    #[must_use]
+    pub fn with_players(mut self, players: Vec<PlayerFacts>) -> Self {
+        self.players = players;
         self
     }
 
@@ -170,22 +187,39 @@ impl<'a> LevelBlocks<'a> {
     }
 }
 
-/// The dimension attributes the fluid rules read (D13, D22).
-fn environment(dimension: &DimensionType) -> Environment {
-    Environment {
-        fast_lava: dimension.fast_lava,
-        water_evaporates: dimension.water_evaporates,
+/// Refreshes the dimension's facts the block rules read (D13, D22; M9b D4).
+fn refresh_dimension(environment: &mut Environment, dimension: &DimensionType) {
+    environment.fast_lava = dimension.fast_lava;
+    environment.water_evaporates = dimension.water_evaporates;
+    environment.has_skylight = dimension.has_skylight;
+    environment.infiniburn = infiniburn(dimension);
+}
+
+/// The dimension type's `infiniburn` tag (the three vanilla dimension types' values).
+fn infiniburn(dimension: &DimensionType) -> &'static str {
+    match dimension.name {
+        "minecraft:the_nether" => "minecraft:infiniburn_nether",
+        "minecraft:the_end" => "minecraft:infiniburn_end",
+        _ => "minecraft:infiniburn_overworld",
     }
 }
 
-/// The game rules the block rules read (D13), as they are now.
+/// The game rules the block rules read (D13; M9b D4), as they are now.
 fn rules(rules: &GameRules) -> Rules {
+    let defaults = Rules::default();
     Rules {
         random_tick_speed: rules
             .get_int("random_tick_speed")
-            .unwrap_or(Rules::default().random_tick_speed),
+            .unwrap_or(defaults.random_tick_speed),
         water_source_conversion: rules.get_bool("water_source_conversion"),
         lava_source_conversion: rules.get_bool("lava_source_conversion"),
+        fire_spread_radius_around_player: rules
+            .get_int("fire_spread_radius_around_player")
+            .unwrap_or(defaults.fire_spread_radius_around_player),
+        max_snow_accumulation_height: rules
+            .get_int("max_snow_accumulation_height")
+            .unwrap_or(defaults.max_snow_accumulation_height),
+        spread_vines: rules.get_bool("spread_vines"),
     }
 }
 
@@ -242,15 +276,26 @@ impl BlockWorld for LevelBlocks<'_> {
             .get_mut(local_pos(pos))
     }
 
+    fn block_entity_quiet_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
+        let chunk = self.chunk_mut(pos)?;
+        // Only unshare the block entities when there is one to write.
+        chunk.block_entities().get(local_pos(pos))?;
+        chunk.block_entities_quiet_mut().get_mut(local_pos(pos))
+    }
+
     fn put_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> Option<BlockEntity> {
         self.changes.context.block_entities.invalidate(pos);
         let kind = entity.kind;
+        let state = self.state(pos);
         let old = self
             .chunk_mut(pos)?
             .block_entities_mut()
             .insert(local_pos(pos), entity);
         // D9: a ticking kind gets (or rebinds) its ticker, any other kind drops it.
-        self.changes.context.tickers.update(pos, kind);
+        let context = &mut self.changes.context;
+        context
+            .tickers
+            .update(pos, kind, state, &context.environment);
         old
     }
 
@@ -310,6 +355,10 @@ impl BlockWorld for LevelBlocks<'_> {
     fn container_viewers(&self) -> &[ContainerViewer] {
         &self.viewers
     }
+
+    fn players(&self) -> &[PlayerFacts] {
+        &self.players
+    }
 }
 
 impl ServerState {
@@ -320,10 +369,12 @@ impl ServerState {
 
     /// The overworld's blocks as a [`BlockWorld`]: players that are not spectators block
     /// building with a standing player's box; the players with a container menu open are
-    /// snapshotted for the opener rechecks; the rules' game-rule snapshot is refreshed (D13).
+    /// snapshotted for the opener rechecks, and every player for the fire and growth rules
+    /// (M9b D4); the rules' game-rule snapshot is refreshed (D13).
     pub(crate) fn level_blocks(&mut self) -> LevelBlocks<'_> {
         self.refresh_rules();
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players);
+        let players = player_snapshot(&self.players);
         let obstacles = self
             .players
             .values()
@@ -348,7 +399,25 @@ impl ServerState {
             obstacles,
         )
         .with_viewers(viewers)
+        .with_players(players)
     }
+}
+
+/// The players in the level as the block rules see them (M9b D4), in connection order.
+fn player_snapshot(
+    players: &rustc_hash::FxHashMap<plank_ports::ConnectionId, super::player::Player>,
+) -> Vec<PlayerFacts> {
+    let mut connections: Vec<_> = players.keys().copied().collect();
+    connections.sort_unstable();
+    connections
+        .into_iter()
+        .filter_map(|connection| players.get(&connection))
+        .map(|player| PlayerFacts {
+            entity_id: player.entity_id(),
+            feet: player.pos(),
+            spectator: player.is_spectator(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -416,9 +485,20 @@ mod tests {
                 random_tick_speed: 7,
                 water_source_conversion: false,
                 lava_source_conversion: false,
+                ..Rules::default()
             }
         );
-        assert_eq!(world.context_ref().environment, Environment::default());
+        // The overworld's facts.
+        let environment = world.context_ref().environment;
+        assert_eq!(
+            (
+                environment.fast_lava,
+                environment.water_evaporates,
+                environment.has_skylight,
+                environment.infiniburn
+            ),
+            (false, false, true, "minecraft:infiniburn_overworld")
+        );
         state
             .set_game_rule("lava_source_conversion", RuleValue::Bool(true))
             .unwrap();
@@ -435,12 +515,18 @@ mod tests {
         let mut chunks =
             ChunkManager::new(LevelId::OVERWORLD, nether, 2, &StorageTuning::default());
         let mut changes = BlockChanges::default();
+        changes.context.environment.raining = true;
         let world = LevelBlocks::new(&mut chunks, &mut changes, 0, Vec::new());
+        // The dimension's facts change; the weather the tick computed stays.
         assert_eq!(
             world.context_ref().environment,
             Environment {
                 fast_lava: true,
                 water_evaporates: true,
+                has_skylight: false,
+                infiniburn: "minecraft:infiniburn_nether",
+                raining: true,
+                ..Environment::default()
             }
         );
     }

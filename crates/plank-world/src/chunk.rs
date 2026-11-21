@@ -733,6 +733,13 @@ impl Chunk {
         Arc::make_mut(&mut self.block_entities)
     }
 
+    /// Mutable block entities (unshared on first write) without making the chunk unsaved: for
+    /// values vanilla changes without `setChanged` (a furnace's timers, a hopper's cooldown),
+    /// which a save writes only when the chunk is saved for another reason.
+    pub fn block_entities_quiet_mut(&mut self) -> &mut BlockEntities {
+        Arc::make_mut(&mut self.block_entities)
+    }
+
     /// The scheduled block and fluid ticks.
     pub fn scheduled_ticks(&self) -> &ScheduledTicks {
         &self.ticks
@@ -1678,6 +1685,10 @@ mod tests {
         chunk.mark_saved();
         let _ = chunk.block_entities_mut();
         assert!(chunk.is_unsaved());
+        // The quiet accessor leaves the saved state alone.
+        chunk.mark_saved();
+        let _ = chunk.block_entities_quiet_mut();
+        assert!(!chunk.is_unsaved());
     }
 
     #[test]

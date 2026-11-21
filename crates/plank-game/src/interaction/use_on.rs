@@ -19,6 +19,14 @@
 //!    The powder snow bucket places powder snow like a block item, with its own sound
 //!    (`item.bucket.empty_powder_snow`), and survival players get an empty bucket back.
 //!
+//! The M9b blocks and items (design D39) join each step in vanilla's order, through their
+//! owners' modules: the block's `useItemOn` (`m9b_block_use_item_on`: campfire food,
+//! composter items, jukebox discs, lectern books, TNT with flint and steel or a fire charge),
+//! its `useWithoutItem` (`m9b_use_without_item`: the daylight detector, sweet berry and cave
+//! vine harvests, the composter at level 8, the lectern's menu, the jukebox's eject, the
+//! shelf's swap) and the item's `useOn` (`m9b_item_use_on`: bone meal, flint and steel, fire
+//! charges). Each answers `None` for a click it does not take, and the M9 path goes on.
+//!
 //! [`use_item_with`] handles items used without a block target: buckets
 //! ([`super::bucket::use_item_with`], M9 D21) and the items that place on water (lily pads,
 //! frogspawn), which aim with the same ray trace ([`super::clip`]) as buckets.
@@ -35,14 +43,17 @@ use super::clip::{self, ClipFluid};
 use super::place::{Placed, place_block_item};
 use super::place_context::{Hand, Hit, PlaceContext, Placer};
 use super::rules::{SpawnProtection, within_world_border};
+use crate::block_entity::{campfire, jukebox, lectern};
 use crate::blocks::families::state::{self, get_bool, get_dir, name, with_bool, with_dir};
 use crate::blocks::families::{self, Family, family, tier2_campfire, tier2_lectern, tier2_tools};
+use crate::blocks::reactor::{GrowingKind, Reactor, reactor};
 use crate::blocks::sign::{self, Applicator, SignEditors};
+use crate::blocks::{composter, shelf};
 use crate::loot::random::RandomSource;
-use crate::redstone;
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
 use crate::world::{BlockWorld, Direction, relative, remove_block};
+use crate::{fire, redstone};
 
 /// Who swings the arm after a successful interaction (`InteractionResult.SwingSource`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +239,9 @@ fn item_use_on(
     if !placer.may_build() && !can_place_on(stack, world.as_dyn(), hit.pos) {
         return UseOutcome::of(InteractionResult::Pass);
     }
+    if let Some(outcome) = m9b_item_use_on(world, context, hand, stack, hit) {
+        return outcome;
+    }
     let powder_snow_bucket = stack.item().name() == "minecraft:powder_snow_bucket";
     let events_before = world.context_ref().events.events().len();
     let Placed { result, replies } =
@@ -244,6 +258,25 @@ fn item_use_on(
         return transformed;
     }
     UseOutcome { result, replies }
+}
+
+/// The `useOn` of the M9b items (D39): bone meal ([`super::bone_meal::use_on`]), flint and
+/// steel and fire charges ([`fire::starter::use_on`]); `None` for other items or when nothing
+/// was done.
+fn m9b_item_use_on(
+    world: &mut dyn BlockWorld,
+    context: &mut UseContext<'_, '_>,
+    hand: Hand,
+    stack: &mut ItemStack,
+    hit: Hit,
+) -> Option<UseOutcome> {
+    match stack.item().name() {
+        "minecraft:bone_meal" => super::bone_meal::use_on(world, context, hand, stack, hit),
+        "minecraft:flint_and_steel" | "minecraft:fire_charge" => {
+            fire::starter::use_on(world, context, hand, stack, hit)
+        }
+        _ => None,
+    }
 }
 
 /// `SolidBucketItem.useOn` after its block was placed: Paper's replay played the item's place
@@ -302,6 +335,9 @@ fn block_use_item_on(
     {
         return outcome;
     }
+    if let Some(outcome) = m9b_block_use_item_on(world, context, hand, stack, state, hit) {
+        return outcome;
+    }
     match family(state) {
         Family::Lectern => {
             return UseOutcome::of(tier2_lectern::use_item_on(state, hand, stack));
@@ -322,6 +358,34 @@ fn block_use_item_on(
         _ => {}
     }
     UseOutcome::of(sign_use_item_on(world, context, stack, state, hit))
+}
+
+/// The `useItemOn` of the M9b blocks (D39): campfire food, composter items, jukebox discs,
+/// lectern books and TNT with flint and steel or a fire charge; `None` for other blocks or a
+/// click they do not take.
+fn m9b_block_use_item_on(
+    world: &mut dyn BlockWorld,
+    context: &mut UseContext<'_, '_>,
+    hand: Hand,
+    stack: &mut ItemStack,
+    state: u16,
+    hit: Hit,
+) -> Option<UseOutcome> {
+    match reactor(state) {
+        Reactor::Campfire => campfire::use_item_on(world, context, hand, stack, state, hit),
+        Reactor::Composter => composter::use_item_on(world, context, hand, stack, state, hit),
+        Reactor::Jukebox => jukebox::use_item_on(world, context, hand, stack, state, hit),
+        Reactor::Lectern => lectern::use_item_on(world, context, hand, stack, state, hit),
+        _ if name(state) == "minecraft:tnt"
+            && matches!(
+                stack.item().name(),
+                "minecraft:flint_and_steel" | "minecraft:fire_charge"
+            ) =>
+        {
+            fire::starter::tnt_use_item_on(world, context, hand, stack, state, hit)
+        }
+        _ => None,
+    }
 }
 
 /// `SignBlock.useItemOn`: applicators (dyes, glow and ink sacs, honeycomb); a hanging sign
@@ -395,10 +459,40 @@ fn block_use_without_item(
             {
                 return outcome;
             }
+            if let Some(outcome) = m9b_use_without_item(world, context, state, hit) {
+                return outcome;
+            }
             UseOutcome::of(
                 (context.containers)(world, placer, pos, state).unwrap_or(InteractionResult::Pass),
             )
         }
+    }
+}
+
+/// The `useWithoutItem` of the M9b blocks (D39): the daylight detector, the sweet berry and
+/// cave vine harvests, the composter at level 8, the lectern's menu, the jukebox's eject and
+/// the shelf's swap; `None` for other blocks or a click they do not take.
+fn m9b_use_without_item(
+    world: &mut dyn BlockWorld,
+    context: &mut UseContext<'_, '_>,
+    state: u16,
+    hit: Hit,
+) -> Option<UseOutcome> {
+    use crate::growth::{berries, growing};
+    match reactor(state) {
+        Reactor::DaylightDetector => {
+            redstone::daylight::use_without_item(world, context, state, hit)
+        }
+        Reactor::SweetBerry => berries::use_without_item(world, context, state, hit),
+        Reactor::GrowingHead(GrowingKind::CaveVines)
+        | Reactor::GrowingBody(GrowingKind::CaveVines) => {
+            growing::use_without_item(world, context, state, hit)
+        }
+        Reactor::Composter => composter::use_without_item(world, context, state, hit),
+        Reactor::Lectern => lectern::use_without_item(world, context, state, hit),
+        Reactor::Jukebox => jukebox::use_without_item(world, context, state, hit),
+        Reactor::Shelf => shelf::use_without_item(world, context, state, hit),
+        _ => None,
     }
 }
 

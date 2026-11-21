@@ -163,6 +163,38 @@ pub enum WorldEvent {
         /// The block state.
         state: u16,
     },
+    /// `level_particles` (`ServerLevel.sendParticles`, M9b design D12): to the players within
+    /// 32 blocks of `pos` (512 with `override_limiter`), with the default randomization.
+    Particles {
+        /// The particle and its options.
+        particle: Particle,
+        /// `overrideLimiter`.
+        override_limiter: bool,
+        /// `alwaysShow`.
+        always_show: bool,
+        /// Position.
+        pos: [f64; 3],
+        /// The spread on each axis (`xDist`, `yDist`, `zDist`).
+        dist: [f32; 3],
+        /// The maximum speed on each axis.
+        max_speed: [f32; 3],
+        /// How many particles (0: one, with `max_speed` as its motion).
+        count: i32,
+    },
+}
+
+/// A particle with its options (`ParticleOptions`): the ones the block rules send.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Particle {
+    /// `minecraft:trail` (`TrailParticleOption`): the eyeblossom's switch trail.
+    Trail {
+        /// Where the trail ends.
+        target: [f64; 3],
+        /// The ARGB colour.
+        color: i32,
+        /// Its duration in ticks.
+        duration: i32,
+    },
 }
 
 /// Work for the light engine, in the order vanilla's chunk queued it.

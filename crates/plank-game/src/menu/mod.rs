@@ -16,13 +16,16 @@
 //!
 //! [`PlayerMenus`] holds a player's window 0 (always present) and the open container menu.
 
+pub mod brewing;
 pub mod chest;
 pub mod click;
 pub mod crafter;
 pub mod crafting;
+pub mod furnace;
 pub mod generic_3x3;
 pub mod hopper;
 pub mod inventory_menu;
+pub mod lectern;
 pub mod loom;
 pub mod quick_move;
 pub mod remote;

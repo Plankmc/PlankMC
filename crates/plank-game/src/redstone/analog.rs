@@ -8,8 +8,8 @@
 //!   the fill formula ([`fill_signal`]) over the container, a chest combined with its other
 //!   half. A chest that cannot be opened (a conductor above it or above its other half) reads 0,
 //!   as vanilla's comparator reads chests through the same combiner as the menu;
-//! * furnaces, smokers, blast furnaces and brewing stands ([`AnalogKind::NbtContainer`]): the
-//!   same formula over the `Items` of their block entity's NBT. Decision (R2): they have no live
+//! * furnaces, smokers, blast furnaces and brewing stands ([`Reactor::Furnace`],
+//!   [`Reactor::BrewingStand`]): the same formula over the `Items` of their block entity's NBT. Decision (R2): they have no live
 //!   state until M9b, and nothing in M9 changes their items except commands that write the NBT,
 //!   so the saved compound is always current; M9b moves them into the store with their menus;
 //! * the crafter: the number of slots that hold an item or are disabled, from its NBT
@@ -34,7 +34,7 @@ use plank_nbt::Compound;
 use plank_types::BlockPos;
 
 use super::signal::{MAX_SIGNAL, update_neighbour_for_output_signal};
-use crate::blocks::reactor::{AnalogKind, Reactor, reactor};
+use crate::blocks::reactor::{AnalogKind, CauldronKind, Reactor, reactor};
 use crate::container::{ChestCombine, ContainerKind, resolve_chest};
 use crate::world::{BlockWorld, Direction, block_id, relative, updater};
 
@@ -69,7 +69,21 @@ pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i
             }
         }
         R::Analog(kind) => by_kind(world.as_dyn(), state, pos, kind),
+        R::Furnace | R::BrewingStand => nbt_container(world.as_dyn(), state, pos),
+        R::Cauldron(kind) => cauldron(state, kind),
+        R::Composter => int_property(state, "level"),
+        R::Lectern => lectern(world.as_dyn(), state, pos),
         _ => 0,
+    }
+}
+
+/// A cauldron's level (lava 3; the empty cauldron 0).
+fn cauldron(state: u16, kind: CauldronKind) -> i32 {
+    match kind {
+        CauldronKind::Lava => 3,
+        // Water and powder snow: their level.
+        CauldronKind::Water | CauldronKind::PowderSnow => int_property(state, "level"),
+        CauldronKind::Empty => 0,
     }
 }
 
@@ -195,18 +209,7 @@ fn crafter(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> i32 {
 fn by_kind(world: &dyn BlockWorld, state: u16, pos: BlockPos, kind: AnalogKind) -> i32 {
     use AnalogKind as A;
     match kind {
-        A::ShulkerBox | A::CreakingHeart | A::Jukebox => 0,
-        A::NbtContainer => nbt_container(world, state, pos),
-        A::Cauldron => {
-            let name = plank_data::blocks::block_of_state(state).map_or("", |b| b.name);
-            if name == "minecraft:lava_cauldron" {
-                3
-            } else {
-                // Water and powder snow: their level; the empty cauldron: 0.
-                int_property(state, "level")
-            }
-        }
-        A::Composter => int_property(state, "level"),
+        A::ShulkerBox | A::CreakingHeart => 0,
         A::Cake => (7 - int_property(state, "bites")) * 2,
         A::CandleCake => 14,
         A::EndPortalFrame => {
@@ -223,7 +226,6 @@ fn by_kind(world: &dyn BlockWorld, state: u16, pos: BlockPos, kind: AnalogKind) 
         A::Beehive => int_property(state, "honey_level"),
         A::ChiseledBookshelf => entity_nbt(world, pos, state)
             .map_or(0, |nbt| nbt.int("last_interacted_slot").unwrap_or(-1) + 1),
-        A::Lectern => lectern(world, state, pos),
         A::CopperGolemStatue => match property(state, "copper_golem_pose") {
             Some("sitting") => 2,
             Some("running") => 3,
@@ -306,8 +308,9 @@ fn page_count(book: &ItemStack) -> i32 {
 }
 
 /// `affectNeighborsAfterRemoval` of containers and analog blocks (the reactor routes chests,
-/// barrels, ender chests, trapped chests, hoppers, dispensers, droppers, crafters and every
-/// [`Reactor::Analog`] block here):
+/// barrels, ender chests, trapped chests, hoppers, dispensers, droppers, crafters, furnaces,
+/// brewing stands, cauldrons, composters, jukeboxes, lecterns and every [`Reactor::Analog`]
+/// block here):
 ///
 /// * the blocks that call `Containers.updateNeighboursAfterDestroy` (every container,
 ///   chiseled bookshelves, creaking hearts, decorated pots, jukeboxes) and copper golem
@@ -333,19 +336,24 @@ pub fn affect_neighbors_after_removal(
                 update_neighbour_for_output_signal(world, pos, block);
             }
         }
-        R::TrappedChest | R::Hopper | R::Dispenser | R::Dropper | R::Crafter => {
+        R::TrappedChest
+        | R::Hopper
+        | R::Dispenser
+        | R::Dropper
+        | R::Crafter
+        | R::Furnace
+        | R::BrewingStand
+        | R::Jukebox => {
             update_neighbour_for_output_signal(world, pos, block);
         }
         R::Analog(
             A::ShulkerBox
-            | A::NbtContainer
             | A::ChiseledBookshelf
             | A::CreakingHeart
             | A::DecoratedPot
-            | A::Jukebox
             | A::CopperGolemStatue,
         ) => update_neighbour_for_output_signal(world, pos, block),
-        R::Analog(A::Lectern) if property(old_state, "powered") == Some("true") => {
+        R::Lectern if property(old_state, "powered") == Some("true") => {
             updater::update_neighbors_at(world, relative(pos, Direction::Down), block, None);
         }
         R::Analog(A::SculkSensor)
@@ -584,7 +592,7 @@ mod tests {
 
     #[test]
     fn nbt_containers_read_their_items() {
-        // R2's decision for `AnalogKind::NbtContainer`: the fill formula over the saved
+        // R2's decision for furnaces and brewing stands: the fill formula over the saved
         // `Items` (3 slots for furnaces, 5 for brewing stands).
         let mut world = MemoryWorld::new();
         for name in ["furnace", "smoker", "blast_furnace"] {

@@ -21,6 +21,7 @@ pub mod commands;
 mod containers;
 mod debug;
 mod entities;
+mod environment;
 mod interaction;
 mod inventory;
 mod level;
@@ -822,6 +823,10 @@ impl ServerState {
 
         // 4. Joins whose data did not arrive in time.
         self.expire_pending_joins();
+
+        // 4b. The rules' per-tick environment snapshot (M9b D4, D41): after the clocks and the
+        // weather, before any phase reads it.
+        self.refresh_environment();
 
         // 5. Unloads, loads, generation and autosave.
         let ctx = ChunkCtx {

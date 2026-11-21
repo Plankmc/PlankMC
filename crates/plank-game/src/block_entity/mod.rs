@@ -34,6 +34,21 @@
 //! A commit then replays `updateNeighbourForOutputSignal` once per `setChanged` the change
 //! counted ([`ContainerContents::changes`]), unless the block is air: comparators hear a menu
 //! click inside the click handler (spike S9).
+//!
+//! # Ticking block entities (M9b)
+//!
+//! The M9b kinds' live structs, codecs and tickers live in their modules: [`furnace`],
+//! [`brewing`], [`campfire`], [`hopper`] (design D23), [`jukebox`], [`lectern`], [`gateway`]
+//! and [`shulker`] (D35); [`crate::world::be_tickers::dispatch`] runs their tickers.
+
+pub mod brewing;
+pub mod campfire;
+pub mod furnace;
+pub mod gateway;
+pub mod hopper;
+pub mod jukebox;
+pub mod lectern;
+pub mod shulker;
 
 use std::collections::HashMap;
 

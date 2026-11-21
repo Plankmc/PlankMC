@@ -519,9 +519,10 @@ pub fn destroy_block(
 /// a creative player's piston head destroys its fitting base first without drops
 /// ([`piston::head::player_will_destroy`]); a door's upper half, a two-high plant's upper half
 /// or a bed's foot broken without drops removes the other half first without drops
-/// ([`double::prevent_other_half_drop`]); then the break particles and sound go to everyone
-/// but the breaker. (Otherwise the other half goes with its own shape update, after the
-/// removal.)
+/// ([`double::prevent_other_half_drop`]); then the block's own part runs
+/// ([`BlockBehaviour::player_will_destroy`](crate::blocks::BlockBehaviour::player_will_destroy):
+/// fire's level event 1009, M9b D39) and the break particles and sound go to everyone but the
+/// breaker. (Otherwise the other half goes with its own shape update, after the removal.)
 fn player_will_destroy(
     world: &mut dyn BlockWorld,
     digger: &Digger<'_>,
@@ -545,6 +546,9 @@ fn player_will_destroy(
         instabuild(digger.mode),
         has_correct_tool_for_drops(digger.main_hand, state),
     );
+    world
+        .behaviour()
+        .player_will_destroy(world, state, pos, digger.entity_id);
     world.context().events.push(WorldEvent::LevelEvent {
         event: LEVEL_EVENT_DESTROY_BLOCK,
         pos,

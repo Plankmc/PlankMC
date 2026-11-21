@@ -1,5 +1,6 @@
-//! Block behaviour: the hooks, the M9 reaction table, shape updates, support queries,
-//! placement families and signs.
+//! Block behaviour: the hooks, the reaction table, shape updates, support queries, placement
+//! families and signs; and the M9b blocks whose rules are their own (composters, cauldrons,
+//! corals, budding amethyst, weathering copper, pointed dripstone and sulfur spikes, shelves).
 //!
 //! [`BlockBehaviour`] is the dispatch hook through which `set_block`, the neighbour updater,
 //! the tick runners, block events and redstone reach per-block behaviour (vanilla's
@@ -8,11 +9,18 @@
 //! complete, inert implementation. The placement families and the M9 reaction table
 //! ([`reactor`]) provide the real one; [`vanilla`] returns the implementation the server uses.
 
+pub mod amethyst;
+pub mod cauldron;
+pub mod composter;
+pub mod coral;
+pub mod dripstone;
 pub mod families;
 pub mod reactor;
 pub mod shape_update;
+pub mod shelf;
 pub mod sign;
 pub mod support;
+pub mod weathering;
 
 use plank_types::BlockPos;
 use plank_world::BlockEntity;
@@ -160,6 +168,19 @@ pub trait BlockBehaviour: Sync + std::fmt::Debug {
 
     /// `attack`: the player with entity id `player` started digging `state` at `pos`.
     fn attack(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos, player: i32) {
+        let _ = (world, state, pos, player);
+    }
+
+    /// `playerWillDestroy`'s block part: the player with entity id `player` is about to break
+    /// `state` at `pos` (fire's level event 1009, M9b D20). Digging calls it where it handles
+    /// doors and beds, before the break particles.
+    fn player_will_destroy(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        player: i32,
+    ) {
         let _ = (world, state, pos, player);
     }
 

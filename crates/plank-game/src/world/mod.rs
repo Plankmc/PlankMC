@@ -27,18 +27,26 @@
 //! M9 adds the tick machinery around it: [`ticks`] (scheduled ticks), [`block_events`],
 //! [`be_tickers`], [`random_ticks`] with [`precipitation`], [`random`] and the phase driver
 //! [`level`].
+//!
+//! M9b (design D4, D5, D8, D40) adds the reads the growth, fire and ticker rules make: the
+//! level's [`Environment`] snapshot and the players ([`BlockWorld::players`],
+//! [`can_spread_fire_around`]), [`light`] (brightness as Paper's light engine answers it) and
+//! [`weather`] (precipitation at a position), and the quiet block-entity mutator
+//! ([`BlockWorld::block_entity_quiet_mut`]).
 
 pub mod be_tickers;
 pub mod block_events;
 pub mod events;
 pub mod flags;
 pub mod level;
+pub mod light;
 pub mod memory;
 pub mod precipitation;
 pub mod random;
 pub mod random_ticks;
 pub mod ticks;
 pub mod updater;
+pub mod weather;
 
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, ChunkPos, Vec3};
@@ -131,7 +139,8 @@ pub struct WorldContext {
     pub handling_tick: bool,
     /// The game rules the rules read (D13), refreshed by the application.
     pub rules: Rules,
-    /// The dimension's fluid attributes (D13, D22), refreshed by the application.
+    /// The dimension's attributes and the level's time and weather facts (D13, D22; M9b D4),
+    /// refreshed by the application.
     pub environment: Environment,
     /// Wires muted and the torches' burnout list (D25, D27).
     pub redstone: RedstoneState,
@@ -168,7 +177,7 @@ impl WorldContext {
     }
 }
 
-/// The game rules the block rules read (M9 design D13).
+/// The game rules the block rules read (M9 design D13; M9b design D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rules {
     /// `random_tick_speed` (vanilla default 3).
@@ -177,6 +186,13 @@ pub struct Rules {
     pub water_source_conversion: bool,
     /// `lava_source_conversion` (default off).
     pub lava_source_conversion: bool,
+    /// `fire_spread_radius_around_player` (default 128; −1 everywhere, 0 never;
+    /// [`can_spread_fire_around`]).
+    pub fire_spread_radius_around_player: i32,
+    /// `max_snow_accumulation_height` (default 1).
+    pub max_snow_accumulation_height: i32,
+    /// `spread_vines` (default on).
+    pub spread_vines: bool,
 }
 
 impl Default for Rules {
@@ -185,17 +201,92 @@ impl Default for Rules {
             random_tick_speed: 3,
             water_source_conversion: true,
             lava_source_conversion: false,
+            fire_spread_radius_around_player: 128,
+            max_snow_accumulation_height: 1,
+            spread_vines: true,
         }
     }
 }
 
-/// The level's dimension attributes the fluid rules read (M9 design D13, D22).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The level facts the block rules read (M9 design D13, D22; M9b design D4).
+///
+/// The dimension's facts (the first four fields) are refreshed whenever the application builds
+/// a view of the level; the level's facts (sea level and seed) and its time and weather facts
+/// are computed once per tick after the clocks and weather (M9b D41), so every phase of a tick
+/// sees one value. The default is an overworld at the start of a clear day on Easy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the dimension and the weather"
+)]
 pub struct Environment {
     /// `gameplay/fast_lava` (the nether).
     pub fast_lava: bool,
     /// `gameplay/water_evaporates` (the nether).
     pub water_evaporates: bool,
+    /// The dimension type's `has_skylight`.
+    pub has_skylight: bool,
+    /// The dimension type's `infiniburn` block tag (without `#`), e.g.
+    /// `minecraft:infiniburn_overworld`.
+    pub infiniburn: &'static str,
+    /// The generator's sea level (flat −63, noise 63).
+    pub sea_level: i32,
+    /// The hashed world seed of the biome zoom (`BiomeManager.obfuscateSeed`).
+    pub biome_zoom_seed: i64,
+    /// `skyDarken`: `(int) (15 − gameplay/sky_light_level)` (M9b D6; 0 until the attribute
+    /// layers are evaluated).
+    pub sky_darken: i32,
+    /// `visual/sun_angle`, in degrees.
+    pub sun_angle: f32,
+    /// `gameplay/eyeblossom_open`: open, closed, or neither (`None`, the default state).
+    pub eyeblossom_open: Option<bool>,
+    /// `gameplay/turtle_egg_hatch_chance`.
+    pub turtle_egg_hatch_chance: f32,
+    /// `Level.isRaining`: the dimension can have weather and the rain level is above 0.2.
+    pub raining: bool,
+    /// `Level.isThundering`: the dimension can have weather and the thunder level is above 0.9.
+    pub thundering: bool,
+    /// The rain level, 0–1.
+    pub rain_level: f32,
+    /// The thunder level, 0–1.
+    pub thunder_level: f32,
+    /// The difficulty id (0 peaceful, 1 easy, 2 normal, 3 hard).
+    pub difficulty: i32,
+}
+
+impl Default for Environment {
+    fn default() -> Self {
+        Self {
+            fast_lava: false,
+            water_evaporates: false,
+            has_skylight: true,
+            infiniburn: "minecraft:infiniburn_overworld",
+            sea_level: 63,
+            biome_zoom_seed: 0,
+            sky_darken: 0,
+            sun_angle: 0.0,
+            eyeblossom_open: None,
+            turtle_egg_hatch_chance: 0.0,
+            raining: false,
+            thundering: false,
+            rain_level: 0.0,
+            thunder_level: 0.0,
+            difficulty: 1,
+        }
+    }
+}
+
+/// A player in the level, as the fire and growth rules see them (M9b design D4): the
+/// application builds the snapshot when it creates a block world, like
+/// [`ContainerViewer`]s.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerFacts {
+    /// The player's entity id.
+    pub entity_id: i32,
+    /// The player's feet position (`Entity.position`).
+    pub feet: Vec3,
+    /// Whether the player is a spectator.
+    pub spectator: bool,
 }
 
 /// A player who has a container menu open, as the opener rechecks see them (M9 design D17):
@@ -239,6 +330,10 @@ pub trait BlockWorld {
     /// The block entity at `pos`, mutable (the chunk becomes unsaved). Drops the live entry
     /// at `pos` ([`BlockEntityStore::invalidate`], D15).
     fn block_entity_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity>;
+    /// The block entity at `pos`, mutable, quietly: neither drops the live entry at `pos` nor
+    /// makes the chunk unsaved (M9b design D23). Tickers write the keys they own through it
+    /// on every tick that changes them, as vanilla changes them without `setChanged`.
+    fn block_entity_quiet_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity>;
     /// Stores a block entity at `pos`, returning the one it replaced. Drops the live entry at
     /// `pos` (D15).
     fn put_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> Option<BlockEntity>;
@@ -268,6 +363,8 @@ pub trait BlockWorld {
     fn is_block_ticking(&self, pos: ChunkPos) -> bool;
     /// The players with a container menu open (D17), as of the world's creation.
     fn container_viewers(&self) -> &[ContainerViewer];
+    /// The players in the level (M9b D4), as of the world's creation.
+    fn players(&self) -> &[PlayerFacts];
 
     /// Paper's `getBlockStateIfLoaded`: the state at `pos`, `None` in an unloaded chunk.
     fn state_if_loaded(&self, pos: BlockPos) -> Option<u16> {
@@ -292,6 +389,26 @@ pub trait BlockWorld {
             && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&pos.x)
             && (-WORLD_BORDER_LIMIT..WORLD_BORDER_LIMIT).contains(&pos.z)
     }
+}
+
+/// `ServerLevel.canSpreadFireAround` (M9b design D4; FL §1.14): `fire_spread_radius_around_player`
+/// −1 allows it everywhere; otherwise some player who is not a spectator must stand closer
+/// (Euclidean, from the feet) than the radius to the block's lower corner, so a radius of 0
+/// or less allows it nowhere.
+pub fn can_spread_fire_around(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let radius = world.context_ref().rules.fire_spread_radius_around_player;
+    if radius == -1 {
+        return true;
+    }
+    let corner = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    world.players().iter().any(|player| {
+        let (dx, dy, dz) = (
+            player.feet.x - corner.x,
+            player.feet.y - corner.y,
+            player.feet.z - corner.z,
+        );
+        !player.spectator && (dx * dx + dy * dy + dz * dz).sqrt() < f64::from(radius)
+    })
 }
 
 /// `Level.setBlock`; see the module documentation.
@@ -425,9 +542,18 @@ fn place_in_chunk(
 /// vanilla block entity saves (`Items: []` for a chest, the empty texts of a sign, ...; see
 /// [`blocks::families::block_entity::default_fields`]). Every block entity a block change
 /// creates comes from here: placement, commands (`/setblock`, `/fill`) and shape updates.
+///
+/// A block entity that stays re-evaluates its ticker for the new state
+/// (`updateBlockEntityTicker`, M9b D24): [`be_tickers::ticks`] may depend on the state.
 fn ensure_block_entity(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, kind: u32) {
     match world.block_entity(pos).map(|entity| entity.kind) {
-        Some(existing) if existing == kind => return,
+        Some(existing) if existing == kind => {
+            let context = world.context();
+            context
+                .tickers
+                .update(pos, kind, state, &context.environment);
+            return;
+        }
         Some(existing) => {
             world
                 .context()

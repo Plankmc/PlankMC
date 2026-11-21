@@ -4,20 +4,29 @@
 //! Every chunk is loaded (created empty on first write, when it also registers its tick
 //! containers with the runners) unless [`MemoryWorld::unload`] marked it, and every loaded
 //! chunk is block and entity ticking unless [`MemoryWorld::set_ticking`] says otherwise;
-//! clients updates are recorded in order ([`MemoryWorld::changed`]); obstruction boxes and
-//! container viewers are given by the test. [`MemoryWorld::step`] runs whole ticks of the M9
-//! phases (design D38).
+//! clients updates are recorded in order ([`MemoryWorld::changed`]); obstruction boxes,
+//! container viewers and players are given by the test. [`MemoryWorld::step`] runs whole ticks
+//! of the M9 phases (design D38).
+//!
+//! Light (M9b design D40): chunks start without light data, which reads as full sky light and
+//! no block light ([`super::light`]); [`MemoryWorld::light_all`] lights every chunk with M8's
+//! engine, and the setters write single levels. The environment, the biome of new chunks and
+//! the sea level are set by the test too.
 
 use std::collections::{HashMap, HashSet};
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, ChunkPos};
-use plank_world::{BlockEntity, BlockWrite, Chunk, LocalPos, ScheduledTicks};
+use plank_world::light::{AreaChunk, LightArea, LightChunks, LightEngine, VanillaLightTable};
+use plank_world::{
+    BlockEntity, BlockWrite, Chunk, ChunkLight, ContainerKind, LightLayer, LightNibble, LocalPos,
+    ScheduledTicks,
+};
 
 use super::be_tickers::{self, Ticker};
 use super::updater::NeighborUpdater;
-use super::{BlockWorld, ContainerViewer, WorldContext, level};
+use super::{BlockWorld, ContainerViewer, Environment, PlayerFacts, WorldContext, level};
 use crate::blocks::{self, BlockBehaviour};
 
 /// An in-memory world; see the module documentation.
@@ -30,6 +39,9 @@ pub struct MemoryWorld {
     changed: Vec<BlockPos>,
     obstacles: Vec<Aabb>,
     viewers: Vec<ContainerViewer>,
+    players: Vec<PlayerFacts>,
+    /// The biome new chunks are filled with.
+    biome: u32,
     game_time: i64,
     context: WorldContext,
     behaviour: &'static dyn BlockBehaviour,
@@ -59,6 +71,8 @@ impl MemoryWorld {
             changed: Vec::new(),
             obstacles: Vec::new(),
             viewers: Vec::new(),
+            players: Vec::new(),
+            biome: 0,
             game_time: 0,
             context: WorldContext::default(),
             behaviour,
@@ -142,6 +156,126 @@ impl MemoryWorld {
         self.viewers = viewers;
     }
 
+    /// Records that a chunk was saved ([`Chunk::mark_saved`]), so a test can see what makes it
+    /// unsaved again.
+    pub fn mark_saved(&mut self, pos: ChunkPos) {
+        if let Some(chunk) = self.chunks.get_mut(&pos) {
+            chunk.mark_saved();
+        }
+    }
+
+    /// Sets the players in the level ([`BlockWorld::players`]).
+    pub fn set_players(&mut self, players: Vec<PlayerFacts>) {
+        self.players = players;
+    }
+
+    /// Replaces the level's environment snapshot ([`WorldContext::environment`]).
+    pub fn set_environment(&mut self, environment: Environment) {
+        self.context.environment = environment;
+    }
+
+    /// Sets the sea level ([`Environment::sea_level`]).
+    pub fn set_sea_level(&mut self, sea_level: i32) {
+        self.context.environment.sea_level = sea_level;
+    }
+
+    /// Fills every biome cell of the created chunks with `biome` (a `minecraft:worldgen/biome`
+    /// id), and of the chunks created later.
+    pub fn fill_biome(&mut self, biome: u32) {
+        self.biome = biome;
+        for chunk in self.chunks.values_mut() {
+            for index in 0..chunk.sections().len() {
+                // `section_mut` marks the heightmaps stale; they are primed again below.
+                if let Some(section) = chunk.section_mut(index) {
+                    for cell in 0..ContainerKind::Biomes.size() {
+                        section.set_biome(cell & 3, cell >> 4, (cell >> 2) & 3, biome);
+                    }
+                }
+            }
+            chunk.prime_heightmaps(&plank_world::HeightmapKind::FINAL);
+        }
+    }
+
+    /// Replaces the light of a chunk, creating it (test setup; the engine's emptiness maps
+    /// are dropped).
+    pub fn set_chunk_light(&mut self, pos: ChunkPos, light: ChunkLight) {
+        let origin = BlockPos::new(pos.min_block_x(), 0, pos.min_block_z());
+        if let Some(chunk) = self.chunk_mut(origin) {
+            chunk.put_light(light);
+        }
+    }
+
+    /// Writes one block light level, creating the chunk. A section without light data first
+    /// gets the levels it read before (no block light), so only `pos` changes.
+    pub fn set_block_light(&mut self, pos: BlockPos, level: u8) {
+        self.write_light(pos, false, level);
+    }
+
+    /// Writes one sky light level, creating the chunk. A section without light data first
+    /// gets the levels a chunk without light reads (full sky light), so only `pos` changes.
+    pub fn set_sky_light(&mut self, pos: BlockPos, level: u8) {
+        self.write_light(pos, true, level);
+    }
+
+    /// Sets the sky light of every light section of the created chunks to `level`.
+    pub fn fill_sky_light(&mut self, level: u8) {
+        for chunk in self.chunks.values_mut() {
+            let light = chunk.light();
+            let sky = vec![LightNibble::Init(LightLayer::filled(level)); light.len()];
+            let lit = ChunkLight::new(light.origin(), sky, light.block().to_vec());
+            chunk.put_light(lit);
+        }
+    }
+
+    /// Lights every created chunk with M8's light engine (`light_chunk`), rows from the
+    /// north-west, each with the chunks lit before it as neighbours.
+    pub fn light_all(&mut self) {
+        let mut positions: Vec<ChunkPos> = self.chunks.keys().copied().collect();
+        positions.sort_by_key(|pos| (pos.z, pos.x));
+        let mut source = LitSource {
+            chunks: &mut self.chunks,
+            lit: HashSet::new(),
+            current: None,
+        };
+        let mut engine = LightEngine::new();
+        for pos in positions {
+            source.current = Some(pos);
+            let mut area = LightArea::gather(&mut source, pos, self.dimension);
+            engine.light_chunk(&mut area, &VanillaLightTable);
+            area.scatter(&mut source);
+            source.lit.insert(pos);
+        }
+    }
+
+    fn write_light(&mut self, pos: BlockPos, sky: bool, level: u8) {
+        let Some(chunk) = self.chunk_mut(pos) else {
+            return;
+        };
+        let light = chunk.light();
+        let Some(index) = usize::try_from((pos.y >> 4) - (chunk.min_section_y() - 1))
+            .ok()
+            .filter(|&index| index < light.len())
+        else {
+            return;
+        };
+        let (mut sky_nibbles, mut block_nibbles) = (light.sky().to_vec(), light.block().to_vec());
+        let (nibbles, unlit) = if sky {
+            (&mut sky_nibbles, 15)
+        } else {
+            (&mut block_nibbles, 0)
+        };
+        let nibble = &mut nibbles[index];
+        if nibble.layer().is_none() {
+            *nibble = LightNibble::Init(LightLayer::filled(unlit));
+        }
+        // Masked to 0..4096.
+        #[allow(clippy::cast_sign_loss)]
+        let local = ((pos.x & 15) | ((pos.z & 15) << 4) | ((pos.y & 15) << 8)) as usize;
+        nibble.set_level(local, level);
+        let lit = ChunkLight::new(light.origin(), sky_nibbles, block_nibbles);
+        chunk.put_light(lit);
+    }
+
     /// Runs `n` whole ticks (M9 design D38): game time + 1, then the scheduled ticks (5a), the
     /// random ticks over every created ticking chunk in chunk order (5c), the block events
     /// (6a′) and the block-entity tickers (6b′).
@@ -190,7 +324,7 @@ impl MemoryWorld {
             return None;
         }
         if !self.chunks.contains_key(&chunk_pos) {
-            let chunk = Chunk::empty(chunk_pos, self.dimension, 0);
+            let chunk = Chunk::empty(chunk_pos, self.dimension, self.biome);
             let ticks = chunk.scheduled_ticks();
             self.context
                 .block_ticks
@@ -201,6 +335,33 @@ impl MemoryWorld {
             self.chunks.insert(chunk_pos, chunk);
         }
         self.chunks.get_mut(&chunk_pos)
+    }
+}
+
+/// The created chunks as the light engine's working set: the chunk being lit and the chunks
+/// lit before it.
+struct LitSource<'a> {
+    chunks: &'a mut HashMap<ChunkPos, Chunk>,
+    lit: HashSet<ChunkPos>,
+    current: Option<ChunkPos>,
+}
+
+impl LightChunks for LitSource<'_> {
+    fn take_chunk(&mut self, pos: ChunkPos) -> Option<AreaChunk> {
+        if self.current != Some(pos) && !self.lit.contains(&pos) {
+            return None;
+        }
+        let chunk = self.chunks.get_mut(&pos)?;
+        Some(AreaChunk::new(
+            chunk.sections().to_vec(),
+            chunk.take_light(),
+        ))
+    }
+
+    fn put_chunk(&mut self, pos: ChunkPos, chunk: AreaChunk) {
+        if let Some(stored) = self.chunks.get_mut(&pos) {
+            stored.put_light(chunk.light);
+        }
     }
 }
 
@@ -258,14 +419,25 @@ impl BlockWorld for MemoryWorld {
             .get_mut(LocalPos::from_block(pos.x, pos.y, pos.z))
     }
 
+    fn block_entity_quiet_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
+        let chunk = self.chunks.get_mut(&pos.chunk())?;
+        let local = LocalPos::from_block(pos.x, pos.y, pos.z);
+        chunk.block_entities().get(local)?;
+        chunk.block_entities_quiet_mut().get_mut(local)
+    }
+
     fn put_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> Option<BlockEntity> {
         self.context.block_entities.invalidate(pos);
         let kind = entity.kind;
+        let state = self.state(pos);
         let chunk = self.chunk_mut(pos)?;
         let old = chunk
             .block_entities_mut()
             .insert(LocalPos::from_block(pos.x, pos.y, pos.z), entity);
-        self.context.tickers.update(pos, kind);
+        let context = &mut self.context;
+        context
+            .tickers
+            .update(pos, kind, state, &context.environment);
         old
     }
 
@@ -329,6 +501,10 @@ impl BlockWorld for MemoryWorld {
 
     fn container_viewers(&self) -> &[ContainerViewer] {
         &self.viewers
+    }
+
+    fn players(&self) -> &[PlayerFacts] {
+        &self.players
     }
 }
 

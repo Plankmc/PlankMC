@@ -22,6 +22,12 @@
 //! (y, z, x) order (vanilla walks a hash map there: a known difference).
 //!
 //! Ticking kinds in M9: `minecraft:piston` (moving pistons, R6) and `minecraft:crafter` (R8).
+//! M9b (design D24) adds furnaces, smokers, blast furnaces, brewing stands, campfires,
+//! hoppers, daylight detectors (only with sky light), jukeboxes (only while playing), end
+//! gateways and shulker boxes. Whether a block entity ticks is [`ticks`]'s answer for its type,
+//! its block state and the level's [`Environment`]; a state change that keeps the block entity
+//! asks again (`updateBlockEntityTicker`, from `set_block`). [`dispatch`] routes every kind to
+//! its ticker.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -29,7 +35,7 @@ use std::sync::OnceLock;
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::Chunk;
 
-use super::BlockWorld;
+use super::{BlockWorld, Environment};
 
 /// One ticker slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,19 +66,73 @@ pub struct BlockEntityTickers {
     ticking: bool,
 }
 
-/// The `minecraft:block_entity_type` ids of the kinds that tick in M9: piston, crafter.
-fn ticking_kinds() -> [Option<u32>; 2] {
-    static KINDS: OnceLock<[Option<u32>; 2]> = OnceLock::new();
-    *KINDS.get_or_init(|| {
-        let registry = plank_data::registry::static_registry("minecraft:block_entity_type");
-        let id = |name| registry.and_then(|r| r.id_of(name));
-        [id("minecraft:piston"), id("minecraft:crafter")]
-    })
+/// The block entity types that have a server ticker (`getTicker` is not null for some state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TickingKind {
+    /// `minecraft:piston` (moving pistons, M9 R6).
+    Piston,
+    /// `minecraft:crafter` (M9 R8).
+    Crafter,
+    /// `minecraft:furnace`, `minecraft:smoker` and `minecraft:blast_furnace` (M9b D26).
+    Furnace,
+    /// `minecraft:brewing_stand` (D28).
+    BrewingStand,
+    /// `minecraft:campfire`, both campfires (D27).
+    Campfire,
+    /// `minecraft:hopper` (D29).
+    Hopper,
+    /// `minecraft:daylight_detector` (D31).
+    DaylightDetector,
+    /// `minecraft:jukebox` (D35).
+    Jukebox,
+    /// `minecraft:end_gateway` (D35).
+    EndGateway,
+    /// `minecraft:shulker_box` (D35).
+    ShulkerBox,
 }
 
-/// Whether block entities of type `kind` have a server ticker in M9 (`getTicker` is not null).
-pub fn is_ticking_kind(kind: u32) -> bool {
-    ticking_kinds().contains(&Some(kind))
+/// The ticking kind of the `minecraft:block_entity_type` id `kind`, if it has a ticker.
+pub fn ticking_kind(kind: u32) -> Option<TickingKind> {
+    static KINDS: OnceLock<Vec<(u32, TickingKind)>> = OnceLock::new();
+    KINDS
+        .get_or_init(|| {
+            use TickingKind as T;
+            let registry = plank_data::registry::static_registry("minecraft:block_entity_type");
+            [
+                ("minecraft:piston", T::Piston),
+                ("minecraft:crafter", T::Crafter),
+                ("minecraft:furnace", T::Furnace),
+                ("minecraft:smoker", T::Furnace),
+                ("minecraft:blast_furnace", T::Furnace),
+                ("minecraft:brewing_stand", T::BrewingStand),
+                ("minecraft:campfire", T::Campfire),
+                ("minecraft:hopper", T::Hopper),
+                ("minecraft:daylight_detector", T::DaylightDetector),
+                ("minecraft:jukebox", T::Jukebox),
+                ("minecraft:end_gateway", T::EndGateway),
+                ("minecraft:shulker_box", T::ShulkerBox),
+            ]
+            .into_iter()
+            .filter_map(|(name, ticking)| Some((registry?.id_of(name)?, ticking)))
+            .collect()
+        })
+        .iter()
+        .find(|(id, _)| *id == kind)
+        .map(|&(_, ticking)| ticking)
+}
+
+/// Whether a block entity of type `kind` on `state` has a server ticker in `environment`
+/// (`getTicker` is not null; M9b D24's predicate).
+///
+/// W0 seam: only M9's kinds (the piston and the crafter, whatever the state) answer yes;
+/// package BE turns the M9b kinds on with their state rules (a daylight detector only with
+/// sky light, a jukebox only while `has_record`).
+pub fn ticks(kind: u32, state: u16, environment: &Environment) -> bool {
+    let _ = (state, environment);
+    matches!(
+        ticking_kind(kind),
+        Some(TickingKind::Piston | TickingKind::Crafter)
+    )
 }
 
 impl BlockEntityTickers {
@@ -106,10 +166,10 @@ impl BlockEntityTickers {
         self.slots.insert(pos, slot);
     }
 
-    /// `updateBlockEntityTicker`: the block entity at `pos` is now of type `kind`; a ticking
-    /// kind adds or rebinds its ticker, any other removes it.
-    pub fn update(&mut self, pos: BlockPos, kind: u32) {
-        if is_ticking_kind(kind) {
+    /// `updateBlockEntityTicker`: the block entity at `pos` is now of type `kind` on `state`;
+    /// when it [`ticks`] its ticker is added or rebound, otherwise removed.
+    pub fn update(&mut self, pos: BlockPos, kind: u32, state: u16, environment: &Environment) {
+        if ticks(kind, state, environment) {
             self.add(pos, kind);
         } else {
             self.remove(pos);
@@ -124,12 +184,13 @@ impl BlockEntityTickers {
         }
     }
 
-    /// Adds the tickers of the block entities `chunk` holds, in (y, z, x) order (5b, when the
-    /// chunk's block entities join the level).
-    pub fn add_chunk(&mut self, chunk: &Chunk) {
+    /// Adds the tickers of the block entities `chunk` holds that [`ticks`] in `environment`,
+    /// in (y, z, x) order (5b, when the chunk's block entities join the level).
+    pub fn add_chunk(&mut self, chunk: &Chunk, environment: &Environment) {
         let pos = chunk.pos();
         for (local, entity) in chunk.block_entities().live() {
-            if is_ticking_kind(entity.kind) {
+            let state = chunk.block(usize::from(local.x), local.y, usize::from(local.z));
+            if ticks(entity.kind, state, environment) {
                 let block = BlockPos::new(
                     pos.min_block_x() + i32::from(local.x),
                     local.y,
@@ -231,13 +292,22 @@ pub fn run_with(world: &mut dyn BlockWorld, tick: &mut dyn FnMut(&mut dyn BlockW
     world.context().tickers.end_pass();
 }
 
-/// Runs one ticker: the moving piston's (R6) or the crafter's (R8).
+/// Runs one ticker: the moving piston's (R6), the crafter's (R8) or an M9b kind's (D24).
 pub fn dispatch(world: &mut dyn BlockWorld, ticker: Ticker) {
-    let [piston, crafter] = ticking_kinds();
-    if Some(ticker.kind) == piston {
-        crate::piston::moving::ticker(world, ticker.pos);
-    } else if Some(ticker.kind) == crafter {
-        crate::redstone::crafter::ticker(world, ticker.pos);
+    use crate::block_entity::{brewing, campfire, furnace, gateway, hopper, jukebox, shulker};
+    let pos = ticker.pos;
+    match ticking_kind(ticker.kind) {
+        Some(TickingKind::Piston) => crate::piston::moving::ticker(world, pos),
+        Some(TickingKind::Crafter) => crate::redstone::crafter::ticker(world, pos),
+        Some(TickingKind::Furnace) => furnace::ticker(world, pos),
+        Some(TickingKind::BrewingStand) => brewing::ticker(world, pos),
+        Some(TickingKind::Campfire) => campfire::ticker(world, pos),
+        Some(TickingKind::Hopper) => hopper::ticker(world, pos),
+        Some(TickingKind::DaylightDetector) => crate::redstone::daylight::ticker(world, pos),
+        Some(TickingKind::Jukebox) => jukebox::ticker(world, pos),
+        Some(TickingKind::EndGateway) => gateway::ticker(world, pos),
+        Some(TickingKind::ShulkerBox) => shulker::ticker(world, pos),
+        None => {}
     }
 }
 
@@ -346,7 +416,10 @@ mod tests {
         assert_eq!(pass(&mut world, |_, _| {}), [p3, p4, p1]);
 
         // Replaced by a block entity that does not tick; the chunk of p4 unloads.
-        world.context().tickers.update(p3, kind("minecraft:chest"));
+        world
+            .context()
+            .tickers
+            .update(p3, kind("minecraft:chest"), 0, &Environment::default());
         world.context().tickers.unload_chunk(p4.chunk());
         assert_eq!(positions(&world), [p1]);
         assert_eq!(world.context_ref().tickers.len(), 1);
@@ -381,7 +454,10 @@ mod tests {
         world.put_block_entity(positions[1], BlockEntity::new_at(piston, 3, 64, 2).unwrap());
         world.put_block_entity(at(0, 70, 0), BlockEntity::new_at(piston, 0, 70, 0).unwrap());
         let mut tickers = BlockEntityTickers::new();
-        tickers.add_chunk(world.chunk(positions[0].chunk()).unwrap());
+        tickers.add_chunk(
+            world.chunk(positions[0].chunk()).unwrap(),
+            &Environment::default(),
+        );
         let order: Vec<BlockPos> = tickers.tickers().iter().map(|t| t.pos).collect();
         assert_eq!(order, [at(1, 64, 2), at(3, 64, 2), at(0, 70, 0)]);
     }

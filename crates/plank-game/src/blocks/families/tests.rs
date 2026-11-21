@@ -108,7 +108,8 @@ fn families_cover_every_probe_class() {
     assert_eq!(family(s("redstone_wire")), Family::Wire);
     assert_eq!(family(s("sticky_piston")), Family::Piston);
     assert_eq!(family(s("water")), Family::Liquid);
-    assert_eq!(family(s("rail")), Family::Deferred);
+    assert_eq!(family(s("rail")), Family::Rail);
+    assert_eq!(family(s("detector_rail")), Family::Deferred);
 }
 
 #[test]

@@ -344,6 +344,11 @@ pub(crate) fn dispatch_events(
             item @ (WorldEvent::DropResources { .. } | WorldEvent::SpawnItem { .. }) => {
                 items.push(item);
             }
+            // M9b W0 integration: send `level_particles` (package X2's packet) with the
+            // particle, the flags, position, spread, maximum speed and count to the players
+            // within 32 blocks of `pos` (512 with `override_limiter`), the default
+            // randomization, as `ServerLevel.sendParticles` does (M9b D12, D40).
+            WorldEvent::Particles { .. } => {}
         }
     }
     items

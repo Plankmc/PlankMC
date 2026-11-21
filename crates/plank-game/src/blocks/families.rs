@@ -36,13 +36,24 @@
 //! paths, sugar cane and cactus, cocoa, jigsaw blocks and frogspawn, and the tool state swaps
 //! of axes, hoes and shovels (`tier2_tools`, which also lets copper chests and doors follow
 //! their scraped or unwaxed other half).
+//!
+//! M9b (design D39) maps the classes M9 deferred: the plants ([`growth_plants`]: bamboo,
+//! growing plants, pitcher crops, attached stems, propagules, small dripleaf, hanging moss,
+//! mossy carpets, shelf mushrooms, mushrooms, dried ghasts), pointed dripstone and sulfur
+//! spikes ([`dripstone`]), fire and soul fire and the nether portal ([`crate::fire`]), rails
+//! ([`crate::rail`]), the daylight detector ([`crate::redstone::daylight`]) and shelves
+//! ([`crate::blocks::shelf`]); living corals schedule their death from [`coral`]. Only M10's and
+//! M11's classes stay deferred.
 
 pub mod attach;
 pub mod block_entity;
 pub mod connect;
+pub mod coral;
 pub mod counters;
 pub mod double;
+pub mod dripstone;
 pub mod facing;
+pub mod growth_plants;
 pub mod plants;
 pub mod stairs;
 pub mod state;
@@ -72,19 +83,23 @@ use plank_data::blocks::{BLOCKS, block_index};
 use plank_types::BlockPos;
 
 use super::BlockBehaviour;
-use super::reactor::{AnalogKind, Reactor, reactor};
+use super::reactor::{AnalogKind, GrowingKind, Reactor, reactor};
 use super::shape_update::ShapeUpdate;
+use super::{amethyst, cauldron, composter, coral as coral_blocks, shelf, weathering};
+use crate::block_entity::{gateway, lectern};
+use crate::growth;
 use crate::interaction::place_context::{PlaceContext, Placer};
-use crate::piston;
 use crate::redstone::{
-    bell, bulb, button, comparator, crafter, diode, dispenser, hopper, lamp, lever, note, observer,
-    openable, ore, repeater, signal, torch, trapped, wire,
+    bell, bulb, button, comparator, crafter, daylight, diode, dispenser, hopper, lamp, lever, note,
+    observer, openable, ore, repeater, signal, torch, trapped, wire,
 };
 use crate::world::flags::UpdateFlags;
+use crate::world::precipitation::Precipitation;
 use crate::world::random::SimpleRandom;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
 use crate::world::{BlockWorld, Direction};
 use crate::{container, fluids};
+use crate::{fire, piston, rail};
 use state::{get_bool, has, with_bool};
 
 /// How a block picks its facing at placement.
@@ -227,45 +242,46 @@ pub enum Family {
     /// Redstone lamps (lit at placement by power).
     Lamp,
     Crafter,
+    // M9b (design D39): the classes M9 deferred, routed to their owners.
+    /// Bamboo (the stalk).
+    Bamboo,
+    BambooSapling,
+    /// Twisting, weeping and cave vines (the heads).
+    GrowingHead,
+    /// Twisting, weeping and cave vines plants (the bodies).
+    GrowingBody,
+    PitcherCrop,
+    AttachedStem,
+    /// Mangrove propagules.
+    Propagule,
+    SmallDripleaf,
+    HangingMoss,
+    MossyCarpet,
+    ShelfMushroom,
+    /// Brown and red mushrooms.
+    Mushroom,
+    DriedGhast,
+    /// Pointed dripstone and sulfur spikes.
+    Speleothem,
+    /// Fire and soul fire.
+    Fire,
+    NetherPortal,
+    /// Rails, powered rails and activator rails.
+    Rail,
+    DaylightDetector,
+    Shelf,
 }
 
 /// Probe classes that are not implemented yet, with the milestone that implements them
-/// (`M9b` = growth, fire, rails and the daylight detector; `M10` = entities; `M11` = mobs and
-/// sculk; `M12` = world generation features).
+/// (`M10` = entities; `M11` = mobs and sculk; `M12` = world generation features).
 pub const DEFERRED: &[(&str, &str)] = &[
-    ("AttachedStemBlock", "M9b"),
-    ("BambooSaplingBlock", "M9b"),
-    ("BambooStalkBlock", "M9b"),
     ("BigDripleafBlock", "M10"),
     ("BigDripleafStemBlock", "M10"),
     ("CalibratedSculkSensorBlock", "M11"),
-    ("CaveVinesBlock", "M9b"),
-    ("CaveVinesPlantBlock", "M9b"),
-    ("DaylightDetectorBlock", "M9b"),
     ("DetectorRailBlock", "M10"),
-    ("DriedGhastBlock", "M9b"),
-    ("FireBlock", "M9b"),
-    ("HangingMossBlock", "M9b"),
-    ("MangrovePropaguleBlock", "M9b"),
-    ("MossyCarpetBlock", "M9b"),
-    ("MushroomBlock", "M9b"),
-    ("NetherPortalBlock", "M9b"),
-    ("PitcherCropBlock", "M9b"),
-    ("PointedDripstoneBlock", "M9b"),
-    ("PotentSulfurBlock", "M9b"),
-    ("PoweredRailBlock", "M9b"),
-    ("RailBlock", "M9b"),
+    ("PotentSulfurBlock", "M11"),
     ("SculkSensorBlock", "M11"),
     ("SculkShriekerBlock", "M11"),
-    ("ShelfBlock", "M9b"),
-    ("ShelfMushroomBlock", "M9b"),
-    ("SmallDripleafBlock", "M9b"),
-    ("SoulFireBlock", "M9b"),
-    ("SulfurSpikeBlock", "M9b"),
-    ("TwistingVinesBlock", "M9b"),
-    ("TwistingVinesPlantBlock", "M9b"),
-    ("WeepingVinesBlock", "M9b"),
-    ("WeepingVinesPlantBlock", "M9b"),
 ];
 
 /// The family of a probe class, `None` for classes that need the block name or are deferred.
@@ -487,6 +503,28 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         "NoteBlock" => F::NoteBlock,
         "RedstoneLampBlock" => F::Lamp,
         "CrafterBlock" => F::Crafter,
+        // M9b (design D39).
+        "BambooStalkBlock" => F::Bamboo,
+        "BambooSaplingBlock" => F::BambooSapling,
+        "TwistingVinesBlock" | "WeepingVinesBlock" | "CaveVinesBlock" => F::GrowingHead,
+        "TwistingVinesPlantBlock" | "WeepingVinesPlantBlock" | "CaveVinesPlantBlock" => {
+            F::GrowingBody
+        }
+        "PitcherCropBlock" => F::PitcherCrop,
+        "AttachedStemBlock" => F::AttachedStem,
+        "MangrovePropaguleBlock" => F::Propagule,
+        "SmallDripleafBlock" => F::SmallDripleaf,
+        "HangingMossBlock" => F::HangingMoss,
+        "MossyCarpetBlock" => F::MossyCarpet,
+        "ShelfMushroomBlock" => F::ShelfMushroom,
+        "MushroomBlock" => F::Mushroom,
+        "DriedGhastBlock" => F::DriedGhast,
+        "PointedDripstoneBlock" | "SulfurSpikeBlock" => F::Speleothem,
+        "FireBlock" | "SoulFireBlock" => F::Fire,
+        "NetherPortalBlock" => F::NetherPortal,
+        "RailBlock" | "PoweredRailBlock" => F::Rail,
+        "DaylightDetectorBlock" => F::DaylightDetector,
+        "ShelfBlock" => F::Shelf,
         _ => return None,
     })
 }
@@ -534,6 +572,7 @@ pub fn with_water(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> u16 {
 
 /// `getStateForPlacement` of the block whose default state is `default` at
 /// `context.clicked_pos()`; `None` refuses the placement.
+#[allow(clippy::too_many_lines, reason = "one arm per family")]
 pub fn state_for_placement(
     world: &dyn BlockWorld,
     default: u16,
@@ -620,7 +659,46 @@ pub fn state_for_placement(
         F::NoteBlock => note::state_for_placement(world, fresh, context),
         F::Lamp => lamp::state_for_placement(world, fresh, context),
         F::Crafter => crafter::state_for_placement(world, fresh, context),
+        F::Bamboo
+        | F::BambooSapling
+        | F::GrowingHead
+        | F::GrowingBody
+        | F::PitcherCrop
+        | F::AttachedStem
+        | F::Propagule
+        | F::SmallDripleaf
+        | F::HangingMoss
+        | F::MossyCarpet
+        | F::ShelfMushroom
+        | F::Mushroom
+        | F::DriedGhast => growth_plants::state_for_placement(world, fresh, context),
+        F::Speleothem => dripstone::state_for_placement(world, fresh, context),
+        F::Fire => fire::place::state_for_placement(world, fresh, context),
+        F::NetherPortal => fire::portal::state_for_placement(world, fresh, context),
+        F::Rail => rail::state_for_placement(world, fresh, context),
+        F::DaylightDetector => daylight::state_for_placement(world, fresh, context),
+        F::Shelf => shelf::state_for_placement(world, fresh, context),
     }
+}
+
+/// Whether `family` is one of the plant families of [`growth_plants`].
+const fn is_growth_plant(family: Family) -> bool {
+    matches!(
+        family,
+        Family::Bamboo
+            | Family::BambooSapling
+            | Family::GrowingHead
+            | Family::GrowingBody
+            | Family::PitcherCrop
+            | Family::AttachedStem
+            | Family::Propagule
+            | Family::SmallDripleaf
+            | Family::HangingMoss
+            | Family::MossyCarpet
+            | Family::ShelfMushroom
+            | Family::Mushroom
+            | Family::DriedGhast
+    )
 }
 
 /// `canSurvive` of `state` at `pos`.
@@ -662,6 +740,10 @@ pub fn can_survive(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
         F::Wire => wire::can_survive(world, state, pos),
         F::Repeater | F::Comparator => diode::can_survive(world, state, pos),
         F::PistonHead => piston::head::can_survive(world, state, pos),
+        family if is_growth_plant(family) => growth_plants::can_survive(world, state, pos),
+        F::Speleothem => dripstone::can_survive(world, state, pos),
+        F::Fire => fire::place::can_survive(world, state, pos),
+        F::Rail => rail::can_survive(world, state, pos),
         _ => true,
     }
 }
@@ -691,6 +773,7 @@ pub fn default_can_be_replaced(state: u16, context: &PlaceContext<'_>) -> bool {
 /// A waterlogged state schedules its water tick where its vanilla class does (FL §5 audit):
 /// most classes schedule it first, whatever the shape update does next; the classes that
 /// check survival first ([`water_tick_after_survival`]) schedule it only when the block stays.
+#[allow(clippy::too_many_lines, reason = "one arm per family")]
 pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     use Family as F;
     let state = update.state;
@@ -713,7 +796,9 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         | F::Piston
         | F::MovingPiston
         | F::Lamp
-        | F::Crafter => state,
+        | F::Crafter
+        | F::DaylightDetector
+        | F::Shelf => state,
         F::Chest if tier2_tools::is_copper_chest(state) => tier2_tools::copper_chest_update(update),
         F::Anvil | F::Falling | F::ConcretePowder | F::Chest | F::AmethystCluster => {
             facing::update_shape(world, update)
@@ -772,6 +857,23 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         F::Observer => observer::update_shape(world, update),
         F::PistonHead => piston::head::update_shape(world, update),
         F::NoteBlock => note::update_shape(world, update),
+        F::Bamboo
+        | F::BambooSapling
+        | F::GrowingHead
+        | F::GrowingBody
+        | F::PitcherCrop
+        | F::AttachedStem
+        | F::Propagule
+        | F::SmallDripleaf
+        | F::HangingMoss
+        | F::MossyCarpet
+        | F::ShelfMushroom
+        | F::Mushroom
+        | F::DriedGhast => growth_plants::update_shape(world, update),
+        F::Speleothem => dripstone::update_shape(world, update),
+        F::Fire => fire::place::update_shape(world, update),
+        F::NetherPortal => fire::portal::update_shape(world, update),
+        F::Rail => rail::update_shape(world, update),
     };
     if water_after_survival && !state::is_air(new_state) {
         schedule_water_tick(world, update.pos);
@@ -833,8 +935,8 @@ pub fn schedule_water_tick(world: &mut dyn BlockWorld, pos: BlockPos) {
 pub const WATER_TICK_DELAY: i32 = 5;
 
 /// The block behaviour the server runs: shape updates and placement by family, every other
-/// hook by the M9 reaction table ([`reactor`]); a hook nothing reacts to keeps vanilla's base
-/// behaviour (the trait default).
+/// hook by the reaction table ([`reactor`]); a hook nothing reacts to keeps vanilla's base
+/// behaviour (the trait default). The M9b reactors route to their owners' modules (D39).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FamiliesBehaviour;
 
@@ -876,6 +978,9 @@ impl BlockBehaviour for FamiliesBehaviour {
                 piston::base::neighbor_changed(world, state, pos, source, moved);
             }
             R::PistonHead => piston::head::neighbor_changed(world, state, pos, source, moved),
+            R::FrostedIce => growth::ice::neighbor_changed(world, state, pos, source, moved),
+            R::Rail(_) => rail::neighbor_changed(world, state, pos, source, moved),
+            R::Shelf => shelf::neighbor_changed(world, state, pos, source, moved),
             _ => {}
         }
     }
@@ -904,6 +1009,14 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::CopperBulb => bulb::on_place(world, state, pos, old, moved),
             R::Hopper => hopper::on_place(world, state, pos, old, moved),
             R::PistonBase { .. } => piston::base::on_place(world, state, pos, old, moved),
+            R::Fire | R::SoulFire => fire::place::on_place(world, state, pos, old, moved),
+            R::FrostedIce => growth::ice::on_place(world, state, pos, old, moved),
+            R::SnifferEgg | R::Frogspawn | R::DriedGhast => {
+                growth::eggs::on_place(world, state, pos, old, moved);
+            }
+            R::Coral(_) => coral::on_place(world, state, pos, old, moved),
+            R::Rail(_) => rail::on_place(world, state, pos, old, moved),
+            R::Shelf => shelf::on_place(world, state, pos, old, moved),
             _ => {}
         }
     }
@@ -937,9 +1050,16 @@ impl BlockBehaviour for FamiliesBehaviour {
             | R::Dispenser
             | R::Dropper
             | R::Crafter
+            | R::Furnace
+            | R::BrewingStand
+            | R::Cauldron(_)
+            | R::Composter
+            | R::Jukebox
+            | R::Lectern
             | R::Analog(_) => {
                 crate::redstone::analog::affect_neighbors_after_removal(world, old, pos, moved);
             }
+            R::Rail(_) => rail::affect_neighbors_after_removal(world, old, pos, moved),
             _ => {}
         }
     }
@@ -980,6 +1100,23 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Tilled => ticked::tilled(world, state, pos),
             R::Scaffolding => ticked::scaffolding(world, state, pos),
             R::Falling => ticked::falling(world, state, pos),
+            R::Fire => fire::tick::tick(world, state, pos),
+            R::Bamboo | R::BambooSapling | R::GrowingHead(_) | R::GrowingBody(_) | R::Propagule => {
+                growth_plants::tick(world, state, pos);
+            }
+            R::Eyeblossom | R::PottedEyeblossom => growth::eyeblossom::tick(world, state, pos),
+            R::SnifferEgg | R::Frogspawn | R::DriedGhast => growth::eggs::tick(world, state, pos),
+            R::FrostedIce => growth::ice::tick(world, state, pos),
+            R::Coral(_) => coral_blocks::tick(world, state, pos),
+            R::Speleothem => dripstone::tick(world, state, pos),
+            R::Cauldron(_) => cauldron::tick(world, state, pos),
+            R::Composter => composter::tick(world, state, pos),
+            R::Lectern => lectern::tick(world, state, pos),
+            // Small dripleaf and hanging moss have no reaction of their own: their survival
+            // tick comes with their family.
+            _ if matches!(family(state), Family::SmallDripleaf | Family::HangingMoss) => {
+                growth_plants::tick(world, state, pos);
+            }
             _ => {}
         }
     }
@@ -991,9 +1128,50 @@ impl BlockBehaviour for FamiliesBehaviour {
         pos: BlockPos,
         random: &mut SimpleRandom,
     ) {
+        use Reactor as R;
         match reactor(state) {
-            Reactor::RedstoneOre => ore::random_tick(world, state, pos, random),
-            Reactor::Liquid => fluids::lava::random_tick(world, state, pos, random),
+            R::RedstoneOre => ore::random_tick(world, state, pos, random),
+            R::Liquid => fluids::lava::random_tick(world, state, pos, random),
+            R::Crop | R::Stem | R::NetherWart | R::Cocoa => {
+                growth::crops::random_tick(world, state, pos, random);
+            }
+            R::SweetBerry => growth::berries::random_tick(world, state, pos, random),
+            R::Tilled => growth::farmland::random_tick(world, state, pos, random),
+            R::Stalk => growth::stalks::random_tick(world, state, pos, random),
+            R::Bamboo | R::BambooSapling => growth::bamboo::random_tick(world, state, pos, random),
+            R::GrowingHead(kind) => {
+                growth::growing::head_random_tick(world, state, pos, random, kind);
+            }
+            R::Kelp => {
+                growth::growing::head_random_tick(world, state, pos, random, GrowingKind::Kelp);
+            }
+            R::Vine => growth::vines::random_tick(world, state, pos, random),
+            R::Chorus => growth::chorus::random_tick(world, state, pos, random),
+            R::Mushroom => growth::mushroom::random_tick(world, state, pos, random),
+            R::Sapling | R::Propagule => growth::sapling::random_tick(world, state, pos, random),
+            R::Eyeblossom | R::PottedEyeblossom => {
+                growth::eyeblossom::random_tick(world, state, pos, random);
+            }
+            R::TurtleEgg => growth::eggs::random_tick(world, state, pos, random),
+            R::SpreadingSnowy | R::Nylium => growth::spread::random_tick(world, state, pos, random),
+            R::Leaves => growth::leaves::random_tick(world, state, pos, random),
+            R::Ice | R::SnowLayer | R::FrostedIce => {
+                growth::ice::random_tick(world, state, pos, random);
+            }
+            R::NetherPortal => fire::portal::random_tick(world, state, pos, random),
+            R::BuddingAmethyst => amethyst::random_tick(world, state, pos, random),
+            // Weathering bulbs, doors, trapdoors, chests and golem statues keep their reactor.
+            R::Weathering
+            | R::CopperBulb
+            | R::Door
+            | R::Trapdoor
+            | R::OpenerContainer
+            | R::Analog(AnalogKind::CopperGolemStatue)
+                if weathering::is_weathering(state) =>
+            {
+                weathering::random_tick(world, state, pos, random);
+            }
+            R::Speleothem => super::dripstone::random_tick(world, state, pos, random),
             _ => {}
         }
     }
@@ -1018,7 +1196,32 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::TrappedChest | R::OpenerContainer | R::Analog(AnalogKind::ShulkerBox) => {
                 container::openers::trigger_event(world, state, pos, b0, b1)
             }
+            R::EndGateway => gateway::trigger_event(world, state, pos, b0, b1),
             _ => false,
+        }
+    }
+
+    fn handle_precipitation(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        kind: Precipitation,
+    ) {
+        if let Reactor::Cauldron(_) = reactor(state) {
+            cauldron::handle_precipitation(world, state, pos, kind);
+        }
+    }
+
+    fn player_will_destroy(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        player: i32,
+    ) {
+        if let Reactor::Fire | Reactor::SoulFire = reactor(state) {
+            fire::place::player_will_destroy(world, state, pos, player);
         }
     }
 
@@ -1058,6 +1261,8 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Button => button::is_signal_source(state),
             R::TrappedChest => trapped::is_signal_source(state),
             R::RedstoneBlock => signal::powered_block_is_signal_source(state),
+            R::DaylightDetector => daylight::is_signal_source(state),
+            R::Lectern => lectern::is_signal_source(state),
             _ => false,
         }
     }
@@ -1080,6 +1285,8 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Button => button::signal(world, state, pos, direction),
             R::TrappedChest => trapped::signal(world, state, pos, direction),
             R::RedstoneBlock => signal::powered_block_signal(state, direction),
+            R::DaylightDetector => daylight::signal(world, state, pos, direction),
+            R::Lectern => lectern::signal(world, state, pos, direction),
             _ => 0,
         }
     }
@@ -1101,6 +1308,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Lever => lever::direct_signal(world, state, pos, direction),
             R::Button => button::direct_signal(world, state, pos, direction),
             R::TrappedChest => trapped::direct_signal(world, state, pos, direction),
+            R::Lectern => lectern::direct_signal(world, state, pos, direction),
             _ => 0,
         }
     }

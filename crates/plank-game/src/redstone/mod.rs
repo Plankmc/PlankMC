@@ -7,6 +7,7 @@
 //!   [`openable`] (powered doors, trapdoors and gates), [`trapped`], [`ore`], [`hopper`];
 //! * diodes: [`diode`], [`repeater`], [`comparator`], and the [`observer`];
 //! * [`dispenser`] (dispensers and droppers) and the [`crafter`];
+//! * [`daylight`]: the daylight detector (M9b);
 //! * [`interact`]: the redstone blocks' `useItemOn` and `useWithoutItem`, asked by
 //!   [`crate::interaction::use_on`] before containers.
 //!
@@ -19,6 +20,7 @@ pub mod bulb;
 pub mod button;
 pub mod comparator;
 pub mod crafter;
+pub mod daylight;
 pub mod diode;
 pub mod dispenser;
 pub mod hopper;

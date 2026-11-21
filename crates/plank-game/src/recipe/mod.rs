@@ -13,6 +13,8 @@
 //! * [`unlock`]: the narrow unlock evaluator over `recipe_unlocks.json` (D30).
 
 pub mod book;
+pub mod brewing;
+pub mod cooking;
 pub mod display;
 pub mod ingredient;
 pub mod input;

@@ -40,6 +40,7 @@
 //!   rolls the loot first). Spectators get `container.spectatorCantOpen`, like vanilla.
 
 pub mod block_entity;
+pub mod faces;
 pub mod insert;
 pub mod openers;
 
@@ -105,6 +106,16 @@ pub enum MenuKind {
     Hopper,
     /// `shulker_box`.
     ShulkerBox,
+    /// `furnace` (M9b D30).
+    Furnace,
+    /// `smoker`.
+    Smoker,
+    /// `blast_furnace`.
+    BlastFurnace,
+    /// `brewing_stand`.
+    BrewingStand,
+    /// `lectern` (M9b D35).
+    Lectern,
 }
 
 impl MenuKind {
@@ -114,7 +125,9 @@ impl MenuKind {
             Self::Generic9x3 | Self::ShulkerBox => 27,
             Self::Generic9x6 => 54,
             Self::Generic3x3 => 9,
-            Self::Hopper => 5,
+            Self::Hopper | Self::BrewingStand => 5,
+            Self::Furnace | Self::Smoker | Self::BlastFurnace => 3,
+            Self::Lectern => 1,
         }
     }
 
@@ -126,6 +139,13 @@ impl MenuKind {
             Self::Generic3x3 => crate::menu::generic_3x3::new_menu(container_id),
             Self::Hopper => crate::menu::hopper::new_menu(container_id),
             Self::ShulkerBox => crate::menu::shulker::new_menu(container_id),
+            Self::Furnace => crate::menu::furnace::new_menu(container_id, "minecraft:furnace"),
+            Self::Smoker => crate::menu::furnace::new_menu(container_id, "minecraft:smoker"),
+            Self::BlastFurnace => {
+                crate::menu::furnace::new_menu(container_id, "minecraft:blast_furnace")
+            }
+            Self::BrewingStand => crate::menu::brewing::new_menu(container_id),
+            Self::Lectern => crate::menu::lectern::new_menu(container_id),
         }
     }
 }

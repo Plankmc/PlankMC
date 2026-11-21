@@ -133,6 +133,7 @@ mod tests {
         let nether = params(Environment {
             fast_lava: true,
             water_evaporates: true,
+            ..Environment::default()
         });
         assert_eq!(
             (nether.tick_delay, nether.drop_off, nether.slope_distance),
