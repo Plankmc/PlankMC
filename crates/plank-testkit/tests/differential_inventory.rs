@@ -402,12 +402,10 @@ async fn window0(s: &mut Script<'_>) -> Result<()> {
         .set_carried_item(9));
     s.join("Charlie").await?;
     s.quietly("give Charlie minecraft:dirt 64").await?;
-    step!(s, "Charlie: 25 drops at once", "Charlie", |p| async {
-        for _ in 0..25 {
-            p.drop_item(false).await?;
-        }
-        anyhow::Ok(())
-    });
+    // One socket write, so both servers handle the 25 drops in one tick (separate writes let
+    // a tick boundary split them, and the drop limit then does not kick).
+    step!(s, "Charlie: 25 drops at once", "Charlie", |p| p
+        .drop_items_at_once(25));
     Ok(())
 }
 

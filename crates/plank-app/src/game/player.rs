@@ -727,7 +727,8 @@ impl Player {
                 let view = self.view_for(settings, self.chunks.view().center);
                 self.apply_view(view);
             }
-            S::CustomPayload(_) => {}
+            // M9 D30: debug subscriptions are handled by the game state before the player.
+            S::CustomPayload(_) | S::DebugSubscriptionRequest(_) => {}
             // Chat, commands and suggestions are dispatched by the game loop, which owns the
             // player map and ports. Never `Debug`-print the signed packets: they carry
             // signatures and session keys.

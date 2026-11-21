@@ -33,5 +33,6 @@ mod paper_smoke;
 mod fixture_pull;
 mod paper_commands;
 mod paper_m7;
+mod paper_m9;
 mod paper_m9_area;
 mod paper_m9_moves;

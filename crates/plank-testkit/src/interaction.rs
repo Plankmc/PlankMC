@@ -323,6 +323,18 @@ impl Session {
             .await
     }
 
+    /// Drops one item (Q) `count` times in one socket write, so the server handles every drop
+    /// in the same tick (Paper's per-tick drop limit).
+    pub async fn drop_items_at_once(&mut self, count: usize) -> Result<()> {
+        let drop = PlayerAction {
+            action: PlayerActionKind::DropItem,
+            pos: BlockPos::new(0, 0, 0),
+            face: direction::DOWN,
+            sequence: VarInt(0),
+        };
+        self.send_batch(&vec![drop; count]).await
+    }
+
     /// Swaps the main-hand and off-hand stacks (F).
     pub async fn swap_hands(&mut self) -> Result<()> {
         self.player_action(

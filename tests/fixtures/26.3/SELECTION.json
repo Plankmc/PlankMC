@@ -687,6 +687,54 @@
       "from": "m7/give_fireworks/a.010.container_set_slot.bin",
       "kind": "packet",
       "reason": "a firework rocket with one star explosion (W2-E type)"
+    },
+    {
+      "out": "m9/debug_event.neighbor_update.click.bin",
+      "from": "m9/ticks/s1_02_click_loop/alpha.0016.debug_event.bin",
+      "kind": "packet",
+      "reason": "first neighbor_updates event of the first traced lever click (S1): (1, -60, -3), the west target of the lever's six-neighbour entry"
+    },
+    {
+      "out": "m9/debug_event.neighbor_update.tick.bin",
+      "from": "m9/ticks/s1_04_e_step2/alpha.0002.debug_event.bin",
+      "kind": "packet",
+      "reason": "first neighbor_updates event of a stepped repeater tick (S1): (4, -60, 12), the lamp in front of the repeater"
+    },
+    {
+      "out": "m9/ticking_state.frozen.bin",
+      "from": "m9/ticks/00_join/alpha.0056.ticking_state.bin",
+      "kind": "packet",
+      "reason": "join while frozen: tick rate 20, frozen (S7)"
+    },
+    {
+      "out": "m9/ticking_step.join.bin",
+      "from": "m9/ticks/00_join/alpha.0057.ticking_step.bin",
+      "kind": "packet",
+      "reason": "join while frozen: 0 steps to run (S7)"
+    },
+    {
+      "out": "m9/ticking_step.step.bin",
+      "from": "m9/ticks/s7_03_note_step1/alpha.0000.ticking_step.bin",
+      "kind": "packet",
+      "reason": "tick step 1: the step delimiter of the tick harness (S7)"
+    },
+    {
+      "out": "m9/block_event.note_block.bin",
+      "from": "m9/ticks/s7_03_note_step1/alpha.0003.block_event.bin",
+      "kind": "packet",
+      "reason": "note block clicked while frozen: block event 0/0 at the first step (S7)"
+    },
+    {
+      "out": "m9/sound.note_block.bin",
+      "from": "m9/ticks/s7_03_note_step1/alpha.0002.sound.bin",
+      "kind": "packet",
+      "reason": "the same note's sound, sent before its block event: basedrum, record source, volume 3, note 1"
+    },
+    {
+      "out": "m9/java_hash_cases.txt",
+      "from": "m9/java_hash/java_hash_cases.txt",
+      "kind": "text",
+      "reason": "JDK 25 HashSet/HashMap iteration orders of block positions from xtask/probe/JavaHashCases.java (S6): the wire's seven-position sets and map puts, removals and resizes"
     }
   ],
   "derived": [

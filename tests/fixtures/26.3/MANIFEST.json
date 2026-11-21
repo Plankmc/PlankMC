@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "paper_build": "26.3-251-da964e3",
-  "created": "2026-11-16",
+  "created": "2026-11-20",
   "files": [
     {
       "path": "block_entities/probe_be.rcon.txt",
@@ -986,6 +986,70 @@
       "kind": "packet",
       "source": "m7/join/a.043.update_recipes.bin",
       "note": "property sets and stonecutter recipes on join"
+    },
+    {
+      "path": "m9/block_event.note_block.bin",
+      "bytes": 11,
+      "sha256": "8eed0485c70ea8b1cdc92fbe861525dd6188a16cf40af3cced5f345baf985686",
+      "kind": "packet",
+      "source": "m9/ticks/s7_03_note_step1/alpha.0003.block_event.bin",
+      "note": "note block clicked while frozen: block event 0/0 at the first step (S7)"
+    },
+    {
+      "path": "m9/debug_event.neighbor_update.click.bin",
+      "bytes": 9,
+      "sha256": "a8dd05a8f0a1f2d31617d83e07f9bb3f9f2aace6cd42d2fdf5ec11cdcb2a8587",
+      "kind": "packet",
+      "source": "m9/ticks/s1_02_click_loop/alpha.0016.debug_event.bin",
+      "note": "first neighbor_updates event of the first traced lever click (S1): (1, -60, -3), the west target of the lever's six-neighbour entry"
+    },
+    {
+      "path": "m9/debug_event.neighbor_update.tick.bin",
+      "bytes": 9,
+      "sha256": "60f0f1dc5ee17149bc51b7f0e61dec6479612433f345bb3671f1c831ba52ccc2",
+      "kind": "packet",
+      "source": "m9/ticks/s1_04_e_step2/alpha.0002.debug_event.bin",
+      "note": "first neighbor_updates event of a stepped repeater tick (S1): (4, -60, 12), the lamp in front of the repeater"
+    },
+    {
+      "path": "m9/java_hash_cases.txt",
+      "bytes": 34111,
+      "sha256": "d2cf4de92047a583733f589f6a34270073d25deb868d9c3e6af5779791ae671e",
+      "kind": "text",
+      "source": "m9/java_hash/java_hash_cases.txt",
+      "note": "JDK 25 HashSet/HashMap iteration orders of block positions from xtask/probe/JavaHashCases.java (S6): the wire's seven-position sets and map puts, removals and resizes"
+    },
+    {
+      "path": "m9/sound.note_block.bin",
+      "bytes": 31,
+      "sha256": "82f9944f5267c74c419cbddf4aeae955ea5893847336ee834efe29e7df98fabd",
+      "kind": "packet",
+      "source": "m9/ticks/s7_03_note_step1/alpha.0002.sound.bin",
+      "note": "the same note's sound, sent before its block event: basedrum, record source, volume 3, note 1"
+    },
+    {
+      "path": "m9/ticking_state.frozen.bin",
+      "bytes": 5,
+      "sha256": "4a0a52c28759763697bd87ef7bb0c181f1ba6f22455919c8f49c903ede957f28",
+      "kind": "packet",
+      "source": "m9/ticks/00_join/alpha.0056.ticking_state.bin",
+      "note": "join while frozen: tick rate 20, frozen (S7)"
+    },
+    {
+      "path": "m9/ticking_step.join.bin",
+      "bytes": 1,
+      "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "kind": "packet",
+      "source": "m9/ticks/00_join/alpha.0057.ticking_step.bin",
+      "note": "join while frozen: 0 steps to run (S7)"
+    },
+    {
+      "path": "m9/ticking_step.step.bin",
+      "bytes": 1,
+      "sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+      "kind": "packet",
+      "source": "m9/ticks/s7_03_note_step1/alpha.0000.ticking_step.bin",
+      "note": "tick step 1: the step delimiter of the tick harness (S7)"
     },
     {
       "path": "region/entities.r.0.0.mca",

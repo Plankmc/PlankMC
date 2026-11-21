@@ -3,8 +3,9 @@
 //!
 //! Entity packets live in [`entity`], chat packets in [`chat`], commands in [`command`],
 //! titles and the play-state transfer in [`title`], the locator bar in [`waypoint`], block
-//! interaction in [`block`], inventories and menus in [`inventory`], recipes in [`recipe`] and
-//! light updates in [`light`]; all of them are re-exported here.
+//! interaction in [`block`], inventories and menus in [`inventory`], recipes in [`recipe`],
+//! light updates in [`light`] and debug subscriptions in [`debug`]; all of them are re-exported
+//! here.
 
 use plank_types::{BlockPos, GameProfile, Identifier, TextComponent};
 use uuid::Uuid;
@@ -22,6 +23,7 @@ use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 pub mod block;
 pub mod chat;
 pub mod command;
+pub mod debug;
 pub mod entity;
 pub mod inventory;
 pub mod light;
@@ -43,6 +45,10 @@ pub use chat::{
 pub use command::{
     ArgumentParser, ChatCommand, CommandNode, CommandNodeKind, CommandSuggestion,
     CommandSuggestions, Commands, EntityEvent, SuggestionEntry,
+};
+pub use debug::{
+    DebugEvent, DebugEventValue, DebugSubscriptionRequest, MAX_DEBUG_SUBSCRIPTIONS,
+    debug_subscription,
 };
 pub use entity::{
     AddEntity, Animate, AttributeModifier, AttributeSnapshot, BundleDelimiter, DeltaStep,
@@ -904,6 +910,7 @@ serverbound_enum! {
         ContainerClose(ServerboundContainerClose),
         ContainerSlotStateChanged(ContainerSlotStateChanged),
         CustomPayload(ServerboundCustomPayload),
+        DebugSubscriptionRequest(DebugSubscriptionRequest),
         KeepAlive(KeepAliveResponse),
         MovePlayerPos(MovePlayerPos),
         MovePlayerPosRot(MovePlayerPosRot),

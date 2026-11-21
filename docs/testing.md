@@ -373,8 +373,9 @@ cargo nextest run -p plank-worldlab --features docker -j 1
 ### Fixtures
 
 `tests/fixtures/26.3/` holds real Paper 26.3 data (exact region records, small regions, whole
-world folders, LZ4 vectors, block-entity captures, the packet bodies of `m4/`, `m6/` and `m7/`),
-under 450 KB in total. Its `README.md` records where every file comes from and why it was
+world folders, LZ4 vectors, block-entity captures, the packet bodies of `m4/`, `m6/`, `m7/` and
+`m9/`, and the JDK hash-order cases of `m9/`), within 514 KiB in total (450 KiB, raised by 64 KiB
+in M9 for the hash-order cases). Its `README.md` records where every file comes from and why it was
 chosen; `MANIFEST.json` records size, SHA-256, kind and source; `SELECTION.json` records the
 exact coordinates cut from each staging input.
 

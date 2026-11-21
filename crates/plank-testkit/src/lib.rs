@@ -31,6 +31,9 @@
 //!   loaded and border chunks of a trace, single blocks and light values of a chunk packet).
 //! * [`inventory_cases`]: the servers, scripted players, normalised packet rendering and
 //!   known-difference comparison of the M7 item, container and recipe suites.
+//! * [`tick_cases`]: the M9 tick harness: a frozen join as operator, `tick step 1` steps
+//!   delimited by `ticking_step` with filtered settles, and per-step rendering of block
+//!   changes, level events, sounds, block events and `neighbor_updates` debug events.
 //! * [`auth_server`]: a fake Minecraft services server (discovery, `join`, `hasJoined`,
 //!   `/publickeys`) with fault modes and a fixed test services key, for online-mode tests.
 
@@ -51,5 +54,6 @@ pub mod paper;
 pub mod rcon;
 pub mod session;
 pub mod stacks;
+pub mod tick_cases;
 pub mod trace;
 pub mod world_scan;

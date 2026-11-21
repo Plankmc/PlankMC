@@ -31,8 +31,11 @@ use crate::util::workspace_root;
 /// The fixture folder, relative to the workspace root.
 const FIXTURE_DIR: &str = "tests/fixtures/26.3";
 
-/// The whole fixture folder must stay within this many bytes (M3 design §7.2: ≤ 450 KB).
-pub const SIZE_BUDGET: u64 = 450 * 1024;
+/// The whole fixture folder must stay within this many bytes: 450 KiB (M3 design §7.2), raised
+/// by 64 KiB in M9 (W0-X) for `m9/` — the JDK hash-order cases the redstone wire and piston
+/// orders are tested against, plus the debug and tick packet bodies — when the folder was
+/// already within 2 KiB of the old budget.
+pub const SIZE_BUDGET: u64 = (450 + 64) * 1024;
 
 /// Files of the fixture folder that describe the fixtures and are not listed in the manifest.
 const META_FILES: [&str; 3] = ["MANIFEST.json", "SELECTION.json", "README.md"];

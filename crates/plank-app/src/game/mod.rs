@@ -19,11 +19,8 @@ mod chunk_view;
 mod chunks;
 pub mod commands;
 mod containers;
-// The `debug_subscription_request` arm (W0 integration) and package DTC call the rest.
-#[allow(
-    dead_code,
-    reason = "the debug_subscription_request arm (M9 W0 integration) calls this API"
-)]
+// Package DTC (M9 W2) calls the rest of this API.
+#[allow(dead_code, reason = "package DTC (M9 W2) calls the rest of this API")]
 mod debug;
 mod entities;
 mod interaction;
@@ -459,9 +456,12 @@ impl ServerState {
             S::UseItemOn(packet) => self.handle_use_item_on(connection, &packet),
             S::UseItem(packet) => self.handle_use_item(connection, &packet),
             S::SignUpdate(packet) => self.handle_sign_update(connection, &packet),
-            // W0 integration: the `debug_subscription_request` arm goes here once package X1's
-            // packet lands (M9 D30): store the requested `minecraft:debug_subscription` ids
-            // with `self.debug.request(connection, ids)`.
+            // M9 D30: the `minecraft:debug_subscription` ids a client asks for (kept per
+            // connection; only operators receive the events).
+            S::DebugSubscriptionRequest(request) => self.debug.request(
+                connection,
+                request.subscriptions.iter().map(|id| id.0).collect(),
+            ),
             packet => {
                 let Some(player) = self.players.get_mut(&connection) else {
                     return;

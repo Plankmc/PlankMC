@@ -19,6 +19,12 @@
 //! with `plank-protocol`'s neutral structs, which keep every byte (they re-encode losslessly).
 //! A refused login is a [`Kicked`] error in the login state, with the JSON reason.
 //!
+//! Operators and debug subscriptions (M9): [`operators_json`] writes the `ops.json` a server
+//! reads at start, [`Session::join_op`] joins as one of those operators and waits for the
+//! granted permission level, [`Session::request_debug_subscriptions`] sends
+//! `debug_subscription_request` and [`JoinTrace::neighbor_updates_since`] reads back the
+//! positions of the `minecraft:neighbor_updates` debug events.
+//!
 //! [`LoginOptions`] selects the login shape: online-mode encryption (RSA key exchange plus
 //! CFB8 on every read and write), a Velocity `velocity:player_info` answer, and/or a
 //! `BungeeCord` forwarding suffix in the handshake host. The offline constructors keep their old
@@ -48,8 +54,8 @@ use plank_protocol::packets::login::{
 use plank_protocol::packets::play::{
     self, AcceptTeleportation, ArgumentSignatures, Chat, ChatCommand, ChatCommandSigned,
     ChatSessionUpdate, ChunkBatchReceived, CommandSuggestion, CommandSuggestions, Commands,
-    EntityEvent, LastSeenUpdate, MessageSignature, PlayerLoaded, ProfilePublicKeyData,
-    RemoteChatSessionData, TickingState, TickingStep,
+    DebugEvent, DebugSubscriptionRequest, EntityEvent, LastSeenUpdate, MessageSignature,
+    PlayerLoaded, ProfilePublicKeyData, RemoteChatSessionData, TickingState, TickingStep,
 };
 use plank_protocol::packets::status::{PingRequest, StatusRequest};
 use plank_protocol::types::{BoundedByteArray, BoundedRawBytes, BoundedString, ByteArray, VarInt};
@@ -272,6 +278,15 @@ impl JoinTrace {
     /// Every `ticking_step` received, in order.
     pub fn ticking_steps(&self) -> Result<Vec<TickingStep>> {
         self.decode_all(ids::play::clientbound::TICKING_STEP)
+    }
+
+    /// The positions of the `minecraft:neighbor_updates` `debug/event`s received at or after
+    /// index `from`, in order (events of other subscriptions are skipped).
+    pub fn neighbor_updates_since(&self, from: usize) -> Result<Vec<plank_types::BlockPos>> {
+        self.play_since(from, ids::play::clientbound::DEBUG_EVENT)
+            .map(|p| decode_exact::<DebugEvent>(&p.body).context("decoding debug/event"))
+            .filter_map(|event| event.map(|e| e.neighbor_update_pos()).transpose())
+            .collect()
     }
 
     /// Every `command_suggestions` answer received, in order.
@@ -595,6 +610,17 @@ impl TestClient {
         let mut frame = Vec::new();
         self.encoder.encode(&encode_packet(packet)?, &mut frame)?;
         self.write_frame(frame).await
+    }
+
+    /// Sends `packets` in one socket write, so the server reads them together (and handles
+    /// them in the same tick) instead of as separate segments that a tick may split.
+    pub(crate) async fn send_batch<P: Packet + Encode>(&mut self, packets: &[P]) -> Result<()> {
+        let mut frames = Vec::new();
+        for packet in packets {
+            self.encoder.encode(&encode_packet(packet)?, &mut frames)?;
+        }
+        // The cipher is a stream cipher: one call over the frames equals one call per frame.
+        self.write_frame(frames).await
     }
 
     /// Sends a packet given as its id and body bytes, for the serverbound packets
@@ -1370,6 +1396,28 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// `player_loaded` to be sent.
 const TELEPORT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long [`Session::join_op`] waits for the permission level after the client is ready.
+const OP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// An `ops.json` listing `names` as operators at `level` (0-4) with their offline UUIDs, for a
+/// throwaway Paper (`ThrowawayExtras::file`) or Plank's server folder.
+pub fn operators_json(names: &[&str], level: u8) -> String {
+    let entries: Vec<serde_json::Value> = names
+        .iter()
+        .map(|name| {
+            serde_json::json!({
+                "uuid": plank_types::offline_uuid(name).to_string(),
+                "name": name,
+                "level": level,
+                "bypassesPlayerLimit": false,
+            })
+        })
+        .collect();
+    let mut text = serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_owned());
+    text.push('\n');
+    text
+}
+
 /// The longest step [`Session::walk_to`] takes per client tick. Servers correct a move of more
 /// than 10 blocks from where the player stood at the start of the server tick ("moved too
 /// quickly"); 8 leaves room for two steps landing in one server tick.
@@ -1515,6 +1563,35 @@ impl Session {
     /// Like [`Session::join_with_login`], echoing the offered known packs.
     pub async fn join_login(addr: SocketAddr, name: &str, login: &LoginOptions) -> Result<Self> {
         Self::join_with_login(addr, name, KnownPacks::Echo, login).await
+    }
+
+    /// Joins like [`Session::join`] as a player the server lists as an operator (an `ops.json`
+    /// from [`operators_json`] in the server folder), then reads until the client may act
+    /// ([`Session::wait_ready`]) and the server announced permission level `level` for the
+    /// player's own entity (entity event 24 + level). Fails when either does not happen within
+    /// 30 s.
+    pub async fn join_op(addr: SocketAddr, name: &str, level: u8) -> Result<Self> {
+        let mut session = Self::join(addr, name).await?;
+        session.wait_ready().await?;
+        let mut granted = None;
+        session
+            .pump_until(OP_TIMEOUT, &mut |t| {
+                granted = t.permission_level().ok().flatten();
+                granted == Some(level)
+            })
+            .await?;
+        if granted != Some(level) {
+            bail!("{name} joined with permission level {granted:?}, not {level}");
+        }
+        Ok(session)
+    }
+
+    /// Sends `debug_subscription_request` with these `minecraft:debug_subscription` registry
+    /// ids (see `plank_protocol::packets::play::debug_subscription`); an empty slice cancels
+    /// every subscription. Servers serve the subscriptions only while the player is an
+    /// operator, from the end of the third tick after the request on (spike S1).
+    pub async fn request_debug_subscriptions(&mut self, ids: &[i32]) -> Result<()> {
+        self.send(&DebugSubscriptionRequest::new(ids)).await
     }
 
     /// Reads and answers packets until at least `chunks` chunk packets were received in
@@ -1809,6 +1886,12 @@ impl Session {
     /// Sends any serverbound play packet as is (for tests of invalid or unusual input).
     pub async fn send<P: Packet + Encode>(&mut self, packet: &P) -> Result<()> {
         self.client.send(packet).await
+    }
+
+    /// Sends serverbound play packets in one socket write, so the server handles them in the
+    /// same tick (for bursts such as a drop limit).
+    pub async fn send_batch<P: Packet + Encode>(&mut self, packets: &[P]) -> Result<()> {
+        self.client.send_batch(packets).await
     }
 
     /// Where the client stands: the last teleport received or the last move sent.

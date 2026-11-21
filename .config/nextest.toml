@@ -47,7 +47,7 @@ priority = 50
 
 # Test groups are assigned in the default profile, so every profile inherits them.
 [[profile.default.overrides]]
-filter = 'binary_id(plank-testkit::docker) & test(/^(differential|fixture_pull|paper_commands|paper_m7)::/)'
+filter = 'binary_id(plank-testkit::docker) & test(/^(differential|fixture_pull|paper_commands|paper_m7|paper_m9\w*)::/)'
 test-group = 'paper-long-lived'
 slow-timeout = { period = "120s", terminate-after = 15 }
 
@@ -62,10 +62,11 @@ test-group = 'worldlab-docker'
 slow-timeout = { period = "120s", terminate-after = 15 }
 
 # The Docker suites: every test of the `docker` binary except the one-off staging and research
-# runs (`fixture_pull::`, `paper_commands::`, `paper_m7::`). Most suites are `#[ignore]`, so run
-# this profile with `--run-ignored all`.
+# runs (`fixture_pull::`, `paper_commands::`, `paper_m7::` and the M9 spike files `paper_m9::`,
+# `paper_m9_area::`, `paper_m9_moves::`, matched as `paper_m9\w*`). Most suites are `#[ignore]`,
+# so run this profile with `--run-ignored all`.
 [profile.docker]
-default-filter = 'binary_id(plank-testkit::docker) & not test(/^(fixture_pull|paper_commands|paper_m7)::/)'
+default-filter = 'binary_id(plank-testkit::docker) & not test(/^(fixture_pull|paper_commands|paper_m7|paper_m9\w*)::/)'
 fail-fast = false
 
 # The Docker suites on a bigger machine: `-j N` runs up to N Docker tests at once (the
@@ -74,6 +75,6 @@ fail-fast = false
 inherits = "docker"
 
 [[profile.docker-wide.overrides]]
-filter = 'binary_id(plank-testkit::docker) & not test(/^(differential|fixture_pull|paper_commands|paper_m7)::/)'
+filter = 'binary_id(plank-testkit::docker) & not test(/^(differential|fixture_pull|paper_commands|paper_m7|paper_m9\w*)::/)'
 test-group = 'paper-throwaway-wide'
 slow-timeout = { period = "120s", terminate-after = 15 }

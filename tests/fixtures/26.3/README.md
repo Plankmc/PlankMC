@@ -2,8 +2,10 @@
 
 Real data written by **Paper 26.3-251-da964e3** (protocol 777, DataVersion 5023), cut down to
 what the M3 (Anvil worlds) and M4 (multiplayer packets) tests need; the M6 command packets (`m6/`)
-and the M7 packets (`m7/`) come from **Paper 26.3-252** (same protocol). The whole folder stays under 450 KiB
-(`cargo xtask fixtures verify` enforces it).
+and the M7 packets (`m7/`) come from **Paper 26.3-252** (same protocol), the M9 packets (`m9/`)
+from **Paper 26.3-256**, and `m9/java_hash_cases.txt` from the JDK 25 collections. The whole
+folder stays under 514 KiB: 450 KiB, plus 64 KiB added in M9 for `m9/` (`cargo xtask fixtures
+verify` enforces it).
 
 Rules:
 
@@ -25,7 +27,9 @@ Making fixtures is a one-off; checking them runs in CI.
    the M6 command packets are staged by
    `cargo nextest run -p plank-testkit --features docker --test paper_commands --run-ignored only -j 1 stage_m6`;
    the M7 packets by
-   `cargo nextest run -p plank-testkit --features docker --test paper_m7 --run-ignored only -j 1`.
+   `cargo nextest run -p plank-testkit --features docker --test paper_m7 --run-ignored only -j 1`;
+   the M9 packets and hash-order cases by
+   `cargo nextest run -p plank-testkit --features docker --test docker --ignore-default-filter --run-ignored only -E 'test(/^paper_m9::/)'`.
 2. **Select** chunks by hand in `SELECTION.json`: exact coordinates and a reason per entry.
 3. **Cut** with `cargo xtask fixtures extract` (records, copies, derived files) and
    `cargo xtask fixtures repack` (small regions); both rewrite `MANIFEST.json`.
@@ -48,6 +52,8 @@ fixtures never depend on the code they test.
 | `m4/` | `reference/m4-research/paper-capture.txt`: a throwaway flat Paper 26.3 (view distance 4) where Alpha was online, Bravo joined, walked 4 × 0.3 blocks with `client_tick_end`, chatted "hello" and quit; every clientbound play packet listed as `<index> <name> <body length> <hex of the first 400 body bytes>`, section `A` (what Alpha received from index 262 on) and section `B` (Bravo's whole play phase) |
 | `m6/` | `plank-testkit` `tests/paper_commands.rs` `stage_m6_command_fixtures`: a throwaway flat Paper 26.3-252 (offline, view distance 2, no mobs) with `ops.json` listing Bravo at level 2; non-op Alpha joined, Bravo joined, RCON `op Alpha`, then Alpha requested suggestions and ran commands while Bravo stayed online. Every staged body is a file of its own plus `capture.txt` (hex and decoded summary of each) and `analysis.txt` (tree structure) |
 | `m7/` | `plank-testkit` `tests/paper_m7.rs` `capture_m7`: a throwaway flat Paper 26.3-252 (offline, view distance 4, simulation distance 2, `spawn-protection=0`, no mobs); Alpha and Bravo joined, then Alpha placed, dug, clicked, opened containers and used the recipe book while Bravo watched; one folder per step with every body each player received, plus `capture.txt` and `notes.txt` |
+| `m9/ticks/` | `plank-testkit` `tests/paper_m9.rs` `capture_m9_ticks` (spikes S1, S7): a throwaway flat Paper 26.3-256-1eda666 (offline, view and simulation distance 4, `spawn-protection=0`, no mobs, `random_tick_speed 0`, `ops.json` with Alpha at level 4) started through `plank_testkit::tick_cases`, frozen before Alpha and Bravo joined; redstone contraptions built with RCON, then frozen steps (`tick step 1`), a note block click, lever clicks with and without `neighbor_updates` subscriptions; one folder per step with every body each player received (at most five `debug/event`s per step), plus `capture.txt`, `notes.txt` and `report.txt` |
+| `m9/java_hash/` | `plank-testkit` `tests/paper_m9.rs` `java_hash_cases` (spike S6): `xtask/probe/JavaHashCases.java` run with `java --add-opens java.base/java.util=ALL-UNNAMED` in a throwaway `eclipse-temurin:25-jdk` (Java 25.0.5) |
 
 A throwaway's clean stop is detected by Paper's `All RegionFile I/O tasks to complete` line:
 26.3 no longer logs vanilla's `ThreadedAnvilChunkStorage: All dimensions are saved`.
@@ -254,6 +260,26 @@ types of wave W2-E and are checked once `plank-items` models them. The spike ans
 | `m7/container_set_slot.written_book_content.bin` | a written book with one page (W2-E type) |
 | `m7/container_set_slot.tool.bin` | a stick with a tool component (W2-E type) |
 | `m7/container_set_slot.fireworks.bin` | a firework rocket with one star explosion (W2-E type) |
+
+### Debug, tick and hash-order fixtures (`m9/`)
+
+The `.bin` files are clientbound play packet bodies exactly as Paper 26.3-256 sent them, without
+the packet id or length prefix, copied from the staging folder written by `plank-testkit`
+`tests/paper_m9.rs` (`capture_m9_ticks`; the manifest `source` is the staged
+`m9/ticks/<step>/<player>.<index>.<packet>.bin`). Every one must decode into its Plank packet
+struct and re-encode to the same bytes (`crates/plank-protocol/tests/packet_golden.rs`, the
+`m9_*` tests). The spike answers are in `reference/m9-research/spikes.md`.
+
+| Fixture | Why |
+|---|---|
+| `m9/debug_event.neighbor_update.click.bin` | first `neighbor_updates` event of a traced lever click: subscription 14, position (1, -60, -3) |
+| `m9/debug_event.neighbor_update.tick.bin` | first event of a stepped repeater tick: position (4, -60, 12) |
+| `m9/ticking_state.frozen.bin` | join while frozen: tick rate 20, frozen |
+| `m9/ticking_step.join.bin` | join while frozen: 0 steps to run |
+| `m9/ticking_step.step.bin` | `tick step 1`: the delimiter of every harness step |
+| `m9/block_event.note_block.bin` | note block clicked while frozen: block event 0/0 at the first step |
+| `m9/sound.note_block.bin` | its sound (before the block event): basedrum, record source, volume 3, note 1 |
+| `m9/java_hash_cases.txt` | the JDK's `HashSet`/`HashMap` iteration orders of block positions (format in its header): 656 seven-position wire sets at chosen, swept and random positions (negative ones included) and 154 map cases with puts, removals, repeated puts, the bucket-of-9 doubling under 64, the load-factor doubling at 13 keys and one treeified bucket (marked `tree`); `plank_game::util::java_hash` is tested against it |
 
 ### Worlds (`worlds/`)
 

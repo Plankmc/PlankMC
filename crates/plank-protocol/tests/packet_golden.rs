@@ -3,8 +3,10 @@
 //! (`tests/fixtures/26.3/m6/`: trees at op levels 0, 2 and 4, suggestions, parse errors and
 //! command feedback), and of the M7/M8 packets (`tests/fixtures/26.3/m7/`: block changes,
 //! sounds, signs, menus, stacks with components, item entities, the recipe book and light
-//! updates). Stacks are measured and decoded with `plank-items`; stacks whose component hashes
-//! Paper accepted from the scripted client pin those hashes.
+//! updates), and of the M9 packets (`tests/fixtures/26.3/m9/`: `neighbor_updates` debug events,
+//! the ticking state and step packets of a frozen server, a note block's block event and sound).
+//! Stacks are measured and decoded with `plank-items`; stacks whose component hashes Paper
+//! accepted from the scripted client pin those hashes.
 //!
 //! Every fixture must decode into its packet struct and re-encode to the same bytes. A few are
 //! also checked field by field, and the join message is rebuilt from scratch with the
@@ -29,10 +31,11 @@ use plank_protocol::packets::play::command::parser_id;
 use plank_protocol::packets::play::recipe::recipe_book_flags;
 use plank_protocol::packets::play::{
     AddEntity, ArgumentParser, BundleDelimiter, ChatTypeBound, CommandNode, CommandNodeKind,
-    CommandSuggestions, Commands, EntityDataValue, EntityEvent, EntityPositionSync, FilterMask,
-    MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PlayerChat, PlayerInfoRemove, PlayerInfoUpdate,
-    PositionPath, RemoveEntities, RotateHead, SetEntityData, SystemChat, UpdateAttributes,
-    VecDelta, Waypoint, WaypointData, WaypointId, WaypointOperation,
+    CommandSuggestions, Commands, DebugEvent, EntityDataValue, EntityEvent, EntityPositionSync,
+    FilterMask, MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PlayerChat, PlayerInfoRemove,
+    PlayerInfoUpdate, PositionPath, RemoveEntities, RotateHead, SetEntityData, SystemChat,
+    TickingState, TickingStep, UpdateAttributes, VecDelta, Waypoint, WaypointData, WaypointId,
+    WaypointOperation, debug_subscription,
 };
 use plank_protocol::packets::play::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, ContainerClose,
@@ -1239,4 +1242,70 @@ fn m7_light_update() {
     assert!(p.light.block_mask.get(1));
     assert_eq!(p.light.block_light.len(), 1);
     assert_eq!(p.light.block_light[0].0.len(), 2048);
+}
+
+// ---------------------------------------------------------------------------------------------
+// M9: debug, tick and note block packets (`tests/fixtures/26.3/m9/`, Paper 26.3-256)
+// ---------------------------------------------------------------------------------------------
+
+fn golden_m9<T: Decode + Encode + Debug>(name: &str) -> T {
+    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    path.extend(["..", "..", "tests", "fixtures", "26.3", "m9", name]);
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    round_trip(&bytes, name)
+}
+
+#[test]
+fn m9_debug_event_neighbor_updates() {
+    // A lever click traced between ticks: the west target of the lever's six-neighbour entry.
+    let p: DebugEvent = golden_m9("debug_event.neighbor_update.click.bin");
+    assert_eq!(p.subscription(), debug_subscription::NEIGHBOR_UPDATES);
+    assert_eq!(p.neighbor_update_pos(), Some(BlockPos::new(1, -60, -3)));
+    assert_eq!(p, DebugEvent::neighbor_update(BlockPos::new(1, -60, -3)));
+    // A repeater tick in a step: the lamp in front of it.
+    let p: DebugEvent = golden_m9("debug_event.neighbor_update.tick.bin");
+    assert_eq!(p.neighbor_update_pos(), Some(BlockPos::new(4, -60, 12)));
+}
+
+#[test]
+fn m9_ticking_packets() {
+    let p: TickingState = golden_m9("ticking_state.frozen.bin");
+    assert_eq!(
+        p,
+        TickingState {
+            tick_rate: 20.0,
+            frozen: true
+        }
+    );
+    let p: TickingStep = golden_m9("ticking_step.join.bin");
+    assert_eq!(p.steps, VarInt(0));
+    let p: TickingStep = golden_m9("ticking_step.step.bin");
+    assert_eq!(p.steps, VarInt(1));
+}
+
+#[test]
+fn m9_note_block_event_and_sound() {
+    let p: BlockEvent = golden_m9("block_event.note_block.bin");
+    assert_eq!(p.pos, BlockPos::new(-2, -60, 2));
+    assert_eq!((p.b0, p.b1), (0, 0));
+    assert_eq!(
+        plank_items::registry::entry_of("minecraft:block", u32::try_from(p.block.0).unwrap()),
+        Some("minecraft:note_block")
+    );
+    let p: Sound = golden_m9("sound.note_block.bin");
+    let plank_protocol::packets::play::SoundEventRef::Registry(id) = p.sound else {
+        panic!("{p:?}");
+    };
+    assert_eq!(
+        plank_items::registry::entry_of("minecraft:sound_event", u32::try_from(id).unwrap()),
+        Some("minecraft:block.note_block.basedrum")
+    );
+    assert_eq!(p.source, VarInt(sound_source::RECORDS));
+    assert_eq!((p.x, p.y, p.z), (-12, -476, 20));
+    assert_eq!(p.volume, 3.0);
+    // Note 1: 2^((1 - 12) / 12) computed in double precision and rounded to a float once
+    // (0.5297316); `f32::powf` gives 0.5297315 on the QA host.
+    #[allow(clippy::cast_possible_truncation)]
+    let pitch = 2f64.powf(-11.0 / 12.0) as f32;
+    assert_eq!(p.pitch, pitch);
 }
