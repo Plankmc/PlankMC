@@ -1,32 +1,148 @@
-//! Mob-hatching blocks (design D14; package PL): turtle eggs crack by random tick and stay at
-//! hatch 2; sniffer eggs crack on their scheduled ticks and re-schedule at the hatch step;
-//! frogspawn re-schedules its hatch delay; dried ghasts run their hydration on the 5000-tick
-//! schedule. No mob hatches (M10/M11).
+//! Mob-hatching blocks (design D14; package PL, GR §1.12's inventory): their stages run and
+//! the hatch step keeps the block, so nothing is lost from saves. No mob, no hatch sound and
+//! no level event 2001 (M10/M11).
 //!
-//! W0 stubs: nothing happens.
+//! * **Turtle eggs** (random tick, on `#sand`): when the `turtle_egg_hatch_chance` attribute
+//!   is above 0 and `next_float()` of the level random is below it, hatch 0 → 1 → 2 (flags 2,
+//!   Paper's write before the crack sound, volume 0.7, pitch 0.9..1.1 from the tick's random);
+//!   at hatch 2 the egg stays and rolls again on later ticks. `onPlace` on sand sends level
+//!   event 2012 (data 15), on every state change like vanilla's.
+//! * **Sniffer eggs** (scheduled ticks): `onPlace` (every state change) sends 3009 when boosted
+//!   (`#sniffer_egg_hatch_boost` below) and schedules a tick at a third of the hatch time
+//!   (24000, boosted 12000: Paper's `entities.sniffer.hatch-time` and `boosted-hatch-time` at
+//!   vanilla's values) plus `next_int(300)` of the level random. A tick below hatch 2 writes
+//!   the next hatch (flags 2; its `onPlace` schedules the next tick) and plays the crack sound;
+//!   at hatch 2 it re-schedules the same delay instead of hatching (Paper's `rescheduleTick`,
+//!   no 3009).
+//! * **Frogspawn** (scheduled ticks): `onPlace` schedules 3600 + `next_int(8400)` of the level
+//!   random; the tick destroys an unsupported frogspawn (no drops), otherwise it re-schedules
+//!   that delay instead of hatching.
+//! * **Dried ghasts** (random and scheduled ticks): a random tick of a waterlogged one or one
+//!   with hydration above 0 schedules a tick in 5000 when none is pending (no `onPlace`).
+//!   Waterlogged, the tick raises the hydration (flags 2) with `block.dried_ghast.transition`
+//!   (volume 1, pitch 1) until 3, where it re-schedules 5000 instead of becoming a ghastling;
+//!   dry, it lowers the hydration (flags 2, no sound).
 
 use plank_types::BlockPos;
 
-use crate::world::BlockWorld;
+use crate::blocks::families::can_survive;
+use crate::blocks::families::state::{get_bool, get_int, in_tag, name, with_int};
+use crate::blocks::sign::sound_id;
+use crate::loot::random::RandomSource;
+use crate::world::events::{SoundSource, WorldEvent};
+use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use crate::world::random::SimpleRandom;
+use crate::world::ticks::{TickKind, has_scheduled_tick, schedule_block_tick};
+use crate::world::{BlockWorld, Direction, block_id, destroy_block, relative};
 
-/// The random tick of turtle eggs. W0 stub: nothing.
+/// The last hatch stage of turtle and sniffer eggs (`MAX_HATCH_LEVEL`).
+pub const MAX_HATCH: i32 = 2;
+/// Paper's `entities.sniffer.hatch-time` (vanilla's 24000 ticks).
+pub const SNIFFER_HATCH_TIME: i32 = 24_000;
+/// Paper's `entities.sniffer.boosted-hatch-time` (vanilla's 12000 ticks).
+pub const SNIFFER_BOOSTED_HATCH_TIME: i32 = 12_000;
+/// The random part of a sniffer egg's delay (`next_int(300)`).
+const SNIFFER_RANDOM_DELAY: i32 = 300;
+/// Frogspawn's hatch delay: `next_int(3600, 12000)`.
+pub const FROGSPAWN_MIN_DELAY: i32 = 3600;
+/// The exclusive end of frogspawn's hatch delay.
+pub const FROGSPAWN_MAX_DELAY: i32 = 12_000;
+/// A dried ghast's hydration step (`HYDRATION_TICK_DELAY`).
+pub const DRIED_GHAST_DELAY: i32 = 5000;
+/// A dried ghast's last hydration level.
+const MAX_HYDRATION: i32 = 3;
+/// `LevelEvent.PARTICLES_TURTLE_EGG_PLACEMENT`.
+pub const TURTLE_EGG_PLACEMENT: i32 = 2012;
+/// The data of [`TURTLE_EGG_PLACEMENT`].
+const TURTLE_EGG_PLACEMENT_DATA: i32 = 15;
+/// `LevelEvent.PARTICLES_EGG_CRACK`.
+pub const EGG_CRACK: i32 = 3009;
+/// The crack sounds' volume.
+const CRACK_VOLUME: f32 = 0.7;
+
+const TURTLE_EGG: &str = "minecraft:turtle_egg";
+const SNIFFER_EGG: &str = "minecraft:sniffer_egg";
+const FROGSPAWN: &str = "minecraft:frogspawn";
+const DRIED_GHAST: &str = "minecraft:dried_ghast";
+
+/// The random tick of turtle eggs and dried ghasts; see the module documentation.
 pub fn random_tick(
     world: &mut dyn BlockWorld,
     state: u16,
     pos: BlockPos,
     random: &mut SimpleRandom,
 ) {
-    let _ = (world, state, pos, random);
+    match name(state) {
+        TURTLE_EGG => turtle_egg(world, state, pos, random),
+        DRIED_GHAST => {
+            let wet = get_bool(state, "waterlogged") || hydration(state) > 0;
+            if wet && !has_scheduled_tick(world.as_dyn(), TickKind::Block, pos, block_id(state)) {
+                schedule_block_tick(world, pos, state, DRIED_GHAST_DELAY);
+            }
+        }
+        _ => {}
+    }
 }
 
-/// The scheduled tick of sniffer eggs, frogspawn and dried ghasts. W0 stub: nothing.
+/// The scheduled tick of sniffer eggs, frogspawn and dried ghasts; see the module
+/// documentation.
 pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let _ = (world, state, pos);
+    match name(state) {
+        SNIFFER_EGG => {
+            let hatch = get_int(state, "hatch").unwrap_or(MAX_HATCH);
+            if hatch < MAX_HATCH {
+                world.set_block_default(
+                    pos,
+                    with_int(state, "hatch", hatch + 1),
+                    UpdateFlags::CLIENTS,
+                );
+                let pitch = crack_pitch(&mut world.context().random);
+                play_sound(
+                    world,
+                    pos,
+                    "minecraft:block.sniffer_egg.crack",
+                    CRACK_VOLUME,
+                    pitch,
+                );
+            } else {
+                schedule_sniffer_tick(world, state, pos);
+            }
+        }
+        FROGSPAWN => {
+            if can_survive(world.as_dyn(), state, pos) {
+                schedule_frogspawn_tick(world, state, pos);
+            } else {
+                destroy_block(world, pos, false, None, UPDATE_LIMIT);
+            }
+        }
+        DRIED_GHAST => {
+            let level = hydration(state);
+            if get_bool(state, "waterlogged") {
+                if level < MAX_HYDRATION {
+                    let wetter = with_int(state, "hydration", level + 1);
+                    world.set_block_default(pos, wetter, UpdateFlags::CLIENTS);
+                    play_sound(
+                        world,
+                        pos,
+                        "minecraft:block.dried_ghast.transition",
+                        1.0,
+                        1.0,
+                    );
+                } else {
+                    schedule_block_tick(world, pos, state, DRIED_GHAST_DELAY);
+                }
+            } else if level > 0 {
+                let drier = with_int(state, "hydration", level - 1);
+                world.set_block_default(pos, drier, UpdateFlags::CLIENTS);
+            }
+        }
+        _ => {}
+    }
 }
 
-/// `onPlace` of sniffer eggs, frogspawn and dried ghasts (their first schedule; level event
-/// 3009 for a boosted sniffer egg). W0 stub: nothing.
+/// `onPlace` of turtle eggs (2012 on sand), sniffer eggs (3009 when boosted, the first
+/// schedule) and frogspawn (the first schedule); dried ghasts have none. It runs on every
+/// state change, like vanilla's.
 pub fn on_place(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -34,5 +150,438 @@ pub fn on_place(
     old_state: u16,
     moved_by_piston: bool,
 ) {
-    let _ = (world, state, pos, old_state, moved_by_piston);
+    let _ = (old_state, moved_by_piston);
+    match name(state) {
+        TURTLE_EGG if on_sand(world.as_dyn(), pos) => {
+            level_event(world, TURTLE_EGG_PLACEMENT, pos, TURTLE_EGG_PLACEMENT_DATA);
+        }
+        SNIFFER_EGG => {
+            if hatch_boost(world.as_dyn(), pos) {
+                level_event(world, EGG_CRACK, pos, 0);
+            }
+            schedule_sniffer_tick(world, state, pos);
+        }
+        FROGSPAWN => schedule_frogspawn_tick(world, state, pos),
+        _ => {}
+    }
+}
+
+fn turtle_egg(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, random: &mut SimpleRandom) {
+    let chance = world.context_ref().environment.turtle_egg_hatch_chance;
+    let rolled = chance > 0.0 && world.context().random.next_float() < chance;
+    if !rolled || !on_sand(world.as_dyn(), pos) {
+        return;
+    }
+    let hatch = get_int(state, "hatch").unwrap_or(MAX_HATCH);
+    if hatch < MAX_HATCH {
+        world.set_block_default(
+            pos,
+            with_int(state, "hatch", hatch + 1),
+            UpdateFlags::CLIENTS,
+        );
+        let pitch = crack_pitch(random);
+        play_sound(
+            world,
+            pos,
+            "minecraft:entity.turtle.egg_crack",
+            CRACK_VOLUME,
+            pitch,
+        );
+    }
+}
+
+fn hydration(state: u16) -> i32 {
+    get_int(state, "hydration").unwrap_or(0)
+}
+
+/// `TurtleEggBlock.onSand`: `#sand` below.
+fn on_sand(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    in_tag(
+        world.state(relative(pos, Direction::Down)),
+        "minecraft:sand",
+    )
+}
+
+/// `SnifferEggBlock.hatchBoost`: `#sniffer_egg_hatch_boost` below.
+fn hatch_boost(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    in_tag(
+        world.state(relative(pos, Direction::Down)),
+        "minecraft:sniffer_egg_hatch_boost",
+    )
+}
+
+/// A third of the hatch time plus `next_int(300)` of the level random.
+fn schedule_sniffer_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let hatch_time = if hatch_boost(world.as_dyn(), pos) {
+        SNIFFER_BOOSTED_HATCH_TIME
+    } else {
+        SNIFFER_HATCH_TIME
+    };
+    let delay = hatch_time / 3
+        + world
+            .context()
+            .random
+            .next_int_bounded(SNIFFER_RANDOM_DELAY);
+    schedule_block_tick(world, pos, state, delay);
+}
+
+/// `next_int(3600, 12000)` of the level random.
+fn schedule_frogspawn_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let span = FROGSPAWN_MAX_DELAY - FROGSPAWN_MIN_DELAY;
+    let delay = FROGSPAWN_MIN_DELAY + world.context().random.next_int_bounded(span);
+    schedule_block_tick(world, pos, state, delay);
+}
+
+/// The crack pitch: `0.9 + next_float() · 0.2`.
+fn crack_pitch(random: &mut dyn RandomSource) -> f32 {
+    0.9 + random.next_float() * 0.2
+}
+
+/// `level.playSound(null, pos, sound, BLOCKS, volume, pitch)` at the block's centre.
+pub(crate) fn play_sound(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    sound: &str,
+    volume: f32,
+    pitch: f32,
+) {
+    if let Some(sound) = sound_id(sound) {
+        world.context().events.push(WorldEvent::Sound {
+            sound,
+            source: SoundSource::Blocks,
+            pos: [
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            ],
+            volume,
+            pitch,
+            except: None,
+        });
+    }
+}
+
+/// `level.levelEvent(event, pos, data)`.
+fn level_event(world: &mut dyn BlockWorld, event: i32, pos: BlockPos, data: i32) {
+    world.context().events.push(WorldEvent::LevelEvent {
+        event,
+        pos,
+        data,
+        global: false,
+        except: None,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_data::blocks::{block, default_state};
+
+    use super::*;
+    use crate::loot::random::LegacyRandom;
+    use crate::world::memory::MemoryWorld;
+
+    fn s(name: &str) -> u16 {
+        default_state(&format!("minecraft:{name}")).unwrap()
+    }
+
+    fn sw(name: &str, properties: &[(&str, &str)]) -> u16 {
+        block(&format!("minecraft:{name}"))
+            .unwrap()
+            .state_with(properties)
+            .unwrap()
+    }
+
+    const fn p(x: i32, y: i32, z: i32) -> BlockPos {
+        BlockPos::new(x, y, z)
+    }
+
+    const AT: BlockPos = p(8, 64, 8);
+
+    fn random_tick_at(world: &mut MemoryWorld, pos: BlockPos, random: &mut SimpleRandom) {
+        let state = world.state(pos);
+        world.behaviour().random_tick(world, state, pos, random);
+    }
+
+    /// The pending block tick of the block at `pos`, as a delay from now.
+    fn pending(world: &MemoryWorld, pos: BlockPos) -> Option<i64> {
+        let kind = block_id(world.state(pos));
+        world
+            .ticks(pos)?
+            .blocks
+            .scheduled()
+            .iter()
+            .find(|tick| tick.pos == pos && tick.kind == kind)
+            .map(|tick| tick.trigger_tick - world.game_time())
+    }
+
+    /// Jumps to the game tick of the pending tick at [`AT`] and runs that tick
+    /// ([`MemoryWorld::step`]; the tests' worlds have random ticks off).
+    fn run_pending(world: &mut MemoryWorld) {
+        let delay = pending(world, AT).expect("a pending tick");
+        world.set_game_time(world.game_time() + delay - 1);
+        world.step(1);
+    }
+
+    /// A world with random ticks off and `soil` under [`AT`].
+    fn world_on(soil: &str) -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        world.context().rules.random_tick_speed = 0;
+        world.put(p(8, 63, 8), s(soil));
+        world
+    }
+
+    fn sounds(world: &MemoryWorld) -> Vec<(u32, f32, f32)> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::Sound {
+                    sound,
+                    volume,
+                    pitch,
+                    ..
+                } => Some((*sound, *volume, *pitch)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn level_events(world: &MemoryWorld) -> Vec<(i32, i32)> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::LevelEvent { event, data, .. } => Some((*event, *data)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn hatch(world: &MemoryWorld) -> i32 {
+        get_int(world.state(AT), "hatch").unwrap()
+    }
+
+    #[test]
+    fn turtle_egg_holds_at_2() {
+        let mut world = MemoryWorld::new();
+        world.put(p(8, 63, 8), s("sand"));
+        world.put(AT, s("turtle_egg"));
+        let mut random = SimpleRandom::new(1);
+
+        // A chance of 0 draws nothing from the level random.
+        let level = world.context_ref().random.clone();
+        random_tick_at(&mut world, AT, &mut random);
+        assert_eq!(world.context_ref().random, level);
+        assert_eq!(hatch(&world), 0);
+
+        // At chance 1 every tick passes: 0 → 1 → 2, flags 2, the crack sound after the write
+        // with its pitch from the tick's random; then the egg holds at 2.
+        world.context().environment.turtle_egg_hatch_chance = 1.0;
+        let crack = sound_id("minecraft:entity.turtle.egg_crack").unwrap();
+        for expected in 1..=2 {
+            let mut copy = random.clone();
+            random_tick_at(&mut world, AT, &mut random);
+            assert_eq!(hatch(&world), expected);
+            let pitch = 0.9 + copy.next_float() * 0.2;
+            assert_eq!(sounds(&world).last(), Some(&(crack, CRACK_VOLUME, pitch)));
+        }
+        assert_eq!(world.changed(), &[AT, AT]);
+        let sounds_before = sounds(&world).len();
+        let level = world.context_ref().random.clone();
+        for _ in 0..50 {
+            random_tick_at(&mut world, AT, &mut random);
+        }
+        assert_eq!(hatch(&world), 2);
+        assert_eq!(world.state(AT), sw("turtle_egg", &[("hatch", "2")]));
+        assert_eq!(sounds(&world).len(), sounds_before, "no hatch sound");
+        assert_ne!(world.context_ref().random, level, "it keeps rolling");
+
+        // Off sand nothing cracks.
+        let mut world = MemoryWorld::new();
+        world.put(p(8, 63, 8), s("dirt"));
+        world.put(AT, s("turtle_egg"));
+        world.context().environment.turtle_egg_hatch_chance = 1.0;
+        random_tick_at(&mut world, AT, &mut random);
+        assert_eq!(hatch(&world), 0);
+
+        // The placement event on sand (a direct `onPlace`: the families do not route turtle
+        // eggs to it yet).
+        let mut world = MemoryWorld::new();
+        world.put(p(8, 63, 8), s("sand"));
+        world.put(AT, s("turtle_egg"));
+        on_place(&mut world, s("turtle_egg"), AT, 0, false);
+        assert_eq!(level_events(&world), vec![(TURTLE_EGG_PLACEMENT, 15)]);
+    }
+
+    #[test]
+    fn sniffer_egg_reschedules() {
+        for (soil, boosted) in [("dirt", false), ("moss_block", true)] {
+            let hatch_time = if boosted {
+                SNIFFER_BOOSTED_HATCH_TIME
+            } else {
+                SNIFFER_HATCH_TIME
+            };
+            let mut world = world_on(soil);
+            world.context().random = LegacyRandom::new(42);
+            let mut expected = LegacyRandom::new(42);
+            // Placement: 3009 when boosted, a tick at a third of the hatch time + 0..299.
+            world.set_block_default(AT, s("sniffer_egg"), UpdateFlags::ALL);
+            let delay = i64::from(hatch_time / 3 + expected.next_int_bounded(300));
+            assert_eq!(pending(&world, AT), Some(delay), "{soil}");
+            let boost_events = if boosted {
+                vec![(EGG_CRACK, 0)]
+            } else {
+                vec![]
+            };
+            assert_eq!(level_events(&world), boost_events, "{soil}");
+            // Two cracks: the write (its onPlace schedules the next tick, 3009 again when
+            // boosted), then the crack sound with the level random's pitch.
+            let crack = sound_id("minecraft:block.sniffer_egg.crack").unwrap();
+            for stage in 1..=2 {
+                run_pending(&mut world);
+                assert_eq!(hatch(&world), stage, "{soil}");
+                let delay = i64::from(hatch_time / 3 + expected.next_int_bounded(300));
+                let pitch = 0.9 + expected.next_float() * 0.2;
+                assert_eq!(pending(&world, AT), Some(delay), "{soil}");
+                assert_eq!(sounds(&world).last(), Some(&(crack, CRACK_VOLUME, pitch)));
+            }
+            assert_eq!(level_events(&world).len(), if boosted { 3 } else { 0 });
+            // The hatch step: the egg stays at 2 and the same delay is scheduled again, with
+            // no sound and no 3009.
+            let sounds_before = sounds(&world).len();
+            for _ in 0..3 {
+                run_pending(&mut world);
+                let delay = i64::from(hatch_time / 3 + expected.next_int_bounded(300));
+                assert_eq!(pending(&world, AT), Some(delay), "{soil}");
+                assert_eq!(hatch(&world), 2);
+            }
+            assert_eq!(sounds(&world).len(), sounds_before);
+            assert_eq!(level_events(&world).len(), if boosted { 3 } else { 0 });
+            assert_eq!(world.context_ref().random, expected);
+        }
+    }
+
+    #[test]
+    fn frogspawn_reschedules() {
+        let mut world = world_on("water");
+        // The water source sits in a stone basin, so it does not flow while ticks run.
+        for basin in [
+            p(7, 63, 8),
+            p(9, 63, 8),
+            p(8, 63, 7),
+            p(8, 63, 9),
+            p(8, 62, 8),
+        ] {
+            world.put(basin, s("stone"));
+        }
+        world.context().random = LegacyRandom::new(7);
+        let mut expected = LegacyRandom::new(7);
+        world.set_block_default(AT, s("frogspawn"), UpdateFlags::ALL);
+        let next_delay = |random: &mut LegacyRandom| {
+            i64::from(
+                FROGSPAWN_MIN_DELAY
+                    + random.next_int_bounded(FROGSPAWN_MAX_DELAY - FROGSPAWN_MIN_DELAY),
+            )
+        };
+        assert_eq!(pending(&world, AT), Some(next_delay(&mut expected)));
+        // Each hatch step keeps the frogspawn and schedules a new delay; no sound.
+        for _ in 0..3 {
+            run_pending(&mut world);
+            assert_eq!(world.state(AT), s("frogspawn"));
+            let delay = pending(&world, AT).unwrap();
+            assert_eq!(delay, next_delay(&mut expected));
+            assert!(
+                (i64::from(FROGSPAWN_MIN_DELAY)..i64::from(FROGSPAWN_MAX_DELAY)).contains(&delay)
+            );
+        }
+        assert!(sounds(&world).is_empty());
+        // Unsupported (the water gone): the tick destroys it without drops.
+        world.put(p(8, 63, 8), s("stone"));
+        run_pending(&mut world);
+        assert!(plank_data::blocks::is_air(world.state(AT)));
+        assert_eq!(
+            level_events(&world),
+            vec![(2001, i32::from(s("frogspawn")))]
+        );
+        assert!(
+            !world
+                .context_ref()
+                .events
+                .events()
+                .iter()
+                .any(|event| matches!(event, WorldEvent::DropResources { .. }))
+        );
+    }
+
+    #[test]
+    fn dried_ghast_cycle() {
+        let ghast = |hydration: i32, waterlogged: bool| {
+            sw(
+                "dried_ghast",
+                &[
+                    ("hydration", &hydration.to_string()),
+                    ("waterlogged", if waterlogged { "true" } else { "false" }),
+                ],
+            )
+        };
+        let mut world = world_on("stone");
+        world.put(AT, ghast(0, false));
+        let mut random = SimpleRandom::new(1);
+        // Dry at hydration 0: a random tick schedules nothing.
+        eggs_random_tick(&mut world, &mut random);
+        assert_eq!(pending(&world, AT), None);
+
+        // Waterlogged: the random tick schedules 5000, once.
+        world.put(AT, ghast(0, true));
+        eggs_random_tick(&mut world, &mut random);
+        assert_eq!(pending(&world, AT), Some(i64::from(DRIED_GHAST_DELAY)));
+        world.set_game_time(100);
+        eggs_random_tick(&mut world, &mut random);
+        assert_eq!(
+            pending(&world, AT),
+            Some(i64::from(DRIED_GHAST_DELAY) - 100)
+        );
+
+        // Each tick raises the hydration with the transition sound, up to 3.
+        let transition = sound_id("minecraft:block.dried_ghast.transition").unwrap();
+        for level in 1..=3 {
+            run_pending(&mut world);
+            assert_eq!(world.state(AT), ghast(level, true));
+            assert_eq!(sounds(&world).last(), Some(&(transition, 1.0, 1.0)));
+            assert_eq!(
+                pending(&world, AT),
+                None,
+                "the tick does not schedule itself"
+            );
+            eggs_random_tick(&mut world, &mut random);
+        }
+        assert_eq!(sounds(&world).len(), 3);
+        // At 3 the ghastling step keeps the block and schedules 5000 again.
+        run_pending(&mut world);
+        assert_eq!(world.state(AT), ghast(3, true));
+        assert_eq!(pending(&world, AT), Some(i64::from(DRIED_GHAST_DELAY)));
+        assert_eq!(sounds(&world).len(), 3);
+
+        // Out of the water it dries back down, without sounds; random ticks keep scheduling
+        // while the hydration is above 0.
+        world.put(AT, ghast(3, false));
+        for level in (0..3).rev() {
+            run_pending(&mut world);
+            assert_eq!(world.state(AT), ghast(level, false));
+            eggs_random_tick(&mut world, &mut random);
+        }
+        assert_eq!(pending(&world, AT), None, "dry at 0: nothing more");
+        assert_eq!(sounds(&world).len(), 3);
+    }
+
+    /// The dried ghast's random tick (called directly: the families route only turtle eggs'
+    /// random ticks here).
+    fn eggs_random_tick(world: &mut MemoryWorld, random: &mut SimpleRandom) {
+        let state = world.state(AT);
+        random_tick(world, state, AT, random);
+    }
 }

@@ -1019,9 +1019,10 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::PistonBase { .. } => piston::base::on_place(world, state, pos, old, moved),
             R::Fire | R::SoulFire => fire::place::on_place(world, state, pos, old, moved),
             R::FrostedIce => growth::ice::on_place(world, state, pos, old, moved),
-            R::SnifferEgg | R::Frogspawn | R::DriedGhast => {
+            R::SnifferEgg | R::Frogspawn | R::DriedGhast | R::TurtleEgg => {
                 growth::eggs::on_place(world, state, pos, old, moved);
             }
+            R::Composter => composter::on_place(world, state, pos, old, moved),
             R::Coral(_) => coral::on_place(world, state, pos, old, moved),
             R::Rail(RailKind::Detector) => {}
             R::Rail(_) => rail::on_place(world, state, pos, old, moved),
@@ -1159,7 +1160,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Eyeblossom | R::PottedEyeblossom => {
                 growth::eyeblossom::random_tick(world, state, pos, random);
             }
-            R::TurtleEgg => growth::eggs::random_tick(world, state, pos, random),
+            R::TurtleEgg | R::DriedGhast => growth::eggs::random_tick(world, state, pos, random),
             R::SpreadingSnowy | R::Nylium => growth::spread::random_tick(world, state, pos, random),
             R::Leaves => growth::leaves::random_tick(world, state, pos, random),
             R::Ice | R::SnowLayer | R::FrostedIce => {
