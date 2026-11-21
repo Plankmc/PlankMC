@@ -36,11 +36,11 @@ authentication, plugins) can change without touching game rules.
 | | `plank-macros` | `#[derive(Encode, Decode, Packet)]` |
 | | `plank-brigadier` | Port of Mojang's Brigadier: command graph, parsing, suggestions ([ADR 0012](adr/0012-commands.md)) |
 | Contract | `plank-protocol` | Wire types, packets per state, generated packet ids, framing + compression, connection crypto (sans-IO); item stacks travel as pre-encoded bytes ([ADR 0014](adr/0014-items-and-game-domain.md)) |
-| Domain | `plank-world` | Bit storage, paletted containers, sections, chunks (copy-on-write sections), heightmaps, light storage and the light engine (a port of Starlight, [ADR 0016](adr/0016-light-engine.md)), block entities, scheduled ticks, carried data |
+| Domain | `plank-world` | Bit storage, paletted containers, sections, chunks (copy-on-write sections), heightmaps, light storage and the light engine (a port of Starlight, [ADR 0016](adr/0016-light-engine.md)), block entities, vanilla's per-chunk scheduled tick containers and per-section random-tick lists ([ADR 0017](adr/0017-scheduled-ticks-and-tick-phases.md)), carried data |
 | | `plank-items` | Item stacks, data components with their NBT, JSON, network and hash codecs, inventory slots, creative validation ([ADR 0014](adr/0014-items-and-game-domain.md)) |
-| | `plank-game` | The block mutation seam and update queue, block behaviour, digging and placement rules, block loot, menus and player inventories, container blocks, recipes, item entities ([ADR 0015](adr/0015-block-interaction.md)) |
+| | `plank-game` | The block mutation seam and update queue, block behaviour, digging and placement rules, block loot, menus and player inventories, container blocks, recipes, item entities ([ADR 0015](adr/0015-block-interaction.md)); the level tick (scheduled ticks, block events, random ticks, block-entity tickers), fluids and buckets, redstone, pistons and the live block-entity store ([ADR 0017](adr/0017-scheduled-ticks-and-tick-phases.md), [ADR 0018](adr/0018-fluids-redstone-and-live-block-entities.md)) |
 | Ports | `plank-ports` | Traits and DTOs between the application and adapters |
-| Application | `plank-app` | Server state, configuration plan, game loop, players, chunk lifecycle (load, generate, light, unload, autosave), level state, player data rules, chunk encoding, pregeneration, commands; the game-loop side of block interaction, inventories, containers, recipes, light and item entities |
+| Application | `plank-app` | Server state, configuration plan, game loop, players, chunk lifecycle (load, generate, light, unload, autosave), level state, player data rules, chunk encoding, pregeneration, commands; the game-loop side of block interaction, inventories, containers, recipes, light and item entities; chunk ticking levels, the level-tick phases and debug subscriptions |
 | Adapters | `plank-net` | TCP, framing, handshake/status/login/configuration, play reader/writer tasks, RCON |
 | | `plank-config` | `server.properties` (vanilla-compatible) and `plank.toml` (Plank-only settings) |
 | | `plank-auth` | Mojang session service, services keys, proxy forwarding, user cache ([ADR 0011](adr/0011-auth-crypto-and-proxies.md)) |
@@ -100,7 +100,7 @@ This is the `SingleThreadDriver` of [ADR 0004](adr/0004-tick-drivers-and-regions
 design keeps the door open for a `RegionizedDriver` (Folia semantics): game state is owned by
 the loop, never referenced from adapters, and players/chunks are addressed by ids.
 
-## Game rules: blocks, items and light
+## Game rules: blocks, items, light and ticks
 
 Since M7 and M8 the game rules live in three domain crates, below the application and beside
 `plank-protocol` in the hexagon:
@@ -113,8 +113,22 @@ Since M7 and M8 the game rules live in three domain crates, below the applicatio
 - **`plank-world`**: chunks and the light engine, a port of Paper's Starlight
   ([ADR 0016](adr/0016-light-engine.md)).
 
+Since M9 `plank-game` also runs the level tick ([ADR 0017](adr/0017-scheduled-ticks-and-tick-phases.md)):
+the scheduled block and fluid ticks with vanilla's runner (`world::ticks`), block events
+(`world::block_events`), block-entity tickers (`world::be_tickers`) and Paper's per-section
+random ticks (`world::random_ticks`), each a phase function of `world::level` over any
+`BlockWorld`; and the blocks those phases drive ([ADR 0018](adr/0018-fluids-redstone-and-live-block-entities.md)):
+the fluid engine and liquid blocks (`fluids`), buckets and the ray clip (`interaction::{bucket,
+clip}`), redstone (`redstone`), pistons (`piston`), and the live block-entity store
+(`block_entity`). `blocks::reactor` routes every block that reacts to ticks, power or fluids
+to its module, beside the placement families. `MemoryWorld::step(n)` runs the four phases in
+order, so every rule is tested tick by tick in process.
+
 `plank-app` adapts them to the server: it owns the players, the chunk manager, entity ids and
-packet encoding, and calls the rules from its packet handlers and its tick.
+packet encoding, and calls the rules from its packet handlers and its tick. For the level tick
+it computes which chunks tick (`game/chunks/ticking.rs`), calls the phases at their steps
+(`game/level_tick.rs`), drains each phase's outbox, and serves the `minecraft:neighbor_updates`
+debug channel (`game/debug.rs`).
 
 **One mutation seam.** Game rules read and change blocks only through
 `plank_game::world::BlockWorld`. The application implements its storage half over the loaded
@@ -138,22 +152,67 @@ broadcast sends `light_update` to the players for whom the chunk is a border chu
 
 ### Tick order
 
-`GameLoop` runs one tick as follows (the numbers are the step labels in `game/mod.rs`):
+`GameLoop` runs one tick as follows (the numbers are the step labels in `game/mod.rs`); M9 maps
+vanilla's level tick onto it (design D7, [ADR 0017](adr/0017-scheduled-ticks-and-tick-phases.md)).
+"Runs" means only while the tick rate manager runs normally: `/tick freeze` skips those steps,
+and `/tick step` and sprints run whole ticks.
 
-| Step | What |
-|---|---|
-| 1–4 | Time, clocks and weather; keep-alives and teleports; command throttles; disconnected players removed; expired joins |
-| 5 | Chunks: unloads, loads, generation, the lighting step, autosave |
-| 6a | Broadcast of the changes since the last broadcast: the outbox's sounds, level events, block events and crack stages; item spawns and block drops; per chunk holder its `light_update` (from the previous light pass), then `block_update` / `section_blocks_update` and `block_entity_data` |
-| 6b | Digging (wall-clock progress, delayed destroys); item entities (physics, despawn, pickup); chunk batches; entity tracking; open menus' `broadcastChanges` and equipment; container validity, lids and opener rechecks; recipe unlocks |
-| 6c | Item entity removals and trackers |
-| 6d | Light pass over this tick's light work (its packets go out at the next 6a) |
-| 7–8 | Rolling player saves; level autosave |
-| 9a | One `block_changed_ack` per player, with the highest sequence seen |
-| 9 | Flush |
+| Step | What | Gate |
+|---|---|---|
+| 1–4 | Tick rate, game time + 1, clocks and weather; keep-alives and teleports; command throttles; disconnected players removed; expired joins | — |
+| 5 | Chunks: unloads (their tick lists packed with the current game time), loads, generation, the lighting step, autosave | — |
+| 5a | `handling_tick` set; scheduled block ticks, then scheduled fluid ticks | Runs |
+| 5b | Ticking levels: the entity-ticking and block-ticking squares recomputed after joins, leaves, chunk changes and holder transitions; chunks registered with the tick runners when Ready, their saved ticks unpacked the first time they block tick, unregistered with their live block entities and tickers dropped at unload; tickers added for the block entities of new chunks | Always |
+| 5c | Random ticks and the precipitation trigger over the entity-ticking chunks, in Paper's list order | Runs |
+| 6a | Outbox drain 1, then the broadcast: the outbox's sounds, level events and crack stages from packets, 5a and 5c in push order; item spawns and block drops; per chunk holder its `light_update` (from the previous light pass), then `block_update` / `section_blocks_update` and `block_entity_data` | Always |
+| 6a′ | Block events (pistons, note blocks, bells, container lids), then outbox drain 2: their sounds, then the `block_event` packets to players within 64 blocks; `handling_tick` cleared | Runs |
+| 6b | Digging (wall-clock progress, delayed destroys); item entities in entity-ticking chunks (physics, despawn, pickup); chunk batches; entity tracking; open menus' `broadcastChanges` and equipment; container validity; recipe unlocks; item entity removals and trackers | — |
+| 6b′ | Block-entity tickers (moving pistons, crafters), then outbox drain 3 | Runs |
+| — | Debug subscriptions advance, frozen or not | — |
+| 6d | Light pass over this tick's light work (its packets go out at the next 6a) | — |
+| 6c | Tab list latencies every 601 ticks | — |
+| 7–8 | Rolling player saves; level autosave | — |
+| 9a | One `block_changed_ack` per player, with the highest sequence seen | — |
+| 9 | Flush | — |
 
-Packets are handled between ticks; block changes they make are broadcast at the next 6a, like
-vanilla's chunk holder broadcast, and changes made in 6b are broadcast one tick later.
+Packets are handled between ticks and flush their own outbox at once; block changes they make
+are broadcast at the next 6a, like vanilla's chunk holder broadcast. Changes made in 6a′, 6b
+and 6b′ are broadcast at the next tick's 6a, as in vanilla. Each drain sends only what its own
+phase pushed.
+
+### Live block-entity store
+
+Since M9 the decoded state of block entities lives in the domain, in
+`plank_game::block_entity::BlockEntityStore`, a field of `WorldContext` that lives as long as the
+level ([ADR 0018](adr/0018-fluids-redstone-and-live-block-entities.md)). It is the one source of
+truth for containers (chests of every kind, barrels, shulker boxes, dispensers, droppers,
+hoppers), ender chest openers, moving pistons and crafters:
+
+- **Layout.** Per chunk, per local position: the block entity kind, a generation and the live
+  state (container contents with their opener counter, shulker lid and change count; an ender
+  chest's openers; a moving piston; a crafter).
+- **Life cycle.** An entry is decoded on first use from the block entity's NBT when its type is
+  the one the block expects; nothing is decoded at load; a chunk's entries are dropped when it
+  unloads (5b). The raw `BlockWorld` block-entity mutators drop the entry at their position, so
+  `set_block`, `/setblock` NBT merges and placement components invalidate it; an invalidated
+  entry stays readable by its generation until the menus that showed it are closed.
+- **Write-through.** Every committed change re-encodes the keys the kind owns into the NBT at
+  once (`Items` with M7's rules, the moving piston's and the crafter's keys), so saves, drops,
+  chunk packets and Paper always see current data without a flush. A commit then replays the
+  comparator notification once per vanilla `setChanged` the change counted.
+- **Menus.** The application's `Containers` keeps only viewers (the target and the generations
+  they opened); menus borrow the contents from the store and commit after each operation (a
+  double chest's first half, then its second). A viewer whose generations no longer match is
+  closed at the next 6b.
+- **Readers.** Comparators (`container_fill`), droppers and crafters (`container::insert`),
+  dispensers, opener rechecks (scheduled block ticks) and the block-entity tickers all use the
+  same entries.
+
+```
+ menu click ──▶ Containers (viewers) ──lend──▶ BlockEntityStore ──commit──▶ block entity NBT
+ comparator, dropper, crafter, dispenser, ticker ──▶     ▲                  (saves, packets, drops)
+ raw block-entity write ──────────── invalidate ─────────┘
+```
 
 ## Storage threads
 

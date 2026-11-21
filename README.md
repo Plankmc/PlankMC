@@ -14,7 +14,8 @@ Goals:
   without rewriting game logic.
 
 > **Status: pre-alpha.** Plank can host a flat Anvil world that vanilla clients join and build
-> in: breaking and placing blocks, inventories, storage containers, crafting and Paper's light.
+> in: breaking and placing blocks, inventories, storage containers, crafting, Paper's light,
+> scheduled ticks, water and lava, redstone and pistons.
 > See [`docs/roadmap.md`](docs/roadmap.md) for what works today and what comes next.
 
 ## Non-goals
@@ -94,8 +95,8 @@ inventory (creative mode included), storage containers (chests, barrels, ender c
 boxes, dispensers, droppers and hoppers) and the crafting table with the recipe book; dropped
 items fall, are picked up and are saved with their chunk. The commands `/give`, `/clear`,
 `/setblock`, `/fill` and `/recipe` are available. Light is computed by a port of Paper's
-Starlight engine. Redstone, fluids, furnaces and other workstations, and mobs come later; what
-differs from Paper is listed in `docs/known-differences.md`.
+Starlight engine. Growing plants, fire, furnaces and other workstations, and mobs come later;
+what differs from Paper is listed in `docs/known-differences.md`.
 
 `spawn-protection` and `max-chained-neighbor-updates` in `server.properties` work as in
 vanilla. The light engine is configured in `plank.toml`:
@@ -109,6 +110,34 @@ write-trusted = true    # save Plank's own light in Paper's Starlight form
 With `write-trusted = true` (the default), the light Plank computed is saved the way Paper saves
 its own, so Paper trusts it when it opens the world. With `false`, those chunks are saved so that
 Paper relights them. Light Paper saved is kept as it is unless Plank's engine changes it.
+
+## Ticks, fluids and redstone
+
+The world ticks like Paper's: scheduled block and fluid ticks run in vanilla's order inside
+Paper's ticking squares (`simulation-distance` and `view-distance` in `server.properties`),
+with block events, block-entity tickers and Paper's per-section random ticks, and they freeze,
+step and sprint with `/tick`. Saved tick lists continue where Paper or Plank left them. Water
+and lava flow, convert and waterlog blocks; bubble columns, sponges and buckets work. Redstone
+follows vanilla's update order (wire, torches, repeaters, comparators, observers, levers,
+buttons, lamps, copper bulbs, note blocks, bells, powered doors, trapdoors and fence gates,
+dispensers, droppers and the crafter), and pistons move blocks with Paper's changes. The game
+rules `random_tick_speed`, `water_source_conversion` and `lava_source_conversion` apply.
+Operators can subscribe to the `minecraft:neighbor_updates` debug channel to watch the update
+order. Things that need entities (pistons pushing mobs, dispensers firing arrows, pressure
+plates) wait for the entity milestones.
+
+Paper's per-tick caps on scheduled ticks are set in `plank.toml`:
+
+```toml
+[ticks]
+max-block-ticks = 65536   # scheduled block ticks run per game tick at most (at least 1)
+max-fluid-ticks = 65536   # scheduled fluid ticks run per game tick at most (at least 1)
+```
+
+Ticks over a cap run first in the next game tick. Paper's other redstone and fluid settings are
+fixed to their defaults (vanilla redstone, no piston duplication, `water-over-lava-flow-speed`
+5); a world that enables the `redstone_experiments` feature logs a warning and runs vanilla
+redstone.
 
 ## Development
 

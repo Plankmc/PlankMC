@@ -1,6 +1,8 @@
 # ADR 0015: Block interaction
 
-- Status: Accepted (2026-11-18)
+- Status: Accepted (2026-11-18); amended by [ADR 0017](0017-scheduled-ticks-and-tick-phases.md) and
+  [ADR 0018](0018-fluids-redstone-and-live-block-entities.md) (M9: scheduled ticks run, blocks
+  react to neighbour updates and redstone)
 
 ## Context
 

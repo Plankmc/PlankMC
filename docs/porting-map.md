@@ -74,9 +74,10 @@ observed behaviour and reading, never copied.
 | `handleSetCreativeModeSlot` decoding, `ItemStack.validateStrict` | `plank-items::creative` | Paper's depth and size quotas |
 | Block and state properties (destroy time, explosion resistance, tool requirement, `replaceable`, shapes, `isFaceSturdy`, light emission and dampening, face occlusion shapes), `SoundType`, `BlockItem`, clone items, crafting remainders | `plank-data::{physics, shapes, light, items, sound}` | Printed by Plank's data probe ([ADR 0013](adr/0013-data-probe.md)), not ported |
 | `world.level.Level.setBlock`, `LevelChunk.setBlockState`, `Block.UPDATE_*` | `plank-game::world` (`BlockWorld`, `flags`), `plank-app::game::block_world` | One mutation seam ([ADR 0015](adr/0015-block-interaction.md)) |
-| `world.level.redstone.CollectingNeighborUpdater` (+ Paper's `max-chained-neighbor-updates`) | `plank-game::world::updater` | `neighborChanged` is a no-op until M9 |
+| `world.level.redstone.CollectingNeighborUpdater` (+ Paper's `max-chained-neighbor-updates`) | `plank-game::world::updater` | Its listener reports each update as it starts, like the `minecraft:neighbor_updates` debug channel (M9) |
 | `ChunkHolder.changedBlocksPerSection` (fastutil set order) | `plank-game::world::events` (`ChangedBlocks`) | |
-| `world.ticks.LevelChunkTicks`, `Level.scheduleTick` | `plank-world::ScheduledTicks`, `plank-game::world::ticks`, `plank-anvil::codec::ticks` | Recorded and saved, never run (M9) |
+| `world.ticks.LevelChunkTicks`, `ScheduledTick`, `SavedTick` | `plank-world::scheduled_ticks` (`TickList`, `ScheduledTicks`), `plank-anvil::codec::ticks` | Pending list, heap and key set; numeric tick types, names only in the codec ([ADR 0017](adr/0017-scheduled-ticks-and-tick-phases.md)) |
+| `world.ticks.LevelTicks`, `Level.scheduleTick`, `hasScheduledTick`, `willTickThisTick` | `plank-game::world::ticks` (`level`: `LevelTicks`) | Ties between chunks broken by chunk key; caps from `plank.toml [ticks]` |
 | `BlockBehaviour.updateShape`, `Block.updateOrDestroy`, `SupportType` and sturdy faces | `plank-game::blocks::{shape_update, support}` | |
 | `world.level.block.*Block` placement and shape rules (`getStateForPlacement`, `canSurvive`, `canBeReplaced`, `updateShape`, `setPlacedBy`) | `plank-game::blocks::families` | One family per group of classes; the others listed in `DEFERRED` |
 | `SignBlock`, `SignBlockEntity`, `SignApplicator` items (dyes, glow and ink sacs, honeycomb), `handleSignUpdate` | `plank-game::blocks::sign`, `plank-app::game::interaction::sign` | Paper's editor rules |
@@ -90,9 +91,9 @@ observed behaviour and reading, never copied.
 | `world.level.storage.loot` (tables, pools, conditions, functions, number providers), `RandomSequences`, `XoroshiroRandomSource`, `LegacyRandomSource` | `plank-game::loot::{table, eval, random}` | Every type the block tables use |
 | `Block.dropResources`, `popResource`, `Containers.dropContents`, `BlockEntity.collectComponents` | `plank-game::loot::{drops, components}` | |
 | `AbstractContainerMenu`, `RemoteSlot`, `Slot` and its subclasses (with Paper's patches) | `plank-game::menu::{mod, slot, remote, click, quick_move}` | Click table, quick craft, 15-bit state ids |
-| `InventoryMenu`, `ChestMenu`, `DispenserMenu`, `HopperMenu`, `ShulkerBoxMenu`, `CraftingMenu`, `ResultSlot` | `plank-game::menu::{inventory_menu, chest, generic_3x3, hopper, shulker, crafting, result_slot}` | |
+| `InventoryMenu`, `ChestMenu`, `DispenserMenu`, `HopperMenu`, `ShulkerBoxMenu`, `CraftingMenu`, `ResultSlot`, `CrafterMenu` | `plank-game::menu::{inventory_menu, chest, generic_3x3, hopper, shulker, crafting, result_slot, crafter}` | The crafter's result preview is sent as its own slot update |
 | `world.entity.player.Inventory`, `EntityEquipment`, `PlayerEnderChestContainer`, `ItemStack.hurtAndBreak` | `plank-game::inventory` | |
-| `ChestBlock`, `BarrelBlock`, `EnderChestBlock`, `ShulkerBoxBlock` (use), `ContainerOpenersCounter`, `LockCode` | `plank-game::container`, `plank-app::game::containers` | Paper's open order |
+| `ChestBlock`, `BarrelBlock`, `EnderChestBlock`, `ShulkerBoxBlock` (use), `ContainerOpenersCounter` (+ Paper's delayed close), `LockCode` | `plank-game::container` (`openers`), `plank-app::game::containers` | Paper's open order; rechecks are scheduled block ticks, lids go through the block-event queue (M9) |
 | `RecipeManager`, `RecipeMap`, the recipe types and `CustomRecipe`s, `Ingredient`, `CraftingInput`, `StackedContents`, `ServerPlaceRecipe`, `PlaceRecipeHelper`, `RecipeDisplay`, `SlotDisplay`, `ServerRecipeBook` | `plank-game::recipe` | Deterministic item choice where vanilla follows hash order |
 | The hidden recipe advancements (`inventory_changed`, `enter_block`, `tick`) | `plank-game::recipe::unlock` | Narrow evaluator; no progress files |
 | `PlayerList` recipe join packets, `handlePlaceRecipe` with Paper's packet limiter and recipe-spam throttler | `plank-app::game::recipes` | |
@@ -106,3 +107,37 @@ observed behaviour and reading, never copied.
 | Paper's per-chunk light task set (`HashSet<BlockPos>` iteration order) | `plank-world::light::pending` | Java hash order emulated |
 | Moonrise `ChunkLightTask`, `StarLightInterface` scheduling, `ChunkHolder.sectionLightChanged` and the light part of `broadcastChanges` | `plank-app::game::light` | Lighting step, one light pass per tick, `light_update` to border players |
 | `ChunkHolder.broadcastChanges` (blocks), `ackBlockChangesUpTo` | `plank-app::game::broadcast` | |
+| `ServerLevel.tick` (block ticks, fluid ticks, block events, chunk ticking, block entities), `ServerTickRateManager.runsNormally` gates | `plank-game::world::level` (phase driver), `plank-app::game::level_tick` | Steps 5a, 5c, 6a′ and 6b′ ([ADR 0017](adr/0017-scheduled-ticks-and-tick-phases.md)); `MemoryWorld::step` runs the same phases in process |
+| `ChunkMap` / `DistanceManager` simulation distance, Moonrise's chunk holder manager and its entity-ticking chunk list | `plank-app::game::chunks::ticking` (`TickingAreas`) | Paper's squares (spike S5): entity ticking within `T`, block ticking within `T + 1`; Paper's list order |
+| `ServerLevel.blockEvent`, `runBlockEvents`, `BlockEventData`, `doBlockEvent` | `plank-game::world::block_events`, `plank-app::game::level_tick` | Insertion-ordered set; records in chunks that do not tick are parked |
+| `Level.tickBlockEntities`, `TickingBlockEntity`, `LevelChunk`'s rebindable ticker wrapper | `plank-game::world::be_tickers` | Moving pistons and crafters; tickers of a loaded chunk added in (y, z, x) order |
+| `ServerLevel.tickChunk` with Moonrise's per-section random ticks, `LevelChunkSection` random-tick bookkeeping | `plank-game::world::random_ticks`, `plank-world::Section` (random-tick list, `RANDOM_TICKS` flag) | Paper's draw: `next_int() & 4095` per pick over the section's list |
+| `ServerLevel.tickPrecipitation` (the trigger), `Biome` precipitation hooks | `plank-game::world::precipitation` | Draws Paper's numbers; every hit does nothing until M9b |
+| `LegacyRandomSource`, Moonrise's `SimpleThreadUnsafeRandom`, `Level.randValue` | `plank-game::world::random` (`LegacyRandom`, `SimpleRandom`, `PositionLcg`) | Seeded from the clock |
+| Java `HashSet` / `HashMap` iteration order of `BlockPos` keys | `plank-game::util::java_hash` | Behaviour reproduced and checked against the JDK's output; tree bins detected, not reproduced |
+| `BlockEntity` live objects of containers, ender chests, moving pistons and crafters, `setChanged` | `plank-game::block_entity` (`BlockEntityStore`) | One live store with write-through to the NBT ([ADR 0018](adr/0018-fluids-redstone-and-live-block-entities.md)) |
+| `HopperBlockEntity.addItem`, `getContainerAt` | `plank-game::container::insert` | The M9 containers only; droppers and crafters use it, hoppers in M9b |
+| `FluidState`, `Fluid`, `FlowingFluid`, `WaterFluid`, `LavaFluid` | `plank-game::fluids::{state, flow, lava}` | Paper's reads of unloaded cells skipped; `water-over-lava-flow-speed` hard-wired to Paper's default |
+| `FlowingFluid.canPassThroughWall`, `Shapes.mergedFaceOccludes` | `plank-game::fluids::wall` | Exact on collision box lists, memoised per shape pair and direction |
+| `LiquidBlockContainer`, `BucketPickup`, `SimpleWaterloggedBlock` | `plank-game::fluids::hold` | |
+| `LiquidBlock` | `plank-game::fluids::block` | Lava–water conversions, soul-soil basalt |
+| `BubbleColumnBlock` | `plank-game::fluids::bubble` | No entity effects (M10) |
+| `SpongeBlock`, `WetSpongeBlock` (+ Paper's two-phase absorption) | `plank-game::fluids::sponge` | Paper's single nested absorption (spike SP2) |
+| `SeagrassBlock`, `TallSeagrassBlock`, `KelpBlock`, `KelpPlantBlock` | `plank-game::blocks::families::water_plants` | Kelp growth is M9b |
+| `BucketItem`, `SolidBucketItem`, `MobBucketItem`, `ItemUtils.createFilledResult` | `plank-game::interaction::bucket`, `plank-app::game::interaction::use_item` | Mob buckets do nothing until M11 |
+| `BlockGetter.clip`, `ClipContext` (Moonrise's fast path) | `plank-game::interaction::clip` | Every fluid position traced with its own height |
+| `SignalGetter`, `Level.updateNeighbourForOutputSignal`, `PoweredBlock` | `plank-game::redstone::signal` | Conductors from the data probe; shulker boxes from their live lid |
+| `getAnalogOutputSignal` implementations, `AbstractContainerMenu.getRedstoneSignalFromContainer` | `plank-game::redstone::analog` | Containers through the live store |
+| `RedStoneWireBlock`, `DefaultRedstoneWireEvaluator` | `plank-game::redstone::wire` | Vanilla's evaluator only; the update set in Java hash order |
+| `RedstoneTorchBlock`, `RedstoneWallTorchBlock`, `LeverBlock`, `ButtonBlock`, `RedstoneLampBlock`, `CopperBulbBlock` | `plank-game::redstone::{torch, lever, button, lamp, bulb}` | |
+| `NoteBlock`, `NoteBlockInstrument`, `BellBlock` (power) | `plank-game::redstone::{note, bell}` | Pitch computed in double precision, as Paper does |
+| `DoorBlock`, `TrapDoorBlock` (+ Paper's early wire break), `FenceGateBlock` (power) | `plank-game::redstone::openable` | |
+| `TrappedChestBlock` signal, `RedStoneOreBlock`, `HopperBlock` (`enabled`) | `plank-game::redstone::{trapped, ore, hopper}` | |
+| `DiodeBlock`, `RepeaterBlock`, `ComparatorBlock`, `ComparatorBlockEntity`, `ObserverBlock` | `plank-game::redstone::{diode, repeater, comparator, observer}` | |
+| `DispenserBlock`, `DropperBlock`, `DispenseItemBehavior` and its registered behaviours | `plank-game::redstone::dispenser` | Behaviours that spawn entities are inert |
+| `CrafterBlock`, `CrafterBlockEntity` | `plank-game::redstone::crafter`, `plank-game::menu::crafter` | |
+| Block `useWithoutItem` and `attack` of redstone blocks | `plank-game::redstone::interact` | Dispatch only |
+| `PistonBaseBlock` (+ Paper's changes), `PistonStructureResolver`, `MovingPistonBlock`, `PistonMovingBlockEntity`, `PistonHeadBlock` | `plank-game::piston::{base, resolver, moving, head}` | Paper's facing check, border check and old-position writes (spikes S3, S4) |
+| `ServerboundDebugSubscriptionRequestPacket`, `ClientboundDebugEventPacket`, `DebugSubscriptions` | `plank-protocol::packets::play::debug` | `neighbor_updates` values only |
+| `ServerDebugSubscribers`, `LevelDebugSynchronizers` (the `neighbor_updates` part) | `plank-app::game::debug` | Operators only; the three-tick delay of spike S1 |
+| `BlockBehaviour.isSolid` (legacy), `isRedstoneConductor`, `isSignalSource`, `hasAnalogOutputSignal`, `LiquidBlock`, dimension `fast_lava` / `water_evaporates` attributes | `plank-data::{physics, dimension}` | Printed by the data probe ([ADR 0013](adr/0013-data-probe.md)), not ported |

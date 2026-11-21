@@ -15,7 +15,7 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 | **M7** | Interaction: break/place, block updates, inventories, containers, data components, recipes | Medium (large) | ✅ Done: breaking with Paper's wall-clock timing and the vanilla block loot tables, placement with Paper's capture and replay for every tier-1 block family, signs, shape and neighbour updates in vanilla's order, all 122 data components (NBT, JSON, network and hash codecs), the player inventory and creative mode, storage containers, crafting and the recipe book with vanilla's unlocks, item entities saved with their chunks, `/give`, `/clear`, `/setblock`, `/fill`, `/recipe`; differential tests against Paper |
 | **M8** | Lighting engine (port Moonrise/Starlight ideas) | Medium-High | ✅ Done: a port of Paper's Starlight engine; chunks lit when they load and sent once they and their neighbours are lit, Paper's trusted light kept with edge checks, incremental light after edits, `light_update` to border players; Paper's saved light reproduced byte for byte on the fixtures |
 | **T1** | Test speed: warm and shared build caches, tests selected by changed crates, one test build run as shards on several nodes, reusable Paper containers (details below) | High | ✅ Done on one host: one test build for the gates and Docker (line-table debug info, two testkit test binaries), `cargo xtask affected`, cheaper Paper starts, filtered and concurrent settles, two Docker slots; the full suite with Docker and the world lab went from well over an hour to under 20 minutes (`docs/benchmarks.md`). Distributing shards to several nodes waits for a second machine |
-| M9 | Scheduled ticks, fluids, random ticks, redstone with exact update order: the tick runner and chunk ticking levels, block events, random ticks (Paper's per-section model), water and lava with buckets, redstone components and pistons | Medium | |
+| M9 | Scheduled ticks, fluids, random ticks, redstone with exact update order: the tick runner and chunk ticking levels, block events, random ticks (Paper's per-section model), water and lava with buckets, redstone components and pistons | Medium | Closing (integrated on `feat/m9-ticks`): vanilla's scheduled block and fluid ticks with their saved lists and `plank.toml [ticks]` caps, Paper's ticking squares, block events, block-entity tickers and per-section random ticks; water and lava with waterlogging, conversions, bubble columns, Paper's sponge and buckets; vanilla redstone in Java's hash order (wire, torches, repeaters, comparators, observers, levers, buttons, lamps, copper bulbs, note blocks, bells, powered doors, trapdoors and gates, dispensers, droppers and the crafter) over one live block-entity store; pistons with Paper's changes; the `neighbor_updates` order oracle served to operators; tick, fluid and redstone differential tests against Paper stepped one tick at a time |
 | ★ **v0.2 "Build/Creative"** | | — | |
 | M9b | Blocks that grow and burn, and ticking block entities: crops and other plants, grass and leaves, fire, ice and snow, furnaces, campfires, brewing stands, hoppers moving items, the daylight detector; saplings only advance their stage until M12 | Medium | |
 | M10 | Entity physics: items, XP, projectiles, damage, combat | Medium | |
@@ -65,18 +65,30 @@ the archive to several nodes and merges their reports (`cargo nextest archive` a
 Measured but not adopted: starting Paper without the image's init (about 4 s per start) and
 reusing warm Paper containers between tests.
 
-## Known gaps after M8
+## Known gaps after M9
 
 Details and the Paper behaviour for each item are in [`known-differences.md`](known-differences.md).
 
 - Blocks: players break and place blocks with Paper's timing, packet order and limits, and the
   tier-1 and tier-2 block families and the tool transformations behave like vanilla; the
-  families still listed in `DEFERRED` (growing plants, shelves) place their default state. Nothing reads redstone, scheduled ticks are saved but never run (no falling
-  sand, flowing fluids or growth) and neighbour updates reach no block (M9).
-- Menus: the player inventory, creative mode, the crafting table and the storage containers work
-  (chests, barrels, ender chests, shulker boxes, dispensers, droppers and hoppers as storage).
-  Furnaces, brewing stands, anvils, stonecutters, smithing tables, looms and the other
-  workstations consume the click without opening a menu (M9 and later). Containers with a
+  families still listed in `DEFERRED` (growing plants, rails, fire, the daylight detector,
+  shelves, sculk) place their default state.
+- Ticks: scheduled ticks, block events and random ticks run in vanilla's order inside Paper's
+  ticking squares, but nothing grows, decays, melts or burns yet (crops, saplings, grass, leaf
+  decay, ice and snow, fire and lava ignition: M9b), and falling blocks stay where they are
+  (M10). Only moving pistons and crafters tick as block entities: furnaces, brewing stands,
+  campfires, hoppers moving items and the daylight detector wait for M9b. Paper keeps ticking
+  a chunk a player left for a while and unloads nothing while frozen; Plank stops ticking such a
+  chunk at once and unloads while frozen.
+- Fluids and redstone: water and lava flow, convert and waterlog, buckets fill and pour, and
+  redstone, pistons, dispensers, droppers and the crafter follow vanilla with Paper's changes.
+  Nothing involving entities happens yet: pistons and water move no entity, dispensers spawn no
+  entity, pressure plates, tripwires, targets and detector rails give no power, mob buckets do
+  nothing and powered TNT stays (M10, M11). Rails keep their default shape (M9b).
+- Menus: the player inventory, creative mode, the crafting table, the crafter and the storage
+  containers work (chests, barrels, ender chests, shulker boxes, dispensers, droppers and
+  hoppers). Furnaces, brewing stands and lecterns (M9b), anvils, stonecutters, smithing tables,
+  looms and the other workstations consume the click without opening a menu. Containers with a
   pending loot table cannot be opened.
 - Items: every data component is modelled; a stack Plank cannot decode stays locked in its slot
   and is written back unchanged. Equipped items' attributes are not applied, bundles have no
@@ -85,8 +97,8 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
 - Recipes: every crafting recipe except map extending; unlocks follow the vanilla recipe
   advancements without writing advancement progress. Vanilla's built-in recipes and loot tables
   only (no datapacks).
-- Item entities have simplified physics (no merging, fluids or hopper pickup); there are no
-  experience orbs, and no other entity is simulated (M10, M11).
+- Item entities have simplified physics (no merging, flowing water or hopper pickup); there
+  are no experience orbs, and no other entity is simulated (M10, M11).
 - Light is Paper's (a port of Starlight). Light updates follow block updates by one tick, and
   Plank's own light is saved trusted, in Starlight form, as Paper does (`[light] write-trusted`,
   on by default since the M7+M8 close).
@@ -96,7 +108,8 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
 - Online mode, proxies and signed chat work; the remaining differences (Java exception texts in
   kick reasons, BungeeCord hostnames, chat reports) are listed in the known differences.
 - Overworld only: the nether and the end are neither loaded nor written, and players saved there
-  join the overworld at the same coordinates.
+  join the overworld at the same coordinates. The nether's fast lava and water evaporation are
+  coded and tested in process only.
 - Only superflat terrain is generated. Noise worlds made by Paper are served from disk; chunks
   missing from them are sent empty and never saved, so pregenerate such worlds with Paper (M12).
   A new world is always superflat (`level-type` other than flat warns and falls back to flat).
