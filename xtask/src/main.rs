@@ -120,6 +120,22 @@ enum Command {
         /// extraction has filled the cache.
         #[arg(long)]
         probe_only: bool,
+        /// Only run the Rust transform over the cached generator output (no Java, no Docker):
+        /// refresh `data/<version>/` from the cached output tree produced by `cargo xtask
+        /// datagen`.
+        #[arg(long)]
+        transform_only: bool,
+    },
+    /// Run only the vanilla data generator (Java, in Docker where available) and cache its
+    /// output tree for `extract-data`. On a machine without Docker the equivalent Java command
+    /// is run elsewhere and its output copied into the cache directory.
+    Datagen {
+        /// Minecraft version to generate data for.
+        #[arg(long, default_value = TARGET_VERSION)]
+        version: String,
+        /// Re-run the generator even if cached output exists.
+        #[arg(long)]
+        force: bool,
     },
     /// Refresh `data/<version>/lang_en_us.json` (the English translation subset) from a local
     /// `en_us.json` (default: the decompiled reference under `reference/vanilla-src`).
@@ -178,7 +194,12 @@ fn main() -> anyhow::Result<()> {
             version,
             force,
             probe_only,
+            transform_only,
         } => {
+            if transform_only {
+                extract::transform(&version)?;
+                return Ok(());
+            }
             if !probe_only {
                 extract::run(&version, force)?;
             }
@@ -190,6 +211,10 @@ fn main() -> anyhow::Result<()> {
             );
             let out = util::workspace_root().join("data").join(&version);
             probe::run(&dir, &version, &out, force)
+        }
+        Command::Datagen { version, force } => {
+            extract::run_datagen(&version, force)?;
+            Ok(())
         }
         Command::ExtractLang { from } => lang::run(from),
         Command::Codegen { check } => codegen::run(check),
