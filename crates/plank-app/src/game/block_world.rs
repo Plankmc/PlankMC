@@ -220,6 +220,7 @@ fn rules(rules: &GameRules) -> Rules {
             .get_int("max_snow_accumulation_height")
             .unwrap_or(defaults.max_snow_accumulation_height),
         spread_vines: rules.get_bool("spread_vines"),
+        block_drops: rules.get_bool("block_drops"),
     }
 }
 

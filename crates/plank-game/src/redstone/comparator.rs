@@ -4,7 +4,9 @@
 //!
 //! * Input ([`input_signal`]): the diode input, replaced by the analog output of the block
 //!   behind when it has one; otherwise, below 15 and through a conductor, by the analog output
-//!   of the block behind that one when it has one (item frames there are entities: M10).
+//!   of the block behind that one when it has one (item frames there are entities: M10). The
+//!   block is asked with the direction from it to the comparator: a shelf answers only a
+//!   reader behind it ([`shelf::analog_output`]).
 //! * Output ([`calculate_output_signal`]): 0 without input or when a side input exceeds it;
 //!   else `input − side` in subtract mode, `input` in compare mode. "On"
 //!   ([`should_turn_on`]): input above the side, or equal in compare mode. Sides read every
@@ -30,7 +32,9 @@ use plank_types::BlockPos;
 use super::diode;
 use super::signal::MAX_SIGNAL;
 use crate::blocks::families::state::{get, with, with_bool};
+use crate::blocks::reactor::{Reactor, reactor};
 use crate::blocks::shape_update::ShapeUpdate;
+use crate::blocks::shelf;
 use crate::blocks::sign::sound_id;
 use crate::interaction::place_context::{PlaceContext, Placer};
 use crate::interaction::use_on::{InteractionResult, SwingSource};
@@ -97,15 +101,30 @@ pub fn input_signal(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i3
     let behind = world.state(input);
     let behaviour = world.behaviour();
     if behaviour.has_analog_output(behind) {
-        signal = behaviour.analog_output(world, behind, input);
+        signal = analog_towards(world, behind, input, facing.opposite());
     } else if signal < MAX_SIGNAL && behaviour.is_conductor(world.as_dyn(), behind, input) {
         let further = relative(input, facing);
         let far = world.state(further);
         if behaviour.has_analog_output(far) {
-            signal = behaviour.analog_output(world, far, further);
+            signal = analog_towards(world, far, further, facing.opposite());
         }
     }
     signal
+}
+
+/// The analog output of `state` at `pos` read by a comparator in `direction` (from the block
+/// to the comparator): a shelf answers by direction ([`shelf::analog_output`]), every other
+/// block through the behaviour's direction-less hook.
+fn analog_towards(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    direction: Direction,
+) -> i32 {
+    if reactor(state) == Reactor::Shelf {
+        return shelf::analog_output(world.as_dyn(), state, pos, direction);
+    }
+    world.behaviour().analog_output(world, state, pos)
 }
 
 /// `calculateOutputSignal`; see the module documentation.
@@ -416,6 +435,49 @@ mod tests {
         world.put(p(0, -1), 0);
         world.put(p(-1, 0), composter(3));
         assert_eq!(calculate_output_signal(&mut world, c, at), 3);
+    }
+
+    /// A shelf answers a comparator by direction: read from behind (the comparator at its
+    /// back), its occupied slots as bits, directly or through a conductor; from its front, 0.
+    #[test]
+    fn comparator_reads_shelves_by_direction() {
+        let shelf = |facing: &str| state("oak_shelf", &[("facing", facing)]);
+        let with_items = |world: &mut MemoryWorld, pos: BlockPos, facing: &str| {
+            put(world, pos, shelf(facing));
+            let items: Vec<Tag> = [0_i8, 2]
+                .iter()
+                .map(|&slot| {
+                    Tag::Compound(
+                        Compound::new()
+                            .with("Slot", Tag::Byte(slot))
+                            .with("id", "minecraft:stone")
+                            .with("count", 1),
+                    )
+                })
+                .collect();
+            world
+                .block_entity_mut(pos)
+                .unwrap()
+                .nbt
+                .insert(ITEMS, Tag::List(items));
+        };
+        let c = comparator("west", "compare");
+        let at = p(0, 0);
+        // Directly behind (west of the comparator): facing west, its back faces the comparator.
+        let mut world = MemoryWorld::new();
+        with_items(&mut world, p(-1, 0), "west");
+        assert_eq!(input_signal(&mut world, c, at), 0b101);
+        // Facing east, the comparator is at its front: 0.
+        let mut world = MemoryWorld::new();
+        with_items(&mut world, p(-1, 0), "east");
+        assert_eq!(input_signal(&mut world, c, at), 0);
+        // Through a conductor (stone), the same direction is asked.
+        for (facing, expected) in [("west", 0b101), ("east", 0)] {
+            let mut world = MemoryWorld::new();
+            world.put(p(-1, 0), state("stone", &[]));
+            with_items(&mut world, p(-2, 0), facing);
+            assert_eq!(input_signal(&mut world, c, at), expected, "{facing}");
+        }
     }
 
     #[test]

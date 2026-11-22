@@ -119,9 +119,9 @@ pub fn use_without_item(
     let pos = hit.pos;
     let berries =
         ItemId::from_name(GLOW_BERRIES).map_or(ItemStack::EMPTY, |id| ItemStack::of(id, 1));
-    // `block_drops` is not visible to the use context (like the dispenser's beehive
-    // harvest); the position is drawn either way.
-    if let Some(event) = pop_resource(context.random, pos, berries, true) {
+    // `block_drops` off spawns nothing; the position is drawn either way.
+    let block_drops = world.context_ref().rules.block_drops;
+    if let Some(event) = pop_resource(context.random, pos, berries, block_drops) {
         world.context().events.push(event);
     }
     let pitch = context
@@ -431,6 +431,8 @@ mod tests {
             signs: &mut signs,
             random,
             containers: &mut hook,
+            sequences: None,
+            hotbar: None,
         };
         let hit = Hit {
             pos,
@@ -505,6 +507,28 @@ mod tests {
         };
         assert_eq!(*sound, sound_id(PICK_SOUND).unwrap());
         assert!((heard - pitch).abs() < f32::EPSILON && (volume - 1.0).abs() < f32::EPSILON);
+        assert_eq!(random, expected);
+
+        // With `block_drops` off no berry spawns; the position is still drawn.
+        let mut world = MemoryWorld::new();
+        world.put(p(8, 65, 8), s("stone"));
+        world.put(pos, sw("cave_vines_plant", &[("berries", "true")]));
+        world.context().rules.block_drops = false;
+        let mut random = LegacyRandom::new(5);
+        let outcome = use_empty_hand(&mut world, pos, &mut random);
+        assert!(outcome.result.consumes_action());
+        assert!(!get_bool(world.state(pos), "berries"));
+        let events = world.context_ref().events.events();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, WorldEvent::SpawnItem { .. })),
+            "{events:?}"
+        );
+        let Some(WorldEvent::Sound { pitch: heard, .. }) = events.first() else {
+            panic!("no sound: {events:?}");
+        };
+        assert!((heard - pitch).abs() < f32::EPSILON);
         assert_eq!(random, expected);
 
         // Without berries the click passes and nothing happens.

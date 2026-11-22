@@ -253,7 +253,7 @@ fn suck_in(world: &mut dyn BlockWorld, tick: &mut Tick) -> bool {
         let ItemSlot::Stack(stack) = insert::slot(world.as_dyn(), source, index) else {
             continue;
         };
-        if !insert::can_take(world.as_dyn(), source, index, &stack, Direction::Down) {
+        if !insert::can_take(world.as_dyn(), source, own, index, &stack, Direction::Down) {
             continue;
         }
         let moving = stack.count().min(HOPPER_AMOUNT);

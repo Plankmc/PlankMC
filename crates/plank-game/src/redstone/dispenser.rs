@@ -749,8 +749,9 @@ fn shear_beehive(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
     play_block_sound(world, pos, "minecraft:block.beehive.shear");
     let mut honeycomb = item("honeycomb");
     honeycomb.set_count(HARVEST_HONEYCOMB);
+    let block_drops = world.context_ref().rules.block_drops;
     let random = &mut world.context().random;
-    if let Some(event) = crate::loot::drops::pop_resource(random, pos, honeycomb, true) {
+    if let Some(event) = crate::loot::drops::pop_resource(random, pos, honeycomb, block_drops) {
         world.context().events.push(event);
     }
     reset_honey_level(world, pos, hive);

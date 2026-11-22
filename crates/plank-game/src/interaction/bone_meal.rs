@@ -71,8 +71,8 @@
 //! features (M12): they are refused (design D13, [`Target::FeatureBacked`]), so nothing is
 //! used and the water path may apply.
 //!
-//! Items popped by flower beds and tall flowers spawn whatever the `block_drops` game rule
-//! says (the rule is not part of the use's context, as for the berry harvests).
+//! Items popped by flower beds and tall flowers spawn only while the `block_drops` game rule
+//! is on (the positions are drawn either way), from a use or a dispenser.
 
 use plank_data::blocks::BLOCKS;
 use plank_data::physics;
@@ -579,7 +579,8 @@ fn inside_build_height(world: &dyn BlockWorld, y: i32) -> bool {
 /// position drawn from the level random.
 fn pop_item(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     let stack = ItemId::from_name(name(state)).map_or(ItemStack::EMPTY, |id| ItemStack::of(id, 1));
-    if let Some(event) = pop_resource(&mut world.context().random, pos, stack, true) {
+    let block_drops = world.context_ref().rules.block_drops;
+    if let Some(event) = pop_resource(&mut world.context().random, pos, stack, block_drops) {
         world.context().events.push(event);
     }
 }

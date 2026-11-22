@@ -179,6 +179,7 @@ impl WorldContext {
 
 /// The game rules the block rules read (M9 design D13; M9b design D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // independent boolean game rules
 pub struct Rules {
     /// `random_tick_speed` (vanilla default 3).
     pub random_tick_speed: i32,
@@ -193,6 +194,9 @@ pub struct Rules {
     pub max_snow_accumulation_height: i32,
     /// `spread_vines` (default on).
     pub spread_vines: bool,
+    /// `block_drops` (default on): whether `Block.popResource` spawns its item (harvests and
+    /// bone meal's popped items read it here).
+    pub block_drops: bool,
 }
 
 impl Default for Rules {
@@ -204,6 +208,7 @@ impl Default for Rules {
             fire_spread_radius_around_player: 128,
             max_snow_accumulation_height: 1,
             spread_vines: true,
+            block_drops: true,
         }
     }
 }
@@ -517,7 +522,9 @@ fn place_in_chunk(
         {
             behaviour.pre_remove_side_effects(world, pos, old, &entity);
         }
-        world.take_block_entity(pos);
+        if let Some(removed) = world.take_block_entity(pos) {
+            crate::block_entity::set_removed(world, pos, &removed);
+        }
     }
     if (block_changed || blocks::is_rail(state))
         && (flags.contains(UpdateFlags::NEIGHBORS) || moved_by_piston)

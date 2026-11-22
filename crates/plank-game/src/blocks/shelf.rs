@@ -521,8 +521,10 @@ pub fn swap_hotbar(world: &mut dyn BlockWorld, pos: BlockPos, hotbar: &mut [Item
 }
 
 /// `ShelfBlock.useItemOn` with `stack` in `hand` (see the module documentation). A powered
-/// shelf needs the whole hotbar, which the use context does not carry: it consumes the click
-/// without swapping (the application can call [`swap_hotbar`]).
+/// shelf swaps its chain with the hotbar the use context lends ([`swap_hotbar`]): when
+/// anything moved, `block.shelf.multi_swap` and a server success; otherwise (or without a
+/// hotbar in the context) the click is consumed. The held `stack` is the context's copy of
+/// the selected slot: the caller keeps the hotbar's version of it.
 pub fn use_item_on(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
@@ -539,7 +541,17 @@ pub fn use_item_on(
         return Some(UseOutcome::of(InteractionResult::Pass));
     };
     if get_bool(state, "powered") {
-        return Some(UseOutcome::of(InteractionResult::Consume));
+        let swapped = context
+            .hotbar
+            .as_deref_mut()
+            .is_some_and(|hotbar| swap_hotbar(world, pos, hotbar));
+        if !swapped {
+            return Some(UseOutcome::of(InteractionResult::Consume));
+        }
+        play_block_sound(world, pos, "minecraft:block.shelf.multi_swap");
+        return Some(UseOutcome::of(InteractionResult::Success(
+            SwingSource::Server,
+        )));
     }
     let mut slots = slots(world.as_dyn(), pos)?;
     if slots[slot].is_locked() {
@@ -665,6 +677,18 @@ mod tests {
         held: &mut ItemStack,
         hit: Hit,
     ) -> InteractionResult {
+        click_with_hotbar(world, mode, hand, held, hit, None)
+    }
+
+    /// [`click`] with the player's hotbar lent to the use context.
+    fn click_with_hotbar(
+        world: &mut MemoryWorld,
+        mode: GameMode,
+        hand: Hand,
+        held: &mut ItemStack,
+        hit: Hit,
+        hotbar: Option<&mut [ItemStack; 9]>,
+    ) -> InteractionResult {
         let who = placer(mode);
         let mut signs = SignEditors::new();
         let mut random = LegacyRandom::new(1);
@@ -675,6 +699,8 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers,
+            sequences: None,
+            hotbar,
         };
         let state = world.state(hit.pos);
         use_item_on(world, &mut context, hand, held, state, hit)
@@ -867,7 +893,7 @@ mod tests {
             [Part::Left, Part::Center, Part::Right]
         );
         assert_eq!(connected_to(&world, EAST), [WEST, MIDDLE, EAST]);
-        // A powered shelf's click needs the hotbar: consumed here.
+        // A powered shelf's click needs the hotbar: consumed without one.
         assert_eq!(
             click(
                 &mut world,
@@ -886,7 +912,22 @@ mod tests {
                 stack("minecraft:oak_planks", i32::try_from(i).unwrap() + 1)
             }
         });
-        assert!(swap_hotbar(&mut world, MIDDLE, &mut hotbar));
+        take_sounds(&mut world);
+        assert_eq!(
+            click_with_hotbar(
+                &mut world,
+                GameMode::Survival,
+                Hand::Main,
+                &mut dirt,
+                front(MIDDLE, 0.5),
+                Some(&mut hotbar),
+            ),
+            InteractionResult::Success(SwingSource::Server)
+        );
+        assert_eq!(
+            take_sounds(&mut world),
+            ["minecraft:block.shelf.multi_swap"]
+        );
         assert_eq!(hotbar[3], stack("minecraft:dirt", 2));
         assert!(hotbar[4].is_empty());
         assert_eq!(hotbar[5], stack("minecraft:apple", 1));
@@ -928,6 +969,23 @@ mod tests {
         let mut hotbar: [ItemStack; 9] = std::array::from_fn(|_| ItemStack::EMPTY);
         assert!(swap_hotbar(&mut world, EAST, &mut hotbar));
         assert_eq!(hotbar[6], stack("minecraft:oak_planks", 7));
+        // Nothing to swap (an empty hotbar against the emptied shelf): consumed, no sound.
+        assert_eq!(items(&world, EAST), [None, None, None]);
+        let mut empty: [ItemStack; 9] = std::array::from_fn(|_| ItemStack::EMPTY);
+        let mut empty_hand = ItemStack::EMPTY;
+        take_sounds(&mut world);
+        assert_eq!(
+            click_with_hotbar(
+                &mut world,
+                GameMode::Survival,
+                Hand::Main,
+                &mut empty_hand,
+                front(EAST, 0.5),
+                Some(&mut empty),
+            ),
+            InteractionResult::Consume
+        );
+        assert!(take_sounds(&mut world).is_empty());
     }
 
     fn shelf_air() -> u16 {

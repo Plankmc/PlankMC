@@ -440,6 +440,8 @@ mod tests {
                 signs: &mut signs,
                 random: &mut random,
                 containers,
+                sequences: None,
+                hotbar: None,
             };
             let state = world.state(pos);
             let hit = Hit {

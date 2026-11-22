@@ -11,10 +11,11 @@
 //! combined regardless of a block above it, as `ChestBlock.getContainer` with its blocked test
 //! off), barrels, shulker boxes, dispensers, droppers, hoppers, crafters, furnaces, smokers,
 //! blast furnaces and brewing stands, each only with its block entity, and the composter
-//! (always: its block makes a container for its level, [`super::faces`]). Ender chests hold no
-//! container. Chiseled bookshelves, decorated pots, lecterns (and, until package ST, jukeboxes
-//! and shelves) count as no container, and so do container entities (minecarts with chests or
-//! hoppers, chest boats: M10). Both are known differences.
+//! (always: its block makes a container for its level, [`super::faces`]), and jukeboxes with
+//! their block entity (one slot, see below). Ender chests hold no container. Chiseled
+//! bookshelves, decorated pots, lecterns and shelves count as no container, and so do
+//! container entities (minecarts with chests or hoppers, chest boats: M10). Both are known
+//! differences.
 //!
 //! # The insertion
 //!
@@ -50,6 +51,15 @@
 //! adds a layer with the item's chance ([`composter::add_layer`]), level event 1500 (data 1
 //! when the level rose) and, at level 7, the 20-tick tick to level 8.
 //!
+//! A jukebox (`ContainerSingleItem`, one slot of one item) takes one `jukebox_playable` item
+//! while it holds no disc ([`jukebox::can_place_item`]): Paper splits the stack to the
+//! container's maximum of one and hands the rest back; the `setItem` is
+//! [`jukebox::set_the_item_quietly`] (`has_record`, the song starts with its level event and
+//! neighbour updates, its own `setChanged` suppressed), then the insertion's one `setChanged`.
+//! A hopper below may pull the disc back out when the hopper has an empty slot
+//! (`canTakeItem`, [`can_take`]); the pull empties the jukebox the same quiet way (a playing
+//! song stops) before the container's `setChanged`.
+//!
 //! The containers' slots live in the block-entity store (D15): an insertion is a
 //! [`block_entity::with_live`] (a double chest takes both halves and commits the first, then
 //! the second), so the change is written through and the comparators hear each `setChanged`.
@@ -81,7 +91,7 @@
 use plank_items::{ItemSlot, ItemStack};
 use plank_types::BlockPos;
 
-use crate::block_entity::{self, LiveState, furnace};
+use crate::block_entity::{self, LiveState, furnace, jukebox};
 use crate::blocks::composter;
 use crate::blocks::reactor::{Reactor, reactor};
 use crate::container::block_entity::{ContainerContents, DoubleStorage};
@@ -126,6 +136,8 @@ pub enum ReceiverKind {
     /// The composter (`WorldlyContainerHolder`): the container its level makes, no block
     /// entity.
     Composter,
+    /// A jukebox (`ContainerSingleItem`): its disc, one playable item.
+    Jukebox,
 }
 
 /// The container at a position, as `HopperBlockEntity.getContainerAt` finds it.
@@ -184,6 +196,7 @@ pub fn receiver_at(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<Receiver
         Some(_) => single(ReceiverKind::Plain),
         None => match reactor(state) {
             Reactor::Crafter => single(ReceiverKind::Crafter),
+            Reactor::Jukebox => single(ReceiverKind::Jukebox),
             // The block's own container: no block entity to decode.
             Reactor::Composter => return Some(single(ReceiverKind::Composter)),
             _ => return None,
@@ -247,6 +260,10 @@ pub fn insert_from(
             pos,
             kind: ReceiverKind::Composter,
         } => return compost(world, pos, face, stack),
+        Receiver::Single {
+            pos,
+            kind: ReceiverKind::Jukebox,
+        } => return insert_disc(world, pos, stack),
         Receiver::Single { pos, .. } => {
             let state = world.state(pos);
             let order = faces::slots_for_face(state, face);
@@ -361,6 +378,19 @@ fn compost(
     rest
 }
 
+/// `addItem` into the jukebox at `pos` (see the module documentation): returns what did not
+/// go in.
+fn insert_disc(world: &mut dyn BlockWorld, pos: BlockPos, stack: ItemStack) -> ItemStack {
+    if stack.is_empty() || !jukebox::can_place_item(world, pos, &stack) {
+        return stack;
+    }
+    let mut rest = stack;
+    let disc = rest.split(1);
+    jukebox::set_the_item_quietly(world, pos, disc);
+    mark(world, pos);
+    rest
+}
+
 /// `isFullContainer(container, face)`: every slot `face` exposes ([`exposed_slots`]) holds a
 /// stack at its maximum size (a locked slot counts as full); a face that exposes no slot is
 /// full.
@@ -392,11 +422,14 @@ pub fn set_changed(world: &mut dyn BlockWorld, receiver: Receiver) {
     }
 }
 
-/// One counted `setChanged` of the container block entity at `pos`, committed.
+/// One counted `setChanged` of the container block entity at `pos`, committed (a jukebox,
+/// which has no slot contents, counts it in the store).
 fn mark(world: &mut dyn BlockWorld, pos: BlockPos) {
-    block_entity::with_live(world, pos, |_, live| {
+    block_entity::with_live(world, pos, |world, live| {
         if let Some(contents) = live.contents_mut() {
             contents.set_changed();
+        } else if matches!(live.state, LiveState::Jukebox(_)) {
+            world.context().block_entities.set_changed(pos);
         }
     });
 }
@@ -427,6 +460,10 @@ fn size(world: &dyn BlockWorld, receiver: Receiver) -> usize {
             pos,
             kind: ReceiverKind::Composter,
         } => usize::from(composter::level(world.state(pos)) != composter::READY_LEVEL),
+        Receiver::Single {
+            kind: ReceiverKind::Jukebox,
+            ..
+        } => 1,
         Receiver::Single { pos, .. } => size_at(pos),
         Receiver::Double { first, second } => size_at(first) + size_at(second),
     }
@@ -440,6 +477,19 @@ pub fn slot(world: &dyn BlockWorld, receiver: Receiver, index: usize) -> ItemSlo
     } = receiver
     {
         return composter::container_slot(world.state(pos), index);
+    }
+    if let Receiver::Single {
+        pos,
+        kind: ReceiverKind::Jukebox,
+    } = receiver
+    {
+        return match world.context_ref().block_entities.get(pos) {
+            Some(block_entity::Live {
+                state: LiveState::Jukebox(live),
+                ..
+            }) if index == 0 => live.item.clone(),
+            _ => ItemSlot::Empty,
+        };
     }
     half(world, receiver, index)
         .and_then(|(pos, index)| {
@@ -475,15 +525,25 @@ fn half(world: &dyn BlockWorld, receiver: Receiver, index: usize) -> Option<(Blo
     }
 }
 
-/// `canTakeItemFromContainer`: `canTakeItem` (true for every block container) and, for a
-/// container with faces, `canTakeItemThroughFace`.
+/// `canTakeItemFromContainer` into the container `into` (the pulling hopper): `canTakeItem`
+/// (true for every block container but the jukebox, which gives its disc only to a container
+/// with an empty slot) and, for a container with faces, `canTakeItemThroughFace`.
 pub fn can_take(
     world: &dyn BlockWorld,
     receiver: Receiver,
+    into: Receiver,
     index: usize,
     stack: &ItemStack,
     face: Direction,
 ) -> bool {
+    if let Receiver::Single {
+        kind: ReceiverKind::Jukebox,
+        ..
+    } = receiver
+        && !(0..size(world, into)).any(|slot_index| slot(world, into, slot_index).is_empty())
+    {
+        return false;
+    }
     let state = match receiver {
         Receiver::Single { pos, .. } => world.state(pos),
         Receiver::Double { first, .. } => world.state(first),
@@ -503,6 +563,20 @@ pub fn take(world: &mut dyn BlockWorld, receiver: Receiver, index: usize, count:
     {
         let state = world.state(pos);
         composter::empty(world, state, pos);
+        return;
+    }
+    if let Receiver::Single {
+        pos,
+        kind: ReceiverKind::Jukebox,
+    } = receiver
+    {
+        // `setItem` of what is left (nothing, for a disc of one) under Paper's suppression.
+        let rest = match slot(world, receiver, index) {
+            ItemSlot::Stack(current) => current.copy_with_count(current.count() - count),
+            _ => ItemStack::EMPTY,
+        };
+        jukebox::set_the_item_quietly(world, pos, rest);
+        set_changed(world, receiver);
         return;
     }
     let Some((holder, local)) = half(world, receiver, index) else {

@@ -1025,6 +1025,44 @@ fn lecterns_consume_held_blocks_and_open_the_book_menu() {
     assert!(menu_ids(&setup.recorder).contains(&ids::CONTAINER_CLOSE));
 }
 
+/// A powered shelf swaps with the player's real hotbar (M9b D35): the lone shelf's slots
+/// with hotbar slots 6–8; the inventory follows, the held stack stays.
+#[test]
+fn a_powered_shelf_swaps_with_the_hotbar() {
+    let mut setup = setup("stone");
+    let shelf = setup.target;
+    let south = BlockPos::new(shelf.x, shelf.y, shelf.z + 1);
+    put_block(&mut setup, south, "minecraft:redstone_block");
+    let powered = plank_data::blocks::block("minecraft:oak_shelf")
+        .unwrap()
+        .state_with(&[("facing", "north"), ("powered", "true")])
+        .unwrap();
+    assert!(
+        setup
+            .state
+            .level_blocks()
+            .set_block_default(shelf, powered, UpdateFlags::ALL)
+    );
+    setup
+        .state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(6, stack("minecraft:apple", 3));
+    setup.state.tick(Instant::now());
+    clear(&setup.recorder);
+    // The middle of the north face (the shelf's front).
+    use_on(&mut setup.state, shelf, 2, [0.5, 0.5, 0.0], 1);
+    let items = &setup.state.players[&1].inventory().items;
+    assert_eq!(items.stack(6), Some(ItemStack::EMPTY));
+    assert_eq!(items.stack(0), Some(stack("minecraft:stone", 2)));
+    let world = setup.state.level_blocks();
+    let shelf_items = plank_game::blocks::shelf::slots(&world, shelf).unwrap();
+    assert_eq!(shelf_items[0].stack(), Some(&stack("minecraft:apple", 3)));
+}
+
 fn writable_book(pages: usize) -> ItemStack {
     use plank_items::components::book::{Filterable, WritableBookContent};
     use plank_items::components::{ComponentType, ComponentValue};

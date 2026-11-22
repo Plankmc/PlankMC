@@ -17,6 +17,12 @@
 //! * **Eject** (`useWithoutItem` with `has_record`): the disc leaves (`has_record` false with
 //!   flags 2; a playing song stops as above), drops at the top centre offset by up to 0.35 on
 //!   x and z (level random, 10 ticks of pickup delay), and the song change runs once more.
+//! * **Containers** ([`crate::container::insert`]): hoppers, droppers and crafters insert one
+//!   playable disc into an empty jukebox ([`can_place_item`]); a hopper below with an empty
+//!   slot pulls it back out.
+//! * **Removal**: a removed jukebox pops its disc ([`pop_on_removal`]: a playing song stops
+//!   first, level event 1011), then its block entity's `setRemoved` sends 1011 again
+//!   ([`set_removed`], for every removed jukebox). A chunk that unloads sends nothing.
 //! * **Signals**: a signal source of 15 on every side while a song plays (`ownSignal`); the
 //!   comparator output is the disc's song's `comparator_output`, playing or not.
 //!
@@ -210,11 +216,15 @@ fn live_jukebox(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<&mut Jukebo
 }
 
 /// `onSongChanged`: six-neighbour updates around the jukebox, then one `setChanged`
-/// (committed: written through, the comparators hear it).
-fn song_changed(world: &mut dyn BlockWorld, pos: BlockPos) {
+/// (committed: written through, the comparators hear it). With `counted` false the
+/// `setChanged` is suppressed (Paper's hopper insertion and pull, see
+/// [`set_the_item_quietly`]).
+fn song_changed(world: &mut dyn BlockWorld, pos: BlockPos, counted: bool) {
     let block = block_id(world.state(pos));
     updater::update_neighbors_at(world, pos, block, None);
-    world.context().block_entities.set_changed(pos);
+    if counted {
+        world.context().block_entities.set_changed(pos);
+    }
     commit(world, pos);
 }
 
@@ -230,25 +240,25 @@ fn level_event(world: &mut dyn BlockWorld, event: i32, pos: BlockPos, data: i32)
 }
 
 /// `JukeboxSongPlayer.play`: the song starts from 0 (level event 1010), then the song change.
-fn play(world: &mut dyn BlockWorld, pos: BlockPos, id: u32) {
+fn play(world: &mut dyn BlockWorld, pos: BlockPos, id: u32, counted: bool) {
     if let Some(jukebox) = live_jukebox(world, pos) {
         jukebox.song = Some(id);
         jukebox.ticks_since_song_started = 0;
     }
     level_event(world, PLAY_EVENT, pos, i32::try_from(id).unwrap_or(0));
-    song_changed(world, pos);
+    song_changed(world, pos, counted);
 }
 
 /// `JukeboxSongPlayer.stop`: a playing song stops (level event 1011, then the song change).
 /// Returns whether one was playing.
-fn stop(world: &mut dyn BlockWorld, pos: BlockPos) -> bool {
+fn stop(world: &mut dyn BlockWorld, pos: BlockPos, counted: bool) -> bool {
     let Some(jukebox) = live_jukebox(world, pos).filter(|jukebox| jukebox.song.is_some()) else {
         return false;
     };
     jukebox.song = None;
     jukebox.ticks_since_song_started = 0;
     level_event(world, STOP_EVENT, pos, 0);
-    song_changed(world, pos);
+    song_changed(world, pos, counted);
     true
 }
 
@@ -269,9 +279,22 @@ fn notify_item_changed(world: &mut dyn BlockWorld, pos: BlockPos, inserted: bool
 
 /// `JukeboxBlockEntity.setTheItem` on the jukebox at `pos` (decoded into the store): the disc
 /// is `item` (empty to remove it), `has_record` follows, and the disc's song plays, or a
-/// playing song stops. Hoppers would insert through it (D25's should). Returns `false` when
-/// nothing at `pos` is a live jukebox.
+/// playing song stops. Hoppers, droppers and crafters insert and hoppers pull through
+/// [`set_the_item_quietly`] ([`crate::container::insert`]). Returns `false` when nothing at
+/// `pos` is a live jukebox.
 pub fn set_the_item(world: &mut dyn BlockWorld, pos: BlockPos, item: ItemStack) -> bool {
+    set_item(world, pos, item, true)
+}
+
+/// [`set_the_item`] under Paper's "Optimize Hoppers" suppression: the song change's
+/// `setChanged` does not count (the hopper insertion and pull count their own afterwards,
+/// [`crate::container::insert`]); the neighbour updates still run.
+pub fn set_the_item_quietly(world: &mut dyn BlockWorld, pos: BlockPos, item: ItemStack) -> bool {
+    set_item(world, pos, item, false)
+}
+
+/// `setTheItem`, its song change's `setChanged` counted or not.
+fn set_item(world: &mut dyn BlockWorld, pos: BlockPos, item: ItemStack, counted: bool) -> bool {
     if ensure(world, pos).is_none() {
         return false;
     }
@@ -283,9 +306,9 @@ pub fn set_the_item(world: &mut dyn BlockWorld, pos: BlockPos, item: ItemStack) 
     jukebox.item = ItemSlot::from_stack(item);
     notify_item_changed(world, pos, inserted);
     match id.filter(|_| inserted) {
-        Some(id) => play(world, pos, id),
+        Some(id) => play(world, pos, id, counted),
         None => {
-            stop(world, pos);
+            stop(world, pos, counted);
         }
     }
     true
@@ -336,7 +359,7 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
     });
     // The song change runs with the entry back in the store: the neighbours read it.
     if stopped == Some(true) {
-        song_changed(world, pos);
+        song_changed(world, pos, true);
     }
 }
 
@@ -388,7 +411,63 @@ fn pop_out_the_item(world: &mut dyn BlockWorld, pos: BlockPos) {
         thrower: None,
         owner: None,
     });
-    song_changed(world, pos);
+    song_changed(world, pos, true);
+}
+
+/// `preRemoveSideEffects` (`popOutTheItem`) of the jukebox block entity `entity` at `pos`,
+/// removed while the block there is already the new one: with a disc, the disc leaves (a
+/// playing song stops: level event 1011 and the song change; `has_record` is not written,
+/// the block being no jukebox any more), drops above the block as an ejected disc does
+/// (`random` for the offset), and the song change runs again. The song changes update the
+/// neighbours and the comparators around with the removed jukebox's block (the block entity
+/// still holds its old state); the entry itself is dropped right after. Reads the live entry
+/// when it is decoded, else the NBT.
+pub fn pop_on_removal(
+    world: &mut dyn BlockWorld,
+    random: &mut dyn RandomSource,
+    pos: BlockPos,
+    old_state: u16,
+    nbt: &Compound,
+) {
+    let live = live_jukebox(world, pos).map_or_else(|| JukeboxLive::decode(nbt), |j| j.clone());
+    let Some(disc) = live.disc().cloned() else {
+        return;
+    };
+    if let Some(jukebox) = live_jukebox(world, pos) {
+        *jukebox = JukeboxLive::default();
+    }
+    let block = block_id(old_state);
+    let removed_song_changed = |world: &mut dyn BlockWorld| {
+        updater::update_neighbors_at(world, pos, block, None);
+        crate::redstone::signal::update_neighbour_for_output_signal(world, pos, block);
+    };
+    if live.song.is_some() {
+        level_event(world, STOP_EVENT, pos, 0);
+        removed_song_changed(world);
+    }
+    // `atLowerCornerWithOffset(0.5, 1.01, 0.5).offsetRandomXZ(random, 0.7)`.
+    let dx = f64::from((random.next_float() - 0.5) * 0.7);
+    let dz = f64::from((random.next_float() - 0.5) * 0.7);
+    world.context().events.push(WorldEvent::SpawnItem {
+        pos: [
+            f64::from(pos.x) + 0.5 + dx,
+            f64::from(pos.y) + 1.01,
+            f64::from(pos.z) + 0.5 + dz,
+        ],
+        stack: disc,
+        motion: None,
+        pickup_delay: DEFAULT_PICKUP_DELAY,
+        thrower: None,
+        owner: None,
+    });
+    removed_song_changed(world);
+}
+
+/// `JukeboxBlockEntity.setRemoved`: a removed jukebox block entity sends level event 1011
+/// (stop) whether or not a song played (vanilla's `jukebox_stop_play` game event is not
+/// sent).
+pub fn set_removed(world: &mut dyn BlockWorld, pos: BlockPos) {
+    level_event(world, STOP_EVENT, pos, 0);
 }
 
 /// `JukeboxBlock.useWithoutItem`: with `has_record` and its block entity, the disc is ejected
@@ -503,6 +582,8 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers,
+            sequences: None,
+            hotbar: None,
         };
         f(&mut context)
     }
@@ -716,6 +797,155 @@ mod tests {
         let (levels, spawns) = take_events(&mut world);
         assert_eq!(levels, [(STOP_EVENT, 0)]);
         assert_eq!(spawns.len(), 1);
+    }
+
+    /// D25's should (`ContainerSingleItem`): the insertion hoppers, droppers and crafters
+    /// share puts one playable disc into an empty jukebox (the rest handed back; the song
+    /// starts, `has_record`), refuses anything else and a second disc; a hopper below pulls
+    /// the disc out only while it has an empty slot (`canTakeItem`), which stops the song.
+    #[test]
+    fn jukebox_hopper_insert() {
+        use crate::container::insert::{self, Receiver, ReceiverKind};
+
+        let mut world = MemoryWorld::new();
+        let jukebox = plank_data::blocks::default_state("minecraft:jukebox").unwrap();
+        world.set_block_default(POS, jukebox, UpdateFlags::ALL);
+        take_events(&mut world);
+        world.mark_saved(POS.chunk());
+
+        let stone = stack("minecraft:stone", 3);
+        assert_eq!(
+            insert::insert(&mut world, POS, Direction::Up, stone.clone()),
+            stone
+        );
+        assert!(!has_record(&world));
+        let left = insert::insert(
+            &mut world,
+            POS,
+            Direction::Up,
+            stack("minecraft:music_disc_11", 2),
+        );
+        assert_eq!(left, stack("minecraft:music_disc_11", 1));
+        assert!(has_record(&world));
+        let keys = live(&world);
+        assert_eq!(keys.disc(), Some(&stack("minecraft:music_disc_11", 1)));
+        assert_eq!(keys.song, Some(0));
+        assert_eq!(take_events(&mut world).0, [(PLAY_EVENT, 0)]);
+        assert!(unsaved(&world));
+        assert!(
+            world
+                .block_entity(POS)
+                .unwrap()
+                .nbt
+                .compound(RECORD_ITEM)
+                .is_some()
+        );
+        let jukebox = insert::receiver_at(&mut world, POS).unwrap();
+        assert!(insert::is_full(&world, jukebox, Direction::Up));
+        let other = stack("minecraft:music_disc_13", 1);
+        assert_eq!(
+            insert::insert(&mut world, POS, Direction::Up, other.clone()),
+            other
+        );
+
+        // A hopper below with every slot taken cannot pull; with one free it can.
+        let below = BlockPos::new(2, -61, 2);
+        let hopper_state = plank_data::blocks::default_state("minecraft:hopper").unwrap();
+        world.set_block_default(below, hopper_state, UpdateFlags::ALL);
+        let hopper = Receiver::Single {
+            pos: below,
+            kind: ReceiverKind::Plain,
+        };
+        assert!(crate::block_entity::ensure(&mut world, below).is_some());
+        for _ in 0..5 {
+            let rest = insert::insert_into(
+                &mut world,
+                hopper,
+                Direction::Up,
+                stack("minecraft:stone", 64),
+            );
+            assert!(rest.is_empty());
+        }
+        let disc = stack("minecraft:music_disc_11", 1);
+        assert_eq!(insert::exposed_slots(&world, jukebox, Direction::Down), [0]);
+        assert_eq!(
+            insert::slot(&world, jukebox, 0),
+            ItemSlot::Stack(disc.clone())
+        );
+        assert!(!insert::can_take(
+            &world,
+            jukebox,
+            hopper,
+            0,
+            &disc,
+            Direction::Down
+        ));
+        insert::take(&mut world, hopper, 4, 64);
+        assert!(insert::can_take(
+            &world,
+            jukebox,
+            hopper,
+            0,
+            &disc,
+            Direction::Down
+        ));
+        take_events(&mut world);
+        insert::take(&mut world, jukebox, 0, 1);
+        assert!(!has_record(&world));
+        assert!(live(&world).item.is_empty());
+        assert_eq!(live(&world).song, None);
+        assert_eq!(take_events(&mut world).0, [(STOP_EVENT, 0)]);
+        assert!(
+            !world
+                .block_entity(POS)
+                .unwrap()
+                .nbt
+                .contains_key(RECORD_ITEM)
+        );
+    }
+
+    /// Removal (`preRemoveSideEffects`, then `setRemoved`): a playing jukebox stops its song
+    /// (1011) and pops its disc above, then the removed block entity sends 1011 again; a
+    /// jukebox with a finished song only drops its disc before that 1011, and an empty one
+    /// sends the one 1011.
+    #[test]
+    fn removal_stops_the_song_and_drops_the_disc() {
+        let air = plank_data::blocks::default_state("minecraft:air").unwrap();
+        let jukebox = plank_data::blocks::default_state("minecraft:jukebox").unwrap();
+        let mut world = MemoryWorld::new();
+        world.set_block_default(POS, jukebox, UpdateFlags::ALL);
+        let mut disc = stack("minecraft:music_disc_11", 1);
+        insert(&mut world, GameMode::Survival, &mut disc);
+        world.step(2);
+        take_events(&mut world);
+        world.set_block_default(POS, air, UpdateFlags::ALL);
+        let (levels, spawns) = take_events(&mut world);
+        assert_eq!(levels, [(STOP_EVENT, 0), (STOP_EVENT, 0)]);
+        assert_eq!(spawns.len(), 1);
+        let (at, item) = &spawns[0];
+        assert_eq!(item, &stack("minecraft:music_disc_11", 1));
+        assert!((at[1] - (-58.99)).abs() < 1e-9);
+        assert!(world.block_entity(POS).is_none());
+
+        // A disc whose song ended: no stop of the song, the disc, then `setRemoved`.
+        world.set_block_default(POS, jukebox, UpdateFlags::ALL);
+        let mut disc = stack("minecraft:music_disc_11", 1);
+        insert(&mut world, GameMode::Survival, &mut disc);
+        world.step(1445);
+        assert_eq!(live(&world).song, None);
+        take_events(&mut world);
+        world.set_block_default(POS, air, UpdateFlags::ALL);
+        let (levels, spawns) = take_events(&mut world);
+        assert_eq!(levels, [(STOP_EVENT, 0)]);
+        assert_eq!(spawns.len(), 1);
+
+        // An empty jukebox.
+        world.set_block_default(POS, jukebox, UpdateFlags::ALL);
+        take_events(&mut world);
+        world.set_block_default(POS, air, UpdateFlags::ALL);
+        let (levels, spawns) = take_events(&mut world);
+        assert_eq!(levels, [(STOP_EVENT, 0)]);
+        assert!(spawns.is_empty());
     }
 
     /// `setPlacedBy`: a placed jukebox whose block entity data brought a `RecordItem` gets

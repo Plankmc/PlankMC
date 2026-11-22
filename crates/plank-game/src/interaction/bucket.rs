@@ -509,6 +509,8 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers: &mut hook,
+            sequences: None,
+            hotbar: None,
         };
         use_item_with(world, &mut context, stack, item_use)
     }

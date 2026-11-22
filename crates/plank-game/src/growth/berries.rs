@@ -15,10 +15,9 @@
 //!   ([`use_item_on`]), so the bush grows instead of being harvested.
 //!
 //! The harvest table is not in the extracted loot, so its two pools are written out here;
-//! Paper rolls the one-or-two from the table's random sequence (seeded by the world seed),
-//! which the use does not reach, so Plank draws it from the use's level random. Item entities
-//! spawn whatever the `block_drops` game rule says (the rule is not part of the use's
-//! context).
+//! the one-or-two comes from the table's random sequence `minecraft:harvest/sweet_berry_bush`
+//! (seeded by the world seed, [`UseContext::sequence`]). Item entities spawn only while the
+//! `block_drops` game rule is on (the positions are drawn either way).
 
 use plank_items::{ItemId, ItemStack};
 use plank_types::BlockPos;
@@ -44,6 +43,8 @@ pub const HARVESTED_AGE: i32 = 1;
 const GROWTH_ODDS: f32 = 5.0;
 /// The berries' item.
 const BERRIES: &str = "minecraft:sweet_berries";
+/// The random sequence of the harvest table (`harvest/sweet_berry_bush`).
+pub const HARVEST_SEQUENCE: &str = "minecraft:harvest/sweet_berry_bush";
 /// The harvest's sound.
 const PICK_SOUND: &str = "minecraft:block.sweet_berry_bush.pick_berries";
 
@@ -101,8 +102,9 @@ pub fn use_without_item(
         return None;
     }
     let pos = hit.pos;
-    for stack in harvest_drops(age, context.random) {
-        if let Some(item) = pop_resource(context.random, pos, stack, true) {
+    let block_drops = world.context_ref().rules.block_drops;
+    for stack in harvest_drops(age, context.sequence(HARVEST_SEQUENCE)) {
+        if let Some(item) = pop_resource(context.random, pos, stack, block_drops) {
             world.context().events.push(item);
         }
     }
@@ -152,7 +154,7 @@ mod tests {
     use crate::blocks::sign::SignEditors;
     use crate::interaction::place_context::{Hand, Placer};
     use crate::interaction::use_on::{ContainerUse, use_item_on as use_on_block};
-    use crate::loot::random::LegacyRandom;
+    use crate::loot::random::{LegacyRandom, RandomSequences, sequence};
     use crate::world::memory::MemoryWorld;
 
     fn s(name: &str) -> u16 {
@@ -192,6 +194,17 @@ mod tests {
         stack: &mut ItemStack,
         seed: i64,
     ) -> (UseOutcome, Vec<WorldEvent>) {
+        click_with(world, mode, stack, seed, None)
+    }
+
+    /// [`click`] with the level's loot random sequences in the context.
+    fn click_with(
+        world: &mut MemoryWorld,
+        mode: GameMode,
+        stack: &mut ItemStack,
+        seed: i64,
+        sequences: Option<&mut RandomSequences>,
+    ) -> (UseOutcome, Vec<WorldEvent>) {
         let who = player(mode);
         let mut signs = SignEditors::new();
         let mut random = LegacyRandom::new(seed);
@@ -202,6 +215,8 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers,
+            sequences,
+            hotbar: None,
         };
         let hit = Hit {
             pos: B,
@@ -383,5 +398,68 @@ mod tests {
         assert_eq!(use_item_on(&bone_meal, bush(MAX_AGE)), None);
         assert_eq!(use_item_on(&ItemStack::EMPTY, bush(1)), None);
         assert_eq!(use_item_on(&hand, bush(1)), None);
+    }
+
+    /// With the level's random sequences, the one-or-two comes from the world-seeded
+    /// `minecraft:harvest/sweet_berry_bush` sequence (positions and the pitch still from the
+    /// level random); with `block_drops` off nothing spawns, the positions are drawn anyway
+    /// (the pitch is the same).
+    #[test]
+    fn berry_harvest_sequence_and_block_drops() {
+        const WORLD_SEED: i64 = 12_345;
+        let pick = sound_id(PICK_SOUND).unwrap();
+        let mut sequences = RandomSequences::new(WORLD_SEED);
+        let mut replay_sequence = sequence(WORLD_SEED, HARVEST_SEQUENCE);
+        for (round, seed) in [7_i64, 99, 4_242, 1_000_003].into_iter().enumerate() {
+            let mut world = MemoryWorld::new();
+            world.put(B, bush(3));
+            let mut hand = ItemStack::EMPTY;
+            let (_, events) = click_with(
+                &mut world,
+                GameMode::Survival,
+                &mut hand,
+                seed,
+                Some(&mut sequences),
+            );
+            let mut level = LegacyRandom::new(seed);
+            let mut wanted: Vec<WorldEvent> = harvest_drops(3, &mut replay_sequence)
+                .into_iter()
+                .map(|stack| pop_resource(&mut level, B, stack, true).unwrap())
+                .collect();
+            let pitch = 0.8_f32 + level.next_float() * 0.4_f32;
+            wanted.push(WorldEvent::Sound {
+                sound: pick,
+                source: SoundSource::Blocks,
+                pos: [8.5, 64.5, 8.5],
+                volume: 1.0,
+                pitch,
+                except: None,
+            });
+            assert_eq!(events, wanted, "round {round}");
+        }
+
+        let mut world = MemoryWorld::new();
+        world.context().rules.block_drops = false;
+        world.put(B, bush(3));
+        let mut hand = ItemStack::EMPTY;
+        let (outcome, events) = click(&mut world, GameMode::Survival, &mut hand, 5);
+        assert!(outcome.result.consumes_action());
+        assert_eq!(world.state(B), bush(1));
+        let mut level = LegacyRandom::new(5);
+        for stack in harvest_drops(3, &mut level) {
+            assert!(pop_resource(&mut level, B, stack, true).is_some());
+        }
+        let pitch = 0.8_f32 + level.next_float() * 0.4_f32;
+        assert_eq!(
+            events,
+            [WorldEvent::Sound {
+                sound: pick,
+                source: SoundSource::Blocks,
+                pos: [8.5, 64.5, 8.5],
+                volume: 1.0,
+                pitch,
+                except: None,
+            }]
+        );
     }
 }

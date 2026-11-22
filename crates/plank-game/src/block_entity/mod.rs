@@ -620,6 +620,17 @@ pub fn ensure(world: &mut dyn BlockWorld, pos: BlockPos) -> Option<u64> {
     Some(generation)
 }
 
+/// `BlockEntity.setRemoved` of `entity`, just taken from `pos` by a block change
+/// (`LevelChunk.removeBlockEntity`): jukeboxes send their stop event
+/// ([`jukebox::set_removed`]); every other kind does nothing the clients see.
+pub fn set_removed(world: &mut dyn BlockWorld, pos: BlockPos, entity: &plank_world::BlockEntity) {
+    if plank_items::registry::entry_of("minecraft:block_entity_type", entity.kind)
+        == Some("minecraft:jukebox")
+    {
+        jukebox::set_removed(world, pos);
+    }
+}
+
 /// [`ensure`], then `f` on the entry taken out of the store, then the entry put back and
 /// [`commit`]ted. `None` when nothing is live at `pos`. While `f` runs the entry is out of the
 /// store: `f` must not reach it through the world.

@@ -82,6 +82,8 @@ fn with_context<T>(mode: GameMode, f: impl FnOnce(&mut UseContext<'_, '_>) -> T)
         signs: &mut signs,
         random: &mut random,
         containers,
+        sequences: None,
+        hotbar: None,
     };
     f(&mut context)
 }
@@ -1306,4 +1308,36 @@ fn capture_records_then_replays() {
     assert_eq!(world.state(b), s("dirt"));
     // `a` (flags 260) is not sent; `b` is, once (it is not at the used-on height).
     assert_eq!(world.changed(), [b]);
+}
+
+/// `popResource` respects `block_drops`: with the rule off, bone meal on a tall flower
+/// (directly or from a dispenser) spawns no item but still draws the position from the
+/// level random.
+#[test]
+fn popped_items_respect_block_drops() {
+    for dispensed in [false, true] {
+        let mut world = on_soil("grass_block");
+        world.put(C, sw("sunflower", &[("half", "lower")]));
+        world.put(up(C), sw("sunflower", &[("half", "upper")]));
+        world.context().rules.block_drops = false;
+        world.context().random = LegacyRandom::new(3);
+        let mut stack = bone_meal(2);
+        if dispensed {
+            assert!(dispense(&mut world, C, &mut stack));
+        } else {
+            let outcome = click(&mut world, GameMode::Survival, &mut stack, C, Direction::Up);
+            assert!(outcome.result.consumes_action());
+        }
+        assert_eq!(stack.count(), 1, "dispensed {dispensed}");
+        assert!(spawned(&world).is_empty(), "dispensed {dispensed}");
+        let mut expected = LegacyRandom::new(3);
+        for _ in 0..3 {
+            expected.next_double_between(-0.25, 0.25);
+        }
+        assert_eq!(
+            world.context_ref().random,
+            expected,
+            "dispensed {dispensed}"
+        );
+    }
 }

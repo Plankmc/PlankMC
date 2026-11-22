@@ -54,6 +54,7 @@ use plank_game::interaction::rules::{
 use plank_game::interaction::use_on::{
     self, InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
 };
+use plank_game::inventory::player::SELECTION_SIZE;
 use plank_game::world::BlockWorld;
 use plank_items::ItemStack;
 use plank_ports::ConnectionId;
@@ -304,8 +305,10 @@ impl ServerState {
     }
 
     /// Runs a use of `connection`'s player with the rules' context: the level (players block
-    /// building), the sign editors, the level random and the container hook. Returns the
-    /// rules' answer and the menu the hook recorded, which the caller opens
+    /// building), the sign editors, the level random, the container hook, the loot random
+    /// sequences and a copy of the hotbar (a powered shelf swaps with it; not lent while a
+    /// hotbar slot is locked). A hotbar the rules changed is written back.
+    /// Returns the rules' answer and the menu the hook recorded, which the caller opens
     /// ([`ServerState::open_block_menu`]).
     pub(super) fn run_use<T>(
         &mut self,
@@ -318,6 +321,8 @@ impl ServerState {
         let online: Vec<u128> = self.players.values().map(|p| p.uuid().as_u128()).collect();
         // Container locks test the main hand (`getMainHandItem`), whichever hand is used.
         let main_hand = self.hand_stack(connection, Hand::Main);
+        let mut hotbar = self.hotbar(connection);
+        let before = hotbar.clone();
         let mut menu = None;
         let result = {
             let mut world = LevelBlocks::new(
@@ -345,10 +350,40 @@ impl ServerState {
                 signs: &mut interaction.signs,
                 random: &mut interaction.random.level,
                 containers: &mut hook,
+                sequences: Some(&mut interaction.random.sequences),
+                hotbar: hotbar.as_mut(),
             };
             f(&mut world, &mut context)
         };
+        if let Some(hotbar) = hotbar.filter(|hotbar| Some(hotbar) != before.as_ref()) {
+            self.store_hotbar(connection, hotbar);
+        }
         (result, menu)
+    }
+
+    /// A copy of the player's hotbar (inventory slots 0–8); `None` when a slot is locked (an
+    /// undecodable stack that must not move) or the player is gone.
+    fn hotbar(&self, connection: ConnectionId) -> Option<[ItemStack; SELECTION_SIZE]> {
+        let items = &self.players.get(&connection)?.inventory().items;
+        let mut hotbar: [ItemStack; SELECTION_SIZE] = Default::default();
+        for (index, slot) in hotbar.iter_mut().enumerate() {
+            *slot = items.stack(index)?;
+        }
+        Some(hotbar)
+    }
+
+    /// Writes back a hotbar the rules changed (a powered shelf's swap); the player's tick
+    /// sends the changed slots (`broadcastChanges`), as for any inventory change.
+    fn store_hotbar(&mut self, connection: ConnectionId, hotbar: [ItemStack; SELECTION_SIZE]) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let items = &mut player.inventory_mut().items;
+        for (index, stack) in hotbar.into_iter().enumerate() {
+            if items.stack(index).as_ref() != Some(&stack) {
+                items.set_stack(index, stack);
+            }
+        }
     }
 
     /// Opens what a block use recorded (see the module documentation).

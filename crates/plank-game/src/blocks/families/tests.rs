@@ -534,6 +534,8 @@ fn with_context<T>(
         signs: &mut signs,
         random: &mut random,
         containers: &mut hook,
+        sequences: None,
+        hotbar: None,
     };
     f(&mut context)
 }

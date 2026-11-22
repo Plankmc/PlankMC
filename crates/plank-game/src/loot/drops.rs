@@ -218,9 +218,10 @@ fn type_name(kind: u32) -> &'static str {
 }
 
 /// `BlockEntity.preRemoveSideEffects`: what a removed block entity drops. Containers scatter
-/// every slot (shulker boxes keep theirs in the item), jukeboxes pop their disc, lecterns
-/// their book. A container that still has a pending `LootTable` drops nothing (D23: its loot
-/// is not generated). Undecodable (locked) stacks are not dropped.
+/// every slot (shulker boxes keep theirs in the item), jukeboxes pop their disc (a playing
+/// song stops first, [`crate::block_entity::jukebox::pop_on_removal`]), lecterns their book.
+/// A container that still has a pending `LootTable` drops nothing (D23: its loot is not
+/// generated). Undecodable (locked) stacks are not dropped.
 pub fn pre_remove_side_effects(
     world: &mut dyn BlockWorld,
     random: &mut dyn RandomSource,
@@ -247,27 +248,8 @@ pub fn pre_remove_side_effects(
             scatter(random, &mut events, pos, stack);
         }
     } else if name == "minecraft:jukebox" {
-        if let Some(stack) = nbt
-            .compound("RecordItem")
-            .and_then(|c| ItemStack::from_nbt(c).ok())
-            .filter(|s| !s.is_empty())
-        {
-            // `atLowerCornerWithOffset(0.5, 1.01, 0.5).offsetRandomXZ(random, 0.7)`.
-            let dx = f64::from((random.next_float() - 0.5) * 0.7);
-            let dz = f64::from((random.next_float() - 0.5) * 0.7);
-            events.push(WorldEvent::SpawnItem {
-                pos: [
-                    f64::from(pos.x) + 0.5 + dx,
-                    f64::from(pos.y) + 1.01,
-                    f64::from(pos.z) + 0.5 + dz,
-                ],
-                stack,
-                motion: None,
-                pickup_delay: DEFAULT_PICKUP_DELAY,
-                thrower: None,
-                owner: None,
-            });
-        }
+        // `popOutTheItem`: the song stops and the disc drops, in order with its events.
+        crate::block_entity::jukebox::pop_on_removal(world, random, pos, old_state, nbt);
     } else if name == "minecraft:lectern"
         && plank_data::blocks::property_of(old_state, "has_book") == Some("true")
         && let Some(stack) = nbt

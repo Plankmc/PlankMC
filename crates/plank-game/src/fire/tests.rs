@@ -978,6 +978,8 @@ fn use_on(
         signs: &mut signs,
         random: &mut random,
         containers: &mut hook,
+        sequences: None,
+        hotbar: None,
     };
     starter::use_on(world, &mut context, Hand::Main, stack, at)
 }
@@ -992,6 +994,8 @@ fn dispatch(world: &mut MemoryWorld, who: &Placer, stack: &mut ItemStack, at: Hi
         signs: &mut signs,
         random: &mut random,
         containers: &mut hook,
+        sequences: None,
+        hotbar: None,
     };
     use_item_on(
         world,

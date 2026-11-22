@@ -49,7 +49,7 @@ use crate::blocks::families::{self, Family, family, tier2_campfire, tier2_lecter
 use crate::blocks::reactor::{GrowingKind, Reactor, reactor};
 use crate::blocks::sign::{self, Applicator, SignEditors};
 use crate::blocks::{composter, shelf};
-use crate::loot::random::RandomSource;
+use crate::loot::random::{RandomSequences, RandomSource};
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
 use crate::world::{BlockWorld, Direction, relative, remove_block};
@@ -150,7 +150,7 @@ pub type ContainerUse<'h> =
     dyn FnMut(&mut dyn BlockWorld, &Placer, BlockPos, u16) -> Option<InteractionResult> + 'h;
 
 /// The user's side of one use: their hands, the sign editors, the level random (sound
-/// pitches) and the container hook.
+/// pitches), the container hook, the loot random sequences and the hotbar.
 pub struct UseContext<'a, 'h> {
     /// The player.
     pub placer: &'a Placer,
@@ -160,6 +160,25 @@ pub struct UseContext<'a, 'h> {
     pub random: &'a mut dyn RandomSource,
     /// Containers (package M).
     pub containers: &'a mut ContainerUse<'h>,
+    /// The level's loot random sequences (block-interaction loot tables such as the sweet
+    /// berry harvest draw from theirs); `None` when the caller has none, the draws then come
+    /// from [`UseContext::random`].
+    pub sequences: Option<&'a mut RandomSequences>,
+    /// The player's hotbar (inventory slots 0–8), which a powered shelf swaps with
+    /// ([`crate::blocks::shelf::swap_hotbar`]); `None` when the caller cannot lend it, the
+    /// powered shelf then only consumes the click.
+    pub hotbar: Option<&'a mut [ItemStack; 9]>,
+}
+
+impl UseContext<'_, '_> {
+    /// The random of the loot random sequence `id` (`RandomSequences.get`), or the level
+    /// random when the context carries no sequences.
+    pub fn sequence(&mut self, id: &str) -> &mut dyn RandomSource {
+        match self.sequences.as_deref_mut() {
+            Some(sequences) => sequences.get(id),
+            None => &mut *self.random,
+        }
+    }
 }
 
 /// `ServerPlayerGameMode.useItemOn` (see the module documentation). `stack` is the stack in
@@ -828,6 +847,8 @@ mod tests {
             signs: &mut signs,
             random: &mut random,
             containers: &mut hook,
+            sequences: None,
+            hotbar: None,
         };
         f(&mut context)
     }
