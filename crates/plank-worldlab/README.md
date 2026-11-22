@@ -181,7 +181,7 @@ client gets none, and per edit light and block updates come in the same order or
 `known::LIGHT_TIMING` pins it (Plank one tick after the block update, D35). Failed checks are
 errors of the run. Both worlds' region files are kept under `<out>/paper` and `<out>/plank`.
 
-### `ticks`: scheduled ticks on disk (M9)
+### `ticks`: scheduled ticks on disk (M9, M9b)
 
 ```sh
 worldlab ticks --scenario crates/plank-worldlab/scenarios/torch-tower.txt
@@ -194,7 +194,10 @@ over RCON) and on Plank in-process (RCON too), both at view and simulation dista
 
 1. the world rules of the M9 suites (`spawn_mobs`, `spawn_monsters`, `mob_griefing` false,
    `random_tick_speed` 0, `fire_spread_radius_around_player` 0, `advance_weather` false,
-   clear weather), then `tick freeze`, before anyone joins and before anything is built;
+   clear weather, the day clock stopped), then `tick freeze`, before anyone joins and before
+   anything is built; then, still frozen, the scenario's own settings (M9b): its `rule` lines,
+   its `weather` and its `time` (applied after the freeze, so a high `random_tick_speed` does
+   not run before the build);
 2. one client (`Ticker`) joins, is put in creative mode (`gamemode creative Ticker`, so that
    neither server kicks it for floating above noise terrain), is teleported to the scenario's
    `player` position and waits for every chunk within `view distance - 1` of its chunk; the
@@ -206,14 +209,20 @@ over RCON) and on Plank in-process (RCON too), both at view and simulation dista
    scheduled); each must succeed on both servers;
 5. the one trigger command, sent as written;
 6. `tick step N` (`--steps` overrides the scenario's), waiting until the game time advanced by
-   exactly N, then a second of frozen ticks;
+   exactly N (within `N × step_ms` + 30 s), then a second of frozen ticks;
 7. `save-all flush`; both worlds' region files are kept under `<out>/paper` and `<out>/plank`.
 
 The report's `disk` comparison covers the scenario's `area` (every chunk of it required) like
-`compare-disk`: blocks, heightmaps, light, block entities and the saved tick lists. The
-scenarios of the milestone close are in `scenarios/`: water and lava sources on flat
-(`water-lava-flat`) and on Paper's noise terrain with baked positions (`water-lava-noise`), a
-dam break, a 2×2 piston door, an observer clock, a torch tower and a slime contraption.
+`compare-disk`: blocks, heightmaps, light, block entities and the saved tick lists; with
+`levels` only the sections overlapping those heights (outside them Paper's side stands for
+both, and block entities and saved ticks there are dropped on both sides). The scenarios of the
+milestone closes are in `scenarios/`. M9: water and lava sources on flat (`water-lava-flat`)
+and on Paper's noise terrain with baked positions (`water-lava-noise`), a dam break, a 2×2
+piston door, an observer clock, a torch tower and a slime contraption. M9b, compared exactly:
+`rail-network` (rails, and two dry corals whose death ticks are compared by window),
+`hopper-chain` and `furnace-array`; compared after saturation (random ticks are unseeded on both
+servers, so these run long enough for the end state to be deterministic): `crop-farm`,
+`grass-spread`, `leaf-decay` and `frozen-border` (Paper's noise terrain under rain).
 
 Scenario format: one entry per line, a key and its values separated by spaces; lines starting
 with `#` are comments.
@@ -229,10 +238,17 @@ with `#` are comments.
 | `fill` | `x1 y1 z1 x2 y2 z2 block` | a build, sent as `fill … block strict` (at most 32768 blocks) |
 | `trigger` | a command | exactly one, after the builds; sent as written |
 | `steps` | 1..=24000 | required: game ticks after the trigger |
+| `rule` | `name value` | M9b, any number: `gamerule name value` after the freeze, overriding the defaults of step 1 (`random_tick_speed 4096`, `block_drops false`, ...) |
+| `weather` | `clear`, `rain` or `thunder` | M9b, optional, default `clear`: `weather <kind> 1000000` after the freeze (the weather does not advance; rain ramps up over the first steps on both servers alike) |
+| `time` | 0..24000 | M9b, optional, default 6000 (noon): `time set` after the freeze (the day clock stays stopped) |
+| `step_ms` | 1..=10000 | M9b, optional, default 150: the wall-clock budget per step, for saturation runs at a high `random_tick_speed` |
+| `levels` | `min_y max_y` | M9b, optional: compare only the sections that overlap these block heights |
 
 Coordinates are absolute integers; `block` is a block state as commands take it
-(`minecraft:repeater[delay=2,facing=west]`), checked against Plank's block data when the file
-is read. Every build and the whole area must lie within `view distance - 1` chunks of the
+(`minecraft:repeater[delay=2,facing=west]`), optionally followed by block entity data
+written without spaces (M9b:
+`minecraft:hopper[facing=down]{Items:[{Slot:0b,id:"minecraft:stone",count:5}]}`), checked
+against Plank's block data when the file is read. Every build and the whole area must lie within `view distance - 1` chunks of the
 player's chunk. Example:
 
 ```text
@@ -280,6 +296,7 @@ The saved tick lists (M9 design D23) are compared per chunk as ordered lists of
 |---|---|
 | `ticks.block` | an entry of `block_ticks` that differs from the other side's at the same position in the list, or that the other side lacks |
 | `ticks.fluid` | the same for `fluid_ticks` |
+| `ticks.block.random_delay` | M9b D3: a `block_ticks` entry of a random-delay type (fire and soul fire 30..39, coral 60..99, frosted ice 60..120 and 20..40, eyeblossom cascades 5..46: the unseeded level random on both servers) that differs from the other side's only by its delay, both delays between 0 and the type's longest; a chunk's list holding such an entry is compared as a multiset (different draws reorder the saved queue). Known by the built-in pin `known::RANDOM_DELAY` |
 | `ticks.fluid.stale_lava` | a `fluid_ticks` entry that differs only by D23's excused delay: a `flowing_lava` tick on a cell its own tick raised and `onPlace` converted (cobblestone, obsidian or basalt on both sides), delays 30 and 120 (the level random, spike SP1). Known by the built-in pin `known::STALE_LAVA` |
 
 Examples show both entries (`minecraft:water (3, -60, 4) t=5 p=0`) and the list position, and
@@ -312,8 +329,10 @@ only after a real run, with the reason the difference is expected.
 
 The tick lists are the exception: a row for `ticks.block` or `ticks.fluid` never makes the
 whole list known. A `ticks.fluid` row (or one for `ticks.fluid.stale_lava`) documents D23's
-stale-lava rule and labels only the `ticks.fluid.stale_lava` entries; without such a row the
-built-in pin labels them.
+stale-lava rule and labels only the `ticks.fluid.stale_lava` entries, and a
+`ticks.block.random_delay` row (or one for `ticks.block`) documents M9b D3's random-delay rule
+and labels only the `ticks.block.random_delay` entries; without such a row the built-in pin
+labels them.
 
 ## Containers and cleanup
 

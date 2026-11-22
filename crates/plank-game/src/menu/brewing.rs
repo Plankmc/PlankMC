@@ -104,6 +104,8 @@ fn move_into_bottles(
         if access.stack(&slot).is_some_and(|target| target.is_empty()) && may_place(index, stack) {
             let one = stack.split(1);
             access.put_by_player(&slot, one, out);
+            // `moveItemStackTo`'s empty-slot pass: one more `setChanged` after `setByPlayer`.
+            access.set_changed(&slot);
             return true;
         }
     }
@@ -477,16 +479,21 @@ mod tests {
         h.inv.set_stack(13, water.clone());
         h.inv.set_stack(0, item("dirt", 2));
         h.send_all();
-        // Blaze powder: into the fuel slot.
+        h.contents.take_changes();
+        // Blaze powder: into the fuel slot (`setItem`, `Slot.set`'s and the empty-slot pass's
+        // `setChanged`).
         h.quick_move(5);
         assert_eq!(h.slot(FUEL_SLOT), item("blaze_powder", 10));
         assert!(h.inv(9).is_empty());
-        // The fuel slot takes what fits and the click stops there: the rest stays.
+        assert_eq!(h.contents.take_changes(), 3);
+        // The fuel slot takes what fits and the click stops there: the rest stays. The merge
+        // grows the stack in place (one `setChanged`).
         h.set(FUEL_SLOT, item("blaze_powder", 60));
         h.inv.set_stack(9, item("blaze_powder", 10));
         h.quick_move(5);
         assert_eq!(h.slot(FUEL_SLOT), item("blaze_powder", 64));
         assert_eq!(h.inv(9), item("blaze_powder", 6));
+        assert_eq!(h.contents.take_changes(), 1);
         assert!(h.slot(REAGENT_SLOT).is_empty());
         // With the fuel slot full, blaze powder is a reagent.
         h.quick_move(5);
@@ -499,8 +506,11 @@ mod tests {
         h.quick_move(6);
         assert_eq!(h.slot(REAGENT_SLOT), item("nether_wart", 5));
         assert!(h.inv(10).is_empty());
-        // Glass bottles: one per bottle slot (the click's loop), the fourth stays.
+        // Glass bottles: one per bottle slot (the click's loop), the fourth stays; three
+        // `setChanged` per bottle.
+        h.contents.take_changes();
         h.quick_move(7);
+        assert_eq!(h.contents.take_changes(), 9);
         for bottle in 0..BOTTLE_SLOTS {
             assert_eq!(h.slot(bottle), item("glass_bottle", 1), "{bottle}");
         }

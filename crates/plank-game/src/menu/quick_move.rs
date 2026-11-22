@@ -44,11 +44,11 @@ pub fn move_item_stack_to(
             let max = slot.max_stack_size_for(&target);
             if total <= max {
                 stack.set_count(0);
-                access.put(&slot, target.copy_with_count(total));
+                access.put_in_place(&slot, target.copy_with_count(total));
                 changed = true;
             } else if target.count() < max {
                 stack.shrink(max - target.count());
-                access.put(&slot, target.copy_with_count(max));
+                access.put_in_place(&slot, target.copy_with_count(max));
                 changed = true;
             }
         }
@@ -63,6 +63,9 @@ pub fn move_item_stack_to(
                 let max = slot.max_stack_size_for(stack);
                 let part = stack.split(stack.count().min(max));
                 access.put_by_player(&slot, part, out);
+                // The empty-slot pass calls the slot's `setChanged` once more after
+                // `setByPlayer` (a block entity counts its `setItem`, `Slot.set`'s and this one).
+                access.set_changed(&slot);
                 changed = true;
                 break;
             }
@@ -125,7 +128,8 @@ pub fn quick_move_within(
     if stack.is_empty() {
         access.put_by_player(&slot, ItemStack::EMPTY, out);
     } else {
-        access.put(&slot, stack);
+        // The stack shrank in place: the slot's `setChanged`, no `setItem`.
+        access.put_in_place(&slot, stack);
     }
     clicked
 }

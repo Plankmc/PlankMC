@@ -163,6 +163,13 @@ impl Storage for LiveStorage<'_> {
         }
     }
 
+    fn set_in_place(&mut self, index: usize, slot: ItemSlot) {
+        match self {
+            Self::Plain(contents) => contents.set_in_place(index, slot),
+            Self::Furnace(slots) => slots.set_in_place(index, slot),
+        }
+    }
+
     fn set_changed(&mut self) {
         match self {
             Self::Plain(contents) => contents.set_changed(),

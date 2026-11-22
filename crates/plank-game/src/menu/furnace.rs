@@ -195,8 +195,8 @@ impl MenuLogic for FurnaceMenu {
         if stack.is_empty() {
             access.put_by_player(&slot, ItemStack::EMPTY, out);
         } else {
-            // The stack shrank in place: the slot's `setChanged`.
-            access.put(&slot, stack.clone());
+            // The stack shrank in place: the slot's `setChanged`, no `setItem`.
+            access.put_in_place(&slot, stack.clone());
         }
         if stack.count() == clicked.count() {
             return ItemStack::EMPTY;
@@ -598,14 +598,18 @@ mod tests {
         h.inv.set_stack(12, item("dirt", 7));
         h.inv.set_stack(0, item("dirt", 2));
         h.send_all();
-        // Ore (menu slot 3) into the input: the slot-0 rule sets the total.
+        h.contents.take_changes();
+        // Ore (menu slot 3) into the input: the slot-0 rule sets the total. Three
+        // `setChanged`: the input's `setItem`, `Slot.set`'s and the empty-slot pass's own.
         h.click(3, 0, ClickInput::QuickMove);
         assert_eq!(h.slot(0), item("iron_ore", 10));
         assert!(h.inv(9).is_empty());
         assert_eq!(h.keys.cooking_total_time, 200);
-        // Coal into the fuel slot.
+        assert_eq!(h.contents.take_changes(), 3);
+        // Coal into the fuel slot: two (the fuel's `setItem` counts nothing).
         h.click(4, 0, ClickInput::QuickMove);
         assert_eq!(h.slot(1), item("coal", 5));
+        assert_eq!(h.contents.take_changes(), 2);
         // Logs cook (charcoal) before they burn: the full input refuses them, the fuel slot is
         // not tried.
         h.click(5, 0, ClickInput::QuickMove);

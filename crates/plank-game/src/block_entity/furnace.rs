@@ -347,6 +347,10 @@ impl Storage for FurnaceSlots<'_> {
         }
     }
 
+    fn set_in_place(&mut self, index: usize, slot: ItemSlot) {
+        self.contents.set_in_place(index, slot);
+    }
+
     fn set_changed(&mut self) {
         self.contents.set_changed();
     }

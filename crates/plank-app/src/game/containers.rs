@@ -226,6 +226,18 @@ impl Storage for Lent<'_> {
         }
     }
 
+    fn set_in_place(&mut self, index: usize, slot: ItemSlot) {
+        // A stack grown or shrunk in place: no `setItem` (a crafter's disabled slot is empty,
+        // so nothing grows there).
+        match self {
+            Self::One(s) | Self::Crafter { contents: s, .. } => s.set_in_place(index, slot),
+            Self::Two(s) => s.set_in_place(index, slot),
+            Self::Ender(s) => s.set_in_place(index, slot),
+            Self::Furnace(s) => s.set_in_place(index, slot),
+            Self::Lectern(_) => {}
+        }
+    }
+
     fn set_changed(&mut self) {
         match self {
             Self::One(s) | Self::Crafter { contents: s, .. } => s.set_changed(),

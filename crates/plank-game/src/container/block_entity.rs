@@ -127,6 +127,12 @@ impl Storage for ContainerContents {
         }
     }
 
+    fn set_in_place(&mut self, index: usize, slot: ItemSlot) {
+        if let Some(target) = self.slots.get_mut(index) {
+            *target = slot;
+        }
+    }
+
     fn set_changed(&mut self) {
         self.changes = self.changes.saturating_add(1);
     }
@@ -171,6 +177,15 @@ impl Storage for DoubleStorage<'_> {
             self.first.set(index, slot);
         } else {
             self.second.set(index - split, slot);
+        }
+    }
+
+    fn set_in_place(&mut self, index: usize, slot: ItemSlot) {
+        let split = self.first.size();
+        if index < split {
+            self.first.set_in_place(index, slot);
+        } else {
+            self.second.set_in_place(index - split, slot);
         }
     }
 

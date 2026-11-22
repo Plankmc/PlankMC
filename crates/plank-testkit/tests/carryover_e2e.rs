@@ -364,7 +364,7 @@ const DRIP_ROOT: BlockPos = p(-10, -56, 10);
 const DRIP_TIP: BlockPos = p(-10, -57, 10);
 const DRIP_CAULDRON: BlockPos = p(-10, -60, 10);
 
-/// A dry coral wall fan on stone, and a waterlogged coral.
+/// A dry coral wall fan on stone, and a waterlogged coral walled in with glass.
 const CORAL_FAN: BlockPos = p(-14, -60, 11);
 const CORAL_WET: BlockPos = p(-16, -60, 10);
 
@@ -445,6 +445,14 @@ async fn coral_phase(s: &mut TickScript<'_>) -> Result<()> {
                 CORAL_FAN,
                 "tube_coral_wall_fan[facing=south,waterlogged=false]",
             ),
+            // The waterlogged coral's water flows out of it like any source: walled in with
+            // glass, or its flowing water would reach the fan's side and keep the fan alive
+            // on both servers (a coral is wet when a neighbour holds any water).
+            strict(p(-17, -60, 10), "glass"),
+            strict(p(-15, -60, 10), "glass"),
+            strict(p(-16, -60, 9), "glass"),
+            strict(p(-16, -60, 11), "glass"),
+            strict(p(-16, -59, 10), "glass"),
             set(CORAL_WET, "brain_coral[waterlogged=true]"),
         ],
     )
@@ -466,8 +474,22 @@ async fn coral_phase(s: &mut TickScript<'_>) -> Result<()> {
         let before = run_to(s, "coral: the fan's tick", CORAL_FAN, delay).await?;
         s.put("coral: changes at the fan before its tick", before);
     }
-    let states = s.saved_states(&[CORAL_FAN]).await?;
+    let around: Vec<BlockPos> = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, 0, 1)]
+        .iter()
+        .map(|&(x, y, z)| p(CORAL_FAN.x + x, CORAL_FAN.y + y, CORAL_FAN.z + z))
+        .collect();
+    let states = s
+        .saved_states(&[&[CORAL_FAN][..], &around].concat())
+        .await?;
     s.put("coral: the fan after its tick", states[&CORAL_FAN].clone());
+    s.put(
+        "coral: the fan's open sides after its tick (no water)",
+        around
+            .iter()
+            .map(|pos| states[pos].clone())
+            .collect::<Vec<_>>()
+            .join(" | "),
+    );
     let left = saved_delay(s, CORAL_FAN).await?;
     s.put(
         "coral: the fan's saved tick after its tick",

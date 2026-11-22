@@ -180,7 +180,8 @@ const fn click_input(kind: ClickType) -> ClickInput {
 }
 
 /// `handleContainerClick` (see `plank_game::menu::click`), then Paper's immediate equipment
-/// update. A craft awards its recipe during the click (`ResultSlot.onTake`) and the broadcast
+/// update. What the click's commit pushed to the world outbox (comparator neighbour updates)
+/// goes out first. A craft awards its recipe during the click (`ResultSlot.onTake`) and the broadcast
 /// runs the inventory trigger before each slot's update, so the `recipe_book_add`s go out
 /// before the click's slot updates.
 fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &ContainerClick) {
@@ -203,6 +204,7 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
     let player_state = player_state(player);
     let name = player.name().to_owned();
     let mut out = MenuOutput::default();
+    let mark = state.outbox_len();
     // A container menu lends its storage and validity (M7 W4-M).
     containers::with_menus(state, connection, |menus, items, external, still_valid| {
         menus.handle_click(
@@ -214,6 +216,9 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
             &mut out,
         );
     });
+    // The block entity's `setChanged` calls reach the comparators inside the click, so their
+    // neighbour updates go out before the click's slot updates.
+    state.drain_phase_outbox(mark);
     if out.refused_locked {
         debug!("{name}: a click touched a locked stack and was refused");
     }

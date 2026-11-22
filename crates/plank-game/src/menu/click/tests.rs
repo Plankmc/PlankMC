@@ -1025,6 +1025,57 @@ fn pickup_counts_set_changed_like_vanilla() {
     assert_eq!(contents.get(0).stack().map(ItemStack::count), Some(64));
 }
 
+/// `moveItemStackTo` into a chest: a stack put into an empty slot is `setByPlayer`'s `setItem`
+/// and `Slot.set`'s `setChanged` plus the pass's own (3); a merge grows the stack in place and
+/// calls the slot's `setChanged` once (1). The player's slot counts nothing.
+#[test]
+fn quick_move_counts_set_changed_like_vanilla() {
+    use crate::container::block_entity::ContainerContents;
+    let mut contents = ContainerContents::empty(27);
+    let mut inv = PlayerInventory::new();
+    let mut core = chest_core();
+    // Hotbar slot 0 is menu slot 54.
+    inv.set(0, ItemSlot::from_stack(item("stone", 64)));
+    let n = changes_of(
+        &mut core,
+        &mut inv,
+        &mut contents,
+        54,
+        0,
+        ClickInput::QuickMove,
+    );
+    assert_eq!(n, 3);
+    assert_eq!(contents.get(0).stack().map(ItemStack::count), Some(64));
+    // 4 merge into a stack of 60, the other 6 go into the empty slot 1.
+    contents.set(0, ItemSlot::from_stack(item("stone", 60)));
+    contents.take_changes();
+    inv.set(0, ItemSlot::from_stack(item("stone", 10)));
+    let n = changes_of(
+        &mut core,
+        &mut inv,
+        &mut contents,
+        54,
+        0,
+        ClickInput::QuickMove,
+    );
+    assert_eq!(n, 4);
+    assert_eq!(contents.get(0).stack().map(ItemStack::count), Some(64));
+    assert_eq!(contents.get(1).stack().map(ItemStack::count), Some(6));
+    // A merge alone.
+    inv.set(0, ItemSlot::from_stack(item("stone", 5)));
+    let n = changes_of(
+        &mut core,
+        &mut inv,
+        &mut contents,
+        54,
+        0,
+        ClickInput::QuickMove,
+    );
+    assert_eq!(n, 1);
+    assert_eq!(contents.get(1).stack().map(ItemStack::count), Some(11));
+    assert!(inv.get(0).is_empty());
+}
+
 /// A hopper's `removeItem` and `setItem` count nothing: a whole stack taken is 3.
 #[test]
 fn pickup_from_a_hopper_counts_slot_set_changed_only() {

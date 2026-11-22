@@ -59,9 +59,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use plank_protocol::packets::play::{ClickType, debug_subscription};
-use plank_testkit::inventory_cases::{
-    Expect, Known, Report, blind, clip, compare, rows, side_by_side,
-};
+use plank_testkit::inventory_cases::{Known, Report, blind, clip, compare, rows, side_by_side};
 use plank_testkit::tick_cases::{
     Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, block_entity_rows,
     chunks_of, saved_last_update, saved_states,
@@ -74,52 +72,7 @@ use plank_types::{BlockPos, ChunkPos};
 
 /// Rows where Plank differs from Paper on purpose, per test (`(test, pin)`); a pin must cover a
 /// row of its test.
-const KNOWN_BLOCK_ENTITIES: &[(&str, Known)] = &[
-    (
-        "block_entities_furnaces",
-        Known {
-            label: "F: shift-click iron ore @Alpha",
-            paper: Expect::Is(
-                "neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0) | slot w1 s4 #0 2 iron_ore | slot w1 s5 #30 - | data w1 3=200",
-            ),
-            plank: Expect::Is(
-                "slot w1 s4 #0 2 iron_ore | slot w1 s5 #30 - | data w1 3=200 | neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0)",
-            ),
-            why: SHIFT_CLICK_UPDATES,
-        },
-    ),
-    (
-        "block_entities_furnaces",
-        Known {
-            label: "F: shift-click coal @Alpha",
-            paper: Expect::Is(
-                "neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0) | slot w1 s6 #1 1 coal | slot w1 s7 #31 -",
-            ),
-            plank: Expect::Is(
-                "slot w1 s6 #1 1 coal | slot w1 s7 #31 - | neighbor_update (3, -60, 0)",
-            ),
-            why: SHIFT_CLICK_UPDATES,
-        },
-    ),
-    (
-        "block_entities_brewing",
-        Known {
-            label: "shift-click *",
-            paper: Expect::Has(
-                "neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0) | slot w1 ",
-            ),
-            plank: Expect::Has(" - | neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0)"),
-            why: SHIFT_CLICK_UPDATES,
-        },
-    ),
-];
-
-/// The reason of the shift-click pins.
-const SHIFT_CLICK_UPDATES: &str = "plank bug, reported: a shift-click from the player's \
-    inventory into a furnace's input slot or a brewing stand's slot marks the block entity \
-    changed three times on Paper (three comparator neighbour updates; two for a furnace's fuel \
-    slot), all sent before the menu's slot packets; Plank marks it one time fewer and sends the \
-    updates after the slot packets";
+const KNOWN_BLOCK_ENTITIES: &[(&str, Known)] = &[];
 
 // =============================================================================================
 // Running and comparing

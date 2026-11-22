@@ -198,6 +198,12 @@ pub trait Storage {
     fn get(&self, index: usize) -> &ItemSlot;
     /// Replaces the slot at `index`.
     fn set(&mut self, index: usize, slot: ItemSlot);
+    /// Writes the slot at `index` as a stack modified in place (`grow`, `shrink`): no
+    /// `setItem`, so nothing is counted. Storages whose [`Storage::set`] counts a `setChanged`
+    /// or applies a rule override it.
+    fn set_in_place(&mut self, index: usize, slot: ItemSlot) {
+        self.set(index, slot);
+    }
     /// `Container.setChanged` (block entities mark their chunk dirty).
     fn set_changed(&mut self) {}
     /// `Container.removeItem` after the caller split the taken items off slot `index`: `rest`
@@ -292,6 +298,23 @@ impl Access<'_> {
                     storage.set_changed();
                 }
             }
+        }
+    }
+
+    /// A stack modified in place (`grow`, `shrink`), then `Slot.setChanged`: an external
+    /// storage counts one `setChanged` and no `setItem`. A locked slot is never overwritten.
+    pub fn put_in_place(&mut self, slot: &Slot, stack: ItemStack) {
+        if self.slot(slot).is_locked() {
+            debug_assert!(false, "write to a locked slot");
+            return;
+        }
+        if slot.source == Source::External {
+            if let Some(storage) = self.external.as_deref_mut() {
+                storage.set_in_place(slot.index, ItemSlot::from_stack(stack));
+                storage.set_changed();
+            }
+        } else {
+            self.put(slot, stack);
         }
     }
 

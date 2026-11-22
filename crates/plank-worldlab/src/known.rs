@@ -901,5 +901,7 @@ Some text.
                 .lookup_or_pin(Scope::Disk, STALE_LAVA_CATEGORY)
                 .is_some()
         );
+        // D3's random-delay row names the category the comparison reports.
+        assert!(known.lookup(Scope::Disk, RANDOM_DELAY_CATEGORY).is_some());
     }
 }

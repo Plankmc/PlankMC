@@ -299,33 +299,26 @@ exactly at that delay, not a step before.
 | Statistical (no Docker) | `plank-game` (`growth::{crops, berries, growing}`, `fire`) | Seeded rates within 5σ: crop growth (also S5's wet and dry fields against the binomial), berries, growing heads, fire spread and the random-delay distributions |
 | App (no Docker) | `plank-app` (`game::environment`, `game::block_world`, `game::containers`) | The environment snapshot refreshed once per tick after the weather step, frozen ticks included; rules, dimension facts and difficulty refreshed per view; the players snapshot; furnace, smoker, blast furnace, brewing stand and lectern menus with their data slots refreshed before every broadcast; block entity data riding the broadcast |
 | Golden (no Docker) | `plank-protocol` `packet_golden.rs` (`m9b_*`) | The two `level_particles` bodies an eyeblossom sends when it opens and closes (`tests/fixtures/26.3/m9b/`) |
-| End to end (no Docker) | `growth_e2e.rs`, `block_entities_e2e.rs`, `carryover_e2e.rs` | An in-process Plank stepped with `/tick step 1`: a small farm saved mid-growth and restarted holds exactly what was saved (invisible cane ages, the sapling stage and the frosted ice's pending tick included) and grows on to its end; furnaces and hopper chains restarted mid-cook and mid-chain continue identically, and the saved timers obey the dirty rule; the carry-over blocks the same way |
-| Differential (Docker) | `differential_growth.rs`, `differential_fire.rs`, `differential_rails.rs`, `differential_block_entities.rs` | Below |
+| End to end (no Docker) | `growth_e2e.rs`, `block_entities_e2e.rs` (in `tests/inprocess.rs`); `carryover_e2e.rs`'s `carryover_restart` (Plank only, in the Docker test binary) | An in-process Plank stepped with `/tick step 1`, stopped and started again on its saved world, which must hold exactly what was saved: a small farm saved mid-growth (invisible cane ages, the sapling stage and the frosted ice's pending tick included), the frosted ice changing exactly at its saved delay and the farm growing on to its end; a furnace, a brewing stand and a lit campfire saved mid-cook and mid-brew (the chunk written only because a block changed: the dirty rule), each finishing exactly when its saved timer runs out; spike S1b's hoppers ticking in Paper's load order after the restart; an end gateway, a dry coral fan and a composter at level 7 going on from their saved age and delays |
+| Differential (Docker) | `differential_growth.rs`, `differential_fire.rs`, `differential_rails.rs`, `differential_block_entities.rs`, `carryover_e2e.rs` | Below |
 | World lab (Docker; a small run in `tests/docker_ticks.rs`, full runs at milestone close) | `crates/plank-worldlab` (`worldlab ticks`) | The M9b scenarios of [Ticks mode](#ticks-mode) |
 | Paper captures (Docker, one-off) | `paper_m9b.rs`, `paper_m9b_world.rs`, `paper_m9b_redstone.rs` (`#[ignore]`) | The M9b spikes behind ADR 0019: S1 and S1b (hopper chains, Paper's `cooldown-when-full`, furnace faces, droppers into hoppers, the ticker order after a restart); S2–S4 (furnace, smoker, blast furnace, campfire and brewing stand timelines, data slots, saved keys and types, the dirty rule); S5–S7 (wheat growth against the binomial and the packets of growth, the eyeblossom's particle and sounds; the fire gate, static fire, flint and steel, portals and burn statistics; freezing, snow and cauldrons on one-biome worlds); S8 and S9 (rails with `neighbor_updates` traces, also on the official server jar; the daylight detector and the sky darkening across the day) |
-
-<!-- lead: the rows for block_entities_e2e, carryover_e2e, differential_fire, differential_rails
-and differential_block_entities are written from the design (W4 rows TX and TB); adjust them to
-the suites as integrated. -->
 
 The differential suites:
 
 | Suite | What it compares |
 |---|---|
-| `differential_growth` (`growth_exact`, `growth_converged`, `growth_statistics`, `growth_freeze_windswept`, `growth_freeze_frozen_ocean`) | Exact: 18 survival scenes (crops in the dark, sugar cane, cactus, bamboo, growing plants, berries, attached stems, nether wart, cocoa, chorus, mushrooms, snow) and farmland and paths under a full block, packets row by row; invisible writes at `random_tick_speed` 4096; the frosted ice and coral windows. Converged: about 57 end states and invariants by day and by night (crops, cane, cactus, bamboo, vines with `spread_vines` on and off, chorus, eggs, grass cover, decay under blocks, leaves, melting next to light, farmland moisture, eyeblossoms by time). Statistical: wheat wet and dry and sugar cane, run twice. The freezing and snow patterns of S7 on windswept hills and frozen ocean one-biome worlds |
-| `differential_fire` | Fire with radius 0 (re-scheduled, saved delays by window, invisible age writes), the −1 burn statistics above, lava ignition, placement states and side flags, soul fire, flint and steel and fire charges, nether portals from 2 × 3 to 21 × 21 (22 wide stays fire) and the whole portal dropping with a frame block, level event 1009 when fire is broken |
-| `differential_rails` | Rail shapes, the T switched by a lever, slopes, a powered line of ten, activator beside powered rails, a slope losing its support and the layouts of Paper's rail fix, with Paper's and Plank's `neighbor_updates` streams compared per step; the daylight detector across the day under clear, rain and thunder |
-| `differential_block_entities` | Furnaces, smokers and blast furnaces step by step for their first 220 ticks, then at checkpoints; the menus' data slots; campfires (drops compared by position); brewing stands; hopper chains with Paper's cooldown; hoppers and droppers into furnaces and composters; comparators beside furnaces, brewing stands and hoppers (update traces); the saved block entities and the dirty rule after `save-all flush` |
+| `differential_growth` (`growth_exact`, `growth_converged`, `growth_statistics`, `growth_freeze_windswept`, `growth_freeze_frozen_ocean`, `growth_helpers`) | Exact: survival scenes (crops in the dark, sugar cane, cactus, bamboo, growing plants, berries, attached stems, nether wart, cocoa, chorus, mushrooms, snow) and farmland and paths under a full block, packets row by row; invisible writes at `random_tick_speed` 4096; the frosted ice and coral windows (each server's saved delay in the window, the change exactly at it). Converged: end states and invariants by day and by night (crops, cane, cactus, bamboo, growing plants up to a ceiling, vines with `spread_vines` on and off, chorus, eggs, grass cover, decay under blocks, leaves, melting next to light, farmland moisture, eyeblossoms by time). Statistical: wheat wet and dry and sugar cane against the capped binomial, run twice. The freezing and snow patterns of S7 on windswept hills and frozen ocean one-biome worlds |
+| `differential_fire` (`fire_exact`, `fire_burn_statistics`, `fire_lava_ignition`, `fire_helpers`) | Exact, with `fire_spread_radius_around_player` 0: static fires on planks and netherrack never age, burn or send anything and their saved delays fall in the window (the delay itself excused); placement and side flags, soul fire on its base only, flint and steel and fire charges on stone, a plank's side, soul soil, TNT, a campfire and a candle; nether portals 2 × 3, 21 × 21, 22 wide (stays fire) and a cross, a frame block removed; level event 1009 when a fire is broken. Statistical, radius −1: the wool boxes above, the two servers' burnt fractions at 100, 200 and 400 steps agreeing with each other and with S6's reference; 64 lava pools under wool against the analytic ignition rate (4σ, four rounds), the fire states compared by position |
+| `differential_rails` (`rails_exact`, `rails_daylight`) | Exact, with Paper's and Plank's `neighbor_updates` traces compared per record: every S8 scene (curves placed by command and by a player, the T switched by a lever, slopes and their removal, powered slopes, a powered line of ten, activator rails beside powered rails, slopes losing their support, the two layouts of Paper's rail fix, a detector rail as a neighbour) and the rails' saved states; the daylight detector (S9's layout, normal and inverted, open sky and covered) across the day under clear, rain and thunder, a rain ramp in 20-tick windows, and toggles |
+| `carryover_e2e` (`carryover_exact`, `carryover_converged`; `carryover_restart` is in the end-to-end row above) | Exact, with `neighbor_updates` traces: a pointed dripstone dripping into a cauldron (the cauldron's saved delay and the fill exactly at it), a dry coral wall fan's window and death at its saved delay (a waterlogged coral schedules nothing), composter layers and the ready step, bone meal on the targets whose growth does not draw and on stone, dispensers with bone meal (1505, 1001), a jukebox with a comparator (the song end's 1011 at its exact step, the eject), a lectern with a comparator (the page button's pulse, the book taken), a shulker box's lid, an end gateway's beam at age 2400, the saved block entities. Converged: twelve copper kinds (one waxed) fully oxidised and six amethyst clusters at `random_tick_speed` 4096 |
+| `differential_block_entities` (`block_entities_furnaces`, `block_entities_campfires`, `block_entities_brewing`, `block_entities_hoppers`, `block_entities_helpers`) | A furnace, a smoker and a blast furnace with their menus open, filled by shift-clicks, step by step for their first 220 ticks, then at checkpoints to their burnout; furnaces filled by NBT (a stick running out mid-cook, a lava bucket, a wet sponge, no cooking total); the menus' data slots; campfires (food by use, drops compared by position, put out and relit); a brewing stand filled by shift-clicks through its brew; hopper chains in both placement orders with Paper's `cooldown-when-full`, hoppers into and out of furnaces, droppers into furnaces and composters, a hopper filling a composter; comparators beside furnaces, brewing stands, chests and hoppers with their update traces; the saved block entities and the dirty rule after `save-all flush` |
 
-<!-- lead: name the suite that holds the carry-over scenarios (design W4 row TX). -->
-The carry-over scenarios (coral and dripstone windows, composter timing, copper and amethyst
-converged, deterministic bone-meal paths, the jukebox's song end, the lectern's pulse, shulker lid
-traces and the end gateway's beam) are compared in the same modes.
-
-Known differences are pinned in `KNOWN_GROWTH`, `KNOWN_FIRE`, `KNOWN_RAILS` and
-`KNOWN_BLOCK_ENTITIES`, like the M9 tables. Rows named `check: …` hold a property that must be
-true on both servers (statistics, invariants); every other row must be equal. A Plank bug a suite
-finds is pinned with the reason "plank bug, reported" until a fix batch takes it.
+Known differences are pinned in `KNOWN_GROWTH`, `KNOWN_FIRE`, `KNOWN_RAILS` (and
+`KNOWN_RAIL_TRACES` for update traces), `KNOWN_BLOCK_ENTITIES` and `KNOWN_CARRYOVERS`, like the
+M9 tables. Rows named `check: …` hold a property that must be true on both servers (statistics,
+invariants); every other row must be equal. A Plank bug a suite finds is pinned with the reason
+"plank bug, reported" until a fix batch takes it.
 
 Determinism rules on top of M9's: `mob_griefing false`, `spawn_mobs false`, `advance_weather
 false` with an explicit `weather`, `advance_time false` with an explicit `time set`, a fixed
@@ -447,14 +440,24 @@ a torch tower and a slime contraption. `tests/docker_ticks.rs` runs one small sc
 set runs once at milestone close with the rest of the world lab.
 
 M9b adds scenarios whose end state is reached through unseeded randoms or ticking block
-entities: `crop-farm` (a farm saturated at a high `random_tick_speed`, with `block_drops false`),
-`grass-spread`, `leaf-decay`, `hopper-chain`, `furnace-array`, `rail-network` and `frozen-border`
-(a Paper noise square under rain until saturation, which checks the climate, the fuzzy biome zoom
-and the temperature noise end to end). Their `ticks.block` comparison also excuses the saved
-delays of M9b's random-delay ticks inside their windows (fire, coral, frosted ice, eyeblossom
-cascades; the `ticks.block` row of the known differences); every other entry is compared exactly.
-<!-- lead: scenario names and the ticks.block rule follow the design (W4 row TL); adjust them to
-the integrated world lab. -->
+entities. Exact: `rail-network` (powered and activator rails, a slope, a T junction, and two dry
+corals whose death ticks are compared by window), `hopper-chain` (items through three hoppers, a
+comparator and a hopper emptying the end chest) and `furnace-array` (furnaces, a smoker and a
+blast furnace loaded through block entity data, one fed and emptied by hoppers). Converged:
+`crop-farm` (a farm saturated at `random_tick_speed` 4096 with `block_drops false`),
+`grass-spread`, `leaf-decay` and `frozen-border` (a Paper noise square under rain until
+saturation, which checks the climate, the fuzzy biome zoom and the temperature noise end to
+end). Their scenario files use the M9b keys: `rule` (a game rule set after the freeze),
+`weather`, `time`, `step_ms` (the wall-clock budget per step of a slow saturation run),
+`levels` (compare only the sections overlapping those heights) and block entity data after a
+build's block state. Their `ticks.block` comparison excuses the saved delays of M9b's random-delay
+ticks (fire, coral, frosted ice, eyeblossom cascades) as `ticks.block.random_delay`: two entries
+of the same type, position and priority whose delays both lie between 0 and the type's longest
+delay, with a list holding such entries compared as a multiset (the world lab row of the known
+differences, or the built-in pin `known::RANDOM_DELAY`); every other entry is compared exactly.
+`tests/docker_ticks.rs` runs one small case of each: the exact ones must match, the converged
+ones only check that the run and the comparison work (they are compared at full length at
+milestone close).
 
 Usage details: `crates/plank-worldlab/README.md`. The crate's Docker integration tests run with
 `cargo nextest run -p plank-worldlab --features docker`.
