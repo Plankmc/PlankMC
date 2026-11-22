@@ -6,13 +6,18 @@
 //! `tick step`, saves both worlds and compares the chunks around it on disk like
 //! `compare-disk`: blocks, heightmaps, light, block entities and the saved tick lists
 //! (`ticks.block`, `ticks.fluid`, compared as ordered `(id, position, delay, priority)` lists;
-//! D23's stale-lava delays as `ticks.fluid.stale_lava`, see [`crate::known::STALE_LAVA`]).
+//! D23's stale-lava delays as `ticks.fluid.stale_lava`, see [`crate::known::STALE_LAVA`]; M9b
+//! D3's random-delay block ticks by window as `ticks.block.random_delay`, see
+//! [`crate::known::RANDOM_DELAY`]).
 //!
 //! On each server, in this order:
 //!
 //! 1. the world rules of the M9 suites (no mob spawning, `random_tick_speed` 0, no griefing or
-//!    fire spread, clear weather that stays clear), then `tick freeze` **before anyone joins
-//!    and before the build**, so no tick runs early;
+//!    fire spread, clear weather that stays clear, the day clock stopped), then `tick freeze`
+//!    **before anyone joins and before the build**, so no tick runs early; then, frozen, the
+//!    scenario's own world settings (M9b): its `rule` lines (`gamerule …`), its `weather` and
+//!    `time set` (noon, 6000, by default). Applying them after the freeze keeps a high
+//!    `random_tick_speed` from running before the build;
 //! 2. one client ([`PLAYER`]) joins, is put in creative mode ([`GAME_MODE`]) and teleported to
 //!    the scenario's `player` position with RCON `tp`, and waits until it holds every chunk
 //!    within `view distance - 1` of its chunk (the area and the builds must lie there, so they
@@ -32,7 +37,12 @@
 //!    down and its region files copied (both under `<out>/paper` and `<out>/plank`).
 //!
 //! The comparison covers the scenario's `area` (a square of chunks), every chunk of which
-//! must be FULL on both sides (`chunk.missing` otherwise).
+//! must be FULL on both sides (`chunk.missing` otherwise). With `levels` (M9b) it covers only
+//! the sections that overlap those heights: outside them Paper's side stands for both (blocks,
+//! biomes, counts and light of the other sections, and the heightmaps), and block entities and
+//! saved ticks at other heights are dropped on both sides ([`mask_outside_levels`]). A
+//! saturation scenario on natural terrain needs it: random ticks also grow what never converges to one state (vines, cave
+//! vines and their berries in the caves below), which says nothing about the scenario.
 //!
 //! # Scenario files
 //!
@@ -50,16 +60,25 @@
 //! | `fill` | `x1 y1 z1 x2 y2 z2 block` | a build: `fill x1 y1 z1 x2 y2 z2 block strict` (at most 32768 blocks) |
 //! | `trigger` | a command | exactly one, after the builds: sent as written (no leading `/`) |
 //! | `steps` | integer 1..=24000 | required: the game ticks run after the trigger |
+//! | `rule` | `name value` | M9b, any number: `gamerule name value` after the freeze (overrides [`RULES`]; `random_tick_speed 4096`, `block_drops false`, ...) |
+//! | `weather` | `clear`, `rain` or `thunder` | M9b, optional, default `clear`: `weather <kind> 1000000` after the freeze (the weather does not advance; rain ramps up over the first steps on both servers alike) |
+//! | `time` | integer 0..24000 | M9b, optional, default 6000 (noon): `time set` after the freeze (the day clock stays stopped) |
+//! | `step_ms` | integer 1..=10000 | M9b, optional, default 150: the wall-clock budget per step, so a saturation run at a high `random_tick_speed` may run slower than 20 ticks per second (the steps must finish within `steps × step_ms` + 30 s) |
+//! | `levels` | `min_y max_y` | M9b, optional: compare only the sections that overlap these block heights (see below) |
 //!
 //! Coordinates are absolute integers. `block` is a block state as commands take it
-//! (`minecraft:repeater[delay=2,facing=west]`); the block, its properties and their values are
-//! checked against Plank's block data when the file is read, so a typo fails before any
-//! container starts. With the view distance V of the run, every build and the whole area must
-//! lie within V - 1 chunks of the player's chunk.
+//! (`minecraft:repeater[delay=2,facing=west]`), optionally followed by block entity data
+//! written without spaces (`minecraft:hopper[facing=down]{Items:[{Slot:0b,id:"minecraft:stone",count:5}]}`,
+//! M9b); the block, its properties and their values are checked against Plank's block data
+//! when the file is read, so a typo fails before any container starts. With the view distance
+//! V of the run, every build and the whole area must lie within V - 1 chunks of the player's
+//! chunk.
 //!
-//! The scenarios of the M9 milestone close live in `crates/plank-worldlab/scenarios/`.
+//! The scenarios of the M9 and M9b milestone closes live in `crates/plank-worldlab/scenarios/`.
+//! Those that run at a high `random_tick_speed` compare converged states (design D3: the
+//! random ticks of both servers are unseeded), so they run long enough to saturate.
 //!
-//! **Owner: M9 W4-TL.**
+//! **Owner: M9 W4-TL** (M9b W4-TL: the world settings, block entity data, `step_ms`).
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -111,7 +130,7 @@ const RCON_READY: Duration = Duration::from_secs(30);
 const BUILD_HEIGHT: std::ops::RangeInclusive<i32> = -64..=319;
 
 /// The world rules of the M9 suites (design §4), set on both servers before the freeze.
-pub const RULES: [&str; 8] = [
+pub const RULES: [&str; 9] = [
     "gamerule spawn_mobs false",
     "gamerule spawn_monsters false",
     "gamerule respawn_radius 0",
@@ -119,8 +138,48 @@ pub const RULES: [&str; 8] = [
     "gamerule mob_griefing false",
     "gamerule fire_spread_radius_around_player 0",
     "gamerule advance_weather false",
+    "gamerule advance_time false",
     "weather clear 1000000",
 ];
+
+/// The time of day a scenario runs at unless it says otherwise (noon).
+pub const DEFAULT_TIME: i64 = 6000;
+/// The default wall-clock budget per step, in milliseconds (three times the nominal 50 ms).
+pub const DEFAULT_STEP_MS: u64 = 150;
+/// The largest `step_ms` a scenario may ask for.
+pub const MAX_STEP_MS: u64 = 10_000;
+
+/// The weather a scenario runs in (set after the freeze, and it does not advance).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Weather {
+    /// Clear (as [`RULES`] leave it).
+    #[default]
+    Clear,
+    /// Rain (snow where the biome is cold enough).
+    Rain,
+    /// Thunder.
+    Thunder,
+}
+
+impl Weather {
+    /// The command's keyword.
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Clear => "clear",
+            Self::Rain => "rain",
+            Self::Thunder => "thunder",
+        }
+    }
+}
+
+/// Words that mark a refused command in a reply (both servers word failures alike).
+const REFUSED: [&str; 5] = ["unknown", "incorrect", "invalid", "expected", "not loaded"];
+
+/// Whether a reply reads as a refusal.
+fn refused(reply: &str) -> bool {
+    let lower = reply.to_ascii_lowercase();
+    REFUSED.iter().any(|word| lower.contains(word))
+}
 
 // =============================================================================================
 // Scenario files
@@ -145,6 +204,16 @@ pub struct Scenario {
     pub trigger: String,
     /// Game ticks run after the trigger.
     pub steps: u32,
+    /// Game rules set after the freeze, in file order (`rule` lines).
+    pub rules: Vec<(String, String)>,
+    /// The weather after the freeze.
+    pub weather: Weather,
+    /// The time of day after the freeze.
+    pub time: i64,
+    /// The wall-clock budget per step, in milliseconds.
+    pub step_ms: u64,
+    /// The block heights whose sections are compared (`levels`); `None`: all of them.
+    pub levels: Option<(i32, i32)>,
 }
 
 /// The compared square of chunks: `radius` chunks around the chunk of a block column.
@@ -287,12 +356,18 @@ fn parse_build(key: &str, words: &[&str], line: usize) -> Result<Build> {
     Ok(build)
 }
 
-/// Checks a block state argument (`name` or `name[key=value,...]`) against Plank's block data.
+/// Checks a block state argument (`name` or `name[key=value,...]`, optionally followed by
+/// block entity data `{...}`) against Plank's block data. The data's braces and brackets must
+/// balance; its content is left to the servers.
 pub fn check_block(text: &str) -> Result<()> {
-    ensure!(
-        !text.contains('{'),
-        "block entity data is not supported in builds"
-    );
+    let text = match text.find('{') {
+        Some(at) => {
+            let (state, data) = text.split_at(at);
+            check_data(data)?;
+            state
+        }
+        None => text,
+    };
     let (name, properties) = match text.split_once('[') {
         Some((name, rest)) => {
             let inner = rest
@@ -319,6 +394,116 @@ pub fn check_block(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Block entity data: `{...}` whose braces and brackets balance (outside quoted strings) and
+/// close at its end.
+fn check_data(data: &str) -> Result<()> {
+    let mut depth: Vec<char> = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in data.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '{' | '[' => depth.push(c),
+            '}' | ']' => {
+                let open = depth.pop();
+                ensure!(
+                    open == Some(if c == '}' { '{' } else { '[' }),
+                    "unbalanced `{c}` in the block entity data"
+                );
+                ensure!(
+                    !depth.is_empty() || i + 1 == data.len(),
+                    "text after the block entity data"
+                );
+            }
+            _ => {}
+        }
+    }
+    ensure!(
+        depth.is_empty() && quote.is_none(),
+        "the block entity data does not end with `}}`"
+    );
+    Ok(())
+}
+
+/// The M9b world settings of a scenario file while it is parsed.
+#[derive(Default)]
+struct WorldSettings {
+    rules: Vec<(String, String)>,
+    weather: Option<Weather>,
+    time: Option<i64>,
+    step_ms: Option<u64>,
+    levels: Option<(i32, i32)>,
+}
+
+impl WorldSettings {
+    /// A `rule`, `weather`, `time`, `step_ms` or `levels` line.
+    fn parse(&mut self, key: &str, rest: &str, words: &[&str], line: usize) -> Result<()> {
+        match key {
+            "rule" => {
+                let [name, value] = words[..] else {
+                    bail!("line {line}: `rule` takes a game rule and a value");
+                };
+                ensure!(
+                    !self.rules.iter().any(|(n, _)| n == name),
+                    "line {line}: rule `{name}` given twice"
+                );
+                self.rules.push((name.to_owned(), value.to_owned()));
+            }
+            "weather" => {
+                let value = match rest {
+                    "clear" => Weather::Clear,
+                    "rain" => Weather::Rain,
+                    "thunder" => Weather::Thunder,
+                    other => {
+                        bail!("line {line}: `weather` is clear, rain or thunder, not `{other}`")
+                    }
+                };
+                once(&mut self.weather, value, key, line)?;
+            }
+            "time" => {
+                let value: i64 = rest
+                    .parse()
+                    .with_context(|| format!("line {line}: `{rest}` is not a time"))?;
+                ensure!(
+                    (0..24_000).contains(&value),
+                    "line {line}: `time` must be 0..24000"
+                );
+                once(&mut self.time, value, key, line)?;
+            }
+            "step_ms" => {
+                let value: u64 = rest
+                    .parse()
+                    .with_context(|| format!("line {line}: `{rest}` is not a step budget"))?;
+                ensure!(
+                    (1..=MAX_STEP_MS).contains(&value),
+                    "line {line}: `step_ms` must be 1..={MAX_STEP_MS}"
+                );
+                once(&mut self.step_ms, value, key, line)?;
+            }
+            "levels" => {
+                let [low, high] = ints::<2>(words, key, line)?;
+                ensure!(
+                    BUILD_HEIGHT.contains(&low) && BUILD_HEIGHT.contains(&high) && low <= high,
+                    "line {line}: `levels` takes two heights of the build height, lowest first"
+                );
+                once(&mut self.levels, (low, high), key, line)?;
+            }
+            _ => bail!("line {line}: `{key}` is not a world setting"),
+        }
+        Ok(())
+    }
+}
+
 impl Scenario {
     /// Reads and parses a scenario file; the name defaults to the file stem.
     pub fn load(path: &Path) -> Result<Self> {
@@ -341,6 +526,7 @@ impl Scenario {
         let mut builds = Vec::new();
         let mut trigger: Option<String> = None;
         let mut steps = None;
+        let mut settings = WorldSettings::default();
         for (index, raw) in text.lines().enumerate() {
             let line = index + 1;
             let trimmed = raw.trim();
@@ -403,6 +589,9 @@ impl Scenario {
                     );
                     once(&mut steps, value, key, line)?;
                 }
+                "rule" | "weather" | "time" | "step_ms" | "levels" => {
+                    settings.parse(key, rest, &words, line)?;
+                }
                 other => bail!("line {line}: unknown key `{other}`"),
             }
         }
@@ -415,9 +604,29 @@ impl Scenario {
             builds,
             trigger: trigger.context("no `trigger` line")?,
             steps: steps.context("no `steps` line")?,
+            rules: settings.rules,
+            weather: settings.weather.unwrap_or_default(),
+            time: settings.time.unwrap_or(DEFAULT_TIME),
+            step_ms: settings.step_ms.unwrap_or(DEFAULT_STEP_MS),
+            levels: settings.levels,
         };
         ensure!(!scenario.builds.is_empty(), "no `set` or `fill` line");
         Ok(scenario)
+    }
+
+    /// The world settings sent after the freeze, in order: the `rule` lines, the weather
+    /// (unless clear, which [`RULES`] already set) and the time.
+    pub fn settings_commands(&self) -> Vec<String> {
+        let mut commands: Vec<String> = self
+            .rules
+            .iter()
+            .map(|(name, value)| format!("gamerule {name} {value}"))
+            .collect();
+        if self.weather != Weather::Clear {
+            commands.push(format!("weather {} 1000000", self.weather.keyword()));
+        }
+        commands.push(format!("time set {}", self.time));
+        commands
     }
 
     /// The chunk the player stands in.
@@ -765,9 +974,10 @@ fn game_time(target: &mut dyn Target) -> Result<i64> {
     })
 }
 
-/// How long `steps` ticks may take: three times their nominal 50 ms, plus 30 s.
-fn step_timeout(steps: u32) -> Duration {
-    Duration::from_millis(u64::from(steps) * 150) + Duration::from_secs(30)
+/// How long `steps` ticks may take: `step_ms` each (by default three times their nominal
+/// 50 ms), plus 30 s.
+fn step_timeout(steps: u32, step_ms: u64) -> Duration {
+    Duration::from_millis(u64::from(steps) * step_ms) + Duration::from_secs(30)
 }
 
 /// Runs the scenario on one server (steps 1 to 7 of the module documentation). `snapshot`
@@ -787,6 +997,15 @@ fn drive(
         capture
             .setup
             .push((command.to_owned(), reply.trim().to_owned()));
+    }
+    for command in scenario.settings_commands() {
+        let reply = target.command(&command)?;
+        ensure!(
+            !refused(&reply),
+            "`{command}` on {label} answered `{}`",
+            reply.trim()
+        );
+        capture.setup.push((command, reply.trim().to_owned()));
     }
     let frozen_at = game_time(target)?;
 
@@ -842,14 +1061,15 @@ fn drive(
     let start = game_time(target)?;
     let reply = target.command(&format!("tick step {steps}"))?;
     let target_time = start + i64::from(steps);
-    let deadline = Instant::now() + step_timeout(steps);
+    let timeout = step_timeout(steps, scenario.step_ms);
+    let deadline = Instant::now() + timeout;
     let mut now = start;
     while now < target_time {
         ensure!(
             Instant::now() < deadline,
             "{label}: {} of {steps} steps ran within {} s (`tick step` answered `{}`)",
             now - start,
-            step_timeout(steps).as_secs(),
+            timeout.as_secs(),
             reply.trim()
         );
         pump(runtime, &mut session, POLL)?;
@@ -897,12 +1117,16 @@ fn compare(
         normalized.source.kind = kind;
         Ok(normalized)
     };
-    let paper = read(paper_world, crate::disk::PAPER_LABEL, SourceKind::PaperDisk)?;
-    let plank = read(
+    let mut paper = read(paper_world, crate::disk::PAPER_LABEL, SourceKind::PaperDisk)?;
+    let mut plank = read(
         plank_world,
         crate::plank_source::LABEL,
         SourceKind::PlankAnvil,
     )?;
+    let levels = options.scenario.levels;
+    if let Some(levels) = levels {
+        mask_outside_levels(&mut paper, &mut plank, levels);
+    }
     let known = known
         .clone()
         .for_light_trust(LightConfig::default().write_trusted);
@@ -929,7 +1153,75 @@ fn compare(
         square.radius,
         square.center
     ));
+    if let Some((low, high)) = levels {
+        disk.notes.push(format!(
+            "compared heights: the sections overlapping y {low}..={high} (scenario `levels`); \
+             Paper's side stands for both elsewhere, heightmaps included"
+        ));
+    }
     Ok(disk)
+}
+
+/// Whether section `y` (block Y >> 4) overlaps the block heights `low..=high`.
+const fn section_overlaps(y: i32, (low, high): (i32, i32)) -> bool {
+    y * 16 <= high && y * 16 + 15 >= low
+}
+
+/// Makes `plank` equal to `paper` outside the sections that overlap `levels` (scenario
+/// `levels`): the other sections and their light, and the heightmaps (chunks only one side
+/// has are left alone); block entities and saved ticks at other heights are dropped on both
+/// sides (the tick lists keep their order).
+pub fn mask_outside_levels(
+    paper: &mut NormalizedWorld,
+    plank: &mut NormalizedWorld,
+    levels: (i32, i32),
+) {
+    let (low, high) = levels;
+    let inside = |y: i32| (low >> 4) * 16 <= y && y <= (high >> 4) * 16 + 15;
+    for (pos, chunk) in &mut plank.chunks {
+        let Some(reference) = paper.chunks.get(pos) else {
+            continue;
+        };
+        if reference.min_section_y != chunk.min_section_y
+            || reference.sections.len() != chunk.sections.len()
+        {
+            continue;
+        }
+        for (ours, theirs) in chunk.sections.iter_mut().zip(&reference.sections) {
+            if !section_overlaps(ours.y, levels) {
+                ours.clone_from(theirs);
+            }
+        }
+        if let (Some(light), Some(reference_light)) = (&mut chunk.light, &reference.light) {
+            // Light entry `i` belongs to section `min_section_y - 1 + i`.
+            let first = chunk.min_section_y - 1;
+            for (list, reference_list) in [
+                (&mut light.sky, &reference_light.sky),
+                (&mut light.block, &reference_light.block),
+            ] {
+                if list.len() != reference_list.len() {
+                    continue;
+                }
+                for (i, (ours, theirs)) in list.iter_mut().zip(reference_list).enumerate() {
+                    let y = first + i32::try_from(i).unwrap_or(i32::MAX);
+                    if !section_overlaps(y, levels) {
+                        ours.clone_from(theirs);
+                    }
+                }
+            }
+        }
+        chunk.heightmaps.clone_from(&reference.heightmaps);
+    }
+    // Block entities and saved ticks at other heights are dropped on both sides.
+    for world in [paper, plank] {
+        for chunk in world.chunks.values_mut() {
+            chunk.block_entities.retain(|e| inside(e.y));
+        }
+        for lists in world.ticks.iter_mut().flat_map(|ticks| ticks.values_mut()) {
+            lists.block.retain(|t| inside(t.pos[1]));
+            lists.fluid.retain(|t| inside(t.pos[1]));
+        }
+    }
 }
 
 /// Checks what the two runs did beside the saved worlds: `(notes, failures)`. Every build must
@@ -1029,6 +1321,12 @@ steps 20
         );
         assert_eq!(s.trigger, "setblock 1 -60 2 minecraft:air");
         assert_eq!(s.steps, 20);
+        assert!(s.rules.is_empty());
+        assert_eq!(
+            (s.weather, s.time, s.step_ms),
+            (Weather::Clear, DEFAULT_TIME, DEFAULT_STEP_MS)
+        );
+        assert_eq!(s.settings_commands(), ["time set 6000"]);
         let square = s.square();
         assert!(!square.structures);
         assert_eq!(square.chunk_count(), 9);
@@ -1062,7 +1360,19 @@ steps 20
             ("set 1 -60 1 minecraft:no_such_block", "unknown block"),
             ("set 1 -60 1 minecraft:repeater[delay=9]", "no state"),
             ("set 1 -60 1 minecraft:repeater[delay=2", "does not end"),
-            ("set 1 -60 1 minecraft:chest{Items:[]}", "block entity"),
+            ("set 1 -60 1 minecraft:chest{Items:[}", "unbalanced"),
+            ("set 1 -60 1 minecraft:chest{Items:[]", "does not end"),
+            (
+                "set 1 -60 1 minecraft:chest{Items:[]}x",
+                "after the block entity",
+            ),
+            ("set 1 -60 1 minecraft:chist{Items:[]}", "unknown block"),
+            ("rule random_tick_speed", "a game rule and a value"),
+            ("weather snow", "clear, rain or thunder"),
+            ("time 24000", "0..24000"),
+            ("step_ms 0", "1..="),
+            ("levels 100 90", "lowest first"),
+            ("levels 0", "2 integers"),
             ("set 1 400 1 minecraft:stone", "build height"),
             ("fill 0 -60 0 40 -40 40 minecraft:stone", "at most"),
             ("steps 0", "1..="),
@@ -1080,6 +1390,45 @@ steps 20
             let error = format!("{:#}", Scenario::parse(&text, "x").unwrap_err());
             assert!(error.contains(why), "{bad}: {error}");
         }
+    }
+
+    #[test]
+    fn world_settings_and_block_entity_data() {
+        let text = format!(
+            "{MINIMAL}rule random_tick_speed 4096\nrule block_drops false\nweather rain\n\
+             time 1000\nstep_ms 900\n"
+        );
+        let s = Scenario::parse(&text, "x").unwrap();
+        assert_eq!(
+            s.settings_commands(),
+            [
+                "gamerule random_tick_speed 4096",
+                "gamerule block_drops false",
+                "weather rain 1000000",
+                "time set 1000",
+            ]
+        );
+        assert_eq!(s.step_ms, 900);
+        assert_eq!(s.levels, None);
+        let leveled = Scenario::parse(&format!("{MINIMAL}levels 96 111\n"), "x").unwrap();
+        assert_eq!(leveled.levels, Some((96, 111)));
+        assert_eq!(step_timeout(100, 900), Duration::from_secs(120));
+        let twice = format!("{text}rule random_tick_speed 3\n");
+        assert!(format!("{:#}", Scenario::parse(&twice, "x").unwrap_err()).contains("given twice"));
+        // Block entity data rides along in the command; quoted braces do not count.
+        let data = r#"minecraft:hopper[facing=down]{Items:[{Slot:0b,id:"minecraft:stone",count:5}],CustomName:'"{"'}"#;
+        let with_data = MINIMAL.replace("minecraft:water", data);
+        let s = Scenario::parse(&with_data, "x").unwrap();
+        assert_eq!(
+            s.builds[0].command(),
+            format!("setblock 1 -60 1 {data} strict")
+        );
+        assert!(refused(
+            "Unknown or incomplete command, see below for error"
+        ));
+        assert!(refused("Incorrect argument for command"));
+        assert!(!refused("Gamerule random_tick_speed is now set to: 4096"));
+        assert!(!refused("Set the time to 6000"));
     }
 
     #[test]
@@ -1173,16 +1522,41 @@ steps 20
         assert_eq!(
             names,
             [
+                "crop-farm",
                 "dam-break",
+                "frozen-border",
+                "furnace-array",
+                "grass-spread",
+                "hopper-chain",
+                "leaf-decay",
                 "observer-clock",
                 "piston-door",
+                "rail-network",
                 "slime-contraption",
                 "torch-tower",
                 "water-lava-flat",
                 "water-lava-noise",
             ]
         );
-        let noise = Scenario::load(&scenarios_dir().join("water-lava-noise.txt")).unwrap();
-        assert_eq!(noise.level_type, LevelType::Normal);
+        let load =
+            |name: &str| Scenario::load(&scenarios_dir().join(format!("{name}.txt"))).unwrap();
+        for name in ["water-lava-noise", "frozen-border"] {
+            assert_eq!(load(name).level_type, LevelType::Normal, "{name}");
+        }
+        // The saturation scenarios (D3, converged): a high random tick speed, no drops.
+        for name in ["crop-farm", "grass-spread", "leaf-decay", "frozen-border"] {
+            let s = load(name);
+            let rule = |n: &str| {
+                s.rules
+                    .iter()
+                    .find(|(rule, _)| rule == n)
+                    .map(|(_, v)| v.as_str())
+            };
+            assert_eq!(rule("random_tick_speed"), Some("4096"), "{name}");
+            assert_eq!(rule("block_drops"), Some("false"), "{name}");
+        }
+        let frozen = load("frozen-border");
+        assert_eq!(frozen.weather, Weather::Rain);
+        assert_eq!(frozen.levels, Some((96, 111)));
     }
 }

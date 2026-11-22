@@ -1,0 +1,45 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks"; M9b keys in
+# crates/plank-worldlab/src/ticks.rs).
+#
+# A row of furnaces (design D3, exact mode). On the classic flat world at z 10, all facing
+# north and unlit, loaded through block entity data:
+#
+# * a furnace at x 2 with 3 raw iron and 1 coal (600 ticks of smelting, 1600 of fuel), a
+#   comparator south of it reading it into a lamp;
+# * a smoker at x 4 with 2 beef and 2 oak planks (two cooks of 100 ticks, 300 of fuel each);
+# * a blast furnace at x 6 with 2 raw gold and a lava bucket (the bucket stays in the fuel
+#   slot);
+# * a furnace at x 8 fed by hoppers: from a chest above (4 sand, into the input), from a chest
+#   east (2 charcoal, through a hopper into the side: the fuel slot), and emptied by a hopper
+#   below into a chest (the result);
+# * a furnace at x 10 with raw copper and no fuel: it never lights;
+# * the trigger places the last furnace at x 12 with 2 cobblestone and a dried kelp block.
+#
+# After 700 steps every furnace has finished or is cooking its last item. Block entities
+# (items, burn and cook times, `RecipesUsed`), the lit states, the comparator and the saved
+# tick lists are compared on disk.
+
+name    furnace array
+world   flat
+player  8 -60 24
+area    7 10 1
+
+set     2 -60 10 minecraft:furnace[facing=north,lit=false]{Items:[{Slot:0b,id:"minecraft:raw_iron",count:3},{Slot:1b,id:"minecraft:coal",count:1}]}
+set     2 -60 11 minecraft:comparator[facing=north,mode=compare,powered=false]
+set     2 -60 12 minecraft:redstone_lamp[lit=false]
+set     4 -60 10 minecraft:smoker[facing=north,lit=false]{Items:[{Slot:0b,id:"minecraft:beef",count:2},{Slot:1b,id:"minecraft:oak_planks",count:2}]}
+set     6 -60 10 minecraft:blast_furnace[facing=north,lit=false]{Items:[{Slot:0b,id:"minecraft:raw_gold",count:2},{Slot:1b,id:"minecraft:lava_bucket",count:1}]}
+
+# The furnace fed and emptied by hoppers.
+set     8 -58 10 minecraft:chest[facing=north,type=single,waterlogged=false]{Items:[{Slot:0b,id:"minecraft:sand",count:4}]}
+set     8 -59 10 minecraft:hopper[enabled=true,facing=down]
+set     8 -60 10 minecraft:furnace[facing=north,lit=false]
+set     9 -59 10 minecraft:chest[facing=north,type=single,waterlogged=false]{Items:[{Slot:0b,id:"minecraft:charcoal",count:2}]}
+set     9 -60 10 minecraft:hopper[enabled=true,facing=west]
+set     8 -61 10 minecraft:hopper[enabled=true,facing=down]
+set     8 -62 10 minecraft:chest[facing=north,type=single,waterlogged=false]
+
+set     10 -60 10 minecraft:furnace[facing=north,lit=false]{Items:[{Slot:0b,id:"minecraft:raw_copper",count:1}]}
+
+trigger setblock 12 -60 10 minecraft:furnace[facing=north,lit=false]{Items:[{Slot:0b,id:"minecraft:cobblestone",count:2},{Slot:1b,id:"minecraft:dried_kelp_block",count:1}]}
+steps   700

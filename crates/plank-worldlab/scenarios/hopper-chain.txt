@@ -1,0 +1,39 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks"; M9b keys in
+# crates/plank-worldlab/src/ticks.rs).
+#
+# A hopper chain (design D3, exact mode: hoppers are deterministic). On the classic flat world
+# at z 4, from west to east:
+#
+# * a chest at (2, -59, 4) holding 20 cobblestone and 5 oak planks, above hopper H1 (2, -60, 4)
+#   facing east, locked (`enabled=false`) by a redstone block west of it at (1, -60, 4);
+# * H2 (3, -60, 4) and H3 (4, -60, 4) facing east, H3 into a chest at (5, -60, 4);
+# * a comparator at (6, -60, 4) reading that chest, lighting a lamp at (7, -60, 4);
+# * under that chest a hopper H4 (5, -61, 4) facing down into a barrel (5, -62, 4): H4 pulls
+#   each item out of the chest soon after H3 put it in, so the chest flips between empty and
+#   one item and the comparator schedules a tick on every flip. Which of H3 and H4 acts first
+#   in a tick follows the order of their tickers (their order of creation, the same on both
+#   servers).
+#
+# The trigger removes the redstone block: H1 unlocks and the items move one hopper every 8
+# ticks (the defaults of Paper: transfer 8, check 1, amount 1). After 240 steps the source
+# chest is about empty and the barrel holds most of the items.
+# Block entities (items, `TransferCooldown`) are compared on disk with the saved tick lists.
+
+name    hopper chain
+world   flat
+player  8 -60 24
+area    4 4 1
+
+set     2 -59 4 minecraft:chest[facing=north,type=single,waterlogged=false]{Items:[{Slot:0b,id:"minecraft:cobblestone",count:20},{Slot:1b,id:"minecraft:oak_planks",count:5}]}
+set     1 -60 4 minecraft:redstone_block
+set     2 -60 4 minecraft:hopper[enabled=false,facing=east]
+set     3 -60 4 minecraft:hopper[enabled=true,facing=east]
+set     4 -60 4 minecraft:hopper[enabled=true,facing=east]
+set     5 -60 4 minecraft:chest[facing=north,type=single,waterlogged=false]
+set     6 -60 4 minecraft:comparator[facing=west,mode=compare,powered=false]
+set     7 -60 4 minecraft:redstone_lamp[lit=false]
+set     5 -61 4 minecraft:hopper[enabled=true,facing=down]
+set     5 -62 4 minecraft:barrel[facing=up,open=false]
+
+trigger setblock 1 -60 4 minecraft:air
+steps   240

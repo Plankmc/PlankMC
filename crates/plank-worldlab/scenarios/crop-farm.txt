@@ -1,0 +1,56 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks"; M9b keys in
+# crates/plank-worldlab/src/ticks.rs).
+#
+# A crop farm grown to saturation (design D3, converged mode: random ticks are unseeded on
+# both servers, so only the end state is compared, and it is deterministic). On the classic
+# flat world's grass (y -61), in chunk (0, 0):
+#
+# * hydrated farmland x 3..11, z 2..12 (moisture 7) around a water channel at x 7 (z 1..13),
+#   planted in rows along z: wheat (x 3, 8), carrots (4, 9), potatoes (5, 10) and beetroots
+#   (6, 11), every crop at age 0. Neighbouring rows hold different crops, so no row halves the
+#   growth speed;
+# * a dry row at x 13 (six blocks from the water): farmland built at moisture 7 dries to 0 under
+#   its wheat (a crop keeps it farmland) and the wheat grows at the dry speed;
+# * sugar cane beside both ends of the channel (on grass, x 6 z 1 and x 8 z 13): it grows to
+#   three blocks, every block at age 0;
+# * a sweet berry bush (x 12, z 14) to age 3, cocoa on a jungle log (x 10, z 15 on the log at
+#   z 14) to age 2, and nether wart on soul sand (x 2, z 14) to age 3, placed by the trigger.
+#
+# No stems (their fruit lands on a random side) and no cactus (its flower is random). At
+# `random_tick_speed` 4096 every block gets about one random tick per step; the slowest field,
+# the dry wheat at 1/17 per tick and seven stages, saturates well within 600 steps (the
+# design's 1/13 field takes 500). `block_drops false`: nothing a crop does drops items.
+
+name    crop farm (saturation)
+world   flat
+player  8 -60 24
+area    8 8 1
+rule    random_tick_speed 4096
+rule    block_drops false
+step_ms 400
+
+fill    3 -61 2 11 -61 12 minecraft:farmland[moisture=7]
+fill    7 -61 1 7 -61 13 minecraft:water
+fill    3 -60 2 3 -60 12 minecraft:wheat[age=0]
+fill    4 -60 2 4 -60 12 minecraft:carrots[age=0]
+fill    5 -60 2 5 -60 12 minecraft:potatoes[age=0]
+fill    6 -60 2 6 -60 12 minecraft:beetroots[age=0]
+fill    8 -60 2 8 -60 12 minecraft:wheat[age=0]
+fill    9 -60 2 9 -60 12 minecraft:carrots[age=0]
+fill    10 -60 2 10 -60 12 minecraft:potatoes[age=0]
+fill    11 -60 2 11 -60 12 minecraft:beetroots[age=0]
+
+# The dry row.
+fill    13 -61 2 13 -61 12 minecraft:farmland[moisture=7]
+fill    13 -60 2 13 -60 12 minecraft:wheat[age=0]
+
+# Cane, berries, cocoa, the soul sand of the wart.
+set     6 -60 1 minecraft:sugar_cane[age=0]
+set     8 -60 13 minecraft:sugar_cane[age=0]
+set     12 -60 14 minecraft:sweet_berry_bush[age=0]
+set     10 -60 14 minecraft:jungle_log[axis=y]
+set     10 -60 15 minecraft:cocoa[age=0,facing=north]
+set     2 -61 14 minecraft:soul_sand
+
+trigger setblock 2 -60 14 minecraft:nether_wart[age=0]
+steps   600

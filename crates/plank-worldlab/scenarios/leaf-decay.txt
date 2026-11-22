@@ -1,0 +1,56 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks"; M9b keys in
+# crates/plank-worldlab/src/ticks.rs).
+#
+# Leaf distances and decay (design D3: the distance cascade is exact, the decay converged).
+# Two oak trunks on the classic flat world, A at x 4 and B at x 11 (z 8, logs y -60..-55),
+# share one layer of oak leaves at y -56 (x 3..12, z 7..9), each built with its true distance
+# to the nearer trunk (1 next to a trunk, 4 midway). The leaf at (12, -56, 8) is persistent.
+#
+# The trigger removes trunk B with updates. Its leaves schedule their distance ticks (one tick
+# each) and the new distances cascade outward from the column of B: every leaf now measures to
+# A. Those at distance 7 (x 10..12 off the middle row, x 11 on it) decay on their random ticks
+# at `random_tick_speed` 4096 (about one per step); x 10 on the middle row (distance 6) and the
+# persistent leaf (distance 7, kept) stay. 100 steps saturate it. `block_drops false`: decaying
+# leaves drop nothing.
+
+name    leaf decay (saturation)
+world   flat
+player  8 -60 24
+area    8 8 1
+rule    random_tick_speed 4096
+rule    block_drops false
+step_ms 400
+
+fill    4 -60 8 4 -55 8 minecraft:oak_log[axis=y]
+fill    11 -60 8 11 -55 8 minecraft:oak_log[axis=y]
+
+set     3 -56 7 minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]
+set     4 -56 7 minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]
+set     5 -56 7 minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]
+set     6 -56 7 minecraft:oak_leaves[distance=3,persistent=false,waterlogged=false]
+fill    7 -56 7 8 -56 7 minecraft:oak_leaves[distance=4,persistent=false,waterlogged=false]
+set     9 -56 7 minecraft:oak_leaves[distance=3,persistent=false,waterlogged=false]
+set     10 -56 7 minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]
+set     11 -56 7 minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]
+set     12 -56 7 minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]
+
+set     3 -56 8 minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]
+set     5 -56 8 minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]
+set     6 -56 8 minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]
+fill    7 -56 8 8 -56 8 minecraft:oak_leaves[distance=3,persistent=false,waterlogged=false]
+set     9 -56 8 minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]
+set     10 -56 8 minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]
+set     12 -56 8 minecraft:oak_leaves[distance=1,persistent=true,waterlogged=false]
+
+set     3 -56 9 minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]
+set     4 -56 9 minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]
+set     5 -56 9 minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]
+set     6 -56 9 minecraft:oak_leaves[distance=3,persistent=false,waterlogged=false]
+fill    7 -56 9 8 -56 9 minecraft:oak_leaves[distance=4,persistent=false,waterlogged=false]
+set     9 -56 9 minecraft:oak_leaves[distance=3,persistent=false,waterlogged=false]
+set     10 -56 9 minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]
+set     11 -56 9 minecraft:oak_leaves[distance=1,persistent=false,waterlogged=false]
+set     12 -56 9 minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]
+
+trigger fill 11 -60 8 11 -55 8 minecraft:air
+steps   100

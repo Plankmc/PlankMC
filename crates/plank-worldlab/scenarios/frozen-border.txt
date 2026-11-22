@@ -1,0 +1,43 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks"; M9b keys in
+# crates/plank-worldlab/src/ticks.rs).
+#
+# Ice and snow across a biome border, to saturation (design D3, converged mode: the freezing
+# pattern is deterministic). On the noise terrain of Paper (seed 1234567890, structures off),
+# about 1100 blocks west of spawn, a frozen ocean meets a temperate ocean along x = -1070 or so
+# (located with `locate biome` and a biome probe of the copy). Plank cannot generate noise
+# terrain yet (M12): it runs on the copy of the world of Paper taken before the build, and its
+# climate reads the copied biomes, so the whole chain is compared end to end: the fuzzy biome
+# zoom (the zoom seed of the level), the temperature of each biome, the frozen modifier of
+# frozen oceans (their noise patches at 0.2 do not freeze) and the height adjustment above
+# y 80 (temperature noise).
+#
+# A stone basin floats at y 99..100 over the border (x -1087..-1042, z 292..303), holding one
+# layer of water at y 100 (x -1086..-1043, z 293..302), all written strict. It rains (the
+# weather does not advance; rain needs about 20 steps to count). At `random_tick_speed` 4096
+# every column gets a precipitation check about every third step: water on the cold side
+# freezes from the edges inward (ice needs a neighbour that is not water), the trigger's ice
+# block in the middle seeds a second front, and snow layers form on the rim of the cold side.
+# The warm side stays water. 300 steps saturate the basin (five rows from
+# each edge at about three steps a row).
+#
+# Only the sections at y 96..111 are compared (`levels`): random ticks at this speed also
+# reach the natural terrain below, where vines and cave vines (with their berries and their
+# light) grow into states that never converge (seen in the first small run: 91 vine blocks and
+# 833 block light levels apart in the caves, the basin equal).
+
+name    frozen border (saturation)
+world   normal
+seed    1234567890
+player  -1064 120 297
+area    -1064 297 1
+rule    random_tick_speed 4096
+rule    block_drops false
+weather rain
+step_ms 900
+levels  96 111
+
+fill    -1087 99 292 -1042 100 303 minecraft:stone
+fill    -1086 100 293 -1043 100 302 minecraft:water
+
+trigger setblock -1065 100 297 minecraft:ice
+steps   300

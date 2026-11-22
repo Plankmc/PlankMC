@@ -1,0 +1,48 @@
+# World lab tick scenario (format: crates/plank-worldlab/README.md, "ticks"; M9b keys in
+# crates/plank-worldlab/src/ticks.rs).
+#
+# Grass and mycelium spread to saturation (design D3, converged mode). On the classic flat
+# world, in chunk (0, 0), a stone platform (x 0..9, z 0..15, y -61) holds a dirt field
+# (x 1..8, z 1..14) two blocks away from the grass of the world, so the field greens from the
+# one grass block the trigger places at (4, -61, 7). Over the field:
+#
+# * glass on x 2..3, z 2..3: the dirt below turns to grass (light passes);
+# * stone on x 6..7, z 2..3: the dirt below stays dirt (covered);
+# * a bottom stone slab at (2, -60, 11) and a top slab at (3, -60, 11): grass needs the light
+#   that passes into the block above through its bottom face (`light_dampening_into`), which
+#   the bottom slab blocks and the top slab does not;
+# * a raised dirt block at (8, -60, 14): grass climbs one block up onto it, the dirt under it
+#   stays dirt;
+# * a grass block under stone at (6, -61, 12): it dies to dirt and nothing regrows it.
+#
+# Beside it, on stone (x 10..15, z 0..6), a dirt island (x 12..14, z 1..5) two blocks from any
+# grass with mycelium at (13, -61, 3): it turns the island to mycelium. Noon, clear weather,
+# the day clock stopped: the light at every open block is 15. At `random_tick_speed` 4096 each
+# grass block tries four random neighbours per step, so the front crosses the field in a few
+# dozen steps; 500 steps saturate it.
+
+name    grass and mycelium spread (saturation)
+world   flat
+player  8 -60 24
+area    8 8 1
+rule    random_tick_speed 4096
+rule    block_drops false
+step_ms 400
+
+fill    0 -61 0 9 -61 15 minecraft:stone
+fill    1 -61 1 8 -61 14 minecraft:dirt
+fill    2 -60 2 3 -60 3 minecraft:glass
+fill    6 -60 2 7 -60 3 minecraft:stone
+set     2 -60 11 minecraft:stone_slab[type=bottom,waterlogged=false]
+set     3 -60 11 minecraft:stone_slab[type=top,waterlogged=false]
+set     8 -60 14 minecraft:dirt
+set     6 -61 12 minecraft:grass_block[snowy=false]
+set     6 -60 12 minecraft:stone
+
+# The mycelium island.
+fill    10 -61 0 15 -61 6 minecraft:stone
+fill    12 -61 1 14 -61 5 minecraft:dirt
+set     13 -61 3 minecraft:mycelium[snowy=false]
+
+trigger setblock 4 -61 7 minecraft:grass_block[snowy=false]
+steps   500

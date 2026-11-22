@@ -44,8 +44,19 @@
 //! (`ticks.block`, `ticks.fluid`) never makes that list's category known
 //! ([`KnownDifferences::lookup`] skips them): every other difference in the lists fails.
 //!
+//! **Random-delay pin (M9b).** [`RANDOM_DELAY`] is D3's rule for the block ticks whose delay
+//! the unseeded level random draws (fire and soul fire 30..39, coral 60..99, frosted ice
+//! 60..120 and 20..40, the eyeblossom cascade 5..46): two entries of such a type at the same
+//! position and priority whose saved delays differ are counted as `ticks.block.random_delay`
+//! instead of `ticks.block` when both delays lie in `0..=` the type's longest delay (a saved
+//! delay is what is left of the drawn one, and a re-scheduling tick such as fire's draws again
+//! at another time on each side). A chunk's `block_ticks` list holding any such entry is
+//! compared as a multiset (see [`crate::diff`]): different draws reorder the saved queue.
+//! Known like the stale-lava rule: the document's row for the token or for `ticks.block`, else
+//! the pin.
+//!
 //! **Owner: WP-B** (this file and the `## World lab` section of the document); the light pins
-//! belong to M8 W5-S, the tick pin to M9 W4-TL.
+//! belong to M8 W5-S, the tick pins to M9 W4-TL and M9b W4-TL.
 
 use std::path::{Path, PathBuf};
 
@@ -234,8 +245,127 @@ pub const STALE_LAVA: StaleLavaRule = StaleLavaRule {
     },
 };
 
+/// The `ticks.block.random_delay` category token.
+pub const RANDOM_DELAY_CATEGORY: &str = "ticks.block.random_delay";
+
+/// One random-delay tick type of D3 / D19: the blocks it is scheduled for and the delays the
+/// level random draws for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DelayWindow {
+    /// The tick types (block ids as saved).
+    pub blocks: &'static [&'static str],
+    /// The shortest delay drawn.
+    pub min: i32,
+    /// The longest delay drawn.
+    pub max: i32,
+    /// Where it comes from, for reports.
+    pub what: &'static str,
+}
+
+/// D3: the saved delays of random-delay block ticks are compared by window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RandomDelayRule {
+    /// The tick types and their windows.
+    pub windows: &'static [DelayWindow],
+    /// The row reported for it.
+    pub pin: Pin,
+}
+
+impl RandomDelayRule {
+    /// The window of the tick type `id`, if it is a random-delay type.
+    pub fn window(&self, id: &str) -> Option<&DelayWindow> {
+        self.windows.iter().find(|w| w.blocks.contains(&id))
+    }
+
+    /// Whether `id` is a random-delay tick type.
+    pub fn applies_to(&self, id: &str) -> bool {
+        self.window(id).is_some()
+    }
+
+    /// Whether the saved entries `paper` and `plank` differ only in an excused delay: the same
+    /// random-delay type, position and priority, different delays both in `0..=max` of the
+    /// type's window (what is left of a drawn delay at the save).
+    pub fn excuses(&self, paper: &SavedTickEntry, plank: &SavedTickEntry) -> bool {
+        let Some(window) = self.window(&paper.id) else {
+            return false;
+        };
+        let fits = |delay: i32| (0..=window.max).contains(&delay);
+        paper.id == plank.id
+            && paper.pos == plank.pos
+            && paper.priority == plank.priority
+            && paper.delay != plank.delay
+            && fits(paper.delay)
+            && fits(plank.delay)
+    }
+}
+
+/// D3 / D19's random-delay block ticks (the level random, unseeded on both servers).
+pub const RANDOM_DELAY: RandomDelayRule = RandomDelayRule {
+    windows: &[
+        DelayWindow {
+            blocks: &["minecraft:fire", "minecraft:soul_fire"],
+            min: 30,
+            max: 39,
+            what: "fire: 30 + nextInt(10) on placement and again in each of its ticks",
+        },
+        DelayWindow {
+            blocks: &[
+                "minecraft:tube_coral_block",
+                "minecraft:brain_coral_block",
+                "minecraft:bubble_coral_block",
+                "minecraft:fire_coral_block",
+                "minecraft:horn_coral_block",
+                "minecraft:tube_coral",
+                "minecraft:brain_coral",
+                "minecraft:bubble_coral",
+                "minecraft:fire_coral",
+                "minecraft:horn_coral",
+                "minecraft:tube_coral_fan",
+                "minecraft:brain_coral_fan",
+                "minecraft:bubble_coral_fan",
+                "minecraft:fire_coral_fan",
+                "minecraft:horn_coral_fan",
+                "minecraft:tube_coral_wall_fan",
+                "minecraft:brain_coral_wall_fan",
+                "minecraft:bubble_coral_wall_fan",
+                "minecraft:fire_coral_wall_fan",
+                "minecraft:horn_coral_wall_fan",
+            ],
+            min: 60,
+            max: 99,
+            what: "coral out of water: 60 + nextInt(40)",
+        },
+        DelayWindow {
+            blocks: &["minecraft:frosted_ice"],
+            min: 20,
+            max: 120,
+            what: "frosted ice: 60..=120 when placed, 20..=40 from its own tick",
+        },
+        DelayWindow {
+            blocks: &[
+                "minecraft:open_eyeblossom",
+                "minecraft:closed_eyeblossom",
+                "minecraft:potted_open_eyeblossom",
+                "minecraft:potted_closed_eyeblossom",
+            ],
+            min: 5,
+            max: 46,
+            what: "eyeblossom cascade: floor(5d)..=floor(10d), d up to the 7x5x7 box's corner",
+        },
+    ],
+    pin: Pin {
+        scope: "disk",
+        category: RANDOM_DELAY_CATEGORY,
+        reason: "Fire, coral, frosted ice and eyeblossom ticks take their delay from the \
+                 unseeded level random on both servers (D3, D19): such entries are compared by \
+                 type, position and priority, their delays only by window, and a list holding \
+                 them as a multiset (different draws reorder the saved queue)",
+        status: "By design (M9b D3)",
+    },
+};
+
 /// The built-in rows [`KnownDifferences::lookup_or_pin`] falls back to.
-const PINS: [Pin; 1] = [STALE_LAVA.pin];
+const PINS: [Pin; 2] = [STALE_LAVA.pin, RANDOM_DELAY.pin];
 
 /// The saved tick list categories, compared exactly: a document row naming one never excuses
 /// the whole list (D23). A `ticks.fluid` row is read as the stale-lava rule's row.
@@ -244,6 +374,10 @@ pub const EXACT_TICK_LISTS: [&str; 2] = ["ticks.block", "ticks.fluid"];
 /// The list D23's stale-lava rule applies to: a document row for it explains
 /// [`STALE_LAVA_CATEGORY`].
 const STALE_LAVA_LIST: &str = "ticks.fluid";
+
+/// The list D3's random-delay rule applies to: a document row for it explains
+/// [`RANDOM_DELAY_CATEGORY`].
+const RANDOM_DELAY_LIST: &str = "ticks.block";
 
 /// One row of the `## World lab` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,21 +500,27 @@ impl KnownDifferences {
             .find(|e| e.category == token && (e.scope == "*" || e.scope == scope.token()))
     }
 
-    /// The row for `token` in `scope` from the document, else the built-in pin for it (today
-    /// only [`STALE_LAVA`]'s `ticks.fluid.stale_lava` on disk). For the stale-lava category the
-    /// document's `ticks.fluid` row (D23's rule, named by its list) counts too, relabelled
+    /// The row for `token` in `scope` from the document, else the built-in pin for it
+    /// ([`STALE_LAVA`]'s `ticks.fluid.stale_lava` and [`RANDOM_DELAY`]'s
+    /// `ticks.block.random_delay`, both on disk). For these two categories the document's row
+    /// for their list (`ticks.fluid`, D23's rule; `ticks.block`, D3's) counts too, relabelled
     /// with the category it explains.
     pub fn lookup_or_pin(&self, scope: Scope, token: &str) -> Option<KnownDifference> {
         if let Some(row) = self.lookup(scope, token) {
             return Some(row.clone());
         }
-        if token == STALE_LAVA_CATEGORY
-            && let Some(row) = self.row(scope, STALE_LAVA_LIST)
-        {
-            return Some(KnownDifference {
-                category: STALE_LAVA_CATEGORY.to_owned(),
-                ..row.clone()
-            });
+        for (category, list) in [
+            (STALE_LAVA_CATEGORY, STALE_LAVA_LIST),
+            (RANDOM_DELAY_CATEGORY, RANDOM_DELAY_LIST),
+        ] {
+            if token == category
+                && let Some(row) = self.row(scope, list)
+            {
+                return Some(KnownDifference {
+                    category: category.to_owned(),
+                    ..row.clone()
+                });
+            }
         }
         PINS.iter()
             .find(|pin| pin.category == token && (pin.scope == "*" || pin.scope == scope.token()))
@@ -662,6 +802,74 @@ Some text.
                 assert!(known.lookup_or_pin(Scope::Disk, list).is_none(), "{list}");
             }
         }
+    }
+
+    #[test]
+    fn random_delays_are_excused_by_window_only() {
+        let fire = "minecraft:fire";
+        // Fire draws 30..39: what is left of two draws differs.
+        assert!(RANDOM_DELAY.excuses(&tick(fire, 31), &tick(fire, 38)));
+        assert!(RANDOM_DELAY.excuses(&tick(fire, 3), &tick(fire, 39)));
+        // Equal delays are no difference; past the window, a negative delay, another type,
+        // position or priority is not excused.
+        assert!(!RANDOM_DELAY.excuses(&tick(fire, 31), &tick(fire, 31)));
+        assert!(!RANDOM_DELAY.excuses(&tick(fire, 31), &tick(fire, 40)));
+        assert!(!RANDOM_DELAY.excuses(&tick(fire, -1), &tick(fire, 3)));
+        assert!(!RANDOM_DELAY.excuses(&tick(fire, 31), &tick("minecraft:soul_fire", 33)));
+        let mut moved = tick(fire, 33);
+        moved.pos[1] += 1;
+        assert!(!RANDOM_DELAY.excuses(&tick(fire, 31), &moved));
+        let mut urgent = tick(fire, 33);
+        urgent.priority = -1;
+        assert!(!RANDOM_DELAY.excuses(&tick(fire, 31), &urgent));
+        let repeater = "minecraft:repeater";
+        assert!(!RANDOM_DELAY.excuses(&tick(repeater, 2), &tick(repeater, 4)));
+        // The other windows.
+        for (id, max) in [
+            ("minecraft:horn_coral_wall_fan", 99),
+            ("minecraft:tube_coral_block", 99),
+            ("minecraft:frosted_ice", 120),
+            ("minecraft:potted_closed_eyeblossom", 46),
+        ] {
+            assert!(RANDOM_DELAY.excuses(&tick(id, 0), &tick(id, max)), "{id}");
+            assert!(
+                !RANDOM_DELAY.excuses(&tick(id, 0), &tick(id, max + 1)),
+                "{id}"
+            );
+        }
+        assert!(RANDOM_DELAY.applies_to("minecraft:soul_fire"));
+        assert!(!RANDOM_DELAY.applies_to("minecraft:dead_tube_coral"));
+        for window in RANDOM_DELAY.windows {
+            assert!(0 < window.min && window.min < window.max, "{}", window.what);
+        }
+    }
+
+    #[test]
+    fn random_delay_pin_backs_a_missing_row() {
+        let empty = KnownDifferences::default();
+        let row = empty
+            .lookup_or_pin(Scope::Disk, RANDOM_DELAY_CATEGORY)
+            .unwrap();
+        assert_eq!(row, RANDOM_DELAY.pin.row());
+        assert!(empty.lookup_or_pin(Scope::Disk, "ticks.block").is_none());
+        let doc = "## World lab\n| Scope | Category | Reason | Status |\n|-|-|-|-|\n\
+                   | disk | `ticks.block` | D3 from the doc | x |\n";
+        let known = KnownDifferences::parse(doc);
+        let row = known
+            .lookup_or_pin(Scope::Disk, RANDOM_DELAY_CATEGORY)
+            .unwrap();
+        assert_eq!(
+            (row.category.as_str(), row.reason.as_str()),
+            (RANDOM_DELAY_CATEGORY, "D3 from the doc")
+        );
+        assert!(known.lookup_or_pin(Scope::Disk, "ticks.block").is_none());
+        // The stale-lava rule does not borrow the block list's row.
+        assert_eq!(
+            known
+                .lookup_or_pin(Scope::Disk, STALE_LAVA_CATEGORY)
+                .unwrap(),
+            STALE_LAVA.pin.row()
+        );
     }
 
     #[test]

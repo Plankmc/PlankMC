@@ -23,12 +23,17 @@
 //! | `block_entities` | entry at a position/type on one side only, or whose NBT differs (only between sources of the same family; a missing tag counts as `{}`) | the block |
 //! | `ticks.block` / `ticks.fluid` | entry of a chunk's saved `block_ticks` / `fluid_ticks` list that differs from the other side's entry at the same list position (`(id, position, delay, priority)`), or that the other side lacks (M9 D23) | the tick's block |
 //! | `ticks.fluid.stale_lava` | a `ticks.fluid` entry that differs only by the delay D23's stale-lava rule excuses ([`crate::known::STALE_LAVA`]) | the tick's block |
+//! | `ticks.block.random_delay` | a `ticks.block` entry of a random-delay type (fire, coral, frosted ice, eyeblossoms) that differs only by a delay D3's window excuses ([`crate::known::RANDOM_DELAY`]), or a list holding such entries whose order alone differs (M9b) | the tick's block |
 //!
 //! Tick lists are compared only when both sides store them (two Anvil worlds read by
-//! [`crate::disk::read_world`]); otherwise the three tick categories are not in
+//! [`crate::disk::read_world`]); otherwise the tick categories are not in
 //! [`DiffReport::compared`] and a note says why. The lists are ordered: the same entries in
 //! another order differ (the order decides which tick runs first after a load), and an example
-//! says when two lists hold the same entries in another order.
+//! says when two lists hold the same entries in another order. One exception (M9b D3): a
+//! chunk's `block_ticks` list holding a random-delay entry on either side is compared as a
+//! multiset, because two different draws reorder the saved queue. Its other entries must
+//! match exactly (type, position, delay, priority); the random-delay entries are matched by
+//! type, position and priority, in delay order, and their delays compared by window.
 //!
 //! `chunk.skipped` and `chunk.missing` are never excused by the `chunk.only_*` rows of
 //! `docs/known-differences.md`: a chunk a side could not decode, or did not send although it
@@ -46,7 +51,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::known::{KnownDifference, KnownDifferences, STALE_LAVA};
+use crate::known::{KnownDifference, KnownDifferences, RANDOM_DELAY, STALE_LAVA};
 use crate::model::{
     COLUMNS, ChunkCoord, ChunkTicks, HeightmapType, LightState, NormalizedBlockEntity,
     NormalizedChunk, NormalizedSection, NormalizedWorld, Paletted, SECTION_BIOMES, SECTION_BLOCKS,
@@ -120,11 +125,14 @@ pub enum Category {
     TicksFluid,
     /// A `fluid_ticks` entry that differs only by D23's excused stale-lava delay (M9).
     TicksStaleLava,
+    /// A `block_ticks` entry of a random-delay type that differs only by a delay D3's window
+    /// excuses, or a list of such entries in another order (M9b).
+    TicksRandomDelay,
 }
 
 impl Category {
     /// Every category, in report order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::OnlyLeft,
         Self::OnlyRight,
         Self::ChunkSkipped,
@@ -146,10 +154,16 @@ impl Category {
         Self::TicksBlock,
         Self::TicksFluid,
         Self::TicksStaleLava,
+        Self::TicksRandomDelay,
     ];
 
     /// The saved tick list categories (compared only when both sides store tick lists).
-    pub const TICKS: [Self; 3] = [Self::TicksBlock, Self::TicksFluid, Self::TicksStaleLava];
+    pub const TICKS: [Self; 4] = [
+        Self::TicksBlock,
+        Self::TicksFluid,
+        Self::TicksStaleLava,
+        Self::TicksRandomDelay,
+    ];
 
     /// The light categories (compared only with [`DiffOptions::compare_light`]).
     pub const LIGHT: [Self; 5] = [
@@ -195,6 +209,7 @@ impl Category {
             Self::TicksBlock => "ticks.block",
             Self::TicksFluid => "ticks.fluid",
             Self::TicksStaleLava => crate::known::STALE_LAVA_CATEGORY,
+            Self::TicksRandomDelay => crate::known::RANDOM_DELAY_CATEGORY,
         }
     }
 
@@ -218,7 +233,9 @@ impl Category {
             Self::Heightmap(_) => "column",
             Self::SkyLightState | Self::BlockLightState => "light section",
             Self::BlockEntity => "block entity",
-            Self::TicksBlock | Self::TicksFluid | Self::TicksStaleLava => "tick",
+            Self::TicksBlock | Self::TicksFluid | Self::TicksStaleLava | Self::TicksRandomDelay => {
+                "tick"
+            }
         }
     }
 }
@@ -495,7 +512,7 @@ pub fn diff_worlds_expecting(
     }
     match (&left.ticks, &right.ticks) {
         (Some(_), Some(_)) => report.notes.push(format!(
-            "saved tick lists compared in order: {} {}, {} {}",
+            "saved tick lists compared in order (a block list with random-delay ticks as a multiset, D3): {} {}, {} {}",
             left.source.label,
             tick_totals(left),
             right.source.label,
@@ -1055,7 +1072,9 @@ impl DiffAccumulator {
     }
 
     /// Compares the saved tick lists of a pair of FULL chunks entry by entry, in list order
-    /// (see the module docs); the chunks give the blocks the stale-lava rule looks at.
+    /// (see the module docs); the chunks give the blocks the stale-lava rule looks at. A
+    /// `block_ticks` list with a random-delay entry is compared as a multiset instead
+    /// ([`compare_random_delay_list`]).
     fn compare_ticks(
         &mut self,
         (left, left_ticks): (&NormalizedChunk, &ChunkTicks),
@@ -1079,45 +1098,18 @@ impl DiffAccumulator {
             if l == r {
                 continue;
             }
-            let reordered = same_entries(l, r);
-            let mut found = Vec::new();
-            for i in 0..l.len().max(r.len()) {
-                let (a, b) = (l.get(i), r.get(i));
-                if a == b {
-                    continue;
-                }
-                // The block under an excused stale lava tick (D23), if this entry is one.
-                let stale_on = match (a, b) {
-                    (Some(a), Some(b)) if category == Category::TicksFluid => {
-                        let (on_left, on_right) = (left.block_at(a.pos), right.block_at(b.pos));
-                        STALE_LAVA
-                            .excuses(a, b, on_left, on_right)
-                            .then(|| on_left.unwrap_or(MISSING).to_owned())
-                    }
-                    _ => None,
-                };
-                let mut e = example(
-                    left.pos,
-                    a.or(b).map(|t| t.pos),
-                    None,
-                    &a.map_or_else(|| MISSING.to_owned(), SavedTickEntry::describe),
-                    &b.map_or_else(|| MISSING.to_owned(), SavedTickEntry::describe),
-                );
-                e.note = Some(match &stale_on {
-                    Some(block) => format!("{key}[{i}]: stale lava tick on {block} (D23)"),
-                    None if reordered => {
-                        format!("{key}[{i}]: both lists hold the same entries in another order")
-                    }
-                    None => format!("{key}[{i}]"),
-                });
-                let counted = if stale_on.is_some() {
-                    Category::TicksStaleLava
-                } else {
-                    category
-                };
-                found.push((counted, e));
-            }
-            for wanted in [category, Category::TicksStaleLava] {
+            let random = category == Category::TicksBlock
+                && l.iter().chain(r).any(|t| RANDOM_DELAY.applies_to(&t.id));
+            let found = if random {
+                compare_random_delay_list(left.pos, key, l, r)
+            } else {
+                compare_ordered_list(left, right, key, category, l, r)
+            };
+            for wanted in [
+                category,
+                Category::TicksStaleLava,
+                Category::TicksRandomDelay,
+            ] {
                 let examples: Vec<Example> = found
                     .iter()
                     .filter(|(c, _)| *c == wanted)
@@ -1129,6 +1121,187 @@ impl DiffAccumulator {
             }
         }
     }
+}
+
+/// The differences of two different tick lists compared in order (see the module docs):
+/// `(category, example)` per differing list position, D23's excused stale-lava delays counted
+/// as [`Category::TicksStaleLava`].
+fn compare_ordered_list(
+    left: &NormalizedChunk,
+    right: &NormalizedChunk,
+    key: &str,
+    category: Category,
+    left_list: &[SavedTickEntry],
+    right_list: &[SavedTickEntry],
+) -> Vec<(Category, Example)> {
+    let reordered = same_entries(left_list, right_list);
+    let mut found = Vec::new();
+    for index in 0..left_list.len().max(right_list.len()) {
+        let (ours, theirs) = (left_list.get(index), right_list.get(index));
+        if ours == theirs {
+            continue;
+        }
+        // The block under an excused stale lava tick (D23), if this entry is one.
+        let stale_on = match (ours, theirs) {
+            (Some(ours), Some(theirs)) if category == Category::TicksFluid => {
+                let (on_left, on_right) = (left.block_at(ours.pos), right.block_at(theirs.pos));
+                STALE_LAVA
+                    .excuses(ours, theirs, on_left, on_right)
+                    .then(|| on_left.unwrap_or(MISSING).to_owned())
+            }
+            _ => None,
+        };
+        let mut shown = tick_example(left.pos, ours, theirs);
+        shown.note = Some(match &stale_on {
+            Some(block) => format!("{key}[{index}]: stale lava tick on {block} (D23)"),
+            None if reordered => {
+                format!("{key}[{index}]: both lists hold the same entries in another order")
+            }
+            None => format!("{key}[{index}]"),
+        });
+        let counted = if stale_on.is_some() {
+            Category::TicksStaleLava
+        } else {
+            category
+        };
+        found.push((counted, shown));
+    }
+    found
+}
+
+/// A tick type, position and priority: what pairs random-delay entries.
+type DelayKey<'a> = (&'a str, [i32; 3], i32);
+
+/// A tick list split into its fixed-delay entries (sorted) and its random-delay entries per
+/// [`DelayKey`] (each group sorted by delay).
+type SplitList<'a> = (
+    Vec<&'a SavedTickEntry>,
+    BTreeMap<DelayKey<'a>, Vec<&'a SavedTickEntry>>,
+);
+
+/// Splits a tick list for [`compare_random_delay_list`].
+fn split_random_delays(list: &[SavedTickEntry]) -> SplitList<'_> {
+    let mut fixed: Vec<&SavedTickEntry> = Vec::new();
+    let mut random: BTreeMap<DelayKey<'_>, Vec<&SavedTickEntry>> = BTreeMap::new();
+    for tick in list {
+        if RANDOM_DELAY.applies_to(&tick.id) {
+            random
+                .entry((tick.id.as_str(), tick.pos, tick.priority))
+                .or_default()
+                .push(tick);
+        } else {
+            fixed.push(tick);
+        }
+    }
+    fixed.sort();
+    for entries in random.values_mut() {
+        entries.sort_by_key(|tick| tick.delay);
+    }
+    (fixed, random)
+}
+
+/// The differences of two different `block_ticks` lists of which one holds a random-delay
+/// entry (M9b D3, see the module docs), compared as multisets: the other entries must match
+/// exactly (an unmatched one is a [`Category::TicksBlock`] difference); the random-delay
+/// entries are paired by type, position and priority in delay order, a pair whose delays
+/// differ within the window counts as [`Category::TicksRandomDelay`], any other pair or an
+/// unpaired entry as [`Category::TicksBlock`]. When nothing else differs, the order of the
+/// lists counts once as [`Category::TicksRandomDelay`].
+fn compare_random_delay_list(
+    chunk: ChunkCoord,
+    key: &str,
+    left_list: &[SavedTickEntry],
+    right_list: &[SavedTickEntry],
+) -> Vec<(Category, Example)> {
+    let (left_fixed, left_random) = split_random_delays(left_list);
+    let (right_fixed, right_random) = split_random_delays(right_list);
+    let mut found = Vec::new();
+    let note =
+        |what: &str| format!("{key} (random-delay ticks in the list, compared unordered): {what}");
+
+    // The fixed entries: a sorted merge of both multisets.
+    let (mut on_left, mut on_right) = (0, 0);
+    while on_left < left_fixed.len() || on_right < right_fixed.len() {
+        let ours = left_fixed.get(on_left).copied();
+        let theirs = right_fixed.get(on_right).copied();
+        let left_first = match (ours, theirs) {
+            (Some(ours), Some(theirs)) if ours == theirs => {
+                on_left += 1;
+                on_right += 1;
+                continue;
+            }
+            (Some(ours), Some(theirs)) => ours < theirs,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        let (side, mut shown) = if left_first {
+            on_left += 1;
+            ("left", tick_example(chunk, ours, None))
+        } else {
+            on_right += 1;
+            ("right", tick_example(chunk, None, theirs))
+        };
+        shown.note = Some(note(&format!("only on the {side} side")));
+        found.push((Category::TicksBlock, shown));
+    }
+
+    // The random-delay entries, paired per type, position and priority.
+    let keys: BTreeSet<DelayKey<'_>> = left_random
+        .keys()
+        .chain(right_random.keys())
+        .copied()
+        .collect();
+    for group in keys {
+        let ours = left_random.get(&group).map_or(&[][..], Vec::as_slice);
+        let theirs = right_random.get(&group).map_or(&[][..], Vec::as_slice);
+        for rank in 0..ours.len().max(theirs.len()) {
+            let pair = (ours.get(rank).copied(), theirs.get(rank).copied());
+            let counted = match pair {
+                (Some(paper), Some(plank)) if paper == plank => continue,
+                (Some(paper), Some(plank)) if RANDOM_DELAY.excuses(paper, plank) => {
+                    let what = RANDOM_DELAY.window(&paper.id).map_or("", |w| w.what);
+                    let mut shown = tick_example(chunk, Some(paper), Some(plank));
+                    shown.note = Some(note(&format!("delay within the window ({what}; D3)")));
+                    (Category::TicksRandomDelay, shown)
+                }
+                (paper, plank) => {
+                    let mut shown = tick_example(chunk, paper, plank);
+                    shown.note = Some(note("not excused by the window"));
+                    (Category::TicksBlock, shown)
+                }
+            };
+            found.push(counted);
+        }
+    }
+
+    if found.is_empty() {
+        // Same entries in another order: the order of the saved queue follows the draws.
+        let mut shown = example(
+            chunk,
+            None,
+            None,
+            &format!("{} entries", left_list.len()),
+            &format!("{} entries", right_list.len()),
+        );
+        shown.note = Some(note("the same entries in another order"));
+        found.push((Category::TicksRandomDelay, shown));
+    }
+    found
+}
+
+/// An example for a tick entry on either side (`<missing>` for the absent one).
+fn tick_example(
+    chunk: ChunkCoord,
+    paper: Option<&SavedTickEntry>,
+    plank: Option<&SavedTickEntry>,
+) -> Example {
+    example(
+        chunk,
+        paper.or(plank).map(|tick| tick.pos),
+        None,
+        &paper.map_or_else(|| MISSING.to_owned(), SavedTickEntry::describe),
+        &plank.map_or_else(|| MISSING.to_owned(), SavedTickEntry::describe),
+    )
 }
 
 /// Whether two tick lists hold the same entries (with the same multiplicities).
@@ -2336,6 +2509,76 @@ mod tests {
         assert!(report.category(Category::TicksFluid).is_some());
         assert!(report.category(Category::TicksStaleLava).is_none());
         assert_eq!(report.verdict(), Verdict::Different);
+    }
+
+    #[test]
+    fn random_delays_are_known_by_window() {
+        let repeater = entry("minecraft:repeater", [1, -60, 2], 2);
+        let fire = |delay| entry("minecraft:fire", [5, -60, 5], delay);
+        let coral = |delay| entry("minecraft:tube_coral", [6, -60, 5], delay);
+        let lists = |block: Vec<SavedTickEntry>| ChunkTicks {
+            block,
+            fluid: Vec::new(),
+        };
+        // Different draws: other delays and another queue order; the repeater still matches.
+        let (left, right) = tick_worlds(
+            lists(vec![fire(31), repeater.clone(), coral(70)]),
+            lists(vec![coral(95), repeater.clone(), fire(38)]),
+        );
+        let report = diff(&left, &right);
+        assert_eq!(report.categories.len(), 1, "{:#?}", report.categories);
+        let excused = report.category(Category::TicksRandomDelay).unwrap();
+        assert_eq!(excused.count, 2);
+        assert_eq!(
+            excused.known.as_ref().unwrap().category,
+            "ticks.block.random_delay"
+        );
+        assert!(
+            excused.examples[0]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("within the window")
+        );
+        assert_eq!(report.verdict(), Verdict::KnownOnly);
+
+        // The same entries in another order only: counted once, known.
+        let (left, right) = tick_worlds(
+            lists(vec![fire(31), repeater.clone()]),
+            lists(vec![repeater.clone(), fire(31)]),
+        );
+        let report = diff(&left, &right);
+        let excused = report.category(Category::TicksRandomDelay).unwrap();
+        assert_eq!(excused.count, 1);
+        assert_eq!(report.verdict(), Verdict::KnownOnly);
+
+        // A deterministic entry that differs, a delay past the window and a missing fire tick
+        // are real differences.
+        let (left, right) = tick_worlds(
+            lists(vec![fire(31), repeater.clone(), coral(70)]),
+            lists(vec![fire(40), entry("minecraft:repeater", [1, -60, 2], 3)]),
+        );
+        let report = diff(&left, &right);
+        let real = report.category(Category::TicksBlock).unwrap();
+        // The repeater on each side, the fire past the window, the coral on the left only.
+        assert_eq!(real.count, 4, "{:#?}", real.examples);
+        assert!(report.category(Category::TicksRandomDelay).is_none());
+        assert_eq!(report.verdict(), Verdict::Different);
+
+        // Without a random-delay entry the list stays ordered.
+        let (left, right) = tick_worlds(
+            lists(vec![
+                repeater.clone(),
+                entry("minecraft:comparator", [2, -60, 2], 2),
+            ]),
+            lists(vec![
+                entry("minecraft:comparator", [2, -60, 2], 2),
+                repeater,
+            ]),
+        );
+        let report = diff(&left, &right);
+        assert_eq!(report.category(Category::TicksBlock).unwrap().count, 2);
+        assert!(report.category(Category::TicksRandomDelay).is_none());
     }
 
     #[test]
