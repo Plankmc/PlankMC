@@ -64,6 +64,13 @@
 //! * [`block_changes`] and [`TickScript::changes`] list what a player saw change during a
 //!   record, for growth compared by count or end state rather than packet by packet.
 //!
+//! Block entities (M9b design §3 W4, TB):
+//!
+//! * [`TickScript::click_step`] records a menu click between ticks (shift-clicks fill furnaces
+//!   and brewing stands) and [`TickScript::use_on_step`] a use on a block (campfire food, a
+//!   shovel, flint and steel); [`saved_last_update`] tells whether a save wrote a chunk again
+//!   (the dirty rule).
+//!
 //! ```no_run
 //! # async fn demo() -> anyhow::Result<()> {
 //! use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
@@ -1941,6 +1948,55 @@ impl<'a> TickScript<'a> {
     }
 }
 
+// =============================================================================================
+// Block-entity suite (M9b W4, TB)
+// =============================================================================================
+
+impl TickScript<'_> {
+    /// `name` sends `click` (a `container_click`) between ticks; what every player received
+    /// until quiet is recorded as an action labelled `label` (the block-entity suite fills
+    /// furnaces and brewing stands by shift-clicks in their menus).
+    pub async fn click_step(
+        &mut self,
+        label: &str,
+        name: &str,
+        click: &crate::interaction::Click,
+    ) -> Result<&StepRecord> {
+        let marks = self.begin();
+        self.session(name)?.click(click).await?;
+        self.end(label, &marks).await
+    }
+
+    /// `name` uses the item in its main hand on the centre of face `face` of `pos` between
+    /// ticks (food on a campfire, a shovel, flint and steel); recorded as `label`. Unlike
+    /// [`TickScript::open_menu`] nothing in particular is awaited: the record ends when every
+    /// player is quiet.
+    pub async fn use_on_step(
+        &mut self,
+        label: &str,
+        name: &str,
+        pos: BlockPos,
+        face: u8,
+    ) -> Result<&StepRecord> {
+        let marks = self.begin();
+        self.session(name)?
+            .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
+            .await?;
+        self.end(label, &marks).await
+    }
+}
+
+/// The `LastUpdate` (game time of the last save) of chunk `pos` in `records`, if it was saved
+/// with one. Two reads that differ mean the chunk was written again in between (the dirty rule
+/// of M9b design D23: a furnace's timer ticks alone do not mark its chunk unsaved).
+pub fn saved_last_update(records: &BTreeMap<ChunkPos, ChunkRecord>, pos: ChunkPos) -> Option<i64> {
+    records
+        .get(&pos)?
+        .nbt()?
+        .get("LastUpdate")
+        .and_then(Tag::as_i64)
+}
+
 /// Polls every future to completion on the current task; outputs in input order.
 async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
     let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
@@ -2494,6 +2550,18 @@ mod tests {
                 ("saved far".to_owned(), "<not saved>".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn m9b_saved_last_update() {
+        let mut root = Compound::new();
+        root.insert("LastUpdate", Tag::Long(247));
+        let at = ChunkPos::new(-2, -2);
+        let records = BTreeMap::from([(at, record(at, root))]);
+        assert_eq!(saved_last_update(&records, at), Some(247));
+        assert_eq!(saved_last_update(&records, ChunkPos::new(0, 0)), None);
+        let bare = BTreeMap::from([(at, record(at, Compound::new()))]);
+        assert_eq!(saved_last_update(&bare, at), None);
     }
 
     fn runtime() -> tokio::runtime::Runtime {

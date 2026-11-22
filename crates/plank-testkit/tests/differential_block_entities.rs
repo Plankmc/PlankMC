@@ -1,0 +1,999 @@
+//! M9b W4-TB: the ticking block entities on a throwaway Paper 26.3 and an in-process Plank,
+//! both frozen and driven with `/tick step` (M9b design §3 W4 row TB, §4; decisions D23–D30;
+//! spikes S1–S4 in `reference/m9-research/spikes-m9b.md`, whose Paper captures are
+//! `tests/paper_m9b.rs`).
+//!
+//! Nothing here draws from a random except a campfire drop's motion (left out: `item_motion`
+//! off, design D27 amended after S3), so every scene is compared exactly, packet by packet and
+//! row by row:
+//!
+//! * [`block_entities_furnaces`]: a furnace, a smoker and a blast furnace, each with its menu
+//!   open (Alpha, Bravo, Charlie) and filled by shift-clicks from the player's inventory (the
+//!   menus' quick move and the slot-0 rule), stepped one tick at a time for the first 220 ticks
+//!   (ignition, `container_set_data` every tick, the first results), then checkpoints around the
+//!   second results (400), the smoker's and blast furnace's burnout (801) and the furnace's
+//!   (1601); a comparator with redstone dust beside the furnace and Alpha's `neighbor_updates`
+//!   (the `lit` writes' update order, `setChanged`); furnaces filled by `setblock` NBT: a stick
+//!   that runs out mid-cook (cooling by 2), a lava bucket (its remainder), a wet sponge whose
+//!   empty fuel slot gets a bucket from a hopper (the water bucket), no cooking total (Paper's
+//!   timer-0 recompute); saved NBT after `save-all flush` at placement, t = 5, 25, 220 and the
+//!   end, and the dirty rule: a furnace alone in its chunk is not written again for its timer
+//!   ticks (t = 25), only after its result's `setChanged` (t = 220), and a control chunk never.
+//! * [`block_entities_campfires`]: a campfire and a soul campfire, food by use (survival), the
+//!   drops at 600 (item spawn position, the block entity data), putting one out with a shovel
+//!   and relighting it with flint and steel (unlit cooling by 2), saved NBT.
+//! * [`block_entities_brewing`]: a brewing stand with its menu open, filled by shift-clicks
+//!   (three water bottles, nether wart, blaze powder), a comparator with dust and
+//!   `neighbor_updates` (the stand calls `setChanged` every brewing tick), the brew at 401
+//!   (level event 1035), saved NBT at placement, mid-brew and after.
+//! * [`block_entities_hoppers`]: two chest-hopper-hopper-chest chains (the downstream hopper
+//!   placed after, then before, the upstream one: push before pull and the 7/8 hand-off), a
+//!   comparator beside a receiving chest (Paper marks it changed twice per push) and one reading
+//!   a hopper, Paper's `cooldown-when-full` (a target full on that face, a target where nothing
+//!   fits, a full hopper under a chest, a failed pull with a comparator beside the source),
+//!   hoppers into a furnace from above and the side and out of its bottom (with its menu open),
+//!   a side hopper offering cobblestone, buckets out of the fuel slot, a dropper into an empty
+//!   hopper, droppers into a furnace and a composter, a hopper filling a composter to 7 and the
+//!   hopper below taking the bone meal at 8 (comparator beside it); Bravo watches a chain
+//!   hopper's menu; per step for 40 ticks, saved NBT mid-chain (`TransferCooldown`), a
+//!   checkpoint around the furnaces' results (200..230) and the saved end state.
+//!
+//! Deliberate differences are pinned in [`KNOWN_BLOCK_ENTITIES`] with the reason; a Plank bug
+//! found by the suite is pinned there as "plank bug, reported" until the fix batch takes it.
+//!
+//! ```text
+//! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
+//!     --run-ignored all -E 'test(/^differential_block_entities::/)'
+//! ```
+
+#![cfg(feature = "docker")]
+// Test code: panicking on failure and printing progress are the point.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+// Linear scripts.
+#![allow(clippy::too_many_lines)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+use plank_protocol::packets::play::{ClickType, debug_subscription};
+use plank_testkit::inventory_cases::{
+    Expect, Known, Report, blind, clip, compare, rows, side_by_side,
+};
+use plank_testkit::tick_cases::{
+    Kind, RenderExtras, RenderOptions, TickScript, TickServer, TickSetup, block_entity_rows,
+    chunks_of, saved_last_update, saved_states,
+};
+use plank_types::{BlockPos, ChunkPos};
+
+// =============================================================================================
+// Known differences
+// =============================================================================================
+
+/// Rows where Plank differs from Paper on purpose, per test (`(test, pin)`); a pin must cover a
+/// row of its test.
+const KNOWN_BLOCK_ENTITIES: &[(&str, Known)] = &[
+    (
+        "block_entities_furnaces",
+        Known {
+            label: "F: shift-click iron ore @Alpha",
+            paper: Expect::Is(
+                "neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0) | slot w1 s4 #0 2 iron_ore | slot w1 s5 #30 - | data w1 3=200",
+            ),
+            plank: Expect::Is(
+                "slot w1 s4 #0 2 iron_ore | slot w1 s5 #30 - | data w1 3=200 | neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0)",
+            ),
+            why: SHIFT_CLICK_UPDATES,
+        },
+    ),
+    (
+        "block_entities_furnaces",
+        Known {
+            label: "F: shift-click coal @Alpha",
+            paper: Expect::Is(
+                "neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0) | slot w1 s6 #1 1 coal | slot w1 s7 #31 -",
+            ),
+            plank: Expect::Is(
+                "slot w1 s6 #1 1 coal | slot w1 s7 #31 - | neighbor_update (3, -60, 0)",
+            ),
+            why: SHIFT_CLICK_UPDATES,
+        },
+    ),
+    (
+        "block_entities_brewing",
+        Known {
+            label: "shift-click *",
+            paper: Expect::Has(
+                "neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0) | slot w1 ",
+            ),
+            plank: Expect::Has(" - | neighbor_update (3, -60, 0) | neighbor_update (3, -60, 0)"),
+            why: SHIFT_CLICK_UPDATES,
+        },
+    ),
+];
+
+/// The reason of the shift-click pins.
+const SHIFT_CLICK_UPDATES: &str = "plank bug, reported: a shift-click from the player's \
+    inventory into a furnace's input slot or a brewing stand's slot marks the block entity \
+    changed three times on Paper (three comparator neighbour updates; two for a furnace's fuel \
+    slot), all sent before the menu's slot packets; Plank marks it one time fewer and sends the \
+    updates after the slot packets";
+
+// =============================================================================================
+// Running and comparing
+// =============================================================================================
+
+/// How long a join's chunks may pause before their loading counts as done.
+const CHUNK_QUIET: Duration = Duration::from_millis(1500);
+
+const NEIGHBOR_UPDATES: i32 = debug_subscription::NEIGHBOR_UPDATES;
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// A script: runs on a started server and returns its rows.
+type Script = for<'a> fn(&'a TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + 'a>>;
+
+/// Starts a server of `kind` with `setup`, runs `script` on it and stops it.
+fn run(kind: Kind, setup: &TickSetup, script: Script, started: Option<&dyn Fn()>) -> Report {
+    let server =
+        TickServer::start(kind, setup).unwrap_or_else(|e| panic!("starting {kind:?}: {e:#}"));
+    if let Some(started) = started {
+        started();
+    }
+    let t0 = Instant::now();
+    let report = runtime().block_on(script(&server));
+    println!("{kind:?} script ran in {:.1} s", t0.elapsed().as_secs_f64());
+    let stopped = server.stop();
+    let report = report.unwrap_or_else(|e| panic!("{kind:?} script failed: {e:#}"));
+    drop(stopped.unwrap_or_else(|e| panic!("stopping {kind:?}: {e:#}")));
+    report
+}
+
+/// The pins of `test`.
+fn known_rows(test: &str) -> Vec<Known> {
+    KNOWN_BLOCK_ENTITIES
+        .iter()
+        .filter(|(t, _)| *t == test)
+        .map(|(_, k)| *k)
+        .collect()
+}
+
+/// Where two ` | `-joined row values first differ: the index and both lines there.
+fn first_difference(paper: &str, plank: &str) -> String {
+    let a: Vec<&str> = paper.split(" | ").collect();
+    let b: Vec<&str> = plank.split(" | ").collect();
+    let i = a
+        .iter()
+        .zip(&b)
+        .position(|(x, y)| x != y)
+        .unwrap_or(a.len().min(b.len()));
+    format!(
+        "first difference at line {i} (Paper {} lines, Plank {}): Paper {:?} / Plank {:?}",
+        a.len(),
+        b.len(),
+        a.get(i).copied().unwrap_or("<end>"),
+        b.get(i).copied().unwrap_or("<end>")
+    )
+}
+
+/// Runs `script` on Paper and, at the same time, on Plank (once Paper is up), prints every row
+/// and panics with every problem: rows that differ outside the pins, pins that changed or cover
+/// nothing.
+fn differential(test: &str, setup: &TickSetup, script: Script) {
+    let t0 = Instant::now();
+    let (paper, plank) = side_by_side(
+        |started| run(Kind::Paper, setup, script, Some(&|| started.now())),
+        || run(Kind::Plank, setup, script, None),
+    );
+    let rows = rows(&paper, &plank);
+    for row in &rows {
+        let mark = if row.paper == row.plank { " " } else { "!" };
+        println!(
+            "{mark} {}\n    Paper: {}\n    Plank: {}",
+            row.label,
+            clip(&row.paper, 1500),
+            clip(&row.plank, 1500)
+        );
+        if row.paper != row.plank {
+            println!("    {}", first_difference(&row.paper, &row.plank));
+        }
+    }
+    let known = known_rows(test);
+    let mut failures: Vec<String> = compare(&rows, &known)
+        .iter()
+        .map(|failure| clip(failure, 2500))
+        .collect();
+    let pinned = |label: &str| {
+        known.iter().any(|k| match k.label.strip_suffix('*') {
+            Some(prefix) => label.starts_with(prefix),
+            None => k.label == label,
+        })
+    };
+    for row in rows
+        .iter()
+        .filter(|r| r.paper != r.plank && !pinned(&r.label))
+    {
+        failures.push(format!(
+            "WHERE {}: {}",
+            row.label,
+            first_difference(&row.paper, &row.plank)
+        ));
+    }
+    println!(
+        "{test}: {} rows compared, {} problems, {:.1} s",
+        rows.len(),
+        failures.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    assert!(
+        failures.is_empty(),
+        "{test}: {} problems\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+// =============================================================================================
+// Script helpers
+// =============================================================================================
+
+const fn p(x: i32, y: i32, z: i32) -> BlockPos {
+    BlockPos::new(x, y, z)
+}
+
+fn xyz(pos: BlockPos) -> String {
+    format!("{} {} {}", pos.x, pos.y, pos.z)
+}
+
+const fn chunk_of(pos: BlockPos) -> ChunkPos {
+    ChunkPos::new(pos.x >> 4, pos.z >> 4)
+}
+
+/// `setblock <pos> minecraft:<block>` (`block` may carry its state and NBT).
+fn set(pos: BlockPos, block: &str) -> String {
+    format!("setblock {} minecraft:{block}", xyz(pos))
+}
+
+/// `{Slot:<s>b,id:"minecraft:<id>",count:<n>}` for container NBT.
+fn item(slot: u8, id: &str, count: u32) -> String {
+    format!("{{Slot:{slot}b,id:\"minecraft:{id}\",count:{count}}}")
+}
+
+/// `{Items:[...]}`.
+fn items(entries: &[String]) -> String {
+    format!("{{Items:[{}]}}", entries.join(","))
+}
+
+/// `give <player> minecraft:<item> <count>`.
+fn give(player: &str, item: &str, count: u32) -> String {
+    format!("give {player} minecraft:{item} {count}")
+}
+
+/// A water bottle, as an item argument.
+const WATER: &str = "potion[minecraft:potion_contents={potion:\"minecraft:water\"}]";
+
+/// Whether an RCON answer refused the command.
+fn refused(answer: &str) -> bool {
+    let lower = answer.to_ascii_lowercase();
+    [
+        "unknown",
+        "incorrect",
+        "not loaded",
+        "expected",
+        "invalid",
+        "too many",
+        "could not",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+}
+
+/// Runs `commands` between ticks (nothing recorded), failing on a refused one, then settles.
+async fn build(s: &mut TickScript<'_>, commands: &[String]) -> Result<()> {
+    for command in commands {
+        let answer = s.query(command)?;
+        if refused(&answer) {
+            bail!("{:?}: `{command}` answered {answer:?}", s.kind());
+        }
+    }
+    s.settle().await
+}
+
+/// Joins `players` (frozen), waits for their chunks, hides sound pitches (flint and steel and
+/// shovels draw them from the level random) and fixes the time of day.
+async fn start<'a>(server: &'a TickServer, players: &[&str]) -> Result<TickScript<'a>> {
+    let mut s = TickScript::start(server, players).await?;
+    s.settle_chunks(CHUNK_QUIET).await?;
+    s.set_options(RenderOptions {
+        pitch: false,
+        debug_events: true,
+    });
+    build(
+        &mut s,
+        &[
+            "gamerule advance_time false".to_owned(),
+            "time set 6000".to_owned(),
+        ],
+    )
+    .await?;
+    Ok(s)
+}
+
+/// Steps one tick at a time until `target` steps ran, each labelled `t=<n>`.
+async fn steps_to(s: &mut TickScript<'_>, target: u32) -> Result<()> {
+    while s.steps_run() < target {
+        let label = format!("t={}", s.steps_run() + 1);
+        s.step(&label).await?;
+    }
+    Ok(())
+}
+
+/// Runs the ticks up to `target` at once (`tick step n`), recorded as `t=<from>..<target>`.
+async fn run_to(s: &mut TickScript<'_>, target: u32) -> Result<()> {
+    let from = s.steps_run() + 1;
+    if target >= from {
+        let n = target + 1 - from;
+        s.run_ticks(&format!("t={from}..{target}"), n).await?;
+    }
+    Ok(())
+}
+
+/// A shift-click on `slot` of menu `window` that predicts nothing.
+fn quick_move(window: i32, slot: i16) -> plank_testkit::interaction::Click {
+    blind(window, slot, 0, ClickType::QuickMove)
+}
+
+/// The chunks' last saves (`LastUpdate`), to tell whether a save wrote a chunk again.
+type LastSaves = BTreeMap<ChunkPos, i64>;
+
+/// `save-all flush`, then rows of the saved block entities at `entities`
+/// (`saved <label> <name>`) and, for each of `chunks`, whether this save wrote it again
+/// (`saved <label>: chunk <name> written again`, `first save` the first time).
+async fn save_rows(
+    s: &mut TickScript<'_>,
+    last: &mut LastSaves,
+    label: &str,
+    chunks: &[(&str, ChunkPos)],
+    entities: &[(&str, BlockPos)],
+) -> Result<()> {
+    let positions: Vec<BlockPos> = entities.iter().map(|(_, pos)| *pos).collect();
+    let mut wanted = chunks_of(&positions);
+    wanted.extend(chunks.iter().map(|(_, c)| *c));
+    wanted.sort_unstable_by_key(|c| (c.x, c.z));
+    wanted.dedup();
+    let records = s.saved(&wanted).await?;
+    for (row, value) in block_entity_rows(&records, &format!("saved {label}"), entities) {
+        s.put(row, value);
+    }
+    for (name, chunk) in chunks {
+        let value = match (last.get(chunk), saved_last_update(&records, *chunk)) {
+            (_, None) => "<not saved>".to_owned(),
+            (None, Some(now)) => {
+                last.insert(*chunk, now);
+                "first save".to_owned()
+            }
+            (Some(&before), Some(now)) => {
+                last.insert(*chunk, now);
+                (before != now).to_string()
+            }
+        };
+        s.put(format!("saved {label}: chunk {name} written again"), value);
+    }
+    Ok(())
+}
+
+/// The script's report; every player quits.
+async fn finish(s: TickScript<'_>) -> Result<Report> {
+    s.finish().await
+}
+
+// =============================================================================================
+// block_entities_furnaces
+// =============================================================================================
+
+/// The furnace (Alpha's menu), its comparator and the comparator's dust.
+const F: BlockPos = p(2, -60, 0);
+const CMP_F: BlockPos = p(3, -60, 0);
+const DUST_F: BlockPos = p(4, -60, 0);
+/// The smoker (Bravo's menu) and the blast furnace (Charlie's menu).
+const S: BlockPos = p(2, -60, 2);
+const B: BlockPos = p(0, -60, 2);
+/// Furnaces filled by `setblock` NBT: a stick on iron ore, a lava bucket, a wet sponge on coal
+/// (a hopper beside it holds a bucket for the emptied fuel slot), iron ore and coal without a
+/// cooking total.
+const F2: BlockPos = p(6, -60, 0);
+const F4: BlockPos = p(6, -60, 2);
+const F5: BlockPos = p(6, -60, 4);
+const H5: BlockPos = p(5, -60, 4);
+const F6: BlockPos = p(6, -60, 6);
+/// A furnace alone in chunk (-2, -2) (the dirty rule) and a stone alone in chunk (-2, 1).
+const F7: BlockPos = p(-24, -60, -24);
+const CONTROL: BlockPos = p(-24, -60, 24);
+
+fn furnace_build() -> Vec<String> {
+    vec![
+        set(F, "furnace[facing=west]"),
+        set(S, "smoker[facing=west]"),
+        set(B, "blast_furnace[facing=north]"),
+        set(CMP_F, "comparator[facing=west,mode=compare,powered=false]"),
+        set(DUST_F, "redstone_wire"),
+        set(
+            F2,
+            &format!(
+                "furnace[facing=west]{}",
+                items(&[item(0, "iron_ore", 1), item(1, "stick", 1)])
+            ),
+        ),
+        set(
+            F4,
+            &format!(
+                "furnace[facing=west]{}",
+                items(&[item(0, "iron_ore", 1), item(1, "lava_bucket", 1)])
+            ),
+        ),
+        set(
+            F5,
+            &format!(
+                "furnace[facing=west]{}",
+                items(&[item(0, "wet_sponge", 1), item(1, "coal", 1)])
+            ),
+        ),
+        // Placed after F5, so F5 ticks first: the coal is burnt, then the bucket goes in.
+        set(
+            H5,
+            &format!("hopper[facing=east]{}", items(&[item(0, "bucket", 1)])),
+        ),
+        set(
+            F6,
+            &format!(
+                "furnace[facing=west]{}",
+                items(&[item(0, "iron_ore", 1), item(1, "coal", 1)])
+            ),
+        ),
+        set(
+            F7,
+            &format!(
+                "furnace[facing=west]{{cooking_total_time:200,Items:[{},{}]}}",
+                item(0, "iron_ore", 2),
+                item(1, "coal", 1)
+            ),
+        ),
+        set(CONTROL, "stone"),
+    ]
+}
+
+const FURNACE_SAVED: &[(&str, BlockPos)] = &[
+    ("F", F),
+    ("S", S),
+    ("B", B),
+    ("F2 stick", F2),
+    ("F4 lava bucket", F4),
+    ("F5 wet sponge", F5),
+    ("H5 bucket hopper", H5),
+    ("F6 setblock NBT", F6),
+    ("F7 alone", F7),
+];
+
+fn furnace_chunks() -> [(&'static str, ChunkPos); 3] {
+    [
+        ("home", chunk_of(F)),
+        ("F7", chunk_of(F7)),
+        ("control", chunk_of(CONTROL)),
+    ]
+}
+
+fn furnaces(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(furnaces_script(server))
+}
+
+async fn furnaces_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha", "Bravo", "Charlie"]).await?;
+    build(&mut s, &furnace_build()).await?;
+    let mut last = LastSaves::new();
+    let chunks = furnace_chunks();
+    save_rows(&mut s, &mut last, "at placement", &chunks, FURNACE_SAVED).await?;
+    s.subscribe("Alpha", &[NEIGHBOR_UPDATES]).await?;
+
+    let wf = s.open_menu("Alpha opens F", "Alpha", F).await?;
+    let ws = s.open_menu("Bravo opens S", "Bravo", S).await?;
+    let wb = s.open_menu("Charlie opens B", "Charlie", B).await?;
+    // Hotbar slots 0 and 1 are menu slots 30 and 31 of a furnace menu.
+    build(
+        &mut s,
+        &[
+            give("Alpha", "iron_ore", 2),
+            give("Alpha", "coal", 1),
+            give("Bravo", "beef", 2),
+            give("Bravo", "coal", 1),
+            give("Charlie", "raw_iron", 2),
+            give("Charlie", "coal", 1),
+        ],
+    )
+    .await?;
+    for (label, name, window, slot) in [
+        ("F: shift-click iron ore", "Alpha", wf, 30),
+        ("F: shift-click coal", "Alpha", wf, 31),
+        ("S: shift-click beef", "Bravo", ws, 30),
+        ("S: shift-click coal", "Bravo", ws, 31),
+        ("B: shift-click raw iron", "Charlie", wb, 30),
+        ("B: shift-click coal", "Charlie", wb, 31),
+    ] {
+        s.click_step(label, name, &quick_move(window, slot)).await?;
+    }
+
+    steps_to(&mut s, 5).await?;
+    save_rows(&mut s, &mut last, "t=5", &chunks, FURNACE_SAVED).await?;
+    steps_to(&mut s, 25).await?;
+    save_rows(
+        &mut s,
+        &mut last,
+        "t=25 (dirty rule)",
+        &chunks,
+        &[("F7 alone", F7)],
+    )
+    .await?;
+    steps_to(&mut s, 220).await?;
+    save_rows(&mut s, &mut last, "t=220", &chunks, FURNACE_SAVED).await?;
+    for (from, to) in [(395, 405), (795, 805), (1595, 1605)] {
+        run_to(&mut s, from).await?;
+        steps_to(&mut s, to).await?;
+    }
+    save_rows(&mut s, &mut last, "end", &chunks, FURNACE_SAVED).await?;
+    finish(s).await
+}
+
+/// Furnaces, smokers and blast furnaces with their menus, comparator and saves (see the module
+/// documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_furnaces() {
+    let setup = TickSetup::default().with_operators(&["Alpha", "Bravo", "Charlie"]);
+    differential("block_entities_furnaces", &setup, furnaces);
+}
+
+// =============================================================================================
+// block_entities_campfires
+// =============================================================================================
+
+const CF: BlockPos = p(2, -60, 0);
+const SCF: BlockPos = p(2, -60, 2);
+
+/// Alpha holds `count` of `item` in its main hand (an emptied inventory, hotbar slot 0).
+fn hand(item: &str, count: u32) -> [String; 2] {
+    ["clear Alpha".to_owned(), give("Alpha", item, count)]
+}
+
+fn campfires(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(campfires_script(server))
+}
+
+async fn campfires_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"]).await?;
+    s.set_extras(RenderExtras {
+        menus: false,
+        items: true,
+        item_motion: false,
+    });
+    build(
+        &mut s,
+        &[
+            set(CF, "campfire[facing=north,lit=true,signal_fire=false]"),
+            set(
+                SCF,
+                "soul_campfire[facing=north,lit=true,signal_fire=false]",
+            ),
+        ],
+    )
+    .await?;
+    let mut last = LastSaves::new();
+    let chunks = [("home", chunk_of(CF))];
+    let saved = [("CF", CF), ("SCF", SCF)];
+    save_rows(&mut s, &mut last, "at placement", &chunks, &saved).await?;
+
+    build(&mut s, &hand("beef", 4)).await?;
+    s.use_on_step("beef on CF (slot 0)", "Alpha", CF, 1).await?;
+    build(&mut s, &hand("mutton", 2)).await?;
+    s.use_on_step("mutton on SCF (slot 0)", "Alpha", SCF, 1)
+        .await?;
+    steps_to(&mut s, 10).await?;
+    build(&mut s, &hand("beef", 3)).await?;
+    s.use_on_step("beef on CF (slot 1, t=10)", "Alpha", CF, 1)
+        .await?;
+    save_rows(&mut s, &mut last, "t=10", &chunks, &saved).await?;
+    run_to(&mut s, 300).await?;
+    build(&mut s, &hand("wooden_shovel", 1)).await?;
+    s.use_on_step("shovel puts SCF out (t=300)", "Alpha", SCF, 1)
+        .await?;
+    steps_to(&mut s, 310).await?;
+    save_rows(&mut s, &mut last, "t=310 (unlit)", &chunks, &saved).await?;
+    build(&mut s, &hand("flint_and_steel", 1)).await?;
+    s.use_on_step("flint and steel relights SCF (t=310)", "Alpha", SCF, 1)
+        .await?;
+    steps_to(&mut s, 315).await?;
+    run_to(&mut s, 595).await?;
+    steps_to(&mut s, 615).await?;
+    run_to(&mut s, 625).await?;
+    steps_to(&mut s, 640).await?;
+    save_rows(&mut s, &mut last, "end", &chunks, &saved).await?;
+    finish(s).await
+}
+
+/// Campfires and soul campfires (see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_campfires() {
+    differential("block_entities_campfires", &TickSetup::default(), campfires);
+}
+
+// =============================================================================================
+// block_entities_brewing
+// =============================================================================================
+
+const BS: BlockPos = p(2, -60, 0);
+const CMP_BS: BlockPos = p(3, -60, 0);
+const DUST_BS: BlockPos = p(4, -60, 0);
+
+fn brewing(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(brewing_script(server))
+}
+
+async fn brewing_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha"]).await?;
+    build(
+        &mut s,
+        &[
+            set(BS, "brewing_stand"),
+            set(CMP_BS, "comparator[facing=west,mode=compare,powered=false]"),
+            set(DUST_BS, "redstone_wire"),
+        ],
+    )
+    .await?;
+    let mut last = LastSaves::new();
+    let chunks = [("home", chunk_of(BS))];
+    let saved = [("BS", BS)];
+    save_rows(&mut s, &mut last, "at placement", &chunks, &saved).await?;
+    s.subscribe("Alpha", &[NEIGHBOR_UPDATES]).await?;
+    let window = s.open_menu("Alpha opens BS", "Alpha", BS).await?;
+    // Hotbar slots 0..4 are menu slots 32..36 of a brewing stand menu.
+    build(
+        &mut s,
+        &[
+            give("Alpha", WATER, 3),
+            give("Alpha", "nether_wart", 1),
+            give("Alpha", "blaze_powder", 1),
+        ],
+    )
+    .await?;
+    for (label, slot) in [
+        ("shift-click water bottle 1", 32),
+        ("shift-click water bottle 2", 33),
+        ("shift-click water bottle 3", 34),
+        ("shift-click nether wart", 35),
+        ("shift-click blaze powder", 36),
+    ] {
+        s.click_step(label, "Alpha", &quick_move(window, slot))
+            .await?;
+    }
+    steps_to(&mut s, 5).await?;
+    save_rows(&mut s, &mut last, "mid-brew (t=5)", &chunks, &saved).await?;
+    steps_to(&mut s, 10).await?;
+    run_to(&mut s, 395).await?;
+    steps_to(&mut s, 405).await?;
+    save_rows(&mut s, &mut last, "after the brew", &chunks, &saved).await?;
+    finish(s).await
+}
+
+/// A brewing stand with its menu and comparator (see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_brewing() {
+    differential("block_entities_brewing", &TickSetup::default(), brewing);
+}
+
+// =============================================================================================
+// block_entities_hoppers
+// =============================================================================================
+
+// Chain A (z 3): source chest above H1A; H1A → H2A (Bravo's menu) → DC_A, whose comparator
+// powers a dust. Chain B (z 5): the same with H2B placed before H1B; a comparator reads H2B.
+const SC_A: BlockPos = p(2, -59, 3);
+const H1A: BlockPos = p(2, -60, 3);
+const H2A: BlockPos = p(3, -60, 3);
+const DC_A: BlockPos = p(4, -60, 3);
+const CMP_DC_A: BlockPos = p(5, -60, 3);
+const SC_B: BlockPos = p(2, -59, 5);
+const H1B: BlockPos = p(2, -60, 5);
+const H2B: BlockPos = p(3, -60, 5);
+const DC_B: BlockPos = p(4, -60, 5);
+const CMP_H2B: BlockPos = p(3, -60, 6);
+// H3 (z 9): one cobblestone, facing a chest full of dirt; H3b facing a chest whose 27 slots
+// each hold one dirt (not full, nothing fits).
+const H3: BlockPos = p(6, -60, 9);
+const FULL_CHEST: BlockPos = p(7, -60, 9);
+const H3B: BlockPos = p(10, -60, 9);
+const SINGLE_CHEST: BlockPos = p(11, -60, 9);
+// H4 (z 12): five full stacks under a chest (CMP4 reads the chest); H5: five different single
+// items under a chest of cobblestone (a failed pull; CMP5 reads the chest).
+const H4: BlockPos = p(2, -60, 12);
+const SC4: BlockPos = p(2, -59, 12);
+const CMP4: BlockPos = p(3, -59, 12);
+const H5F: BlockPos = p(6, -60, 12);
+const SC5: BlockPos = p(6, -59, 12);
+const CMP5: BlockPos = p(7, -59, 12);
+// FUR1 (Charlie's menu) fed from above (iron ore) and the side (coal), emptied from below.
+const FUR1: BlockPos = p(-3, -60, 2);
+const HF_UP: BlockPos = p(-3, -59, 2);
+const CF_UP: BlockPos = p(-3, -58, 2);
+const HF_SIDE: BlockPos = p(-4, -60, 2);
+const CF_SIDE: BlockPos = p(-4, -59, 2);
+const HF_DOWN: BlockPos = p(-3, -61, 2);
+// FUR2 (z 16): coal in the fuel slot only, a side hopper offering cobblestone, a bottom hopper
+// that must not take the coal; FUR3 an empty bucket as fuel; FUR4 a lava bucket on iron ore.
+const FUR2: BlockPos = p(6, -60, 16);
+const HF2_SIDE: BlockPos = p(5, -60, 16);
+const HF2_DOWN: BlockPos = p(6, -61, 16);
+const FUR3: BlockPos = p(10, -60, 16);
+const HF3_DOWN: BlockPos = p(10, -61, 16);
+const FUR4: BlockPos = p(14, -60, 16);
+const HF4_DOWN: BlockPos = p(14, -61, 16);
+// A dropper (z 20) facing east into an empty hopper, powered at t = 0.
+const DROPPER: BlockPos = p(2, -60, 20);
+const HD: BlockPos = p(3, -60, 20);
+const POWER_D: BlockPos = p(1, -60, 20);
+// A composter (z 24) filled by the hopper above (pumpkin pies, chance 1), emptied at level 8 by
+// the hopper below; a comparator with dust beside it.
+const CP1: BlockPos = p(2, -60, 24);
+const HCP_UP: BlockPos = p(2, -59, 24);
+const HCP_DOWN: BlockPos = p(2, -61, 24);
+const CMP_CP: BlockPos = p(3, -60, 24);
+// A dropper facing down onto a composter (cake, chance 1).
+const CP2: BlockPos = p(6, -60, 24);
+const DR2: BlockPos = p(6, -59, 24);
+const POWER_DR2: BlockPos = p(6, -58, 24);
+// Droppers into a furnace: from above (iron ore) and the side (coal); a hopper below.
+const FUR5: BlockPos = p(10, -60, 24);
+const DR3: BlockPos = p(10, -59, 24);
+const DR4: BlockPos = p(9, -60, 24);
+const POWER_DR34: BlockPos = p(9, -59, 24);
+const HF5_DOWN: BlockPos = p(10, -61, 24);
+
+fn hopper_build() -> Vec<String> {
+    let cobble64 = items(&[item(0, "cobblestone", 64)]);
+    let cobble1 = items(&[item(0, "cobblestone", 1)]);
+    let dirt64: Vec<String> = (0..27).map(|s| item(s, "dirt", 64)).collect();
+    let dirt1: Vec<String> = (0..27).map(|s| item(s, "dirt", 1)).collect();
+    let full_stacks: Vec<String> = (0..5).map(|s| item(s, "stone", 64)).collect();
+    let singles: Vec<String> = ["dirt", "stone", "sand", "gravel", "granite"]
+        .iter()
+        .zip(0..)
+        .map(|(id, s)| item(s, id, 1))
+        .collect();
+    let comparator =
+        |facing: &str| format!("comparator[facing={facing},mode=compare,powered=false]");
+    vec![
+        // Chain A.
+        set(SC_A, &format!("chest[facing=south]{cobble64}")),
+        set(DC_A, "chest[facing=south]"),
+        set(H1A, "hopper[facing=east]"),
+        set(H2A, "hopper[facing=east]"),
+        set(CMP_DC_A, &comparator("west")),
+        set(p(6, -60, 3), "redstone_wire"),
+        // Chain B.
+        set(SC_B, &format!("chest[facing=south]{cobble64}")),
+        set(DC_B, "chest[facing=south]"),
+        set(H2B, "hopper[facing=east]"),
+        set(H1B, "hopper[facing=east]"),
+        set(CMP_H2B, &comparator("north")),
+        set(p(3, -60, 7), "redstone_wire"),
+        // Paper's cooldown-when-full.
+        set(
+            FULL_CHEST,
+            &format!("chest[facing=south]{}", items(&dirt64)),
+        ),
+        set(H3, &format!("hopper[facing=east]{cobble1}")),
+        set(
+            SINGLE_CHEST,
+            &format!("chest[facing=south]{}", items(&dirt1)),
+        ),
+        set(H3B, &format!("hopper[facing=east]{cobble1}")),
+        set(SC4, &format!("chest[facing=south]{cobble64}")),
+        set(p(3, -60, 12), "stone"),
+        set(CMP4, &comparator("west")),
+        set(H4, &format!("hopper[facing=down]{}", items(&full_stacks))),
+        set(SC5, &format!("chest[facing=south]{cobble64}")),
+        set(p(7, -60, 12), "stone"),
+        set(CMP5, &comparator("west")),
+        set(H5F, &format!("hopper[facing=down]{}", items(&singles))),
+        // FUR1.
+        set(FUR1, "furnace[facing=east]"),
+        set(
+            CF_UP,
+            &format!("chest[facing=south]{}", items(&[item(0, "iron_ore", 3)])),
+        ),
+        set(HF_UP, "hopper[facing=down]"),
+        set(
+            CF_SIDE,
+            &format!("chest[facing=south]{}", items(&[item(0, "coal", 2)])),
+        ),
+        set(HF_SIDE, "hopper[facing=east]"),
+        set(HF_DOWN, "hopper[facing=down]"),
+        // FUR2..FUR4.
+        set(
+            FUR2,
+            &format!("furnace[facing=north]{}", items(&[item(1, "coal", 1)])),
+        ),
+        set(HF2_SIDE, &format!("hopper[facing=east]{cobble1}")),
+        set(HF2_DOWN, "hopper[facing=down]"),
+        set(
+            FUR3,
+            &format!("furnace[facing=north]{}", items(&[item(1, "bucket", 1)])),
+        ),
+        set(HF3_DOWN, "hopper[facing=down]"),
+        set(
+            FUR4,
+            &format!(
+                "furnace[facing=north]{}",
+                items(&[item(0, "iron_ore", 1), item(1, "lava_bucket", 1)])
+            ),
+        ),
+        set(HF4_DOWN, "hopper[facing=down]"),
+        // Dropper into an empty hopper.
+        set(
+            DROPPER,
+            &format!(
+                "dropper[facing=east,triggered=false]{}",
+                items(&[item(0, "cobblestone", 3)])
+            ),
+        ),
+        set(HD, "hopper[facing=down]"),
+        // Composters.
+        set(CP1, "composter"),
+        set(
+            HCP_UP,
+            &format!("hopper[facing=down]{}", items(&[item(0, "pumpkin_pie", 8)])),
+        ),
+        set(HCP_DOWN, "hopper[facing=down]"),
+        set(CMP_CP, &comparator("west")),
+        set(p(4, -60, 24), "redstone_wire"),
+        set(CP2, "composter"),
+        set(
+            DR2,
+            &format!(
+                "dropper[facing=down,triggered=false]{}",
+                items(&[item(0, "cake", 2)])
+            ),
+        ),
+        // Droppers into a furnace.
+        set(FUR5, "furnace[facing=north]"),
+        set(
+            DR3,
+            &format!(
+                "dropper[facing=down,triggered=false]{}",
+                items(&[item(0, "iron_ore", 2)])
+            ),
+        ),
+        set(
+            DR4,
+            &format!(
+                "dropper[facing=east,triggered=false]{}",
+                items(&[item(0, "coal", 1)])
+            ),
+        ),
+        set(HF5_DOWN, "hopper[facing=down]"),
+    ]
+}
+
+const HOPPER_SAVED: &[(&str, BlockPos)] = &[
+    ("SC_A", SC_A),
+    ("H1A", H1A),
+    ("H2A", H2A),
+    ("DC_A", DC_A),
+    ("SC_B", SC_B),
+    ("H1B", H1B),
+    ("H2B", H2B),
+    ("DC_B", DC_B),
+    ("H3 target full", H3),
+    ("H3b nothing fits", H3B),
+    ("H4 full", H4),
+    ("SC4", SC4),
+    ("H5 failed pull", H5F),
+    ("SC5", SC5),
+    ("FUR1", FUR1),
+    ("HF_UP", HF_UP),
+    ("HF_SIDE", HF_SIDE),
+    ("HF_DOWN", HF_DOWN),
+    ("FUR2", FUR2),
+    ("HF2_SIDE cobblestone", HF2_SIDE),
+    ("HF2_DOWN", HF2_DOWN),
+    ("FUR3", FUR3),
+    ("HF3_DOWN", HF3_DOWN),
+    ("FUR4", FUR4),
+    ("HF4_DOWN", HF4_DOWN),
+    ("DROPPER", DROPPER),
+    ("HD", HD),
+    ("HCP_UP", HCP_UP),
+    ("HCP_DOWN", HCP_DOWN),
+    ("DR2", DR2),
+    ("FUR5", FUR5),
+    ("DR3", DR3),
+    ("DR4", DR4),
+    ("HF5_DOWN", HF5_DOWN),
+];
+
+fn hopper_chunks() -> [(&'static str, ChunkPos); 3] {
+    [
+        ("(0, 0)", ChunkPos::new(0, 0)),
+        ("(0, 1)", ChunkPos::new(0, 1)),
+        ("(-1, 0)", ChunkPos::new(-1, 0)),
+    ]
+}
+
+fn hoppers(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(hoppers_script(server))
+}
+
+async fn hoppers_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(server, &["Alpha", "Bravo", "Charlie"]).await?;
+    build(&mut s, &hopper_build()).await?;
+    let mut last = LastSaves::new();
+    let chunks = hopper_chunks();
+    save_rows(&mut s, &mut last, "at placement", &chunks, HOPPER_SAVED).await?;
+    s.subscribe("Alpha", &[NEIGHBOR_UPDATES]).await?;
+    s.open_menu("Bravo opens H2A", "Bravo", H2A).await?;
+    s.open_menu("Charlie opens FUR1", "Charlie", FUR1).await?;
+    for (label, pos) in [
+        ("power the dropper into HD", POWER_D),
+        ("power the dropper onto CP2", POWER_DR2),
+        ("power the droppers into FUR5", POWER_DR34),
+    ] {
+        s.command_step(label, &set(pos, "redstone_block")).await?;
+    }
+    steps_to(&mut s, 40).await?;
+    save_rows(&mut s, &mut last, "mid-chain (t=40)", &chunks, HOPPER_SAVED).await?;
+    run_to(&mut s, 200).await?;
+    steps_to(&mut s, 230).await?;
+    save_rows(&mut s, &mut last, "end", &chunks, HOPPER_SAVED).await?;
+    let records = s.saved(&[ChunkPos::new(0, 1)]).await?;
+    let states = saved_states(&records, &[CP1, CP2]);
+    s.put("saved end: CP1", states[&CP1].clone());
+    s.put("saved end: CP2", states[&CP2].clone());
+    finish(s).await
+}
+
+/// Hopper chains, Paper's cooldown, hoppers and droppers into furnaces and composters (see the
+/// module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn block_entities_hoppers() {
+    let setup = TickSetup::default().with_operators(&["Alpha", "Bravo", "Charlie"]);
+    differential("block_entities_hoppers", &setup, hoppers);
+}
+
+// =============================================================================================
+// Helpers
+// =============================================================================================
+
+#[test]
+fn block_entities_helpers() {
+    assert_eq!(
+        first_difference("a | b | c", "a | x | c"),
+        "first difference at line 1 (Paper 3 lines, Plank 3): Paper \"b\" / Plank \"x\""
+    );
+    assert!(first_difference("a | b", "a").contains("Plank \"<end>\""));
+    assert_eq!(
+        items(&[item(0, "coal", 2)]),
+        "{Items:[{Slot:0b,id:\"minecraft:coal\",count:2}]}"
+    );
+    assert!(refused("Unknown or incomplete command"));
+    assert!(!refused("Changed the block at 2, -60, 0"));
+    for (_, pos) in FURNACE_SAVED.iter().chain(HOPPER_SAVED) {
+        assert!((-60..=-58).contains(&pos.y) || pos.y == -61, "{pos:?}");
+    }
+}

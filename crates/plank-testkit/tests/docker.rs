@@ -16,6 +16,7 @@
 
 // The regular suites.
 mod differential;
+mod differential_block_entities;
 mod differential_blocks;
 mod differential_commands;
 mod differential_fluids;

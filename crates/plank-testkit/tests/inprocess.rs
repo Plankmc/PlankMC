@@ -7,6 +7,7 @@
 //! cargo nextest run -p plank-testkit --test inprocess -E 'test(/^persistence_e2e::/)'
 //! ```
 
+mod block_entities_e2e;
 mod blocks_e2e;
 mod chat_e2e;
 mod commands_e2e;
