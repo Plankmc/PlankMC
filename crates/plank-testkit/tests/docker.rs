@@ -15,10 +15,12 @@
 //! ```
 
 // The regular suites.
+mod carryover_e2e;
 mod differential;
 mod differential_block_entities;
 mod differential_blocks;
 mod differential_commands;
+mod differential_fire;
 mod differential_fluids;
 mod differential_growth;
 mod differential_interop;
@@ -26,6 +28,7 @@ mod differential_inventory;
 mod differential_multiplayer;
 mod differential_online;
 mod differential_proxy;
+mod differential_rails;
 mod differential_recipes;
 mod differential_redstone;
 mod differential_save;
