@@ -18,6 +18,7 @@ use plank_types::ChunkPos;
 use plank_world::{Chunk, HeightmapKind};
 use serde_json::{Map, Value};
 
+use crate::climate::TargetPoint;
 use crate::noise::{BlendedNoise, BlendedSampler, Noise, NoiseStack, NormalNoise};
 use crate::plains_biome_id;
 use crate::random::{PositionalRandomFactory, Random, RandomSource};
@@ -427,6 +428,19 @@ impl NoiseRouter {
     /// Samples another named router output.
     pub fn sample(&self, name: &str, pos: DensityPos) -> Option<f32> {
         self.fields.get(name).map(|node| node.sample(pos))
+    }
+
+    /// Samples the six biome-climate outputs at quart coordinates.
+    pub fn climate_target(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<TargetPoint> {
+        let pos = DensityPos::new(quart_x * 4, quart_y * 4, quart_z * 4);
+        Some(TargetPoint::from_floats(
+            self.sample("temperature", pos)?,
+            self.sample("vegetation", pos)?,
+            self.sample("continents", pos)?,
+            self.sample("erosion", pos)?,
+            self.sample("depth", pos)?,
+            self.sample("ridges", pos)?,
+        ))
     }
 }
 

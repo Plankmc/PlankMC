@@ -122,12 +122,12 @@ fn overworld_chunk_biome_cells_match_vanilla_26_3() {
     ];
     let overworld = dimension_type("minecraft:overworld").unwrap();
     let biomes = registry::synced_registry("minecraft:worldgen/biome").unwrap();
+    let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
 
     for (seed, chunk_x, chunk_z, expected_hash) in cases {
         let settings = DensityCompiler::new(seed)
             .compile_settings("minecraft:overworld")
             .unwrap();
-        let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
         let mut chunk = Chunk::empty(
             ChunkPos::new(chunk_x, chunk_z),
             overworld,

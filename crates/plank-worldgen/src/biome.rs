@@ -8,6 +8,8 @@ use std::fmt;
 
 use crate::biome_id;
 use crate::climate::{ClimateError, Parameter, ParameterList, ParameterPoint, TargetPoint};
+use crate::density::NoiseRouter;
+use plank_world::Chunk;
 
 type Entry = (ParameterPoint, &'static str);
 
@@ -77,6 +79,43 @@ impl MultiNoiseBiomeSource {
     /// Selects the nearest biome registry id.
     pub fn find(&self, target: &TargetPoint) -> u32 {
         *self.parameters.find(target)
+    }
+
+    /// Samples and selects one biome at quart coordinates.
+    pub fn biome_at(
+        &self,
+        router: &NoiseRouter,
+        quart_x: i32,
+        quart_y: i32,
+        quart_z: i32,
+    ) -> Option<u32> {
+        router
+            .climate_target(quart_x, quart_y, quart_z)
+            .map(|target| self.find(&target))
+    }
+
+    /// Fills every 4×4×4 biome cell in every section of `chunk`.
+    pub fn fill_chunk(&self, router: &NoiseRouter, chunk: &mut Chunk) {
+        let chunk_pos = chunk.pos();
+        let min_section_y = chunk.min_section_y();
+        let section_count = chunk.sections().len();
+        for section_index in 0..section_count {
+            let section_y = min_section_y + i32::try_from(section_index).unwrap_or(0);
+            if let Some(section) = chunk.section_mut(section_index) {
+                for y in 0..4 {
+                    for z in 0..4 {
+                        for x in 0..4 {
+                            let quart_x = chunk_pos.x * 4 + i32::try_from(x).unwrap_or(0);
+                            let quart_y = section_y * 4 + i32::try_from(y).unwrap_or(0);
+                            let quart_z = chunk_pos.z * 4 + i32::try_from(z).unwrap_or(0);
+                            if let Some(biome) = self.biome_at(router, quart_x, quart_y, quart_z) {
+                                section.set_biome(x, y, z, biome);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
