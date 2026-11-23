@@ -2,9 +2,9 @@
 //!
 //! This module is the scalar foundation used by the cell interpolator and terrain filler. It
 //! decodes the committed data-pack trees, resolves registry references, and binds named noise
-//! parameters to the world's positional random factory. Cache and interpolation nodes preserve
-//! their mathematical input for scalar sampling; chunk-local storage and cell interpolation are
-//! layered on top rather than changing the expression graph.
+//! parameters to the world's positional random factory. Cache nodes preserve their mathematical
+//! input for scalar sampling, while interpolated nodes reproduce vanilla's cell-local trilinear
+//! sampling. Chunk-local storage is layered on top rather than changing the expression graph.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -530,6 +530,11 @@ enum Node {
         first: Expr,
         second: Expr,
     },
+    Interpolated {
+        input: Expr,
+        cell_size_xz: i32,
+        cell_size_y: i32,
+    },
     Spline {
         coordinate: Expr,
         points: Vec<SplinePoint>,
@@ -572,6 +577,7 @@ impl Node {
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
+        clippy::float_cmp,
         clippy::too_many_lines,
         reason = "the exhaustive node dispatcher mirrors Java's float/int density semantics"
     )]
@@ -676,8 +682,57 @@ impl Node {
                 second,
             } => {
                 let alpha = alpha.sample(pos);
-                let first = first.sample(pos);
-                first + alpha * (second.sample(pos) - first)
+                if alpha == 0.0 {
+                    first.sample(pos)
+                } else if alpha == 1.0 {
+                    second.sample(pos)
+                } else {
+                    let first = first.sample(pos);
+                    first + alpha * (second.sample(pos) - first)
+                }
+            }
+            Self::Interpolated {
+                input,
+                cell_size_xz,
+                cell_size_y,
+            } => {
+                let x_in_cell = pos.x.rem_euclid(*cell_size_xz);
+                let y_in_cell = pos.y.rem_euclid(*cell_size_y);
+                let z_in_cell = pos.z.rem_euclid(*cell_size_xz);
+                if x_in_cell == 0 && y_in_cell == 0 && z_in_cell == 0 {
+                    return input.sample(pos);
+                }
+                let x0 = pos.x - x_in_cell;
+                let y0 = pos.y - y_in_cell;
+                let z0 = pos.z - z_in_cell;
+                let x1 = x0 + cell_size_xz;
+                let y1 = y0 + cell_size_y;
+                let z1 = z0 + cell_size_xz;
+                let alpha_x = x_in_cell as f32 / *cell_size_xz as f32;
+                let alpha_y = y_in_cell as f32 / *cell_size_y as f32;
+                let alpha_z = z_in_cell as f32 / *cell_size_xz as f32;
+                let values = [
+                    input.sample(DensityPos::new(x0, y0, z0)),
+                    input.sample(DensityPos::new(x1, y0, z0)),
+                    input.sample(DensityPos::new(x0, y1, z0)),
+                    input.sample(DensityPos::new(x1, y1, z0)),
+                    input.sample(DensityPos::new(x0, y0, z1)),
+                    input.sample(DensityPos::new(x1, y0, z1)),
+                    input.sample(DensityPos::new(x0, y1, z1)),
+                    input.sample(DensityPos::new(x1, y1, z1)),
+                ];
+                let lerp = |alpha: f32, first: f32, second: f32| first + alpha * (second - first);
+                let near = lerp(
+                    alpha_y,
+                    lerp(alpha_x, values[0], values[1]),
+                    lerp(alpha_x, values[2], values[3]),
+                );
+                let far = lerp(
+                    alpha_y,
+                    lerp(alpha_x, values[4], values[5]),
+                    lerp(alpha_x, values[6], values[7]),
+                );
+                lerp(alpha_z, near, far)
             }
             Self::Spline { coordinate, points } => {
                 sample_spline(coordinate.sample(pos), points, pos)
@@ -716,8 +771,11 @@ impl Node {
                 cell_height,
             } => {
                 let lower = lower.sample(pos).floor() as i32;
-                let upper = upper.sample(pos).floor() as i32;
-                let mut y = upper;
+                let upper = upper.sample(pos);
+                let mut y = (upper / *cell_height as f32).floor() as i32 * *cell_height;
+                if y <= lower {
+                    return lower as f32;
+                }
                 while y >= lower {
                     if density.sample(DensityPos::new(pos.x, y, pos.z)) > 0.0 {
                         return y as f32;
@@ -837,9 +895,14 @@ impl Builder {
             "minecraft:min" => self.binary(Binary::Min, object)?,
             "minecraft:mul" => self.binary(Binary::Mul, object)?,
             "minecraft:sub" => self.binary(Binary::Sub, object)?,
-            "minecraft:cache" | "minecraft:interpolated" | "minecraft:blend_density" => {
+            "minecraft:cache" | "minecraft:blend_density" => {
                 return self.input(object);
             }
+            "minecraft:interpolated" => Node::Interpolated {
+                input: self.input(object)?,
+                cell_size_xz: i32_field(object, "cell_size_xz")?,
+                cell_size_y: i32_field(object, "cell_size_y")?,
+            },
             "minecraft:clamp" => Node::Clamp {
                 input: self.input(object)?,
                 min: f32_field(object, "min")?,
