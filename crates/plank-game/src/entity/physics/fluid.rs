@@ -13,7 +13,7 @@
 //!
 //! Touching water resets the fall distance and, on entering (not on the first tick), plays the
 //! splash: `entity.generic.splash` (players: `entity.player.splash`, or the high-speed splash
-//! at a volume of 0.25 or more) with the volume `min(1, √(0.2 vx² + vy² + 0.2 vz²) × 0.2)`
+//! at a volume of 0.25 or more; a player's splash is not sent to the player) with the volume `min(1, √(0.2 vx² + vy² + 0.2 vz²) × 0.2)`
 //! and the pitch `1 ± 0.4` from the entity random, then the particle draws:
 //! `4 × (1 + width × 20)` doubles on the entity random (rounded up as the loop runs), and
 //! game event `splash` (not modelled, M11).
@@ -22,7 +22,7 @@ use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
 use super::collide::floor;
-use super::inside::{ContactBody, is_type, play_sound};
+use super::inside::{ContactBody, is_type, play_entity_sound};
 use crate::entity::EntityRef;
 use crate::fluids::flow::flow_vector;
 use crate::fluids::state::fluid_state;
@@ -214,7 +214,7 @@ fn splash(world: &mut dyn BlockWorld, body: &ContactBody) {
         let random = &mut world.context().entity_random;
         1.0 + (random.next_float() - random.next_float()) * 0.4
     };
-    play_sound(world, body, sound, volume, pitch);
+    play_entity_sound(world, body, sound, volume, pitch);
     let rounds = particle_rounds(body.width);
     let random = &mut world.context().entity_random;
     for _ in 0..rounds * 4 {

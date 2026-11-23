@@ -85,6 +85,10 @@ const PLAYER_KEYS: &[&str] = &[
     "DeathTime",
     "RootVehicle",
 ];
+/// Living keys every player save writes (M10 D22), as Paper's does: a file without them (the
+/// hand-written `DiffAnvil`) gains them; a file that has them (Paper-saved) keeps them as they
+/// were, which [`PLAYER_KEYS`] does not excuse.
+const PLAYER_KEYS_ADDED: &[&str] = &["AbsorptionAmount", "Air", "Fire", "HurtTime", "attributes"];
 /// Paper log lines that mean a chunk Plank rewrote was not taken as is (A2).
 const A2_FORBIDDEN: &[&str] = &[
     "Failed to",
@@ -213,6 +217,16 @@ fn changed_keys(before: &Compound, after: &Compound) -> BTreeSet<String> {
         .collect()
 }
 
+/// The keys of [`changed_keys`] less those of `added` that `before` lacked.
+fn without_added(
+    mut changed: BTreeSet<String>,
+    before: &Compound,
+    added: &[&str],
+) -> BTreeSet<String> {
+    changed.retain(|k| !(added.contains(&k.as_str()) && before.get(k).is_none()));
+    changed
+}
+
 fn assert_only(changed: &BTreeSet<String>, allowed: &[&str], what: &str) {
     let extra: Vec<&String> = changed
         .iter()
@@ -291,7 +305,11 @@ fn flat_world_parity() {
             .join(format!("{}.dat", offline_uuid("DiffWorld"))),
     );
     assert_only(
-        &changed_keys(&player_before, &player_after),
+        &without_added(
+            changed_keys(&player_before, &player_after),
+            &player_before,
+            PLAYER_KEYS_ADDED,
+        ),
         PLAYER_KEYS,
         "player file",
     );
@@ -438,7 +456,11 @@ fn terrain_world_parity() {
     );
     let player_after = read_nbt(&world.path().join("players/data").join(&player_name));
     assert_only(
-        &changed_keys(&player_before, &player_after),
+        &without_added(
+            changed_keys(&player_before, &player_after),
+            &player_before,
+            PLAYER_KEYS_ADDED,
+        ),
         PLAYER_KEYS,
         "player file",
     );

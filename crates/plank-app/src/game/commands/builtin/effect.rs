@@ -375,16 +375,18 @@ impl ServerState {
         Some((result, others))
     }
 
-    /// [`Self::with_living_events`] for a command: the living events other than the
-    /// effects' are left to the living tick's own checks (health and data are compared
-    /// there).
+    /// [`Self::with_living_events`] for a command: the other living events go out as the
+    /// living tick sends them ([`Self::apply_living_events`]), so an instant effect's health
+    /// change sends Paper's lone `max_health` snapshot at once (`set_health` itself follows
+    /// from the living tick's comparison).
     pub(in crate::game) fn with_living<R>(
         &mut self,
         connection: ConnectionId,
         act: impl FnOnce(&mut LivingState, &mut dyn LivingCtx) -> R,
     ) -> Option<R> {
-        self.with_living_events(connection, act)
-            .map(|(result, _)| result)
+        let (result, others) = self.with_living_events(connection, act)?;
+        self.apply_living_events(connection, others);
+        Some(result)
     }
 
     /// Sends what an effect event of the player at `connection` means: `update_mob_effect`
@@ -504,6 +506,7 @@ mod tests {
     use plank_ports::Outbound;
     use plank_protocol::Decode;
     use plank_protocol::ids::play::clientbound as cb;
+    use plank_protocol::packets::play::UpdateAttributes;
 
     use super::super::setblock::test_support::{Server, args, key, server};
     use super::*;
@@ -675,5 +678,43 @@ mod tests {
                 (id("weaving"), 0, 599, Some(0b0000))
             ]
         );
+    }
+    /// The command path forwards the living events that are not the effects': clearing
+    /// Health Boost lowers the maximum health below the health, whose change sends Paper's
+    /// lone `max_health` snapshot at once, as the living tick does.
+    #[test]
+    fn a_health_change_from_the_command_sends_the_max_health_snapshot() {
+        let mut server = server();
+        server.run("effect give Alex minecraft:health_boost 30 0");
+        server
+            .state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .living_mut()
+            .health = 24.0;
+        server.chats();
+        server.run("effect clear Alex minecraft:health_boost");
+        assert!((server.state.players[&1].living().health - 20.0).abs() < 1e-6);
+        let recorded = server.alex.0.lock().unwrap();
+        let snapshots: Vec<UpdateAttributes> = recorded
+            .iter()
+            .filter_map(|m| match m {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = bytes;
+                    let id = VarInt::decode(&mut body).ok()?.0;
+                    (id == cb::UPDATE_ATTRIBUTES)
+                        .then(|| UpdateAttributes::decode(&mut body).ok())
+                        .flatten()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(snapshots.len(), 1, "{snapshots:?}");
+        let [only] = snapshots[0].attributes.as_slice() else {
+            panic!("one attribute: {snapshots:?}");
+        };
+        assert!(only.modifiers.is_empty());
+        assert!((only.base - 20.0).abs() < 1e-9);
     }
 }

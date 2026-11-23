@@ -11,7 +11,7 @@
 //! D22 are no longer owned by the stored document.
 //!
 //! Known gaps (their owners fill them): pushes between players change no server-side velocity
-//! yet (D42); item damage from Soul Speed is not applied; a death (`LivingEvent::Died`) is
+//! yet (D42); a death (`LivingEvent::Died`) is
 //! DR's (D31); the item-use update and `FoodData.tick` are FO's.
 
 use std::sync::Arc;
@@ -298,6 +298,19 @@ fn source_of(player: &Player) -> SourceEntity {
 }
 
 /// Writes a changed equipment slot into the player's inventory.
+/// `LivingEntity.entityEventForEquipmentBreak`: the entity event of a broken item in `slot`.
+fn break_event(slot: EquipmentSlot) -> Option<i8> {
+    match slot {
+        EquipmentSlot::Mainhand => Some(47),
+        EquipmentSlot::Offhand => Some(48),
+        EquipmentSlot::Head => Some(49),
+        EquipmentSlot::Chest => Some(50),
+        EquipmentSlot::Legs => Some(51),
+        EquipmentSlot::Feet => Some(52),
+        EquipmentSlot::Body | EquipmentSlot::Saddle => None,
+    }
+}
+
 fn write_equipment(player: &mut Player, slot: EquipmentSlot, stack: ItemStack) {
     let items = &mut player.inventory_mut().items;
     let index = match slot {
@@ -401,11 +414,62 @@ impl ServerState {
                 }
             }
         }
-        if !report.item_damage.is_empty() {
-            debug!("item damage from enchantment effects is not applied yet");
+        for (slot, amount) in report.item_damage {
+            self.damage_equipment(connection, slot, amount);
         }
         self.drain_phase_outbox(mark);
         self.drain_entity_events();
+    }
+
+    /// `change_item_damage` of an enchantment effect (Soul Speed's boots):
+    /// `ItemStack.hurtAndBreak` on the stack in `slot` with the level random (Unbreaking
+    /// applies, creative players are spared, a locked slot is left alone). A stack that breaks
+    /// is removed and the slot's break entity event goes to the player and its viewers; the
+    /// slot reaches the player with the next menu broadcast and the viewers with the equipment
+    /// update.
+    pub(in crate::game) fn damage_equipment(
+        &mut self,
+        connection: ConnectionId,
+        slot: EquipmentSlot,
+        amount: i32,
+    ) {
+        if amount == 0 {
+            return;
+        }
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let infinite_materials = player.game_mode() == plank_types::GameMode::Creative;
+        let Some(mut stack) = player
+            .inventory()
+            .items
+            .equipment_slot(slot)
+            .stack()
+            .cloned()
+        else {
+            return;
+        };
+        let random = self.interaction.level_random();
+        let result = plank_game::inventory::durability::hurt_and_break(
+            &mut stack,
+            amount,
+            infinite_materials,
+            random,
+        );
+        if result == plank_game::inventory::durability::Durability::Unchanged {
+            return;
+        }
+        write_equipment(player, slot, stack);
+        if result == plank_game::inventory::durability::Durability::Broke
+            && let Some(event) = break_event(slot)
+            && let Some(bytes) = encode(&EntityEvent {
+                entity_id: player.entity_id(),
+                event,
+            })
+        {
+            self.tracking
+                .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
+        }
     }
 
     /// `set_health` when health, food or "saturation is zero" changed since the last send.

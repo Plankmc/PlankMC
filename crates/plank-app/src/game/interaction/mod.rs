@@ -69,6 +69,11 @@ impl InteractionState {
             signs: plank_game::blocks::sign::SignEditors::new(),
         }
     }
+
+    /// The level's random (`Level.random`: Unbreaking's draws, among others).
+    pub(in crate::game) fn level_random(&mut self) -> &mut plank_game::loot::random::LegacyRandom {
+        &mut self.random.level
+    }
 }
 
 /// A [`BlockWorld`](plank_game::world::BlockWorld) over the chunks for digging (no obstacle

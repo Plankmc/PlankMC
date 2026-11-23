@@ -5,7 +5,9 @@
 //! The map lives in the player's living state; this part only decides when it is read. A
 //! fresh player's instances are created by its first entity tick, so its first pairing bundle
 //! has no `update_attributes` (capture lines 266-269); the first sync after that tick lists
-//! what the tick created. Dirty attributes go out in registry order (Paper's order is a hash
+//! what the tick created. A loaded player's saved instances are dirty from the load: the first
+//! pass sends them alone, before the first tick adds the equipment's modifiers (Paper's
+//! cross-load capture: two `update_attributes`). Dirty attributes go out in registry order (Paper's order is a hash
 //! order that changes between server starts, S19).
 
 #[allow(

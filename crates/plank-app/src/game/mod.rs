@@ -912,11 +912,14 @@ impl ServerState {
         // Item entity removals and trackers (M7 D26).
         self.sync_items();
 
-        // 6b′ (M9 D7). Block-entity tickers, then outbox drain 3.
+        // 6b′ (M9 D7). Block-entity tickers, then outbox drain 3 and the entity outbox (an
+        // active hopper's pull removes its item entities: `remove_entities` and the records'
+        // disk form in this tick).
         if runs {
             let mark = self.outbox_len();
             self.tick_block_entities();
             self.drain_phase_outbox(mark);
+            self.drain_entity_events();
         }
         // Spigot's `max-tnt-per-tick` counter (M10 D18).
         self.block_changes.context.entities.reset_tnt_counter();

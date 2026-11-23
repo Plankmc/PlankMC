@@ -80,6 +80,10 @@ pub struct AttributeMap {
     supplier: &'static [(u16, f64)],
     /// Instances by registry id.
     instances: BTreeMap<u16, AttributeInstance>,
+    /// The instances in the order they were loaded or created: the order `attributes` is
+    /// written in, so a loaded list keeps Paper's order (a hash order that differs between
+    /// server starts) through a load and save.
+    order: Vec<u16>,
     /// `attributesToSync`: dirty syncable instances.
     to_sync: BTreeSet<u16>,
     /// `attributesToUpdate`: every dirty instance.
@@ -103,6 +107,7 @@ impl AttributeMap {
         Self {
             supplier,
             instances: BTreeMap::new(),
+            order: Vec::new(),
             to_sync: BTreeSet::new(),
             to_update: BTreeSet::new(),
         }
@@ -133,6 +138,7 @@ impl AttributeMap {
         if !self.instances.contains_key(&id) {
             let base = self.supplier_base(id)?;
             self.instances.insert(id, AttributeInstance::new(base));
+            self.order.push(id);
             self.mark_dirty(id);
         }
         self.instances.get_mut(&id).map(|instance| (id, instance))
@@ -356,10 +362,16 @@ impl AttributeMap {
     }
 
     /// Writes `attributes` (`save`): every instance with its base and permanent modifiers,
-    /// in registry order; `modifiers` is left out when empty.
+    /// loaded ones in the loaded order, then the others in the order they were created;
+    /// `modifiers` is left out when empty.
     pub fn write_nbt(&self, out: &mut Compound) {
         let list = self
-            .instances()
+            .order
+            .iter()
+            .filter_map(|id| {
+                let definition = definition_by_id(*id)?;
+                Some((definition.name, self.instances.get(id)?))
+            })
             .map(|(name, instance)| {
                 let mut entry = Compound::new();
                 entry.insert("id", name);
@@ -608,14 +620,19 @@ mod tests {
         map.write_nbt(&mut out);
         let list = out.list(KEY).unwrap();
         assert_eq!(list.len(), 2);
+        // Written in the loaded order (Paper's hash order survives a round trip).
         let Tag::Compound(first) = &list[0] else {
             panic!("compound")
         };
+        assert_eq!(first.string("id"), Some("minecraft:movement_speed"));
+        let Tag::Compound(second) = &list[1] else {
+            panic!("compound")
+        };
         assert_eq!(
-            first.string("id"),
+            second.string("id"),
             Some("minecraft:block_interaction_range")
         );
-        assert!(first.get("modifiers").is_none());
+        assert!(second.get("modifiers").is_none());
         let reloaded = AttributeMap::from_nbt(&out);
         assert_eq!(reloaded.instances().count(), 2);
         assert_eq!(
@@ -633,5 +650,35 @@ mod tests {
         let mut empty = Compound::new();
         AttributeMap::for_player().write_nbt(&mut empty);
         assert_eq!(empty.list(KEY).map(<[Tag]>::len), Some(0));
+    }
+    /// A player file as Paper saved it (its instances in a hash order) is written back
+    /// unchanged; an instance created afterwards is appended.
+    #[test]
+    fn paper_saved_list_round_trips_in_its_order() {
+        let entry = |id: &str, base: f64| {
+            let mut entry = Compound::new();
+            entry.insert("base", base);
+            entry.insert("id", id);
+            Tag::Compound(entry)
+        };
+        let saved = vec![
+            entry("minecraft:block_interaction_range", 4.5),
+            entry("minecraft:movement_speed", f64::from(0.1_f32)),
+            entry("minecraft:waypoint_transmit_range", 60_000_000.0),
+            entry("minecraft:entity_interaction_range", 3.0),
+            entry("minecraft:max_health", 20.0),
+        ];
+        let mut nbt = Compound::new();
+        nbt.insert(KEY, Tag::List(saved.clone()));
+        let mut map = AttributeMap::from_nbt(&nbt);
+        let mut out = Compound::new();
+        map.write_nbt(&mut out);
+        assert_eq!(out.list(KEY), Some(saved.as_slice()));
+        map.touch(names::ARMOR);
+        let mut out = Compound::new();
+        map.write_nbt(&mut out);
+        let mut grown = saved;
+        grown.push(entry(names::ARMOR, 0.0));
+        assert_eq!(out.list(KEY), Some(grown.as_slice()));
     }
 }

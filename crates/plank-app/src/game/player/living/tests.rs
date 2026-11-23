@@ -304,3 +304,48 @@ fn player_nbt_keys_owned_round_trip() {
     let tail = keys.iter().position(|k| *k == "Tail").unwrap();
     assert!(air < tail);
 }
+
+/// Soul Speed's `change_item_damage` (the tick report's item damage) wears the boots through
+/// the inventory; boots that break are removed with the feet break event (52) to the player.
+#[test]
+fn soul_speed_item_damage_wears_the_boots() {
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    let client = join(&mut state, &storage, &channel, "Alex");
+    let boots = ItemStack::of(ItemId::from_name("minecraft:iron_boots").unwrap(), 1);
+    let max = boots.max_damage().unwrap();
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(36, boots);
+    state.damage_equipment(1, EquipmentSlot::Feet, 1);
+    let worn = state.players[&1].inventory().items.stack(36).unwrap();
+    assert_eq!(worn.damage(), 1);
+    let mut almost = worn;
+    almost.set(ComponentType::DAMAGE, ComponentValue::Int(max - 1));
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(36, almost);
+    clear(&client);
+    state.damage_equipment(1, EquipmentSlot::Feet, 1);
+    assert!(
+        state.players[&1]
+            .inventory()
+            .items
+            .stack(36)
+            .unwrap()
+            .is_empty()
+    );
+    let events: Vec<play::command::EntityEvent> = packets(&client);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event, 52);
+}

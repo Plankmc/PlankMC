@@ -1073,14 +1073,42 @@ pub fn is_in_rain(world: &dyn BlockWorld, body: &ContactBody) -> bool {
         || crate::world::weather::is_raining_at(world, top)
 }
 
-/// `Entity.playSound(sound, volume, pitch)` at the body: heard by everyone in range (nothing
-/// for a silent entity).
+/// A sound at the body heard by everyone in range, the entity itself included (nothing for a
+/// silent entity); see [`play_entity_sound`] for the form that skips a player.
 pub fn play_sound(
     world: &mut dyn BlockWorld,
     body: &ContactBody,
     sound: &str,
     volume: f32,
     pitch: f32,
+) {
+    push_sound(world, body, sound, volume, pitch, None);
+}
+
+/// `Entity.playSound(sound, volume, pitch)`: [`play_sound`], except that a player's sound is
+/// not sent to that player (`Player.playSound` passes itself as the excluded listener; its
+/// client plays the sound on its own).
+pub fn play_entity_sound(
+    world: &mut dyn BlockWorld,
+    body: &ContactBody,
+    sound: &str,
+    volume: f32,
+    pitch: f32,
+) {
+    let except = match body.entity {
+        EntityRef::Player(id) => Some(id),
+        EntityRef::Stored(_) => None,
+    };
+    push_sound(world, body, sound, volume, pitch, except);
+}
+
+fn push_sound(
+    world: &mut dyn BlockWorld,
+    body: &ContactBody,
+    sound: &str,
+    volume: f32,
+    pitch: f32,
+    except: Option<i32>,
 ) {
     if body.silent {
         return;
@@ -1094,7 +1122,7 @@ pub fn play_sound(
         pos: body.pos,
         volume,
         pitch,
-        except: None,
+        except,
     });
 }
 

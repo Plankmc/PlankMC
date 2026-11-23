@@ -476,13 +476,34 @@ fn a_water_bucket_pours_in_paper_order() {
     assert_eq!(inventory_slot(&state, 0), ("minecraft:bucket", 1));
     let water = plank_data::blocks::default_state("minecraft:water").unwrap();
     assert_eq!(state.level_blocks().state(target), water);
-    // The next tick: the source for everyone, then the user's acknowledgement.
+    // The next tick: the source for everyone, then the user's acknowledgement. Both players
+    // stand in the poured cell, so both enter the water in their living tick (M10 CF): each
+    // hears the other's `entity.player.splash`, never its own (`Player.playSound` excludes
+    // the player, whose client plays its own splash).
     state.tick(Instant::now());
+    let splashes = |recorder: &Recorder| -> Vec<u32> {
+        packets(recorder)
+            .into_iter()
+            .filter(|(id, _)| *id == ids::SOUND)
+            .filter_map(|(_, body)| {
+                match plank_protocol::decode_exact::<play::Sound>(&body)
+                    .unwrap()
+                    .sound
+                {
+                    play::SoundEventRef::Registry(id) => u32::try_from(id).ok(),
+                    play::SoundEventRef::Direct { .. } => None,
+                }
+            })
+            .collect()
+    };
+    let splash = plank_game::blocks::sign::sound_id("minecraft:entity.player.splash").unwrap();
+    assert_eq!(splashes(&recorder), [splash]);
+    assert_eq!(splashes(&observer), [splash]);
     assert_eq!(
         use_ids(&recorder),
-        [ids::BLOCK_UPDATE, ids::BLOCK_CHANGED_ACK]
+        [ids::BLOCK_UPDATE, ids::SOUND, ids::BLOCK_CHANGED_ACK]
     );
-    assert_eq!(use_ids(&observer), [ids::BLOCK_UPDATE]);
+    assert_eq!(use_ids(&observer), [ids::BLOCK_UPDATE, ids::SOUND]);
 }
 
 #[test]

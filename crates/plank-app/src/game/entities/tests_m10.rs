@@ -511,3 +511,47 @@ fn items_unchanged_on_the_wire() {
     // Items are records of the entity store (IT, W2).
     assert!(state.block_changes.context.entities.get(id).is_some());
 }
+
+/// An active hopper's pull (6b′) removes the item entity in the same tick: the entity outbox is
+/// drained after the block-entity tickers, so `remove_entities` and the store's disk form do
+/// not wait for the next tick's drain 2b (M10 W2 follow-up).
+#[test]
+fn hopper_pull_removes_in_the_same_tick() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let hopper = BlockPos::new(4, -50, 4);
+    assert!(state.level_blocks().set_block_default(
+        hopper,
+        default_state("minecraft:hopper").unwrap(),
+        UpdateFlags::ALL
+    ));
+    // Floating in the pull area above the hopper, outside its block (no passive pickup).
+    let nbt = Compound::new().with("NoGravity", true).with(
+        "Item",
+        Compound::new()
+            .with("id", "minecraft:stone")
+            .with("count", 1_i32),
+    );
+    let id = state
+        .summon_entity("minecraft:item", Vec3::new(4.5, -48.8, 4.5), Some(&nbt))
+        .unwrap();
+    let mut pulled = false;
+    for _ in 0..20 {
+        clear(&recorder);
+        state.tick(Instant::now());
+        if state.block_changes.context.entities.get(id).is_none() {
+            pulled = true;
+            break;
+        }
+    }
+    assert!(pulled, "the hopper pulled the item");
+    let removed = packets(&recorder)
+        .into_iter()
+        .filter(|(kind, _)| *kind == cb::REMOVE_ENTITIES)
+        .any(|(_, body)| {
+            decode::<plank_protocol::packets::play::RemoveEntities>(&body)
+                .entity_ids
+                .iter()
+                .any(|e| e.0 == id)
+        });
+    assert!(removed, "remove_entities in the pulling tick");
+}

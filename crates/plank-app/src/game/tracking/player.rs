@@ -515,14 +515,15 @@ impl Tracking {
                     tracked.last_pitch = pitch_packed;
                 }
             }
-            // `sendDirtyEntityData`: viewers and self. The attributes wait for the end of
-            // the player's first tick.
-            let synced = match players.get_mut(&connection) {
-                Some(player) if !tracked.first_tick => {
+            // `sendDirtyEntityData`: viewers and self. Before the player's first tick only
+            // the instances loaded from its saved file are dirty (a fresh player has none):
+            // they go out on their own, and what the first tick changes (the equipment's
+            // modifiers, the created instances) in the next pass.
+            let synced = players
+                .get_mut(&connection)
+                .map_or_else(Vec::new, |player| {
                     attributes::take_sync(&mut player.living_mut().attributes)
-                }
-                _ => Vec::new(),
-            };
+                });
             tracked.attributes.initial_due = false;
             for bytes in dirty_data(tracked, synced) {
                 outgoing.push(bytes.clone());
