@@ -5,13 +5,15 @@
 //! paper stacks whose counts stand for the bundle's fullness, and `charged_projectiles` shows
 //! one arrow or one firework rocket.
 //!
-//! Attribute modifiers of equipped items are not applied yet (the player's own attributes stay
-//! at their base values).
+//! Every changed slot also swaps its attribute modifiers on the player's attribute map (M10
+//! D21: `collectEquipmentChanges` removes the old stack's and adds the new stack's, a pure hand
+//! swap included); the tracker syncs the dirty attributes at its next pass.
 
 use std::sync::Arc;
 
 use plank_game::menu::same_stack;
 use plank_items::components::container::ContainerContents;
+use plank_items::components::equippable::EquipmentSlot;
 use plank_items::wire::Writer;
 use plank_items::{
     ComponentPatch, ComponentType, ComponentValue, ItemId, ItemStack, ItemStackTemplate,
@@ -28,6 +30,18 @@ use crate::game::tracking::can_see;
 
 /// Entity event of a main hand / off-hand exchange (`LivingEntity.handleHandSwap`).
 pub(crate) const HAND_SWAP_EVENT: i8 = 55;
+
+/// The equipment slots in [`current_equipment`]'s order (`EquipmentSlot.VALUES`).
+const SLOTS: [EquipmentSlot; 8] = [
+    EquipmentSlot::Mainhand,
+    EquipmentSlot::Offhand,
+    EquipmentSlot::Feet,
+    EquipmentSlot::Legs,
+    EquipmentSlot::Chest,
+    EquipmentSlot::Head,
+    EquipmentSlot::Body,
+    EquipmentSlot::Saddle,
+];
 
 /// The equipment of a player in `EquipmentSlot` order (main hand, off-hand, feet, legs,
 /// chest, head, body, saddle), as other players are shown it (locked stacks bare).
@@ -85,6 +99,12 @@ pub(crate) fn detect_changes(
     if changed.is_empty() {
         return;
     }
+    // The attribute modifiers of every changed slot, in slot order (S19: applied when the
+    // change is detected, synced at the next tracker pass).
+    let attribute_changes: Vec<(EquipmentSlot, ItemStack, ItemStack)> = changed
+        .iter()
+        .map(|&i| (SLOTS[i], last[i].clone(), current[i].clone()))
+        .collect();
     let mut swap = false;
     if changed.contains(&0)
         && changed.contains(&1)
@@ -98,6 +118,10 @@ pub(crate) fn detect_changes(
     }
     for &i in &changed {
         last[i] = current[i].clone();
+    }
+    let attributes = &mut player.living_mut().attributes;
+    for (slot, old, new) in &attribute_changes {
+        plank_game::attribute::equipment::apply_change(attributes, *slot, old, new);
     }
     let viewers: Vec<ConnectionId> = {
         let Some(player) = players.get(&connection) else {

@@ -194,13 +194,8 @@ impl Tracked {
             force_resync: false,
             data,
             pairing_values,
-            // A player loaded from a save reads its attribute instances from the file
-            // (`readAdditionalSaveData`), so they exist before its first tick and its first
-            // pairing bundle carries them; the first tick's sync sends them again.
-            attributes: Attributes {
-                created: player.loaded_from_save(),
-                ..Attributes::default()
-            },
+            // The instances live in the player's attribute map (`attributes.rs`).
+            attributes: Attributes::default(),
             swing: SwingState::default(),
             first_tick: true,
         }
@@ -231,10 +226,12 @@ impl Tracked {
                 items: self.pairing_values.clone(),
             }));
         }
-        if self.attributes.created {
+        // A fresh player has no instances before its first tick: no `update_attributes`.
+        let snapshots = attributes::pairing(&player.living().attributes);
+        if !snapshots.is_empty() {
             packets.extend(encode(&UpdateAttributes {
                 entity_id: VarInt(self.entity_id),
-                attributes: self.attributes.all(),
+                attributes: snapshots,
             }));
         }
         // `sendPairingData`: the equipment after the attributes (M7 D24).
@@ -444,8 +441,16 @@ impl Tracking {
                     tracked.last_pitch = pitch_packed;
                 }
             }
-            // `sendDirtyEntityData`: viewers and self.
-            for bytes in dirty_data(tracked) {
+            // `sendDirtyEntityData`: viewers and self. The attributes wait for the end of
+            // the player's first tick.
+            let synced = match players.get_mut(&connection) {
+                Some(player) if !tracked.first_tick => {
+                    attributes::take_sync(&mut player.living_mut().attributes)
+                }
+                _ => Vec::new(),
+            };
+            tracked.attributes.initial_due = false;
+            for bytes in dirty_data(tracked, synced) {
                 outgoing.push(bytes.clone());
                 to_self.push(bytes);
             }
@@ -483,6 +488,9 @@ impl Tracking {
         connection: ConnectionId,
         players: &mut FxHashMap<ConnectionId, Player>,
     ) {
+        if let Some(player) = players.get_mut(&connection) {
+            attributes::player_tick(player);
+        }
         let Some(player) = players.get(&connection) else {
             return;
         };
@@ -504,7 +512,6 @@ impl Tracking {
             return;
         }
         tracked.first_tick = false;
-        tracked.attributes.created = true;
         tracked.attributes.initial_due = true;
         // The player's waypoint reaches the others now (capture line 272).
         let views = self.waypoint_views(players);
@@ -521,9 +528,9 @@ impl Tracking {
     }
 }
 
-/// `sendDirtyEntityData`: dirty synched data (refreshing the pairing snapshot), then dirty
-/// attributes.
-pub(super) fn dirty_data(tracked: &mut Tracked) -> Vec<Bytes> {
+/// `sendDirtyEntityData`: dirty synched data (refreshing the pairing snapshot), then the
+/// dirty attributes `attributes` (taken from the player's map by the caller).
+pub(super) fn dirty_data(tracked: &mut Tracked, attributes: Vec<AttributeSnapshot>) -> Vec<Bytes> {
     let mut packets = Vec::new();
     if let Some(items) = tracked.data.pack_dirty() {
         tracked.pairing_values = tracked.data.values.non_default();
@@ -532,20 +539,10 @@ pub(super) fn dirty_data(tracked: &mut Tracked) -> Vec<Bytes> {
             items,
         }));
     }
-    let attributes = &mut tracked.attributes;
-    let snapshots = if attributes.initial_due {
-        attributes.initial_due = false;
-        attributes.initial()
-    } else if attributes.speed_dirty && attributes.created {
-        vec![attributes.movement_speed()]
-    } else {
-        Vec::new()
-    };
-    attributes.speed_dirty = false;
-    if !snapshots.is_empty() {
+    if !attributes.is_empty() {
         packets.extend(encode(&UpdateAttributes {
             entity_id: VarInt(tracked.entity_id),
-            attributes: snapshots,
+            attributes,
         }));
     }
     packets

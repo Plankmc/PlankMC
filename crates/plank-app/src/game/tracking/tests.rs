@@ -8,7 +8,6 @@ use plank_ports::testing::MemoryStorage;
 use plank_ports::{
     JoinRequest, Outbound, PlayerData, PlayerLoadResult, SpawnPoint, StoredPlayer, WorldInfo,
 };
-use plank_protocol::Decode;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::configuration::ClientInformation;
 use plank_protocol::packets::play::{
@@ -16,6 +15,7 @@ use plank_protocol::packets::play::{
     PlayerCommand, PlayerInput, PlayerLoaded, PlayerPosition, Punch, Serverbound, move_flags,
 };
 use plank_protocol::types::BoundedString;
+use plank_protocol::{Decode, Encode};
 use plank_types::{Difficulty, GameProfile};
 
 use super::super::tests::{Channel, Recorder, pump, state_with};
@@ -298,12 +298,75 @@ fn fresh_pairing(entity_id: i32, uuid: Uuid, pos: Vec3) -> (Vec<(i32, Vec<u8>)>,
         (cb::SET_ENTITY_DATA, data),
         (cb::WAYPOINT, waypoint),
     ];
+    // Capture line 275 lists block range, movement speed, entity range in Paper's hash order;
+    // Plank sends registry order (D21 amendment): ids 8, 13, 26.
     let attributes = [
         id,
-        hex("03084012000000000000001a3fb99999a0000000000d400800000000000000"),
+        hex("03084012000000000000000d4008000000000000001a3fb99999a000000000"),
     ]
     .concat();
     (tick, attributes)
+}
+
+/// The attributes of an `update_attributes` body, sorted by attribute id (the suites compare
+/// each packet as a set, D21).
+fn attribute_set(body: &[u8]) -> Vec<AttributeSnapshot> {
+    let mut update: UpdateAttributes = plank_protocol::decode_exact(body).unwrap();
+    update.attributes.sort_by_key(|a| a.attribute.0);
+    update.attributes
+}
+
+/// An `update_attributes` body.
+fn attributes_body(entity_id: i32, attributes: Vec<AttributeSnapshot>) -> Vec<u8> {
+    let mut out = Vec::new();
+    UpdateAttributes {
+        entity_id: VarInt(entity_id),
+        attributes,
+    }
+    .encode(&mut out)
+    .unwrap();
+    out
+}
+
+fn snapshot(name: &str, base: f64, modifiers: &[(&str, f64, i32)]) -> AttributeSnapshot {
+    AttributeSnapshot {
+        attribute: VarInt(attributes::attribute_id(name)),
+        base,
+        modifiers: modifiers
+            .iter()
+            .map(|&(id, amount, operation)| AttributeModifier {
+                id: Identifier::parse(id).unwrap(),
+                amount,
+                operation: VarInt(operation),
+            })
+            .collect(),
+    }
+}
+
+/// An established creative player's snapshot (registry order): both ranges with the
+/// creative-mode modifiers (S19), movement speed.
+fn creative_snapshot() -> Vec<AttributeSnapshot> {
+    vec![
+        snapshot(
+            "minecraft:block_interaction_range",
+            4.5,
+            &[("minecraft:creative_mode_block_range", 0.5, 0)],
+        ),
+        snapshot(
+            "minecraft:entity_interaction_range",
+            3.0,
+            &[("minecraft:creative_mode_entity_range", 2.0, 0)],
+        ),
+        snapshot("minecraft:movement_speed", f64::from(0.1_f32), &[]),
+    ]
+}
+
+/// A committed M10 capture body (`tests/fixtures/26.3/m10/x3/`).
+fn m10_fixture(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/26.3/m10/x3")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 #[test]
@@ -322,9 +385,16 @@ fn the_expected_layouts_reproduce_the_capture() {
         "00012c529f9876bc3d80aef89634b44aee4b116d696e6563726166743a64656661756c74000108c4ffffff0ff7ffffff0f",
     ];
     assert_eq!(bodies, capture.map(hex).to_vec());
+    // The same attributes as capture line 275, compared as a set.
+    let capture_attributes =
+        hex("1003084012000000000000001a3fb99999a0000000000d400800000000000000");
+    assert_eq!(
+        attribute_set(&attributes),
+        attribute_set(&capture_attributes)
+    );
     assert_eq!(
         attributes,
-        hex("1003084012000000000000001a3fb99999a0000000000d400800000000000000")
+        attributes_body(0x10, attribute_set(&capture_attributes))
     );
 }
 
@@ -406,13 +476,10 @@ fn an_established_player_is_paired_with_its_attributes_and_a_stepped_sync() {
                 cb::SET_ENTITY_DATA,
                 [id.clone(), hex("090341a0000010007fff")].concat()
             ),
+            // Alpha is creative: both ranges carry the creative-mode modifiers (S19).
             (
                 cb::UPDATE_ATTRIBUTES,
-                [
-                    id.clone(),
-                    hex("03084012000000000000000d4008000000000000001a3fb99999a000000000")
-                ]
-                .concat()
+                attributes_body(game.entity_id(1), creative_snapshot())
             ),
             (cb::BUNDLE_DELIMITER, Vec::new()),
         ]
@@ -1024,4 +1091,340 @@ fn pairing_shows_the_held_item_and_armor_after_the_attributes() {
     // Main hand (0) and head (5).
     assert_eq!(slots, [0, 5]);
     drop(alpha);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Attributes (M10 D21)
+// ---------------------------------------------------------------------------------------------
+
+/// The `update_attributes` bodies about `entity` that `recorder` got after `mark`.
+fn attribute_updates(recorder: &Recorder, mark: usize, entity: i32) -> Vec<Vec<u8>> {
+    about(recorder, mark, entity)
+        .into_iter()
+        .filter(|(packet, _)| *packet == cb::UPDATE_ATTRIBUTES)
+        .map(|(_, body)| body)
+        .collect()
+}
+
+fn stack(name: &str) -> plank_items::ItemStack {
+    plank_items::ItemStack::of(plank_items::ItemId::from_name(name).unwrap(), 1)
+}
+
+fn set_item(game: &mut Game, connection: ConnectionId, index: usize, item: plank_items::ItemStack) {
+    game.state
+        .players
+        .get_mut(&connection)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(index, item);
+}
+
+/// A capture body re-addressed to `entity_id`, its attributes sorted by id.
+fn capture_for(entity_id: i32, name: &str) -> Vec<u8> {
+    attributes_body(entity_id, attribute_set(&m10_fixture(name)))
+}
+
+fn select_slot(game: &mut Game, connection: ConnectionId, slot: i16) {
+    game.send(
+        connection,
+        Serverbound::SetCarriedItem(plank_protocol::packets::play::SetCarriedItem { slot }),
+    );
+}
+
+#[test]
+fn held_sword_sends_update_attributes() {
+    let (mut game, alpha, bravo) = settled_pair();
+    set_item(&mut game, 2, 1, stack("minecraft:diamond_sword"));
+    game.tick();
+    let entity = game.entity_id(2);
+    let (alpha_mark, bravo_mark) = (packets(&alpha).len(), packets(&bravo).len());
+    select_slot(&mut game, 2, 1);
+    // Packet time: the trackers see the sword at once, the attributes wait for the tracker.
+    assert!(
+        packets(&alpha)[alpha_mark..]
+            .iter()
+            .any(|(id, _)| *id == cb::SET_EQUIPMENT)
+    );
+    assert!(attribute_updates(&alpha, alpha_mark, entity).is_empty());
+    game.ticks(2);
+    // S19: `attack_speed base 4 [minecraft:base_attack_speed -2.4000000953674316 op 0]`, to
+    // the trackers and to the player itself.
+    let sword = capture_for(entity, "update_attributes.sword_hotbar.bin");
+    assert_eq!(
+        attribute_updates(&alpha, alpha_mark, entity),
+        std::slice::from_ref(&sword)
+    );
+    assert_eq!(
+        attribute_updates(&bravo, bravo_mark, entity),
+        std::slice::from_ref(&sword)
+    );
+
+    // A durability hit on the held sword is a changed stack: `attack_speed` again, the
+    // modifier removed and re-added (S16), with the next tracker pass after the tick check.
+    let alpha_mark = packets(&alpha).len();
+    let mut damaged = stack("minecraft:diamond_sword");
+    damaged.set(
+        plank_items::ComponentType::DAMAGE,
+        plank_items::ComponentValue::Int(1),
+    );
+    set_item(&mut game, 2, 1, damaged);
+    game.ticks(3);
+    assert_eq!(attribute_updates(&alpha, alpha_mark, entity), [sword]);
+
+    // Back to the empty slot: `attack_speed base 4 []`.
+    let alpha_mark = packets(&alpha).len();
+    select_slot(&mut game, 2, 0);
+    game.ticks(2);
+    assert_eq!(
+        attribute_updates(&alpha, alpha_mark, entity),
+        [attributes_body(
+            entity,
+            vec![snapshot("minecraft:attack_speed", 4.0, &[])]
+        )]
+    );
+}
+
+#[test]
+fn armor_toughness_from_equipment_matches_the_capture() {
+    let (mut game, alpha, _bravo) = settled_pair();
+    let entity = game.entity_id(2);
+    let mark = packets(&alpha).len();
+    // Equipment changed outside a packet is found by the tick check, synced a tick later.
+    set_item(&mut game, 2, 38, stack("minecraft:diamond_chestplate"));
+    game.ticks(3);
+    assert_eq!(
+        attribute_updates(&alpha, mark, entity),
+        [capture_for(entity, "update_attributes.armor_chest.bin")]
+    );
+}
+
+#[test]
+fn creative_range_modifiers_match_the_capture() {
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", None, 10);
+    game.ticks(10);
+    let entity = game.entity_id(1);
+    let mark = packets(&alpha).len();
+    assert!(
+        game.state
+            .set_player_game_mode(1, plank_types::GameMode::Creative)
+    );
+    game.ticks(3);
+    // The player's own snapshot: both ranges with their creative-mode modifiers.
+    let own: Vec<Vec<u8>> = tracking_since(&alpha, mark)
+        .into_iter()
+        .filter(|(packet, _)| *packet == cb::UPDATE_ATTRIBUTES)
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(own, [capture_for(entity, "update_attributes.creative.bin")]);
+}
+
+#[test]
+fn sync_set_registry_order() {
+    use plank_items::components::attribute::{
+        AttributeDisplay, AttributeEntry, AttributeOperation, EquipmentSlotGroup,
+    };
+    // S19's six-modifier stick: Paper lists the six attributes in a per-start hash order;
+    // Plank sends them in registry order, the same set.
+    let capture = attribute_set(&m10_fixture("update_attributes.multi.bin"));
+    assert_eq!(capture.len(), 6);
+    let entries: Vec<AttributeEntry> = capture
+        .iter()
+        .flat_map(|snapshot| {
+            snapshot.modifiers.iter().map(|modifier| AttributeEntry {
+                attribute: plank_items::registry::Ref::from_id(
+                    u32::try_from(snapshot.attribute.0).unwrap(),
+                )
+                .unwrap(),
+                id: modifier.id.clone(),
+                amount: modifier.amount,
+                operation: match modifier.operation.0 {
+                    0 => AttributeOperation::AddValue,
+                    1 => AttributeOperation::AddMultipliedBase,
+                    _ => AttributeOperation::AddMultipliedTotal,
+                },
+                slot: EquipmentSlotGroup::Mainhand,
+                display: AttributeDisplay::Default,
+            })
+        })
+        .collect();
+    let mut stick = stack("minecraft:stick");
+    stick.set(
+        plank_items::ComponentType::ATTRIBUTE_MODIFIERS,
+        plank_items::ComponentValue::AttributeModifiers(Arc::new(entries)),
+    );
+    let (mut game, alpha, _bravo) = settled_pair();
+    let entity = game.entity_id(2);
+    let mark = packets(&alpha).len();
+    set_item(&mut game, 2, 0, stick);
+    game.ticks(3);
+    let updates = attribute_updates(&alpha, mark, entity);
+    assert_eq!(updates.len(), 1);
+    let sent: UpdateAttributes = plank_protocol::decode_exact(&updates[0]).unwrap();
+    let ids: Vec<i32> = sent.attributes.iter().map(|a| a.attribute.0).collect();
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    assert_eq!(ids, sorted, "registry order");
+    assert_eq!(sent.attributes, capture);
+}
+
+/// Runs `/<text>` as `connection`.
+fn run_command(game: &mut Game, connection: ConnectionId, text: &str) {
+    game.send(
+        connection,
+        Serverbound::ChatCommand(plank_protocol::packets::play::command::ChatCommand {
+            command: BoundedString(text.to_owned()),
+        }),
+    );
+}
+
+/// The translation keys of the system chat `recorder` got after `mark`.
+fn feedback(recorder: &Recorder, mark: usize) -> Vec<String> {
+    packets(recorder)
+        .into_iter()
+        .skip(mark)
+        .filter(|(id, _)| *id == cb::SYSTEM_CHAT)
+        .map(|(_, body)| {
+            let chat: plank_protocol::packets::play::SystemChat =
+                plank_protocol::decode_exact(&body).unwrap();
+            // Errors come wrapped in a red empty text: the first translation key anywhere.
+            let debug = format!("{:?}", chat.content);
+            debug
+                .split_once("key: \"")
+                .and_then(|(_, rest)| rest.split_once('"'))
+                .map_or(debug.clone(), |(key, _)| key.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn attribute_command_base_and_modifiers() {
+    let mut game = game(2);
+    let alpha = game.join(1, "Alpha", None, 10);
+    assert!(
+        game.state
+            .admin
+            .op(plank_ports::NameAndId::of(&GameProfile::offline("Alpha")))
+    );
+    game.ticks(10);
+    let entity = game.entity_id(1);
+    let armor = |game: &Game| game.player(1).living().attributes.value("minecraft:armor");
+
+    let mark = packets(&alpha).len();
+    let commands = [
+        "attribute Alpha minecraft:armor base set 5",
+        "attribute Alpha armor modifier add plank:a 2 add_value",
+        "attribute Alpha armor modifier add plank:a 3 add_value",
+        "attribute Alpha armor modifier add plank:b 0.5 add_multiplied_total",
+    ];
+    for text in commands {
+        run_command(&mut game, 1, text);
+    }
+    assert_eq!(armor(&game), 10.5);
+    let commands = [
+        "attribute Alpha armor get",
+        "attribute Alpha armor base get 10",
+        "attribute Alpha armor modifier value get plank:a",
+        "attribute Alpha armor modifier remove plank:a",
+        "attribute Alpha armor modifier remove plank:a",
+        "attribute Alpha armor base reset",
+        "attribute Alpha minecraft:follow_range get",
+    ];
+    for text in commands {
+        run_command(&mut game, 1, text);
+    }
+    assert_eq!(
+        feedback(&alpha, mark),
+        [
+            "commands.attribute.base_value.set.success",
+            "commands.attribute.modifier.add.success",
+            "commands.attribute.failed.modifier_already_present",
+            "commands.attribute.modifier.add.success",
+            "commands.attribute.value.get.success",
+            "commands.attribute.base_value.get.success",
+            "commands.attribute.modifier.value.get.success",
+            "commands.attribute.modifier.remove.success",
+            "commands.attribute.failed.no_modifier",
+            "commands.attribute.base_value.reset.success",
+            "commands.attribute.failed.no_attribute",
+        ]
+    );
+    assert_eq!(armor(&game), 0.0);
+    assert!(
+        game.player(1)
+            .living()
+            .attributes
+            .has_modifier("minecraft:armor", "plank:b")
+    );
+    // The changed armor is synced at the next tracker pass, its modifiers as they stand.
+    game.ticks(2);
+    let id = varint(entity);
+    let updates: Vec<Vec<u8>> = tracking_since(&alpha, mark)
+        .into_iter()
+        .filter(|(packet, body)| *packet == cb::UPDATE_ATTRIBUTES && body.starts_with(&id))
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(
+        updates,
+        [attributes_body(
+            entity,
+            vec![snapshot("minecraft:armor", 0.0, &[("plank:b", 0.5, 2)])]
+        )]
+    );
+}
+
+/// A node of a `commands` packet as text: kind, name, parser and suggestions, flags, then its
+/// children sorted by name.
+fn render_node(tree: &plank_protocol::packets::play::command::Commands, index: usize) -> String {
+    use plank_protocol::packets::play::command::CommandNodeKind;
+    let node = &tree.nodes[index];
+    let head = match &node.kind {
+        CommandNodeKind::Root => "root".to_owned(),
+        CommandNodeKind::Literal { name } => format!("literal {name}"),
+        CommandNodeKind::Argument {
+            name,
+            parser,
+            suggestions,
+        } => format!("argument {name} {parser:?} {suggestions:?}"),
+    };
+    let mut children: Vec<String> = node
+        .children
+        .iter()
+        .map(|&child| render_node(tree, usize::try_from(child).unwrap()))
+        .collect();
+    children.sort();
+    format!(
+        "{head} exec={} restricted={} redirect={:?} [{}]",
+        node.executable,
+        node.restricted,
+        node.redirect,
+        children.join(", ")
+    )
+}
+
+fn root_child(tree: &plank_protocol::packets::play::command::Commands, name: &str) -> usize {
+    use plank_protocol::packets::play::command::CommandNodeKind;
+    tree.nodes[0]
+        .children
+        .iter()
+        .map(|&child| usize::try_from(child).unwrap())
+        .find(|&child| {
+            matches!(&tree.nodes[child].kind, CommandNodeKind::Literal { name: n } if n == name)
+        })
+        .unwrap_or_else(|| panic!("no root {name}"))
+}
+
+#[test]
+fn attribute_command_tree_matches_paper() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/26.3/m6/commands.op2.bin");
+    let paper: plank_protocol::packets::play::command::Commands =
+        plank_protocol::decode_exact(&std::fs::read(path).unwrap()).unwrap();
+    let registry = crate::game::commands::CommandRegistry::vanilla();
+    let plank = crate::game::commands::tree::commands_packet(registry.dispatcher(), 2);
+    assert_eq!(
+        render_node(&plank, root_child(&plank, "attribute")),
+        render_node(&paper, root_child(&paper, "attribute"))
+    );
 }

@@ -1,7 +1,6 @@
 //! Attribute definitions (M10 design D21, D44): default, min, max, syncable and sentiment per
-//! attribute, from the data probe (`plank-data`'s attribute table, W0-A).
-//!
-//! W0 stub: a small fallback table of the defaults the stubs need; AT (W1) reads the probe.
+//! attribute, from the data probe (`plank-data`'s attribute table, W0-A), and the player's
+//! default supplier (`Player.createAttributes`, from the probe's entity types).
 
 /// The player's attributes the stubs read, by key.
 pub mod names {
@@ -31,6 +30,12 @@ pub mod names {
     pub const SAFE_FALL_DISTANCE: &str = "minecraft:safe_fall_distance";
     /// `minecraft:fall_damage_multiplier`.
     pub const FALL_DAMAGE_MULTIPLIER: &str = "minecraft:fall_damage_multiplier";
+    /// `minecraft:scale`.
+    pub const SCALE: &str = "minecraft:scale";
+    /// `minecraft:gravity`.
+    pub const GRAVITY: &str = "minecraft:gravity";
+    /// `minecraft:sweeping_damage_ratio`.
+    pub const SWEEPING_DAMAGE_RATIO: &str = "minecraft:sweeping_damage_ratio";
 }
 
 /// One attribute's definition.
@@ -48,22 +53,71 @@ pub struct AttributeDefinition {
     pub syncable: bool,
 }
 
-/// The definition of the attribute `name`.
+impl AttributeDefinition {
+    /// `sanitizeValue`: clamped into the range, NaN becomes the minimum.
+    pub fn sanitize(&self, value: f64) -> f64 {
+        if value.is_nan() {
+            self.min
+        } else {
+            value.clamp(self.min, self.max)
+        }
+    }
+
+    fn of(attribute: &'static plank_data::attributes::Attribute) -> Self {
+        Self {
+            name: attribute.name,
+            default: attribute.default,
+            min: attribute.min,
+            max: attribute.max,
+            syncable: attribute.syncable,
+        }
+    }
+}
+
+/// The definition of the attribute `name` (a `minecraft:` key).
 pub fn definition(name: &str) -> Option<AttributeDefinition> {
-    let _ = name;
-    None
+    plank_data::attributes::attribute_named(name).map(AttributeDefinition::of)
+}
+
+/// The definition of the attribute with registry id `id`.
+pub fn definition_by_id(id: u16) -> Option<AttributeDefinition> {
+    plank_data::attributes::attribute(id).map(AttributeDefinition::of)
+}
+
+/// The registry id of `name` (`minecraft:attribute`).
+pub fn registry_id(name: &str) -> Option<u16> {
+    plank_data::attributes::attribute_id(name)
+}
+
+/// The player's default supplier (`Player.createAttributes`): `(registry id, base)` pairs.
+pub fn player_supplier() -> &'static [(u16, f64)] {
+    plank_data::entities::entity_type_named("minecraft:player")
+        .and_then(|ty| ty.attributes)
+        .unwrap_or(&[])
 }
 
 /// The value an entity has for `name` with no instance or modifier: the player supplier's
-/// base for the attributes of [`names`], otherwise 0.
+/// base, otherwise the attribute's default, otherwise 0.
 pub fn default_value(name: &str) -> f64 {
-    match name {
-        names::MAX_HEALTH => 20.0,
-        names::MOVEMENT_SPEED => f64::from(0.1_f32),
-        names::ATTACK_DAMAGE | names::FALL_DAMAGE_MULTIPLIER => 1.0,
-        names::ATTACK_SPEED => 4.0,
-        names::BLOCK_INTERACTION_RANGE => 4.5,
-        names::ENTITY_INTERACTION_RANGE | names::SAFE_FALL_DISTANCE => 3.0,
-        _ => 0.0,
+    plank_data::entities::player_attribute_base(name).unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_defaults_from_the_probe() {
+        assert_eq!(default_value(names::MAX_HEALTH), 20.0);
+        assert_eq!(default_value(names::MOVEMENT_SPEED), f64::from(0.1_f32));
+        assert_eq!(default_value(names::ATTACK_DAMAGE), 1.0);
+        assert_eq!(default_value(names::ATTACK_SPEED), 4.0);
+        assert_eq!(default_value(names::BLOCK_INTERACTION_RANGE), 4.5);
+        assert_eq!(default_value(names::ENTITY_INTERACTION_RANGE), 3.0);
+        assert_eq!(default_value("minecraft:nope"), 0.0);
+        let attack_damage = definition(names::ATTACK_DAMAGE).unwrap();
+        assert!(!attack_damage.syncable);
+        assert_eq!(attack_damage.default, 2.0);
+        assert!(!player_supplier().is_empty());
     }
 }

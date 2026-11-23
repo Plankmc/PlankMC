@@ -50,9 +50,7 @@ use std::sync::OnceLock;
 use bytes::Bytes;
 use plank_data::registry::static_registry;
 use plank_ports::ConnectionId;
-use plank_protocol::packets::play::entity::{
-    attribute_operation, hand, player_data, pose, swing_type,
-};
+use plank_protocol::packets::play::entity::{hand, player_data, pose, swing_type};
 use plank_protocol::packets::play::{
     self, AddEntity, AttributeModifier, AttributeSnapshot, BundleDelimiter, DeltaStep,
     EntityDataItem, EntityDataValue, EntityPositionSync, MoveEntityPos, MoveEntityPosRot,
@@ -240,6 +238,7 @@ impl Tracking {
         others: &FxHashMap<ConnectionId, Player>,
     ) {
         let id = newcomer.connection_id();
+        attributes::create_saved_instances(newcomer);
         self.tracked.insert(id, Tracked::new(newcomer));
         let mut views = self.waypoint_views(others);
         // Paper's chunk loader has not added the newcomer yet, so no chunk counts as visible
@@ -318,7 +317,9 @@ impl Tracking {
                     _ => return,
                 };
                 tracked.data.set_flag(FLAG_SPRINTING, sprinting);
-                tracked.attributes.set_sprinting(sprinting);
+                if let Some(player) = players.get_mut(&connection) {
+                    attributes::set_sprinting(player, sprinting);
+                }
             }
             // `handlePunch` → `swing(MAIN_HAND, DEFAULT, false)`: viewers only.
             PacketInput::Punch if tracked.swing.start_if_able(DEFAULT_SWING_DURATION) => {

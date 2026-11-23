@@ -538,9 +538,12 @@ async fn window0_report(server: &Server) -> Report {
     s.finish().await.unwrap()
 }
 
-/// Equipped item attributes.
-const WHY_ATTRIBUTES: &str = "Plank does not apply equipped item attribute modifiers, so it \
-    sends no update_attributes (M7 W3 known difference)";
+/// A loaded player's saved attribute instances.
+const WHY_ATTRIBUTES: &str = "Plank does not load a player's saved attribute instances yet \
+    (PL, M10 W2): a loaded player has the three instances every save carries (both ranges and \
+    movement speed), so its first sync merges the helmet's armor modifiers into one \
+    update_attributes, while Paper first sends the six saved instances and then the helmet's \
+    modifiers in a second packet";
 /// Item entities do not merge.
 const WHY_NO_MERGE: &str = "Paper merges two item entities of the same stack lying together \
     (remove_entities of one, the other's count in set_entity_data, one pickup of 2; which of \
@@ -548,9 +551,9 @@ const WHY_NO_MERGE: &str = "Paper merges two item entities of the same stack lyi
     Plank's simplified item entities never merge (D26, known difference \"Item entity \
     physics\")";
 /// A spear dropped and picked up again.
-const WHY_SPEAR_SEEN: &str = "Equipped item attributes (WHY_ATTRIBUTES; where Paper's \
-    update_attributes falls among the item's packets depends on the tick, so both sides are \
-    pinned by content)";
+const WHY_SPEAR_SEEN: &str = "Where the attack-speed update_attributes of the emptied and \
+    refilled hand falls among the item entity's packets depends on the tick the tracker runs \
+    on, so both sides are pinned by content";
 
 /// Paper and Plank differences of [`inventory_differential`].
 const KNOWN_ITEMS: &[Known] = &[
@@ -577,40 +580,10 @@ const KNOWN_ITEMS: &[Known] = &[
         why: WHY_NO_MERGE,
     },
     Known {
-        label: "hash can_break: pick up @Alpha",
-        paper: Expect::Is("attributes Alpha 5=4 []"),
-        plank: Expect::Is("-"),
-        why: WHY_ATTRIBUTES,
-    },
-    Known {
-        label: "hash can_break: pick up @Bravo",
-        paper: Expect::Is("equipment Alpha [0=-] | attributes Alpha 5=4 []"),
-        plank: Expect::Is("equipment Alpha [0=-]"),
-        why: WHY_ATTRIBUTES,
-    },
-    Known {
-        label: "hash can_break: put back @Alpha",
-        paper: Expect::Is(
-            "attributes Alpha 5=4 [minecraft:base_attack_speed -2.799999952316284 op 0]",
-        ),
-        plank: Expect::Is("-"),
-        why: WHY_ATTRIBUTES,
-    },
-    Known {
-        label: "hash can_break: put back @Bravo",
-        paper: Expect::Is(
-            "equipment Alpha [0=1 wooden_pickaxe {can_break=AdventurePredicate(AdventurePredicate { predicates: [BlockPredicate { blocks: Some(Direct([stone])), state: None, nbt: None, components: [] }] })}] | attributes Alpha 5=4 [minecraft:base_attack_speed -2.799999952316284 op 0]",
-        ),
-        plank: Expect::Is(
-            "equipment Alpha [0=1 wooden_pickaxe {can_break=AdventurePredicate(AdventurePredicate { predicates: [BlockPredicate { blocks: Some(Direct([stone])), state: None, nbt: None, components: [] }] })}]",
-        ),
-        why: WHY_ATTRIBUTES,
-    },
-    Known {
         label: "Q drop a spear @Alpha",
         paper: Expect::Has("attributes Alpha 5=4 [minecraft:base_attack_speed"),
-        plank: Expect::Lacks("attributes"),
-        why: WHY_ATTRIBUTES,
+        plank: Expect::Has("attributes Alpha 5=4 [minecraft:base_attack_speed"),
+        why: WHY_SPEAR_SEEN,
     },
     Known {
         label: "Q drop a spear @Bravo",
@@ -619,62 +592,6 @@ const KNOWN_ITEMS: &[Known] = &[
             "take E1 by Alpha amount 1 | remove [E1] | equipment Alpha [0=1 wooden_spear]",
         ),
         why: WHY_SPEAR_SEEN,
-    },
-    Known {
-        label: "quick move 11 (helmet to armor) @Alpha",
-        paper: Expect::Is(
-            "sound 73 source 7 at (4, -480, 4) volume 1 | slot w0 s12 #5 1 leather_helmet | slot w0 s13 #11 - | attributes Alpha 1=0 [minecraft:armor.helmet 1 op 0] 2=0 [minecraft:armor.helmet 0 op 0]",
-        ),
-        plank: Expect::Is(
-            "sound 73 source 7 at (4, -480, 4) volume 1 | slot w0 s12 #5 1 leather_helmet | slot w0 s13 #11 -",
-        ),
-        why: WHY_ATTRIBUTES,
-    },
-    Known {
-        label: "quick move 11 (helmet to armor) @Bravo",
-        paper: Expect::Is(
-            "sound 73 source 7 at (4, -480, 4) volume 1 | equipment Alpha [5=1 leather_helmet] | attributes Alpha 1=0 [minecraft:armor.helmet 1 op 0] 2=0 [minecraft:armor.helmet 0 op 0]",
-        ),
-        plank: Expect::Is(
-            "sound 73 source 7 at (4, -480, 4) volume 1 | equipment Alpha [5=1 leather_helmet]",
-        ),
-        why: WHY_ATTRIBUTES,
-    },
-    Known {
-        label: "take helmet from 5 @Alpha",
-        paper: Expect::Is(
-            "slot w0 s14 #5 - | slot w0 s15 #0 - | slot w0 s16 #5 - | cursor 1 leather_helmet | attributes Alpha 1=0 [] 2=0 []",
-        ),
-        plank: Expect::Is(
-            "slot w0 s14 #5 - | slot w0 s15 #0 - | slot w0 s16 #5 - | cursor 1 leather_helmet",
-        ),
-        why: WHY_ATTRIBUTES,
-    },
-    Known {
-        label: "take helmet from 5 @Bravo",
-        paper: Expect::Is("equipment Alpha [5=-] | attributes Alpha 1=0 [] 2=0 []"),
-        plank: Expect::Is("equipment Alpha [5=-]"),
-        why: WHY_ATTRIBUTES,
-    },
-    Known {
-        label: "put helmet on 5 @Alpha",
-        paper: Expect::Is(
-            "sound 73 source 7 at (4, -480, 4) volume 1 | slot w0 s17 #5 1 leather_helmet | slot w0 s18 #0 - | slot w0 s19 #5 1 leather_helmet | attributes Alpha 1=0 [minecraft:armor.helmet 1 op 0] 2=0 [minecraft:armor.helmet 0 op 0]",
-        ),
-        plank: Expect::Is(
-            "sound 73 source 7 at (4, -480, 4) volume 1 | slot w0 s17 #5 1 leather_helmet | slot w0 s18 #0 - | slot w0 s19 #5 1 leather_helmet",
-        ),
-        why: WHY_ATTRIBUTES,
-    },
-    Known {
-        label: "put helmet on 5 @Bravo",
-        paper: Expect::Is(
-            "sound 73 source 7 at (4, -480, 4) volume 1 | equipment Alpha [5=1 leather_helmet] | attributes Alpha 1=0 [minecraft:armor.helmet 1 op 0] 2=0 [minecraft:armor.helmet 0 op 0]",
-        ),
-        plank: Expect::Is(
-            "sound 73 source 7 at (4, -480, 4) volume 1 | equipment Alpha [5=1 leather_helmet]",
-        ),
-        why: WHY_ATTRIBUTES,
     },
 ];
 
@@ -1331,7 +1248,7 @@ const KNOWN_CONTAINERS: &[Known] = &[
             r#"held 3 | content w0 s1 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 37=13 oak_log, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 shield] carried - | slot w0 s2 #45 1 shield | content w0 s3 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 37=13 oak_log, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 shield] carried - | slot w0 s4 #45 1 shield | attributes Alpha 13=3 [] 1=0 [] 26=0.10000000149011612 [] 2=0 [] 5=4 [] 8=4.5 [] | attributes Alpha 1=0 [minecraft:armor.helmet 1 op 0] 2=0 [minecraft:armor.helmet 0 op 0]"#,
         ),
         plank: Expect::Is(
-            r#"held 3 | content w0 s1 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 37=13 oak_log, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 shield] carried - | slot w0 s2 #45 1 shield | content w0 s3 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 37=13 oak_log, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 shield] carried - | slot w0 s4 #45 1 shield | attributes Alpha 13=3 [] 26=0.10000000149011612 [] 8=4.5 []"#,
+            r#"held 3 | content w0 s1 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 37=13 oak_log, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 shield] carried - | slot w0 s2 #45 1 shield | content w0 s3 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 37=13 oak_log, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 shield] carried - | slot w0 s4 #45 1 shield | attributes Alpha 13=3 [] 1=0 [minecraft:armor.helmet 1 op 0] 26=0.10000000149011612 [] 2=0 [minecraft:armor.helmet 0 op 0] 8=4.5 []"#,
         ),
         why: WHY_ATTRIBUTES,
     },
@@ -1341,7 +1258,7 @@ const KNOWN_CONTAINERS: &[Known] = &[
             r#"held 5 | content w0 s1 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 shield, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}] carried - | slot w0 s2 #45 1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })} | content w0 s3 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 shield, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}] carried - | slot w0 s4 #45 1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })} | attributes Alpha 13=3 [] 1=0 [] 26=0.10000000149011612 [] 2=0 [] 5=4 [] 8=4.5 [] | attributes Alpha 1=0 [minecraft:armor.helmet 1 op 0] 2=0 [minecraft:armor.helmet 0 op 0]"#,
         ),
         plank: Expect::Is(
-            r#"held 5 | content w0 s1 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 shield, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}] carried - | slot w0 s2 #45 1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })} | content w0 s3 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 shield, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}] carried - | slot w0 s4 #45 1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })} | attributes Alpha 13=3 [] 26=0.10000000149011612 [] 8=4.5 []"#,
+            r#"held 5 | content w0 s1 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 shield, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}] carried - | slot w0 s2 #45 1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })} | content w0 s3 n46 [5=1 leather_helmet {dyed_color=Int(255)}, 36=1 diamond_sword {damage=Int(9), enchantments=Enchantments(Enchantments { levels: {sharpness: 2} })}, 38=3 stone {custom_name=Text(Component(TextComponent { content: Text("Red"), style: Style { color: Some(Named(Red)), shadow_color: None, bold: Some(true), italic: None, underlined: None, strikethrough: None, obfuscated: None, click_event: None, hover_event: None, insertion: None, font: None } }))}, 39=1 shield, 40=1 written_book {written_book_content=WrittenBook(WrittenBookContent { title: Filterable { raw: "T", filtered: None }, author: "A", generation: 0, pages: [Filterable { raw: Component(TextComponent { content: Text("p") }), filtered: None }], resolved: false })}, 41=2 firework_rocket {fireworks=Fireworks(Fireworks { flight_duration: 2, explosions: [FireworkExplosion { shape: Star, colors: [16711680], fade_colors: [], has_trail: false, has_twinkle: false }] })}, 42=1 stone {attribute_modifiers=AttributeModifiers([AttributeEntry { attribute: attack_damage, id: Identifier(plank:test), amount: 2.0, operation: AddValue, slot: Mainhand, display: Default }])}, 45=1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })}] carried - | slot w0 s4 #45 1 potion {potion_contents=PotionContents(PotionContents { potion: Some(swiftness), custom_color: None, custom_effects: [], custom_name: None })} | attributes Alpha 13=3 [] 1=0 [minecraft:armor.helmet 1 op 0] 26=0.10000000149011612 [] 2=0 [minecraft:armor.helmet 0 op 0] 8=4.5 []"#,
         ),
         why: WHY_ATTRIBUTES,
     },

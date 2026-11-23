@@ -201,6 +201,11 @@ impl Player {
         }
     }
 
+    /// The living state (M10 D22).
+    pub fn living(&self) -> &plank_game::living::LivingState {
+        &self.living
+    }
+
     /// The living state, mutable (M10 D22).
     pub fn living_mut(&mut self) -> &mut plank_game::living::LivingState {
         &mut self.living
