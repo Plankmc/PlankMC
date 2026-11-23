@@ -38,6 +38,10 @@
 //!   exact positions and rotations, attack, punch, interact, hotbar, sprint, drop and move
 //!   senders, and per-client packet logs of combat packets (damage, health, motion, sounds,
 //!   attributes, entity data, equipment, kicks).
+//! * [`living_cases`]: the M10 living harness: a real-time survival scripted player (health,
+//!   food and effect timelines, scripted falls with ground flags, the death screen and the
+//!   `client_command` respawn, eating with `use_item` and its release) and timelines of the
+//!   living packets per player.
 //! * [`auth_server`]: a fake Minecraft services server (discovery, `join`, `hasJoined`,
 //!   `/publickeys`) with fault modes and a fixed test services key, for online-mode tests.
 
@@ -55,6 +59,7 @@ pub mod fixtures;
 pub mod harness;
 pub mod interaction;
 pub mod inventory_cases;
+pub mod living_cases;
 pub mod movement_cases;
 pub mod paper;
 pub mod rcon;

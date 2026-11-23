@@ -42,6 +42,7 @@ mod fixture_pull;
 mod paper_commands;
 mod paper_m10_combat;
 mod paper_m10_entities;
+mod paper_m10_living;
 mod paper_m7;
 mod paper_m9;
 mod paper_m9_area;

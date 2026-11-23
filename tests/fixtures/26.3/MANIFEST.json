@@ -1530,6 +1530,86 @@
       "kind": "packet",
       "source": "m10/x1/s1/teleport_entity.s1.0.alpha.bin",
       "note": "`tp` of an item to (3.5, -60, 3.5) (S1): zero delta and rotation, no relative flags, on ground"
+    },
+    {
+      "path": "m10/x2/cooldown.ender_pearl.bin",
+      "bytes": 23,
+      "sha256": "89545aeffc24a264ade8fb48976c0b047e9868ad08d6656dbb7316f647bfbcb4",
+      "kind": "packet",
+      "source": "m10-x2/bodies/cooldown.ender_pearl.bin",
+      "note": "S15: an ender pearl thrown: cooldown group minecraft:ender_pearl, 20 ticks (the 0 follows at expiry)"
+    },
+    {
+      "path": "m10/x2/damage_event.fall.bin",
+      "bytes": 5,
+      "sha256": "55005ced1abc0da58021297a58ff981539898c5407e56fffab0ed2997eb5950c",
+      "kind": "packet",
+      "source": "m10-x2/bodies/damage_event.fall.bin",
+      "note": "S11: a 25-block fall onto grass: the player (1), damage type fall, no entity, no position"
+    },
+    {
+      "path": "m10/x2/entity_event.death_smoke.bin",
+      "bytes": 5,
+      "sha256": "324eb3dd5f9758051833f0ea05e6406bcbf8c68f64f6948e282b04b7b7b1ffbd",
+      "kind": "packet",
+      "source": "m10-x2/bodies/entity_event.death_smoke.bin",
+      "note": "S11: entity event 60 for the dead player (1), 20 ticks after its death, just before remove_entities"
+    },
+    {
+      "path": "m10/x2/player_combat_kill.fell_ladder.bin",
+      "bytes": 255,
+      "sha256": "48a1318594664f3514f30b85ce839ebdba956e1bff1e2117319e07e9e70d1e5b",
+      "kind": "packet",
+      "source": "m10-x2/bodies/player_combat_kill.fell_ladder.bin",
+      "note": "S11: stepping off the top of a ladder and falling 25 blocks: death.fell.accident.ladder with the player's name (hover and click events)"
+    },
+    {
+      "path": "m10/x2/player_combat_kill.hidden.bin",
+      "bytes": 4,
+      "sha256": "99af6dc6473511efb28cff7f7496d802e26d96e78eaa315caaedc2268611cd3b",
+      "kind": "packet",
+      "source": "m10-x2/bodies/player_combat_kill.hidden.bin",
+      "note": "S11: `/kill` with show_death_messages false: player 1, an empty text"
+    },
+    {
+      "path": "m10/x2/remove_mob_effect.absorption.bin",
+      "bytes": 2,
+      "sha256": "764c8a3561c7cf261771b4e1969b84c210836f3c034baebac5e49a394a6ee0a9",
+      "kind": "packet",
+      "source": "m10-x2/bodies/remove_mob_effect.absorption.bin",
+      "note": "S14: absorption removed in the tick its absorption amount reached 0 (player 1)"
+    },
+    {
+      "path": "m10/x2/respawn.after_death.bin",
+      "bytes": 69,
+      "sha256": "aff318605570afc8fa1d96b4ca5a786093b64e119ff15bfab4d467958bebeb32",
+      "kind": "packet",
+      "source": "m10-x2/bodies/respawn.after_death.bin",
+      "note": "S9: the respawn after a death at the world spawn: overworld, survival, no previous mode, flat, the last death location, nothing kept"
+    },
+    {
+      "path": "m10/x2/set_experience.respawn_kept.bin",
+      "bytes": 6,
+      "sha256": "c0a3defad6381a875c024ca8beb61a64c88028cd2ffe69d09f16b7fa976e7973",
+      "kind": "packet",
+      "source": "m10-x2/bodies/set_experience.respawn_kept.bin",
+      "note": "S11: the experience bar sent in the respawn with keep_inventory: progress 1/7, level 5, total 1"
+    },
+    {
+      "path": "m10/x2/update_mob_effect.hidden_chain_downgrade.bin",
+      "bytes": 6,
+      "sha256": "b5daec96952c9ea96fcd899c87f027303fb1cea2d10a4cf787ea2f7f59ae4599",
+      "kind": "packet",
+      "source": "m10-x2/bodies/update_mob_effect.hidden_chain_downgrade.bin",
+      "note": "S14: strength II expired over a hidden strength I: amplifier 0, 699 ticks left, flags visible and icon without blend"
+    },
+    {
+      "path": "m10/x2/update_mob_effect.speed_ii.bin",
+      "bytes": 6,
+      "sha256": "74e478e8d512338dbeef3248547d9728b7c59c4b5b847086ffba32f1a52539a1",
+      "kind": "packet",
+      "source": "m10-x2/bodies/update_mob_effect.speed_ii.bin",
+      "note": "S14: `/effect give speed 30 1`: speed amplifier 1, 600 ticks, flags visible, icon and blend"
     }
   ]
 }

@@ -5,8 +5,8 @@ what the M3 (Anvil worlds) and M4 (multiplayer packets) tests need; the M6 comma
 and the M7 packets (`m7/`) come from **Paper 26.3-252** (same protocol), the M9 packets (`m9/`)
 from **Paper 26.3-256**, `m9/java_hash_cases.txt` from the JDK 25 collections,
 `m9b/climate_cases.txt` from the official 26.3 server jar (Plank's climate probe) and the M9b
-particles (`m9b/level_particles.*`) from **Paper 26.3-257**, and the M10 entity and combat packets
-(`m10/x1/`, `m10/x3/`) from **Paper 26.3-258**. The whole folder stays under 578 KiB:
+particles (`m9b/level_particles.*`) from **Paper 26.3-257**, and the M10 entity, living and combat packets
+(`m10/x1/`, `m10/x2/`, `m10/x3/`) from **Paper 26.3-258**. The whole folder stays under 578 KiB:
 450 KiB, plus 64 KiB added in M9 for `m9/` and 64 KiB in M9b for `m9b/`
 (`cargo xtask fixtures verify` enforces it).
 
@@ -60,6 +60,7 @@ fixtures never depend on the code they test.
 | `m9b/climate/` | `cargo xtask extract-data --probe-only` (M9b D36): `xtask/probe/ClimateCases.java` run next to the data probe in `eclipse-temurin:25-jdk` against the cached official 26.3 server jar (ADR 0013); `xtask/src/probe.rs` checks its shape and stages it |
 | `m9b-world/eyeblossom/` | `plank-testkit` `tests/paper_m9b_world.rs` `s5_eyeblossom` (M9b spike S5): a throwaway flat Paper 26.3-257 (offline, view and simulation distance 4, `spawn-protection=0`, no structures, no mobs) started through `plank_testkit::tick_cases`, frozen before Alpha joined; closed eyeblossoms placed with RCON at time 6000, then `time set 12600` (later 23500) with `random_tick_speed 64` until the first flip and 0 after it; every `level_particles` and `sound` body Alpha received in the flipping steps |
 | `m10-x3/bodies/` | `plank-testkit` `tests/paper_m10_combat.rs` (M10 spikes S16–S21, X3): throwaway flat Paper 26.3-258 servers (offline, view and simulation distance 4, `spawn-protection=0`, no structures, no mobs, difficulty normal, `natural_health_regeneration false`) started through `plank_testkit::combat_cases`; three to five operators (Attacker, Victim, Observer, Sweeper, Outsider) placed with RCON `tp` at exact positions and rotations, then attacks, punches, interacts, hotbar changes, sprinting and `/damage` in real time (players are never frozen); each staged body is the `nth` body of one packet a player received during one action, plus one report per spike (`s16_pvp_hit.txt` … `s21_damage.txt`) |
+| `m10-x2/bodies/` | `plank-testkit` `tests/paper_m10_living.rs` (M10 spikes S9–S15, X2): throwaway flat Paper 26.3-258 servers (offline, view and simulation distance 4, `spawn-protection=0`, no structures, no mobs, difficulty normal, `natural_health_regeneration false`) started through `plank_testkit::tick_cases::TickServer`; Alpha (and Bravo watching) joined as operators and were scripted in real time with `plank_testkit::living_cases` (players are never frozen): kills, respawns, falls by move packets, contact scenes, effects and eating; each test staged every living-packet body per case (`<test>/<case>/<player>.<index>.<packet>.bin`) and its report (`<test>.txt`); the chosen bodies were copied to `bodies/<packet>.<case>.bin` |
 
 A throwaway's clean stop is detected by Paper's `All RegionFile I/O tasks to complete` line:
 26.3 no longer logs vanilla's `ThreadedAnvilChunkStorage: All dimensions are saved`.
@@ -372,6 +373,27 @@ takes the packet from the file name before the first dot). The spike answers are
 | `m10/x1/set_experience.orb_total_7_level_1.bin` | the seventh orb of 1 (S6): level 1, progress 0, total 7 |
 | `m10/x1/take_item_entity.item_pickup.bin` | Alpha picking up a 1-stone item whose pickup delay ran out (S1): item, collector, count 1 |
 | `m10/x1/teleport_entity.item_tp.bin` | `tp` of an item to (3.5, -60, 3.5) (S1): zero delta and rotation, no relative flags, on ground |
+### Living packets (`m10/x2/`)
+
+The `.bin` files are clientbound play packet bodies exactly as Paper 26.3-258 sent them, without
+the packet id or length prefix, from `plank-testkit` `tests/paper_m10_living.rs` (the manifest
+`source` is the staged `m10-x2/bodies/<file>`). Each must decode into its Plank packet struct and
+re-encode to the same bytes (`crates/plank-protocol/tests/packet_golden.rs`,
+`m10_every_captured_body_round_trips`). The spike answers are in
+`reference/m10-research/spikes-m10-x2.md`.
+
+| Fixture | Why |
+|---|---|
+| `m10/x2/cooldown.ender_pearl.bin` | S15: an ender pearl thrown: group `minecraft:ender_pearl`, 20 ticks |
+| `m10/x2/damage_event.fall.bin` | S11: a 25-block fall: the player, damage type `fall`, no entity, no position |
+| `m10/x2/entity_event.death_smoke.bin` | S11: entity event 60 for the dead player, 20 ticks after its death |
+| `m10/x2/player_combat_kill.fell_ladder.bin` | S11: a fall off a ladder: `death.fell.accident.ladder` with the player's name component |
+| `m10/x2/player_combat_kill.hidden.bin` | S11: `show_death_messages false`: an empty text |
+| `m10/x2/remove_mob_effect.absorption.bin` | S14: absorption removed when its amount reached 0 |
+| `m10/x2/respawn.after_death.bin` | S9: the respawn after a death: overworld, survival, the last death location, nothing kept |
+| `m10/x2/set_experience.respawn_kept.bin` | S11: the experience bar of a respawn with `keep_inventory` |
+| `m10/x2/update_mob_effect.hidden_chain_downgrade.bin` | S14: strength II expired over a hidden strength I: amplifier 0, 699 ticks, no blend flag |
+| `m10/x2/update_mob_effect.speed_ii.bin` | S14: `/effect give speed 30 1`: amplifier 1, 600 ticks, visible, icon and blend |
 
 ### Worlds (`worlds/`)
 
