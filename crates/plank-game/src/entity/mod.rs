@@ -37,14 +37,17 @@ pub mod store;
 pub mod tnt;
 pub mod types;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use plank_data::shapes::Aabb;
 use plank_nbt::Compound;
-use plank_types::{BlockPos, Vec3};
+use plank_types::{BlockPos, ChunkPos, Vec3};
 
+use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
+use index::Visibility;
 
 /// Who an entity-facing rule acts on: a record of the store or a player proxy, by entity id
 /// (D5, D6). Block hooks (`entity_inside`, `step_on`, `fall_on`), damage sources and the
@@ -189,8 +192,12 @@ pub struct EntityBase {
     pub custom_name: Option<plank_nbt::Tag>,
     /// `CustomNameVisible`.
     pub custom_name_visible: bool,
+    /// `HasVisualFire`.
+    pub has_visual_fire: bool,
     /// `Tags`.
     pub tags: Vec<String>,
+    /// `data`: the entity's custom data compound, when not empty.
+    pub custom_data: Option<Compound>,
     /// `PortalCooldown`.
     pub portal_cooldown: i32,
     /// `tickCount` (not saved).
@@ -246,7 +253,9 @@ impl EntityBase {
             glowing: false,
             custom_name: None,
             custom_name_visible: false,
+            has_visual_fire: false,
             tags: Vec::new(),
+            custom_data: None,
             portal_cooldown: 0,
             tick_count: 0,
             removal: None,
@@ -336,8 +345,216 @@ impl Entity {
 /// the entity outbox ([`events::EntityEvents`]), drained by the application afterwards (drain
 /// 2b). `/tick freeze` skips it (the application does not call it while frozen).
 ///
-/// W0 stub: the store holds no simulated kind yet (items still tick in the application), so
-/// nothing happens. ES (W1) fills the lifecycle and the list, EA the activation.
+/// (b) refreshes the level's height in the index and, while the application does not push
+/// chunk levels, pulls the levels of the occupied chunks from the world (not loaded: hidden;
+/// block ticking: ticking; else tracked). (d) walks the tick list as it stood when the pass
+/// started (entities appended during the pass tick next tick; entities removed or no longer
+/// ticking are skipped): `commonTick` (old position and rotation, `tickCount + 1`,
+/// `invulnerableTime − 1`), then, when [`activation::is_active`], the kind's tick, otherwise its
+/// inactive tick. Primed TNT and falling blocks are never throttled. Static entities do
+/// nothing. Items run the M7 item tick ([`item::ItemEntity::tick`]) until IT (W2) replaces it,
+/// and Paper's inactive item tick (pickup delay, age, despawn) otherwise.
 pub fn tick_entities(world: &mut dyn BlockWorld) {
-    let _ = world;
+    // (b) Lifecycle.
+    let (min_y, height) = (world.min_y(), world.height());
+    world.context().entities.set_height(min_y, height);
+    if !world.context_ref().entities.levels_pushed() {
+        let levels: HashMap<ChunkPos, Visibility> = world
+            .context_ref()
+            .entities
+            .occupied_chunks()
+            .into_iter()
+            .map(|chunk| (chunk, world_level(world, chunk)))
+            .collect();
+        world
+            .context()
+            .entities
+            .pull_chunk_levels(|chunk| levels.get(&chunk).copied().unwrap_or(Visibility::Ticking));
+    }
+    // (c) Activation.
+    activation::update_activation(world);
+    // (d) The tick list.
+    let list = world.context_ref().entities.tick_list().to_vec();
+    for id in list {
+        if world.context_ref().entities.is_ticking(id) {
+            tick_entity(world, id);
+        }
+    }
 }
+
+/// The level of `chunk` as the world reports it (pull mode).
+fn world_level(world: &dyn BlockWorld, chunk: ChunkPos) -> Visibility {
+    let origin = BlockPos::new(chunk.x << 4, world.min_y(), chunk.z << 4);
+    if !world.is_loaded(origin) {
+        Visibility::Hidden
+    } else if world.is_block_ticking(chunk) {
+        Visibility::Ticking
+    } else {
+        Visibility::Tracked
+    }
+}
+
+/// The kinds, without their fields.
+#[derive(Clone, Copy)]
+enum Kind {
+    Item,
+    Orb,
+    Falling,
+    Tnt,
+    Static,
+}
+
+/// One entity of the tick list (`tickNonPassenger`).
+fn tick_entity(world: &mut dyn BlockWorld, id: i32) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    if !entity.base.is_alive() {
+        return;
+    }
+    common_tick(&mut entity.base);
+    let kind = match entity.kind {
+        EntityKind::Item(_) => Kind::Item,
+        EntityKind::ExperienceOrb(_) => Kind::Orb,
+        EntityKind::FallingBlock(_) => Kind::Falling,
+        EntityKind::PrimedTnt(_) => Kind::Tnt,
+        EntityKind::Static(_) => Kind::Static,
+    };
+    match kind {
+        // Never throttled (D7, S4).
+        Kind::Falling => falling_block::tick(world, id),
+        Kind::Tnt => tnt::tick(world, id),
+        Kind::Item if activation::is_active(world, id) => tick_item(world, id),
+        Kind::Item => inactive_item_tick(world, id),
+        Kind::Orb if activation::is_active(world, id) => orb::tick(world, id),
+        // Static entities never tick; an inactive orb does nothing (`Entity.inactiveTick`,
+        // S4).
+        Kind::Static | Kind::Orb => {}
+    }
+}
+
+/// `Entity`'s part of the level's per-entity tick (`commonTick`): the old position and
+/// rotation, `tickCount + 1` and the invulnerable time's countdown.
+fn common_tick(base: &mut EntityBase) {
+    base.old_pos = base.pos;
+    base.old_yaw = base.yaw;
+    base.old_pitch = base.pitch;
+    base.tick_count = base.tick_count.wrapping_add(1);
+    if base.invulnerable_time > 0 {
+        base.invulnerable_time -= 1;
+    }
+}
+
+/// The blocks an M7 item collides with, over the world.
+struct Blocks<'a>(&'a dyn BlockWorld);
+
+impl item::BlockGetter for Blocks<'_> {
+    fn block_state(&self, pos: BlockPos) -> u16 {
+        self.0.state(pos)
+    }
+
+    fn min_y(&self) -> i32 {
+        BlockWorld::min_y(self.0)
+    }
+}
+
+/// The M7 item tick of the item `id` (IT replaces it in W2), on the level's entity random.
+fn tick_item(world: &mut dyn BlockWorld, id: i32) {
+    let Some(mut entity) = world.context().entities.take_record(id) else {
+        return;
+    };
+    let mut random = std::mem::replace(&mut world.context().entity_random, JavaRandom::new(0));
+    let result = match &mut entity.kind {
+        EntityKind::Item(item) => item.tick(id, &Blocks(&*world), &mut random),
+        _ => item::TickResult::Alive,
+    };
+    world.context().entity_random = random;
+    sync_item_base(&mut entity);
+    world.context().entities.put_back(entity);
+    match result {
+        item::TickResult::Alive => world.context().entities.moved(id),
+        item::TickResult::Discarded => {
+            remove_entity(world, id, RemovalReason::Discarded);
+        }
+    }
+}
+
+/// Paper's `ItemEntity.inactiveTick`: the pickup delay and the age count, the item despawns at
+/// its lifetime; nothing moves.
+fn inactive_item_tick(world: &mut dyn BlockWorld, id: i32) {
+    let Some(Entity {
+        kind: EntityKind::Item(item),
+        ..
+    }) = world.context().entities.get_mut(id)
+    else {
+        return;
+    };
+    // The M7 item counts its own `tickCount` (the full tick advances it).
+    item.tick_count = item.tick_count.wrapping_add(1);
+    if item.pickup_delay > 0 && item.pickup_delay != item::INFINITE_PICKUP_DELAY {
+        item.pickup_delay -= 1;
+    }
+    if item.age != item::INFINITE_LIFETIME {
+        item.age += 1;
+    }
+    if item.age >= item::LIFETIME {
+        remove_entity(world, id, RemovalReason::Discarded);
+    }
+}
+
+/// Copies the M7 item's own moving fields into the base (the item's copy is the live one
+/// until IT moves them, D5).
+fn sync_item_base(entity: &mut Entity) {
+    if let EntityKind::Item(item) = &entity.kind {
+        let base = &mut entity.base;
+        base.pos = Vec3::new(item.pos[0], item.pos[1], item.pos[2]);
+        base.motion = Vec3::new(item.motion[0], item.motion[1], item.motion[2]);
+        base.yaw = item.yaw;
+        base.pitch = item.pitch;
+        base.on_ground = item.on_ground;
+        base.vertical_collision = item.vertical_collision;
+        base.horizontal_collision = item.horizontal_collision;
+        base.no_gravity = item.no_gravity;
+    }
+}
+
+/// `addFreshEntity`: adds `entity` to the store (its id must come from
+/// [`crate::world::WorldContext::entity_ids`]) and, when it is visible (its chunk is loaded),
+/// queues [`events::EntityEvent::Spawned`] so the application pairs it at once (D8). Returns
+/// its id.
+pub fn add_fresh_entity(world: &mut dyn BlockWorld, entity: Entity) -> i32 {
+    let context = world.context();
+    let id = context.entities.add(entity);
+    if context
+        .entities
+        .visibility(id)
+        .is_some_and(Visibility::is_loaded)
+    {
+        context
+            .events
+            .entities
+            .push(events::EntityEvent::Spawned { id });
+    }
+    id
+}
+
+/// `Entity.remove(reason)`: takes the entity `id` out of the store and, when it was visible,
+/// queues [`events::EntityEvent::Removed`]. Returns the removed record.
+pub fn remove_entity(world: &mut dyn BlockWorld, id: i32, reason: RemovalReason) -> Option<Entity> {
+    let context = world.context();
+    let visible = context
+        .entities
+        .visibility(id)
+        .is_some_and(Visibility::is_loaded);
+    let removed = context.entities.remove(id, reason)?;
+    if visible {
+        context
+            .events
+            .entities
+            .push(events::EntityEvent::Removed { id, reason });
+    }
+    Some(removed)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,21 +1,43 @@
 //! The entity store (M10 design D5, D7): every simulated and static entity of the level, the
 //! tick list and the spatial index, held in [`crate::world::WorldContext::entities`].
 //!
-//! The tick list is an ordered set: an entity is appended when it becomes TICKING and removed
-//! in place when it leaves (D7). Players are not records; the application files them in the
-//! index as proxies ([`EntityStore::add_player`], [`EntityStore::move_player`]) with their
-//! boxes, so every "first match" query sees them in Moonrise's order (D6).
+//! The tick list is an ordered set: an entity is appended when it becomes TICKING (added in an
+//! entity-ticking chunk, its chunk becoming entity ticking, moving into one) and removed in
+//! place when it leaves (D7, Moonrise's ordered set). An entity's visibility is its chunk's
+//! level ([`Visibility`]): HIDDEN entities (in a chunk with no loaded slices) are neither
+//! ticked nor found by queries and stay in the store until their chunk loads (they become
+//! visible again) or the application saves them with that chunk
+//! ([`EntityStore::hidden_chunks`], [`EntityStore::unload_chunk`]). Chunk levels are pushed by
+//! the application ([`EntityStore::set_chunk_level`]) or, until it does, pulled from the world
+//! by the entity phase (see [`super::index`]).
 //!
-//! W0 stub: records by id, the tick list in insertion order and the stub index; visibility
-//! (HIDDEN / TRACKED / TICKING) and chunk slots come with ES (W1).
+//! Players are not records; the application files them in the index as proxies
+//! ([`EntityStore::add_player`], [`EntityStore::move_player`]) with their boxes, so every
+//! "first match" query sees them in Moonrise's order (D6). Proxies never join the tick list.
+//!
+//! Visibility changes of existing records (not adds and removals, which the outbox carries)
+//! are kept for the application's trackers ([`EntityStore::take_visibility_changes`]).
 
 use std::collections::BTreeMap;
 
 use plank_data::shapes::Aabb;
-use plank_types::Vec3;
+use plank_types::{ChunkPos, Vec3};
 
+pub use super::index::Visibility;
 use super::index::{EntityIndex, IndexEntry};
 use super::{Entity, RemovalReason};
+
+/// A record's visibility changed (its chunk's level changed, or it moved into a chunk of
+/// another level).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisibilityChange {
+    /// The entity id.
+    pub id: i32,
+    /// The visibility before.
+    pub from: Visibility,
+    /// The visibility after.
+    pub to: Visibility,
+}
 
 /// The store; see the module documentation.
 #[derive(Debug, Default)]
@@ -26,6 +48,8 @@ pub struct EntityStore {
     index: EntityIndex,
     /// The players' boxes, by entity id (their proxies' exact box test).
     player_boxes: BTreeMap<i32, Aabb>,
+    /// Visibility changes not taken yet.
+    changes: Vec<VisibilityChange>,
     /// Spigot's `max-tnt-per-tick` counter (D18): primed TNT ticked this tick, reset by the
     /// application after step 6b′.
     pub tnt_ticked: u32,
@@ -37,12 +61,16 @@ impl EntityStore {
         Self::default()
     }
 
-    /// Adds `entity` (`addFreshEntity` / a load): stored, indexed and appended to the tick
-    /// list. Returns its id. A record with the same id is replaced.
+    /// Adds `entity` (`addFreshEntity` / a load): stored, appended to its section's list in the
+    /// index and, when its chunk is entity ticking, to the tick list. Returns its id. A record
+    /// with the same id is replaced (removed first, so it is appended again).
     pub fn add(&mut self, entity: Entity) -> i32 {
         let id = entity.id();
+        if self.entities.contains_key(&id) {
+            self.remove(id, RemovalReason::Discarded);
+        }
         self.index.insert(IndexEntry::Entity(id), entity.base.pos);
-        if !self.tick_list.contains(&id) {
+        if self.index.visibility(IndexEntry::Entity(id)) == Some(Visibility::Ticking) {
             self.tick_list.push(id);
         }
         self.entities.insert(id, entity);
@@ -66,20 +94,37 @@ impl EntityStore {
         let mut entity = self.entities.remove(&id)?;
         entity.base.removal = Some(reason);
         self.index.remove(IndexEntry::Entity(id));
-        self.tick_list.retain(|&ticking| ticking != id);
+        self.leave_tick_list(id);
         Some(entity)
     }
 
-    /// The entity `id` changed its position: its index entry follows.
+    /// The entity `id` changed its position: its index entry follows (appended to its new
+    /// section's list when the section changed), and its visibility follows its new chunk's
+    /// level (D7: moving into a chunk with no loaded slices hides it).
     pub fn moved(&mut self, id: i32) {
-        if let Some(entity) = self.entities.get(&id) {
-            self.index.moved(IndexEntry::Entity(id), entity.base.pos);
+        let Some(entity) = self.entities.get(&id) else {
+            return;
+        };
+        if let Some(moved) = self.index.moved(IndexEntry::Entity(id), entity.base.pos)
+            && moved.from != moved.to
+        {
+            self.transition(id, moved.from, moved.to);
         }
     }
 
     /// The tick list, in order (D7).
     pub fn tick_list(&self) -> &[i32] {
         &self.tick_list
+    }
+
+    /// Whether the entity `id` is in the tick list.
+    pub fn is_ticking(&self, id: i32) -> bool {
+        self.tick_list.contains(&id)
+    }
+
+    /// The visibility of the entity `id` (its chunk's level).
+    pub fn visibility(&self, id: i32) -> Option<Visibility> {
+        self.index.visibility(IndexEntry::Entity(id))
     }
 
     /// Every record, by entity id.
@@ -97,8 +142,13 @@ impl EntityStore {
         self.entities.is_empty()
     }
 
+    /// The spatial index (read only).
+    pub const fn index(&self) -> &EntityIndex {
+        &self.index
+    }
+
     /// The entries whose box intersects `aabb` and that `predicate` accepts, in the index's
-    /// query order (D6), players included.
+    /// query order (D6), players included. Hidden entities are never found.
     pub fn query(
         &self,
         aabb: &Aabb,
@@ -118,6 +168,26 @@ impl EntityStore {
             .collect()
     }
 
+    /// The records (not players) whose box intersects `aabb` and that `predicate` accepts,
+    /// by id, in query order (`getEntities(except, box, predicate)`).
+    pub fn entities_in(&self, aabb: &Aabb, mut predicate: impl FnMut(&Entity) -> bool) -> Vec<i32> {
+        self.query(aabb, |entry| match entry {
+            IndexEntry::Entity(id) => self.entities.get(&id).is_some_and(&mut predicate),
+            IndexEntry::Player(_) => false,
+        })
+        .into_iter()
+        .map(IndexEntry::id)
+        .collect()
+    }
+
+    /// The players whose box intersects `aabb`, by entity id, in query order.
+    pub fn players_in(&self, aabb: &Aabb) -> Vec<i32> {
+        self.query(aabb, |entry| matches!(entry, IndexEntry::Player(_)))
+            .into_iter()
+            .map(IndexEntry::id)
+            .collect()
+    }
+
     /// A player joined (or respawned) with `bounding_box`: their proxy is filed (D6).
     pub fn add_player(&mut self, id: i32, bounding_box: Aabb) {
         self.index
@@ -127,8 +197,14 @@ impl EntityStore {
 
     /// A player's accepted move changed their box: their proxy follows (D6).
     pub fn move_player(&mut self, id: i32, bounding_box: Aabb) {
-        self.index
-            .moved(IndexEntry::Player(id), feet(&bounding_box));
+        if self
+            .index
+            .moved(IndexEntry::Player(id), feet(&bounding_box))
+            .is_none()
+        {
+            self.index
+                .insert(IndexEntry::Player(id), feet(&bounding_box));
+        }
         self.player_boxes.insert(id, bounding_box);
     }
 
@@ -138,9 +214,150 @@ impl EntityStore {
         self.player_boxes.remove(&id);
     }
 
+    /// The level of the chunk at `chunk` changed (pushed by the application's chunk manager:
+    /// [`Visibility::Hidden`] when it unloads or has no loaded slices, [`Visibility::Tracked`]
+    /// at FULL, [`Visibility::Ticking`] when entity ticking). Its records change visibility in
+    /// the chunk's insertion order: those becoming TICKING are appended to the tick list,
+    /// those leaving it are removed in place (D7). The first push ends pull mode: records in
+    /// chunks never pushed become hidden.
+    pub fn set_chunk_level(&mut self, chunk: ChunkPos, level: Visibility) {
+        let first_push = !self.index.levels_pushed();
+        let (old, entries) = self.index.set_chunk_level(chunk, level);
+        self.apply_level(old, level, &entries);
+        if first_push {
+            for other in self.index.occupied_chunks() {
+                if !self.index.level_known(other) {
+                    let entries = self.index.entries_in_chunk(other);
+                    self.apply_level(Visibility::Ticking, Visibility::Hidden, &entries);
+                }
+            }
+        }
+    }
+
+    /// The level of the chunk at `chunk` as the store sees it.
+    pub fn chunk_level(&self, chunk: ChunkPos) -> Visibility {
+        self.index.chunk_level(chunk)
+    }
+
+    /// Whether the application pushes chunk levels (the entity phase no longer pulls them).
+    pub const fn levels_pushed(&self) -> bool {
+        self.index.levels_pushed()
+    }
+
+    /// Pull mode only: refreshes the level of every chunk holding an entry with `level_of`
+    /// (the entity phase's lifecycle step, from the world). Does nothing once the application
+    /// pushes levels.
+    pub fn pull_chunk_levels(&mut self, mut level_of: impl FnMut(ChunkPos) -> Visibility) {
+        if self.index.levels_pushed() {
+            return;
+        }
+        for chunk in self.index.occupied_chunks() {
+            let level = level_of(chunk);
+            let (old, entries) = self.index.pull_chunk_level(chunk, level);
+            self.apply_level(old, level, &entries);
+        }
+    }
+
+    /// The chunks occupied by an entry (record or player proxy), in chunk order.
+    pub fn occupied_chunks(&self) -> Vec<ChunkPos> {
+        self.index.occupied_chunks()
+    }
+
+    /// Sets the level's height so entries above or below it are filed in its edge sections.
+    pub fn set_height(&mut self, min_y: i32, height: i32) {
+        self.index.set_height(min_y, height);
+    }
+
+    /// The records in the chunk at `chunk` (the chunk of their current position), by id, in
+    /// the chunk's insertion order: what the application saves with that chunk (D9).
+    pub fn entities_in_chunk(&self, chunk: ChunkPos) -> Vec<i32> {
+        self.index
+            .entries_in_chunk(chunk)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                IndexEntry::Entity(id) => Some(id),
+                IndexEntry::Player(_) => None,
+            })
+            .collect()
+    }
+
+    /// The chunks that hold hidden records (entities that moved into a chunk with no loaded
+    /// slices), in chunk order: the application saves them with those chunks (D7).
+    pub fn hidden_chunks(&self) -> Vec<ChunkPos> {
+        self.index
+            .occupied_chunks()
+            .into_iter()
+            .filter(|&chunk| self.index.chunk_level(chunk) == Visibility::Hidden)
+            .filter(|&chunk| !self.entities_in_chunk(chunk).is_empty())
+            .collect()
+    }
+
+    /// The chunk at `chunk` unloads: its records leave the store (`UNLOADED_TO_CHUNK`) and
+    /// are returned in the chunk's insertion order for the application to save (D9). The
+    /// chunk's level is the caller's to push.
+    pub fn unload_chunk(&mut self, chunk: ChunkPos) -> Vec<Entity> {
+        self.entities_in_chunk(chunk)
+            .into_iter()
+            .filter_map(|id| self.remove(id, RemovalReason::UnloadedToChunk))
+            .collect()
+    }
+
+    /// The visibility changes of existing records since the last call, in order.
+    pub fn take_visibility_changes(&mut self) -> Vec<VisibilityChange> {
+        std::mem::take(&mut self.changes)
+    }
+
     /// Resets Spigot's TNT counter (after step 6b′, D18).
     pub fn reset_tnt_counter(&mut self) {
         self.tnt_ticked = 0;
+    }
+
+    /// Takes the record `id` out of the map for a tick that needs the world beside it; the
+    /// index and the tick list keep it. Put it back with [`EntityStore::put_back`].
+    pub(super) fn take_record(&mut self, id: i32) -> Option<Entity> {
+        self.entities.remove(&id)
+    }
+
+    /// Puts back a record taken with [`EntityStore::take_record`]. A record with the same id
+    /// added meanwhile wins (the taken one is dropped).
+    pub(super) fn put_back(&mut self, entity: Entity) {
+        let id = entity.id();
+        if self.index.contains(IndexEntry::Entity(id)) && !self.entities.contains_key(&id) {
+            self.entities.insert(id, entity);
+        }
+    }
+
+    fn apply_level(&mut self, old: Visibility, new: Visibility, entries: &[IndexEntry]) {
+        if old == new {
+            return;
+        }
+        for entry in entries {
+            if let IndexEntry::Entity(id) = *entry
+                && self.entities.contains_key(&id)
+            {
+                self.transition(id, old, new);
+            }
+        }
+    }
+
+    fn transition(&mut self, id: i32, from: Visibility, to: Visibility) {
+        if from == to {
+            return;
+        }
+        if to == Visibility::Ticking {
+            if !self.tick_list.contains(&id) {
+                self.tick_list.push(id);
+            }
+        } else if from == Visibility::Ticking {
+            self.leave_tick_list(id);
+        }
+        self.changes.push(VisibilityChange { id, from, to });
+    }
+
+    fn leave_tick_list(&mut self, id: i32) {
+        if let Some(i) = self.tick_list.iter().position(|&ticking| ticking == id) {
+            self.tick_list.remove(i);
+        }
     }
 }
 

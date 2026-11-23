@@ -5,6 +5,8 @@
 #[derive(Debug, Clone)]
 pub struct JavaRandom {
     seed: i64,
+    /// The second value of the last Gaussian pair (`MarsagliaPolarGaussian`).
+    next_next_gaussian: Option<f64>,
 }
 
 impl JavaRandom {
@@ -15,6 +17,7 @@ impl JavaRandom {
     pub const fn new(seed: i64) -> Self {
         Self {
             seed: (seed ^ Self::MULTIPLIER) & Self::MASK,
+            next_next_gaussian: None,
         }
     }
 
@@ -77,5 +80,83 @@ impl JavaRandom {
     /// `RandomSource.triangle(mode, deviation)`.
     pub fn triangle(&mut self, mode: f64, deviation: f64) -> f64 {
         mode + deviation * (self.next_double() - self.next_double())
+    }
+
+    /// `setSeed`: restarts the sequence from `seed` (Java's scrambling, the cached Gaussian
+    /// dropped).
+    pub fn set_seed(&mut self, seed: i64) {
+        *self = Self::new(seed);
+    }
+
+    /// `nextInt()`: 32 random bits.
+    pub fn next_int_unbounded(&mut self) -> i32 {
+        self.next(32)
+    }
+
+    /// `RandomSource.nextInt(origin, bound)`: `origin + nextInt(bound − origin)` (`origin` when
+    /// the range is empty).
+    pub fn next_int_between(&mut self, origin: i32, bound: i32) -> i32 {
+        if origin >= bound {
+            origin
+        } else {
+            origin + self.next_int(bound - origin)
+        }
+    }
+
+    /// `RandomSource.nextIntBetweenInclusive(min, max)`.
+    pub fn next_int_between_inclusive(&mut self, min: i32, max: i32) -> i32 {
+        self.next_int_between(min, max.saturating_add(1))
+    }
+
+    /// `nextLong`: two 32-bit draws.
+    pub fn next_long(&mut self) -> i64 {
+        let high = i64::from(self.next(32));
+        let low = i64::from(self.next(32));
+        (high << 32).wrapping_add(low)
+    }
+
+    /// `nextBoolean`.
+    pub fn next_boolean(&mut self) -> bool {
+        self.next(1) != 0
+    }
+
+    /// `nextGaussian` (vanilla's `MarsagliaPolarGaussian`: the polar method, the second value
+    /// of each pair kept for the next call).
+    pub fn next_gaussian(&mut self) -> f64 {
+        if let Some(value) = self.next_next_gaussian.take() {
+            return value;
+        }
+        loop {
+            let v1 = 2.0 * self.next_double() - 1.0;
+            let v2 = 2.0 * self.next_double() - 1.0;
+            let s = v1 * v1 + v2 * v2;
+            if s < 1.0 && s != 0.0 {
+                let multiplier = (-2.0 * s.ln() / s).sqrt();
+                self.next_next_gaussian = Some(v2 * multiplier);
+                return v1 * multiplier;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::JavaRandom;
+
+    /// Values `java.util.Random(42)` produces.
+    #[test]
+    fn java_random_matches_java_util_random() {
+        assert_eq!(JavaRandom::new(42).next_int_unbounded(), -1_170_105_035);
+        assert_eq!(JavaRandom::new(42).next_int(10), 0);
+        assert_eq!(JavaRandom::new(42).next_long(), -5_025_562_857_975_149_833);
+        assert!((JavaRandom::new(42).next_double() - 0.727_563_680_032_868_1).abs() < 1e-16);
+        assert!((JavaRandom::new(42).next_float() - 0.727_563_7).abs() < 1e-7);
+        assert!(JavaRandom::new(42).next_boolean());
+        let mut random = JavaRandom::new(7);
+        random.next_long();
+        random.set_seed(42);
+        assert_eq!(random.next_int_unbounded(), -1_170_105_035);
+        assert_eq!(JavaRandom::new(42).next_int_between(5, 15), 5);
+        assert!((JavaRandom::new(42).next_gaussian() - 1.141_905_315_473_054_7).abs() < 1e-15);
     }
 }

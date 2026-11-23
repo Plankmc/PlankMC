@@ -2,8 +2,14 @@
 //! from the data probe, the current values and their dirty bits, so trackers send the right
 //! indices for every kind, static ones included.
 //!
-//! W0 stub: the values and dirty bits exist; the layouts come with ES (W1) from W0-A's
-//! `entity_data.json`.
+//! The layouts are built once from `plank-data`'s entity tables (W0-A's `entity_data.json`):
+//! a type's layout is its data class's chain from `Entity` down, with the type's own default
+//! overrides applied. Rules look indices up by vanilla's accessor name ([`index`], e.g.
+//! `DATA_ITEM`, `DATA_FUSE_ID`) instead of hard-coding them.
+
+use std::sync::OnceLock;
+
+use plank_data::entities::{DataDefault, ENTITY_TYPES, synched_default, synched_layout};
 
 /// One value of the synched data, by serializer kind (`EntityDataSerializers`).
 #[derive(Debug, Clone, PartialEq)]
@@ -22,18 +28,70 @@ pub enum DataValue {
 }
 
 /// One slot of a class's layout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DataSlot {
     /// The index.
     pub index: u8,
     /// The `minecraft:entity_data_serializer` id.
     pub serializer: i32,
+    /// Vanilla's accessor name (`DATA_SHARED_FLAGS_ID`, `DATA_ITEM`, ...).
+    pub name: &'static str,
+    /// The value the type defines the slot with.
+    pub default: DataDefault,
+}
+
+impl DataSlot {
+    /// The serializer's name (`byte`, `item_stack`, ...).
+    pub fn serializer_name(&self) -> &'static str {
+        usize::try_from(self.serializer)
+            .ok()
+            .and_then(|i| plank_data::entities::SERIALIZERS.get(i))
+            .copied()
+            .unwrap_or("")
+    }
+}
+
+/// Every type's layout, by registry id.
+fn layouts() -> &'static [Box<[DataSlot]>] {
+    static LAYOUTS: OnceLock<Vec<Box<[DataSlot]>>> = OnceLock::new();
+    LAYOUTS.get_or_init(|| {
+        (0..ENTITY_TYPES.len())
+            .map(|i| {
+                let Ok(id) = u16::try_from(i) else {
+                    return Box::default();
+                };
+                synched_layout(id)
+                    .into_iter()
+                    .map(|field| DataSlot {
+                        index: field.index,
+                        serializer: i32::from(field.serializer),
+                        name: field.name,
+                        default: synched_default(id, field.index).unwrap_or(field.default),
+                    })
+                    .collect()
+            })
+            .collect()
+    })
 }
 
 /// The layout of the class of the type with registry id `type_id`, slots ascending.
 pub fn layout(type_id: i32) -> Option<&'static [DataSlot]> {
-    let _ = type_id;
-    None
+    let i = usize::try_from(type_id).ok()?;
+    layouts().get(i).map(|slots| &**slots)
+}
+
+/// The slot of the type `type_id` at `index`.
+pub fn slot(type_id: i32, index: u8) -> Option<DataSlot> {
+    layout(type_id)?.iter().find(|s| s.index == index).copied()
+}
+
+/// The index of the slot of the type `type_id` whose vanilla accessor is `name`
+/// (`DATA_ITEM`, `DATA_FUSE_ID`, `DATA_HEALTH_ID`, ...).
+pub fn index(type_id: i32, name: &str) -> Option<u8> {
+    layout(type_id)?
+        .iter()
+        .find(|s| s.name == name)
+        .map(|s| s.index)
 }
 
 /// The values of one entity that differ from the class's defaults, with a dirty bit per
@@ -65,9 +123,23 @@ impl SynchedData {
             .find_map(|(i, v)| (*i == index).then_some(v))
     }
 
+    /// Clears the value at `index` (back to the class's default), marking it dirty when it
+    /// was set.
+    pub fn reset(&mut self, index: u8) {
+        if let Some(i) = self.values.iter().position(|(slot, _)| *slot == index) {
+            self.values.remove(i);
+            self.dirty |= 1 << (index & 63);
+        }
+    }
+
     /// Whether any value is dirty.
     pub const fn is_dirty(&self) -> bool {
         self.dirty != 0
+    }
+
+    /// Whether the value at `index` is dirty.
+    pub const fn is_dirty_at(&self, index: u8) -> bool {
+        self.dirty & (1 << (index & 63)) != 0
     }
 
     /// `packDirty`: the dirty values in index order, clearing the bits.
