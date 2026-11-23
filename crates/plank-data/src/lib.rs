@@ -6,8 +6,10 @@
 //! states, built-in registries, synchronized data-driven registries, network tags, dimension
 //! types, game rules ([`game_rules`]) and the English translations the server renders itself
 //! ([`lang`]). From Plank's data probe (ADR 0013): block physics ([`physics`]), shapes
-//! ([`shapes`]), light properties ([`light`]), per-item facts ([`items`]) and block sound types
-//! ([`sound`]). The context number providers item components name ([`providers`]).
+//! ([`shapes`]), light properties ([`light`]), per-item facts ([`items`]), block sound types
+//! ([`sound`]), attributes ([`attributes`]), entity types and synched data layouts
+//! ([`entities`]), mob effects and potions ([`effects`]). The context number providers item
+//! components name ([`providers`]).
 //!
 //! The tables under `src/generated/` are produced by `cargo xtask codegen` from the JSON in
 //! `data/<version>/`, which `cargo xtask extract-data` obtains by running the vanilla server's
@@ -16,8 +18,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attributes;
 pub mod blocks;
 pub mod dimension;
+pub mod effects;
+pub mod entities;
 pub mod game_rules;
 pub mod items;
 pub mod lang;

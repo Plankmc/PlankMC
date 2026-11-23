@@ -26,6 +26,18 @@
 // through the fire block's own per-state accessors, so a waterlogged state reports 0) and
 // `ignitedByLava`; per block the next weathering stage of a copper block (`WeatheringCopper`'s
 // map, absent for the last stage and for waxed blocks).
+//
+// Entity facts (M10, D12 and D44): per block its movement floats (friction, speed and jump
+// factors, fall-distance reduction, bounce restitution); per state `isSuffocating`;
+// `block_experience`, the experience a broken block drops (`spawnAfterBreak` run twice on a probing
+// server level whose random answers every draw with its lowest, then its highest value: the draws
+// it made and the amounts it awarded); `attributes` (default, range, syncable, sentiment);
+// `entity_types` (dimensions, tracking, flags, category, Spigot's tracking-range class and Paper's
+// activation type derived from the entity class, the default attribute supplier); `entity_data`
+// (per entity class the synched data accessors it declares: index, serializer, default value read
+// from an entity built on the probing level, or, when the type cannot be built there, from
+// `defineSynchedData` run on an unconstructed instance); `player_poses`; `mob_effects` (category,
+// colour, blend durations, particle, sound, attribute modifiers) and `potions` (their effects).
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -35,15 +47,64 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.LayeredRegistryAccess;
+import net.minecraft.core.Registry;
+import net.minecraft.core.Rotations;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializer;
+import net.minecraft.network.syncher.EntityDataSerializers;
+import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.resources.RegistryDataLoader;
+import net.minecraft.server.RegistryLayer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.packs.PackResources;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.tags.TagLoader;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.effect.MobEffect;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityDimensions;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.ExperienceOrb;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
+import net.minecraft.world.entity.ai.attributes.RangedAttribute;
+import net.minecraft.world.flag.FeatureFlagSet;
+import net.minecraft.world.flag.FeatureFlags;
+import net.minecraft.world.item.alchemy.Potion;
+import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.core.component.DataComponentInitializers;
 import net.minecraft.core.Direction;
 import net.minecraft.core.RegistryAccess;
@@ -182,6 +243,11 @@ public class DataProbe {
   }
 
   void run() throws Exception {
+    // The data-driven registries and bound tags: the entity sections build entities and break
+    // blocks on the probing server level, and `isSuffocating` reads `#causes_suffocation`. No
+    // other block fact depends on tags (checked when this was added: binding them changed only
+    // `suffocating`).
+    FULL_REGISTRIES = loadFullRegistries();
     collectSoundTypes();
     out.append("{\"version\":").append(str(SharedConstants.getCurrentVersion().name()));
     out.append(",\n\"blocks\":[\n");
@@ -217,7 +283,13 @@ public class DataProbe {
       if (i > 0) out.append(",\n");
       out.append(shapes.get(i));
     }
-    out.append("\n]}\n");
+    out.append("\n]");
+    blockExperience();
+    attributes();
+    entityTypes();
+    mobEffects();
+    potions();
+    out.append("}\n");
   }
 
   void collectSoundTypes() throws IllegalAccessException {
@@ -304,6 +376,11 @@ public class DataProbe {
         .append(",\"dynamic_shape\":").append(block.hasDynamicShape())
         .append(",\"liquid\":").append(liquid(name, block))
         .append(",\"weathering_next\":").append(weatheringNext(block))
+        .append(",\"friction\":").append(block.getFriction())
+        .append(",\"speed_factor\":").append(block.getSpeedFactor())
+        .append(",\"jump_factor\":").append(block.getJumpFactor())
+        .append(",\"fall_distance_reduction\":").append(block.getFallDistanceReduction())
+        .append(",\"bounce_restitution\":").append(block.getBounceRestitution())
         .append(",\"first_state\":").append(Block.BLOCK_STATE_REGISTRY.getId(def) - stateIndex(block, def))
         .append(",\"states\":[");
     boolean first = true;
@@ -371,6 +448,7 @@ public class DataProbe {
     // The default predicate is the full collision test, which reads the level for shulker boxes
     // (their block entity decides the lid); the others are constants.
     boolean conductor = state.isRedstoneConductor(LEVEL, ORIGIN);
+    boolean suffocating = state.isSuffocating(LEVEL, ORIGIN);
     if (levelRead) dynamic |= 4;
     RecordingContext context = new RecordingContext();
     VoxelShape collision2 = state.getCollisionShape(LEVEL, ORIGIN, context);
@@ -412,7 +490,8 @@ public class DataProbe {
         .append(",\"dynamic\":").append(dynamic)
         .append(",\"ignite_odds\":").append(igniteOdds)
         .append(",\"burn_odds\":").append(burnOdds)
-        .append(",\"ignited_by_lava\":").append(state.ignitedByLava());
+        .append(",\"ignited_by_lava\":").append(state.ignitedByLava())
+        .append(",\"suffocating\":").append(suffocating);
     if (state.canOcclude() && state.useShapeForLightOcclusion()) {
       out.append(",\"faces\":[");
       for (Direction d : DIRECTIONS) {
@@ -494,6 +573,733 @@ public class DataProbe {
     }
     out.append(",\"fits_inside_container_items\":").append(item.canFitInsideContainerItems())
         .append('}');
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Entity facts (M10)
+  // -------------------------------------------------------------------------------------------
+
+  /** The static registries plus the data-driven ones loaded from the jar's built-in data pack. */
+  static RegistryAccess FULL_REGISTRIES;
+
+  /** Game rules with their defaults, for the probing level. */
+  static GameRules GAME_RULES;
+
+  /**
+   * Loads the data-driven (world) registries from the server jar's built-in data pack the way a
+   * server does at startup, binds the static registries' tags and returns both as one access.
+   */
+  static RegistryAccess loadFullRegistries() {
+    MultiPackResourceManager resources = new MultiPackResourceManager(
+        PackType.SERVER_DATA, List.<PackResources>of(ServerPacksSource.createVanillaPackSource().fullResources()));
+    LayeredRegistryAccess<RegistryLayer> layers = RegistryLayer.createRegistryAccess();
+    List<Registry.PendingTags<?>> staticTags =
+        TagLoader.loadTagsForExistingRegistries(resources, layers.getLayer(RegistryLayer.STATIC));
+    List<HolderLookup.RegistryLookup<?>> context = TagLoader.buildUpdatedLookups(
+        layers.getAccessForLoading(RegistryLayer.WORLD), staticTags);
+    RegistryAccess.Frozen world = RegistryDataLoader
+        .load(resources, context, RegistryDataLoader.WORLD_REGISTRIES, Runnable::run).join();
+    staticTags.forEach(Registry.PendingTags::apply);
+    GAME_RULES = new GameRules(FeatureFlags.REGISTRY.allFlags());
+    return new RegistryAccess.ImmutableRegistryAccess(
+        Stream.concat(layers.getLayer(RegistryLayer.STATIC).registries(), world.registries()))
+        .freeze();
+  }
+
+  /** How the probing level's random answers: 0 a real random, 1 lowest values, 2 highest. */
+  static int randomMode;
+  /** Whether draws of the probing level's random are recorded in `DRAWS` (until game rules are read). */
+  static boolean recordDraws;
+  /** The bounds of the recorded draws (-1 for any other kind of draw). */
+  static final List<Integer> DRAWS = new ArrayList<>();
+  static final RandomSource REAL_RANDOM = RandomSource.create(0);
+
+  static final RandomSource LEVEL_RANDOM = (RandomSource) Proxy.newProxyInstance(
+      DataProbe.class.getClassLoader(), new Class<?>[] {RandomSource.class}, new ScriptedRandom());
+
+  static final class ScriptedRandom implements InvocationHandler {
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+      String name = method.getName();
+      switch (name) {
+        case "hashCode": return System.identityHashCode(proxy);
+        case "equals": return proxy == args[0];
+        case "toString": return "DataProbe.ScriptedRandom";
+        default: break;
+      }
+      if (randomMode == 0) {
+        return method.invoke(REAL_RANDOM, args);
+      }
+      if (method.isDefault()) {
+        return InvocationHandler.invokeDefault(proxy, method, args);
+      }
+      boolean high = randomMode == 2;
+      boolean record = recordDraws && !gameRulesAsked;
+      if (name.equals("nextInt") && args != null && args.length == 1) {
+        int bound = (Integer) args[0];
+        if (record) DRAWS.add(bound);
+        return high ? bound - 1 : 0;
+      }
+      if (record && name.startsWith("next")) DRAWS.add(-1);
+      switch (name) {
+        case "fork": return proxy;
+        case "forkPositional": return REAL_RANDOM.forkPositional();
+        case "setSeed": return null;
+        case "nextInt": return high ? Integer.MAX_VALUE : 0;
+        case "nextLong": return high ? Long.MAX_VALUE : 0L;
+        case "nextBoolean": return high;
+        case "nextFloat": return high ? Math.nextDown(1f) : 0f;
+        case "nextDouble": return high ? Math.nextDown(1d) : 0d;
+        case "nextGaussian": return 0d;
+        default: throw new UnsupportedOperationException("random " + name);
+      }
+    }
+  }
+
+  static int nextEntityId;
+  static boolean gameRulesAsked;
+  static final List<Entity> ADDED = new ArrayList<>();
+
+  /**
+   * A server level for building entities and breaking blocks: allocated without running a
+   * constructor (`allocate`), it answers the few questions entity constructors and block drops
+   * ask (entity ids, its random, registries, enabled features, game rules) and records the
+   * entities added to it. Anything else fails, and the probe reports what could not be read.
+   */
+  static final class ProbeLevel extends ServerLevel {
+    @SuppressWarnings("unused") // Never called: instances come from `allocate`.
+    private ProbeLevel() {
+      super(null, null, null, null, null, null, false, 0L, null, false);
+    }
+
+    @Override public int getNextEntityId() { return ++nextEntityId; }
+    @Override public RandomSource getRandom() { return LEVEL_RANDOM; }
+    @Override public RegistryAccess registryAccess() { return FULL_REGISTRIES; }
+    @Override public FeatureFlagSet enabledFeatures() { return FeatureFlags.REGISTRY.allFlags(); }
+    @Override public GameRules getGameRules() {
+      gameRulesAsked = true;
+      return GAME_RULES;
+    }
+    @Override public boolean noCollision(Entity entity, AABB box, boolean alwaysCollideWithFluids) {
+      return true;
+    }
+    @Override public boolean addFreshEntity(Entity entity) {
+      ADDED.add(entity);
+      return true;
+    }
+    @Override public <T extends Entity> List<T> getEntities(
+        EntityTypeTest<Entity, T> type, AABB box, Predicate<? super T> selector) {
+      return new ArrayList<>();
+    }
+    @Override public List<Entity> getEntities(Entity except, AABB box, Predicate<? super Entity> selector) {
+      return new ArrayList<>();
+    }
+  }
+
+  static Object UNSAFE;
+  static Method ALLOCATE;
+
+  /** An instance of `type` whose constructors never ran (fields hold their zero values). */
+  static Object allocate(Class<?> type) throws Exception {
+    if (ALLOCATE == null) {
+      Class<?> unsafe = Class.forName("sun.misc.Unsafe");
+      Field field = unsafe.getDeclaredField("theUnsafe");
+      field.setAccessible(true);
+      UNSAFE = field.get(null);
+      ALLOCATE = unsafe.getMethod("allocateInstance", Class.class);
+    }
+    return ALLOCATE.invoke(UNSAFE, type);
+  }
+
+  static ServerLevel PROBE_LEVEL;
+
+  static ServerLevel probeLevel() throws Exception {
+    if (PROBE_LEVEL == null) PROBE_LEVEL = (ServerLevel) allocate(ProbeLevel.class);
+    return PROBE_LEVEL;
+  }
+
+  /**
+   * The experience every block drops when broken (`spawnAfterBreak` with experience allowed and
+   * no tool), run once with every random draw at its lowest value and once at its highest. The
+   * draws made before the drop reads the game rules are the provider's; a block drops experience
+   * when the highest run awarded some. Output per such block: the amount of the lowest run
+   * (`base`) and the bounds of the draws (`draws`): the amount is `base` plus one
+   * `nextInt(bound)` per draw, in order.
+   */
+  void blockExperience() throws Exception {
+    ServerLevel level = probeLevel();
+    out.append(",\n\"block_experience\":[\n");
+    boolean first = true;
+    List<String> failedBlocks = new ArrayList<>();
+    for (Block block : BuiltInRegistries.BLOCK) {
+      String name = BuiltInRegistries.BLOCK.getKey(block).toString();
+      int[] amount = new int[3];
+      List<Integer> highDraws = List.of();
+      List<Integer> lowDraws = List.of();
+      boolean failed = false;
+      for (int mode = 1; mode <= 2; mode++) {
+        randomMode = mode;
+        recordDraws = true;
+        gameRulesAsked = false;
+        DRAWS.clear();
+        ADDED.clear();
+        try {
+          block.defaultBlockState().spawnAfterBreak(level, ORIGIN, ItemStack.EMPTY, true);
+        } catch (Throwable e) {
+          failed = true;
+          if (mode == 2) failedBlocks.add(name.substring(name.indexOf(':') + 1));
+        }
+        recordDraws = false;
+        if (mode == 1) lowDraws = new ArrayList<>(DRAWS);
+        else highDraws = new ArrayList<>(DRAWS);
+        for (Entity e : ADDED) {
+          if (e instanceof ExperienceOrb orb) amount[mode] += orb.getValue();
+        }
+      }
+      randomMode = 0;
+      ADDED.clear();
+      if (amount[2] == 0) continue;
+      if (failed) throw new IllegalStateException(name + ": experience run failed");
+      if (!lowDraws.equals(highDraws)) {
+        throw new IllegalStateException(name + ": experience draws differ " + lowDraws + " " + highDraws);
+      }
+      int span = 0;
+      for (int bound : highDraws) {
+        if (bound <= 0) throw new IllegalStateException(name + ": experience uses a non-integer draw");
+        span += bound - 1;
+      }
+      if (amount[1] + span != amount[2]) {
+        throw new IllegalStateException(name + ": experience " + amount[1] + ".." + amount[2]
+            + " does not match the draws " + highDraws);
+      }
+      if (!first) out.append(",\n");
+      first = false;
+      out.append("{\"name\":").append(str(name))
+          .append(",\"base\":").append(amount[1])
+          .append(",\"draws\":").append(highDraws.toString().replace(" ", ""))
+          .append('}');
+    }
+    out.append("\n]");
+    System.err.println("DataProbe: blocks whose break run failed on the probing level (no experience): "
+        + failedBlocks);
+  }
+
+  static String lower(Enum<?> value) {
+    return value.name().toLowerCase(Locale.ROOT);
+  }
+
+  /** Every attribute in registry order. */
+  void attributes() throws Exception {
+    Field sentiment = Attribute.class.getDeclaredField("sentiment");
+    sentiment.setAccessible(true);
+    out.append(",\n\"attributes\":[\n");
+    boolean first = true;
+    for (Attribute attribute : BuiltInRegistries.ATTRIBUTE) {
+      if (!first) out.append(",\n");
+      first = false;
+      if (!(attribute instanceof RangedAttribute ranged)) {
+        throw new IllegalStateException(attribute.getDescriptionId() + " is not a ranged attribute");
+      }
+      out.append("{\"name\":").append(str(BuiltInRegistries.ATTRIBUTE.getKey(attribute).toString()))
+          .append(",\"default\":").append(attribute.getDefaultValue())
+          .append(",\"min\":").append(ranged.getMinValue())
+          .append(",\"max\":").append(ranged.getMaxValue())
+          .append(",\"syncable\":").append(attribute.isClientSyncable())
+          .append(",\"sentiment\":").append(str(lower((Enum<?>) sentiment.get(attribute))))
+          .append(",\"translation_key\":").append(str(attribute.getDescriptionId()))
+          .append('}');
+    }
+    out.append("\n]");
+  }
+
+  /** A class by name, or null when this version does not have it. */
+  static Class<?> optionalClass(String name) {
+    try {
+      return Class.forName(name);
+    } catch (ClassNotFoundException e) {
+      System.err.println("DataProbe: class " + name + " not found");
+      return null;
+    }
+  }
+
+  static boolean isA(Class<?> type, String name) {
+    Class<?> other = optionalClass(name);
+    return other != null && other.isAssignableFrom(type);
+  }
+
+  /** Paper's activation type of an entity class (`ActivationType.activationTypeFor`, by class). */
+  static String activationType(Class<?> type) {
+    String e = "net.minecraft.world.entity.";
+    if (isA(type, e + "animal.fish.WaterAnimal") || isA(type, e + "animal.AgeableWaterCreature")
+        || isA(type, e + "animal.nautilus.AbstractNautilus")) return "water";
+    if (isA(type, e + "npc.villager.Villager")) return "villager";
+    if (isA(type, e + "monster.Ghast") || isA(type, e + "monster.Phantom")) return "flying_monster";
+    if (isA(type, e + "raid.Raider")) return "raider";
+    if (isA(type, e + "monster.Enemy")) return "monster";
+    if (isA(type, e + "PathfinderMob") || isA(type, e + "ambient.AmbientCreature")) return "animal";
+    return "misc";
+  }
+
+  /**
+   * Spigot's tracking-range class of an entity class (`TrackingRange.getEntityTrackingRange`):
+   * `none` when vanilla's range is 0, `player`, `ender_dragon` (the view distance), `monster`,
+   * `animal`, `misc`, `display` or `other`; the world config maps each class to blocks.
+   */
+  static String trackingClass(EntityType<?> type, Class<?> cls, String activation) {
+    String e = "net.minecraft.world.entity.";
+    if (type.clientTrackingRange() == 0) return "none";
+    if (isA(cls, e + "player.Player")) return "player";
+    if (isA(cls, e + "boss.enderdragon.EnderDragon")) return "ender_dragon";
+    switch (activation) {
+      case "raider": case "monster": case "flying_monster": return "monster";
+      case "water": case "villager": case "animal": return "animal";
+      default: break;
+    }
+    if (isA(cls, e + "decoration.ItemFrame") || isA(cls, e + "decoration.painting.Painting")
+        || isA(cls, e + "item.ItemEntity") || isA(cls, e + "ExperienceOrb")) return "misc";
+    if (isA(cls, e + "Display")) return "display";
+    return "other";
+  }
+
+  /** The entity class of every entity type, from the generic type of `EntityTypes`' fields. */
+  static Map<EntityType<?>, Class<?>> entityClasses() throws Exception {
+    Map<EntityType<?>, Class<?>> classes = new IdentityHashMap<>();
+    for (Field field : EntityTypes.class.getFields()) {
+      if (!Modifier.isStatic(field.getModifiers()) || field.getType() != EntityType.class) continue;
+      Type generic = field.getGenericType();
+      if (!(generic instanceof ParameterizedType p) || !(p.getActualTypeArguments()[0] instanceof Class<?> c)) {
+        throw new IllegalStateException("EntityTypes." + field.getName() + ": no entity class");
+      }
+      classes.put((EntityType<?>) field.get(null), c);
+    }
+    for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
+      if (!classes.containsKey(type)) {
+        throw new IllegalStateException(BuiltInRegistries.ENTITY_TYPE.getKey(type) + ": no EntityTypes field");
+      }
+    }
+    return classes;
+  }
+
+  /** A class name without the `net.minecraft.world.entity.` prefix. */
+  static String className(Class<?> type) {
+    String name = type.getName();
+    String prefix = "net.minecraft.world.entity.";
+    return name.startsWith(prefix) ? name.substring(prefix.length()) : name;
+  }
+
+  /** One synched data accessor: its declaring class and field. */
+  record AccessorInfo(Class<?> owner, String field) {}
+
+  static Field ITEMS_BY_ID;
+  static Field INITIAL_VALUE;
+  static Method DEFINE_SYNCHED_DATA;
+
+  /** The accessor and the initial (define-time) value of every synched data item, by index. */
+  static Object[][] synchedItems(SynchedEntityData data) throws Exception {
+    Object[] items = (Object[]) ITEMS_BY_ID.get(data);
+    Object[][] result = new Object[items.length][];
+    for (int i = 0; i < items.length; i++) {
+      SynchedEntityData.DataItem<?> item = (SynchedEntityData.DataItem<?>) items[i];
+      result[i] = new Object[] {item.getAccessor(), INITIAL_VALUE.get(item)};
+    }
+    return result;
+  }
+
+  /**
+   * Entity types, synched data layouts and player poses. Each type is built on the probing
+   * level; when that fails (players need a server; a few types read more of the level) its
+   * synched data comes from `defineSynchedData` run on an unconstructed instance, with the base
+   * entity's values copied from a built entity (the air supply asked of the instance).
+   */
+  void entityTypes() throws Exception {
+    ITEMS_BY_ID = SynchedEntityData.class.getDeclaredField("itemsById");
+    ITEMS_BY_ID.setAccessible(true);
+    INITIAL_VALUE = SynchedEntityData.DataItem.class.getDeclaredField("initialValue");
+    INITIAL_VALUE.setAccessible(true);
+    DEFINE_SYNCHED_DATA = Entity.class.getDeclaredMethod("defineSynchedData", SynchedEntityData.Builder.class);
+    DEFINE_SYNCHED_DATA.setAccessible(true);
+    ServerLevel level = probeLevel();
+    Map<EntityType<?>, Class<?>> classes = entityClasses();
+
+    // Build every type.
+    List<EntityType<?>> types = new ArrayList<>();
+    BuiltInRegistries.ENTITY_TYPE.forEach(types::add);
+    Map<EntityType<?>, Object[][]> data = new IdentityHashMap<>();
+    Map<EntityType<?>, String> failures = new LinkedHashMap<>();
+    Object[][] reference = null;
+    for (EntityType<?> type : types) {
+      try {
+        Entity entity = type.create(level, EntitySpawnReason.LOAD);
+        if (entity == null) {
+          failures.put(type, "create returned null");
+          continue;
+        }
+        Object[][] items = synchedItems(entity.getEntityData());
+        data.put(type, items);
+        if (reference == null) reference = items;
+      } catch (Throwable e) {
+        failures.put(type, e.toString());
+      }
+    }
+    if (reference == null) throw new IllegalStateException("no entity type could be built");
+
+    // Accessors declared by every class of the hierarchies.
+    Map<Object, AccessorInfo> accessors = new IdentityHashMap<>();
+    for (Class<?> cls : classes.values()) {
+      for (Class<?> c = cls; c != null && Entity.class.isAssignableFrom(c); c = c.getSuperclass()) {
+        for (Field field : c.getDeclaredFields()) {
+          if (Modifier.isStatic(field.getModifiers()) && field.getType() == EntityDataAccessor.class) {
+            field.setAccessible(true);
+            accessors.putIfAbsent(field.get(null), new AccessorInfo(c, field.getName()));
+          }
+        }
+      }
+    }
+
+    // The types that could not be built.
+    Field levelField = Entity.class.getDeclaredField("level");
+    levelField.setAccessible(true);
+    Field randomField = Entity.class.getDeclaredField("random");
+    randomField.setAccessible(true);
+    for (EntityType<?> type : types) {
+      if (data.containsKey(type)) continue;
+      Class<?> cls = classes.get(type);
+      if (Modifier.isAbstract(cls.getModifiers()) && type == EntityTypes.PLAYER) cls = ServerPlayer.class;
+      try {
+        Entity instance = (Entity) allocate(cls);
+        levelField.set(instance, level);
+        randomField.set(instance, RandomSource.create(0));
+        SynchedEntityData.Builder builder = new SynchedEntityData.Builder(instance);
+        for (Object[] item : reference) {
+          @SuppressWarnings("unchecked")
+          EntityDataAccessor<Object> accessor = (EntityDataAccessor<Object>) item[0];
+          AccessorInfo info = accessors.get(accessor);
+          if (info == null || info.owner() != Entity.class) continue;
+          Object value = info.field().equals("DATA_AIR_SUPPLY_ID") ? instance.getMaxAirSupply() : item[1];
+          builder.define(accessor, value);
+        }
+        DEFINE_SYNCHED_DATA.invoke(instance, builder);
+        data.put(type, synchedItems(builder.build()));
+      } catch (Throwable e) {
+        throw new IllegalStateException(BuiltInRegistries.ENTITY_TYPE.getKey(type)
+            + ": no synched data (" + failures.get(type) + "; " + e + ")", e);
+      }
+    }
+
+    System.err.println("DataProbe: entity types whose synched data came from an unconstructed instance: "
+        + failures.keySet().stream().map(t -> BuiltInRegistries.ENTITY_TYPE.getKey(t).getPath()).toList());
+
+    // Classes declaring accessors, parents first, and every accessor's values by type.
+    List<Class<?>> dataClasses = new ArrayList<>();
+    Map<Class<?>, Class<?>> dataParent = new HashMap<>();
+    Map<EntityType<?>, Class<?>> typeDataClass = new IdentityHashMap<>();
+    Map<Object, Map<EntityType<?>, String>> values = new IdentityHashMap<>();
+    for (EntityType<?> type : types) {
+      Object[][] items = data.get(type);
+      Map<Class<?>, Boolean> declaring = new HashMap<>();
+      for (int i = 0; i < items.length; i++) {
+        AccessorInfo info = accessors.get(items[i][0]);
+        if (info == null) {
+          throw new IllegalStateException(BuiltInRegistries.ENTITY_TYPE.getKey(type)
+              + ": synched data item " + i + " has no declared accessor");
+        }
+        if (((EntityDataAccessor<?>) items[i][0]).id() != i) throw new IllegalStateException("accessor id");
+        declaring.put(info.owner(), true);
+        values.computeIfAbsent(items[i][0], k -> new LinkedHashMap<>()).put(type, value(items[i][1]));
+      }
+      List<Class<?>> chain = new ArrayList<>();
+      for (Class<?> c = classes.get(type); c != null && Entity.class.isAssignableFrom(c); c = c.getSuperclass()) {
+        if (declaring.containsKey(c)) chain.add(0, c);
+      }
+      Class<?> parent = null;
+      for (Class<?> c : chain) {
+        if (!dataClasses.contains(c)) {
+          dataClasses.add(c);
+          dataParent.put(c, parent);
+        } else if (dataParent.get(c) != parent) {
+          throw new IllegalStateException(className(c) + ": two parents");
+        }
+        parent = c;
+      }
+      typeDataClass.put(type, parent);
+    }
+
+    // entity_types
+    out.append(",\n\"entity_types\":[\n");
+    for (int t = 0; t < types.size(); t++) {
+      EntityType<?> type = types.get(t);
+      Class<?> cls = classes.get(type);
+      String activation = activationType(cls);
+      EntityDimensions dims = type.getDimensions();
+      if (t > 0) out.append(",\n");
+      out.append("{\"name\":").append(str(BuiltInRegistries.ENTITY_TYPE.getKey(type).toString()))
+          .append(",\"class\":").append(str(className(cls)))
+          .append(",\"data_class\":").append(str(className(typeDataClass.get(type))))
+          .append(",\"width\":").append(dims.width())
+          .append(",\"height\":").append(dims.height())
+          .append(",\"eye_height\":").append(dims.eyeHeight())
+          .append(",\"fixed\":").append(dims.fixed())
+          .append(",\"category\":").append(str(type.getCategory().getName()))
+          .append(",\"client_tracking_range\":").append(type.clientTrackingRange())
+          .append(",\"update_interval\":").append(type.hasUpdateInterval() ? Integer.toString(type.updateInterval()) : "null")
+          .append(",\"track_deltas\":").append(type.trackDeltas())
+          .append(",\"fire_immune\":").append(type.fireImmune())
+          .append(",\"serializable\":").append(type.canSerialize())
+          .append(",\"summonable\":").append(type.canSummon())
+          .append(",\"spawn_far_from_player\":").append(type.canSpawnFarFromPlayer())
+          .append(",\"tracking\":").append(str(trackingClass(type, cls, activation)))
+          .append(",\"activation\":").append(str(activation))
+          .append(",\"built\":").append(!failures.containsKey(type))
+          .append(",\"attributes\":");
+      if (DefaultAttributes.hasSupplier(type)) {
+        @SuppressWarnings("unchecked")
+        AttributeSupplier supplier = DefaultAttributes.getSupplier((EntityType<? extends LivingEntity>) type);
+        out.append('[');
+        boolean first = true;
+        for (Attribute attribute : BuiltInRegistries.ATTRIBUTE) {
+          Holder<Attribute> holder = BuiltInRegistries.ATTRIBUTE.wrapAsHolder(attribute);
+          if (!supplier.hasAttribute(holder)) continue;
+          if (!first) out.append(',');
+          first = false;
+          out.append('[').append(str(BuiltInRegistries.ATTRIBUTE.getKey(attribute).toString()))
+              .append(',').append(supplier.getBaseValue(holder)).append(']');
+        }
+        out.append(']');
+      } else {
+        out.append("null");
+      }
+      out.append('}');
+    }
+    out.append("\n]");
+
+    // entity_data
+    out.append(",\n\"entity_data\":{\"serializers\":[");
+    for (int id = 0; ; id++) {
+      EntityDataSerializer<?> serializer = EntityDataSerializers.getSerializer(id);
+      if (serializer == null) break;
+      if (id > 0) out.append(',');
+      out.append(str(serializerName(serializer)));
+    }
+    out.append("],\n\"classes\":[\n");
+    Map<EntityType<?>, List<String>> overrides = new LinkedHashMap<>();
+    for (int c = 0; c < dataClasses.size(); c++) {
+      Class<?> cls = dataClasses.get(c);
+      if (c > 0) out.append(",\n");
+      Class<?> parent = dataParent.get(cls);
+      out.append("{\"class\":").append(str(className(cls)))
+          .append(",\"parent\":").append(parent == null ? "null" : str(className(parent)))
+          .append(",\"fields\":[");
+      // This class's accessors in index order.
+      List<Object> own = new ArrayList<>();
+      for (Map.Entry<Object, AccessorInfo> e : accessors.entrySet()) {
+        if (e.getValue().owner() == cls && values.containsKey(e.getKey())) own.add(e.getKey());
+      }
+      own.sort((a, b) -> Integer.compare(((EntityDataAccessor<?>) a).id(), ((EntityDataAccessor<?>) b).id()));
+      for (int f = 0; f < own.size(); f++) {
+        EntityDataAccessor<?> accessor = (EntityDataAccessor<?>) own.get(f);
+        Map<EntityType<?>, String> byType = values.get(accessor);
+        // The class's default: the value of the first type of exactly this class, else the first type.
+        String canonical = null;
+        for (Map.Entry<EntityType<?>, String> e : byType.entrySet()) {
+          if (classes.get(e.getKey()) == cls) {
+            canonical = e.getValue();
+            break;
+          }
+        }
+        if (canonical == null) canonical = byType.values().iterator().next();
+        for (Map.Entry<EntityType<?>, String> e : byType.entrySet()) {
+          if (!e.getValue().equals(canonical)) {
+            overrides.computeIfAbsent(e.getKey(), k -> new ArrayList<>())
+                .add("[" + accessor.id() + "," + e.getValue() + "]");
+          }
+        }
+        if (f > 0) out.append(',');
+        out.append('[').append(accessor.id())
+            .append(',').append(str(accessors.get(accessor).field()))
+            .append(',').append(EntityDataSerializers.getSerializedId(accessor.serializer()))
+            .append(',').append(canonical).append(']');
+      }
+      out.append("]}");
+    }
+    out.append("\n],\n\"overrides\":{");
+    boolean first = true;
+    for (Map.Entry<EntityType<?>, List<String>> e : overrides.entrySet()) {
+      if (!first) out.append(',');
+      first = false;
+      out.append('\n').append(str(BuiltInRegistries.ENTITY_TYPE.getKey(e.getKey()).toString()))
+          .append(":[").append(String.join(",", e.getValue())).append(']');
+    }
+    out.append("\n}}");
+
+    // player_poses
+    Class<?> avatar = Class.forName("net.minecraft.world.entity.Avatar");
+    Field poses = avatar.getDeclaredField("POSES");
+    poses.setAccessible(true);
+    out.append(",\n\"player_poses\":{");
+    first = true;
+    for (Map.Entry<?, ?> e : ((Map<?, ?>) poses.get(null)).entrySet()) {
+      EntityDimensions dims = (EntityDimensions) e.getValue();
+      if (!first) out.append(',');
+      first = false;
+      out.append(str(lower((Pose) e.getKey()))).append(":[").append(dims.width()).append(',')
+          .append(dims.height()).append(',').append(dims.eyeHeight()).append(']');
+    }
+    out.append('}');
+  }
+
+  static Map<Object, String> SERIALIZER_NAMES;
+
+  /** The name of a synched data serializer: its `EntityDataSerializers` field, in lower case. */
+  static String serializerName(EntityDataSerializer<?> serializer) throws Exception {
+    if (SERIALIZER_NAMES == null) {
+      SERIALIZER_NAMES = new IdentityHashMap<>();
+      for (Field field : EntityDataSerializers.class.getDeclaredFields()) {
+        if (Modifier.isStatic(field.getModifiers()) && EntityDataSerializer.class.isAssignableFrom(field.getType())) {
+          field.setAccessible(true);
+          SERIALIZER_NAMES.put(field.get(null), field.getName().toLowerCase(Locale.ROOT));
+        }
+      }
+    }
+    String name = SERIALIZER_NAMES.get(serializer);
+    if (name == null) throw new IllegalStateException("unnamed serializer " + serializer);
+    return name;
+  }
+
+  /** A synched data value as JSON (see `xtask/src/probe.rs` for the encoding). */
+  static String value(Object v) {
+    if (v == null) return "null";
+    if (v instanceof Boolean || v instanceof Byte || v instanceof Integer || v instanceof Long) return v.toString();
+    if (v instanceof Float f) return f.toString();
+    if (v instanceof String s) return str(s);
+    if (v instanceof Optional<?> o) return o.isPresent() ? value(o.get()) : "null";
+    if (v instanceof OptionalInt o) return o.isPresent() ? Integer.toString(o.getAsInt()) : "null";
+    if (v instanceof ItemStack stack) {
+      return "{\"item\":" + str(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString())
+          + ",\"count\":" + stack.getCount() + "}";
+    }
+    if (v instanceof BlockState state) return "{\"state\":" + Block.BLOCK_STATE_REGISTRY.getId(state) + "}";
+    if (v instanceof Enum<?> e) return str(lower(e));
+    if (v instanceof Holder<?> h) {
+      return h.unwrapKey().map(k -> str(k.identifier().toString())).orElse("{\"unknown\":\"direct holder\"}");
+    }
+    if (v instanceof Component c) return "{\"text\":" + str(c.getString()) + "}";
+    if (v instanceof Rotations r) return "[" + r.x() + "," + r.y() + "," + r.z() + "]";
+    if (v instanceof BlockPos p) return "[" + p.getX() + "," + p.getY() + "," + p.getZ() + "]";
+    if (v instanceof org.joml.Vector3fc q) return "[" + q.x() + "," + q.y() + "," + q.z() + "]";
+    if (v instanceof org.joml.Quaternionfc q) return "[" + q.x() + "," + q.y() + "," + q.z() + "," + q.w() + "]";
+    if (v instanceof ParticleOptions p) return "{\"particle\":" + str(BuiltInRegistries.PARTICLE_TYPE.getKey(p.getType()).toString()) + "}";
+    if (v instanceof Collection<?> list) {
+      StringBuilder b = new StringBuilder("[");
+      for (Object o : list) {
+        if (b.length() > 1) b.append(',');
+        b.append(value(o));
+      }
+      return b.append(']').toString();
+    }
+    if (v instanceof Record r) {
+      // A record as an object of its components (villager data: type, profession, level).
+      StringBuilder b = new StringBuilder("{");
+      for (java.lang.reflect.RecordComponent c : r.getClass().getRecordComponents()) {
+        if (b.length() > 1) b.append(',');
+        try {
+          Method accessor = c.getAccessor();
+          accessor.setAccessible(true);
+          b.append(str(c.getName())).append(':').append(value(accessor.invoke(r)));
+        } catch (ReflectiveOperationException e) {
+          throw new IllegalStateException(e);
+        }
+      }
+      return b.append('}').toString();
+    }
+    // Anything else through its codec, when the class has one.
+    for (Class<?> c = v.getClass(); c != null; c = c.getSuperclass()) {
+      try {
+        Field field = c.getField("CODEC");
+        if (Modifier.isStatic(field.getModifiers()) && field.get(null) instanceof com.mojang.serialization.Codec<?> codec) {
+          @SuppressWarnings("unchecked")
+          com.mojang.serialization.Codec<Object> any = (com.mojang.serialization.Codec<Object>) codec;
+          return "{\"codec\":" + any.encodeStart(com.mojang.serialization.JsonOps.INSTANCE, v).getOrThrow() + "}";
+        }
+      } catch (ReflectiveOperationException | RuntimeException e) {
+        // Try the superclass.
+      }
+    }
+    return "{\"unknown\":" + str(className(v.getClass())) + "}";
+  }
+
+  /** Every mob effect in registry order. */
+  void mobEffects() throws Exception {
+    Field sound = MobEffect.class.getDeclaredField("soundOnAdded");
+    sound.setAccessible(true);
+    out.append(",\n\"mob_effects\":[\n");
+    boolean first = true;
+    for (MobEffect effect : BuiltInRegistries.MOB_EFFECT) {
+      Holder<MobEffect> holder = BuiltInRegistries.MOB_EFFECT.wrapAsHolder(effect);
+      String name = BuiltInRegistries.MOB_EFFECT.getKey(effect).toString();
+      if (!first) out.append(",\n");
+      first = false;
+      Optional<?> added = (Optional<?>) sound.get(effect);
+      ParticleOptions particle = effect.createParticleOptions(new MobEffectInstance(holder));
+      out.append("{\"name\":").append(str(name))
+          .append(",\"category\":").append(str(lower(effect.getCategory())))
+          .append(",\"color\":").append(effect.getColor())
+          .append(",\"instantaneous\":").append(effect.isInstantaneous())
+          .append(",\"blend_in\":").append(effect.getBlendInDurationTicks())
+          .append(",\"blend_out\":").append(effect.getBlendOutDurationTicks())
+          .append(",\"blend_out_advance\":").append(effect.getBlendOutAdvanceTicks())
+          .append(",\"particle\":").append(str(BuiltInRegistries.PARTICLE_TYPE.getKey(particle.getType()).toString()))
+          .append(",\"sound_on_added\":").append(added.isPresent()
+              ? str(((net.minecraft.sounds.SoundEvent) added.get()).location().toString()) : "null")
+          .append(",\"modifiers\":[");
+      List<Object[]> base = new ArrayList<>();
+      effect.createModifiers(0, (attribute, modifier) -> base.add(new Object[] {attribute, modifier}));
+      List<Object[]> fourth = new ArrayList<>();
+      effect.createModifiers(3, (attribute, modifier) -> fourth.add(new Object[] {attribute, modifier}));
+      for (int i = 0; i < base.size(); i++) {
+        @SuppressWarnings("unchecked")
+        Holder<Attribute> attribute = (Holder<Attribute>) base.get(i)[0];
+        AttributeModifier modifier = (AttributeModifier) base.get(i)[1];
+        AttributeModifier scaled = (AttributeModifier) fourth.get(i)[1];
+        if (scaled.amount() != modifier.amount() * 4) {
+          throw new IllegalStateException(name + ": modifier amount does not scale with the level");
+        }
+        if (i > 0) out.append(',');
+        out.append("{\"attribute\":").append(str(attribute.unwrapKey().orElseThrow().identifier().toString()))
+            .append(",\"id\":").append(str(modifier.id().toString()))
+            .append(",\"amount\":").append(modifier.amount())
+            .append(",\"operation\":").append(str(modifier.operation().getSerializedName()))
+            .append('}');
+      }
+      out.append("]}");
+    }
+    out.append("\n]");
+  }
+
+  /** Every potion in registry order with its effects. */
+  void potions() {
+    out.append(",\n\"potions\":[\n");
+    boolean first = true;
+    for (Potion potion : BuiltInRegistries.POTION) {
+      if (!first) out.append(",\n");
+      first = false;
+      out.append("{\"name\":").append(str(BuiltInRegistries.POTION.getKey(potion).toString()))
+          .append(",\"base_name\":").append(str(potion.name()))
+          .append(",\"effects\":[");
+      List<MobEffectInstance> effects = potion.getEffects();
+      for (int i = 0; i < effects.size(); i++) {
+        MobEffectInstance e = effects.get(i);
+        if (i > 0) out.append(',');
+        out.append("{\"effect\":").append(str(e.getEffect().unwrapKey().orElseThrow().identifier().toString()))
+            .append(",\"duration\":").append(e.getDuration())
+            .append(",\"amplifier\":").append(e.getAmplifier())
+            .append(",\"ambient\":").append(e.isAmbient())
+            .append(",\"visible\":").append(e.isVisible())
+            .append(",\"show_icon\":").append(e.showIcon())
+            .append('}');
+      }
+      out.append("]}");
+    }
+    out.append("\n]");
   }
 
   static String str(String s) {

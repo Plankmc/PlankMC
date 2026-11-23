@@ -6,7 +6,17 @@
   2026-11-21 for M9b (D36): per state the fire block's ignite and burn odds and `ignitedByLava`,
   per block the next weathering stage; a second probe program, `ClimateCases.java`, prints the
   climate vectors committed as `tests/fixtures/26.3/m9b/climate_cases.txt`, and the step copies
-  the context number providers from the jar's data pack into `context_providers.json`
+  the context number providers from the jar's data pack into `context_providers.json`;
+  extended 2026-11-22 for M10 (D12, D44): per block the movement floats (friction, speed and
+  jump factors, fall-distance reduction, bounce restitution) and the experience a broken block
+  drops (a base plus `nextInt` draws, observed by breaking it on a minimal server level whose
+  random answers its lowest, then its highest values), per state `isSuffocating`; new files
+  `attributes.json`, `entity_types.json` (dimensions, tracking, flags, default attribute
+  suppliers, Spigot's tracking class and Paper's activation type by entity class, player
+  poses), `entity_data.json` (synched data layouts per entity class, read by reflection from
+  the accessor fields, with their defaults), `mob_effects.json` and `potions.json`; the probe
+  now first loads the data-driven registries from the jar's built-in data pack and binds the
+  tags (`isSuffocating` reads a block tag; binding them changed no other block fact)
 - Amends: [ADR 0006](0006-clean-room-policy.md)
 
 ## Context

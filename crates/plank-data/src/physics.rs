@@ -5,14 +5,17 @@
 //! (hardness), explosion resistance, whether drops need the correct tool, the `replaceable`
 //! property, the block's item and the clone (pick block) item of its default state, its block
 //! entity type, piston push reaction, note block instrument, random offset type, the `liquid`
-//! property, the next weathering stage of copper blocks and the vanilla class name (used to check
-//! the hand-written behaviour family table, D14).
+//! property, the next weathering stage of copper blocks, the movement floats entities read
+//! (friction, speed and jump factors, fall-distance reduction, bounce restitution), the experience
+//! the block drops when broken ([`Experience`]) and the vanilla class name (used to check the
+//! hand-written behaviour family table, D14).
 //!
 //! Per state ([`StatePhysics`], shared by every state with the same facts): collision, outline,
 //! occlusion and support shapes (see [`crate::shapes`]), `isFaceSturdy` for six faces × three
 //! support types, `isCollisionShapeFullBlock`, the legacy `isSolid`, the redstone conductor,
 //! signal source and analog output predicates, random ticking, fluid, sound type, the fire
-//! block's ignite and burn odds, `ignitedByLava` and the reasons why its shapes are *dynamic*. A dynamic state's shapes depend on more than the state (its
+//! block's ignite and burn odds, `ignitedByLava`, `isSuffocating` and the reasons why its shapes
+//! are *dynamic*. A dynamic state's shapes depend on more than the state (its
 //! position, the level or the entity asking); the tables hold vanilla's answer for an empty level
 //! at the origin, without the random offset, and the behaviour must be ported by hand.
 
@@ -142,8 +145,49 @@ pub struct BlockPhysics {
     /// slab and stairs, door, trapdoor, grate, bulb, chain, bars, lantern, chest, golem statue,
     /// lightning rod). `None` for the oxidized stage, waxed blocks and every other block.
     pub weathering_next: Option<u16>,
+    /// `getFriction`: how much lateral motion an entity standing on the block keeps per tick
+    /// (0.6 for most blocks; ice 0.98, blue ice 0.989, slime 0.8).
+    pub friction: f32,
+    /// `getSpeedFactor`: multiplies an entity's motion on (or in) the block (soul sand and honey
+    /// 0.4).
+    pub speed_factor: f32,
+    /// `getJumpFactor`: multiplies jump power on the block (honey 0.5).
+    pub jump_factor: f32,
+    /// `getFallDistanceReduction`: the share of the fall distance that does not count for fall
+    /// damage when landing on the block (beds 0.5).
+    pub fall_distance_reduction: f32,
+    /// `getBounceRestitution`: the share of the downward speed an entity keeps, reversed, when it
+    /// lands on the block without sneaking (slime 1.0, beds 0.75; 0 for no bounce).
+    pub bounce_restitution: f32,
+    /// The experience the block drops when broken with experience allowed (ores, spawners,
+    /// sculk blocks), `None` for every other block. The creaking heart's award on removal is not
+    /// a break drop and is not listed.
+    pub experience: Option<Experience>,
     /// Simple name of the vanilla block class (`Block`, `SlabBlock`, ...).
     pub class: &'static str,
+}
+
+/// The experience a block drops when broken: `base` plus one `nextInt(bound)` draw from the
+/// level random per entry of `draws`, in order (before enchantments modify it). Coal ore is
+/// `0 + nextInt(3)`, a spawner `15 + nextInt(15) + nextInt(15)`, a sculk catalyst a constant 5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Experience {
+    /// The amount when every draw returns 0.
+    pub base: u8,
+    /// The bounds of the `nextInt` draws, in order.
+    pub draws: &'static [u8],
+}
+
+impl Experience {
+    /// The smallest amount.
+    pub fn min(&self) -> u32 {
+        u32::from(self.base)
+    }
+
+    /// The largest amount.
+    pub fn max(&self) -> u32 {
+        u32::from(self.base) + self.draws.iter().map(|d| u32::from(*d) - 1).sum::<u32>()
+    }
 }
 
 impl BlockPhysics {
@@ -205,6 +249,10 @@ pub struct StatePhysics {
     pub burn_odds: u8,
     /// `ignitedByLava`: lava may set fire next to or above the block.
     pub ignited_by_lava: bool,
+    /// `isSuffocating` at the origin of an empty level: an entity whose eyes are inside the
+    /// state takes suffocation damage (stone and sand yes; glass, leaves and slabs no). A
+    /// shulker box's answer follows its lid ([`DYNAMIC_LEVEL`]); the table holds the closed box.
+    pub suffocating: bool,
 }
 
 impl StatePhysics {
@@ -229,6 +277,7 @@ impl StatePhysics {
         ignite_odds: u8,
         burn_odds: u8,
         ignited_by_lava: bool,
+        suffocating: bool,
     ) -> Self {
         Self {
             collision,
@@ -250,6 +299,7 @@ impl StatePhysics {
             ignite_odds,
             burn_odds,
             ignited_by_lava,
+            suffocating,
         }
     }
 
@@ -894,5 +944,102 @@ mod tests {
         assert_ne!(dynamic("minecraft:scaffolding") & DYNAMIC_ENTITY, 0);
         assert_ne!(dynamic("minecraft:shulker_box") & DYNAMIC_SHAPE, 0);
         assert_ne!(dynamic("minecraft:bamboo") & DYNAMIC_OFFSET, 0);
+    }
+    #[test]
+    fn block_movement_floats() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        let b = |name| block_named(name).unwrap();
+        assert!(close(b("minecraft:stone").friction, 0.6));
+        assert!(close(b("minecraft:ice").friction, 0.98));
+        assert!(close(b("minecraft:packed_ice").friction, 0.98));
+        assert!(close(b("minecraft:blue_ice").friction, 0.989));
+        let slime = b("minecraft:slime_block");
+        assert!(close(slime.friction, 0.8));
+        assert!(close(slime.bounce_restitution, 1.0));
+        assert!(close(b("minecraft:soul_sand").speed_factor, 0.4));
+        let honey = b("minecraft:honey_block");
+        assert!(close(honey.speed_factor, 0.4));
+        assert!(close(honey.jump_factor, 0.5));
+        let bed = b("minecraft:red_bed");
+        assert!(close(bed.fall_distance_reduction, 0.5));
+        assert!(close(bed.bounce_restitution, 0.75));
+        let stone = b("minecraft:stone");
+        assert!(close(stone.speed_factor, 1.0) && close(stone.jump_factor, 1.0));
+        assert!(close(stone.fall_distance_reduction, 0.0) && close(stone.bounce_restitution, 0.0));
+        // Every coloured bed shares the bed's values, and so does the shelf mushroom; the straw
+        // bed (its own class) has neither.
+        for (index, name) in BLOCKS.iter().map(|b| b.name).enumerate() {
+            let physics = block(index).unwrap();
+            if physics.class == "BedBlock" {
+                assert!(close(physics.fall_distance_reduction, 0.5), "{name}");
+                assert!(close(physics.bounce_restitution, 0.75), "{name}");
+            }
+        }
+        let shelf = b("minecraft:shelf_mushroom");
+        assert!(close(shelf.fall_distance_reduction, 0.5));
+        let straw = b("minecraft:straw_bed");
+        assert!(close(straw.fall_distance_reduction, 0.0) && close(straw.bounce_restitution, 0.0));
+    }
+
+    #[test]
+    fn suffocating_states() {
+        let suffocating = |name| default_physics(name).suffocating;
+        assert!(suffocating("minecraft:stone"));
+        assert!(suffocating("minecraft:sand"));
+        assert!(suffocating("minecraft:dirt"));
+        assert!(!suffocating("minecraft:air"));
+        assert!(!suffocating("minecraft:glass"));
+        assert!(!suffocating("minecraft:oak_leaves"));
+        assert!(!suffocating("minecraft:water"));
+        // The default slab is the bottom half: not a full collision shape.
+        assert!(!suffocating("minecraft:oak_slab"));
+        let double = block_def("minecraft:oak_slab")
+            .unwrap()
+            .state_with(&[("type", "double")])
+            .unwrap();
+        assert!(state(double).unwrap().suffocating);
+    }
+
+    #[test]
+    fn ore_experience_ranges() {
+        let range = |name| {
+            let x = block_named(name).unwrap().experience.unwrap();
+            (x.min(), x.max())
+        };
+        assert_eq!(range("minecraft:coal_ore"), (0, 2));
+        assert_eq!(range("minecraft:deepslate_coal_ore"), (0, 2));
+        assert_eq!(range("minecraft:diamond_ore"), (3, 7));
+        assert_eq!(range("minecraft:emerald_ore"), (3, 7));
+        assert_eq!(range("minecraft:redstone_ore"), (1, 5));
+        assert_eq!(range("minecraft:lapis_ore"), (2, 5));
+        assert_eq!(range("minecraft:nether_quartz_ore"), (2, 5));
+        assert_eq!(range("minecraft:nether_gold_ore"), (0, 1));
+        assert_eq!(range("minecraft:spawner"), (15, 43));
+        assert_eq!(range("minecraft:sculk_catalyst"), (5, 5));
+        assert_eq!(range("minecraft:sculk"), (1, 1));
+        // The spawner draws twice; uniform providers draw once.
+        assert_eq!(
+            block_named("minecraft:spawner")
+                .unwrap()
+                .experience
+                .unwrap()
+                .draws,
+            &[15, 15]
+        );
+        assert_eq!(
+            block_named("minecraft:coal_ore")
+                .unwrap()
+                .experience
+                .unwrap()
+                .draws,
+            &[3]
+        );
+        assert!(
+            block_named("minecraft:iron_ore")
+                .unwrap()
+                .experience
+                .is_none()
+        );
+        assert!(block_named("minecraft:stone").unwrap().experience.is_none());
     }
 }

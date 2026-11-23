@@ -5,6 +5,8 @@
 //!   registries, network tags, dimension types and the English translation subset.
 //! * `crates/plank-data/src/generated/{block_physics,shapes,light,items,sound_types}.rs`: the
 //!   data probe's per-block and per-state tables (ADR 0013, see `probe`).
+//! * `crates/plank-data/src/generated/{attributes,entity_types,entity_data,mob_effects,potions}.rs`:
+//!   the data probe's entity tables (M10 D12, D44).
 //! * `crates/plank-data/src/generated/context_providers.rs`: the context number providers and the
 //!   predicates they name, one minified JSON string per entry (M9b D36).
 //! * `crates/plank-protocol/src/generated/packet_ids.rs`: packet ids per state and direction.
@@ -105,6 +107,7 @@ fn generate(data: &Path) -> Result<Vec<(PathBuf, String)>> {
         ),
     ];
     files.extend(gen_probe_tables(data, &data_out, &static_registries)?);
+    files.extend(gen_entity_tables(data, &data_out, &static_registries)?);
     for (out, name) in [
         (&items_out, "item_components.json"),
         (&game_out, "recipes.json"),
@@ -740,8 +743,8 @@ fn gen_block_physics(
 ) -> Result<String> {
     let mut out = header(crate::probe::PHYSICS_FILE);
     out.push_str(
-        "use crate::physics::{BlockPhysics as B, Fluid, OffsetType as O, PushReaction as P, \
-         StatePhysics as S};\n\n",
+        "use crate::physics::{BlockPhysics as B, Experience as X, Fluid, OffsetType as O, \
+         PushReaction as P, StatePhysics as S};\n\n",
     );
     out.push_str("/// Per block, in `BLOCKS` order (block registry id).\n");
     out.push_str("pub static BLOCK_PHYSICS: &[B] = &[\n");
@@ -787,13 +790,28 @@ fn gen_block_physics(
             Some(next) => format!("Some({})", id_of(block_ids, "minecraft:block", next)?),
             None => "None".to_owned(),
         };
+        let experience = match &block["experience"] {
+            Value::Null => "None".to_owned(),
+            x => format!(
+                "Some(X {{ base: {}, draws: &{:?} }})",
+                x["base"].as_u64().context("experience base")?,
+                x["draws"]
+                    .as_array()
+                    .context("experience draws")?
+                    .iter()
+                    .map(|d| d.as_u64().context("experience draw"))
+                    .collect::<Result<Vec<_>>>()?
+            ),
+        };
         let _ = writeln!(
             out,
             "    B {{ destroy_time: {}, explosion_resistance: {}, requires_correct_tool: {}, \
              replaceable: {}, dynamic_shape: {}, liquid: {}, item: {item}, \
              clone_item: {clone}, block_entity: {block_entity}, push_reaction: P::{push}, \
              instrument: {}, offset: O::{offset}, max_horizontal_offset: {}, \
-             max_vertical_offset: {}, weathering_next: {weathering_next}, class: {} }},",
+             max_vertical_offset: {}, weathering_next: {weathering_next}, friction: {}, \
+             speed_factor: {}, jump_factor: {}, fall_distance_reduction: {}, \
+             bounce_restitution: {}, experience: {experience}, class: {} }},",
             f32_lit(&block["destroy_time"])?,
             f32_lit(&block["explosion_resistance"])?,
             flag("requires_correct_tool")?,
@@ -803,6 +821,11 @@ fn gen_block_physics(
             lit(block["instrument"].as_str().context("instrument")?),
             f32_lit(&block["max_horizontal_offset"])?,
             f32_lit(&block["max_vertical_offset"])?,
+            f32_lit(&block["friction"])?,
+            f32_lit(&block["speed_factor"])?,
+            f32_lit(&block["jump_factor"])?,
+            f32_lit(&block["fall_distance_reduction"])?,
+            f32_lit(&block["bounce_restitution"])?,
             lit(block["class"].as_str().context("class")?),
         );
     }
@@ -836,10 +859,12 @@ fn gen_block_physics(
     let ignite = fields.get("ignite_odds")?;
     let burn = fields.get("burn_odds")?;
     let lava = fields.get("ignited_by_lava")?;
+    let suffocating = fields.get("suffocating")?;
     out.push_str(
         "/// Distinct per-state physics: `S::new(collision, outline, occlusion, support, sturdy,\n\
          /// full_collision, solid, conductor, signal_source, analog_output, random_ticks, fluid,\n\
-         /// fluid_source, fluid_amount, sound, dynamic, ignite_odds, burn_odds, ignited_by_lava)`.\n",
+         /// fluid_source, fluid_amount, sound, dynamic, ignite_odds, burn_odds, ignited_by_lava,\n\
+         /// suffocating)`.\n",
     );
     out.push_str("pub static STATE_PHYSICS: &[S] = &[\n");
     for kind in kinds {
@@ -857,7 +882,7 @@ fn gen_block_physics(
         let _ = writeln!(
             out,
             "    S::new({}, {}, {}, {}, {:#x}, {}, {}, {}, {}, {}, {}, Fluid::{fluid}, {}, {}, {}, \
-             {}, {}, {}, {}),",
+             {}, {}, {}, {}, {}),",
             num(collision)?,
             num(outline)?,
             num(occlusion)?,
@@ -876,6 +901,481 @@ fn gen_block_physics(
             num(ignite)?,
             num(burn)?,
             flag(lava)?,
+            flag(suffocating)?,
+        );
+    }
+    out.push_str("];\n");
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Entity tables (M10, D12 and D44): attributes, entity types, synched data, effects, potions
+// ---------------------------------------------------------------------------------------------
+
+/// An `f64` literal.
+fn f64_lit(value: &Value) -> Result<String> {
+    let v = value.as_f64().context("expected a number")?;
+    Ok(format!("{v:?}"))
+}
+
+/// A Rust enum variant from a snake-case name (`add_multiplied_total` → `AddMultipliedTotal`).
+fn variant(name: &str) -> String {
+    name.split('_')
+        .map(|part| {
+            let mut chars = part.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_ascii_uppercase().to_string() + chars.as_str()
+            })
+        })
+        .collect()
+}
+
+fn gen_entity_tables(
+    data: &Path,
+    out: &Path,
+    registries: &Value,
+) -> Result<Vec<(PathBuf, String)>> {
+    let attributes = read(data, crate::probe::ATTRIBUTES_FILE)?;
+    let types = read(data, crate::probe::ENTITY_TYPES_FILE)?;
+    let entity_data = read(data, crate::probe::ENTITY_DATA_FILE)?;
+    let effects = read(data, crate::probe::MOB_EFFECTS_FILE)?;
+    let potions = read(data, crate::probe::POTIONS_FILE)?;
+    let attribute_ids = registry_ids(registries, "minecraft:attribute")?;
+    let type_ids = registry_ids(registries, "minecraft:entity_type")?;
+    let effect_ids = registry_ids(registries, "minecraft:mob_effect")?;
+    let potion_ids = registry_ids(registries, "minecraft:potion")?;
+    Ok(vec![
+        (
+            out.join("attributes.rs"),
+            gen_attributes(&attributes, &attribute_ids)?,
+        ),
+        (
+            out.join("entity_types.rs"),
+            gen_entity_types(&types, &entity_data, &type_ids, &attribute_ids)?,
+        ),
+        (
+            out.join("entity_data.rs"),
+            gen_entity_data(&entity_data, &types, &type_ids)?,
+        ),
+        (
+            out.join("mob_effects.rs"),
+            gen_mob_effects(&effects, &effect_ids, &attribute_ids)?,
+        ),
+        (
+            out.join("potions.rs"),
+            gen_potions(&potions, &potion_ids, &effect_ids)?,
+        ),
+    ])
+}
+
+/// Checks that `list` names the entries of `registry` in id order.
+fn check_registry_order(
+    list: &[Value],
+    ids: &IndexMap<&str, usize>,
+    file: &str,
+    key: &str,
+) -> Result<()> {
+    if list.len() != ids.len() {
+        bail!(
+            "{file}: {} entries, the registry has {}",
+            list.len(),
+            ids.len()
+        );
+    }
+    for (entry, name) in list.iter().zip(ids.keys()) {
+        if entry[key].as_str() != Some(name) {
+            bail!("{file}: {} where the registry has {name}", entry[key]);
+        }
+    }
+    Ok(())
+}
+
+fn gen_attributes(attributes: &Value, ids: &IndexMap<&str, usize>) -> Result<String> {
+    let list = attributes.as_array().context("attributes.json")?;
+    check_registry_order(list, ids, crate::probe::ATTRIBUTES_FILE, "name")?;
+    let mut out = header(crate::probe::ATTRIBUTES_FILE);
+    out.push_str("use crate::attributes::{Attribute as A, Sentiment as S};\n\n");
+    out.push_str("/// Every attribute, in `minecraft:attribute` registry (network id) order.\n");
+    out.push_str("pub static ATTRIBUTES: &[A] = &[\n");
+    for a in list {
+        let _ = writeln!(
+            out,
+            "    A {{ name: {}, default: {}, min: {}, max: {}, syncable: {}, sentiment: S::{}, \
+             translation_key: {} }},",
+            lit(a["name"].as_str().context("name")?),
+            f64_lit(&a["default"])?,
+            f64_lit(&a["min"])?,
+            f64_lit(&a["max"])?,
+            a["syncable"].as_bool().context("syncable")?,
+            variant(a["sentiment"].as_str().context("sentiment")?),
+            lit(a["translation_key"].as_str().context("translation_key")?),
+        );
+    }
+    out.push_str("];\n");
+    Ok(out)
+}
+
+fn gen_entity_types(
+    types: &Value,
+    entity_data: &Value,
+    ids: &IndexMap<&str, usize>,
+    attribute_ids: &IndexMap<&str, usize>,
+) -> Result<String> {
+    let list = types["types"]
+        .as_array()
+        .context("entity_types.json types")?;
+    check_registry_order(list, ids, crate::probe::ENTITY_TYPES_FILE, "name")?;
+    let classes: IndexMap<&str, usize> = entity_data["classes"]
+        .as_array()
+        .context("entity_data.json classes")?
+        .iter()
+        .enumerate()
+        .map(|(i, c)| Ok((c["class"].as_str().context("class")?, i)))
+        .collect::<Result<_>>()?;
+    let mut out = header(crate::probe::ENTITY_TYPES_FILE);
+    out.push_str(
+        "use crate::entities::{ActivationType as V, EntityType as T, MobCategory as C, \
+         PoseDimensions as P, TrackingClass as R};\n\n",
+    );
+    out.push_str(
+        "/// Every entity type, in `minecraft:entity_type` registry (network id) order.\n",
+    );
+    out.push_str("pub static ENTITY_TYPES: &[T] = &[\n");
+    for t in list {
+        let name = t["name"].as_str().context("name")?;
+        let flag = |key: &str| -> Result<bool> {
+            t[key].as_bool().with_context(|| format!("{name}.{key}"))
+        };
+        let data_class = t["data_class"].as_str().context("data_class")?;
+        let data_class = classes
+            .get(data_class)
+            .with_context(|| format!("{name}: unknown data class {data_class}"))?;
+        let interval = match t["update_interval"].as_u64() {
+            Some(i) => format!("Some({i})"),
+            None => "None".to_owned(),
+        };
+        let attributes = match t["attributes"].as_array() {
+            Some(pairs) => {
+                let mut list = String::from("Some(&[");
+                for (i, pair) in pairs.iter().enumerate() {
+                    if i > 0 {
+                        list.push_str(", ");
+                    }
+                    let attribute = pair[0].as_str().context("attribute")?;
+                    let _ = write!(
+                        list,
+                        "({}, {})",
+                        id_of(attribute_ids, "minecraft:attribute", attribute)?,
+                        f64_lit(&pair[1])?
+                    );
+                }
+                list.push_str("])");
+                list
+            }
+            None => "None".to_owned(),
+        };
+        let _ = writeln!(
+            out,
+            "    T {{ name: {}, class: {}, data_class: {data_class}, width: {}, height: {}, \
+             eye_height: {}, fixed: {}, category: C::{}, client_tracking_range: {}, \
+             update_interval: {interval}, track_deltas: {}, fire_immune: {}, serializable: {}, \
+             summonable: {}, spawn_far_from_player: {}, tracking: R::{}, activation: V::{}, \
+             built: {}, attributes: {attributes} }},",
+            lit(name),
+            lit(t["class"].as_str().context("class")?),
+            f32_lit(&t["width"])?,
+            f32_lit(&t["height"])?,
+            f32_lit(&t["eye_height"])?,
+            flag("fixed")?,
+            variant(t["category"].as_str().context("category")?),
+            t["client_tracking_range"]
+                .as_u64()
+                .context("client_tracking_range")?,
+            flag("track_deltas")?,
+            flag("fire_immune")?,
+            flag("serializable")?,
+            flag("summonable")?,
+            flag("spawn_far_from_player")?,
+            variant(t["tracking"].as_str().context("tracking")?),
+            variant(t["activation"].as_str().context("activation")?),
+            flag("built")?,
+        );
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("/// The player's dimensions per pose (`Avatar.POSES`).\n");
+    out.push_str("pub static PLAYER_POSES: &[P] = &[\n");
+    for (pose, dims) in types["player_poses"].as_object().context("player_poses")? {
+        let dims = dims.as_array().context("pose dimensions")?;
+        let _ = writeln!(
+            out,
+            "    P {{ pose: {}, width: {}, height: {}, eye_height: {} }},",
+            lit(pose),
+            f32_lit(&dims[0])?,
+            f32_lit(&dims[1])?,
+            f32_lit(&dims[2])?,
+        );
+    }
+    out.push_str("];\n");
+    Ok(out)
+}
+
+/// A synched data default as a `DataDefault` expression, by serializer and JSON value.
+fn data_default(serializer: &str, value: &Value) -> Result<String> {
+    let array = |n: usize| -> Result<String> {
+        let items = value
+            .as_array()
+            .filter(|a| a.len() == n)
+            .with_context(|| format!("{serializer}: {value}"))?;
+        let items = items
+            .iter()
+            .map(|v| {
+                if serializer.ends_with("block_pos") {
+                    v.as_i64().map(|i| i.to_string()).context("block pos")
+                } else {
+                    f32_lit(v)
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(items.join(", "))
+    };
+    Ok(match (serializer, value) {
+        (_, Value::Null) => "D::Absent".to_owned(),
+        ("byte", v) => format!("D::Byte({})", v.as_i64().context("byte")?),
+        ("int" | "optional_unsigned_int", v) => format!("D::Int({})", v.as_i64().context("int")?),
+        ("long", v) => format!("D::Long({})", v.as_i64().context("long")?),
+        ("float", v) => format!("D::Float({})", f32_lit(v)?),
+        ("boolean", v) => format!("D::Bool({})", v.as_bool().context("boolean")?),
+        ("item_stack", v) => format!(
+            "D::Item({}, {})",
+            lit(v["item"].as_str().context("item")?),
+            v["count"].as_u64().context("count")?
+        ),
+        ("block_state" | "optional_block_state", v) => {
+            format!("D::State({})", v["state"].as_u64().context("state")?)
+        }
+        ("component" | "optional_component", v) => {
+            format!("D::Text({})", lit(v["text"].as_str().context("text")?))
+        }
+        ("vector3" | "rotations", _) => format!("D::Vec3([{}])", array(3)?),
+        ("quaternion", _) => format!("D::Quaternion([{}])", array(4)?),
+        ("block_pos" | "optional_block_pos", _) => format!("D::BlockPos([{}])", array(3)?),
+        ("particle", v) => format!(
+            "D::Particle({})",
+            lit(v["particle"].as_str().context("particle")?)
+        ),
+        (_, Value::String(s)) => format!("D::Name({})", lit(s)),
+        (_, v) => format!("D::Json({})", lit(&serde_json::to_string(v)?)),
+    })
+}
+
+fn gen_entity_data(
+    entity_data: &Value,
+    types: &Value,
+    type_ids: &IndexMap<&str, usize>,
+) -> Result<String> {
+    let serializers = entries_of(&entity_data["serializers"])?;
+    let classes = entity_data["classes"]
+        .as_array()
+        .context("entity_data.json classes")?;
+    let class_ids: IndexMap<&str, usize> = classes
+        .iter()
+        .enumerate()
+        .map(|(i, c)| Ok((c["class"].as_str().context("class")?, i)))
+        .collect::<Result<_>>()?;
+    let mut out = header(crate::probe::ENTITY_DATA_FILE);
+    out.push_str("use crate::entities::{DataClass as K, DataDefault as D, SynchedField as F};\n\n");
+    out.push_str("/// Synched data serializers by id (`EntityDataSerializers` field names).\n");
+    let _ = writeln!(
+        out,
+        "pub static SERIALIZERS: &[&str] = {};\n",
+        str_array(&serializers)
+    );
+    // Serializer of every (class, index), for the overrides.
+    let mut field_serializer: IndexMap<(usize, u64), &str> = IndexMap::new();
+    out.push_str("/// Entity classes that declare synched data, parents first.\n");
+    out.push_str("pub static DATA_CLASSES: &[K] = &[\n");
+    for (class_id, class) in classes.iter().enumerate() {
+        let name = class["class"].as_str().context("class")?;
+        let parent = match class["parent"].as_str() {
+            Some(p) => format!(
+                "Some({})",
+                class_ids
+                    .get(p)
+                    .with_context(|| format!("{name}: unknown parent {p}"))?
+            ),
+            None => "None".to_owned(),
+        };
+        let _ = writeln!(
+            out,
+            "    K {{ name: {}, parent: {parent}, fields: &[",
+            lit(name)
+        );
+        for field in class["fields"].as_array().context("fields")? {
+            let index = field[0].as_u64().context("index")?;
+            let serializer_id = field[2].as_u64().context("serializer")?;
+            let serializer = serializers
+                .get(usize::try_from(serializer_id)?)
+                .with_context(|| format!("{name}: serializer {serializer_id}"))?;
+            field_serializer.insert((class_id, index), serializer);
+            let _ = writeln!(
+                out,
+                "        F {{ index: {index}, name: {}, serializer: {serializer_id}, default: {} }},",
+                lit(field[1].as_str().context("field name")?),
+                data_default(serializer, &field[3])
+                    .with_context(|| format!("{name} index {index}"))?
+            );
+        }
+        out.push_str("    ] },\n");
+    }
+    out.push_str("];\n\n");
+
+    out.push_str(
+        "/// Entity types whose defaults differ from their class's: `(entity type id, &[(index, \
+         default)])`.\n",
+    );
+    out.push_str("pub static OVERRIDES: &[(u16, &[(u8, D)])] = &[\n");
+    let parents: Vec<Option<usize>> = classes
+        .iter()
+        .map(|c| c["parent"].as_str().and_then(|p| class_ids.get(p).copied()))
+        .collect();
+    let types = types_classes(types, &class_ids)?;
+    for entry in entity_data["overrides"].as_array().context("overrides")? {
+        let name = entry["type"].as_str().context("override type")?;
+        let type_id = id_of(type_ids, "minecraft:entity_type", name)?;
+        let mut values = Vec::new();
+        for pair in entry["values"].as_array().context("override values")? {
+            let index = pair[0].as_u64().context("override index")?;
+            let mut class = types.get(name).copied();
+            let mut serializer = None;
+            while let Some(c) = class {
+                if let Some(s) = field_serializer.get(&(c, index)) {
+                    serializer = Some(*s);
+                    break;
+                }
+                class = parents[c];
+            }
+            let serializer =
+                serializer.with_context(|| format!("{name}: override index {index}"))?;
+            values.push(format!(
+                "({index}, {})",
+                data_default(serializer, &pair[1])?
+            ));
+        }
+        let _ = writeln!(out, "    ({type_id}, &[{}]),", values.join(", "));
+    }
+    out.push_str("];\n");
+    Ok(out)
+}
+
+/// The data class index of every entity type.
+fn types_classes(
+    types: &Value,
+    classes: &IndexMap<&str, usize>,
+) -> Result<IndexMap<String, usize>> {
+    let mut out = IndexMap::new();
+    for t in types["types"].as_array().context("types")? {
+        let class = t["data_class"].as_str().context("data_class")?;
+        out.insert(
+            t["name"].as_str().context("name")?.to_owned(),
+            *classes
+                .get(class)
+                .with_context(|| format!("unknown data class {class}"))?,
+        );
+    }
+    Ok(out)
+}
+
+fn gen_mob_effects(
+    effects: &Value,
+    ids: &IndexMap<&str, usize>,
+    attribute_ids: &IndexMap<&str, usize>,
+) -> Result<String> {
+    let list = effects.as_array().context("mob_effects.json")?;
+    check_registry_order(list, ids, crate::probe::MOB_EFFECTS_FILE, "name")?;
+    let mut out = header(crate::probe::MOB_EFFECTS_FILE);
+    out.push_str(
+        "use crate::attributes::Operation as O;\n\
+         use crate::effects::{EffectCategory as C, EffectModifier as M, MobEffect as E};\n\n",
+    );
+    out.push_str("/// Every mob effect, in `minecraft:mob_effect` registry (network id) order.\n");
+    out.push_str("pub static MOB_EFFECTS: &[E] = &[\n");
+    for e in list {
+        let name = e["name"].as_str().context("name")?;
+        let mut modifiers = Vec::new();
+        for m in e["modifiers"].as_array().context("modifiers")? {
+            modifiers.push(format!(
+                "M {{ attribute: {}, id: {}, amount: {}, operation: O::{} }}",
+                id_of(
+                    attribute_ids,
+                    "minecraft:attribute",
+                    m["attribute"].as_str().context("attribute")?
+                )?,
+                lit(m["id"].as_str().context("id")?),
+                f64_lit(&m["amount"])?,
+                variant(m["operation"].as_str().context("operation")?),
+            ));
+        }
+        let sound = match e["sound_on_added"].as_str() {
+            Some(s) => format!("Some({})", lit(s)),
+            None => "None".to_owned(),
+        };
+        let ticks = |key: &str| e[key].as_u64().with_context(|| format!("{name}.{key}"));
+        let _ = writeln!(
+            out,
+            "    E {{ name: {}, category: C::{}, color: {:#08x}, instantaneous: {}, blend_in: {}, \
+             blend_out: {}, blend_out_advance: {}, particle: {}, sound_on_added: {sound}, \
+             modifiers: &[{}] }},",
+            lit(name),
+            variant(e["category"].as_str().context("category")?),
+            e["color"].as_u64().context("color")?,
+            e["instantaneous"].as_bool().context("instantaneous")?,
+            ticks("blend_in")?,
+            ticks("blend_out")?,
+            ticks("blend_out_advance")?,
+            lit(e["particle"].as_str().context("particle")?),
+            modifiers.join(", "),
+        );
+    }
+    out.push_str("];\n");
+    Ok(out)
+}
+
+fn gen_potions(
+    potions: &Value,
+    ids: &IndexMap<&str, usize>,
+    effect_ids: &IndexMap<&str, usize>,
+) -> Result<String> {
+    let list = potions.as_array().context("potions.json")?;
+    check_registry_order(list, ids, crate::probe::POTIONS_FILE, "name")?;
+    let mut out = header(crate::probe::POTIONS_FILE);
+    out.push_str("use crate::effects::{Potion as P, PotionEffect as X};\n\n");
+    out.push_str("/// Every potion, in `minecraft:potion` registry (network id) order.\n");
+    out.push_str("pub static POTIONS: &[P] = &[\n");
+    for p in list {
+        let mut effects = Vec::new();
+        for e in p["effects"].as_array().context("effects")? {
+            effects.push(format!(
+                "X {{ effect: {}, duration: {}, amplifier: {}, ambient: {}, visible: {}, \
+                 show_icon: {} }}",
+                id_of(
+                    effect_ids,
+                    "minecraft:mob_effect",
+                    e["effect"].as_str().context("effect")?
+                )?,
+                e["duration"].as_i64().context("duration")?,
+                e["amplifier"].as_u64().context("amplifier")?,
+                e["ambient"].as_bool().context("ambient")?,
+                e["visible"].as_bool().context("visible")?,
+                e["show_icon"].as_bool().context("show_icon")?,
+            ));
+        }
+        let _ = writeln!(
+            out,
+            "    P {{ name: {}, base_name: {}, effects: &[{}] }},",
+            lit(p["name"].as_str().context("name")?),
+            lit(p["base_name"].as_str().context("base_name")?),
+            effects.join(", "),
         );
     }
     out.push_str("];\n");

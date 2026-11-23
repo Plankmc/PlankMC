@@ -4,20 +4,32 @@
 //! types or item ↔ block links. `xtask/probe/DataProbe.java` (Plank's own code) bootstraps the
 //! server's registries and asks the game for those facts; this module runs it in an
 //! `eclipse-temurin:25-jdk` container against the cached server jar, verifies the output against
-//! the generator data already in `data/<version>/` and writes four compact, reviewable files:
+//! the generator data already in `data/<version>/` and writes compact, reviewable files:
 //!
 //! * `block_physics.json`: per block (destroy time, explosion resistance, tool requirement,
 //!   replaceable, item, clone item, block entity type, piston reaction, note block instrument,
-//!   random offset, the `liquid` property, vanilla class name) and, through a table of distinct
+//!   random offset, the `liquid` property, vanilla class name, the movement floats friction,
+//!   speed and jump factors, fall-distance reduction and bounce restitution, the experience a
+//!   broken block drops as `{base, draws}`) and, through a table of distinct
 //!   state *kinds*, per state (light emission and dampening, occlusion flags, fluid, shape
 //!   indices, face sturdiness, legacy `isSolid`, redstone conductor, signal source and analog
 //!   output, random ticking, sound type, `dynamic` reasons, the fire block's ignite and burn odds,
-//!   `ignitedByLava`, light face set) and per block the next weathering stage.
+//!   `ignitedByLava`, `isSuffocating`, light face set) and per block the next weathering stage.
 //! * `block_shapes.json`: distinct box lists (index 0 empty, 1 the full cube), the 16×16 face
 //!   occlusion masks (0 empty, 1 full) and the six-mask face sets of conditionally opaque states.
 //! * `sound_types.json`: every block sound type with its five sound events.
 //! * `item_blocks.json`: per item, its block (block items), crafting remainder and whether it may
 //!   be stored inside container items.
+//! * `attributes.json` (M10 D44): every attribute with its default, range, `syncable` and
+//!   sentiment.
+//! * `entity_types.json`: every entity type (dimensions, category, tracking range and update
+//!   interval, flags, Spigot's tracking class, Paper's activation type, whether the probe could
+//!   build it, the default attribute supplier) and the player's dimensions per pose.
+//! * `entity_data.json`: the synched data serializers, every entity class that declares
+//!   accessors (parent, `[index, field, serializer, default]` per accessor) and the per-type
+//!   default overrides.
+//! * `mob_effects.json` and `potions.json`: effects (category, colour, blend durations, particle,
+//!   sound, attribute modifiers at amplifier 0) and potions (base name, effect instances).
 //!
 //! Verified here (the extraction fails otherwise): block names, order and state ranges equal
 //! `blocks.json`; items equal the item registry; every referenced item, block entity type, fluid
@@ -25,7 +37,10 @@
 //! a nibble; occlusion and face occlusion shapes lie on the 1/16 grid (risk R6) and every face
 //! shape spans the full block along its own axis. Collision, outline and support shapes are kept
 //! as exact coordinates: several of them (chains, bamboo, lily pads, pressure plate and wall
-//! sign outlines, the lectern) are not on the 1/16 grid.
+//! sign outlines, the lectern) are not on the 1/16 grid. The entity files follow their
+//! registries' order; every referenced attribute, effect, particle and sound exists; synched data
+//! indices continue their parent class's without gaps and every default fits its serializer;
+//! experience draws are positive bounds.
 //!
 //! The same step (M9b, D36) runs `xtask/probe/ClimateCases.java`, which prints the climate
 //! vectors Plank's environment port is tested against; its output is checked here ([`climate`])
@@ -65,6 +80,11 @@ pub const PHYSICS_FILE: &str = "block_physics.json";
 pub const SHAPES_FILE: &str = "block_shapes.json";
 pub const SOUNDS_FILE: &str = "sound_types.json";
 pub const ITEMS_FILE: &str = "item_blocks.json";
+pub const ATTRIBUTES_FILE: &str = "attributes.json";
+pub const ENTITY_TYPES_FILE: &str = "entity_types.json";
+pub const ENTITY_DATA_FILE: &str = "entity_data.json";
+pub const MOB_EFFECTS_FILE: &str = "mob_effects.json";
+pub const POTIONS_FILE: &str = "potions.json";
 
 /// Field names of a state kind, in the order `block_physics.json` lists them.
 pub const STATE_FIELDS: &[&str] = &[
@@ -93,6 +113,7 @@ pub const STATE_FIELDS: &[&str] = &[
     "ignite_odds",
     "burn_odds",
     "ignited_by_lava",
+    "suffocating",
     "faces",
 ];
 
@@ -242,6 +263,8 @@ struct Inputs {
     /// `(name, first state, state count)` in registry order.
     blocks: Vec<(String, u64, u64)>,
     registries: BTreeMap<String, BTreeSet<String>>,
+    /// Every static registry's entries in id order.
+    entries: BTreeMap<String, Vec<String>>,
     items: Vec<String>,
 }
 
@@ -264,6 +287,7 @@ impl Inputs {
         }
         let registries_json = read_json(&out.join("registries.json"))?;
         let mut registries = BTreeMap::new();
+        let mut ordered = BTreeMap::new();
         let mut items = Vec::new();
         for (name, registry) in registries_json.as_object().context("registries.json")? {
             let entries: Vec<String> = registry["entries"]
@@ -275,13 +299,28 @@ impl Inputs {
             if name == "minecraft:item" {
                 items.clone_from(&entries);
             }
+            ordered.insert(name.clone(), entries.clone());
             registries.insert(name.clone(), entries.into_iter().collect());
         }
         Ok(Self {
             blocks,
             registries,
+            entries: ordered,
             items,
         })
+    }
+
+    /// Checks that `names` lists `registry` in id order.
+    fn check_order(&self, registry: &str, names: &[&str]) -> Result<()> {
+        let entries = self
+            .entries
+            .get(registry)
+            .with_context(|| format!("{registry} missing from registries.json"))?;
+        ensure!(
+            names.len() == entries.len() && names.iter().zip(entries).all(|(a, b)| a == b),
+            "the probe lists {registry} differently from registries.json"
+        );
+        Ok(())
     }
 
     fn check(&self, registry: &str, entry: &str) -> Result<()> {
@@ -318,6 +357,7 @@ fn convert(raw: &Value, version: &str, data: &Inputs) -> Result<Vec<(&'static st
     // Blocks whose conductor answer differs from `isCollisionShapeFullBlock` in some state.
     let mut conductor_overrides: BTreeSet<String> = BTreeSet::new();
 
+    let experience = block_experience(raw, data)?;
     let blocks = raw["blocks"].as_array().context("blocks")?;
     ensure!(
         blocks.len() == data.blocks.len(),
@@ -363,7 +403,13 @@ fn convert(raw: &Value, version: &str, data: &Inputs) -> Result<Vec<(&'static st
             });
             state_kinds.push(id);
         }
-        out_blocks.push(block_entry(name, block, data, &state_kinds)?);
+        out_blocks.push(block_entry(
+            name,
+            block,
+            data,
+            &state_kinds,
+            experience.get(name.as_str()),
+        )?);
     }
 
     let total: u64 = data.blocks.iter().map(|b| b.2).sum();
@@ -395,6 +441,34 @@ fn convert(raw: &Value, version: &str, data: &Inputs) -> Result<Vec<(&'static st
     push_array(&mut text, &items)?;
     let items_text = text;
 
+    let attributes = attributes(raw, data)?;
+    let mut attributes_text = String::new();
+    push_array(&mut attributes_text, &attributes)?;
+    let (types, poses, data_classes) = entity_types(raw, data, &attributes)?;
+    let mut text = String::from("{");
+    push_lines_first(&mut text, "types", &types)?;
+    text.push_str(",\n\"player_poses\": ");
+    text.push_str(&serde_json::to_string(&poses)?);
+    text.push_str("\n}\n");
+    let entity_types_text = text;
+    let entity_data_text = entity_data(raw, data, &types, &data_classes)?;
+    let effects = mob_effects(raw, data)?;
+    let mut effects_text = String::new();
+    push_array(&mut effects_text, &effects)?;
+    let potions = potions(raw, data)?;
+    let mut potions_text = String::new();
+    push_array(&mut potions_text, &potions)?;
+    eprintln!(
+        "probe: {} attributes, {} entity types ({} entity data classes), {} mob effects, {} \
+         potions, {} blocks dropping experience",
+        attributes.len(),
+        types.len(),
+        data_classes.len(),
+        effects.len(),
+        potions.len(),
+        experience.len()
+    );
+
     eprintln!(
         "probe: {} blocks, {total} states in {} kinds, {} shapes, {} face masks, {} face sets, \
          {} sound types, {} items",
@@ -424,6 +498,11 @@ fn convert(raw: &Value, version: &str, data: &Inputs) -> Result<Vec<(&'static st
         (SHAPES_FILE, shapes_text),
         (SOUNDS_FILE, sounds_text),
         (ITEMS_FILE, items_text),
+        (ATTRIBUTES_FILE, attributes_text),
+        (ENTITY_TYPES_FILE, entity_types_text),
+        (ENTITY_DATA_FILE, entity_data_text),
+        (MOB_EFFECTS_FILE, effects_text),
+        (POTIONS_FILE, potions_text),
     ])
 }
 
@@ -442,7 +521,13 @@ fn dynamic_reasons(flags: u64) -> String {
     out.join(", ")
 }
 
-fn block_entry(name: &str, block: &Value, data: &Inputs, states: &[usize]) -> Result<Value> {
+fn block_entry(
+    name: &str,
+    block: &Value,
+    data: &Inputs,
+    states: &[usize],
+    experience: Option<&Value>,
+) -> Result<Value> {
     let item = block["item"].as_str().context("item")?;
     data.check("minecraft:item", item)?;
     let clone = block["clone_item"].as_str().context("clone_item")?;
@@ -519,6 +604,19 @@ fn block_entry(name: &str, block: &Value, data: &Inputs, states: &[usize]) -> Re
         ensure!(weathering_next.is_null(), "{name}: weathering_next");
     }
     out.insert("weathering_next".into(), weathering_next.clone());
+    for key in [
+        "friction",
+        "speed_factor",
+        "jump_factor",
+        "fall_distance_reduction",
+        "bounce_restitution",
+    ] {
+        out.insert(key.into(), json!(float(key)?));
+    }
+    out.insert(
+        "experience".into(),
+        experience.cloned().unwrap_or(Value::Null),
+    );
     out.insert("states".into(), json!(states));
     Ok(Value::Object(out))
 }
@@ -654,6 +752,7 @@ fn state_kind(
         ignite_odds,
         burn_odds,
         flag("ignited_by_lava")?,
+        flag("suffocating")?,
         faces
     ]))
 }
@@ -855,6 +954,524 @@ fn item_blocks(raw: &Value, data: &Inputs) -> Result<Vec<Value>> {
             "fits_inside_container_items": item["fits_inside_container_items"]
                 .as_bool()
                 .context("fits_inside_container_items")?,
+        }));
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Entity facts (M10, D12 and D44)
+// ---------------------------------------------------------------------------------------------
+
+/// A finite number of `value[key]`.
+fn number(value: &Value, key: &str, what: &str) -> Result<f64> {
+    let v = value[key]
+        .as_f64()
+        .with_context(|| format!("{what}: {key}"))?;
+    ensure!(v.is_finite(), "{what}: {key} is not finite");
+    Ok(v)
+}
+
+/// A boolean `value[key]`.
+fn boolean(value: &Value, key: &str, what: &str) -> Result<bool> {
+    value[key]
+        .as_bool()
+        .with_context(|| format!("{what}: {key}"))
+}
+
+/// A string `value[key]`.
+fn string<'a>(value: &'a Value, key: &str, what: &str) -> Result<&'a str> {
+    value[key]
+        .as_str()
+        .with_context(|| format!("{what}: {key}"))
+}
+
+/// The blocks that drop experience when broken, by name: `{"base", "draws"}` (the amount is
+/// `base` plus one `nextInt(bound)` per draw, in order).
+fn block_experience(raw: &Value, data: &Inputs) -> Result<BTreeMap<String, Value>> {
+    let mut out = BTreeMap::new();
+    for entry in raw["block_experience"]
+        .as_array()
+        .context("block_experience")?
+    {
+        let name = string(entry, "name", "block experience")?;
+        ensure!(
+            data.blocks.iter().any(|b| b.0 == name),
+            "experience for unknown block {name}"
+        );
+        let base = entry["base"].as_u64().context("experience base")?;
+        let draws: Vec<u64> = entry["draws"]
+            .as_array()
+            .context("experience draws")?
+            .iter()
+            .map(|d| d.as_u64().filter(|d| (1..=255).contains(d)))
+            .collect::<Option<_>>()
+            .with_context(|| format!("{name}: experience draw bounds"))?;
+        let max = base + draws.iter().map(|d| d - 1).sum::<u64>();
+        ensure!(
+            max > 0 && max <= 255,
+            "{name}: experience {base}..{max} out of range"
+        );
+        ensure!(
+            out.insert(name.to_owned(), json!({"base": base, "draws": draws}))
+                .is_none(),
+            "{name}: experience listed twice"
+        );
+    }
+    Ok(out)
+}
+
+/// `attributes.json`: every attribute in registry order.
+fn attributes(raw: &Value, data: &Inputs) -> Result<Vec<Value>> {
+    let list = raw["attributes"].as_array().context("attributes")?;
+    let names: Vec<&str> = list
+        .iter()
+        .map(|a| string(a, "name", "attribute"))
+        .collect::<Result<_>>()?;
+    data.check_order("minecraft:attribute", &names)?;
+    let mut out = Vec::new();
+    for (attribute, name) in list.iter().zip(names) {
+        let default = number(attribute, "default", name)?;
+        let min = number(attribute, "min", name)?;
+        let max = number(attribute, "max", name)?;
+        ensure!(
+            min <= default && default <= max,
+            "{name}: default {default} outside {min}..{max}"
+        );
+        let sentiment = string(attribute, "sentiment", name)?;
+        ensure!(
+            ["positive", "neutral", "negative"].contains(&sentiment),
+            "{name}: sentiment {sentiment}"
+        );
+        out.push(json!({
+            "name": name,
+            "default": default,
+            "min": min,
+            "max": max,
+            "syncable": boolean(attribute, "syncable", name)?,
+            "sentiment": sentiment,
+            "translation_key": string(attribute, "translation_key", name)?,
+        }));
+    }
+    Ok(out)
+}
+
+/// The Spigot tracking-range classes the probe derives from entity classes.
+const TRACKING_CLASSES: [&str; 8] = [
+    "none",
+    "player",
+    "ender_dragon",
+    "monster",
+    "animal",
+    "misc",
+    "display",
+    "other",
+];
+
+/// Paper's activation types.
+const ACTIVATION_TYPES: [&str; 7] = [
+    "water",
+    "flying_monster",
+    "villager",
+    "monster",
+    "animal",
+    "raider",
+    "misc",
+];
+
+/// Vanilla's mob categories (`MobCategory.getName`).
+const MOB_CATEGORIES: [&str; 9] = [
+    "monster",
+    "creature",
+    "ambient",
+    "axolotls",
+    "underground_water_creature",
+    "water_creature",
+    "water_ambient",
+    "misc",
+    "unset",
+];
+
+/// The player poses, in the order `entity_types.json` lists them.
+const POSES: [&str; 7] = [
+    "standing",
+    "sleeping",
+    "fall_flying",
+    "swimming",
+    "spin_attack",
+    "crouching",
+    "dying",
+];
+
+/// `entity_types.json`: every entity type in registry order, the player's pose dimensions and
+/// the names of the synched data classes (checked against the types' `data_class`).
+#[allow(
+    clippy::too_many_lines,
+    reason = "checks and outputs every field, in order"
+)]
+fn entity_types(
+    raw: &Value,
+    data: &Inputs,
+    attributes: &[Value],
+) -> Result<(Vec<Value>, Value, Vec<String>)> {
+    let classes: Vec<String> = raw["entity_data"]["classes"]
+        .as_array()
+        .context("entity_data.classes")?
+        .iter()
+        .map(|c| string(c, "class", "entity data class").map(str::to_owned))
+        .collect::<Result<_>>()?;
+    let attribute_names: Vec<&str> = attributes
+        .iter()
+        .map(|a| a["name"].as_str().unwrap_or_default())
+        .collect();
+    let list = raw["entity_types"].as_array().context("entity_types")?;
+    let names: Vec<&str> = list
+        .iter()
+        .map(|t| string(t, "name", "entity type"))
+        .collect::<Result<_>>()?;
+    data.check_order("minecraft:entity_type", &names)?;
+    let mut out = Vec::new();
+    for (entity, name) in list.iter().zip(names) {
+        let data_class = string(entity, "data_class", name)?;
+        ensure!(
+            classes.iter().any(|c| c == data_class),
+            "{name}: unknown data class {data_class}"
+        );
+        let tracking = string(entity, "tracking", name)?;
+        ensure!(
+            TRACKING_CLASSES.contains(&tracking),
+            "{name}: tracking {tracking}"
+        );
+        let activation = string(entity, "activation", name)?;
+        ensure!(
+            ACTIVATION_TYPES.contains(&activation),
+            "{name}: activation {activation}"
+        );
+        let category = string(entity, "category", name)?;
+        ensure!(
+            MOB_CATEGORIES.contains(&category),
+            "{name}: category {category}"
+        );
+        let range = entity["client_tracking_range"]
+            .as_u64()
+            .filter(|r| *r <= 255)
+            .with_context(|| format!("{name}: client_tracking_range"))?;
+        let interval = &entity["update_interval"];
+        ensure!(
+            interval.is_null() || interval.as_u64().is_some_and(|i| i > 0 && i <= 1000),
+            "{name}: update interval {interval}"
+        );
+        let supplier = match &entity["attributes"] {
+            Value::Null => Value::Null,
+            Value::Array(list) => {
+                let mut last = None;
+                for pair in list {
+                    let attribute = pair[0].as_str().context("supplier attribute")?;
+                    let index = attribute_names
+                        .iter()
+                        .position(|a| *a == attribute)
+                        .with_context(|| format!("{name}: unknown attribute {attribute}"))?;
+                    ensure!(
+                        last.is_none_or(|l| l < index),
+                        "{name}: supplier attributes out of registry order"
+                    );
+                    last = Some(index);
+                    let base = pair[1].as_f64().context("supplier base")?;
+                    ensure!(base.is_finite(), "{name}: {attribute} base");
+                }
+                Value::Array(list.clone())
+            }
+            other => bail!("{name}: attributes {other}"),
+        };
+        out.push(json!({
+            "name": name,
+            "class": string(entity, "class", name)?,
+            "data_class": data_class,
+            "width": number(entity, "width", name)?,
+            "height": number(entity, "height", name)?,
+            "eye_height": number(entity, "eye_height", name)?,
+            "fixed": boolean(entity, "fixed", name)?,
+            "category": category,
+            "client_tracking_range": range,
+            "update_interval": interval,
+            "track_deltas": boolean(entity, "track_deltas", name)?,
+            "fire_immune": boolean(entity, "fire_immune", name)?,
+            "serializable": boolean(entity, "serializable", name)?,
+            "summonable": boolean(entity, "summonable", name)?,
+            "spawn_far_from_player": boolean(entity, "spawn_far_from_player", name)?,
+            "tracking": tracking,
+            "activation": activation,
+            "built": boolean(entity, "built", name)?,
+            "attributes": supplier,
+        }));
+    }
+
+    let raw_poses = raw["player_poses"].as_object().context("player_poses")?;
+    ensure!(
+        raw_poses.len() == POSES.len(),
+        "player poses: {} listed",
+        raw_poses.len()
+    );
+    let mut poses = Map::new();
+    for pose in POSES {
+        let dims = raw_poses
+            .get(pose)
+            .and_then(Value::as_array)
+            .filter(|d| d.len() == 3 && d.iter().all(Value::is_f64))
+            .with_context(|| format!("player pose {pose}"))?;
+        poses.insert(pose.into(), Value::Array(dims.clone()));
+    }
+    Ok((out, Value::Object(poses), classes))
+}
+
+/// Whether a synched data default fits its serializer (the primitive ones; the others are
+/// checked for shape by the code generator's encoding).
+fn default_fits(serializer: &str, value: &Value) -> bool {
+    match serializer {
+        "byte" => value.as_i64().is_some_and(|v| i8::try_from(v).is_ok()),
+        "int" => value.as_i64().is_some_and(|v| i32::try_from(v).is_ok()),
+        "long" => value.is_i64(),
+        "float" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "string" => value.is_string(),
+        "optional_unsigned_int" => value.is_null() || value.is_u64(),
+        "block_state" => value["state"].is_u64(),
+        "item_stack" => value["item"].is_string() && value["count"].is_u64(),
+        "component" => value["text"].is_string(),
+        "optional_component" => value.is_null() || value["text"].is_string(),
+        "vector3" | "rotations" | "block_pos" => value.as_array().is_some_and(|a| a.len() == 3),
+        "quaternion" => value.as_array().is_some_and(|a| a.len() == 4),
+        _ => !value.is_object() || value.get("unknown").is_none(),
+    }
+}
+
+/// `entity_data.json`: the synched data serializers by id, the classes that declare accessors
+/// (parents first; each with its accessors `[index, field, serializer id, default]`) and the
+/// types whose defaults differ from their class's.
+#[allow(clippy::too_many_lines, reason = "checks the three sections, in order")]
+fn entity_data(
+    raw: &Value,
+    data: &Inputs,
+    types: &[Value],
+    class_names: &[String],
+) -> Result<String> {
+    let section = &raw["entity_data"];
+    let serializers: Vec<&str> = section["serializers"]
+        .as_array()
+        .context("serializers")?
+        .iter()
+        .map(|s| s.as_str().context("serializer name"))
+        .collect::<Result<_>>()?;
+    ensure!(
+        serializers.iter().collect::<BTreeSet<_>>().len() == serializers.len(),
+        "duplicate serializer names"
+    );
+
+    // Chain length (number of indices) per class, to check contiguity.
+    let mut lengths: HashMap<&str, usize> = HashMap::new();
+    let mut classes = Vec::new();
+    let mut serializer_of: HashMap<(String, u64), String> = HashMap::new();
+    for class in section["classes"].as_array().context("classes")? {
+        let name = string(class, "class", "entity data class")?;
+        let start = match &class["parent"] {
+            Value::Null => 0,
+            Value::String(parent) => *lengths
+                .get(parent.as_str())
+                .with_context(|| format!("{name}: parent {parent} not listed before it"))?,
+            other => bail!("{name}: parent {other}"),
+        };
+        let fields = class["fields"].as_array().context("fields")?;
+        ensure!(!fields.is_empty(), "{name}: no fields");
+        for (offset, field) in fields.iter().enumerate() {
+            let index = field[0].as_u64().context("field index")?;
+            ensure!(
+                index == (start + offset) as u64,
+                "{name}: field index {index}, expected {}",
+                start + offset
+            );
+            ensure!(field[1].is_string(), "{name}: field name");
+            let serializer = field[2].as_u64().context("serializer id")?;
+            let serializer = serializers
+                .get(usize::try_from(serializer)?)
+                .with_context(|| format!("{name}: serializer {serializer}"))?;
+            ensure!(
+                default_fits(serializer, &field[3]),
+                "{name}: default {} does not fit {serializer}",
+                field[3]
+            );
+            serializer_of.insert((name.to_owned(), index), (*serializer).to_owned());
+        }
+        ensure!(
+            lengths.insert(name, start + fields.len()).is_none(),
+            "{name}: listed twice"
+        );
+        classes.push(class.clone());
+    }
+    ensure!(
+        classes.len() == class_names.len(),
+        "entity data classes changed"
+    );
+
+    // The data class chain of each type, for the overrides.
+    let parents: HashMap<&str, Option<&str>> = section["classes"]
+        .as_array()
+        .context("classes")?
+        .iter()
+        .map(|c| {
+            (
+                c["class"].as_str().unwrap_or_default(),
+                c["parent"].as_str(),
+            )
+        })
+        .collect();
+    let type_class: HashMap<&str, &str> = types
+        .iter()
+        .map(|t| {
+            (
+                t["name"].as_str().unwrap_or_default(),
+                t["data_class"].as_str().unwrap_or_default(),
+            )
+        })
+        .collect();
+    let raw_overrides = section["overrides"].as_object().context("overrides")?;
+    let mut overrides = Vec::new();
+    for t in types {
+        let name = t["name"].as_str().unwrap_or_default();
+        let Some(values) = raw_overrides.get(name) else {
+            continue;
+        };
+        let class = type_class[name];
+        for pair in values.as_array().context("override values")? {
+            let index = pair[0].as_u64().context("override index")?;
+            // The class in the chain that declares this index.
+            let mut owner = Some(class);
+            let mut serializer = None;
+            while let Some(c) = owner {
+                if let Some(s) = serializer_of.get(&(c.to_owned(), index)) {
+                    serializer = Some(s);
+                    break;
+                }
+                owner = parents.get(c).copied().flatten();
+            }
+            let serializer =
+                serializer.with_context(|| format!("{name}: override of unknown index {index}"))?;
+            ensure!(
+                default_fits(serializer, &pair[1]),
+                "{name}: override {} does not fit {serializer}",
+                pair[1]
+            );
+        }
+        overrides.push(json!({"type": name, "values": values}));
+    }
+    ensure!(
+        overrides.len() == raw_overrides.len(),
+        "overrides for unknown entity types"
+    );
+    data.check("minecraft:entity_type", "minecraft:player")?;
+
+    let mut text = String::from("{\n\"serializers\": ");
+    text.push_str(&serde_json::to_string(&serializers)?);
+    push_lines(&mut text, "classes", &classes)?;
+    push_lines(&mut text, "overrides", &overrides)?;
+    text.push_str("\n}\n");
+    Ok(text)
+}
+
+/// `mob_effects.json`: every mob effect in registry order.
+fn mob_effects(raw: &Value, data: &Inputs) -> Result<Vec<Value>> {
+    let list = raw["mob_effects"].as_array().context("mob_effects")?;
+    let names: Vec<&str> = list
+        .iter()
+        .map(|e| string(e, "name", "mob effect"))
+        .collect::<Result<_>>()?;
+    data.check_order("minecraft:mob_effect", &names)?;
+    let mut out = Vec::new();
+    for (effect, name) in list.iter().zip(names) {
+        let category = string(effect, "category", name)?;
+        ensure!(
+            ["beneficial", "harmful", "neutral"].contains(&category),
+            "{name}: category {category}"
+        );
+        let color = effect["color"]
+            .as_u64()
+            .filter(|c| *c <= 0xFF_FFFF)
+            .with_context(|| format!("{name}: color"))?;
+        let particle = string(effect, "particle", name)?;
+        data.check("minecraft:particle_type", particle)?;
+        if let Some(sound) = effect["sound_on_added"].as_str() {
+            data.check("minecraft:sound_event", sound)?;
+        } else {
+            ensure!(effect["sound_on_added"].is_null(), "{name}: sound_on_added");
+        }
+        let mut modifiers = Vec::new();
+        for modifier in effect["modifiers"].as_array().context("modifiers")? {
+            let attribute = string(modifier, "attribute", name)?;
+            data.check("minecraft:attribute", attribute)?;
+            let operation = string(modifier, "operation", name)?;
+            ensure!(
+                ["add_value", "add_multiplied_base", "add_multiplied_total"].contains(&operation),
+                "{name}: operation {operation}"
+            );
+            modifiers.push(json!({
+                "attribute": attribute,
+                "id": string(modifier, "id", name)?,
+                "amount": number(modifier, "amount", name)?,
+                "operation": operation,
+            }));
+        }
+        let ticks = |key: &str| -> Result<u64> {
+            effect[key]
+                .as_u64()
+                .with_context(|| format!("{name}: {key}"))
+        };
+        out.push(json!({
+            "name": name,
+            "category": category,
+            "color": color,
+            "instantaneous": boolean(effect, "instantaneous", name)?,
+            "blend_in": ticks("blend_in")?,
+            "blend_out": ticks("blend_out")?,
+            "blend_out_advance": ticks("blend_out_advance")?,
+            "particle": particle,
+            "sound_on_added": effect["sound_on_added"],
+            "modifiers": modifiers,
+        }));
+    }
+    Ok(out)
+}
+
+/// `potions.json`: every potion in registry order with its effects.
+fn potions(raw: &Value, data: &Inputs) -> Result<Vec<Value>> {
+    let list = raw["potions"].as_array().context("potions")?;
+    let names: Vec<&str> = list
+        .iter()
+        .map(|p| string(p, "name", "potion"))
+        .collect::<Result<_>>()?;
+    data.check_order("minecraft:potion", &names)?;
+    let mut out = Vec::new();
+    for (potion, name) in list.iter().zip(names) {
+        let mut effects = Vec::new();
+        for effect in potion["effects"].as_array().context("potion effects")? {
+            let id = string(effect, "effect", name)?;
+            data.check("minecraft:mob_effect", id)?;
+            let duration = effect["duration"].as_i64().context("duration")?;
+            let amplifier = effect["amplifier"]
+                .as_u64()
+                .filter(|a| *a <= 255)
+                .context("amplifier")?;
+            effects.push(json!({
+                "effect": id,
+                "duration": duration,
+                "amplifier": amplifier,
+                "ambient": boolean(effect, "ambient", name)?,
+                "visible": boolean(effect, "visible", name)?,
+                "show_icon": boolean(effect, "show_icon", name)?,
+            }));
+        }
+        out.push(json!({
+            "name": name,
+            "base_name": string(potion, "base_name", name)?,
+            "effects": effects,
         }));
     }
     Ok(out)
