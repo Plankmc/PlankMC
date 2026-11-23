@@ -1200,6 +1200,7 @@ name = "plank-worldgen"
 version = "0.0.1"
 dependencies = [
  "plank-data",
+ "plank-game",
  "plank-ports",
  "plank-types",
  "plank-world",

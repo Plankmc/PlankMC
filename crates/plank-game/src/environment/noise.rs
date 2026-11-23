@@ -168,6 +168,70 @@ impl SimplexNoise {
         let n2 = Self::corner(gi2, x2, y2, 0.0, 0.5);
         (70.0 * (n0 + n1 + n2)) as f32
     }
+
+    /// `get(x, y, z)`: the three-dimensional simplex noise at (`x`, `y`, `z`). World generation
+    /// (M12) is the first consumer; the climate reads only the two-dimensional sample above.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Java's (float) narrowing of the sum"
+    )]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "the simplex algorithm's customary names"
+    )]
+    pub fn get3(&self, x: f64, y: f64, z: f64) -> f32 {
+        let xin = x + self.offset_x;
+        let yin = y + self.offset_y;
+        let zin = z + self.offset_z;
+        let s = (xin + yin + zin) * (1.0 / 3.0);
+        let i = floor(xin + s);
+        let j = floor(yin + s);
+        let k = floor(zin + s);
+        let t = f64::from(i.wrapping_add(j).wrapping_add(k)) * (1.0 / 6.0);
+        let x_origin = f64::from(i) - t;
+        let y_origin = f64::from(j) - t;
+        let z_origin = f64::from(k) - t;
+        let x0 = xin - x_origin;
+        let y0 = yin - y_origin;
+        let z0 = zin - z_origin;
+        let (i1, j1, k1, i2, j2, k2) = if x0 >= y0 {
+            if y0 >= z0 {
+                (1, 0, 0, 1, 1, 0)
+            } else if x0 >= z0 {
+                (1, 0, 0, 1, 0, 1)
+            } else {
+                (0, 0, 1, 1, 0, 1)
+            }
+        } else if y0 < z0 {
+            (0, 0, 1, 0, 1, 1)
+        } else if x0 < z0 {
+            (0, 1, 0, 0, 1, 1)
+        } else {
+            (0, 1, 0, 1, 1, 0)
+        };
+        let g3 = 1.0 / 6.0;
+        let x1 = x0 - f64::from(i1) + g3;
+        let y1 = y0 - f64::from(j1) + g3;
+        let z1 = z0 - f64::from(k1) + g3;
+        let x2 = x0 - f64::from(i2) + (1.0 / 3.0);
+        let y2 = y0 - f64::from(j2) + (1.0 / 3.0);
+        let z2 = z0 - f64::from(k2) + (1.0 / 3.0);
+        let x3 = x0 - 1.0 + 0.5;
+        let y3 = y0 - 1.0 + 0.5;
+        let z3 = z0 - 1.0 + 0.5;
+        let ii = i & 0xFF;
+        let jj = j & 0xFF;
+        let kk = k & 0xFF;
+        let gi0 = self.permute(ii + self.permute(jj + self.permute(kk))) % 12;
+        let gi1 = self.permute(ii + i1 + self.permute(jj + j1 + self.permute(kk + k1))) % 12;
+        let gi2 = self.permute(ii + i2 + self.permute(jj + j2 + self.permute(kk + k2))) % 12;
+        let gi3 = self.permute(ii + 1 + self.permute(jj + 1 + self.permute(kk + 1))) % 12;
+        let n0 = Self::corner(gi0, x0, y0, z0, 0.6);
+        let n1 = Self::corner(gi1, x1, y1, z1, 0.6);
+        let n2 = Self::corner(gi2, x2, y2, z2, 0.6);
+        let n3 = Self::corner(gi3, x3, y3, z3, 0.6);
+        (32.0 * (n0 + n1 + n2 + n3)) as f32
+    }
 }
 
 /// A stack of noise layers, each read at its frequency and scaled by its amplitude, summed in

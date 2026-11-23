@@ -35,6 +35,9 @@ use plank_ports::{ChunkGenerator, FlatSettings};
 use plank_types::ChunkPos;
 use plank_world::{Chunk, HeightmapKind};
 
+pub mod noise;
+pub mod random;
+
 /// The biome registry generated chunks take their biome ids from.
 const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
 

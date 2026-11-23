@@ -13,6 +13,7 @@ plank-types.workspace = true
 plank-data.workspace = true
 plank-world.workspace = true
 plank-ports.workspace = true
+plank-game.workspace = true
 
 [lints]
 workspace = true
