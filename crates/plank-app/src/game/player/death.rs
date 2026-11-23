@@ -32,6 +32,7 @@
 //! every tracker until the respawn.
 
 use bytes::Bytes;
+use plank_game::attribute::equipment;
 use plank_game::entity::item::player_drop;
 use plank_game::entity::orb;
 use plank_game::living::damage::DamageSource;
@@ -54,10 +55,10 @@ const POOF_EVENT: i8 = 60;
 /// The inventory indices a death drops, in Paper's order (`getContents`: the 36 slots, the
 /// armor from the feet up, the off hand).
 const DROPPED_SLOTS: std::ops::RangeInclusive<usize> = 0..=40;
-/// The eye height of a standing player.
-const STANDING_EYE_HEIGHT: f64 = 1.62;
-/// The eye height of a crouching player.
-const CROUCHING_EYE_HEIGHT: f64 = 1.27;
+/// The eye height of a standing player: the float 1.62 widened (Paper's drop height).
+const STANDING_EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
+/// The eye height of a crouching player: the float 1.27 widened.
+const CROUCHING_EYE_HEIGHT: f64 = 1.269_999_980_926_513_7;
 /// A player's bounding-box height (weaving's cobweb area).
 const PLAYER_HEIGHT: f64 = 1.8;
 /// The cap of the experience a death drops (`Player.getBaseExperienceReward`).
@@ -118,6 +119,7 @@ impl ServerState {
         let spectator = player.game_mode() == GameMode::Spectator;
         let pos = player.pos();
         let _ = source;
+        mark_death_attribute_sync(player, !keep_inventory && !spectator);
         // 1. The death sound, to the others only.
         if !silent && let Some(sound) = sound_id("minecraft:entity.player.death") {
             let random = &mut self.block_changes.context.entity_random;
@@ -306,6 +308,37 @@ impl ServerState {
             player.living.death_time = player.living.death_time.max(20);
         }
     }
+}
+
+/// Paper syncs `max_health` again (to the player and its trackers) in the death tick's
+/// tracker pass when the death clears attributes: equipment with modifiers dropped, or active
+/// effects (W5 living suite).
+fn mark_death_attribute_sync(player: &mut Player, drops: bool) {
+    if clears_attributes(player, drops) {
+        // The instance may not exist yet (created dirty by the touch).
+        let attributes = &mut player.living.attributes;
+        attributes.touch("minecraft:max_health");
+        attributes.mark_for_sync("minecraft:max_health");
+    }
+}
+
+/// Whether a death clears attributes of `player`: an active effect, or (when the inventory
+/// drops) an equipped stack whose modifiers apply in its slot.
+fn clears_attributes(player: &Player, drops: bool) -> bool {
+    if !player.living.effects.active.is_empty() {
+        return true;
+    }
+    drops
+        && plank_game::enchant::EQUIPMENT_ORDER
+            .into_iter()
+            .any(|slot| {
+                player
+                    .inventory()
+                    .items
+                    .equipment_slot(slot)
+                    .stack()
+                    .is_some_and(|stack| !equipment::modifiers(stack, slot).is_empty())
+            })
 }
 
 /// The `minecraft:sound_event` id of `name`.

@@ -25,7 +25,8 @@
 //!    window restarts (60 ticks or `player_loaded`); hardcore worlds turn the player into a
 //!    spectator.
 
-use plank_data::registry::synced_registry;
+use plank_data::registry::{static_registry, synced_registry};
+use plank_game::attribute::definitions::names;
 use plank_game::living::LivingState;
 use plank_game::living::respawn::{
     RespawnConfig, RespawnTarget, respawn_target, world_spawn_position,
@@ -37,10 +38,13 @@ use plank_items::ItemStack;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::command::{EntityEvent, entity_event};
+use plank_protocol::packets::play::entity::pose;
 use plank_protocol::packets::play::{
-    self, ChangeDifficulty, GameEvent, GlobalPos, InitializeBorder, Respawn, SetChunkCacheCenter,
-    SetDefaultSpawnPosition, SetExperience, SetHeldSlot, Sound, SoundEventRef, SpawnInfo,
-    SystemChat, game_event,
+    self, AttributeModifier, AttributeSnapshot, ChangeDifficulty, EntityDataItem, EntityDataValue,
+    GameEvent, GlobalPos, InitializeBorder, PostEffects, Respawn, SetChunkCacheCenter,
+    SetChunkCacheRadius, SetDefaultSpawnPosition, SetEntityData, SetExperience, SetHeldSlot,
+    SetSimulationDistance, Sound, SoundEventRef, SpawnInfo, SystemChat, UpdateAttributes,
+    game_event,
 };
 use plank_protocol::types::{VarInt, VarLong};
 use plank_types::{BlockPos, GameMode, Identifier, TextComponent, Vec3};
@@ -120,6 +124,10 @@ impl ServerState {
         if let Some(anchor) = destination.anchor {
             self.send_deplete_sound(connection, anchor);
         }
+        // Paper's player tick right after the respawn packet: `set_health` (the sentinels)
+        // and `set_experience`, before the tracker pairs the others again (S9).
+        self.send_health(connection);
+        self.sync_experience(connection);
     }
 
     /// The op level of the player on `connection`.
@@ -276,28 +284,44 @@ impl Player {
             .map(|(name, instance)| (name, instance.base))
             .collect();
         for (name, base) in bases {
+            // Paper reuses the player: every instance it had stays (so the full attribute
+            // list of the respawn and the observers' pairing list them all).
+            living.attributes.touch(name);
             #[allow(clippy::float_cmp, reason = "the base value is copied exactly")]
             let differs = living.attributes.base(name) != base;
             if living.attributes.has_attribute(name) && differs {
                 living.attributes.set_base(name, base);
             }
         }
+        // Paper's player always has its maximum-health instance.
+        living.attributes.touch(names::MAX_HEALTH);
+        // Nothing is dirty after the rebuild: the respawn sends the whole list itself.
+        living.attributes.take_dirty();
+        living.attributes.take_changed();
         living.respawn = old.respawn.clone();
         if keep {
             living.experience = old.experience.clone();
+            // `restoreFrom` resets `lastSentExp`: the player tick sends the kept experience
+            // again (S11: twice with `keep_inventory`).
+            living.experience.force_sync();
         } else {
             living.experience.seed = old.experience.seed;
             let items = &mut self.inventory.items;
             for index in INVENTORY_SLOTS {
                 items.set_stack(index, ItemStack::EMPTY);
             }
-            items.set_selected(0);
+            // Paper reuses the player: the selected hotbar slot stays.
         }
         living.health = living.max_health();
         self.living = living;
         self.health_reset = false;
         let vitals = &mut self.movement.vitals;
+        // Paper reuses the entity: a pending motion sync (the killing hurt's) survives and
+        // sends the reset motion, zero (`reset`: SPIGOT-6948).
+        let hurt_marked = vitals.body.hurt_marked;
         vitals.body = PlayerBody::new_player();
+        vitals.body.motion = Vec3::new(0.0, 0.0, 0.0);
+        vitals.body.hurt_marked = hurt_marked;
         vitals.health_sync = HealthSync::new();
         vitals.movements.clear();
         vitals.fall_moves.clear();
@@ -351,7 +375,11 @@ impl Player {
             total: VarInt(experience.total),
         };
         self.send(&packet);
-        // `PlayerList.sendLevelInfo`.
+        // `sendPostEffects`: none.
+        self.send(&PostEffects {
+            effects: Vec::new(),
+        });
+        // `PlayerList.sendLevelInfo` (Paper's: the view distances and the player weather).
         self.send(&InitializeBorder {
             center_x: 0.0,
             center_z: 0.0,
@@ -364,7 +392,13 @@ impl Player {
         });
         self.send(&level.set_time_packet());
         self.send(&spawn_packet);
-        for event in level.weather().join_events() {
+        self.send(&SetChunkCacheRadius {
+            radius: VarInt(i32::from(settings.view_distance)),
+        });
+        self.send(&SetSimulationDistance {
+            distance: VarInt(i32::from(settings.simulation_distance)),
+        });
+        for event in level.weather().respawn_events() {
             self.send(&event);
         }
         self.send(&GameEvent {
@@ -384,8 +418,7 @@ impl Player {
             x: VarInt(view.center.x),
             z: VarInt(view.center.z),
         });
-        self.send_inventory_menu();
-        self.send_inventory_menu();
+        self.send_all_player_info();
         self.send(&SetHeldSlot {
             slot: VarInt(i32::from(self.inventory.items.selected())),
         });
@@ -406,6 +439,106 @@ impl Player {
         if !commands.is_empty() {
             self.send_bytes(commands);
         }
+    }
+
+    /// `initInventoryMenu`, `setHealth(getHealth())` (Paper's second lone snapshot), then the
+    /// head of Paper's `sendAllPlayerInfo`: the menu again, every attribute (the maximum
+    /// health as its scaled snapshot) and every synched data value.
+    fn send_all_player_info(&mut self) {
+        self.send_inventory_menu();
+        if let Some(packet) = max_health_snapshot(self) {
+            self.send(&packet);
+        }
+        self.send_inventory_menu();
+        self.send(&UpdateAttributes {
+            entity_id: VarInt(self.entity_id),
+            attributes: self.all_attributes(),
+        });
+        self.send(&SetEntityData {
+            entity_id: VarInt(self.entity_id),
+            items: self.all_entity_data(),
+        });
+    }
+
+    /// Paper's full `update_attributes` of a respawn: every created syncable instance with
+    /// its modifiers, the maximum health replaced by its scaled snapshot (`base` = the
+    /// current maximum, no modifiers; `injectScaledMaxHealth` forced).
+    fn all_attributes(&self) -> Vec<AttributeSnapshot> {
+        let attributes = &self.living.attributes;
+        let max_health = attributes.value(names::MAX_HEALTH);
+        attributes
+            .syncable_instances()
+            .into_iter()
+            .filter_map(|(name, instance)| {
+                let attribute = VarInt(attribute_registry_id(name)?);
+                if name == names::MAX_HEALTH {
+                    return Some(AttributeSnapshot {
+                        attribute,
+                        base: max_health,
+                        modifiers: Vec::new(),
+                    });
+                }
+                Some(AttributeSnapshot {
+                    attribute,
+                    base: instance.base,
+                    modifiers: instance
+                        .modifiers
+                        .iter()
+                        .filter_map(|(modifier, _)| {
+                            Some(AttributeModifier {
+                                id: Identifier::parse(&modifier.id).ok()?,
+                                amount: modifier.amount,
+                                operation: VarInt(modifier.operation.id()),
+                            })
+                        })
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    /// Paper's `refreshEntityData`: every synched data value of the respawned player
+    /// (`packAll`, defaults included), in index order.
+    fn all_entity_data(&self) -> Vec<EntityDataItem> {
+        let living = self.living_data();
+        let flags = (u8::from(living.on_fire) * SHARED_FLAG_ON_FIRE)
+            | (u8::from(living.invisible) * SHARED_FLAG_INVISIBLE)
+            | (u8::from(living.glowing) * SHARED_FLAG_GLOWING);
+        let effects = self.living.effects.data();
+        let particles = effects
+            .particles
+            .iter()
+            .copied()
+            .map(crate::game::commands::builtin::effect::particle_option)
+            .collect();
+        let values = [
+            EntityDataValue::Byte(flags),
+            EntityDataValue::Int(living.air),
+            EntityDataValue::OptionalComponent(None),
+            EntityDataValue::Boolean(false),
+            EntityDataValue::Boolean(false),
+            EntityDataValue::Boolean(false),
+            EntityDataValue::Pose(pose::STANDING),
+            EntityDataValue::Int(living.ticks_frozen),
+            EntityDataValue::Byte(0),
+            EntityDataValue::Float(living.health),
+            EntityDataValue::Particles(particles),
+            EntityDataValue::Boolean(effects.ambient),
+            EntityDataValue::Int(0),
+            EntityDataValue::Int(0),
+            EntityDataValue::OptionalBlockPos(None),
+            EntityDataValue::humanoid_arm(self.main_hand()),
+            EntityDataValue::Byte(self.skin_parts()),
+            EntityDataValue::Float(living.absorption),
+            EntityDataValue::Int(0),
+            EntityDataValue::OptionalUnsignedInt(None),
+            EntityDataValue::OptionalUnsignedInt(None),
+        ];
+        values
+            .into_iter()
+            .zip(0u8..)
+            .map(|(value, index)| EntityDataItem { index, value })
+            .collect()
     }
 
     /// `createCommonSpawnInfo` for the overworld, with the last death location.
@@ -436,6 +569,20 @@ impl Player {
             sea_level: VarInt(world.generator().sea_level()),
         }
     }
+}
+
+/// Shared flags bit of burning (`Entity.FLAG_ONFIRE` = 0).
+const SHARED_FLAG_ON_FIRE: u8 = 1;
+/// Shared flags bit of invisibility (bit 5).
+const SHARED_FLAG_INVISIBLE: u8 = 1 << 5;
+/// Shared flags bit of glowing (bit 6).
+const SHARED_FLAG_GLOWING: u8 = 1 << 6;
+
+/// The `minecraft:attribute` registry id of `name`.
+fn attribute_registry_id(name: &str) -> Option<i32> {
+    static_registry("minecraft:attribute")
+        .and_then(|registry| registry.id_of(name))
+        .and_then(|id| i32::try_from(id).ok())
 }
 
 /// `Mth.wrapDegrees`.

@@ -8,13 +8,20 @@
 //!
 //! Paper's order for a damaging landing: the hurt first, then (only when it went through) the
 //! small or big fall sound and the block's fall sound (volume × 0.5, pitch × 0.75), to the
-//! other players only (S13, S11). The landing's block particles are not sent yet.
+//! other players only (S13, S11). The landing's block dust (`level_particles` of the landing
+//! block) goes to everyone within 32 blocks before the hurt (D31, S11).
 
+use plank_game::attribute::definitions::names::SAFE_FALL_DISTANCE;
 use plank_game::entity::EntityRef;
 use plank_game::entity::physics::{fluid, support};
 use plank_game::living::tick::{self, FallCheck, MoveKind};
 use plank_ports::ConnectionId;
-use plank_types::Vec3;
+use plank_protocol::encode_packet;
+use plank_protocol::packets::play::particles::{
+    LevelParticles, ParticleOptions, particle_randomization,
+};
+use plank_protocol::types::VarInt;
+use plank_types::{BlockPos, Vec3};
 
 use super::super::ServerState;
 
@@ -115,6 +122,7 @@ impl ServerState {
                     .is_some_and(|effect| state.effects.has(effect))
             };
             let reset = flying || has("minecraft:slow_falling") || has("minecraft:levitation");
+            let before = state.fall_distance;
             match tick::check_fall(state.fall_distance, delta_y, on_ground, in_water, reset) {
                 FallCheck::Falling(distance) => {
                     state.fall_distance = distance;
@@ -138,6 +146,10 @@ impl ServerState {
                         support::LEGACY_OFFSET,
                     );
                     let block = world.state(pos);
+                    // `LivingEntity.checkFallDamage`: the dust uses the distance before the
+                    // landing move's delta.
+                    let safe = state.attributes.value(SAFE_FALL_DISTANCE);
+                    let dust = landing_dust(before, safe, block, own.feet, pos);
                     let behaviour = world.behaviour();
                     let fall = behaviour.fall_on(
                         world,
@@ -146,18 +158,44 @@ impl ServerState {
                         EntityRef::Player(entity_id),
                         distance,
                     );
-                    state.fall_distance = 0.0;
+                    // `causeFallDamage` runs inside `fallOn`, before the reset, so the combat
+                    // entry records the fall distance (the fall death messages).
                     let (damage, hurt) = tick::cause_fall_damage(state, ctx, &fall);
-                    Some((damage, hurt, block))
+                    state.fall_distance = 0.0;
+                    Some((damage, hurt, block, dust))
                 }
             }
         });
         let Some((landing, events)) = outcome else {
             return;
         };
+        if let Some((_, _, _, Some(dust))) = &landing {
+            self.send_level_particles(dust);
+        }
         self.apply_living_events(connection, events);
-        if let Some((damage, true, block)) = landing {
+        if let Some((damage, true, block, _)) = landing {
             self.fall_sounds(connection, own.feet, damage, block);
+        }
+    }
+
+    /// `ServerLevel.sendParticles`: `packet` to every player strictly within 32 blocks, in
+    /// connection order.
+    fn send_level_particles(&mut self, packet: &LevelParticles) {
+        let Ok(bytes) = encode_packet(packet).map(bytes::Bytes::from) else {
+            return;
+        };
+        let at = Vec3::new(packet.x, packet.y, packet.z);
+        let mut targets: Vec<ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.pos().distance_squared(at) < DUST_RANGE * DUST_RANGE)
+            .map(|(id, _)| *id)
+            .collect();
+        targets.sort_unstable();
+        for target in targets {
+            if let Some(player) = self.players.get_mut(&target) {
+                player.send_bytes(&bytes);
+            }
         }
     }
 
@@ -182,4 +220,53 @@ impl ServerState {
             );
         }
     }
+}
+
+/// How far the landing dust reaches (`ServerLevel.sendParticles` without the override).
+const DUST_RANGE: f64 = 32.0;
+
+/// The landing dust of `LivingEntity.checkFallDamage`: when the fall power
+/// `floor(distance + 1e-6 − safe)` is positive and the landing block is not air, a burst of
+/// the block's particles at the feet (pulled to the landing block's edge when it is a
+/// neighbour), `150 × min(0.2 + power / 15, 2.5)` of them with speed 0.15.
+fn landing_dust(
+    distance: f64,
+    safe: f64,
+    block: u16,
+    feet: Vec3,
+    pos: BlockPos,
+) -> Option<LevelParticles> {
+    let power = (distance + 1.0E-6 - safe).floor().max(0.0);
+    if distance <= 0.0 || power <= 0.0 || plank_data::blocks::is_air(block) {
+        return None;
+    }
+    let (mut x, mut z) = (feet.x, feet.z);
+    #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
+    let feet_block = (feet.x.floor() as i32, feet.z.floor() as i32);
+    if (pos.x, pos.z) != feet_block {
+        let x_diff = x - f64::from(pos.x) - 0.5;
+        let z_diff = z - f64::from(pos.z) - 0.5;
+        let max_diff = x_diff.abs().max(z_diff.abs());
+        x = f64::from(pos.x) + 0.5 + x_diff / max_diff * 0.5;
+        z = f64::from(pos.z) + 0.5 + z_diff / max_diff * 0.5;
+    }
+    let scale = (f64::from(0.2_f32) + power / 15.0).min(2.5);
+    #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
+    let count = (150.0 * scale) as i32;
+    Some(LevelParticles {
+        particle: ParticleOptions::Block(VarInt(i32::from(block))),
+        override_limiter: false,
+        always_show: false,
+        x,
+        y: feet.y,
+        z,
+        x_dist: 0.0,
+        y_dist: 0.0,
+        z_dist: 0.0,
+        x_max_speed: 0.15,
+        y_max_speed: 0.15,
+        z_max_speed: 0.15,
+        count: VarInt(count),
+        randomization: VarInt(particle_randomization::DEFAULT),
+    })
 }

@@ -377,9 +377,25 @@ impl ServerState {
             Inbound::Packet { connection, packet } => self.handle_packet(connection, packet),
             Inbound::Leave { connection } => self.remove(connection, "Disconnected"),
             Inbound::Io(completion) => self.complete(completion, now),
-            Inbound::Console { line } => self.console_command(&line),
-            Inbound::Rcon { id, command, reply } => self.rcon_command(id, &command, reply),
+            Inbound::Console { line } => {
+                self.console_command(&line);
+                self.flush_players();
+            }
+            Inbound::Rcon { id, command, reply } => {
+                self.rcon_command(id, &command, reply);
+                self.flush_players();
+            }
             Inbound::Shutdown => {}
+        }
+    }
+
+    /// Flushes every player's queued packets. A command run between ticks (console, RCON)
+    /// reaches the clients at once, as Paper's out-of-tick sends do, not with the next tick's
+    /// flush (M10 W5: a client with `immediate_respawn` answers the death before the next
+    /// tick).
+    fn flush_players(&mut self) {
+        for player in self.players.values_mut() {
+            player.flush();
         }
     }
 
@@ -906,7 +922,9 @@ impl ServerState {
         }
 
         // 6b. Entity tracking (M4 W1-A): viewers, pairing, movement relay, synched data. After
-        // the chunk batches, so a chunk sent this tick can pair its players at once.
+        // the chunk batches, so a chunk sent this tick can pair its players at once. The
+        // players' effects sync their data first (M10 D27, `updateDataBeforeSync`).
+        self.sync_effects_before_tracking();
         self.tracking.tick(&mut self.players);
         // 6b. Open menus and equipment changes (M7 D7, D24).
         inventory::tick(self);

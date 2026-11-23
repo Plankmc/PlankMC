@@ -30,7 +30,7 @@ use plank_items::{ComponentType, ComponentValue, ItemStack};
 use plank_types::Vec3;
 
 use super::combat_tracker::{CombatEntry, FallLocation, NamedEntity};
-use super::effects::MobEffectInstance;
+use super::effects::{self, MobEffectInstance};
 use super::knockback::knockback;
 use super::{LivingCtx, LivingEvent, LivingState, SourceEntity};
 use crate::attribute::definitions::names;
@@ -458,7 +458,9 @@ fn full_hurt_events(
                 clippy::cast_possible_truncation,
                 reason = "vanilla narrows the yaw to float"
             )]
-            let yaw = (z.atan2(x).to_degrees() - f64::from(ctx.yaw())) as f32;
+            // `ServerPlayer.indicateDamage`: `Mth.atan2` in degrees through the float π.
+            let yaw = (crate::util::mth::atan2(z, x) * 180.0 / f64::from(std::f32::consts::PI)
+                - f64::from(ctx.yaw())) as f32;
             ctx.events().push(LivingEvent::HurtAnimation { yaw });
         }
     }
@@ -854,17 +856,15 @@ fn check_totem(state: &mut LivingState, ctx: &mut dyn LivingCtx, source: &Damage
 }
 
 /// One `death_effects` entry (`ConsumeEffect.apply` for the effect kinds a death protection
-/// uses; teleports and sounds are the consumables' (FO)).
+/// uses; teleports and sounds are the consumables' (FO)), through the effects' own add and
+/// remove paths: an added effect's single `update_mob_effect` carries the blend bit (S14).
 fn apply_death_effect(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect: &ConsumeEffect) {
     match effect {
         ConsumeEffect::ClearAllEffects => {
-            let active: Vec<u32> = state.effects.active.keys().copied().collect();
-            for id in active {
-                remove_effect(state, ctx, id);
-            }
+            effects::remove_all_effects(state, ctx);
         }
         ConsumeEffect::RemoveEffects(set) => {
-            let active: Vec<u32> = state.effects.active.keys().copied().collect();
+            let active: Vec<u32> = state.effects.iter().map(|e| e.effect).collect();
             for id in active {
                 let inside = match set {
                     HolderSet::Tag(tag) => {
@@ -874,7 +874,7 @@ fn apply_death_effect(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect: 
                     HolderSet::Direct(_) => set.contains_direct(id),
                 };
                 if inside {
-                    remove_effect(state, ctx, id);
+                    effects::remove_effect(state, ctx, id);
                 }
             }
         }
@@ -888,19 +888,10 @@ fn apply_death_effect(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect: 
             }
             for effect in effects {
                 let instance = instance_of(effect.effect.id(), &effect.details);
-                let id = instance.effect;
-                if state.effects.add(instance) {
-                    ctx.events().push(LivingEvent::EffectUpdated { effect: id });
-                }
+                self::effects::add_effect(state, ctx, instance);
             }
         }
         ConsumeEffect::TeleportRandomly { .. } | ConsumeEffect::PlaySound(_) => {}
-    }
-}
-
-fn remove_effect(state: &mut LivingState, ctx: &mut dyn LivingCtx, id: u32) {
-    if state.effects.remove(id).is_some() {
-        ctx.events().push(LivingEvent::EffectRemoved { effect: id });
     }
 }
 
@@ -1592,7 +1583,9 @@ mod tests {
         let LivingEvent::HurtAnimation { yaw } = events[4] else {
             panic!("{events:?}");
         };
-        assert!((yaw - 90.0).abs() < 1e-4, "struck from the west, facing 90");
+        // Struck from the west, facing 90: vanilla's table `atan2` through the float π gives
+        // Paper's 89.99999, not 90.
+        assert_eq!(yaw.to_string(), "89.99999", "{yaw}");
         assert!(matches!(events[5], LivingEvent::Sound { .. }));
         assert!((ctx.motion.x - 0.4).abs() < 1e-9);
         assert!((ctx.motion.y - 0.3608).abs() < 1e-9);

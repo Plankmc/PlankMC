@@ -22,9 +22,10 @@
 //! iterates a hash map whose order changes across restarts; S14), with Paper's deferral of the
 //! adds and removes made while the effects tick (applied in call order after the loop). An
 //! update is resent whenever the remaining duration is a positive multiple of 600. When
-//! anything changed, the synched values are recomputed ([`EffectsData`]): the particle list
-//! (living index 10, every effect including those with hidden particles, S14), the ambience
-//! (index 11), invisibility (shared flag bit 5) and the glowing effect (bit 6, or'ed with the
+//! anything changed, the synched values are recomputed right before the next tracker pass
+//! (`updateDataBeforeSync`, [`Effects::take_data_changes`], [`EffectsData`]): the particle list
+//! (living index 10, the effects with visible particles only), the ambience (index 11, every
+//! effect), invisibility (shared flag bit 5) and the glowing effect (bit 6, or'ed with the
 //! `Glowing` tag by the application).
 
 pub mod behaviour;
@@ -321,13 +322,20 @@ impl Effects {
             .collect()
     }
 
-    /// The synched values as of the last effect tick.
+    /// The synched values as of the last [`Self::take_data_changes`].
     pub const fn data(&self) -> &EffectsData {
         &self.data
     }
 
-    /// The synched values set since the last call (the tracker sends them as entity data).
+    /// `updateDataBeforeSync`: when the effects changed since the last call, the synched
+    /// particles, ambience, invisibility and glowing are recomputed (`updateDirtyEffects`,
+    /// right before the tracker pass, so an instant effect added and removed between two
+    /// passes still shows its colour for one pass); then the synched values set since the
+    /// last call (the tracker sends them as entity data).
     pub fn take_data_changes(&mut self) -> EffectsDataChanges {
+        if std::mem::take(&mut self.dirty) {
+            self.update_synced();
+        }
         EffectsDataChanges {
             particles: std::mem::take(&mut self.particles_due).then(|| self.data.particles.clone()),
             ambient: std::mem::take(&mut self.ambient_due).then_some(self.data.ambient),
@@ -396,7 +404,12 @@ impl Effects {
             self.data.invisible = false;
         } else {
             self.data.invisible = self.has(effect_id(behaviour::names_of::INVISIBILITY));
-            let particles = self.iter().map(EffectParticle::of).collect();
+            // Hidden-particle effects are left out of the list; the ambience counts them.
+            let particles = self
+                .iter()
+                .filter(|instance| instance.visible)
+                .map(EffectParticle::of)
+                .collect();
             self.set_particles(particles);
             let ambient = self.iter().all(|instance| instance.ambient);
             if ambient != self.data.ambient {
@@ -573,8 +586,8 @@ fn tick_server(
 }
 
 /// `LivingEntity.tickEffects`: every effect's `tick_server` in insertion order, the
-/// expiries, the downgrades and the 600-tick refresh, Paper's deferred adds and removes, then
-/// the synched particles, ambience, invisibility and glowing when anything changed.
+/// expiries, the downgrades and the 600-tick refresh, Paper's deferred adds and removes. The
+/// synched values follow at the tracker pass ([`Effects::take_data_changes`]).
 pub fn tick_effects(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
     apply_pending(state, ctx);
     state.effects.tick_count = state.effects.tick_count.wrapping_add(1);
@@ -611,9 +624,6 @@ pub fn tick_effects(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
             }
         }
         apply_pending(state, ctx);
-    }
-    if std::mem::take(&mut state.effects.dirty) {
-        state.effects.update_synced();
     }
 }
 

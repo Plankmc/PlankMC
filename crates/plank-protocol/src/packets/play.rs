@@ -262,6 +262,33 @@ pub struct SetChunkCacheCenter {
     pub z: VarInt,
 }
 
+/// `minecraft:set_chunk_cache_radius`: the server's view distance (Paper's level info sends it
+/// with every respawn, M10 design D32).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_CHUNK_CACHE_RADIUS)]
+pub struct SetChunkCacheRadius {
+    /// View distance in chunks.
+    pub radius: VarInt,
+}
+
+/// `minecraft:set_simulation_distance`: the server's simulation distance (Paper's level info
+/// sends it with every respawn, M10 design D32).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_SIMULATION_DISTANCE)]
+pub struct SetSimulationDistance {
+    /// Simulation distance in chunks.
+    pub distance: VarInt,
+}
+
+/// `minecraft:post_effects` (play; `ClientboundPostEffectsPacket`): the player's post-processing
+/// shader ids (none in Plank; the respawn sends the empty list, M10 design D32).
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::POST_EFFECTS)]
+pub struct PostEffects {
+    /// The shader ids.
+    pub effects: Vec<Identifier>,
+}
+
 /// `minecraft:chunk_batch_start` (empty).
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
 #[packet(id = cb::CHUNK_BATCH_START)]
@@ -993,6 +1020,30 @@ mod tests {
         expected.extend_from_slice(GameProfile::offline("Steve").id.as_bytes());
         expected.extend_from_slice(&[5, b'S', b't', b'e', b'v', b'e', 0, 1]);
         assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn m10_respawn_level_info_layouts() {
+        // Packet id, then a VarInt each; the post effects as an empty list.
+        let radius = encode_packet(&SetChunkCacheRadius { radius: VarInt(10) }).unwrap();
+        assert_eq!(
+            radius,
+            [u8::try_from(cb::SET_CHUNK_CACHE_RADIUS).unwrap(), 10]
+        );
+        let simulation = encode_packet(&SetSimulationDistance {
+            distance: VarInt(8),
+        })
+        .unwrap();
+        assert_eq!(
+            simulation,
+            [u8::try_from(cb::SET_SIMULATION_DISTANCE).unwrap(), 8]
+        );
+        let none = PostEffects {
+            effects: Vec::new(),
+        };
+        let bytes = encode_packet(&none).unwrap();
+        assert_eq!(bytes, [u8::try_from(cb::POST_EFFECTS).unwrap(), 0]);
+        assert_eq!(decode_exact::<PostEffects>(&bytes[1..]).unwrap(), none);
     }
 
     #[test]

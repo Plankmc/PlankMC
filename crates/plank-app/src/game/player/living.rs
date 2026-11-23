@@ -351,6 +351,9 @@ impl Player {
     }
 }
 
+/// Entity event 9: the use finished (`ServerPlayer.completeUsingItem`).
+const USE_FINISHED_EVENT: i8 = 9;
+
 impl ServerState {
     /// D8 (a): every player's `commonTick` part (`invulnerable_time − 1`,
     /// `damage_cooldown − 1`, `++tickCount`), at the start of the entity phase.
@@ -379,18 +382,35 @@ impl ServerState {
             }
             self.tick_player_living(connection, &facts);
             self.send_health(connection);
-            if let Some(player) = self.players.get_mut(&connection) {
+            if let Some(player) = self.players.get(&connection) {
                 let data = player.living_data();
-                let effect_data =
-                    crate::game::commands::builtin::effect::take_effect_data(&mut player.living);
                 self.tracking.sync_living(connection, data);
-                self.tracking.sync_effect_data(connection, effect_data);
             }
             // `aiStep` touches items and orbs only while alive (D31).
             if self.players.get(&connection).is_some_and(|p| !p.is_dead()) {
                 self.touch_items(connection);
                 self.touch_experience_orbs(connection);
             }
+        }
+    }
+
+    /// `updateDataBeforeSync` of every player, right before the tracker pass: effects that
+    /// changed since the last pass recompute their synched particles, ambience, invisibility
+    /// and glowing (D27), which this pass sends.
+    pub(in crate::game) fn sync_effects_before_tracking(&mut self) {
+        let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
+        connections.sort_unstable();
+        for connection in connections {
+            let Some(player) = self.players.get_mut(&connection) else {
+                continue;
+            };
+            let effect_data =
+                crate::game::commands::builtin::effect::take_effect_data(&mut player.living);
+            let effects = player.living.effects.data();
+            let (invisible, glowing) = (effects.invisible, effects.glowing);
+            self.tracking.sync_effect_data(connection, effect_data);
+            self.tracking
+                .sync_effect_flags(connection, invisible, glowing);
         }
     }
 
@@ -413,6 +433,9 @@ impl ServerState {
             .filter(|f| f.entity_id != entity_id && !f.spectator)
             .map(|f| (f.entity_id, f.bounding_box))
             .collect();
+        let in_use = Some(&player.living.use_state)
+            .filter(|state| state.is_using())
+            .map(|state| (state.slot(), state.item.clone()));
         let mark = self.outbox_len();
         let outcome = self.with_player_living(connection, facts, |state, body, ctx| {
             tick::player_tick(state, body, ctx, &input)
@@ -420,6 +443,13 @@ impl ServerState {
         let Some((report, events)) = outcome else {
             return;
         };
+        // D29 (W5 living suite): a completed use resends the stack it used to the trackers,
+        // before the shrunk one.
+        if let Some((slot, stack)) = in_use
+            && events.contains(&LivingEvent::OwnEntityEvent(USE_FINISHED_EVENT))
+        {
+            self.resend_used_stack(connection, slot, &stack);
+        }
         // D24, D42: the living tick's pushes between players move their server-side motion.
         self.apply_player_pushes(connection, &report.pushes);
         self.apply_living_events(connection, events);
@@ -498,7 +528,7 @@ impl ServerState {
     }
 
     /// `set_health` when health, food or "saturation is zero" changed since the last send.
-    fn send_health(&mut self, connection: ConnectionId) {
+    pub(in crate::game) fn send_health(&mut self, connection: ConnectionId) {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
@@ -653,6 +683,12 @@ impl ServerState {
                     if let Some(packet) = max_health_snapshot(player) {
                         player.send(&packet);
                     }
+                    // `setHealth` writes the synched health at once: the next tracker pass
+                    // sends it, also for a change made between ticks (a command, an attack,
+                    // a fall), not only after the next living tick (D33; S21's totem health 1,
+                    // S16's victim health).
+                    let health = player.living.health;
+                    self.tracking.sync_health(connection, health);
                 }
                 LivingEvent::DamageEvent { source } => {
                     if let Some(bytes) = encode(&damage_event(entity_id, &source)) {

@@ -483,18 +483,18 @@ fn flags_invisible_glowing() {
     add_effect(&mut state, &mut ctx, instance("invisibility", 600, 0));
     assert!(
         !state.effects.data().invisible,
-        "synced at the next effect tick"
+        "synced right before the next tracker pass"
     );
-    tick_effects(&mut state, &mut ctx);
+    state.effects.take_data_changes();
     assert!(state.effects.data().invisible && !state.effects.data().glowing);
     add_effect(&mut state, &mut ctx, instance("glowing", 600, 0));
-    tick_effects(&mut state, &mut ctx);
+    state.effects.take_data_changes();
     assert!(state.effects.data().invisible && state.effects.data().glowing);
     remove_effect(&mut state, &mut ctx, id("invisibility"));
-    tick_effects(&mut state, &mut ctx);
+    state.effects.take_data_changes();
     assert!(!state.effects.data().invisible && state.effects.data().glowing);
     remove_all_effects(&mut state, &mut ctx);
-    tick_effects(&mut state, &mut ctx);
+    state.effects.take_data_changes();
     assert!(!state.effects.data().invisible && !state.effects.data().glowing);
 }
 
@@ -502,27 +502,19 @@ fn flags_invisible_glowing() {
 fn particles_and_ambience_data() {
     let (mut state, mut ctx) = (LivingState::new_player(), Ctx::new());
     add_effect(&mut state, &mut ctx, instance("speed", 600, 1));
-    // `hideParticles`: still listed (S14).
+    // `hideParticles`: left out of the list (Paper, W5 living suite).
     add_effect(
         &mut state,
         &mut ctx,
         MobEffectInstance::with_flags(id("jump_boost"), 600, 0, false, false),
     );
-    assert_eq!(
-        state.effects.take_data_changes(),
-        EffectsDataChanges::default()
-    );
-    tick_effects(&mut state, &mut ctx);
     let changes = state.effects.take_data_changes();
     assert_eq!(
         changes.particles.unwrap(),
-        [
-            EffectParticle::Colored(0xFF33_EBFF),
-            EffectParticle::Colored(0xFFFD_FF84)
-        ]
+        [EffectParticle::Colored(0xFF33_EBFF)]
     );
     assert_eq!(changes.ambient, None, "all-ambient stays false");
-    // Nothing changed: nothing to send.
+    // Nothing changed: nothing to send (a tick without a change leaves the effects clean).
     tick_effects(&mut state, &mut ctx);
     assert_eq!(
         state.effects.take_data_changes(),
@@ -535,7 +527,6 @@ fn particles_and_ambience_data() {
         &mut ctx,
         MobEffectInstance::with_flags(id("haste"), 600, 0, true, true),
     );
-    tick_effects(&mut state, &mut ctx);
     let changes = state.effects.take_data_changes();
     assert_eq!(
         changes.particles.unwrap(),
@@ -543,7 +534,6 @@ fn particles_and_ambience_data() {
     );
     assert_eq!(changes.ambient, Some(true));
     add_effect(&mut state, &mut ctx, instance("weaving", 600, 0));
-    tick_effects(&mut state, &mut ctx);
     let changes = state.effects.take_data_changes();
     assert_eq!(
         changes.particles.unwrap(),
@@ -555,10 +545,28 @@ fn particles_and_ambience_data() {
     assert_eq!(changes.ambient, Some(false));
     // Every effect gone: an empty list, the ambience left as it was.
     remove_all_effects(&mut state, &mut ctx);
-    tick_effects(&mut state, &mut ctx);
     let changes = state.effects.take_data_changes();
     assert_eq!(changes.particles, Some(Vec::new()));
     assert_eq!(changes.ambient, None);
+}
+
+/// An instant effect added between two tracker passes shows its colour at the first pass and
+/// an empty list at the next, after the effect tick removed it (Paper, W5 living suite).
+#[test]
+fn instant_effect_shows_for_one_pass() {
+    let (mut state, mut ctx) = (LivingState::new_player(), Ctx::new());
+    add_effect(&mut state, &mut ctx, instance("instant_health", 1, 0));
+    let changes = state.effects.take_data_changes();
+    assert_eq!(
+        changes.particles.unwrap(),
+        [EffectParticle::Colored(0xFFF8_2423)]
+    );
+    tick_effects(&mut state, &mut ctx);
+    assert!(!state.effects.has(id("instant_health")));
+    assert_eq!(
+        state.effects.take_data_changes().particles,
+        Some(Vec::new())
+    );
 }
 
 #[test]
@@ -584,10 +592,10 @@ fn resent_on_respawn() {
     let mut loaded = LivingState::new_player();
     loaded.effects = Effects::from_nbt(&out);
     assert_eq!(loaded.effects.resend_wires(), wires);
-    tick_effects(&mut loaded, &mut ctx);
     assert_eq!(
         loaded.effects.take_data_changes().particles.unwrap().len(),
-        2
+        1,
+        "haste's particles are hidden"
     );
 }
 

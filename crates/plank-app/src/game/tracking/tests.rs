@@ -972,26 +972,6 @@ fn rotation_is_wrapped_and_clamped_like_vanilla() {
 }
 
 #[test]
-fn mth_atan2_matches_the_real_function() {
-    for (y, x) in [
-        (1.0, 1.0),
-        (0.5, -2.0),
-        (-3.0, -0.25),
-        (-1.0, 4.0),
-        (0.0, 1.0),
-        (2.0, 0.0),
-    ] {
-        let approx = mth_atan2(y, x);
-        // `fastInvSqrt` makes the approximation good to about 1e-6.
-        assert!(
-            (approx - f64::atan2(y, x)).abs() < 1e-5,
-            "{y} {x}: {approx}"
-        );
-    }
-    assert!(mth_atan2(f64::NAN, 1.0).is_nan());
-}
-
-#[test]
 fn swings_cannot_restart_in_their_first_half() {
     let mut swing = SwingState::default();
     assert!(swing.start_if_able(6));

@@ -280,6 +280,16 @@ impl AttributeMap {
         }
     }
 
+    /// Queues the syncable attribute `name` for the next tracker pass without changing it
+    /// (nothing for `refreshDirtyAttributes` to react to).
+    pub fn mark_for_sync(&mut self, name: &str) {
+        if let Some(id) = registry_id(name)
+            && definition_by_id(id).is_some_and(|definition| definition.syncable)
+        {
+            self.to_sync.insert(id);
+        }
+    }
+
     /// The syncable attributes changed since the last call (`getAttributesToSync`, drained),
     /// in registry order.
     pub fn take_dirty(&mut self) -> Vec<String> {

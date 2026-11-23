@@ -660,6 +660,28 @@ impl Tracking {
         tracked.data.set_flag(FLAG_GLOWING, data.glowing);
     }
 
+    /// The synched health (index 9) at a health change (`LivingEntity.setHealth`); the
+    /// other living values wait for [`Self::sync_living`].
+    pub(in crate::game) fn sync_health(&mut self, connection: ConnectionId, health: f32) {
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked.data.set(player_data::HEALTH, |v| v.health = health);
+        }
+    }
+
+    /// The effects' shared flags (invisible bit 5, glowing bit 6), recomputed right before
+    /// the tracker pass (`updateDirtyEffects`).
+    pub(in crate::game) fn sync_effect_flags(
+        &mut self,
+        connection: ConnectionId,
+        invisible: bool,
+        glowing: bool,
+    ) {
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked.data.set_flag(FLAG_INVISIBLE, invisible);
+            tracked.data.set_flag(FLAG_GLOWING, glowing);
+        }
+    }
+
     /// The effects' synched values (living indices 10 and 11, EF) set since the last call:
     /// they go out with the next data sync and are kept for pairing.
     pub(in crate::game) fn sync_effect_data(

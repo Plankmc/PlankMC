@@ -6,8 +6,9 @@
 //!   (30 by default; an instantaneous effect takes the number as ticks, 1 by default),
 //!   amplifier 0..=255, particles and icon hidden together. `commands.effect.give.failed` when
 //!   no target took it (a weaker, shorter effect is refused silently, S14); otherwise
-//!   `commands.effect.give.success.single` (effect, target) or `.multiple` (effect, number of
-//!   targets); the result is the number of targets that took it.
+//!   `commands.effect.give.success.single` (effect, target, whole seconds) or `.multiple`
+//!   (effect, number of targets, whole seconds); the result is the number of targets that
+//!   took it.
 //! * `clear [<targets> [<effect>]]`: every effect (`commands.effect.clear.everything.*`) or
 //!   one (`commands.effect.clear.specific.*`), the source entity without targets
 //!   (`permissions.requires.entity` otherwise); failures `…everything.failed` and
@@ -210,16 +211,24 @@ fn give(
     if applied == 0 {
         return Err(command_error_key("commands.effect.give.failed", vec![]));
     }
+    // The third argument is the duration in whole seconds (`duration / 20`), which the
+    // translations do not show.
+    let seconds = TranslationArg::Int(duration / 20);
     let message = match targets.as_slice() {
-        [only] => TextComponent::translatable(
+        [only] => TextComponent::translatable_with(
             "commands.effect.give.success.single",
-            vec![effect.name, only.display_name.clone()],
+            vec![
+                effect.name.into(),
+                only.display_name.clone().into(),
+                seconds,
+            ],
         ),
         _ => TextComponent::translatable_with(
             "commands.effect.give.success.multiple",
             vec![
                 effect.name.into(),
                 TranslationArg::Int(count(targets.len())),
+                seconds,
             ],
         ),
     };
@@ -569,7 +578,11 @@ mod tests {
             rendered(&mut server),
             [(
                 "commands.effect.give.success.single".to_owned(),
-                vec!["effect.minecraft.speed".to_owned(), "Alex".to_owned()]
+                vec![
+                    "effect.minecraft.speed".to_owned(),
+                    "Alex".to_owned(),
+                    "30".to_owned()
+                ]
             )]
         );
         // A stronger one updates without the blend bit; a weaker, shorter one is refused
@@ -653,23 +666,18 @@ mod tests {
         server.run("effect give Alex minecraft:speed 30 1");
         server.run("effect give Alex minecraft:weaving 30 0 true");
         server.chats();
-        let living = server.state.players.get_mut(&1).unwrap().living_mut();
-        assert!(
-            take_effect_data(living).is_empty(),
-            "synced at the effect tick"
-        );
-        server.state.with_living(1, effects::tick_effects);
+        // Synced right before the tracker pass; weaving's hidden particles are left out.
         let living = server.state.players.get_mut(&1).unwrap().living_mut();
         let items = take_effect_data(living);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].index, DATA_EFFECT_PARTICLES);
         assert_eq!(
             items[0].value,
-            EntityDataValue::Particles(vec![
-                ParticleOptions::EntityEffect(0xFF33_EBFF),
-                ParticleOptions::Simple(63),
-            ])
+            EntityDataValue::Particles(vec![ParticleOptions::EntityEffect(0xFF33_EBFF)])
         );
+        server.state.with_living(1, effects::tick_effects);
+        let living = server.state.players.get_mut(&1).unwrap().living_mut();
+        assert!(take_effect_data(living).is_empty(), "nothing changed");
         server.state.resend_player_effects(1);
         assert_eq!(
             effect_packets(&server),

@@ -721,7 +721,8 @@ impl Player {
     }
 
     /// `LivingEntity.jumpFromGround`: the motion rises to the jump power (`jump_strength` ×
-    /// the block jump factor + jump boost); a sprinting jump adds 0.2 forward.
+    /// the block jump factor + jump boost); a sprinting jump adds 0.2 forward; the trackers
+    /// get the motion at the next pass (`needsSync`).
     fn jump_from_ground(&mut self, chunks: &ChunkManager) {
         let world = ChunkBlocks::new(chunks, None);
         let factor = physics::block_jump_factor(&world, self.pos, &self.pose_box(self.pos));
@@ -746,6 +747,8 @@ impl Player {
             body.motion.x += f64::from(-angle.sin()) * 0.2;
             body.motion.z += f64::from(angle.cos()) * 0.2;
         }
+        // `needsSync`: the next tracker pass sends the jump's motion to the trackers (S18).
+        body.sync_motion = true;
     }
 
     /// `Entity.move(PISTON or SHULKER_BOX, delta)` of the player (M10 D40, D42): a piston's

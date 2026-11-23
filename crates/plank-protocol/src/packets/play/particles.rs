@@ -3,7 +3,8 @@
 //! particles of M10: combat's damage indicator, sweep and crit particles, and the explosion
 //! particles of `minecraft:explode` (M10 design §2), and the status-effect particles of a living
 //! entity's synched particle list (M10 design D27: `minecraft:entity_effect` with its colour and
-//! the option-less particles of the effects that have their own).
+//! the option-less particles of the effects that have their own), and the block dust of a
+//! landing (`minecraft:block`, M10 design D31).
 //!
 //! The particle comes first on the wire: the `minecraft:particle_type` registry id, then the
 //! fields of that type's option. Only the types in [`ParticleOptions`] are modelled; any other
@@ -18,6 +19,8 @@ use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 /// Ids of the `minecraft:particle_type` registry for the options Plank encodes.
 pub mod particle_type {
+    /// `minecraft:block` (a block state option): the dust of a landing.
+    pub const BLOCK: i32 = 1;
     /// `minecraft:crit` (no option).
     pub const CRIT: i32 = 13;
     /// `minecraft:damage_indicator` (no option).
@@ -110,6 +113,8 @@ pub enum ParticleOptions {
     /// `minecraft:entity_effect` (`ColorParticleOption`): the colour as `0xAARRGGBB` (a plain
     /// int; status effects use alpha 255, or 38 when ambient).
     EntityEffect(u32),
+    /// `minecraft:block` (`BlockParticleOption`): the block state id.
+    Block(VarInt),
     /// A type without an option: only its id is written. The id must be one of
     /// [`particle_type::SIMPLE`]; encoding any other id is an error.
     Simple(i32),
@@ -134,6 +139,7 @@ impl ParticleOptions {
         match self {
             Self::Trail(_) => particle_type::TRAIL,
             Self::EntityEffect(_) => particle_type::ENTITY_EFFECT,
+            Self::Block(_) => particle_type::BLOCK,
             Self::Simple(id) => *id,
         }
     }
@@ -154,6 +160,10 @@ impl Encode for ParticleOptions {
                 VarInt(particle_type::ENTITY_EFFECT).encode(out)?;
                 argb.cast_signed().encode(out)
             }
+            Self::Block(state) => {
+                VarInt(particle_type::BLOCK).encode(out)?;
+                state.encode(out)
+            }
             Self::Simple(id) if is_simple(*id) => VarInt(*id).encode(out),
             Self::Simple(_) => Err(EncodeError::InvalidValue(
                 "particle type without an option that Plank does not model",
@@ -169,6 +179,7 @@ impl Decode for ParticleOptions {
             particle_type::ENTITY_EFFECT => {
                 Ok(Self::EntityEffect(i32::decode(input)?.cast_unsigned()))
             }
+            particle_type::BLOCK => Ok(Self::Block(VarInt::decode(input)?)),
             id if is_simple(id) => Ok(Self::Simple(id)),
             other => Err(DecodeError::InvalidValue {
                 what: "particle type (not modelled)",
@@ -316,6 +327,22 @@ mod tests {
         assert_eq!(out, [0x1c, 0xff, 0xf8, 0x24, 0x23]);
         assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), option);
         assert_eq!(option.type_id(), particle_type::ENTITY_EFFECT);
+    }
+
+    #[test]
+    fn m10_particles_block_state() {
+        // The landing dust of stone (state 1): the type id 1, then the state as a VarInt.
+        let option = ParticleOptions::Block(VarInt(1));
+        let mut out = Vec::new();
+        option.encode(&mut out).unwrap();
+        assert_eq!(out, [0x01, 0x01]);
+        assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), option);
+        let wide = ParticleOptions::Block(VarInt(300));
+        let mut out = Vec::new();
+        wide.encode(&mut out).unwrap();
+        assert_eq!(out, [0x01, 0xac, 0x02]);
+        assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), wide);
+        assert_eq!(wide.type_id(), particle_type::BLOCK);
     }
 
     #[test]

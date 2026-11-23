@@ -68,7 +68,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use plank_protocol::packets::play::{InteractionHand, input_flags};
-use plank_testkit::inventory_cases::Expect::{Has, Is, Lacks, OneOf};
+use plank_testkit::inventory_cases::Expect::{Has, Is, OneOf};
 use plank_testkit::inventory_cases::{Expect, Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::living_cases::{
     LivingCrew, LivingLine, LoadedPolicy, Marks, RespawnPolicy, tick_offsets, ticks_close,
@@ -87,26 +87,10 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
     // ---- damage_and_armor
     pin(
         "damage_and_armor",
-        "protection_4_player_attack @Bravo set_entity_motion",
-        Is(
-            "set_entity_motion Alpha (-0.4000, 0.3608, 0.0000) | set_entity_motion Alpha (-0.4000, 0.3608, 0.0000)",
-        ),
-        Is("set_entity_motion Alpha (-0.4000, 0.3608, 0.0000)"),
-        "plank bug, reported: Paper sends the knockback motion of a hurt player to its trackers twice in the next tick (S21), Plank once",
-    ),
-    pin(
-        "damage_and_armor",
-        "(ticks) protection_4_player_attack @Bravo set_entity_motion",
-        Is("0 0"),
-        Is("0"),
-        "plank bug, reported: the second knockback motion (see the row above)",
-    ),
-    pin(
-        "damage_and_armor",
         "protection_4_player_attack @Bravo sound",
         Has("block.grass.step"),
         Is("sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1"),
-        "plank bug, reported: Paper plays a step sound for the knocked-back player's server-side move after the hit; Plank does not",
+        "plank bug, reported (kept by the W5 fix batch: too large): Paper moves a knocked-back player's position on the server after the hit (the step sound at (0.25, -60, 0.5)); Plank's server-side travel (D42) moves only the motion",
     ),
     pin(
         "damage_and_armor",
@@ -116,211 +100,68 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
         "plank bug, reported: the step sound (see the row above)",
     ),
     // ---- falls
-    pin(
-        "falls",
-        "stone_10 @Alpha level_particles",
-        Is("minecraft:level_particles"),
-        Is("<absent>"),
-        LANDING_DUST,
-    ),
-    pin(
-        "falls",
-        "(ticks) stone_10 @Alpha level_particles",
-        Is("0"),
-        Is("<absent>"),
-        LANDING_DUST,
-    ),
-    pin(
-        "falls",
-        "stone_10 @Bravo level_particles",
-        Is("minecraft:level_particles"),
-        Is("<absent>"),
-        LANDING_DUST,
-    ),
-    pin(
-        "falls",
-        "(ticks) stone_10 @Bravo level_particles",
-        Is("0"),
-        Is("<absent>"),
-        LANDING_DUST,
-    ),
     // ---- death_and_respawn
     pin(
         "death_and_respawn",
-        "death update_attributes/max_health @Alpha (full_inventory)",
-        Is("self max_health=20 [] | self max_health=20 []"),
-        Is("self max_health=20 []"),
-        DEATH_ATTRIBUTES,
+        "respawn sync @Alpha (immediate)",
+        Has("self update_attributes/max_health x4"),
+        Has("self update_attributes/max_health x4"),
+        IMMEDIATE_RACE,
     ),
     pin(
         "death_and_respawn",
-        "(ticks) death update_attributes/max_health @Alpha (full_inventory)",
-        Has("0 "),
-        Is("0"),
-        DEATH_ATTRIBUTES,
-    ),
-    pin(
-        "death_and_respawn",
-        "death update_attributes/max_health @Bravo (full_inventory)",
-        Is("Alpha max_health=20 []"),
-        Is("<absent>"),
-        DEATH_ATTRIBUTES,
-    ),
-    pin(
-        "death_and_respawn",
-        "(ticks) death update_attributes/max_health @Bravo (full_inventory)",
-        Is("0"),
-        Is("<absent>"),
-        DEATH_ATTRIBUTES,
-    ),
-    pin(
-        "death_and_respawn",
-        "death level_particles @*",
-        Is("minecraft:level_particles"),
-        Is("<absent>"),
-        LANDING_DUST,
-    ),
-    pin(
-        "death_and_respawn",
-        "(ticks) death level_particles @*",
-        Is("0"),
-        Is("<absent>"),
-        LANDING_DUST,
-    ),
-    pin(
-        "death_and_respawn",
-        "death player_combat_kill @Alpha (fall)",
-        Has("death.fell.accident.generic"),
-        Has("death.attack.fall"),
-        FALL_MESSAGE,
-    ),
-    pin(
-        "death_and_respawn",
-        "death system_chat @Alpha (fall)",
-        Has("death.fell.accident.generic"),
-        Has("death.attack.fall"),
-        FALL_MESSAGE,
-    ),
-    pin(
-        "death_and_respawn",
-        "death system_chat @Bravo (fall)",
-        Has("death.fell.accident.generic"),
-        Has("death.attack.fall"),
-        FALL_MESSAGE,
-    ),
-    pin(
-        "death_and_respawn",
-        "respawn sync @Alpha *",
-        Has("- post_effects x1, - set_chunk_cache_radius x1, - set_simulation_distance x1"),
-        Lacks("self set_entity_data/0"),
-        "plank bug, reported: Paper's respawn sends post effects, the chunk and simulation radius, every attribute of the player and its full synched data (D32, S9), and two or three lone max-health snapshots; Plank sends only the changed attributes, the health value and one snapshot",
-    ),
-    pin(
-        "death_and_respawn",
-        "respawn sync @Bravo *",
-        Has("Alpha update_attributes/armor x1"),
-        Lacks("Alpha update_attributes/armor"),
-        "plank bug, reported: an observer of Paper's respawned player receives all its attributes (armor, toughness, attack speed, max health included); Plank sends the non-default ones only",
-    ),
-    pin(
-        "death_and_respawn",
-        "respawn game_event @Alpha *",
-        Has("game_event 1 0 | game_event 7 0 | game_event 8 0"),
-        Lacks("game_event 1 0"),
-        "plank bug, reported: Paper's respawn sends the weather game events 1, 7 and 8 (level info, D32); Plank does not",
-    ),
-    pin(
-        "death_and_respawn",
-        "(ticks) respawn game_event @Alpha *",
-        Has(""),
-        Has(""),
-        "plank bug, reported: the missing weather game events (see the row above) change the count",
-    ),
-    pin(
-        "death_and_respawn",
-        "respawn order @Alpha *",
-        Has("set_health > set_experience > add_entity"),
-        Has("add_entity > set_health"),
-        "plank bug, reported: Paper sends the respawned player's set_health and set_experience before the other players are paired again (D32, S9); Plank pairs them first",
-    ),
-    pin(
-        "death_and_respawn",
-        "respawn set_experience @Alpha (keep_inventory)",
-        Is("set_experience progress 0 level 5 total 0 | set_experience progress 0 level 5 total 0"),
-        Is("set_experience progress 0 level 5 total 0"),
-        "plank bug, reported: with keep_inventory Paper sends the kept experience twice in the respawn (S11); Plank once",
-    ),
-    pin(
-        "death_and_respawn",
-        "(ticks) respawn set_experience @Alpha (keep_inventory)",
-        Is("0 0"),
-        Is("0"),
-        "plank bug, reported: the second set_experience (see the row above)",
+        "respawn sync @Bravo (immediate)",
+        Has("Alpha update_attributes/max_health x1"),
+        Has("Alpha update_attributes/max_health x1"),
+        IMMEDIATE_RACE,
     ),
     pin(
         "death_and_respawn",
         "respawn set_entity_motion @Alpha (immediate)",
-        Is("set_entity_motion self (0.0000, 0.0000, 0.0000)"),
-        Is("set_entity_motion self (0.0000, -0.0784, 0.0000)"),
-        IMMEDIATE,
+        OneOf(&[
+            "set_entity_motion self (0.0000, 0.0000, 0.0000)",
+            "set_entity_motion self (0.0000, -0.0784, 0.0000)",
+        ]),
+        OneOf(&[
+            "set_entity_motion self (0.0000, 0.0000, 0.0000)",
+            "set_entity_motion self (0.0000, -0.0784, 0.0000)",
+        ]),
+        IMMEDIATE_RACE,
     ),
     pin(
         "death_and_respawn",
         "respawn set_entity_motion @Bravo (immediate)",
-        Is("set_entity_motion Alpha (0.0000, 0.0000, 0.0000)"),
-        Is("set_entity_motion Alpha (0.0000, -0.0784, 0.0000)"),
-        IMMEDIATE,
+        OneOf(&[
+            "set_entity_motion Alpha (0.0000, 0.0000, 0.0000)",
+            "set_entity_motion Alpha (0.0000, -0.0784, 0.0000)",
+        ]),
+        OneOf(&[
+            "set_entity_motion Alpha (0.0000, 0.0000, 0.0000)",
+            "set_entity_motion Alpha (0.0000, -0.0784, 0.0000)",
+        ]),
+        IMMEDIATE_RACE,
     ),
     pin(
         "death_and_respawn",
         "respawn set_health @Alpha (immediate)",
-        Is("set_health 20 food 20 sat 5"),
-        Is("set_health 0 food 20 sat 5 | set_health 20 food 20 sat 5"),
-        IMMEDIATE,
+        OneOf(&[
+            "set_health 20 food 20 sat 5",
+            "set_health 0 food 20 sat 5 | set_health 20 food 20 sat 5",
+        ]),
+        OneOf(&[
+            "set_health 20 food 20 sat 5",
+            "set_health 0 food 20 sat 5 | set_health 20 food 20 sat 5",
+        ]),
+        IMMEDIATE_RACE,
     ),
     pin(
         "death_and_respawn",
         "(ticks) respawn set_health @Alpha (immediate)",
-        Is("0"),
-        Has("0 "),
-        IMMEDIATE,
+        Has("0"),
+        Has("0"),
+        IMMEDIATE_RACE,
     ),
     // ---- effects_and_totems
-    pin(
-        "effects_and_totems",
-        "give_speed_2 @Alpha operator feedback",
-        Has(", Alpha, ]]"),
-        Has(", Alpha]]"),
-        EFFECT_FEEDBACK,
-    ),
-    pin(
-        "effects_and_totems",
-        "give operator feedback @Alpha *",
-        Has(", Alpha, ]]"),
-        Has(", Alpha]]"),
-        EFFECT_FEEDBACK,
-    ),
-    pin(
-        "effects_and_totems",
-        "give set_entity_data/10 @*",
-        Lacks("#fffdff84"),
-        Has("#fffdff84"),
-        "plank bug, reported: Paper leaves an effect given with hideParticles (jump boost, #fdff84) out of the particle list (living index 10); Plank lists it (the S14 note said otherwise; this run shows Paper's real behaviour)",
-    ),
-    pin(
-        "effects_and_totems",
-        "instant set_entity_data/10 @*",
-        Has("10=[entity_effect #fff82423]"),
-        Is("<absent>"),
-        INSTANT_PARTICLES,
-    ),
-    pin(
-        "effects_and_totems",
-        "(ticks) instant set_entity_data/10 @*",
-        Has("0 "),
-        Is("<absent>"),
-        INSTANT_PARTICLES,
-    ),
     pin(
         "effects_and_totems",
         "totem system_chat @*",
@@ -351,62 +192,6 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
     ),
     pin(
         "effects_and_totems",
-        "totem update_mob_effect @Alpha *",
-        Lacks("flags 0110"),
-        Has("flags 0110"),
-        "plank bug, reported: Plank sends the totem's three effects twice (first without the blend flag, then again with it in the next tick); Paper sends each once with flags 1110 (D27, S14)",
-    ),
-    pin(
-        "effects_and_totems",
-        "(ticks) totem update_mob_effect @Alpha *",
-        Is("0 0 0"),
-        Is("0 0 0 0 0 0"),
-        "plank bug, reported: the doubled totem effects (see the row above)",
-    ),
-    pin(
-        "effects_and_totems",
-        "totem set_entity_data/9 @*",
-        Has("9=1f | "),
-        Lacks("9=1f"),
-        "plank bug, reported: Paper sends the totem's health 1 in the tracker pass of the totem tick, then 2 after the first regeneration; Plank sends 2 only",
-    ),
-    pin(
-        "effects_and_totems",
-        "(ticks) totem set_entity_data/9 @*",
-        Has(""),
-        Has(""),
-        "plank bug, reported: the missing health 1 (see the row above) changes the count",
-    ),
-    pin(
-        "effects_and_totems",
-        "death update_attributes/max_health @Alpha (weaving)",
-        Is("self max_health=20 [] | self max_health=20 []"),
-        Is("self max_health=20 []"),
-        DEATH_ATTRIBUTES,
-    ),
-    pin(
-        "effects_and_totems",
-        "(ticks) death update_attributes/max_health @Alpha (weaving)",
-        Has("0 "),
-        Is("0"),
-        DEATH_ATTRIBUTES,
-    ),
-    pin(
-        "effects_and_totems",
-        "death update_attributes/max_health @Bravo (weaving)",
-        Is("Alpha max_health=20 []"),
-        Is("<absent>"),
-        DEATH_ATTRIBUTES,
-    ),
-    pin(
-        "effects_and_totems",
-        "(ticks) death update_attributes/max_health @Bravo (weaving)",
-        Is("0"),
-        Is("<absent>"),
-        DEATH_ATTRIBUTES,
-    ),
-    pin(
-        "effects_and_totems",
         "(ticks) death entity_event @Alpha (weaving)",
         Has("0 "),
         Has("0 "),
@@ -422,20 +207,6 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
     // ---- food_and_eating
     pin(
         "food_and_eating",
-        "saturation_effect @Alpha set_entity_data/10",
-        Is("self 10=[entity_effect #fff82423] | self 10=[]"),
-        Is("<absent>"),
-        INSTANT_PARTICLES,
-    ),
-    pin(
-        "food_and_eating",
-        "(ticks) saturation_effect @Alpha set_entity_data/10",
-        Has("0 "),
-        Is("<absent>"),
-        INSTANT_PARTICLES,
-    ),
-    pin(
-        "food_and_eating",
         "eat update_advancements @Alpha *",
         Is("minecraft:update_advancements"),
         Is("<absent>"),
@@ -447,20 +218,6 @@ const KNOWN_LIVING: &[(&str, Known)] = &[
         Is("0"),
         Is("<absent>"),
         ADVANCEMENTS,
-    ),
-    pin(
-        "food_and_eating",
-        "eat set_equipment @Bravo *",
-        Has("set_equipment Alpha 0="),
-        Has(""),
-        USE_EQUIPMENT,
-    ),
-    pin(
-        "food_and_eating",
-        "(ticks) eat set_equipment @Bravo *",
-        Has("0"),
-        Has(""),
-        USE_EQUIPMENT,
     ),
     pin(
         "food_and_eating",
@@ -497,15 +254,9 @@ const fn pin(
     )
 }
 
-const LANDING_DUST: &str = "plank bug, reported: Paper sends the landing's block dust (level_particles) before the fall damage (D31, S11); Plank sends none";
-const DEATH_ATTRIBUTES: &str = "plank bug, reported: when a death clears attributes (armor dropped, effects removed) Paper syncs max_health again in the death tick's tracker pass, to the dead player and its trackers; Plank does not";
-const FALL_MESSAGE: &str = "plank bug, reported: a fatal fall with no ladder or vine is death.fell.accident.generic in Paper (S11); Plank says death.attack.fall";
-const IMMEDIATE: &str = "plank bug, reported: with immediate_respawn Paper respawns before the dead player's tick (no set_health 0, the body's motion zero); Plank sends set_health 0 and the hurt motion";
-const EFFECT_FEEDBACK: &str = "plank bug, reported: Paper's commands.effect.give.success.single has a third, empty argument; Plank's has two";
-const INSTANT_PARTICLES: &str = "plank bug, reported: Paper shows an instant or one-tick effect's particle colour for one tick (living index 10) and clears it; Plank never sends the particle list for it";
+const IMMEDIATE_RACE: &str = "not a difference: with immediate_respawn the client's respawn races the dead player's first tick on both servers (a respawn before it: no set_health 0, no health data 0, the zero motion of the reset; after it: set_health 0 and the restored motion first); Paper showed both across runs, so either outcome is accepted on both sides";
 const WEAVING_REMOVAL: &str = "not a difference: the body removal after a weaving death arrived 19 to 24 ticks after event 3 on both servers across runs (the other deaths: 19 or 20), so only the order of events 3 and 60 is compared there";
 const ADVANCEMENTS: &str = "recorded difference (D4): advancement hooks do nothing in Plank, so no update_advancements and no advancement chat";
-const USE_EQUIPMENT: &str = "plank bug, reported: Paper resends the used stack to trackers (set_equipment) when the use starts and again in the completion tick (D29, S15); Plank sends it on the hotbar change and after the completion only";
 
 // =============================================================================================
 // Running and comparing

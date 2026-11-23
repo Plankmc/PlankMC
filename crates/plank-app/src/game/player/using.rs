@@ -23,8 +23,10 @@ use plank_game::interaction::place_context::Hand;
 use plank_game::inventory::use_state::{self, AfterUse};
 use plank_game::world::events::{SoundSource, WorldEvent};
 use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::command::EntityEvent;
+use plank_protocol::packets::play::entity::{EquipmentEntry, SetEquipment};
 use plank_protocol::packets::play::{Cooldown, EntityDataItem, EntityDataValue, SetHealth};
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
@@ -50,6 +52,39 @@ impl ServerState {
             player.living.use_state.release();
         }
         self.sync_use_flags(connection);
+    }
+
+    /// Paper's `set_equipment` of the used hand to the trackers (not the player) at a use's
+    /// start and its completion (before the shrunk stack; D29, S15, W5 living suite; a
+    /// release sends none): the stack as it is in use.
+    pub(in crate::game) fn resend_used_stack(
+        &mut self,
+        connection: ConnectionId,
+        slot: EquipmentSlot,
+        stack: &ItemStack,
+    ) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let packet = SetEquipment {
+            entity_id: VarInt(player.entity_id()),
+            entries: vec![EquipmentEntry {
+                slot: u8::from(slot == EquipmentSlot::Offhand),
+                stack: crate::game::inventory::equipment::sanitized(stack),
+            }],
+        };
+        let mut viewers: Vec<ConnectionId> = self
+            .players
+            .values()
+            .filter(|viewer| crate::game::tracking::can_see(viewer, player))
+            .map(Player::connection_id)
+            .collect();
+        viewers.sort_unstable();
+        for viewer in viewers {
+            if let Some(viewer) = self.players.get_mut(&viewer) {
+                viewer.send(&packet);
+            }
+        }
     }
 
     /// `stopUsingItem` (a hand swap).
@@ -110,6 +145,7 @@ impl ServerState {
             ConsumeStart::NotConsumable => false,
             ConsumeStart::Refused => true,
             ConsumeStart::Started(_) => {
+                self.resend_used_stack(connection, use_state::slot_of(hand), stack);
                 self.sync_use_flags(connection);
                 true
             }

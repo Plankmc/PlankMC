@@ -227,6 +227,33 @@ impl Weather {
         ]
     }
 
+    /// The weather part of Paper's `sendLevelInfo` at a respawn (`CraftBukkit`'s player
+    /// weather): clear sends the stop-raining event and both levels (from the sentinel `-1`, so
+    /// always); downfall sends the start-raining event, then each level that differs from its
+    /// negation (a non-zero level) (M10 design D32).
+    pub fn respawn_events(&self) -> Vec<GameEvent> {
+        let (rain, thunder) = (self.rain_level, self.thunder_level);
+        if self.is_raining() {
+            let mut events = vec![event(game_event::START_RAINING, 0.0)];
+            #[allow(clippy::float_cmp, reason = "Java's `!=` on the raw levels")]
+            {
+                if -rain != rain {
+                    events.push(event(game_event::RAIN_LEVEL_CHANGE, rain));
+                }
+                if -thunder != thunder {
+                    events.push(event(game_event::THUNDER_LEVEL_CHANGE, thunder));
+                }
+            }
+            events
+        } else {
+            vec![
+                event(game_event::STOP_RAINING, 0.0),
+                event(game_event::RAIN_LEVEL_CHANGE, rain),
+                event(game_event::THUNDER_LEVEL_CHANGE, thunder),
+            ]
+        }
+    }
+
     /// `UniformInt.of(min, max).sample`: uniform in `min..=max`.
     fn sample(&mut self, (min, max): (i32, i32)) -> i32 {
         let span = u64::from((max - min).unsigned_abs()) + 1;

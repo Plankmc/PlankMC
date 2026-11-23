@@ -77,3 +77,28 @@ fn damage_command_forms_feedback() {
     server.run("damage Alex 100");
     assert!(server.state.players[&1].living().dead);
 }
+
+/// S21 (W5 living suite): a hurt with knockback reaches the victim's trackers twice at the next
+/// tracker pass (the knockback's `hasImpulse` and the hurt mark) and the victim once.
+#[test]
+fn damage_knockback_motion_twice_to_trackers() {
+    use plank_protocol::packets::play::SetEntityMotion;
+
+    use super::super::kill::tests::tick;
+
+    let (mut server, bravo) = two();
+    server.run("damage Alex 2 minecraft:player_attack by Bravo");
+    server.chats();
+    tick(&mut server);
+    let alex_id = server.state.players[&1].entity_id();
+    let seen: Vec<SetEntityMotion> = decoded::<SetEntityMotion>(&bravo)
+        .into_iter()
+        .filter(|m| m.entity_id.0 == alex_id)
+        .collect();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    let own: Vec<SetEntityMotion> = decoded::<SetEntityMotion>(&server.alex)
+        .into_iter()
+        .filter(|m| m.entity_id.0 == alex_id)
+        .collect();
+    assert_eq!(own.len(), 1, "{own:?}");
+}

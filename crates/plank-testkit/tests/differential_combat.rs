@@ -90,15 +90,7 @@ const MISSING: i32 = 999_999;
 // Known differences
 // =============================================================================================
 
-const HURT_YAW: &str = "plank bug, reported: `hurt_animation`'s yaw comes from an exact atan2     (90, 34.99202); Paper's from vanilla's table-based atan2 approximation (89.99999, 34.992096)";
-
-const RESTORED_MOTION: &str = "plank bug, reported (FX4 is fixing it): after a hit without extra     knockback the victim's trackers get no `set_entity_motion` with its restored motion     (0, -0.0784, 0) at the next tracker pass (M10 design D37, S16)";
-
-const SWEEP_MOTION: &str = "plank bug, reported: a player swept by a sword gets one     `set_entity_motion` to itself and its trackers in the hit's tick; Paper sends it once to the     victim and twice to its trackers at the next tracker pass (D37 amendment, S16)";
-
-const SWEEP_STEP: &str = "plank bug, reported: Paper moves a player swept by a sword on the server     (its `block.grass.step` sound at (2.625, -60, 1.875) about 290 ms later); Plank leaves it     in place";
-
-const JUMP_MOTION: &str = "plank bug, reported: the attacker's jump (an off-ground move 0.6 up)     sends no `set_entity_motion` (0, 0.42, 0) to its trackers; Paper does (S18)";
+const SWEEP_STEP: &str = "plank bug, reported (kept by the W5 fix batch: too large, the server-side travel of D42 moves only the motion): Paper moves a player swept by a sword on the server     (its `block.grass.step` sound at (2.625, -60, 1.875) about 290 ms later); Plank leaves it     in place";
 
 /// The pins of both tests: `(test, label or prefix*, fix, why)`; each must change at least one
 /// row of its test.
@@ -106,63 +98,9 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     // combat_hits
     KnownCombat {
         test: "combat_hits",
-        label: "*",
-        fix: Fix::Swap {
-            paper: "hurt_animation Victim yaw 89.99999",
-            plank: "hurt_animation Victim yaw 90",
-        },
-        why: HURT_YAW,
-    },
-    KnownCombat {
-        test: "combat_hits",
-        label: "sweep three @*",
-        fix: Fix::Swap {
-            paper: "hurt_animation Sweeper yaw 34.992096",
-            plank: "hurt_animation Sweeper yaw 34.99202",
-        },
-        why: HURT_YAW,
-    },
-    KnownCombat {
-        test: "combat_hits",
-        label: "*",
-        fix: Fix::PaperOnly("motion Victim (0, -0.0783739241897089, 0)"),
-        why: RESTORED_MOTION,
-    },
-    KnownCombat {
-        test: "combat_hits",
-        label: "sweep three @*",
-        fix: Fix::PaperOnly(
-            "motion Sweeper (0.5638161508881157, 0.39998779222364655, 0.11469205884148193)",
-        ),
-        why: SWEEP_MOTION,
-    },
-    KnownCombat {
-        test: "combat_hits",
         label: "sweep three @*",
         fix: Fix::PaperOnly("sound block.grass.step player at (2.625, -60, 1.875) volume 0.15"),
         why: SWEEP_STEP,
-    },
-    KnownCombat {
-        test: "combat_hits",
-        label: "sword crit @*",
-        fix: Fix::PaperOnly("motion Attacker (0, 0.42000854544344746, 0)"),
-        why: JUMP_MOTION,
-    },
-    // combat_rules
-    KnownCombat {
-        test: "combat_rules",
-        label: "*",
-        fix: Fix::Swap {
-            paper: "hurt_animation Victim yaw 89.99999",
-            plank: "hurt_animation Victim yaw 90",
-        },
-        why: HURT_YAW,
-    },
-    KnownCombat {
-        test: "combat_rules",
-        label: "*",
-        fix: Fix::PaperOnly("motion Victim (0, -0.0783739241897089, 0)"),
-        why: RESTORED_MOTION,
     },
 ];
 
