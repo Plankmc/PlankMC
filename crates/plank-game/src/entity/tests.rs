@@ -10,7 +10,7 @@ use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::index::{IndexEntry, Visibility};
-use super::item::{ItemEntity, SpawnSpec};
+use super::item::SpawnSpec;
 use super::nbt::{Decoded, decode, encode, parse_state, state_string};
 use super::orb::ExperienceOrb;
 use super::store::{EntityStore, VisibilityChange};
@@ -48,10 +48,7 @@ fn item(id: i32, pos: Vec3) -> Entity {
         thrower: None,
     };
     let uuid = 0x2000 + u128::from(id.unsigned_abs());
-    Entity {
-        base: EntityBase::new(id, uuid, type_of("minecraft:item"), pos, 0.25, 0.25),
-        kind: EntityKind::Item(Box::new(ItemEntity::new(uuid, stack, &spawn, 0.0))),
-    }
+    super::item::new_entity(id, uuid, stack, &spawn, 0.0)
 }
 
 fn at(x: f64, y: f64, z: f64) -> Vec3 {
@@ -821,7 +818,6 @@ fn memory_world_steps_entities() {
         let EntityKind::Item(item) = &entity.kind else {
             panic!("not an item");
         };
-        assert_eq!(entity.base.pos.y, item.pos[1], "the base follows the item");
         assert_eq!(item.pickup_delay, 9);
         assert_eq!(entities.visibility(parked), Some(Visibility::Tracked));
         assert_eq!(entities.get(parked).unwrap().base.tick_count, 0);

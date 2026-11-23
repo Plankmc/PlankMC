@@ -562,6 +562,13 @@ pub fn hurt_stored(
     source: &DamageSource,
     amount: f32,
 ) -> bool {
+    // Items have their own damage rules (IT: damage_resistant tags, spilling containers).
+    if matches!(
+        world.context_ref().entities.get(id).map(|e| &e.kind),
+        Some(EntityKind::Item(_))
+    ) {
+        return crate::entity::item::hurt(world, id, source, amount);
+    }
     let Some(entity) = world.context().entities.get_mut(id) else {
         return false;
     };

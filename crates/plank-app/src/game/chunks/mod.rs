@@ -19,24 +19,22 @@
 //! # Entities (M7 D27)
 //!
 //! Each completed load carries the chunk's entity slot ([`EntitySlot`]): `minecraft:item`
-//! entities with a decodable `Item` are simulated and move into the manager's [`ItemStore`]
-//! when the chunk becomes `Ready`; every other entity stays opaque, in disk order. Whenever the
-//! terrain is saved or checked (unload, autosave, `/save-all`, shutdown), the entities of a
-//! `Ready`, persistent chunk with a writable slot are saved too if they may have changed: the
-//! opaque ones as loaded, then the simulated items in the chunk (entity id order: loaded ones
-//! first, in disk order, then new ones). A slot whose list became empty is cleared once.
-//! Unloading a chunk removes its items from the store (the game loop untracks them).
+//! entities with a decodable `Item` are simulated; every other entity Plank does not simulate
+//! stays opaque, in disk order. Whenever the terrain is saved or checked (unload, autosave,
+//! `/save-all`, shutdown), the entities of a `Ready`, persistent chunk with a writable slot are
+//! saved too if they may have changed: the opaque ones as loaded, then the simulated ones in
+//! the chunk. A slot whose list became empty is cleared once.
 //!
-//! M10 (design D7, D9): the other simulated kinds (orbs, falling blocks, primed TNT, static
-//! entities) live in the level's entity store, in the rules' context. A completed load decodes
-//! them with the entity codecs into records ([`EntitySlot::pending_records`]); when the chunk
-//! becomes `Ready` they move into the item store's record side, from where the game loop adds
-//! them to the entity store (`game::entities`). The game loop hands back the disk form of the
-//! store's records per chunk after every phase that may change them, so a save writes the
-//! opaque entities, then the items, then the records of the chunk's current position. An entity
-//! that moved into a chunk with no loaded slot is saved with that chunk once it loads (its record
-//! stays in the store meanwhile, hidden). Unloading a chunk tells the game loop to drop its
-//! records from the store.
+//! M10 (design D7, D9, D13): every simulated kind (items, orbs, falling blocks, primed TNT,
+//! static entities) lives in the level's entity store, in the rules' context. A completed load
+//! decodes them with the entity codecs into records ([`EntitySlot::pending_records`]); when the
+//! chunk becomes `Ready` they move into the [`ItemStore`]'s record side, from where the game
+//! loop adds them to the entity store (`game::entities`). The game loop hands back the disk form
+//! of the store's records per chunk after every phase that may change them, so a save writes
+//! the opaque entities, then the records of the chunk's current position. An entity that moved
+//! into a chunk with no loaded slot is saved with that chunk once it loads (its record stays in
+//! the store meanwhile, hidden). Unloading a chunk tells the game loop to drop its records from
+//! the store.
 //!
 //! # Ticking levels (M9 D5)
 //!
@@ -54,13 +52,12 @@ mod unload;
 use std::collections::{BTreeMap, VecDeque};
 
 use plank_data::dimension::DimensionType;
-use plank_game::entity::item::BlockGetter;
 use plank_game::entity::store::Visibility;
 use plank_ports::{
     ChunkGenerator, ChunkKey, ChunkLoadResult, ChunkSave, ConnectionId, EntityLoadResult,
     EntitySave, LevelId, SaveIntent, StorageError, StorageErrorKind, WorldStorage,
 };
-use plank_types::{BlockPos, ChunkPos};
+use plank_types::ChunkPos;
 use plank_world::Chunk;
 use rustc_hash::FxHashMap;
 use tracing::warn;
@@ -324,11 +321,10 @@ impl ChunkManager {
         }
     }
 
-    /// Moves the loaded items and records of a chunk that became `Ready` into the item store
-    /// (the records wait there for the game loop's entity store, M10 D9).
+    /// Moves the loaded records of a chunk that became `Ready` into the item store, where they
+    /// wait for the game loop's entity store (M10 D9).
     fn adopt_pending_items(&mut self, pos: ChunkPos) {
         if let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) {
-            self.items.adopt(std::mem::take(&mut slot.pending));
             self.items
                 .adopt_records(std::mem::take(&mut slot.pending_records));
         }
@@ -364,12 +360,12 @@ impl ChunkManager {
     }
 
     /// The level of the chunk at `pos` for the entities in it (M10 D7): HIDDEN with no `Ready`
-    /// holder, TICKING where item entities tick ([`ticking::TickingAreas::items_tick`]),
-    /// TRACKED otherwise.
+    /// holder, TICKING where entities tick (entity ticking, D5, so one tick of movement never
+    /// takes an entity into a chunk that is not loaded), TRACKED otherwise.
     pub fn entity_level(&self, pos: ChunkPos) -> Visibility {
         match self.holders.get(&pos) {
             Some(holder) if holder.is_ready() => {
-                if self.ticking.items_tick(&self.holders, pos) {
+                if self.ticking.is_entity_ticking(&self.holders, pos) {
                     Visibility::Ticking
                 } else {
                     Visibility::Tracked
@@ -377,19 +373,6 @@ impl ChunkManager {
             }
             _ => Visibility::Hidden,
         }
-    }
-
-    /// The item store and a read view of the loaded blocks, borrowed together (item physics
-    /// reads blocks while it moves items).
-    pub fn items_and_blocks(&mut self) -> (&mut ItemStore, LoadedBlocks<'_>) {
-        (
-            &mut self.items,
-            LoadedBlocks {
-                holders: &self.holders,
-                ticking: &self.ticking,
-                min_y: self.dimension.min_y,
-            },
-        )
     }
 
     /// A chunk save failed (the adapter already logged it).
@@ -656,39 +639,6 @@ pub(super) fn save_holder_entities(
         );
     }
     true
-}
-
-/// The blocks of the `Ready` chunks, read-only (item physics; see
-/// [`ChunkManager::items_and_blocks`]). Unloaded chunks read as air.
-pub(crate) struct LoadedBlocks<'a> {
-    holders: &'a FxHashMap<ChunkPos, ChunkHolder>,
-    ticking: &'a ticking::TickingAreas,
-    min_y: i32,
-}
-
-impl LoadedBlocks<'_> {
-    /// Whether item entities in `pos` tick ([`ticking::TickingAreas::items_tick`]).
-    pub fn is_ticking(&self, pos: ChunkPos) -> bool {
-        self.ticking.items_tick(self.holders, pos)
-    }
-}
-
-impl BlockGetter for LoadedBlocks<'_> {
-    fn block_state(&self, pos: BlockPos) -> u16 {
-        self.holders
-            .get(&pos.chunk())
-            .and_then(ChunkHolder::chunk)
-            .map_or(0, |chunk| {
-                // `& 15` keeps 0..=15.
-                #[allow(clippy::cast_sign_loss)]
-                let (x, z) = ((pos.x & 15) as usize, (pos.z & 15) as usize);
-                chunk.block(x, pos.y, z)
-            })
-    }
-
-    fn min_y(&self) -> i32 {
-        self.min_y
-    }
 }
 
 /// Whether a holder state is a dirty, persistent chunk that must be saved at game time

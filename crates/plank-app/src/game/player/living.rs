@@ -26,12 +26,13 @@ impl ServerState {
     }
 
     /// Step 6b″ (D33): the living tick of every player in connection order, then the touch
-    /// of orbs (one per tick) and, in M10b, arrows. Item pickup joins once S1 and S6 confirm
-    /// the timing (it still runs at the end of the item tick, `entities::item`).
+    /// of items, orbs (one per tick) and, in M10b, arrows.
     pub(in crate::game) fn tick_players_living(&mut self) {
         let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
         connections.sort_unstable();
         for connection in connections {
+            // `Player.aiStep`: items (and arrows) are touched in the loop, orbs after it.
+            self.touch_items(connection);
             self.touch_experience_orbs(connection);
         }
     }

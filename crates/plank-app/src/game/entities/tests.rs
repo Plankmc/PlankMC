@@ -4,7 +4,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use plank_game::entity::item::{ItemEntity, LIFETIME, SpawnSpec};
+use plank_game::entity::EntityKind;
+use plank_game::entity::item::{LIFETIME, SpawnSpec};
 use plank_game::world::events::WorldEvent;
 use plank_items::{ItemId, ItemStack};
 use plank_nbt::{Compound, Tag};
@@ -193,14 +194,13 @@ fn spawned_item_pairs_at_once_then_resends_its_data() {
     assert_eq!(data.items[0].index, 8);
     assert_eq!(state.tracking.entity_viewers(id), [1]);
 
-    // The next tick resends the dirty stack, with the forced position sync of a new viewer
-    // and the motion it gained from gravity.
+    // The next tick's tracker pass (6a″, before the entity phase) resends the dirty stack
+    // with the forced position sync of a new viewer; the motion gained from gravity in that
+    // tick's entity phase goes out with a later update.
     recorder.0.lock().unwrap().clear();
     state.tick(Instant::now());
     let kinds = ids(&recorder);
-    assert!(kinds.contains(&cb::SET_ENTITY_DATA), "{kinds:?}");
-    assert!(kinds.contains(&cb::ENTITY_POSITION_SYNC), "{kinds:?}");
-    assert!(kinds.contains(&cb::SET_ENTITY_MOTION), "{kinds:?}");
+    assert_eq!(kinds, [cb::ENTITY_POSITION_SYNC, cb::SET_ENTITY_DATA]);
 
     // Nothing is spawned for an empty stack or in an unloaded chunk.
     assert_eq!(
@@ -219,7 +219,7 @@ fn despawned_item_is_removed_for_viewers() {
     let id = state
         .spawn_item(stone(1), &floating([0.5, -50.0, 0.5]))
         .unwrap();
-    state.world.chunks.items.get_mut(id).unwrap().age = LIFETIME - 1;
+    state.item_mut(id).unwrap().1.age = LIFETIME - 1;
     recorder.0.lock().unwrap().clear();
     state.tick(Instant::now());
     let sent = packets(&recorder);
@@ -229,7 +229,7 @@ fn despawned_item_is_removed_for_viewers() {
         .expect("remove_entities");
     let removal: play::RemoveEntities = decode(&removal.1);
     assert_eq!(removal.entity_ids, [VarInt(id)]);
-    assert_eq!(state.world.chunks.items.len(), 0);
+    assert_eq!(state.item_count(), 0);
     assert!(state.tracking.entity_viewers(id).is_empty());
 }
 
@@ -253,9 +253,17 @@ fn outbox_item_events_spawn_at_the_given_position() {
             breaker: Some(1),
         },
     ]);
-    let items: Vec<&ItemEntity> = state.world.chunks.items.live.values().collect();
-    assert_eq!(items.len(), 1);
-    assert_eq!((items[0].thrower, items[0].owner), (Some(7), Some(9)));
+    let items: Vec<(Option<u128>, Option<u128>)> = state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Item(item) => Some((item.thrower, item.owner)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(items, [(Some(7), Some(9))]);
     let adds: Vec<AddEntity> = packets(&recorder)
         .iter()
         .filter(|(k, _)| *k == cb::ADD_ENTITY)
@@ -348,15 +356,16 @@ fn items_saved_and_reloaded_with_opaque_neighbours() {
             })),
         );
     });
-    // The stored item became a tracked entity, paired with the player.
-    assert_eq!(state.world.chunks.items.len(), 1);
+    // The stored item became a record of the store, paired with the player by the next
+    // tracker pass (its chunk is sent after the entity phase that adopted it).
+    state.tick(Instant::now());
+    assert_eq!(state.item_count(), 1);
     let id = state
-        .world
-        .chunks
-        .items
-        .live
-        .keys()
-        .copied()
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .map(|e| e.base.id)
         .next()
         .unwrap();
     assert_eq!(state.tracking.entity_viewers(id), [1]);
@@ -381,15 +390,15 @@ fn items_saved_and_reloaded_with_opaque_neighbours() {
         raw: saved.raw.clone().unwrap(),
     })));
     assert_eq!(reloaded.opaque, [stored[0].clone(), stored[2].clone()]);
-    assert_eq!(reloaded.pending.len(), 1);
+    assert_eq!(reloaded.pending_records.len(), 1);
     assert_eq!(
-        reloaded.pending[0].uuid,
-        ItemEntity::from_nbt(item).unwrap().uuid
+        reloaded.pending_records[0].base.uuid,
+        0x0000_0001_0000_0002_0000_0003_0000_0004
     );
     assert!(reloaded.writable);
 
     // The item despawns: one more save writes the opaque entities alone, then nothing.
-    state.world.chunks.items.get_mut(id).unwrap().age = LIFETIME - 1;
+    state.item_mut(id).unwrap().1.age = LIFETIME - 1;
     state.tick(Instant::now());
     storage.clear_requests();
     save_dirty(&mut state);
@@ -405,14 +414,14 @@ fn a_slot_left_empty_is_cleared_once() {
     let id = state
         .spawn_item(stone(1), &floating([0.5, -50.0, 0.5]))
         .unwrap();
-    state.world.chunks.items.get_mut(id).unwrap().no_gravity = true;
+    state.item_mut(id).unwrap().0.no_gravity = true;
     // Chunks without items save no entities.
     storage.clear_requests();
     save_dirty(&mut state);
     assert_eq!(entity_saves(&storage, home), [1]);
     assert!(entity_saves(&storage, ChunkPos::new(1, 0)).is_empty());
 
-    state.world.chunks.items.get_mut(id).unwrap().age = LIFETIME - 1;
+    state.item_mut(id).unwrap().1.age = LIFETIME - 1;
     state.tick(Instant::now());
     storage.clear_requests();
     save_dirty(&mut state);
@@ -427,7 +436,7 @@ fn unloading_saves_and_untracks_the_chunk_items() {
     let id = state
         .spawn_item(stone(1), &floating([16.5, -50.0, 0.5]))
         .unwrap();
-    state.world.chunks.items.get_mut(id).unwrap().no_gravity = true;
+    state.item_mut(id).unwrap().0.no_gravity = true;
     assert_eq!(state.tracking.entity_viewers(id), [1]);
     storage.clear_requests();
     // The player leaves: its chunks unload after the unload delay.
@@ -436,11 +445,13 @@ fn unloading_saves_and_untracks_the_chunk_items() {
         state.tick(Instant::now());
         pump(&mut state, &storage, &channel);
     }
-    assert_eq!(state.world.chunks.items.len(), 0);
+    assert_eq!(state.item_count(), 0);
     assert_eq!(entity_saves(&storage, far), [1]);
     let saved = storage.entities(key(far)).unwrap();
     assert_eq!(
-        ItemEntity::from_nbt(&saved.entities[0]).unwrap().stack(),
+        plank_game::entity::item::ItemEntity::from_nbt(&saved.entities[0])
+            .unwrap()
+            .stack(),
         &stone(1)
     );
 }
@@ -465,8 +476,8 @@ fn item_at_player(state: &mut ServerState, stack: ItemStack, owner: Option<u128>
             },
         )
         .unwrap();
-    let item = state.world.chunks.items.get_mut(id).unwrap();
-    item.no_gravity = true;
+    let (base, item) = state.item_mut(id).unwrap();
+    base.no_gravity = true;
     item.owner = owner;
     id
 }
@@ -479,11 +490,13 @@ fn pickup_goes_into_the_inventory_in_paper_order() {
     state.tick(Instant::now());
     let id = item_at_player(&mut state, stone(10), None);
     recorder.0.lock().unwrap().clear();
+    // The touch in the player tick (6b″), then the next tick's menu step and removal.
+    state.tick(Instant::now());
     state.tick(Instant::now());
     let items = &state.players[&1].inventory().items;
     assert_eq!(items.stack(0), Some(stone(64)));
     assert_eq!(items.stack(1), Some(stone(6)));
-    assert_eq!(state.world.chunks.items.len(), 0);
+    assert_eq!(state.item_count(), 0);
     // Spike S5: take_item_entity, the receiving slots, then remove_entities.
     let order: Vec<i32> = ids(&recorder)
         .into_iter()
@@ -521,18 +534,12 @@ fn a_full_inventory_leaves_the_item_and_an_owner_keeps_it() {
     }
     let id = item_at_player(&mut state, stone(3), None);
     state.tick(Instant::now());
-    assert_eq!(
-        state.world.chunks.items.get_mut(id).unwrap().stack(),
-        &stone(3)
-    );
+    assert_eq!(state.item_mut(id).unwrap().1.stack(), &stone(3));
 
     let (mut state, _storage, _channel, _recorder) = ready(|_| {});
     let id = item_at_player(&mut state, stone(3), Some(12_345));
     state.tick(Instant::now());
-    assert_eq!(
-        state.world.chunks.items.get_mut(id).unwrap().stack(),
-        &stone(3)
-    );
+    assert_eq!(state.item_mut(id).unwrap().1.stack(), &stone(3));
     assert_eq!(state.players[&1].inventory().items.stack(0), Some(stone(0)));
 }
 
@@ -557,12 +564,14 @@ fn q_drop_throws_from_the_hand_with_the_player_as_thrower() {
     assert_eq!(state.players[&1].inventory().items.stack(0), Some(stone(4)));
     let uuid = state.players[&1].uuid().as_u128();
     let thrown: Vec<(ItemStack, Option<u128>, i32)> = state
-        .world
-        .chunks
-        .items
-        .live
-        .values()
-        .map(|item| (item.stack().clone(), item.thrower, item.pickup_delay))
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Item(item) => Some((item.stack().clone(), item.thrower, item.pickup_delay)),
+            _ => None,
+        })
         .collect();
     assert_eq!(thrown, [(stone(1), Some(uuid), 40)]);
     // The client predicted the removal: the next broadcast sends no slot update.
@@ -571,7 +580,7 @@ fn q_drop_throws_from_the_hand_with_the_player_as_thrower() {
 
     drop(&mut state, PlayerActionKind::DropAllItems);
     assert_eq!(state.players[&1].inventory().items.stack(0), Some(stone(0)));
-    assert_eq!(state.world.chunks.items.len(), 2);
+    assert_eq!(state.item_count(), 2);
 }
 
 #[test]
@@ -602,15 +611,14 @@ fn creative_drops_use_one_throttle() {
         creative(&mut state);
     }
     // 1480 / 20: 74 drops in a burst, the rest ignored.
-    assert_eq!(state.world.chunks.items.len(), 74);
+    assert_eq!(state.item_count(), 74);
     let uuid = state.players[&1].uuid().as_u128();
     assert!(
         state
-            .world
-            .chunks
-            .items
-            .live
-            .values()
-            .all(|item| item.thrower == Some(uuid))
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .all(|e| matches!(&e.kind, EntityKind::Item(item) if item.thrower == Some(uuid)))
     );
 }

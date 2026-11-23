@@ -45,7 +45,6 @@ use plank_data::shapes::Aabb;
 use plank_nbt::Compound;
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
-use crate::util::java_random::JavaRandom;
 use crate::world::BlockWorld;
 use index::Visibility;
 
@@ -309,8 +308,7 @@ impl EntityBase {
 /// What kind of entity a record is (D5); M10b adds the projectiles, M11 the mobs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityKind {
-    /// `minecraft:item` (D13). The M7 item keeps its own copy of the common fields until IT
-    /// (W2) moves them into the [`EntityBase`].
+    /// `minecraft:item` (D13).
     Item(Box<item::ItemEntity>),
     /// `minecraft:experience_orb` (D15).
     ExperienceOrb(orb::ExperienceOrb),
@@ -356,8 +354,8 @@ impl Entity {
 /// ticking are skipped): `commonTick` (old position and rotation, `tickCount + 1`,
 /// `invulnerableTime − 1`), then, when [`activation::is_active`], the kind's tick, otherwise its
 /// inactive tick. Primed TNT and falling blocks are never throttled. Static entities do
-/// nothing. Items run the M7 item tick ([`item::ItemEntity::tick`]) until IT (W2) replaces it,
-/// and Paper's inactive item tick (pickup delay, age, despawn) otherwise.
+/// nothing. Items run [`item::tick`], or Paper's inactive item tick ([`item::inactive_tick`]:
+/// pickup delay, age, despawn) when inactive.
 pub fn tick_entities(world: &mut dyn BlockWorld) {
     // (b) Lifecycle.
     let (min_y, height) = (world.min_y(), world.height());
@@ -428,8 +426,8 @@ fn tick_entity(world: &mut dyn BlockWorld, id: i32) {
         // Never throttled (D7, S4).
         Kind::Falling => falling_block::tick(world, id),
         Kind::Tnt => tnt::tick(world, id),
-        Kind::Item if activation::is_active(world, id) => tick_item(world, id),
-        Kind::Item => inactive_item_tick(world, id),
+        Kind::Item if activation::is_active(world, id) => item::tick(world, id),
+        Kind::Item => item::inactive_tick(world, id),
         Kind::Orb if activation::is_active(world, id) => orb::tick(world, id),
         // Static entities never tick; an inactive orb does nothing (`Entity.inactiveTick`,
         // S4).
@@ -446,79 +444,6 @@ fn common_tick(base: &mut EntityBase) {
     base.tick_count = base.tick_count.wrapping_add(1);
     if base.invulnerable_time > 0 {
         base.invulnerable_time -= 1;
-    }
-}
-
-/// The blocks an M7 item collides with, over the world.
-struct Blocks<'a>(&'a dyn BlockWorld);
-
-impl item::BlockGetter for Blocks<'_> {
-    fn block_state(&self, pos: BlockPos) -> u16 {
-        self.0.state(pos)
-    }
-
-    fn min_y(&self) -> i32 {
-        BlockWorld::min_y(self.0)
-    }
-}
-
-/// The M7 item tick of the item `id` (IT replaces it in W2), on the level's entity random.
-fn tick_item(world: &mut dyn BlockWorld, id: i32) {
-    let Some(mut entity) = world.context().entities.take_record(id) else {
-        return;
-    };
-    let mut random = std::mem::replace(&mut world.context().entity_random, JavaRandom::new(0));
-    let result = match &mut entity.kind {
-        EntityKind::Item(item) => item.tick(id, &Blocks(&*world), &mut random),
-        _ => item::TickResult::Alive,
-    };
-    world.context().entity_random = random;
-    sync_item_base(&mut entity);
-    world.context().entities.put_back(entity);
-    match result {
-        item::TickResult::Alive => world.context().entities.moved(id),
-        item::TickResult::Discarded => {
-            remove_entity(world, id, RemovalReason::Discarded);
-        }
-    }
-}
-
-/// Paper's `ItemEntity.inactiveTick`: the pickup delay and the age count, the item despawns at
-/// its lifetime; nothing moves.
-fn inactive_item_tick(world: &mut dyn BlockWorld, id: i32) {
-    let Some(Entity {
-        kind: EntityKind::Item(item),
-        ..
-    }) = world.context().entities.get_mut(id)
-    else {
-        return;
-    };
-    // The M7 item counts its own `tickCount` (the full tick advances it).
-    item.tick_count = item.tick_count.wrapping_add(1);
-    if item.pickup_delay > 0 && item.pickup_delay != item::INFINITE_PICKUP_DELAY {
-        item.pickup_delay -= 1;
-    }
-    if item.age != item::INFINITE_LIFETIME {
-        item.age += 1;
-    }
-    if item.age >= item::LIFETIME {
-        remove_entity(world, id, RemovalReason::Discarded);
-    }
-}
-
-/// Copies the M7 item's own moving fields into the base (the item's copy is the live one
-/// until IT moves them, D5).
-fn sync_item_base(entity: &mut Entity) {
-    if let EntityKind::Item(item) = &entity.kind {
-        let base = &mut entity.base;
-        base.pos = Vec3::new(item.pos[0], item.pos[1], item.pos[2]);
-        base.motion = Vec3::new(item.motion[0], item.motion[1], item.motion[2]);
-        base.yaw = item.yaw;
-        base.pitch = item.pitch;
-        base.on_ground = item.on_ground;
-        base.vertical_collision = item.vertical_collision;
-        base.horizontal_collision = item.horizontal_collision;
-        base.no_gravity = item.no_gravity;
     }
 }
 

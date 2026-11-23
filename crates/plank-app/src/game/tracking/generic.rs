@@ -2,8 +2,8 @@
 //! [`EntityExtras`], the per-entity [`EntityTracker`] (`ServerEntity` and `seenBy` with Paper
 //! patch 0031) and the [`Tracking`] methods their owners call.
 //!
-//! M10 (W1) completes `ServerEntity.sendChanges` for the entity store's kinds (the M7 item path
-//! keeps its behaviour, [`EntityExtras::of`]):
+//! M10 (W1) completes `ServerEntity.sendChanges` for the entity store's kinds (items included
+//! since W2):
 //!
 //! * `add_entity` carries the kind's data ([`EntityExtras::spawn_data`]: a falling block's
 //!   state, a frame's facing) for every pairing;
@@ -30,9 +30,6 @@ use plank_protocol::packets::play::{PositionMoveRotation, TeleportEntity};
 // =============================================================================================
 // Non-player entities (M7 D26)
 // =============================================================================================
-
-/// Spigot's `entity-tracking-range.misc` default (item entities), in blocks.
-pub(in crate::game) const MISC_TRACKING_RANGE: i32 = 96;
 
 /// What the tracker reads from a non-player entity each tick (built by its owner, e.g. the
 /// item entity code).
@@ -65,8 +62,6 @@ pub(in crate::game) struct EntityView {
     pub data: Vec<EntityDataItem>,
     /// The synched data changed since the last sync.
     pub data_dirty: bool,
-    /// `EntityType.updateInterval`.
-    pub update_interval: u32,
     /// The tracking range in blocks (Spigot's per-category range).
     pub range: i32,
     /// `ServerEntity.isFullPrecisionEncodingRequired` applies (item entities).
@@ -95,22 +90,6 @@ pub(in crate::game) struct EntityExtras {
     /// The dirty values only (`packDirty`), when the data changed; `None` sends the view's
     /// values when [`EntityView::data_dirty`] is set (the M7 item path).
     pub dirty_data: Option<Vec<EntityDataItem>>,
-}
-
-impl EntityExtras {
-    /// The M7 behaviour of `view`: data 0, its update interval, deltas tracked, no forced
-    /// syncs.
-    pub fn of(view: &EntityView) -> Self {
-        Self {
-            spawn_data: 0,
-            update_interval: Some(view.update_interval),
-            track_deltas: true,
-            requires_precise_position: false,
-            sync_position: false,
-            sync_velocity: false,
-            dirty_data: None,
-        }
-    }
 }
 
 /// `UpdateInterval.nextInterval`: the next multiple of `period` after `tick` (0 for `NEVER`).
@@ -416,17 +395,9 @@ pub(super) fn can_see_entity(viewer: &Player, view: &EntityView) -> bool {
 }
 
 impl Tracking {
-    /// `ChunkMap.addEntity` for a non-player entity: starts tracking it and pairs it with the
-    /// players that can see it at once (vanilla's `updatePlayers` at add time).
-    pub(in crate::game) fn add_entity(
-        &mut self,
-        view: &EntityView,
-        players: &mut FxHashMap<ConnectionId, Player>,
-    ) {
-        self.add_entity_with(view, &EntityExtras::of(view), players);
-    }
-
-    /// [`Tracking::add_entity`] with the entity's [`EntityExtras`] (its `add_entity` data).
+    /// `ChunkMap.addEntity` for a non-player entity with its [`EntityExtras`] (its
+    /// `add_entity` data): starts tracking it and pairs it with the players that can see it at
+    /// once (vanilla's `updatePlayers` at add time).
     pub(in crate::game) fn add_entity_with(
         &mut self,
         view: &EntityView,
@@ -454,16 +425,8 @@ impl Tracking {
         }
     }
 
-    /// The tracker tick of one non-player entity: viewers, then `sendChanges`.
-    pub(in crate::game) fn tick_entity(
-        &mut self,
-        view: &EntityView,
-        players: &mut FxHashMap<ConnectionId, Player>,
-    ) {
-        self.tick_entity_with(view, &EntityExtras::of(view), players);
-    }
-
-    /// [`Tracking::tick_entity`] with the entity's [`EntityExtras`].
+    /// The tracker tick of one non-player entity with its [`EntityExtras`]: viewers, then
+    /// `sendChanges`.
     pub(in crate::game) fn tick_entity_with(
         &mut self,
         view: &EntityView,

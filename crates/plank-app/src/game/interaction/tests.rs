@@ -263,7 +263,7 @@ fn survival_dig_with_a_pickaxe_drops_cobblestone_once_and_wears_the_tool() {
     let tool = state.players[&1].inventory().items.main_hand_stack();
     assert_eq!(tool.damage(), 1);
     state.tick(Instant::now());
-    let items = state.world.chunks.items.snapshot();
+    let items = state.item_snapshot();
     let drops: Vec<(&str, i32)> = items
         .iter()
         .map(|(stack, _, _)| (stack.item().name(), stack.count()))
@@ -307,7 +307,7 @@ fn a_tool_at_its_last_point_breaks() {
     assert_eq!(event.event, 47);
     // The drop still happens (the tool was right when the block broke).
     state.tick(Instant::now());
-    assert_eq!(state.world.chunks.items.len(), 1);
+    assert_eq!(state.item_count(), 1);
 }
 
 #[test]
@@ -329,7 +329,7 @@ fn a_block_destroyed_with_drops_drops_once() {
     for _ in 0..3 {
         state.tick(Instant::now());
     }
-    let items = state.world.chunks.items.snapshot();
+    let items = state.item_snapshot();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].0.item().name(), "minecraft:dirt");
 }
@@ -544,7 +544,7 @@ fn a_filled_bucket_that_does_not_fit_is_thrown() {
         use_ids(&observer),
         [ids::SOUND, ids::SWING_ANIMATION, ids::SWING_ANIMATION]
     );
-    let items = state.world.chunks.items.snapshot();
+    let items = state.item_snapshot();
     let thrown: Vec<(&str, i32)> = items
         .iter()
         .map(|(stack, _, _)| (stack.item().name(), stack.count()))

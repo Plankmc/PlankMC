@@ -127,7 +127,10 @@ impl ServerState {
                     };
                     let id = self.spawn_item(stack, &spawn);
                     if let (Some(id), Some(owner)) = (id, owner)
-                        && let Some(item) = self.world.chunks.items.live.get_mut(&id)
+                        && let Some(plank_game::entity::Entity {
+                            kind: plank_game::entity::EntityKind::Item(item),
+                            ..
+                        }) = self.block_changes.context.entities.get_mut(id)
                     {
                         item.owner = Some(owner);
                     }

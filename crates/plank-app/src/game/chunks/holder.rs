@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use plank_game::entity::Entity;
-use plank_game::entity::item::ItemEntity;
 use plank_game::entity::nbt::{self, Decoded};
 use plank_nbt::Compound;
 use plank_ports::{ConnectionId, EntityLoadResult, SaveIntent};
@@ -92,8 +91,8 @@ pub(crate) struct ChunkHolder {
 }
 
 /// One chunk's entity slot (D27, ADR 0010; M10 D9): what was loaded and what was last handed
-/// to storage. The simulated items themselves live in the manager's item store, the other
-/// simulated kinds in the level's entity store.
+/// to storage. The simulated entities themselves (items included) live in the level's entity
+/// store.
 #[derive(Debug)]
 pub(crate) struct EntitySlot {
     /// The slot may be written (`Missing` or `Loaded`); never after `Refused`, `Corrupt` or a
@@ -103,8 +102,6 @@ pub(crate) struct EntitySlot {
     pub raw: Option<Arc<Compound>>,
     /// Entities Plank does not simulate, verbatim and in disk order.
     pub opaque: Vec<Compound>,
-    /// Loaded items not yet in the item store (the chunk is not `Ready` yet).
-    pub pending: Vec<ItemEntity>,
     /// Loaded records of the entity store's kinds (M10 D9) not yet in the store, in disk
     /// order; their ids are given when the game loop adopts them.
     pub pending_records: Vec<Entity>,
@@ -117,8 +114,8 @@ pub(crate) struct EntitySlot {
 }
 
 impl EntitySlot {
-    /// The slot of a completed load: items whose `Item` decodes are simulated (M7), then
-    /// every compound the entity codecs decode into a record of the store (M10 D9);
+    /// The slot of a completed load: every compound the entity codecs decode into a record of
+    /// the store (items whose `Item` decodes, M7, and the other simulated kinds, M10 D9);
     /// everything else stays opaque, in disk order (D19, D27).
     pub fn from_load(result: EntityLoadResult) -> Self {
         let writable = result.is_writable();
@@ -128,13 +125,8 @@ impl EntitySlot {
         };
         let stored_any = !entities.is_empty();
         let mut opaque = Vec::new();
-        let mut pending = Vec::new();
         let mut pending_records = Vec::new();
         for entity in entities {
-            if let Some(item) = ItemEntity::from_nbt(&entity) {
-                pending.push(item);
-                continue;
-            }
             match nbt::decode(&entity) {
                 Decoded::Record(record) => pending_records.push(*record),
                 Decoded::Opaque(stored) => opaque.push(stored),
@@ -144,8 +136,7 @@ impl EntitySlot {
             writable,
             raw,
             opaque,
-            stored_simulated: !pending.is_empty() || !pending_records.is_empty(),
-            pending,
+            stored_simulated: !pending_records.is_empty(),
             pending_records,
             stored_any,
         }

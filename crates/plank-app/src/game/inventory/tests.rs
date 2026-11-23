@@ -251,7 +251,7 @@ fn creative_slots_need_creative_mode_and_valid_stacks() {
         pump(&mut game.state, &game.storage, &game.channel);
     }
     game.packet(creative_stone(-1, 3));
-    assert_eq!(game.state.world.chunks.items.len(), 1);
+    assert_eq!(game.state.item_count(), 1);
     // An undecodable component kicks.
     game.packet(play::Serverbound::SetCreativeModeSlot(
         SetCreativeModeSlot {

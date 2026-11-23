@@ -4,13 +4,11 @@
 //! Vanilla's `SummonCommand.createEntity`: the position must be in the spawnable bounds; the
 //! NBT gets the type's `id` and goes through the entity codecs (`EntityType.loadEntityRecursive`)
 //! with the command's position written over its `Pos` (`snapTo`, the rotation kept); a taken
-//! UUID refuses the summon. In M10 W1 an item goes to the M7 item store (its chunk must be
-//! loaded, it needs a non-empty `Item`), the other simulated kinds and the static kinds (D41)
-//! to the entity store; types Plank does not simulate yet (mobs, projectiles) are refused with
-//! `commands.summon.failed`.
+//! UUID refuses the summon. Every simulated kind (an item needs a non-empty `Item` and a loaded
+//! chunk) and the static kinds (D41) go to the entity store; types Plank does not simulate yet
+//! (mobs, projectiles) are refused with `commands.summon.failed`.
 
 use plank_data::entities::{entity_type_id, entity_type_named};
-use plank_game::entity::item::ItemEntity;
 use plank_game::entity::nbt::{self, Decoded};
 use plank_game::entity::static_entity::StaticEntity;
 use plank_game::entity::{Entity, EntityBase, EntityKind};
@@ -19,7 +17,6 @@ use plank_types::{BlockPos, Vec3};
 use uuid::Uuid;
 
 use super::super::ServerState;
-use super::item;
 
 /// Why a summon failed (`commands.summon.failed`, `.uuid`, `.invalidPosition`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,24 +133,26 @@ impl ServerState {
         Ok(id)
     }
 
-    /// An item for `/summon`: decoded with the M7 codec, at `pos`, in a loaded chunk, paired
+    /// An item for `/summon`: decoded with the item codec, at `pos`, in a loaded chunk, paired
     /// at once; its stack data goes out again with its first update (D8).
     fn summon_item(&mut self, tag: &Compound, pos: Vec3) -> Result<i32, SummonError> {
-        let mut item = ItemEntity::from_nbt(tag).ok_or(SummonError::Failed)?;
-        if item.is_empty() || self.world.chunks.get(containing(pos).chunk()).is_none() {
+        let Decoded::Record(record) = nbt::decode(tag) else {
+            return Err(SummonError::Failed);
+        };
+        let mut entity = *record;
+        if self.world.chunks.get(containing(pos).chunk()).is_none() {
             return Err(SummonError::Failed);
         }
-        item.pos = [pos.x, pos.y, pos.z];
-        if item.uuid == 0 {
-            item.uuid = Uuid::new_v4().as_u128();
-        } else if self.uuid_in_use(item.uuid) {
+        entity.base.pos = pos;
+        entity.base.old_pos = pos;
+        if entity.base.uuid != 0 && self.uuid_in_use(entity.base.uuid) {
             return Err(SummonError::DuplicateUuid);
         }
-        item.data_dirty = true;
-        let id = self.block_changes.context.entity_ids.next();
-        self.tracking
-            .add_entity(&item::view(id, &item), &mut self.players);
-        self.world.chunks.items.live.insert(id, item);
+        if let EntityKind::Item(item) = &mut entity.kind {
+            item.data_dirty = true;
+        }
+        let id = self.add_store_entity(entity);
+        self.refresh_store_records();
         Ok(id)
     }
 }

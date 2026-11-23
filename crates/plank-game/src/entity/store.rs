@@ -342,21 +342,6 @@ impl EntityStore {
         self.tnt_ticked = 0;
     }
 
-    /// Takes the record `id` out of the map for a tick that needs the world beside it; the
-    /// index and the tick list keep it. Put it back with [`EntityStore::put_back`].
-    pub(super) fn take_record(&mut self, id: i32) -> Option<Entity> {
-        self.entities.remove(&id)
-    }
-
-    /// Puts back a record taken with [`EntityStore::take_record`]. A record with the same id
-    /// added meanwhile wins (the taken one is dropped).
-    pub(super) fn put_back(&mut self, entity: Entity) {
-        let id = entity.id();
-        if self.index.contains(IndexEntry::Entity(id)) && !self.entities.contains_key(&id) {
-            self.entities.insert(id, entity);
-        }
-    }
-
     fn apply_level(&mut self, old: Visibility, new: Visibility, entries: &[IndexEntry]) {
         if old == new {
             return;

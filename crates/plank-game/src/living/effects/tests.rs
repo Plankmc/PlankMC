@@ -294,7 +294,12 @@ fn instant_health_damage() {
     add_effect(&mut state, &mut ctx, instance("instant_health", 1, 0));
     assert_eq!(state.effects.take_wire(health).unwrap().duration, 1);
     tick_effects(&mut state, &mut ctx);
-    assert_eq!(ctx.take(), [updated(health), removed(health)]);
+    // Healing always calls `setHealth`, which raises the change even at full health (S10:
+    // Paper's lone max_health snapshot goes out then).
+    assert_eq!(
+        ctx.take(),
+        [updated(health), LivingEvent::HealthChanged, removed(health)]
+    );
     assert!(state.effects.is_empty());
 }
 

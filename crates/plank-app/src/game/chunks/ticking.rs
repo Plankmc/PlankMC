@@ -82,12 +82,6 @@ impl TickingAreas {
         self.entity_index.contains_key(&pos) && is_ready(holders, pos)
     }
 
-    /// Whether item entities in the chunk at `pos` tick: it is entity ticking (D5), so one
-    /// tick of movement never takes an item into a chunk that is not loaded.
-    pub fn items_tick(&self, holders: &FxHashMap<ChunkPos, ChunkHolder>, pos: ChunkPos) -> bool {
-        self.is_entity_ticking(holders, pos)
-    }
-
     /// The holder at `pos` unloaded: when the chunk is loaded again, its saved ticks unpack the
     /// first time it is block ticking again.
     pub fn forget(&mut self, pos: ChunkPos) {
@@ -489,12 +483,6 @@ mod tests {
         assert!(chunks.is_block_ticking(ChunkPos::new(2, 0)));
         assert!(!chunks.is_block_ticking(ChunkPos::new(2, 2)));
         assert!(!chunks.is_block_ticking(ChunkPos::new(1, 2)));
-        // Items follow entity ticking.
-        {
-            let (_, blocks) = chunks.items_and_blocks();
-            assert!(blocks.is_ticking(ChunkPos::new(-1, 0)));
-            assert!(!blocks.is_ticking(ChunkPos::new(1, 1)));
-        }
 
         chunks.on_loaded(held, ChunkLoadResult::Loaded(stored(held)), 1);
         // Ready, not lit yet: unchanged.

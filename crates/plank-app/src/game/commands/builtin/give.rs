@@ -464,7 +464,7 @@ mod tests {
         // The overflow spawns at the next broadcast, reserved for Alex.
         server.state.tick(std::time::Instant::now());
         let uuid = server.state.players[&1].uuid().as_u128();
-        let items = server.state.world.chunks.items.snapshot();
+        let items = server.state.item_snapshot();
         let counts: Vec<i32> = items.iter().map(|(stack, _, _)| stack.count()).collect();
         assert_eq!(counts, [64, 32]);
         assert!(
@@ -512,6 +512,6 @@ mod tests {
         server.run("give Alex stone 2400");
         server.state.tick(std::time::Instant::now());
         // `Inventory.add` with infinite materials: the rest is destroyed, nothing drops.
-        assert_eq!(server.state.world.chunks.items.len(), 0);
+        assert_eq!(server.state.item_count(), 0);
     }
 }

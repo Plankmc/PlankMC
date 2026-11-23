@@ -164,7 +164,7 @@ mod swing;
 
 use attributes::Attributes;
 use generic::EntityTracker;
-pub(super) use generic::{EntityExtras, EntityView, MISC_TRACKING_RANGE};
+pub(super) use generic::{EntityExtras, EntityView};
 use player::Tracked;
 use swing::SwingState;
 

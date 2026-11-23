@@ -131,21 +131,8 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         return None;
     }
     let name = types::type_name(entity.base.type_id)?;
-    let mut base = entity.base.clone();
-    if let EntityKind::Item(item) = &entity.kind {
-        // The M7 item keeps its own copy of the moving fields until IT (W2) moves them into
-        // the base; its copy is the live one.
-        base.pos = Vec3::new(item.pos[0], item.pos[1], item.pos[2]);
-        base.motion = Vec3::new(item.motion[0], item.motion[1], item.motion[2]);
-        base.yaw = item.yaw;
-        base.pitch = item.pitch;
-        base.on_ground = item.on_ground;
-        base.no_gravity = item.no_gravity;
-        if base.uuid == 0 {
-            base.uuid = item.uuid;
-        }
-    }
-    let mut out = encode_common(name, &base);
+    let base = &entity.base;
+    let mut out = encode_common(name, base);
     match &entity.kind {
         EntityKind::Item(item) => encode_item(&mut out, item)?,
         EntityKind::ExperienceOrb(orb) => encode_orb(&mut out, orb),

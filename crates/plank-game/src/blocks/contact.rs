@@ -57,8 +57,11 @@ pub fn entity_inside(
     precise: bool,
     collector: &mut InsideEffectCollector,
 ) {
-    let _ = entity;
     match name(state) {
+        // IT: the hopper's passive pickup of an item inside its bowl.
+        "minecraft:hopper" => {
+            crate::block_entity::hopper::entity_inside(world, state, pos, entity);
+        }
         "minecraft:fire" => fire(collector, 1.0),
         "minecraft:soul_fire" => fire(collector, 2.0),
         "minecraft:lava_cauldron" => {

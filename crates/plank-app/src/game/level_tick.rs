@@ -781,9 +781,11 @@ mod tests {
         let inside = game.state.spawn_item(stack.clone(), &spawn(16.5)).unwrap();
         let outside = game.state.spawn_item(stack, &spawn(32.5)).unwrap();
         game.state.tick(Instant::now());
-        let items = &mut game.state.world.chunks.items;
-        assert!(items.get_mut(inside).unwrap().pos[1] < -50.0, "falls");
-        let still = items.get_mut(outside).unwrap().pos[1];
+        assert!(
+            game.state.item_mut(inside).unwrap().0.pos.y < -50.0,
+            "falls"
+        );
+        let still = game.state.item_mut(outside).unwrap().0.pos.y;
         assert!((still - -50.0).abs() < f64::EPSILON, "does not move");
     }
 

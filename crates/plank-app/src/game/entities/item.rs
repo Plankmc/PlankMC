@@ -1,41 +1,35 @@
-//! Item entities in the game loop: spawning, the entity step (D7 step 6b) and the tracker
-//! step (6c).
+//! Item entities in the game loop (M10 design D8, D13; M7 D26): spawning, the player's touch
+//! and the removals of picked-up items. Items are records of the level's entity store: they
+//! tick in its tick list ([`plank_game::entity::item::tick`], the entity phase, step 6b) and
+//! the store's tracker pass follows them (step 6a″, [`ServerState::tick_entity_trackers`]).
 //!
-//! * [`ServerState::spawn_item`] is `addFreshEntity`: a new entity id from the shared
-//!   allocator, a random UUID and yaw, and pairing with every player who can see it at once
-//!   (`add_entity` and `set_entity_data` in one bundle, spike S5).
-//! * [`ServerState::tick_items`] untracks items whose chunk unloaded, tracks items loaded with
-//!   a chunk, ticks every item whose chunk and its neighbours are loaded (not while the game is
-//!   frozen by `/tick freeze`), then lets each player pick up the items touching their box
-//!   inflated by (1, 0.5, 1), in connection order (`Player.aiStep`). A pickup sends
-//!   `take_item_entity` to the item's viewers at once; the collector's new equipment is
-//!   shown to others only at the next tick's equipment check (vanilla checks before
-//!   `aiStep`), after the item's `remove_entities`.
-//! * [`ServerState::sync_items`] sends `remove_entities` for the items picked up or despawned
-//!   this tick (after the receiving slot's `container_set_slot`, which the menu step sends in
-//!   between: spike S5's order), then runs each item's tracker (`set_entity_motion`, moves,
-//!   dirty data).
+//! * [`ServerState::spawn_item`] is `addFreshEntity`: a new item record (a random UUID, a yaw
+//!   from the entity random) added to the store and paired with every player who can see it at
+//!   once (`add_entity` and `set_entity_data` in one bundle); its stack goes out again with its
+//!   first tracker update (D8, S1).
+//! * [`ServerState::touch_items`] is `Player.aiStep`'s touch of items, in the player living tick
+//!   (step 6b″, D8): the items touching the player's box inflated by (1, 0.5, 1), in the store's
+//!   query order. A pickup sends `take_item_entity` to the item's viewers at once and takes an
+//!   emptied item out of the store; its `remove_entities` follows the receiving slot's
+//!   `container_set_slot` (the next menu step), and the collector's new equipment is shown to
+//!   others one equipment check later, after the removal (M7 spike S5's order, pinned by the
+//!   inventory suites).
+//! * [`ServerState::sync_items`] sends those `remove_entities` (after the menu step).
 
-use std::sync::OnceLock;
-
-use bytes::Bytes;
-use plank_data::registry::static_registry;
-use plank_game::entity::item::{DATA_ITEM, ItemEntity, SpawnSpec, TickResult};
+use plank_game::entity::item::{DATA_ITEM, ItemEntity, SpawnSpec, new_entity, try_pickup};
+use plank_game::entity::{Entity, EntityKind, RemovalReason};
 use plank_items::ItemStack;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{EntityDataItem, EntityDataValue, TakeItemEntity};
 use plank_protocol::types::{EncodedStack, VarInt};
-use plank_protocol::{Encode, Packet, encode_packet};
-use plank_types::Vec3;
+use plank_types::BlockPos;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
 use super::super::ServerState;
-use super::super::tracking::{EntityView, MISC_TRACKING_RANGE};
-use super::pickup_target;
+use super::super::tracking::EntityView;
+use super::{encode, pickup_target, wire_values};
 
-/// `EntityTypes.ITEM.updateInterval`.
-const ITEM_UPDATE_INTERVAL: u32 = 20;
 /// Half the width of a player's box.
 const PLAYER_HALF_WIDTH: f64 = 0.3;
 /// Height of a standing player's box.
@@ -43,25 +37,10 @@ const PLAYER_HEIGHT: f64 = 1.8;
 /// Height of a crouching player's box.
 const CROUCHING_HEIGHT: f64 = 1.5;
 
-/// `minecraft:entity_type` id of `minecraft:item`.
+/// `minecraft:entity_type` id of `minecraft:item` (tests).
+#[cfg(test)]
 pub(super) fn item_entity_type() -> i32 {
-    static ID: OnceLock<i32> = OnceLock::new();
-    *ID.get_or_init(|| {
-        static_registry("minecraft:entity_type")
-            .and_then(|registry| registry.id_of("minecraft:item"))
-            .and_then(|id| i32::try_from(id).ok())
-            .unwrap_or_else(|| panic!("minecraft:item is in the generated registry"))
-    })
-}
-
-fn encode<P: Packet + Encode>(packet: &P) -> Option<Bytes> {
-    match encode_packet(packet) {
-        Ok(bytes) => Some(Bytes::from(bytes)),
-        Err(e) => {
-            warn!("failed to encode {}: {e}", P::NAME);
-            None
-        }
-    }
+    plank_game::entity::item::item_type_id()
 }
 
 /// The synched data value of a stack (index 8, `plank-items` wire encoding).
@@ -79,31 +58,56 @@ pub(super) fn stack_value(stack: &ItemStack) -> EntityDataItem {
     }
 }
 
-/// What the tracker reads from an item.
-pub(super) fn view(id: i32, item: &ItemEntity) -> EntityView {
-    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+/// `values` with `value` in index order (replacing one at the same index).
+fn with_value(mut values: Vec<EntityDataItem>, value: EntityDataItem) -> Vec<EntityDataItem> {
+    values.retain(|v| v.index != value.index);
+    let at = values.partition_point(|v| v.index < value.index);
+    values.insert(at, value);
+    values
+}
+
+/// What the tracker reads from an item record: the generic fields, the synched values of the
+/// base (the shared flags) with the stack at index 8, and the item's full-precision rule.
+pub(super) fn view(entity: &Entity, item: &ItemEntity, range: i32) -> EntityView {
+    let base = &entity.base;
     EntityView {
-        id,
-        uuid: Uuid::from_u128(item.uuid),
-        kind: item_entity_type(),
-        pos: v(item.pos),
-        motion: v(item.motion),
-        yaw: item.yaw,
-        pitch: item.pitch,
-        on_ground: item.on_ground,
-        vertical_collision: item.vertical_collision,
-        horizontal_collision: item.horizontal_collision,
-        needs_sync: item.needs_sync,
-        data: vec![stack_value(item.stack())],
-        data_dirty: item.data_dirty,
-        update_interval: ITEM_UPDATE_INTERVAL,
-        range: MISC_TRACKING_RANGE,
+        id: base.id,
+        uuid: Uuid::from_u128(base.uuid),
+        kind: base.type_id,
+        pos: base.pos,
+        motion: base.motion,
+        yaw: base.yaw,
+        pitch: base.pitch,
+        on_ground: base.on_ground,
+        vertical_collision: base.vertical_collision,
+        horizontal_collision: base.horizontal_collision,
+        needs_sync: base.needs_sync,
+        data: with_value(
+            wire_values(base.type_id, base.data.values()),
+            stack_value(item.stack()),
+        ),
+        data_dirty: false,
+        range,
         is_item: true,
     }
 }
 
-fn intersects(a: &[f64; 6], b: &[f64; 6]) -> bool {
-    a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
+/// The dirty synched values of an item record for its tracker update (`packDirty`): the base's
+/// and the stack when it changed; the dirty marks are cleared.
+pub(super) fn take_dirty(entity: &mut Entity) -> Option<Vec<EntityDataItem>> {
+    let base = &mut entity.base;
+    let mut dirty = if base.data.is_dirty() {
+        wire_values(base.type_id, &base.data.pack_dirty())
+    } else {
+        Vec::new()
+    };
+    if let EntityKind::Item(item) = &mut entity.kind
+        && item.data_dirty
+    {
+        item.data_dirty = false;
+        dirty = with_value(dirty, stack_value(item.stack()));
+    }
+    (!dirty.is_empty()).then_some(dirty)
 }
 
 impl ServerState {
@@ -113,8 +117,13 @@ impl ServerState {
         if stack.is_empty() {
             return None;
         }
-        let probe = ItemEntity::new(0, ItemStack::EMPTY, spawn, 0.0);
-        let chunk = probe.block_pos().chunk();
+        #[allow(clippy::cast_possible_truncation)] // saturating, like Java's `Mth.floor`
+        let block = BlockPos::new(
+            spawn.pos[0].floor() as i32,
+            spawn.pos[1].floor() as i32,
+            spawn.pos[2].floor() as i32,
+        );
+        let chunk = block.chunk();
         if self.world.chunks.get(chunk).is_none() {
             debug!(
                 "item spawn at {:?} dropped: chunk [{}, {}] is not loaded",
@@ -122,137 +131,127 @@ impl ServerState {
             );
             return None;
         }
-        let id = self.block_changes.context.entity_ids.next();
         let yaw = self.block_changes.context.entity_random.next_float() * 360.0;
-        let item = ItemEntity::new(Uuid::new_v4().as_u128(), stack, spawn, yaw);
-        self.tracking
-            .add_entity(&view(id, &item), &mut self.players);
-        self.world.chunks.items.live.insert(id, item);
-        Some(id)
+        let entity = new_entity(0, Uuid::new_v4().as_u128(), stack, spawn, yaw);
+        Some(self.add_store_entity(entity))
     }
 
-    /// D7 step 6b for item entities (see the module documentation).
+    /// The per-tick part of item handling that is not the store's: the creative drop
+    /// throttles.
     pub(crate) fn tick_items(&mut self) {
         self.entities.tick_throttles();
-        // Items that left with their chunk.
-        for id in std::mem::take(&mut self.world.chunks.items.unloaded) {
-            self.tracking.remove_entity(id, &mut self.players);
+    }
+
+    /// `Player.aiStep`'s touch of items for the player on `connection` (step 6b″, D8): see the
+    /// module documentation.
+    pub(crate) fn touch_items(&mut self, connection: ConnectionId) {
+        let crouching = self.tracking.is_crouching(connection);
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if player.is_spectator() || player.is_disconnected() || !player.client_loaded() {
+            return;
         }
-        // Items loaded with a chunk.
-        for mut item in std::mem::take(&mut self.world.chunks.items.arrivals) {
-            let id = self.block_changes.context.entity_ids.next();
-            if item.uuid == 0 {
-                item.uuid = Uuid::new_v4().as_u128();
+        let pos = player.pos();
+        let height = if crouching {
+            CROUCHING_HEIGHT
+        } else {
+            PLAYER_HEIGHT
+        };
+        let area = [
+            pos.x - PLAYER_HALF_WIDTH - 1.0,
+            pos.y - 0.5,
+            pos.z - PLAYER_HALF_WIDTH - 1.0,
+            pos.x + PLAYER_HALF_WIDTH + 1.0,
+            pos.y + height + 0.5,
+            pos.z + PLAYER_HALF_WIDTH + 1.0,
+        ];
+        let store = &mut self.block_changes.context.entities;
+        let touching = store.entities_in(&area, |entity| {
+            entity.base.is_alive() && matches!(entity.kind, EntityKind::Item(_))
+        });
+        if touching.is_empty() {
+            return;
+        }
+        let collector = player.uuid().as_u128();
+        let collector_id = player.entity_id();
+        let mut takes = Vec::new();
+        for id in touching {
+            let Some(record) = store.get_mut(id) else {
+                continue;
+            };
+            let mut inventory = pickup_target(player);
+            let Some(amount) = try_pickup(record, collector, &mut inventory) else {
+                continue;
+            };
+            if let Some(packet) = encode(&TakeItemEntity {
+                item_id: VarInt(id),
+                player_id: VarInt(collector_id),
+                amount: VarInt(amount),
+            }) {
+                takes.push((id, packet));
             }
+            let emptied = matches!(&record.kind, EntityKind::Item(item) if item.is_empty());
+            if emptied {
+                // Out of the level at once; the tracker stays until `sync_items` unpairs it.
+                store.remove(id, RemovalReason::Discarded);
+                self.entities.store_tracked.remove(&id);
+                self.entities.discarded.push(id);
+            }
+        }
+        if !takes.is_empty() {
+            self.entities.collectors.push(connection);
+            // A save before the next entity phase must not write the picked-up items again.
+            self.refresh_store_records();
+        }
+        for (id, packet) in takes {
             self.tracking
-                .add_entity(&view(id, &item), &mut self.players);
-            self.world.chunks.items.live.insert(id, item);
-        }
-
-        if self.tick_rate.runs_normally() {
-            let random = &mut self.block_changes.context.entity_random;
-            let discarded = &mut self.entities.discarded;
-            let (store, blocks) = self.world.chunks.items_and_blocks();
-            let ids: Vec<i32> = store.live.keys().copied().collect();
-            for id in ids {
-                let Some(item) = store.live.get_mut(&id) else {
-                    continue;
-                };
-                if !blocks.is_ticking(item.block_pos().chunk()) {
-                    continue;
-                }
-                if item.tick(id, &blocks, random) == TickResult::Discarded {
-                    store.live.remove(&id);
-                    discarded.push(id);
-                }
-            }
-        }
-
-        self.pick_up_items();
-    }
-
-    /// `Player.aiStep`'s touch of nearby items, for every player who can pick up. M10 moves it
-    /// into the player living tick (step 6b″, design D8) once S1 and S6 confirm the timing;
-    /// until then it runs at the end of the item tick, where spike S5's order (take, the
-    /// receiving slots, then `remove_entities`, all in one tick) is pinned.
-    fn pick_up_items(&mut self) {
-        let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
-        connections.sort_unstable();
-        for connection in connections {
-            let crouching = self.tracking.is_crouching(connection);
-            let Some(player) = self.players.get_mut(&connection) else {
-                continue;
-            };
-            if player.is_spectator() || player.is_disconnected() || !player.client_loaded() {
-                continue;
-            }
-            let pos = player.pos();
-            let height = if crouching {
-                CROUCHING_HEIGHT
-            } else {
-                PLAYER_HEIGHT
-            };
-            let area = [
-                pos.x - PLAYER_HALF_WIDTH - 1.0,
-                pos.y - 0.5,
-                pos.z - PLAYER_HALF_WIDTH - 1.0,
-                pos.x + PLAYER_HALF_WIDTH + 1.0,
-                pos.y + height + 0.5,
-                pos.z + PLAYER_HALF_WIDTH + 1.0,
-            ];
-            let store = &mut self.world.chunks.items;
-            let touching: Vec<i32> = store
-                .live
-                .iter()
-                .filter(|(_, item)| intersects(&item.bounding_box(), &area))
-                .map(|(id, _)| *id)
-                .collect();
-            if touching.is_empty() {
-                continue;
-            }
-            let collector = player.uuid().as_u128();
-            let collector_id = player.entity_id();
-            let mut takes: Vec<(i32, Bytes)> = Vec::new();
-            for id in touching {
-                let Some(item) = store.live.get_mut(&id) else {
-                    continue;
-                };
-                let mut inventory = pickup_target(player);
-                let Some(amount) = item.try_pickup(collector, &mut inventory) else {
-                    continue;
-                };
-                if let Some(packet) = encode(&TakeItemEntity {
-                    item_id: VarInt(id),
-                    player_id: VarInt(collector_id),
-                    amount: VarInt(amount),
-                }) {
-                    takes.push((id, packet));
-                }
-                if item.is_empty() {
-                    store.live.remove(&id);
-                    self.entities.discarded.push(id);
-                }
-            }
-            if !takes.is_empty() {
-                self.entities.collectors.push(connection);
-            }
-            for (id, packet) in takes {
-                self.tracking
-                    .send_to_entity_viewers(id, &packet, &mut self.players);
-            }
+                .send_to_entity_viewers(id, &packet, &mut self.players);
         }
     }
 
-    /// D7 step 6c for item entities (see the module documentation).
+    /// The `remove_entities` of the items picked up since the last menu step (see the module
+    /// documentation).
     pub(crate) fn sync_items(&mut self) {
         for id in std::mem::take(&mut self.entities.discarded) {
             self.tracking.remove_entity(id, &mut self.players);
         }
-        for (id, item) in &mut self.world.chunks.items.live {
-            self.tracking
-                .tick_entity(&view(*id, item), &mut self.players);
-            item.needs_sync = false;
-            item.data_dirty = false;
+    }
+
+    /// Stack, owner and pickup delay of every item record, by entity id (tests).
+    #[cfg(test)]
+    pub(crate) fn item_snapshot(&self) -> Vec<(ItemStack, Option<u128>, i32)> {
+        self.block_changes
+            .context
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::Item(item) => {
+                    Some((item.stack().clone(), item.owner, item.pickup_delay))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The number of item records (tests).
+    #[cfg(test)]
+    pub(crate) fn item_count(&self) -> usize {
+        self.item_snapshot().len()
+    }
+
+    /// The item record `id`, mutable (tests).
+    #[cfg(test)]
+    pub(crate) fn item_mut(
+        &mut self,
+        id: i32,
+    ) -> Option<(&mut plank_game::entity::EntityBase, &mut ItemEntity)> {
+        match self.block_changes.context.entities.get_mut(id)? {
+            Entity {
+                base,
+                kind: EntityKind::Item(item),
+            } => Some((base, item)),
+            _ => None,
         }
     }
 }

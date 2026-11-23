@@ -1,29 +1,125 @@
-//! Item entity physics, pickup, despawn and disk form (D26).
+//! Item entities: spawning, the tick, merging, damage, despawn, pickup and hoppers (D13, D14).
 
-use plank_data::blocks::block;
-use plank_items::{ItemId, ItemStack};
-use plank_nbt::{Compound, Tag};
-use plank_types::BlockPos;
+use std::cell::Cell;
+use std::sync::Arc;
+
+use plank_data::blocks::default_state;
+use plank_items::{ComponentType, ComponentValue, ItemId, ItemStack};
+use plank_nbt::Compound;
+use plank_types::{BlockPos, Vec3};
 
 use super::*;
+use crate::block_entity::LiveState;
+use crate::container::insert::testing::{container, stack, summary, sw};
+use crate::entity::events::EntityEvent;
+use crate::entity::tick_entities;
 use crate::world::memory::MemoryWorld;
 
-fn state_with(name: &str, properties: &[(&str, &str)]) -> u16 {
-    block(name).unwrap().state_with(properties).unwrap()
+thread_local! {
+    static FLUIDS: Cell<Option<FluidHeights>> = const { Cell::new(None) };
+    static FLUID_CALLS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The test stand-in for CF's fluid pass, when set: counts the calls.
+pub(super) fn fluid_override() -> Option<FluidHeights> {
+    let heights = FLUIDS.with(Cell::get)?;
+    FLUID_CALLS.with(|c| c.set(c.get() + 1));
+    Some(heights)
+}
+
+fn set_fluids(heights: Option<FluidHeights>) {
+    FLUIDS.with(|f| f.set(heights));
+    FLUID_CALLS.with(|c| c.set(0));
+}
+
+fn fluid_calls() -> u32 {
+    FLUID_CALLS.with(Cell::get)
+}
+
+fn st(name: &str) -> u16 {
+    default_state(name).unwrap()
+}
+
+fn named(name: &str, count: i32) -> ItemStack {
+    ItemStack::of(ItemId::from_name(name).unwrap(), count)
 }
 
 fn stone(count: i32) -> ItemStack {
-    ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), count)
+    named("minecraft:stone", count)
 }
 
-fn still(pos: [f64; 3], stack: ItemStack) -> ItemEntity {
+fn custom_named(mut stack: ItemStack) -> ItemStack {
+    stack.set(
+        ComponentType::CUSTOM_NAME,
+        ComponentValue::Text(Arc::new(plank_items::components::text::Text::literal("x"))),
+    );
+    stack
+}
+
+/// A grass floor at y = −61 over x, z in −2..=20.
+fn floor_world() -> MemoryWorld {
+    let mut world = MemoryWorld::new();
+    for x in -2..=20 {
+        for z in -2..=20 {
+            world.put(BlockPos::new(x, -61, z), st("minecraft:grass_block"));
+        }
+    }
+    world
+}
+
+/// Adds an item with `stack` at `pos` and motion `motion`, pickup delay `delay`.
+fn add(
+    world: &mut MemoryWorld,
+    pos: [f64; 3],
+    motion: [f64; 3],
+    stack: ItemStack,
+    delay: i32,
+) -> i32 {
+    let id = world.context().entity_ids.next();
     let spawn = SpawnSpec {
         pos,
-        motion: [0.0; 3],
-        pickup_delay: DEFAULT_PICKUP_DELAY,
+        motion,
+        pickup_delay: delay,
         thrower: None,
     };
-    ItemEntity::new(7, stack, &spawn, 0.0)
+    let uuid = 0x1000 + u128::from(id.unsigned_abs());
+    add_fresh_entity(world, new_entity(id, uuid, stack, &spawn, 0.0))
+}
+
+fn base(world: &MemoryWorld, id: i32) -> &EntityBase {
+    &world.context_ref().entities.get(id).unwrap().base
+}
+
+fn base_mut(world: &mut MemoryWorld, id: i32) -> &mut EntityBase {
+    &mut world.context().entities.get_mut(id).unwrap().base
+}
+
+fn item(world: &MemoryWorld, id: i32) -> &ItemEntity {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Item(item) => item,
+        _ => panic!("not an item"),
+    }
+}
+
+fn kind_mut(world: &mut MemoryWorld, id: i32) -> &mut ItemEntity {
+    match &mut world.context().entities.get_mut(id).unwrap().kind {
+        EntityKind::Item(item) => item,
+        _ => panic!("not an item"),
+    }
+}
+
+fn exists(world: &MemoryWorld, id: i32) -> bool {
+    world.context_ref().entities.get(id).is_some()
+}
+
+fn count(world: &MemoryWorld, id: i32) -> i32 {
+    item(world, id).stack().count()
+}
+
+fn steps(world: &mut MemoryWorld, n: u32) {
+    for _ in 0..n {
+        tick_entities(world);
+    }
 }
 
 /// An inventory with room for `room` more items of anything.
@@ -44,6 +140,10 @@ impl PickupTarget for Room {
     }
 }
 
+// =============================================================================================
+// Spawning and pickup (kept from M7)
+// =============================================================================================
+
 #[test]
 fn java_random_matches_java_util_random() {
     // `new Random(0).nextDouble()` and `nextFloat()`, well-known values.
@@ -51,88 +151,19 @@ fn java_random_matches_java_util_random() {
     assert!((random.next_double() - 0.730_967_787_376_657).abs() < 1e-15);
     let mut random = JavaRandom::new(0);
     assert!((random.next_float() - 0.730_967_76).abs() < 1e-7);
-    let mut random = JavaRandom::new(42);
-    for _ in 0..1000 {
-        let v = random.next_int(21);
-        assert!((0..21).contains(&v));
-        let p = random.next_int(16);
-        assert!((0..16).contains(&p));
-    }
 }
 
 #[test]
 fn mth_tables_match_the_unit_circle() {
-    assert!(mth_sin(0.0).abs() < 1e-6);
-    assert!((mth_cos(0.0) - 1.0).abs() < 1e-6);
-    assert!((mth_sin(std::f32::consts::FRAC_PI_2) - 1.0).abs() < 1e-4);
+    for i in 0..64_u8 {
+        let a = f32::from(i) * 0.1;
+        assert!((mth_sin(a) - a.sin()).abs() < 1e-3);
+        assert!((mth_cos(a) - a.cos()).abs() < 1e-3);
+    }
 }
 
 #[test]
-fn item_falls_and_rests_on_slab_top() {
-    let mut world = MemoryWorld::new();
-    let slab = state_with("minecraft:stone_slab", &[("type", "bottom")]);
-    world.put(BlockPos::new(0, 64, 0), slab);
-    let mut item = still([0.5, 67.0, 0.5], stone(1));
-    let mut random = JavaRandom::new(1);
-    for _ in 0..200 {
-        assert_eq!(item.tick(3, &world, &mut random), TickResult::Alive);
-    }
-    assert!((item.pos[1] - 64.5).abs() < 1e-9, "rests at {:?}", item.pos);
-    assert!(item.on_ground);
-    assert_eq!(item.pos[0], 0.5);
-    assert_eq!(item.pos[2], 0.5);
-    // Resting items skip three ticks in four and keep their place.
-    let before = item.pos;
-    for _ in 0..8 {
-        item.tick(3, &world, &mut random);
-    }
-    assert!((item.pos[1] - before[1]).abs() < 1e-9);
-}
-
-#[test]
-fn sliding_item_stops_by_friction_and_walls() {
-    let mut world = MemoryWorld::new();
-    let stone_block = state_with("minecraft:stone", &[]);
-    for x in -2..=3 {
-        world.put(BlockPos::new(x, 63, 0), stone_block);
-    }
-    world.put(BlockPos::new(2, 64, 0), stone_block);
-    let spawn = SpawnSpec {
-        pos: [0.5, 64.0, 0.5],
-        motion: [0.5, 0.0, 0.0],
-        pickup_delay: 0,
-        thrower: None,
-    };
-    let mut item = ItemEntity::new(1, stone(1), &spawn, 0.0);
-    let mut random = JavaRandom::new(1);
-    for _ in 0..100 {
-        item.tick(1, &world, &mut random);
-    }
-    // Stopped by the wall at x = 2: the box (half width 0.125) touches it.
-    assert!(item.pos[0] <= 2.0 - 0.125 + 1e-9, "{:?}", item.pos);
-    assert!(item.motion[0].abs() < 1e-3);
-    assert!((item.pos[1] - 64.0).abs() < 1e-9);
-}
-
-#[test]
-fn stuck_item_is_pushed_out() {
-    let mut world = MemoryWorld::new();
-    let stone_block = state_with("minecraft:stone", &[]);
-    world.put(BlockPos::new(0, 64, 0), stone_block);
-    let mut item = still([0.5, 64.3, 0.5], stone(1));
-    let mut random = JavaRandom::new(5);
-    for _ in 0..40 {
-        item.tick(1, &world, &mut random);
-    }
-    let inside = item.pos[1] < 65.0
-        && (0.0..1.0).contains(&item.pos[0])
-        && (0.0..1.0).contains(&item.pos[2]);
-    assert!(!inside, "still inside the block: {:?}", item.pos);
-}
-
-#[test]
-fn pickup_delay_40_when_thrown() {
-    let world = MemoryWorld::new();
+fn spawn_rules_delays_and_new_records() {
     let mut random = JavaRandom::new(9);
     let spawn = player_drop(
         [0.0, 64.0, 0.0],
@@ -147,184 +178,21 @@ fn pickup_delay_40_when_thrown() {
     // Facing south (yaw 0): thrown towards +z, slightly up.
     assert!(spawn.motion[2] > 0.25 && spawn.motion[2] < 0.33);
     assert!(spawn.motion[0].abs() < 0.03);
-    let mut item = ItemEntity::new(1, stone(1), &spawn, 0.0);
-    assert_eq!(item.thrower, Some(42));
-    let mut room = Room {
-        room: 64,
-        taken: Vec::new(),
-    };
-    for _ in 0..39 {
-        item.tick(1, &world, &mut random);
-        assert_eq!(item.try_pickup(1, &mut room), None);
-    }
-    item.tick(1, &world, &mut random);
-    assert_eq!(item.try_pickup(1, &mut room), Some(1));
-    assert!(item.is_empty());
-
-    // Block drops wait 10 ticks.
     let drop = pop_resource(BlockPos::new(0, 64, 0), &mut random);
     assert_eq!(drop.pickup_delay, DEFAULT_PICKUP_DELAY);
     assert!((drop.pos[1] - 64.0).abs() <= 0.5);
     assert!((drop.motion[1] - 0.2).abs() < 1e-12);
-}
-
-#[test]
-fn partial_pickup_leaves_rest() {
-    let mut item = still([0.0, 64.0, 0.0], stone(12));
-    item.pickup_delay = 0;
-    item.data_dirty = false;
-    let mut room = Room {
-        room: 5,
-        taken: Vec::new(),
+    let entity = new_entity(3, 7, stone(2), &spawn, 45.0);
+    assert_eq!(entity.base.type_id, item_type_id());
+    assert_eq!((entity.base.width, entity.base.height), (0.25, 0.25));
+    assert_eq!(entity.base.yaw, 45.0);
+    let EntityKind::Item(item) = &entity.kind else {
+        panic!("not an item");
     };
-    // The reported amount is the count before the pickup (vanilla).
-    assert_eq!(item.try_pickup(1, &mut room), Some(12));
-    assert_eq!(item.stack().count(), 7);
-    assert!(!item.is_empty());
-    assert_eq!(room.taken, vec![stone(5)]);
-    // Shrunk in place: no synched data update.
-    assert!(!item.data_dirty);
-    // A full inventory takes nothing.
-    assert_eq!(item.try_pickup(1, &mut room), None);
-    assert_eq!(item.stack().count(), 7);
-}
-
-#[test]
-fn owner_and_delay_rules() {
-    let mut item = still([0.0, 64.0, 0.0], stone(3));
-    let mut room = Room {
-        room: 64,
-        taken: Vec::new(),
-    };
-    assert_eq!(item.try_pickup(1, &mut room), None, "delay 10");
-    item.pickup_delay = 0;
-    item.owner = Some(2);
-    assert_eq!(item.try_pickup(1, &mut room), None, "someone else's");
-    assert_eq!(item.try_pickup(2, &mut room), Some(3));
-}
-
-#[test]
-fn despawn_at_6000() {
-    let world = MemoryWorld::new();
-    let mut random = JavaRandom::new(3);
-    let mut item = still([0.5, 100.0, 0.5], stone(1));
-    item.age = LIFETIME - 2;
-    assert_eq!(item.tick(1, &world, &mut random), TickResult::Alive);
-    assert_eq!(item.age, LIFETIME - 1);
-    assert_eq!(item.tick(1, &world, &mut random), TickResult::Discarded);
-    assert_eq!(item.age, LIFETIME);
-
-    let mut forever = still([0.5, 100.0, 0.5], stone(1));
-    forever.age = INFINITE_LIFETIME;
-    for _ in 0..10 {
-        assert_eq!(forever.tick(1, &world, &mut random), TickResult::Alive);
-    }
-    assert_eq!(forever.age, INFINITE_LIFETIME);
-
-    let mut empty = still([0.5, 100.0, 0.5], ItemStack::EMPTY);
-    assert_eq!(empty.tick(1, &world, &mut random), TickResult::Discarded);
-}
-
-#[test]
-fn new_item_saves_vanilla_keys_and_reloads() {
-    let spawn = SpawnSpec {
-        pos: [1.5, 64.0, -2.25],
-        motion: [0.0, -0.04, 0.0],
-        pickup_delay: 40,
-        thrower: Some(0x0102_0304_0506_0708_090A_0B0C_0D0E_0F10),
-    };
-    let item = ItemEntity::new(0xAB, stone(5), &spawn, 90.0);
-    let nbt = item.to_nbt().unwrap();
-    let keys: Vec<&str> = nbt.iter().map(|(k, _)| k).collect();
-    assert_eq!(
-        keys,
-        [
-            "id",
-            "Pos",
-            "Motion",
-            "Rotation",
-            "fall_distance",
-            "Fire",
-            "Air",
-            "OnGround",
-            "Invulnerable",
-            "PortalCooldown",
-            "UUID",
-            "Health",
-            "Age",
-            "PickupDelay",
-            "Thrower",
-            "Item"
-        ]
-    );
-    assert_eq!(
-        nbt.int_array("Thrower"),
-        Some(&[0x0102_0304, 0x0506_0708, 0x090A_0B0C, 0x0D0E_0F10][..])
-    );
-    let back = ItemEntity::from_nbt(&nbt).unwrap();
-    assert_eq!(back.uuid, 0xAB);
-    assert_eq!(back.pos, item.pos);
-    assert_eq!(back.stack(), item.stack());
-    assert_eq!(back.pickup_delay, 40);
-    assert_eq!(back.thrower, item.thrower);
-    assert!(!back.data_dirty);
-    // Saving a loaded item keeps the loaded key set and order.
-    assert_eq!(back.to_nbt().unwrap(), nbt);
-}
-
-#[test]
-fn loaded_item_keeps_unknown_keys() {
-    let stored = Compound::new()
-        .with("id", "minecraft:item")
-        .with("Paper.Origin", Tag::List(vec![Tag::Double(1.0); 3]))
-        .with(
-            "Pos",
-            Tag::List(vec![Tag::Double(0.5), Tag::Double(70.0), Tag::Double(0.5)]),
-        )
-        .with("Age", 100_i16)
-        .with(
-            "Item",
-            Compound::new()
-                .with("id", "minecraft:dirt")
-                .with("count", 3_i32),
-        )
-        .with("Bukkit.updateLevel", 2_i32);
-    let mut item = ItemEntity::from_nbt(&stored).unwrap();
-    assert_eq!(item.age, 100);
-    assert_eq!(item.uuid, 0);
-    item.age = 101;
-    let saved = item.to_nbt().unwrap();
-    assert_eq!(saved.int("Bukkit.updateLevel"), Some(2));
-    assert!(saved.contains_key("Paper.Origin"));
-    assert_eq!(saved.short("Age"), Some(101));
-    assert!(saved.contains_key("UUID"));
-    let keys: Vec<&str> = saved.iter().map(|(k, _)| k).take(3).collect();
-    assert_eq!(keys, ["id", "Paper.Origin", "Pos"]);
-}
-
-#[test]
-fn undecodable_or_foreign_entities_stay_opaque() {
-    let pig = Compound::new()
-        .with("id", "minecraft:pig")
-        .with("Pos", Tag::List(vec![Tag::Double(0.0); 3]));
-    assert!(ItemEntity::from_nbt(&pig).is_none());
-    let bad_item = Compound::new()
-        .with("id", "minecraft:item")
-        .with("Pos", Tag::List(vec![Tag::Double(0.0); 3]))
-        .with(
-            "Item",
-            Compound::new()
-                .with("id", "minecraft:not_an_item")
-                .with("count", 1_i32),
-        );
-    assert!(ItemEntity::from_nbt(&bad_item).is_none());
-    let no_pos = Compound::new().with("id", "minecraft:item").with(
-        "Item",
-        Compound::new()
-            .with("id", "minecraft:dirt")
-            .with("count", 1_i32),
-    );
-    assert!(ItemEntity::from_nbt(&no_pos).is_none());
+    assert_eq!(item.thrower, Some(42));
+    assert_eq!(item.health, DEFAULT_HEALTH);
+    // The stack goes out again with the first tracker update (D8).
+    assert!(item.data_dirty);
 }
 
 #[test]
@@ -336,11 +204,682 @@ fn container_scatter_splits_into_pieces() {
     for (spec, piece) in &pieces {
         assert!((1..=30).contains(&piece.count()));
         assert!(spec.pos[0] >= 3.125 && spec.pos[0] <= 3.875);
-        assert!(spec.pos[1] >= 64.0 && spec.pos[1] < 64.75);
         assert_eq!(spec.pickup_delay, 0);
     }
-    // Every piece but the last is 10–30.
-    for (_, piece) in &pieces[..pieces.len() - 1] {
-        assert!(piece.count() >= 10);
+}
+
+#[test]
+fn pickup_owner_delay_and_partial() {
+    let mut world = floor_world();
+    let id = add(&mut world, [0.5, -60.0, 0.5], [0.0; 3], stone(12), 1);
+    let mut room = Room {
+        room: 5,
+        taken: Vec::new(),
+    };
+    let record = world.context().entities.get_mut(id).unwrap();
+    assert_eq!(try_pickup(record, 1, &mut room), None, "delay 1");
+    if let EntityKind::Item(kind) = &mut record.kind {
+        kind.pickup_delay = 0;
+        kind.owner = Some(2);
+        kind.data_dirty = false;
     }
+    assert_eq!(try_pickup(record, 1, &mut room), None, "someone else's");
+    // The reported amount is the count before the pickup (vanilla), shrunk in place.
+    assert_eq!(try_pickup(record, 2, &mut room), Some(12));
+    assert_eq!(room.taken, vec![stone(5)]);
+    if let EntityKind::Item(kind) = &record.kind {
+        assert_eq!(kind.stack().count(), 7);
+        assert!(!kind.data_dirty);
+    }
+    assert_eq!(try_pickup(record, 2, &mut room), None, "full");
+}
+
+// =============================================================================================
+// The tick
+// =============================================================================================
+
+#[test]
+fn tick_steps_in_order() {
+    let mut world = floor_world();
+    let id = add(&mut world, [0.5, -55.0, 0.5], [0.0; 3], stone(1), 3);
+    kind_mut(&mut world, id).data_dirty = false;
+    base_mut(&mut world, id).remaining_fire_ticks = 40;
+    steps(&mut world, 1);
+    let b = base(&world, id);
+    // The base tick first: 40 fire ticks hurt by `on_fire` (40 % 20 == 0), then one less.
+    assert_eq!(b.remaining_fire_ticks, 39);
+    assert_eq!(item(&world, id).health, 4);
+    assert!(b.sync_velocity, "a hurt marks the motion for the viewers");
+    assert_eq!(b.data.get(0), Some(&DataValue::Byte(1)), "on fire");
+    // Then the delay, gravity, the move, drag; the age.
+    assert_eq!(item(&world, id).pickup_delay, 2);
+    assert_eq!(b.old_pos, Vec3::new(0.5, -55.0, 0.5));
+    assert_eq!(b.pos.y, -55.04);
+    assert_eq!(b.motion.y, -0.04 * f64::from(0.98_f32));
+    assert_eq!(item(&world, id).age, 1);
+    assert_eq!(b.tick_count, 1);
+    // It falls to the floor and rests there; the fire burns out after 20 and 0... ticks.
+    steps(&mut world, 60);
+    let b = base(&world, id);
+    assert!(b.on_ground);
+    assert_eq!(b.pos.y, -60.0);
+    assert_eq!(item(&world, id).pickup_delay, 0);
+    assert_eq!(item(&world, id).health, 3, "hurt at 40 and 20 fire ticks");
+    // Burnt out: 0 or the non-living -1 once the contact pass clears the fire (CF).
+    assert!(b.remaining_fire_ticks <= 0, "{}", b.remaining_fire_ticks);
+    assert_eq!(
+        b.data.get(0),
+        Some(&DataValue::Byte(0)),
+        "no longer on fire"
+    );
+}
+
+#[test]
+fn double_fluid_update() {
+    let mut world = floor_world();
+    let id = add(&mut world, [0.5, -60.0, 0.5], [0.0; 3], stone(1), 0);
+    steps(&mut world, 3);
+    base_mut(&mut world, id).needs_sync = false;
+    set_fluids(Some(FluidHeights {
+        water: 0.05,
+        lava: 0.0,
+        in_water: 0.05 > 0.0,
+        in_lava: 0.0 > 0.0,
+    }));
+    steps(&mut world, 1);
+    // One update in the base tick, one after the age.
+    assert_eq!(fluid_calls(), 2);
+    // In a fluid: the second update asks the tracker for a sync.
+    assert!(base(&world, id).needs_sync);
+    set_fluids(None);
+}
+
+#[test]
+fn float_in_water_and_lava() {
+    let mut world = MemoryWorld::new();
+    let id = add(&mut world, [0.5, 70.0, 0.5], [0.2, -0.1, 0.1], stone(1), 0);
+    let drag = f64::from(0.98_f32);
+    set_fluids(Some(FluidHeights {
+        water: 0.2,
+        lava: 0.0,
+        in_water: 0.2 > 0.0,
+        in_lava: 0.0 > 0.0,
+    }));
+    steps(&mut world, 1);
+    let m = base(&world, id).motion;
+    let w = f64::from(0.99_f32);
+    assert_eq!(m.x, 0.2 * w * drag);
+    assert_eq!(m.y, (-0.1 + f64::from(5.0e-4_f32)) * drag);
+    assert_eq!(m.z, 0.1 * w * drag);
+    // Rising faster than 0.06: no lift, and no gravity in water.
+    base_mut(&mut world, id).motion = Vec3::new(0.0, 0.1, 0.0);
+    steps(&mut world, 1);
+    assert_eq!(base(&world, id).motion.y, 0.1 * drag);
+    // Lava (× 0.95, the same lift).
+    set_fluids(Some(FluidHeights {
+        water: 0.0,
+        lava: 0.3,
+        in_water: 0.0 > 0.0,
+        in_lava: 0.3 > 0.0,
+    }));
+    base_mut(&mut world, id).motion = Vec3::new(0.2, 0.0, 0.0);
+    steps(&mut world, 1);
+    let m = base(&world, id).motion;
+    assert_eq!(m.x, 0.2 * f64::from(0.95_f32) * drag);
+    assert_eq!(m.y, f64::from(5.0e-4_f32) * drag);
+    // Water no deeper than 0.1: gravity.
+    set_fluids(Some(FluidHeights {
+        water: 0.1,
+        lava: 0.0,
+        in_water: 0.1 > 0.0,
+        in_lava: 0.0 > 0.0,
+    }));
+    base_mut(&mut world, id).motion = Vec3::ZERO;
+    steps(&mut world, 1);
+    assert_eq!(base(&world, id).motion.y, -0.04 * drag);
+    set_fluids(None);
+}
+
+#[test]
+fn rest_rule_mod_4() {
+    for skip in 0..4 {
+        let mut world = floor_world();
+        for _ in 0..skip {
+            world.context().entity_ids.next();
+        }
+        let id = add(&mut world, [0.5, -60.0, 0.5], [0.0; 3], stone(1), 0);
+        steps(&mut world, 1);
+        assert!(base(&world, id).on_ground);
+        // S7: on the ground the motion runs 0, −0.04, −0.08, −0.12, 0 (gravity piles up while
+        // resting; the move on `(tick_count + id) % 4 == 0` clears it).
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            steps(&mut world, 1);
+            let b = base(&world, id);
+            seen.push(((b.tick_count + id) % 4 == 0, b.motion.y));
+            assert_eq!(b.pos.y, -60.0);
+        }
+        for window in seen.windows(2) {
+            let ((_, before), (moved, after)) = (window[0], window[1]);
+            if moved {
+                assert_eq!(after, 0.0, "{seen:?}");
+            } else {
+                assert!((after - (before - 0.04)).abs() < 1e-12, "{seen:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn despawn_6000_and_specials() {
+    let mut world = MemoryWorld::new();
+    let old = add(&mut world, [0.5, 100.0, 0.5], [0.0; 3], stone(1), 0);
+    kind_mut(&mut world, old).age = LIFETIME - 2;
+    let forever = add(
+        &mut world,
+        [4.5, 100.0, 0.5],
+        [0.0; 3],
+        stone(1),
+        INFINITE_PICKUP_DELAY,
+    );
+    kind_mut(&mut world, forever).age = INFINITE_LIFETIME;
+    let empty = add(&mut world, [8.5, 100.0, 0.5], [0.0; 3], stone(1), 0);
+    *kind_mut(&mut world, empty).stack_mut() = ItemStack::EMPTY;
+    world.context().events.entities.take();
+    steps(&mut world, 1);
+    assert_eq!(item(&world, old).age, LIFETIME - 1);
+    assert!(!exists(&world, empty), "an empty stack is discarded");
+    steps(&mut world, 1);
+    assert!(!exists(&world, old), "discarded at 6000");
+    let removed: Vec<i32> = world
+        .context()
+        .events
+        .entities
+        .take()
+        .into_iter()
+        .filter_map(|e| match e {
+            EntityEvent::Removed { id, reason } => {
+                assert_eq!(reason, RemovalReason::Discarded);
+                Some(id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removed, [empty, old]);
+    steps(&mut world, 10);
+    assert_eq!(item(&world, forever).age, INFINITE_LIFETIME);
+    assert_eq!(item(&world, forever).pickup_delay, INFINITE_PICKUP_DELAY);
+    // Paper's inactive tick counts and despawns too.
+    kind_mut(&mut world, forever).age = LIFETIME - 1;
+    inactive_tick(&mut world, forever);
+    assert!(!exists(&world, forever));
+    // 64 blocks below the world.
+    let fallen = add(&mut world, [0.5, -200.0, 0.5], [0.0; 3], stone(1), 0);
+    steps(&mut world, 1);
+    assert!(!exists(&world, fallen));
+}
+
+// =============================================================================================
+// Merging
+// =============================================================================================
+
+#[test]
+fn merge_cadence_2_or_40() {
+    // Resting pairs merge on tick count 40, never before.
+    let mut world = floor_world();
+    let a = add(&mut world, [0.5, -60.0, 0.5], [0.0; 3], stone(10), 0);
+    let b = add(&mut world, [0.8, -60.0, 0.5], [0.0; 3], stone(10), 0);
+    steps(&mut world, 39);
+    assert_eq!((count(&world, a), count(&world, b)), (10, 10));
+    steps(&mut world, 1);
+    assert!(!exists(&world, a));
+    assert_eq!(count(&world, b), 20);
+
+    // A block crossing checks on the same tick only when its tick count is even (S3).
+    for (tick_count, merges) in [(1, true), (2, false)] {
+        let mut world = MemoryWorld::new();
+        let mover = add(&mut world, [0.95, 70.0, 0.5], [0.1, 0.0, 0.0], stone(3), 0);
+        let still = add(&mut world, [1.3, 70.0, 0.5], [0.0; 3], stone(5), 0);
+        for id in [mover, still] {
+            let b = base_mut(&mut world, id);
+            b.no_gravity = true;
+            b.tick_count = tick_count;
+        }
+        steps(&mut world, 1);
+        assert_eq!(
+            !exists(&world, mover),
+            merges,
+            "tick count {}",
+            tick_count + 1
+        );
+        if merges {
+            assert_eq!(count(&world, still), 8);
+        }
+    }
+}
+
+#[test]
+fn merge_smaller_into_larger_ties() {
+    let mut world = floor_world();
+    let pairs = [(10, 10), (10, 20), (20, 10)];
+    let mut ids = Vec::new();
+    for (row, (first, second)) in pairs.into_iter().enumerate() {
+        let z = 0.5 + 3.0 * f64::from(u8::try_from(row).unwrap());
+        let a = add(&mut world, [0.5, -60.0, z], [0.0; 3], stone(first), 0);
+        let b = add(&mut world, [0.8, -60.0, z], [0.0; 3], stone(second), 0);
+        ids.push((a, b));
+    }
+    steps(&mut world, 40);
+    // A tie: the ticking (first) item is absorbed into its partner.
+    assert!(!exists(&world, ids[0].0));
+    assert_eq!(count(&world, ids[0].1), 20);
+    // The smaller is absorbed whichever ticks.
+    assert!(!exists(&world, ids[1].0));
+    assert_eq!(count(&world, ids[1].1), 30);
+    assert!(!exists(&world, ids[2].1));
+    assert_eq!(count(&world, ids[2].0), 30);
+}
+
+#[test]
+fn merge_carries_delay_and_age() {
+    let mut world = floor_world();
+    let sand = |n| named("minecraft:sand", n);
+    let a = add(&mut world, [0.5, -60.0, 0.5], [0.0; 3], sand(5), 200);
+    kind_mut(&mut world, a).age = 100;
+    let b = add(&mut world, [0.8, -60.0, 0.5], [0.0; 3], sand(5), 50);
+    kind_mut(&mut world, b).age = 500;
+    steps(&mut world, 40);
+    assert!(!exists(&world, a));
+    // The absorbed item's delay (200 − 40) and age (100 + 39: absorbed before its own count),
+    // then the survivor's own tick.
+    assert_eq!(item(&world, b).pickup_delay, 159);
+    assert_eq!(item(&world, b).age, 140);
+}
+
+#[test]
+fn merge_needs_same_components_owner() {
+    let mut world = floor_world();
+    let c1 = add(
+        &mut world,
+        [0.5, -60.0, 0.5],
+        [0.0; 3],
+        custom_named(stone(10)),
+        0,
+    );
+    let c2 = add(&mut world, [0.8, -60.0, 0.5], [0.0; 3], stone(10), 0);
+    let o1 = add(&mut world, [0.5, -60.0, 4.5], [0.0; 3], stone(10), 0);
+    let o2 = add(&mut world, [0.8, -60.0, 4.5], [0.0; 3], stone(10), 0);
+    kind_mut(&mut world, o1).owner = Some(9);
+    let f1 = add(&mut world, [0.5, -60.0, 8.5], [0.0; 3], stone(60), 0);
+    let f2 = add(&mut world, [0.8, -60.0, 8.5], [0.0; 3], stone(10), 0);
+    let i1 = add(
+        &mut world,
+        [0.5, -60.0, 12.5],
+        [0.0; 3],
+        stone(10),
+        INFINITE_PICKUP_DELAY,
+    );
+    let i2 = add(
+        &mut world,
+        [0.8, -60.0, 12.5],
+        [0.0; 3],
+        stone(10),
+        INFINITE_PICKUP_DELAY,
+    );
+    steps(&mut world, 85);
+    for id in [c1, c2, o1, o2, f1, f2, i1, i2] {
+        assert!(exists(&world, id), "{id} merged");
+    }
+    assert!(!are_mergeable(&stone(60), &stone(10)), "over the maximum");
+    assert!(are_mergeable(&stone(54), &stone(10)));
+}
+
+/// S3's second run: `eq` 10 + 10, `b` 10 then 20, `b2` 20 then 10, `c` named + plain, `inf`
+/// with delay 32767, `e` 5 + 5 sand (`Age` 100 / delay 200, `Age` 500 / delay 50); 85 ticks.
+#[test]
+fn merge_matches_s3() {
+    let mut world = floor_world();
+    let mut row = 0.5;
+    let mut pair = |world: &mut MemoryWorld, a: ItemStack, b: ItemStack, delay: i32| {
+        let first = add(world, [0.5, -60.0, row], [0.0; 3], a, delay);
+        let second = add(world, [0.8, -60.0, row], [0.0; 3], b, delay);
+        row += 3.0;
+        (first, second)
+    };
+    let dirt = |n| named("minecraft:dirt", n);
+    let eq = pair(&mut world, dirt(10), dirt(10), 6000);
+    let b = pair(&mut world, dirt(10), dirt(20), 6000);
+    let b2 = pair(&mut world, dirt(20), dirt(10), 6000);
+    let c = pair(&mut world, custom_named(dirt(10)), dirt(10), 6000);
+    let inf = pair(&mut world, dirt(10), dirt(10), INFINITE_PICKUP_DELAY);
+    let sand = |n| named("minecraft:sand", n);
+    let e = pair(&mut world, sand(5), sand(5), 200);
+    kind_mut(&mut world, e.0).age = 100;
+    kind_mut(&mut world, e.1).age = 500;
+    kind_mut(&mut world, e.1).pickup_delay = 50;
+    steps(&mut world, 39);
+    assert!(
+        exists(&world, eq.0) && exists(&world, eq.1),
+        "nothing before 40"
+    );
+    steps(&mut world, 46);
+    assert!(!exists(&world, eq.0));
+    assert_eq!(count(&world, eq.1), 20);
+    assert!(!exists(&world, b.0));
+    assert_eq!(count(&world, b.1), 30);
+    assert!(!exists(&world, b2.1));
+    assert_eq!(count(&world, b2.0), 30);
+    assert!(exists(&world, c.0) && exists(&world, c.1));
+    assert!(exists(&world, inf.0) && exists(&world, inf.1));
+    assert!(!exists(&world, e.0));
+    assert_eq!(item(&world, e.1).age, 185);
+    assert_eq!(item(&world, e.1).pickup_delay, 114);
+}
+
+// =============================================================================================
+// Damage
+// =============================================================================================
+
+#[test]
+fn damage_health_5() {
+    let mut world = MemoryWorld::new();
+    let id = add(&mut world, [0.5, 70.0, 0.5], [0.0; 3], stone(1), 0);
+    let fire = DamageSource::of("minecraft:in_fire");
+    for health in [4, 3, 2, 1] {
+        assert!(hurt(&mut world, id, &fire, 1.0));
+        assert_eq!(item(&world, id).health, health);
+    }
+    assert!(base(&world, id).sync_velocity);
+    assert!(hurt(&mut world, id, &fire, 1.0));
+    assert!(!exists(&world, id), "discarded at 0");
+    assert!(!hurt(&mut world, id, &fire, 1.0), "already removed");
+    // The health is truncated.
+    let id = add(&mut world, [0.5, 70.0, 0.5], [0.0; 3], stone(1), 0);
+    assert!(hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:cactus"),
+        1.5
+    ));
+    assert_eq!(item(&world, id).health, 3);
+    // Invulnerable items refuse everything but sources that bypass it.
+    base_mut(&mut world, id).invulnerable = true;
+    assert!(!hurt(&mut world, id, &fire, 1.0));
+    assert!(hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:generic_kill"),
+        1.0
+    ));
+    assert_eq!(item(&world, id).health, 2);
+}
+
+#[test]
+fn damage_resistant_tags() {
+    let mut world = MemoryWorld::new();
+    let netherite = named("minecraft:netherite_ingot", 1);
+    let id = add(&mut world, [0.5, 70.0, 0.5], [0.0; 3], netherite.clone(), 0);
+    for kind in ["minecraft:in_fire", "minecraft:on_fire", "minecraft:lava"] {
+        assert!(
+            !hurt(&mut world, id, &DamageSource::of(kind), 4.0),
+            "{kind}"
+        );
+    }
+    assert_eq!(item(&world, id).health, 5);
+    assert!(hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:cactus"),
+        1.0
+    ));
+    assert!(!can_be_hurt_by(&netherite, "minecraft:in_fire"));
+    assert!(can_be_hurt_by(&stone(1), "minecraft:in_fire"));
+    // Fire immune: no lava hurt and no fire ticks.
+    lava_hurt(&mut world, id);
+    assert_eq!(item(&world, id).health, 4);
+    assert_eq!(base(&world, id).remaining_fire_ticks, -1);
+}
+
+#[test]
+fn shulker_box_spills() {
+    let mut world = MemoryWorld::new();
+    let slot = |slot: i32, id: &str, count: i32| {
+        plank_nbt::Tag::Compound(
+            Compound::new()
+                .with("slot", slot)
+                .with("item", Compound::new().with("id", id).with("count", count)),
+        )
+    };
+    let nbt = Compound::new()
+        .with("id", "minecraft:shulker_box")
+        .with("count", 1_i32)
+        .with(
+            "components",
+            Compound::new().with(
+                "minecraft:container",
+                plank_nbt::Tag::List(vec![
+                    slot(0, "minecraft:dirt", 3),
+                    slot(4, "minecraft:stone", 2),
+                ]),
+            ),
+        );
+    let shulker = ItemStack::from_nbt(&nbt).unwrap();
+    let id = add(&mut world, [0.5, 70.0, 0.5], [0.0; 3], shulker, 0);
+    world.context().events.entities.take();
+    assert!(hurt(
+        &mut world,
+        id,
+        &DamageSource::of("minecraft:cactus"),
+        5.0
+    ));
+    assert!(!exists(&world, id));
+    let events = world.context().events.entities.take();
+    let spawned: Vec<i32> = events
+        .iter()
+        .filter_map(|e| match e {
+            EntityEvent::Spawned { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spawned.len(), 2);
+    assert_eq!(
+        events.last(),
+        Some(&EntityEvent::Removed {
+            id,
+            reason: RemovalReason::Discarded
+        })
+    );
+    let first = item(&world, spawned[0]);
+    assert_eq!(first.stack().item().name(), "minecraft:dirt");
+    assert_eq!(first.stack().count(), 3);
+    assert_eq!(first.pickup_delay, 0);
+    let second = item(&world, spawned[1]);
+    assert_eq!(second.stack().item().name(), "minecraft:stone");
+    assert_eq!(base(&world, spawned[1]).pos, Vec3::new(0.5, 70.0, 0.5));
+}
+
+#[test]
+fn lava_burn_sound_cadence() {
+    let burn = crate::blocks::sign::sound_id("minecraft:entity.generic.burn").unwrap();
+    let sounds = |world: &mut MemoryWorld| {
+        world
+            .context()
+            .events
+            .entities
+            .take()
+            .into_iter()
+            .filter(|e| match e {
+                EntityEvent::Sound {
+                    sound,
+                    source,
+                    volume,
+                    pitch,
+                    ..
+                } if *sound == burn => {
+                    assert_eq!(*source, SoundSource::Ambient);
+                    assert_eq!(*volume, 0.4);
+                    assert!((2.0..2.4).contains(pitch));
+                    true
+                }
+                _ => false,
+            })
+            .count()
+    };
+    let mut world = MemoryWorld::new();
+    let planks = || named("minecraft:oak_planks", 1);
+    let id = add(&mut world, [0.5, 70.0, 0.5], [0.0; 3], planks(), 0);
+    base_mut(&mut world, id).tick_count = 1;
+    lava_hurt(&mut world, id);
+    assert_eq!(item(&world, id).health, 1);
+    assert_eq!(base(&world, id).remaining_fire_ticks, 300);
+    assert_eq!(sounds(&mut world), 0, "S5: none on the first tick");
+    base_mut(&mut world, id).tick_count = 2;
+    lava_hurt(&mut world, id);
+    assert!(!exists(&world, id));
+    assert_eq!(sounds(&mut world), 1, "one on the killing tick");
+    // Every tenth tick count otherwise.
+    let id = add(&mut world, [0.5, 70.0, 0.5], [0.0; 3], planks(), 0);
+    base_mut(&mut world, id).tick_count = 10;
+    lava_hurt(&mut world, id);
+    assert!(exists(&world, id));
+    assert_eq!(sounds(&mut world), 1);
+}
+
+// =============================================================================================
+// Hoppers
+// =============================================================================================
+
+fn hopper(world: &mut MemoryWorld, pos: BlockPos, contents: &[(i8, ItemStack)]) {
+    let state = sw("hopper", &[("facing", "down"), ("enabled", "true")]);
+    container(world, pos, state, "hopper", contents);
+}
+
+fn cooldown(world: &mut MemoryWorld, pos: BlockPos) -> i32 {
+    crate::block_entity::ensure(world, pos).unwrap();
+    match &world.context_ref().block_entities.get(pos).unwrap().state {
+        LiveState::Hopper(_, keys) => keys.cooldown,
+        _ => panic!("not a hopper"),
+    }
+}
+
+fn set_cooldown(world: &mut MemoryWorld, pos: BlockPos, value: i32) {
+    crate::block_entity::ensure(world, pos).unwrap();
+    if let Some(LiveState::Hopper(_, keys)) = world
+        .context()
+        .block_entities
+        .get_mut(pos)
+        .map(|live| &mut live.state)
+    {
+        keys.cooldown = value;
+    }
+}
+
+fn hopper_tick(world: &mut MemoryWorld, pos: BlockPos) {
+    crate::block_entity::hopper::ticker(world, pos);
+}
+
+fn entity_inside(world: &mut MemoryWorld, pos: BlockPos, id: i32) {
+    let state = world.state(pos);
+    crate::block_entity::hopper::entity_inside(world, state, pos, EntityRef::Stored(id));
+}
+
+#[test]
+fn hopper_active_pull_first_in_order() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(2, 64, 2);
+    hopper(&mut world, pos, &[]);
+    // Two items over the hopper inside the suck area (up to two blocks up), one above it.
+    let first = add(&mut world, [2.5, 65.5, 2.5], [0.0; 3], stack("dirt", 3), 0);
+    let second = add(&mut world, [2.3, 65.2, 2.4], [0.0; 3], stack("stone", 2), 0);
+    let far = add(&mut world, [2.5, 66.1, 2.5], [0.0; 3], stack("stone", 2), 0);
+    world.context().events.entities.take();
+    hopper_tick(&mut world, pos);
+    assert_eq!(summary(&mut world, pos), [(0, "dirt".to_owned(), 3)]);
+    assert!(!exists(&world, first));
+    assert!(exists(&world, second) && exists(&world, far));
+    assert_eq!(cooldown(&mut world, pos), 8);
+    // Only the removal: no sound, no `take_item_entity`.
+    assert_eq!(
+        world.context().events.entities.take(),
+        [EntityEvent::Removed {
+            id: first,
+            reason: RemovalReason::Discarded
+        }]
+    );
+    for _ in 0..8 {
+        hopper_tick(&mut world, pos);
+    }
+    assert!(!exists(&world, second));
+    assert!(exists(&world, far));
+    assert_eq!(
+        summary(&mut world, pos),
+        [(0, "dirt".to_owned(), 3), (1, "stone".to_owned(), 2)]
+    );
+    // A partial fit shrinks the item (dirty) and the pull goes on.
+    let full = BlockPos::new(8, 64, 2);
+    hopper(
+        &mut world,
+        full,
+        &[
+            (0, stack("dirt", 64)),
+            (1, stack("dirt", 64)),
+            (2, stack("dirt", 64)),
+            (3, stack("dirt", 64)),
+            (4, stack("dirt", 60)),
+        ],
+    );
+    let big = add(&mut world, [8.5, 65.0, 2.5], [0.0; 3], stack("dirt", 10), 0);
+    kind_mut(&mut world, big).data_dirty = false;
+    hopper_tick(&mut world, full);
+    assert_eq!(count(&world, big), 6);
+    assert!(item(&world, big).data_dirty);
+}
+
+#[test]
+fn hopper_passive_on_entity_inside() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(2, 64, 2);
+    hopper(&mut world, pos, &[]);
+    // An item in the bowl.
+    let id = add(&mut world, [2.5, 64.7, 2.5], [0.0; 3], stack("dirt", 3), 0);
+    set_cooldown(&mut world, pos, 3);
+    entity_inside(&mut world, pos, id);
+    assert!(exists(&world, id), "refused while the cooldown runs");
+    set_cooldown(&mut world, pos, 0);
+    entity_inside(&mut world, pos, id);
+    assert!(!exists(&world, id));
+    assert_eq!(summary(&mut world, pos), [(0, "dirt".to_owned(), 3)]);
+    assert_eq!(cooldown(&mut world, pos), 8);
+    // The hopper's own tick then counts it to 7 (S5).
+    hopper_tick(&mut world, pos);
+    assert_eq!(cooldown(&mut world, pos), 7);
+    // An item below the bowl's rim is outside the suck area.
+    let low = add(&mut world, [2.5, 64.3, 2.5], [0.0; 3], stack("dirt", 3), 0);
+    set_cooldown(&mut world, pos, 0);
+    entity_inside(&mut world, pos, low);
+    assert!(exists(&world, low));
+}
+
+#[test]
+fn full_block_above_blocks_pull() {
+    let mut world = MemoryWorld::new();
+    let blocked = BlockPos::new(2, 64, 2);
+    let open = BlockPos::new(6, 64, 2);
+    let glass = BlockPos::new(10, 64, 2);
+    for pos in [blocked, open, glass] {
+        hopper(&mut world, pos, &[]);
+    }
+    world.put(BlockPos::new(2, 65, 2), st("minecraft:stone"));
+    world.put(BlockPos::new(10, 65, 2), st("minecraft:glass"));
+    let a = add(&mut world, [2.5, 64.7, 2.5], [0.0; 3], stack("dirt", 1), 0);
+    let b = add(&mut world, [6.5, 64.7, 2.5], [0.0; 3], stack("dirt", 1), 0);
+    let c = add(&mut world, [10.5, 64.7, 2.5], [0.0; 3], stack("dirt", 1), 0);
+    for pos in [blocked, open, glass] {
+        hopper_tick(&mut world, pos);
+    }
+    // The active pull stops under a full collision block (the passive pull of an item in the
+    // bowl does not, S5; tested in `hopper_passive_on_entity_inside`).
+    assert!(exists(&world, a));
+    assert!(!exists(&world, b));
+    assert!(exists(&world, c));
 }

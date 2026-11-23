@@ -27,13 +27,21 @@
 //!    insertion counts its `setChanged`, then the source's slot shrinks and the source counts
 //!    one, [`insert::take`]). Each takeable item that does not fit marks its container changed
 //!    ([`insert::mark_changed`]: comparators hear a failed pull) and sets the cooldown to
-//!    [`HOPPER_TRANSFER`], and the next slot is tried. Item entities above an open top are
-//!    M10's.
+//!    [`HOPPER_TRANSFER`], and the next slot is tried. With no container above, unless the
+//!    block above is a full collision block outside `#does_not_block_hoppers`, the item
+//!    entities in the suck area (the hopper's top 5/16 and the block above, in query order)
+//!    are offered whole: the first whose stack goes in entirely ends the pull (M10 D14).
 //! 3. A move sets the cooldown to [`HOPPER_TRANSFER`] and counts the hopper's own `setChanged`.
 //!
 //! A hopper that receives an item while empty gets its cooldown from the sender
 //! ([`HopperLive::receive`], through [`insert::insert_from`]): 8, or 7 when the sender is a
 //! hopper that ticked no later than the receiver in this game tick.
+//!
+//! **The passive pull** ([`entity_inside`], M10 D14 and S5): an item entity's contact pass
+//! touching the hopper block, whose box meets the suck area, runs the same move (push, then
+//! this item as the pull) when the hopper's cooldown is not running, outside the hopper's
+//! own tick: a pull there leaves cooldown 8, which the hopper's next tick counts to 7. A full
+//! block above does not stop it. Hopper pickups send no sound and no `take_item_entity`.
 //!
 //! The Paper and Spigot settings are hard-wired to their defaults (D2): [`HOPPER_TRANSFER`],
 //! [`HOPPER_CHECK`], [`HOPPER_AMOUNT`], [`COOLDOWN_WHEN_FULL`]; `hopper.ignore-occluding-blocks`
@@ -47,14 +55,16 @@
 //! leaves the chunk unsaved; a tick that only moved the cooldown writes it through quietly
 //! ([`super::quiet_write_through`]), so the saved `TransferCooldown` is always the live one.
 
-use plank_items::ItemSlot;
+use plank_data::shapes::Aabb;
+use plank_items::{ItemSlot, ItemStack};
 use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
 use super::{LiveState, numeric_int};
-use crate::blocks::families::state::{get_bool, get_dir};
+use crate::blocks::families::state::{get_bool, get_dir, in_tag};
 use crate::container::block_entity::ContainerContents;
 use crate::container::insert::{self, Receiver, ReceiverKind, Sender};
+use crate::entity::{Entity, EntityKind, EntityRef, RemovalReason, remove_entity};
 use crate::world::{BlockWorld, Direction, relative};
 
 /// Number of slots.
@@ -76,6 +86,17 @@ pub const HOPPER_AMOUNT: i32 = 1;
 pub const COOLDOWN_WHEN_FULL: bool = true;
 /// Above this cooldown a receiving hopper keeps its own (`isOnCustomCooldown`).
 const CUSTOM_COOLDOWN: i32 = 8;
+/// `Hopper.SUCK_AABB` relative to the hopper's block: its top 5/16 and the block above.
+pub const SUCK_AREA: Aabb = [0.0, 11.0 / 16.0, 0.0, 1.0, 2.0, 1.0];
+
+/// What a move pulls from (`tryMoveItems`' supplier).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pull {
+    /// `suckInItems`: the container above, or the item entities over an open top.
+    Above,
+    /// `addItem(hopper, item)`: one item entity touching the hopper (the passive pull).
+    Item(i32),
+}
 
 /// A hopper's own live keys (the store's [`super::LiveState::Hopper`] keeps them beside the
 /// five slots).
@@ -146,7 +167,7 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
         ready
     });
     if ready == Some(true) {
-        let moved = try_move_items(world, &mut tick);
+        let moved = try_move_items(world, &mut tick, Pull::Above);
         if !moved && HOPPER_CHECK > 1 {
             tick.keys(world, |keys| keys.cooldown = HOPPER_CHECK);
         }
@@ -179,7 +200,7 @@ fn fill(contents: &ContainerContents) -> Fill {
 }
 
 /// `tryMoveItems` with Paper's fill check; whether anything moved.
-fn try_move_items(world: &mut dyn BlockWorld, tick: &mut Tick) -> bool {
+fn try_move_items(world: &mut dyn BlockWorld, tick: &mut Tick, pull: Pull) -> bool {
     let state = world.state(tick.pos);
     if !get_bool(state, "enabled") {
         return false;
@@ -192,7 +213,10 @@ fn try_move_items(world: &mut dyn BlockWorld, tick: &mut Tick) -> bool {
         changed = eject(world, tick, state);
     }
     if changed || fill != Fill::Full {
-        changed |= suck_in(world, tick);
+        changed |= match pull {
+            Pull::Above => suck_in(world, tick),
+            Pull::Item(id) => add_item_entity(world, tick, id),
+        };
     }
     if changed {
         tick.keys(world, |keys| keys.cooldown = HOPPER_TRANSFER);
@@ -242,8 +266,7 @@ fn eject(world: &mut dyn BlockWorld, tick: &mut Tick, state: u16) -> bool {
 fn suck_in(world: &mut dyn BlockWorld, tick: &mut Tick) -> bool {
     let above = relative(tick.pos, Direction::Up);
     let Some(source) = insert::source_at(world, above) else {
-        // Item entities above an open top: M10.
-        return false;
+        return suck_in_entities(world, tick, above);
     };
     let own = Receiver::Single {
         pos: tick.pos,
@@ -278,6 +301,99 @@ fn suck_in(world: &mut dyn BlockWorld, tick: &mut Tick) -> bool {
         }
     }
     false
+}
+
+/// `suckInItems` with no container above: unless the block above is a full collision block
+/// outside `#does_not_block_hoppers`, the first alive item entity in the suck area (query
+/// order) whose stack goes in entirely ends the pull; partial insertions shrink the item and
+/// go on.
+fn suck_in_entities(world: &mut dyn BlockWorld, tick: &mut Tick, above: BlockPos) -> bool {
+    let state = world.state(above);
+    let full = plank_data::physics::state(state).is_some_and(|p| p.full_collision);
+    if full && !in_tag(state, "minecraft:does_not_block_hoppers") {
+        return false;
+    }
+    let area = suck_area(tick.pos);
+    let items = world.context_ref().entities.entities_in(&area, |entity| {
+        entity.base.is_alive() && matches!(entity.kind, EntityKind::Item(_))
+    });
+    items.into_iter().any(|id| add_item_entity(world, tick, id))
+}
+
+/// [`SUCK_AREA`] of the hopper at `pos`, in world coordinates.
+pub fn suck_area(pos: BlockPos) -> Aabb {
+    let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    let a = SUCK_AREA;
+    [a[0] + x, a[1] + y, a[2] + z, a[3] + x, a[4] + y, a[5] + z]
+}
+
+/// `HopperBlockEntity.addItem(hopper, item)`: the item's whole stack offered to the hopper's
+/// slots in order; an emptied item is discarded (its `remove_entities` only, no sound and no
+/// `take_item_entity`, S5), a partly taken one keeps the rest. Whether it went in entirely.
+fn add_item_entity(world: &mut dyn BlockWorld, tick: &mut Tick, id: i32) -> bool {
+    let Some(stack) = item_stack(world.as_dyn(), id) else {
+        return false;
+    };
+    let own = Receiver::Single {
+        pos: tick.pos,
+        kind: ReceiverKind::Plain,
+    };
+    let left = insert::insert_from(world, Sender::Other, own, Direction::Down, stack);
+    tick.committed(world.as_dyn());
+    let emptied = left.is_empty();
+    if let Some(Entity {
+        kind: EntityKind::Item(item),
+        ..
+    }) = world.context().entities.get_mut(id)
+    {
+        item.set_stack(left);
+    }
+    if emptied {
+        remove_entity(world, id, RemovalReason::Discarded);
+    }
+    emptied
+}
+
+/// The stack of the alive item entity `id`.
+fn item_stack(world: &dyn BlockWorld, id: i32) -> Option<ItemStack> {
+    match world.context_ref().entities.get(id)? {
+        Entity {
+            base,
+            kind: EntityKind::Item(item),
+        } if base.is_alive() && !item.is_empty() => Some(item.stack().clone()),
+        _ => None,
+    }
+}
+
+/// `HopperBlock.entityInside` then `HopperBlockEntity.entityInside` (the passive pull, M10
+/// D14): an item entity with a stack whose box meets the suck area of the hopper at `pos` is
+/// pulled through the hopper's move (push first) when its cooldown is not running and it is
+/// enabled. Called by the block contact pass during the item's tick.
+pub fn entity_inside(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, entity: EntityRef) {
+    let _ = state;
+    let EntityRef::Stored(id) = entity else {
+        return;
+    };
+    let Some(Entity {
+        base,
+        kind: EntityKind::Item(item),
+    }) = world.context_ref().entities.get(id)
+    else {
+        return;
+    };
+    let (b, a) = (base.bounding_box(), suck_area(pos));
+    let meets =
+        b[0] < a[3] && b[3] > a[0] && b[1] < a[4] && b[4] > a[1] && b[2] < a[5] && b[5] > a[2];
+    if item.is_empty() || !meets || super::ensure(world, pos).is_none() {
+        return;
+    }
+    let Some(mut tick) = Tick::start(world.as_dyn(), pos) else {
+        return;
+    };
+    if tick.keys(world, |keys| keys.cooldown <= 0) == Some(true) {
+        try_move_items(world, &mut tick, Pull::Item(id));
+    }
+    tick.finish(world);
 }
 
 /// One hopper tick's access to its live entry, which stays in the store, and what its NBT

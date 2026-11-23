@@ -307,25 +307,20 @@ fn orb_temporary_move_cancelled() {
 
 /// An old item (past the first-tick immunity) at `pos` in the air, as the store keeps it.
 fn old_item(id: i32, pos: Vec3) -> crate::entity::Entity {
-    use crate::entity::item::{ItemEntity, SpawnSpec};
-    use crate::entity::{Entity, EntityBase, EntityKind};
     let stack = plank_items::ItemStack::of(
         plank_items::ItemId::from_name("minecraft:stone").unwrap(),
         1,
     );
-    let spawn = SpawnSpec {
+    let uuid = 0x3000 + u128::from(id.unsigned_abs());
+    let spawn = crate::entity::item::SpawnSpec {
         pos: [pos.x, pos.y, pos.z],
         motion: [0.0; 3],
         pickup_delay: 10,
         thrower: None,
     };
-    let uuid = 0x3000 + u128::from(id.unsigned_abs());
-    let mut base = EntityBase::new(id, uuid, type_of("minecraft:item"), pos, 0.25, 0.25);
-    base.tick_count = 400;
-    Entity {
-        base,
-        kind: EntityKind::Item(Box::new(ItemEntity::new(uuid, stack, &spawn, 0.0))),
-    }
+    let mut entity = crate::entity::item::new_entity(id, uuid, stack, &spawn, 0.0);
+    entity.base.tick_count = 400;
+    entity
 }
 
 #[test]

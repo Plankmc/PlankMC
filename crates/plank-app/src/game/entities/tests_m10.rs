@@ -443,7 +443,7 @@ fn summon_with_nbt_motion() {
         state.summon_entity("minecraft:item", at, None),
         Err(SummonError::Failed)
     );
-    // An item goes to the M7 item store; a taken UUID refuses the second one.
+    // An item goes to the store too; a taken UUID refuses the second one.
     let item = Compound::new()
         .with(
             "Item",
@@ -452,11 +452,11 @@ fn summon_with_nbt_motion() {
                 .with("count", 2_i32),
         )
         .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]));
-    let before = state.world.chunks.items.len();
+    let before = state.item_count();
     let item_id = state
         .summon_entity("minecraft:item", at, Some(&item))
         .unwrap();
-    assert_eq!(state.world.chunks.items.len(), before + 1);
+    assert_eq!(state.item_count(), before + 1);
     assert_eq!(
         state.summon_entity("minecraft:item", at, Some(&item)),
         Err(SummonError::DuplicateUuid)
@@ -501,13 +501,13 @@ fn items_unchanged_on_the_wire() {
     assert_eq!(data.items[0].index, golden_data.items[0].index);
     assert!(matches!(data.items[0].value, EntityDataValue::ItemStack(_)));
 
-    // The first update (M7's item tracker step, kept): the position sync, then the stack again.
+    // The first update (the store's tracker pass, 6a″): the position sync, then the stack again.
     clear(&recorder);
     state.tick(Instant::now());
     let sent = kinds(&of_entity(&recorder, id));
     let sync = sent.iter().position(|k| *k == cb::ENTITY_POSITION_SYNC);
     let data = sent.iter().position(|k| *k == cb::SET_ENTITY_DATA);
     assert!(sync.is_some() && data.is_some() && sync < data, "{sent:?}");
-    // Items are not records of the entity store in W1.
-    assert!(state.block_changes.context.entities.get(id).is_none());
+    // Items are records of the entity store (IT, W2).
+    assert!(state.block_changes.context.entities.get(id).is_some());
 }
