@@ -1,0 +1,489 @@
+//! The move handler's collision checks, server-side motion and flying kick (M10 design D42),
+//! through the game loop on a stone floor (top at y = −60).
+
+#![allow(
+    clippy::float_cmp,
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    reason = "exact values and small block coordinates in tests"
+)]
+
+use std::time::Instant;
+
+use plank_ports::testing::MemoryStorage;
+use plank_ports::{JoinRequest, Outbound, SpawnPoint, WorldInfo};
+use plank_protocol::packets::play::{
+    self, AcceptTeleportation, ClientTickEnd, Disconnect, MovePlayerPos, PlayerLoaded,
+};
+use plank_protocol::{Decode, Packet};
+use plank_types::{BlockPos, Difficulty, GameProfile};
+
+use super::super::super::tests::{Channel, Recorder, pump, state_with};
+use super::*;
+use crate::Inbound;
+
+const FLOOR_Y: i32 = -61;
+
+fn world_info() -> WorldInfo {
+    WorldInfo::transient(
+        "world",
+        5,
+        SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        Difficulty::Easy,
+        false,
+    )
+}
+
+/// A joined survival player on a stone floor, its join teleport confirmed and loaded.
+struct Rig {
+    state: ServerState,
+    client: Recorder,
+    spawn: Vec3,
+    _storage: std::sync::Arc<MemoryStorage>,
+    _channel: Channel,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let (mut state, storage, channel) = state_with(2, |_| {}, world_info());
+        let client = Recorder::default();
+        state.handle(
+            Inbound::Join(JoinRequest {
+                connection: 1,
+                profile: GameProfile::offline("Alex"),
+                client_info: None,
+                address: None,
+                sink: Box::new(client.clone()),
+            }),
+            Instant::now(),
+        );
+        pump(&mut state, &storage, &channel);
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+        state.tick(Instant::now());
+        let spawn = state.players[&1].pos();
+        let mut rig = Self {
+            state,
+            client,
+            spawn,
+            _storage: storage,
+            _channel: channel,
+        };
+        for cx in -3..=3 {
+            for cz in -3..=3 {
+                for x in 0..16 {
+                    for z in 0..16 {
+                        rig.set_block(
+                            BlockPos::new(cx * 16 + x, FLOOR_Y, cz * 16 + z),
+                            "minecraft:stone",
+                        );
+                    }
+                }
+            }
+        }
+        rig.send(play::Serverbound::AcceptTeleportation(
+            AcceptTeleportation {
+                teleport_id: VarInt(1),
+                x: spawn.x,
+                y: spawn.y,
+                z: spawn.z,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        ));
+        rig.send(play::Serverbound::PlayerLoaded(PlayerLoaded));
+        rig.tick();
+        rig
+    }
+
+    /// Places `name`'s default state at `pos` when its chunk is loaded.
+    fn set_block(&mut self, pos: BlockPos, name: &str) {
+        let state = plank_data::blocks::default_state(name).unwrap();
+        self.set_state(pos, state);
+    }
+
+    fn set_state(&mut self, pos: BlockPos, state: u16) {
+        if let Some(chunk) = self.state.world.chunks.get_mut(pos.chunk()) {
+            #[allow(clippy::cast_sign_loss, reason = "masked to 0..=15")]
+            chunk.set_block((pos.x & 15) as usize, pos.y, (pos.z & 15) as usize, state);
+        }
+    }
+
+    fn send(&mut self, packet: play::Serverbound) {
+        self.state.handle(
+            Inbound::Packet {
+                connection: 1,
+                packet,
+            },
+            Instant::now(),
+        );
+    }
+
+    fn tick(&mut self) {
+        self.state.tick(Instant::now());
+    }
+
+    fn ticks(&mut self, n: usize) {
+        for _ in 0..n {
+            self.tick();
+        }
+    }
+
+    /// One client tick: a move to `at` with `flags`, then `client_tick_end`.
+    fn move_to(&mut self, at: Vec3, flags: u8) {
+        self.send(play::Serverbound::MovePlayerPos(MovePlayerPos {
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            flags,
+        }));
+        self.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    }
+
+    fn offset(&self, dx: f64, dy: f64, dz: f64) -> Vec3 {
+        Vec3::new(self.spawn.x + dx, self.spawn.y + dy, self.spawn.z + dz)
+    }
+
+    fn player(&mut self) -> &mut Player {
+        self.state.players.get_mut(&1).unwrap()
+    }
+
+    fn pos(&self) -> Vec3 {
+        self.state.players[&1].pos()
+    }
+
+    fn decoded<P: Packet + Decode>(&self) -> Vec<P> {
+        self.client
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|m| match m {
+                Outbound::Packet(bytes) => {
+                    let mut body: &[u8] = bytes;
+                    let id = VarInt::decode(&mut body).ok()?;
+                    (id.0 == P::ID)
+                        .then(|| plank_protocol::decode_exact::<P>(body).ok())
+                        .flatten()
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn positions(&self) -> Vec<PlayerPosition> {
+        self.decoded()
+    }
+
+    fn kicked_for_flying(&self) -> bool {
+        self.decoded::<Disconnect>()
+            .iter()
+            .any(|d| d.reason == TextComponent::translatable(FLYING, vec![]))
+    }
+
+    fn online(&self) -> bool {
+        self.state
+            .players
+            .get(&1)
+            .is_some_and(|p| !p.is_disconnected())
+    }
+}
+
+#[test]
+fn moved_wrongly_tolerance_and_resync() {
+    // A cobweb's stuck multiplier makes the server's own move fall short of the client's.
+    // The contact pass sets the multiplier after the tick's travel, so the next move meets it.
+    let mut rig = Rig::new();
+    let cobweb = Vec3::new(0.25, 0.05, 0.25);
+    rig.state.players_server_travel();
+    rig.player().movement.vitals.body.stuck_speed = cobweb;
+    // 0.3 sideways: the server moves 0.075, 0.225 short (0.050625 squared): tolerated.
+    let target = rig.offset(0.3, 0.0, 0.0);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(rig.pos(), target);
+    assert_eq!(rig.positions().len(), 1, "only the join teleport");
+    // The stuck move zeroes the motion and spends the multiplier.
+    assert_eq!(
+        rig.player().movement.vitals.body.stuck_speed,
+        Vec3::ZERO,
+        "spent"
+    );
+    // Vertical shortfalls never count (vanilla's `yDist` test always holds).
+    rig.tick();
+    rig.state.players_server_travel();
+    rig.player().movement.vitals.body.stuck_speed = cobweb;
+    let up = Vec3::new(target.x, target.y + 1.0, target.z);
+    rig.move_to(up, 0);
+    assert_eq!(rig.pos(), up);
+    assert_eq!(rig.positions().len(), 1);
+    // 0.4 sideways: 0.3 short (0.09 squared): moved wrongly, resynced to where it started with
+    // the move's rotation.
+    rig.tick();
+    rig.state.players_server_travel();
+    rig.player().movement.vitals.body.stuck_speed = cobweb;
+    rig.send(play::Serverbound::MovePlayerPosRot(
+        play::MovePlayerPosRot {
+            x: up.x + 0.4,
+            y: up.y,
+            z: up.z,
+            yaw: 30.0,
+            pitch: 10.0,
+            flags: 0,
+        },
+    ));
+    rig.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
+    let positions = rig.positions();
+    assert_eq!(positions.len(), 2);
+    let resync = &positions[1];
+    assert_eq!(resync.teleport_id.0, 2);
+    assert_eq!((resync.x, resync.y, resync.z), (up.x, up.y, up.z));
+    assert_eq!((resync.yaw, resync.pitch), (30.0, 10.0));
+    assert_eq!(resync.relative, 0);
+    assert_eq!(rig.pos(), up);
+    assert!(rig.online());
+}
+
+#[test]
+fn clipping_into_a_block_is_refused() {
+    let mut rig = Rig::new();
+    let wall_x = rig.spawn.x.floor() as i32 + 2;
+    let block_z = rig.spawn.z.floor() as i32;
+    for y in [-60, -59] {
+        rig.set_block(BlockPos::new(wall_x, y, block_z), "minecraft:stone");
+    }
+    // The client claims to stand 0.2 inside the wall: the server's move stops at the face
+    // (0.2 short, tolerated), but the box at the target touches a block it did not touch.
+    // Where a client stops against the wall: the box is 0.3F (as a double) wide each side.
+    let face = f64::from(wall_x) - f64::from(0.3_f32);
+    let target = Vec3::new(face + 0.2, rig.spawn.y, rig.spawn.z);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 2, "resynced");
+    assert_eq!(rig.pos(), rig.spawn);
+    // Up to the face is accepted.
+    rig.send(play::Serverbound::AcceptTeleportation(
+        AcceptTeleportation {
+            teleport_id: VarInt(2),
+            x: rig.spawn.x,
+            y: rig.spawn.y,
+            z: rig.spawn.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    ));
+    rig.tick();
+    let touching = Vec3::new(face, rig.spawn.y, rig.spawn.z);
+    rig.move_to(touching, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 2);
+    assert_eq!(rig.pos(), touching);
+    // Creative players are never "moved wrongly", but still cannot clip into a new block.
+    rig.player().game_mode = GameMode::Creative;
+    rig.tick();
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 3);
+    assert_eq!(rig.pos(), touching);
+}
+
+#[test]
+fn first_floating_move_not_counted() {
+    // Paper: the standing tick's travel collides below, so the move off the ground still
+    // "stands on something"; only the next move counts as floating.
+    let mut rig = Rig::new();
+    rig.tick();
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    assert!(!rig.player().movement.client_is_floating);
+    rig.ticks(100);
+    assert!(rig.online(), "a single move up is never kicked");
+
+    // The second move (no vertical change) floats: kicked after 80 ticks.
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    assert!(rig.player().movement.client_is_floating);
+    rig.ticks(80);
+    assert!(rig.online(), "80 floating ticks are allowed");
+    rig.tick();
+    assert!(rig.kicked_for_flying());
+}
+
+#[test]
+fn flying_kick_real_shapes_and_pose() {
+    // A stone block above the head: the standing box (inflated by 0.0625) reaches it, the
+    // crouching one does not.
+    for (crouching, kicked) in [(false, false), (true, true)] {
+        let mut rig = Rig::new();
+        let block_y = -55;
+        // The standing box ends 0.03 under the block, its inflated top 0.0325 into it.
+        let feet_y = -56.83;
+        let column = BlockPos::new(
+            rig.spawn.x.floor() as i32,
+            block_y,
+            rig.spawn.z.floor() as i32,
+        );
+        rig.set_block(column, "minecraft:stone");
+        rig.player().set_movement_pose(crouching, false);
+        let float = Vec3::new(rig.spawn.x, feet_y, rig.spawn.z);
+        rig.move_to(float, 0);
+        rig.ticks(2);
+        rig.move_to(float, 0);
+        rig.ticks(81);
+        assert_eq!(rig.kicked_for_flying(), kicked, "crouching {crouching}");
+    }
+
+    // Standing on a bottom slab (its real shape, 0.5 high): the travel lands on it, so the
+    // move off it is not counted either.
+    let mut rig = Rig::new();
+    let slab = plank_data::blocks::default_state("minecraft:stone_slab").unwrap();
+    let cell = BlockPos::new(rig.spawn.x.floor() as i32, -60, rig.spawn.z.floor() as i32);
+    rig.set_state(cell, slab);
+    let on_slab = rig.offset(0.0, 0.5, 0.0);
+    rig.move_to(on_slab, play::move_flags::ON_GROUND);
+    assert_eq!(rig.pos(), on_slab);
+    rig.ticks(2);
+    rig.move_to(rig.offset(0.0, 3.0, 0.0), 0);
+    assert!(!rig.player().movement.client_is_floating);
+
+    // Levitation never floats.
+    let mut rig = Rig::new();
+    let levitation =
+        plank_items::registry::id_of("minecraft:mob_effect", "minecraft:levitation").unwrap();
+    rig.player()
+        .living
+        .effects
+        .add(plank_game::living::effects::MobEffectInstance::new(
+            levitation, 200, 0,
+        ));
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    rig.ticks(2);
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    assert!(!rig.player().movement.client_is_floating);
+}
+
+/// One step of `sqrt(squared)` blocks along X from the spawn.
+fn far_move(rig: &Rig, squared: f64) -> Vec3 {
+    rig.offset(squared.sqrt(), 0.0, 0.0)
+}
+
+#[test]
+fn speed_check_with_knockback_velocity() {
+    // 100.1 squared blocks: corrected for a player at rest (expected 0.0784²)...
+    let mut rig = Rig::new();
+    let target = far_move(&rig, 100.1);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 2, "corrected at rest");
+
+    // ...accepted right after a knockback (a standing player struck from the west, D26): the
+    // tick's travel (the confirmation left the player off the ground, so air friction) leaves
+    // (0.364, 0.2752, 0), 0.208 squared blocks of allowance.
+    let mut rig = Rig::new();
+    rig.player().movement.vitals.body.motion = Vec3::new(0.4, 0.3608, 0.0);
+    let target = far_move(&rig, 100.1);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 1, "accepted with the knockback");
+    assert_eq!(rig.pos(), target);
+    let motion = rig.player().movement.vitals.body.motion;
+    assert!(
+        (motion.x - 0.4 * f64::from(0.91_f32)).abs() < 1e-9,
+        "{motion:?}"
+    );
+    assert!(
+        (motion.y - (0.3608 - 0.08) * f64::from(0.98_f32)).abs() < 1e-9,
+        "{motion:?}"
+    );
+}
+
+#[test]
+fn explosion_velocity_allowance() {
+    // An explosion push (`push_player`) of 1 block per tick upwards allows 0.68 squared blocks
+    // more on the next move.
+    let mut rig = Rig::new();
+    let id = rig.state.players[&1].entity_id();
+    rig.state.push_player(id, Vec3::new(0.0, 1.0, 0.0));
+    let target = far_move(&rig, 100.5);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 1, "accepted after the push");
+
+    // Twenty ticks later the motion has settled back to rest: corrected again.
+    let mut rig = Rig::new();
+    let id = rig.state.players[&1].entity_id();
+    rig.state.push_player(id, Vec3::new(0.0, 1.0, 0.0));
+    rig.ticks(20);
+    let target = far_move(&rig, 100.5);
+    rig.move_to(target, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 2, "corrected once settled");
+    let motion = rig.state.players[&1].movement.vitals.body.motion;
+    assert!(
+        (motion.y + 0.08 * f64::from(0.98_f32)).abs() < 1e-9,
+        "{motion:?}"
+    );
+}
+
+#[test]
+fn travel_rests_falls_and_jumps() {
+    let mut rig = Rig::new();
+    // At rest on the floor: (0, −0.0784, 0), standing on something.
+    rig.player().movement.vitals.body.motion = Vec3::ZERO;
+    rig.ticks(3);
+    // The first travel has no movement to collide with; the second lands.
+    rig.state.players_server_travel();
+    rig.state.players_server_travel();
+    let player = &rig.state.players[&1];
+    assert!((player.movement.vitals.body.motion.y + 0.0784).abs() < 1e-6);
+    assert!(player.movement.vertical_collision_below);
+    // A jump (leaving the ground upwards) sets the jump power 0.42.
+    let up = rig.offset(0.0, 0.42, 0.0);
+    rig.move_to(up, 0);
+    let motion = rig.state.players[&1].movement.vitals.body.motion;
+    assert!((motion.y - f64::from(0.42_f32)).abs() < 1e-9, "{motion:?}");
+    // In the air the travel falls under gravity and drag, and stands on nothing.
+    rig.state.players_server_travel();
+    let player = &rig.state.players[&1];
+    assert!(!player.movement.vertical_collision_below);
+    let expected = (f64::from(0.42_f32) - 0.08) * f64::from(0.98_f32);
+    assert!((player.movement.vitals.body.motion.y - expected).abs() < 1e-9);
+}
+
+#[test]
+fn players_push_each_other() {
+    let mut rig = Rig::new();
+    let id = rig.state.players[&1].entity_id();
+    let before = rig.state.players[&1].movement.vitals.body.motion;
+    // Pushing oneself cancels out; the pusher loses what the pushed gains.
+    rig.state
+        .apply_player_pushes(1, &[(id, Vec3::new(0.05, 0.0, 0.0))]);
+    assert_eq!(rig.state.players[&1].movement.vitals.body.motion, before);
+}
+
+#[test]
+fn movement_suites_unchanged() {
+    // The outcomes the M4 movement captures pin on Paper, on a floor: +11 corrected back to the
+    // spawn, +10 accepted, a single move up never kicked, two moves up kicked for flying.
+    let mut rig = Rig::new();
+    rig.move_to(rig.offset(11.0, 0.0, 0.0), play::move_flags::ON_GROUND);
+    let positions = rig.positions();
+    assert_eq!(positions.len(), 2);
+    assert_eq!(
+        (positions[1].x, positions[1].y, positions[1].z),
+        (rig.spawn.x, rig.spawn.y, rig.spawn.z)
+    );
+    assert_eq!(positions[1].teleport_id.0, 2);
+
+    let mut rig = Rig::new();
+    let ten = rig.offset(10.0, 0.0, 0.0);
+    rig.move_to(ten, play::move_flags::ON_GROUND);
+    assert_eq!(rig.positions().len(), 1);
+    assert_eq!(rig.pos(), ten);
+
+    let mut rig = Rig::new();
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    rig.ticks(120);
+    assert!(rig.online());
+
+    let mut rig = Rig::new();
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    rig.ticks(2);
+    rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
+    rig.ticks(90);
+    assert!(rig.kicked_for_flying());
+}

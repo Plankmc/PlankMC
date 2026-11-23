@@ -1,30 +1,50 @@
-//! Server-side movement handling and validation (M4 design D1, D4, D5, D18): move packets,
-//! teleports and their confirmation, `client_tick_end`, the `player_loaded` gate, "moved too
-//! quickly" and the flying kick.
+//! Server-side movement handling and validation (M4 design D1, D4, D5, D18; M10 design D42):
+//! move packets, teleports and their confirmation, `client_tick_end`, the `player_loaded` gate,
+//! "moved too quickly", "moved wrongly", the clip-into-block rejection, the flying kick and the
+//! player's server-side motion.
 //!
 //! It ports vanilla 26.3 `ServerGamePacketListenerImpl` (`handleMovePlayer`,
 //! `handlePlayerPositionChange`, `handleAcceptTeleportPacket`, `updateAwaitingTeleport`,
 //! `teleport`, `tickPlayer`) with Paper's changes where they differ: the speed check uses
 //! Spigot's `moved-too-quickly-multiplier`, the "large move vectors" fix and the wall-clock
-//! `allowedPlayerTicks` allowance. Vanilla's own formula is noted where it differs.
+//! `allowedPlayerTicks` allowance; "moved wrongly" rejects at once (Paper's fail-move event
+//! with no listener) and the clip check is Paper's `hasNewCollision` after the player was
+//! placed at the target. Vanilla's own formula is noted where it differs.
 //!
-//! Not ported yet (they need collisions, M4 design §0): `player.move` with collisions, "moved
-//! wrongly", the clip-into-block rejection and support-block resends. Each accepted move is
-//! recorded (M10 D25) for the fall check and the movement exhaustion (`player/fall.rs`) and
-//! the contact pass of the living tick (`player/living.rs`). Every move that passes the arithmetic checks is accepted as if `move()`
-//! reached the target, which is exact above flat ground.
+//! The speed check expects the player's server-side motion (`PlayerBody::motion`: knockback,
+//! explosion pushes, jumps), which the server-side travel ([`physics::travel`]) evolves once
+//! per tick: [`ServerState::players_server_travel`] runs it in the living phase, and a move
+//! packet first catches up on the ticks it has not run (the travel needs the world, which
+//! the connection tick does not see). The travel's collisions also decide "stands on
+//! something", so the first move up from the ground is not counted by the flying kick.
+//!
+//! Each accepted move is recorded (M10 D25) for the fall check and the movement exhaustion
+//! (`player/fall.rs`) and the contact pass of the living tick (`player/living.rs`). Not ported:
+//! the support-block resend for a player standing on air (`forceSendPlayerSupportBlocks`), the
+//! post-impulse grace (wind charges and the mace, M10b), elytra and riptide (M10b).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use plank_data::blocks;
+use plank_data::shapes::Aabb;
+use plank_game::entity::EntityRef;
+use plank_game::entity::physics::shapes::CollisionContext;
+use plank_game::world::PlayerFacts;
+use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{self, PlayerPosition, SetChunkCacheCenter};
 use plank_protocol::types::VarInt;
 use plank_types::{ChunkPos, GameMode, TextComponent, Vec3};
 use tracing::{debug, warn};
 
+use self::physics::{ChunkBlocks, MoveInput, TravelInput, TravelState};
+use super::super::ServerState;
 use super::super::chunks::ChunkManager;
 use super::{Player, chunk_of};
 use crate::ServerSettings;
+
+mod physics;
+#[cfg(test)]
+mod tests_m10;
 
 /// The translation key of every invalid-movement kick ("Invalid move player packet
 /// received").
@@ -38,6 +58,12 @@ const CLIENT_LOAD_TIMEOUT_TICKS: i32 = 60;
 /// `getMaximumFlyingTicks` for the player's default gravity 0.08: `ceil(80 * max(0.08 /
 /// 0.08, 1))`.
 const MAX_FLYING_TICKS: i32 = 80;
+/// Spigot's `moved-wrongly-threshold` (vanilla's 0.0625): the squared lateral distance the
+/// server's own move may fall short of the client's target.
+const MOVED_WRONGLY_THRESHOLD: f64 = 0.0625;
+/// At most this many missed travel ticks are caught up before a move (the motion has long
+/// settled by then).
+const MAX_TRAVEL_CATCH_UP: u32 = 100;
 /// Squared blocks a player may move per move packet on foot (`metersPerTick`; 300 with an
 /// elytra, which Plank does not model).
 const METERS_PER_TICK: f32 = 100.0;
@@ -94,6 +120,22 @@ pub(super) struct Movement {
     /// dispatch from the world's tick state): while `/tick` freezes the game, move packets
     /// are neither counted nor speed-checked.
     pub(in crate::game) runs_normally: bool,
+    /// `verticalCollisionBelow` (M10 D42): the last move with a vertical part (the client's or
+    /// the server-side travel's) was stopped from below; "stands on something".
+    vertical_collision_below: bool,
+    /// The ground state the server-side travel left (`onGround` between packets); `None`
+    /// once a move packet set the client's.
+    travel_on_ground: Option<bool>,
+    /// Ticks whose server-side travel has not run yet (caught up by the next move).
+    travel_due: u32,
+    /// The shift key is down (crouching pose; refreshed from the tracker by
+    /// [`ServerState::players_server_travel`]).
+    shift_key_down: bool,
+    /// Sprinting (refreshed like `shift_key_down`).
+    sprinting: bool,
+    /// `pistonDeltas` (X, Y, Z) and `pistonDeltasGameTime`: a piston moves the player at most
+    /// ±0.51 per axis per game tick.
+    piston_deltas: ([f64; 3], i64),
 }
 
 impl Movement {
@@ -121,6 +163,12 @@ impl Movement {
             last_tick: 0,
             vitals: super::living::Vitals::default(),
             runs_normally: true,
+            vertical_collision_below: false,
+            travel_on_ground: None,
+            travel_due: 0,
+            shift_key_down: false,
+            sprinting: false,
+            piston_deltas: ([0.0; 3], i64::MIN),
         }
     }
 
@@ -281,6 +329,7 @@ impl Player {
 
     /// `handlePlayerPositionChange` for a player that is not a passenger and not sleeping
     /// (Plank has neither).
+    #[allow(clippy::too_many_lines, reason = "vanilla's handler, step by step")]
     fn position_change(
         &mut self,
         requested: Vec3,
@@ -290,6 +339,8 @@ impl Player {
         chunks: &ChunkManager,
         settings: &ServerSettings,
     ) {
+        // The server-side travel of the ticks since the last move (D42).
+        self.catch_up_travel(chunks);
         let target = Vec3::new(
             requested.x.clamp(-MOVE_XZ, MOVE_XZ),
             requested.y.clamp(-MOVE_Y, MOVE_Y),
@@ -304,9 +355,9 @@ impl Player {
             target.y - first_good.y,
             target.z - first_good.z,
         );
-        // Plank does not simulate velocity (no knockback or explosions yet), so the expected
-        // distance is always 0.
-        let expected = 0.0;
+        // `getDeltaMovement().lengthSqr()`: knockback, explosions and jumps widen the check.
+        let motion = self.movement.vitals.body.motion;
+        let expected = motion.x * motion.x + motion.y * motion.y + motion.z * motion.z;
         // Paper: "fix large move vectors" also measures from the current and the last good
         // position (vanilla only uses the distance from `first_good`).
         let moved = target
@@ -339,23 +390,96 @@ impl Player {
             }
         }
 
-        // The move is accepted (no collisions yet).
-        let dy_from_last_good = target.y - self.movement.last_good.y;
+        // The server's own move of the player's box with the client's delta (D42).
+        let last_good = self.movement.last_good;
+        let delta = Vec3::new(
+            target.x - last_good.x,
+            target.y - last_good.y,
+            target.z - last_good.z,
+        );
+        let server_on_ground = self.movement.travel_on_ground.unwrap_or(self.on_ground);
+        // `jumpFromGround` when leaving the ground upwards.
+        if server_on_ground && !on_ground && delta.y > 0.0 {
+            self.jump_from_ground(chunks);
+        }
+        let stands_on_something = self.movement.vertical_collision_below;
+        let was_on_ground = self.on_ground;
+        let world = ChunkBlocks::new(chunks, None);
+        let old_box = self.pose_box(start);
+        let context = self.collision_context(start);
+        let move_input = self.move_input();
+        let body = &mut self.movement.vitals.body;
+        let result = physics::entity_move(
+            &world,
+            &context,
+            &old_box,
+            delta,
+            &move_input,
+            server_on_ground,
+            &mut body.motion,
+            &mut body.stuck_speed,
+        );
+        self.movement.vertical_collision_below = result.below(stands_on_something);
+        // Paper (SPIGOT-5810): the move's ground state is replaced by the client's.
+        self.movement.travel_on_ground = None;
+        self.on_ground = on_ground;
+        let moved_to = Vec3::new(
+            start.x + result.movement.x,
+            start.y + result.movement.y,
+            start.z + result.movement.z,
+        );
+        // Paper's guess at whether the move collided.
+        #[allow(clippy::float_cmp, reason = "Paper compares exactly")]
+        let did_collide = moved_to != target;
+        // "Moved wrongly": vanilla's `yDist > -0.5 || yDist < 0.5` always holds, so only the
+        // lateral shortfall counts.
+        let (wrong_x, wrong_z) = (target.x - moved_to.x, target.z - moved_to.z);
+        let wrongly = wrong_x * wrong_x + wrong_z * wrong_z;
+        let moved_wrongly = wrongly > MOVED_WRONGLY_THRESHOLD
+            && self.game_mode != GameMode::Creative
+            && self.game_mode != GameMode::Spectator;
+        if moved_wrongly {
+            warn!("{} moved wrongly!", self.profile.name);
+        }
+        // Paper's `hasNewCollision` after placing the player at the target: a spectator
+        // (`noPhysics`) is never refused.
+        let no_physics = self.game_mode == GameMode::Spectator;
+        let mut allowed = no_physics || !moved_wrongly;
+        if !no_physics && allowed {
+            let new_box = self.pose_box(target);
+            #[allow(clippy::float_cmp, reason = "Paper compares the boxes exactly")]
+            let box_changed = old_box != new_box;
+            if did_collide || box_changed {
+                let context = self.collision_context(target);
+                allowed = !physics::has_new_collision(&world, &context, &old_box, &new_box);
+            }
+        }
+        if !allowed {
+            // `internalTeleport` back to the start, then `doCheckFallDamage` of no movement;
+            // the move's contact record is dropped (`removeLatestMovementRecording`).
+            self.teleport_to(start, target_yaw, target_pitch);
+            self.movement
+                .vitals
+                .fall_moves
+                .push((start, self.pos, was_on_ground, on_ground));
+            return;
+        }
+
+        // The move is accepted.
+        let dy_from_last_good = delta.y;
         self.set_pos(target);
         self.snap_rotation(target_yaw, target_pitch);
-        // `playerStandsOnSomething` (`verticalCollisionBelow`) is left out: when no block is
-        // around, nothing can be below within 0.55 blocks.
         self.movement.client_is_floating = dy_from_last_good >= -0.03125
+            && !stands_on_something
             && self.game_mode != GameMode::Spectator
             && !settings.allow_flight
             && !self.abilities.may_fly
-            && no_blocks_around(chunks, target);
+            && !self.has_effect("minecraft:levitation")
+            && no_blocks_around(chunks, &self.pose_box(target));
         // M10 D25: the accepted move's segment, for the fall check and the contact pass.
-        let was_on_ground = self.on_ground;
         self.movement
             .vitals
             .record_move(start, self.pos, was_on_ground, on_ground);
-        self.on_ground = on_ground;
         self.update_chunk_center(settings);
         self.movement.last_good = self.pos;
     }
@@ -463,6 +587,7 @@ impl Player {
         self.reset_position();
         self.movement.above_ground_ticks = 0;
         self.on_ground = true;
+        self.movement.travel_on_ground = None;
     }
 
     /// `Entity.lookAt(anchor, target)`: turns the player towards `target` from its feet or
@@ -494,7 +619,8 @@ impl Player {
     // -----------------------------------------------------------------------------------------
 
     /// The movement part of `tickPlayer` (and `tickClientLoadTimeout`), run once per tick
-    /// after the packets of the previous tick. Returns whether the player was kicked.
+    /// after the packets of the previous tick. Returns whether the player was kicked. The
+    /// tick's server-side travel is due from here on ([`Player::server_travel`]).
     pub(super) fn tick_movement(&mut self) -> bool {
         self.reset_position();
         if self.movement.client_load_timer > 0 {
@@ -502,18 +628,353 @@ impl Player {
         }
         self.movement.tick_count = self.movement.tick_count.wrapping_add(1);
         self.movement.known_move_packets = self.movement.received_move_packets;
+        self.movement.travel_due = (self.movement.travel_due + 1).min(MAX_TRAVEL_CATCH_UP);
         if self.movement.client_is_floating {
-            self.movement.above_ground_ticks += 1;
-            if self.movement.above_ground_ticks > MAX_FLYING_TICKS {
-                warn!("{} was kicked for floating too long!", self.profile.name);
-                self.kick(TextComponent::translatable(FLYING, vec![]));
-                return true;
+            // Dead players are not counted (`isDeadOrDying`).
+            if !self.living.is_dead_or_dying() {
+                self.movement.above_ground_ticks += 1;
+                if self.movement.above_ground_ticks > self.max_flying_ticks() {
+                    warn!("{} was kicked for floating too long!", self.profile.name);
+                    self.kick(TextComponent::translatable(FLYING, vec![]));
+                    return true;
+                }
             }
         } else {
-            self.movement.client_is_floating = false;
             self.movement.above_ground_ticks = 0;
         }
         false
+    }
+
+    /// `getMaximumFlyingTicks`: `ceil(80 × max(0.08 / gravity, 1))`, unbounded without
+    /// gravity.
+    fn max_flying_ticks(&self) -> i32 {
+        let gravity = self.gravity();
+        if gravity < f64::from(1.0e-5_f32) {
+            return i32::MAX;
+        }
+        let modifier = 0.08 / gravity;
+        // At most 80 × 0.08 / 1e-5 = 640 000 ticks.
+        #[allow(clippy::cast_possible_truncation, reason = "bounded above")]
+        let ticks = (f64::from(MAX_FLYING_TICKS) * modifier.max(1.0)).ceil() as i32;
+        ticks
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Movement: server-side physics (M10 D42)
+    // -----------------------------------------------------------------------------------------
+
+    /// One tick of the server-side travel (`aiStep`'s `travel` with no input): the motion
+    /// evolves and "stands on something" follows the travel's collisions. Marks the tick's
+    /// travel as done; [`ServerState::players_server_travel`] calls it once per tick.
+    #[allow(
+        dead_code,
+        reason = "the tick and the living tick call it once the lead wires them (M10 W4 PM)"
+    )]
+    pub(in crate::game) fn server_travel(&mut self, chunks: &ChunkManager) {
+        self.movement.travel_due = 0;
+        self.travel_once(chunks);
+    }
+
+    /// Runs the travel of the ticks that have not run it yet (at most
+    /// [`MAX_TRAVEL_CATCH_UP`]), from the current position.
+    fn catch_up_travel(&mut self, chunks: &ChunkManager) {
+        let due = std::mem::take(&mut self.movement.travel_due);
+        for _ in 0..due {
+            self.travel_once(chunks);
+        }
+    }
+
+    fn travel_once(&mut self, chunks: &ChunkManager) {
+        let pos = self.pos;
+        let facts = self.movement_facts(pos);
+        let mut world = ChunkBlocks::new(chunks, Some(facts));
+        let fluids = physics::fluid_heights(&mut world, self.entity_id());
+        let attribute = |name: &str| self.living.attributes.value(name);
+        let input = TravelInput {
+            pos,
+            aabb: self.pose_box(pos),
+            context: self.collision_context(pos),
+            move_input: self.move_input(),
+            gravity: self.gravity(),
+            slow_falling: self.has_effect("minecraft:slow_falling"),
+            levitation: self.effect_amplifier("minecraft:levitation"),
+            dolphins_grace: self.has_effect("minecraft:dolphins_grace"),
+            flying: self.abilities.flying,
+            sprinting: self.movement.sprinting,
+            shift_key_down: self.movement.shift_key_down,
+            walks_on_powder_snow: self.walks_on_powder_snow(),
+            was_in_powder_snow: self.movement.vitals.body.was_in_powder_snow,
+            friction_modifier: attribute("minecraft:friction_modifier"),
+            air_drag_modifier: attribute("minecraft:air_drag_modifier"),
+            water_movement_efficiency: attribute("minecraft:water_movement_efficiency"),
+            fluids,
+        };
+        let body = &self.movement.vitals.body;
+        let mut state = TravelState {
+            motion: body.motion,
+            stuck: body.stuck_speed,
+            on_ground: self.movement.travel_on_ground.unwrap_or(self.on_ground),
+            below: self.movement.vertical_collision_below,
+        };
+        physics::travel(&world, &input, &mut state);
+        let body = &mut self.movement.vitals.body;
+        body.motion = state.motion;
+        body.stuck_speed = state.stuck;
+        self.movement.travel_on_ground = Some(state.on_ground);
+        self.movement.vertical_collision_below = state.below;
+    }
+
+    /// `LivingEntity.jumpFromGround`: the motion rises to the jump power (`jump_strength` ×
+    /// the block jump factor + jump boost); a sprinting jump adds 0.2 forward.
+    fn jump_from_ground(&mut self, chunks: &ChunkManager) {
+        let world = ChunkBlocks::new(chunks, None);
+        let factor = physics::block_jump_factor(&world, self.pos, &self.pose_box(self.pos));
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla's jump power is a float"
+        )]
+        let strength = self.living.attributes.value("minecraft:jump_strength") as f32;
+        #[allow(clippy::cast_precision_loss, reason = "small amplifiers")]
+        let boost = self
+            .effect_amplifier("minecraft:jump_boost")
+            .map_or(0.0, |amplifier| 0.1 * (amplifier as f32 + 1.0));
+        let power = strength * factor + boost;
+        if power <= 1.0e-5 {
+            return;
+        }
+        let sprinting = self.movement.sprinting;
+        let angle = self.yaw * (std::f32::consts::PI / 180.0);
+        let body = &mut self.movement.vitals.body;
+        body.motion.y = f64::from(power).max(body.motion.y);
+        if sprinting {
+            body.motion.x += f64::from(-angle.sin()) * 0.2;
+            body.motion.z += f64::from(angle.cos()) * 0.2;
+        }
+    }
+
+    /// `Entity.move(PISTON or SHULKER_BOX, delta)` of the player (M10 D40, D42): a piston's
+    /// share is clamped to ±0.51 per axis per game tick (only its first non-zero axis counts,
+    /// a share of at most 1e-5 is none); the box collides with the blocks (the step-up rule
+    /// included), the stuck multiplier is left alone, and the server-side position moves. The
+    /// client simulates the same push, so nothing is sent; the next tick's `resetPosition`
+    /// takes the new position as the base of the speed check.
+    #[allow(
+        dead_code,
+        reason = "the entity events' arm calls it once the lead wires it (M10 W4 PM)"
+    )]
+    pub(in crate::game) fn push_move(
+        &mut self,
+        chunks: &ChunkManager,
+        mut delta: Vec3,
+        piston: bool,
+        game_time: i64,
+    ) {
+        if piston {
+            delta = self.limit_piston_movement(delta, game_time);
+            if delta == Vec3::ZERO {
+                return;
+            }
+        }
+        let world = ChunkBlocks::new(chunks, None);
+        let start = self.pos;
+        let aabb = self.pose_box(start);
+        let context = self.collision_context(start);
+        let move_input = self.move_input();
+        let on_ground = self.movement.travel_on_ground.unwrap_or(self.on_ground);
+        // A piston's move skips the stuck multiplier.
+        let mut no_stuck = Vec3::ZERO;
+        let result = physics::entity_move(
+            &world,
+            &context,
+            &aabb,
+            delta,
+            &move_input,
+            on_ground,
+            &mut self.movement.vitals.body.motion,
+            &mut no_stuck,
+        );
+        self.movement.vertical_collision_below =
+            result.below(self.movement.vertical_collision_below);
+        if let Some((_, below)) = result.vertical
+            && !move_input.no_physics
+        {
+            self.movement.travel_on_ground = Some(below);
+        }
+        let m = result.movement;
+        let moved_sqr = m.x * m.x + m.y * m.y + m.z * m.z;
+        let delta_sqr = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+        if moved_sqr > 1.0e-7 || delta_sqr - moved_sqr < 1.0e-7 {
+            let to = Vec3::new(start.x + m.x, start.y + m.y, start.z + m.z);
+            self.set_pos(to);
+            let movements = &mut self.movement.vitals.movements;
+            if movements.len() >= 100 {
+                movements.remove(0);
+            }
+            movements.push((start, self.pos));
+        }
+    }
+
+    /// `limitPistonMovement`.
+    fn limit_piston_movement(&mut self, vec: Vec3, game_time: i64) -> Vec3 {
+        if vec.x * vec.x + vec.y * vec.y + vec.z * vec.z <= 1.0e-7 {
+            return vec;
+        }
+        let (deltas, time) = &mut self.movement.piston_deltas;
+        if *time != game_time {
+            *deltas = [0.0; 3];
+            *time = game_time;
+        }
+        let tiny = |v: f64| v.abs() <= f64::from(1.0e-5_f32);
+        let (axis, amount) = if vec.x != 0.0 {
+            (0, vec.x)
+        } else if vec.y != 0.0 {
+            (1, vec.y)
+        } else if vec.z != 0.0 {
+            (2, vec.z)
+        } else {
+            return Vec3::ZERO;
+        };
+        let clamped = (amount + deltas[axis]).clamp(-0.51, 0.51);
+        let allowed = clamped - deltas[axis];
+        deltas[axis] = clamped;
+        if tiny(allowed) {
+            return Vec3::ZERO;
+        }
+        let mut out = [0.0; 3];
+        out[axis] = allowed;
+        Vec3::new(out[0], out[1], out[2])
+    }
+
+    /// `ServerPlayer.teleportRelative(dx, dy, dz)` (push-up blocks, shulker lids): the
+    /// connection's teleport with every relative flag: the position moves by `delta`, the
+    /// rotation and the motion stay, and `player_position` carries the offset with all nine
+    /// relative bits for the client to confirm.
+    #[allow(
+        dead_code,
+        reason = "the entity events' arm calls it once the lead wires it (M10 W4 PM)"
+    )]
+    pub(in crate::game) fn teleport_relative(&mut self, delta: Vec3) {
+        const ALL_RELATIVE: i32 = 0x1FF;
+        self.movement.awaiting_time = self.movement.tick_count;
+        self.movement.awaiting_id = self.movement.awaiting_id.wrapping_add(1);
+        if self.movement.awaiting_id == i32::MAX {
+            self.movement.awaiting_id = 0;
+        }
+        let pos = self.pos;
+        self.set_pos(Vec3::new(pos.x + delta.x, pos.y + delta.y, pos.z + delta.z));
+        self.movement.awaiting = Some(self.pos);
+        self.send(&PlayerPosition {
+            teleport_id: VarInt(self.movement.awaiting_id),
+            x: delta.x,
+            y: delta.y,
+            z: delta.z,
+            delta_x: 0.0,
+            delta_y: 0.0,
+            delta_z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            relative: ALL_RELATIVE,
+        });
+    }
+
+    /// The player's box at `pos` in its pose (crouching or standing), scaled.
+    pub(in crate::game) fn pose_box(&self, pos: Vec3) -> Aabb {
+        let size = if self.crouching() {
+            physics::CROUCHING
+        } else {
+            physics::STANDING
+        };
+        physics::player_box(pos, size, self.living.attributes.value("minecraft:scale"))
+    }
+
+    /// The crouching pose: the shift key is down and the player does not fly.
+    fn crouching(&self) -> bool {
+        self.movement.shift_key_down && !self.abilities.flying
+    }
+
+    /// `CollisionContext.of(player)` at `pos`.
+    fn collision_context(&self, pos: Vec3) -> CollisionContext {
+        let holds_scaffolding = self
+            .inventory()
+            .items
+            .main_hand()
+            .client_view()
+            .item()
+            .name()
+            == "minecraft:scaffolding";
+        CollisionContext {
+            entity: Some(EntityRef::Player(self.entity_id())),
+            entity_bottom: pos.y,
+            descending: self.movement.shift_key_down,
+            walks_on_powder_snow: self.walks_on_powder_snow(),
+            falling_block: false,
+            holds_scaffolding,
+            fall_distance: self.living.fall_distance,
+        }
+    }
+
+    /// `PowderSnowBlock.canEntityWalkOnPowderSnow`: leather boots.
+    fn walks_on_powder_snow(&self) -> bool {
+        self.inventory().items.client_view(36).item().name() == "minecraft:leather_boots"
+    }
+
+    /// What `Entity.move` reads about the player.
+    fn move_input(&self) -> MoveInput {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla's step height is a float"
+        )]
+        let step_height = self.living.attributes.value("minecraft:step_height") as f32;
+        MoveInput {
+            no_physics: self.game_mode == GameMode::Spectator,
+            step_height,
+            suppresses_bounce: self.movement.shift_key_down,
+            gravity: self.gravity(),
+            movement_efficiency: self
+                .living
+                .attributes
+                .value("minecraft:movement_efficiency"),
+        }
+    }
+
+    /// `getGravity`.
+    fn gravity(&self) -> f64 {
+        self.living.attributes.value("minecraft:gravity")
+    }
+
+    /// `hasEffect(name)`.
+    fn has_effect(&self, name: &str) -> bool {
+        self.effect_amplifier(name).is_some()
+    }
+
+    /// The amplifier of the effect `name`, if active.
+    fn effect_amplifier(&self, name: &str) -> Option<i32> {
+        plank_items::registry::id_of("minecraft:mob_effect", name)
+            .and_then(|effect| self.living.effects.amplifier(effect))
+    }
+
+    /// The player as the fluid scan sees it.
+    fn movement_facts(&self, pos: Vec3) -> PlayerFacts {
+        let crouching = self.crouching();
+        let scale = self.living.attributes.value("minecraft:scale");
+        PlayerFacts {
+            entity_id: self.entity_id(),
+            feet: pos,
+            bounding_box: self.pose_box(pos),
+            eyes: Vec3::new(pos.x, pos.y + physics::eye_height(crouching, scale), pos.z),
+            game_mode: self.game_mode,
+            alive: !self.living.is_dead_or_dying(),
+            sneaking: crouching,
+            creative_flying: self.game_mode == GameMode::Creative && self.abilities.flying,
+            spectator: self.game_mode == GameMode::Spectator,
+            on_ground: self.on_ground,
+        }
+    }
+
+    /// Sets the pose facts the physics reads: the shift key and sprinting.
+    pub(in crate::game) fn set_movement_pose(&mut self, shift_key_down: bool, sprinting: bool) {
+        self.movement.shift_key_down = shift_key_down;
+        self.movement.sprinting = sprinting;
     }
 
     /// `resetPosition`.
@@ -559,6 +1020,64 @@ impl Player {
                 z: VarInt(center.z),
             });
             self.apply_view(view);
+        }
+    }
+}
+
+impl ServerState {
+    /// The server-side travel of every player for this tick (M10 D42; vanilla's `aiStep`
+    /// `travel` inside `doTick`), after the living ticks: the pose facts are refreshed from
+    /// the tracker first.
+    #[allow(
+        dead_code,
+        reason = "the tick and the living tick call it once the lead wires them (M10 W4 PM)"
+    )]
+    pub(in crate::game) fn players_server_travel(&mut self) {
+        let chunks = &self.world.chunks;
+        let tracking = &self.tracking;
+        let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
+        connections.sort_unstable();
+        for connection in connections {
+            let Some(player) = self.players.get_mut(&connection) else {
+                continue;
+            };
+            if player.disconnected {
+                continue;
+            }
+            player.set_movement_pose(
+                tracking.is_crouching(connection),
+                tracking.is_sprinting(connection),
+            );
+            player.server_travel(chunks);
+        }
+    }
+
+    /// `Entity.push(Entity)` between players (M10 D24, D42): each pushed player (entity id,
+    /// share) gains its share of motion and the pusher (`connection`) loses it. The pushes come
+    /// from the living tick's `pushEntities` report.
+    #[allow(
+        dead_code,
+        reason = "the tick and the living tick call it once the lead wires them (M10 W4 PM)"
+    )]
+    pub(in crate::game) fn apply_player_pushes(
+        &mut self,
+        connection: ConnectionId,
+        pushes: &[(i32, Vec3)],
+    ) {
+        for &(target, share) in pushes {
+            let Some(target) = self.connection_of(target) else {
+                continue;
+            };
+            for (who, sign) in [(target, 1.0), (connection, -1.0)] {
+                if let Some(player) = self.players.get_mut(&who) {
+                    let motion = &mut player.movement.vitals.body.motion;
+                    *motion = Vec3::new(
+                        motion.x + sign * share.x,
+                        motion.y + sign * share.y,
+                        motion.z + sign * share.z,
+                    );
+                }
+            }
         }
     }
 }
@@ -621,31 +1140,19 @@ pub(super) fn wrap_degrees(angle: f32) -> f32 {
     wrapped
 }
 
-/// The player's standing half width (`0.6F / 2`) and height (`1.8F`), as Java widens them.
-const HALF_WIDTH: f32 = 0.3;
-const HEIGHT: f32 = 1.8;
-
-/// `noBlocksAround`: every block state in the player's box, inflated by 0.0625 and extended
-/// 0.55 down, is air. Plank compares states only (D4); a block in a chunk that is not loaded
-/// counts as not air, so a player is never kicked for flying over terrain the server cannot
-/// see (vanilla would load the chunk). The standing box is used for every pose.
-fn no_blocks_around(chunks: &ChunkManager, pos: Vec3) -> bool {
-    let half = f64::from(HALF_WIDTH);
-    let min = Vec3::new(
-        pos.x - half - 0.0625,
-        pos.y - 0.0625 - 0.55,
-        pos.z - half - 0.0625,
-    );
-    let max = Vec3::new(
-        pos.x + half + 0.0625,
-        pos.y + f64::from(HEIGHT) + 0.0625,
-        pos.z + half + 0.0625,
-    );
-    let [x0, y0, z0, x1, y1, z1] = [min.x, min.y, min.z, max.x, max.y, max.z].map(floor_block);
+/// `noBlocksAround` (Paper's loop): every block state in the player's box (`aabb`, its
+/// pose's), inflated by 0.0625 and extended 0.55 down, is air; a block in a chunk that is not
+/// loaded is skipped (`getBlockStateIfLoaded`). States are compared, not shapes: a flower
+/// counts as a block.
+fn no_blocks_around(chunks: &ChunkManager, aabb: &Aabb) -> bool {
+    let min = [aabb[0] - 0.0625, aabb[1] - 0.0625 - 0.55, aabb[2] - 0.0625];
+    let max = [aabb[3] + 0.0625, aabb[4] + 0.0625, aabb[5] + 0.0625];
+    let [x0, y0, z0, x1, y1, z1] =
+        [min[0], min[1], min[2], max[0], max[1], max[2]].map(floor_block);
     for x in x0..=x1 {
         for z in z0..=z1 {
             let Some(chunk) = chunks.get(ChunkPos::new(x >> 4, z >> 4)) else {
-                return false;
+                continue;
             };
             // `x & 15` and `z & 15` are 0..=15.
             #[allow(clippy::cast_sign_loss, reason = "masked to 0..=15")]
