@@ -170,3 +170,103 @@ fn overworld_router_matches_vanilla_26_3() {
         );
     }
 }
+
+#[test]
+fn overworld_aquifer_chunks_match_vanilla_26_3() {
+    let cases = [
+        (
+            0,
+            0,
+            0,
+            8_705_266_353_830_042_456u64,
+            [31_899, 627, 0, 65_778],
+        ),
+        (
+            0,
+            -64,
+            128,
+            (-5_615_830_607_266_552_479i64).cast_unsigned(),
+            [35_000, 0, 0, 63_304],
+        ),
+        (
+            0,
+            256,
+            -192,
+            (-3_649_706_833_463_556_639i64).cast_unsigned(),
+            [23_914, 5_127, 174, 69_089],
+        ),
+        (
+            1_234_567,
+            0,
+            0,
+            (-8_728_816_013_938_142_709i64).cast_unsigned(),
+            [28_812, 2_130, 0, 67_362],
+        ),
+        (
+            1_234_567,
+            -64,
+            128,
+            (-148_467_009_412_907_520i64).cast_unsigned(),
+            [32_123, 367, 0, 65_814],
+        ),
+        (
+            1_234_567,
+            256,
+            -192,
+            (-4_681_387_828_871_757_240i64).cast_unsigned(),
+            [30_003, 2_241, 0, 66_060],
+        ),
+        (
+            -4_172_144_997_902_289_642,
+            0,
+            0,
+            3_987_596_755_364_904_736,
+            [26_117, 2_645, 0, 69_542],
+        ),
+        (
+            -4_172_144_997_902_289_642,
+            -64,
+            128,
+            (-7_372_088_380_606_354_652i64).cast_unsigned(),
+            [27_579, 3_891, 0, 66_834],
+        ),
+        (
+            -4_172_144_997_902_289_642,
+            256,
+            -192,
+            7_817_435_268_448_758_218,
+            [54_133, 0, 36, 44_135],
+        ),
+    ];
+    let overworld = dimension_type("minecraft:overworld").unwrap();
+
+    for (seed, chunk_x, chunk_z, expected_hash, expected_counts) in cases {
+        let chunk = NoiseGenerator::new(seed, "minecraft:overworld")
+            .unwrap()
+            .generate(ChunkPos::new(chunk_x, chunk_z), overworld);
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut counts = [0usize; 4];
+        for z in 0usize..16 {
+            for x in 0usize..16 {
+                for y in (-64..320).rev() {
+                    let name = blocks::block_of_state(chunk.block(x, y, z)).unwrap().name;
+                    let category = match name {
+                        "minecraft:stone" => 0,
+                        "minecraft:water" => 1,
+                        "minecraft:lava" => 2,
+                        "minecraft:air" => 3,
+                        _ => panic!("unexpected base block {name} at {x},{y},{z}"),
+                    };
+                    counts[category] += 1;
+                    hash ^= u64::try_from(category).unwrap();
+                    hash = hash.wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+        assert_eq!(
+            (hash, counts),
+            (expected_hash, expected_counts),
+            "seed {seed}, chunk {chunk_x},{chunk_z}"
+        );
+    }
+}
