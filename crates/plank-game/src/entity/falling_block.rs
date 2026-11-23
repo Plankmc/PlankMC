@@ -36,7 +36,9 @@
 //! * in the air: after 100 ticks at or below `min_y` or above the build height, or after 600
 //!   ticks (unless Paper's `Paper.AutoExpire` is false), the item drops (with `DropItem` and
 //!   `entity_drops`) and the entity is discarded;
-//! * the motion is scaled by 0.98.
+//! * what drops and breaks (the item, `on_broken_after_fall`) is the block the tick started
+//!   with: an anvil chipped by the landing's fall damage drops its earlier stage;
+//! * the motion is scaled by the float 0.98 (widened to a double, [`DRAG`]).
 //!
 //! # Damage
 //!
@@ -75,8 +77,9 @@ use crate::world::{BlockWorld, Direction, relative};
 
 /// Gravity per tick (`getDefaultGravity`).
 pub const GRAVITY: f64 = 0.04;
-/// The drag applied at the end of every tick.
-pub const DRAG: f64 = 0.98;
+/// The drag applied at the end of every tick (`getAirDrag`: the float 0.98 widened, so the
+/// motion is scaled by 0.9800000190734863, not the double 0.98).
+pub const DRAG: f64 = 0.98_f32 as f64;
 /// Width and height of the box (`sized(0.98F, 0.98F)`).
 pub const SIZE: f32 = 0.98;
 /// Synched data index of the start position (`DATA_START_POS`).
@@ -257,13 +260,16 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     let Some((base, block)) = falling_mut(world, id) else {
         return;
     };
+    // `Block block = blockState.getBlock()` before the move: what drops and breaks this tick,
+    // even when the landing's fall damage chipped the anvil.
+    let start_state = block.state;
     block.time = block.time.wrapping_add(1);
     if !base.no_gravity {
         base.motion.y -= GRAVITY;
     }
     move_and_touch(world, id);
     if falling_ref(world, id).is_some_and(|(base, _)| base.is_alive()) {
-        after_move(world, id);
+        after_move(world, id, start_state);
     }
     if let Some((base, _)) = falling_mut(world, id) {
         base.motion = Vec3::new(
@@ -309,8 +315,9 @@ fn is_concrete_powder(state: u16) -> bool {
     state::name(state).ends_with("_concrete_powder")
 }
 
-/// The server part of the tick after the move: the landing or the timeouts.
-fn after_move(world: &mut dyn BlockWorld, id: i32) {
+/// The server part of the tick after the move: the landing or the timeouts (`start_state`:
+/// the block at the start of the tick, which drops and breaks).
+fn after_move(world: &mut dyn BlockWorld, id: i32, start_state: u16) {
     let Some((base, block)) = falling_ref(world, id) else {
         return;
     };
@@ -340,7 +347,7 @@ fn after_move(world: &mut dyn BlockWorld, id: i32) {
                 base.motion.z * 0.7,
             );
         });
-        land(world, id, pos, concrete && clipped);
+        land(world, id, pos, concrete && clipped, start_state);
         return;
     }
     let time = block.time;
@@ -353,13 +360,20 @@ fn after_move(world: &mut dyn BlockWorld, id: i32) {
         && let Some(removed) = remove_entity(world, id, RemovalReason::Discarded)
         && drop
     {
-        spawn_block_item(world, &removed, falling_state);
+        spawn_block_item(world, &removed, start_state);
     }
 }
 
 /// The landing at `pos` (`clipped_into_water`: concrete powder clipped into water, which never
-/// sees a free block below).
-fn land(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, clipped_into_water: bool) {
+/// sees a free block below; `start_state`: the block at the start of the tick, whose item drops
+/// and whose `on_broken_after_fall` runs when the block breaks).
+fn land(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    pos: BlockPos,
+    clipped_into_water: bool,
+    start_state: u16,
+) {
     let here = world.state(pos);
     if state::name(here) == "minecraft:moving_piston" {
         return;
@@ -371,7 +385,7 @@ fn land(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, clipped_into_water: 
     let drop = block.drop_item && world.context_ref().rules.entity_drops;
     if block.cancel_drop {
         if let Some(removed) = remove_entity(world, id, RemovalReason::Discarded) {
-            falling::broken_after_fall(world, pos, falling_state, &removed);
+            falling::broken_after_fall(world, pos, start_state, &removed);
         }
         return;
     }
@@ -384,8 +398,8 @@ fn land(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, clipped_into_water: 
         if let Some(removed) = remove_entity(world, id, RemovalReason::Discarded)
             && drop
         {
-            falling::broken_after_fall(world, pos, falling_state, &removed);
-            spawn_block_item(world, &removed, falling_state);
+            falling::broken_after_fall(world, pos, start_state, &removed);
+            spawn_block_item(world, &removed, start_state);
         }
         return;
     }
@@ -414,8 +428,8 @@ fn land(world: &mut dyn BlockWorld, id: i32, pos: BlockPos, clipped_into_water: 
             merge_block_data(world, pos, falling_state, data);
         }
     } else if drop && let Some(removed) = remove_entity(world, id, RemovalReason::Discarded) {
-        falling::broken_after_fall(world, pos, falling_state, &removed);
-        spawn_block_item(world, &removed, falling_state);
+        falling::broken_after_fall(world, pos, start_state, &removed);
+        spawn_block_item(world, &removed, start_state);
     }
 }
 

@@ -21,7 +21,7 @@
 //! 4. Rain at the feet or the top of the box clears fire; the extinguish sound
 //!    (`entity.generic.extinguish_fire`, 0.7, 1.6 ± 0.4 from the entity random) plays when the
 //!    entity stopped burning or freezing during the pass; an entity that is not burning and was
-//!    not ignited during the pass gets `−fire_immune_ticks` fire ticks (−1, players −20), the
+//!    not ignited during the pass gets `−fire_immune_ticks` fire ticks (0, players −20), the
 //!    grace a fire block counts up before it ignites again.
 //!
 //! Contact applies with no move in the tick: the closing movement from the old to the current
@@ -64,7 +64,7 @@ pub const MAX_STEPS_PER_MOVEMENT: i32 = 16;
 /// `getTicksRequiredToFreeze`.
 pub const TICKS_REQUIRED_TO_FREEZE: i32 = 140;
 
-/// `Player.getFireImmuneTicks` (every other entity: 1).
+/// `Player.getFireImmuneTicks` (every other entity: 0, `Entity.getFireImmuneTicks`).
 pub const PLAYER_FIRE_IMMUNE_TICKS: i32 = 20;
 
 /// The sound of an entity that stopped burning or freezing.
@@ -205,7 +205,7 @@ impl Default for ContactBody {
             on_ground: false,
             support: None,
             fall_distance: 0.0,
-            remaining_fire_ticks: -1,
+            remaining_fire_ticks: 0,
             ticks_frozen: 0,
             in_powder_snow: false,
             stuck_speed_multiplier: Vec3::ZERO,
@@ -253,7 +253,12 @@ impl ContactBody {
             in_water: base.physics.in_water,
             alive: base.is_alive(),
             living: facts.is_some_and(plank_data::entities::EntityType::is_living),
-            fire_immune: facts.is_some_and(|t| t.fire_immune),
+            // `ItemEntity.fireImmune`: the stack's `damage_resistant` counts too (netherite
+            // in lava is never set on fire).
+            fire_immune: match &entity.kind {
+                EntityKind::Item(item) => crate::entity::item::fire_immune(base, item),
+                _ => facts.is_some_and(|t| t.fire_immune),
+            },
             silent: base.silent,
             tick_count: base.tick_count,
             ..Self::default()
@@ -315,12 +320,12 @@ impl ContactBody {
         !self.fire_immune && self.remaining_fire_ticks > 0
     }
 
-    /// `getFireImmuneTicks`: 20 for players, 1 for every other entity.
+    /// `getFireImmuneTicks`: 20 for players, 0 for every other entity.
     pub fn fire_immune_ticks(&self) -> i32 {
         if self.entity.is_player() {
             PLAYER_FIRE_IMMUNE_TICKS
         } else {
-            1
+            0
         }
     }
 
@@ -898,10 +903,17 @@ fn fluid_entity_inside(lava: bool, collector: &mut InsideEffectCollector) {
 }
 
 /// `getEntityInsideCollisionShape` relative to the block: `None` for the full cube (every
-/// block but the cauldrons), the content of a cauldron otherwise (an empty cauldron has none).
+/// block but the cauldrons and tripwire strings), the content of a cauldron (an empty cauldron
+/// has none), a string's outline shape (an entity above the string does not touch it).
 pub fn inside_shape(state: u16) -> Option<Vec<Aabb>> {
     let content = match name(state) {
         "minecraft:cauldron" => return Some(Vec::new()),
+        "minecraft:tripwire" => {
+            return Some(
+                plank_data::physics::state(state)
+                    .map_or_else(Vec::new, |p| p.outline_shape().to_vec()),
+            );
+        }
         "minecraft:lava_cauldron" => 15.0 / 16.0,
         "minecraft:water_cauldron" | "minecraft:powder_snow_cauldron" => {
             let level = f64::from(get_int(state, "level").unwrap_or(1));

@@ -224,7 +224,8 @@ pub struct EntityBase {
 
 impl EntityBase {
     /// A fresh entity of type `type_id` at `pos` with a `width` × `height` box: vanilla's
-    /// field defaults (300 air, −1 fire ticks for a non-living entity).
+    /// field defaults (300 air, 0 fire ticks: `-getFireImmuneTicks()` is 0 for every entity but
+    /// a player).
     pub fn new(id: i32, uuid: u128, type_id: i32, pos: Vec3, width: f32, height: f32) -> Self {
         Self {
             id,
@@ -245,7 +246,7 @@ impl EntityBase {
             vertical_collision_below: false,
             minor_horizontal_collision: false,
             fall_distance: 0.0,
-            remaining_fire_ticks: -1,
+            remaining_fire_ticks: 0,
             air: 300,
             ticks_frozen: 0,
             invulnerable: false,

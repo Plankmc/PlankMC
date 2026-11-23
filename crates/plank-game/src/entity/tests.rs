@@ -11,7 +11,7 @@ use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::index::{IndexEntry, Visibility};
 use super::item::SpawnSpec;
-use super::nbt::{Decoded, decode, encode, parse_state, state_string};
+use super::nbt::{Decoded, decode, encode, parse_state, read_state_tag, state_string, state_tag};
 use super::orb::ExperienceOrb;
 use super::store::{EntityStore, VisibilityChange};
 use super::tnt::PrimedTnt;
@@ -463,7 +463,7 @@ fn common_keys_vanilla_order() {
     );
     assert_eq!(out.string("id"), Some("minecraft:tnt"));
     assert_eq!(out.get("Air"), Some(&Tag::Short(300)));
-    assert_eq!(out.get("Fire"), Some(&Tag::Short(-1)));
+    assert_eq!(out.get("Fire"), Some(&Tag::Short(0)));
     assert_eq!(out.get("fall_distance"), Some(&Tag::Double(0.0)));
     assert_eq!(out.get("fuse"), Some(&Tag::Short(80)));
     assert_eq!(out.string("block_state"), Some("minecraft:tnt"));
@@ -677,6 +677,38 @@ fn falling_block_and_tnt_states_are_strings() {
         .state_with(&[("unstable", "true")])
         .unwrap();
     assert_eq!(state_string(unstable), "minecraft:tnt[unstable=true]");
+
+    // `BlockState.CODEC`: the default state as its name, any other as `{id, properties}` with
+    // every property; both read back (the compound's properties leniently).
+    assert_eq!(
+        state_tag(anvil.default_state),
+        Tag::String("minecraft:anvil".to_owned())
+    );
+    let Tag::Compound(saved) = state_tag(east) else {
+        panic!("a non-default state saves as a compound");
+    };
+    assert_eq!(saved.string("id"), Some("minecraft:anvil"));
+    assert_eq!(
+        saved
+            .compound("properties")
+            .and_then(|p| p.string("facing")),
+        Some("east")
+    );
+    assert_eq!(read_state_tag(&Tag::Compound(saved)), Some(east));
+    let lenient = Compound::new()
+        .with("id", "minecraft:anvil")
+        .with("properties", Compound::new().with("facing", "up"));
+    assert_eq!(
+        read_state_tag(&Tag::Compound(lenient)),
+        Some(anvil.default_state)
+    );
+    assert_eq!(
+        read_state_tag(&Tag::Compound(
+            Compound::new().with("id", "minecraft:red_sand")
+        )),
+        default_state("minecraft:red_sand")
+    );
+    assert_eq!(read_state_tag(&state_tag(unstable)), Some(unstable));
 }
 
 #[test]
@@ -845,4 +877,67 @@ fn memory_world_steps_entities() {
     assert_eq!(entities.tick_list(), [dropped, parked]);
     assert_eq!(entities.get(parked).unwrap().base.tick_count, 1);
     assert_eq!(entities.get(dropped).unwrap().base.tick_count, 42);
+}
+
+/// `DoubleTag.valueOf` / `FloatTag.valueOf`: a negative zero saves as the positive zero (a
+/// collided axis, a grounded TNT's vertical motion; M10 W5).
+#[test]
+fn negative_zero_saved_positive() {
+    let mut entity = tnt(7, Vec3::new(0.5, -0.0, 0.5));
+    entity.base.motion = Vec3::new(-0.0, -0.0, 0.25);
+    entity.base.yaw = -0.0;
+    entity.base.fall_distance = -0.0;
+    let out = encode(&entity).unwrap();
+    let bits = |key: &str| -> Vec<u64> {
+        out.list(key)
+            .unwrap()
+            .iter()
+            .map(|tag| match tag {
+                Tag::Double(v) => v.to_bits(),
+                Tag::Float(v) => u64::from(v.to_bits()),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(bits("Motion"), [0, 0, 0.25_f64.to_bits()]);
+    assert_eq!(bits("Pos")[1], 0);
+    assert_eq!(bits("Rotation"), [0, 0]);
+    assert_eq!(out.get("fall_distance"), Some(&Tag::Double(0.0)));
+    assert!(matches!(out.get("fall_distance"), Some(Tag::Double(v)) if v.to_bits() == 0));
+}
+
+/// `Entity.load`'s setters synch the flags it reads: a summoned `NoGravity:1b` falling block
+/// pairs with `[5=true]` (dirty, like vanilla's), `Silent` with index 4 (M10 W5).
+#[test]
+fn loaded_flags_are_synched() {
+    let stored = Compound::new()
+        .with("id", "minecraft:falling_block")
+        .with("Pos", Tag::List(vec![Tag::Double(0.5); 3]))
+        .with("BlockState", "minecraft:sand")
+        .with("NoGravity", true)
+        .with("Silent", true);
+    let Decoded::Record(entity) = decode(&stored) else {
+        panic!("a falling block decodes");
+    };
+    let falling = type_of("minecraft:falling_block");
+    let no_gravity = data::index(falling, "DATA_NO_GRAVITY").unwrap();
+    let silent = data::index(falling, "DATA_SILENT").unwrap();
+    assert_eq!(no_gravity, 5);
+    assert_eq!(
+        entity.base.data.get(no_gravity),
+        Some(&data::DataValue::Boolean(true))
+    );
+    assert_eq!(
+        entity.base.data.get(silent),
+        Some(&data::DataValue::Boolean(true))
+    );
+    assert!(entity.base.data.is_dirty_at(no_gravity));
+    // Without the keys nothing is set.
+    let mut plain = stored;
+    plain.remove("NoGravity");
+    plain.remove("Silent");
+    let Decoded::Record(entity) = decode(&plain) else {
+        panic!("a falling block decodes");
+    };
+    assert!(entity.base.data.values().is_empty());
 }

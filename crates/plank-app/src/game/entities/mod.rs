@@ -263,6 +263,10 @@ pub(crate) struct Entities {
     creative_drops: rustc_hash::FxHashMap<plank_ports::ConnectionId, CreativeDropThrottle>,
     /// The entity store's entities that have a tracker (M10 D8).
     store_tracked: BTreeSet<i32>,
+    /// Each player's motion before the latest `PlayerPush` of the drain, by entity id: Paper's
+    /// knockback event turns an explosion's recorded knockback `k` into `(v + k) − v` with the
+    /// player's velocity `v` (so a `−0` becomes `0`), which the `explode` packet carries.
+    pub(super) motion_before_push: rustc_hash::FxHashMap<i32, Vec3>,
 }
 
 impl Entities {
@@ -614,10 +618,22 @@ impl ServerState {
     /// `Ready` holder, TRACKED when loaded, TICKING when entity ticking (the chunk manager's
     /// ticking levels, [`super::chunks::ChunkManager::entity_level`]). A level that did not
     /// change is a no-op for the store, so this runs every tick and after every spawn; the first
-    /// push ends the store's pull mode.
+    /// push ends the store's pull mode. Every loaded (`Ready`) chunk's level is pushed too, empty
+    /// or not, so an entity the game spawns into a chunk that held none (a scheduled tick's
+    /// falling block) joins the tick list at once, in insertion order, instead of when a later
+    /// push finds it (M10 W5: the tick order after a cross-chunk spawn, D7).
     pub(crate) fn push_chunk_levels(&mut self) {
         let store = &mut self.block_changes.context.entities;
-        for chunk in store.occupied_chunks() {
+        let mut chunks: BTreeSet<ChunkPos> = store.occupied_chunks().into_iter().collect();
+        chunks.extend(
+            self.world
+                .chunks
+                .holders
+                .iter()
+                .filter(|(_, holder)| holder.is_ready())
+                .map(|(&pos, _)| pos),
+        );
+        for chunk in chunks {
             let level = self.world.chunks.entity_level(chunk);
             if !store.levels_pushed() || store.chunk_level(chunk) != level {
                 store.set_chunk_level(chunk, level);
@@ -668,13 +684,26 @@ impl ServerState {
                     source,
                     amount,
                 } => self.hurt_player(target, &source, amount),
-                EntityEvent::PlayerPush { target, motion } => self.push_player(target, motion),
+                EntityEvent::PlayerPush { target, motion } => {
+                    if let Some(before) = self.player_motion(target) {
+                        self.entities.motion_before_push.insert(target, before);
+                    }
+                    self.push_player(target, motion);
+                }
                 EntityEvent::PlayerIgnite { target, ticks } => self.ignite_player(target, ticks),
                 EntityEvent::Explode(outcome) => self.send_explosion(&outcome),
                 other => self.apply_entity_event(&other),
             }
         }
         self.refresh_store_records();
+    }
+
+    /// The server-side motion of the player with entity id `id`.
+    fn player_motion(&self, id: i32) -> Option<Vec3> {
+        let connection = self.player_by_entity_id(id)?;
+        self.players
+            .get(&connection)
+            .map(super::player::Player::body_motion)
     }
 
     /// Hands the chunk manager the disk form of the store's records (D9).

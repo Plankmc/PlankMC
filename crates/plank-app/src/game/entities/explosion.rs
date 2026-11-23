@@ -20,6 +20,7 @@ use plank_game::entity::tnt::{DATA_BLOCK_STATE, DATA_FUSE, DEFAULT_FUSE, tnt_blo
 use plank_game::entity::{Entity, EntityKind};
 use plank_game::world::explosion::{ExplosionOutcome, PACKET_RANGE_SQ};
 use plank_protocol::packets::play::{Explode, ParticleOptions};
+use plank_types::Vec3;
 
 use super::super::ServerState;
 use super::super::tracking::EntityView;
@@ -68,11 +69,25 @@ impl ServerState {
             let Some(player) = self.players.get_mut(&id) else {
                 continue;
             };
+            let entity_id = player.entity_id();
             let knockback = outcome
                 .knockback
                 .iter()
-                .find(|(entity, _)| *entity == player.entity_id())
-                .map(|(_, motion)| *motion);
+                .find(|(entity, _)| *entity == entity_id)
+                .map(|(_, motion)| {
+                    // Paper's knockback event: `(v + k) − v` with the velocity before the push.
+                    let v = self
+                        .entities
+                        .motion_before_push
+                        .get(&entity_id)
+                        .copied()
+                        .unwrap_or(Vec3::ZERO);
+                    Vec3::new(
+                        (v.x + motion.x) - v.x,
+                        (v.y + motion.y) - v.y,
+                        (v.z + motion.z) - v.z,
+                    )
+                });
             let mut packet = Explode::new(
                 outcome.center,
                 outcome.radius,
@@ -85,6 +100,7 @@ impl ServerState {
                 player.send_bytes(&bytes);
             }
         }
+        self.entities.motion_before_push.clear();
     }
 }
 

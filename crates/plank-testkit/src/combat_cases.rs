@@ -1217,7 +1217,14 @@ pub fn state_key(line: &str) -> Option<String> {
 /// exactly, and so is the order of the events and of each value's updates, while the
 /// interleaving of re-sent values with each other and with the events is not.
 pub fn comparable_log(log: &PlayerLog) -> String {
-    let all: Vec<String> = log.lines.iter().map(|(_, l)| comparable(l)).collect();
+    // Item entities' own motion (a dropped item's random throw, its slide and landing) is not
+    // combat: the entity suite compares it; here the item's spawn and data are enough.
+    let all: Vec<String> = log
+        .lines
+        .iter()
+        .map(|(_, l)| comparable(l))
+        .filter(|l| !l.starts_with("motion item "))
+        .collect();
     let (mut state, mut lines): (Vec<String>, Vec<String>) =
         all.into_iter().partition(|l| state_key(l).is_some());
     state.sort_by_cached_key(|l| state_key(l).unwrap_or_default());

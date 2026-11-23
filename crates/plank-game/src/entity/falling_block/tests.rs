@@ -746,3 +746,44 @@ fn dragon_egg_teleport() {
     dragon_egg_attack(&mut world, s("dragon_egg"), egg);
     assert_eq!(world.state(egg), s("dragon_egg"));
 }
+
+/// The drag is `getAirDrag`, the float 0.98 widened: one tick of a falling sand leaves
+/// −0.04 × 0.9800000190734863 (M10 W5: the counted anvil blocks then match Paper's).
+#[test]
+fn drag_is_the_float_0_98() {
+    let mut world = floor_world();
+    let id = summon(&mut world, s("sand"), p(0, 70, 0));
+    world.step(1);
+    assert_eq!(base_of(&world, id).motion.y, -0.039_200_000_762_939_45);
+}
+
+/// A falling anvil that breaks on landing (on a torch) drops the stage it started the tick
+/// with, even when the landing's fall damage chipped it (M10 W5, the world lab's `drop`).
+#[test]
+fn broken_anvil_drops_its_start_stage() {
+    let mut seeds = JavaRandom::new(42);
+    let seed = std::iter::repeat_with(|| seeds.next_long())
+        .take(200)
+        .find(|&seed| JavaRandom::new(seed).next_float() < 0.1)
+        .unwrap();
+    let mut world = floor_world();
+    world.put(p(2, 61, 0), s("torch"));
+    let id = summon(&mut world, s("anvil"), p(2, 66, 0));
+    with_falling(&mut world, id, |_, block| block.set_hurts_entities(2.0, 40));
+    world.context().entity_random = JavaRandom::new(seed);
+    // The landing tick's move chips it (the first draw of the entity random).
+    let mut chipped = false;
+    for _ in 0..40 {
+        world.step(1);
+        if gone(&world, id) {
+            break;
+        }
+        chipped |= block_of(&world, id).state == s("chipped_anvil");
+    }
+    assert!(gone(&world, id));
+    assert!(!chipped, "chipped before the landing tick");
+    let dropped = items(&world);
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(dropped[0].1, "minecraft:anvil");
+    assert_eq!(world.state(p(2, 61, 0)), s("torch"));
+}

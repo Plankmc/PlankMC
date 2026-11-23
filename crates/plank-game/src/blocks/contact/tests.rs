@@ -273,7 +273,7 @@ fn powder_snow_stuck_and_freeze() {
     item.remaining_fire_ticks = 50;
     tick(&mut host, &mut item);
     assert_eq!(host.world.state(BlockPos::new(0, 0, 0)), snow);
-    assert_eq!(item.remaining_fire_ticks, -1);
+    assert_eq!(item.remaining_fire_ticks, 0);
 }
 
 #[test]

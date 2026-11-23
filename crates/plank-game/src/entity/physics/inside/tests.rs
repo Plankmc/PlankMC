@@ -336,13 +336,14 @@ fn cauldron_lowers_before_extinguish() {
 
 #[test]
 fn fire_grace_negative_ticks() {
-    // A non-living entity: −1 counts up to 0 and ignites for 8 s at once, then `in_fire`.
+    // A non-living entity has no grace (0 fire ticks): it ignites for 8 s at once, then
+    // `in_fire`.
     let mut world = MemoryWorld::new();
     world.put(BlockPos::new(0, 0, 0), st("minecraft:fire"));
     let id = spawn_item(&mut world, Vec3::new(0.5, 0.0, 0.5));
     apply_effects_from_blocks(&mut world, EntityRef::Stored(id), &[]);
     // No pairs: no movement replayed, nothing happens.
-    assert_eq!(base(&world, id).remaining_fire_ticks, -1);
+    assert_eq!(base(&world, id).remaining_fire_ticks, 0);
     let pos = base(&world, id).pos;
     apply_effects_from_blocks(&mut world, EntityRef::Stored(id), &[(pos, pos)]);
     assert_eq!(base(&world, id).remaining_fire_ticks, 160);
@@ -553,7 +554,7 @@ fn rain_clears_fire() {
 #[test]
 fn extinguish_sound() {
     // A burning item entering water: put out with the sound (ambient, 0.7, 1.6 ± 0.4 from
-    // the entity random), then back to −1.
+    // the entity random), then back to 0.
     let mut world = MemoryWorld::new();
     world.put(BlockPos::new(0, 0, 0), st("minecraft:water"));
     world.context().entity_random = JavaRandom::new(11);
@@ -567,7 +568,7 @@ fn extinguish_sound() {
         .remaining_fire_ticks = 120;
     let pos = base(&world, id).pos;
     apply_effects_from_blocks(&mut world, EntityRef::Stored(id), &[(pos, pos)]);
-    assert_eq!(base(&world, id).remaining_fire_ticks, -1);
+    assert_eq!(base(&world, id).remaining_fire_ticks, 0);
     let mut random = JavaRandom::new(11);
     let pitch = 1.6 + (random.next_float() - random.next_float()) * 0.4;
     let events = world.context().events.entities.take();
@@ -711,4 +712,27 @@ fn base_tick_burns_every_20_and_void() {
     let fallen = spawn_item(&mut world, Vec3::new(0.5, f64::from(low), 0.5));
     base_tick_stored(&mut world, fallen, false);
     assert!(world.context_ref().entities.get(fallen).is_none());
+}
+
+/// A tripwire string's inside shape is its outline (`getEntityInsideCollisionShape`): an item
+/// half a block above the string does not touch it; one on the string powers it (M10 W5).
+#[test]
+fn tripwire_touched_through_its_shape() {
+    let mut world = MemoryWorld::new();
+    let at = BlockPos::new(0, 0, 0);
+    world.put(at, st("minecraft:tripwire"));
+    let id = spawn_item(&mut world, Vec3::new(0.5, 0.5, 0.5));
+    let pos = base(&world, id).pos;
+    apply_effects_from_blocks(&mut world, EntityRef::Stored(id), &[(pos, pos)]);
+    assert!(!crate::blocks::families::state::get_bool(
+        world.state(at),
+        "powered"
+    ));
+    let low = spawn_item(&mut world, Vec3::new(0.5, 0.0, 0.5));
+    let pos = base(&world, low).pos;
+    apply_effects_from_blocks(&mut world, EntityRef::Stored(low), &[(pos, pos)]);
+    assert!(crate::blocks::families::state::get_bool(
+        world.state(at),
+        "powered"
+    ));
 }

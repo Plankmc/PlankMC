@@ -562,7 +562,9 @@ fn follow_nearby_player(world: &mut dyn BlockWorld, id: i32) {
     let Some(player) = target else {
         return;
     };
-    let eye_height = player.eyes.y - player.feet.y;
+    // `getEyeHeight()` is a float (1.62f standing), widened before the halving.
+    #[allow(clippy::cast_possible_truncation, reason = "the eye height is a float")]
+    let eye_height = f64::from((player.eyes.y - player.feet.y) as f32);
     let delta = Vec3::new(
         player.feet.x - base.pos.x,
         player.feet.y + eye_height / 2.0 - base.pos.y,

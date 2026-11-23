@@ -195,10 +195,13 @@ fn straight(scene: Scene, total: u32, tag: &str, snaps: &[u32]) -> Run {
     run
 }
 
-/// Runs `scene` for `before` steps, saves, stops, starts again on the saved world and runs
-/// steps `before + 1..=total`. Returns the run and the saved entities with `tag` at the stop.
+/// Runs `scene` for `before` steps, saves, stops, starts again on the saved world, runs
+/// `resume` (the scene's player placement: [`start`] puts the player back at the origin) and
+/// runs steps `before + 1..=total`. Returns the run and the saved entities with `tag` at the
+/// stop.
 fn restarted(
     scene: Scene,
+    resume: &[&str],
     before: u32,
     total: u32,
     tag: &str,
@@ -224,6 +227,7 @@ fn restarted(
     runtime()
         .block_on(async {
             let mut script = start(&server).await?;
+            build(&mut script, resume).await?;
             steps(&mut script, before + 1, total, tag, snaps, &mut run).await?;
             script.finish().await?;
             anyhow::Ok(())
@@ -275,7 +279,7 @@ fn restart_mid_fall_continues() {
     const TOTAL: u32 = 30;
     let snaps = [BEFORE, BEFORE + 1, BEFORE + 4, TOTAL];
     let a = straight(fall_scene, TOTAL, "fall", &snaps);
-    let (b, at_stop) = restarted(fall_scene, BEFORE, TOTAL, "fall", &snaps);
+    let (b, at_stop) = restarted(fall_scene, &[], BEFORE, TOTAL, "fall", &snaps);
     let landing = "block_update (4, -60, 4) sand";
     let land_a = first_step_with(&a, landing);
     let land_b = first_step_with(&b, landing);
@@ -302,6 +306,10 @@ fn restart_mid_fall_continues() {
 // Mid-fuse
 // =============================================================================================
 
+/// Where the fuse scene puts the player (out of the blast: no knockback recorded), again after
+/// the restart.
+const FUSE_PLAYER: &str = "tp Alpha -8.5 -60 -8.5 0 0";
+
 fn fuse_scene<'a>(
     script: &'a mut TickScript<'_>,
 ) -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
@@ -311,7 +319,7 @@ fn fuse_scene<'a>(
             &[
                 "gamerule block_drops false",
                 "fill -2 -61 -2 12 -61 12 minecraft:obsidian",
-                "tp Alpha -8.5 -60 -8.5 0 0",
+                FUSE_PLAYER,
             ],
         )
         .await?;
@@ -336,7 +344,7 @@ fn restart_mid_fuse_continues() {
     const TOTAL: u32 = 24;
     let snaps = [BEFORE, BEFORE + 1, BEFORE + 4];
     let a = straight(fuse_scene, TOTAL, "fuse", &snaps);
-    let (b, at_stop) = restarted(fuse_scene, BEFORE, TOTAL, "fuse", &snaps);
+    let (b, at_stop) = restarted(fuse_scene, &[FUSE_PLAYER], BEFORE, TOTAL, "fuse", &snaps);
     let boom_a = first_step_with(&a, "explode ");
     let boom_b = first_step_with(&b, "explode ");
     println!("explosion: straight {boom_a:?}, restarted {boom_b:?}");
@@ -390,7 +398,7 @@ fn restart_mid_merge_continues() {
     const BEFORE: u32 = 25;
     const TOTAL: u32 = 70;
     let a = straight(merge_scene, 45, "merge", &[45]);
-    let (b, at_stop) = restarted(merge_scene, BEFORE, TOTAL, "merge", &[TOTAL]);
+    let (b, at_stop) = restarted(merge_scene, &[], BEFORE, TOTAL, "merge", &[TOTAL]);
     let merge_a = first_step_with(&a, "remove [");
     let merge_b = first_step_with(&b, "remove [");
     println!("merge: straight {merge_a:?}, restarted {merge_b:?}");

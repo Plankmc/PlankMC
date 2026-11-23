@@ -46,8 +46,8 @@ use tracing::warn;
 use super::ServerState;
 use super::player::Player;
 
-/// Eye height of a standing player.
-const EYE_HEIGHT: f64 = 1.62;
+/// Eye height of a standing player (1.62f widened, like `getEyeY`).
+const EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
 
 /// A player's items and menus.
 #[derive(Debug)]

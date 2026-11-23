@@ -20,7 +20,8 @@
 //!    lava (× 0.95, the same lift), else gravity 0.04.
 //! 5. `noPhysics`: a box (deflated by 1e-7) that collides is pushed towards the closest free
 //!    side and moves without collisions this tick.
-//! 6. Unless it rests (on the ground, lateral motion² ≤ 1e-5 and `(tick_count + id) % 4 != 0`):
+//! 6. When it rests (on the ground, lateral motion² ≤ 1e-5 and `(tick_count + id) % 4 != 0`)
+//!    only the block contact pass runs, over the moves the last pass used; otherwise:
 //!    `Entity.move` ([`movement::move_with`]), the block contact pass
 //!    ([`inside::apply_effects_from_blocks`]: fire, lava, cactus, the hopper's passive pull),
 //!    friction (block friction × 0.98 on the ground, 0.98 otherwise; × 0.98 vertically) and
@@ -528,7 +529,22 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
     let rests = base.on_ground
         && lateral <= f64::from(1.0e-5_f32)
         && base.tick_count.wrapping_add(id) % 4 != 0;
-    if !rests {
+    if rests {
+        // `applyEffectsFromBlocksForLastMovements`: the contact pass still runs, over the
+        // moves the last pass used (slime's step-on, fire, cactus).
+        let movements: Vec<(Vec3, Vec3)> =
+            item_ref(world, id).map_or_else(Vec::new, |(base, _)| {
+                base.physics
+                    .final_movements
+                    .iter()
+                    .map(|m| (m.from, m.to))
+                    .collect()
+            });
+        inside::apply_effects_from_blocks(world, EntityRef::Stored(id), &movements);
+        if !alive(world, id) {
+            return;
+        }
+    } else {
         move_and_touch(world, id, no_physics);
         if !alive(world, id) {
             return;
@@ -837,7 +853,7 @@ pub fn can_be_hurt_by(stack: &ItemStack, kind: &str) -> bool {
 }
 
 /// `ItemEntity.fireImmune`: the stack resists `in_fire`, or the type is fire immune.
-fn fire_immune(base: &EntityBase, item: &ItemEntity) -> bool {
+pub(crate) fn fire_immune(base: &EntityBase, item: &ItemEntity) -> bool {
     !can_be_hurt_by(item.stack(), "minecraft:in_fire")
         || super::types::info(base.type_id).is_some_and(|info| info.fire_immune)
 }

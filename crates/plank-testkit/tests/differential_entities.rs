@@ -86,115 +86,6 @@ use plank_types::{BlockPos, ChunkPos};
 /// Rows where Plank differs from Paper on purpose (or by a reported bug), per test
 /// (`(test, pin)`); a pin must cover a row of its test.
 const KNOWN_ENTITIES: &[(&str, Known)] = &[
-    // entities_anvil_chips
-    (
-        "entities_anvil_chips",
-        Known {
-            label: "k=3: last falling tick and its fall distance",
-            paper: Expect::Has("t=13 Double(2.90223914"),
-            plank: Expect::Has("t=13 Double(2.9022389"),
-            why: "plank bug, reported: the falling-block drag in double precision (see                   `entities_falling_blocks`) moves the landing fall distance across a whole                   number: Paper counts 3 blocks for a 3-block fall (chip chance 0.20) and 10 for                   an 11-block fall (0.55), Plank 2 (0.15) and 11 (0.60); both count 5 for 6                   blocks (0.30). The judge holds each server to its own reading (design §6 Q4:                   vanilla's count is ceil(fall distance - 1) at the landing)",
-        },
-    ),
-    (
-        "entities_anvil_chips",
-        Known {
-            label: "k=6: last falling tick and its fall distance",
-            paper: Expect::Has("t=18 Double(5.5135335"),
-            plank: Expect::Has("t=18 Double(5.5135330"),
-            why: "plank bug, reported: the falling-block drag in double precision",
-        },
-    ),
-    (
-        "entities_anvil_chips",
-        Known {
-            label: "k=11: last falling tick and its fall distance",
-            paper: Expect::Has("t=25 Double(10.34647434"),
-            plank: Expect::Has("t=25 Double(10.34647300"),
-            why: "plank bug, reported: the falling-block drag in double precision (the chip                   rate differs at this height: see the k=3 pin)",
-        },
-    ),
-    // entities_falling_blocks
-    (
-        "entities_falling_blocks",
-        Known {
-            label: "exact: sand 6 up after one tick",
-            paper: Expect::Has("Motion=[0d, -0.03920000076293945d, 0d]"),
-            plank: Expect::Has("Motion=[0d, -0.0392d, 0d]"),
-            why: "plank bug, reported: a falling block's drag is applied in double precision \
-                  (0.98) where vanilla scales by the float 0.98f; positions drift by about 1e-6 \
-                  over 16 ticks (the snapshots of this test are rounded to four decimals)",
-        },
-    ),
-    (
-        "entities_falling_blocks",
-        Known {
-            label: "saved BlockState of non-default falling states",
-            paper: Expect::Has("properties"),
-            plank: Expect::Has("[bottom=true]"),
-            why: "plank bug, reported: Plank saves a falling block's non-default state as a \
-                  `name[props]` string (default properties left out); Paper writes the default \
-                  state as a string and any other as the `{id, properties}` compound of the \
-                  chunk palettes",
-        },
-    ),
-    (
-        "entities_falling_blocks",
-        Known {
-            label: "fall t=16 @Alpha",
-            paper: Expect::Has(
-                "transient_block (18, -60, -4) sand | remove [E14] | remove [E20] | level_event 1045",
-            ),
-            plank: Expect::Has("remove [E20] | level_event 1045"),
-            why: "plank bug, reported: entity tick order. E14 (sand at x = 18, chunk 1) was \
-                  spawned by its scheduled tick before E20 and E22 (stalactites at x = -9 and \
-                  -12, chunk -1) in the same tick; Paper ticks it first (the tick list's \
-                  insertion order, D7), Plank after them",
-        },
-    ),
-    // entities_freeze_and_chunks
-    (
-        "entities_freeze_and_chunks",
-        Known {
-            label: "chunk: falling block @Alpha",
-            paper: Expect::Has("entity_data E6 [5=true]"),
-            plank: Expect::Lacks("entity_data"),
-            why: "plank bug, reported: an entity summoned with `NoGravity:1b` pairs without its \
-                  synched no-gravity flag (index 5) in the spawn bundle",
-        },
-    ),
-    // entities_item_glide
-    (
-        "entities_item_glide",
-        Known {
-            label: "raw Motion of wall_touch after one tick",
-            paper: Expect::Is("item Motion=[0d, 0d, 0d]"),
-            plank: Expect::Is("item Motion=[-0d, 0d, 0d]"),
-            why: "plank bug, reported: a collided axis (and a grounded TNT's vertical motion) \
-                  is saved as -0.0 where Paper saves 0.0 (snapshots write -0 as 0)",
-        },
-    ),
-    (
-        "entities_item_glide",
-        Known {
-            label: "raw Fire of glide_stone after one tick",
-            paper: Expect::Is("item Fire=0s"),
-            plank: Expect::Is("item Fire=-1s"),
-            why: "plank bug, reported: an entity that is not burning saves `Fire` -1 (Paper 0); \
-                  snapshots leave `Fire` out",
-        },
-    ),
-    (
-        "entities_item_glide",
-        Known {
-            label: "snap glide_slime_block *",
-            paper: Expect::Lacks("<absent>"),
-            plank: Expect::Lacks("<absent>"),
-            why: "plank bug, reported: a resting item's ticks without a move skip the block \
-                  contact pass, so slime's step-on slow-down (x 0.4 + 0.2 |vy|) is not applied \
-                  every tick as on Paper (from t = 6 the lateral motion differs)",
-        },
-    ),
     // entities_tnt
     (
         "entities_tnt",
@@ -209,88 +100,6 @@ const KNOWN_ENTITIES: &[(&str, Known)] = &[
             why: "plank bug, reported: a lever pull plays its click before the neighbour \
                   updates it causes (Paper: the TNT's spawn bundle and primed sound first, then \
                   the click)",
-        },
-    ),
-    (
-        "entities_tnt",
-        Known {
-            label: "explode exact *",
-            paper: Expect::Has("knockback ("),
-            plank: Expect::Has("knockback -"),
-            why: "plank bug, reported: a creative player who is not flying gets no explosion \
-                  knockback (Paper records it, a zero one in water included; D19, D20)",
-        },
-    ),
-    // entities_contact
-    (
-        "entities_contact",
-        Known {
-            label: "string *",
-            paper: Expect::Lacks("<absent>"),
-            plank: Expect::Lacks("<absent>"),
-            why: "plank bug, reported: an item 0.5 above a tripwire string powers it at once; \
-                  Paper waits until the item's box touches the string's shape (it lands 3 ticks \
-                  later), so pressing and releasing come 3 ticks early",
-        },
-    ),
-    (
-        "entities_contact",
-        Known {
-            label: "snap fire burn*",
-            paper: Expect::Lacks("<absent>"),
-            plank: Expect::Lacks("<absent>"),
-            why: "plank bug, reported: an item in fire takes only `in_fire`, not the burning \
-                  `on_fire` of its base tick (D13 amended after S5: dead in 3 ticks on Paper)",
-        },
-    ),
-    (
-        "entities_contact",
-        Known {
-            label: "burn: fire item removed in step",
-            paper: Expect::Is("3"),
-            plank: Expect::Lacks("<absent>"),
-            why: "plank bug, reported: see `snap fire burn*` (Plank: step 9)",
-        },
-    ),
-    (
-        "entities_contact",
-        Known {
-            label: "snap cactus burn*",
-            paper: Expect::Lacks("<absent>"),
-            plank: Expect::Lacks("<absent>"),
-            why: "plank bug, reported: an item at a cactus loses 1 health every 3 to 4 ticks \
-                  instead of every tick (dead in 5 ticks on Paper)",
-        },
-    ),
-    (
-        "entities_contact",
-        Known {
-            label: "burn: cactus item removed in step",
-            paper: Expect::Is("5"),
-            plank: Expect::Lacks("<absent>"),
-            why: "plank bug, reported: see `snap cactus burn*` (Plank: step 16)",
-        },
-    ),
-    (
-        "entities_contact",
-        Known {
-            label: "burn: netherite after 20 ticks in lava",
-            paper: Expect::Is("item Health=5s Fire=0s"),
-            plank: Expect::Has("Fire=300s"),
-            why: "plank bug, reported: a fire-resistant item in lava is set on fire (`Fire` \
-                  300 saved); Paper keeps 0",
-        },
-    ),
-    // entities_experience
-    (
-        "entities_experience",
-        Known {
-            label: "snap orb_follow *",
-            paper: Expect::Lacks("<absent>"),
-            plank: Expect::Lacks("<absent>"),
-            why: "plank bug, reported: an orb's pull towards a player differs from Paper's by \
-                  about 1e-11 per tick (likely the target point's precision); the orb's path \
-                  and pickup are otherwise the same",
         },
     ),
 ];
@@ -605,8 +414,8 @@ fn still_tnt(fuse: i32) -> String {
     format!("{{fuse:{fuse}s,Motion:[0.0d,0.0d,0.0d]}}")
 }
 
-/// The keys a snapshot shows. `Fire` is left out: Plank saves -1 where Paper saves 0 for an
-/// entity that is not burning (pinned once, in `entities_item_glide`).
+/// The keys a snapshot shows. `Fire` is left out (compared raw once, in
+/// `entities_item_glide`).
 const SNAP_KEYS: &[&str] = &[
     "Pos",
     "Motion",

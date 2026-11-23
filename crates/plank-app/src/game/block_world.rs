@@ -53,10 +53,10 @@ const PLAYER_HALF_WIDTH: f64 = 0.3;
 const PLAYER_HEIGHT: f64 = 1.8;
 /// Height of a crouching player's bounding box.
 const CROUCHING_HEIGHT: f64 = 1.5;
-/// Eye height of a standing player.
-const STANDING_EYE_HEIGHT: f64 = 1.62;
-/// Eye height of a crouching player.
-const CROUCHING_EYE_HEIGHT: f64 = 1.27;
+/// Eye height of a standing player (1.62f widened, like `getEyeY`).
+const STANDING_EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
+/// Eye height of a crouching player (1.27f widened).
+const CROUCHING_EYE_HEIGHT: f64 = 1.269_999_980_926_513_7;
 
 /// What block changes leave behind between ticks.
 #[derive(Debug)]

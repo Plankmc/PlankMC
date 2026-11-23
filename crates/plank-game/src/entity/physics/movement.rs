@@ -143,6 +143,9 @@ pub struct MoveState {
     pub movements: Vec<Movement>,
     /// `wasTouchingWater` (set by the fluid pass, CF): a fall in water does not count.
     pub in_water: bool,
+    /// `finalMovementsThisTick`: what the last [`MoveState::take_movements`] returned, for a
+    /// tick without a move (`applyEffectsFromBlocksForLastMovements`, a resting item).
+    pub final_movements: Vec<Movement>,
 }
 
 impl MoveState {
@@ -166,7 +169,8 @@ impl MoveState {
 
     /// The first half of `applyEffectsFromBlocks`: the moves of the tick (taken, the record
     /// cleared), one from `old_pos` to `pos` when there was none, and a closing one from the
-    /// last recorded end to `pos` when the entity has moved on since.
+    /// last recorded end to `pos` when the entity has moved on since. They are kept as
+    /// [`MoveState::final_movements`].
     pub fn take_movements(&mut self, old_pos: Vec3, pos: Vec3) -> Vec<Movement> {
         let mut movements = std::mem::take(&mut self.movements);
         match movements.last() {
@@ -184,6 +188,7 @@ impl MoveState {
             }
             Some(_) => {}
         }
+        self.final_movements.clone_from(&movements);
         movements
     }
 

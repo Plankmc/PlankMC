@@ -17,12 +17,13 @@
 //! `Owner`, `Item`; orbs `Health`, `Age`, `Value` (an int, Paper), `Count`; falling blocks
 //! `BlockState`, `Time`, `DropItem`, `HurtEntities`, `FallHurtAmount`, `FallHurtMax`,
 //! `TileEntityData`, `CancelDrop`; primed TNT `fuse` (short), `block_state`,
-//! `explosion_power` (only when not 4), `owner`. In 26.3 the falling block's `BlockState` and
-//! the TNT's `block_state` are **block state strings** (D9 amendment after S7 and S8:
-//! `"minecraft:red_sand"`, `"minecraft:tnt"`): Plank writes the block name followed by the
-//! properties that differ from the block's default state in brackets
-//! (`"minecraft:anvil[facing=east]"`) and reads names with any properties leniently; any other
-//! tag (Paper ignores a `{Name: …}` compound) reads as the kind's default block.
+//! `explosion_power` (only when not 4), `owner`. The falling block's `BlockState` and the
+//! TNT's `block_state` use vanilla's block state codec (`BlockState.CODEC`): a block's default
+//! state is its **name string** (`"minecraft:red_sand"`, D9 amendment after S7 and S8), any
+//! other state the dispatched compound `{id: name, properties: {every property: value}}`
+//! (M10 W5 capture). Reading takes either form (properties leniently: a missing or bad value
+//! keeps the default); Plank's own earlier `name[key=value]` strings still read; any other tag
+//! (Paper ignores a `{Name: …}` compound) reads as the kind's default block.
 
 use plank_data::blocks::{block, block_of_state, default_state};
 use plank_items::ItemStack;
@@ -117,8 +118,43 @@ fn decode_record(stored: &Compound) -> Option<Box<Entity>> {
             }));
         }
     };
-    let base = decode_base(stored, type_id, kind_keys)?;
+    let mut base = decode_base(stored, type_id, kind_keys)?;
+    load_synched_flags(&mut base);
     Some(Box::new(Entity { base, kind }))
+}
+
+/// The synched values `Entity.load` sets from the common keys (`setSilent`, `setNoGravity`,
+/// `setGlowingTag`, `setCustomNameVisible`, `setTicksFrozen`): set when they differ from the
+/// slot's default, dirty like vanilla's, so the pairing carries them (`NoGravity:1b` pairs with
+/// `[5=true]`) and the first tracker update sends them again. The custom name's component is
+/// not synched yet.
+fn load_synched_flags(base: &mut EntityBase) {
+    use super::data::{DataValue, index};
+    let type_id = base.type_id;
+    let flags = [
+        ("DATA_SILENT", base.silent),
+        ("DATA_NO_GRAVITY", base.no_gravity),
+        ("DATA_CUSTOM_NAME_VISIBLE", base.custom_name_visible),
+    ];
+    for (name, value) in flags {
+        if value && let Some(slot) = index(type_id, name) {
+            base.data.set(slot, DataValue::Boolean(true));
+        }
+    }
+    if base.glowing
+        && let Some(slot) = index(type_id, "DATA_SHARED_FLAGS_ID")
+    {
+        let current = match base.data.get(slot) {
+            Some(DataValue::Byte(flags)) => *flags,
+            _ => 0,
+        };
+        base.data.set(slot, DataValue::Byte(current | 1 << 6));
+    }
+    if base.ticks_frozen > 0
+        && let Some(slot) = index(type_id, "DATA_TICKS_FROZEN")
+    {
+        base.data.set(slot, DataValue::Int(base.ticks_frozen));
+    }
 }
 
 /// The disk form of a record (`Entity.save`), `None` for a kind that is never saved or a
@@ -223,7 +259,13 @@ fn decode_base(stored: &Compound, type_id: i32, kind_keys: &[&str]) -> Option<En
 
 /// The common keys of `base`, in vanilla's order, before the kind's keys.
 fn encode_common(name: &str, base: &EntityBase) -> Compound {
-    let doubles = |v: Vec3| Tag::List(vec![Tag::Double(v.x), Tag::Double(v.y), Tag::Double(v.z)]);
+    let doubles = |v: Vec3| {
+        Tag::List(vec![
+            Tag::Double(pos_zero(v.x)),
+            Tag::Double(pos_zero(v.y)),
+            Tag::Double(pos_zero(v.z)),
+        ])
+    };
     // Saved as shorts, like vanilla's `(short)` casts.
     #[allow(clippy::cast_possible_truncation, reason = "vanilla's (short) casts")]
     let (fire, air) = (base.remaining_fire_ticks as i16, base.air as i16);
@@ -233,9 +275,12 @@ fn encode_common(name: &str, base: &EntityBase) -> Compound {
         .with("Motion", doubles(base.motion))
         .with(
             "Rotation",
-            Tag::List(vec![Tag::Float(base.yaw), Tag::Float(base.pitch)]),
+            Tag::List(vec![
+                Tag::Float(pos_zero_f(base.yaw)),
+                Tag::Float(pos_zero_f(base.pitch)),
+            ]),
         )
-        .with("fall_distance", base.fall_distance)
+        .with("fall_distance", pos_zero(base.fall_distance))
         .with("Fire", fire)
         .with("Air", air)
         .with("OnGround", base.on_ground)
@@ -324,8 +369,8 @@ fn encode_orb(out: &mut Compound, orb: &ExperienceOrb) {
 fn decode_falling(stored: &Compound) -> FallingBlockEntity {
     let sand = default_state("minecraft:sand").unwrap_or(0);
     let state = stored
-        .string("BlockState")
-        .and_then(parse_state)
+        .get("BlockState")
+        .and_then(read_state_tag)
         .filter(|&s| !plank_data::blocks::is_air(s))
         .unwrap_or(sand);
     // `startPos` is synched only: a loaded block starts from the origin, like vanilla.
@@ -345,11 +390,14 @@ fn decode_falling(stored: &Compound) -> FallingBlockEntity {
 }
 
 fn encode_falling(out: &mut Compound, falling: &FallingBlockEntity) {
-    out.insert("BlockState", state_string(falling.state));
+    out.insert("BlockState", state_tag(falling.state));
     out.insert("Time", falling.time);
     out.insert("DropItem", falling.drop_item);
     out.insert("HurtEntities", falling.hurt_entities);
-    out.insert("FallHurtAmount", falling.fall_damage_per_distance);
+    out.insert(
+        "FallHurtAmount",
+        pos_zero_f(falling.fall_damage_per_distance),
+    );
     out.insert("FallHurtMax", falling.fall_damage_max);
     if let Some(data) = &falling.block_data {
         out.insert("TileEntityData", data.clone());
@@ -361,8 +409,8 @@ fn encode_falling(out: &mut Compound, falling: &FallingBlockEntity) {
 fn decode_tnt(stored: &Compound) -> PrimedTnt {
     let tnt = default_state("minecraft:tnt").unwrap_or(0);
     let state = stored
-        .string("block_state")
-        .and_then(parse_state)
+        .get("block_state")
+        .and_then(read_state_tag)
         .unwrap_or(tnt);
     let mut primed = PrimedTnt::new(state, read_uuid(stored, "owner"));
     primed.fuse = stored.short("fuse").map_or(DEFAULT_FUSE, i32::from);
@@ -380,7 +428,7 @@ fn decode_tnt(stored: &Compound) -> PrimedTnt {
 )]
 fn encode_tnt(out: &mut Compound, tnt: &PrimedTnt) {
     out.insert("fuse", tnt.fuse as i16);
-    out.insert("block_state", state_string(tnt.block_state));
+    out.insert("block_state", state_tag(tnt.block_state));
     if tnt.explosion_power != DEFAULT_EXPLOSION_POWER {
         out.insert("explosion_power", tnt.explosion_power);
     }
@@ -392,6 +440,52 @@ fn encode_tnt(out: &mut Compound, tnt: &PrimedTnt) {
 // =============================================================================================
 // Block state strings (26.3)
 // =============================================================================================
+
+/// A block state as `BlockState.CODEC` writes it: the block name for its default state, else
+/// `{id: name, properties: {name: value, ...}}` with every property (an unknown state writes
+/// as air).
+pub fn state_tag(state: u16) -> Tag {
+    let Some(block) = block_of_state(state) else {
+        return Tag::String("minecraft:air".to_owned());
+    };
+    if state == block.default_state {
+        return Tag::String(block.name.to_owned());
+    }
+    let mut properties = Compound::new();
+    for (name, value) in block.property_values(state).unwrap_or_default() {
+        properties.insert(name, value);
+    }
+    Tag::Compound(
+        Compound::new()
+            .with("id", block.name)
+            .with("properties", properties),
+    )
+}
+
+/// Reads a block state as `BlockState.CODEC` does: a name string (Plank's earlier
+/// `name[key=value]` strings too) or an `{id, properties}` compound whose properties are read
+/// leniently. Anything else, or an unknown block, is `None`.
+pub fn read_state_tag(tag: &Tag) -> Option<u16> {
+    match tag {
+        Tag::String(text) => parse_state(text),
+        Tag::Compound(compound) => {
+            let name = compound.string("id")?;
+            let block = if name.contains(':') {
+                block(name)?
+            } else {
+                block(&format!("minecraft:{name}"))?
+            };
+            let Some(properties) = compound.compound("properties") else {
+                return Some(block.default_state);
+            };
+            let pairs = properties
+                .iter()
+                .filter_map(|(key, value)| Some((key, value.as_str()?)));
+            Some(block.state_with_lenient(pairs).state)
+        }
+        _ => None,
+    }
+}
 
 /// The 26.3 string form of a block state: the block name, then the properties that differ
 /// from the block's default state in brackets (`minecraft:anvil[facing=east]`). An unknown
@@ -450,6 +544,19 @@ fn is_anvil(state: u16) -> bool {
 // =============================================================================================
 // Helpers
 // =============================================================================================
+
+/// `DoubleTag.valueOf`: a zero of either sign is the shared positive `ZERO` tag, so a collided
+/// axis (`-v × 0`) saves as `0d`, never `-0d`.
+#[allow(clippy::float_cmp, reason = "Java's == 0.0, true for both zeros")]
+fn pos_zero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+/// `FloatTag.valueOf`: the same for floats.
+#[allow(clippy::float_cmp, reason = "Java's == 0.0f, true for both zeros")]
+fn pos_zero_f(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
+}
 
 /// `Rotation` as yaw and pitch (floats on disk).
 #[allow(clippy::cast_possible_truncation, reason = "floats on disk")]

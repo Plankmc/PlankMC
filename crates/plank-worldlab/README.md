@@ -321,7 +321,7 @@ kinds) or a `living` one, with these categories beside the chunk differ's:
 | `entities.position` | a unit without a counterpart within the tolerance |
 | `entities.scatter` | a unit matched within the tolerance but more than 0.001 blocks away (random spawn motion). Known by `known::SCATTER` |
 | `entities.data` | a group whose key sets differ, a matched entity whose deterministic values differ (falling block state, `Time` and fall hurt keys; primed TNT `fuse`, `block_state`, `explosion_power`), or an entity saved outside the chunk it stands in |
-| `entities.anvil_item` | the anvil items (one census group whatever their stage) whose per-stage totals differ. Known by the built-in pin `known::ANVIL_ITEM`: a Plank bug the `drop` scenario found (a falling anvil that breaks on landing drops a chipped item on Plank, the undamaged one on Paper), reported |
+| `entities.anvil_item` | the anvil items (one census group whatever their stage) whose per-stage totals differ. No pin: a broken falling anvil drops the stage it started its last tick with on both servers (a Plank bug the `drop` scenario found, fixed in the M10 W5 fix batch), so any difference fails |
 | `craters.ring` | a ring whose means differ beyond the bound |
 | `craters.ring.random` | a ring whose means differ within the bound. Known by `known::CRATER` |
 | `living.health` / `living.food` | the largest per-second gap of the players' mean health (food) beyond the tolerance, end values beyond three pooled standard deviations plus the tolerance, or a different number of deaths |

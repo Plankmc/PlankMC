@@ -273,10 +273,11 @@ fn component(tag: &Tag) -> Option<Tag> {
     matches!(tag, Tag::String(_) | Tag::Compound(_) | Tag::List(_)).then(|| tag.clone())
 }
 
-/// A stored block state: a 26.3 block state string (Paper ignores a `{Name, Properties}`
-/// compound, M10 W4 capture, as for falling blocks).
+/// A stored block state, read by `BlockState.CODEC` (a name string or an `{id, properties}`
+/// compound; Paper ignores a `{Name, Properties}` compound, M10 W4 capture, as for falling
+/// blocks).
 fn block_state(tag: &Tag) -> Option<u16> {
-    nbt::parse_state(tag.as_str()?)
+    nbt::read_state_tag(tag)
 }
 
 /// A stored block position: an int array of three or an `{X, Y, Z}` compound.

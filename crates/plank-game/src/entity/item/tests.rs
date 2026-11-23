@@ -637,7 +637,7 @@ fn damage_resistant_tags() {
     // Fire immune: no lava hurt and no fire ticks.
     lava_hurt(&mut world, id);
     assert_eq!(item(&world, id).health, 4);
-    assert_eq!(base(&world, id).remaining_fire_ticks, -1);
+    assert_eq!(base(&world, id).remaining_fire_ticks, 0);
 }
 
 #[test]
@@ -882,4 +882,54 @@ fn full_block_above_blocks_pull() {
     assert!(exists(&world, a));
     assert!(!exists(&world, b));
     assert!(exists(&world, c));
+}
+
+/// A resting item (on the ground, no lateral motion, between its 4-tick moves) still runs the
+/// block contact pass every tick over its last moves (`applyEffectsFromBlocksForLastMovements`):
+/// in fire (`in_fire` every tick, `on_fire` from its base tick) it is gone at the third tick; at
+/// a cactus it loses 1 health every tick and is gone at the fifth (M10 W5, Paper's counts).
+#[test]
+fn resting_item_touches_blocks_every_tick() {
+    for (block, x, ticks) in [("minecraft:fire", 2.5, 3), ("minecraft:cactus", 2.9, 5)] {
+        let mut world = floor_world();
+        let at = if block == "minecraft:fire" {
+            BlockPos::new(2, -60, 2)
+        } else {
+            BlockPos::new(3, -60, 2)
+        };
+        world.put(at, st(block));
+        let id = add(&mut world, [x, -60.0, 2.5], [0.0, 0.0, 0.0], stone(1), 10);
+        let mut gone_at = None;
+        for tick in 1..=10 {
+            world.step(1);
+            if world.context_ref().entities.get(id).is_none() {
+                gone_at = Some(tick);
+                break;
+            }
+        }
+        assert_eq!(gone_at, Some(ticks), "{block}");
+    }
+}
+
+/// A fire-resistant stack (netherite) in lava is neither set on fire nor hurt: its contact body
+/// is fire immune (`ItemEntity.fireImmune`), so it saves `Fire` 0 (M10 W5).
+#[test]
+fn fire_resistant_item_not_ignited_in_lava() {
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), st("minecraft:lava"));
+    let id = add(
+        &mut world,
+        [0.5, 0.2, 0.5],
+        [0.0, 0.0, 0.0],
+        named("minecraft:netherite_ingot", 1),
+        10,
+    );
+    let pos = base(&world, id).pos;
+    inside::apply_effects_from_blocks(&mut world, EntityRef::Stored(id), &[(pos, pos)]);
+    assert_eq!(base(&world, id).remaining_fire_ticks, 0);
+    assert_eq!(item(&world, id).health, DEFAULT_HEALTH);
+    // A plain stack burns.
+    let id = add(&mut world, [0.5, 0.2, 0.5], [0.0, 0.0, 0.0], stone(1), 10);
+    inside::apply_effects_from_blocks(&mut world, EntityRef::Stored(id), &[(pos, pos)]);
+    assert_eq!(base(&world, id).remaining_fire_ticks, 300);
 }

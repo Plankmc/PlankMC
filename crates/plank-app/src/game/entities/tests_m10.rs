@@ -75,11 +75,17 @@ fn record(nbt: &Compound) -> Entity {
 fn pairing_data_falling_block_state() {
     let (mut state, _storage, _channel, recorder) = ready(|_| {});
     let id = sand_at(&mut state, Vec3::new(0.5, -50.0, 0.5));
-    // S1: the spawn bundle at once; a summoned falling block sends no entity data.
+    // S1: the spawn bundle at once; a summoned falling block's only entity data is its
+    // `NoGravity` flag (index 5, M10 W5: `Entity.load` synchs it, as on Paper).
     let sent = packets(&recorder);
     assert_eq!(
         kinds(&sent),
-        [cb::BUNDLE_DELIMITER, cb::ADD_ENTITY, cb::BUNDLE_DELIMITER]
+        [
+            cb::BUNDLE_DELIMITER,
+            cb::ADD_ENTITY,
+            cb::SET_ENTITY_DATA,
+            cb::BUNDLE_DELIMITER
+        ]
     );
     let add: AddEntity = decode(&sent[1].1);
     assert_eq!(add.entity_id.0, id);

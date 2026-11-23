@@ -357,6 +357,11 @@ impl Player {
         self.abilities.flying
     }
 
+    /// The server-side motion of the player's body (`getDeltaMovement`).
+    pub(in crate::game) fn body_motion(&self) -> plank_types::Vec3 {
+        self.movement.vitals.body.motion
+    }
+
     /// The first half of `ServerPlayer.setGameMode` (`changeGameModeForPlayer`): `false` when
     /// the player already has `mode`; otherwise the mode and the previous mode are stored, the
     /// abilities follow the mode (`GameType.updatePlayerAbilities`) and are sent. The caller

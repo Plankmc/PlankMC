@@ -39,10 +39,10 @@ use super::super::inventory::handlers::drop_selected;
 
 /// Paper's per-tick `DROP_ITEM` limit (the drop that brings the count to it kicks).
 const MAX_DROPS_PER_TICK: u32 = 20;
-/// Eye height of a standing player.
-const STANDING_EYE_HEIGHT: f64 = 1.62;
-/// Eye height of a crouching player.
-const CROUCHING_EYE_HEIGHT: f64 = 1.27;
+/// Eye height of a standing player (1.62f widened, like `getEyeY`).
+const STANDING_EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
+/// Eye height of a crouching player (1.27f widened).
+const CROUCHING_EYE_HEIGHT: f64 = 1.269_999_980_926_513_7;
 /// The kick text of the drop limit (a literal in Paper).
 const DROP_SPAM_KICK: &str = "You dropped your items too quickly (Hacking?)";
 

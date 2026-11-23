@@ -292,7 +292,8 @@ fn drop_at(state: &mut ServerState, target: &PlayerView, stack: ItemStack) {
     ];
     let pos = [
         target.pos.x,
-        target.pos.y + target.eye_height - f64::from(0.3f32),
+        // `getEyeY`: the float eye height widened (1.62f), then `- 0.3f`.
+        target.pos.y + widened_eye_height(target.eye_height) - f64::from(0.3f32),
         target.pos.z,
     ];
     state
@@ -307,6 +308,13 @@ fn drop_at(state: &mut ServerState, target: &PlayerView, stack: ItemStack) {
             thrower: None,
             owner: Some(target.uuid.as_u128()),
         });
+}
+
+/// `getEyeHeight()` as `getEyeY` adds it: the float eye height widened (1.62f is
+/// 1.6200000047683716).
+#[allow(clippy::cast_possible_truncation, reason = "the eye height is a float")]
+fn widened_eye_height(eye_height: f64) -> f64 {
+    f64::from(eye_height as f32)
 }
 
 #[cfg(test)]

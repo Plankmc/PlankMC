@@ -100,8 +100,6 @@ const SWEEP_STEP: &str = "plank bug, reported: Paper moves a player swept by a s
 
 const JUMP_MOTION: &str = "plank bug, reported: the attacker's jump (an off-ground move 0.6 up)     sends no `set_entity_motion` (0, 0.42, 0) to its trackers; Paper does (S18)";
 
-const DROP_HEIGHT: &str = "plank bug, reported: an item dropped by a player spawns at its eye     height minus 0.3 with the eye height 1.62 as a double (-58.68000001192093); Paper widens the     float 1.62 (-58.68000000715256)";
-
 /// The pins of both tests: `(test, label or prefix*, fix, why)`; each must change at least one
 /// row of its test.
 const KNOWN_COMBAT: &[KnownCombat] = &[
@@ -165,15 +163,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         label: "*",
         fix: Fix::PaperOnly("motion Victim (0, -0.0783739241897089, 0)"),
         why: RESTORED_MOTION,
-    },
-    KnownCombat {
-        test: "combat_rules",
-        label: "drop same write @*",
-        fix: Fix::Swap {
-            paper: "add_entity item at (0.5, -58.68000000715256, 0.5)",
-            plank: "add_entity item at (0.5, -58.68000001192093, 0.5)",
-        },
-        why: DROP_HEIGHT,
     },
 ];
 
@@ -474,7 +463,16 @@ async fn rules(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         s,
         r,
         "drop same write",
-        &[Act::drop_one(A), Act::attack(A, v), Act::punch(A)],
+        // The stick is killed before it lands (about 9 ticks after the drop, close to the 400 ms
+        // quiet period): its landing motion carries the drop's random spread and would race the
+        // record's end.
+        &[
+            Act::drop_one(A),
+            Act::attack(A, v),
+            Act::punch(A),
+            Act::wait_ms(150),
+            Act::command("kill @e[type=minecraft:item]"),
+        ],
     )
     .await?;
     // The dropped stick would come back to the Attacker during a later record.

@@ -62,11 +62,11 @@
 //! of a landing anvil), [`SCATTER`] (`entities.scatter`, item and TNT spawn motion),
 //! [`RANDOM_COUNT`] (`entities.count.random`, explosion drops), [`CRATER`]
 //! (`craters.ring.random`, crater rings within the statistical bound) and [`LIVING_TIMING`]
-//! (`living.timing`, real-time sampling of a player's health and food). [`ANVIL_ITEM`]
-//! (`entities.anvil_item`) is a Plank bug the `drop` scenario found, pinned until it is fixed.
-//! The categories beyond
-//! the windows (`entities.count`, `entities.position`, `entities.data`, `craters.ring`,
-//! `living.health`, `living.food`) have no pin: they fail unless the document lists them.
+//! (`living.timing`, real-time sampling of a player's health and food). The categories beyond
+//! the windows (`entities.count`, `entities.position`, `entities.data`, `entities.anvil_item`,
+//! `craters.ring`, `living.health`, `living.food`) have no pin: they fail unless the document
+//! lists them. (`entities.anvil_item` was pinned for a Plank bug the `drop` scenario found, a
+//! broken falling anvil dropping the stage its landing chipped, fixed in the M10 W5 fix batch.)
 //!
 //! **Owner: WP-B** (this file and the `## World lab` section of the document); the light pins
 //! belong to M8 W5-S, the tick pins to M9 W4-TL and M9b W4-TL.
@@ -455,23 +455,8 @@ pub const LIVING_TIMING: Pin = Pin {
 /// The `entities.anvil_item` category token (M10).
 pub const ANVIL_ITEM_CATEGORY: &str = "entities.anvil_item";
 
-/// Found by the `drop` scenario (M10 W5-WL, 2026-11-23): a falling anvil that cannot be placed
-/// where it lands (on a torch, a rail, a carpet) drops an item of the stage it had when it
-/// started falling on Paper, while Plank chips it first (the landing's chip roll) and drops a
-/// `chipped_anvil` or `damaged_anvil` item.
-pub const ANVIL_ITEM: Pin = Pin {
-    scope: "disk",
-    category: ANVIL_ITEM_CATEGORY,
-    reason: "Plank bug, reported (M10 W5-WL): a falling anvil that breaks on landing (on a \
-             torch, rail or carpet) drops a chipped or damaged anvil item about as often as a \
-             placed anvil chips, where Paper dropped the undamaged stage in every case of the \
-             run (12 of 12); the anvil items are one census group, their stages are counted \
-             here",
-    status: "Plank bug, reported (M10 W5-WL)",
-};
-
 /// The built-in rows [`KnownDifferences::lookup_or_pin`] falls back to.
-const PINS: [Pin; 8] = [
+const PINS: [Pin; 7] = [
     STALE_LAVA.pin,
     RANDOM_DELAY.pin,
     ANVIL_DAMAGE,
@@ -479,7 +464,6 @@ const PINS: [Pin; 8] = [
     SCATTER,
     CRATER,
     LIVING_TIMING,
-    ANVIL_ITEM,
 ];
 
 /// The saved tick list categories, compared exactly: a document row naming one never excuses
