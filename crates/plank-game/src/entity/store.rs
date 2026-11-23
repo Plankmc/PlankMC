@@ -256,6 +256,11 @@ impl EntityStore {
         self.player_boxes.remove(&id);
     }
 
+    /// The entity ids of the filed player proxies, ascending.
+    pub fn player_ids(&self) -> Vec<i32> {
+        self.player_boxes.keys().copied().collect()
+    }
+
     /// The level of the chunk at `chunk` changed (pushed by the application's chunk manager:
     /// [`Visibility::Hidden`] when it unloads or has no loaded slices, [`Visibility::Tracked`]
     /// at FULL, [`Visibility::Ticking`] when entity ticking). Its records change visibility in

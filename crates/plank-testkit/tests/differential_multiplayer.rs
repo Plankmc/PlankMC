@@ -837,8 +837,8 @@ struct Checks {
     flying: String,
 }
 
-/// Known difference: one move up from the ground. Paper does not kick (`playerStandsOnSomething`
-/// is still true for a freshly spawned player), Plank kicks for flying.
+/// One move up from the ground: no kick (`playerStandsOnSomething` is still true for a freshly
+/// spawned player, so the move does not count as floating).
 #[derive(Debug, PartialEq)]
 struct SingleFloat(Option<String>);
 
@@ -866,13 +866,8 @@ async fn movement_checks_and_single_float(addr: SocketAddr) -> Result<(Checks, S
 fn movement_checks_match_paper() {
     let (((paper, paper_single), paper_log), ((plank, plank_single), plank_log)) =
         on_both(movement_checks_and_single_float);
-    // Known difference (documented, not a failure): see `SingleFloat`.
     assert_eq!(paper_single, SingleFloat(None), "Paper");
-    assert_eq!(
-        plank_single,
-        SingleFloat(Some(cases::FLYING.to_owned())),
-        "Plank"
-    );
+    assert_eq!(plank_single, SingleFloat(None), "Plank");
     assert_eq!(paper.eleven, [RelativeTeleport::BACK_TO_SPAWN], "Paper");
     let mut differences = Vec::new();
     compare_seq(

@@ -8,15 +8,12 @@
 //! remembered before the hurt (the damage indicators count the health it lost; its motion
 //! comes back after the direct knockback packet).
 //!
-//! Known gaps (D37's 2026-11-23 amendment): vanilla tells the trackers of a hurt player about
-//! its motion twice over (the hurt mark, to self and trackers, and the knockback's own sync
-//! flag, to trackers only); Plank's player body has the hurt mark alone. So after a hit the
-//! main victim's trackers miss the restored-motion packet of the next tracker pass (the hurt
-//! mark is cleared with the direct packet, or the victim would get its restored motion too),
-//! and a sweep victim's trackers get its motion once instead of twice. The worn weapon's slot
-//! reaches the attacker with the next tick's menu broadcast, but the equipment detection does
-//! not yet re-apply the stack's modifiers when only its damage changed, so the `attack_speed`
-//! re-sync Paper sends to self and trackers is missing.
+//! D37's 2026-11-23 amendment: a hurt player's motion reaches its trackers twice over, through
+//! the hurt mark (to self and trackers) and the knockback's own `hasImpulse` sync (to trackers
+//! only, [`PlayerBody::sync_motion`](plank_game::living::tick::PlayerBody::sync_motion)). So
+//! after a hit the main victim's trackers get its restored motion at the next tracker pass
+//! (the hurt mark is cleared with the direct packet), and a sweep victim's trackers get its
+//! motion twice.
 
 use bytes::Bytes;
 use plank_game::attribute::definitions::names;

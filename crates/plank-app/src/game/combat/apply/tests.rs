@@ -25,7 +25,7 @@ use plank_protocol::packets::play::command::EntityEvent;
 use plank_protocol::packets::play::{
     self, DamageEvent, HurtAnimation, PlayerCombatEnter, UpdateAttributes,
 };
-use plank_types::{BlockPos, Difficulty, GameProfile};
+use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile};
 
 use super::super::super::Inbound;
 use super::super::super::tests::{Channel, Recorder, pump, state_full, test_ports};
@@ -216,6 +216,22 @@ impl Arena {
             clients,
         };
         arena.ticks(3);
+        // A stone floor under the feet (the test world is empty), so the server-side travel
+        // (D42) lands the players instead of letting them fall in place; two more ticks rest
+        // them on it.
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                if let Some(chunk) = arena.state.world.chunks.get_mut(ChunkPos::new(cx, cz)) {
+                    for x in 0..16 {
+                        for z in 0..16 {
+                            chunk.set_block(x, -61, z, stone);
+                        }
+                    }
+                }
+            }
+        }
+        arena.ticks(2);
         arena.reset_victims();
         arena.take_all();
         arena
@@ -504,15 +520,31 @@ fn damage_indicator_count() {
 fn weapon_durability_and_break_event() {
     let mut arena = Arena::new(Some(stack("diamond_sword")), false);
     arena.hit(VICTIM);
+    // The attack packet's post-action equipment detection (D36).
+    arena.state.detect_equipment_updates(ATTACKER);
     assert_eq!(arena.player(ATTACKER).main_hand_stack().damage(), 1);
-    // The weapon re-sync at the next tick (S16): the slot (36) to the attacker, nothing at
-    // once. (Paper also re-sends `attack_speed` to self and trackers, since the changed stack
-    // re-applies its modifiers; the equipment detection here does not yet, see the hand-off.)
+    // The weapon re-sync at the next tick (S16): the slot (36) to the attacker and
+    // `attack_speed` to self and trackers (the changed stack re-applies its modifiers),
+    // nothing at once but the trackers' `set_equipment`.
     let at_once = arena.take(ATTACKER);
     assert!(!ids(&at_once).contains(&<play::ContainerSetSlot as Packet>::ID));
+    assert!(!ids(&at_once).contains(&<UpdateAttributes as Packet>::ID));
     arena.take_all();
     arena.ticks(1);
     let own = arena.take(ATTACKER);
+    let attacker_id = arena.entity_id(ATTACKER);
+    let attack_speed =
+        plank_items::registry::id_of("minecraft:attribute", "minecraft:attack_speed")
+            .and_then(|id| i32::try_from(id).ok())
+            .unwrap();
+    for (who, messages) in [("self", &own), ("observer", &arena.take(OBSERVER))] {
+        let synced: Vec<i32> = decoded::<UpdateAttributes>(messages)
+            .into_iter()
+            .filter(|u| u.entity_id.0 == attacker_id)
+            .flat_map(|u| u.attributes.into_iter().map(|a| a.attribute.0))
+            .collect();
+        assert_eq!(synced, [attack_speed], "{who}");
+    }
     // Window 0, slot 36 (read by hand: the head of `container_set_slot`).
     let slots: Vec<(i32, i16)> = bodies(&own)
         .into_iter()
@@ -741,12 +773,19 @@ fn hit_sequence_matches_s16() {
         body.motion
     );
 
-    // The next tick: the Victim's `set_health 13`; the Sweeper's motion to itself and its
-    // viewers.
+    // The next tick: the Victim's `set_health 13`; the Victim's restored motion to its viewers
+    // only (the knockback's `hasImpulse`); the Sweeper's motion twice to its viewers (the
+    // impulse and the hurt mark) and once to itself.
+    let restored = arena.body(VICTIM).motion;
     arena.ticks(1);
-    let healths = decoded::<play::SetHealth>(&arena.take(VICTIM));
+    let victim = arena.take(VICTIM);
+    let healths = decoded::<play::SetHealth>(&victim);
     assert_eq!(healths.last().map(|h| h.health), Some(13.0));
+    assert!(motions(&victim, victim_id).is_empty(), "{victim:?}");
     let observer = arena.take(OBSERVER);
-    assert_eq!(motions(&observer, sweeper_id).len(), 1);
+    let seen = motions(&observer, victim_id);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(close(seen[0], restored), "{seen:?} vs {restored:?}");
+    assert_eq!(motions(&observer, sweeper_id).len(), 2);
     assert_eq!(motions(&arena.take(SWEEPER), sweeper_id).len(), 1);
 }

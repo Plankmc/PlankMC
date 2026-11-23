@@ -228,7 +228,7 @@ pub async fn two_positions_kick(addr: SocketAddr) -> Result<String> {
 ///
 /// One move up from the ground is not enough on Paper: `playerStandsOnSomething` is still true
 /// for a player who just spawned on the ground, so only the second move counts as floating
-/// (Plank already kicks after the first; see `single_float_kicked`).
+/// (Plank too; see `single_float_kicked`).
 ///
 /// 81 ticks are 4.05 s, but a server catching up after a stalled tick runs them faster, so
 /// callers should only check the reason (the tick count is a unit test).

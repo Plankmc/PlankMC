@@ -10,7 +10,7 @@
 
 use plank_data::entities::{entity_type_id, entity_type_named};
 use plank_game::entity::nbt::{self, Decoded};
-use plank_game::entity::static_entity::StaticEntity;
+use plank_game::entity::static_entity::{StaticEntity, StaticKind};
 use plank_game::entity::{Entity, EntityBase, EntityKind};
 use plank_nbt::{Compound, Tag};
 use plank_types::{BlockPos, Vec3};
@@ -47,11 +47,9 @@ fn containing(pos: Vec3) -> BlockPos {
 }
 
 /// The static kinds (D41): frames, paintings, armor stands, minecarts, boats, end crystals,
-/// leash knots.
+/// leash knots ([`StaticKind::of_class`]; other decorations, such as mannequins, are not).
 fn is_static(class: &str) -> bool {
-    class.starts_with("decoration.")
-        || class.starts_with("vehicle.")
-        || class == "boss.enderdragon.EndCrystal"
+    StaticKind::of_class(class).is_some()
 }
 
 fn doubles(v: Vec3) -> Tag {
@@ -106,7 +104,18 @@ impl ServerState {
             return self.summon_item(&tag, pos);
         }
         let mut entity = match nbt::decode(&tag) {
-            Decoded::Record(record) => *record,
+            Decoded::Record(record) => {
+                let mut entity = *record;
+                // A static record keeps its compound as its disk form: a summon without a
+                // UUID gets one there too.
+                if let EntityKind::Static(stored) = &mut entity.kind
+                    && entity.base.uuid == 0
+                {
+                    entity.base.uuid = Uuid::new_v4().as_u128();
+                    stored.raw.insert("UUID", uuid_tag(entity.base.uuid));
+                }
+                entity
+            }
             Decoded::Opaque(mut raw) if is_static(info.class) => {
                 let mut base =
                     EntityBase::new(0, 0, i32::from(type_id), pos, info.width, info.height);

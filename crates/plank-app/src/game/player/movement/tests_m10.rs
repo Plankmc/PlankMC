@@ -322,7 +322,10 @@ fn flying_kick_real_shapes_and_pose() {
             rig.spawn.z.floor() as i32,
         );
         rig.set_block(column, "minecraft:stone");
-        rig.player().set_movement_pose(crouching, false);
+        // The shift key reaches the pose at the next entity tick, which the tick's travel
+        // reads.
+        rig.state.tracking.set_shift_key(1, crouching);
+        rig.tick();
         let float = Vec3::new(rig.spawn.x, feet_y, rig.spawn.z);
         rig.move_to(float, 0);
         rig.ticks(2);
@@ -374,17 +377,18 @@ fn speed_check_with_knockback_velocity() {
     assert_eq!(rig.positions().len(), 2, "corrected at rest");
 
     // ...accepted right after a knockback (a standing player struck from the west, D26): the
-    // tick's travel (the confirmation left the player off the ground, so air friction) leaves
-    // (0.364, 0.2752, 0), 0.208 squared blocks of allowance.
+    // tick's travel (on the ground: the stone's friction 0.6 × 0.91) leaves
+    // (0.2184, 0.2752, 0), 0.123 squared blocks of allowance.
     let mut rig = Rig::new();
     rig.player().movement.vitals.body.motion = Vec3::new(0.4, 0.3608, 0.0);
+    rig.tick();
     let target = far_move(&rig, 100.1);
     rig.move_to(target, play::move_flags::ON_GROUND);
     assert_eq!(rig.positions().len(), 1, "accepted with the knockback");
     assert_eq!(rig.pos(), target);
     let motion = rig.player().movement.vitals.body.motion;
     assert!(
-        (motion.x - 0.4 * f64::from(0.91_f32)).abs() < 1e-9,
+        (motion.x - 0.4 * f64::from(0.6_f32 * 0.91_f32)).abs() < 1e-9,
         "{motion:?}"
     );
     assert!(
@@ -486,4 +490,115 @@ fn movement_suites_unchanged() {
     rig.move_to(rig.offset(0.0, 2.0, 0.0), 0);
     rig.ticks(90);
     assert!(rig.kicked_for_flying());
+}
+
+#[test]
+fn entity_events_move_the_player() {
+    use plank_game::entity::events::EntityEvent;
+    use plank_game::entity::physics::movement::MoverType;
+    let mut rig = Rig::new();
+    let id = rig.state.players[&1].entity_id();
+    let push = |rig: &mut Rig, event: EntityEvent| {
+        rig.state.block_changes.context.events.entities.push(event);
+        rig.state.drain_entity_events();
+    };
+    // `pushEntitiesUp`: a relative teleport with all nine relative bits.
+    let start = rig.pos();
+    push(
+        &mut rig,
+        EntityEvent::PlayerTeleportRelative {
+            target: id,
+            delta: Vec3::new(0.0, 0.5, 0.0),
+        },
+    );
+    assert_eq!(rig.pos(), Vec3::new(start.x, start.y + 0.5, start.z));
+    let last = rig.positions().pop().unwrap();
+    assert_eq!((last.y, last.relative), (0.5, 0x1FF));
+    // A piston moves the player at most 0.51 per axis per game tick.
+    let before = rig.pos();
+    for _ in 0..2 {
+        push(
+            &mut rig,
+            EntityEvent::PlayerMove {
+                target: id,
+                mover: MoverType::Piston,
+                delta: Vec3::new(1.0, 0.0, 0.0),
+            },
+        );
+    }
+    assert!(
+        (rig.pos().x - (before.x + 0.51)).abs() < 1e-9,
+        "{:?}",
+        rig.pos()
+    );
+    // A shulker lid is not clamped.
+    push(
+        &mut rig,
+        EntityEvent::PlayerMove {
+            target: id,
+            mover: MoverType::ShulkerBox,
+            delta: Vec3::new(0.0, 0.0, 0.7),
+        },
+    );
+    assert!(
+        (rig.pos().z - (before.z + 0.7)).abs() < 1e-9,
+        "{:?}",
+        rig.pos()
+    );
+}
+
+/// D6: the players are filed in the entity index, so a TNT explosion finds the player: it is
+/// hurt, pushed, and its knockback is recorded in its `explode` packet.
+#[test]
+fn tnt_explosion_hurts_and_pushes_a_filed_player() {
+    use plank_protocol::packets::play::Explode;
+    let mut rig = Rig::new();
+    rig.ticks(2);
+    {
+        let living = rig.player().living_mut();
+        living.invulnerable_time = 0;
+        living.damage_cooldown = 0;
+    }
+    let health = rig.state.players[&1].living().health;
+    let at = rig.offset(1.5, 0.0, 0.0);
+    let nbt = plank_nbt::Compound::new()
+        .with("fuse", 1_i16)
+        .with("NoGravity", true);
+    rig.state
+        .summon_entity("minecraft:tnt", at, Some(&nbt))
+        .unwrap();
+    rig.ticks(2);
+    let player = &rig.state.players[&1];
+    assert!(
+        player.living().health < health,
+        "{}",
+        player.living().health
+    );
+    let explode = rig.decoded::<Explode>();
+    let knockback = explode
+        .last()
+        .and_then(|e| e.player_knockback)
+        .expect("knockback recorded");
+    // Pushed away from the TNT (towards −x).
+    assert!(knockback.x < 0.0, "{knockback:?}");
+}
+
+/// D6, D39: a player standing on a stone pressure plate powers it (the plate's entity query
+/// sees the player's proxy).
+#[test]
+fn a_player_on_a_stone_plate_powers_it() {
+    let mut rig = Rig::new();
+    let block = BlockPos::new(rig.spawn.x.floor() as i32, -60, rig.spawn.z.floor() as i32);
+    let unpowered = plank_data::blocks::default_state("minecraft:stone_pressure_plate").unwrap();
+    rig.set_state(block, unpowered);
+    // A small move on the plate records the contact for the next living tick.
+    rig.move_to(rig.offset(0.01, 0.0, 0.0), play::move_flags::ON_GROUND);
+    rig.ticks(3);
+    #[allow(clippy::cast_sign_loss, reason = "masked to 0..=15")]
+    let state = rig.state.world.chunks.get(block.chunk()).unwrap().block(
+        (block.x & 15) as usize,
+        block.y,
+        (block.z & 15) as usize,
+    );
+    assert_ne!(state, unpowered, "the plate is powered");
 }

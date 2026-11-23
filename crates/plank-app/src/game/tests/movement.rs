@@ -447,10 +447,16 @@ fn the_echoed_position_is_validated_like_a_move() {
 
 #[test]
 fn floating_for_more_than_80_ticks_kicks() {
+    // As on Paper (M4's `floating_kick` case): the first move up still stands on the ground it
+    // left, so it takes a second move to the same spot a couple of ticks later to float.
     let mut p = Joined::new(ServerSettings::default());
     p.move_raw(p.offset(0.0, 2.0, 0.0), 0);
     p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
     assert_eq!(p.pos(), p.offset(0.0, 2.0, 0.0));
+    p.tick();
+    p.tick();
+    p.move_raw(p.offset(0.0, 2.0, 0.0), 0);
+    p.send(play::Serverbound::ClientTickEnd(ClientTickEnd));
     for _ in 0..80 {
         p.tick();
     }

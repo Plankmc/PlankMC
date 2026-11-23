@@ -124,11 +124,12 @@ fn decode_record(stored: &Compound) -> Option<Box<Entity>> {
 /// The disk form of a record (`Entity.save`), `None` for a kind that is never saved or a
 /// record that cannot be encoded (an item whose stack does not encode).
 pub fn encode(entity: &Entity) -> Option<Compound> {
-    if let EntityKind::Static(stored) = &entity.kind {
-        return Some(stored.raw.clone());
-    }
+    // A type that is never saved (`noSave`: leash knots among the static kinds).
     if !types::info(entity.base.type_id).is_none_or(|info| info.serializable) {
         return None;
+    }
+    if let EntityKind::Static(stored) = &entity.kind {
+        return Some(stored.raw.clone());
     }
     let name = types::type_name(entity.base.type_id)?;
     let base = &entity.base;

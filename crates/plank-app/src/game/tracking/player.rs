@@ -226,6 +226,8 @@ pub(super) struct Tracked {
     pub(super) swing: SwingState,
     /// `Entity.firstTick`: until the first entity tick ends, no waypoint connection is made.
     pub(super) first_tick: bool,
+    /// `lastSentMovement`: the motion last sent by the `hasImpulse` sync (M10 D37).
+    pub(super) last_motion: Vec3,
 }
 
 impl Tracked {
@@ -247,6 +249,9 @@ impl Tracked {
             teleport_delay: 0,
             ticks_since_last_step: -1,
             force_resync: false,
+            // A fresh vanilla player is made with no motion (Plank's body starts at the
+            // resting motion, which the first travel reaches anyway).
+            last_motion: Vec3::ZERO,
             data,
             pairing_values,
             // The instances live in the player's attribute map (`attributes.rs`).
@@ -414,6 +419,8 @@ impl Tracking {
         };
         let current = entity.pos();
         let (yaw, pitch, on_ground) = (entity.yaw(), entity.pitch(), entity.on_ground());
+        let body = &entity.vitals().body;
+        let (impulse, motion) = (body.sync_motion, body.motion);
 
         // `updateTracking`.
         tracked.ticks_since_last_step += 1;
@@ -421,7 +428,8 @@ impl Tracking {
             || tracked.tick_count.is_multiple_of(UPDATE_INTERVAL)
             || tracked.data.is_dirty()
             || !tracked.effect_dirty.is_empty()
-            || tracked.attributes.initial_due;
+            || tracked.attributes.initial_due
+            || impulse;
         let mut outgoing: Vec<Bytes> = Vec::new();
         let mut to_self: Vec<Bytes> = Vec::new();
         if gate {
@@ -517,6 +525,22 @@ impl Tracking {
                     tracked.last_pitch = pitch_packed;
                 }
             }
+            // `hasImpulse` (a knockback, M10 D37 amendment): the motion to the viewers only,
+            // when it moved away from the last one sent this way (or stopped).
+            if impulse {
+                let last = tracked.last_motion;
+                let (dx, dy, dz) = (motion.x - last.x, motion.y - last.y, motion.z - last.z);
+                let length = |v: Vec3| v.x * v.x + v.y * v.y + v.z * v.z;
+                if dx * dx + dy * dy + dz * dz > 1.0e-7
+                    || (length(motion) <= 0.0 && length(last) > 0.0)
+                {
+                    tracked.last_motion = motion;
+                    outgoing.extend(encode(&SetEntityMotion {
+                        entity_id: VarInt(tracked.entity_id),
+                        velocity: LpVec3(motion),
+                    }));
+                }
+            }
             // `sendDirtyEntityData`: viewers and self. Before the player's first tick only
             // the instances loaded from its saved file are dirty (a fresh player has none):
             // they go out on their own, and what the first tick changes (the equipment's
@@ -548,6 +572,7 @@ impl Tracking {
         // `hurtMarked` (M10 D26): the server-side motion to viewers and self.
         if let Some(player) = players.get_mut(&connection) {
             let body = &mut player.vitals_mut().body;
+            body.sync_motion = false;
             if body.hurt_marked {
                 body.hurt_marked = false;
                 if let Some(bytes) = encode(&SetEntityMotion {

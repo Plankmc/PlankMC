@@ -510,6 +510,10 @@ fn login_fields_come_from_stored_data_and_the_level() {
 fn quitting_saves_and_a_rejoin_is_processed_after_the_save() {
     let (mut state, storage, rx) = state(2);
     join(&mut state, &storage, &rx, 1, "Alex");
+    // The chunks load first: the move check collides with chunks that are not loaded.
+    state.tick(Instant::now());
+    pump(&mut state, &storage, &rx);
+    state.tick(Instant::now());
     walk(&mut state, 1, 20.5, -60.0, 3.5);
     state.handle(Inbound::Leave { connection: 1 }, Instant::now());
     request_join(&mut state, 2, "Alex");

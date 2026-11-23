@@ -563,3 +563,61 @@ fn hopper_pull_removes_in_the_same_tick() {
         });
     assert!(removed, "remove_entities in the pulling tick");
 }
+
+/// A static record summoned without a UUID gets one in its stored compound (its disk form);
+/// a mannequin is not a static kind; a leash knot is never saved (`noSave`).
+#[test]
+fn summoned_statics_get_a_saved_uuid_and_leash_knots_are_not_saved() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let at = Vec3::new(0.5, -60.0, 0.5);
+    let id = state
+        .summon_entity("minecraft:armor_stand", at, None)
+        .unwrap();
+    let entity = state.block_changes.context.entities.get(id).unwrap();
+    assert_ne!(entity.base.uuid, 0);
+    let saved = nbt::encode(entity).unwrap();
+    assert!(
+        matches!(saved.get("UUID"), Some(Tag::IntArray(words)) if words.len() == 4),
+        "{saved:?}"
+    );
+    assert_eq!(
+        state.summon_entity("minecraft:mannequin", at, None),
+        Err(SummonError::Failed)
+    );
+    let knot = state
+        .summon_entity("minecraft:leash_knot", at, None)
+        .unwrap();
+    let knot = state.block_changes.context.entities.get(knot).unwrap();
+    assert!(nbt::encode(knot).is_none());
+}
+
+/// D6: the players are filed in the entity index as proxies (the rules' queries see them)
+/// and leave it when they quit.
+#[test]
+fn players_are_filed_in_the_entity_index() {
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let id = state.players[&1].entity_id();
+    let pos = state.players[&1].pos();
+    let around = [
+        pos.x - 1.0,
+        pos.y,
+        pos.z - 1.0,
+        pos.x + 1.0,
+        pos.y + 1.0,
+        pos.z + 1.0,
+    ];
+    assert_eq!(
+        state.block_changes.context.entities.players_in(&around),
+        [id]
+    );
+    state.handle(crate::Inbound::Leave { connection: 1 }, Instant::now());
+    state.tick(Instant::now());
+    assert!(
+        state
+            .block_changes
+            .context
+            .entities
+            .players_in(&around)
+            .is_empty()
+    );
+}

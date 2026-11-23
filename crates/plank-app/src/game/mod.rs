@@ -842,6 +842,8 @@ impl ServerState {
         // 4b. The rules' per-tick environment snapshot (M9b D4, D41): after the clocks and the
         // weather, before any phase reads it.
         self.refresh_environment();
+        // M10 D6: the players' proxies in the entity index, after this tick's moves and quits.
+        self.file_player_proxies();
 
         // 5. Unloads, loads, generation and autosave.
         let ctx = ChunkCtx {
@@ -929,6 +931,8 @@ impl ServerState {
 
         // 6b″ (M10 D8, D33). The player living ticks, in connection order.
         self.tick_players_living();
+        // M10 D42: the server-side travel of every player, after the living ticks.
+        self.players_server_travel();
 
         // M9 D30: the debug subscriptions advance every tick, frozen or not.
         self.tick_debug_subscriptions();

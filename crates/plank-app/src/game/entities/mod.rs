@@ -54,6 +54,7 @@ use plank_data::entities::{EntityType, TrackingClass, entity_type};
 use plank_game::entity::data::DataValue;
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::item::PickupTarget;
+use plank_game::entity::physics::movement::MoverType;
 use plank_game::entity::store::{EntityStore, Visibility};
 use plank_game::entity::{Entity, EntityKind, nbt};
 use plank_game::world::events::SoundSource;
@@ -308,12 +309,9 @@ fn chunk_of(entity: &Entity) -> ChunkPos {
 }
 
 /// The disk form of a record (D9): its kind's codec, or the stored compound of a static
-/// entity written back unchanged; `None` for what is never saved.
+/// entity written back unchanged; `None` for what is never saved (a leash knot included).
 fn disk_form(entity: &Entity) -> Option<Compound> {
-    nbt::encode(entity).or_else(|| match &entity.kind {
-        EntityKind::Static(stored) => Some(stored.raw.clone()),
-        _ => None,
-    })
+    nbt::encode(entity)
 }
 
 /// The probe's facts of the type with registry id `type_id`.
@@ -485,6 +483,36 @@ fn item_description(item_name: &str) -> String {
 }
 
 impl ServerState {
+    /// Files the players in the entity index as proxies (M10 D6), so the rules' queries see
+    /// them in the index's (Moonrise's) order: a player not filed yet is added (players are
+    /// filed in the order they are first seen, connection order within a tick), a filed one
+    /// follows its current box, and the proxy of a player who left or whose body was removed
+    /// goes. Runs at the start of each tick (the moves arrive between ticks) and after a
+    /// server-side move of a player.
+    pub(in crate::game) fn file_player_proxies(&mut self) {
+        let facts = self.player_facts();
+        let mut filed = Vec::with_capacity(facts.len());
+        for fact in &facts {
+            let present = self
+                .connection_of(fact.entity_id)
+                .and_then(|connection| self.players.get(&connection))
+                .is_some_and(|player| !player.is_disconnected() && !player.body_removed());
+            if present {
+                self.block_changes
+                    .context
+                    .entities
+                    .move_player(fact.entity_id, fact.bounding_box);
+                filed.push(fact.entity_id);
+            }
+        }
+        let store = &mut self.block_changes.context.entities;
+        for id in store.player_ids() {
+            if !filed.contains(&id) {
+                store.remove_player(id);
+            }
+        }
+    }
+
     /// Step 6a″ (D8): the tracker pass of the store's entities, every tick (frozen or not),
     /// right after the chunk broadcast and before the block events (vanilla's `ChunkMap.tick`),
     /// in entity id order. The chunk levels are pushed to the store first. A loaded (TRACKED or
@@ -753,16 +781,37 @@ impl ServerState {
                     self.tracking.send_teleport(&view, &mut self.players);
                 }
             }
+            // Player moves by pistons and shulker lids (M10 D40, D42): the box collides, a
+            // piston's share is clamped per axis per game tick, a lid's is not.
+            EntityEvent::PlayerMove {
+                target,
+                mover,
+                delta,
+            } => {
+                let game_time = self.game_time();
+                let piston = matches!(mover, MoverType::Piston);
+                if let Some(connection) = self.connection_of(*target)
+                    && let Some(player) = self.players.get_mut(&connection)
+                {
+                    player.push_move(&self.world.chunks, *delta, piston, game_time);
+                    self.file_player_proxies();
+                }
+            }
+            // `pushEntitiesUp` and the lids' `teleportRelative` (D40).
+            EntityEvent::PlayerTeleportRelative { target, delta } => {
+                if let Some(connection) = self.connection_of(*target)
+                    && let Some(player) = self.players.get_mut(&connection)
+                {
+                    player.teleport_relative(*delta);
+                    self.file_player_proxies();
+                }
+            }
             // The tracker sends dirty data at its next update (`sendChanges` on `isDirty`); the
-            // player requests and explosions are handled by the drain itself. Player moves by
-            // pistons, shulker lids and `pushEntitiesUp` (M10 D40) are not applied yet: the
-            // client moves itself and its next move packet carries the position.
+            // player requests and explosions are handled by the drain itself.
             EntityEvent::DataDirty { .. }
             | EntityEvent::PlayerHurt { .. }
             | EntityEvent::PlayerPush { .. }
             | EntityEvent::PlayerIgnite { .. }
-            | EntityEvent::PlayerMove { .. }
-            | EntityEvent::PlayerTeleportRelative { .. }
             | EntityEvent::Explode(_) => {}
         }
     }

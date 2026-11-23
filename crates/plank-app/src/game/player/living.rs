@@ -10,10 +10,10 @@
 //! ([`Player::load_saved_living`]) and written back by [`Player::living_save_raw`]: the keys of
 //! D22 are no longer owned by the stored document.
 //!
-//! Known gaps (their owners fill them): pushes between players change no server-side velocity
-//! yet (D42). The item use after the tick (flags, remainders, the deferred chorus teleport
-//! and cooldown) is FO's `player/using.rs`; a death (`LivingEvent::Died`) and the body's
-//! removal go to `player/death.rs` (D31).
+//! The living tick's pushes between players move their server-side motion (D42). The item use
+//! after the tick (flags, remainders, the deferred chorus teleport and cooldown) is FO's
+//! `player/using.rs`; a death (`LivingEvent::Died`) and the body's removal go to
+//! `player/death.rs` (D31).
 
 use std::sync::Arc;
 
@@ -112,6 +112,11 @@ impl Vitals {
 }
 
 impl Player {
+    /// The living memory beside the living state.
+    pub(in crate::game) fn vitals(&self) -> &Vitals {
+        &self.movement.vitals
+    }
+
     /// The living memory beside the living state, mutable.
     pub(in crate::game) fn vitals_mut(&mut self) -> &mut Vitals {
         &mut self.movement.vitals
@@ -415,6 +420,8 @@ impl ServerState {
         let Some((report, events)) = outcome else {
             return;
         };
+        // D24, D42: the living tick's pushes between players move their server-side motion.
+        self.apply_player_pushes(connection, &report.pushes);
         self.apply_living_events(connection, events);
         // FO (D29, D30): the use flags, remainders, the deferred teleport and cooldown.
         self.after_item_use(connection);
@@ -556,7 +563,13 @@ impl ServerState {
             (result, ctx.events.take(), ctx.changed, motion)
         };
         if let Some(motion) = motion {
-            player.movement.vitals.body.motion = motion;
+            // Only the knockbacks set the motion here; `knockback` also sets `hasImpulse`,
+            // whose motion goes to the trackers at the next tracker pass (D37 amendment).
+            let body = &mut player.movement.vitals.body;
+            if body.motion != motion {
+                body.sync_motion = true;
+            }
+            body.motion = motion;
         }
         for (slot, stack) in changed {
             write_equipment(&mut player, slot, stack);

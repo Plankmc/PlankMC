@@ -78,6 +78,9 @@ pub struct PlayerBody {
     pub motion: Vec3,
     /// `hurtMarked`: the next tracker pass sends `set_entity_motion` to viewers and self.
     pub hurt_marked: bool,
+    /// `hasImpulse` (set by a knockback): the next tracker pass sends `set_entity_motion` to
+    /// the viewers only, when the motion differs from the last one sent that way.
+    pub sync_motion: bool,
     /// The location-based enchantment memory (`activeLocationDependentEnchantments`).
     pub location: LocationEffectState,
     /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
@@ -101,6 +104,7 @@ impl PlayerBody {
             tick_count: 0,
             motion: resting_motion(),
             hurt_marked: false,
+            sync_motion: false,
             location: LocationEffectState::default(),
             last_block: None,
         }

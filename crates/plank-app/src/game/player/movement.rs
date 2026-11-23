@@ -666,10 +666,6 @@ impl Player {
     /// One tick of the server-side travel (`aiStep`'s `travel` with no input): the motion
     /// evolves and "stands on something" follows the travel's collisions. Marks the tick's
     /// travel as done; [`ServerState::players_server_travel`] calls it once per tick.
-    #[allow(
-        dead_code,
-        reason = "the tick and the living tick call it once the lead wires them (M10 W4 PM)"
-    )]
     pub(in crate::game) fn server_travel(&mut self, chunks: &ChunkManager) {
         self.movement.travel_due = 0;
         self.travel_once(chunks);
@@ -758,10 +754,6 @@ impl Player {
     /// included), the stuck multiplier is left alone, and the server-side position moves. The
     /// client simulates the same push, so nothing is sent; the next tick's `resetPosition`
     /// takes the new position as the base of the speed check.
-    #[allow(
-        dead_code,
-        reason = "the entity events' arm calls it once the lead wires it (M10 W4 PM)"
-    )]
     pub(in crate::game) fn push_move(
         &mut self,
         chunks: &ChunkManager,
@@ -849,10 +841,6 @@ impl Player {
     /// connection's teleport with every relative flag: the position moves by `delta`, the
     /// rotation and the motion stay, and `player_position` carries the offset with all nine
     /// relative bits for the client to confirm.
-    #[allow(
-        dead_code,
-        reason = "the entity events' arm calls it once the lead wires it (M10 W4 PM)"
-    )]
     pub(in crate::game) fn teleport_relative(&mut self, delta: Vec3) {
         const ALL_RELATIVE: i32 = 0x1FF;
         self.movement.awaiting_time = self.movement.tick_count;
@@ -1028,10 +1016,6 @@ impl ServerState {
     /// The server-side travel of every player for this tick (M10 D42; vanilla's `aiStep`
     /// `travel` inside `doTick`), after the living ticks: the pose facts are refreshed from
     /// the tracker first.
-    #[allow(
-        dead_code,
-        reason = "the tick and the living tick call it once the lead wires them (M10 W4 PM)"
-    )]
     pub(in crate::game) fn players_server_travel(&mut self) {
         let chunks = &self.world.chunks;
         let tracking = &self.tracking;
@@ -1055,10 +1039,6 @@ impl ServerState {
     /// `Entity.push(Entity)` between players (M10 D24, D42): each pushed player (entity id,
     /// share) gains its share of motion and the pusher (`connection`) loses it. The pushes come
     /// from the living tick's `pushEntities` report.
-    #[allow(
-        dead_code,
-        reason = "the tick and the living tick call it once the lead wires them (M10 W4 PM)"
-    )]
     pub(in crate::game) fn apply_player_pushes(
         &mut self,
         connection: ConnectionId,

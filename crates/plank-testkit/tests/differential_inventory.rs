@@ -565,7 +565,71 @@ const KNOWN_ITEMS: &[Known] = &[
 fn inventory_differential() {
     log_to_stdout();
     let (paper, plank) = on_both(|server| runtime().block_on(window0_report(server)));
-    assert_rows("inventory_differential", &rows(&paper, &plank), KNOWN_ITEMS);
+    let mut all = rows(&paper, &plank);
+    for row in all
+        .iter_mut()
+        .filter(|row| row.label.starts_with("two Q drops (merging) @"))
+    {
+        row.paper = canonical_merge(&row.paper);
+        row.plank = canonical_merge(&row.plank);
+    }
+    assert_rows("inventory_differential", &all, KNOWN_ITEMS);
+}
+
+/// Two equal item entities merge into whichever one's 2-tick merge check fires first, which
+/// depends on the tick-count parity at the drop and on when the packets arrive, on Paper and
+/// on Plank alike. The merging rows are made survivor-agnostic: when the first drop (`E1`) is
+/// the one removed and the second (`E2`) takes the count, the two names are swapped from the
+/// removal on, so the row reads as if `E1` had survived. Everything else (the counts, the
+/// take, the order of the packets) is still compared.
+fn canonical_merge(row: &str) -> String {
+    let parts: Vec<&str> = row.split(" | ").collect();
+    let Some(at) = parts
+        .windows(2)
+        .position(|pair| pair[0] == "remove [E1]" && pair[1].starts_with("entity_data E2 [8="))
+    else {
+        return row.to_owned();
+    };
+    let swapped: Vec<String> = parts[at..].iter().map(|part| swap_e1_e2(part)).collect();
+    parts[..at]
+        .iter()
+        .map(|part| (*part).to_owned())
+        .chain(swapped)
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// `part` with the entity names `E1` and `E2` exchanged (whole names only: `E12` stays).
+fn swap_e1_e2(part: &str) -> String {
+    let chars: Vec<char> = part.chars().collect();
+    let mut out = String::with_capacity(part.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let starts_name = chars[i] == 'E'
+            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric())
+            && matches!(chars.get(i + 1), Some('1' | '2'))
+            && !chars.get(i + 2).is_some_and(char::is_ascii_digit);
+        if starts_name {
+            out.push('E');
+            out.push(if chars[i + 1] == '1' { '2' } else { '1' });
+            i += 2;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+#[test]
+fn merging_rows_are_survivor_agnostic() {
+    let paper = "add_entity E1 type 72 | entity_data E1 [8=1 stone] | add_entity E2 type 72 |                  entity_data E2 [8=1 stone] | remove [E2] | entity_data E1 [8=2 stone] |                  take E1 by Alpha amount 2 | remove [E1]";
+    let plank = "add_entity E1 type 72 | entity_data E1 [8=1 stone] | add_entity E2 type 72 |                  entity_data E2 [8=1 stone] | remove [E1] | entity_data E2 [8=2 stone] |                  take E2 by Alpha amount 2 | remove [E2]";
+    assert_eq!(canonical_merge(paper), paper);
+    assert_eq!(canonical_merge(plank), paper);
+    // A different count after the merge is still a difference.
+    let wrong = plank.replace("[8=2 stone]", "[8=3 stone]");
+    assert_ne!(canonical_merge(&wrong), paper);
 }
 
 // =============================================================================================
