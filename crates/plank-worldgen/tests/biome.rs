@@ -1,9 +1,14 @@
 //! M12 layer-4 contracts for 26.3 multi-noise biome selection.
 
+use plank_data::dimension::dimension_type;
+use plank_data::registry;
+use plank_types::ChunkPos;
+use plank_world::{Chunk, ContainerKind};
 use plank_worldgen::climate::{
     Parameter, ParameterList, ParameterPoint, TargetPoint, quantize_coord,
 };
-use plank_worldgen::{biome::MultiNoiseBiomeSource, biome_id};
+use plank_worldgen::density::DensityCompiler;
+use plank_worldgen::{biome::MultiNoiseBiomeSource, biome_id, plains_biome_id};
 
 #[test]
 fn climate_parameters_quantize_and_measure_like_vanilla() {
@@ -85,5 +90,72 @@ fn vanilla_multi_noise_presets_match_fixed_targets() {
     ] {
         let target = TargetPoint::from_floats(temperature, humidity, 0.0, 0.0, 0.0, 0.0);
         assert_eq!(nether.find(&target), biome_id(expected).unwrap());
+    }
+}
+
+#[test]
+fn overworld_chunk_biome_cells_match_vanilla_26_3() {
+    let cases = [
+        (0, 5, 5, (-6_506_029_636_692_152_155i64).cast_unsigned()),
+        (0, 15, 5, (-1_120_927_236_940_299_035i64).cast_unsigned()),
+        (0, 40, 69, (-3_266_696_646_283_898_074i64).cast_unsigned()),
+        (0, 41, 71, (-8_779_035_766_727_762_699i64).cast_unsigned()),
+        (
+            1_234_567,
+            -2,
+            2,
+            (-2_063_098_340_563_428_429i64).cast_unsigned(),
+        ),
+        (1_234_567, -27, -27, 5_140_617_945_953_699_365),
+        (
+            1_234_567,
+            8,
+            -45,
+            (-6_567_242_864_275_605_827i64).cast_unsigned(),
+        ),
+        (
+            1_234_567,
+            7,
+            -46,
+            (-2_293_801_030_844_279_369i64).cast_unsigned(),
+        ),
+    ];
+    let overworld = dimension_type("minecraft:overworld").unwrap();
+    let biomes = registry::synced_registry("minecraft:worldgen/biome").unwrap();
+
+    for (seed, chunk_x, chunk_z, expected_hash) in cases {
+        let settings = DensityCompiler::new(seed)
+            .compile_settings("minecraft:overworld")
+            .unwrap();
+        let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+        let mut chunk = Chunk::empty(
+            ChunkPos::new(chunk_x, chunk_z),
+            overworld,
+            plains_biome_id(),
+        );
+        source.fill_chunk(settings.router(), &mut chunk);
+
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for section in chunk.sections() {
+            for y in 0..4 {
+                for z in 0..4 {
+                    for x in 0..4 {
+                        let index = ContainerKind::Biomes.index(x, y, z);
+                        let id = section.biomes().get(index);
+                        let name = biomes.entry(id).unwrap();
+                        for byte in name.bytes() {
+                            hash ^= u64::from(byte);
+                            hash = hash.wrapping_mul(0x100_0000_01b3);
+                        }
+                        hash ^= 0xff;
+                        hash = hash.wrapping_mul(0x100_0000_01b3);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            hash, expected_hash,
+            "seed {seed}, chunk {chunk_x},{chunk_z}"
+        );
     }
 }
