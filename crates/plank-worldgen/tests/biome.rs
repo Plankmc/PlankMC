@@ -9,6 +9,7 @@ use plank_worldgen::climate::{
 };
 use plank_worldgen::density::DensityCompiler;
 use plank_worldgen::{biome::MultiNoiseBiomeSource, biome_id, plains_biome_id};
+use std::sync::Arc;
 
 #[test]
 fn climate_parameters_quantize_and_measure_like_vanilla() {
@@ -158,4 +159,27 @@ fn overworld_chunk_biome_cells_match_vanilla_26_3() {
             "seed {seed}, chunk {chunk_x},{chunk_z}"
         );
     }
+}
+
+#[test]
+fn climate_search_previous_result_is_isolated_per_thread() {
+    let source = Arc::new(MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap());
+    let frozen = Arc::clone(&source);
+    std::thread::spawn(move || {
+        let target = TargetPoint::from_floats(-0.6, 0.0, 0.2, 0.0, 0.0, 0.0);
+        assert_eq!(
+            frozen.find(&target),
+            biome_id("minecraft:frozen_river").unwrap()
+        );
+    })
+    .join()
+    .unwrap();
+
+    let boundary = Arc::clone(&source);
+    let selected = std::thread::spawn(move || {
+        boundary.find(&TargetPoint::from_floats(-0.45, 0.0, 0.2, 0.0, 0.0, 0.0))
+    })
+    .join()
+    .unwrap();
+    assert_eq!(selected, biome_id("minecraft:river").unwrap());
 }

@@ -4,8 +4,17 @@
 //! quantized from `f32` before distance calculations. Search uses vanilla's stable 19-way R-tree,
 //! including its previous-result tie behavior.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+thread_local! {
+    static LAST_RESULTS: RefCell<HashMap<usize, usize>> = RefCell::new(HashMap::new());
+}
+
+static NEXT_CACHE_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Quantizes one climate coordinate with Java's `(long)(value * 10000.0F)` semantics.
 #[allow(
@@ -206,7 +215,7 @@ impl std::error::Error for ClimateError {}
 pub struct ParameterList<T> {
     values: Vec<(ParameterPoint, T)>,
     index: RTree,
-    last_result: Arc<Mutex<Option<usize>>>,
+    cache_id: usize,
 }
 
 impl<T> ParameterList<T> {
@@ -219,19 +228,18 @@ impl<T> ParameterList<T> {
             Ok(Self {
                 values,
                 index,
-                last_result: Arc::new(Mutex::new(None)),
+                cache_id: NEXT_CACHE_ID.fetch_add(1, Ordering::Relaxed),
             })
         }
     }
 
     /// Finds the value with minimum fitness using vanilla's tree order and previous-result cache.
     pub fn find(&self, target: &TargetPoint) -> &T {
-        let mut last = self
-            .last_result
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let index = self.index.search(target.parameter_array(), *last);
-        *last = Some(index);
+        let previous = LAST_RESULTS.with(|results| results.borrow().get(&self.cache_id).copied());
+        let index = self.index.search(target.parameter_array(), previous);
+        LAST_RESULTS.with(|results| {
+            results.borrow_mut().insert(self.cache_id, index);
+        });
         &self.values[index].1
     }
 
