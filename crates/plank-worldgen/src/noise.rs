@@ -168,9 +168,26 @@ impl GradientNoise {
         rz: f32,
         original_ry: f32,
     ) -> f32 {
-        // TODO: the lattice sample is stubbed out (RED); the full implementation follows.
-        let _ = (x, y, z, rx, ry, rz, original_ry);
-        0.0
+        let x0 = self.permute(x);
+        let x1 = self.permute(x + 1);
+        let xy00 = self.permute(x0 + y);
+        let xy01 = self.permute(x0 + y + 1);
+        let xy10 = self.permute(x1 + y);
+        let xy11 = self.permute(x1 + y + 1);
+        let d000 = Self::grad_dot(self.permute(xy00 + z), rx, ry, rz);
+        let d100 = Self::grad_dot(self.permute(xy10 + z), rx - 1.0, ry, rz);
+        let d010 = Self::grad_dot(self.permute(xy01 + z), rx, ry - 1.0, rz);
+        let d110 = Self::grad_dot(self.permute(xy11 + z), rx - 1.0, ry - 1.0, rz);
+        let d001 = Self::grad_dot(self.permute(xy00 + z + 1), rx, ry, rz - 1.0);
+        let d101 = Self::grad_dot(self.permute(xy10 + z + 1), rx - 1.0, ry, rz - 1.0);
+        let d011 = Self::grad_dot(self.permute(xy01 + z + 1), rx, ry - 1.0, rz - 1.0);
+        let d111 = Self::grad_dot(self.permute(xy11 + z + 1), rx - 1.0, ry - 1.0, rz - 1.0);
+        let x_alpha = smoothstep(rx);
+        let y_alpha = smoothstep(original_ry);
+        let z_alpha = smoothstep(rz);
+        lerp3(
+            x_alpha, y_alpha, z_alpha, d000, d100, d010, d110, d001, d101, d011, d111,
+        )
     }
 }
 

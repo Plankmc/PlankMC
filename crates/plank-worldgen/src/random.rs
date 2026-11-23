@@ -210,7 +210,8 @@ impl PositionalRandomFactory {
                 lo: seed.cast_unsigned() ^ lo,
                 hi: seed.cast_unsigned() ^ hi,
             })),
-            Self::Legacy { seed: factory } => Random::Legacy(LegacyRandom::new(seed ^ factory)),
+            // The legacy factory ignores its own seed: `new LegacyRandomSource(seed)`.
+            Self::Legacy { seed: _ } => Random::Legacy(LegacyRandom::new(seed)),
         }
     }
 }
