@@ -385,13 +385,16 @@ impl EntityTracker {
 
 /// `updatePlayer`'s visibility test for a non-player entity: horizontal distance within
 /// `min(range, view distance × 16)` and the entity's chunk sent to the viewer (Paper). Every
-/// player sees non-player entities (`Entity.broadcastToPlayer`).
+/// player sees non-player entities (`Entity.broadcastToPlayer`), except a dead player whose
+/// body was removed (out of the level until it respawns, M10 D31).
 pub(super) fn can_see_entity(viewer: &Player, view: &EntityView) -> bool {
     let range = (view.range * BROADCAST_RANGE_PERCENTAGE / 100).min(viewer.view().radius * 16);
     let range = f64::from(range);
     let dx = viewer.pos().x - view.pos.x;
     let dz = viewer.pos().z - view.pos.z;
-    dx * dx + dz * dz <= range * range && viewer.is_chunk_sent(chunk_of(view.pos))
+    dx * dx + dz * dz <= range * range
+        && viewer.is_chunk_sent(chunk_of(view.pos))
+        && !viewer.body_removed()
 }
 
 impl Tracking {

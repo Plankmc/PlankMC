@@ -50,6 +50,10 @@ const MOVE_Y: f64 = 2.0E7;
 
 /// Per-connection movement state (the movement fields of `ServerGamePacketListenerImpl`).
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent flags of the connection"
+)]
 pub(super) struct Movement {
     /// Ticks of this connection (`tickCount`).
     tick_count: i32,
@@ -75,6 +79,9 @@ pub(super) struct Movement {
     received_position_this_tick: bool,
     /// Ticks until the client counts as loaded without `player_loaded`.
     client_load_timer: i32,
+    /// `waitingForRespawn`: dead and not respawned yet (`markClientUnloadedAfterDeath`, M10
+    /// D31); the client does not count as loaded meanwhile.
+    waiting_for_respawn: bool,
     /// Paper's `allowedPlayerTicks`.
     allowed_player_ticks: i32,
     /// Paper's `lastTick`: wall-clock milliseconds / 50 at the last checked move.
@@ -105,6 +112,7 @@ impl Movement {
             known_move_packets: 0,
             received_position_this_tick: false,
             client_load_timer: CLIENT_LOAD_TIMEOUT_TICKS,
+            waiting_for_respawn: false,
             allowed_player_ticks: 1,
             // Spigot starts `lastTick` at `MinecraftServer.currentTick`, a tick count that is
             // tiny next to wall-clock milliseconds / 50, so the first checked move gets a huge
@@ -116,9 +124,22 @@ impl Movement {
         }
     }
 
-    /// `hasClientLoaded`: `player_loaded` arrived or 60 ticks passed.
+    /// `hasClientLoaded`: `player_loaded` arrived or 60 ticks passed, and the player is not
+    /// waiting to respawn.
     pub(super) fn has_client_loaded(&self) -> bool {
-        self.client_load_timer <= 0
+        !self.waiting_for_respawn && self.client_load_timer <= 0
+    }
+
+    /// `markClientUnloadedAfterDeath` (M10 D31).
+    pub(super) fn mark_unloaded_after_death(&mut self) {
+        self.waiting_for_respawn = true;
+    }
+
+    /// `restartClientLoadTimerAfterRespawn` (M10 D32): the load window starts again (60 ticks
+    /// or `player_loaded`).
+    pub(super) fn restart_load_timer_after_respawn(&mut self) {
+        self.waiting_for_respawn = false;
+        self.client_load_timer = CLIENT_LOAD_TIMEOUT_TICKS;
     }
 
     /// Paper's per-move allowance bookkeeping: counts this move packet and returns the packet

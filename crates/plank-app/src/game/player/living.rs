@@ -11,9 +11,9 @@
 //! D22 are no longer owned by the stored document.
 //!
 //! Known gaps (their owners fill them): pushes between players change no server-side velocity
-//! yet (D42); a death (`LivingEvent::Died`) is
-//! DR's (D31). The item use after the tick (flags, remainders, the deferred chorus teleport
-//! and cooldown) is FO's `player/using.rs`.
+//! yet (D42). The item use after the tick (flags, remainders, the deferred chorus teleport
+//! and cooldown) is FO's `player/using.rs`; a death (`LivingEvent::Died`) and the body's
+//! removal go to `player/death.rs` (D31).
 
 use std::sync::Arc;
 
@@ -364,6 +364,14 @@ impl ServerState {
         connections.sort_unstable();
         let facts = self.player_facts();
         for connection in connections {
+            // D31: a removed body is out of the level until it respawns (DR).
+            if self
+                .players
+                .get(&connection)
+                .is_none_or(Player::body_removed)
+            {
+                continue;
+            }
             self.tick_player_living(connection, &facts);
             self.send_health(connection);
             if let Some(player) = self.players.get_mut(&connection) {
@@ -373,8 +381,11 @@ impl ServerState {
                 self.tracking.sync_living(connection, data);
                 self.tracking.sync_effect_data(connection, effect_data);
             }
-            self.touch_items(connection);
-            self.touch_experience_orbs(connection);
+            // `aiStep` touches items and orbs only while alive (D31).
+            if self.players.get(&connection).is_some_and(|p| !p.is_dead()) {
+                self.touch_items(connection);
+                self.touch_experience_orbs(connection);
+            }
         }
     }
 
@@ -407,6 +418,10 @@ impl ServerState {
         self.apply_living_events(connection, events);
         // FO (D29, D30): the use flags, remainders, the deferred teleport and cooldown.
         self.after_item_use(connection);
+        // D31: the death time reached 20: the body is removed (DR).
+        if report.body_removal_due {
+            self.remove_dead_body(connection, true);
+        }
         if let Some(player) = self.players.get_mut(&connection) {
             for group in report.expired_cooldowns {
                 if let Ok(group) = Identifier::parse(&group) {
@@ -662,8 +677,10 @@ impl ServerState {
                 LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
                     duration: VarInt(duration),
                 }),
-                LivingEvent::Died { source, .. } => {
-                    debug!("player {entity_id} died from {} (D31: DR)", source.kind);
+                // D31: `ServerPlayer.die` (DR, `player/death.rs`).
+                LivingEvent::Died { source, silent } => {
+                    debug!("player {entity_id} died from {}", source.kind);
+                    self.player_died_from(connection, &source, silent);
                 }
                 LivingEvent::EffectUpdated { .. } | LivingEvent::EffectRemoved { .. } => {}
                 LivingEvent::MotionChanged => player.movement.vitals.body.hurt_marked = true,

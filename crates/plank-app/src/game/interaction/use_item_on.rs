@@ -436,6 +436,13 @@ impl ServerState {
                         });
                     }
                 }
+                // M10 D32: beds and respawn anchors set the spawn (DR, `player/respawn.rs`).
+                UseReply::SetRespawn { pos, anchor } => {
+                    self.set_respawn_from_block(connection, pos, anchor);
+                }
+                UseReply::Message { key, overlay } => {
+                    self.send_player_message(connection, key, overlay);
+                }
             }
         }
     }

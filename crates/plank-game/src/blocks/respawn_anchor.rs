@@ -1,14 +1,41 @@
-//! Respawn anchors (M10 design D32): charging with glowstone (level event and sound), setting
-//! the spawn where vanilla allows it, and in the overworld a charged anchor's use explodes
-//! (power 5, fire, through [`crate::world::explosion`]).
+//! Respawn anchors (M10 design D32): charging with glowstone (the charge sound), setting the
+//! spawn where vanilla allows it, and in the overworld a charged anchor's use explodes (power
+//! 5, fire, through [`crate::world::explosion`]).
 //!
-//! W0 stub: clicks pass to the M9 path. DR (W3) fills it.
+//! * `useItemOn` with glowstone below 4 charges adds one (`charges + 1` with flags 3, the
+//!   `block.respawn_anchor.charge` sound at the centre, one glowstone used unless creative).
+//!   Vanilla passes the main hand's click when the off hand holds the glowstone; the rules here
+//!   do not see the other hand, so such a click goes on to the empty-hand use (a deviation of
+//!   that rare case: an anchor with charges then explodes instead of charging).
+//! * `useWithoutItem` of an empty anchor passes. Where anchors work (the nether, which Plank
+//!   lacks) it sets the spawn ([`UseReply::SetRespawn`]); everywhere else (the overworld) the
+//!   block is removed and a fire explosion of power 5 goes off at its centre with the
+//!   `bad_respawn_point` source, decaying drops when `block_explosion_drop_decay` is on.
+//!   Vanilla also gives the anchor's position the resistance of water when water would flow
+//!   into it; the explosion has no per-block resistance hook, so that protection is not modelled.
 
 use plank_items::ItemStack;
+use plank_types::Vec3;
 
+use crate::blocks::families::state::{get_int, name, with_int};
+use crate::blocks::sign::play_block_sound;
 use crate::interaction::place_context::{Hand, Hit};
-use crate::interaction::use_on::{UseContext, UseOutcome};
-use crate::world::BlockWorld;
+use crate::interaction::use_on::{
+    InteractionResult, SwingSource, UseContext, UseOutcome, UseReply,
+};
+use crate::living::damage::DamageSource;
+use crate::world::explosion::{self, ExplosionParams};
+use crate::world::flags::UpdateFlags;
+use crate::world::{BlockWorld, remove_block};
+
+/// `RespawnAnchorBlock.MAX_CHARGES`.
+pub const MAX_CHARGES: i32 = 4;
+/// The explosion's power.
+const EXPLOSION_POWER: f32 = 5.0;
+
+/// Whether respawn anchors work in the level (`respawn_anchor_works`): only in the nether,
+/// which Plank does not run.
+const ANCHORS_WORK: bool = false;
 
 /// `RespawnAnchorBlock.useItemOn` (glowstone charges it); `None` for a click it does not
 /// take.
@@ -20,8 +47,23 @@ pub fn use_item_on(
     state: u16,
     hit: Hit,
 ) -> Option<UseOutcome> {
-    let _ = (world, context, hand, stack, state, hit);
-    None
+    let _ = hand;
+    let charges = get_int(state, "charges").unwrap_or(0);
+    if stack.item().name() != "minecraft:glowstone" || charges >= MAX_CHARGES {
+        return None;
+    }
+    world.set_block_default(
+        hit.pos,
+        with_int(state, "charges", charges + 1),
+        UpdateFlags::ALL,
+    );
+    play_block_sound(world, hit.pos, "minecraft:block.respawn_anchor.charge");
+    if !context.placer.infinite_materials() {
+        stack.shrink(1);
+    }
+    Some(UseOutcome::of(InteractionResult::Success(
+        SwingSource::Client,
+    )))
 }
 
 /// `RespawnAnchorBlock.useWithoutItem` (set the spawn, or explode outside the nether);
@@ -32,6 +74,163 @@ pub fn use_without_item(
     state: u16,
     hit: Hit,
 ) -> Option<UseOutcome> {
-    let _ = (world, context, state, hit);
-    None
+    let _ = context;
+    if name(state) != "minecraft:respawn_anchor" || get_int(state, "charges").unwrap_or(0) == 0 {
+        return None;
+    }
+    let result = InteractionResult::Success(SwingSource::Server);
+    if ANCHORS_WORK {
+        return Some(UseOutcome {
+            result,
+            replies: vec![UseReply::SetRespawn {
+                pos: hit.pos,
+                anchor: true,
+            }],
+        });
+    }
+    explode(world, hit.pos);
+    Some(UseOutcome::of(result))
+}
+
+/// `RespawnAnchorBlock.explode`: the block removed, then a fire explosion of power 5 at its
+/// centre.
+pub fn explode(world: &mut dyn BlockWorld, pos: plank_types::BlockPos) {
+    remove_block(world, pos, false);
+    let center = Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    );
+    // `ExplosionInteraction.BLOCK`: destroy, with decay under `block_explosion_drop_decay`
+    // (TN's mapping); `explode` sends the `explode` packet work itself.
+    let interaction = explosion::block_interaction(&world.context_ref().rules);
+    let mut source = DamageSource::of("minecraft:bad_respawn_point");
+    source.position = Some(center);
+    explosion::explode(
+        world,
+        ExplosionParams {
+            center,
+            radius: EXPLOSION_POWER,
+            fire: true,
+            interaction,
+            source: None,
+            damage_source: Some(source),
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use plank_data::blocks::block;
+    use plank_types::{BlockPos, GameMode};
+
+    use super::*;
+    use crate::blocks::sign::{SignEditors, sound_id};
+    use crate::interaction::place_context::Placer;
+    use crate::interaction::use_on::ContainerUse;
+    use crate::loot::random::LegacyRandom;
+    use crate::world::Direction;
+    use crate::world::events::WorldEvent;
+    use crate::world::memory::MemoryWorld;
+
+    fn anchor(charges: i32) -> u16 {
+        block("minecraft:respawn_anchor")
+            .unwrap()
+            .state_with(&[("charges", &charges.to_string())])
+            .unwrap()
+    }
+
+    const P: BlockPos = BlockPos::new(0, 0, 0);
+
+    fn click(
+        world: &mut MemoryWorld,
+        mode: GameMode,
+        stack: Option<&mut ItemStack>,
+    ) -> Option<UseOutcome> {
+        let placer = Placer {
+            entity_id: 1,
+            uuid: 1,
+            mode,
+            yaw: 0.0,
+            pitch: 0.0,
+            eyes: Vec3::new(2.5, 1.62, 0.5),
+            feet: Vec3::new(2.5, 0.0, 0.5),
+            secondary_use: false,
+            op_level: 0,
+        };
+        let mut signs = SignEditors::new();
+        let mut random = LegacyRandom::new(1);
+        let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
+        let containers: &mut ContainerUse<'_> = &mut no_containers;
+        let mut context = UseContext {
+            placer: &placer,
+            signs: &mut signs,
+            random: &mut random,
+            containers,
+            sequences: None,
+            hotbar: None,
+        };
+        let state = world.state(P);
+        let hit = Hit {
+            pos: P,
+            face: Direction::Up,
+            location: Vec3::new(0.5, 1.0, 0.5),
+            inside: false,
+        };
+        match stack {
+            Some(stack) => use_item_on(world, &mut context, Hand::Main, stack, state, hit),
+            None => use_without_item(world, &mut context, state, hit),
+        }
+    }
+
+    fn glowstone(count: i32) -> ItemStack {
+        ItemStack::of(
+            plank_items::ItemId::from_name("minecraft:glowstone").unwrap(),
+            count,
+        )
+    }
+
+    #[test]
+    fn anchor_charges_with_glowstone() {
+        let mut world = MemoryWorld::new();
+        world.put(P, anchor(3));
+        let mut stack = glowstone(2);
+        let outcome = click(&mut world, GameMode::Survival, Some(&mut stack)).unwrap();
+        assert_eq!(
+            outcome.result,
+            InteractionResult::Success(SwingSource::Client)
+        );
+        assert_eq!(get_int(world.state(P), "charges"), Some(4));
+        assert_eq!(stack.count(), 1);
+        let charge = sound_id("minecraft:block.respawn_anchor.charge").unwrap();
+        assert!(
+            world
+                .context_ref()
+                .events
+                .events()
+                .iter()
+                .any(|e| matches!(e, WorldEvent::Sound { sound, .. } if *sound == charge))
+        );
+        // Full: the click goes on; creative keeps its glowstone.
+        assert!(click(&mut world, GameMode::Survival, Some(&mut stack)).is_none());
+        world.put(P, anchor(0));
+        click(&mut world, GameMode::Creative, Some(&mut stack)).unwrap();
+        assert_eq!(stack.count(), 1);
+    }
+
+    #[test]
+    fn anchor_explodes_in_overworld() {
+        let mut world = MemoryWorld::new();
+        // Empty: the click passes.
+        world.put(P, anchor(0));
+        assert!(click(&mut world, GameMode::Survival, None).is_none());
+        assert_eq!(world.state(P), anchor(0));
+        // Charged: the block is removed and the explosion goes off (no spawn set).
+        world.put(P, anchor(2));
+        let outcome = click(&mut world, GameMode::Survival, None).unwrap();
+        assert!(outcome.replies.is_empty());
+        assert!(crate::blocks::families::state::is_air(world.state(P)));
+    }
 }

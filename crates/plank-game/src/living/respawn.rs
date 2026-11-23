@@ -1,18 +1,46 @@
 //! Respawn data (M10 design D31, D32): the player's respawn configuration (key `respawn`:
-//! position, angle, forced, dimension), the last death location (`LastDeathLocation`) and
-//! the respawn position search (anchor with charge, bed, forced `/spawnpoint`, the world
-//! spawn with `respawn_radius` fuzz).
+//! dimension, position, angles, forced), the last death location (`LastDeathLocation`) and
+//! the respawn position search (`findRespawnPositionAndUseSpawnBlock`).
 //!
-//! W0 stub: the fields and the stub codec. DR (W3) fills the rules.
+//! * The codec follows vanilla's: `respawn` is `{dimension, pos: [I; x, y, z], yaw, pitch}`
+//!   with `forced` only when set; `LastDeathLocation` is a global position `{dimension, pos}`.
+//!   A configuration in another dimension is kept for the save and treated as none (Plank runs
+//!   the overworld only).
+//! * [`respawn_target`] answers where a respawning player appears: a charged respawn anchor
+//!   where anchors work (never in the overworld, S9: even a forced anchor is no respawn block
+//!   there), a bed at its stand-up position facing the bed, a forced point whose block and the
+//!   block above it let a player respawn inside (+0.5, +0.1, +0.5 with the stored angles; a
+//!   forced bed whose block is gone falls back to this, S9), else [`RespawnTarget::Missing`]
+//!   (`game_event` 0); no configuration is the world spawn.
+//! * [`world_spawn_position`] is the world spawn with the `respawn_radius` fuzz: the
+//!   `(2r + 1)²` columns around the spawn visited in a coprime stride from a random start, the
+//!   first with a standing surface and room for a player.
 
-use plank_nbt::Compound;
-use plank_types::BlockPos;
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, Vec3};
 
-use super::RawKeys;
-use crate::world::BlockWorld;
+use crate::blocks::families::state::{self, get_dir, get_int, in_tag, name, with_int};
+use crate::entity::physics::collide::no_collision;
+use crate::entity::physics::shapes::CollisionContext;
+use crate::world::flags::UpdateFlags;
+use crate::world::{BlockWorld, Direction};
+
+/// `BlockPos.offset`.
+trait Offset {
+    fn offset(self, x: i32, y: i32, z: i32) -> BlockPos;
+}
+
+impl Offset for BlockPos {
+    fn offset(self, x: i32, y: i32, z: i32) -> BlockPos {
+        BlockPos::new(self.x + x, self.y + y, self.z + z)
+    }
+}
 
 /// The keys of the respawn data.
 pub const KEYS: [&str; 2] = ["respawn", "LastDeathLocation"];
+
+/// The dimension of Plank's only level.
+pub const OVERWORLD: &str = "minecraft:overworld";
 
 /// `ServerPlayer.RespawnConfig`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,22 +62,109 @@ pub struct RespawnData {
     pub config: Option<RespawnConfig>,
     /// `LastDeathLocation`'s position (Plank has one dimension).
     pub last_death: Option<BlockPos>,
-    raw: RawKeys,
+    /// The dimension of a configuration loaded from another dimension (`None`: overworld).
+    config_dimension: Option<String>,
+    /// The dimension of a loaded `LastDeathLocation` (`None`: overworld).
+    last_death_dimension: Option<String>,
 }
 
 impl RespawnData {
-    /// Reads the keys (stub: kept as loaded).
+    /// Reads the keys; malformed values are dropped, as vanilla's codecs do.
     pub fn from_nbt(nbt: &Compound) -> Self {
-        Self {
-            raw: RawKeys::read(nbt, &KEYS),
-            ..Self::default()
+        let mut data = Self::default();
+        if let Some(respawn) = nbt.compound("respawn")
+            && let Some((dimension, pos)) = global_pos(respawn)
+        {
+            data.config = Some(RespawnConfig {
+                pos,
+                yaw: respawn.float("yaw").unwrap_or(0.0),
+                pitch: respawn.float("pitch").unwrap_or(0.0),
+                forced: respawn.boolean("forced").unwrap_or(false),
+            });
+            data.config_dimension = (dimension != OVERWORLD).then_some(dimension);
+        }
+        if let Some((dimension, pos)) = nbt.compound("LastDeathLocation").and_then(global_pos) {
+            data.last_death = Some(pos);
+            data.last_death_dimension = (dimension != OVERWORLD).then_some(dimension);
+        }
+        data
+    }
+
+    /// Writes the keys (`forced` only when set).
+    pub fn write_nbt(&self, out: &mut Compound) {
+        if let Some(config) = self.config {
+            let dimension = self.config_dimension.as_deref().unwrap_or(OVERWORLD);
+            let mut respawn = Compound::new()
+                .with("dimension", dimension)
+                .with("pos", pos_tag(config.pos))
+                .with("yaw", config.yaw)
+                .with("pitch", config.pitch);
+            if config.forced {
+                respawn.insert("forced", true);
+            }
+            out.insert("respawn", Tag::Compound(respawn));
+        }
+        if let Some(pos) = self.last_death {
+            let dimension = self.last_death_dimension.as_deref().unwrap_or(OVERWORLD);
+            out.insert(
+                "LastDeathLocation",
+                Tag::Compound(
+                    Compound::new()
+                        .with("dimension", dimension)
+                        .with("pos", pos_tag(pos)),
+                ),
+            );
         }
     }
 
-    /// Writes the keys (stub: as loaded).
-    pub fn write_nbt(&self, out: &mut Compound) {
-        self.raw.write(out);
+    /// The configuration when it is in the overworld (Plank's only level).
+    pub fn overworld_config(&self) -> Option<RespawnConfig> {
+        self.config.filter(|_| self.config_dimension.is_none())
     }
+
+    /// `setRespawnPosition(config, …)` in the overworld. Returns whether the position changed
+    /// (`isSamePosition`: dimension and block), which decides `block.minecraft.set_spawn`.
+    pub fn set_config(&mut self, config: Option<RespawnConfig>) -> bool {
+        let same = match (self.overworld_config(), config) {
+            (Some(old), Some(new)) => old.pos == new.pos,
+            _ => false,
+        };
+        self.config = config;
+        self.config_dimension = None;
+        !same
+    }
+
+    /// Records the death location (`LastDeathLocation`, in the overworld).
+    pub fn set_last_death(&mut self, pos: BlockPos) {
+        self.last_death = Some(pos);
+        self.last_death_dimension = None;
+    }
+
+    /// `LastDeathLocation` as `(dimension, position)`.
+    pub fn last_death_location(&self) -> Option<(String, BlockPos)> {
+        self.last_death.map(|pos| {
+            (
+                self.last_death_dimension
+                    .clone()
+                    .unwrap_or_else(|| OVERWORLD.to_owned()),
+                pos,
+            )
+        })
+    }
+}
+
+/// A `GlobalPos`: `dimension` and a 3-int `pos`.
+fn global_pos(compound: &Compound) -> Option<(String, BlockPos)> {
+    let dimension = compound.string("dimension")?.to_owned();
+    let pos = match compound.int_array("pos")? {
+        [x, y, z] => BlockPos::new(*x, *y, *z),
+        _ => return None,
+    };
+    Some((dimension, pos))
+}
+
+fn pos_tag(pos: BlockPos) -> Tag {
+    Tag::IntArray(vec![pos.x, pos.y, pos.z])
 }
 
 /// Where a respawning player appears (`findRespawnPositionAndUseSpawnBlock`).
@@ -63,6 +178,8 @@ pub enum RespawnTarget {
         yaw: f32,
         /// Pitch.
         pitch: f32,
+        /// A respawn anchor's charge was used (the deplete sound goes to the player).
+        anchor: bool,
     },
     /// The configured block is missing or obstructed: the world spawn, with `game_event` 0.
     Missing,
@@ -70,8 +187,384 @@ pub enum RespawnTarget {
     WorldSpawn,
 }
 
-/// The respawn position for `data` (consuming an anchor charge when used).
+/// The respawn position for `data` (consuming an anchor charge when used). Plank runs the
+/// overworld, where respawn anchors never work.
 pub fn respawn_target(world: &mut dyn BlockWorld, data: &RespawnData) -> RespawnTarget {
-    let _ = (world, data);
-    RespawnTarget::WorldSpawn
+    find_respawn(world, data, false)
 }
+
+/// [`respawn_target`] in a level where respawn anchors work (`anchors_work`, the dimension's
+/// `respawn_anchor_works`) or not.
+pub fn find_respawn(
+    world: &mut dyn BlockWorld,
+    data: &RespawnData,
+    anchors_work: bool,
+) -> RespawnTarget {
+    let Some(config) = data.overworld_config() else {
+        return RespawnTarget::WorldSpawn;
+    };
+    let pos = config.pos;
+    let block = world.state(pos);
+    if name(block) == "minecraft:respawn_anchor" {
+        let charges = get_int(block, "charges").unwrap_or(0);
+        if anchors_work && (config.forced || charges > 0) {
+            let Some(feet) = anchor_stand_up(world.as_dyn(), pos) else {
+                return RespawnTarget::Missing;
+            };
+            if !config.forced {
+                world.set_block_default(
+                    pos,
+                    with_int(block, "charges", charges - 1),
+                    UpdateFlags::ALL,
+                );
+            }
+            return RespawnTarget::Block {
+                pos: feet,
+                yaw: facing_yaw(feet, pos),
+                pitch: 0.0,
+                anchor: true,
+            };
+        }
+    } else if is_bed(block) {
+        let facing = get_dir(block, "facing").unwrap_or(Direction::North);
+        return match bed_stand_up(world.as_dyn(), pos, facing, config.yaw) {
+            Some(feet) => RespawnTarget::Block {
+                pos: feet,
+                yaw: facing_yaw(feet, pos),
+                pitch: 0.0,
+                anchor: false,
+            },
+            None => RespawnTarget::Missing,
+        };
+    }
+    if !config.forced {
+        return RespawnTarget::Missing;
+    }
+    let above = world.state(pos.offset(0, 1, 0));
+    if possible_to_respawn_in(block) && possible_to_respawn_in(above) {
+        RespawnTarget::Block {
+            pos: Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.1,
+                f64::from(pos.z) + 0.5,
+            ),
+            yaw: config.yaw,
+            pitch: config.pitch,
+            anchor: false,
+        }
+    } else {
+        RespawnTarget::Missing
+    }
+}
+
+/// Whether the state is a bed.
+fn is_bed(state: u16) -> bool {
+    in_tag(state, "minecraft:beds")
+}
+
+/// `Block.isPossibleToRespawnInThis`: neither solid nor a liquid; banners, signs and pressure
+/// plates always.
+pub fn possible_to_respawn_in(state: u16) -> bool {
+    let block = name(state);
+    if block.ends_with("_banner") || block.ends_with("_sign") || block.ends_with("_pressure_plate")
+    {
+        return true;
+    }
+    let liquid = matches!(block, "minecraft:water" | "minecraft:lava");
+    !state::is_solid(state) && !liquid
+}
+
+/// `RespawnPosAngle.of(position, towards)`: the yaw from `feet` to the bottom centre of
+/// `towards`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "vanilla narrows the angle to float"
+)]
+fn facing_yaw(feet: Vec3, towards: BlockPos) -> f32 {
+    let dx = f64::from(towards.x) + 0.5 - feet.x;
+    let dz = f64::from(towards.z) + 0.5 - feet.z;
+    let length = (dx * dx + dz * dz).sqrt();
+    let (x, z) = if length < 1.0E-5 {
+        (0.0, 0.0)
+    } else {
+        (dx / length, dz / length)
+    };
+    wrap_degrees(z.atan2(x).to_degrees() - 90.0) as f32
+}
+
+/// `Mth.wrapDegrees` for doubles.
+fn wrap_degrees(degrees: f64) -> f64 {
+    let mut wrapped = degrees % 360.0;
+    if wrapped >= 180.0 {
+        wrapped -= 360.0;
+    }
+    if wrapped < -180.0 {
+        wrapped += 360.0;
+    }
+    wrapped
+}
+
+/// `Direction.isFacingAngle(yaw)`.
+fn is_facing_angle(direction: Direction, yaw: f32) -> bool {
+    let radians = yaw.to_radians();
+    let [x, _, z] = state::step(direction);
+    #[allow(clippy::cast_precision_loss, reason = "unit steps")]
+    let dot = x as f32 * -radians.sin() + z as f32 * radians.cos();
+    dot > 0.0
+}
+
+/// `BedBlock.findStandUpPosition` for a player at the bed block `pos` facing `facing`, with
+/// the stored `yaw` choosing the side.
+pub fn bed_stand_up(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    facing: Direction,
+    yaw: f32,
+) -> Option<Vec3> {
+    let right = state::clockwise(facing);
+    let side = if is_facing_angle(right, yaw) {
+        state::counter_clockwise(facing)
+    } else {
+        right
+    };
+    let surround = bed_surround_offsets(facing, side);
+    let above = bed_above_offsets(facing);
+    if is_bed(world.state(pos.offset(0, -1, 0))) {
+        // A bunk bed.
+        let below = pos.offset(0, -1, 0);
+        return stand_up_at(world, pos, &surround, true)
+            .or_else(|| stand_up_at(world, below, &surround, true))
+            .or_else(|| stand_up_at(world, pos, &above, true))
+            .or_else(|| stand_up_at(world, pos, &surround, false))
+            .or_else(|| stand_up_at(world, below, &surround, false))
+            .or_else(|| stand_up_at(world, pos, &above, false));
+    }
+    let all: Vec<[i32; 2]> = surround.iter().chain(above.iter()).copied().collect();
+    stand_up_at(world, pos, &all, true).or_else(|| stand_up_at(world, pos, &all, false))
+}
+
+/// `bedSurroundStandUpOffsets`.
+fn bed_surround_offsets(facing: Direction, side: Direction) -> [[i32; 2]; 10] {
+    let [fx, _, fz] = state::step(facing);
+    let [sx, _, sz] = state::step(side);
+    [
+        [sx, sz],
+        [sx - fx, sz - fz],
+        [sx - fx * 2, sz - fz * 2],
+        [-fx * 2, -fz * 2],
+        [-sx - fx * 2, -sz - fz * 2],
+        [-sx - fx, -sz - fz],
+        [-sx, -sz],
+        [-sx + fx, -sz + fz],
+        [fx, fz],
+        [sx + fx, sz + fz],
+    ]
+}
+
+/// `bedAboveStandUpOffsets`.
+fn bed_above_offsets(facing: Direction) -> [[i32; 2]; 2] {
+    let [fx, _, fz] = state::step(facing);
+    [[0, 0], [-fx, -fz]]
+}
+
+/// `findStandUpPositionAtOffset`.
+fn stand_up_at(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    offsets: &[[i32; 2]],
+    avoid_danger: bool,
+) -> Option<Vec3> {
+    offsets
+        .iter()
+        .find_map(|[x, z]| safe_dismount(world, pos.offset(*x, 0, *z), avoid_danger))
+}
+
+/// `RespawnAnchorBlock.findStandUpPosition`: the eight neighbours around the anchor, the same
+/// one block lower, one block higher, then the block above.
+pub fn anchor_stand_up(world: &dyn BlockWorld, pos: BlockPos) -> Option<Vec3> {
+    const AROUND: [[i32; 2]; 8] = [
+        [0, -1],
+        [-1, 0],
+        [0, 1],
+        [1, 0],
+        [-1, -1],
+        [1, -1],
+        [-1, 1],
+        [1, 1],
+    ];
+    let offsets: Vec<[i32; 3]> = [0, -1, 1]
+        .iter()
+        .flat_map(|dy| AROUND.iter().map(move |[x, z]| [*x, *dy, *z]))
+        .chain(std::iter::once([0, 1, 0]))
+        .collect();
+    let at = |avoid_danger: bool| {
+        offsets
+            .iter()
+            .find_map(|[x, y, z]| safe_dismount(world, pos.offset(*x, *y, *z), avoid_danger))
+    };
+    at(true).or_else(|| at(false))
+}
+
+/// `DismountHelper.findSafeDismountLocation` for a player at the block `pos`.
+fn safe_dismount(world: &dyn BlockWorld, pos: BlockPos, avoid_danger: bool) -> Option<Vec3> {
+    let here = world.state(pos);
+    if avoid_danger && is_dangerous(here) {
+        return None;
+    }
+    let below = pos.offset(0, -1, 0);
+    let floor = floor_height(here, world.state(below))?;
+    if avoid_danger && floor <= 0.0 && is_dangerous(world.state(below)) {
+        return None;
+    }
+    let feet = Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + floor,
+        f64::from(pos.z) + 0.5,
+    );
+    if !no_collision(world, &player_box(feet), &CollisionContext::empty()) {
+        return None;
+    }
+    let invalid = |state: u16| in_tag(state, "minecraft:invalid_spawn_inside");
+    if invalid(here) || invalid(world.state(pos.offset(0, 1, 0))) {
+        return None;
+    }
+    Some(feet)
+}
+
+/// `getBlockFloorHeight` over the non-climbable collision shapes of the block and the one
+/// below; `None` when it is not a valid floor (`isBlockFloorValid`).
+fn floor_height(here: u16, below: u16) -> Option<f64> {
+    let top = |state: u16| {
+        non_climbable_shape(state)
+            .iter()
+            .map(|b| b[4])
+            .fold(None, |max: Option<f64>, y| {
+                Some(max.map_or(y, |m| m.max(y)))
+            })
+    };
+    let height = match top(here) {
+        Some(height) => height,
+        None => match top(below) {
+            Some(below) if below >= 1.0 => below - 1.0,
+            _ => return None,
+        },
+    };
+    (height < 1.0).then_some(height)
+}
+
+/// `DismountHelper.nonClimbableShape`: the collision shape unless the block is climbable or
+/// an open trapdoor.
+fn non_climbable_shape(state: u16) -> &'static [[f64; 6]] {
+    let open_trapdoor = name(state).ends_with("_trapdoor") && state::get_bool(state, "open");
+    if in_tag(state, "minecraft:climbable") || open_trapdoor {
+        return &[];
+    }
+    plank_data::physics::state(state).map_or(&[], |p| p.collision_shape())
+}
+
+/// `EntityType.isBlockDangerous` for a player: burning blocks, wither roses, sweet berry
+/// bushes, cacti and powder snow.
+fn is_dangerous(state: u16) -> bool {
+    let block = name(state);
+    let lit_campfire = block.ends_with("campfire") && state::get_bool(state, "lit");
+    in_tag(state, "minecraft:fire")
+        || lit_campfire
+        || matches!(
+            block,
+            "minecraft:lava"
+                | "minecraft:magma_block"
+                | "minecraft:lava_cauldron"
+                | "minecraft:wither_rose"
+                | "minecraft:sweet_berry_bush"
+                | "minecraft:cactus"
+                | "minecraft:powder_snow"
+        )
+}
+
+/// A standing player's box (0.6 × 1.8) at `feet`.
+fn player_box(feet: Vec3) -> [f64; 6] {
+    [
+        feet.x - 0.3,
+        feet.y,
+        feet.z - 0.3,
+        feet.x + 0.3,
+        feet.y + 1.8,
+        feet.z + 0.3,
+    ]
+}
+
+/// `getCoprime`: the stride through the candidate columns.
+const fn coprime(count: i32) -> i32 {
+    if count <= 16 { count - 1 } else { 17 }
+}
+
+/// The world spawn with the `respawn_radius` fuzz (`adjustSpawnLocation` in a level with a
+/// sky): the `(2r + 1)²` columns around `spawn` from the start `start(count)` (a fresh random
+/// below `count`) in a coprime stride, the first whose surface a player can stand on with room
+/// above; the spawn's bottom centre when none.
+pub fn world_spawn_position(
+    world: &dyn BlockWorld,
+    spawn: BlockPos,
+    radius: i32,
+    start: impl FnOnce(i32) -> i32,
+) -> Vec3 {
+    let radius = radius.max(0);
+    let diameter = radius * 2 + 1;
+    let count = diameter.saturating_mul(diameter);
+    let stride = coprime(count);
+    let first = start(count);
+    for step in 0..count {
+        let index =
+            (i64::from(first) + i64::from(stride) * i64::from(step)).rem_euclid(i64::from(count));
+        let index = i32::try_from(index).unwrap_or(0);
+        let x = spawn.x + index % diameter - radius;
+        let z = spawn.z + index / diameter - radius;
+        if let Some(y) = surface(world, x, z) {
+            let feet = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+            if no_collision(world, &player_box(feet), &CollisionContext::empty()) {
+                return feet;
+            }
+        }
+    }
+    Vec3::new(
+        f64::from(spawn.x) + 0.5,
+        f64::from(spawn.y),
+        f64::from(spawn.z) + 0.5,
+    )
+}
+
+/// `getOverworldRespawnPos`: from the top of the column down, the first block whose
+/// collision shape covers its top face gives the feet above it; a fluid on the way, an empty
+/// column or an unloaded one gives none.
+fn surface(world: &dyn BlockWorld, x: i32, z: i32) -> Option<i32> {
+    let min = world.min_y();
+    let top = min + world.height() - 1;
+    if !world.is_loaded(BlockPos::new(x, min, z)) {
+        return None;
+    }
+    for y in (min..=top).rev() {
+        let state = world.state(BlockPos::new(x, y, z));
+        if state::is_air(state) {
+            continue;
+        }
+        if !state::fluid_empty(state) {
+            return None;
+        }
+        if full_top(state) {
+            return Some(y + 1);
+        }
+    }
+    None
+}
+
+/// `Block.isFaceFull(collisionShape, UP)`: one box covers the whole top face.
+fn full_top(state: u16) -> bool {
+    plank_data::physics::state(state).is_some_and(|p| {
+        p.collision_shape()
+            .iter()
+            .any(|b| b[0] <= 0.0 && b[2] <= 0.0 && b[3] >= 1.0 && b[5] >= 1.0 && b[4] >= 1.0)
+    })
+}
+
+#[cfg(test)]
+mod tests;

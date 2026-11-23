@@ -127,6 +127,23 @@ pub enum UseReply {
         /// Send the whole container menu instead.
         all: bool,
     },
+    /// A bed or a respawn anchor sets the user's spawn point at `pos` with the user's angles
+    /// (`setRespawnPosition`, not forced, M10 D32): `block.minecraft.set_spawn` to the user when
+    /// the position changed (and the anchor's set-spawn sound).
+    SetRespawn {
+        /// The bed's head or the anchor.
+        pos: BlockPos,
+        /// A respawn anchor (angles 0, the set-spawn sound).
+        anchor: bool,
+    },
+    /// A message to the user: `displayClientMessage` above the hotbar when `overlay`, else in
+    /// the chat (the bed's refusals, M10 D32).
+    Message {
+        /// The translation key.
+        key: &'static str,
+        /// Above the hotbar.
+        overlay: bool,
+    },
 }
 
 /// What a use did.

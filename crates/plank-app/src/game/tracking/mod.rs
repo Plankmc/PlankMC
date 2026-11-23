@@ -286,6 +286,37 @@ impl Tracking {
         send_waypoints(players, out);
     }
 
+    /// A dead player's body is removed (M10 D31, S9; `ChunkMap.removeEntity` of a player still
+    /// connected): the dead player gets `remove_entities` for every entity it sees, in entity
+    /// id order, then [`Self::remove_player`] unpairs it from its viewers. It stays unpaired
+    /// until the respawn adds it again ([`Self::add_player`]); the non-player trackers skip it
+    /// meanwhile (`Player::body_removed`).
+    pub(in crate::game) fn remove_dead_player(
+        &mut self,
+        connection: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let mut seen: Vec<i32> = self
+            .tracked
+            .iter()
+            .filter(|(_, tracked)| tracked.seen_by.contains(&connection))
+            .map(|(_, tracked)| tracked.entity_id)
+            .chain(
+                self.entities
+                    .iter()
+                    .filter(|(_, tracker)| tracker.seen_by.contains(&connection))
+                    .map(|(id, _)| *id),
+            )
+            .collect();
+        seen.sort_unstable();
+        for id in seen {
+            if let Some(bytes) = encode(&RemoveEntities::single(id)) {
+                send_to(players, connection, &bytes);
+            }
+        }
+        self.remove_player(connection, players);
+    }
+
     /// Reacts to a handled serverbound packet: sneaking and sprinting change synched data,
     /// a punch swings the arm for the viewers, and position changes update the locator bar.
     /// `before` is the sender's position before the packet was handled.

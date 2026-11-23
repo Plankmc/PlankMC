@@ -1,26 +1,334 @@
-//! Player death (M10 design D31): the totem first, then `ServerPlayer.die` in Paper's order
-//! (drops, death sound, `entity_die`, the open container closed, `player_combat_kill`, the
-//! death message, experience orbs, inventory cleared, entity event 3, `LastDeathLocation`).
+//! Player death (M10 design D31, S9, S11, S14, S21): `ServerPlayer.die` in Paper's order and
+//! the dead body's removal.
 //!
-//! W0 stub: nobody dies. DR (W3) fills it.
+//! The damage pipeline raises [`LivingEvent::Died`](plank_game::living::LivingEvent) after
+//! the killing hurt's `damage_event` (the totem was already tried there); the living events'
+//! dispatch calls [`ServerState::player_died_from`], which runs, in one burst:
+//!
+//! 1. the death sound `entity.player.death` to the other players near the body (not to the
+//!    dead player; none for Paper's `silentDeath`);
+//! 2. unless `keep_inventory` (or for a spectator): every inventory stack in slot order (the
+//!    36 slots, the armor from the feet up, the off hand), Curse of Vanishing destroyed
+//!    instead, each preceded by the dead player's main-hand `swing_animation` to the trackers
+//!    and thrown at random from the eyes − 0.3 with a vertical speed of 0.2 and pickup delay 40;
+//! 3. the open container's `container_close`;
+//! 4. `player_combat_kill` to the dead player with the death message from the combat tracker
+//!    (empty without `show_death_messages`), then the message as system chat to everyone
+//!    (teamless, D4) when shown;
+//! 5. the experience: `min(7 × level, 100)` points as orbs at the feet unless `keep_inventory`
+//!    or spectator (XP's [`orb::award`]);
+//! 6. fire and frozen ticks cleared, entity event 3 to the trackers and the player, the
+//!    combat tracker's death recheck (`player_combat_end`), `LastDeathLocation`, and the client
+//!    marked unloaded until the respawn (`markClientUnloadedAfterDeath`).
+//!
+//! The next ticks need nothing from here: the cleared slots, the empty equipment, the health
+//! data and `set_health 0` follow from the inventory, tracker and living ticks.
+//!
+//! The body ([`ServerState::remove_dead_body`]): when the living tick's death time reaches 20
+//! (or at once at a respawn before that, without the event), entity event 60 goes to the
+//! trackers and the player, the effects' `onMobRemoved` run (weaving's cobwebs with level
+//! event 3018) and every effect is removed (`remove_mob_effect`), then the dead player gets
+//! `remove_entities` for every entity it sees and its viewers get its own. It stays out of
+//! every tracker until the respawn.
 
-#![allow(
-    clippy::unused_self,
-    reason = "M10 W0 stubs: the bodies DR fills use the state"
-)]
-
+use bytes::Bytes;
+use plank_game::entity::item::player_drop;
+use plank_game::entity::orb;
 use plank_game::living::damage::DamageSource;
+use plank_game::living::death_message::death_message;
+use plank_game::living::effects::{self, Body};
 use plank_ports::ConnectionId;
+use plank_protocol::packets::play::command::EntityEvent;
+use plank_protocol::packets::play::{PlayerCombatEnd, PlayerCombatKill, SystemChat};
+use plank_protocol::types::VarInt;
+use plank_protocol::{Encode, Packet, encode_packet};
+use plank_types::{BlockPos, GameMode, TextComponent};
 
 use super::super::ServerState;
+use super::Player;
+
+/// Entity event 3 (`LivingEntity` death).
+const DEATH_EVENT: i8 = 3;
+/// Entity event 60 (the death smoke when the body is removed).
+const POOF_EVENT: i8 = 60;
+/// The inventory indices a death drops, in Paper's order (`getContents`: the 36 slots, the
+/// armor from the feet up, the off hand).
+const DROPPED_SLOTS: std::ops::RangeInclusive<usize> = 0..=40;
+/// The eye height of a standing player.
+const STANDING_EYE_HEIGHT: f64 = 1.62;
+/// The eye height of a crouching player.
+const CROUCHING_EYE_HEIGHT: f64 = 1.27;
+/// A player's bounding-box height (weaving's cobweb area).
+const PLAYER_HEIGHT: f64 = 1.8;
+/// The cap of the experience a death drops (`Player.getBaseExperienceReward`).
+const MAX_DEATH_EXPERIENCE: i32 = 100;
+
+impl Player {
+    /// The dead body was removed (`isRemoved` of a dead player): out of every tracker until
+    /// the respawn, and no living tick runs.
+    pub(in crate::game) fn body_removed(&self) -> bool {
+        self.living.dead && self.living.death_time >= 20
+    }
+
+    /// `isDeadOrDying`.
+    pub(in crate::game) fn is_dead(&self) -> bool {
+        self.living.is_dead_or_dying()
+    }
+}
+
+/// The experience a death drops: `min(7 × level, 100)`, none with `keep_inventory` or for a
+/// spectator.
+pub(in crate::game) fn death_experience(level: i32, keep_inventory: bool, spectator: bool) -> i32 {
+    if keep_inventory || spectator {
+        0
+    } else {
+        level.saturating_mul(7).min(MAX_DEATH_EXPERIENCE)
+    }
+}
 
 impl ServerState {
     /// `ServerPlayer.die(source)` for `connection`.
     #[allow(
         dead_code,
-        reason = "M10 W0 seam: LS and DR call it when the pipeline kills a player"
+        reason = "M10 seam: the living events call `player_died_from` with the silent flag"
     )]
     pub(in crate::game) fn player_died(&mut self, connection: ConnectionId, source: &DamageSource) {
-        let _ = (connection, source);
+        self.player_died_from(connection, source, false);
+    }
+
+    /// `ServerPlayer.die(source)` for `connection`, without the death sound when `silent`
+    /// (Paper's `silentDeath`); see the module documentation.
+    pub(in crate::game) fn player_died_from(
+        &mut self,
+        connection: ConnectionId,
+        source: &DamageSource,
+        silent: bool,
+    ) {
+        let rules = self.world.level_state.rules();
+        let keep_inventory = rules.get_bool("keep_inventory");
+        let show_messages = rules.get_bool("show_death_messages");
+        let game_time = self.world.level_state.game_time();
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if player.living.dead {
+            return;
+        }
+        player.living.dead = true;
+        let spectator = player.game_mode() == GameMode::Spectator;
+        let pos = player.pos();
+        let _ = source;
+        // 1. The death sound, to the others only.
+        if !silent && let Some(sound) = sound_id("minecraft:entity.player.death") {
+            let random = &mut self.block_changes.context.entity_random;
+            let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
+            self.send_sound_near(Some(connection), sound, pos, 1.0, pitch);
+        }
+        // 2. The inventory (`dropEquipment`).
+        if !keep_inventory && !spectator {
+            self.drop_inventory_on_death(connection);
+        }
+        // 3. The open container.
+        self.close_container_on_death(connection);
+        // 4. The death message.
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let victim = crate::game::chat::display_name(player.name(), player.uuid());
+        let message = death_message(&player.living.combat, victim);
+        player.send(&PlayerCombatKill {
+            player_id: VarInt(player.entity_id()),
+            message: if show_messages {
+                message.clone()
+            } else {
+                TextComponent::text("")
+            },
+        });
+        if show_messages {
+            let chat = SystemChat {
+                content: message,
+                overlay: false,
+            };
+            let mut everyone: Vec<ConnectionId> = self.players.keys().copied().collect();
+            everyone.sort_unstable();
+            for other in everyone {
+                if let Some(other) = self.players.get_mut(&other) {
+                    other.send(&chat);
+                }
+            }
+        }
+        // 5. The experience orbs.
+        let level = self
+            .players
+            .get(&connection)
+            .map_or(0, |p| p.living.experience.level);
+        let points = death_experience(level, keep_inventory, spectator);
+        if points > 0 {
+            {
+                let mut world = self.level_blocks();
+                orb::award(&mut world, pos, points);
+            }
+            self.drain_entity_events();
+        }
+        // 6. Fire, frozen ticks, entity event 3, the combat recheck, the death location.
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        player.living.fire_ticks = 0;
+        player.living.ticks_frozen = 0;
+        let entity_id = player.entity_id();
+        if let Some(bytes) = encode(&EntityEvent {
+            entity_id,
+            event: DEATH_EVENT,
+        }) {
+            self.tracking
+                .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
+        }
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if let Some(duration) = player.living.combat.recheck_status_alive(game_time, false) {
+            player.send(&PlayerCombatEnd {
+                duration: VarInt(duration),
+            });
+        }
+        #[allow(clippy::cast_possible_truncation, reason = "Java's floor to int")]
+        let block = BlockPos::new(
+            pos.x.floor() as i32,
+            pos.y.floor() as i32,
+            pos.z.floor() as i32,
+        );
+        player.living.respawn.set_last_death(block);
+        player.last_death = Some((
+            plank_game::living::respawn::OVERWORLD.to_owned(),
+            [block.x, block.y, block.z],
+        ));
+        player.movement.mark_unloaded_after_death();
+        player.loaded = false;
+    }
+
+    /// `destroyVanishingCursedItems` then `Inventory.dropAll` in Paper's order (see the module
+    /// documentation).
+    fn drop_inventory_on_death(&mut self, connection: ConnectionId) {
+        let crouching = self.tracking.is_crouching(connection);
+        for index in DROPPED_SLOTS {
+            let Some(player) = self.players.get_mut(&connection) else {
+                return;
+            };
+            let items = &mut player.inventory_mut().items;
+            let Some(stack) = items.stack(index) else {
+                continue;
+            };
+            if stack.is_empty() {
+                continue;
+            }
+            items.set_stack(index, plank_items::ItemStack::EMPTY);
+            if plank_game::enchant::prevents_equipment_drop(&stack) {
+                continue;
+            }
+            let pos = player.pos();
+            let eye = if crouching {
+                CROUCHING_EYE_HEIGHT
+            } else {
+                STANDING_EYE_HEIGHT
+            };
+            let look = (player.yaw(), player.pitch());
+            self.tracking.swing_main_hand(connection, &mut self.players);
+            let spawn = player_drop(
+                [pos.x, pos.y, pos.z],
+                pos.y + eye,
+                look,
+                true,
+                None,
+                &mut self.block_changes.context.entity_random,
+            );
+            self.spawn_item(stack, &spawn);
+        }
+    }
+
+    /// `closeContainer` at a death: `container_close` for an open container menu, its
+    /// `removed`, and the container's `stopOpen`.
+    fn close_container_on_death(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if player.inventory().menus.open_menu().is_none() {
+            return;
+        }
+        let menu_state = crate::game::inventory::player_state(player);
+        let mut out = plank_game::menu::MenuOutput::default();
+        crate::game::containers::with_menus(self, connection, |menus, items, external, _| {
+            menus.close_open(items, external, &menu_state, &mut out);
+        });
+        crate::game::inventory::deliver_now(self, connection, out);
+        crate::game::containers::menu_closed(self, connection);
+    }
+
+    /// The dead body of `connection` is removed (see the module documentation); `poof` sends
+    /// entity event 60 first (the 20-tick removal; a respawn before it removes the body
+    /// without it).
+    pub(in crate::game) fn remove_dead_body(&mut self, connection: ConnectionId, poof: bool) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let (entity_id, feet) = (player.entity_id(), player.pos());
+        if poof
+            && let Some(bytes) = encode(&EntityEvent {
+                entity_id,
+                event: POOF_EVENT,
+            })
+        {
+            self.tracking
+                .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
+        }
+        let facts = self.player_facts();
+        let body = Body {
+            feet,
+            height: PLAYER_HEIGHT,
+            player: true,
+        };
+        let outcome = self.with_player_living(connection, &facts, |state, _, ctx| {
+            effects::on_body_removed(state, ctx, body);
+        });
+        // Weaving's level events go out with the removal, before the effect removals.
+        self.prepare_world_outbox();
+        let spawns =
+            super::super::broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
+        self.spawn_from_events(spawns);
+        if let Some(((), events)) = outcome {
+            self.apply_living_events(connection, events);
+        }
+        self.tracking
+            .remove_dead_player(connection, &mut self.players);
+        if let Some(player) = self.players.get_mut(&connection) {
+            // `isRemoved` from here on (see `Player::body_removed`).
+            player.living.dead = true;
+            player.living.death_time = player.living.death_time.max(20);
+        }
+    }
+}
+
+/// The `minecraft:sound_event` id of `name`.
+fn sound_id(name: &str) -> Option<u32> {
+    plank_data::registry::static_registry("minecraft:sound_event")?.id_of(name)
+}
+
+fn encode<P: Packet + Encode>(packet: &P) -> Option<Bytes> {
+    encode_packet(packet).ok().map(Bytes::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::death_experience;
+
+    #[test]
+    fn death_xp_min_7l_100() {
+        assert_eq!(death_experience(0, false, false), 0);
+        assert_eq!(death_experience(10, false, false), 70);
+        assert_eq!(death_experience(14, false, false), 98);
+        assert_eq!(death_experience(15, false, false), 100);
+        assert_eq!(death_experience(100, false, false), 100);
+        assert_eq!(death_experience(10, true, false), 0);
+        assert_eq!(death_experience(10, false, true), 0);
     }
 }
