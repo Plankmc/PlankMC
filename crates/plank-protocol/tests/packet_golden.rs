@@ -1504,7 +1504,6 @@ fn m10_round_trip(packet: &str, bytes: &[u8], what: &str) -> bool {
 }
 
 #[test]
-#[ignore = "until W0b's M10 golden captures land (the lead un-ignores it at the W0 gate)"]
 fn m10_every_captured_body_round_trips() {
     install_measure();
     let mut seen = std::collections::BTreeSet::new();
@@ -1535,7 +1534,6 @@ fn m10_every_captured_body_round_trips() {
 }
 
 #[test]
-#[ignore = "until W0b's M10 golden captures land (the lead un-ignores it at the W0 gate)"]
 fn m10_explode_captures_use_the_default_block_particles() {
     let found: Vec<PathBuf> = m10_fixtures()
         .into_iter()
