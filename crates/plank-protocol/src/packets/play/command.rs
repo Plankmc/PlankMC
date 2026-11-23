@@ -376,29 +376,9 @@ pub struct ChatCommand {
 // Entity event
 // =============================================================================================
 
-/// Entity event ids of [`EntityEvent`] used by Plank.
-pub mod entity_event {
-    /// Permission level 0 (`EntityEvent.PERMISSION_LEVEL_ALL`); levels 1–4 follow (25–28).
-    pub const PERMISSION_LEVEL_ALL: i8 = 24;
-    /// Permission level 4 (`EntityEvent.PERMISSION_LEVEL_OWNERS`).
-    pub const PERMISSION_LEVEL_OWNERS: i8 = 28;
-
-    /// The event telling a player their permission level (0–4, clamped).
-    pub fn permission_level(level: u8) -> i8 {
-        PERMISSION_LEVEL_ALL + i8::try_from(level.min(4)).unwrap_or(4)
-    }
-}
-
-/// `minecraft:entity_event`: a status event of an entity (for a player's own entity: its
-/// permission level, see [`entity_event`]).
-#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
-#[packet(id = cb::ENTITY_EVENT)]
-pub struct EntityEvent {
-    /// The entity (a plain `i32`, not a `VarInt`).
-    pub entity_id: i32,
-    /// The event id.
-    pub event: i8,
-}
+// The permission-level event is one use of the general entity event, which lives with the
+// other entity packets since M10; re-exported here so the M6 paths keep working.
+pub use super::entity::{EntityEvent, entity_event};
 
 #[cfg(test)]
 mod tests {

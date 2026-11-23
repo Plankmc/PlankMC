@@ -1,10 +1,12 @@
 //! Entity packets of the play state: spawning, removal, movement, rotation, synched data,
-//! attributes and animations (clientbound).
+//! attributes, animations, entity events, teleports, entity sounds, the camera, projectile power
+//! and transient blocks (clientbound).
 
 use plank_types::{BlockPos, Identifier, TextComponent, Vec3};
 use uuid::Uuid;
 
 use super::GlobalPos;
+use super::block::SoundEventRef;
 use crate::codec::read_length;
 use crate::ids::play::clientbound as cb;
 use crate::types::{EncodedStack, LpVec3, VarInt, VarLong};
@@ -1022,6 +1024,367 @@ impl RemoveEntities {
     pub fn single(entity_id: i32) -> Self {
         Self {
             entity_ids: vec![VarInt(entity_id)],
+        }
+    }
+}
+
+// =============================================================================================
+// Entity events, teleports, sounds and the M10 extras
+// =============================================================================================
+
+/// Entity event ids of [`EntityEvent`] (`EntityEvent`'s byte constants) that Plank sends.
+pub mod entity_event {
+    /// A spear's kinetic charge hit something (broadcast by the attacker).
+    pub const KINETIC_HIT: i8 = 2;
+    /// A living entity died (the client plays the death animation).
+    pub const DEATH: i8 = 3;
+    /// A player finished using an item (eating, drinking).
+    pub const USE_ITEM_COMPLETE: i8 = 9;
+    /// A firework rocket exploded.
+    pub const FIREWORKS_EXPLODE: i8 = 17;
+    /// The `reduced_debug_info` game rule turned on (to each player about itself).
+    pub const REDUCED_DEBUG_INFO: i8 = 22;
+    /// The `reduced_debug_info` game rule turned off.
+    pub const FULL_DEBUG_INFO: i8 = 23;
+    /// Permission level 0 (`PERMISSION_LEVEL_ALL`); levels 1–4 follow (25–28).
+    pub const PERMISSION_LEVEL_ALL: i8 = 24;
+    /// Permission level 4 (`PERMISSION_LEVEL_OWNERS`).
+    pub const PERMISSION_LEVEL_OWNERS: i8 = 28;
+    /// An armor stand was hit (it wobbles).
+    pub const ARMORSTAND_WOBBLE: i8 = 32;
+    /// A totem of undying saved the entity.
+    pub const PROTECTED_FROM_DEATH: i8 = 35;
+    /// The entity teleported (chorus fruit, ender pearl particles).
+    pub const TELEPORT: i8 = 46;
+    /// The main-hand item broke.
+    pub const MAINHAND_BREAK: i8 = 47;
+    /// The off-hand item broke.
+    pub const OFFHAND_BREAK: i8 = 48;
+    /// The helmet broke.
+    pub const HEAD_BREAK: i8 = 49;
+    /// The chestplate broke.
+    pub const CHEST_BREAK: i8 = 50;
+    /// The leggings broke.
+    pub const LEGS_BREAK: i8 = 51;
+    /// The boots broke.
+    pub const FEET_BREAK: i8 = 52;
+    /// The entity slides down a honey block.
+    pub const HONEY_SLIDE: i8 = 53;
+    /// The entity jumped off a honey block.
+    pub const HONEY_JUMP: i8 = 54;
+    /// The hands were swapped (the client swaps its own stacks).
+    pub const SWAP_HANDS: i8 = 55;
+    /// The death smoke when a dead entity is removed.
+    pub const POOF: i8 = 60;
+    /// The body armor broke.
+    pub const BODY_BREAK: i8 = 65;
+    /// Drowning damage hit (bubble particles).
+    pub const DROWN_PARTICLES: i8 = 67;
+    /// The saddle broke.
+    pub const SADDLE_BREAK: i8 = 68;
+
+    /// The event telling a player their permission level (0–4, clamped).
+    pub fn permission_level(level: u8) -> i8 {
+        PERMISSION_LEVEL_ALL + i8::try_from(level.min(4)).unwrap_or(4)
+    }
+
+    /// The break event of an equipment slot (an
+    /// [`equipment_slot`](super::equipment_slot) ordinal), `None` for an unknown slot
+    /// (`LivingEntity.entityEventForEquipmentBreak`).
+    pub const fn equipment_break(slot: u8) -> Option<i8> {
+        use super::equipment_slot as s;
+        match slot {
+            s::MAINHAND => Some(MAINHAND_BREAK),
+            s::OFFHAND => Some(OFFHAND_BREAK),
+            s::FEET => Some(FEET_BREAK),
+            s::LEGS => Some(LEGS_BREAK),
+            s::CHEST => Some(CHEST_BREAK),
+            s::HEAD => Some(HEAD_BREAK),
+            s::BODY => Some(BODY_BREAK),
+            s::SADDLE => Some(SADDLE_BREAK),
+            _ => None,
+        }
+    }
+}
+
+/// `minecraft:entity_event`: a status event of an entity (`ClientboundEntityEventPacket`), one
+/// general type for every event of [`entity_event`]: deaths, totems, broken items, permission
+/// levels and the rest.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::ENTITY_EVENT)]
+pub struct EntityEvent {
+    /// The entity (a plain `i32`, not a `VarInt`).
+    pub entity_id: i32,
+    /// The event id (see [`entity_event`]).
+    pub event: i8,
+}
+
+impl EntityEvent {
+    /// The event `event` of entity `entity_id`.
+    pub const fn new(entity_id: i32, event: i8) -> Self {
+        Self { entity_id, event }
+    }
+}
+
+/// A position, a velocity and a rotation (`PositionMoveRotation`): two `Vec3` of doubles, then
+/// yaw and pitch as floats.
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode)]
+pub struct PositionMoveRotation {
+    /// The position.
+    pub position: Vec3,
+    /// The velocity, in blocks per tick.
+    pub delta: Vec3,
+    /// Yaw in degrees.
+    pub yaw: f32,
+    /// Pitch in degrees.
+    pub pitch: f32,
+}
+
+/// `minecraft:teleport_entity`: moves an entity for the client, with relative parts
+/// (`ClientboundTeleportEntityPacket`), sent to its viewers by `/tp` and other server-side
+/// teleports.
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::TELEPORT_ENTITY)]
+pub struct TeleportEntity {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// The values (absolute, or added to the client's for the relative parts).
+    pub change: PositionMoveRotation,
+    /// Relative flags as a plain `i32` (the bits of [`super::relative`]).
+    pub relatives: i32,
+    /// Whether the entity is on the ground.
+    pub on_ground: bool,
+}
+
+/// `minecraft:set_camera`: the client watches through an entity (its own id to return to its
+/// player) (`ClientboundSetCameraPacket`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::SET_CAMERA)]
+pub struct SetCamera {
+    /// The camera entity.
+    pub camera_id: VarInt,
+}
+
+/// `minecraft:sound_entity`: a sound that follows an entity (`ClientboundSoundEntityPacket`),
+/// used for trident throws (M10b).
+#[derive(Debug, Clone, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::SOUND_ENTITY)]
+pub struct SoundEntity {
+    /// The sound.
+    pub sound: SoundEventRef,
+    /// The source category (a `SoundSource` ordinal, see
+    /// [`sound_source`](super::block::sound_source)).
+    pub source: VarInt,
+    /// The entity the sound follows.
+    pub entity_id: VarInt,
+    /// Volume.
+    pub volume: f32,
+    /// Pitch.
+    pub pitch: f32,
+    /// Seed of the client's sound variant choice.
+    pub seed: i64,
+}
+
+/// `minecraft:projectile_power`: the acceleration of a hurting projectile (fireballs, wind
+/// charges) (`ClientboundProjectilePowerPacket`), bundled with its motion (M10b).
+#[derive(Debug, Clone, Copy, PartialEq, Encode, Decode, Packet)]
+#[packet(id = cb::PROJECTILE_POWER)]
+pub struct ProjectilePower {
+    /// Entity id.
+    pub entity_id: VarInt,
+    /// Acceleration per tick along the motion (a double).
+    pub acceleration_power: f64,
+}
+
+/// `minecraft:add_transient_block`: a block the client shows at a position until the real
+/// block update arrives (`ClientboundAddTransientBlockPacket`), sent when a falling block lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, Packet)]
+#[packet(id = cb::ADD_TRANSIENT_BLOCK)]
+pub struct AddTransientBlock {
+    /// The block position.
+    pub pos: BlockPos,
+    /// Block state id.
+    pub block_state: VarInt,
+}
+
+#[cfg(test)]
+mod m10_tests {
+    use super::*;
+    use crate::packets::play::relative;
+    use crate::{decode_exact, encode_packet};
+    use proptest::prelude::*;
+
+    fn body<T: Packet + Encode>(packet: &T) -> Vec<u8> {
+        let bytes = encode_packet(packet).unwrap();
+        let (id, body) = crate::frame::split_packet_id(&bytes).unwrap();
+        assert_eq!(id, T::ID);
+        body.to_vec()
+    }
+
+    #[test]
+    fn entity_event_general() {
+        // A death: plain big-endian entity id, then the event byte.
+        let death = EntityEvent::new(0x0102_0304, entity_event::DEATH);
+        assert_eq!(encode_packet(&death).unwrap(), [34, 1, 2, 3, 4, 3]);
+        // Negative and high events survive as bytes.
+        for event in [i8::MIN, -1, 0, entity_event::PROTECTED_FROM_DEATH, i8::MAX] {
+            let packet = EntityEvent::new(-5, event);
+            assert_eq!(decode_exact::<EntityEvent>(&body(&packet)).unwrap(), packet);
+        }
+        // The permission levels of M6 are the same type.
+        assert_eq!(entity_event::permission_level(0), 24);
+        assert_eq!(entity_event::permission_level(2), 26);
+        assert_eq!(
+            entity_event::permission_level(9),
+            entity_event::PERMISSION_LEVEL_OWNERS
+        );
+        assert_eq!(
+            crate::packets::play::command::EntityEvent::new(1, 24),
+            EntityEvent::new(1, 24)
+        );
+        // Equipment breaks follow the slot ordinals.
+        assert_eq!(
+            entity_event::equipment_break(equipment_slot::MAINHAND),
+            Some(47)
+        );
+        assert_eq!(
+            entity_event::equipment_break(equipment_slot::FEET),
+            Some(52)
+        );
+        assert_eq!(
+            entity_event::equipment_break(equipment_slot::HEAD),
+            Some(49)
+        );
+        assert_eq!(
+            entity_event::equipment_break(equipment_slot::BODY),
+            Some(65)
+        );
+        assert_eq!(
+            entity_event::equipment_break(equipment_slot::SADDLE),
+            Some(68)
+        );
+        assert_eq!(entity_event::equipment_break(8), None);
+    }
+
+    #[test]
+    fn m10_teleport_entity_layout() {
+        let packet = TeleportEntity {
+            entity_id: VarInt(9),
+            change: PositionMoveRotation {
+                position: Vec3::new(1.5, -60.0, 2.5),
+                delta: Vec3::ZERO,
+                yaw: 90.0,
+                pitch: 0.0,
+            },
+            relatives: relative::DELTA_X | relative::DELTA_Y | relative::DELTA_Z,
+            on_ground: true,
+        };
+        // Packet id 128 takes two bytes.
+        assert_eq!(encode_packet(&packet).unwrap()[..2], [0x80, 0x01]);
+        let bytes = body(&packet);
+        assert_eq!(bytes[0], 9);
+        assert_eq!(bytes[1..9], 1.5f64.to_be_bytes());
+        assert_eq!(bytes[25..49], [0; 24]);
+        assert_eq!(bytes[49..53], 90.0f32.to_be_bytes());
+        assert_eq!(bytes[57..61], [0, 0, 0, 0xE0]);
+        assert_eq!(bytes[61..], [1]);
+        assert_eq!(decode_exact::<TeleportEntity>(&bytes).unwrap(), packet);
+    }
+
+    #[test]
+    fn m10_small_entity_packets_layout() {
+        assert_eq!(
+            encode_packet(&SetCamera {
+                camera_id: VarInt(5)
+            })
+            .unwrap(),
+            [95, 5]
+        );
+        let power = ProjectilePower {
+            entity_id: VarInt(5),
+            acceleration_power: 0.1,
+        };
+        let bytes = encode_packet(&power).unwrap();
+        // Packet id 138 is the two-byte VarInt 0x8A 0x01.
+        assert_eq!(bytes[..2], [0x8A, 0x01]);
+        assert_eq!(bytes[2], 5);
+        assert_eq!(bytes[3..], 0.1f64.to_be_bytes());
+        let transient = AddTransientBlock {
+            pos: BlockPos::new(1, -60, 2),
+            block_state: VarInt(118),
+        };
+        let bytes = encode_packet(&transient).unwrap();
+        assert_eq!(bytes[0], 37);
+        assert_eq!(bytes[1..9], BlockPos::new(1, -60, 2).pack().to_be_bytes());
+        assert_eq!(bytes[9], 118);
+        let sound = SoundEntity {
+            sound: SoundEventRef::Registry(1500),
+            source: VarInt(7),
+            entity_id: VarInt(5),
+            volume: 1.0,
+            pitch: 1.0,
+            seed: -2,
+        };
+        let bytes = body(&sound);
+        // Holder id + 1 = 1501 (two bytes), the source, the entity, two floats and the seed.
+        assert_eq!(bytes[..4], [0xDD, 0x0B, 7, 5]);
+        assert_eq!(bytes.len(), 4 + 8 + 8);
+        assert_eq!(bytes[12..], (-2i64).to_be_bytes());
+        assert_eq!(decode_exact::<SoundEntity>(&bytes).unwrap(), sound);
+        assert_eq!(encode_packet(&sound).unwrap()[0], 118);
+    }
+
+    proptest! {
+        #[test]
+        fn m10_entity_packets_round_trip(
+            id in any::<i32>(),
+            event in any::<i8>(),
+            pos in (-3.0e7f64..3.0e7, -64.0f64..320.0, -3.0e7f64..3.0e7),
+            delta in (-10.0f64..10.0, -10.0f64..10.0, -10.0f64..10.0),
+            yaw in -180.0f32..180.0,
+            pitch in -90.0f32..90.0,
+            relatives in 0..512i32,
+            on_ground in any::<bool>(),
+            sound in 0..2000i32,
+            source in 0..10i32,
+            seed in any::<i64>(),
+            power in 0.0f64..1.0,
+            volume in 0.0f32..4.0,
+            block in (-3_000_000i32..3_000_000, -64i32..320, -3_000_000i32..3_000_000),
+            state in 0..30_000i32,
+        ) {
+            let packet = EntityEvent::new(id, event);
+            prop_assert_eq!(decode_exact::<EntityEvent>(&body(&packet)).unwrap(), packet);
+            let packet = TeleportEntity {
+                entity_id: VarInt(id),
+                change: PositionMoveRotation {
+                    position: Vec3::new(pos.0, pos.1, pos.2),
+                    delta: Vec3::new(delta.0, delta.1, delta.2),
+                    yaw,
+                    pitch,
+                },
+                relatives,
+                on_ground,
+            };
+            prop_assert_eq!(decode_exact::<TeleportEntity>(&body(&packet)).unwrap(), packet);
+            let packet = SetCamera { camera_id: VarInt(id) };
+            prop_assert_eq!(decode_exact::<SetCamera>(&body(&packet)).unwrap(), packet);
+            let packet = SoundEntity {
+                sound: SoundEventRef::Registry(sound),
+                source: VarInt(source),
+                entity_id: VarInt(id),
+                volume,
+                pitch: 1.0,
+                seed,
+            };
+            prop_assert_eq!(decode_exact::<SoundEntity>(&body(&packet)).unwrap(), packet);
+            let packet = ProjectilePower { entity_id: VarInt(id), acceleration_power: power };
+            prop_assert_eq!(decode_exact::<ProjectilePower>(&body(&packet)).unwrap(), packet);
+            let packet = AddTransientBlock {
+                pos: BlockPos::new(block.0, block.1, block.2),
+                block_state: VarInt(state),
+            };
+            prop_assert_eq!(decode_exact::<AddTransientBlock>(&body(&packet)).unwrap(), packet);
         }
     }
 }

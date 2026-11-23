@@ -6,7 +6,9 @@
 //! updates), and of the M9 packets (`tests/fixtures/26.3/m9/`: `neighbor_updates` debug events,
 //! the ticking state and step packets of a frozen server, a note block's block event and sound),
 //! and of the M9b packets (`tests/fixtures/26.3/m9b/`: the trail particles of an eyeblossom that
-//! opens and one that closes).
+//! opens and one that closes), and of the M10 packets (`tests/fixtures/26.3/m10/`: health,
+//! damage, effects, experience, respawn, explosions and the other living and combat packets,
+//! captured by the W0b spikes).
 //! Stacks are measured and decoded with `plank-items`; stacks whose component hashes Paper
 //! accepted from the scripted client pin those hashes.
 //!
@@ -30,7 +32,9 @@ use plank_items::{ComponentType, ItemId, ItemStack};
 use plank_nbt::Tag;
 use plank_protocol::packets::play::block::{level_event, sound_source};
 use plank_protocol::packets::play::command::parser_id;
+use plank_protocol::packets::play::explosion::explosion_sound;
 use plank_protocol::packets::play::particles::particle_randomization;
+use plank_protocol::packets::play::particles::particle_type;
 use plank_protocol::packets::play::recipe::recipe_book_flags;
 use plank_protocol::packets::play::{
     AddEntity, ArgumentParser, BundleDelimiter, ChatTypeBound, CommandNode, CommandNodeKind,
@@ -39,6 +43,11 @@ use plank_protocol::packets::play::{
     PlayerInfoUpdate, PositionPath, RemoveEntities, RotateHead, SetEntityData, SystemChat,
     TickingState, TickingStep, UpdateAttributes, VecDelta, Waypoint, WaypointData, WaypointId,
     WaypointOperation, debug_subscription,
+};
+use plank_protocol::packets::play::{
+    AddTransientBlock, Cooldown, DamageEvent, Explode, HurtAnimation, PlayerCombatEnd,
+    PlayerCombatEnter, PlayerCombatKill, ProjectilePower, RemoveMobEffect, Respawn, SetCamera,
+    SetExperience, SetHealth, SoundEntity, TeleportEntity, UpdateMobEffect,
 };
 use plank_protocol::packets::play::{
     BlockChangedAck, BlockDestruction, BlockEntityData, BlockEvent, BlockUpdate, ContainerClose,
@@ -929,6 +938,9 @@ fn every_complete_capture_body_round_trips() {
             // its `entity_event` is complete.
             "commands" => drop(round_trip::<Commands>(&bytes, &what)),
             "entity_event" => drop(round_trip::<EntityEvent>(&bytes, &what)),
+            // M10: the join's health and experience bars.
+            "set_health" => drop(round_trip::<SetHealth>(&bytes, &what)),
+            "set_experience" => drop(round_trip::<SetExperience>(&bytes, &what)),
             _ => continue,
         }
         checked += 1;
@@ -1329,7 +1341,9 @@ fn golden_m9b<T: Decode + Encode + Debug>(name: &str) -> T {
 /// default randomization, and a target that is the centre moved by a velocity (x and z in
 /// [-0.5, 0.5), y in [1, 2)) over a lifetime in [0.5, 1.5) whose 20-tick floor is the duration.
 fn check_eyeblossom_trail(p: &LevelParticles, block: (i32, i32, i32), color: i32, duration: i32) {
-    let ParticleOptions::Trail(trail) = p.particle;
+    let ParticleOptions::Trail(trail) = p.particle else {
+        panic!("not a trail: {p:?}");
+    };
     assert_eq!(
         plank_items::registry::entry_of(
             "minecraft:particle_type",
@@ -1374,4 +1388,178 @@ fn m9b_level_particles_eyeblossom() {
     // An open eyeblossom at (4, -60, 7) closing on a random tick at time 23500.
     let p: LevelParticles = golden_m9b("level_particles.eyeblossom_close.bin");
     check_eyeblossom_trail(&p, (4, -60, 7), 0x005F_5F5F, 22);
+}
+
+// ---------------------------------------------------------------------------------------------
+// M10: living, combat and explosion packets (`tests/fixtures/26.3/m10/x<N>/`, captured by W0b)
+// ---------------------------------------------------------------------------------------------
+
+/// The registry ids the M10 packet modules hard-code match the 26.3 registries.
+#[test]
+fn m10_registry_ids_match_the_registries() {
+    let particle = |id: i32| {
+        plank_items::registry::entry_of("minecraft:particle_type", u32::try_from(id).unwrap())
+    };
+    for (id, name) in [
+        (particle_type::CRIT, "minecraft:crit"),
+        (
+            particle_type::DAMAGE_INDICATOR,
+            "minecraft:damage_indicator",
+        ),
+        (particle_type::ENCHANTED_HIT, "minecraft:enchanted_hit"),
+        (
+            particle_type::EXPLOSION_EMITTER,
+            "minecraft:explosion_emitter",
+        ),
+        (particle_type::EXPLOSION, "minecraft:explosion"),
+        (particle_type::GUST, "minecraft:gust"),
+        (
+            particle_type::GUST_EMITTER_LARGE,
+            "minecraft:gust_emitter_large",
+        ),
+        (
+            particle_type::GUST_EMITTER_SMALL,
+            "minecraft:gust_emitter_small",
+        ),
+        (particle_type::TRAIL, "minecraft:trail"),
+        (particle_type::POOF, "minecraft:poof"),
+        (particle_type::SMOKE, "minecraft:smoke"),
+        (particle_type::SWEEP_ATTACK, "minecraft:sweep_attack"),
+    ] {
+        assert_eq!(particle(id), Some(name), "particle {id}");
+    }
+    assert_eq!(
+        plank_items::registry::entry_of(
+            "minecraft:sound_event",
+            u32::try_from(explosion_sound::GENERIC_EXPLODE).unwrap()
+        ),
+        Some("minecraft:entity.generic.explode")
+    );
+}
+
+/// Every body under `tests/fixtures/26.3/m10/` (any depth), with the packet name its file name
+/// starts with (`<packet>.<case>.bin`).
+fn m10_fixtures() -> Vec<(String, PathBuf)> {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    dir.extend(["..", "..", "tests", "fixtures", "26.3", "m10"]);
+    let mut found = Vec::new();
+    let mut stack = vec![dir];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("bin") {
+                continue;
+            }
+            let Some(file) = path.file_name().and_then(|f| f.to_str()) else {
+                continue;
+            };
+            let packet = file.split('.').next().unwrap_or_default().to_owned();
+            found.push((packet, path));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Decodes and re-encodes one M10 body when its packet is modelled; `false` otherwise.
+fn m10_round_trip(packet: &str, bytes: &[u8], what: &str) -> bool {
+    match packet {
+        "set_health" => drop(round_trip::<SetHealth>(bytes, what)),
+        "set_experience" => drop(round_trip::<SetExperience>(bytes, what)),
+        "damage_event" => drop(round_trip::<DamageEvent>(bytes, what)),
+        "hurt_animation" => drop(round_trip::<HurtAnimation>(bytes, what)),
+        "entity_event" => drop(round_trip::<EntityEvent>(bytes, what)),
+        "player_combat_kill" => drop(round_trip::<PlayerCombatKill>(bytes, what)),
+        "player_combat_enter" => drop(round_trip::<PlayerCombatEnter>(bytes, what)),
+        "player_combat_end" => drop(round_trip::<PlayerCombatEnd>(bytes, what)),
+        "respawn" => drop(round_trip::<Respawn>(bytes, what)),
+        "update_mob_effect" => drop(round_trip::<UpdateMobEffect>(bytes, what)),
+        "remove_mob_effect" => drop(round_trip::<RemoveMobEffect>(bytes, what)),
+        "explode" => drop(round_trip::<Explode>(bytes, what)),
+        "add_transient_block" => drop(round_trip::<AddTransientBlock>(bytes, what)),
+        "teleport_entity" => drop(round_trip::<TeleportEntity>(bytes, what)),
+        "cooldown" => drop(round_trip::<Cooldown>(bytes, what)),
+        "set_camera" => drop(round_trip::<SetCamera>(bytes, what)),
+        "sound_entity" => drop(round_trip::<SoundEntity>(bytes, what)),
+        "projectile_power" => drop(round_trip::<ProjectilePower>(bytes, what)),
+        "level_particles" => drop(round_trip::<LevelParticles>(bytes, what)),
+        "set_entity_motion" => drop(round_trip::<SetEntityMotion>(bytes, what)),
+        "set_entity_data" => drop(round_trip::<SetEntityData>(bytes, what)),
+        "update_attributes" => drop(round_trip::<UpdateAttributes>(bytes, what)),
+        "add_entity" => drop(round_trip::<AddEntity>(bytes, what)),
+        "remove_entities" => drop(round_trip::<RemoveEntities>(bytes, what)),
+        "take_item_entity" => drop(round_trip::<TakeItemEntity>(bytes, what)),
+        "system_chat" => drop(round_trip::<SystemChat>(bytes, what)),
+        "sound" => drop(round_trip::<Sound>(bytes, what)),
+        _ => return false,
+    }
+    true
+}
+
+#[test]
+#[ignore = "until W0b's M10 golden captures land (the lead un-ignores it at the W0 gate)"]
+fn m10_every_captured_body_round_trips() {
+    install_measure();
+    let mut seen = std::collections::BTreeSet::new();
+    for (packet, path) in m10_fixtures() {
+        let bytes = std::fs::read(&path).unwrap();
+        if m10_round_trip(&packet, &bytes, &path.display().to_string()) {
+            seen.insert(packet);
+        }
+    }
+    // The packets every M10 death, hurt, effect and explosion scenario produces.
+    for packet in [
+        "set_health",
+        "damage_event",
+        "hurt_animation",
+        "entity_event",
+        "player_combat_kill",
+        "respawn",
+        "update_mob_effect",
+        "remove_mob_effect",
+        "set_experience",
+        "explode",
+    ] {
+        assert!(
+            seen.contains(packet),
+            "no M10 capture of {packet} ({seen:?})"
+        );
+    }
+}
+
+#[test]
+#[ignore = "until W0b's M10 golden captures land (the lead un-ignores it at the W0 gate)"]
+fn m10_explode_captures_use_the_default_block_particles() {
+    let found: Vec<PathBuf> = m10_fixtures()
+        .into_iter()
+        .filter(|(packet, _)| packet == "explode")
+        .map(|(_, path)| path)
+        .collect();
+    assert!(!found.is_empty(), "no explode capture");
+    for path in found {
+        let p: Explode = round_trip(&std::fs::read(&path).unwrap(), &path.display().to_string());
+        // A TNT explosion: the generic sound, poof and smoke, and one of the two particles.
+        assert_eq!(
+            p.block_particles,
+            Explode::default_block_particles().to_vec()
+        );
+        assert_eq!(
+            p.explosion_sound,
+            plank_protocol::packets::play::SoundEventRef::Registry(
+                explosion_sound::GENERIC_EXPLODE
+            )
+        );
+        assert!(
+            p.explosion_particle == ParticleOptions::EXPLOSION_EMITTER
+                || p.explosion_particle == ParticleOptions::EXPLOSION,
+            "{p:?}"
+        );
+    }
 }

@@ -1,6 +1,7 @@
 //! Particles sent by the server: `minecraft:level_particles` (`ClientboundLevelParticlesPacket`)
-//! with the one particle option M9b sends, the trail of an eyeblossom that opens or closes (M9b
-//! design §2, D12).
+//! with the trail of an eyeblossom that opens or closes (M9b design §2, D12) and the option-less
+//! particles of M10: combat's damage indicator, sweep and crit particles, and the explosion
+//! particles of `minecraft:explode` (M10 design §2).
 //!
 //! The particle comes first on the wire: the `minecraft:particle_type` registry id, then the
 //! fields of that type's option. Only the types in [`ParticleOptions`] are modelled; any other
@@ -15,8 +16,45 @@ use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 /// Ids of the `minecraft:particle_type` registry for the options Plank encodes.
 pub mod particle_type {
+    /// `minecraft:crit` (no option).
+    pub const CRIT: i32 = 13;
+    /// `minecraft:damage_indicator` (no option).
+    pub const DAMAGE_INDICATOR: i32 = 14;
+    /// `minecraft:enchanted_hit` (no option).
+    pub const ENCHANTED_HIT: i32 = 25;
+    /// `minecraft:explosion_emitter` (no option): the large explosion.
+    pub const EXPLOSION_EMITTER: i32 = 29;
+    /// `minecraft:explosion` (no option): the small explosion.
+    pub const EXPLOSION: i32 = 30;
+    /// `minecraft:gust` (no option).
+    pub const GUST: i32 = 31;
+    /// `minecraft:gust_emitter_large` (no option).
+    pub const GUST_EMITTER_LARGE: i32 = 33;
+    /// `minecraft:gust_emitter_small` (no option).
+    pub const GUST_EMITTER_SMALL: i32 = 34;
     /// `minecraft:trail` ([`TrailParticle`](super::TrailParticle)).
     pub const TRAIL: i32 = 59;
+    /// `minecraft:poof` (no option).
+    pub const POOF: i32 = 69;
+    /// `minecraft:smoke` (no option).
+    pub const SMOKE: i32 = 72;
+    /// `minecraft:sweep_attack` (no option).
+    pub const SWEEP_ATTACK: i32 = 77;
+
+    /// The option-less (`SimpleParticleType`) ids above.
+    pub const SIMPLE: [i32; 11] = [
+        CRIT,
+        DAMAGE_INDICATOR,
+        ENCHANTED_HIT,
+        EXPLOSION_EMITTER,
+        EXPLOSION,
+        GUST,
+        GUST_EMITTER_LARGE,
+        GUST_EMITTER_SMALL,
+        POOF,
+        SMOKE,
+        SWEEP_ATTACK,
+    ];
 }
 
 /// How the client scatters a burst of particles (`RandomizationType`, a `VarInt` id).
@@ -47,22 +85,49 @@ pub struct TrailParticle {
 pub enum ParticleOptions {
     /// `minecraft:trail`.
     Trail(TrailParticle),
+    /// A type without an option: only its id is written. The id must be one of
+    /// [`particle_type::SIMPLE`]; encoding any other id is an error.
+    Simple(i32),
 }
 
 impl ParticleOptions {
+    /// `minecraft:damage_indicator`.
+    pub const DAMAGE_INDICATOR: Self = Self::Simple(particle_type::DAMAGE_INDICATOR);
+    /// `minecraft:sweep_attack`.
+    pub const SWEEP_ATTACK: Self = Self::Simple(particle_type::SWEEP_ATTACK);
+    /// `minecraft:explosion`.
+    pub const EXPLOSION: Self = Self::Simple(particle_type::EXPLOSION);
+    /// `minecraft:explosion_emitter`.
+    pub const EXPLOSION_EMITTER: Self = Self::Simple(particle_type::EXPLOSION_EMITTER);
+    /// `minecraft:poof`.
+    pub const POOF: Self = Self::Simple(particle_type::POOF);
+    /// `minecraft:smoke`.
+    pub const SMOKE: Self = Self::Simple(particle_type::SMOKE);
+
     /// The `minecraft:particle_type` registry id.
     pub const fn type_id(&self) -> i32 {
         match self {
             Self::Trail(_) => particle_type::TRAIL,
+            Self::Simple(id) => *id,
         }
     }
 }
 
+fn is_simple(id: i32) -> bool {
+    particle_type::SIMPLE.contains(&id)
+}
+
 impl Encode for ParticleOptions {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        VarInt(self.type_id()).encode(out)?;
         match self {
-            Self::Trail(trail) => trail.encode(out),
+            Self::Trail(trail) => {
+                VarInt(particle_type::TRAIL).encode(out)?;
+                trail.encode(out)
+            }
+            Self::Simple(id) if is_simple(*id) => VarInt(*id).encode(out),
+            Self::Simple(_) => Err(EncodeError::InvalidValue(
+                "particle type without an option that Plank does not model",
+            )),
         }
     }
 }
@@ -71,8 +136,9 @@ impl Decode for ParticleOptions {
     fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
         match VarInt::decode(input)?.0 {
             particle_type::TRAIL => Ok(Self::Trail(TrailParticle::decode(input)?)),
+            id if is_simple(id) => Ok(Self::Simple(id)),
             other => Err(DecodeError::InvalidValue {
-                what: "particle type (only minecraft:trail is modelled)",
+                what: "particle type (not modelled)",
                 value: other.into(),
             }),
         }
@@ -179,6 +245,33 @@ mod tests {
         assert_eq!(bytes[81..], [1, 0]);
         assert_eq!(bytes.len(), 83);
         assert_eq!(decode_exact::<LevelParticles>(&bytes[1..]).unwrap(), packet);
+    }
+
+    #[test]
+    fn m10_particles_simple_types_layout() {
+        let mut packet = LevelParticles::single(ParticleOptions::DAMAGE_INDICATOR, 1.0, 2.0, 3.0);
+        packet.count = VarInt(4);
+        packet.x_dist = 0.1;
+        packet.x_max_speed = 0.2;
+        let bytes = encode_packet(&packet).unwrap();
+        // The id alone, then the two flags straight away.
+        assert_eq!(bytes[..4], [48, 14, 0, 0]);
+        assert_eq!(bytes.len(), 1 + 1 + 2 + 24 + 24 + 2);
+        assert_eq!(decode_exact::<LevelParticles>(&bytes[1..]).unwrap(), packet);
+        for id in particle_type::SIMPLE {
+            let option = ParticleOptions::Simple(id);
+            let mut out = Vec::new();
+            option.encode(&mut out).unwrap();
+            assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), option);
+        }
+        // Ids with an option cannot be written as simple ones.
+        let mut out = Vec::new();
+        assert!(ParticleOptions::Simple(1).encode(&mut out).is_err());
+        assert!(
+            ParticleOptions::Simple(particle_type::TRAIL)
+                .encode(&mut out)
+                .is_err()
+        );
     }
 
     #[test]

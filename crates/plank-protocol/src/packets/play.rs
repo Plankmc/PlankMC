@@ -4,8 +4,9 @@
 //! Entity packets live in [`entity`], chat packets in [`chat`], commands in [`command`],
 //! titles and the play-state transfer in [`title`], the locator bar in [`waypoint`], block
 //! interaction in [`block`], inventories and menus in [`inventory`], recipes in [`recipe`],
-//! light updates in [`light`], debug subscriptions in [`debug`] and server-sent particles in
-//! [`particles`]; all of them are re-exported here.
+//! light updates in [`light`], debug subscriptions in [`debug`], server-sent particles in
+//! [`particles`], living players (health, damage, effects, respawn) in [`living`], combat input
+//! in [`combat`] and explosions in [`explosion`]; all of them are re-exported here.
 
 use plank_types::{BlockPos, GameProfile, Identifier, TextComponent};
 use uuid::Uuid;
@@ -22,11 +23,14 @@ use crate::{Decode, DecodeError, Encode, EncodeError, Packet};
 
 pub mod block;
 pub mod chat;
+pub mod combat;
 pub mod command;
 pub mod debug;
 pub mod entity;
+pub mod explosion;
 pub mod inventory;
 pub mod light;
+pub mod living;
 pub mod particles;
 pub mod recipe;
 pub mod title;
@@ -43,21 +47,24 @@ pub use chat::{
     ChatTypeBound, DisguisedChat, FilterMask, LastSeenUpdate, MessageSignature, PackedSignature,
     PlayerChat, ProfilePublicKeyData, RemoteChatSessionData, SignedMessageBody,
 };
+pub use combat::{Attack, Interact, SpectatorAction};
 pub use command::{
     ArgumentParser, ChatCommand, CommandNode, CommandNodeKind, CommandSuggestion,
-    CommandSuggestions, Commands, EntityEvent, SuggestionEntry,
+    CommandSuggestions, Commands, SuggestionEntry,
 };
 pub use debug::{
     DebugEvent, DebugEventValue, DebugSubscriptionRequest, MAX_DEBUG_SUBSCRIPTIONS,
     debug_subscription,
 };
 pub use entity::{
-    AddEntity, Animate, AttributeModifier, AttributeSnapshot, BundleDelimiter, DeltaStep,
-    EntityDataItem, EntityDataValue, EntityPositionSync, EquipmentEntry, MoveEntityPos,
-    MoveEntityPosRot, MoveEntityRot, PositionPath, PositionStep, RemoveEntities, RotateHead,
-    SetEntityData, SetEntityMotion, SetEquipment, SwingAnimation, TakeItemEntity, UpdateAttributes,
-    VecDelta, pack_degrees, unpack_degrees,
+    AddEntity, AddTransientBlock, Animate, AttributeModifier, AttributeSnapshot, BundleDelimiter,
+    DeltaStep, EntityDataItem, EntityDataValue, EntityEvent, EntityPositionSync, EquipmentEntry,
+    MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PositionMoveRotation, PositionPath,
+    PositionStep, ProjectilePower, RemoveEntities, RotateHead, SetCamera, SetEntityData,
+    SetEntityMotion, SetEquipment, SoundEntity, SwingAnimation, TakeItemEntity, TeleportEntity,
+    UpdateAttributes, VecDelta, entity_event, pack_degrees, unpack_degrees,
 };
+pub use explosion::{Explode, ExplosionParticleInfo, WeightedExplosionParticle};
 pub use inventory::{
     BundleItemSelected, ChangedSlot, ClickType, ContainerButtonClick, ContainerClick,
     ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot,
@@ -66,6 +73,11 @@ pub use inventory::{
     SetPlayerInventory,
 };
 pub use light::LightUpdate;
+pub use living::{
+    ClientCommand, ClientCommandAction, Cooldown, DamageEvent, HurtAnimation, PlayerCombatEnd,
+    PlayerCombatEnter, PlayerCombatKill, RemoveMobEffect, Respawn, SetExperience, SetHealth,
+    UpdateMobEffect,
+};
 pub use particles::{LevelParticles, ParticleOptions, TrailParticle};
 pub use recipe::{
     OptionalVarInt, PlaceGhostRecipe, PlaceRecipe, PropertySet, RecipeBookAdd, RecipeBookAddEntry,
@@ -897,6 +909,7 @@ serverbound_enum! {
     /// Serverbound packets of the play state that Plank handles.
     pub enum Serverbound {
         AcceptTeleportation(AcceptTeleportation),
+        Attack(Attack),
         BundleItemSelected(BundleItemSelected),
         Chat(Chat),
         ChatAck(ChatAck),
@@ -904,6 +917,7 @@ serverbound_enum! {
         ChatCommandSigned(ChatCommandSigned),
         ChatSessionUpdate(ChatSessionUpdate),
         ChunkBatchReceived(ChunkBatchReceived),
+        ClientCommand(ClientCommand),
         ClientTickEnd(ClientTickEnd),
         ClientInformation(ClientInformationPacket),
         CommandSuggestion(CommandSuggestion),
@@ -913,6 +927,7 @@ serverbound_enum! {
         ContainerSlotStateChanged(ContainerSlotStateChanged),
         CustomPayload(ServerboundCustomPayload),
         DebugSubscriptionRequest(DebugSubscriptionRequest),
+        Interact(Interact),
         KeepAlive(KeepAliveResponse),
         MovePlayerPos(MovePlayerPos),
         MovePlayerPosRot(MovePlayerPosRot),
@@ -932,6 +947,7 @@ serverbound_enum! {
         SetCarriedItem(SetCarriedItem),
         SetCreativeModeSlot(SetCreativeModeSlot),
         SignUpdate(SignUpdate),
+        SpectatorAction(SpectatorAction),
         UseItem(UseItem),
         UseItemOn(UseItemOn),
     }
@@ -1104,10 +1120,10 @@ mod tests {
 
     #[test]
     fn unhandled_serverbound_packets_stay_unknown() {
-        // `minecraft:interact` (26) is not modelled yet.
+        // `minecraft:rename_item` (49) is not modelled yet.
         assert!(matches!(
-            Serverbound::decode(sb::INTERACT, &[1, 2, 3]).unwrap(),
-            Serverbound::Unknown(Unknown { id: 26, .. })
+            Serverbound::decode(sb::RENAME_ITEM, &[1, 2, 3]).unwrap(),
+            Serverbound::Unknown(Unknown { id: 49, .. })
         ));
     }
 

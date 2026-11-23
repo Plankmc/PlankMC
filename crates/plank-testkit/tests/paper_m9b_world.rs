@@ -419,7 +419,9 @@ fn hex(bytes: &[u8]) -> String {
 fn particle_line(body: &[u8]) -> String {
     match decode_exact::<LevelParticles>(body) {
         Ok(p) => {
-            let ParticleOptions::Trail(trail) = p.particle;
+            let ParticleOptions::Trail(trail) = p.particle else {
+                return format!("level_particles {:?}", p.particle);
+            };
             format!(
                 "level_particles trail target ({}, {}, {}) color {:#08x} duration {} at ({}, {}, {}) \
                  dist ({}, {}, {}) speed ({}, {}, {}) count {} override {} always {} randomization {}",
