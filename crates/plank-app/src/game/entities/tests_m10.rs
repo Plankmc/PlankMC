@@ -340,6 +340,7 @@ fn save_load_each_kind() {
     // They pair once the player has the chunk (the next tracker pass).
     state.tick(Instant::now());
     let store = &state.block_changes.context.entities;
+    let (mut falling_time, mut tnt_fuse) = (None, None);
     let kinds: Vec<&str> = store
         .iter()
         .map(|e| match &e.kind {
@@ -349,18 +350,22 @@ fn save_load_each_kind() {
             }
             EntityKind::FallingBlock(block) => {
                 assert_eq!(block.state, default_state("minecraft:red_sand").unwrap());
-                // It ticks from the save on (FB W3).
-                assert!(block.time >= 5, "{}", block.time);
+                falling_time = Some(block.time);
                 "falling"
             }
             EntityKind::PrimedTnt(primed) => {
-                assert_eq!(primed.fuse, 30);
+                tnt_fuse = Some(primed.fuse);
                 "tnt"
             }
             _ => "other",
         })
         .collect();
     assert_eq!(kinds, ["orb", "falling", "tnt"]);
+    // Both tick from the save on (FB, TNT W3), in the same entity passes: the falling block's
+    // `Time` counts up from 5 as the TNT's fuse counts down from 30.
+    let (time, fuse) = (falling_time.unwrap(), tnt_fuse.unwrap());
+    assert!(time >= 5, "{time}");
+    assert_eq!(fuse, 30 - (time - 5), "time {time}, fuse {fuse}");
     for entity in store.iter() {
         assert_eq!(state.tracking.entity_viewers(entity.id()), [1]);
     }

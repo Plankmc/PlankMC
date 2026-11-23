@@ -1313,3 +1313,90 @@ fn menu_outside_m7_follows_the_probe_classes_and_game_master_rights() {
         None
     );
 }
+
+/// M10 D17, D8 (S1): sand placed against the side of a floating block falls at its tick; the
+/// falling block's spawn bundle reaches the placer before the hole's `block_update`, as in
+/// Paper, also when its chunk held no entity yet while another chunk did (the store has no
+/// level for that chunk until the application pushes one).
+#[test]
+fn placed_sand_beside_a_floating_block_pairs_before_the_hole() {
+    let mut setup = setup("sand");
+    // An entity in another chunk: the application pushes chunk levels from now on.
+    let far = plank_types::Vec3::new(-20.5, -60.0, -20.5);
+    setup
+        .state
+        .summon_entity(
+            "minecraft:experience_orb",
+            far,
+            Some(&plank_nbt::Compound::new().with("Value", 1_i32)),
+        )
+        .unwrap();
+    let floating = up(setup.target);
+    put_block(&mut setup, floating, "minecraft:stone");
+    let Setup {
+        mut state,
+        recorder,
+        ..
+    } = setup;
+    let sand_at = east(floating);
+    use_on(&mut state, floating, 5, [1.0, 0.5, 0.5], 1);
+    assert_eq!(state_name(&mut state, sand_at), "minecraft:sand");
+    clear(&recorder);
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        state.tick(Instant::now());
+        seen.extend(packets(&recorder));
+        clear(&recorder);
+    }
+    let add = seen
+        .iter()
+        .position(|(id, _)| *id == ids::ADD_ENTITY)
+        .expect("the falling block's add_entity");
+    let hole = seen
+        .iter()
+        .position(|(id, body)| {
+            *id == ids::BLOCK_UPDATE && {
+                let update = plank_protocol::decode_exact::<BlockUpdate>(body).unwrap();
+                update.pos == sand_at && update.state.0 == 0
+            }
+        })
+        .expect("the hole's block_update");
+    let kinds: Vec<i32> = seen.iter().map(|(id, _)| *id).collect();
+    assert!(add < hole, "{kinds:?}");
+}
+
+/// M10 TN: flint and steel on TNT primes it in the handler: the primed TNT's spawn bundle and
+/// `entity.tnt.primed` reach the clicker before the two resync `block_update`s (Paper sends
+/// them as they happen), and the TNT block's removal follows with the next broadcast.
+#[test]
+fn flint_and_steel_on_tnt_sends_the_spawn_and_sound_before_the_resyncs() {
+    let mut setup = setup("flint_and_steel");
+    let tnt = setup.target;
+    put_block(&mut setup, tnt, "minecraft:tnt");
+    let Setup {
+        mut state,
+        recorder,
+        ..
+    } = setup;
+    place_on_top(&mut state, tnt, 1);
+    assert_eq!(state_name(&mut state, tnt), "minecraft:air");
+    let kinds: Vec<i32> = packets(&recorder).iter().map(|(id, _)| *id).collect();
+    let add = kinds.iter().position(|id| *id == ids::ADD_ENTITY);
+    let sound = kinds.iter().position(|id| *id == ids::SOUND);
+    let updates: Vec<usize> = kinds
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| **id == ids::BLOCK_UPDATE)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(updates.len(), 2, "{kinds:?}");
+    assert!(add.is_some() && sound.is_some(), "{kinds:?}");
+    assert!(add < sound && sound < Some(updates[0]), "{kinds:?}");
+    clear(&recorder);
+    state.tick(Instant::now());
+    let removal = sent::<BlockUpdate>(&recorder);
+    assert!(
+        removal.iter().any(|u| u.pos == tnt && u.state.0 == 0),
+        "{removal:?}"
+    );
+}

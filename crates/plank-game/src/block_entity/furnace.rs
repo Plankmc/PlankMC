@@ -276,8 +276,8 @@ pub fn recipe_experience(
 }
 
 /// Pays the experience of `recipes_used` ([`recipe_experience`], with the level random) at
-/// `pos`: orbs paired at once for a taken result (`pair_now`), or with the next tracker pass for
-/// a broken furnace (after its items, S6).
+/// `pos`: orbs paired at once for a taken result (`pair_now`), or queued behind the outbox's
+/// item spawns for a broken furnace (awarded after its items, S6).
 pub fn pop_recipe_experience(
     world: &mut dyn BlockWorld,
     pos: Vec3,

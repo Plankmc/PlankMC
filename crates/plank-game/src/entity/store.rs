@@ -157,6 +157,18 @@ impl EntityStore {
         self.index.visibility(IndexEntry::Entity(id))
     }
 
+    /// Whether a fresh entity `id` is announced (`addFreshEntity`'s `Spawned`): its chunk is
+    /// loaded, or the application pushes levels and has not pushed one for its chunk yet (no
+    /// entry was there before). The application pushes that level before it pairs the entity,
+    /// so an entity spawned into a loaded chunk that held none pairs at once too.
+    pub fn announces_spawn(&self, id: i32) -> bool {
+        let Some(chunk) = self.index.chunk_of(IndexEntry::Entity(id)) else {
+            return false;
+        };
+        self.index.chunk_level(chunk).is_loaded()
+            || (self.index.levels_pushed() && !self.index.level_known(chunk))
+    }
+
     /// Every record, by entity id.
     pub fn iter(&self) -> impl Iterator<Item = &Entity> {
         self.entities.values()

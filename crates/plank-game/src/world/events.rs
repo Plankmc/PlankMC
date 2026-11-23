@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 
 use plank_items::ItemStack;
-use plank_types::{BlockPos, Identifier, SectionPos};
+use plank_types::{BlockPos, Identifier, SectionPos, Vec3};
 use plank_world::BlockEntity;
 
 /// A sound category (`SoundSource`), by ordinal.
@@ -140,6 +140,16 @@ pub enum WorldEvent {
         /// UUID of the only player who may pick it up (`Owner`, vanilla `setTarget`), e.g.
         /// the `/give` remainder.
         owner: Option<u128>,
+    },
+    /// Experience worth `amount` to award at `pos` once the item spawns queued before it are
+    /// done (`Block.popExperience`, a broken furnace's `RecipesUsed`; M10 D16, S6): the
+    /// application runs `ExperienceOrb.award` when it drains the event and pairs the new orbs
+    /// at once, so their entity ids and spawn bundles follow the items' like in Paper.
+    AwardExperience {
+        /// Where the orbs spawn (the block centre).
+        pos: Vec3,
+        /// The amount, split by the award ladder when awarded.
+        amount: i32,
     },
     /// The neighbour updater hit `max-chained-neighbor-updates` and dropped the rest of its
     /// run (logged once per run as an error by the application, like vanilla).

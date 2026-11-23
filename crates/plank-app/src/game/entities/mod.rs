@@ -680,7 +680,11 @@ impl ServerState {
     /// `take_item_entity`, `entity_event`, sounds, level events, transient blocks, teleports).
     fn apply_entity_event(&mut self, event: &EntityEvent) {
         match event {
-            EntityEvent::Spawned { id } => self.pair_store_entity(*id),
+            EntityEvent::Spawned { id } => {
+                // A chunk that held no entity has no level in the store yet.
+                self.push_chunk_levels();
+                self.pair_store_entity(*id);
+            }
             EntityEvent::Removed { id, .. } => {
                 self.entities.store_tracked.remove(id);
                 self.tracking.remove_entity(*id, &mut self.players);

@@ -15,10 +15,11 @@
 //! (Silk Touch sets it to 0) except for spawners. A player's break samples it **before** the
 //! loot rolls (Paper's `getExpDrop`); any other break with drops (`setblock … destroy`, fluids,
 //! pistons) after them (`spawnAfterBreak`, S6). Either way the orbs spawn at the block centre
-//! after the item drops, and only with the `block_drops` game rule ([`pop_experience`]); they
-//! reach the viewers with the tracker pass that follows the outbox's item spawns
-//! ([`crate::entity::orb::award_after_drops`]). A broken furnace pays its `RecipesUsed` the
-//! same way after its contents ([`pre_remove_side_effects`]).
+//! after the item drops, and only with the `block_drops` game rule ([`pop_experience`]): the
+//! award is queued in the outbox behind the item spawns ([`WorldEvent::AwardExperience`],
+//! [`crate::entity::orb::award_after_drops`]), so the application adds and pairs the orbs right
+//! after the items. A broken furnace pays its `RecipesUsed` the same way after its contents
+//! ([`pre_remove_side_effects`]).
 
 use plank_items::{ItemId, ItemStack};
 use plank_types::BlockPos;
@@ -185,16 +186,24 @@ pub fn block_experience(random: &mut dyn RandomSource, state: u16, tool: &ItemSt
 }
 
 /// `Block.popExperience`: with the `block_drops` game rule and a positive amount, orbs at the
-/// block centre, paired after the outbox's item spawns.
+/// block centre, awarded after the outbox's item spawns queued before.
 pub fn pop_experience(
     world: &mut dyn BlockWorld,
     pos: BlockPos,
     amount: i32,
     block_drops_rule: bool,
 ) {
-    if block_drops_rule && amount > 0 {
-        crate::entity::orb::award_after_drops(world, centre(pos), amount);
+    if let Some(event) = experience_event(pos, amount, block_drops_rule) {
+        world.context().events.push(event);
     }
+}
+
+/// The outbox record of [`pop_experience`], if any.
+fn experience_event(pos: BlockPos, amount: i32, block_drops_rule: bool) -> Option<WorldEvent> {
+    (block_drops_rule && amount > 0).then(|| WorldEvent::AwardExperience {
+        pos: centre(pos),
+        amount,
+    })
 }
 
 /// `spawnAfterBreak(level, pos, tool, dropExperience)` for the breaks that do not go through
@@ -515,7 +524,7 @@ pub fn resolve_drop_resources(
         }
         // `spawnAfterBreak(level, pos, ItemStack.EMPTY, true)`: after the drops (S6).
         let experience = block_experience(&mut random.level, state, &ItemStack::EMPTY);
-        pop_experience(world, pos, experience, block_drops_rule);
+        out.extend(experience_event(pos, experience, block_drops_rule));
     }
     let outbox = &mut world.context().events;
     for event in out {
@@ -534,7 +543,6 @@ mod experience_tests {
     use plank_world::BlockEntity;
 
     use super::*;
-    use crate::entity::EntityKind;
     use crate::loot::tests::tool;
     use crate::world::memory::MemoryWorld;
 
@@ -542,24 +550,28 @@ mod experience_tests {
         default_state(name).unwrap()
     }
 
-    /// Every orb of the store: position, value and count, in store order.
-    fn orbs(world: &MemoryWorld) -> Vec<(Vec3, i32, i32)> {
-        world
-            .context_ref()
-            .entities
-            .iter()
-            .filter_map(|e| match &e.kind {
-                EntityKind::ExperienceOrb(orb) => Some((e.base.pos, orb.value, orb.count)),
-                _ => None,
-            })
-            .collect()
+    /// The queued experience awards: position and amount, in outbox order. Each follows the
+    /// item spawns of its break (the application awards it after them).
+    fn orbs(world: &MemoryWorld) -> Vec<(Vec3, i32)> {
+        let events = world.context_ref().events.events();
+        let mut awards = Vec::new();
+        for (i, event) in events.iter().enumerate() {
+            if let WorldEvent::AwardExperience { pos, amount } = event {
+                assert!(
+                    !events[i + 1..]
+                        .iter()
+                        .any(|e| matches!(e, WorldEvent::SpawnItem { .. })),
+                    "{events:?}"
+                );
+                awards.push((*pos, *amount));
+            }
+        }
+        assert!(world.context_ref().entities.is_empty());
+        awards
     }
 
     fn total(world: &MemoryWorld) -> i32 {
-        orbs(world)
-            .iter()
-            .map(|(_, value, count)| value * count)
-            .sum()
+        orbs(world).iter().map(|(_, amount)| amount).sum()
     }
 
     fn items(world: &MemoryWorld) -> Vec<String> {
@@ -582,7 +594,7 @@ mod experience_tests {
         let centre = Vec3::new(6.5, -59.5, 6.5);
         let pickaxe = tool("minecraft:diamond_pickaxe", &[]);
         // A player's break: the amount is the level random's first draw (before the loot),
-        // the item goes to the outbox, the orbs to the store after it, paired later.
+        // the item goes to the outbox, the award after it.
         for seed in 0..20 {
             let mut world = MemoryWorld::new();
             let mut random = DropRandom::new(5, seed);
@@ -594,7 +606,7 @@ mod experience_tests {
             drop_resources(&mut world, &mut random, pos, ore, None, breaker, true);
             assert_eq!(items(&world), ["minecraft:diamond"]);
             assert_eq!(total(&world), expected, "seed {seed}");
-            assert!(orbs(&world).iter().all(|(at, _, _)| *at == centre));
+            assert!(orbs(&world).iter().all(|(at, _)| *at == centre));
             assert!(world.context_ref().events.entities.is_empty());
         }
         // `setblock … destroy` (no breaker): the drops' positions first, then the amount.
@@ -616,7 +628,7 @@ mod experience_tests {
             assert_eq!(total(&world), expected, "seed {seed}");
             // S6: 6 is paid as two orbs of 3.
             if expected == 6 {
-                assert_eq!(orbs(&world).iter().map(|o| o.1).collect::<Vec<_>>(), [3, 3]);
+                assert_eq!(crate::entity::orb::split(orbs(&world)[0].1), [3, 3]);
             }
         }
         // `block_drops` off: neither items nor orbs; a block without a provider: no draw.
@@ -699,9 +711,9 @@ mod experience_tests {
         let state = st("minecraft:furnace");
         let mut random = crate::loot::random::LegacyRandom::new(4);
         pre_remove_side_effects(&mut world, &mut random, pos, state, &entity);
-        // S6: the contents, then one orb of 7 (10 × 0.7) at the block centre, paired later.
+        // S6: the contents, then one orb of 7 (10 × 0.7) at the block centre, awarded after.
         assert_eq!(items(&world), ["minecraft:iron_ingot"]);
-        assert_eq!(orbs(&world), [(Vec3::new(2.5, -59.5, 2.5), 7, 1)]);
+        assert_eq!(orbs(&world), [(Vec3::new(2.5, -59.5, 2.5), 7)]);
         assert!(world.context_ref().events.entities.is_empty());
         // A furnace that cooked nothing pays nothing.
         let mut world = MemoryWorld::new();

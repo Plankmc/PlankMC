@@ -85,10 +85,26 @@ const PLAYER_KEYS: &[&str] = &[
     "DeathTime",
     "RootVehicle",
 ];
-/// Living keys every player save writes (M10 D22), as Paper's does: a file without them (the
-/// hand-written `DiffAnvil`) gains them; a file that has them (Paper-saved) keeps them as they
-/// were, which [`PLAYER_KEYS`] does not excuse.
-const PLAYER_KEYS_ADDED: &[&str] = &["AbsorptionAmount", "Air", "Fire", "HurtTime", "attributes"];
+/// Keys every player save writes, as Paper's does: the living keys (M10 D22), the experience
+/// (XP W3) and the food (FO W3). A file without them (the hand-written `DiffAnvil`) gains them;
+/// a file that has them (Paper-saved) keeps them as they were, which [`PLAYER_KEYS`] does not
+/// excuse.
+const PLAYER_KEYS_ADDED: &[&str] = &[
+    "AbsorptionAmount",
+    "Air",
+    "Fire",
+    "HurtTime",
+    "attributes",
+    "Score",
+    "XpLevel",
+    "XpP",
+    "XpSeed",
+    "XpTotal",
+    "foodExhaustionLevel",
+    "foodLevel",
+    "foodSaturationLevel",
+    "foodTickTimer",
+];
 /// Paper log lines that mean a chunk Plank rewrote was not taken as is (A2).
 const A2_FORBIDDEN: &[&str] = &[
     "Failed to",

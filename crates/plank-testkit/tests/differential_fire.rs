@@ -56,7 +56,7 @@ use plank_protocol::packets::play::InteractionHand;
 use plank_protocol::types::direction;
 use plank_testkit::blocks_cases::pos_text;
 use plank_testkit::interaction::face_centre;
-use plank_testkit::inventory_cases::{Expect, Known, Report, clip, compare, rows, side_by_side};
+use plank_testkit::inventory_cases::{Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::tick_cases::{
     Kind, RenderOptions, TickScript, TickServer, TickSetup, chunks_of, histogram_text,
     saved_states, saved_tick_entries,
@@ -67,42 +67,10 @@ use plank_types::BlockPos;
 // Known differences
 // =============================================================================================
 
-/// Why TNT stays (M9b design D20, D22, known-differences "TNT and fire", M10).
-const TNT_STAYS: &str = "fire never primes TNT and flint and steel on TNT is consumed with no \
-    effect (M9b design D22, lead decision; known-differences \"TNT and fire\"): primed TNT is an \
-    entity (M10); Paper removes the block, spawns the primed TNT and plays entity.tnt.primed";
-
 /// Rows where Plank differs from Paper on purpose, per test (`(test, pin)`); a pin must cover a
-/// row of its test.
-const KNOWN_FIRE: &[(&str, Known)] = &[
-    (
-        "fire_exact",
-        Known {
-            label: "flint and steel on TNT @Alpha",
-            paper: Expect::Has("entity.tnt.primed"),
-            plank: Expect::Lacks("entity.tnt.primed"),
-            why: TNT_STAYS,
-        },
-    ),
-    (
-        "fire_exact",
-        Known {
-            label: "flint and steel on TNT @Bravo",
-            paper: Expect::Has("entity.tnt.primed"),
-            plank: Expect::Lacks("entity.tnt.primed"),
-            why: TNT_STAYS,
-        },
-    ),
-    (
-        "fire_exact",
-        Known {
-            label: "starters: the TNT after the click",
-            paper: Expect::Is("air"),
-            plank: Expect::Has("tnt"),
-            why: TNT_STAYS,
-        },
-    ),
-];
+/// row of its test. None is left: flint and steel primes TNT on both servers since M10 (the
+/// spawn and `entity.tnt.primed` before the clicker's resyncs, the block gone).
+const KNOWN_FIRE: &[(&str, Known)] = &[];
 
 // =============================================================================================
 // Running and comparing
@@ -628,8 +596,8 @@ async fn starters_phase(s: &mut TickScript<'_>) -> Result<()> {
         )
         .await?;
         use_on(s, starter.label, starter.target, starter.face).await?;
-        if starter.label.contains("TNT") && s.kind() == Kind::Paper {
-            // Paper primed it: the entity would explode in a later step.
+        if starter.label.contains("TNT") {
+            // Both primed it: the entity would explode in a later step.
             s.query("kill @e[type=minecraft:tnt]")?;
             s.settle().await?;
         }

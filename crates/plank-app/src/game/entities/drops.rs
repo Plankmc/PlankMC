@@ -10,6 +10,9 @@
 //! * `DropResources` never gets here: the loot engine turns it into `SpawnItem`s before the
 //!   broadcast (`interaction::prepare_world_outbox`), so each broken block drops once.
 //!
+//! * `AwardExperience { pos, amount }` (M10 D16) awards a broken block's or furnace's
+//!   experience after the items queued before it: the orbs are added and paired then.
+//!
 //! `SpawnItem`s are drained right after the outbox's packet side effects (D7 step 6a) and in
 //! push order, so an item's pairing bundle follows the break's `level_event` like in Paper.
 //!
@@ -140,9 +143,28 @@ impl ServerState {
                     // would be a wiring bug, and rolling the loot here could drop twice.
                     warn!("unresolved block drops at {pos} were ignored");
                 }
+                WorldEvent::AwardExperience { pos, amount } => self.award_after_items(pos, amount),
                 _ => {}
             }
         }
+    }
+
+    /// `ExperienceOrb.award` of a queued [`WorldEvent::AwardExperience`], after the item spawns
+    /// before it: the new orbs get their ids now and are paired at once, so viewers get the
+    /// items' spawn bundles, then the orbs', and the first tracker pass resends their synched
+    /// data in that id order (Paper's order, M10 D16, S6).
+    fn award_after_items(&mut self, pos: plank_types::Vec3, amount: i32) {
+        let mut world = self.level_blocks();
+        let added = plank_game::entity::orb::award_unpaired(&mut world, pos, amount);
+        drop(world);
+        if added.is_empty() {
+            return;
+        }
+        self.push_chunk_levels();
+        for id in added {
+            self.pair_store_entity(id);
+        }
+        self.refresh_store_records();
     }
 
     /// `player_action` `DROP_ITEM` (`all == false`) or `DROP_ALL_ITEMS` (`all == true`), with

@@ -130,8 +130,21 @@ fn spawn_merge_mod_40_level_random() {
     assert_eq!(base.data.get(DATA_VALUE), Some(&DataValue::Int(3)));
     assert!(base.motion.x.abs() <= 0.2 && base.motion.z.abs() <= 0.2);
     assert!((0.0..0.4).contains(&base.motion.y));
-    // The quiet form pairs nothing (the tracker pass does).
-    award_after_drops(&mut world, Vec3::new(16.5, -59.5, 2.5), 6);
+    // After drops: only queued in the world outbox, behind the item spawns.
+    let after = Vec3::new(16.5, -59.5, 2.5);
+    award_after_drops(&mut world, after, 6);
+    award_after_drops(&mut world, after, 0);
+    assert_eq!(
+        world.context_ref().events.events(),
+        [WorldEvent::AwardExperience {
+            pos: after,
+            amount: 6
+        }]
+    );
+    assert_eq!(orbs(&world).len(), 4);
+    // The application's award of it: two orbs of 3 (S6), returned for pairing, no `Spawned`.
+    let added = award_unpaired(&mut world, after, 6);
+    assert_eq!(added.len(), 2);
     assert_eq!(world.context_ref().events.entities.events().len(), 1);
     assert_eq!(orbs(&world).len(), 6);
 }

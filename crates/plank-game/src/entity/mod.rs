@@ -448,17 +448,14 @@ fn common_tick(base: &mut EntityBase) {
 }
 
 /// `addFreshEntity`: adds `entity` to the store (its id must come from
-/// [`crate::world::WorldContext::entity_ids`]) and, when it is visible (its chunk is loaded),
+/// [`crate::world::WorldContext::entity_ids`]) and, when it is visible (its chunk is loaded,
+/// or its chunk's level is still to be pushed: [`store::EntityStore::announces_spawn`]),
 /// queues [`events::EntityEvent::Spawned`] so the application pairs it at once (D8). Returns
 /// its id.
 pub fn add_fresh_entity(world: &mut dyn BlockWorld, entity: Entity) -> i32 {
     let context = world.context();
     let id = context.entities.add(entity);
-    if context
-        .entities
-        .visibility(id)
-        .is_some_and(Visibility::is_loaded)
-    {
+    if context.entities.announces_spawn(id) {
         context
             .events
             .entities

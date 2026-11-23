@@ -307,7 +307,8 @@ fn send_sound(
 }
 
 /// Sends the outbox's packet side effects, in push order (see the module documentation), and
-/// returns the item events (`DropResources`, `SpawnItem`) in push order.
+/// returns the item events (`DropResources`, `SpawnItem`) and experience awards
+/// (`AwardExperience`) in push order.
 pub(crate) fn dispatch_events(
     changes: &mut BlockChanges,
     players: &mut FxHashMap<ConnectionId, Player>,
@@ -408,9 +409,9 @@ pub(crate) fn dispatch_events(
             WorldEvent::MismatchedBlockEntity { pos, kind, state } => {
                 warn!("Found mismatched block entity @ {pos}: type = {kind}, state = {state}");
             }
-            item @ (WorldEvent::DropResources { .. } | WorldEvent::SpawnItem { .. }) => {
-                items.push(item);
-            }
+            item @ (WorldEvent::DropResources { .. }
+            | WorldEvent::SpawnItem { .. }
+            | WorldEvent::AwardExperience { .. }) => items.push(item),
             // M9b D12, D40: `ServerLevel.sendParticles` — the players within 32 blocks of
             // `pos` (512 with `override_limiter`) get one `level_particles` with the default
             // randomization.

@@ -14,9 +14,11 @@
 //! moved to the nearest free spot of a cube of its size around its centre when it collides.
 //!
 //! [`award`] is `addFreshEntity`: the application pairs each new orb at once (the entity
-//! outbox's `Spawned`). [`award_after_drops`] leaves the pairing to the next tracker pass, so
-//! the orbs of a broken block reach the viewers after the item drops the world outbox spawns
-//! (Paper's order, S6), whichever phase broke the block.
+//! outbox's `Spawned`). [`award_after_drops`] queues the award in the world outbox
+//! (`WorldEvent::AwardExperience`) behind the item drops of a broken block; the application
+//! spawns those items, then awards the experience with [`award_unpaired`] and pairs the new
+//! orbs, so their ids and spawn bundles follow the items' (Paper's order, S6), whichever phase
+//! broke the block.
 //!
 //! # The tick (`ExperienceOrb.tick`)
 //!
@@ -64,6 +66,7 @@ use crate::inventory::durability::is_damageable;
 use crate::living::damage::DamageSource;
 use crate::loot::random::RandomSource;
 use crate::util::java_random::JavaRandom;
+use crate::world::events::WorldEvent;
 use crate::world::{BlockWorld, PlayerFacts};
 
 /// `ExperienceOrb.LIFETIME`.
@@ -164,18 +167,34 @@ pub fn award(world: &mut dyn BlockWorld, pos: Vec3, amount: i32) {
     award_with(world, pos, amount, true);
 }
 
-/// [`award`] whose new orbs are paired by the next tracker pass, after the item spawns of the
-/// world outbox (block experience, a broken furnace; see the module documentation).
+/// [`award`] after the item spawns of the world outbox (block experience, a broken furnace;
+/// see the module documentation): a positive amount is queued as
+/// [`WorldEvent::AwardExperience`] behind them; the application awards it with
+/// [`award_unpaired`] when it drains the event.
 pub fn award_after_drops(world: &mut dyn BlockWorld, pos: Vec3, amount: i32) {
-    award_with(world, pos, amount, false);
+    if amount > 0 {
+        world
+            .context()
+            .events
+            .push(WorldEvent::AwardExperience { pos, amount });
+    }
 }
 
-fn award_with(world: &mut dyn BlockWorld, pos: Vec3, amount: i32, pair_now: bool) {
+/// [`award`] whose new orbs are added to the store without the entity outbox's `Spawned`:
+/// the caller pairs them. Returns the new orbs' ids, in spawn order (a piece merged into an
+/// existing orb adds none).
+pub fn award_unpaired(world: &mut dyn BlockWorld, pos: Vec3, amount: i32) -> Vec<i32> {
+    award_with(world, pos, amount, false)
+}
+
+fn award_with(world: &mut dyn BlockWorld, pos: Vec3, amount: i32, pair_now: bool) -> Vec<i32> {
+    let mut new = Vec::new();
     for value in split(amount) {
         if !try_merge_to_existing(world, pos, value) {
-            spawn(world, pos, value, pair_now);
+            new.extend(spawn(world, pos, value, pair_now));
         }
     }
+    new
 }
 
 /// `tryMergeToExisting`: one `nextInt(40)` of the level random, then the first orb in the

@@ -296,12 +296,15 @@ impl ServerState {
     }
 
     /// Sends the world outbox now (sounds and level events of a use reach the other players
-    /// before the arm swings, like Paper's immediate sends); item spawns follow.
+    /// before the arm swings, like Paper's immediate sends); item spawns follow, then the
+    /// entity outbox (M10: a primed TNT's spawn and `entity.tnt.primed` sound reach everyone
+    /// before the clicker's resyncs and the TNT block's removal broadcast, as in Paper).
     pub(super) fn flush_world_events(&mut self) {
         self.prepare_world_outbox();
         let items =
             super::super::broadcast::dispatch_events(&mut self.block_changes, &mut self.players);
         self.spawn_from_events(items);
+        self.drain_entity_events();
     }
 
     /// Runs a use of `connection`'s player with the rules' context: the level (players block

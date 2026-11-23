@@ -21,9 +21,10 @@
 //! spawn protection, adventure with and without `can_place_on`, spectators, the off hand,
 //! skulls, lily pads), the observed spikes (S1 place sound at the clicked block, S2 double
 //! overlay, S3 wall-clock digging, S6 border `light_update`, S8 one section update per door),
-//! Paper's spam limiter, Efficiency, and the deliberate gaps of M7/M8 (experience, silverfish,
-//! status effects, redstone, scheduled ticks, neighbour updates, mobs, loot-table containers,
-//! workstation menus, light one tick late). At the end Bravo rejoins and the chunks of the
+//! Paper's spam limiter, Efficiency, ore experience and falling sand (M10; the experience orbs'
+//! values are random, so [`canonical_orbs`] compares their packet shape and award ladder), and
+//! the deliberate gaps of M7/M8 (silverfish, status effects, redstone, neighbour updates, mobs,
+//! loot-table containers, workstation menus, light one tick late). At the end Bravo rejoins and the chunks of the
 //! touched area are compared block by block, with their block entities and light (`world ...`
 //! rows).
 //!
@@ -1658,10 +1659,6 @@ fn world_rows(paper: &World, plank: &World) -> Vec<Row> {
 // Known differences
 // ---------------------------------------------------------------------------------------------
 
-/// Why the falling sand rows differ.
-const NO_SCHEDULED_TICKS: &str = "M9 D1: the sand's scheduled tick runs and does nothing, falling \
-                                  blocks wait for the entities of M10; Paper's sand falls two \
-                                  ticks after it was placed";
 /// Why the loot-table chest rows differ.
 const LOOT_TABLES: &str = "D23: a container with a pending LootTable is refused without anything \
                            sent and drops nothing when broken in creative; Paper rolls the loot \
@@ -1674,18 +1671,6 @@ const LOOT_TABLE_SURVIVAL_BREAK: &str = "D23: Plank refuses a survival player's 
 /// Paper and Plank differences of [`blocks_differential`] (see the module docs).
 const KNOWN_BLOCKS: &[Known] = &[
     // ---- Experience and infested blocks (design §5) ------------------------------------------
-    Known {
-        label: "survival diamond ore with a diamond pickaxe (experience) @Alpha",
-        paper: Expect::Has("experience_orb"),
-        plank: Expect::Lacks("experience_orb"),
-        why: "ores drop no experience orbs in Plank (no experience until M10)",
-    },
-    Known {
-        label: "survival diamond ore with a diamond pickaxe (experience) @Bravo",
-        paper: Expect::Has("experience_orb"),
-        plank: Expect::Lacks("experience_orb"),
-        why: "as above",
-    },
     Known {
         label: "survival infested stone with a diamond pickaxe (silverfish) @Alpha",
         paper: Expect::Has("add_entity e1 silverfish"),
@@ -1713,42 +1698,19 @@ const KNOWN_BLOCKS: &[Known] = &[
         why: "as above: an accepted STOP clears the crack overlay for the others, a delayed \
               destroy does not (as in Paper's own delayed destroy)",
     },
-    // ---- Falling blocks (M9 D1: they wait for the entities of M10) ---------------------------
-    Known {
-        label: "sand beside a floating block (scheduled tick) @Alpha",
-        paper: Expect::Has("add_entity e1 falling_block"),
-        plank: Expect::Lacks("falling_block"),
-        why: NO_SCHEDULED_TICKS,
-    },
-    Known {
-        label: "sand beside a floating block (scheduled tick) @Bravo",
-        paper: Expect::Has("add_entity e1 falling_block"),
-        plank: Expect::Lacks("falling_block"),
-        why: NO_SCHEDULED_TICKS,
-    },
-    Known {
-        label: "world (14, -60, 24)",
-        paper: Expect::Is("sand"),
-        plank: Expect::Is("air"),
-        why: NO_SCHEDULED_TICKS,
-    },
-    Known {
-        label: "world (14, -59, 24)",
-        paper: Expect::Is("air"),
-        plank: Expect::Is("sand"),
-        why: NO_SCHEDULED_TICKS,
-    },
-    // The light around the fallen sand as a rejoining player receives it; the rest of the
-    // touched area's light (the lit lamps included, M9) is byte-identical.
+    // The light around the stone Plank placed where Paper's pig stood (the obstruction rows
+    // below) as a rejoining player receives it; the rest of the touched area's light (the lit
+    // lamps and the fallen sand included) is byte-identical.
     Known {
         label: "world light (0, 1)",
         paper: Expect::Is(PAPER_LIGHT),
         plank: Expect::Is(
-            "light sky 1: byte 583 differs (0x00 vs 0x0e); light block 1: byte 583 differs \
-             (0x00 vs 0x0d)",
+            "light sky 1: byte 591 differs (0xff vs 0x0f); light block 1: byte 591 differs \
+             (0xdc vs 0x0a)",
         ),
-        why: "the sand that fell in Paper stays in place in Plank (falling blocks wait for the \
-              entities of M10, M9 D1): sky and lamp light around the two positions",
+        why: "the stone at (15, -60, 25) (only players obstruct in Plank) is dark in Plank and \
+              blocks the lamp's light towards (14, -60, 25): sky 15 -> 0 there, block light \
+              13 -> 0 there and 12 -> 10 beside it",
     },
     // ---- Obstruction (design §5, D13) ---------------------------------------------------------
     Known {
@@ -1824,6 +1786,137 @@ const KNOWN_BLOCKS: &[Known] = &[
     },
 ];
 
+/// The rows whose experience orbs [`canonical_orbs`] rewrites.
+const ORE_EXPERIENCE: &str = "survival diamond ore with a diamond pickaxe (experience)";
+
+/// `ExperienceOrb.getExperienceValue`'s vanilla ladder (the amounts here are far below Paper's
+/// larger steps).
+const ORB_LADDER: [i32; 11] = [2477, 1237, 617, 307, 149, 73, 37, 17, 7, 3, 1];
+
+/// The orb values an award of `amount` spawns, in order.
+fn ladder_split(mut amount: i32) -> Vec<i32> {
+    let mut pieces = Vec::new();
+    while amount > 0 {
+        let piece = ORB_LADDER
+            .iter()
+            .copied()
+            .find(|&v| amount >= v)
+            .unwrap_or(1);
+        amount -= piece;
+        pieces.push(piece);
+    }
+    pieces
+}
+
+/// An experience orb's id and value in `part` when it is the `entity_data` of one of `orbs`.
+fn orb_data(part: &str, orbs: &[String]) -> Option<(String, i32)> {
+    let rest = part.strip_prefix("entity_data ")?;
+    let (id, data) = rest.split_once(' ')?;
+    if !orbs.iter().any(|o| o == id) {
+        return None;
+    }
+    let value = data
+        .strip_prefix("{8: Int(")?
+        .strip_suffix(")}")?
+        .parse()
+        .ok()?;
+    Some((id.to_owned(), value))
+}
+
+/// A row with experience orbs whose values are random (diamond ore: 3 to 7): each run of orb
+/// spawns (`add_entity eN experience_orb ...` with its `entity_data eN {8: Int(v)}`) becomes one
+/// `experience orbs ...` entry and each run of their later data resends one `experience orb
+/// data` entry; the row ends with whether the values are the award ladder's split of their
+/// total, the total in 3..=7 and each orb resent once with its value. The packet order around
+/// the orbs (after the item, before the block update) is compared as is.
+fn canonical_orbs(value: &str) -> String {
+    let parts: Vec<&str> = value.split(" | ").collect();
+    let orbs: Vec<String> = parts
+        .iter()
+        .filter_map(|p| {
+            let (id, kind) = p.strip_prefix("add_entity ")?.split_once(' ')?;
+            kind.starts_with("experience_orb ").then(|| id.to_owned())
+        })
+        .collect();
+    if orbs.is_empty() {
+        return value.to_owned();
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut values: Vec<(String, i32)> = Vec::new();
+    let mut resends: Vec<(String, i32)> = Vec::new();
+    let mut after_spawn = false;
+    for part in &parts {
+        if let Some((id, kind)) = part
+            .strip_prefix("add_entity ")
+            .and_then(|rest| rest.split_once(' '))
+            && orbs.iter().any(|o| o == id)
+        {
+            let entry = format!(
+                "experience orbs {}",
+                kind.trim_start_matches("experience_orb ")
+            );
+            if out.last() != Some(&entry) {
+                out.push(entry);
+            }
+            after_spawn = true;
+            continue;
+        }
+        if let Some((id, v)) = orb_data(part, &orbs) {
+            if after_spawn && !values.iter().any(|(o, _)| *o == id) {
+                values.push((id, v));
+            } else {
+                resends.push((id, v));
+                if out.last().map(String::as_str) != Some("experience orb data") {
+                    out.push("experience orb data".to_owned());
+                }
+            }
+            after_spawn = false;
+            continue;
+        }
+        after_spawn = false;
+        out.push((*part).to_owned());
+    }
+    let amounts: Vec<i32> = values.iter().map(|(_, v)| *v).collect();
+    let total: i32 = amounts.iter().sum();
+    let ladder = amounts == ladder_split(total) && (3..=7).contains(&total);
+    out.push(if ladder && resends == values {
+        "orbs: the ladder split of 3..=7, resent once each".to_owned()
+    } else {
+        format!("orbs: values {amounts:?} (total {total}), resends {resends:?}")
+    });
+    out.join(" | ")
+}
+
+#[test]
+fn canonical_orbs_hides_the_random_values() {
+    let paper = "ack 21 | add_entity e1 item at (5, -60, 5) data 0 | entity_data e1 {8: 1 \
+                 minecraft:diamond} | add_entity e2 experience_orb at (5, -60, 5) data 0 | \
+                 entity_data e2 {8: Int(3)} | add_entity e3 experience_orb at (5, -60, 5) data 0 \
+                 | entity_data e3 {8: Int(1)} | block_update (5, -60, 5) air | entity_data e1 \
+                 {8: 1 minecraft:diamond} | entity_data e2 {8: Int(3)} | entity_data e3 {8: \
+                 Int(1)} | ack 22";
+    let plank = "ack 21 | add_entity e1 item at (5, -60, 5) data 0 | entity_data e1 {8: 1 \
+                 minecraft:diamond} | add_entity e2 experience_orb at (5, -60, 5) data 0 | \
+                 entity_data e2 {8: Int(7)} | block_update (5, -60, 5) air | entity_data e1 {8: \
+                 1 minecraft:diamond} | entity_data e2 {8: Int(7)} | ack 22";
+    assert_eq!(canonical_orbs(paper), canonical_orbs(plank));
+    assert!(canonical_orbs(paper).ends_with("resent once each"));
+    // The order around the orbs still counts, and so do a doubled resend and a wrong split.
+    let late = "ack 21 | add_entity e1 item at (5, -60, 5) data 0 | entity_data e1 {8: 1 \
+                minecraft:diamond} | block_update (5, -60, 5) air | add_entity e2 experience_orb \
+                at (5, -60, 5) data 0 | entity_data e2 {8: Int(7)} | entity_data e1 {8: 1 \
+                minecraft:diamond} | entity_data e2 {8: Int(7)} | ack 22";
+    assert_ne!(canonical_orbs(late), canonical_orbs(plank));
+    let doubled = "add_entity e2 experience_orb at (5, -60, 5) data 0 | entity_data e2 {8: \
+                   Int(7)} | entity_data e2 {8: Int(7)} | entity_data e2 {8: Int(7)}";
+    assert!(!canonical_orbs(doubled).ends_with("resent once each"));
+    let split = "add_entity e2 experience_orb at (5, -60, 5) data 0 | entity_data e2 {8: Int(1)} \
+                 | add_entity e3 experience_orb at (5, -60, 5) data 0 | entity_data e3 {8: \
+                 Int(3)} | entity_data e2 {8: Int(1)} | entity_data e3 {8: Int(3)}";
+    assert!(!canonical_orbs(split).ends_with("resent once each"));
+    assert_eq!(canonical_orbs("ack 1"), "ack 1");
+}
+
 #[test]
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn blocks_differential() {
@@ -1842,6 +1935,12 @@ fn blocks_differential() {
         },
     );
     let mut all = rows(&paper_report, &plank_report);
+    for row in &mut all {
+        if row.label.starts_with(ORE_EXPERIENCE) {
+            row.paper = canonical_orbs(&row.paper);
+            row.plank = canonical_orbs(&row.plank);
+        }
+    }
     all.extend(world_rows(
         paper_report.world.as_ref().unwrap(),
         plank_report.world.as_ref().unwrap(),

@@ -617,3 +617,74 @@ fn spawn_protection_refuses_a_bucket() {
     state.tick(Instant::now());
     assert_eq!(use_ids(&recorder), [ids::BLOCK_CHANGED_ACK]);
 }
+
+/// M10 D16 (S6): a survival diamond ore broken with a diamond pickaxe pairs the diamond, then
+/// the experience orbs (split by the award ladder), all before the block's `block_update`;
+/// the first tracker pass then resends their synched data once each, in id order.
+#[test]
+fn survival_ore_break_pairs_the_drop_then_the_orbs_before_the_block_update() {
+    let (mut state, _storage, _channel, recorder, target) = setup(|_| {});
+    let ore = plank_data::blocks::default_state("minecraft:diamond_ore").unwrap();
+    assert!(
+        state
+            .level_blocks()
+            .set_block_default(target, ore, UpdateFlags::ALL)
+    );
+    state.tick(Instant::now());
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(
+            0,
+            plank_items::ItemStack::of(
+                plank_items::ItemId::from_name("minecraft:diamond_pickaxe").unwrap(),
+                1,
+            ),
+        );
+    dig_through(&mut state, target);
+    recorder.0.lock().unwrap().clear();
+    state.tick(Instant::now());
+    let sent = packets(&recorder);
+    let interesting: Vec<(i32, i32)> = sent
+        .iter()
+        .filter(|(id, _)| [ids::ADD_ENTITY, ids::SET_ENTITY_DATA, ids::BLOCK_UPDATE].contains(id))
+        .map(|(id, body)| {
+            let mut input: &[u8] = body;
+            let first = if *id == ids::BLOCK_UPDATE {
+                -1
+            } else {
+                VarInt::decode(&mut input).unwrap().0
+            };
+            (*id, first)
+        })
+        .collect();
+    let update = interesting
+        .iter()
+        .position(|(id, _)| *id == ids::BLOCK_UPDATE)
+        .expect("the ore's block_update");
+    let (before, after) = interesting.split_at(update);
+    // Before: add + data per entity (the item, then at least one orb), ids increasing.
+    assert!(
+        before.len() >= 4 && before.len() % 2 == 0,
+        "{interesting:?}"
+    );
+    let paired: Vec<i32> = before.chunks(2).map(|pair| pair[0].1).collect();
+    for pair in before.chunks(2) {
+        assert_eq!(
+            (pair[0].0, pair[1].0, pair[1].1),
+            (ids::ADD_ENTITY, ids::SET_ENTITY_DATA, pair[0].1),
+            "{interesting:?}"
+        );
+    }
+    assert!(paired.windows(2).all(|w| w[0] < w[1]), "{interesting:?}");
+    // After: one data resend per paired entity, in id order.
+    let resent: Vec<i32> = after[1..]
+        .iter()
+        .filter(|(id, _)| *id == ids::SET_ENTITY_DATA)
+        .map(|(_, entity)| *entity)
+        .collect();
+    assert_eq!(resent, paired, "{interesting:?}");
+}

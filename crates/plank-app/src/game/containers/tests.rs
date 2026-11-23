@@ -23,9 +23,9 @@ use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::inventory::ClickType;
 use plank_protocol::packets::play::{
-    self, BlockEvent, ContainerClick, ContainerClose, ContainerSetContent, ContainerSetSlot,
-    OpenScreen, PlaceGhostRecipe, PlaceRecipe, RecipeBookAdd, ServerboundContainerClose,
-    SetActionBarText, Sound, SoundEventRef,
+    self, AddEntity, BlockEvent, ContainerClick, ContainerClose, ContainerSetContent,
+    ContainerSetSlot, OpenScreen, PlaceGhostRecipe, PlaceRecipe, RecipeBookAdd,
+    ServerboundContainerClose, SetActionBarText, Sound, SoundEventRef,
 };
 use plank_protocol::types::{HashedStack, VarInt};
 use plank_types::{BlockPos, Difficulty, GameProfile, TextComponent};
@@ -1265,9 +1265,11 @@ fn data_slots_refreshed_before_broadcast() {
     assert!(data_updates(&game.take(ALEX)).is_empty());
 }
 
-/// D26 (lead): taking a smelted result from a furnace menu awards the furnace's used recipes
-/// the player did not know, in one `recipe_book_add` right after the click and before its
-/// slot updates; `RecipesUsed` keeps its counts (M10 pays the experience from them).
+/// D26 (lead), M10 D16 (S6): taking a smelted result from a furnace menu pays the furnace's
+/// `RecipesUsed` experience at the player's feet (vanilla `getRecipesToAwardAndPopExperience`
+/// adds the orbs recipe by recipe, each paired at once), then awards the used recipes the
+/// player did not know in one `recipe_book_add`, before the click's slot updates, and clears
+/// `RecipesUsed`.
 #[test]
 fn furnace_result_take_awards_recipes() {
     let mut game = Game::new();
@@ -1278,7 +1280,7 @@ fn furnace_result_take_awards_recipes() {
         .with("minecraft:iron_ingot_from_smelting_raw_iron", 1);
     game.edit_nbt(pos, |nbt| {
         nbt.insert(ITEMS, items_list(&[(2, "minecraft:iron_ingot", 3)]));
-        nbt.insert("RecipesUsed", Tag::Compound(used.clone()));
+        nbt.insert("RecipesUsed", Tag::Compound(used));
     });
     let recipes = [
         manager()
@@ -1299,7 +1301,30 @@ fn furnace_result_take_awards_recipes() {
     // The result (menu slot 2) shift-clicked into the hotbar.
     game.shift_click(ALEX, 2);
     let sent = game.take(ALEX);
-    assert_eq!(sent[0].0, cb::RECIPE_BOOK_ADD, "{:?}", ids(&sent));
+    // First the orbs' pairing bundles (2 × 0.7 → 1 or 2, 1 × 0.7 → 0 or 1: one orb at least,
+    // three at most), then the recipe book.
+    let first_add = ids(&sent)
+        .iter()
+        .position(|&id| id == cb::RECIPE_BOOK_ADD)
+        .expect("recipe_book_add");
+    let orbs = &ids(&sent)[..first_add];
+    assert!(
+        !orbs.is_empty()
+            && orbs.len() <= 12
+            && orbs.chunks(4).all(|bundle| bundle
+                == [
+                    cb::BUNDLE_DELIMITER,
+                    cb::ADD_ENTITY,
+                    cb::SET_ENTITY_DATA,
+                    cb::BUNDLE_DELIMITER
+                ]),
+        "{:?}",
+        ids(&sent)
+    );
+    let orb_type = plank_game::entity::orb::orb_type_id();
+    for add in decode::<AddEntity>(&sent[..first_add], cb::ADD_ENTITY) {
+        assert_eq!(add.entity_type.0, orb_type);
+    }
     let add = &decode::<RecipeBookAdd>(&sent, cb::RECIPE_BOOK_ADD)[0];
     assert!(!add.replace);
     let mut shown: Vec<i32> = add.entries.iter().map(|e| e.contents.id.0).collect();
@@ -1311,17 +1336,20 @@ fn furnace_result_take_awards_recipes() {
         .collect();
     expected.sort_unstable();
     assert_eq!(shown, expected);
-    assert!(ids(&sent)[1..].contains(&cb::CONTAINER_SET_SLOT));
+    assert!(ids(&sent)[first_add + 1..].contains(&cb::CONTAINER_SET_SLOT));
     assert_eq!(known(&game), [true, true]);
     assert_eq!(
         game.state.players[&ALEX].inventory().items.stack(8),
         Some(stack("minecraft:iron_ingot", 3))
     );
-    // Written through: the result is gone, the counts stay.
+    // Written through: the result is gone, the counts are cleared.
     let nbt = game.nbt(pos);
     let (contents, _) = ContainerContents::decode(&nbt, 3);
     assert!(contents.get(2).is_empty());
-    assert_eq!(nbt.get("RecipesUsed"), Some(&Tag::Compound(used)));
+    assert_eq!(
+        nbt.get("RecipesUsed"),
+        Some(&Tag::Compound(Compound::new()))
+    );
     // Nothing left for the tick to announce about them.
     game.ticks(1);
     let later = decode::<RecipeBookAdd>(&game.take(ALEX), cb::RECIPE_BOOK_ADD);

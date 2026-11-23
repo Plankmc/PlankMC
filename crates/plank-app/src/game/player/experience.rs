@@ -14,10 +14,12 @@
 //! living tick's `set_health` precedes the touch, so a tick that both heals and takes an orb
 //! sends `set_health` before `take_item_entity`.
 
-use plank_game::block_entity::furnace::pop_recipe_experience;
+use plank_game::block_entity::furnace::{RECIPES_USED, pop_recipe_experience};
 use plank_game::block_entity::{LiveState, with_live};
 use plank_game::entity::events::EntityEvent;
+use plank_game::world::BlockWorld;
 use plank_game::world::events::SoundSource;
+use plank_nbt::{Compound, Tag};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::SetExperience;
 use plank_protocol::types::VarInt;
@@ -116,6 +118,13 @@ impl ServerState {
         })
         .unwrap_or_default();
         if !used.is_empty() {
+            // `recipesUsed.clear()` without `setChanged` (the take made the chunk unsaved):
+            // written through quietly, so a save or a later break does not pay them again.
+            if let Some(entity) = world.block_entity_quiet_mut(furnace) {
+                entity
+                    .nbt
+                    .insert(RECIPES_USED, Tag::Compound(Compound::new()));
+            }
             pop_recipe_experience(&mut world, feet, &used, true);
         }
         drop(world);
