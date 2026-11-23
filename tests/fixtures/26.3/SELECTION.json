@@ -753,6 +753,126 @@
       "from": "m9b-world/eyeblossom/level_particles.close.0.bin",
       "kind": "packet",
       "reason": "an open eyeblossom at (4, -60, 7) closing on a random tick at time 23500 (M9b S5): one trail particle at the block centre, colour 0x5f5f5f, duration 22"
+    },
+    {
+      "out": "m10/x3/damage_event.player_attack.bin",
+      "from": "m10-x3/bodies/damage_event.player_attack.bin",
+      "kind": "packet",
+      "reason": "S16: what the victim received for a full-strength diamond-sword hit: victim 2, damage type player_attack, cause and direct entity the attacker (1), no position"
+    },
+    {
+      "out": "m10/x3/damage_event.generic.bin",
+      "from": "m10-x3/bodies/damage_event.generic.bin",
+      "kind": "packet",
+      "reason": "S21: `/damage Victim 10` (generic, no entity, no position)"
+    },
+    {
+      "out": "m10/x3/damage_event.explosion_position.bin",
+      "from": "m10-x3/bodies/damage_event.explosion_position.bin",
+      "kind": "packet",
+      "reason": "S21: `/damage Victim 2 minecraft:explosion at 3.5 -60 3.5`: no entity, the source position (3.5, -60, 3.5)"
+    },
+    {
+      "out": "m10/x3/damage_event.mob_attack.bin",
+      "from": "m10-x3/bodies/damage_event.mob_attack.bin",
+      "kind": "packet",
+      "reason": "S21: `/damage Victim 10 minecraft:mob_attack by <armor stand>` at difficulty normal: cause and direct entity the armor stand (4)"
+    },
+    {
+      "out": "m10/x3/damage_event.generic_kill.bin",
+      "from": "m10-x3/bodies/damage_event.generic_kill.bin",
+      "kind": "packet",
+      "reason": "S21: `/kill Victim` through a totem of undying (generic_kill, no entity)"
+    },
+    {
+      "out": "m10/x3/hurt_animation.player_attack.bin",
+      "from": "m10-x3/bodies/hurt_animation.player_attack.bin",
+      "kind": "packet",
+      "reason": "S16: the victim's own hurt tilt for the hit from the attacker two blocks west of it, yaw 89.99999 (Paper sends none for sources without an entity)"
+    },
+    {
+      "out": "m10/x3/entity_event.totem.bin",
+      "from": "m10-x3/bodies/entity_event.totem_observer.bin",
+      "kind": "packet",
+      "reason": "S21: event 35 (totem of undying used) of the victim (2), as an observer received it after lethal `/damage` with a totem in the off hand"
+    },
+    {
+      "out": "m10/x3/entity_event.death.bin",
+      "from": "m10-x3/bodies/entity_event.death_observer.bin",
+      "kind": "packet",
+      "reason": "S21: event 3 (death) of the victim (2), as an observer received it after `/kill`"
+    },
+    {
+      "out": "m10/x3/update_attributes.sword_hotbar.bin",
+      "from": "m10-x3/bodies/update_attributes.sword_hotbar.bin",
+      "kind": "packet",
+      "reason": "S19: the player's own snapshot after selecting a diamond sword: attack_speed base 4 with minecraft:base_attack_speed -2.4 (add_value)"
+    },
+    {
+      "out": "m10/x3/update_attributes.armor_chest.bin",
+      "from": "m10-x3/bodies/update_attributes.armor_chest.bin",
+      "kind": "packet",
+      "reason": "S19: after a diamond chestplate was equipped: armor and armor_toughness with minecraft:armor.chestplate 8 and 2"
+    },
+    {
+      "out": "m10/x3/update_attributes.creative.bin",
+      "from": "m10-x3/bodies/update_attributes.creative.bin",
+      "kind": "packet",
+      "reason": "S19: after `gamemode creative`: block_interaction_range with minecraft:creative_mode_block_range 0.5 and entity_interaction_range with minecraft:creative_mode_entity_range 2"
+    },
+    {
+      "out": "m10/x3/update_attributes.sprint_start.bin",
+      "from": "m10-x3/bodies/update_attributes.sprint_start.bin",
+      "kind": "packet",
+      "reason": "S16: sprinting started: movement_speed base 0.1 with minecraft:sprinting 0.3 (add_multiplied_total)"
+    },
+    {
+      "out": "m10/x3/update_attributes.sprint_stop.bin",
+      "from": "m10-x3/bodies/update_attributes.sprint_stop.bin",
+      "kind": "packet",
+      "reason": "S16: the sprint stopped by a sprint-knockback hit that also changed the sword's durability: attack_speed (modifier re-added) and movement_speed without modifiers"
+    },
+    {
+      "out": "m10/x3/update_attributes.multi.bin",
+      "from": "m10-x3/bodies/update_attributes.multi.bin",
+      "kind": "packet",
+      "reason": "S19: a stick whose attribute_modifiers touch six syncable attributes selected: six snapshots in Paper's hash order (max_health, armor, gravity, scale, attack_speed, movement_speed in this run)"
+    },
+    {
+      "out": "m10/x3/update_attributes.paper_max_health.bin",
+      "from": "m10-x3/bodies/update_attributes.paper_max_health.bin",
+      "kind": "packet",
+      "reason": "S19: Paper's lone max_health snapshot (base 24 = the current maximum, no modifiers) sent to the player with its set_health when the maximum changed"
+    },
+    {
+      "out": "m10/x3/set_entity_motion.knockback.bin",
+      "from": "m10-x3/bodies/set_entity_motion.knockback.bin",
+      "kind": "packet",
+      "reason": "S16: the victim's own motion after a full-strength hit from the west (0.4, 0.3608, 0) in low-precision form"
+    },
+    {
+      "out": "m10/x3/set_entity_motion.sprint_knockback.bin",
+      "from": "m10-x3/bodies/set_entity_motion.sprint_knockback.bin",
+      "kind": "packet",
+      "reason": "S16: the same with sprint knockback (0.7, 0.4, 0)"
+    },
+    {
+      "out": "m10/x3/level_particles.sweep_attack.bin",
+      "from": "m10-x3/bodies/level_particles.sweep_attack.bin",
+      "kind": "packet",
+      "reason": "S16: the sweep particle of a hit facing +x: at (1.5, -59.1, 0.5), offsets (1, 0, 0), count 0"
+    },
+    {
+      "out": "m10/x3/level_particles.damage_indicator.bin",
+      "from": "m10-x3/bodies/level_particles.damage_indicator.bin",
+      "kind": "packet",
+      "reason": "S16: the damage indicators of a 7-point hit: at (2.5, -59.1, 0.5), spread (0.1, 0, 0.1), speed 0.2, count 3"
+    },
+    {
+      "out": "m10/x3/set_health.player_attack.bin",
+      "from": "m10-x3/bodies/set_health.player_attack.bin",
+      "kind": "packet",
+      "reason": "S16: the victim's health after the 7-point hit: 13, food 20, saturation 5"
     }
   ],
   "derived": [

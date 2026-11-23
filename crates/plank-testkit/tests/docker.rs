@@ -40,6 +40,7 @@ mod paper_smoke;
 // One-off staging and research runs: `#[ignore]`, outside the `docker` profile's default set.
 mod fixture_pull;
 mod paper_commands;
+mod paper_m10_combat;
 mod paper_m7;
 mod paper_m9;
 mod paper_m9_area;

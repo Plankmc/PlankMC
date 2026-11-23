@@ -5,7 +5,8 @@ what the M3 (Anvil worlds) and M4 (multiplayer packets) tests need; the M6 comma
 and the M7 packets (`m7/`) come from **Paper 26.3-252** (same protocol), the M9 packets (`m9/`)
 from **Paper 26.3-256**, `m9/java_hash_cases.txt` from the JDK 25 collections,
 `m9b/climate_cases.txt` from the official 26.3 server jar (Plank's climate probe) and the M9b
-particles (`m9b/level_particles.*`) from **Paper 26.3-257**. The whole folder stays under 578 KiB:
+particles (`m9b/level_particles.*`) from **Paper 26.3-257**, and the M10 combat packets
+(`m10/x3/`) from **Paper 26.3-258**. The whole folder stays under 578 KiB:
 450 KiB, plus 64 KiB added in M9 for `m9/` and 64 KiB in M9b for `m9b/`
 (`cargo xtask fixtures verify` enforces it).
 
@@ -58,6 +59,7 @@ fixtures never depend on the code they test.
 | `m9/java_hash/` | `plank-testkit` `tests/paper_m9.rs` `java_hash_cases` (spike S6): `xtask/probe/JavaHashCases.java` run with `java --add-opens java.base/java.util=ALL-UNNAMED` in a throwaway `eclipse-temurin:25-jdk` (Java 25.0.5) |
 | `m9b/climate/` | `cargo xtask extract-data --probe-only` (M9b D36): `xtask/probe/ClimateCases.java` run next to the data probe in `eclipse-temurin:25-jdk` against the cached official 26.3 server jar (ADR 0013); `xtask/src/probe.rs` checks its shape and stages it |
 | `m9b-world/eyeblossom/` | `plank-testkit` `tests/paper_m9b_world.rs` `s5_eyeblossom` (M9b spike S5): a throwaway flat Paper 26.3-257 (offline, view and simulation distance 4, `spawn-protection=0`, no structures, no mobs) started through `plank_testkit::tick_cases`, frozen before Alpha joined; closed eyeblossoms placed with RCON at time 6000, then `time set 12600` (later 23500) with `random_tick_speed 64` until the first flip and 0 after it; every `level_particles` and `sound` body Alpha received in the flipping steps |
+| `m10-x3/bodies/` | `plank-testkit` `tests/paper_m10_combat.rs` (M10 spikes S16–S21, X3): throwaway flat Paper 26.3-258 servers (offline, view and simulation distance 4, `spawn-protection=0`, no structures, no mobs, difficulty normal, `natural_health_regeneration false`) started through `plank_testkit::combat_cases`; three to five operators (Attacker, Victim, Observer, Sweeper, Outsider) placed with RCON `tp` at exact positions and rotations, then attacks, punches, interacts, hotbar changes, sprinting and `/damage` in real time (players are never frozen); each staged body is the `nth` body of one packet a player received during one action, plus one report per spike (`s16_pvp_hit.txt` … `s21_damage.txt`) |
 
 A throwaway's clean stop is detected by Paper's `All RegionFile I/O tasks to complete` line:
 26.3 no longer logs vanilla's `ThreadedAnvilChunkStorage: All dimensions are saved`.
@@ -308,6 +310,39 @@ packet id or length prefix, copied from the staging folder written by `plank-tes
 |---|---|
 | `m9b/level_particles.eyeblossom_open.bin` | a closed eyeblossom at (4, -59, 2) opening on a random tick at time 12600: one `minecraft:trail` particle at the block centre, colour 0xfc7812, duration 21, no spread or speed, count 1 |
 | `m9b/level_particles.eyeblossom_close.bin` | an open eyeblossom at (4, -60, 7) closing on a random tick at time 23500: colour 0x5f5f5f, duration 22 |
+
+### Combat packets (`m10/x3/`)
+
+The `.bin` files are play bodies exactly as Paper 26.3-258 sent them, without the packet id or
+length prefix, copied from the staging folder written by `plank-testkit`
+`tests/paper_m10_combat.rs` (the manifest `source` is the staged `m10-x3/bodies/<file>`). The
+name starts with the packet (`<packet>.<case>.bin`), so the M10 golden walker of
+`crates/plank-protocol/tests/packet_golden.rs` (`m10_every_captured_body_round_trips`) decodes
+and re-encodes each one. Entity ids: Attacker 1, Victim 2, the armor stand 4. The spike answers
+are in `reference/m10-research/spikes-m10-x3.md`.
+
+| Fixture | Why |
+|---|---|
+| `m10/x3/damage_event.explosion_position.bin` | S21: `/damage Victim 2 minecraft:explosion at 3.5 -60 3.5`: no entity, the source position (3.5, -60, 3.5) |
+| `m10/x3/damage_event.generic.bin` | S21: `/damage Victim 10` (generic, no entity, no position) |
+| `m10/x3/damage_event.generic_kill.bin` | S21: `/kill Victim` through a totem of undying (generic_kill, no entity) |
+| `m10/x3/damage_event.mob_attack.bin` | S21: `/damage Victim 10 minecraft:mob_attack by <armor stand>` at difficulty normal: cause and direct entity the armor stand (4) |
+| `m10/x3/damage_event.player_attack.bin` | S16: what the victim received for a full-strength diamond-sword hit: victim 2, damage type player_attack, cause and direct entity the attacker (1), no position |
+| `m10/x3/entity_event.death.bin` | S21: event 3 (death) of the victim (2), as an observer received it after `/kill` |
+| `m10/x3/entity_event.totem.bin` | S21: event 35 (totem of undying used) of the victim (2), as an observer received it after lethal `/damage` with a totem in the off hand |
+| `m10/x3/hurt_animation.player_attack.bin` | S16: the victim's own hurt tilt for the hit from the attacker two blocks west of it, yaw 89.99999 (Paper sends none for sources without an entity) |
+| `m10/x3/level_particles.damage_indicator.bin` | S16: the damage indicators of a 7-point hit: at (2.5, -59.1, 0.5), spread (0.1, 0, 0.1), speed 0.2, count 3 |
+| `m10/x3/level_particles.sweep_attack.bin` | S16: the sweep particle of a hit facing +x: at (1.5, -59.1, 0.5), offsets (1, 0, 0), count 0 |
+| `m10/x3/set_entity_motion.knockback.bin` | S16: the victim's own motion after a full-strength hit from the west (0.4, 0.3608, 0) in low-precision form |
+| `m10/x3/set_entity_motion.sprint_knockback.bin` | S16: the same with sprint knockback (0.7, 0.4, 0) |
+| `m10/x3/set_health.player_attack.bin` | S16: the victim's health after the 7-point hit: 13, food 20, saturation 5 |
+| `m10/x3/update_attributes.armor_chest.bin` | S19: after a diamond chestplate was equipped: armor and armor_toughness with minecraft:armor.chestplate 8 and 2 |
+| `m10/x3/update_attributes.creative.bin` | S19: after `gamemode creative`: block_interaction_range with minecraft:creative_mode_block_range 0.5 and entity_interaction_range with minecraft:creative_mode_entity_range 2 |
+| `m10/x3/update_attributes.multi.bin` | S19: a stick whose attribute_modifiers touch six syncable attributes selected: six snapshots in Paper's hash order (max_health, armor, gravity, scale, attack_speed, movement_speed in this run) |
+| `m10/x3/update_attributes.paper_max_health.bin` | S19: Paper's lone max_health snapshot (base 24 = the current maximum, no modifiers) sent to the player with its set_health when the maximum changed |
+| `m10/x3/update_attributes.sprint_start.bin` | S16: sprinting started: movement_speed base 0.1 with minecraft:sprinting 0.3 (add_multiplied_total) |
+| `m10/x3/update_attributes.sprint_stop.bin` | S16: the sprint stopped by a sprint-knockback hit that also changed the sword's durability: attack_speed (modifier re-added) and movement_speed without modifiers |
+| `m10/x3/update_attributes.sword_hotbar.bin` | S19: the player's own snapshot after selecting a diamond sword: attack_speed base 4 with minecraft:base_attack_speed -2.4 (add_value) |
 
 ### Worlds (`worlds/`)
 

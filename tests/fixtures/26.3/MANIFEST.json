@@ -196,6 +196,166 @@
       "note": "lz4-java LZ4Block stream of xorshift32(65536, 0x12345678) + pattern(4464): a RAW block (token 0x16), an LZ4 block and the end mark"
     },
     {
+      "path": "m10/x3/damage_event.explosion_position.bin",
+      "bytes": 29,
+      "sha256": "3f74fcfd5e85cc268dc2f3e86cc1e5d488bb61b034b1b86b3645a00c3316546d",
+      "kind": "packet",
+      "source": "m10-x3/bodies/damage_event.explosion_position.bin",
+      "note": "S21: `/damage Victim 2 minecraft:explosion at 3.5 -60 3.5`: no entity, the source position (3.5, -60, 3.5)"
+    },
+    {
+      "path": "m10/x3/damage_event.generic.bin",
+      "bytes": 5,
+      "sha256": "138d79b51db5041768fba6b9c8f99843a4174b3a554e725d62e8650c393e558f",
+      "kind": "packet",
+      "source": "m10-x3/bodies/damage_event.generic.bin",
+      "note": "S21: `/damage Victim 10` (generic, no entity, no position)"
+    },
+    {
+      "path": "m10/x3/damage_event.generic_kill.bin",
+      "bytes": 5,
+      "sha256": "5fd445c96b80efb9e5842ddbfa898cda358b67554c530c8a8458603db821b401",
+      "kind": "packet",
+      "source": "m10-x3/bodies/damage_event.generic_kill.bin",
+      "note": "S21: `/kill Victim` through a totem of undying (generic_kill, no entity)"
+    },
+    {
+      "path": "m10/x3/damage_event.mob_attack.bin",
+      "bytes": 5,
+      "sha256": "dfdda2f1a63e900a629efa80390ec4f0c218a24304054b2a267a00cc4f66af96",
+      "kind": "packet",
+      "source": "m10-x3/bodies/damage_event.mob_attack.bin",
+      "note": "S21: `/damage Victim 10 minecraft:mob_attack by <armor stand>` at difficulty normal: cause and direct entity the armor stand (4)"
+    },
+    {
+      "path": "m10/x3/damage_event.player_attack.bin",
+      "bytes": 5,
+      "sha256": "9728aceff06477680005afbcbea15c6b3caa48c9c9bb004bfa16753dc3e96812",
+      "kind": "packet",
+      "source": "m10-x3/bodies/damage_event.player_attack.bin",
+      "note": "S16: what the victim received for a full-strength diamond-sword hit: victim 2, damage type player_attack, cause and direct entity the attacker (1), no position"
+    },
+    {
+      "path": "m10/x3/entity_event.death.bin",
+      "bytes": 5,
+      "sha256": "e0fb4843e5c737b7086bf16b40fc974c01e8475da8cba6d6ceaab07b1187b8af",
+      "kind": "packet",
+      "source": "m10-x3/bodies/entity_event.death_observer.bin",
+      "note": "S21: event 3 (death) of the victim (2), as an observer received it after `/kill`"
+    },
+    {
+      "path": "m10/x3/entity_event.totem.bin",
+      "bytes": 5,
+      "sha256": "fbab070dc07b89d63bef5692fcfd8c6e535e16eabf559504adec9299c5fd35a8",
+      "kind": "packet",
+      "source": "m10-x3/bodies/entity_event.totem_observer.bin",
+      "note": "S21: event 35 (totem of undying used) of the victim (2), as an observer received it after lethal `/damage` with a totem in the off hand"
+    },
+    {
+      "path": "m10/x3/hurt_animation.player_attack.bin",
+      "bytes": 5,
+      "sha256": "f6235c582d0ecc50cdbf7e23bd21100acc83a168dcb5c3e3fbdafab3e37cf567",
+      "kind": "packet",
+      "source": "m10-x3/bodies/hurt_animation.player_attack.bin",
+      "note": "S16: the victim's own hurt tilt for the hit from the attacker two blocks west of it, yaw 89.99999 (Paper sends none for sources without an entity)"
+    },
+    {
+      "path": "m10/x3/level_particles.damage_indicator.bin",
+      "bytes": 53,
+      "sha256": "628ac195fd99e87eb390d97a7cb5c221ba1607da8d8e3cb96b595649d3f3916c",
+      "kind": "packet",
+      "source": "m10-x3/bodies/level_particles.damage_indicator.bin",
+      "note": "S16: the damage indicators of a 7-point hit: at (2.5, -59.1, 0.5), spread (0.1, 0, 0.1), speed 0.2, count 3"
+    },
+    {
+      "path": "m10/x3/level_particles.sweep_attack.bin",
+      "bytes": 53,
+      "sha256": "2f549a592b431f8526a2c536fd04f1c5a92b45eb0a77fbb2f87baffea3075327",
+      "kind": "packet",
+      "source": "m10-x3/bodies/level_particles.sweep_attack.bin",
+      "note": "S16: the sweep particle of a hit facing +x: at (1.5, -59.1, 0.5), offsets (1, 0, 0), count 0"
+    },
+    {
+      "path": "m10/x3/set_entity_motion.knockback.bin",
+      "bytes": 7,
+      "sha256": "7c2981da8f333a0041e07a2e6052989b3516c8f2269084bb4fc83d698c0d76c8",
+      "kind": "packet",
+      "source": "m10-x3/bodies/set_entity_motion.knockback.bin",
+      "note": "S16: the victim's own motion after a full-strength hit from the west (0.4, 0.3608, 0) in low-precision form"
+    },
+    {
+      "path": "m10/x3/set_entity_motion.sprint_knockback.bin",
+      "bytes": 7,
+      "sha256": "80c56d632d420393999aa4dc762a0313f7f4ef03076ad9875752d014024662b0",
+      "kind": "packet",
+      "source": "m10-x3/bodies/set_entity_motion.sprint_knockback.bin",
+      "note": "S16: the same with sprint knockback (0.7, 0.4, 0)"
+    },
+    {
+      "path": "m10/x3/set_health.player_attack.bin",
+      "bytes": 9,
+      "sha256": "77861344bfa5f8079551ee3f1aa5c6c237ada42bf638c9f716bba83e1db08be3",
+      "kind": "packet",
+      "source": "m10-x3/bodies/set_health.player_attack.bin",
+      "note": "S16: the victim's health after the 7-point hit: 13, food 20, saturation 5"
+    },
+    {
+      "path": "m10/x3/update_attributes.armor_chest.bin",
+      "bytes": 94,
+      "sha256": "c0cdac2ab2b81ccf1ecd01e0a8d5159cf1535fb48d71aeba92787283d51c3cd2",
+      "kind": "packet",
+      "source": "m10-x3/bodies/update_attributes.armor_chest.bin",
+      "note": "S19: after a diamond chestplate was equipped: armor and armor_toughness with minecraft:armor.chestplate 8 and 2"
+    },
+    {
+      "path": "m10/x3/update_attributes.creative.bin",
+      "bytes": 113,
+      "sha256": "1b0d3b8dc33a3382b1ed1e1b8169fed52082f383fa2d8aeb81ff32f05a548a52",
+      "kind": "packet",
+      "source": "m10-x3/bodies/update_attributes.creative.bin",
+      "note": "S19: after `gamemode creative`: block_interaction_range with minecraft:creative_mode_block_range 0.5 and entity_interaction_range with minecraft:creative_mode_entity_range 2"
+    },
+    {
+      "path": "m10/x3/update_attributes.multi.bin",
+      "bytes": 180,
+      "sha256": "1367aa49899efc8490d35faf0883c15272ad839abcfb71fe6616ea36b3ed7f4b",
+      "kind": "packet",
+      "source": "m10-x3/bodies/update_attributes.multi.bin",
+      "note": "S19: a stick whose attribute_modifiers touch six syncable attributes selected: six snapshots in Paper's hash order (max_health, armor, gravity, scale, attack_speed, movement_speed in this run)"
+    },
+    {
+      "path": "m10/x3/update_attributes.paper_max_health.bin",
+      "bytes": 12,
+      "sha256": "a4367080a50d03bfb0ddf641869d6be7efb17069defeca76bdb6c5ec04ceefed",
+      "kind": "packet",
+      "source": "m10-x3/bodies/update_attributes.paper_max_health.bin",
+      "note": "S19: Paper's lone max_health snapshot (base 24 = the current maximum, no modifiers) sent to the player with its set_health when the maximum changed"
+    },
+    {
+      "path": "m10/x3/update_attributes.sprint_start.bin",
+      "bytes": 41,
+      "sha256": "05a04515bc155e9763563f81d7b8a552c92c40d557ceacefbe90d2d34e0c06a8",
+      "kind": "packet",
+      "source": "m10-x3/bodies/update_attributes.sprint_start.bin",
+      "note": "S16: sprinting started: movement_speed base 0.1 with minecraft:sprinting 0.3 (add_multiplied_total)"
+    },
+    {
+      "path": "m10/x3/update_attributes.sprint_stop.bin",
+      "bytes": 59,
+      "sha256": "caa76d41f0824e7e6a7db9bebd01a0c8f65dff73935eac2afee0ecd86f20b97f",
+      "kind": "packet",
+      "source": "m10-x3/bodies/update_attributes.sprint_stop.bin",
+      "note": "S16: the sprint stopped by a sprint-knockback hit that also changed the sword's durability: attack_speed (modifier re-added) and movement_speed without modifiers"
+    },
+    {
+      "path": "m10/x3/update_attributes.sword_hotbar.bin",
+      "bytes": 49,
+      "sha256": "5980b4d0aaf99d582a6b649da7689d201b64f4934f68626807bca0eda7ade819",
+      "kind": "packet",
+      "source": "m10-x3/bodies/update_attributes.sword_hotbar.bin",
+      "note": "S19: the player's own snapshot after selecting a diamond sword: attack_speed base 4 with minecraft:base_attack_speed -2.4 (add_value)"
+    },
+    {
       "path": "m4/add_entity.player.bin",
       "bytes": 48,
       "sha256": "ce9959e3c10d56031df8b7ebbf0b9e4efe9f149f0b5a94287e57066f70727ffd",

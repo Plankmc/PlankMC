@@ -1,0 +1,1295 @@
+//! Real-time melee scripts for the M10 combat suites (M10 design §3 W0b X3, D21, D35–D38; spikes
+//! S16–S21 in `reference/m10-research/spikes-m10.md`).
+//!
+//! Players are never frozen (`/tick freeze` stops entities and blocks, not players), so combat
+//! scenarios run at real time: the script places two to five operator clients at exact positions
+//! and rotations, sends attack, punch, interact, hotbar, sprint, drop and move packets, and
+//! records what every client receives until the server goes quiet.
+//!
+//! * [`CombatServer`] is a [`TickServer`] (a throwaway Paper or an in-process Plank, flat, no
+//!   structures, no mobs, every player an operator) with the combat rules on top: difficulty
+//!   normal (or the setup's), `natural_health_regeneration false` (health only changes by the
+//!   scenario), `pvp true`, `log_admin_commands false` (RCON commands are not echoed to the
+//!   operators' chat), and the shared tick-harness rules (`random_tick_speed 0`, clear weather,
+//!   the world spawn at (0, -60, 0)).
+//! * [`CombatScript`] joins the players as operators and waits until each may act.
+//!   [`CombatScript::place`] teleports a player with RCON `tp` to an exact position, yaw and pitch,
+//!   waits for the teleport to be confirmed and sends one on-ground move there (servers only learn
+//!   `on_ground` from moves). [`CombatScript::act`] runs a list of [`Act`]s in order (packets sent
+//!   at once unless an [`Act::Wait`] separates them; every client is read while waiting) and
+//!   records every client's packets until no combat packet arrived for the quiet period, as a
+//!   [`CombatRecord`].
+//! * [`render_packet`] turns one clientbound packet into a line: `damage_event`, `hurt_animation`,
+//!   `set_health`, `entity_event`, `set_entity_motion`, `sound`, `sound_entity`, `animate`,
+//!   `swing_animation`, `level_particles`, `update_attributes`, `set_entity_data`,
+//!   `set_equipment`, inventory slots, mob effects, teleports, chat and kicks. Entities are named
+//!   after the players (or `<type>#<id>` for entities the clients saw spawn).
+//!
+//! A kick (an invalid attack target, Paper's self-interaction kick) ends that player's
+//! connection; the record keeps the reason and [`CombatScript::rejoin`] brings the player back.
+//!
+//! ```no_run
+//! # async fn demo() -> anyhow::Result<()> {
+//! use plank_testkit::combat_cases::{Act, CombatScript, CombatServer, CombatSetup, Kind};
+//!
+//! let server = CombatServer::start(Kind::Paper, &CombatSetup::default())?;
+//! let mut script = CombatScript::start(&server).await?;
+//! script.place("Attacker", [0.5, -60.0, 0.5], -90.0, 0.0).await?;
+//! script.place("Victim", [2.5, -60.0, 0.5], 90.0, 0.0).await?;
+//! let victim = script.id("Victim")?;
+//! let record = script
+//!     .act("hit", &[Act::attack("Attacker", victim), Act::punch("Attacker")])
+//!     .await?;
+//! println!("{}", record.text());
+//! # Ok(())
+//! # }
+//! ```
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::{
+    self, AddEntity, Animate, Attack, ClientTickEnd, ContainerSetSlot, DamageEvent, EntityEvent,
+    HurtAnimation, Interact, InteractionHand, LevelParticles, ParticleOptions, PlayerCommand,
+    PlayerPosition, Punch, RemoveEntities, RemoveMobEffect, SetEntityData, SetEntityMotion,
+    SetHealth, SetPlayerInventory, Sound, SoundEntity, SoundEventRef, SwingAnimation,
+    UpdateAttributes, UpdateMobEffect, move_flags, player_command_action,
+};
+use plank_protocol::types::{LpVec3, VarInt};
+use plank_protocol::{Decode, State, decode_exact};
+use plank_types::Vec3;
+
+use crate::client::{Captured, Kicked, Session, SystemMessage};
+pub use crate::inventory_cases::Kind;
+use crate::inventory_cases::encoded_text;
+use crate::rcon::{Rcon, RconTarget};
+use crate::stacks;
+use crate::tick_cases::{OPERATOR_LEVEL, TickServer, TickSetup};
+
+/// How long every client must receive no combat packet for an action to be complete. A hit's
+/// packets all leave within the tick that handles the attack and the next tracker pass (two
+/// ticks); the rest is margin for slow ticks and slowed tick rates.
+pub const COMBAT_QUIET: Duration = Duration::from_millis(400);
+
+/// The longest an action may keep sending combat packets.
+pub const COMBAT_MAX: Duration = Duration::from_secs(10);
+
+/// How long [`CombatScript::place`] waits for the teleport to be confirmed.
+const PLACE_TIMEOUT: Duration = Duration::from_secs(10);
+
+// =============================================================================================
+// Servers
+// =============================================================================================
+
+/// Settings of a [`CombatServer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CombatSetup {
+    /// The players, all operators, joined in this order.
+    pub players: Vec<String>,
+    /// The `difficulty` command's argument (`peaceful`, `easy`, `normal`, `hard`).
+    pub difficulty: String,
+    /// View and simulation distance.
+    pub view_distance: u8,
+}
+
+impl Default for CombatSetup {
+    /// Attacker, Victim and Observer at difficulty normal, view distance 4.
+    fn default() -> Self {
+        Self {
+            players: ["Attacker", "Victim", "Observer"]
+                .map(str::to_owned)
+                .to_vec(),
+            difficulty: "normal".to_owned(),
+            view_distance: 4,
+        }
+    }
+}
+
+impl CombatSetup {
+    /// The same setup with these players (all operators, joined in this order).
+    #[must_use]
+    pub fn with_players(mut self, names: &[&str]) -> Self {
+        self.players = names.iter().map(|&n| n.to_owned()).collect();
+        self
+    }
+}
+
+/// A server for a combat script (see the module documentation).
+pub struct CombatServer {
+    tick: TickServer,
+    players: Vec<String>,
+}
+
+impl CombatServer {
+    /// Starts a server of `kind` with the tick harness's world rules and the combat rules.
+    pub fn start(kind: Kind, setup: &CombatSetup) -> Result<Self> {
+        let names: Vec<&str> = setup.players.iter().map(String::as_str).collect();
+        let tick_setup = TickSetup::default()
+            .with_operators(&names)
+            .with_distances(setup.view_distance, setup.view_distance);
+        let tick = TickServer::start(kind, &tick_setup)?;
+        let mut rcon = tick.connect()?;
+        let difficulty = format!("difficulty {}", setup.difficulty);
+        for rule in [
+            difficulty.as_str(),
+            "gamerule natural_health_regeneration false",
+            "gamerule pvp true",
+            // RCON commands are not echoed to the operators' chat.
+            "gamerule log_admin_commands false",
+        ] {
+            let answer = rcon.command(rule)?;
+            println!("{kind:?} `{rule}`: {}", answer.trim());
+        }
+        Ok(Self {
+            tick,
+            players: setup.players.clone(),
+        })
+    }
+
+    /// Which server this is.
+    pub fn kind(&self) -> Kind {
+        self.tick.kind()
+    }
+
+    /// The game address.
+    pub fn addr(&self) -> SocketAddr {
+        self.tick.addr()
+    }
+
+    /// The remote console of the server.
+    pub fn rcon_target(&self) -> Result<RconTarget> {
+        self.tick.rcon_target()
+    }
+
+    /// A connected remote console.
+    pub fn connect(&self) -> Result<Rcon> {
+        self.tick.connect()
+    }
+
+    /// The underlying tick server (its Paper container, its saved chunks).
+    pub fn tick_server(&self) -> &TickServer {
+        &self.tick
+    }
+
+    /// The players of the setup, in join order.
+    pub fn players(&self) -> &[String] {
+        &self.players
+    }
+
+    /// Stops the server (see [`TickServer::stop`]); the world is dropped.
+    pub fn stop(self) -> Result<()> {
+        drop(self.tick.stop()?);
+        Ok(())
+    }
+}
+
+// =============================================================================================
+// Actions
+// =============================================================================================
+
+/// One step of [`CombatScript::act`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Act {
+    /// `attack` on an entity id.
+    Attack {
+        /// The attacking player.
+        who: String,
+        /// The target's entity id.
+        target: i32,
+    },
+    /// `punch` (the swing of an empty left click, and the swing after an attack).
+    Punch {
+        /// The swinging player.
+        who: String,
+    },
+    /// `interact` on an entity id.
+    Interact {
+        /// The interacting player.
+        who: String,
+        /// The target's entity id.
+        target: i32,
+        /// The hand.
+        hand: InteractionHand,
+        /// Where the look ray hit the target (relative to the target's position).
+        location: [f64; 3],
+        /// The secondary-action (sneak) flag.
+        sneak: bool,
+    },
+    /// `set_carried_item`.
+    Hotbar {
+        /// The player.
+        who: String,
+        /// The hotbar slot (0..=8).
+        slot: i16,
+    },
+    /// `player_command` start or stop sprinting.
+    Sprint {
+        /// The player.
+        who: String,
+        /// Start (`true`) or stop.
+        start: bool,
+    },
+    /// `player_action` drop one item (or the whole stack).
+    Drop {
+        /// The player.
+        who: String,
+        /// Ctrl+Q.
+        whole: bool,
+    },
+    /// One client tick of movement: `move_player_pos` with the on-ground flag and
+    /// `client_tick_end`.
+    Move {
+        /// The player.
+        who: String,
+        /// Feet position.
+        pos: [f64; 3],
+        /// The on-ground flag.
+        on_ground: bool,
+    },
+    /// An RCON command (its answer is recorded).
+    Command(String),
+    /// Reads every client for this long before the next step.
+    Wait(Duration),
+}
+
+impl Act {
+    /// [`Act::Attack`].
+    pub fn attack(who: &str, target: i32) -> Self {
+        Self::Attack {
+            who: who.to_owned(),
+            target,
+        }
+    }
+
+    /// [`Act::Punch`].
+    pub fn punch(who: &str) -> Self {
+        Self::Punch {
+            who: who.to_owned(),
+        }
+    }
+
+    /// [`Act::Interact`] with the main hand.
+    pub fn interact(who: &str, target: i32, location: [f64; 3], sneak: bool) -> Self {
+        Self::Interact {
+            who: who.to_owned(),
+            target,
+            hand: InteractionHand::MainHand,
+            location,
+            sneak,
+        }
+    }
+
+    /// [`Act::Hotbar`].
+    pub fn hotbar(who: &str, slot: i16) -> Self {
+        Self::Hotbar {
+            who: who.to_owned(),
+            slot,
+        }
+    }
+
+    /// [`Act::Sprint`].
+    pub fn sprint(who: &str, start: bool) -> Self {
+        Self::Sprint {
+            who: who.to_owned(),
+            start,
+        }
+    }
+
+    /// [`Act::Drop`] of one item.
+    pub fn drop_one(who: &str) -> Self {
+        Self::Drop {
+            who: who.to_owned(),
+            whole: false,
+        }
+    }
+
+    /// [`Act::Move`].
+    pub fn move_to(who: &str, pos: [f64; 3], on_ground: bool) -> Self {
+        Self::Move {
+            who: who.to_owned(),
+            pos,
+            on_ground,
+        }
+    }
+
+    /// [`Act::Command`].
+    pub fn command(command: &str) -> Self {
+        Self::Command(command.to_owned())
+    }
+
+    /// [`Act::Wait`] of `ms` milliseconds.
+    pub fn wait_ms(ms: u64) -> Self {
+        Self::Wait(Duration::from_millis(ms))
+    }
+
+    /// A short description for reports.
+    pub fn text(&self, names: &Names) -> String {
+        match self {
+            Self::Attack { who, target } => format!("{who} attack {}", names.name(*target)),
+            Self::Punch { who } => format!("{who} punch"),
+            Self::Interact {
+                who,
+                target,
+                hand,
+                location,
+                sneak,
+            } => format!(
+                "{who} interact {} {hand:?} at ({}, {}, {}) sneak {sneak}",
+                names.name(*target),
+                location[0],
+                location[1],
+                location[2]
+            ),
+            Self::Hotbar { who, slot } => format!("{who} hotbar {slot}"),
+            Self::Sprint { who, start } => {
+                format!("{who} {} sprinting", if *start { "start" } else { "stop" })
+            }
+            Self::Drop { who, whole } => {
+                format!("{who} drop {}", if *whole { "stack" } else { "one" })
+            }
+            Self::Move {
+                who,
+                pos,
+                on_ground,
+            } => format!(
+                "{who} move ({}, {}, {}) on_ground {on_ground}",
+                pos[0], pos[1], pos[2]
+            ),
+            Self::Command(command) => format!("rcon {command}"),
+            Self::Wait(duration) => format!("wait {} ms", duration.as_millis()),
+        }
+    }
+}
+
+// =============================================================================================
+// Records
+// =============================================================================================
+
+/// Entity names for rendering: players by name, other entities as `<type>#<id>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Names(BTreeMap<i32, String>);
+
+impl Names {
+    /// The name of entity `id` (`#<id>` when unknown).
+    pub fn name(&self, id: i32) -> String {
+        self.0.get(&id).cloned().unwrap_or_else(|| format!("#{id}"))
+    }
+
+    /// Names entity `id`.
+    pub fn insert(&mut self, id: i32, name: impl Into<String>) {
+        self.0.insert(id, name.into());
+    }
+
+    /// Learns the entities `packets` spawn (`add_entity`), keeping names already known.
+    pub fn learn(&mut self, packets: &[Captured]) {
+        for packet in packets {
+            if packet.state != State::Play || packet.id != cb::ADD_ENTITY {
+                continue;
+            }
+            if let Ok(add) = decode_exact::<AddEntity>(&packet.body) {
+                let id = add.entity_id.0;
+                self.0.entry(id).or_insert_with(|| {
+                    format!("{}#{id}", entry("minecraft:entity_type", add.entity_type.0))
+                });
+            }
+        }
+    }
+}
+
+/// What one client received during an action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerLog {
+    /// The player.
+    pub name: String,
+    /// Trace index of the first packet of the action (into the player's current session).
+    pub from: usize,
+    /// Trace index after the last packet of the action.
+    pub to: usize,
+    /// The rendered packets with their arrival in milliseconds after the action's first step.
+    pub lines: Vec<(i64, String)>,
+    /// The kick reason, when the player was kicked during the action.
+    pub kicked: Option<String>,
+}
+
+impl PlayerLog {
+    /// The rendered lines without their times.
+    pub fn texts(&self) -> Vec<&str> {
+        self.lines.iter().map(|(_, l)| l.as_str()).collect()
+    }
+}
+
+/// One [`CombatScript::act`]: the steps with their send times and every client's packets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CombatRecord {
+    /// The label.
+    pub label: String,
+    /// The steps as text with their send time in milliseconds after the first.
+    pub steps: Vec<(i64, String)>,
+    /// What each client received, in join order.
+    pub players: Vec<PlayerLog>,
+}
+
+impl CombatRecord {
+    /// The log of `name`.
+    pub fn player(&self, name: &str) -> Option<&PlayerLog> {
+        self.players.iter().find(|p| p.name == name)
+    }
+
+    /// The rendered lines of `name` (empty when unknown).
+    pub fn lines(&self, name: &str) -> Vec<&str> {
+        self.player(name).map_or_default(PlayerLog::texts)
+    }
+
+    /// The record as report text: the steps, then every client's timed lines.
+    pub fn text(&self) -> String {
+        let mut out = format!("== {}\n", self.label);
+        for (ms, step) in &self.steps {
+            let _ = writeln!(out, "  @{ms:>5} > {step}");
+        }
+        for player in &self.players {
+            let _ = writeln!(out, "  [{}]", player.name);
+            for (ms, line) in &player.lines {
+                let _ = writeln!(out, "    +{ms:>5} {line}");
+            }
+            if let Some(reason) = &player.kicked {
+                let _ = writeln!(out, "    KICKED: {reason}");
+            }
+        }
+        out
+    }
+}
+
+// =============================================================================================
+// Scripts
+// =============================================================================================
+
+/// One player of a combat script.
+pub struct Fighter {
+    /// The name.
+    pub name: String,
+    /// The connection (`None` after a kick until [`CombatScript::rejoin`]).
+    pub session: Option<Session>,
+    /// The entity id of the current connection.
+    pub entity_id: i32,
+}
+
+/// Players on a running server, driven in real time (see the module documentation).
+pub struct CombatScript<'a> {
+    server: &'a CombatServer,
+    rcon: Rcon,
+    fighters: Vec<Fighter>,
+    names: Names,
+    quiet: Duration,
+    records: Vec<CombatRecord>,
+}
+
+impl<'a> CombatScript<'a> {
+    /// Joins every player of the server's setup as an operator, in order, and settles.
+    pub async fn start(server: &'a CombatServer) -> Result<Self> {
+        let rcon = server.connect()?;
+        let mut script = Self {
+            server,
+            rcon,
+            fighters: Vec::new(),
+            names: Names::default(),
+            quiet: COMBAT_QUIET,
+            records: Vec::new(),
+        };
+        for name in server.players() {
+            let (session, id) = join(server.addr(), name).await?;
+            script.names.insert(id, name.clone());
+            script.fighters.push(Fighter {
+                name: name.clone(),
+                session: Some(session),
+                entity_id: id,
+            });
+        }
+        script.settle().await?;
+        Ok(script)
+    }
+
+    /// Uses `quiet` instead of [`COMBAT_QUIET`] for the next actions (longer for slowed tick
+    /// rates).
+    pub fn set_quiet(&mut self, quiet: Duration) {
+        self.quiet = quiet;
+    }
+
+    /// The entity id of player `name`.
+    pub fn id(&self, name: &str) -> Result<i32> {
+        Ok(self.fighter(name)?.entity_id)
+    }
+
+    /// The entity names known so far.
+    pub fn names(&self) -> &Names {
+        &self.names
+    }
+
+    /// The first entity of type `kind` (`armor_stand`, `item`) any client saw spawn after
+    /// joining, newest first.
+    pub fn find_entity(&self, kind: &str) -> Option<i32> {
+        let prefix = format!("{kind}#");
+        self.names
+            .0
+            .iter()
+            .rev()
+            .find(|(_, n)| n.starts_with(&prefix))
+            .map(|(id, _)| *id)
+    }
+
+    /// The connection of player `name`.
+    pub fn session(&mut self, name: &str) -> Result<&mut Session> {
+        self.fighter_mut(name)?
+            .session
+            .as_mut()
+            .with_context(|| format!("{name} is not connected"))
+    }
+
+    /// Every record so far.
+    pub fn records(&self) -> &[CombatRecord] {
+        &self.records
+    }
+
+    /// Runs an RCON command without recording it.
+    pub fn command(&mut self, command: &str) -> Result<String> {
+        self.rcon.command(command)
+    }
+
+    /// Teleports `name` to `pos` facing `yaw`/`pitch` with RCON `tp`, waits until the client
+    /// confirmed it, sends one on-ground move at `pos` and settles.
+    pub async fn place(&mut self, name: &str, pos: [f64; 3], yaw: f32, pitch: f32) -> Result<()> {
+        let mark = self.session(name)?.mark();
+        let command = format!("tp {name} {} {} {} {yaw} {pitch}", pos[0], pos[1], pos[2]);
+        self.rcon.command(&command)?;
+        let teleport = cb::PLAYER_POSITION;
+        let session = self.session(name)?;
+        let arrived = session
+            .pump_until(PLACE_TIMEOUT, &mut |t| {
+                t.play_since(mark, teleport).next().is_some()
+            })
+            .await?;
+        if !arrived {
+            bail!("{name} received no teleport for `{command}`");
+        }
+        // The confirmation leaves 100 ms after the teleport (see `TestClient::play`).
+        session.pump_for(Duration::from_millis(250)).await?;
+        session.move_tick(pos[0], pos[1], pos[2]).await?;
+        self.settle().await
+    }
+
+    /// Runs `steps` in order, then reads every client until no combat packet arrived for the
+    /// quiet period, and records it all as `label`.
+    pub async fn act(&mut self, label: &str, steps: &[Act]) -> Result<CombatRecord> {
+        let marks: Vec<Option<usize>> = self
+            .fighters
+            .iter()
+            .map(|f| f.session.as_ref().map(Session::mark))
+            .collect();
+        let start = Instant::now();
+        let mut texts = Vec::new();
+        let mut kicks: BTreeMap<String, String> = BTreeMap::new();
+        for step in steps {
+            let at = millis(start, Instant::now());
+            let mut text = step.text(&self.names);
+            match step {
+                Act::Wait(duration) => {
+                    kicks.extend(self.read_all(Some(*duration)).await);
+                }
+                Act::Command(command) => {
+                    let answer = self.rcon.command(command)?;
+                    let _ = write!(text, " -> {}", answer.trim());
+                }
+                other => {
+                    if let Err(e) = self.send_step(other).await {
+                        let _ = write!(text, " (send failed: {e:#})");
+                    }
+                }
+            }
+            texts.push((at, text));
+        }
+        kicks.extend(self.read_all(None).await);
+        let record = self.collect(label, start, &marks, texts, &kicks);
+        for name in kicks.keys() {
+            if let Ok(fighter) = self.fighter_mut(name) {
+                fighter.session = None;
+            }
+        }
+        self.records.push(record.clone());
+        Ok(record)
+    }
+
+    /// Joins `name` again after a kick (or a disconnect) and settles.
+    pub async fn rejoin(&mut self, name: &str) -> Result<()> {
+        let addr = self.server.addr();
+        let (session, id) = join(addr, name).await?;
+        self.names.insert(id, name.to_owned());
+        let fighter = self.fighter_mut(name)?;
+        fighter.session = Some(session);
+        fighter.entity_id = id;
+        self.settle().await
+    }
+
+    /// Reads every client until quiet.
+    pub async fn settle(&mut self) -> Result<()> {
+        let kicks = self.read_all(None).await;
+        if let Some((name, reason)) = kicks.into_iter().next() {
+            bail!("{name} lost its connection while settling: {reason}");
+        }
+        Ok(())
+    }
+
+    /// Lets `duration` pass while reading every client, then settles.
+    pub async fn wait(&mut self, duration: Duration) -> Result<()> {
+        let kicks = self.read_all(Some(duration)).await;
+        if let Some((name, reason)) = kicks.into_iter().next() {
+            bail!("{name} lost its connection while waiting: {reason}");
+        }
+        self.settle().await
+    }
+
+    /// Disconnects everyone and returns the records.
+    pub async fn finish(mut self) -> Result<Vec<CombatRecord>> {
+        for fighter in &mut self.fighters {
+            if let Some(session) = fighter.session.take() {
+                drop(session.disconnect().await);
+            }
+        }
+        Ok(self.records)
+    }
+
+    fn fighter(&self, name: &str) -> Result<&Fighter> {
+        self.fighters
+            .iter()
+            .find(|f| f.name == name)
+            .with_context(|| format!("no player {name}"))
+    }
+
+    fn fighter_mut(&mut self, name: &str) -> Result<&mut Fighter> {
+        self.fighters
+            .iter_mut()
+            .find(|f| f.name == name)
+            .with_context(|| format!("no player {name}"))
+    }
+
+    /// Sends the packets of one step (not a wait or a command).
+    async fn send_step(&mut self, step: &Act) -> Result<()> {
+        match step {
+            Act::Attack { who, target } => {
+                self.session(who)?
+                    .send(&Attack {
+                        entity_id: VarInt(*target),
+                    })
+                    .await
+            }
+            Act::Punch { who } => self.session(who)?.send(&Punch).await,
+            Act::Interact {
+                who,
+                target,
+                hand,
+                location,
+                sneak,
+            } => {
+                self.session(who)?
+                    .send(&Interact {
+                        entity_id: VarInt(*target),
+                        hand: *hand,
+                        location: LpVec3(Vec3::new(location[0], location[1], location[2])),
+                        using_secondary_action: *sneak,
+                    })
+                    .await
+            }
+            Act::Hotbar { who, slot } => self.session(who)?.set_carried_item(*slot).await,
+            Act::Sprint { who, start } => {
+                let id = self.id(who)?;
+                let action = if *start {
+                    player_command_action::START_SPRINTING
+                } else {
+                    player_command_action::STOP_SPRINTING
+                };
+                self.session(who)?
+                    .send(&PlayerCommand {
+                        entity_id: VarInt(id),
+                        action: VarInt(action),
+                        data: VarInt(0),
+                    })
+                    .await
+            }
+            Act::Drop { who, whole } => self.session(who)?.drop_item(*whole).await,
+            Act::Move {
+                who,
+                pos,
+                on_ground,
+            } => {
+                let session = self.session(who)?;
+                session
+                    .send(&play::MovePlayerPos {
+                        x: pos[0],
+                        y: pos[1],
+                        z: pos[2],
+                        flags: if *on_ground { move_flags::ON_GROUND } else { 0 },
+                    })
+                    .await?;
+                session.send(&ClientTickEnd).await
+            }
+            Act::Command(_) | Act::Wait(_) => Ok(()),
+        }
+    }
+
+    /// Reads every connected client at the same time: for `duration`, or until no combat
+    /// packet arrived for the quiet period (`None`). Returns the players whose connection
+    /// ended, with the reason.
+    async fn read_all(&mut self, duration: Option<Duration>) -> BTreeMap<String, String> {
+        let quiet = self.quiet;
+        let reads = self.fighters.iter_mut().filter_map(|fighter| {
+            let session = fighter.session.as_mut()?;
+            let name = fighter.name.clone();
+            Some(async move {
+                let read = match duration {
+                    Some(duration) => session.pump_for(duration).await,
+                    None => session
+                        .pump_until_signal_quiet(quiet, COMBAT_MAX, &mut |p| {
+                            p.state == State::Play && is_combat_packet(p.id)
+                        })
+                        .await
+                        .map(drop),
+                };
+                (name, read)
+            })
+        });
+        let mut ended = BTreeMap::new();
+        for (name, read) in join_all(reads).await {
+            if let Err(e) = read {
+                let reason = e
+                    .chain()
+                    .find_map(|c| c.downcast_ref::<Kicked>().map(ToString::to_string))
+                    .unwrap_or_else(|| format!("{e:#}"));
+                ended.insert(name, reason);
+            }
+        }
+        ended
+    }
+
+    /// Builds the record of an action from the trace marks taken before it.
+    fn collect(
+        &mut self,
+        label: &str,
+        start: Instant,
+        marks: &[Option<usize>],
+        steps: Vec<(i64, String)>,
+        kicks: &BTreeMap<String, String>,
+    ) -> CombatRecord {
+        for (fighter, mark) in self.fighters.iter().zip(marks) {
+            if let (Some(session), Some(from)) = (&fighter.session, *mark) {
+                let packets = session.trace().packets.get(from..).unwrap_or_default();
+                self.names.learn(packets);
+            }
+        }
+        let mut players = Vec::new();
+        for (fighter, mark) in self.fighters.iter().zip(marks) {
+            let (Some(session), Some(from)) = (&fighter.session, *mark) else {
+                continue;
+            };
+            let to = session.mark();
+            let mut lines = Vec::new();
+            for index in from..to {
+                let packet = &session.trace().packets[index];
+                if let Some(line) = render_packet(packet, &self.names) {
+                    let ms = session
+                        .arrival(index)
+                        .map_or(-1, |arrival| millis(start, arrival));
+                    lines.push((ms, line));
+                }
+            }
+            players.push(PlayerLog {
+                name: fighter.name.clone(),
+                from,
+                to,
+                lines,
+                kicked: kicks.get(&fighter.name).cloned(),
+            });
+        }
+        CombatRecord {
+            label: label.to_owned(),
+            steps,
+            players,
+        }
+    }
+}
+
+/// Joins `name` as an operator and waits until it may act; returns the session and its entity
+/// id.
+async fn join(addr: SocketAddr, name: &str) -> Result<(Session, i32)> {
+    let session = Session::join_op(addr, name, OPERATOR_LEVEL).await?;
+    let id = session
+        .trace()
+        .own_entity_id()
+        .with_context(|| format!("{name} has no entity id"))?;
+    Ok((session, id))
+}
+
+/// Milliseconds from `start` to `at` (negative before it).
+fn millis(start: Instant, at: Instant) -> i64 {
+    match at.checked_duration_since(start) {
+        Some(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+        None => -i64::try_from((start - at).as_millis()).unwrap_or(i64::MAX),
+    }
+}
+
+/// Polls every future to completion on the current task; outputs in input order.
+async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
+    let mut outputs: Vec<Option<F::Output>> = std::iter::repeat_with(|| None)
+        .take(futures.len())
+        .collect();
+    std::future::poll_fn(|cx| {
+        let mut done = true;
+        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
+            if output.is_none() {
+                match future.as_mut().poll(cx) {
+                    Poll::Ready(value) => *output = Some(value),
+                    Poll::Pending => done = false,
+                }
+            }
+        }
+        if done { Poll::Ready(()) } else { Poll::Pending }
+    })
+    .await;
+    outputs.into_iter().flatten().collect()
+}
+
+// =============================================================================================
+// Rendering
+// =============================================================================================
+
+/// Whether [`render_packet`] renders packet `id` (and so whether it keeps an action going).
+pub fn is_combat_packet(id: i32) -> bool {
+    matches!(
+        id,
+        cb::DAMAGE_EVENT
+            | cb::HURT_ANIMATION
+            | cb::SET_HEALTH
+            | cb::ENTITY_EVENT
+            | cb::SET_ENTITY_MOTION
+            | cb::SOUND
+            | cb::SOUND_ENTITY
+            | cb::ANIMATE
+            | cb::SWING_ANIMATION
+            | cb::LEVEL_PARTICLES
+            | cb::UPDATE_ATTRIBUTES
+            | cb::SET_ENTITY_DATA
+            | cb::SET_EQUIPMENT
+            | cb::CONTAINER_SET_SLOT
+            | cb::SET_PLAYER_INVENTORY
+            | cb::UPDATE_MOB_EFFECT
+            | cb::REMOVE_MOB_EFFECT
+            | cb::PLAYER_POSITION
+            | cb::SYSTEM_CHAT
+            | cb::DISCONNECT
+            | cb::ADD_ENTITY
+            | cb::REMOVE_ENTITIES
+            | cb::PLAYER_COMBAT_KILL
+            | cb::PLAYER_COMBAT_ENTER
+            | cb::PLAYER_COMBAT_END
+            | cb::COOLDOWN
+            | cb::SET_EXPERIENCE
+    )
+}
+
+/// One clientbound play packet as a line, or `None` for packets combat scripts leave out
+/// (movement, chunks, time, keep-alives, light). A body the codec cannot decode is shown as
+/// `<name> <undecodable: ...> <hex>`.
+#[allow(clippy::too_many_lines, reason = "one arm per packet")]
+pub fn render_packet(packet: &Captured, names: &Names) -> Option<String> {
+    if packet.state != State::Play || !is_combat_packet(packet.id) {
+        return None;
+    }
+    let body = packet.body.as_slice();
+    let n = |id: i32| names.name(id);
+    let text = match packet.id {
+        cb::DAMAGE_EVENT => decoded::<DamageEvent>(body).map(|d| {
+            let position = d
+                .source_position
+                .map_or_default(|p| format!(" at ({}, {}, {})", p.x, p.y, p.z));
+            format!(
+                "damage_event {} type {} cause {} direct {}{position}",
+                n(d.entity_id.0),
+                entry("minecraft:damage_type", d.source_type.0),
+                d.source_cause_id.0.map_or_else(|| "-".to_owned(), n),
+                d.source_direct_id.0.map_or_else(|| "-".to_owned(), n),
+            )
+        }),
+        cb::HURT_ANIMATION => decoded::<HurtAnimation>(body)
+            .map(|h| format!("hurt_animation {} yaw {}", n(h.entity_id.0), h.yaw)),
+        cb::SET_HEALTH => decoded::<SetHealth>(body).map(|h| {
+            format!(
+                "set_health {} food {} saturation {}",
+                h.health, h.food.0, h.saturation
+            )
+        }),
+        cb::ENTITY_EVENT => decoded::<EntityEvent>(body)
+            .map(|e| format!("entity_event {} {}", n(e.entity_id), e.event)),
+        cb::SET_ENTITY_MOTION => decoded::<SetEntityMotion>(body).map(|m| {
+            let v = m.velocity.0;
+            format!("motion {} ({}, {}, {})", n(m.entity_id.0), v.x, v.y, v.z)
+        }),
+        cb::SOUND => decoded::<Sound>(body).map(|s| {
+            format!(
+                "sound {} {} at ({}, {}, {}) volume {} pitch {:.3}",
+                sound_name(&s.sound),
+                source_name(s.source.0),
+                f64::from(s.x) / 8.0,
+                f64::from(s.y) / 8.0,
+                f64::from(s.z) / 8.0,
+                s.volume,
+                s.pitch
+            )
+        }),
+        cb::SOUND_ENTITY => decoded::<SoundEntity>(body).map(|s| {
+            format!(
+                "sound_entity {} {} on {} volume {} pitch {:.3}",
+                sound_name(&s.sound),
+                source_name(s.source.0),
+                n(s.entity_id.0),
+                s.volume,
+                s.pitch
+            )
+        }),
+        cb::ANIMATE => decoded::<Animate>(body)
+            .map(|a| format!("animate {} action {}", n(a.entity_id.0), a.action)),
+        cb::SWING_ANIMATION => decoded::<SwingAnimation>(body).map(|s| {
+            format!(
+                "swing {} hand {} type {} duration {}",
+                n(s.entity_id.0),
+                s.hand.0,
+                s.kind.0,
+                s.duration.0
+            )
+        }),
+        cb::LEVEL_PARTICLES => decoded::<LevelParticles>(body).map(|p| {
+            let particle = match &p.particle {
+                ParticleOptions::Simple(id) => entry("minecraft:particle_type", *id),
+                other @ ParticleOptions::Trail(_) => format!("{other:?}"),
+            };
+            format!(
+                "particles {particle} at ({:.4}, {:.4}, {:.4}) dist ({}, {}, {}) speed ({}, {}, {}) count {}",
+                p.x,
+                p.y,
+                p.z,
+                p.x_dist,
+                p.y_dist,
+                p.z_dist,
+                p.x_max_speed,
+                p.y_max_speed,
+                p.z_max_speed,
+                p.count.0
+            )
+        }),
+        cb::UPDATE_ATTRIBUTES => decoded::<UpdateAttributes>(body).map(|u| {
+            let attributes: Vec<String> = u
+                .attributes
+                .iter()
+                .map(|a| {
+                    let modifiers: Vec<String> = a
+                        .modifiers
+                        .iter()
+                        .map(|m| format!("{} {} op {}", m.id, m.amount, m.operation.0))
+                        .collect();
+                    format!(
+                        "{} base {} [{}]",
+                        entry("minecraft:attribute", a.attribute.0),
+                        a.base,
+                        modifiers.join(", ")
+                    )
+                })
+                .collect();
+            format!("attributes {} {}", n(u.entity_id.0), attributes.join("; "))
+        }),
+        cb::SET_ENTITY_DATA => decoded::<SetEntityData>(body).map(|d| {
+            let items: Vec<String> = d
+                .items
+                .iter()
+                .map(|i| format!("{}={:?}", i.index, i.value))
+                .collect();
+            format!("data {} {}", n(d.entity_id.0), items.join(" "))
+        }),
+        cb::SET_EQUIPMENT => {
+            stacks::install();
+            stacks::decode_set_equipment(body)
+                .map(|e| {
+                    let entries: Vec<String> = e
+                        .entries
+                        .iter()
+                        .map(|s| format!("{}={}", s.slot, encoded_text(&s.stack)))
+                        .collect();
+                    format!("equipment {} {}", n(e.entity_id.0), entries.join(" "))
+                })
+                .map_err(|e| format!("<undecodable: {e}>"))
+        }
+        cb::CONTAINER_SET_SLOT => {
+            stacks::install();
+            stacks::decode_container_set_slot(body)
+                .map(|s: ContainerSetSlot| {
+                    format!(
+                        "container_slot {} slot {} {}",
+                        s.container_id.0,
+                        s.slot,
+                        encoded_text(&s.stack)
+                    )
+                })
+                .map_err(|e| format!("<undecodable: {e}>"))
+        }
+        cb::SET_PLAYER_INVENTORY => {
+            stacks::install();
+            stacks::decode_set_player_inventory(body)
+                .map(|s: SetPlayerInventory| {
+                    format!("inventory slot {} {}", s.slot.0, encoded_text(&s.stack))
+                })
+                .map_err(|e| format!("<undecodable: {e}>"))
+        }
+        cb::UPDATE_MOB_EFFECT => decoded::<UpdateMobEffect>(body).map(|e| {
+            format!(
+                "effect {} {} amplifier {} duration {} flags {}",
+                n(e.entity_id.0),
+                entry("minecraft:mob_effect", e.effect.0),
+                e.amplifier.0,
+                e.duration.0,
+                e.flags
+            )
+        }),
+        cb::REMOVE_MOB_EFFECT => decoded::<RemoveMobEffect>(body).map(|e| {
+            format!(
+                "remove_effect {} {}",
+                n(e.entity_id.0),
+                entry("minecraft:mob_effect", e.effect.0)
+            )
+        }),
+        cb::PLAYER_POSITION => decoded::<PlayerPosition>(body).map(|p| {
+            format!(
+                "teleport ({}, {}, {}) yaw {} pitch {}",
+                p.x, p.y, p.z, p.yaw, p.pitch
+            )
+        }),
+        cb::SYSTEM_CHAT => SystemMessage::from_body(body)
+            .map(|m| format!("chat {}", m.plain()))
+            .map_err(|e| format!("<undecodable: {e}>")),
+        cb::DISCONNECT => Ok(format!(
+            "disconnect {}",
+            Kicked::from_body(State::Play, body)
+        )),
+        cb::ADD_ENTITY => decoded::<AddEntity>(body).map(|a| {
+            format!(
+                "add_entity {} at ({}, {}, {})",
+                n(a.entity_id.0),
+                a.x,
+                a.y,
+                a.z
+            )
+        }),
+        cb::REMOVE_ENTITIES => decoded::<RemoveEntities>(body).map(|r| {
+            let ids: Vec<String> = r.entity_ids.iter().map(|id| n(id.0)).collect();
+            format!("remove_entities {}", ids.join(" "))
+        }),
+        _ => Ok(format!("{} ({} bytes)", packet.name(), body.len())),
+    };
+    Some(match text {
+        Ok(text) => text,
+        Err(error) => format!("{} {error} {}", packet.name(), hex(body)),
+    })
+}
+
+fn decoded<T: Decode>(body: &[u8]) -> Result<T, String> {
+    decode_exact::<T>(body).map_err(|e| format!("<undecodable: {e}>"))
+}
+
+/// A registry entry name (`minecraft:` dropped), or `#id`.
+fn entry(registry: &str, id: i32) -> String {
+    u32::try_from(id)
+        .ok()
+        .and_then(|id| plank_items::registry::entry_of(registry, id))
+        .map_or_else(
+            || format!("#{id}"),
+            |name| name.trim_start_matches("minecraft:").to_owned(),
+        )
+}
+
+fn sound_name(sound: &SoundEventRef) -> String {
+    match sound {
+        SoundEventRef::Registry(id) => entry("minecraft:sound_event", *id),
+        SoundEventRef::Direct { location, .. } => location.to_string(),
+    }
+}
+
+fn source_name(source: i32) -> String {
+    const NAMES: [&str; 11] = [
+        "master", "music", "record", "weather", "block", "hostile", "neutral", "player", "ambient",
+        "voice", "ui",
+    ];
+    usize::try_from(source)
+        .ok()
+        .and_then(|i| NAMES.get(i))
+        .map_or_else(|| format!("#{source}"), |&name| name.to_owned())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// The `set_health` values of `log`, in order.
+pub fn healths(log: &PlayerLog) -> Vec<f32> {
+    log.lines
+        .iter()
+        .filter_map(|(_, l)| l.strip_prefix("set_health "))
+        .filter_map(|rest| rest.split(' ').next()?.parse().ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use plank_protocol::Encode;
+    use plank_protocol::packets::play::OptionalVarInt;
+
+    use super::*;
+
+    fn captured<P: Encode>(id: i32, packet: &P) -> Captured {
+        let mut body = Vec::new();
+        packet.encode(&mut body).unwrap();
+        Captured {
+            state: State::Play,
+            id,
+            body,
+        }
+    }
+
+    fn names() -> Names {
+        let mut names = Names::default();
+        names.insert(1, "Attacker");
+        names.insert(2, "Victim");
+        names
+    }
+
+    #[test]
+    fn renders_a_hit() {
+        let player_attack = i32::try_from(
+            plank_items::registry::id_of("minecraft:damage_type", "minecraft:player_attack")
+                .unwrap(),
+        )
+        .unwrap();
+        let damage = captured(
+            cb::DAMAGE_EVENT,
+            &DamageEvent {
+                entity_id: VarInt(2),
+                source_type: VarInt(player_attack),
+                source_cause_id: OptionalVarInt(Some(1)),
+                source_direct_id: OptionalVarInt(Some(1)),
+                source_position: None,
+            },
+        );
+        assert_eq!(
+            render_packet(&damage, &names()).unwrap(),
+            "damage_event Victim type player_attack cause Attacker direct Attacker"
+        );
+        let health = captured(
+            cb::SET_HEALTH,
+            &SetHealth {
+                health: 13.0,
+                food: VarInt(20),
+                saturation: 5.0,
+            },
+        );
+        assert_eq!(
+            render_packet(&health, &names()).unwrap(),
+            "set_health 13 food 20 saturation 5"
+        );
+        let event = captured(cb::ENTITY_EVENT, &EntityEvent::new(7, 35));
+        assert_eq!(
+            render_packet(&event, &names()).unwrap(),
+            "entity_event #7 35"
+        );
+    }
+
+    #[test]
+    fn leaves_movement_out_and_flags_bad_bodies() {
+        let keep_alive = Captured {
+            state: State::Play,
+            id: cb::KEEP_ALIVE,
+            body: vec![0; 8],
+        };
+        assert_eq!(render_packet(&keep_alive, &names()), None);
+        let truncated = Captured {
+            state: State::Play,
+            id: cb::SET_HEALTH,
+            body: vec![0x41],
+        };
+        let line = render_packet(&truncated, &names()).unwrap();
+        assert!(line.contains("undecodable"), "{line}");
+    }
+
+    #[test]
+    fn healths_are_read_back() {
+        let log = PlayerLog {
+            name: "Victim".to_owned(),
+            from: 0,
+            to: 2,
+            lines: vec![
+                (3, "set_health 13 food 20 saturation 5".to_owned()),
+                (5, "sound x".to_owned()),
+                (9, "set_health 12.5 food 20 saturation 5".to_owned()),
+            ],
+            kicked: None,
+        };
+        assert_eq!(healths(&log), vec![13.0, 12.5]);
+    }
+
+    #[test]
+    fn names_learn_spawned_entities() {
+        let stand = i32::try_from(
+            plank_items::registry::id_of("minecraft:entity_type", "minecraft:armor_stand").unwrap(),
+        )
+        .unwrap();
+        let add = captured(
+            cb::ADD_ENTITY,
+            &AddEntity {
+                entity_id: VarInt(40),
+                uuid: uuid::Uuid::nil(),
+                entity_type: VarInt(stand),
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                velocity: LpVec3::ZERO,
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: VarInt(0),
+            },
+        );
+        let mut names = names();
+        names.learn(&[add]);
+        assert_eq!(names.name(40), "armor_stand#40");
+        assert_eq!(names.name(1), "Attacker");
+        assert_eq!(names.name(99), "#99");
+    }
+
+    #[test]
+    fn act_texts() {
+        let names = names();
+        assert_eq!(
+            Act::attack("Attacker", 2).text(&names),
+            "Attacker attack Victim"
+        );
+        assert_eq!(Act::wait_ms(250).text(&names), "wait 250 ms");
+        assert_eq!(
+            Act::interact("Attacker", 2, [0.0, 1.8, 0.0], true).text(&names),
+            "Attacker interact Victim MainHand at (0, 1.8, 0) sneak true"
+        );
+    }
+}

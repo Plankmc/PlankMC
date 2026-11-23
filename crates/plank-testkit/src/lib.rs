@@ -34,6 +34,10 @@
 //! * [`tick_cases`]: the M9 tick harness: a frozen join as operator, `tick step 1` steps
 //!   delimited by `ticking_step` with filtered settles, and per-step rendering of block
 //!   changes, level events, sounds, block events and `neighbor_updates` debug events.
+//! * [`combat_cases`]: the M10 real-time melee harness: two to five operator clients placed at
+//!   exact positions and rotations, attack, punch, interact, hotbar, sprint, drop and move
+//!   senders, and per-client packet logs of combat packets (damage, health, motion, sounds,
+//!   attributes, entity data, equipment, kicks).
 //! * [`auth_server`]: a fake Minecraft services server (discovery, `join`, `hasJoined`,
 //!   `/publickeys`) with fault modes and a fixed test services key, for online-mode tests.
 
@@ -44,6 +48,7 @@
 pub mod auth_server;
 pub mod blocks_cases;
 pub mod client;
+pub mod combat_cases;
 pub mod compare;
 pub mod debug_trace;
 pub mod fixtures;
