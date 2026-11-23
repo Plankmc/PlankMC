@@ -3,6 +3,7 @@
 use plank_worldgen::climate::{
     Parameter, ParameterList, ParameterPoint, TargetPoint, quantize_coord,
 };
+use plank_worldgen::{biome::MultiNoiseBiomeSource, biome_id};
 
 #[test]
 fn climate_parameters_quantize_and_measure_like_vanilla() {
@@ -42,4 +43,43 @@ fn climate_search_uses_all_dimensions_and_keeps_first_tie() {
         all_dimensions.find(&TargetPoint::from_floats(0.0, 0.0, 0.0, 0.0, 0.0, 0.3)),
         &"offset"
     );
+}
+
+#[test]
+fn vanilla_multi_noise_presets_match_fixed_targets() {
+    let overworld = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+    let nether = MultiNoiseBiomeSource::from_preset("minecraft:nether").unwrap();
+    assert_eq!(overworld.parameter_count(), 7_594);
+    assert_eq!(nether.parameter_count(), 5);
+
+    let overworld_cases = [
+        ((0.0, 0.0, 0.0, 0.0, 0.0, 0.0), "minecraft:river"),
+        ((-0.45, 0.0, 0.2, 0.0, 0.0, 0.0), "minecraft:river"),
+        ((0.8, -0.8, 0.4, 0.2, 0.0, 0.0), "minecraft:river"),
+        ((0.0, 0.0, 0.2, -0.3, 1.0, 0.0), "minecraft:river"),
+        (
+            (-0.2, 0.0, -0.8, 0.0, 0.0, 0.0),
+            "minecraft:deep_cold_ocean",
+        ),
+        ((-0.3, 0.0, 0.5, -0.8, 0.0, 0.7), "minecraft:frozen_peaks"),
+        ((0.3, 0.3, 0.3, 0.5, 0.0, -0.9), "minecraft:jungle"),
+    ];
+    for ((temperature, humidity, continents, erosion, depth, weirdness), expected) in
+        overworld_cases
+    {
+        let target =
+            TargetPoint::from_floats(temperature, humidity, continents, erosion, depth, weirdness);
+        assert_eq!(overworld.find(&target), biome_id(expected).unwrap());
+    }
+
+    for ((temperature, humidity), expected) in [
+        ((0.0, 0.0), "minecraft:nether_wastes"),
+        ((0.0, -0.5), "minecraft:soul_sand_valley"),
+        ((0.4, 0.0), "minecraft:crimson_forest"),
+        ((0.0, 0.5), "minecraft:warped_forest"),
+        ((-0.5, 0.0), "minecraft:basalt_deltas"),
+    ] {
+        let target = TargetPoint::from_floats(temperature, humidity, 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(nether.find(&target), biome_id(expected).unwrap());
+    }
 }
