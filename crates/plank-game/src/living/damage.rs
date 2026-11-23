@@ -7,7 +7,7 @@
 //! [`crate::entity::events::EntityEvent::PlayerHurt`]; the application runs [`hurt`] for it
 //! during the drain. `/damage` and `/kill` call the same entry.
 //!
-//! What the pipeline tells the application, in order, through [`LivingEvents`]:
+//! What the pipeline tells the application, in order, through [`LivingEvents`](super::LivingEvents):
 //! [`LivingEvent::CombatEnter`] (the first hurt by a living cause),
 //! [`LivingEvent::HealthChanged`] at each `setHealth` (Paper's lone `max_health` snapshot,
 //! D33), [`LivingEvent::DamageEvent`], [`LivingEvent::MotionChanged`] (`markHurt`),
