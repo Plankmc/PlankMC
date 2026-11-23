@@ -22,23 +22,24 @@ fn climate_search_uses_all_dimensions_and_keeps_first_tie() {
     let first = ParameterPoint::new(Parameter::point(-0.5), zero, zero, zero, zero, zero, 0.0);
     let second = ParameterPoint::new(Parameter::point(0.5), zero, zero, zero, zero, zero, 0.0);
     let offset = ParameterPoint::new(zero, zero, zero, zero, zero, zero, 0.25);
-    let list = ParameterList::new(vec![
+    let ties = ParameterList::new(vec![(first, "first"), (second, "second")]).unwrap();
+
+    assert_eq!(
+        ties.find(&TargetPoint::from_floats(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+        &"first"
+    );
+    assert_eq!(
+        ties.find(&TargetPoint::from_floats(0.6, 0.0, 0.0, 0.0, 0.0, 0.0)),
+        &"second"
+    );
+    let all_dimensions = ParameterList::new(vec![
         (first, "first"),
         (second, "second"),
         (offset, "offset"),
     ])
     .unwrap();
-
     assert_eq!(
-        list.find(&TargetPoint::from_floats(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
-        &"first"
-    );
-    assert_eq!(
-        list.find(&TargetPoint::from_floats(0.6, 0.0, 0.0, 0.0, 0.0, 0.0)),
-        &"second"
-    );
-    assert_eq!(
-        list.find(&TargetPoint::from_floats(0.0, 0.0, 0.0, 0.0, 0.0, 0.3)),
+        all_dimensions.find(&TargetPoint::from_floats(0.0, 0.0, 0.0, 0.0, 0.0, 0.3)),
         &"offset"
     );
 }
