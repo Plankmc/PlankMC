@@ -6,6 +6,11 @@
 //! the number providers `uniform` and `binomial`). Anything else fails decoding, and the
 //! `every_block_table_decodes` test decodes all 1201 tables, so a new version that starts
 //! using another type is caught by the tests instead of silently dropping loot.
+//!
+//! The requirements of enchantment effects (M10 design D34) have their own model at the end
+//! ([`EffectCondition`]: `entity_properties` with entity predicates, `damage_source_properties`,
+//! `random_chance` with `enchantment_level`, `enchantment_active_check`, `match_tool`,
+//! `location_check`, `weather_check`), evaluated by `crate::enchant::condition`.
 
 use std::collections::BTreeMap;
 
@@ -839,4 +844,577 @@ fn item_matcher(value: &Value) -> Result<ItemMatcher> {
             .transpose()?,
         enchantments,
     })
+}
+
+// =============================================================================================
+// Enchantment conditions (M10 design D34)
+// =============================================================================================
+//
+// Enchantment effects are gated by loot conditions evaluated against the enchanted-damage,
+// item, location and entity contexts (`LootContextParamSets.ENCHANTED_*`). They are modelled
+// apart from the block-table [`Condition`] (whose evaluator belongs to the block drops) and
+// evaluated by `crate::enchant::condition`.
+
+/// A loot condition of an enchantment effect's `requirements`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EffectCondition {
+    /// `any_of`.
+    AnyOf(Vec<EffectCondition>),
+    /// `all_of`.
+    AllOf(Vec<EffectCondition>),
+    /// `inverted`.
+    Inverted(Box<EffectCondition>),
+    /// `random_chance`: `nextFloat() < chance` (the context's random).
+    RandomChance(EffectNumber),
+    /// `match_tool`: the context's tool (the enchanted item).
+    MatchTool(ItemMatcher),
+    /// `entity_properties`: the predicate holds for the context's entity `entity`.
+    EntityProperties {
+        /// Which entity of the context.
+        entity: EntityTarget,
+        /// The predicate (an empty one holds for any present entity).
+        predicate: Box<EntityPredicate>,
+    },
+    /// `damage_source_properties`.
+    DamageSource(Box<DamageSourcePredicate>),
+    /// `enchantment_active_check`: the location context's "was active" flag.
+    EnchantmentActive(bool),
+    /// `location_check` at the context's origin plus an offset.
+    LocationCheck {
+        /// Offset from the origin.
+        offset: [i32; 3],
+        /// The location predicate.
+        predicate: LocationPredicate,
+    },
+    /// `weather_check`.
+    WeatherCheck {
+        /// Required raining state.
+        raining: Option<bool>,
+        /// Required thundering state.
+        thundering: Option<bool>,
+    },
+}
+
+/// A float number provider of an enchantment condition.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EffectNumber {
+    /// A loot float provider (constant, uniform).
+    Loot(FloatProvider),
+    /// `enchantment_level`: a level-based value at the context's enchantment level.
+    EnchantmentLevel(crate::enchant::value::LevelBasedValue),
+}
+
+/// `LootContext.EntityTarget`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityTarget {
+    /// `this`.
+    This,
+    /// `attacker` (the damage source's causing entity).
+    Attacker,
+    /// `direct_attacker` (the damage source's direct entity).
+    DirectAttacker,
+    /// `attacking_player`.
+    AttackingPlayer,
+}
+
+/// `MinMaxBounds.Doubles`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DoubleBounds {
+    /// Lower bound (inclusive).
+    pub min: Option<f64>,
+    /// Upper bound (inclusive).
+    pub max: Option<f64>,
+}
+
+impl DoubleBounds {
+    /// `matches(value)`.
+    pub fn matches(&self, value: f64) -> bool {
+        self.min.is_none_or(|min| min <= value) && self.max.is_none_or(|max| value <= max)
+    }
+
+    /// `matchesSqr(squared)`: the bounds compared with a squared length.
+    pub fn matches_sqr(&self, squared: f64) -> bool {
+        self.min.is_none_or(|min| min * min <= squared)
+            && self.max.is_none_or(|max| squared <= max * max)
+    }
+}
+
+/// `MinMaxBounds.Ints`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IntBounds {
+    /// Lower bound (inclusive).
+    pub min: Option<i32>,
+    /// Upper bound (inclusive).
+    pub max: Option<i32>,
+}
+
+impl IntBounds {
+    /// `matches(value)`.
+    pub fn matches(&self, value: i32) -> bool {
+        self.min.is_none_or(|min| min <= value) && self.max.is_none_or(|max| value <= max)
+    }
+}
+
+/// `EntityFlagsPredicate`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct FlagsPredicate {
+    /// `is_on_ground`.
+    pub on_ground: Option<bool>,
+    /// `is_on_fire`.
+    pub on_fire: Option<bool>,
+    /// `is_sneaking`.
+    pub sneaking: Option<bool>,
+    /// `is_sprinting`.
+    pub sprinting: Option<bool>,
+    /// `is_swimming`.
+    pub swimming: Option<bool>,
+    /// `is_flying`: fall flying, or a player's `abilities.flying`.
+    pub flying: Option<bool>,
+    /// `is_baby`.
+    pub baby: Option<bool>,
+    /// `is_in_water`.
+    pub in_water: Option<bool>,
+    /// `is_fall_flying`.
+    pub fall_flying: Option<bool>,
+}
+
+/// `MovementPredicate` (the entity's known movement and fall distance).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MovementPredicate {
+    /// `x`.
+    pub x: DoubleBounds,
+    /// `y`.
+    pub y: DoubleBounds,
+    /// `z`.
+    pub z: DoubleBounds,
+    /// `speed` (compared squared).
+    pub speed: DoubleBounds,
+    /// `horizontal_speed` (compared squared).
+    pub horizontal_speed: DoubleBounds,
+    /// `vertical_speed` (the absolute vertical motion).
+    pub vertical_speed: DoubleBounds,
+    /// `fall_distance`.
+    pub fall_distance: DoubleBounds,
+}
+
+/// `LocationPredicate`: the parts enchantments use.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LocationPredicate {
+    /// `block`.
+    pub block: Option<BlockMatcher>,
+    /// `can_see_sky`.
+    pub can_see_sky: Option<bool>,
+}
+
+/// `PlayerPredicate`: experience level, food and game mode.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlayerPredicate {
+    /// `level` (experience level).
+    pub level: IntBounds,
+    /// `food.level`.
+    pub food_level: IntBounds,
+    /// `food.saturation`.
+    pub food_saturation: DoubleBounds,
+    /// `gamemode`: any of these (any when absent).
+    pub game_modes: Option<Vec<plank_types::GameMode>>,
+}
+
+/// `EntityPredicate` (26.x: a map of sub-predicates; every present one must hold).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EntityPredicate {
+    /// `minecraft:entity_type`.
+    pub entity_type: Option<IdSet>,
+    /// `minecraft:flags`.
+    pub flags: Option<FlagsPredicate>,
+    /// `minecraft:movement`.
+    pub movement: Option<MovementPredicate>,
+    /// `minecraft:location`: at the entity's position.
+    pub location: Option<LocationPredicate>,
+    /// `minecraft:stepping_on`: at the block the entity stands on.
+    pub stepping_on: Option<LocationPredicate>,
+    /// `minecraft:movement_affected_by`: at the block below that affects its movement.
+    pub movement_affected_by: Option<LocationPredicate>,
+    /// `minecraft:periodic_tick`: `tickCount % n == 0`.
+    pub periodic_tick: Option<i32>,
+    /// `minecraft:vehicle`: the entity's vehicle matches.
+    pub vehicle: Option<Box<EntityPredicate>>,
+    /// `minecraft:equipment`: the stack in each named slot matches.
+    pub equipment: Vec<(
+        plank_items::components::equippable::EquipmentSlot,
+        ItemMatcher,
+    )>,
+    /// `minecraft:type_specific/player`.
+    pub player: Option<PlayerPredicate>,
+}
+
+/// One `tags` entry of a damage source predicate (`TagPredicate`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DamageTagMatcher {
+    /// The `minecraft:damage_type` tag.
+    pub tag: IdSet,
+    /// Whether the source must be in it.
+    pub expected: bool,
+}
+
+/// `DamageSourcePredicate`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DamageSourcePredicate {
+    /// Tag checks, all of which must hold.
+    pub tags: Vec<DamageTagMatcher>,
+    /// `direct_entity`.
+    pub direct_entity: Option<EntityPredicate>,
+    /// `source_entity`.
+    pub source_entity: Option<EntityPredicate>,
+    /// `is_direct`: the causing entity is the direct entity.
+    pub is_direct: Option<bool>,
+}
+
+/// Decodes an enchantment effect's `requirements`.
+pub fn decode_effect_condition(value: &Value) -> Result<EffectCondition> {
+    let object = obj(value, "condition")?;
+    let terms = |key: &str| -> Result<Vec<EffectCondition>> {
+        arr(object.get(key).ok_or("missing terms")?, key)?
+            .iter()
+            .map(decode_effect_condition)
+            .collect()
+    };
+    let (condition, keys): (EffectCondition, &[&str]) = match type_of(object)? {
+        "minecraft:any_of" => (EffectCondition::AnyOf(terms("terms")?), &["terms"]),
+        "minecraft:all_of" => (EffectCondition::AllOf(terms("terms")?), &["terms"]),
+        "minecraft:inverted" => (
+            EffectCondition::Inverted(Box::new(decode_effect_condition(
+                object.get("term").ok_or("inverted without term")?,
+            )?)),
+            &["term"],
+        ),
+        "minecraft:random_chance" => (
+            EffectCondition::RandomChance(effect_number(
+                object.get("chance").ok_or("random_chance without chance")?,
+            )?),
+            &["chance"],
+        ),
+        "minecraft:match_tool" => (
+            EffectCondition::MatchTool(match object.get("predicate") {
+                Some(p) => item_matcher(p)?,
+                None => ItemMatcher {
+                    items: None,
+                    enchantments: Vec::new(),
+                },
+            }),
+            &["predicate"],
+        ),
+        "minecraft:entity_properties" => {
+            let entity = match string(object.get("entity"), "entity")? {
+                "this" => EntityTarget::This,
+                "attacker" => EntityTarget::Attacker,
+                "direct_attacker" => EntityTarget::DirectAttacker,
+                "attacking_player" => EntityTarget::AttackingPlayer,
+                other => return Err(format!("entity_properties of {other}")),
+            };
+            let predicate = Box::new(match object.get("predicate") {
+                Some(p) => entity_predicate(p)?,
+                None => EntityPredicate::default(),
+            });
+            (
+                EffectCondition::EntityProperties { entity, predicate },
+                &["entity", "predicate"],
+            )
+        }
+        "minecraft:damage_source_properties" => (
+            EffectCondition::DamageSource(Box::new(match object.get("predicate") {
+                Some(p) => damage_source_predicate(p)?,
+                None => DamageSourcePredicate::default(),
+            })),
+            &["predicate"],
+        ),
+        "minecraft:enchantment_active_check" => (
+            EffectCondition::EnchantmentActive(
+                object
+                    .get("active")
+                    .and_then(Value::as_bool)
+                    .ok_or("enchantment_active_check without active")?,
+            ),
+            &["active"],
+        ),
+        "minecraft:location_check" => (
+            EffectCondition::LocationCheck {
+                offset: [
+                    opt_i32(object.get("offsetX"), 0)?,
+                    opt_i32(object.get("offsetY"), 0)?,
+                    opt_i32(object.get("offsetZ"), 0)?,
+                ],
+                predicate: match object.get("predicate") {
+                    Some(p) => location_predicate(p)?,
+                    None => LocationPredicate::default(),
+                },
+            },
+            &["offsetX", "offsetY", "offsetZ", "predicate"],
+        ),
+        "minecraft:weather_check" => (
+            EffectCondition::WeatherCheck {
+                raining: object.get("raining").and_then(Value::as_bool),
+                thundering: object.get("thundering").and_then(Value::as_bool),
+            },
+            &["raining", "thundering"],
+        ),
+        other => return Err(format!("unsupported enchantment condition {other}")),
+    };
+    let mut allowed = vec!["type"];
+    allowed.extend_from_slice(keys);
+    check_keys(object, &allowed, "condition")?;
+    Ok(condition)
+}
+
+fn effect_number(value: &Value) -> Result<EffectNumber> {
+    if let Some(object) = value.as_object()
+        && object.get("type").and_then(Value::as_str) == Some("minecraft:enchantment_level")
+    {
+        check_keys(object, &["type", "amount"], "enchantment_level")?;
+        return crate::enchant::value::LevelBasedValue::decode(
+            object
+                .get("amount")
+                .ok_or("enchantment_level without amount")?,
+        )
+        .map(EffectNumber::EnchantmentLevel);
+    }
+    float_provider(value).map(EffectNumber::Loot)
+}
+
+fn double_bounds(value: Option<&Value>) -> Result<DoubleBounds> {
+    match value {
+        None => Ok(DoubleBounds::default()),
+        Some(Value::Object(range)) => {
+            check_keys(range, &["min", "max"], "bounds")?;
+            let bound = |key: &str| -> Result<Option<f64>> {
+                range
+                    .get(key)
+                    .map(|v| v.as_f64().ok_or_else(|| format!("bound {key}: {v}")))
+                    .transpose()
+            };
+            Ok(DoubleBounds {
+                min: bound("min")?,
+                max: bound("max")?,
+            })
+        }
+        Some(exact) => {
+            let v = exact
+                .as_f64()
+                .ok_or_else(|| format!("expected bounds, got {exact}"))?;
+            Ok(DoubleBounds {
+                min: Some(v),
+                max: Some(v),
+            })
+        }
+    }
+}
+
+fn int_bounds(value: Option<&Value>) -> Result<IntBounds> {
+    match value {
+        None => Ok(IntBounds::default()),
+        Some(Value::Object(range)) => {
+            check_keys(range, &["min", "max"], "bounds")?;
+            Ok(IntBounds {
+                min: range.get("min").map(|v| opt_i32(Some(v), 0)).transpose()?,
+                max: range.get("max").map(|v| opt_i32(Some(v), 0)).transpose()?,
+            })
+        }
+        Some(exact) => {
+            let v = opt_i32(Some(exact), 0)?;
+            Ok(IntBounds {
+                min: Some(v),
+                max: Some(v),
+            })
+        }
+    }
+}
+
+fn location_predicate(value: &Value) -> Result<LocationPredicate> {
+    let object = obj(value, "location predicate")?;
+    check_keys(object, &["block", "can_see_sky"], "location predicate")?;
+    Ok(LocationPredicate {
+        block: object.get("block").map(block_matcher).transpose()?,
+        can_see_sky: object.get("can_see_sky").and_then(Value::as_bool),
+    })
+}
+
+fn flags_predicate(value: &Value) -> Result<FlagsPredicate> {
+    let object = obj(value, "flags")?;
+    let keys = [
+        "is_on_ground",
+        "is_on_fire",
+        "is_sneaking",
+        "is_sprinting",
+        "is_swimming",
+        "is_flying",
+        "is_baby",
+        "is_in_water",
+        "is_fall_flying",
+    ];
+    check_keys(object, &keys, "flags")?;
+    let flag = |key: &str| object.get(key).and_then(Value::as_bool);
+    Ok(FlagsPredicate {
+        on_ground: flag("is_on_ground"),
+        on_fire: flag("is_on_fire"),
+        sneaking: flag("is_sneaking"),
+        sprinting: flag("is_sprinting"),
+        swimming: flag("is_swimming"),
+        flying: flag("is_flying"),
+        baby: flag("is_baby"),
+        in_water: flag("is_in_water"),
+        fall_flying: flag("is_fall_flying"),
+    })
+}
+
+fn movement_predicate(value: &Value) -> Result<MovementPredicate> {
+    let object = obj(value, "movement")?;
+    let keys = [
+        "x",
+        "y",
+        "z",
+        "speed",
+        "horizontal_speed",
+        "vertical_speed",
+        "fall_distance",
+    ];
+    check_keys(object, &keys, "movement")?;
+    Ok(MovementPredicate {
+        x: double_bounds(object.get("x"))?,
+        y: double_bounds(object.get("y"))?,
+        z: double_bounds(object.get("z"))?,
+        speed: double_bounds(object.get("speed"))?,
+        horizontal_speed: double_bounds(object.get("horizontal_speed"))?,
+        vertical_speed: double_bounds(object.get("vertical_speed"))?,
+        fall_distance: double_bounds(object.get("fall_distance"))?,
+    })
+}
+
+fn game_mode(name: &Value) -> Result<plank_types::GameMode> {
+    match name.as_str() {
+        Some("survival") => Ok(plank_types::GameMode::Survival),
+        Some("creative") => Ok(plank_types::GameMode::Creative),
+        Some("adventure") => Ok(plank_types::GameMode::Adventure),
+        Some("spectator") => Ok(plank_types::GameMode::Spectator),
+        _ => Err(format!("game mode {name}")),
+    }
+}
+
+fn player_predicate(value: &Value) -> Result<PlayerPredicate> {
+    let object = obj(value, "player predicate")?;
+    check_keys(object, &["level", "food", "gamemode"], "player predicate")?;
+    let (food_level, food_saturation) = match object.get("food") {
+        None => (IntBounds::default(), DoubleBounds::default()),
+        Some(food) => {
+            let food = obj(food, "food")?;
+            check_keys(food, &["level", "saturation"], "food")?;
+            (
+                int_bounds(food.get("level"))?,
+                double_bounds(food.get("saturation"))?,
+            )
+        }
+    };
+    let game_modes = match object.get("gamemode") {
+        None => None,
+        Some(Value::Array(list)) => Some(list.iter().map(game_mode).collect::<Result<_>>()?),
+        Some(single) => Some(vec![game_mode(single)?]),
+    };
+    Ok(PlayerPredicate {
+        level: int_bounds(object.get("level"))?,
+        food_level,
+        food_saturation,
+        game_modes,
+    })
+}
+
+fn equipment_slot(name: &str) -> Result<plank_items::components::equippable::EquipmentSlot> {
+    use plank_items::components::equippable::EquipmentSlot;
+    Ok(match name {
+        "mainhand" => EquipmentSlot::Mainhand,
+        "offhand" => EquipmentSlot::Offhand,
+        "head" => EquipmentSlot::Head,
+        "chest" => EquipmentSlot::Chest,
+        "legs" => EquipmentSlot::Legs,
+        "feet" => EquipmentSlot::Feet,
+        "body" => EquipmentSlot::Body,
+        "saddle" => EquipmentSlot::Saddle,
+        other => return Err(format!("equipment slot {other}")),
+    })
+}
+
+fn entity_predicate(value: &Value) -> Result<EntityPredicate> {
+    let object = obj(value, "entity predicate")?;
+    let mut predicate = EntityPredicate::default();
+    for (key, part) in object {
+        match key.strip_prefix("minecraft:").unwrap_or(key) {
+            "entity_type" => predicate.entity_type = Some(id_set(part, "minecraft:entity_type")?),
+            "flags" => predicate.flags = Some(flags_predicate(part)?),
+            "movement" => predicate.movement = Some(movement_predicate(part)?),
+            "location" => predicate.location = Some(location_predicate(part)?),
+            "stepping_on" => predicate.stepping_on = Some(location_predicate(part)?),
+            "movement_affected_by" => {
+                predicate.movement_affected_by = Some(location_predicate(part)?);
+            }
+            "periodic_tick" => predicate.periodic_tick = Some(opt_i32(Some(part), 1)?),
+            "vehicle" => predicate.vehicle = Some(Box::new(entity_predicate(part)?)),
+            "equipment" => {
+                for (slot, matcher) in obj(part, "equipment")? {
+                    predicate
+                        .equipment
+                        .push((equipment_slot(slot)?, item_matcher(matcher)?));
+                }
+            }
+            "type_specific/player" => predicate.player = Some(player_predicate(part)?),
+            other => return Err(format!("unsupported entity sub-predicate {other}")),
+        }
+    }
+    Ok(predicate)
+}
+
+fn damage_tag_matcher(entry: &Value) -> Result<DamageTagMatcher> {
+    let entry = obj(entry, "tag predicate")?;
+    check_keys(entry, &["id", "expected"], "tag predicate")?;
+    let id = string(entry.get("id"), "id")?;
+    let name = id.strip_prefix('#').unwrap_or(id);
+    Ok(DamageTagMatcher {
+        tag: registry_tag("minecraft:damage_type", name)
+            .map(IdSet::Tag)
+            .ok_or_else(|| format!("no damage type tag #{name}"))?,
+        expected: entry
+            .get("expected")
+            .and_then(Value::as_bool)
+            .ok_or("tag predicate without expected")?,
+    })
+}
+
+fn damage_source_predicate(value: &Value) -> Result<DamageSourcePredicate> {
+    let object = obj(value, "damage source predicate")?;
+    check_keys(
+        object,
+        &["tags", "direct_entity", "source_entity", "is_direct"],
+        "damage source predicate",
+    )?;
+    let tags = match object.get("tags") {
+        None => Vec::new(),
+        Some(list) => arr(list, "tags")?
+            .iter()
+            .map(damage_tag_matcher)
+            .collect::<Result<_>>()?,
+    };
+    Ok(DamageSourcePredicate {
+        tags,
+        direct_entity: object
+            .get("direct_entity")
+            .map(entity_predicate)
+            .transpose()?,
+        source_entity: object
+            .get("source_entity")
+            .map(entity_predicate)
+            .transpose()?,
+        is_direct: object.get("is_direct").and_then(Value::as_bool),
+    })
+}
+
+/// Decodes a holder set of `registry` (`#tag`, one id or a list).
+pub fn decode_id_set(value: &Value, registry: &str) -> Result<IdSet> {
+    id_set(value, registry)
 }

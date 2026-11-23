@@ -1,9 +1,9 @@
-//! Item durability: vanilla `ItemStack.hurtAndBreak` and the Unbreaking enchantment's
-//! `item_damage` effect.
+//! Item durability: vanilla `ItemStack.hurtAndBreak`, with the `item_damage` enchantment
+//! effects (Unbreaking) evaluated by the enchantment engine (M10 design D34).
 
 use plank_items::{ComponentType, ComponentValue, ItemStack};
 
-use crate::loot::eval::enchantment_level;
+use crate::enchant::value::SourceRandom;
 use crate::loot::random::RandomSource;
 
 /// `ItemStack.isDamageableItem`: has `max_damage` and `damage`, and no `unbreakable`.
@@ -14,36 +14,18 @@ pub fn is_damageable(stack: &ItemStack) -> bool {
         && stack.has(ComponentType::DAMAGE)
 }
 
-/// Whether `stack` is in `#minecraft:enchantable/armor` (Unbreaking's armor branch).
-fn is_enchantable_armor(stack: &ItemStack) -> bool {
-    plank_data::tags::registry_tag("minecraft:item", "minecraft:enchantable/armor")
-        .is_some_and(|tag| tag.contains(u32::from(stack.item().raw())))
-}
-
-/// `EnchantmentHelper.processDurabilityChange` for a positive `amount`: Unbreaking's
-/// `remove_binomial` (`2l / (5l + 5)` for armor, `l / (l + 1)` otherwise) removes each point
-/// of damage with that chance, one `nextFloat` per point.
+/// `EnchantmentHelper.processDurabilityChange` for a positive `amount`: the `item_damage`
+/// effects of the stack's enchantments on the enchantment engine (Unbreaking's
+/// `remove_binomial`: each point is removed with chance `2l / (5l + 5)` on
+/// `#minecraft:enchantable/armor`, `l / (l + 1)` otherwise, one `nextFloat` per point).
 fn process_durability_change(stack: &ItemStack, amount: i32, random: &mut dyn RandomSource) -> i32 {
-    let level = plank_items::registry::id_of("minecraft:enchantment", "minecraft:unbreaking")
-        .map_or(0, |id| enchantment_level(stack, id));
-    if level <= 0 {
-        return amount;
-    }
-    // Levels are at most 255.
-    #[allow(clippy::cast_precision_loss)]
-    let level = level as f32;
-    let chance = if is_enchantable_armor(stack) {
-        (2.0 + 2.0 * (level - 1.0)) / (10.0 + 5.0 * (level - 1.0))
-    } else {
-        (1.0 + (level - 1.0)) / (2.0 + (level - 1.0))
-    };
-    let mut removed = 0;
-    for _ in 0..amount {
-        if random.next_float() < chance {
-            removed += 1;
-        }
-    }
-    amount - removed
+    crate::enchant::process_item_value(
+        "item_damage",
+        stack,
+        stack,
+        amount,
+        &mut SourceRandom(random),
+    )
 }
 
 /// What [`hurt_and_break`] did.

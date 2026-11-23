@@ -1,24 +1,172 @@
 //! The enchantment-effect evaluator (M10 design D34): every enchantment from the registry
-//! data, value effects with level-based values ([`value`]), effect components
-//! ([`effects`]) and location effects ([`location`]), conditions through the loot-condition
-//! engine. These are the entry points the damage pipeline, melee, durability, Mending and the
-//! living tick call (vanilla's `EnchantmentHelper`).
+//! data ([`registry`]), value effects with level-based values ([`value`]), effect components
+//! ([`effects`]) and location effects ([`location`]), requirements through the loot-condition
+//! engine ([`condition`]). These are the entry points the damage pipeline, melee, durability,
+//! Mending and the living tick call (vanilla's `EnchantmentHelper`).
 //!
-//! W0 stub: no enchantment has an effect; every entry point passes its input through. EN
-//! (W1) fills them.
+//! Iteration follows vanilla: an item's enchantments in the component's order (registry id
+//! order, as `enchantments` stores them), the equipment in `EquipmentSlot.VALUES` order
+//! ([`EQUIPMENT_ORDER`]) keeping only the enchantments whose `slots` hold the slot. An
+//! `equipment` slice passed to the entry points is indexed by [`EQUIPMENT_ORDER`]: element `i`
+//! is the stack in slot `EQUIPMENT_ORDER[i]` (a shorter slice leaves the remaining slots
+//! empty).
+//!
+//! Randomness: vanilla draws `random_chance` requirements from the level random and the effect
+//! values from the entity's random; these entry points take one random for both (the entity
+//! random of D3), except the item ones (`process_durability_change`, `repair_with_xp`), which
+//! vanilla draws from the level random.
+//!
+//! Smite, Bane of Arthropods and Impaling evaluate but never match in M10: their targets are
+//! mobs, and an entity known only by [`EntityRef`] has a known type only when it is a player.
 
+pub mod condition;
 pub mod effects;
 pub mod location;
+pub mod registry;
 pub mod value;
 
-use plank_items::ItemStack;
+#[cfg(test)]
+mod tests;
+
 use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ComponentType, ComponentValue, ItemStack};
 
 use crate::attribute::AttributeModifier;
 use crate::entity::EntityRef;
 use crate::living::damage::DamageSource;
 use crate::util::java_random::JavaRandom;
-use effects::PostAttackEffect;
+use condition::{EffectContext, EntityFacts, requirements_met};
+use effects::{EntityEffect, PostAttackEffect, PostAttackTarget};
+use registry::{Enchantment, enchantments};
+use value::{EffectRandom, float_to_int};
+
+/// `EquipmentSlot.VALUES`: the order of the equipment iteration, and the index order of the
+/// `equipment` slices the entry points take.
+pub const EQUIPMENT_ORDER: [EquipmentSlot; 8] = [
+    EquipmentSlot::Mainhand,
+    EquipmentSlot::Offhand,
+    EquipmentSlot::Feet,
+    EquipmentSlot::Legs,
+    EquipmentSlot::Chest,
+    EquipmentSlot::Head,
+    EquipmentSlot::Body,
+    EquipmentSlot::Saddle,
+];
+
+/// The enchantments of `stack`'s `enchantments` component with their levels, in the
+/// component's order (`runIterationOnItem`), skipping ids the registry does not know.
+pub fn item_enchantments(stack: &ItemStack) -> Vec<(&'static Enchantment, i32)> {
+    let Some(ComponentValue::Enchantments(component)) = stack.get(ComponentType::ENCHANTMENTS)
+    else {
+        return Vec::new();
+    };
+    component
+        .levels
+        .iter()
+        .filter_map(|(id, level)| enchantments().get(id.id()).map(|e| (e, *level)))
+        .collect()
+}
+
+/// `runIterationOnEquipment`: per slot of [`EQUIPMENT_ORDER`], the stack's enchantments whose
+/// slots hold the slot.
+pub fn equipment_enchantments(
+    equipment: &[ItemStack],
+) -> Vec<(EquipmentSlot, &ItemStack, &'static Enchantment, i32)> {
+    let mut out = Vec::new();
+    for (slot, stack) in EQUIPMENT_ORDER.iter().zip(equipment) {
+        if stack.is_empty() {
+            continue;
+        }
+        for (enchantment, level) in item_enchantments(stack) {
+            if enchantment.matching_slot(*slot) {
+                out.push((*slot, stack, enchantment, level));
+            }
+        }
+    }
+    out
+}
+
+/// Whether an enchantment of `stack` has effect component `component` (`EnchantmentHelper.has`;
+/// the XP orb picks the items to mend with `repair_with_xp`).
+pub fn has_effect(stack: &ItemStack, component: &str) -> bool {
+    item_enchantments(stack).iter().any(|(enchantment, _)| {
+        !enchantment.values(component).is_empty()
+            || !enchantment.entity_effects(component).is_empty()
+            || match component {
+                "damage_immunity" => !enchantment.damage_immunity.is_empty(),
+                "attributes" => !enchantment.attributes.is_empty(),
+                "post_attack" => !enchantment.post_attack.is_empty(),
+                "equipment_drops" => !enchantment.equipment_drops.is_empty(),
+                "location_changed" => !enchantment.location_changed.is_empty(),
+                "prevent_equipment_drop" => enchantment.prevent_equipment_drop,
+                "prevent_armor_change" => enchantment.prevent_armor_change,
+                other => enchantment.unfiltered(other).is_some(),
+            }
+    })
+}
+
+/// The entities of a damage context known only by reference.
+struct DamageEntities {
+    victim: Option<EntityFacts>,
+    attacker: Option<EntityFacts>,
+    direct: Option<EntityFacts>,
+}
+
+impl DamageEntities {
+    fn of(victim: Option<EntityRef>, source: &DamageSource) -> Self {
+        Self {
+            victim: victim.map(EntityFacts::of_ref),
+            attacker: source.causing.map(EntityFacts::of_ref),
+            direct: source.direct.map(EntityFacts::of_ref),
+        }
+    }
+
+    fn context<'a>(&'a self, level: i32, source: &'a DamageSource) -> EffectContext<'a> {
+        EffectContext::damage(
+            level,
+            self.victim.as_ref(),
+            source,
+            self.attacker.as_ref(),
+            self.direct.as_ref(),
+        )
+    }
+}
+
+/// `modifyDamageFilteredValue` over every enchantment of `weapon` (`runIterationOnItem`, no
+/// slot check), for component `component`.
+pub fn modify_damage_filtered(
+    component: &str,
+    weapon: &ItemStack,
+    victim: Option<&EntityFacts>,
+    source: &DamageSource,
+    value: f32,
+    random: &mut dyn EffectRandom,
+) -> f32 {
+    let attacker = source.causing.map(EntityFacts::of_ref);
+    let direct = source.direct.map(EntityFacts::of_ref);
+    let mut value = value;
+    for (enchantment, level) in item_enchantments(weapon) {
+        let ctx = EffectContext::damage(level, victim, source, attacker.as_ref(), direct.as_ref());
+        for effect in enchantment.values(component) {
+            if requirements_met(effect.requirements.as_ref(), &ctx, random) {
+                value = effect.effect.process(level, random, value);
+            }
+        }
+    }
+    value
+}
+
+fn modify_with_refs(
+    component: &str,
+    weapon: &ItemStack,
+    target: Option<EntityRef>,
+    source: &DamageSource,
+    value: f32,
+    random: &mut dyn EffectRandom,
+) -> f32 {
+    let victim = target.map(EntityFacts::of_ref);
+    modify_damage_filtered(component, weapon, victim.as_ref(), source, value, random)
+}
 
 /// `EnchantmentHelper.modifyDamage`: the melee damage of `weapon` against `target`.
 pub fn modify_damage(
@@ -28,8 +176,7 @@ pub fn modify_damage(
     damage: f32,
     random: &mut JavaRandom,
 ) -> f32 {
-    let _ = (weapon, target, source, random);
-    damage
+    modify_with_refs("damage", weapon, target, source, damage, random)
 }
 
 /// `EnchantmentHelper.getDamageProtection`: the summed protection of `equipment` against
@@ -39,14 +186,44 @@ pub fn damage_protection(
     source: &DamageSource,
     random: &mut JavaRandom,
 ) -> f32 {
-    let _ = (equipment, source, random);
-    0.0
+    damage_protection_for(equipment, None, source, random)
+}
+
+/// [`damage_protection`] with the wearer's facts (the context's `this`).
+pub fn damage_protection_for(
+    equipment: &[ItemStack],
+    victim: Option<&EntityFacts>,
+    source: &DamageSource,
+    random: &mut dyn EffectRandom,
+) -> f32 {
+    let attacker = source.causing.map(EntityFacts::of_ref);
+    let direct = source.direct.map(EntityFacts::of_ref);
+    let mut protection = 0.0;
+    for (_, _, enchantment, level) in equipment_enchantments(equipment) {
+        let ctx = EffectContext::damage(level, victim, source, attacker.as_ref(), direct.as_ref());
+        for effect in enchantment.values("damage_protection") {
+            if requirements_met(effect.requirements.as_ref(), &ctx, random) {
+                protection = effect.effect.process(level, random, protection);
+            }
+        }
+    }
+    protection
 }
 
 /// `EnchantmentHelper.isImmuneToDamage`: a `damage_immunity` effect of `equipment` matches.
 pub fn is_immune_to_damage(equipment: &[ItemStack], source: &DamageSource) -> bool {
-    let _ = (equipment, source);
-    false
+    let entities = DamageEntities::of(None, source);
+    // No vanilla immunity draws; a fixed random stands in for the level's.
+    let mut random = JavaRandom::new(0);
+    equipment_enchantments(equipment)
+        .into_iter()
+        .any(|(_, _, enchantment, level)| {
+            let ctx = entities.context(level, source);
+            enchantment
+                .damage_immunity
+                .iter()
+                .any(|requirements| requirements_met(requirements.as_ref(), &ctx, &mut random))
+        })
 }
 
 /// `EnchantmentHelper.modifyKnockback`.
@@ -57,8 +234,7 @@ pub fn modify_knockback(
     knockback: f32,
     random: &mut JavaRandom,
 ) -> f32 {
-    let _ = (weapon, target, source, random);
-    knockback
+    modify_with_refs("knockback", weapon, target, source, knockback, random)
 }
 
 /// `EnchantmentHelper.modifyArmorEffectiveness` (Breach).
@@ -69,53 +245,222 @@ pub fn modify_armor_effectiveness(
     effectiveness: f32,
     random: &mut JavaRandom,
 ) -> f32 {
-    let _ = (weapon, target, source, random);
-    effectiveness
+    modify_with_refs(
+        "armor_effectiveness",
+        weapon,
+        target,
+        source,
+        effectiveness,
+        random,
+    )
 }
 
 /// `EnchantmentHelper.doPostAttackEffects`: what Fire Aspect, Thorns and friends do after a
-/// hit, in the components' order.
+/// hit, in the components' order: first the victim's equipment (effects run by the victim's
+/// enchanted items, Thorns), then, when the source has a causing entity, the weapon in the main
+/// hand (effects run by the attacker's item, Fire Aspect). `explode`, `apply_impulse` and the
+/// other M10b effects give nothing.
 pub fn post_attack(
     weapon: &ItemStack,
     victim_equipment: &[ItemStack],
     source: &DamageSource,
     random: &mut JavaRandom,
 ) -> Vec<PostAttackEffect> {
-    let _ = (weapon, victim_equipment, source, random);
-    Vec::new()
+    post_attack_for(weapon, victim_equipment, None, source, random)
+}
+
+/// [`post_attack`] with the victim's facts (the context's `this`).
+pub fn post_attack_for(
+    weapon: &ItemStack,
+    victim_equipment: &[ItemStack],
+    victim: Option<&EntityFacts>,
+    source: &DamageSource,
+    random: &mut dyn EffectRandom,
+) -> Vec<PostAttackEffect> {
+    let attacker = source.causing.map(EntityFacts::of_ref);
+    let direct = source.direct.map(EntityFacts::of_ref);
+    let mut out = Vec::new();
+    let mut run = |enchanted: PostAttackTarget,
+                   slot: EquipmentSlot,
+                   stack: &ItemStack,
+                   enchantment: &Enchantment,
+                   level: i32,
+                   random: &mut dyn EffectRandom| {
+        let ctx = EffectContext::damage(level, victim, source, attacker.as_ref(), direct.as_ref());
+        for effect in &enchantment.post_attack {
+            if effect.enchanted != enchanted
+                || !requirements_met(effect.requirements.as_ref(), &ctx, random)
+            {
+                continue;
+            }
+            let present = match effect.affected {
+                PostAttackTarget::Attacker => source.causing.is_some(),
+                PostAttackTarget::DamagingEntity => source.direct.is_some(),
+                PostAttackTarget::Victim => true,
+            };
+            if present {
+                let item = EnchantedItem {
+                    owner: enchanted,
+                    slot,
+                    stack,
+                };
+                post_attack_effect(
+                    &effect.effect,
+                    level,
+                    effect.affected,
+                    &item,
+                    random,
+                    &mut out,
+                );
+            }
+        }
+    };
+    for (slot, stack, enchantment, level) in equipment_enchantments(victim_equipment) {
+        run(
+            PostAttackTarget::Victim,
+            slot,
+            stack,
+            enchantment,
+            level,
+            random,
+        );
+    }
+    if source.causing.is_some() && !weapon.is_empty() {
+        for (enchantment, level) in item_enchantments(weapon) {
+            if enchantment.matching_slot(EquipmentSlot::Mainhand) {
+                run(
+                    PostAttackTarget::Attacker,
+                    EquipmentSlot::Mainhand,
+                    weapon,
+                    enchantment,
+                    level,
+                    random,
+                );
+            }
+        }
+    }
+    out
+}
+
+/// `EnchantedItemInUse`: the item, its slot and whose it is.
+struct EnchantedItem<'a> {
+    owner: PostAttackTarget,
+    slot: EquipmentSlot,
+    stack: &'a ItemStack,
+}
+
+fn post_attack_effect(
+    effect: &EntityEffect,
+    level: i32,
+    target: PostAttackTarget,
+    item: &EnchantedItem<'_>,
+    random: &mut dyn EffectRandom,
+    out: &mut Vec<PostAttackEffect>,
+) {
+    match effect {
+        EntityEffect::AllOf(effects) => {
+            for effect in effects {
+                post_attack_effect(effect, level, target, item, random, out);
+            }
+        }
+        EntityEffect::Ignite(duration) => out.push(PostAttackEffect::Ignite {
+            target,
+            seconds: duration.calculate(level),
+        }),
+        EntityEffect::DamageEntity { min, max, kind } => {
+            let (min, max) = (min.calculate(level), max.calculate(level));
+            // `Mth.randomBetween(random, min, max)`.
+            let amount = random.next_float() * (max - min) + min;
+            out.push(PostAttackEffect::DamageEntity {
+                target,
+                kind: kind.clone(),
+                amount,
+                owner: item.owner,
+            });
+        }
+        EntityEffect::ChangeItemDamage(amount) => {
+            if item.stack.max_damage().is_some() && item.stack.has(ComponentType::DAMAGE) {
+                out.push(PostAttackEffect::ChangeItemDamage {
+                    amount: float_to_int(amount.calculate(level)),
+                    owner: item.owner,
+                    slot: item.slot,
+                });
+            }
+        }
+        EntityEffect::ReplaceDisk(_)
+        | EntityEffect::PlaySound(_)
+        | EntityEffect::SpawnParticles
+        | EntityEffect::NoOp(_)
+        | EntityEffect::Deferred(_) => {}
+    }
+}
+
+/// `processDurabilityChange`-style value components of the item context (`item_damage`,
+/// `repair_with_xp`, `ammo_use`, ...): `amount` through every enchantment of `stack`, as a
+/// float, truncated to an int at the end.
+pub fn process_item_value(
+    component: &str,
+    stack: &ItemStack,
+    tool: &ItemStack,
+    amount: i32,
+    random: &mut dyn EffectRandom,
+) -> i32 {
+    let mut value = value::int_to_float(amount);
+    for (enchantment, level) in item_enchantments(stack) {
+        let ctx = EffectContext::item(level, tool);
+        for effect in enchantment.values(component) {
+            if requirements_met(effect.requirements.as_ref(), &ctx, random) {
+                value = effect.effect.process(level, random, value);
+            }
+        }
+    }
+    float_to_int(value)
 }
 
 /// `EnchantmentHelper.processDurabilityChange` (Unbreaking's `remove_binomial` on the
 /// engine): the damage `stack` actually takes.
 pub fn process_durability_change(stack: &ItemStack, damage: i32, random: &mut JavaRandom) -> i32 {
-    let _ = (stack, random);
-    damage
+    process_item_value("item_damage", stack, stack, damage, random)
 }
 
 /// `EnchantmentHelper.modifyDurabilityToRepairFromXp` (Mending): the durability `xp` points
-/// repair on `stack`.
+/// repair on `stack`, never negative; 0 for a stack none of whose enchantments has a
+/// `repair_with_xp` effect (the orb never picks it).
 pub fn repair_with_xp(stack: &ItemStack, xp: i32, random: &mut JavaRandom) -> i32 {
-    let _ = (stack, xp, random);
-    0
+    if !has_effect(stack, "repair_with_xp") {
+        return 0;
+    }
+    process_item_value("repair_with_xp", stack, stack, xp, random).max(0)
 }
 
-/// The `attributes` effects of `stack`'s enchantments in `slot` (D21 applies them).
+/// The `attributes` effects of `stack`'s enchantments in `slot` (D21 applies them): the
+/// attribute key and the modifier, whose id is suffixed with `/<slot>`
+/// (`minecraft:enchantment.sweeping_edge/mainhand`).
 pub fn attribute_modifiers(
     stack: &ItemStack,
     slot: EquipmentSlot,
 ) -> Vec<(String, AttributeModifier)> {
-    let _ = (stack, slot);
-    Vec::new()
+    let mut out = Vec::new();
+    for (enchantment, level) in item_enchantments(stack) {
+        if !enchantment.matching_slot(slot) {
+            continue;
+        }
+        for effect in &enchantment.attributes {
+            out.push((
+                effect.attribute.clone(),
+                effect.modifier(level, slot.name()),
+            ));
+        }
+    }
+    out
 }
 
 /// `prevent_equipment_drop` (Curse of Vanishing).
 pub fn prevents_equipment_drop(stack: &ItemStack) -> bool {
-    let _ = stack;
-    false
+    has_effect(stack, "prevent_equipment_drop")
 }
 
 /// `prevent_armor_change` (Curse of Binding).
 pub fn prevents_armor_change(stack: &ItemStack) -> bool {
-    let _ = stack;
-    false
+    has_effect(stack, "prevent_armor_change")
 }

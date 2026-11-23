@@ -1,8 +1,63 @@
 //! Value effects and level-based values (M10 design D34): `add`, `multiply`, `set`,
-//! `remove_binomial`, `all_of` over `linear`, `fraction`, `lookup`, `clamped`,
-//! `levels_squared` and constants.
+//! `remove_binomial`, `exponential` and `all_of` over `linear`, `fraction`, `lookup`,
+//! `clamped`, `levels_squared`, `exponent` and constants, with their JSON decoders.
 //!
-//! W0 stub: the shapes; evaluation passes the value through. EN (W1) fills it.
+//! Every draw goes through [`EffectRandom`], implemented by the entity random
+//! ([`JavaRandom`]) and, through [`SourceRandom`], by any loot [`RandomSource`] (the level
+//! random Unbreaking draws from).
+
+use serde_json::{Map, Value};
+
+use crate::loot::random::RandomSource;
+use crate::util::java_random::JavaRandom;
+
+/// A decoding failure, with the path of the offending element.
+pub type DecodeError = String;
+
+/// The draws the evaluator makes (`RandomSource.nextFloat`, `nextDouble`, `nextGaussian`).
+pub trait EffectRandom {
+    /// `nextFloat`: uniform in `[0, 1)`.
+    fn next_float(&mut self) -> f32;
+    /// `nextDouble`: uniform in `[0, 1)`.
+    fn next_double(&mut self) -> f64;
+
+    /// `nextGaussian` by Marsaglia's polar method over `nextDouble`, as vanilla's random
+    /// sources draw it. The second value of each pair, which vanilla caches for the next call,
+    /// is dropped (only `remove_binomial` on more than 128 points draws a gaussian).
+    fn next_gaussian(&mut self) -> f64 {
+        loop {
+            let v1 = 2.0 * self.next_double() - 1.0;
+            let v2 = 2.0 * self.next_double() - 1.0;
+            let s = v1 * v1 + v2 * v2;
+            if s < 1.0 && s != 0.0 {
+                return v1 * (-2.0 * s.ln() / s).sqrt();
+            }
+        }
+    }
+}
+
+impl EffectRandom for JavaRandom {
+    fn next_float(&mut self) -> f32 {
+        JavaRandom::next_float(self)
+    }
+
+    fn next_double(&mut self) -> f64 {
+        JavaRandom::next_double(self)
+    }
+}
+
+/// A loot [`RandomSource`] seen as an [`EffectRandom`].
+pub struct SourceRandom<'a>(pub &'a mut dyn RandomSource);
+
+impl EffectRandom for SourceRandom<'_> {
+    fn next_float(&mut self) -> f32 {
+        self.0.next_float()
+    }
+
+    fn next_double(&mut self) -> f64 {
+        self.0.next_double()
+    }
+}
 
 /// `LevelBasedValue`.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,16 +99,104 @@ pub enum LevelBasedValue {
         /// Beyond the list.
         fallback: Box<LevelBasedValue>,
     },
+    /// `exponent`: `base ^ power`, computed in doubles.
+    Exponent {
+        /// The base.
+        base: Box<LevelBasedValue>,
+        /// The power.
+        power: Box<LevelBasedValue>,
+    },
 }
 
 impl LevelBasedValue {
     /// The value at `level`.
     pub fn calculate(&self, level: i32) -> f32 {
-        let _ = level;
         match self {
             Self::Constant(value) => *value,
-            _ => 0.0,
+            Self::Linear {
+                base,
+                per_level_above_first,
+            } => base + per_level_above_first * int_to_float(level - 1),
+            Self::LevelsSquared { added } => {
+                let level = int_to_float(level);
+                level * level + added
+            }
+            Self::Clamped { value, min, max } => value.calculate(level).clamp(*min, *max),
+            Self::Fraction {
+                numerator,
+                denominator,
+            } => {
+                let denominator = denominator.calculate(level);
+                if denominator == 0.0 {
+                    0.0
+                } else {
+                    numerator.calculate(level) / denominator
+                }
+            }
+            Self::Lookup { values, fallback } => usize::try_from(level - 1)
+                .ok()
+                .and_then(|index| values.get(index))
+                .copied()
+                .unwrap_or_else(|| fallback.calculate(level)),
+            Self::Exponent { base, power } => double_to_float(
+                f64::from(base.calculate(level)).powf(f64::from(power.calculate(level))),
+            ),
         }
+    }
+
+    /// Decodes a level-based value: a bare number or a typed object.
+    pub fn decode(value: &Value) -> Result<Self, DecodeError> {
+        if let Some(number) = value.as_f64() {
+            return Ok(Self::Constant(double_to_float(number)));
+        }
+        let object = value.as_object().ok_or_else(|| {
+            format!("level-based value: expected a number or an object, got {value}")
+        })?;
+        let boxed = |key: &str| -> Result<Box<Self>, DecodeError> {
+            object
+                .get(key)
+                .ok_or_else(|| format!("level-based value without {key}"))
+                .and_then(Self::decode)
+                .map(Box::new)
+        };
+        Ok(match type_of(object)? {
+            "minecraft:constant" => Self::Constant(float(object, "value")?),
+            "minecraft:linear" => Self::Linear {
+                base: float(object, "base")?,
+                per_level_above_first: float(object, "per_level_above_first")?,
+            },
+            "minecraft:levels_squared" => Self::LevelsSquared {
+                added: float(object, "added")?,
+            },
+            "minecraft:clamped" => Self::Clamped {
+                value: boxed("value")?,
+                min: float(object, "min")?,
+                max: float(object, "max")?,
+            },
+            "minecraft:fraction" => Self::Fraction {
+                numerator: boxed("numerator")?,
+                denominator: boxed("denominator")?,
+            },
+            "minecraft:lookup" => Self::Lookup {
+                values: object
+                    .get("values")
+                    .and_then(Value::as_array)
+                    .ok_or("lookup without values")?
+                    .iter()
+                    .map(|v| {
+                        v.as_f64()
+                            .map(double_to_float)
+                            .ok_or_else(|| format!("lookup value {v}"))
+                    })
+                    .collect::<Result<_, _>>()?,
+                fallback: boxed("fallback")?,
+            },
+            "minecraft:exponent" => Self::Exponent {
+                base: boxed("base")?,
+                power: boxed("power")?,
+            },
+            other => return Err(format!("unsupported level-based value {other}")),
+        })
     }
 }
 
@@ -68,19 +211,128 @@ pub enum ValueEffect {
     Set(LevelBasedValue),
     /// `remove_binomial` (Unbreaking).
     RemoveBinomial(LevelBasedValue),
+    /// `exponential`: `value × base ^ exponent`.
+    Exponential {
+        /// The base.
+        base: LevelBasedValue,
+        /// The exponent.
+        exponent: LevelBasedValue,
+    },
     /// `all_of`.
     AllOf(Vec<ValueEffect>),
 }
 
 impl ValueEffect {
     /// `process(level, random, value)`.
-    pub fn process(
-        &self,
-        level: i32,
-        random: &mut crate::util::java_random::JavaRandom,
-        value: f32,
-    ) -> f32 {
-        let _ = (level, random);
-        value
+    pub fn process(&self, level: i32, random: &mut dyn EffectRandom, value: f32) -> f32 {
+        match self {
+            Self::Add(amount) => value + amount.calculate(level),
+            Self::Multiply(factor) => value * factor.calculate(level),
+            Self::Set(amount) => amount.calculate(level),
+            Self::RemoveBinomial(chance) => remove_binomial(chance.calculate(level), random, value),
+            Self::Exponential { base, exponent } => double_to_float(
+                f64::from(value)
+                    * f64::from(base.calculate(level)).powf(f64::from(exponent.calculate(level))),
+            ),
+            Self::AllOf(effects) => effects
+                .iter()
+                .fold(value, |value, effect| effect.process(level, random, value)),
+        }
     }
+
+    /// Decodes a value effect.
+    pub fn decode(value: &Value) -> Result<Self, DecodeError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| format!("value effect: expected an object, got {value}"))?;
+        let lbv = |key: &str| -> Result<LevelBasedValue, DecodeError> {
+            object
+                .get(key)
+                .ok_or_else(|| format!("value effect without {key}"))
+                .and_then(LevelBasedValue::decode)
+        };
+        Ok(match type_of(object)? {
+            "minecraft:add" => Self::Add(lbv("value")?),
+            "minecraft:multiply" => Self::Multiply(lbv("factor")?),
+            "minecraft:set" => Self::Set(lbv("value")?),
+            "minecraft:remove_binomial" => Self::RemoveBinomial(lbv("chance")?),
+            "minecraft:exponential" => Self::Exponential {
+                base: lbv("base")?,
+                exponent: lbv("exponent")?,
+            },
+            "minecraft:all_of" => Self::AllOf(
+                object
+                    .get("effects")
+                    .and_then(Value::as_array)
+                    .ok_or("all_of without effects")?
+                    .iter()
+                    .map(Self::decode)
+                    .collect::<Result<_, _>>()?,
+            ),
+            other => return Err(format!("unsupported value effect {other}")),
+        })
+    }
+}
+
+/// `RemoveBinomial.process`: each of the `n` points is removed with chance `p`, one
+/// `nextFloat` per point; above 128 points, when both `n p` and `n (1 − p)` reach 20, a normal
+/// approximation (`round(floor(n p) + gaussian × sqrt(n p (1 − p)))`, clamped to `0..=n`).
+fn remove_binomial(p: f32, random: &mut dyn EffectRandom, n: f32) -> f32 {
+    let mut drop: i32 = 0;
+    if n > 128.0 && n * p >= 20.0 && n * (1.0 - p) >= 20.0 {
+        let miu = f64::from(n * p).floor();
+        let sigma = f64::from(n * p * (1.0 - p)).sqrt();
+        let drawn = (miu + random.next_gaussian() * sigma).round();
+        drop = double_to_int(drawn).clamp(0, float_to_int(n).max(0));
+    } else {
+        let mut point = 0.0_f32;
+        while point < n {
+            if random.next_float() < p {
+                drop += 1;
+            }
+            point += 1.0;
+        }
+    }
+    n - int_to_float(drop)
+}
+
+/// The `type` key of a typed object.
+pub(crate) fn type_of(object: &Map<String, Value>) -> Result<&str, DecodeError> {
+    object
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing type".to_owned())
+}
+
+/// A float field.
+pub(crate) fn float(object: &Map<String, Value>, key: &str) -> Result<f32, DecodeError> {
+    object
+        .get(key)
+        .and_then(Value::as_f64)
+        .map(double_to_float)
+        .ok_or_else(|| format!("missing number {key}"))
+}
+
+/// `(float) i` for a level or count (exact below 2^24).
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn int_to_float(value: i32) -> f32 {
+    value as f32
+}
+
+/// `(float) d`.
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn double_to_float(value: f64) -> f32 {
+    value as f32
+}
+
+/// `(int) f`: Java's saturating truncation (NaN is 0).
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn float_to_int(value: f32) -> i32 {
+    value as i32
+}
+
+/// `(int) d`: Java's saturating truncation (NaN is 0).
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn double_to_int(value: f64) -> i32 {
+    value as i32
 }
