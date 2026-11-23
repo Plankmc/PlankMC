@@ -3,9 +3,49 @@
 //! from their stored NBT, tracked and paired with their data, never ticked, saved byte for
 //! byte.
 //!
-//! W0 stub: the record keeps the stored compound. ST (W4) decodes the pairing data.
+//! A record keeps the stored compound unchanged ([`StaticEntity::raw`], written back as it was
+//! read, D9); everything the trackers show is derived from it on demand:
+//!
+//! * [`StaticEntity::synched_values`]: the synched data values that differ from the class's
+//!   defaults (`getNonDefaultValues`), from the saved keys each class reads in
+//!   `readAdditionalSaveData`: the common keys (`Glowing`, `Air`, `CustomName`,
+//!   `CustomNameVisible`, `Silent`, `NoGravity`, `TicksFrozen`, `HasVisualFire`); a frame's
+//!   direction (`Facing`, 3D), item (`Item`, one of it), rotation (`ItemRotation % 8`) and
+//!   `Invisible`; a painting's direction (`facing`, 2D) and variant (`variant`, a registry
+//!   holder); an armor stand's client flags (`Small` 0x01, `ShowArms` 0x04, `NoBasePlate`
+//!   0x08, `Marker` 0x10), poses (`Pose.{Head, Body, LeftArm, RightArm, LeftLeg, RightLeg}`),
+//!   health (`Health` clamped to the maximum, the maximum when missing), `Invisible` and
+//!   `FallFlying`; a minecart's display block (`DisplayState`, a block state string; Paper
+//!   ignores a compound) and offset (`DisplayOffset`), a command block minecart's command and
+//!   last output (a furnace minecart's fuel flag comes from its tick: never shown); an end
+//!   crystal's beam target (`beam_target`, or the older `BeamTarget` compound) and bottom
+//!   (`ShowBottom`, true when missing). Boats and leash knots only have the common keys (a boat's bubble time and
+//!   damage stay at their defaults).
+//! * [`StaticEntity::equipment`]: an armor stand's equipment (`equipment.{mainhand, offhand,
+//!   feet, legs, chest, head, body, saddle}`, or the older `HandItems`/`ArmorItems` lists) in
+//!   slot order, empty slots left out (the pairing's `set_equipment`).
+//! * [`StaticEntity::attributes`]: an armor stand's attribute map: its type's supplier, the
+//!   saved `attributes`, then its equipment's modifiers (the pairing's `update_attributes` lists
+//!   the syncable instances; a plain stand has none, M10 W4 capture).
+//! * [`StaticEntity::block_pos`]: the block a frame, painting or leash knot hangs on
+//!   (`block_pos`, or the older `TileX`/`TileY`/`TileZ`), which `add_entity` carries instead
+//!   of the position; a painting is also tracked at that block's corner
+//!   ([`StaticEntity::tracking_pos`]).
+//!
+//! A teleport (`/tp`: [`StaticEntity::teleport_target`], then [`StaticEntity::write_base`]) is
+//! the only change: the new position, rotation, motion and on-ground flag are written over the
+//! stored keys in place, the other keys untouched; a block-attached entity moves to the block
+//! containing the destination and keeps its offset in its block (`BlockAttachedEntity.setPos`
+//! recomputes the position from the block).
 
-use plank_nbt::Compound;
+use plank_data::entities::{DataDefault, entity_type, entity_type_named};
+use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, Vec3};
+
+use super::{EntityBase, data, nbt};
+use crate::attribute::map::AttributeMap;
 
 /// A stored, unsimulated entity.
 #[derive(Debug, Clone, PartialEq)]
@@ -14,8 +54,617 @@ pub struct StaticEntity {
     pub raw: Compound,
 }
 
-/// Decodes a stored compound of a static type, `None` for any other type.
-pub fn decode(stored: &Compound) -> Option<StaticEntity> {
-    let _ = stored;
-    None
+/// The static kinds of D41.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaticKind {
+    /// `minecraft:item_frame`.
+    ItemFrame,
+    /// `minecraft:glow_item_frame`.
+    GlowItemFrame,
+    /// `minecraft:painting`.
+    Painting,
+    /// `minecraft:armor_stand`.
+    ArmorStand,
+    /// Every minecart.
+    Minecart,
+    /// Every boat, chest boat and raft.
+    Boat,
+    /// `minecraft:end_crystal`.
+    EndCrystal,
+    /// `minecraft:leash_knot`.
+    LeashKnot,
 }
+
+impl StaticKind {
+    /// The kind of an entity class (the probe's class name without the package prefix);
+    /// `None` for every other class (displays, markers, interactions, cushions, mannequins,
+    /// mobs, ...).
+    pub fn of_class(class: &str) -> Option<Self> {
+        Some(match class {
+            "decoration.ItemFrame" => Self::ItemFrame,
+            "decoration.GlowItemFrame" => Self::GlowItemFrame,
+            "decoration.painting.Painting" => Self::Painting,
+            "decoration.ArmorStand" => Self::ArmorStand,
+            "decoration.LeashFenceKnotEntity" => Self::LeashKnot,
+            "boss.enderdragon.EndCrystal" => Self::EndCrystal,
+            _ if class.starts_with("vehicle.minecart.") => Self::Minecart,
+            _ if class.starts_with("vehicle.boat.") => Self::Boat,
+            _ => return None,
+        })
+    }
+
+    /// The kind of the type with registry id `type_id`.
+    pub fn of_type(type_id: i32) -> Option<Self> {
+        Self::of_class(entity_type(u16::try_from(type_id).ok()?)?.class)
+    }
+
+    /// The kind of the type named `name` (`minecraft:painting`).
+    pub fn of_name(name: &str) -> Option<Self> {
+        Self::of_class(entity_type_named(name)?.class)
+    }
+
+    /// Frames, paintings and leash knots hang on a block (`BlockAttachedEntity`).
+    pub const fn is_block_attached(self) -> bool {
+        matches!(
+            self,
+            Self::ItemFrame | Self::GlowItemFrame | Self::Painting | Self::LeashKnot
+        )
+    }
+
+    /// Item frames and glow item frames.
+    pub const fn is_item_frame(self) -> bool {
+        matches!(self, Self::ItemFrame | Self::GlowItemFrame)
+    }
+
+    /// Frames and armor stands read `Invisible`.
+    const fn reads_invisible(self) -> bool {
+        matches!(
+            self,
+            Self::ItemFrame | Self::GlowItemFrame | Self::ArmorStand
+        )
+    }
+}
+
+/// Decodes a stored compound of a static type (D41), `None` for any other type. The record
+/// keeps the compound as stored; a block-attached entity without a block (a `/summon`) gets
+/// the block containing its position (`BlockAttachedEntity.setPos`).
+pub fn decode(stored: &Compound) -> Option<StaticEntity> {
+    let kind = StaticKind::of_name(stored.string("id")?)?;
+    let mut raw = stored.clone();
+    if kind.is_block_attached() && !raw.contains_key("block_pos") && !raw.contains_key("TileX") {
+        let pos = raw.numbers("Pos").filter(|p| p.len() == 3)?;
+        let block = containing(Vec3::new(pos[0], pos[1], pos[2]));
+        raw.insert("block_pos", Tag::IntArray(vec![block.x, block.y, block.z]));
+    }
+    Some(StaticEntity { raw })
+}
+
+/// One synched value derived from the saved keys, by serializer kind.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StaticValue {
+    /// `byte`.
+    Byte(u8),
+    /// `int`.
+    Int(i32),
+    /// `float`.
+    Float(f32),
+    /// `boolean`.
+    Boolean(bool),
+    /// `string`.
+    String(String),
+    /// `component`: the stored text component.
+    Component(Tag),
+    /// `optional_component`: the stored text component (present).
+    OptionalComponent(Tag),
+    /// `item_stack`.
+    Item(ItemStack),
+    /// `rotations`: three angles in degrees.
+    Rotations([f32; 3]),
+    /// `optional_block_pos`.
+    OptionalBlockPos(Option<BlockPos>),
+    /// `optional_block_state`: a block state id.
+    OptionalBlockState(Option<u16>),
+    /// `direction`: the 3D data value (down, up, north, south, west, east).
+    Direction(i32),
+    /// `painting_variant`: the variant's `minecraft:painting_variant` registry id.
+    PaintingVariant(i32),
+}
+
+/// The armor stand's pose keys and their synched accessors, in index order.
+const POSES: [(&str, &str); 6] = [
+    ("Head", "DATA_HEAD_POSE"),
+    ("Body", "DATA_BODY_POSE"),
+    ("LeftArm", "DATA_LEFT_ARM_POSE"),
+    ("RightArm", "DATA_RIGHT_ARM_POSE"),
+    ("LeftLeg", "DATA_LEFT_LEG_POSE"),
+    ("RightLeg", "DATA_RIGHT_LEG_POSE"),
+];
+
+/// The equipment slots in `EquipmentSlot.values()` order with their `equipment` keys.
+const EQUIPMENT: [(EquipmentSlot, &str); 8] = [
+    (EquipmentSlot::Mainhand, "mainhand"),
+    (EquipmentSlot::Offhand, "offhand"),
+    (EquipmentSlot::Feet, "feet"),
+    (EquipmentSlot::Legs, "legs"),
+    (EquipmentSlot::Chest, "chest"),
+    (EquipmentSlot::Head, "head"),
+    (EquipmentSlot::Body, "body"),
+    (EquipmentSlot::Saddle, "saddle"),
+];
+
+/// How far a frame's centre sits from its block's centre, against its facing.
+const FRAME_DEPTH_OFFSET: f64 = 0.46875;
+
+/// `Direction.from2DDataValue(v).get3DDataValue()` (south, west, north, east).
+pub const fn direction_2d_to_3d(value: i32) -> i32 {
+    match value.rem_euclid(4) {
+        0 => 3,
+        1 => 4,
+        2 => 2,
+        _ => 5,
+    }
+}
+
+/// The serialized name of a 3D direction value.
+const fn direction_name(value: i32) -> &'static str {
+    match value {
+        0 => "down",
+        1 => "up",
+        2 => "north",
+        3 => "south",
+        4 => "west",
+        _ => "east",
+    }
+}
+
+/// `BlockPos.containing`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "saturating, like Java's Mth.floor"
+)]
+fn containing(pos: Vec3) -> BlockPos {
+    BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+}
+
+/// The registry id of a painting variant name (`minecraft:` optional).
+fn painting_variant_id(name: &str) -> Option<i32> {
+    let registry = plank_data::registry::synced_registry("minecraft:painting_variant")?;
+    let id = if name.contains(':') {
+        registry.id_of(name)
+    } else {
+        registry.id_of(&format!("minecraft:{name}"))
+    }?;
+    i32::try_from(id).ok()
+}
+
+/// Whether `value` equals the slot's definition value (`isSetToDefault`).
+fn is_default(value: &StaticValue, default: &DataDefault) -> bool {
+    match (value, default) {
+        (StaticValue::Byte(v), DataDefault::Byte(d)) => v.cast_signed() == *d,
+        (StaticValue::Int(v), DataDefault::Int(d)) => v == d,
+        (StaticValue::Float(v), DataDefault::Float(d)) => v.to_bits() == d.to_bits(),
+        (StaticValue::Boolean(v), DataDefault::Bool(d)) => v == d,
+        (StaticValue::String(v), DataDefault::Name(d)) => v == d,
+        (StaticValue::Rotations(v), DataDefault::Vec3(d)) => {
+            v.iter().zip(d).all(|(a, b)| a.to_bits() == b.to_bits())
+        }
+        (StaticValue::Item(stack), DataDefault::Item(_, 0)) => stack.is_empty(),
+        (StaticValue::OptionalBlockPos(None) | StaticValue::OptionalBlockState(None), _) => {
+            matches!(default, DataDefault::Absent)
+        }
+        (StaticValue::OptionalBlockPos(Some(pos)), DataDefault::BlockPos(d)) => {
+            [pos.x, pos.y, pos.z] == *d
+        }
+        (StaticValue::Direction(v), DataDefault::Name(d)) => direction_name(*v) == *d,
+        (StaticValue::PaintingVariant(v), DataDefault::Name(d)) => {
+            painting_variant_id(d) == Some(*v)
+        }
+        (StaticValue::Component(Tag::String(text)), DataDefault::Text(d)) => text == d,
+        _ => false,
+    }
+}
+
+/// A stored text component, if the tag is one (a string, a compound or a list).
+fn component(tag: &Tag) -> Option<Tag> {
+    matches!(tag, Tag::String(_) | Tag::Compound(_) | Tag::List(_)).then(|| tag.clone())
+}
+
+/// A stored block state: a 26.3 block state string (Paper ignores a `{Name, Properties}`
+/// compound, M10 W4 capture, as for falling blocks).
+fn block_state(tag: &Tag) -> Option<u16> {
+    nbt::parse_state(tag.as_str()?)
+}
+
+/// A stored block position: an int array of three or an `{X, Y, Z}` compound.
+fn block_pos_tag(tag: &Tag) -> Option<BlockPos> {
+    match tag {
+        Tag::IntArray(values) if values.len() == 3 => {
+            Some(BlockPos::new(values[0], values[1], values[2]))
+        }
+        Tag::Compound(compound) => Some(BlockPos::new(
+            compound.int("X")?,
+            compound.int("Y")?,
+            compound.int("Z")?,
+        )),
+        _ => None,
+    }
+}
+
+/// A stored stack (`ItemStack.CODEC`), the empty stack when absent or unreadable.
+fn stack(tag: Option<&Tag>) -> ItemStack {
+    tag.and_then(Tag::as_compound)
+        .and_then(|compound| ItemStack::from_nbt(compound).ok())
+        .unwrap_or_default()
+}
+
+fn doubles(v: Vec3) -> Tag {
+    Tag::List(vec![Tag::Double(v.x), Tag::Double(v.y), Tag::Double(v.z)])
+}
+
+impl StaticEntity {
+    /// The stored type name.
+    pub fn type_name(&self) -> Option<&str> {
+        self.raw.string("id")
+    }
+
+    /// The kind of the stored type.
+    pub fn kind(&self) -> Option<StaticKind> {
+        StaticKind::of_name(self.type_name()?)
+    }
+
+    fn flag(&self, key: &str) -> bool {
+        self.raw.boolean(key).unwrap_or(false)
+    }
+
+    /// The block a frame, painting or leash knot hangs on (`block_pos`, or the older
+    /// `TileX`/`TileY`/`TileZ`); `None` for other kinds or when missing.
+    pub fn block_pos(&self) -> Option<BlockPos> {
+        if !self.kind()?.is_block_attached() {
+            return None;
+        }
+        if let Some(pos) = self.raw.get("block_pos").and_then(block_pos_tag) {
+            return Some(pos);
+        }
+        Some(BlockPos::new(
+            self.raw.int("TileX")?,
+            self.raw.int("TileY")?,
+            self.raw.int("TileZ")?,
+        ))
+    }
+
+    /// The position the tracker follows (`trackingPosition`), `pos` for an entity that does
+    /// not hang on a block. A hanging entity's follows its block (M10 W4 capture): a
+    /// painting's is the block's corner (its position syncs carry the block), a frame's the
+    /// block's centre moved 0.46875 against its facing, a leash knot's the block's centre
+    /// 0.375 up.
+    pub fn tracking_pos(&self, pos: Vec3) -> Vec3 {
+        let (Some(kind), Some(block)) = (self.kind(), self.block_pos()) else {
+            return pos;
+        };
+        if kind == StaticKind::Painting {
+            return Vec3::new(f64::from(block.x), f64::from(block.y), f64::from(block.z));
+        }
+        self.hanging_pos(block).unwrap_or(pos)
+    }
+
+    /// The position of a frame or leash knot hanging on `block` (`recalculateBoundingBox`):
+    /// a frame's block centre moved 0.46875 against its facing, a knot's block centre 0.375
+    /// up; `None` for other kinds (a painting's depends on its variant's size).
+    fn hanging_pos(&self, block: BlockPos) -> Option<Vec3> {
+        let corner = Vec3::new(f64::from(block.x), f64::from(block.y), f64::from(block.z));
+        match self.kind()? {
+            StaticKind::ItemFrame | StaticKind::GlowItemFrame => {
+                let (nx, ny, nz) = match self.direction().unwrap_or(0) {
+                    0 => (0.0, -1.0, 0.0),
+                    1 => (0.0, 1.0, 0.0),
+                    2 => (0.0, 0.0, -1.0),
+                    3 => (0.0, 0.0, 1.0),
+                    4 => (-1.0, 0.0, 0.0),
+                    _ => (1.0, 0.0, 0.0),
+                };
+                Some(Vec3::new(
+                    corner.x + 0.5 - nx * FRAME_DEPTH_OFFSET,
+                    corner.y + 0.5 - ny * FRAME_DEPTH_OFFSET,
+                    corner.z + 0.5 - nz * FRAME_DEPTH_OFFSET,
+                ))
+            }
+            StaticKind::LeashKnot => {
+                Some(Vec3::new(corner.x + 0.5, corner.y + 0.375, corner.z + 0.5))
+            }
+            _ => None,
+        }
+    }
+
+    /// The facing of a frame (`Facing`, 3D) or painting (`facing`, 2D) as a 3D value.
+    fn direction(&self) -> Option<i32> {
+        match self.kind()? {
+            StaticKind::ItemFrame | StaticKind::GlowItemFrame => {
+                Some(self.raw.int("Facing").unwrap_or(0).rem_euclid(6))
+            }
+            StaticKind::Painting => Some(self.raw.int("facing").map_or(3, direction_2d_to_3d)),
+            _ => None,
+        }
+    }
+
+    /// The rotation `(yaw, pitch)` of a record whose stored rotation is `yaw` and `pitch`: a
+    /// frame's or painting's follows its direction (`setDirection`: a sideways facing's 2D
+    /// value × 90 degrees; a frame facing up looks at −90, down at 90), every other kind keeps
+    /// its own.
+    pub fn rotation(&self, yaw: f32, pitch: f32) -> (f32, f32) {
+        let sideways = |direction: i32| match direction {
+            4 => 90.0,
+            2 => 180.0,
+            5 => 270.0,
+            _ => 0.0,
+        };
+        match (self.kind(), self.direction()) {
+            (Some(StaticKind::ItemFrame | StaticKind::GlowItemFrame), Some(0)) => (0.0, 90.0),
+            (Some(StaticKind::ItemFrame | StaticKind::GlowItemFrame), Some(1)) => (0.0, -90.0),
+            (Some(_), Some(direction)) => (sideways(direction), 0.0),
+            _ => (yaw, pitch),
+        }
+    }
+
+    /// The `add_entity` data (`getAddEntityPacket`): a frame's or painting's direction as a
+    /// 3D value, 0 otherwise.
+    pub fn spawn_data(&self) -> i32 {
+        self.direction().unwrap_or(0)
+    }
+
+    /// An armor stand's attribute map (`LivingEntity.attributes`): the type's default
+    /// supplier, the saved `attributes`, then the equipment's modifiers; `None` for a
+    /// non-living type.
+    pub fn attributes(&self, type_id: i32) -> Option<AttributeMap> {
+        let supplier = entity_type(u16::try_from(type_id).ok()?)?.attributes?;
+        let mut map = AttributeMap::with_supplier(supplier);
+        map.load(&self.raw);
+        for (slot, stack) in self.equipment() {
+            crate::attribute::equipment::apply_change(
+                &mut map,
+                slot,
+                &ItemStack::default(),
+                &stack,
+            );
+        }
+        Some(map)
+    }
+
+    /// An armor stand's equipment in `EquipmentSlot` order, empty slots left out (other kinds
+    /// have none).
+    pub fn equipment(&self) -> Vec<(EquipmentSlot, ItemStack)> {
+        if self.kind() != Some(StaticKind::ArmorStand) {
+            return Vec::new();
+        }
+        let mut out: Vec<(EquipmentSlot, ItemStack)> = Vec::new();
+        if let Some(equipment) = self.raw.compound("equipment") {
+            for (slot, key) in EQUIPMENT {
+                out.push((slot, stack(equipment.get(key))));
+            }
+        } else {
+            // The older lists: hands (main, off) and armor (feet, legs, chest, head).
+            let hands = self.raw.list("HandItems").unwrap_or(&[]);
+            let armor = self.raw.list("ArmorItems").unwrap_or(&[]);
+            out.push((EquipmentSlot::Mainhand, stack(hands.first())));
+            out.push((EquipmentSlot::Offhand, stack(hands.get(1))));
+            for (i, slot) in [
+                EquipmentSlot::Feet,
+                EquipmentSlot::Legs,
+                EquipmentSlot::Chest,
+                EquipmentSlot::Head,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                out.push((slot, stack(armor.get(i))));
+            }
+        }
+        out.retain(|(_, stack)| !stack.is_empty());
+        out
+    }
+
+    /// The synched values derived from the saved keys, by accessor name (defaults included).
+    fn named_values(&self, type_id: i32) -> Vec<(&'static str, StaticValue)> {
+        let Some(kind) = self.kind() else {
+            return Vec::new();
+        };
+        let raw = &self.raw;
+        let mut out: Vec<(&'static str, StaticValue)> = Vec::new();
+        // `Entity.load`.
+        let mut shared = 0_u8;
+        if self.flag("HasVisualFire") {
+            shared |= 0x01;
+        }
+        if kind.reads_invisible() && self.flag("Invisible") {
+            shared |= 0x20;
+        }
+        if self.flag("Glowing") {
+            shared |= 0x40;
+        }
+        if kind == StaticKind::ArmorStand && self.flag("FallFlying") {
+            shared |= 0x80;
+        }
+        out.push(("DATA_SHARED_FLAGS_ID", StaticValue::Byte(shared)));
+        if let Some(air) = raw.short("Air") {
+            out.push(("DATA_AIR_SUPPLY_ID", StaticValue::Int(i32::from(air))));
+        }
+        if let Some(name) = raw.get("CustomName").and_then(component) {
+            out.push(("DATA_CUSTOM_NAME", StaticValue::OptionalComponent(name)));
+        }
+        out.push((
+            "DATA_CUSTOM_NAME_VISIBLE",
+            StaticValue::Boolean(self.flag("CustomNameVisible")),
+        ));
+        out.push(("DATA_SILENT", StaticValue::Boolean(self.flag("Silent"))));
+        out.push((
+            "DATA_NO_GRAVITY",
+            StaticValue::Boolean(self.flag("NoGravity")),
+        ));
+        out.push((
+            "DATA_TICKS_FROZEN",
+            StaticValue::Int(raw.int("TicksFrozen").unwrap_or(0)),
+        ));
+        if let Some(direction) = self.direction() {
+            out.push(("DATA_DIRECTION", StaticValue::Direction(direction)));
+        }
+        match kind {
+            StaticKind::ItemFrame | StaticKind::GlowItemFrame => {
+                let item = stack(raw.get("Item"));
+                let item = if item.is_empty() {
+                    item
+                } else {
+                    item.copy_with_count(1)
+                };
+                out.push(("DATA_ITEM", StaticValue::Item(item)));
+                let rotation = i32::from(raw.byte("ItemRotation").unwrap_or(0)) % 8;
+                out.push(("DATA_ROTATION", StaticValue::Int(rotation)));
+            }
+            StaticKind::Painting => {
+                if let Some(id) = raw.string("variant").and_then(painting_variant_id) {
+                    out.push(("DATA_PAINTING_VARIANT_ID", StaticValue::PaintingVariant(id)));
+                }
+            }
+            StaticKind::ArmorStand => self.armor_stand_values(type_id, &mut out),
+            StaticKind::Minecart => self.minecart_values(&mut out),
+            StaticKind::EndCrystal => {
+                let target = raw
+                    .get("beam_target")
+                    .or_else(|| raw.get("BeamTarget"))
+                    .and_then(block_pos_tag);
+                out.push(("DATA_BEAM_TARGET", StaticValue::OptionalBlockPos(target)));
+                out.push((
+                    "DATA_SHOW_BOTTOM",
+                    StaticValue::Boolean(raw.boolean("ShowBottom").unwrap_or(true)),
+                ));
+            }
+            StaticKind::Boat | StaticKind::LeashKnot => {}
+        }
+        out
+    }
+
+    fn armor_stand_values(&self, type_id: i32, out: &mut Vec<(&'static str, StaticValue)>) {
+        let raw = &self.raw;
+        let max_health = self
+            .attributes(type_id)
+            .map_or(20.0, |map| map.value("minecraft:max_health"));
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla's getMaxHealth is a float"
+        )]
+        let max_health = (max_health as f32).max(0.0);
+        let health = raw.float("Health").unwrap_or(max_health);
+        out.push((
+            "DATA_HEALTH_ID",
+            StaticValue::Float(health.clamp(0.0, max_health)),
+        ));
+        let mut flags = 0_u8;
+        for (key, bit) in [
+            ("Small", 0x01),
+            ("ShowArms", 0x04),
+            ("NoBasePlate", 0x08),
+            ("Marker", 0x10),
+        ] {
+            if self.flag(key) {
+                flags |= bit;
+            }
+        }
+        out.push(("DATA_CLIENT_FLAGS", StaticValue::Byte(flags)));
+        let pose = raw.compound("Pose");
+        for (key, accessor) in POSES {
+            let angles = pose.and_then(|p| p.numbers(key)).filter(|v| v.len() == 3);
+            if let Some(angles) = angles {
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "the pose is stored as floats"
+                )]
+                let angles = [angles[0] as f32, angles[1] as f32, angles[2] as f32];
+                out.push((accessor, StaticValue::Rotations(angles)));
+            }
+        }
+    }
+
+    fn minecart_values(&self, out: &mut Vec<(&'static str, StaticValue)>) {
+        let raw = &self.raw;
+        let display = raw.get("DisplayState").and_then(block_state);
+        out.push((
+            "DATA_ID_CUSTOM_DISPLAY_BLOCK",
+            StaticValue::OptionalBlockState(display.filter(|state| *state != 0)),
+        ));
+        if let Some(offset) = raw.int("DisplayOffset") {
+            out.push(("DATA_ID_DISPLAY_OFFSET", StaticValue::Int(offset)));
+        }
+        if let Some(command) = raw.string("Command") {
+            out.push((
+                "DATA_ID_COMMAND_NAME",
+                StaticValue::String(command.to_owned()),
+            ));
+        }
+        if let Some(output) = raw.get("LastOutput").and_then(component) {
+            out.push(("DATA_ID_LAST_OUTPUT", StaticValue::Component(output)));
+        }
+    }
+
+    /// The synched values of the record of type `type_id` that differ from the class's
+    /// defaults, in index order (the pairing's `set_entity_data`, `getNonDefaultValues`).
+    /// Values whose accessor the type's layout lacks are left out.
+    pub fn synched_values(&self, type_id: i32) -> Vec<(u8, StaticValue)> {
+        let mut out: Vec<(u8, StaticValue)> = self
+            .named_values(type_id)
+            .into_iter()
+            .filter_map(|(name, value)| {
+                let index = data::index(type_id, name)?;
+                let slot = data::slot(type_id, index)?;
+                (!is_default(&value, &slot.default)).then_some((index, value))
+            })
+            .collect();
+        out.sort_by_key(|(index, _)| *index);
+        out
+    }
+
+    /// Where a teleport to `target` puts the record whose position is `current`: the target
+    /// itself, or, for a block-attached entity, the block containing the target (a frame or
+    /// knot at its place on that block, a painting with its offset in its block kept).
+    /// Returns the position and the new block (block-attached entities only).
+    pub fn teleport_target(&self, current: Vec3, target: Vec3) -> (Vec3, Option<BlockPos>) {
+        let Some(old) = self.block_pos() else {
+            return (target, None);
+        };
+        let new = containing(target);
+        let pos = self.hanging_pos(new).unwrap_or_else(|| {
+            Vec3::new(
+                current.x + f64::from(new.x - old.x),
+                current.y + f64::from(new.y - old.y),
+                current.z + f64::from(new.z - old.z),
+            )
+        });
+        (pos, Some(new))
+    }
+
+    /// Writes the base's position, rotation, motion and on-ground flag over the stored keys
+    /// (and `block`, in the form the record stores its block in), after a teleport.
+    pub fn write_base(&mut self, base: &EntityBase, block: Option<BlockPos>) {
+        let raw = &mut self.raw;
+        raw.insert("Pos", doubles(base.pos));
+        raw.insert("Motion", doubles(base.motion));
+        raw.insert(
+            "Rotation",
+            Tag::List(vec![Tag::Float(base.yaw), Tag::Float(base.pitch)]),
+        );
+        raw.insert("OnGround", Tag::Byte(i8::from(base.on_ground)));
+        if let Some(block) = block {
+            if raw.contains_key("TileX") && !raw.contains_key("block_pos") {
+                raw.insert("TileX", Tag::Int(block.x));
+                raw.insert("TileY", Tag::Int(block.y));
+                raw.insert("TileZ", Tag::Int(block.z));
+            } else {
+                raw.insert("block_pos", Tag::IntArray(vec![block.x, block.y, block.z]));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

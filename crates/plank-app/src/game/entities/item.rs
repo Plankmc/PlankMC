@@ -27,7 +27,7 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use super::super::ServerState;
-use super::super::tracking::EntityView;
+use super::super::tracking::{EntityView, Pairing};
 use super::{encode, pickup_target, wire_values};
 
 /// Half the width of a player's box.
@@ -89,6 +89,7 @@ pub(super) fn view(entity: &Entity, item: &ItemEntity, range: i32) -> EntityView
         data_dirty: false,
         range,
         is_item: true,
+        pairing: Pairing::default(),
     }
 }
 

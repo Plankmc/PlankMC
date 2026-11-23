@@ -3,7 +3,8 @@
 //! Forms: `<location>` and `<destination>` move the source's entity
 //! (`permissions.requires.entity` otherwise); `<targets> <location> [<rotation> | facing
 //! (<facingLocation> | entity <facingEntity> [<facingAnchor>])]` and `<targets>
-//! <destination>` move every target.
+//! <destination>` move every target. Targets, destinations and facing entities are players or
+//! entities of the level's entity store (M10 D41, D43).
 //!
 //! Each target is teleported like vanilla's `performTeleport`: a destination outside the
 //! spawnable bounds fails with `commands.teleport.invalidPosition`; relative coordinates and
@@ -14,6 +15,17 @@
 //! player (`player_look_at`, from the source's anchor). Entity tracking and the locator bar see
 //! the new position.
 //!
+//! A non-player target (`Entity.teleportTo` in the same level, then `performTeleport`'s
+//! tail) gets the absolute position and angles (a relative angle adds the wrapped offset to its
+//! own, the pitch is clamped to ±90), keeps the lateral motion of relative axes only, loses
+//! its vertical motion and stands on the ground; a frame, painting or leash knot moves to the
+//! block containing the destination (keeping its offset in its block) and a static record's
+//! stored keys follow (D41). Its viewers get `teleport_entity` at once (absolute, with the
+//! motion and ground flag from before the tail, spike S1 and the M10 W4 capture), except for
+//! an armor stand (none in Paper's capture); the tracker's base is not moved, so a type with an
+//! update interval sends the position again at its next update, and a hanging entity at the
+//! next tracker pass. `facing` then turns it (`Entity.lookAt`, no packet).
+//!
 //! Feedback, broadcast to ops, through vanilla's response tracker:
 //! `commands.teleport.success.location.single` (display name, x, y, z as `%f` strings) or
 //! `.multiple` (count, x, y, z); `commands.teleport.success.entity.single` (display name,
@@ -21,6 +33,8 @@
 //! is the number of targets.
 
 use plank_brigadier::{CommandSyntaxError, Requirement, argument, literal};
+use plank_game::entity::events::EntityEvent;
+use plank_game::entity::{Entity, EntityKind};
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::{LookAtEntity, PlayerLookAt, relative};
 use plank_protocol::types::VarInt;
@@ -28,7 +42,7 @@ use plank_types::text::TranslationArg;
 use plank_types::{BlockPos, TextComponent, Vec3};
 
 use crate::game::ServerState;
-use crate::game::commands::arguments::world::{CommandWorld, PLAYER_EYE_HEIGHT, PlayerView};
+use crate::game::commands::arguments::world::{CommandWorld, PLAYER_EYE_HEIGHT};
 use crate::game::commands::arguments::{
     BlockPosArgument, Coordinates, EntityAnchorArgument, EntityArgument, EntitySelector,
     RotationArgument, Vec3Argument, wrap_degrees,
@@ -37,20 +51,27 @@ use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     Anchor, BuilderExt, CommandOutcome, CommandRegistry, Context, Exec, command_error_key,
 };
+use crate::game::entities::SelectorTarget;
 use crate::game::tick_rate::java_fixed;
 use crate::game::tracking::PacketInput;
 
 /// `Commands.LEVEL_GAMEMASTERS`.
 const LEVEL: u8 = 2;
 
+/// Who a `facing entity` refers to, read again when each target turns.
+#[derive(Debug, Clone, Copy)]
+enum Facing {
+    /// An online player.
+    Player(ConnectionId),
+    /// An entity of the store.
+    Entity(i32),
+}
+
 /// What `facing` turns the targets towards (vanilla's `LookAt`).
 #[derive(Debug, Clone, Copy)]
 enum LookAt {
     /// An entity's feet or eyes, kept in view by the client.
-    Entity {
-        connection: ConnectionId,
-        anchor: Anchor,
-    },
+    Entity { facing: Facing, anchor: Anchor },
     /// A position.
     Position(Vec3),
 }
@@ -121,61 +142,77 @@ pub(super) fn register(registry: &mut CommandRegistry) {
 }
 
 /// The source's entity (`getEntityOrException`).
-fn source_entity(exec: &mut Exec<'_>) -> Result<PlayerView, CommandSyntaxError> {
+fn source_entity(exec: &mut Exec<'_>) -> Result<SelectorTarget, CommandSyntaxError> {
     let entity = exec.source().entity;
     entity
         .and_then(|connection| StateWorld::new(exec.state()).player(connection))
+        .map(SelectorTarget::Player)
         .ok_or_else(|| command_error_key("permissions.requires.entity", vec![]))
 }
 
-/// `EntityArgument.getEntities(context, name)`.
+/// `EntityArgument.getEntities(context, name)` over the level's players and entities.
 fn entities(
     context: &Context,
     exec: &mut Exec<'_>,
     name: &str,
-) -> Result<Vec<PlayerView>, CommandSyntaxError> {
+) -> Result<Vec<SelectorTarget>, CommandSyntaxError> {
     let selector = context.argument::<EntitySelector>(name)?.clone();
     let source = exec.source().clone();
-    selector.entities(&source, &StateWorld::new(exec.state()))
+    let state = exec.state();
+    let entities = state.selector_entities();
+    selector.targets(&source, &StateWorld::new(state), &entities)
 }
 
-/// `EntityArgument.getEntity(context, name)`.
+/// `EntityArgument.getEntity(context, name)` over the level's players and entities.
 fn entity(
     context: &Context,
     exec: &mut Exec<'_>,
     name: &str,
-) -> Result<PlayerView, CommandSyntaxError> {
+) -> Result<SelectorTarget, CommandSyntaxError> {
     let selector = context.argument::<EntitySelector>(name)?.clone();
     let source = exec.source().clone();
-    selector.entity(&source, &StateWorld::new(exec.state()))
+    let state = exec.state();
+    let entities = state.selector_entities();
+    selector.target(&source, &StateWorld::new(state), &entities)
+}
+
+/// A target's angles as `(pitch, yaw)`.
+fn rotation_of(target: &SelectorTarget) -> (f32, f32) {
+    match target {
+        SelectorTarget::Player(player) => player.rot,
+        SelectorTarget::Entity(entity) => entity.rot,
+    }
 }
 
 fn facing_entity(context: &Context, exec: &mut Exec<'_>, anchor: Anchor) -> CommandOutcome {
-    let facing = entity(context, exec, "facingEntity")?;
-    let targets = entities(context, exec, "targets")?;
-    let look_at = LookAt::Entity {
-        connection: facing.connection,
-        anchor,
+    let facing = match entity(context, exec, "facingEntity")? {
+        SelectorTarget::Player(player) => Facing::Player(player.connection),
+        SelectorTarget::Entity(entity) => Facing::Entity(entity.id),
     };
+    let targets = entities(context, exec, "targets")?;
+    let look_at = LookAt::Entity { facing, anchor };
     to_pos(context, exec, &targets, false, Some(look_at))
 }
 
 /// `teleportToEntity`: every target to the destination's position and angles (absolute).
-fn to_entity(context: &Context, exec: &mut Exec<'_>, targets: &[PlayerView]) -> CommandOutcome {
+fn to_entity(context: &Context, exec: &mut Exec<'_>, targets: &[SelectorTarget]) -> CommandOutcome {
     let destination = entity(context, exec, "destination")?;
-    let (pitch, yaw) = destination.rot;
+    let (pitch, yaw) = rotation_of(&destination);
     for target in targets {
-        perform(exec, target, destination.pos, 0, (yaw, pitch), None)?;
+        perform(exec, target, destination.pos(), 0, (yaw, pitch), None)?;
     }
     let count = i32::try_from(targets.len()).unwrap_or(i32::MAX);
     let message = match targets {
         [only] => TextComponent::translatable(
             "commands.teleport.success.entity.single",
-            vec![only.display_name.clone(), destination.display_name.clone()],
+            vec![
+                only.display_name().clone(),
+                destination.display_name().clone(),
+            ],
         ),
         _ => TextComponent::translatable_with(
             "commands.teleport.success.entity.multiple",
-            vec![count.into(), destination.display_name.clone().into()],
+            vec![count.into(), destination.display_name().clone().into()],
         ),
     };
     exec.success(message, true);
@@ -187,7 +224,7 @@ fn to_entity(context: &Context, exec: &mut Exec<'_>, targets: &[PlayerView]) -> 
 fn to_pos(
     context: &Context,
     exec: &mut Exec<'_>,
-    targets: &[PlayerView],
+    targets: &[SelectorTarget],
     with_rotation: bool,
     look_at: Option<LookAt>,
 ) -> CommandOutcome {
@@ -224,7 +261,7 @@ fn to_pos(
     }
     let angles = rotation.map(|rotation| rotation.rotation(&source));
     for target in targets {
-        let (pitch, yaw) = angles.unwrap_or(target.rot);
+        let (pitch, yaw) = angles.unwrap_or_else(|| rotation_of(target));
         perform(exec, target, pos, relatives, (yaw, pitch), look_at)?;
     }
     let coordinate = |value: f64| TranslationArg::from(java_fixed(value, 6));
@@ -233,7 +270,7 @@ fn to_pos(
         [only] => TextComponent::translatable_with(
             "commands.teleport.success.location.single",
             vec![
-                only.display_name.clone().into(),
+                only.display_name().clone().into(),
                 coordinate(pos.x),
                 coordinate(pos.y),
                 coordinate(pos.z),
@@ -253,11 +290,11 @@ fn to_pos(
     Ok(count.into())
 }
 
-/// `performTeleport` for one player; `angles` is `(yaw, pitch)`, each absolute or, when its
-/// flag is in `relatives`, the target angle to reach from the player's current one.
+/// `performTeleport` for one target; `angles` is `(yaw, pitch)`, each absolute or, when its
+/// flag is in `relatives`, the target angle to reach from the target's current one.
 fn perform(
     exec: &mut Exec<'_>,
-    target: &PlayerView,
+    target: &SelectorTarget,
     pos: Vec3,
     relatives: i32,
     angles: (f32, f32),
@@ -276,10 +313,35 @@ fn perform(
             vec![],
         ));
     }
+    match target {
+        SelectorTarget::Player(player) => {
+            perform_player(exec, player.connection, pos, relatives, angles, look_at);
+        }
+        SelectorTarget::Entity(entity) => {
+            let anchor = exec.source().anchor;
+            let state = exec.state();
+            state.teleport_store_entity(entity.id, pos, relatives, angles);
+            if let Some(look_at) = look_at {
+                state.entity_look_at(entity.id, anchor, look_at);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `performTeleport`'s player part: the change sent relative or absolute per flag.
+fn perform_player(
+    exec: &mut Exec<'_>,
+    connection: ConnectionId,
+    pos: Vec3,
+    relatives: i32,
+    angles: (f32, f32),
+    look_at: Option<LookAt>,
+) {
     // The player's current values, read now: an earlier target of the same command may have
     // been teleported to this one.
-    let Some(current) = StateWorld::new(exec.state()).player(target.connection) else {
-        return Ok(());
+    let Some(current) = StateWorld::new(exec.state()).player(connection) else {
+        return;
     };
     let (current_pitch, current_yaw) = current.rot;
     let offset = |flag: i32, value: f64, base: f64| {
@@ -308,15 +370,36 @@ fn perform(
     let anchor = exec.source().anchor;
     let state = exec.state();
     state.command_teleport(
-        target.connection,
+        connection,
         change,
         (wrap_degrees(yaw), wrap_degrees(pitch)),
         relatives,
     );
     if let Some(look_at) = look_at {
-        state.look_at(target.connection, anchor, look_at);
+        state.look_at(connection, anchor, look_at);
     }
-    Ok(())
+}
+
+/// `Entity.setXRot`: the pitch modulo 360, clamped to ±90 (a non-finite value is ignored).
+fn clamp_pitch(pitch: f32, old: f32) -> f32 {
+    if pitch.is_finite() {
+        (pitch % 360.0).clamp(-90.0, 90.0)
+    } else {
+        old
+    }
+}
+
+/// `Entity.lookAt`'s angles from `from` towards `target` (yaw, pitch).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "vanilla computes in double and narrows to float before wrapping"
+)]
+fn look_angles(from: Vec3, target: Vec3) -> (f32, f32) {
+    let (dx, dy, dz) = (target.x - from.x, target.y - from.y, target.z - from.z);
+    let lateral = (dx * dx + dz * dz).sqrt();
+    let pitch = wrap_degrees(-(dy.atan2(lateral) * 180.0 / std::f64::consts::PI) as f32);
+    let yaw = wrap_degrees((dz.atan2(dx) * 180.0 / std::f64::consts::PI) as f32 - 90.0);
+    (yaw, pitch)
 }
 
 /// `EntityAnchorArgument.Anchor` ordinal on the wire.
@@ -333,6 +416,19 @@ fn anchor_height(anchor: Anchor) -> f64 {
         Anchor::Feet => 0.0,
         Anchor::Eyes => PLAYER_EYE_HEIGHT,
     }
+}
+
+/// The anchor's height above the feet of an entity whose eyes are `eye_height` up.
+fn entity_anchor_height(anchor: Anchor, eye_height: f32) -> f64 {
+    match anchor {
+        Anchor::Feet => 0.0,
+        Anchor::Eyes => f64::from(eye_height),
+    }
+}
+
+/// The eye height of the type with registry id `type_id`.
+fn eye_height(type_id: i32) -> f32 {
+    plank_game::entity::types::info(type_id).map_or(0.0, |info| info.eye_height)
 }
 
 impl ServerState {
@@ -364,25 +460,154 @@ impl ServerState {
         );
     }
 
+    /// Teleports the store's entity `id` for a command (`Entity.teleportTo` in the same
+    /// level, then `performTeleport`'s tail): `pos` and `angles` (`(yaw, pitch)`, each an
+    /// absolute value or, when its flag is in `relatives`, the angle to reach from the
+    /// entity's own), the lateral motion of relative axes kept, no vertical motion, on the
+    /// ground; a static record's stored keys follow (D41). The index follows the new position
+    /// and the viewers get `teleport_entity` at once.
+    pub(crate) fn teleport_store_entity(
+        &mut self,
+        id: i32,
+        pos: Vec3,
+        relatives: i32,
+        angles: (f32, f32),
+    ) {
+        let context = &mut self.block_changes.context;
+        let Some(Entity { base, kind }) = context.entities.get_mut(id) else {
+            return;
+        };
+        let (pos, block) = match kind {
+            EntityKind::Static(stored) => stored.teleport_target(base.pos, pos),
+            _ => (pos, None),
+        };
+        let (yaw, pitch) = angles;
+        let yaw = if relatives & relative::Y_ROT != 0 {
+            base.yaw + wrap_degrees(yaw - base.yaw)
+        } else {
+            wrap_degrees(yaw)
+        };
+        let pitch = if relatives & relative::X_ROT != 0 {
+            base.pitch + wrap_degrees(pitch - base.pitch)
+        } else {
+            wrap_degrees(pitch)
+        };
+        // `teleportSetPosition`: the motion of absolute axes is dropped.
+        base.pos = pos;
+        base.old_pos = pos;
+        if yaw.is_finite() {
+            base.yaw = yaw;
+        }
+        base.pitch = clamp_pitch(pitch, base.pitch);
+        base.old_yaw = base.yaw;
+        base.old_pitch = base.pitch;
+        let keep = |flag: i32, value: f64| if relatives & flag != 0 { value } else { 0.0 };
+        base.motion = Vec3::new(
+            keep(relative::DELTA_X, base.motion.x),
+            keep(relative::DELTA_Y, base.motion.y),
+            keep(relative::DELTA_Z, base.motion.z),
+        );
+        // A hanging entity's `setPos` marks it for the next tracker pass (M10 W4 capture: a
+        // frame's position sync follows its teleport).
+        base.needs_sync = block.is_some();
+        if let EntityKind::Static(stored) = kind {
+            stored.write_base(base, block);
+        }
+        let living = plank_game::entity::types::info(base.type_id).is_some_and(|i| i.living);
+        context.entities.moved(id);
+        // The teleport goes out before `performTeleport`'s tail (its motion and ground flag
+        // as they are now); an armor stand gets none, its tracker sends the move (M10 W4
+        // capture).
+        if !living {
+            context
+                .events
+                .entities
+                .push(EntityEvent::TeleportEntity { id });
+            self.drain_entity_events();
+        }
+        // `performTeleport`'s tail: no vertical motion, on the ground.
+        let Some(Entity { base, kind }) = self.block_changes.context.entities.get_mut(id) else {
+            return;
+        };
+        base.motion.y = 0.0;
+        base.on_ground = true;
+        if let EntityKind::Static(stored) = kind {
+            let block = stored.block_pos();
+            stored.write_base(base, block);
+        }
+        self.refresh_store_records();
+    }
+
+    /// `LookAt.perform` for an entity of the store: its angles towards the target from the
+    /// source's anchor (`Entity.lookAt`; no packet), written to a static record's stored keys.
+    fn entity_look_at(&mut self, id: i32, from: Anchor, look_at: LookAt) {
+        let Some(target) = self.look_target(look_at) else {
+            return;
+        };
+        let Some(Entity { base, kind }) = self.block_changes.context.entities.get_mut(id) else {
+            return;
+        };
+        let eye = Vec3::new(
+            base.pos.x,
+            base.pos.y + entity_anchor_height(from, eye_height(base.type_id)),
+            base.pos.z,
+        );
+        let (yaw, pitch) = look_angles(eye, target);
+        if yaw.is_finite() {
+            base.yaw = yaw;
+        }
+        base.pitch = clamp_pitch(pitch, base.pitch);
+        base.old_yaw = base.yaw;
+        base.old_pitch = base.pitch;
+        if let EntityKind::Static(stored) = kind {
+            let block = stored.block_pos();
+            stored.write_base(base, block);
+        }
+        self.refresh_store_records();
+    }
+
+    /// The position `look_at` refers to now (an entity's feet or eyes).
+    fn look_target(&self, look_at: LookAt) -> Option<Vec3> {
+        match look_at {
+            LookAt::Position(pos) => Some(pos),
+            LookAt::Entity {
+                facing: Facing::Player(other),
+                anchor,
+            } => {
+                let pos = self.players.get(&other)?.pos();
+                Some(Vec3::new(pos.x, pos.y + anchor_height(anchor), pos.z))
+            }
+            LookAt::Entity {
+                facing: Facing::Entity(other),
+                anchor,
+            } => {
+                let base = &self.block_changes.context.entities.get(other)?.base;
+                let height = entity_anchor_height(anchor, eye_height(base.type_id));
+                Some(Vec3::new(base.pos.x, base.pos.y + height, base.pos.z))
+            }
+        }
+    }
+
     /// `LookAt.perform` for a player: the server-side angles (`Entity.lookAt` from the
     /// source's anchor) and `player_look_at`.
     fn look_at(&mut self, connection: ConnectionId, from: Anchor, look_at: LookAt) {
-        let (target, entity) = match look_at {
-            LookAt::Position(pos) => (pos, None),
-            LookAt::Entity {
-                connection: other,
-                anchor,
-            } => {
-                let Some(other) = self.players.get(&other) else {
-                    return;
+        let Some(target) = self.look_target(look_at) else {
+            return;
+        };
+        let entity = match look_at {
+            LookAt::Position(_) => None,
+            LookAt::Entity { facing, anchor } => {
+                let entity_id = match facing {
+                    Facing::Player(other) => match self.players.get(&other) {
+                        Some(other) => other.entity_id(),
+                        None => return,
+                    },
+                    Facing::Entity(id) => id,
                 };
-                let pos = other.pos();
-                let target = Vec3::new(pos.x, pos.y + anchor_height(anchor), pos.z);
-                let entity = LookAtEntity {
-                    entity_id: VarInt(other.entity_id()),
+                Some(LookAtEntity {
+                    entity_id: VarInt(entity_id),
                     to_anchor: anchor_id(anchor),
-                };
-                (target, Some(entity))
+                })
             }
         };
         let Some(player) = self.players.get_mut(&connection) else {
@@ -398,3 +623,6 @@ impl ServerState {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

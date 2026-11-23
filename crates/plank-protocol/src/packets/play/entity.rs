@@ -476,8 +476,9 @@ pub mod item_entity_data {
 ///
 /// Item stacks (`ITEM_STACK`) are carried pre-encoded (see [`EncodedStack`]). Particles
 /// (`PARTICLE`, `PARTICLES`) use the particle codec of [`super::particles`], so only the
-/// particle types it models decode. Serializers whose values carry profiles or inline registry
-/// entries (`PAINTING_VARIANT`, `RESOLVABLE_PROFILE`) are not modelled; decoding them fails.
+/// particle types it models decode. `PAINTING_VARIANT` is modelled for registry references
+/// only (an inline variant, value 0, is not); `RESOLVABLE_PROFILE` is not modelled, decoding it
+/// fails.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityDataValue {
     /// `BYTE`.
@@ -529,10 +530,11 @@ pub enum EntityDataValue {
     OptionalUnsignedInt(Option<u32>),
     /// `POSE` (see [`pose`]).
     Pose(i32),
-    /// A registry-backed variant (`CAT_VARIANT` ..= `ZOMBIE_NAUTILUS_VARIANT`): the serializer
-    /// id and the registry id.
+    /// A registry-backed variant (`CAT_VARIANT` ..= `ZOMBIE_NAUTILUS_VARIANT`, and
+    /// `PAINTING_VARIANT`, a holder whose value is the registry id plus one): the serializer
+    /// id and the value.
     Variant {
-        /// Serializer id (21..=32).
+        /// Serializer id (21..=32, 34).
         serializer: i32,
         /// Registry id.
         id: i32,
@@ -598,6 +600,7 @@ impl EntityDataValue {
 fn is_variant_serializer(id: i32) -> bool {
     (entity_data_serializer::CAT_VARIANT..=entity_data_serializer::ZOMBIE_NAUTILUS_VARIANT)
         .contains(&id)
+        || id == entity_data_serializer::PAINTING_VARIANT
 }
 
 fn is_enum_serializer(id: i32) -> bool {
@@ -1523,8 +1526,8 @@ mod tests {
     fn entity_data_rejects_unmodelled_serializers() {
         // Index 8, PARTICLE with a type the particle codec does not model (angry villager).
         assert!(decode_exact::<SetEntityData>(&[1, 8, 16, 0, 0xff]).is_err());
-        // Index 8, PAINTING_VARIANT.
-        assert!(decode_exact::<SetEntityData>(&[1, 8, 34, 0, 0xff]).is_err());
+        // Index 9, PAINTING_VARIANT (a holder: the registry id plus one) decodes (M10 W4).
+        assert!(decode_exact::<SetEntityData>(&[1, 9, 34, 25, 0xff]).is_ok());
         let bad = SetEntityData {
             entity_id: VarInt(1),
             items: vec![EntityDataItem {

@@ -1,0 +1,470 @@
+//! Static entities on the wire (M10 D41; Paper's M10 W4 capture): the pairing bundles of
+//! frames, paintings, armor stands, vehicles, end crystals and leash knots, the first update
+//! repeating the loaded values, the vehicles' position syncs, and stored static entities shown
+//! and saved byte for byte while displays and markers stay unsent.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use plank_data::entities::entity_type_id;
+use plank_nbt::{Compound, Tag};
+use plank_ports::{EntityLoadResult, StoredEntities};
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::entity::{SetEquipment, entity_data_serializer, equipment_slot};
+use plank_protocol::packets::play::{
+    AddEntity, EntityDataValue, EntityPositionSync, SetEntityData, UpdateAttributes, pack_degrees,
+};
+use plank_types::{BlockPos, ChunkPos, Vec3};
+
+use super::super::super::ServerState;
+use super::super::super::tests::Recorder;
+use super::super::tests::{decode, doubles, key, packets, ready, save_and_write};
+
+fn clear(recorder: &Recorder) {
+    recorder.0.lock().unwrap().clear();
+}
+
+/// The packets about entity `id` (or bundle delimiters) since the last clear.
+fn about(recorder: &Recorder, id: i32) -> Vec<(i32, Vec<u8>)> {
+    packets(recorder)
+        .into_iter()
+        .filter(|(kind, body)| match *kind {
+            cb::BUNDLE_DELIMITER => true,
+            cb::ADD_ENTITY => decode::<AddEntity>(body).entity_id.0 == id,
+            cb::SET_ENTITY_DATA => decode::<SetEntityData>(body).entity_id.0 == id,
+            cb::ENTITY_POSITION_SYNC => decode::<EntityPositionSync>(body).entity_id.0 == id,
+            cb::UPDATE_ATTRIBUTES => decode::<UpdateAttributes>(body).entity_id.0 == id,
+            cb::SET_EQUIPMENT => decode::<SetEquipment>(body).entity_id.0 == id,
+            _ => false,
+        })
+        .collect()
+}
+
+fn kinds(sent: &[(i32, Vec<u8>)]) -> Vec<i32> {
+    sent.iter().map(|(k, _)| *k).collect()
+}
+
+fn summon(state: &mut ServerState, name: &str, pos: Vec3, nbt: &Compound) -> i32 {
+    state.summon_entity(name, pos, Some(nbt)).unwrap()
+}
+
+fn data_of(body: &[u8]) -> Vec<(u8, EntityDataValue)> {
+    decode::<SetEntityData>(body)
+        .items
+        .into_iter()
+        .map(|item| (item.index, item.value))
+        .collect()
+}
+
+fn sync_pos(body: &[u8]) -> Vec3 {
+    decode::<EntityPositionSync>(body)
+        .position
+        .end_position()
+        .unwrap()
+}
+
+/// D41 (M10 W4 capture): a summoned frame pairs at its block with its facing as data and
+/// its non-default values; its first update sends the values again before the position sync
+/// at its centre (the frame branch).
+#[test]
+fn frame_pairs_at_its_block_data_before_move() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let nbt = Compound::new()
+        .with("Facing", 2_i8)
+        .with(
+            "Item",
+            Compound::new()
+                .with("id", "minecraft:diamond")
+                .with("count", 1_i32),
+        )
+        .with("ItemRotation", 3_i8);
+    let id = summon(
+        &mut state,
+        "minecraft:item_frame",
+        Vec3::new(2.5, -59.5, 7.5),
+        &nbt,
+    );
+    let sent = about(&recorder, id);
+    assert_eq!(
+        kinds(&sent),
+        [
+            cb::BUNDLE_DELIMITER,
+            cb::ADD_ENTITY,
+            cb::SET_ENTITY_DATA,
+            cb::BUNDLE_DELIMITER
+        ]
+    );
+    let add: AddEntity = decode(&sent[1].1);
+    assert_eq!((add.x, add.y, add.z), (2.0, -60.0, 7.0));
+    assert_eq!(add.data.0, 2);
+    assert_eq!(add.yaw, pack_degrees(180.0));
+    let data = data_of(&sent[2].1);
+    let indices: Vec<u8> = data.iter().map(|(i, _)| *i).collect();
+    assert_eq!(indices, [8, 9, 10]);
+    assert_eq!(data[0].1, EntityDataValue::Direction(2));
+    assert_eq!(data[2].1, EntityDataValue::Int(3));
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = about(&recorder, id);
+    assert_eq!(
+        kinds(&sent),
+        [cb::SET_ENTITY_DATA, cb::ENTITY_POSITION_SYNC],
+        "{sent:?}"
+    );
+    assert_eq!(sync_pos(&sent[1].1), Vec3::new(2.5, -59.5, 7.96875));
+    // Nothing more: frames never update on their own.
+    clear(&recorder);
+    for _ in 0..30 {
+        state.tick(Instant::now());
+    }
+    assert!(about(&recorder, id).is_empty());
+}
+
+/// D41 (M10 W4 capture): a painting pairs at its block with its direction and its variant
+/// as a registry holder (kebab: 25); its first update is the sync at its block, then the
+/// values.
+#[test]
+fn painting_pairs_with_variant_holder() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let nbt = Compound::new()
+        .with("facing", 2_i8)
+        .with("variant", "minecraft:kebab");
+    let id = summon(
+        &mut state,
+        "minecraft:painting",
+        Vec3::new(0.5, -58.5, 7.5),
+        &nbt,
+    );
+    let sent = about(&recorder, id);
+    let add: AddEntity = decode(&sent[1].1);
+    assert_eq!((add.x, add.y, add.z, add.data.0), (0.0, -59.0, 7.0, 2));
+    assert_eq!(
+        data_of(&sent[2].1),
+        [
+            (8, EntityDataValue::Direction(2)),
+            (
+                9,
+                EntityDataValue::Variant {
+                    serializer: entity_data_serializer::PAINTING_VARIANT,
+                    id: 25
+                }
+            )
+        ]
+    );
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = about(&recorder, id);
+    assert_eq!(
+        kinds(&sent),
+        [cb::ENTITY_POSITION_SYNC, cb::SET_ENTITY_DATA],
+        "{sent:?}"
+    );
+    assert_eq!(sync_pos(&sent[0].1), Vec3::new(0.0, -59.0, 7.0));
+}
+
+/// D41 (M10 W4 capture): an armor stand pairs as `add_entity`, its values (glowing, name,
+/// name visible, health 20, client flags 13, head pose), `update_attributes` (its helmet's
+/// armor and toughness) and `set_equipment` (main hand, head); the first update repeats the
+/// values and the attributes after the sync. A plain stand pairs with its health alone.
+#[test]
+fn armor_stand_pairs_with_attributes_and_equipment() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let item = |name: &str| Compound::new().with("id", name).with("count", 1_i32);
+    let nbt = Compound::new()
+        .with("ShowArms", true)
+        .with("Small", true)
+        .with("NoBasePlate", true)
+        .with("Glowing", true)
+        .with("CustomName", "Stan")
+        .with("CustomNameVisible", true)
+        .with(
+            "Pose",
+            Compound::new().with(
+                "Head",
+                Tag::List(vec![Tag::Float(10.0), Tag::Float(20.0), Tag::Float(30.0)]),
+            ),
+        )
+        .with(
+            "equipment",
+            Compound::new()
+                .with("head", item("minecraft:diamond_helmet"))
+                .with("mainhand", item("minecraft:stick")),
+        )
+        .with(
+            "Rotation",
+            Tag::List(vec![Tag::Float(45.0), Tag::Float(0.0)]),
+        );
+    let id = summon(
+        &mut state,
+        "minecraft:armor_stand",
+        Vec3::new(-3.5, -60.0, 3.5),
+        &nbt,
+    );
+    let sent = about(&recorder, id);
+    assert_eq!(
+        kinds(&sent),
+        [
+            cb::BUNDLE_DELIMITER,
+            cb::ADD_ENTITY,
+            cb::SET_ENTITY_DATA,
+            cb::UPDATE_ATTRIBUTES,
+            cb::SET_EQUIPMENT,
+            cb::BUNDLE_DELIMITER
+        ]
+    );
+    let add: AddEntity = decode(&sent[1].1);
+    assert_eq!((add.x, add.y, add.z, add.data.0), (-3.5, -60.0, 3.5, 0));
+    assert_eq!(add.yaw, pack_degrees(45.0));
+    let data = data_of(&sent[2].1);
+    let indices: Vec<u8> = data.iter().map(|(i, _)| *i).collect();
+    assert_eq!(indices, [0, 2, 3, 9, 15, 16]);
+    assert_eq!(data[0].1, EntityDataValue::Byte(0x40));
+    assert_eq!(data[3].1, EntityDataValue::Float(20.0));
+    assert_eq!(data[4].1, EntityDataValue::Byte(13));
+    assert_eq!(data[5].1, EntityDataValue::Rotations([10.0, 20.0, 30.0]));
+    let attributes: UpdateAttributes = decode(&sent[3].1);
+    assert_eq!(attributes.attributes.len(), 2);
+    assert!(
+        attributes
+            .attributes
+            .iter()
+            .all(|a| a.modifiers.len() == 1
+                && a.modifiers[0].id.to_string() == "minecraft:armor.helmet"),
+        "{attributes:?}"
+    );
+    let equipment: SetEquipment = decode(&sent[4].1);
+    let slots: Vec<u8> = equipment.entries.iter().map(|e| e.slot).collect();
+    assert_eq!(slots, [equipment_slot::MAINHAND, equipment_slot::HEAD]);
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = about(&recorder, id);
+    assert_eq!(
+        kinds(&sent),
+        [
+            cb::ENTITY_POSITION_SYNC,
+            cb::SET_ENTITY_DATA,
+            cb::UPDATE_ATTRIBUTES
+        ],
+        "{sent:?}"
+    );
+
+    clear(&recorder);
+    let plain = summon(
+        &mut state,
+        "minecraft:armor_stand",
+        Vec3::new(-5.5, -60.0, 1.5),
+        &Compound::new(),
+    );
+    let sent = about(&recorder, plain);
+    assert_eq!(
+        kinds(&sent),
+        [
+            cb::BUNDLE_DELIMITER,
+            cb::ADD_ENTITY,
+            cb::SET_ENTITY_DATA,
+            cb::BUNDLE_DELIMITER
+        ]
+    );
+    assert_eq!(data_of(&sent[2].1), [(9, EntityDataValue::Float(20.0))]);
+}
+
+/// D41 (M10 W4 capture): a minecart shows its display block and offset; boats pair with no
+/// values; vehicles send `entity_position_sync` at each update (every 3 ticks) while resting.
+#[test]
+fn vehicles_pair_and_sync_each_update() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let cart = summon(
+        &mut state,
+        "minecraft:minecart",
+        Vec3::new(3.5, -60.0, 0.5),
+        &Compound::new()
+            .with("DisplayState", "minecraft:stone")
+            .with("DisplayOffset", 3_i32),
+    );
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    let sent = about(&recorder, cart);
+    assert_eq!(
+        data_of(&sent[2].1),
+        [
+            (
+                11,
+                EntityDataValue::OptionalBlockState(Some(i32::from(stone)))
+            ),
+            (12, EntityDataValue::Int(3))
+        ]
+    );
+    clear(&recorder);
+    let mut boats = Vec::new();
+    for name in ["minecraft:oak_boat", "minecraft:oak_chest_boat"] {
+        let boat = summon(
+            &mut state,
+            name,
+            Vec3::new(3.5, -60.0, -3.5),
+            &Compound::new(),
+        );
+        let sent = about(&recorder, boat);
+        assert_eq!(
+            kinds(&sent),
+            [cb::BUNDLE_DELIMITER, cb::ADD_ENTITY, cb::BUNDLE_DELIMITER],
+            "{name}"
+        );
+        let add: AddEntity = decode(&sent[1].1);
+        assert_eq!(add.data.0, 0);
+        boats.push(boat);
+        clear(&recorder);
+    }
+    let mut per_tick = Vec::new();
+    for _ in 0..9 {
+        state.tick(Instant::now());
+        let syncs = about(&recorder, boats[0])
+            .iter()
+            .filter(|(k, _)| *k == cb::ENTITY_POSITION_SYNC)
+            .count();
+        per_tick.push(syncs);
+        clear(&recorder);
+    }
+    // The forced first update, then one every 3 ticks.
+    assert_eq!(per_tick, [1, 0, 0, 1, 0, 0, 1, 0, 0], "{per_tick:?}");
+}
+
+/// D41 (M10 W4 capture): an end crystal shows its beam target and bottom; a leash knot pairs
+/// at its fence with no values and syncs at the fence's centre 0.375 up.
+#[test]
+fn crystal_and_knot_pair() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let crystal = summon(
+        &mut state,
+        "minecraft:end_crystal",
+        Vec3::new(-2.5, -60.0, -3.5),
+        &Compound::new()
+            .with("beam_target", Tag::IntArray(vec![1, 2, 3]))
+            .with("ShowBottom", false),
+    );
+    let sent = about(&recorder, crystal);
+    assert_eq!(
+        data_of(&sent[2].1),
+        [
+            (
+                8,
+                EntityDataValue::OptionalBlockPos(Some(BlockPos::new(1, 2, 3)))
+            ),
+            (9, EntityDataValue::Boolean(false))
+        ]
+    );
+    clear(&recorder);
+    let knot = summon(
+        &mut state,
+        "minecraft:leash_knot",
+        Vec3::new(6.5, -60.0, 4.5),
+        &Compound::new(),
+    );
+    let sent = about(&recorder, knot);
+    assert_eq!(
+        kinds(&sent),
+        [cb::BUNDLE_DELIMITER, cb::ADD_ENTITY, cb::BUNDLE_DELIMITER]
+    );
+    let add: AddEntity = decode(&sent[1].1);
+    assert_eq!((add.x, add.y, add.z, add.data.0), (6.0, -60.0, 4.0, 0));
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = about(&recorder, knot);
+    assert_eq!(kinds(&sent), [cb::ENTITY_POSITION_SYNC]);
+    assert_eq!(sync_pos(&sent[0].1), Vec3::new(6.5, -59.625, 4.5));
+}
+
+fn uuid(n: i32) -> Tag {
+    Tag::IntArray(vec![n, n, n, n])
+}
+
+/// D41, D9: static entities stored with a chunk (as Paper saves them: their own keys and
+/// Paper's) are shown once the player has the chunk, displays, markers and interactions are
+/// not; the save writes every one of them back byte for byte.
+#[test]
+fn world_static_entities_visible_and_saved() {
+    let home = ChunkPos::new(0, 0);
+    let frame = Compound::new()
+        .with("Air", 300_i16)
+        .with("Facing", 2_i8)
+        .with(
+            "Item",
+            Compound::new()
+                .with("id", "minecraft:diamond")
+                .with("count", 1_i32),
+        )
+        .with("ItemRotation", 3_i8)
+        .with("Paper.SpawnReason", "COMMAND")
+        .with("Pos", doubles([2.5, -59.5, 7.96875]))
+        .with(
+            "Rotation",
+            Tag::List(vec![Tag::Float(180.0), Tag::Float(0.0)]),
+        )
+        .with("UUID", uuid(1))
+        .with("block_pos", Tag::IntArray(vec![2, -60, 7]))
+        .with("id", "minecraft:item_frame");
+    let stand = Compound::new()
+        .with("Health", 20.0_f32)
+        .with("Pos", doubles([5.5, -60.0, 5.5]))
+        .with("UUID", uuid(2))
+        .with("attributes", Tag::List(Vec::new()))
+        .with("id", "minecraft:armor_stand")
+        .with("Small", true);
+    let boat = Compound::new()
+        .with("Pos", doubles([3.5, -60.0, 3.5]))
+        .with("UUID", uuid(3))
+        .with("id", "minecraft:oak_boat");
+    let display = Compound::new()
+        .with("Pos", doubles([0.5, -58.0, 5.5]))
+        .with("UUID", uuid(4))
+        .with(
+            "block_state",
+            Compound::new().with("Name", "minecraft:stone"),
+        )
+        .with("id", "minecraft:block_display");
+    let marker = Compound::new()
+        .with("Pos", doubles([0.5, -58.0, 6.5]))
+        .with("UUID", uuid(5))
+        .with("id", "minecraft:marker");
+    let stored = vec![frame, stand, display, boat, marker];
+    let root = Compound::new()
+        .with("DataVersion", 4790_i32)
+        .with("Position", Tag::IntArray(vec![0, 0]))
+        .with("Entities", Tag::List(Vec::new()));
+    let (mut state, storage, _channel, recorder) = ready(|storage| {
+        storage.script_entities(
+            key(home),
+            EntityLoadResult::Loaded(Box::new(StoredEntities {
+                entities: stored.clone(),
+                raw: Arc::new(root.clone()),
+            })),
+        );
+    });
+    state.tick(Instant::now());
+    state.tick(Instant::now());
+    let types: Vec<i32> = packets(&recorder)
+        .into_iter()
+        .filter(|(k, _)| *k == cb::ADD_ENTITY)
+        .map(|(_, body)| decode::<AddEntity>(&body).entity_type.0)
+        .collect();
+    let type_of = |name: &str| i32::from(entity_type_id(name).unwrap());
+    for name in [
+        "minecraft:item_frame",
+        "minecraft:armor_stand",
+        "minecraft:oak_boat",
+    ] {
+        assert!(types.contains(&type_of(name)), "{name}: {types:?}");
+    }
+    for name in ["minecraft:block_display", "minecraft:marker"] {
+        assert!(!types.contains(&type_of(name)), "{name}: {types:?}");
+    }
+    assert_eq!(state.block_changes.context.entities.len(), 3);
+
+    storage.clear_requests();
+    save_and_write(&mut state, &storage);
+    let saved = storage.entities(key(home)).expect("entity save");
+    let bytes = |c: &Compound| plank_nbt::to_network_bytes(&Tag::Compound(c.clone())).unwrap();
+    let mut saved_bytes: Vec<Vec<u8>> = saved.entities.iter().map(bytes).collect();
+    let mut stored_bytes: Vec<Vec<u8>> = stored.iter().map(bytes).collect();
+    saved_bytes.sort();
+    stored_bytes.sort();
+    assert_eq!(saved_bytes, stored_bytes);
+}

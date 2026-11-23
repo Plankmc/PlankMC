@@ -18,6 +18,15 @@
 //!   ([`Tracking::sync_player_motion`]);
 //! * only the dirty data values go out ([`EntityExtras::dirty_data`], `packDirty`).
 //!
+//! M10 W4 (ST, design D41) adds what the static entities need ([`Pairing`]): an `add_entity`
+//! position other than the tracked one (a frame's or painting's block), packets after the
+//! pairing data (an armor stand's `update_attributes` and `set_equipment`), and the values the
+//! load set, still dirty when the tracker starts, which go out again with the first update
+//! (followed by the attributes; an item frame sends them before the move, from `sendChanges`'
+//! frame branch every 10 ticks). Paper's M10 W4 captures: frames, paintings and armor stands
+//! pair as `add_entity`, `set_entity_data`, `update_attributes`, `set_equipment`, and their
+//! first update repeats the data.
+//!
 //! Split out of `tracking.rs` mechanically in M10 W0 (design D45). EA (W1) and ST (W4) own it.
 
 #[allow(
@@ -25,6 +34,7 @@
     reason = "a part of the tracker split out mechanically: it sees the whole module"
 )]
 use super::*;
+use plank_game::attribute::map::AttributeMap;
 use plank_protocol::packets::play::{PositionMoveRotation, TeleportEntity};
 
 // =============================================================================================
@@ -66,6 +76,50 @@ pub(in crate::game) struct EntityView {
     pub range: i32,
     /// `ServerEntity.isFullPrecisionEncodingRequired` applies (item entities).
     pub is_item: bool,
+    /// What the kind adds to the generic pairing (static entities, D41); the default for
+    /// every other kind.
+    pub pairing: Pairing,
+}
+
+/// What a kind adds to the generic pairing (M10 D41; the default adds nothing).
+#[derive(Debug, Clone, Default)]
+pub(in crate::game) struct Pairing {
+    /// The `add_entity` position when it is not the tracked one (a frame's, painting's or
+    /// leash knot's block: `getAddEntityPacket` with the block position).
+    pub spawn_pos: Option<Vec3>,
+    /// Packets after the data in the pairing bundle (a living entity's `update_attributes`
+    /// and `set_equipment`).
+    pub packets: Vec<Bytes>,
+    /// The values the load set are still dirty when the tracker starts: the first update sends
+    /// the view's data again, followed by [`Pairing::dirty_packets`].
+    pub dirty_on_add: bool,
+    /// Packets sent after the dirty data of that first update (`update_attributes`).
+    pub dirty_packets: Vec<Bytes>,
+    /// Item frames: dirty data go out before the move, every 10 tracker ticks
+    /// (`sendChanges`' frame branch).
+    pub data_before_move: bool,
+    /// Every update sends `entity_position_sync`, like `requiresPrecisePosition` (boats and
+    /// minecarts: Paper syncs a resting one at each of its updates, M10 W4 capture).
+    pub precise_position: bool,
+}
+
+impl Pairing {
+    /// A living entity's attributes: `update_attributes` with every syncable instance
+    /// (`getSyncableAttributes`) in the pairing, and again with the first update's dirty data
+    /// (the instances the load created are dirty); nothing when no syncable instance exists.
+    pub(in crate::game) fn add_attributes(&mut self, entity_id: i32, map: &AttributeMap) {
+        let attributes = super::attributes::pairing(map);
+        if attributes.is_empty() {
+            return;
+        }
+        if let Some(packet) = encode(&UpdateAttributes {
+            entity_id: VarInt(entity_id),
+            attributes,
+        }) {
+            self.packets.push(packet.clone());
+            self.dirty_packets.push(packet);
+        }
+    }
 }
 
 /// What the tracker reads beyond an [`EntityView`] (M10 D8, D12), built from the entity's
@@ -91,6 +145,9 @@ pub(in crate::game) struct EntityExtras {
     /// values when [`EntityView::data_dirty`] is set (the M7 item path).
     pub dirty_data: Option<Vec<EntityDataItem>>,
 }
+
+/// `ServerEntity.sendChanges`' item frame branch runs every 10 ticks.
+const ITEM_FRAME_DATA_PERIOD: u32 = 10;
 
 /// `UpdateInterval.nextInterval`: the next multiple of `period` after `tick` (0 for `NEVER`).
 fn next_interval(tick: u32, period: Option<u32>) -> u32 {
@@ -122,6 +179,8 @@ pub(in crate::game) struct EntityTracker {
     pub(super) tracked_values: Vec<EntityDataItem>,
     /// The `add_entity` data of every pairing.
     pub(super) spawn_data: i32,
+    /// The values the load set are still dirty ([`Pairing::dirty_on_add`]).
+    pub(super) loaded_dirty: bool,
 }
 
 impl EntityTracker {
@@ -138,21 +197,24 @@ impl EntityTracker {
             force_resync: false,
             tracked_values: view.data.clone(),
             spawn_data: extras.spawn_data,
+            loaded_dirty: view.pairing.dirty_on_add,
         }
     }
 
-    /// `sendPairingData` as one bundle (`add_entity` at the current position, Paper patch
-    /// 0031, with the last sent motion; then the tracked data values).
+    /// `sendPairingData` as one bundle (`add_entity` at the current position, or the kind's
+    /// spawn position, Paper patch 0031, with the last sent motion; then the tracked data
+    /// values and the kind's pairing packets).
     pub(super) fn pairing_bundle(&self, view: &EntityView) -> Vec<Bytes> {
-        let mut packets = Vec::with_capacity(4);
+        let mut packets = Vec::with_capacity(4 + view.pairing.packets.len());
         packets.extend(encode(&BundleDelimiter));
+        let at = view.pairing.spawn_pos.unwrap_or(view.pos);
         packets.extend(encode(&AddEntity {
             entity_id: VarInt(view.id),
             uuid: view.uuid,
             entity_type: VarInt(view.kind),
-            x: view.pos.x,
-            y: view.pos.y,
-            z: view.pos.z,
+            x: at.x,
+            y: at.y,
+            z: at.z,
             velocity: LpVec3(self.last_motion),
             pitch: self.last_pitch,
             yaw: self.last_yaw,
@@ -165,8 +227,33 @@ impl EntityTracker {
                 items: self.tracked_values.clone(),
             }));
         }
+        packets.extend(view.pairing.packets.iter().cloned());
         packets.extend(encode(&BundleDelimiter));
         packets
+    }
+
+    /// `sendDirtyEntityData`: the dirty values (the extras' packed values, or the view's),
+    /// then the kind's dirty packets when the load's values were still dirty.
+    fn dirty_data_packets(
+        &mut self,
+        view: &EntityView,
+        extras: &EntityExtras,
+        outgoing: &mut Vec<Bytes>,
+    ) {
+        self.tracked_values.clone_from(&view.data);
+        let items = extras
+            .dirty_data
+            .clone()
+            .unwrap_or_else(|| view.data.clone());
+        if !items.is_empty() {
+            outgoing.extend(encode(&SetEntityData {
+                entity_id: VarInt(view.id),
+                items,
+            }));
+        }
+        if std::mem::take(&mut self.loaded_dirty) {
+            outgoing.extend(view.pairing.dirty_packets.iter().cloned());
+        }
     }
 
     /// `updatePlayer` for every player: pairs new viewers, unpairs the others.
@@ -241,7 +328,15 @@ impl EntityTracker {
         if extras.sync_position {
             self.tick_count = next_interval(self.tick_count, extras.update_interval);
         }
-        let data_dirty = view.data_dirty || extras.dirty_data.is_some();
+        let mut data_dirty = view.data_dirty || extras.dirty_data.is_some() || self.loaded_dirty;
+        // The item frame branch (every 10 ticks): the dirty data before anything else.
+        if view.pairing.data_before_move
+            && data_dirty
+            && self.tick_count.is_multiple_of(ITEM_FRAME_DATA_PERIOD)
+        {
+            self.dirty_data_packets(view, extras, &mut outgoing);
+            data_dirty = false;
+        }
         if self.force_resync
             || view.needs_sync
             || interval_due(self.tick_count, extras.update_interval)
@@ -272,6 +367,7 @@ impl EntityTracker {
             };
             // `createMovePacket`: (packet, has position, has rotation).
             let packet: Option<(Option<Bytes>, bool, bool)> = if extras.requires_precise_position
+                || view.pairing.precise_position
                 || self.force_resync
                 || self.teleport_delay > FORCED_TELEPORT_PERIOD
                 || self.was_on_ground != view.on_ground
@@ -352,17 +448,7 @@ impl EntityTracker {
             }
             // `sendDirtyEntityData`.
             if data_dirty {
-                self.tracked_values.clone_from(&view.data);
-                let items = extras
-                    .dirty_data
-                    .clone()
-                    .unwrap_or_else(|| view.data.clone());
-                if !items.is_empty() {
-                    outgoing.extend(encode(&SetEntityData {
-                        entity_id: VarInt(view.id),
-                        items,
-                    }));
-                }
+                self.dirty_data_packets(view, extras, &mut outgoing);
             }
             self.force_resync = false;
         }

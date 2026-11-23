@@ -160,7 +160,7 @@ mod swing;
 
 use attributes::Attributes;
 use generic::EntityTracker;
-pub(super) use generic::{EntityExtras, EntityView};
+pub(super) use generic::{EntityExtras, EntityView, Pairing};
 pub(in crate::game) use player::LivingData;
 use player::Tracked;
 use swing::SwingState;

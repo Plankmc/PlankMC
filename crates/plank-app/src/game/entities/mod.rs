@@ -79,7 +79,7 @@ pub(crate) use summon::SummonError;
 use super::ServerState;
 use super::commands::arguments::PlayerView;
 use super::player::Player;
-use super::tracking::{EntityExtras, EntityView};
+use super::tracking::{EntityExtras, EntityView, Pairing};
 
 /// `PlayerList.broadcast` range of a level event (`level_event` within 64 blocks).
 const LEVEL_EVENT_RANGE: f64 = 64.0;
@@ -411,6 +411,7 @@ fn generic_view(entity: &Entity, range: i32) -> EntityView {
         data_dirty: base.data.is_dirty(),
         range,
         is_item: false,
+        pairing: Pairing::default(),
     }
 }
 

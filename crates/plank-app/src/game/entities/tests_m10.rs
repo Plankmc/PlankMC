@@ -321,8 +321,8 @@ fn save_load_each_kind() {
         [3.5, -50.0, 3.5]
     );
 
-    // Loading the save: the simulated kinds join the store (fresh ids) and pair with the
-    // player; the frame stays opaque until ST (W4) decodes static entities.
+    // Loading the save: the simulated kinds and the frame (a static record, D41) join the
+    // store (fresh ids) and pair with the player.
     let stored = saved.entities.clone();
     let raw = saved
         .raw
@@ -357,10 +357,11 @@ fn save_load_each_kind() {
                 tnt_fuse = Some(primed.fuse);
                 "tnt"
             }
-            _ => "other",
+            EntityKind::Static(_) => "static",
+            EntityKind::Item(_) => "item",
         })
         .collect();
-    assert_eq!(kinds, ["orb", "falling", "tnt"]);
+    assert_eq!(kinds, ["orb", "falling", "tnt", "static"]);
     // Both tick from the save on (FB, TNT W3), in the same entity passes: the falling block's
     // `Time` counts up from 5 as the TNT's fuse counts down from 30.
     let (time, fuse) = (falling_time.unwrap(), tnt_fuse.unwrap());
