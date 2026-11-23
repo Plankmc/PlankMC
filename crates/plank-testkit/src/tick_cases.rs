@@ -87,6 +87,14 @@
 //! * [`TickScript::timeline`] lists every packet of a record with its arrival time, for spikes
 //!   that need to tell a stepped tick from the frozen ticks after it.
 //!
+//! The entity suite (M10 design §3 W5, SE):
+//!
+//! * [`event_lines`] keeps a record's event lines (tracker movement left out, D8 amended after
+//!   S1) and [`TickScript::set_movement_quiet`] stops movement from keeping a settle going;
+//! * [`TickScript::saved_entity_list`] saves and reads the entities of some chunks on both
+//!   servers (positions and motion compared through saved state), [`entity_tags`] and
+//!   [`vanilla_keys`] summarise them (Paper's own keys left out).
+//!
 //! ```no_run
 //! # async fn demo() -> anyhow::Result<()> {
 //! use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
@@ -1909,6 +1917,8 @@ pub struct TickScript<'a> {
     queries: u32,
     /// Rows of the script's own ([`TickScript::put`]), reported after the records.
     extra: Vec<(String, String)>,
+    /// Whether entity movement packets keep a settle going ([`TickScript::set_movement_quiet`]).
+    movement_signals: bool,
 }
 
 /// How long [`TickScript::settle_chunks`] waits for the chunks of a teleport at most.
@@ -1956,6 +1966,7 @@ impl<'a> TickScript<'a> {
             steps_run: 0,
             queries: 0,
             extra: Vec::new(),
+            movement_signals: true,
         };
         script.settle().await?;
         Ok(script)
@@ -2415,6 +2426,7 @@ impl<'a> TickScript<'a> {
         let options = self.options;
         let extras = self.extras;
         let entities = self.entities;
+        let movement = self.movement_signals;
         let reads = self.players.iter_mut().map(|player| async move {
             let read = match duration {
                 Some(duration) => player.session.pump_for(duration).await.map(|()| true),
@@ -2423,6 +2435,7 @@ impl<'a> TickScript<'a> {
                         .session
                         .pump_until_signal_quiet(quiet, STEP_MAX, &mut |p| {
                             is_rendered_full(p, options, extras, entities)
+                                && (movement || !is_movement(p.id))
                         })
                         .await
                 }
@@ -2723,6 +2736,106 @@ impl TickScript<'_> {
         }
         entries
     }
+}
+
+// =============================================================================================
+// Entity suite (M10 W5, SE)
+// =============================================================================================
+
+/// Whether a clientbound play packet with this id is entity movement a tracker sends on its own
+/// update-interval slot (motion, relative moves, rotations, position syncs).
+fn is_movement(id: i32) -> bool {
+    matches!(
+        id,
+        cb::SET_ENTITY_MOTION
+            | cb::MOVE_ENTITY_POS
+            | cb::MOVE_ENTITY_POS_ROT
+            | cb::MOVE_ENTITY_ROT
+            | cb::ENTITY_POSITION_SYNC
+    )
+}
+
+impl TickScript<'_> {
+    /// Whether entity movement packets keep a settle going (`true` by default). Paper's
+    /// trackers run on the wall clock in frozen ticks (M10 design D8, amended after S1), so a
+    /// scene with many moving entities paired at different times may never fall quiet while
+    /// they count; a suite that compares event lines only (see [`event_lines`]) turns this off.
+    pub fn set_movement_quiet(&mut self, ignore_movement: bool) {
+        self.movement_signals = !ignore_movement;
+    }
+
+    /// [`TickScript::save`], then every entity saved in `chunks`, chunk by chunk in the given
+    /// order and in stored order within a chunk (both servers write every loaded entity on
+    /// `save-all flush`; Plank's `tellraw` resolves no `nbt` component, so saved state is the
+    /// snapshot both servers share).
+    pub async fn saved_entity_list(&mut self, chunks: &[ChunkPos]) -> Result<Vec<Compound>> {
+        self.save().await?;
+        let records = self.server.entity_records(chunks)?;
+        let mut out = Vec::new();
+        for chunk in chunks {
+            if let Some(record) = records.get(chunk) {
+                out.extend(saved_entities(record).into_iter().cloned());
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The event lines of a rendered record (M10 design D8, amended after S1): the entity movement
+/// a tracker sends on its own slot is left out (`motion`, `move`, `rot` and `sync` lines, and
+/// `entity_data` outside a spawn bundle: an item's stack resent with its first update, a moving
+/// TNT's fuse), so what remains (spawn bundles, removals, pickups, explosions, transient blocks,
+/// teleports, entity events, sounds, block lines) is comparable step by step.
+pub fn event_lines(lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_bundle = false;
+    for line in lines {
+        if line == "bundle" {
+            in_bundle = !in_bundle;
+            out.push(line.clone());
+            continue;
+        }
+        let tracker = ["motion ", "move ", "rot ", "sync "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+            || (!in_bundle && line.starts_with("entity_data "));
+        if !tracker {
+            out.push(line.clone());
+        }
+    }
+    out
+}
+
+/// The tags of an entity compound (its `Tags` list), joined with `,`.
+pub fn entity_tags(entity: &Compound) -> String {
+    entity
+        .list("Tags")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|tag| match tag {
+            Tag::String(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The keys of an entity compound that both servers write, sorted: Paper's own keys
+/// (`Paper.*`, `Bukkit.*`, `Spigot.*`, `WorldUUIDLeast`, `WorldUUIDMost`; M10 design D9 amended
+/// after S8) are left out.
+pub fn vanilla_keys(entity: &Compound) -> Vec<String> {
+    let mut keys: Vec<String> = entity
+        .iter()
+        .map(|(key, _)| key.to_owned())
+        .filter(|key| {
+            !(key.starts_with("Paper.")
+                || key.starts_with("Bukkit.")
+                || key.starts_with("Spigot.")
+                || key.starts_with("WorldUUID"))
+        })
+        .collect();
+    keys.sort();
+    keys
 }
 
 /// The `LastUpdate` (game time of the last save) of chunk `pos` in `records`, if it was saved
