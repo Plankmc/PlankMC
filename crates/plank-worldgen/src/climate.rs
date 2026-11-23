@@ -1,10 +1,11 @@
 //! Quantized climate parameters and deterministic nearest-biome search.
 //!
 //! Minecraft's biome parameter space has six sampled axes plus a fixed offset cost. Values are
-//! quantized from `f32` before distance calculations; equal-fitness entries keep bootstrap
-//! insertion order.
+//! quantized from `f32` before distance calculations. Search uses vanilla's stable 19-way R-tree,
+//! including its previous-result tie behavior.
 
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 /// Quantizes one climate coordinate with Java's `(long)(value * 10000.0F)` semantics.
 #[allow(
@@ -58,6 +59,30 @@ impl Parameter {
             0
         }
     }
+
+    /// Quantized upper endpoint, used by the bootstrap's negative/positive weirdness variants.
+    pub const fn max(self) -> i64 {
+        self.max
+    }
+
+    const fn min(self) -> i64 {
+        self.min
+    }
+
+    const fn span_with(self, other: Self) -> Self {
+        Self {
+            min: if self.min < other.min {
+                self.min
+            } else {
+                other.min
+            },
+            max: if self.max > other.max {
+                self.max
+            } else {
+                other.max
+            },
+        }
+    }
 }
 
 /// Six quantized values sampled from the noise router.
@@ -86,6 +111,18 @@ impl TargetPoint {
                 quantize_coord(weirdness),
             ],
         }
+    }
+
+    fn parameter_array(self) -> [i64; 7] {
+        [
+            self.values[0],
+            self.values[1],
+            self.values[2],
+            self.values[3],
+            self.values[4],
+            self.values[5],
+            0,
+        ]
     }
 }
 
@@ -135,6 +172,21 @@ impl ParameterPoint {
             .sum::<i64>();
         axes + self.offset * self.offset
     }
+
+    fn parameter_space(self) -> [Parameter; 7] {
+        [
+            self.parameters[0],
+            self.parameters[1],
+            self.parameters[2],
+            self.parameters[3],
+            self.parameters[4],
+            self.parameters[5],
+            Parameter {
+                min: self.offset,
+                max: self.offset,
+            },
+        ]
+    }
 }
 
 /// Invalid climate parameter-list construction.
@@ -149,10 +201,12 @@ impl fmt::Display for ClimateError {
 
 impl std::error::Error for ClimateError {}
 
-/// Ordered biome parameters. Linear search is exact and retains the first entry on a tie.
+/// Ordered biome parameters indexed by vanilla's stable 19-way R-tree.
 #[derive(Debug, Clone)]
 pub struct ParameterList<T> {
     values: Vec<(ParameterPoint, T)>,
+    index: RTree,
+    last_result: Arc<Mutex<Option<usize>>>,
 }
 
 impl<T> ParameterList<T> {
@@ -161,27 +215,248 @@ impl<T> ParameterList<T> {
         if values.is_empty() {
             Err(ClimateError)
         } else {
-            Ok(Self { values })
+            let index = RTree::create(&values);
+            Ok(Self {
+                values,
+                index,
+                last_result: Arc::new(Mutex::new(None)),
+            })
         }
     }
 
-    /// Finds the value with minimum fitness, retaining insertion order for equal distances.
+    /// Finds the value with minimum fitness using vanilla's tree order and previous-result cache.
     pub fn find(&self, target: &TargetPoint) -> &T {
-        let (first_point, first_value) = &self.values[0];
-        let mut best_fitness = first_point.fitness(target);
-        let mut best = first_value;
-        for (point, value) in &self.values[1..] {
-            let fitness = point.fitness(target);
-            if fitness < best_fitness {
-                best_fitness = fitness;
-                best = value;
-            }
-        }
-        best
+        let mut last = self
+            .last_result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let index = self.index.search(target.parameter_array(), *last);
+        *last = Some(index);
+        &self.values[index].1
     }
 
     /// Bootstrap entries in insertion order.
     pub fn values(&self) -> &[(ParameterPoint, T)] {
         &self.values
     }
+}
+
+#[derive(Debug, Clone)]
+struct RTree {
+    root: Arc<RTreeNode>,
+    leaf_spaces: Vec<[Parameter; 7]>,
+}
+
+#[allow(
+    clippy::manual_midpoint,
+    reason = "the bounded climate values must use Java's `(min + max) / 2` rounding order"
+)]
+impl RTree {
+    const DIMENSIONS: usize = 7;
+    const CHILDREN_PER_NODE: usize = 19;
+
+    fn create<T>(values: &[(ParameterPoint, T)]) -> Self {
+        let leaf_spaces = values
+            .iter()
+            .map(|(point, _)| point.parameter_space())
+            .collect::<Vec<_>>();
+        let leaves = leaf_spaces
+            .iter()
+            .enumerate()
+            .map(|(index, parameter_space)| {
+                Arc::new(RTreeNode::Leaf {
+                    parameter_space: *parameter_space,
+                    index,
+                })
+            })
+            .collect();
+        Self {
+            root: Self::build(leaves),
+            leaf_spaces,
+        }
+    }
+
+    fn build(mut children: Vec<Arc<RTreeNode>>) -> Arc<RTreeNode> {
+        if children.len() == 1 {
+            return children.remove(0);
+        }
+        if children.len() <= Self::CHILDREN_PER_NODE {
+            children.sort_by_key(|node| {
+                node.parameter_space()
+                    .iter()
+                    .map(|parameter| ((parameter.min() + parameter.max()) / 2).abs())
+                    .sum::<i64>()
+            });
+            return Arc::new(RTreeNode::subtree(children));
+        }
+
+        let mut minimum_cost = i64::MAX;
+        let mut minimum_dimension = 0;
+        let mut minimum_buckets = Vec::new();
+        for dimension in 0..Self::DIMENSIONS {
+            Self::sort_nodes(&mut children, dimension, false);
+            let buckets = Self::bucketize(&children);
+            let total_cost = buckets
+                .iter()
+                .map(|bucket| {
+                    RTreeNode::bounds(bucket)
+                        .iter()
+                        .map(|parameter| (parameter.max() - parameter.min()).abs())
+                        .sum::<i64>()
+                })
+                .sum::<i64>();
+            if minimum_cost > total_cost {
+                minimum_cost = total_cost;
+                minimum_dimension = dimension;
+                minimum_buckets = buckets;
+            }
+        }
+        minimum_buckets.sort_by(|left, right| {
+            let left_bounds = RTreeNode::bounds(left);
+            let right_bounds = RTreeNode::bounds(right);
+            Self::compare_spaces(&left_bounds, &right_bounds, minimum_dimension, true)
+        });
+        Arc::new(RTreeNode::subtree(
+            minimum_buckets.into_iter().map(Self::build).collect(),
+        ))
+    }
+
+    fn sort_nodes(nodes: &mut [Arc<RTreeNode>], dimension: usize, absolute: bool) {
+        nodes.sort_by(|left, right| {
+            Self::compare_spaces(
+                left.parameter_space(),
+                right.parameter_space(),
+                dimension,
+                absolute,
+            )
+        });
+    }
+
+    fn compare_spaces(
+        left: &[Parameter; 7],
+        right: &[Parameter; 7],
+        dimension: usize,
+        absolute: bool,
+    ) -> std::cmp::Ordering {
+        for offset in 0..Self::DIMENSIONS {
+            let axis = (dimension + offset) % Self::DIMENSIONS;
+            let left_center = (left[axis].min() + left[axis].max()) / 2;
+            let right_center = (right[axis].min() + right[axis].max()) / 2;
+            let left_key = if absolute {
+                left_center.abs()
+            } else {
+                left_center
+            };
+            let right_key = if absolute {
+                right_center.abs()
+            } else {
+                right_center
+            };
+            let ordering = left_key.cmp(&right_key);
+            if ordering != std::cmp::Ordering::Equal {
+                return ordering;
+            }
+        }
+        std::cmp::Ordering::Equal
+    }
+
+    fn bucketize(nodes: &[Arc<RTreeNode>]) -> Vec<Vec<Arc<RTreeNode>>> {
+        let mut expected: usize = 1;
+        while expected
+            .checked_mul(Self::CHILDREN_PER_NODE)
+            .is_some_and(|next| next < nodes.len())
+        {
+            expected *= Self::CHILDREN_PER_NODE;
+        }
+        nodes
+            .chunks(expected)
+            .map(<[Arc<RTreeNode>]>::to_vec)
+            .collect()
+    }
+
+    fn search(&self, target: [i64; 7], candidate: Option<usize>) -> usize {
+        let candidate =
+            candidate.map(|index| (index, parameter_distance(&self.leaf_spaces[index], &target)));
+        self.root
+            .search(&target, candidate)
+            .map_or(0, |(index, _)| index)
+    }
+}
+
+#[derive(Debug)]
+enum RTreeNode {
+    Leaf {
+        parameter_space: [Parameter; 7],
+        index: usize,
+    },
+    SubTree {
+        parameter_space: [Parameter; 7],
+        children: Vec<Arc<Self>>,
+    },
+}
+
+impl RTreeNode {
+    fn subtree(children: Vec<Arc<Self>>) -> Self {
+        Self::SubTree {
+            parameter_space: Self::bounds(&children),
+            children,
+        }
+    }
+
+    fn bounds(children: &[Arc<Self>]) -> [Parameter; 7] {
+        let mut bounds = *children[0].parameter_space();
+        for child in &children[1..] {
+            for (bound, parameter) in bounds.iter_mut().zip(child.parameter_space()) {
+                *bound = bound.span_with(*parameter);
+            }
+        }
+        bounds
+    }
+
+    fn parameter_space(&self) -> &[Parameter; 7] {
+        match self {
+            Self::Leaf {
+                parameter_space, ..
+            }
+            | Self::SubTree {
+                parameter_space, ..
+            } => parameter_space,
+        }
+    }
+
+    fn distance(&self, target: &[i64; 7]) -> i64 {
+        parameter_distance(self.parameter_space(), target)
+    }
+
+    fn search(&self, target: &[i64; 7], candidate: Option<(usize, i64)>) -> Option<(usize, i64)> {
+        match self {
+            Self::Leaf { index, .. } => Some((*index, self.distance(target))),
+            Self::SubTree { children, .. } => {
+                let mut closest = candidate;
+                let mut minimum = candidate.map_or(i64::MAX, |(_, distance)| distance);
+                for child in children {
+                    let child_distance = child.distance(target);
+                    if minimum > child_distance {
+                        let leaf = child.search(target, closest);
+                        if let Some((index, leaf_distance)) = leaf
+                            && minimum > leaf_distance
+                        {
+                            minimum = leaf_distance;
+                            closest = Some((index, leaf_distance));
+                        }
+                    }
+                }
+                closest
+            }
+        }
+    }
+}
+
+fn parameter_distance(parameters: &[Parameter; 7], target: &[i64; 7]) -> i64 {
+    parameters
+        .iter()
+        .zip(target)
+        .map(|(parameter, target)| parameter.distance(*target))
+        .map(|distance| distance * distance)
+        .sum()
 }

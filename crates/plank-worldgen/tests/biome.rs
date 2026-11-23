@@ -69,7 +69,11 @@ fn vanilla_multi_noise_presets_match_fixed_targets() {
     {
         let target =
             TargetPoint::from_floats(temperature, humidity, continents, erosion, depth, weirdness);
-        assert_eq!(overworld.find(&target), biome_id(expected).unwrap());
+        assert_eq!(
+            overworld.find(&target),
+            biome_id(expected).unwrap(),
+            "overworld target expected {expected}"
+        );
     }
 
     for ((temperature, humidity), expected) in [
