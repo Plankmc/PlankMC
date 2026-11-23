@@ -1,0 +1,513 @@
+//! The application side of M10's entity store (design D7, D8, D9, D12, D43): pairing data,
+//! the 6a″ tracker pass and its slots, precise positions, motion syncs, Spigot ranges, saving
+//! and loading the store's kinds with their chunk, hidden entities, `/summon`, and the M7 items
+//! unchanged on the wire.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use plank_data::blocks::default_state;
+use plank_data::entities::{TrackingClass, entity_type_id};
+use plank_game::entity::events::EntityEvent;
+use plank_game::entity::nbt::{self, Decoded};
+use plank_game::entity::store::Visibility;
+use plank_game::entity::{Entity, EntityKind};
+use plank_game::world::BlockWorld;
+use plank_game::world::flags::UpdateFlags;
+use plank_nbt::{Compound, Tag};
+use plank_ports::{EntityLoadResult, StoredEntities};
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::{
+    AddEntity, EntityDataValue, EntityPositionSync, MoveEntityPos, SetEntityData, SetEntityMotion,
+};
+use plank_types::{BlockPos, ChunkPos, Vec3};
+
+use super::super::ServerState;
+use super::super::tests::Recorder;
+use super::tests::{decode, doubles, floating, key, packets, ready, save_and_write, stone};
+use super::{SummonError, tracked, tracking_range};
+
+fn type_of(name: &str) -> i32 {
+    i32::from(entity_type_id(name).unwrap())
+}
+
+fn clear(recorder: &Recorder) {
+    recorder.0.lock().unwrap().clear();
+}
+
+/// The packets of entity `id` among those sent since the last clear, as (id, body).
+fn of_entity(recorder: &Recorder, id: i32) -> Vec<(i32, Vec<u8>)> {
+    packets(recorder)
+        .into_iter()
+        .filter(|(kind, body)| match *kind {
+            cb::ENTITY_POSITION_SYNC => decode::<EntityPositionSync>(body).entity_id.0 == id,
+            cb::MOVE_ENTITY_POS => decode::<MoveEntityPos>(body).entity_id.0 == id,
+            cb::SET_ENTITY_MOTION => decode::<SetEntityMotion>(body).entity_id.0 == id,
+            cb::SET_ENTITY_DATA => decode::<SetEntityData>(body).entity_id.0 == id,
+            cb::ADD_ENTITY => decode::<AddEntity>(body).entity_id.0 == id,
+            _ => false,
+        })
+        .collect()
+}
+
+fn kinds(sent: &[(i32, Vec<u8>)]) -> Vec<i32> {
+    sent.iter().map(|(k, _)| *k).collect()
+}
+
+/// A summoned falling sand block hanging at `pos` (the falling block's tick is FB's, W3: it
+/// does not move yet).
+fn sand_at(state: &mut ServerState, pos: Vec3) -> i32 {
+    let nbt = Compound::new().with("BlockState", "minecraft:sand");
+    state
+        .summon_entity("minecraft:falling_block", pos, Some(&nbt))
+        .unwrap()
+}
+
+fn record(nbt: &Compound) -> Entity {
+    match nbt::decode(nbt) {
+        Decoded::Record(record) => *record,
+        Decoded::Opaque(raw) => panic!("not a record: {raw:?}"),
+    }
+}
+
+#[test]
+fn pairing_data_falling_block_state() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let id = sand_at(&mut state, Vec3::new(0.5, -50.0, 0.5));
+    // S1: the spawn bundle at once; a summoned falling block sends no entity data.
+    let sent = packets(&recorder);
+    assert_eq!(
+        kinds(&sent),
+        [cb::BUNDLE_DELIMITER, cb::ADD_ENTITY, cb::BUNDLE_DELIMITER]
+    );
+    let add: AddEntity = decode(&sent[1].1);
+    assert_eq!(add.entity_id.0, id);
+    assert_eq!(add.entity_type.0, type_of("minecraft:falling_block"));
+    assert_eq!(
+        add.data.0,
+        i32::from(default_state("minecraft:sand").unwrap())
+    );
+    assert!((add.x - 0.5).abs() < 1e-9 && (add.y + 50.0).abs() < 1e-9);
+    assert_eq!(state.tracking.entity_viewers(id), [1]);
+}
+
+#[test]
+fn tracker_pass_after_broadcast() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let id = sand_at(&mut state, Vec3::new(0.5, -50.0, 0.5));
+    let stone = default_state("minecraft:stone").unwrap();
+    {
+        let mut world = state.level_blocks();
+        world.set_block_default(BlockPos::new(3, -55, 3), stone, UpdateFlags::CLIENTS);
+    }
+    clear(&recorder);
+    state.tick(Instant::now());
+    // 6a: the chunk broadcast; 6a″: the tracker's first update after pairing, a position sync
+    // at the spawn position (never a relative move).
+    let sent = packets(&recorder);
+    let block = sent
+        .iter()
+        .position(|(k, _)| *k == cb::BLOCK_UPDATE)
+        .expect("block_update");
+    let sync = sent
+        .iter()
+        .position(|(k, b)| {
+            *k == cb::ENTITY_POSITION_SYNC && decode::<EntityPositionSync>(b).entity_id.0 == id
+        })
+        .expect("entity_position_sync");
+    assert!(block < sync, "{:?}", kinds(&sent));
+    assert!(
+        !kinds(&of_entity(&recorder, id)).contains(&cb::MOVE_ENTITY_POS),
+        "{:?}",
+        kinds(&sent)
+    );
+
+    // Frozen: the tracker keeps its slot counted from pairing. An idle entity sends a zero
+    // relative move every 60 tracker ticks (S1), frozen or not.
+    state.tick_rate.set_frozen(true);
+    clear(&recorder);
+    let mut moves = Vec::new();
+    for tick in 1..=60 {
+        state.tick(Instant::now());
+        if kinds(&of_entity(&recorder, id)).contains(&cb::MOVE_ENTITY_POS) {
+            moves.push(tick);
+        }
+        clear(&recorder);
+    }
+    assert_eq!(moves, [60]);
+}
+
+#[test]
+fn precise_position_after_collision() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let id = sand_at(&mut state, Vec3::new(0.5, -50.0, 0.5));
+    state.tick(Instant::now());
+    // A small move with a forced sync (a bounce, D10): a relative move this pass.
+    {
+        let entity = state.block_changes.context.entities.get_mut(id).unwrap();
+        entity.base.pos = Vec3::new(0.75, -50.0, 0.5);
+        entity.base.sync_position = true;
+    }
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = kinds(&of_entity(&recorder, id));
+    assert!(sent.contains(&cb::MOVE_ENTITY_POS), "{sent:?}");
+    // `requiresPrecisePosition` (a collision that must not lose precision): the full position.
+    {
+        let entity = state.block_changes.context.entities.get_mut(id).unwrap();
+        entity.base.pos = Vec3::new(1.0, -50.0, 0.5);
+        entity.base.sync_position = true;
+        entity.base.requires_precise_position = true;
+    }
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = of_entity(&recorder, id);
+    assert_eq!(kinds(&sent), [cb::ENTITY_POSITION_SYNC]);
+    // The flags are one-shot: nothing more until the next slot.
+    clear(&recorder);
+    state.tick(Instant::now());
+    assert!(of_entity(&recorder, id).is_empty());
+}
+
+#[test]
+fn hurt_sync_to_self() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    // A player's `hurtMarked`: the motion to the viewers and to the player itself.
+    clear(&recorder);
+    let player_id = state.players[&1].entity_id();
+    state
+        .tracking
+        .sync_player_motion(1, Vec3::new(0.0, 0.4, 0.0), &mut state.players);
+    let sent = packets(&recorder);
+    assert_eq!(kinds(&sent), [cb::SET_ENTITY_MOTION]);
+    let motion: SetEntityMotion = decode(&sent[0].1);
+    assert_eq!(motion.entity_id.0, player_id);
+    assert!((motion.velocity.0.y - 0.4).abs() < 1e-4);
+
+    // A store entity's motion sync from the outbox goes to its viewers at the next pass,
+    // outside its update slot.
+    let id = sand_at(&mut state, Vec3::new(0.5, -50.0, 0.5));
+    state.tick(Instant::now());
+    state
+        .block_changes
+        .context
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .base
+        .motion = Vec3::new(0.0, 0.3, 0.0);
+    state
+        .block_changes
+        .context
+        .events
+        .entities
+        .push(EntityEvent::MotionSync { id });
+    state.drain_entity_events();
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = of_entity(&recorder, id);
+    assert_eq!(kinds(&sent), [cb::SET_ENTITY_MOTION]);
+    let motion: SetEntityMotion = decode(&sent[0].1);
+    assert!((motion.velocity.0.y - 0.3).abs() < 1e-4);
+}
+
+#[test]
+fn spigot_ranges_per_class() {
+    // Paper's defaults (D2).
+    assert_eq!(tracking_range(TrackingClass::Player), Some(128));
+    assert_eq!(tracking_range(TrackingClass::Animal), Some(96));
+    assert_eq!(tracking_range(TrackingClass::Monster), Some(96));
+    assert_eq!(tracking_range(TrackingClass::Misc), Some(96));
+    assert_eq!(tracking_range(TrackingClass::Display), Some(128));
+    assert_eq!(tracking_range(TrackingClass::Other), Some(64));
+    assert_eq!(tracking_range(TrackingClass::None), None);
+
+    // Each kind's range class and update interval come from the data.
+    let at = |id: &str| {
+        Compound::new()
+            .with("id", id)
+            .with("Pos", doubles([0.5, -50.0, 0.5]))
+    };
+    let falling = record(&at("minecraft:falling_block").with("BlockState", "minecraft:sand"));
+    let (view, extras) = tracked(&falling).unwrap();
+    assert_eq!(view.range, 64);
+    assert_eq!(extras.update_interval, Some(20));
+    assert!(extras.track_deltas);
+    let tnt = record(&at("minecraft:tnt"));
+    let (view, extras) = tracked(&tnt).unwrap();
+    assert_eq!(view.range, 64);
+    assert_eq!(extras.update_interval, Some(10));
+    let orb = record(&at("minecraft:experience_orb").with("Value", 3_i32));
+    let (view, extras) = tracked(&orb).unwrap();
+    assert_eq!(view.range, 96);
+    assert_eq!(extras.update_interval, Some(20));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one save and one load
+fn save_load_each_kind() {
+    let home = ChunkPos::new(0, 0);
+    let (mut state, storage, _channel, _recorder) = ready(|_| {});
+    let summon = |state: &mut ServerState, name: &str, x: f64, nbt: Compound| {
+        state
+            .summon_entity(name, Vec3::new(x, -50.0, x), Some(&nbt))
+            .unwrap()
+    };
+    let ids = [
+        summon(
+            &mut state,
+            "minecraft:experience_orb",
+            1.5,
+            Compound::new().with("Value", 7_i32),
+        ),
+        summon(
+            &mut state,
+            "minecraft:falling_block",
+            2.5,
+            Compound::new()
+                .with("BlockState", "minecraft:red_sand")
+                .with("Time", 5_i32),
+        ),
+        summon(
+            &mut state,
+            "minecraft:tnt",
+            3.5,
+            Compound::new().with("fuse", 30_i16),
+        ),
+        summon(
+            &mut state,
+            "minecraft:item_frame",
+            4.5,
+            Compound::new().with("Facing", 2_i8),
+        ),
+    ];
+    for id in ids {
+        assert!(state.block_changes.context.entities.get(id).is_some());
+    }
+    storage.clear_requests();
+    save_and_write(&mut state, &storage);
+    let saved = storage.entities(key(home)).expect("entity save");
+    let names: Vec<&str> = saved
+        .entities
+        .iter()
+        .filter_map(|e| e.string("id"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "minecraft:experience_orb",
+            "minecraft:falling_block",
+            "minecraft:tnt",
+            "minecraft:item_frame"
+        ]
+    );
+    let by_id = |id: &str| {
+        saved
+            .entities
+            .iter()
+            .find(|e| e.string("id") == Some(id))
+            .unwrap()
+    };
+    assert_eq!(
+        by_id("minecraft:falling_block").string("BlockState"),
+        Some("minecraft:red_sand")
+    );
+    assert_eq!(by_id("minecraft:tnt").short("fuse"), Some(30));
+    assert_eq!(by_id("minecraft:experience_orb").int("Value"), Some(7));
+    assert_eq!(by_id("minecraft:item_frame").byte("Facing"), Some(2));
+    assert_eq!(
+        by_id("minecraft:tnt").numbers("Pos").unwrap(),
+        [3.5, -50.0, 3.5]
+    );
+
+    // Loading the save: the simulated kinds join the store (fresh ids) and pair with the
+    // player; the frame stays opaque until ST (W4) decodes static entities.
+    let stored = saved.entities.clone();
+    let raw = saved
+        .raw
+        .clone()
+        .unwrap_or_else(|| Arc::new(Compound::new()));
+    let (mut state, _storage, _channel, _recorder) = ready(|storage| {
+        storage.script_entities(
+            key(home),
+            EntityLoadResult::Loaded(Box::new(StoredEntities {
+                entities: stored.clone(),
+                raw: raw.clone(),
+            })),
+        );
+    });
+    // They pair once the player has the chunk (the next tracker pass).
+    state.tick(Instant::now());
+    let store = &state.block_changes.context.entities;
+    let kinds: Vec<&str> = store
+        .iter()
+        .map(|e| match &e.kind {
+            EntityKind::ExperienceOrb(orb) => {
+                assert_eq!(orb.value, 7);
+                "orb"
+            }
+            EntityKind::FallingBlock(block) => {
+                assert_eq!(block.state, default_state("minecraft:red_sand").unwrap());
+                assert_eq!(block.time, 5);
+                "falling"
+            }
+            EntityKind::PrimedTnt(primed) => {
+                assert_eq!(primed.fuse, 30);
+                "tnt"
+            }
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["orb", "falling", "tnt"]);
+    for entity in store.iter() {
+        assert_eq!(state.tracking.entity_viewers(entity.id()), [1]);
+    }
+}
+
+#[test]
+fn hidden_entity_saved_with_chunk() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    // An entity that moved into a chunk with no loaded slice (D7, in process only).
+    let id = sand_at(&mut state, Vec3::new(0.5, -50.0, 0.5));
+    state.tick(Instant::now());
+    {
+        let store = &mut state.block_changes.context.entities;
+        store.get_mut(id).unwrap().base.pos = Vec3::new(1000.5, -50.0, 0.5);
+        store.moved(id);
+    }
+    state.refresh_store_records();
+    clear(&recorder);
+    state.tick(Instant::now());
+    let store = &state.block_changes.context.entities;
+    assert_eq!(store.visibility(id), Some(Visibility::Hidden));
+    // Unpaired, and handed to its own chunk's slot for the save that follows when that chunk
+    // loads; nothing of it is saved with the chunk it left.
+    assert!(state.tracking.entity_viewers(id).is_empty());
+    assert!(
+        packets(&recorder)
+            .iter()
+            .any(|(k, _)| *k == cb::REMOVE_ENTITIES)
+    );
+    let items = &state.world.chunks.items;
+    assert!(items.encode_chunk(ChunkPos::new(0, 0)).is_empty());
+    let saved = items.encode_chunk(ChunkPos::new(62, 0));
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].string("id"), Some("minecraft:falling_block"));
+    // Back in a loaded chunk, it is tracked again.
+    {
+        let store = &mut state.block_changes.context.entities;
+        store.get_mut(id).unwrap().base.pos = Vec3::new(1.5, -50.0, 1.5);
+        store.moved(id);
+    }
+    state.tick(Instant::now());
+    assert_eq!(state.tracking.entity_viewers(id), [1]);
+}
+
+#[test]
+fn summon_with_nbt_motion() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let nbt = Compound::new()
+        .with("BlockState", "minecraft:gravel")
+        .with("Motion", doubles([0.0, 0.5, 0.25]))
+        .with("Pos", doubles([99.0, 99.0, 99.0]));
+    let id = state
+        .summon_entity(
+            "minecraft:falling_block",
+            Vec3::new(1.5, -50.0, 2.5),
+            Some(&nbt),
+        )
+        .unwrap();
+    let entity = state.block_changes.context.entities.get(id).unwrap();
+    // The command's position wins over `Pos`; the motion is the NBT's.
+    assert_eq!(entity.base.pos, Vec3::new(1.5, -50.0, 2.5));
+    assert_eq!(entity.base.motion, Vec3::new(0.0, 0.5, 0.25));
+    let add = of_entity(&recorder, id);
+    let add: AddEntity = decode(&add[0].1);
+    assert!((add.velocity.0.y - 0.5).abs() < 1e-4, "{add:?}");
+
+    // Refusals.
+    let at = Vec3::new(0.5, -50.0, 0.5);
+    assert_eq!(
+        state.summon_entity("minecraft:tnt", Vec3::new(0.5, 3.0e7, 0.5), None),
+        Err(SummonError::InvalidPosition)
+    );
+    assert_eq!(
+        state.summon_entity("minecraft:player", at, None),
+        Err(SummonError::Failed)
+    );
+    assert_eq!(
+        state.summon_entity("minecraft:zombie", at, None),
+        Err(SummonError::Failed)
+    );
+    assert_eq!(
+        state.summon_entity("minecraft:item", at, None),
+        Err(SummonError::Failed)
+    );
+    // An item goes to the M7 item store; a taken UUID refuses the second one.
+    let item = Compound::new()
+        .with(
+            "Item",
+            Compound::new()
+                .with("id", "minecraft:stone")
+                .with("count", 2_i32),
+        )
+        .with("UUID", Tag::IntArray(vec![1, 2, 3, 4]));
+    let before = state.world.chunks.items.len();
+    let item_id = state
+        .summon_entity("minecraft:item", at, Some(&item))
+        .unwrap();
+    assert_eq!(state.world.chunks.items.len(), before + 1);
+    assert_eq!(
+        state.summon_entity("minecraft:item", at, Some(&item)),
+        Err(SummonError::DuplicateUuid)
+    );
+    // Its stack goes out again with its first update (D8).
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = kinds(&of_entity(&recorder, item_id));
+    assert!(sent.contains(&cb::ENTITY_POSITION_SYNC), "{sent:?}");
+    assert!(sent.contains(&cb::SET_ENTITY_DATA), "{sent:?}");
+}
+
+const M7_ADD_ENTITY: &[u8] =
+    include_bytes!("../../../../../tests/fixtures/26.3/m7/add_entity.item.bin");
+const M7_ENTITY_DATA: &[u8] =
+    include_bytes!("../../../../../tests/fixtures/26.3/m7/set_entity_data.item.bin");
+
+#[test]
+fn items_unchanged_on_the_wire() {
+    // The M7 captures: an item's spawn carries data 0 and its stack at index 8.
+    let golden_add: AddEntity = decode(M7_ADD_ENTITY);
+    let golden_data: SetEntityData = decode(M7_ENTITY_DATA);
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let id = state
+        .spawn_item(stone(2), &floating([0.5, -50.0, 0.5]))
+        .unwrap();
+    let sent = packets(&recorder);
+    assert_eq!(
+        kinds(&sent),
+        [
+            cb::BUNDLE_DELIMITER,
+            cb::ADD_ENTITY,
+            cb::SET_ENTITY_DATA,
+            cb::BUNDLE_DELIMITER
+        ]
+    );
+    let add: AddEntity = decode(&sent[1].1);
+    assert_eq!(add.entity_type, golden_add.entity_type);
+    assert_eq!(add.data, golden_add.data);
+    let data: SetEntityData = decode(&sent[2].1);
+    assert_eq!(data.items.len(), golden_data.items.len());
+    assert_eq!(data.items[0].index, golden_data.items[0].index);
+    assert!(matches!(data.items[0].value, EntityDataValue::ItemStack(_)));
+
+    // The first update (M7's item tracker step, kept): the position sync, then the stack again.
+    clear(&recorder);
+    state.tick(Instant::now());
+    let sent = kinds(&of_entity(&recorder, id));
+    let sync = sent.iter().position(|k| *k == cb::ENTITY_POSITION_SYNC);
+    let data = sent.iter().position(|k| *k == cb::SET_ENTITY_DATA);
+    assert!(sync.is_some() && data.is_some() && sync < data, "{sent:?}");
+    // Items are not records of the entity store in W1.
+    assert!(state.block_changes.context.entities.get(id).is_none());
+}

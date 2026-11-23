@@ -651,3 +651,115 @@ fn messages_are_capped_at_256_units() {
     let parsed = ParsedMessage::parse(&mut StringReader::new("plain"), false).unwrap();
     assert_eq!(parsed.text(), "plain");
 }
+
+/// Non-player entities for the M10 selector tests: two items, a TNT and a tagged orb.
+fn store_entities() -> Vec<EntityTargetView> {
+    let entity = |id: i32, ty: &str, name: &str, x: f64| EntityTargetView {
+        id,
+        uuid: Uuid::from_u128(100 + u128::from(id.unsigned_abs())),
+        type_id: plank_types::Identifier::parse(ty).unwrap(),
+        name: name.to_owned(),
+        display_name: TextComponent::text(name),
+        pos: Vec3::new(x, 64.0, 0.0),
+        rot: (0.0, 0.0),
+        width: 0.25,
+        height: 0.25,
+        level: LevelId::OVERWORLD,
+        tags: Vec::new(),
+        alive: true,
+    };
+    let mut orb = entity(13, "minecraft:experience_orb", "Experience Orb", 2.0);
+    orb.tags = vec!["shiny".to_owned()];
+    vec![
+        entity(10, "minecraft:item", "Stone", 3.0),
+        entity(11, "minecraft:tnt", "Primed TNT", -20.0),
+        entity(12, "minecraft:item", "Dirt", 7.0),
+        orb,
+    ]
+}
+
+fn targets(input: &str) -> Vec<String> {
+    selector(input)
+        .find_targets(&origin_console(), &world(), &store_entities())
+        .unwrap_or_else(|e| panic!("{input}: {}", e.message()))
+        .into_iter()
+        .map(|target| match target {
+            SelectorTarget::Player(player) => player.name,
+            SelectorTarget::Entity(entity) => entity.name,
+        })
+        .collect()
+}
+
+#[test]
+fn selector_type_distance_limit_sort() {
+    // `@e` scans the players (join order, this level), then the entities by id.
+    assert_eq!(
+        targets("@e"),
+        [
+            "Alice",
+            "Bob",
+            "Dave",
+            "Stone",
+            "Primed TNT",
+            "Dirt",
+            "Experience Orb"
+        ]
+    );
+    // `type=`: exact, inverted and tags.
+    assert_eq!(targets("@e[type=item]"), ["Stone", "Dirt"]);
+    assert_eq!(
+        targets("@e[type=!item]"),
+        ["Alice", "Bob", "Dave", "Primed TNT", "Experience Orb"]
+    );
+    // `type=player` is a players-only selector: every level, like `@a`.
+    assert_eq!(
+        targets("@e[type=player]"),
+        ["Alice", "Bob", "Carol", "Dave"]
+    );
+    // `distance=` from the source (the origin).
+    assert_eq!(
+        targets("@e[distance=..5]"),
+        ["Alice", "Stone", "Experience Orb"]
+    );
+    assert_eq!(targets("@e[type=item,distance=4..]"), ["Dirt"]);
+    // `limit=` and `sort=`.
+    assert_eq!(targets("@e[type=item,limit=1]"), ["Stone"]);
+    assert_eq!(
+        targets("@e[sort=nearest,limit=3]"),
+        ["Alice", "Experience Orb", "Stone"]
+    );
+    assert_eq!(targets("@e[sort=furthest,limit=1]"), ["Primed TNT"]);
+    assert_eq!(targets("@n[type=!player]"), ["Experience Orb"]);
+    // Tags, names, and the player-only options.
+    assert_eq!(targets("@e[tag=shiny]"), ["Experience Orb"]);
+    assert_eq!(targets("@e[name=Dirt]"), ["Dirt"]);
+    // `gamemode` makes a players-only selector (every level).
+    assert_eq!(targets("@e[gamemode=!creative]"), ["Bob", "Carol", "Dave"]);
+    // A box (`dx`) and the UUID of an entity.
+    assert_eq!(
+        targets("@e[x=2,y=64,z=0,dx=2,dy=1,dz=1]"),
+        ["Stone", "Experience Orb"]
+    );
+    assert_eq!(
+        targets("00000000-0000-0000-0000-00000000006f"),
+        ["Primed TNT"]
+    );
+    // `@a` and players-only selectors never return entities.
+    assert_eq!(targets("@a[distance=..5]"), ["Alice"]);
+    // The single and non-empty lookups.
+    let source = origin_console();
+    let none = selector("@e[type=tnt,distance=..1]");
+    assert!(none.targets(&source, &world(), &store_entities()).is_err());
+    let one = selector("@e[type=tnt,limit=1]");
+    let target = one.target(&source, &world(), &store_entities()).unwrap();
+    assert_eq!(target.entity_id(), Some(11));
+    let many = selector("@e[type=item]");
+    assert!(many.target(&source, &world(), &store_entities()).is_err());
+    assert_eq!(
+        join_target_names(&many.targets(&source, &world(), &store_entities()).unwrap()),
+        join_components(
+            vec![TextComponent::text("Stone"), TextComponent::text("Dirt")],
+            &TextComponent::text(", ").color(TextColor::Named(NamedColor::Gray)),
+        )
+    );
+}

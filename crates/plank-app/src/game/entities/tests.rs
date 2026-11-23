@@ -25,7 +25,7 @@ use super::super::{Inbound, ServerState};
 use super::drops::{CreativeDropThrottle, DropRate};
 use super::item::item_entity_type;
 
-fn info() -> WorldInfo {
+pub(super) fn info() -> WorldInfo {
     WorldInfo::transient(
         "world",
         5,
@@ -39,13 +39,13 @@ fn info() -> WorldInfo {
     )
 }
 
-fn key(pos: ChunkPos) -> ChunkKey {
+pub(super) fn key(pos: ChunkPos) -> ChunkKey {
     ChunkKey::new(LevelId::OVERWORLD, pos)
 }
 
 /// A server with one loaded player (connection 1) who received the chunks around spawn;
 /// `prepare` runs on the storage before the join (scripted entity slots).
-fn ready(
+pub(super) fn ready(
     prepare: impl FnOnce(&MemoryStorage),
 ) -> (ServerState, Arc<MemoryStorage>, Channel, Recorder) {
     let (mut state, storage, channel) = state_with(2, |_| {}, info());
@@ -72,7 +72,7 @@ fn ready(
 }
 
 /// Packets sent since the last clear, as (id, body).
-fn packets(recorder: &Recorder) -> Vec<(i32, Vec<u8>)> {
+pub(super) fn packets(recorder: &Recorder) -> Vec<(i32, Vec<u8>)> {
     recorder
         .0
         .lock()
@@ -89,20 +89,20 @@ fn packets(recorder: &Recorder) -> Vec<(i32, Vec<u8>)> {
         .collect()
 }
 
-fn decode<P: Decode>(body: &[u8]) -> P {
+pub(super) fn decode<P: Decode>(body: &[u8]) -> P {
     let mut input = body;
     P::decode(&mut input).unwrap()
 }
 
-fn ids(recorder: &Recorder) -> Vec<i32> {
+pub(super) fn ids(recorder: &Recorder) -> Vec<i32> {
     packets(recorder).into_iter().map(|(id, _)| id).collect()
 }
 
-fn stone(count: i32) -> ItemStack {
+pub(super) fn stone(count: i32) -> ItemStack {
     ItemStack::of(ItemId::from_name("minecraft:stone").unwrap(), count)
 }
 
-fn floating(pos: [f64; 3]) -> SpawnSpec {
+pub(super) fn floating(pos: [f64; 3]) -> SpawnSpec {
     SpawnSpec {
         pos,
         motion: [0.0; 3],
@@ -111,7 +111,7 @@ fn floating(pos: [f64; 3]) -> SpawnSpec {
     }
 }
 
-fn doubles(v: [f64; 3]) -> Tag {
+pub(super) fn doubles(v: [f64; 3]) -> Tag {
     Tag::List(v.iter().map(|&c| Tag::Double(c)).collect())
 }
 
@@ -140,7 +140,7 @@ fn opaque(id: &str, x: f64) -> Compound {
         .with("Custom", 42_i32)
 }
 
-fn save_dirty(state: &mut ServerState) {
+pub(super) fn save_dirty(state: &mut ServerState) {
     let ctx = ChunkCtx {
         storage: state.storage.as_ref(),
         generator: state.world.generator.as_ref(),
@@ -150,12 +150,12 @@ fn save_dirty(state: &mut ServerState) {
 }
 
 /// [`save_dirty`], then storage writes it.
-fn save_and_write(state: &mut ServerState, storage: &MemoryStorage) {
+pub(super) fn save_and_write(state: &mut ServerState, storage: &MemoryStorage) {
     save_dirty(state);
     storage.complete_all();
 }
 
-fn entity_saves(storage: &MemoryStorage, pos: ChunkPos) -> Vec<usize> {
+pub(super) fn entity_saves(storage: &MemoryStorage, pos: ChunkPos) -> Vec<usize> {
     storage
         .requests()
         .into_iter()

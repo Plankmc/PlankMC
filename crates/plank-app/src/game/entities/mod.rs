@@ -1,25 +1,39 @@
-//! Non-player entities: the item entities of M7 (design D26, D27).
+//! Non-player entities: the item entities of M7 (design D26, D27) and the application side of
+//! M10's entity store (M10 design D7, D8, D9, D43).
 //!
 //! * [`ItemStore`] holds the simulated items of the loaded chunks by entity id. It lives in the
 //!   chunk manager, which moves loaded items into it when their chunk becomes `Ready`, encodes
-//!   them into the chunk's entity save and drops them when the chunk unloads (`chunks`).
-//! * [`Entities`] is the rest of the per-level state: the per-player drop limits (the level's
-//!   entity random moved into the rules' context in M10, `WorldContext::entity_random`).
+//!   them into the chunk's entity save and drops them when the chunk unloads (`chunks`). Since
+//!   M10 it is also the chunk manager's view of the entity store's records: the records loaded
+//!   with a chunk wait there for the store, the disk form of the store's records per chunk is
+//!   refreshed by the game loop, and the chunks that unloaded are reported back (D9).
+//! * [`Entities`] is the rest of the per-level state: the per-player drop limits and the ids of
+//!   the store's entities the trackers follow (the level's entity random moved into the rules'
+//!   context in M10, `WorldContext::entity_random`).
 //!
 //! # M10 (design D8, D47)
 //!
-//! The entity phase ([`ServerState::tick_entity_phase`], step 6b) replaces the item step: the
-//! players' `commonTick` part, today's items (M7), the domain entity phase over the store
-//! (`plank_game::world::level::entities`), then drain 2b (the phase's world side effects and
-//! the entity outbox, [`ServerState::drain_entity_events`]). The non-player tracker pass of the
-//! store's entities is step 6a″ ([`ServerState::tick_entity_trackers`]); items keep their M7
-//! tracker step until EA (W1) moves them. `orb`, `falling`, `explosion` and `static_view` build
-//! the tracker views of their kinds; `summon` is `/summon`'s spawn.
-//! * `item` spawns items ([`ServerState::spawn_item`]: pairing at once, like vanilla's
-//!   `addFreshEntity`), ticks them (D7 step 6b: physics, despawn, pickup) and syncs them with
-//!   their viewers (step 6c: removals, then `sendChanges`).
-//! * `drops` turns the world outbox's `SpawnItem` and `DropResources` events into items and
-//!   handles `player_action` drops (4, 5) and the creative drop throttle.
+//! * Step 6a″ ([`ServerState::tick_entity_trackers`]), every tick, frozen or not: the tracker
+//!   pass of the store's entities in entity id order, right after the chunk broadcast and before
+//!   the block events. Each entity's view is its kind's (`orb`, `falling`, `explosion`,
+//!   `static_view`) or, while the kind has none, a generic one from the record; its
+//!   [`EntityExtras`] come from the record and the type's data (Spigot's tracking range, the
+//!   update interval, `track_deltas`, the `add_entity` data, the sync flags, the dirty data).
+//!   Items keep their M7 tracker step ([`ServerState::sync_items`], step 6c) and pickup (end of
+//!   the item tick): the D8 moves of the item tracker to 6a″ and of pickup to 6b″ wait until IT
+//!   (W2) moves items into the store and PL (W2) fills the player living tick.
+//! * Step 6b ([`ServerState::tick_entity_phase`]): the players' `commonTick` part, the store's
+//!   lifecycle on the application side (records of unloaded chunks leave the store, records of
+//!   loaded chunks join it and pair at once), today's items (M7), the domain entity phase over
+//!   the store (`plank_game::world::level::entities`), then drain 2b (the phase's world side
+//!   effects and the entity outbox, [`ServerState::drain_entity_events`]).
+//! * The entity outbox: spawns pair at once (`add_entity` bundle inside the spawning tick),
+//!   removals unpair, `take_item_entity`, `entity_event`, sounds, level events,
+//!   `add_transient_block` and `teleport_entity` go out at once, motion and position syncs mark
+//!   the record for its next tracker update; player requests run the player's pipeline.
+//!   Every drain ends by refreshing the disk form of the store's records (D9).
+//! * `summon` is `/summon`'s spawn (D43); [`ServerState::selector_entities`] is the store as
+//!   entity selectors see it.
 //!
 //! # Pickup
 //!
@@ -35,21 +49,116 @@ mod orb;
 mod static_view;
 mod summon;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use bytes::Bytes;
+use plank_data::entities::{EntityType, TrackingClass, entity_type};
+use plank_game::entity::data::DataValue;
 use plank_game::entity::events::EntityEvent;
 use plank_game::entity::item::{ItemEntity, PickupTarget};
-use plank_game::entity::{Entity, EntityKind};
+use plank_game::entity::store::{EntityStore, Visibility};
+use plank_game::entity::{Entity, EntityKind, nbt};
+use plank_game::world::events::SoundSource;
 use plank_game::world::level;
 use plank_items::ItemStack;
-use plank_nbt::Compound;
-use plank_types::ChunkPos;
+use plank_nbt::{Compound, Tag};
+use plank_ports::LevelId;
+use plank_protocol::packets::play::block::sound_coord;
+use plank_protocol::packets::play::{
+    AddTransientBlock, EntityDataItem, EntityDataValue, LevelEvent, Sound, SoundEventRef,
+    TakeItemEntity,
+};
+use plank_protocol::types::VarInt;
+use plank_protocol::{Decode, Encode, Packet, encode_packet};
+use plank_types::text::{HoverEvent, TextComponent};
+use plank_types::{BlockPos, ChunkPos, Identifier, Vec3};
+use rustc_hash::FxHashMap;
+use tracing::warn;
+use uuid::Uuid;
 
 pub(crate) use drops::{CreativeDropThrottle, DropRate};
+pub(crate) use summon::SummonError;
 
 use super::ServerState;
+use super::commands::arguments::PlayerView;
 use super::player::Player;
-use super::tracking::EntityView;
+use super::tracking::{EntityExtras, EntityView};
+
+/// `PlayerList.broadcast` range of a level event (`level_event` within 64 blocks).
+const LEVEL_EVENT_RANGE: f64 = 64.0;
+
+/// A non-player entity as entity selectors see it (M10 D43): a snapshot of a record of the
+/// store or of an M7 item ([`ServerState::selector_entities`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EntityTargetView {
+    /// The entity id.
+    pub id: i32,
+    /// The UUID.
+    pub uuid: Uuid,
+    /// The entity type, e.g. `minecraft:item`.
+    pub type_id: Identifier,
+    /// `getName()` as plain text (the custom name, an item's stack name or the type's name).
+    pub name: String,
+    /// `getDisplayName()`: the name with the entity hover and the UUID insertion.
+    pub display_name: TextComponent,
+    /// Position.
+    pub pos: Vec3,
+    /// Rotation as `(pitch, yaw)` in degrees.
+    pub rot: (f32, f32),
+    /// Box width.
+    pub width: f64,
+    /// Box height.
+    pub height: f64,
+    /// The level the entity is in.
+    pub level: LevelId,
+    /// Command tags (`Tags`).
+    pub tags: Vec<String>,
+    /// `isAlive`.
+    pub alive: bool,
+}
+
+/// One result of an entity selector evaluated over players and the entity store (M10 D43).
+#[allow(
+    dead_code,
+    reason = "M10 seam: the entity commands (/kill, /tp, /damage) evaluate it"
+)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SelectorTarget {
+    /// An online player.
+    Player(PlayerView),
+    /// A non-player entity.
+    Entity(EntityTargetView),
+}
+
+#[allow(
+    dead_code,
+    reason = "M10 seam: the entity commands (/kill, /tp, /damage) evaluate it"
+)]
+impl SelectorTarget {
+    /// The position (feet).
+    pub fn pos(&self) -> Vec3 {
+        match self {
+            Self::Player(player) => player.pos,
+            Self::Entity(entity) => entity.pos,
+        }
+    }
+
+    /// `getDisplayName()`.
+    pub fn display_name(&self) -> &TextComponent {
+        match self {
+            Self::Player(player) => &player.display_name,
+            Self::Entity(entity) => &entity.display_name,
+        }
+    }
+
+    /// The entity id of a non-player target.
+    pub fn entity_id(&self) -> Option<i32> {
+        match self {
+            Self::Player(_) => None,
+            Self::Entity(entity) => Some(entity.id),
+        }
+    }
+}
 
 /// A player's inventory as a pickup target (`Inventory.add`).
 pub(crate) struct PickupInventory<'a> {
@@ -72,7 +181,8 @@ pub(crate) fn pickup_target(player: &mut Player) -> PickupInventory<'_> {
     }
 }
 
-/// The simulated items of the loaded chunks, by entity id.
+/// The simulated items of the loaded chunks, by entity id, and the chunk manager's view of the
+/// entity store's records (M10 D9).
 #[derive(Debug, Default)]
 pub(crate) struct ItemStore {
     live: BTreeMap<i32, ItemEntity>,
@@ -80,6 +190,14 @@ pub(crate) struct ItemStore {
     arrivals: Vec<ItemEntity>,
     /// Ids of items that left with an unloaded chunk, untracked at the next entity step.
     unloaded: Vec<i32>,
+    /// Records loaded with a chunk that became `Ready`, waiting for the entity store (their
+    /// ids are given at the next entity phase), in load order.
+    record_arrivals: Vec<Entity>,
+    /// The disk form of the entity store's records by the chunk of their position, as of the
+    /// game loop's last refresh ([`ItemStore::refresh_records`]).
+    record_disk: FxHashMap<ChunkPos, Vec<Compound>>,
+    /// Chunks that unloaded since the last entity phase: their records leave the store.
+    unloaded_chunks: Vec<ChunkPos>,
 }
 
 impl ItemStore {
@@ -88,10 +206,17 @@ impl ItemStore {
         self.arrivals.extend(items);
     }
 
-    /// The disk form of the items in chunk `pos`: tracked ones by entity id, then arrivals.
-    /// An item whose stack cannot be encoded is left out (and logged).
+    /// Records loaded with a chunk that became `Ready`, in disk order (M10 D9).
+    pub fn adopt_records(&mut self, records: Vec<Entity>) {
+        self.record_arrivals.extend(records);
+    }
+
+    /// The disk form of the entities in chunk `pos`: tracked items by entity id, then item
+    /// arrivals, then the entity store's records and record arrivals (M10 D9). An item whose
+    /// stack cannot be encoded is left out (and logged).
     pub fn encode_chunk(&self, pos: ChunkPos) -> Vec<Compound> {
-        self.live
+        let mut out: Vec<Compound> = self
+            .live
             .values()
             .chain(&self.arrivals)
             .filter(|item| item.block_pos().chunk() == pos && !item.is_empty())
@@ -102,10 +227,22 @@ impl ItemStore {
                 }
                 nbt
             })
-            .collect()
+            .collect();
+        if let Some(records) = self.record_disk.get(&pos) {
+            out.extend(records.iter().cloned());
+        }
+        out.extend(
+            self.record_arrivals
+                .iter()
+                .filter(|record| chunk_of(record) == pos)
+                .filter_map(disk_form),
+        );
+        out
     }
 
-    /// Drops the items of an unloaded chunk (their ids are untracked at the next step).
+    /// Drops the items of an unloaded chunk (their ids are untracked at the next step) and
+    /// reports the chunk to the game loop, whose next entity phase removes its records from the
+    /// entity store (M10 D9).
     pub fn unload_chunk(&mut self, pos: ChunkPos) {
         let gone: Vec<i32> = self
             .live
@@ -118,6 +255,24 @@ impl ItemStore {
             self.unloaded.push(id);
         }
         self.arrivals.retain(|item| item.block_pos().chunk() != pos);
+        self.record_arrivals
+            .retain(|record| chunk_of(record) != pos);
+        self.record_disk.remove(&pos);
+        self.unloaded_chunks.push(pos);
+    }
+
+    /// Refreshes the disk form of the entity store's records by chunk (M10 D9): every record
+    /// a codec can save, in entity id order.
+    pub fn refresh_records(&mut self, store: &EntityStore) {
+        self.record_disk.clear();
+        for entity in store.iter() {
+            if let Some(compound) = disk_form(entity) {
+                self.record_disk
+                    .entry(chunk_of(entity))
+                    .or_default()
+                    .push(compound);
+            }
+        }
     }
 
     /// The number of tracked items.
@@ -156,6 +311,8 @@ pub(crate) struct Entities {
     drop_rates: rustc_hash::FxHashMap<plank_ports::ConnectionId, DropRate>,
     /// Vanilla's creative drop throttle per player.
     creative_drops: rustc_hash::FxHashMap<plank_ports::ConnectionId, CreativeDropThrottle>,
+    /// The entity store's entities that have a tracker (M10 D8).
+    store_tracked: BTreeSet<i32>,
 }
 
 impl Entities {
@@ -179,35 +336,270 @@ impl Entities {
     }
 }
 
-/// The tracker view of a store entity of a simulated or static kind (D8, D12); items are
-/// still tracked from the [`ItemStore`] (M7) until EA (W1) moves them.
-fn entity_view(entity: &Entity) -> Option<EntityView> {
+fn encode<P: Packet + Encode>(packet: &P) -> Option<Bytes> {
+    match encode_packet(packet) {
+        Ok(bytes) => Some(Bytes::from(bytes)),
+        Err(e) => {
+            warn!("failed to encode {}: {e}", P::NAME);
+            None
+        }
+    }
+}
+
+/// The position an entity is at (an item keeps its own copy until IT moves it into the base).
+fn position_of(entity: &Entity) -> Vec3 {
     match &entity.kind {
-        EntityKind::Item(_) => None,
+        EntityKind::Item(item) => Vec3::new(item.pos[0], item.pos[1], item.pos[2]),
+        _ => entity.base.pos,
+    }
+}
+
+/// The chunk of an entity's current position (where it is saved, D9).
+#[allow(clippy::cast_possible_truncation)] // saturating, like Java's `Mth.floor`
+fn chunk_of(entity: &Entity) -> ChunkPos {
+    let pos = position_of(entity);
+    BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+    .chunk()
+}
+
+/// The disk form of a record (D9): its kind's codec, or the stored compound of a static
+/// entity written back unchanged; `None` for what is never saved.
+fn disk_form(entity: &Entity) -> Option<Compound> {
+    nbt::encode(entity).or_else(|| match &entity.kind {
+        EntityKind::Static(stored) => Some(stored.raw.clone()),
+        _ => None,
+    })
+}
+
+/// The probe's facts of the type with registry id `type_id`.
+fn type_info(type_id: i32) -> Option<&'static EntityType> {
+    u16::try_from(type_id).ok().and_then(entity_type)
+}
+
+/// Spigot's `entity-tracking-range` of a class in blocks (D2; Paper's defaults): `None` for a
+/// type vanilla never tracks (range 0, markers). The ender dragon follows the view distance.
+pub(crate) const fn tracking_range(class: TrackingClass) -> Option<i32> {
+    match class {
+        TrackingClass::None => None,
+        TrackingClass::Player | TrackingClass::Display => Some(128),
+        TrackingClass::Monster | TrackingClass::Animal | TrackingClass::Misc => Some(96),
+        TrackingClass::Other => Some(64),
+        TrackingClass::EnderDragon => Some(i32::MAX / 100),
+    }
+}
+
+/// `Direction.from2DDataValue(v).get3DDataValue()` (south, west, north, east).
+fn direction_2d_to_3d(value: i32) -> i32 {
+    match value.rem_euclid(4) {
+        0 => 3,
+        1 => 4,
+        2 => 2,
+        _ => 5,
+    }
+}
+
+/// The `add_entity` data of a record (`Entity.getAddEntityPacket`): a falling block's state
+/// id, a frame's facing (3D) or a painting's facing (stored 2D), 0 otherwise.
+fn spawn_data(entity: &Entity) -> i32 {
+    match &entity.kind {
+        EntityKind::FallingBlock(block) => i32::from(block.state),
+        EntityKind::Static(stored) => {
+            let byte = |key: &str| match stored.raw.get(key) {
+                Some(Tag::Byte(v)) => Some(i32::from(*v)),
+                Some(Tag::Int(v)) => Some(*v),
+                _ => None,
+            };
+            match type_info(entity.base.type_id).map(|t| t.name) {
+                Some("minecraft:item_frame" | "minecraft:glow_item_frame") => {
+                    byte("Facing").unwrap_or(0)
+                }
+                Some("minecraft:painting") => byte("facing").map_or(0, direction_2d_to_3d),
+                _ => 0,
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// The wire form of synched data `index` of type `type_id` (the serializer from the probe's
+/// layout, D12); `None` when the layout has no such index or the value does not decode.
+fn wire_value(type_id: i32, index: u8, value: &DataValue) -> Option<EntityDataItem> {
+    let serializer = plank_game::entity::data::slot(type_id, index)?.serializer;
+    let mut bytes = Vec::new();
+    VarInt(serializer).encode(&mut bytes).ok()?;
+    match value {
+        DataValue::Byte(v) => bytes.push(*v),
+        DataValue::Int(v) => VarInt(*v).encode(&mut bytes).ok()?,
+        DataValue::Float(v) => v.encode(&mut bytes).ok()?,
+        DataValue::Boolean(v) => bytes.push(u8::from(*v)),
+        DataValue::Encoded(encoded) => bytes.extend_from_slice(encoded),
+    }
+    let mut input: &[u8] = &bytes;
+    let value = EntityDataValue::decode(&mut input).ok()?;
+    input.is_empty().then_some(EntityDataItem { index, value })
+}
+
+/// The wire form of synched data values, in index order (unknown ones are left out).
+fn wire_values(type_id: i32, values: &[(u8, DataValue)]) -> Vec<EntityDataItem> {
+    values
+        .iter()
+        .filter_map(|(index, value)| wire_value(type_id, *index, value))
+        .collect()
+}
+
+/// The generic tracker view of a record whose kind has no view of its own.
+fn generic_view(entity: &Entity, info: &EntityType, range: i32) -> EntityView {
+    let base = &entity.base;
+    EntityView {
+        id: base.id,
+        uuid: Uuid::from_u128(base.uuid),
+        kind: base.type_id,
+        pos: base.pos,
+        motion: base.motion,
+        yaw: base.yaw,
+        pitch: base.pitch,
+        on_ground: base.on_ground,
+        vertical_collision: base.vertical_collision,
+        horizontal_collision: base.horizontal_collision,
+        needs_sync: base.needs_sync,
+        data: wire_values(base.type_id, base.data.values()),
+        data_dirty: base.data.is_dirty(),
+        update_interval: info.update_interval.map_or(u32::MAX, u32::from),
+        range,
+        is_item: false,
+    }
+}
+
+/// The tracker view and extras of a record (D8, D12), `None` for a type that is never
+/// tracked. The extras carry no dirty data: the tracker pass packs it.
+fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
+    let info = type_info(entity.base.type_id)?;
+    let range = tracking_range(info.tracking)?;
+    let kind_view = match &entity.kind {
+        EntityKind::Item(item) => Some(item::view(entity.base.id, item)),
         EntityKind::ExperienceOrb(_) => orb::view(entity),
         EntityKind::FallingBlock(_) => falling::view(entity),
         EntityKind::PrimedTnt(_) => explosion::tnt_view(entity),
         EntityKind::Static(_) => static_view::view(entity),
+    };
+    let view = kind_view.unwrap_or_else(|| generic_view(entity, info, range));
+    let base = &entity.base;
+    let extras = EntityExtras {
+        spawn_data: spawn_data(entity),
+        update_interval: info.update_interval.map(u32::from),
+        track_deltas: info.track_deltas,
+        requires_precise_position: base.requires_precise_position,
+        sync_position: base.sync_position,
+        sync_velocity: base.sync_velocity,
+        dirty_data: None,
+    };
+    Some((view, extras))
+}
+
+/// `Entity.getName` as plain text: the custom name, an item's stack name, or the type's
+/// name (English, as the server's language).
+fn plain_name(entity: &Entity, type_name: &str) -> String {
+    if let Some(name) = entity.base.custom_name.as_ref().and_then(tag_text) {
+        return name;
+    }
+    let key = match &entity.kind {
+        EntityKind::Item(item) => item_description(item.stack().item().name()),
+        _ => entity_description(type_name),
+    };
+    plank_data::lang::get_or_key(&key).to_owned()
+}
+
+/// The plain text of a stored custom name (a string or a text compound's `text`).
+fn tag_text(tag: &Tag) -> Option<String> {
+    match tag {
+        Tag::String(text) => Some(text.clone()),
+        Tag::Compound(compound) => match compound.get("text") {
+            Some(Tag::String(text)) => Some(text.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `EntityType.getDescriptionId`: `entity.minecraft.<path>`.
+fn entity_description(type_name: &str) -> String {
+    let path = type_name.strip_prefix("minecraft:").unwrap_or(type_name);
+    format!("entity.minecraft.{path}")
+}
+
+/// `Item.getDescriptionId`: `block.minecraft.<path>` for a block item, else
+/// `item.minecraft.<path>`.
+fn item_description(item_name: &str) -> String {
+    let path = item_name.strip_prefix("minecraft:").unwrap_or(item_name);
+    let block = format!("block.minecraft.{path}");
+    if plank_data::lang::get(&block).is_some() {
+        block
+    } else {
+        format!("item.minecraft.{path}")
     }
 }
 
 impl ServerState {
-    /// Step 6a″ (D8): the tracker pass of the store's non-player entities, right after the
-    /// chunk broadcast and before the block events (vanilla's `ChunkMap.tick`). The store holds
-    /// no tracked kind in W0, so nothing is sent; items keep their M7 tracker step
+    /// Step 6a″ (D8): the tracker pass of the store's entities, every tick (frozen or not),
+    /// right after the chunk broadcast and before the block events (vanilla's `ChunkMap.tick`),
+    /// in entity id order. The chunk levels are pushed to the store first. A loaded (TRACKED or
+    /// TICKING) record seen for the first time is paired here; a tracked id no longer in the
+    /// store, or HIDDEN, is unpaired. Items keep their M7 tracker step
     /// ([`ServerState::sync_items`]).
     pub(super) fn tick_entity_trackers(&mut self) {
-        let ids: Vec<i32> = self.block_changes.context.entities.tick_list().to_vec();
+        self.push_chunk_levels();
+        // The pass below reads each record's visibility itself.
+        let _ = self
+            .block_changes
+            .context
+            .entities
+            .take_visibility_changes();
+        let store = &self.block_changes.context.entities;
+        let gone: Vec<i32> = self
+            .entities
+            .store_tracked
+            .iter()
+            .copied()
+            .filter(|id| !store.visibility(*id).is_some_and(Visibility::is_loaded))
+            .collect();
+        for id in gone {
+            self.entities.store_tracked.remove(&id);
+            self.tracking.remove_entity(id, &mut self.players);
+        }
+        let ids: Vec<i32> = store
+            .iter()
+            .map(Entity::id)
+            .filter(|id| store.visibility(*id).is_some_and(Visibility::is_loaded))
+            .collect();
         for id in ids {
-            let view = self
-                .block_changes
-                .context
-                .entities
-                .get(id)
-                .and_then(entity_view);
-            if let Some(view) = view {
-                self.tracking.tick_entity(&view, &mut self.players);
+            let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
+                continue;
+            };
+            let Some((view, mut extras)) = tracked(entity) else {
+                continue;
+            };
+            let base = &mut entity.base;
+            if base.data.is_dirty() {
+                let dirty = base.data.pack_dirty();
+                extras.dirty_data = Some(wire_values(base.type_id, &dirty));
             }
+            base.needs_sync = false;
+            base.sync_velocity = false;
+            base.sync_position = false;
+            if let EntityKind::Item(item) = &mut entity.kind {
+                item.needs_sync = false;
+                item.data_dirty = false;
+            }
+            if self.entities.store_tracked.insert(id) {
+                self.tracking
+                    .add_entity_with(&view, &extras, &mut self.players);
+            }
+            self.tracking
+                .tick_entity_with(&view, &extras, &mut self.players);
         }
     }
 
@@ -216,6 +608,8 @@ impl ServerState {
         let mark = self.outbox_len();
         // (a) The players' `commonTick` part, frozen or not (players are never frozen).
         self.players_common_tick();
+        // (b) The store's lifecycle on the application side: unloads, then arrivals.
+        self.entity_lifecycle();
         // Today's item entities (M7): physics, despawn and pickup.
         self.tick_items();
         // (b)–(d) The domain entity phase over the store, while the game runs normally.
@@ -228,9 +622,75 @@ impl ServerState {
         self.drain_entity_events();
     }
 
+    /// The records of the chunks that unloaded leave the store (`UNLOADED_TO_CHUNK`, already
+    /// saved with their chunk) and are unpaired; the records loaded with a chunk that became
+    /// `Ready` join it with fresh entity ids and pair at once (D9).
+    fn entity_lifecycle(&mut self) {
+        for pos in std::mem::take(&mut self.world.chunks.items.unloaded_chunks) {
+            let store = &mut self.block_changes.context.entities;
+            let gone = store.unload_chunk(pos);
+            store.set_chunk_level(pos, Visibility::Hidden);
+            for entity in gone {
+                let id = entity.id();
+                self.entities.store_tracked.remove(&id);
+                self.tracking.remove_entity(id, &mut self.players);
+            }
+        }
+        for record in std::mem::take(&mut self.world.chunks.items.record_arrivals) {
+            self.add_store_entity(record);
+        }
+        self.push_chunk_levels();
+    }
+
+    /// Pushes the level of every chunk holding an entry of the store (D7): HIDDEN with no
+    /// `Ready` holder, TRACKED when loaded, TICKING when entity ticking (the chunk manager's
+    /// ticking levels, [`super::chunks::ChunkManager::entity_level`]). A level that did not
+    /// change is a no-op for the store, so this runs every tick and after every spawn; the first
+    /// push ends the store's pull mode.
+    pub(crate) fn push_chunk_levels(&mut self) {
+        let store = &mut self.block_changes.context.entities;
+        for chunk in store.occupied_chunks() {
+            let level = self.world.chunks.entity_level(chunk);
+            if !store.levels_pushed() || store.chunk_level(chunk) != level {
+                store.set_chunk_level(chunk, level);
+            }
+        }
+    }
+
+    /// `addFreshEntity` for a record of the store: a fresh entity id from the shared allocator
+    /// (and a random UUID when it has none), added to the store and paired with its viewers at
+    /// once. Returns the entity id.
+    pub(crate) fn add_store_entity(&mut self, mut entity: Entity) -> i32 {
+        let context = &mut self.block_changes.context;
+        let id = context.entity_ids.next();
+        entity.base.id = id;
+        if entity.base.uuid == 0 {
+            entity.base.uuid = Uuid::new_v4().as_u128();
+        }
+        context.entities.add(entity);
+        self.push_chunk_levels();
+        self.pair_store_entity(id);
+        id
+    }
+
+    /// Pairs the store's entity `id` with its viewers at once (a spawn, D8).
+    fn pair_store_entity(&mut self, id: i32) {
+        let store = &self.block_changes.context.entities;
+        if !store.visibility(id).is_some_and(Visibility::is_loaded) {
+            return;
+        }
+        let Some((view, extras)) = store.get(id).and_then(tracked) else {
+            return;
+        };
+        if self.entities.store_tracked.insert(id) {
+            self.tracking
+                .add_entity_with(&view, &extras, &mut self.players);
+        }
+    }
+
     /// Drains the entity outbox in order (D5, D23): spawns, removals, syncs and sounds go to
     /// the trackers; player requests run the player's pipeline; explosions send their packet
-    /// work. W0: nothing produces entity events yet.
+    /// work. Then the disk form of the store's records is refreshed (D9).
     pub(super) fn drain_entity_events(&mut self) {
         for event in self.block_changes.context.events.entities.take() {
             match event {
@@ -245,16 +705,271 @@ impl ServerState {
                 other => self.apply_entity_event(&other),
             }
         }
+        self.refresh_store_records();
+    }
+
+    /// Hands the chunk manager the disk form of the store's records (D9).
+    pub(crate) fn refresh_store_records(&mut self) {
+        self.world
+            .chunks
+            .items
+            .refresh_records(&self.block_changes.context.entities);
+    }
+
+    /// The connection of the player with entity id `id`.
+    fn player_by_entity_id(&self, id: i32) -> Option<plank_ports::ConnectionId> {
+        self.players
+            .iter()
+            .find(|(_, player)| player.entity_id() == id)
+            .map(|(connection, _)| *connection)
+    }
+
+    /// `packet` to the viewers of entity `id` (and, for a player, to the player itself:
+    /// `sendToTrackingPlayersAndSelf`).
+    fn send_to_viewers_and_self(&mut self, id: i32, packet: &Bytes) {
+        if let Some(connection) = self.player_by_entity_id(id) {
+            self.tracking
+                .send_to_player_viewers_and_self(connection, packet, &mut self.players);
+        } else {
+            self.tracking
+                .send_to_entity_viewers(id, packet, &mut self.players);
+        }
     }
 
     /// The tracker side of one entity event (pairing at once, removals, data, syncs,
     /// `take_item_entity`, `entity_event`, sounds, level events, transient blocks, teleports).
-    /// W0 stub: EA (W1) fills it.
-    #[allow(clippy::unused_self, reason = "M10 W0 stub: EA's body uses the state")]
     fn apply_entity_event(&mut self, event: &EntityEvent) {
-        tracing::trace!("entity event not applied yet: {event:?}");
+        match event {
+            EntityEvent::Spawned { id } => self.pair_store_entity(*id),
+            EntityEvent::Removed { id, .. } => {
+                self.entities.store_tracked.remove(id);
+                self.tracking.remove_entity(*id, &mut self.players);
+            }
+            EntityEvent::MotionSync { id } => {
+                if let Some(entity) = self.block_changes.context.entities.get_mut(*id) {
+                    entity.base.sync_velocity = true;
+                }
+            }
+            EntityEvent::PositionSync { id } => {
+                if let Some(entity) = self.block_changes.context.entities.get_mut(*id) {
+                    entity.base.sync_position = true;
+                }
+            }
+            EntityEvent::TakeItem {
+                item,
+                collector,
+                amount,
+            } => {
+                if let Some(packet) = encode(&TakeItemEntity {
+                    item_id: VarInt(*item),
+                    player_id: VarInt(*collector),
+                    amount: VarInt(*amount),
+                }) {
+                    self.tracking
+                        .send_to_entity_viewers(*item, &packet, &mut self.players);
+                }
+            }
+            EntityEvent::EntityEvent { id, event } => {
+                let packet = plank_protocol::packets::play::EntityEvent::new(*id, *event);
+                if let Some(packet) = encode(&packet) {
+                    self.send_to_viewers_and_self(*id, &packet);
+                }
+            }
+            EntityEvent::Sound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except,
+            } => self.send_entity_sound(*sound, *source, *pos, *volume, *pitch, *except),
+            EntityEvent::LevelEvent { event, pos, data } => {
+                if let Some(packet) = encode(&LevelEvent {
+                    event: *event,
+                    pos: *pos,
+                    data: *data,
+                    global: false,
+                }) {
+                    let at = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+                    self.broadcast_near(None, at, LEVEL_EVENT_RANGE, &packet);
+                }
+            }
+            EntityEvent::AddTransientBlock { id, pos, state } => {
+                if let Some(packet) = encode(&AddTransientBlock {
+                    pos: *pos,
+                    block_state: VarInt(i32::from(*state)),
+                }) {
+                    self.tracking
+                        .send_to_entity_viewers(*id, &packet, &mut self.players);
+                }
+            }
+            EntityEvent::TeleportEntity { id } => {
+                if let Some((view, _)) = self
+                    .block_changes
+                    .context
+                    .entities
+                    .get(*id)
+                    .and_then(tracked)
+                {
+                    self.tracking.send_teleport(&view, &mut self.players);
+                }
+            }
+            // The tracker sends dirty data at its next update (`sendChanges` on `isDirty`); the
+            // player requests and explosions are handled by the drain itself.
+            EntityEvent::DataDirty { .. }
+            | EntityEvent::PlayerHurt { .. }
+            | EntityEvent::PlayerPush { .. }
+            | EntityEvent::PlayerIgnite { .. }
+            | EntityEvent::Explode(_) => {}
+        }
     }
+
+    /// `playSound` of an entity rule: to every player but `except` within
+    /// `16 × max(volume, 1)` blocks, with a sound seed.
+    #[allow(clippy::too_many_arguments)] // the packet's fields
+    fn send_entity_sound(
+        &mut self,
+        sound: u32,
+        source: SoundSource,
+        pos: Vec3,
+        volume: f32,
+        pitch: f32,
+        except: Option<i32>,
+    ) {
+        let seed = self.block_changes.next_seed();
+        let Some(packet) = encode(&Sound {
+            sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+            source: VarInt(source as i32),
+            x: sound_coord(pos.x),
+            y: sound_coord(pos.y),
+            z: sound_coord(pos.z),
+            volume,
+            pitch,
+            seed,
+        }) else {
+            return;
+        };
+        let range = 16.0 * f64::from(volume.max(1.0));
+        self.broadcast_near(except, pos, range, &packet);
+    }
+
+    /// `PlayerList.broadcast(except, x, y, z, range, ...)`: every player but `except` (an
+    /// entity id) strictly within `range` of `at`, in connection order.
+    fn broadcast_near(&mut self, except: Option<i32>, at: Vec3, range: f64, packet: &Bytes) {
+        let mut ids: Vec<plank_ports::ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(_, p)| Some(p.entity_id()) != except)
+            .filter(|(_, p)| p.pos().distance_squared(at) < range * range)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        for id in ids {
+            if let Some(player) = self.players.get_mut(&id) {
+                player.send_bytes(packet);
+            }
+        }
+    }
+
+    /// The level's non-player entities as entity selectors see them (D43): the store's
+    /// records and the M7 items, in entity id order.
+    pub(crate) fn selector_entities(&self) -> Vec<EntityTargetView> {
+        let level = self.world.level;
+        let mut out: Vec<EntityTargetView> = self
+            .block_changes
+            .context
+            .entities
+            .iter()
+            .filter_map(|entity| {
+                let info = type_info(entity.base.type_id)?;
+                let type_id = Identifier::parse(info.name).ok()?;
+                let name = plain_name(entity, info.name);
+                Some(EntityTargetView {
+                    id: entity.base.id,
+                    uuid: Uuid::from_u128(entity.base.uuid),
+                    display_name: display_name(&name, &type_id, entity.base.uuid),
+                    type_id,
+                    name,
+                    pos: position_of(entity),
+                    rot: (entity.base.pitch, entity.base.yaw),
+                    width: f64::from(info.width),
+                    height: f64::from(info.height),
+                    level,
+                    tags: entity.base.tags.clone(),
+                    alive: entity.base.is_alive(),
+                })
+            })
+            .collect();
+        let item_type =
+            type_info(item::item_entity_type()).and_then(|info| Identifier::parse(info.name).ok());
+        if let Some(type_id) = item_type {
+            for (id, item) in &self.world.chunks.items.live {
+                let name =
+                    plank_data::lang::get_or_key(&item_description(item.stack().item().name()))
+                        .to_owned();
+                out.push(EntityTargetView {
+                    id: *id,
+                    uuid: Uuid::from_u128(item.uuid),
+                    display_name: display_name(&name, &type_id, item.uuid),
+                    type_id: type_id.clone(),
+                    name,
+                    pos: Vec3::new(item.pos[0], item.pos[1], item.pos[2]),
+                    rot: (item.pitch, item.yaw),
+                    width: plank_game::entity::item::SIZE,
+                    height: plank_game::entity::item::SIZE,
+                    level,
+                    tags: Vec::new(),
+                    alive: !item.is_empty(),
+                });
+            }
+        }
+        out.sort_by_key(|view| view.id);
+        out
+    }
+
+    /// `Entity.getDisplayName` of the non-player entity `id`, if it exists.
+    pub(crate) fn entity_display_name(&self, id: i32) -> Option<TextComponent> {
+        self.selector_entities()
+            .into_iter()
+            .find(|view| view.id == id)
+            .map(|view| view.display_name)
+    }
+
+    /// Whether any entity (record, item or player) has the UUID `uuid`.
+    pub(crate) fn uuid_in_use(&self, uuid: u128) -> bool {
+        self.block_changes
+            .context
+            .entities
+            .iter()
+            .any(|entity| entity.base.uuid == uuid)
+            || self
+                .world
+                .chunks
+                .items
+                .live
+                .values()
+                .any(|item| item.uuid == uuid)
+            || self
+                .players
+                .values()
+                .any(|player| player.uuid().as_u128() == uuid)
+    }
+}
+
+/// `Entity.getDisplayName`: the plain name with the entity's hover (`show_entity`) and its
+/// UUID as the insertion (no teams, D4).
+fn display_name(name: &str, type_id: &Identifier, uuid: u128) -> TextComponent {
+    let uuid = Uuid::from_u128(uuid);
+    TextComponent::text(name)
+        .insertion(uuid.to_string())
+        .hover(HoverEvent::ShowEntity {
+            entity_type: type_id.clone(),
+            uuid,
+            name: Some(Box::new(TextComponent::text(name))),
+        })
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_m10;

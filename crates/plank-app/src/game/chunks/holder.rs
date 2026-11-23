@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
+use plank_game::entity::Entity;
 use plank_game::entity::item::ItemEntity;
+use plank_game::entity::nbt::{self, Decoded};
 use plank_nbt::Compound;
 use plank_ports::{ConnectionId, EntityLoadResult, SaveIntent};
 use plank_world::{Chunk, ProtoCarry};
@@ -89,8 +91,9 @@ pub(crate) struct ChunkHolder {
     pub light: HolderLight,
 }
 
-/// One chunk's entity slot (D27, ADR 0010): what was loaded and what was last handed to
-/// storage. The simulated items themselves live in the manager's item store.
+/// One chunk's entity slot (D27, ADR 0010; M10 D9): what was loaded and what was last handed
+/// to storage. The simulated items themselves live in the manager's item store, the other
+/// simulated kinds in the level's entity store.
 #[derive(Debug)]
 pub(crate) struct EntitySlot {
     /// The slot may be written (`Missing` or `Loaded`); never after `Refused`, `Corrupt` or a
@@ -102,17 +105,21 @@ pub(crate) struct EntitySlot {
     pub opaque: Vec<Compound>,
     /// Loaded items not yet in the item store (the chunk is not `Ready` yet).
     pub pending: Vec<ItemEntity>,
+    /// Loaded records of the entity store's kinds (M10 D9) not yet in the store, in disk
+    /// order; their ids are given when the game loop adopts them.
+    pub pending_records: Vec<Entity>,
     /// The slot on disk (or in storage's queue) holds entities, so an empty list must be
     /// saved once to clear it.
     pub stored_any: bool,
-    /// The last save (or the load) included simulated items, so the next save must rewrite
-    /// them even if none are left.
-    pub stored_items: bool,
+    /// The last save (or the load) included simulated entities (items or store records), so
+    /// the next save must rewrite them even if none are left.
+    pub stored_simulated: bool,
 }
 
 impl EntitySlot {
-    /// The slot of a completed load: items whose `Item` decodes are simulated, everything
-    /// else stays opaque (D19, D27).
+    /// The slot of a completed load: items whose `Item` decodes are simulated (M7), then
+    /// every compound the entity codecs decode into a record of the store (M10 D9);
+    /// everything else stays opaque, in disk order (D19, D27).
     pub fn from_load(result: EntityLoadResult) -> Self {
         let writable = result.is_writable();
         let (entities, raw) = match result {
@@ -122,18 +129,24 @@ impl EntitySlot {
         let stored_any = !entities.is_empty();
         let mut opaque = Vec::new();
         let mut pending = Vec::new();
+        let mut pending_records = Vec::new();
         for entity in entities {
-            match ItemEntity::from_nbt(&entity) {
-                Some(item) => pending.push(item),
-                None => opaque.push(entity),
+            if let Some(item) = ItemEntity::from_nbt(&entity) {
+                pending.push(item);
+                continue;
+            }
+            match nbt::decode(&entity) {
+                Decoded::Record(record) => pending_records.push(*record),
+                Decoded::Opaque(stored) => opaque.push(stored),
             }
         }
         Self {
             writable,
             raw,
             opaque,
-            stored_items: !pending.is_empty(),
+            stored_simulated: !pending.is_empty() || !pending_records.is_empty(),
             pending,
+            pending_records,
             stored_any,
         }
     }

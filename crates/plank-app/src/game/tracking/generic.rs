@@ -1,15 +1,31 @@
-//! The tracker of non-player entities (M7 D26): [`EntityView`], the per-entity
-//! [`EntityTracker`] (`ServerEntity` and `seenBy` with Paper patch 0031) and the
-//! [`Tracking`] methods their owners call.
+//! The tracker of non-player entities (M7 D26; M10 design D8, D12): [`EntityView`] and its
+//! [`EntityExtras`], the per-entity [`EntityTracker`] (`ServerEntity` and `seenBy` with Paper
+//! patch 0031) and the [`Tracking`] methods their owners call.
 //!
-//! Split out of `tracking.rs` mechanically in M10 W0 (design D45): no behaviour changed. EA
-//! (W1) and ST (W4) own it.
+//! M10 (W1) completes `ServerEntity.sendChanges` for the entity store's kinds (the M7 item path
+//! keeps its behaviour, [`EntityExtras::of`]):
+//!
+//! * `add_entity` carries the kind's data ([`EntityExtras::spawn_data`]: a falling block's
+//!   state, a frame's facing) for every pairing;
+//! * the update interval comes from the type ([`EntityExtras::update_interval`]; `None` never
+//!   updates on its own, like vanilla's `UpdateInterval.NEVER`), counted per entity from its
+//!   pairing in every server tick, frozen or not (D8 amendment: the first update after pairing
+//!   is the forced `entity_position_sync`, and an item resends its dirty stack with it);
+//! * `syncPosition` moves the entity's slot to the next interval
+//!   ([`EntityExtras::sync_position`], a bounce, D10), `requiresPrecisePosition` sends every
+//!   move as `entity_position_sync`, `trackDelta` gates the motion, and `hurtMarked` sends the
+//!   motion after the update to the viewers and, for a player, to the player itself
+//!   ([`Tracking::sync_player_motion`]);
+//! * only the dirty data values go out ([`EntityExtras::dirty_data`], `packDirty`).
+//!
+//! Split out of `tracking.rs` mechanically in M10 W0 (design D45). EA (W1) and ST (W4) own it.
 
 #[allow(
     clippy::wildcard_imports,
     reason = "a part of the tracker split out mechanically: it sees the whole module"
 )]
 use super::*;
+use plank_protocol::packets::play::{PositionMoveRotation, TeleportEntity};
 
 // =============================================================================================
 // Non-player entities (M7 D26)
@@ -57,6 +73,59 @@ pub(in crate::game) struct EntityView {
     pub is_item: bool,
 }
 
+/// What the tracker reads beyond an [`EntityView`] (M10 D8, D12), built from the entity's
+/// record each tick by the entity code (`game::entities`).
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // independent entity flags
+pub(in crate::game) struct EntityExtras {
+    /// The `add_entity` data (`Entity.getAddEntityPacket`): a falling block's state id, a
+    /// frame's or painting's facing, 0 otherwise.
+    pub spawn_data: i32,
+    /// `EntityType.updateInterval` in ticks; `None` for `UpdateInterval.NEVER`.
+    pub update_interval: Option<u32>,
+    /// `EntityType.trackDeltas`: the motion is sent with the updates.
+    pub track_deltas: bool,
+    /// `requiresPrecisePosition`: every move goes out as `entity_position_sync`.
+    pub requires_precise_position: bool,
+    /// `syncPosition`: the next update happens at this tick's pass (the slot moves to the
+    /// next interval).
+    pub sync_position: bool,
+    /// `hurtMarked`: the motion goes to the viewers after the update.
+    pub sync_velocity: bool,
+    /// The dirty values only (`packDirty`), when the data changed; `None` sends the view's
+    /// values when [`EntityView::data_dirty`] is set (the M7 item path).
+    pub dirty_data: Option<Vec<EntityDataItem>>,
+}
+
+impl EntityExtras {
+    /// The M7 behaviour of `view`: data 0, its update interval, deltas tracked, no forced
+    /// syncs.
+    pub fn of(view: &EntityView) -> Self {
+        Self {
+            spawn_data: 0,
+            update_interval: Some(view.update_interval),
+            track_deltas: true,
+            requires_precise_position: false,
+            sync_position: false,
+            sync_velocity: false,
+            dirty_data: None,
+        }
+    }
+}
+
+/// `UpdateInterval.nextInterval`: the next multiple of `period` after `tick` (0 for `NEVER`).
+fn next_interval(tick: u32, period: Option<u32>) -> u32 {
+    match period {
+        Some(period) if period > 0 => (tick / period).saturating_add(1).saturating_mul(period),
+        _ => 0,
+    }
+}
+
+/// `UpdateInterval.test`.
+fn interval_due(tick: u32, period: Option<u32>) -> bool {
+    period.is_some_and(|period| tick.is_multiple_of(period.max(1)))
+}
+
 /// `ServerEntity` and `seenBy` of a non-player entity, with Paper patch 0031.
 #[derive(Debug)]
 pub(in crate::game) struct EntityTracker {
@@ -72,10 +141,12 @@ pub(in crate::game) struct EntityTracker {
     pub(super) force_resync: bool,
     /// `trackedDataValues`.
     pub(super) tracked_values: Vec<EntityDataItem>,
+    /// The `add_entity` data of every pairing.
+    pub(super) spawn_data: i32,
 }
 
 impl EntityTracker {
-    pub(super) fn new(view: &EntityView) -> Self {
+    pub(super) fn new(view: &EntityView, extras: &EntityExtras) -> Self {
         Self {
             seen_by: BTreeSet::new(),
             base: view.pos,
@@ -87,6 +158,7 @@ impl EntityTracker {
             was_on_ground: view.on_ground,
             force_resync: false,
             tracked_values: view.data.clone(),
+            spawn_data: extras.spawn_data,
         }
     }
 
@@ -106,7 +178,7 @@ impl EntityTracker {
             pitch: self.last_pitch,
             yaw: self.last_yaw,
             head_yaw: 0,
-            data: VarInt(0),
+            data: VarInt(self.spawn_data),
         }));
         if !self.tracked_values.is_empty() {
             packets.extend(encode(&SetEntityData {
@@ -183,14 +255,18 @@ impl EntityTracker {
     pub(super) fn send_changes(
         &mut self,
         view: &EntityView,
+        extras: &EntityExtras,
         players: &mut FxHashMap<ConnectionId, Player>,
     ) {
         let mut outgoing: Vec<Bytes> = Vec::new();
-        let interval = view.update_interval.max(1);
+        if extras.sync_position {
+            self.tick_count = next_interval(self.tick_count, extras.update_interval);
+        }
+        let data_dirty = view.data_dirty || extras.dirty_data.is_some();
         if self.force_resync
             || view.needs_sync
-            || self.tick_count.is_multiple_of(interval)
-            || view.data_dirty
+            || interval_due(self.tick_count, extras.update_interval)
+            || data_dirty
         {
             let yaw = pack_degrees(view.yaw);
             let pitch = pack_degrees(view.pitch);
@@ -216,7 +292,8 @@ impl EntityTracker {
                 on_ground: view.on_ground,
             };
             // `createMovePacket`: (packet, has position, has rotation).
-            let packet: Option<(Option<Bytes>, bool, bool)> = if self.force_resync
+            let packet: Option<(Option<Bytes>, bool, bool)> = if extras.requires_precise_position
+                || self.force_resync
                 || self.teleport_delay > FORCED_TELEPORT_PERIOD
                 || self.was_on_ground != view.on_ground
             {
@@ -267,7 +344,7 @@ impl EntityTracker {
                 None
             };
 
-            // `trackDelta` (every entity type M7 tracks): the motion when it changed.
+            // `trackDelta` (or `needsSync`): the motion when it changed.
             let m = view.motion;
             let (dx, dy, dz) = (
                 m.x - self.last_motion.x,
@@ -275,7 +352,9 @@ impl EntityTracker {
                 m.z - self.last_motion.z,
             );
             let diff = dx * dx + dy * dy + dz * dz;
-            if diff > 1.0E-7 || diff > 0.0 && m.x * m.x + m.y * m.y + m.z * m.z == 0.0 {
+            if (view.needs_sync || extras.track_deltas)
+                && (diff > 1.0E-7 || diff > 0.0 && m.x * m.x + m.y * m.y + m.z * m.z == 0.0)
+            {
                 self.last_motion = m;
                 outgoing.extend(encode(&SetEntityMotion {
                     entity_id: VarInt(view.id),
@@ -293,16 +372,30 @@ impl EntityTracker {
                 }
             }
             // `sendDirtyEntityData`.
-            if view.data_dirty {
+            if data_dirty {
                 self.tracked_values.clone_from(&view.data);
-                outgoing.extend(encode(&SetEntityData {
-                    entity_id: VarInt(view.id),
-                    items: view.data.clone(),
-                }));
+                let items = extras
+                    .dirty_data
+                    .clone()
+                    .unwrap_or_else(|| view.data.clone());
+                if !items.is_empty() {
+                    outgoing.extend(encode(&SetEntityData {
+                        entity_id: VarInt(view.id),
+                        items,
+                    }));
+                }
             }
             self.force_resync = false;
         }
-        self.tick_count += 1;
+        self.tick_count = self.tick_count.wrapping_add(1);
+        // `hurtMarked`: the current motion, after the update (`sendToTrackingPlayersAndSelf`;
+        // a non-player entity has no self).
+        if extras.sync_velocity {
+            outgoing.extend(encode(&SetEntityMotion {
+                entity_id: VarInt(view.id),
+                velocity: LpVec3(view.motion),
+            }));
+        }
         for viewer in &self.seen_by {
             for packet in &outgoing {
                 send_to(players, *viewer, packet);
@@ -330,7 +423,17 @@ impl Tracking {
         view: &EntityView,
         players: &mut FxHashMap<ConnectionId, Player>,
     ) {
-        let mut tracker = EntityTracker::new(view);
+        self.add_entity_with(view, &EntityExtras::of(view), players);
+    }
+
+    /// [`Tracking::add_entity`] with the entity's [`EntityExtras`] (its `add_entity` data).
+    pub(in crate::game) fn add_entity_with(
+        &mut self,
+        view: &EntityView,
+        extras: &EntityExtras,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let mut tracker = EntityTracker::new(view, extras);
         tracker.update_viewers(view, players);
         self.entities.insert(view.id, tracker);
     }
@@ -357,11 +460,85 @@ impl Tracking {
         view: &EntityView,
         players: &mut FxHashMap<ConnectionId, Player>,
     ) {
+        self.tick_entity_with(view, &EntityExtras::of(view), players);
+    }
+
+    /// [`Tracking::tick_entity`] with the entity's [`EntityExtras`].
+    pub(in crate::game) fn tick_entity_with(
+        &mut self,
+        view: &EntityView,
+        extras: &EntityExtras,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
         let Some(tracker) = self.entities.get_mut(&view.id) else {
             return;
         };
         tracker.update_viewers(view, players);
-        tracker.send_changes(view, players);
+        tracker.send_changes(view, extras, players);
+    }
+
+    /// `ClientboundTeleportEntityPacket.teleport` of an entity moved by a command (`/tp`,
+    /// `Entity.sendTeleportTransitionToPlayers`): its new position, motion and rotation, no
+    /// relative parts, to its viewers at once. The tracker's base is not moved, so its next
+    /// update sends the position again (spike S1).
+    pub(in crate::game) fn send_teleport(
+        &self,
+        view: &EntityView,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let Some(packet) = encode(&TeleportEntity {
+            entity_id: VarInt(view.id),
+            change: PositionMoveRotation {
+                position: view.pos,
+                delta: view.motion,
+                yaw: view.yaw,
+                pitch: view.pitch,
+            },
+            relatives: 0,
+            on_ground: view.on_ground,
+        }) else {
+            return;
+        };
+        self.send_to_entity_viewers(view.id, &packet, players);
+    }
+
+    /// `hurtMarked` of a player (`sendToTrackingPlayersAndSelf`): `set_entity_motion` with
+    /// `motion` to the player's viewers and to the player itself, at once.
+    #[allow(
+        dead_code,
+        reason = "M10 seam: the player's knockback (PL, MR) sends it"
+    )]
+    pub(in crate::game) fn sync_player_motion(
+        &self,
+        connection: ConnectionId,
+        motion: Vec3,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let Some(entity_id) = players.get(&connection).map(Player::entity_id) else {
+            return;
+        };
+        if let Some(packet) = encode(&SetEntityMotion {
+            entity_id: VarInt(entity_id),
+            velocity: LpVec3(motion),
+        }) {
+            self.send_to_player_viewers_and_self(connection, &packet, players);
+        }
+    }
+
+    /// `sendToTrackingPlayersAndSelf` of a player: `packet` to the player's viewers, then to
+    /// the player.
+    pub(in crate::game) fn send_to_player_viewers_and_self(
+        &self,
+        connection: ConnectionId,
+        packet: &Bytes,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        if let Some(tracked) = self.tracked.get(&connection) {
+            for viewer in &tracked.seen_by {
+                send_to(players, *viewer, packet);
+            }
+        }
+        send_to(players, connection, packet);
     }
 
     /// `sendToTrackingPlayers`: `packet` to the viewers of entity `id`.

@@ -15,6 +15,16 @@
 //!   predicates yet (for `predicate` this is vanilla's own behaviour for an unknown
 //!   predicate).
 //! * `@e` and `@n` return players; their order is join order (vanilla walks entity storage).
+//!
+//! M10 (design D43): [`EntitySelector::find_targets`] (with [`EntitySelector::targets`] and
+//! [`EntitySelector::target`]) also evaluates over the level's non-player entities (the entity
+//! store and the M7 items, `ServerState::selector_entities`), for the commands that take
+//! entities (`/kill`, `/tp`, `/damage`, ...). `type`, `distance`, `limit`, `sort`, the box and
+//! rotation options, `name`, `tag` (entities have command tags) and `team` (no teams) apply to
+//! them; `gamemode` and `level` make a players-only selector (and never match a non-player).
+//! Without a box the scan order is the players in join order, then the entities in entity id
+//! order (an approximation of vanilla's entity storage order); `sort` orders them as vanilla
+//! does.
 
 use plank_brigadier::{
     CommandSyntaxError, MessageArg, StringReader, Suggestions, SuggestionsBuilder,
@@ -30,6 +40,7 @@ use super::suggest::{suggest_resources, suggest_resources_prefixed, suggest_stri
 use super::world::{CommandWorld, PlayerView};
 use super::{allows_selectors, command_error, text_arg};
 use crate::game::commands::CommandSource;
+use crate::game::entities::{EntityTargetView, SelectorTarget};
 
 const PLAYER_TYPE: &str = "minecraft:player";
 const ENTITY_TYPE_REGISTRY: &str = "minecraft:entity_type";
@@ -229,6 +240,63 @@ impl SelectorPredicate {
             Self::PitchRange { min, max } => in_wrapped_range(player.rot.0, *min, *max),
             Self::YawRange { min, max } => in_wrapped_range(player.rot.1, *min, *max),
         }
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "M10 seam: the entity commands (/kill, /tp, /damage) evaluate it"
+)]
+impl SelectorPredicate {
+    /// Whether the non-player entity `entity` passes this filter (M10 D43).
+    pub(crate) fn test_entity(&self, entity: &EntityTargetView) -> bool {
+        match self {
+            Self::Alive => entity.alive,
+            Self::Name { name, inverted } => (entity.name == *name) != *inverted,
+            // No teams.
+            Self::Team { name, inverted } => name.is_empty() != *inverted,
+            Self::Type { id, inverted } => (*id == entity.type_id) != *inverted,
+            Self::TypeTag { tag, inverted } => {
+                let contains = plank_data::tags::registry_tag(ENTITY_TYPE_REGISTRY, tag.as_str())
+                    .zip(entity_type_id(entity.type_id.as_str()))
+                    .is_some_and(|(tag, ty)| tag.contains(ty));
+                contains != *inverted
+            }
+            Self::Tag { tag, inverted } => {
+                let found = if tag.is_empty() {
+                    entity.tags.is_empty()
+                } else {
+                    entity.tags.contains(tag)
+                };
+                found != *inverted
+            }
+            // `gamemode` and `level`: a non-player never matches, inverted or not.
+            Self::GameMode { .. }
+            | Self::Level(_)
+            | Self::Nbt { .. }
+            | Self::Scores(_)
+            | Self::Advancements(_)
+            | Self::LootPredicate { .. } => false,
+            Self::PitchRange { min, max } => in_wrapped_range(entity.rot.0, *min, *max),
+            Self::YawRange { min, max } => in_wrapped_range(entity.rot.1, *min, *max),
+        }
+    }
+}
+
+/// The box of a non-player entity.
+#[allow(
+    dead_code,
+    reason = "M10 seam: the entity commands (/kill, /tp, /damage) evaluate it"
+)]
+fn entity_box(entity: &EntityTargetView) -> Aabb {
+    let half = entity.width / 2.0;
+    Aabb {
+        min: Vec3::new(entity.pos.x - half, entity.pos.y, entity.pos.z - half),
+        max: Vec3::new(
+            entity.pos.x + half,
+            entity.pos.y + entity.height,
+            entity.pos.z + half,
+        ),
     }
 }
 
@@ -521,6 +589,168 @@ impl EntitySelector {
         }
         Ok(players)
     }
+}
+
+#[allow(
+    dead_code,
+    reason = "M10 seam: the entity commands (/kill, /tp, /damage) evaluate it"
+)]
+impl EntitySelector {
+    fn test_entity(&self, entity: &EntityTargetView, origin: Vec3, aabb: Option<&Aabb>) -> bool {
+        self.predicates.iter().all(|p| p.test_entity(entity))
+            && aabb.is_none_or(|aabb| aabb.intersects(&entity_box(entity)))
+            && self
+                .range
+                .is_none_or(|range| range.matches_sqr(entity.pos.distance_squared(origin)))
+    }
+
+    fn sort_and_limit_targets(
+        &self,
+        origin: Vec3,
+        mut result: Vec<SelectorTarget>,
+        world: &dyn CommandWorld,
+    ) -> Vec<SelectorTarget> {
+        if result.len() > 1 {
+            let distance = |t: &SelectorTarget| t.pos().distance_squared(origin);
+            match self.order {
+                Order::Arbitrary => {}
+                Order::Nearest => result.sort_by(|a, b| distance(a).total_cmp(&distance(b))),
+                Order::Furthest => result.sort_by(|a, b| distance(b).total_cmp(&distance(a))),
+                Order::Random => {
+                    for i in (1..result.len()).rev() {
+                        let j = world.random_below(i + 1);
+                        result.swap(i, j);
+                    }
+                }
+            }
+        }
+        result.truncate(usize::try_from(self.max_results).unwrap_or(0));
+        result
+    }
+
+    /// The matching players and non-player `entities` (vanilla's `findEntities` over the
+    /// whole level, M10 D43), possibly empty.
+    pub(crate) fn find_targets(
+        &self,
+        source: &CommandSource,
+        world: &dyn CommandWorld,
+        entities: &[EntityTargetView],
+    ) -> Result<Vec<SelectorTarget>, CommandSyntaxError> {
+        self.check_permissions(source)?;
+        let players = |found: Vec<PlayerView>| {
+            found
+                .into_iter()
+                .map(SelectorTarget::Player)
+                .collect::<Vec<_>>()
+        };
+        if !self.includes_entities {
+            return Ok(players(self.find_players(source, world)?));
+        }
+        if let Some(name) = &self.player_name {
+            return Ok(players(world.player_by_name(name).into_iter().collect()));
+        }
+        if let Some(uuid) = self.entity_uuid {
+            if let Some(player) = world.player_by_uuid(uuid) {
+                return Ok(vec![SelectorTarget::Player(player)]);
+            }
+            return Ok(entities
+                .iter()
+                .find(|entity| entity.uuid == uuid)
+                .cloned()
+                .map(SelectorTarget::Entity)
+                .into_iter()
+                .collect());
+        }
+        let origin = self.origin(source);
+        let aabb = self.aabb.map(|aabb| aabb.moved(origin));
+        if self.current_entity {
+            return Ok(players(
+                source
+                    .entity
+                    .and_then(|connection| world.player(connection))
+                    .filter(|player| self.test(player, origin, aabb.as_ref()))
+                    .into_iter()
+                    .collect(),
+            ));
+        }
+        let wants = |ty: &str| self.entity_type.as_ref().is_none_or(|t| t.as_str() == ty);
+        let limit = self.result_limit();
+        let all_players = world.players();
+        let levels: Vec<_> = if self.world_limited {
+            vec![source.level]
+        } else {
+            world.levels().into_iter().map(|(_, level)| level).collect()
+        };
+        let mut result = Vec::new();
+        for level in levels {
+            if wants(PLAYER_TYPE) {
+                for player in all_players.iter().filter(|player| player.level == level) {
+                    if result.len() >= limit {
+                        break;
+                    }
+                    if self.test(player, origin, aabb.as_ref()) {
+                        result.push(SelectorTarget::Player(player.clone()));
+                    }
+                }
+            }
+            for entity in entities.iter().filter(|entity| entity.level == level) {
+                if result.len() >= limit {
+                    break;
+                }
+                if wants(entity.type_id.as_str()) && self.test_entity(entity, origin, aabb.as_ref())
+                {
+                    result.push(SelectorTarget::Entity(entity.clone()));
+                }
+            }
+        }
+        Ok(self.sort_and_limit_targets(origin, result, world))
+    }
+
+    /// At least one target (`EntityArgument.getEntities` over the level, M10 D43):
+    /// `argument.entity.notfound.entity` when empty.
+    pub(crate) fn targets(
+        &self,
+        source: &CommandSource,
+        world: &dyn CommandWorld,
+        entities: &[EntityTargetView],
+    ) -> Result<Vec<SelectorTarget>, CommandSyntaxError> {
+        let targets = self.find_targets(source, world, entities)?;
+        if targets.is_empty() {
+            return Err(not_found_entity());
+        }
+        Ok(targets)
+    }
+
+    /// Exactly one target (`EntityArgument.getEntity` over the level, M10 D43):
+    /// `argument.entity.notfound.entity` or `argument.entity.toomany` otherwise.
+    pub(crate) fn target(
+        &self,
+        source: &CommandSource,
+        world: &dyn CommandWorld,
+        entities: &[EntityTargetView],
+    ) -> Result<SelectorTarget, CommandSyntaxError> {
+        let mut targets = self.find_targets(source, world, entities)?;
+        match targets.len() {
+            0 => Err(not_found_entity()),
+            1 => Ok(targets.remove(0)),
+            _ => Err(command_error("argument.entity.toomany", Vec::new())),
+        }
+    }
+}
+
+/// The display names of `targets` joined with a grey `, ` (M10 D43).
+#[allow(
+    dead_code,
+    reason = "M10 seam: the entity commands (/kill, /tp, /damage) evaluate it"
+)]
+pub(crate) fn join_target_names(targets: &[SelectorTarget]) -> TextComponent {
+    join_components(
+        targets
+            .iter()
+            .map(|target| target.display_name().clone())
+            .collect(),
+        &TextComponent::text(", ").color(TextColor::Named(NamedColor::Gray)),
+    )
 }
 
 /// The display names of `players` joined with a grey `, ` (`EntitySelector.joinNames`,

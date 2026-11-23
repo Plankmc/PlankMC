@@ -27,6 +27,17 @@
 //! first, in disk order, then new ones). A slot whose list became empty is cleared once.
 //! Unloading a chunk removes its items from the store (the game loop untracks them).
 //!
+//! M10 (design D7, D9): the other simulated kinds (orbs, falling blocks, primed TNT, static
+//! entities) live in the level's entity store, in the rules' context. A completed load decodes
+//! them with the entity codecs into records ([`EntitySlot::pending_records`]); when the chunk
+//! becomes `Ready` they move into the item store's record side, from where the game loop adds
+//! them to the entity store (`game::entities`). The game loop hands back the disk form of the
+//! store's records per chunk after every phase that may change them, so a save writes the
+//! opaque entities, then the items, then the records of the chunk's current position. An entity
+//! that moved into a chunk with no loaded slot is saved with that chunk once it loads (its record
+//! stays in the store meanwhile, hidden). Unloading a chunk tells the game loop to drop its
+//! records from the store.
+//!
 //! # Ticking levels (M9 D5)
 //!
 //! The lifecycle changes the ticking levels react to (a holder becoming `Ready`, being lit,
@@ -44,6 +55,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use plank_data::dimension::DimensionType;
 use plank_game::entity::item::BlockGetter;
+use plank_game::entity::store::Visibility;
 use plank_ports::{
     ChunkGenerator, ChunkKey, ChunkLoadResult, ChunkSave, ConnectionId, EntityLoadResult,
     EntitySave, LevelId, SaveIntent, StorageError, StorageErrorKind, WorldStorage,
@@ -312,10 +324,13 @@ impl ChunkManager {
         }
     }
 
-    /// Moves the loaded items of a chunk that became `Ready` into the item store.
+    /// Moves the loaded items and records of a chunk that became `Ready` into the item store
+    /// (the records wait there for the game loop's entity store, M10 D9).
     fn adopt_pending_items(&mut self, pos: ChunkPos) {
         if let Some(slot) = self.holders.get_mut(&pos).and_then(|h| h.entities.as_mut()) {
             self.items.adopt(std::mem::take(&mut slot.pending));
+            self.items
+                .adopt_records(std::mem::take(&mut slot.pending_records));
         }
     }
 
@@ -329,7 +344,7 @@ impl ChunkManager {
         match error.kind {
             StorageErrorKind::Io => {
                 slot.stored_any = true;
-                slot.stored_items = true;
+                slot.stored_simulated = true;
             }
             StorageErrorKind::Refused | StorageErrorKind::Encode | StorageErrorKind::TooLarge => {
                 slot.writable = false;
@@ -345,6 +360,22 @@ impl ChunkManager {
         match self.holders.get_mut(&pos) {
             Some(holder) => save_holder_entities(holder, &self.items, key, storage),
             None => false,
+        }
+    }
+
+    /// The level of the chunk at `pos` for the entities in it (M10 D7): HIDDEN with no `Ready`
+    /// holder, TICKING where item entities tick ([`ticking::TickingAreas::items_tick`]),
+    /// TRACKED otherwise.
+    pub fn entity_level(&self, pos: ChunkPos) -> Visibility {
+        match self.holders.get(&pos) {
+            Some(holder) if holder.is_ready() => {
+                if self.ticking.items_tick(&self.holders, pos) {
+                    Visibility::Ticking
+                } else {
+                    Visibility::Tracked
+                }
+            }
+            _ => Visibility::Hidden,
         }
     }
 
@@ -578,9 +609,9 @@ impl ChunkManager {
 }
 
 /// Hands a holder's entities to storage if they may have changed: the holder is `Ready` and
-/// persistent, its slot writable, and it has simulated items now or had some at the last
-/// save. An empty list is saved once (it clears the slot), then never again until something
-/// is stored. Returns whether a save was handed to storage.
+/// persistent, its slot writable, and it has simulated entities (items or store records) now
+/// or had some at the last save. An empty list is saved once (it clears the slot), then never
+/// again until something is stored. Returns whether a save was handed to storage.
 pub(super) fn save_holder_entities(
     holder: &mut ChunkHolder,
     items: &ItemStore,
@@ -601,13 +632,13 @@ pub(super) fn save_holder_entities(
         return false;
     }
     let simulated = items.encode_chunk(key.pos);
-    if simulated.is_empty() && !slot.stored_items {
+    if simulated.is_empty() && !slot.stored_simulated {
         return false;
     }
-    let has_items = !simulated.is_empty();
+    let has_simulated = !simulated.is_empty();
     let mut list = slot.opaque.clone();
     list.extend(simulated);
-    slot.stored_items = has_items;
+    slot.stored_simulated = has_simulated;
     if list.is_empty() {
         if !slot.stored_any {
             return false;
