@@ -2,12 +2,12 @@
 //! death times, the last damage source, kill credit, the combat tracker, attributes, effects,
 //! food, item use, cooldowns, experience and the arrow count.
 //!
-//! The player's file stops owning the keys of D22 once PL (W2) moves them here; until each
-//! owner fills its codec, the stub codecs keep the keys as loaded ([`super::RawKeys`]).
+//! The state's own keys ([`OWN_KEYS`]) have their codec here; each component (attributes,
+//! effects, food, experience, respawn) owns its keys.
 
-use plank_nbt::Compound;
+use plank_nbt::{Compound, Tag};
+use plank_types::BlockPos;
 
-use super::RawKeys;
 use super::combat_tracker::CombatTracker;
 use super::damage::DamageSource;
 use super::effects::Effects;
@@ -40,6 +40,20 @@ pub struct LivingState {
     pub absorption: f32,
     /// `invulnerableTime` in 26.3's name: 20 after a full hit, the half window is `> 10`.
     pub damage_cooldown: i32,
+    /// `Entity.invulnerableTime` (26.3's general temporary invulnerability, saved as
+    /// `invulnerable_time` when positive; not the damage cooldown).
+    pub invulnerable_time: i32,
+    /// `remainingFireTicks` (`Fire`; a player starts at −20, its fire-immune ticks).
+    pub fire_ticks: i32,
+    /// The air supply (`Air`, 300 at most for players).
+    pub air: i32,
+    /// `ticksFrozen` (`TicksFrozen`).
+    pub ticks_frozen: i32,
+    /// `fallDistance` (`fall_distance`).
+    pub fall_distance: f64,
+    /// `lastClimbablePos`: the last climbable block the entity was in (the fall location of
+    /// the death messages); not saved.
+    pub last_climbable_pos: Option<BlockPos>,
     /// `lastHurt`: the amount of the last hit inside the cooldown.
     pub last_hurt: f32,
     /// `hurtTime`.
@@ -70,9 +84,17 @@ pub struct LivingState {
     pub respawn: RespawnData,
     /// Arrows stuck in the entity (synched; M10b).
     pub arrow_count: i32,
-    /// The stub codec of [`OWN_KEYS`].
-    raw: RawKeys,
 }
+
+/// A player's fire-immune ticks (`Player.getFireImmuneTicks`): the starting fire ticks are the
+/// negated value.
+pub const PLAYER_FIRE_IMMUNE_TICKS: i32 = 20;
+
+/// The players' maximum air supply (`getMaxAirSupply`).
+pub const MAX_AIR: i32 = 300;
+
+/// `lastHurtByPlayerMemoryTime`: how long a player keeps the kill credit.
+pub const KILL_CREDIT_TICKS: i64 = 100;
 
 impl LivingState {
     /// A fresh player (`Player`'s defaults: 20 health, nothing else).
@@ -81,6 +103,12 @@ impl LivingState {
             health: 20.0,
             absorption: 0.0,
             damage_cooldown: 0,
+            invulnerable_time: 0,
+            fire_ticks: -PLAYER_FIRE_IMMUNE_TICKS,
+            air: MAX_AIR,
+            ticks_frozen: 0,
+            fall_distance: 0.0,
+            last_climbable_pos: None,
             last_hurt: 0.0,
             hurt_time: 0,
             death_time: 0,
@@ -96,26 +124,56 @@ impl LivingState {
             experience: Experience::default(),
             respawn: RespawnData::default(),
             arrow_count: 0,
-            raw: RawKeys::default(),
         }
     }
 
-    /// Reads a player's saved state (stub: every owned key is kept as loaded).
+    /// Reads a player's saved state (`Entity.load` and `LivingEntity.readAdditionalSaveData`
+    /// for the own keys): absent keys keep a fresh player's values, except `Fire` (0 as
+    /// vanilla's reader); the health is clamped to the loaded maximum (`setHealth`).
     pub fn from_nbt(nbt: &Compound) -> Self {
-        Self {
+        let fresh = Self::new_player();
+        let mut state = Self {
             attributes: AttributeMap::from_nbt(nbt),
             effects: Effects::from_nbt(nbt),
             food: FoodData::from_nbt(nbt),
             experience: Experience::from_nbt(nbt),
             respawn: RespawnData::from_nbt(nbt),
-            raw: RawKeys::read(nbt, &OWN_KEYS),
-            ..Self::new_player()
-        }
+            fall_distance: nbt.double("fall_distance").unwrap_or(0.0),
+            fire_ticks: nbt.short("Fire").map_or(0, i32::from),
+            air: nbt.short("Air").map_or(fresh.air, i32::from),
+            ticks_frozen: nbt.int("TicksFrozen").unwrap_or(0),
+            invulnerable_time: nbt.int("invulnerable_time").unwrap_or(0),
+            absorption: nbt.float("AbsorptionAmount").unwrap_or(0.0).max(0.0),
+            hurt_time: nbt.short("HurtTime").map_or(0, i32::from),
+            death_time: nbt.short("DeathTime").map_or(0, i32::from),
+            ..fresh
+        };
+        let max = state.max_health();
+        let health = nbt.float("Health").unwrap_or(max);
+        state.health = if health.is_nan() {
+            max
+        } else {
+            health.clamp(0.0, max)
+        };
+        state
     }
 
-    /// Writes the owned keys into a player's save (stub: as loaded).
+    /// Writes the owned keys into a player's save (`TicksFrozen` and `invulnerable_time` only
+    /// when positive, as vanilla), then the components' keys.
     pub fn write_nbt(&self, out: &mut Compound) {
-        self.raw.write(out);
+        out.insert("Health", Tag::Float(self.health));
+        out.insert("HurtTime", Tag::Short(saturate_short(self.hurt_time)));
+        out.insert("DeathTime", Tag::Short(saturate_short(self.death_time)));
+        out.insert("AbsorptionAmount", Tag::Float(self.absorption));
+        out.insert("Fire", Tag::Short(saturate_short(self.fire_ticks)));
+        out.insert("Air", Tag::Short(saturate_short(self.air)));
+        if self.ticks_frozen > 0 {
+            out.insert("TicksFrozen", Tag::Int(self.ticks_frozen));
+        }
+        out.insert("fall_distance", Tag::Double(self.fall_distance));
+        if self.invulnerable_time > 0 {
+            out.insert("invulnerable_time", Tag::Int(self.invulnerable_time));
+        }
         self.attributes.write_nbt(out);
         self.effects.write_nbt(out);
         self.food.write_nbt(out);
@@ -127,10 +185,104 @@ impl LivingState {
     pub fn is_dead_or_dying(&self) -> bool {
         self.health <= 0.0
     }
+
+    /// `getMaxHealth`: the `max_health` attribute.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla narrows the attribute to float"
+    )]
+    pub fn max_health(&self) -> f32 {
+        self.attributes
+            .value(crate::attribute::definitions::names::MAX_HEALTH) as f32
+    }
+
+    /// `getMaxAbsorption`: the `max_absorption` attribute.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla narrows the attribute to float"
+    )]
+    pub fn max_absorption(&self) -> f32 {
+        self.attributes
+            .value(crate::attribute::definitions::names::MAX_ABSORPTION) as f32
+    }
+
+    /// `setAbsorptionAmount`: clamped to `0..=max_absorption`.
+    pub fn set_absorption(&mut self, amount: f32) {
+        let amount = if amount.is_nan() { 0.0 } else { amount };
+        self.absorption = amount.clamp(0.0, self.max_absorption().max(0.0));
+    }
+
+    /// The player who hurt this entity within the last 100 ticks at `game_time`
+    /// (`getKillCredit`'s player memory).
+    pub fn kill_credit_at(&self, game_time: i64) -> Option<i32> {
+        self.kill_credit
+            .filter(|(_, time)| game_time - time <= KILL_CREDIT_TICKS)
+            .map(|(id, _)| id)
+    }
+}
+
+/// A counter saved as a short, as vanilla narrows it.
+fn saturate_short(value: i32) -> i16 {
+    i16::try_from(value).unwrap_or(if value < 0 { i16::MIN } else { i16::MAX })
 }
 
 impl Default for LivingState {
     fn default() -> Self {
         Self::new_player()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::float_cmp, reason = "exact stored values")]
+mod tests {
+    use super::*;
+
+    /// D22: the own keys round-trip with vanilla's types; `TicksFrozen` and
+    /// `invulnerable_time` only when positive; the health is clamped to the maximum.
+    #[test]
+    fn own_keys_round_trip() {
+        let mut nbt = Compound::new();
+        nbt.insert("Health", Tag::Float(13.5));
+        nbt.insert("HurtTime", Tag::Short(4));
+        nbt.insert("DeathTime", Tag::Short(0));
+        nbt.insert("AbsorptionAmount", Tag::Float(2.0));
+        nbt.insert("Fire", Tag::Short(-20));
+        nbt.insert("Air", Tag::Short(250));
+        nbt.insert("TicksFrozen", Tag::Int(12));
+        nbt.insert("fall_distance", Tag::Double(1.5));
+        nbt.insert("invulnerable_time", Tag::Int(3));
+        let state = LivingState::from_nbt(&nbt);
+        assert_eq!(state.health, 13.5);
+        assert_eq!(
+            (state.hurt_time, state.air, state.fire_ticks),
+            (4, 250, -20)
+        );
+        assert_eq!((state.ticks_frozen, state.invulnerable_time), (12, 3));
+        let mut out = Compound::new();
+        state.write_nbt(&mut out);
+        for key in OWN_KEYS {
+            assert_eq!(out.get(key), nbt.get(key), "{key}");
+        }
+
+        let mut fresh = Compound::new();
+        LivingState::new_player().write_nbt(&mut fresh);
+        assert!(!fresh.contains_key("TicksFrozen"));
+        assert!(!fresh.contains_key("invulnerable_time"));
+        assert_eq!(fresh.short("Fire"), Some(-20));
+        assert_eq!(fresh.short("Air"), Some(300));
+
+        let mut high = Compound::new();
+        high.insert("Health", Tag::Float(40.0));
+        assert_eq!(LivingState::from_nbt(&high).health, 20.0);
+        assert_eq!(LivingState::from_nbt(&Compound::new()).health, 20.0);
+    }
+
+    /// D22: the kill credit lasts 100 ticks.
+    #[test]
+    fn kill_credit_lasts_100_ticks() {
+        let mut state = LivingState::new_player();
+        state.kill_credit = Some((2, 1000));
+        assert_eq!(state.kill_credit_at(1100), Some(2));
+        assert_eq!(state.kill_credit_at(1101), None);
     }
 }

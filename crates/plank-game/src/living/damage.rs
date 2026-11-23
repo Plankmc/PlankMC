@@ -1,18 +1,43 @@
 //! The damage pipeline (M10 design D23, DM §1.2 with Paper's form): the gates, the cooldown
 //! branch, `actually_hurt` (armor, resistance, enchantment protection, absorption,
 //! exhaustion, combat record, health), kill credit, `damage_event`, `mark_hurt`, knockback,
-//! `hurt_animation`, death or the hurt sound, `on_mob_hurt` effect hooks.
+//! `hurt_animation`, the totem, death or the hurt sound.
 //!
 //! Domain rules hurting a player (explosions, anvils, stalactites) push
 //! [`crate::entity::events::EntityEvent::PlayerHurt`]; the application runs [`hurt`] for it
 //! during the drain. `/damage` and `/kill` call the same entry.
 //!
-//! W0 stub: nothing is hurt. LS (W2) fills it.
+//! What the pipeline tells the application, in order, through [`LivingEvents`]:
+//! [`LivingEvent::CombatEnter`] (the first hurt by a living cause),
+//! [`LivingEvent::HealthChanged`] at each `setHealth` (Paper's lone `max_health` snapshot,
+//! D33), [`LivingEvent::DamageEvent`], [`LivingEvent::MotionChanged`] (`markHurt`),
+//! [`LivingEvent::HurtAnimation`], the totem's effect events and entity event 35, then
+//! [`LivingEvent::Died`] (Paper plays the death sound inside the death) or the hurt
+//! [`LivingEvent::Sound`]. Armor that breaks raises its slot's break entity event.
+//!
+//! Not in M10: shields (M10b; nothing is ever blocked), the projectile knockback direction
+//! (M10b), statistics and advancements (D4), the `onMobHurt` effect hooks (their effects spawn
+//! mobs, M11), mob kill credit (M11).
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use plank_items::components::consume::ConsumeEffect;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::components::potion::EffectDetails;
+use plank_items::registry::HolderSet;
+use plank_items::{ComponentType, ComponentValue, ItemStack};
 use plank_types::Vec3;
 
-use super::{LivingCtx, LivingState};
+use super::combat_tracker::{CombatEntry, FallLocation, NamedEntity};
+use super::effects::MobEffectInstance;
+use super::knockback::knockback;
+use super::{LivingCtx, LivingEvent, LivingState, SourceEntity};
+use crate::attribute::definitions::names;
+use crate::enchant::condition::EntityFacts;
+use crate::enchant::{self, EQUIPMENT_ORDER};
 use crate::entity::EntityRef;
+use crate::inventory::durability::{Durability, hurt_and_break, is_damageable};
 
 /// A damage source (`DamageSource`): its type and the entities and position behind it.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +67,139 @@ impl DamageSource {
     pub fn generic_kill() -> Self {
         Self::of("minecraft:generic_kill")
     }
+
+    /// `DamageSource.is(tag)`: the type is in the `minecraft:damage_type` tag `tag` (a full
+    /// identifier without `#`).
+    pub fn is_tagged(&self, tag: &str) -> bool {
+        let Some(id) = plank_items::registry::id_of("minecraft:damage_type", &self.kind) else {
+            return false;
+        };
+        plank_data::tags::registry_tag("minecraft:damage_type", tag).is_some_and(|t| t.contains(id))
+    }
+
+    /// Whether an entity stands behind the source (direct or causing).
+    pub fn has_entity(&self) -> bool {
+        self.direct.is_some() || self.causing.is_some()
+    }
+}
+
+/// `DamageScaling`: when a damage type scales with the difficulty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DamageScaling {
+    /// `never`.
+    Never,
+    /// `when_caused_by_living_non_player`.
+    WhenCausedByLivingNonPlayer,
+    /// `always`.
+    Always,
+}
+
+/// `DamageEffects`: the hurt sound of a damage type for players.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DamageEffects {
+    /// `hurt`.
+    Hurt,
+    /// `thorns`.
+    Thorns,
+    /// `drowning`.
+    Drowning,
+    /// `burning`.
+    Burning,
+    /// `poking`.
+    Poking,
+    /// `freezing`.
+    Freezing,
+}
+
+impl DamageEffects {
+    /// The sound event key.
+    pub const fn sound(self) -> &'static str {
+        match self {
+            Self::Hurt => "minecraft:entity.player.hurt",
+            Self::Thorns => "minecraft:enchant.thorns.hit",
+            Self::Drowning => "minecraft:entity.player.hurt_drown",
+            Self::Burning => "minecraft:entity.player.hurt_on_fire",
+            Self::Poking => "minecraft:entity.player.hurt_sweet_berry_bush",
+            Self::Freezing => "minecraft:entity.player.hurt_freeze",
+        }
+    }
+}
+
+/// `DeathMessageType`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeathMessageType {
+    /// `default`.
+    Default,
+    /// `fall_variants`.
+    FallVariants,
+    /// `intentional_game_design`.
+    IntentionalGameDesign,
+}
+
+/// One `minecraft:damage_type` entry of the registry data.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DamageType {
+    /// `message_id` (`death.attack.<message id>`).
+    pub message_id: String,
+    /// `scaling`.
+    pub scaling: DamageScaling,
+    /// `exhaustion`: the food exhaustion a hurt costs.
+    pub exhaustion: f32,
+    /// `effects` (default `hurt`).
+    pub effects: DamageEffects,
+    /// `death_message_type` (default `default`).
+    pub death_message_type: DeathMessageType,
+}
+
+/// The damage type `kind` from the registry data.
+pub fn damage_type(kind: &str) -> Option<&'static DamageType> {
+    static TYPES: OnceLock<HashMap<&'static str, DamageType>> = OnceLock::new();
+    TYPES
+        .get_or_init(|| {
+            plank_data::registry::registry_data("minecraft:damage_type")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|(name, json)| Some((*name, parse_damage_type(json)?)))
+                .collect()
+        })
+        .get(kind)
+}
+
+fn parse_damage_type(json: &str) -> Option<DamageType> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let scaling = match value.get("scaling")?.as_str()? {
+        "never" => DamageScaling::Never,
+        "always" => DamageScaling::Always,
+        _ => DamageScaling::WhenCausedByLivingNonPlayer,
+    };
+    let effects = match value.get("effects").and_then(serde_json::Value::as_str) {
+        Some("thorns") => DamageEffects::Thorns,
+        Some("drowning") => DamageEffects::Drowning,
+        Some("burning") => DamageEffects::Burning,
+        Some("poking") => DamageEffects::Poking,
+        Some("freezing") => DamageEffects::Freezing,
+        _ => DamageEffects::Hurt,
+    };
+    let death_message_type = match value
+        .get("death_message_type")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("fall_variants") => DeathMessageType::FallVariants,
+        Some("intentional_game_design") => DeathMessageType::IntentionalGameDesign,
+        _ => DeathMessageType::Default,
+    };
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the registry stores a float"
+    )]
+    let exhaustion = value.get("exhaustion")?.as_f64()? as f32;
+    Some(DamageType {
+        message_id: value.get("message_id")?.as_str()?.to_owned(),
+        scaling,
+        exhaustion,
+        effects,
+        death_message_type,
+    })
 }
 
 /// What a hurt did (Paper's form of `hurtServer`'s result).
@@ -57,18 +215,1604 @@ pub struct HurtOutcome {
     pub died: bool,
 }
 
-/// `LivingEntity.hurtServer(level, source, amount)` (and `ServerPlayer`'s gates).
+/// The damage-type tags the pipeline reads.
+mod tags {
+    pub const BYPASSES_INVULNERABILITY: &str = "minecraft:bypasses_invulnerability";
+    pub const BYPASSES_COOLDOWN: &str = "minecraft:bypasses_cooldown";
+    pub const BYPASSES_ARMOR: &str = "minecraft:bypasses_armor";
+    pub const BYPASSES_EFFECTS: &str = "minecraft:bypasses_effects";
+    pub const BYPASSES_RESISTANCE: &str = "minecraft:bypasses_resistance";
+    pub const BYPASSES_ENCHANTMENTS: &str = "minecraft:bypasses_enchantments";
+    pub const IS_FIRE: &str = "minecraft:is_fire";
+    pub const IS_FALL: &str = "minecraft:is_fall";
+    pub const IS_DROWNING: &str = "minecraft:is_drowning";
+    pub const IS_FREEZING: &str = "minecraft:is_freezing";
+    pub const DAMAGES_HELMET: &str = "minecraft:damages_helmet";
+    pub const NO_IMPACT: &str = "minecraft:no_impact";
+    pub const NO_KNOCKBACK: &str = "minecraft:no_knockback";
+}
+
+/// The `minecraft:mob_effect` id of `name`.
+fn effect_id(name: &str) -> Option<u32> {
+    plank_items::registry::id_of("minecraft:mob_effect", name)
+}
+
+/// The `minecraft:sound_event` id of `name`.
+fn sound_id(name: &str) -> Option<u32> {
+    plank_data::registry::static_registry("minecraft:sound_event")?.id_of(name)
+}
+
+/// Whether the entity type `entity_type` is in the `minecraft:entity_type` tag `tag`.
+fn entity_type_tagged(entity_type: &str, tag: &str) -> bool {
+    let Some(id) = plank_data::entities::entity_type_id(entity_type) else {
+        return false;
+    };
+    plank_data::tags::registry_tag("minecraft:entity_type", tag)
+        .is_some_and(|t| t.contains(u32::from(id)))
+}
+
+/// The entity behind `ctx` as an [`EntityRef`].
+fn self_ref(ctx: &dyn LivingCtx) -> EntityRef {
+    if ctx.is_player() {
+        EntityRef::Player(ctx.entity_id())
+    } else {
+        EntityRef::Stored(ctx.entity_id())
+    }
+}
+
+/// The equipment in [`EQUIPMENT_ORDER`] (the enchantment entry points' slices).
+fn equipment(ctx: &dyn LivingCtx) -> Vec<ItemStack> {
+    EQUIPMENT_ORDER
+        .iter()
+        .map(|slot| ctx.equipment(*slot).clone())
+        .collect()
+}
+
+/// The entities behind a source, looked up once per hurt.
+struct SourceEntities {
+    causing: Option<SourceEntity>,
+    direct: Option<SourceEntity>,
+}
+
+impl SourceEntities {
+    fn of(ctx: &mut dyn LivingCtx, source: &DamageSource) -> Self {
+        let causing = source.causing.and_then(|e| ctx.source_entity(e));
+        let direct = match source.direct {
+            Some(e) if Some(e) == source.causing => causing.clone(),
+            Some(e) => ctx.source_entity(e),
+            None => None,
+        };
+        Self { causing, direct }
+    }
+}
+
+/// `LivingEntity.hurtServer(level, source, amount)` (and `ServerPlayer`'s and `Player`'s
+/// stages) in Paper's form; see the module documentation for the events.
 pub fn hurt(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
     source: &DamageSource,
     amount: f32,
 ) -> HurtOutcome {
-    let _ = (state, ctx, source, amount);
-    HurtOutcome::default()
+    let refused = HurtOutcome::default();
+    let Some(kind) = damage_type(&source.kind) else {
+        return refused;
+    };
+    let entities = SourceEntities::of(ctx, source);
+    // ServerPlayer: invulnerability (base, enchantments, rules, the load window, Paper's
+    // cramming), then pvp for a player cause.
+    if is_invulnerable_to(state, ctx, source, entities.causing.as_ref()) {
+        return refused;
+    }
+    let amount = if ctx.is_player() {
+        match player_stage(state, ctx, source, kind, &entities, amount) {
+            Some(amount) => amount,
+            None => return refused,
+        }
+    } else {
+        amount
+    };
+    // LivingEntity.
+    if state.is_dead_or_dying() {
+        return refused;
+    }
+    if source.is_tagged(tags::IS_FIRE)
+        && effect_id("minecraft:fire_resistance").is_some_and(|id| state.effects.has(id))
+    {
+        return refused;
+    }
+    let mut amount = amount.max(0.0);
+    if source.is_tagged(tags::IS_FREEZING)
+        && entity_type_tagged(ctx.entity_type(), "minecraft:freeze_hurts_extra_types")
+    {
+        amount *= 5.0;
+    }
+    let before_helmet = amount;
+    let helmet =
+        source.is_tagged(tags::DAMAGES_HELMET) && !ctx.equipment(EquipmentSlot::Head).is_empty();
+    if helmet {
+        amount *= 0.75;
+    }
+    if !amount.is_finite() {
+        amount = f32::MAX;
+    }
+    let dealt;
+    let full = if state.damage_cooldown > 10 && !source.is_tagged(tags::BYPASSES_COOLDOWN) {
+        if amount <= state.last_hurt {
+            return refused;
+        }
+        let helmet_damage = helmet.then_some(before_helmet - state.last_hurt);
+        dealt = actually_hurt(
+            state,
+            ctx,
+            source,
+            kind,
+            &entities,
+            amount - state.last_hurt,
+            helmet_damage,
+        );
+        state.last_hurt = amount;
+        false
+    } else {
+        state.last_hurt = amount;
+        state.damage_cooldown = 20;
+        let helmet_damage = helmet.then_some(before_helmet);
+        dealt = actually_hurt(state, ctx, source, kind, &entities, amount, helmet_damage);
+        state.hurt_time = 10;
+        true
+    };
+    let game_time = ctx.world().game_time();
+    // Kill credit: a player cause is remembered for 100 ticks.
+    if let (Some(cause), Some(causing)) = (source.causing, &entities.causing)
+        && causing.player
+    {
+        state.kill_credit = Some((cause.id(), game_time));
+    }
+    if full {
+        full_hurt_events(state, ctx, source, &entities);
+    }
+    let mut died = false;
+    if state.is_dead_or_dying() {
+        if !check_totem(state, ctx, source) {
+            died = true;
+            ctx.events().push(LivingEvent::Died {
+                source: source.clone(),
+                silent: !full,
+            });
+        }
+    } else if full {
+        play_hurt_sound(ctx, kind);
+    }
+    state.last_damage = Some((source.clone(), game_time));
+    HurtOutcome {
+        hurt: true,
+        dealt,
+        blocked: 0.0,
+        died,
+    }
 }
 
-/// `LivingEntity.heal(amount)`: health raised up to the maximum.
+/// `ServerPlayer`'s pvp gate and `Player`'s stage (abilities, dead, difficulty scaling): the
+/// amount to go on with, `None` when refused (a zero amount refuses).
+fn player_stage(
+    state: &LivingState,
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    kind: &DamageType,
+    entities: &SourceEntities,
+    amount: f32,
+) -> Option<f32> {
+    if entities.causing.as_ref().is_some_and(|c| c.player) && !ctx.world().context_ref().rules.pvp {
+        return None;
+    }
+    if ctx.abilities().invulnerable && !source.is_tagged(tags::BYPASSES_INVULNERABILITY) {
+        return None;
+    }
+    if state.is_dead_or_dying() {
+        return None;
+    }
+    let amount = if scales_with_difficulty(kind, entities.causing.as_ref()) {
+        scale_for_difficulty(amount, ctx.world().context_ref().environment.difficulty)
+    } else {
+        amount
+    };
+    (amount != 0.0).then_some(amount)
+}
+
+/// The tail of a full hurt: `damage_event`, `markHurt` unless `no_impact`, then, for a source
+/// with an entity and without `no_knockback`, the default knockback (0.4 away from the
+/// source's position) and the player's `hurt_animation`.
+fn full_hurt_events(
+    state: &LivingState,
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    entities: &SourceEntities,
+) {
+    let player = ctx.is_player();
+    ctx.events().push(LivingEvent::DamageEvent {
+        source: source.clone(),
+    });
+    let impact = !source.is_tagged(tags::NO_IMPACT);
+    if impact {
+        ctx.events().push(LivingEvent::MotionChanged);
+    }
+    if !source.is_tagged(tags::NO_KNOCKBACK) && source.has_entity() {
+        let at = ctx.position();
+        let (x, z) = source
+            .position
+            .or(entities.direct.as_ref().map(|d| d.position))
+            .map_or((0.0, 0.0), |from| (from.x - at.x, from.z - at.z));
+        let resistance = state.attributes.value(names::KNOCKBACK_RESISTANCE);
+        let motion = ctx.motion();
+        let on_ground = ctx.on_ground();
+        let random = &mut ctx.world().context().entity_random;
+        let pushed = knockback(motion, on_ground, 0.4, x, z, resistance, random);
+        if pushed != motion {
+            ctx.set_motion(pushed);
+            if !impact {
+                ctx.events().push(LivingEvent::MotionChanged);
+            }
+        }
+        if player {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla narrows the yaw to float"
+            )]
+            let yaw = (z.atan2(x).to_degrees() - f64::from(ctx.yaw())) as f32;
+            ctx.events().push(LivingEvent::HurtAnimation { yaw });
+        }
+    }
+}
+
+/// `ServerPlayer.isInvulnerableTo` (with `Player`'s rules and `Entity`'s base gate) and the
+/// equipped `damage_immunity` effects.
+fn is_invulnerable_to(
+    state: &LivingState,
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    causing: Option<&SourceEntity>,
+) -> bool {
+    let entity_type = ctx.entity_type();
+    let invulnerable = ctx.invulnerable() || state.invulnerable_time > 0;
+    if invulnerable
+        && !source.is_tagged(tags::BYPASSES_INVULNERABILITY)
+        && !causing.is_some_and(|c| c.creative)
+    {
+        return true;
+    }
+    if source.is_tagged(tags::IS_FIRE)
+        && plank_data::entities::entity_type_named(entity_type).is_some_and(|t| t.fire_immune)
+    {
+        return true;
+    }
+    if source.is_tagged(tags::IS_FALL)
+        && entity_type_tagged(entity_type, "minecraft:fall_damage_immune")
+    {
+        return true;
+    }
+    if enchant::is_immune_to_damage(&equipment(ctx), source) {
+        return true;
+    }
+    if !ctx.is_player() {
+        return false;
+    }
+    let rules = &ctx.world().context_ref().rules;
+    let refused_by_rule = if source.is_tagged(tags::IS_DROWNING) {
+        !rules.drowning_damage
+    } else if source.is_tagged(tags::IS_FALL) {
+        !rules.fall_damage
+    } else if source.is_tagged(tags::IS_FIRE) {
+        !rules.fire_damage
+    } else if source.is_tagged(tags::IS_FREEZING) {
+        !rules.freeze_damage
+    } else {
+        false
+    };
+    // Paper: players take no cramming damage (`allow-player-cramming-damage` false).
+    refused_by_rule || !ctx.client_loaded() || source.kind == "minecraft:cramming"
+}
+
+/// `DamageSource.scalesWithDifficulty`.
+fn scales_with_difficulty(kind: &DamageType, causing: Option<&SourceEntity>) -> bool {
+    match kind.scaling {
+        DamageScaling::Never => false,
+        DamageScaling::Always => true,
+        DamageScaling::WhenCausedByLivingNonPlayer => {
+            causing.is_some_and(|c| c.living && !c.player)
+        }
+    }
+}
+
+/// `Player.hurtServer`'s difficulty scaling: peaceful 0, easy `min(d / 2 + 1, d)`, normal `d`,
+/// hard `d × 3 / 2`.
+pub fn scale_for_difficulty(amount: f32, difficulty: i32) -> f32 {
+    match difficulty {
+        0 => 0.0,
+        1 => (amount / 2.0 + 1.0).min(amount),
+        3 => amount * 3.0 / 2.0,
+        _ => amount,
+    }
+}
+
+/// `actuallyHurt` in Paper's form (the helmet's durability from the cooldown-reduced amount
+/// before the ×0.75, then armor, resistance, enchantment protection, absorption; exhaustion,
+/// the combat record and the health when damage is left). Returns the damage after the
+/// reductions (health and absorption).
+fn actually_hurt(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    kind: &DamageType,
+    entities: &SourceEntities,
+    damage: f32,
+    helmet_damage: Option<f32>,
+) -> f32 {
+    if let Some(helmet) = helmet_damage {
+        hurt_equipment(ctx, source, helmet, &[EquipmentSlot::Head]);
+    }
+    let mut damage = damage;
+    if !source.is_tagged(tags::BYPASSES_ARMOR) {
+        hurt_equipment(
+            ctx,
+            source,
+            damage,
+            &[
+                EquipmentSlot::Feet,
+                EquipmentSlot::Legs,
+                EquipmentSlot::Chest,
+                EquipmentSlot::Head,
+            ],
+        );
+        damage = after_armor(state, ctx, source, entities, damage);
+    }
+    damage = after_magic(state, ctx, source, damage);
+    let reduced = damage;
+    let left = (damage - state.absorption).max(0.0);
+    state.set_absorption(state.absorption - (reduced - left));
+    if left != 0.0 {
+        if ctx.is_player() && !ctx.abilities().invulnerable {
+            state.food.add_exhaustion(kind.exhaustion);
+        }
+        record_damage(state, ctx, source, entities, left);
+        let health = state.health - left;
+        set_health(state, ctx, health);
+    }
+    reduced
+}
+
+/// `CombatRules.getDamageAfterAbsorb` with the entity's armor (floored) and toughness and the
+/// weapon's `armor_effectiveness` (Breach).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "vanilla computes armor in float"
+)]
+fn after_armor(
+    state: &LivingState,
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    entities: &SourceEntities,
+    damage: f32,
+) -> f32 {
+    let armor = state.attributes.value(names::ARMOR).floor() as f32;
+    let toughness = state.attributes.value(names::ARMOR_TOUGHNESS) as f32;
+    let mut fraction = armor_fraction(damage, armor, toughness);
+    if let Some(weapon) = entities.direct.as_ref().map(|d| &d.weapon)
+        && !weapon.is_empty()
+    {
+        let target = Some(self_ref(ctx));
+        let random = &mut ctx.world().context().entity_random;
+        fraction = enchant::modify_armor_effectiveness(weapon, target, source, fraction, random)
+            .clamp(0.0, 1.0);
+    }
+    damage * (1.0 - fraction)
+}
+
+/// The armor fraction of `CombatRules.getDamageAfterAbsorb`:
+/// `clamp(armor − damage / (2 + toughness / 4), armor × 0.2, 20) / 25`.
+pub fn armor_fraction(damage: f32, armor: f32, toughness: f32) -> f32 {
+    let toughness_factor = 2.0 + toughness / 4.0;
+    let real = java_clamp(armor - damage / toughness_factor, armor * 0.2, 20.0);
+    real / 25.0
+}
+
+/// `Mth.clamp`: `min` when below, else at most `max` (never panics).
+fn java_clamp(value: f32, min: f32, max: f32) -> f32 {
+    if value < min { min } else { value.min(max) }
+}
+
+/// `getDamageAfterMagicAbsorb`: resistance (`× (25 − 5 (amplifier + 1)) / 25`, at least 0),
+/// then the equipment's enchantment protection capped at 20.
+fn after_magic(
+    state: &LivingState,
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    damage: f32,
+) -> f32 {
+    if source.is_tagged(tags::BYPASSES_EFFECTS) {
+        return damage;
+    }
+    let mut damage = damage;
+    if !source.is_tagged(tags::BYPASSES_RESISTANCE)
+        && let Some(resistance) =
+            effect_id("minecraft:resistance").and_then(|id| state.effects.active.get(&id))
+    {
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "a small amplifier as vanilla's float product"
+        )]
+        let offset = (25 - (resistance.amplifier + 1) * 5) as f32;
+        damage = (damage * offset / 25.0).max(0.0);
+    }
+    if damage <= 0.0 {
+        return 0.0;
+    }
+    if source.is_tagged(tags::BYPASSES_ENCHANTMENTS) {
+        return damage;
+    }
+    let equipment = equipment(ctx);
+    let victim = EntityFacts::of_ref(self_ref(ctx));
+    let random = &mut ctx.world().context().entity_random;
+    let protection = enchant::damage_protection_for(&equipment, Some(&victim), source, random);
+    if protection > 0.0 {
+        damage *= 1.0 - protection.clamp(0.0, 20.0) / 25.0;
+    }
+    damage
+}
+
+/// `doHurtEquipment`: each slot's equippable, damage-on-hurt, damageable item the source can
+/// hurt loses `max(1, ⌊damage / 4⌋)` durability (Unbreaking on the level random, creative
+/// spared); a broken piece raises its slot's break entity event.
+fn hurt_equipment(
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    damage: f32,
+    slots: &[EquipmentSlot],
+) {
+    if damage <= 0.0 {
+        return;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla's int cast of a positive float"
+    )]
+    let points = (damage / 4.0).max(1.0) as i32;
+    let infinite = ctx.abilities().instabuild;
+    for slot in slots {
+        let stack = ctx.equipment(*slot);
+        let damage_on_hurt = matches!(
+            stack.get(ComponentType::EQUIPPABLE),
+            Some(ComponentValue::Equippable(equippable)) if equippable.damage_on_hurt
+        );
+        if !damage_on_hurt || !is_damageable(stack) || !can_be_hurt_by(stack, source) {
+            continue;
+        }
+        let mut stack = stack.clone();
+        let random = &mut ctx.world().context().random;
+        let outcome = hurt_and_break(&mut stack, points, infinite, random);
+        if outcome == Durability::Unchanged {
+            continue;
+        }
+        ctx.set_equipment(*slot, stack);
+        if outcome == Durability::Broke {
+            ctx.events()
+                .push(LivingEvent::EntityEvent(break_event(*slot)));
+        }
+    }
+}
+
+/// `ItemStack.canBeHurtBy`: not when its `damage_resistant` types hold the source.
+fn can_be_hurt_by(stack: &ItemStack, source: &DamageSource) -> bool {
+    let Some(ComponentValue::DamageResistant(resistant)) =
+        stack.get(ComponentType::DAMAGE_RESISTANT)
+    else {
+        return true;
+    };
+    match &resistant.types {
+        HolderSet::Tag(tag) => !source.is_tagged(tag.as_str()),
+        HolderSet::Direct(_) => {
+            !plank_items::registry::id_of("minecraft:damage_type", &source.kind)
+                .is_some_and(|id| resistant.types.contains_direct(id))
+        }
+    }
+}
+
+/// `LivingEntity.entityEventForEquipmentBreak`.
+pub const fn break_event(slot: EquipmentSlot) -> i8 {
+    match slot {
+        EquipmentSlot::Mainhand => 47,
+        EquipmentSlot::Offhand => 48,
+        EquipmentSlot::Head => 49,
+        EquipmentSlot::Chest => 50,
+        EquipmentSlot::Legs => 51,
+        EquipmentSlot::Feet => 52,
+        EquipmentSlot::Body => 65,
+        EquipmentSlot::Saddle => 68,
+    }
+}
+
+/// `CombatTracker.recordDamage`: the status recheck, the entry (with the fall location, the
+/// fall distance and the names a death message needs), then combat entry.
+fn record_damage(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    entities: &SourceEntities,
+    damage: f32,
+) {
+    let game_time = ctx.world().game_time();
+    if let Some(duration) = state.combat.recheck_status(game_time) {
+        ctx.events().push(LivingEvent::CombatEnd { duration });
+    }
+    let named = |entity: &SourceEntity| NamedEntity {
+        name: entity.name.clone(),
+        held_item_name: entity.held_item_name.clone().filter(|_| entity.living),
+    };
+    let mut entry = CombatEntry::new(source.clone(), damage, state.fall_distance);
+    entry.fall_location = fall_location(state, ctx);
+    entry.causing = entities.causing.as_ref().map(named);
+    entry.direct = entities.direct.as_ref().map(named);
+    entry.kill_credit = state
+        .kill_credit_at(game_time)
+        .and_then(|id| ctx.source_entity(EntityRef::Player(id)))
+        .map(|killer| killer.name);
+    state.combat.record(entry, game_time);
+    let living_cause = entities.causing.as_ref().is_some_and(|c| c.living);
+    let alive = !state.is_dead_or_dying();
+    if state.combat.enter_combat(living_cause, alive, game_time) {
+        ctx.events().push(LivingEvent::CombatEnter);
+    }
+}
+
+/// `CombatTracker.getCurrentFallLocation`: the last climbable block's location, else water.
+fn fall_location(state: &LivingState, ctx: &mut dyn LivingCtx) -> Option<FallLocation> {
+    if let Some(pos) = state.last_climbable_pos {
+        let block_state = ctx.world().state(pos);
+        let block = plank_data::blocks::block_of_state(block_state);
+        let name = block.map_or("minecraft:air", |b| b.name);
+        let trapdoor = plank_data::blocks::block_index(block_state)
+            .and_then(|index| u32::try_from(index).ok())
+            .is_some_and(|id| {
+                plank_data::tags::registry_tag("minecraft:block", "minecraft:trapdoors")
+                    .is_some_and(|t| t.contains(id))
+            });
+        return Some(FallLocation::of_block(name, trapdoor));
+    }
+    ctx.in_water().then_some(FallLocation::Water)
+}
+
+/// `LivingEntity.setHealth`: clamped to `0..=max_health` (NaN becomes the maximum, Paper);
+/// raises [`LivingEvent::HealthChanged`] on every call (Paper's lone `max_health` snapshot,
+/// D33).
+pub fn set_health(state: &mut LivingState, ctx: &mut dyn LivingCtx, health: f32) {
+    let max = state.max_health();
+    state.health = if health.is_nan() {
+        max
+    } else {
+        java_clamp(health, 0.0, max)
+    };
+    ctx.events().push(LivingEvent::HealthChanged);
+}
+
+/// `LivingEntity.heal(amount)`: health raised up to the maximum while alive (also at full
+/// health: the change is raised, D33).
 pub fn heal(state: &mut LivingState, ctx: &mut dyn LivingCtx, amount: f32) {
-    let _ = (state, ctx, amount);
+    if state.health > 0.0 {
+        let health = state.health + amount;
+        set_health(state, ctx, health);
+    }
+}
+
+/// The hurt sound: the damage type's `effects` sound for players (the player itself does not
+/// hear it), `entity.generic.hurt` otherwise; volume 1, pitch `1 + (r1 − r2) × 0.2` from the
+/// entity random (`getVoicePitch`).
+fn play_hurt_sound(ctx: &mut dyn LivingCtx, kind: &DamageType) {
+    let player = ctx.is_player();
+    let name = if player {
+        kind.effects.sound()
+    } else {
+        "minecraft:entity.generic.hurt"
+    };
+    let Some(sound) = sound_id(name) else {
+        return;
+    };
+    let random = &mut ctx.world().context().entity_random;
+    let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.0;
+    ctx.events().push(LivingEvent::Sound {
+        sound,
+        volume: 1.0,
+        pitch,
+        exclude_self: player,
+    });
+}
+
+/// `checkTotemDeathProtection`: unless the source bypasses invulnerability, the first hand
+/// (main, then off) holding a `death_protection` item uses one: health 1, its death effects,
+/// entity event 35.
+fn check_totem(state: &mut LivingState, ctx: &mut dyn LivingCtx, source: &DamageSource) -> bool {
+    if source.is_tagged(tags::BYPASSES_INVULNERABILITY) {
+        return false;
+    }
+    for slot in [EquipmentSlot::Mainhand, EquipmentSlot::Offhand] {
+        let stack = ctx.equipment(slot);
+        let Some(ComponentValue::DeathProtection(protection)) =
+            stack.get(ComponentType::DEATH_PROTECTION)
+        else {
+            continue;
+        };
+        let protection = protection.clone();
+        let mut stack = stack.clone();
+        stack.shrink(1);
+        ctx.set_equipment(slot, stack);
+        set_health(state, ctx, 1.0);
+        for effect in &protection.death_effects {
+            apply_death_effect(state, ctx, effect);
+        }
+        ctx.events().push(LivingEvent::EntityEvent(35));
+        return true;
+    }
+    false
+}
+
+/// One `death_effects` entry (`ConsumeEffect.apply` for the effect kinds a death protection
+/// uses; teleports and sounds are the consumables' (FO)).
+fn apply_death_effect(state: &mut LivingState, ctx: &mut dyn LivingCtx, effect: &ConsumeEffect) {
+    match effect {
+        ConsumeEffect::ClearAllEffects => {
+            let active: Vec<u32> = state.effects.active.keys().copied().collect();
+            for id in active {
+                remove_effect(state, ctx, id);
+            }
+        }
+        ConsumeEffect::RemoveEffects(set) => {
+            let active: Vec<u32> = state.effects.active.keys().copied().collect();
+            for id in active {
+                let inside = match set {
+                    HolderSet::Tag(tag) => {
+                        plank_data::tags::registry_tag("minecraft:mob_effect", tag.as_str())
+                            .is_some_and(|t| t.contains(id))
+                    }
+                    HolderSet::Direct(_) => set.contains_direct(id),
+                };
+                if inside {
+                    remove_effect(state, ctx, id);
+                }
+            }
+        }
+        ConsumeEffect::ApplyEffects {
+            effects,
+            probability,
+        } => {
+            let roll = ctx.world().context().entity_random.next_float();
+            if roll >= *probability {
+                return;
+            }
+            for effect in effects {
+                let instance = instance_of(effect.effect.id(), &effect.details);
+                let id = instance.effect;
+                if state.effects.add(instance) {
+                    ctx.events().push(LivingEvent::EffectUpdated { effect: id });
+                }
+            }
+        }
+        ConsumeEffect::TeleportRandomly { .. } | ConsumeEffect::PlaySound(_) => {}
+    }
+}
+
+fn remove_effect(state: &mut LivingState, ctx: &mut dyn LivingCtx, id: u32) {
+    if state.effects.remove(id).is_some() {
+        ctx.events().push(LivingEvent::EffectRemoved { effect: id });
+    }
+}
+
+/// An item component's effect as a living instance.
+fn instance_of(effect: u32, details: &EffectDetails) -> MobEffectInstance {
+    MobEffectInstance {
+        effect,
+        duration: details.duration,
+        amplifier: details.amplifier,
+        ambient: details.ambient,
+        visible: details.show_particles,
+        show_icon: details.show_icon,
+        hidden: details
+            .hidden_effect
+            .as_ref()
+            .map(|hidden| Box::new(instance_of(effect, hidden))),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::float_cmp, reason = "exact values from the spikes")]
+mod tests {
+    use std::sync::Arc;
+
+    use plank_items::ItemId;
+    use plank_items::components::consume::DeathProtection;
+    use plank_types::TextComponent;
+
+    use super::*;
+    use crate::attribute::equipment::apply_change;
+    use crate::entity::events::EntityEvent;
+    use crate::living::{Abilities, LivingEvents};
+    use crate::loot::tests::tool;
+    use crate::world::memory::MemoryWorld;
+    use crate::world::{BlockWorld, PlayerFacts};
+
+    const VICTIM: i32 = 1;
+    const ATTACKER: i32 = 2;
+    const STAND: i32 = 3;
+
+    /// A living entity in a [`MemoryWorld`] with settable equipment, abilities and motion.
+    struct TestCtx {
+        world: MemoryWorld,
+        events: LivingEvents,
+        equipment: Vec<ItemStack>,
+        abilities: Abilities,
+        player: bool,
+        loaded: bool,
+        invulnerable: bool,
+        position: Vec3,
+        motion: Vec3,
+        sources: Vec<(EntityRef, SourceEntity)>,
+    }
+
+    impl TestCtx {
+        fn new() -> Self {
+            let mut world = MemoryWorld::new();
+            world.context().environment.difficulty = 2;
+            Self {
+                world,
+                events: LivingEvents::new(),
+                equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
+                abilities: Abilities::default(),
+                player: true,
+                loaded: true,
+                invulnerable: false,
+                position: Vec3::new(0.5, 64.0, 0.5),
+                motion: Vec3::new(0.0, -0.0784, 0.0),
+                sources: vec![
+                    (
+                        EntityRef::Player(ATTACKER),
+                        source_entity("Bravo", true, true),
+                    ),
+                    (
+                        EntityRef::Stored(STAND),
+                        source_entity("Armor Stand", true, false),
+                    ),
+                ],
+            }
+        }
+
+        fn wear(&mut self, slot: EquipmentSlot, stack: ItemStack, state: &mut LivingState) {
+            let index = EQUIPMENT_ORDER.iter().position(|s| *s == slot).unwrap();
+            apply_change(&mut state.attributes, slot, &self.equipment[index], &stack);
+            self.equipment[index] = stack;
+        }
+
+        fn slot(&self, slot: EquipmentSlot) -> &ItemStack {
+            &self.equipment[EQUIPMENT_ORDER.iter().position(|s| *s == slot).unwrap()]
+        }
+
+        fn take(&mut self) -> Vec<LivingEvent> {
+            self.events.take()
+        }
+    }
+
+    fn source_entity(name: &str, living: bool, player: bool) -> SourceEntity {
+        SourceEntity {
+            position: Vec3::new(-0.5, 64.0, 0.5),
+            living,
+            player,
+            creative: false,
+            name: TextComponent::text(name),
+            held_item_name: None,
+            weapon: ItemStack::EMPTY,
+        }
+    }
+
+    impl LivingCtx for TestCtx {
+        fn entity_id(&self) -> i32 {
+            VICTIM
+        }
+        fn world(&mut self) -> &mut dyn BlockWorld {
+            &mut self.world
+        }
+        fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
+            self.slot(slot)
+        }
+        fn abilities(&self) -> Abilities {
+            self.abilities
+        }
+        fn events(&mut self) -> &mut LivingEvents {
+            &mut self.events
+        }
+        fn is_player(&self) -> bool {
+            self.player
+        }
+        fn position(&self) -> Vec3 {
+            self.position
+        }
+        fn yaw(&self) -> f32 {
+            90.0
+        }
+        fn motion(&self) -> Vec3 {
+            self.motion
+        }
+        fn set_motion(&mut self, motion: Vec3) {
+            self.motion = motion;
+        }
+        fn invulnerable(&self) -> bool {
+            self.invulnerable
+        }
+        fn client_loaded(&self) -> bool {
+            self.loaded
+        }
+        fn set_equipment(&mut self, slot: EquipmentSlot, stack: ItemStack) {
+            let index = EQUIPMENT_ORDER.iter().position(|s| *s == slot).unwrap();
+            self.equipment[index] = stack;
+        }
+        fn source_entity(&mut self, entity: EntityRef) -> Option<SourceEntity> {
+            self.sources
+                .iter()
+                .find(|(e, _)| *e == entity)
+                .map(|(_, facts)| facts.clone())
+        }
+    }
+
+    fn by(kind: &str, entity: EntityRef) -> DamageSource {
+        DamageSource {
+            kind: kind.to_owned(),
+            direct: Some(entity),
+            causing: Some(entity),
+            position: None,
+        }
+    }
+
+    fn melee() -> DamageSource {
+        by("minecraft:player_attack", EntityRef::Player(ATTACKER))
+    }
+
+    fn item(name: &str) -> ItemStack {
+        ItemStack::of(ItemId::from_name(name).unwrap(), 1)
+    }
+
+    fn effect(name: &str, amplifier: i32) -> (u32, MobEffectInstance) {
+        let id = effect_id(name).unwrap();
+        (id, MobEffectInstance::new(id, 600, amplifier))
+    }
+
+    fn with_effect(state: &mut LivingState, name: &str, amplifier: i32) {
+        let (id, instance) = effect(name, amplifier);
+        state.effects.active.insert(id, instance);
+    }
+
+    fn sound(name: &str) -> u32 {
+        sound_id(name).unwrap()
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    /// One hurt on a fresh state: the outcome, the state and the events.
+    fn fresh(
+        ctx: &mut TestCtx,
+        source: &DamageSource,
+        amount: f32,
+    ) -> (HurtOutcome, LivingState, Vec<LivingEvent>) {
+        let mut state = LivingState::new_player();
+        let outcome = hurt(&mut state, ctx, source, amount);
+        (outcome, state, ctx.take())
+    }
+
+    fn refused(ctx: &mut TestCtx, source: &DamageSource) -> bool {
+        let (outcome, state, events) = fresh(ctx, source, 4.0);
+        let nothing = !outcome.hurt && events.is_empty() && state.health == 20.0;
+        assert_eq!(
+            nothing,
+            state.damage_cooldown == 0,
+            "a refusal leaves no trace"
+        );
+        nothing
+    }
+
+    /// D23: every gate refuses with no event and no state change, in vanilla's stages: the
+    /// invulnerability gates (bypassed by `bypasses_invulnerability` and creative causes), the
+    /// equipped immunity, the load window, Paper's cramming, pvp, the abilities, the dead
+    /// check, fire resistance.
+    #[test]
+    fn gates_in_order() {
+        let mut ctx = TestCtx::new();
+        assert!(!refused(&mut ctx, &DamageSource::of("minecraft:generic")));
+
+        ctx.invulnerable = true;
+        assert!(refused(&mut ctx, &DamageSource::of("minecraft:generic")));
+        assert!(!refused(
+            &mut ctx,
+            &DamageSource::of("minecraft:out_of_world")
+        ));
+        ctx.sources[0].1.creative = true;
+        assert!(!refused(&mut ctx, &melee()));
+        ctx.sources[0].1.creative = false;
+        ctx.invulnerable = false;
+
+        // The temporary invulnerability.
+        let mut state = LivingState::new_player();
+        state.invulnerable_time = 5;
+        assert!(
+            !hurt(
+                &mut state,
+                &mut ctx,
+                &DamageSource::of("minecraft:generic"),
+                2.0
+            )
+            .hurt
+        );
+        assert!(hurt(&mut state, &mut ctx, &DamageSource::generic_kill(), 2.0).hurt);
+        ctx.take();
+
+        // Frost Walker is immune to `burn_from_stepping`.
+        let mut state = LivingState::new_player();
+        ctx.wear(
+            EquipmentSlot::Feet,
+            tool("minecraft:diamond_boots", &[("minecraft:frost_walker", 1)]),
+            &mut state,
+        );
+        assert!(refused(&mut ctx, &DamageSource::of("minecraft:hot_floor")));
+        assert!(!refused(&mut ctx, &DamageSource::of("minecraft:cactus")));
+        ctx.wear(EquipmentSlot::Feet, ItemStack::EMPTY, &mut state);
+
+        ctx.loaded = false;
+        assert!(refused(&mut ctx, &DamageSource::generic_kill()));
+        ctx.loaded = true;
+
+        assert!(refused(&mut ctx, &DamageSource::of("minecraft:cramming")));
+
+        ctx.world.context().rules.pvp = false;
+        assert!(refused(&mut ctx, &melee()));
+        assert!(!refused(
+            &mut ctx,
+            &by("minecraft:mob_attack", EntityRef::Stored(STAND))
+        ));
+        ctx.world.context().rules.pvp = true;
+        assert!(!refused(&mut ctx, &melee()));
+
+        // Creative: the void still hurts (S12).
+        ctx.abilities.invulnerable = true;
+        assert!(refused(&mut ctx, &DamageSource::of("minecraft:generic")));
+        assert!(!refused(
+            &mut ctx,
+            &DamageSource::of("minecraft:out_of_world")
+        ));
+        ctx.abilities.invulnerable = false;
+
+        // Dead: nothing, not even through `bypasses_invulnerability`.
+        let mut state = LivingState::new_player();
+        state.health = 0.0;
+        assert!(!hurt(&mut state, &mut ctx, &DamageSource::generic_kill(), 2.0).hurt);
+        assert!(ctx.take().is_empty());
+
+        let mut state = LivingState::new_player();
+        with_effect(&mut state, "minecraft:fire_resistance", 0);
+        assert!(
+            !hurt(
+                &mut state,
+                &mut ctx,
+                &DamageSource::of("minecraft:lava"),
+                4.0
+            )
+            .hurt
+        );
+        assert!(
+            hurt(
+                &mut state,
+                &mut ctx,
+                &DamageSource::of("minecraft:cactus"),
+                1.0
+            )
+            .hurt
+        );
+    }
+
+    /// D23: `fall_damage`, `fire_damage`, `drowning_damage` and `freeze_damage` refuse every
+    /// type of their tag.
+    #[test]
+    fn damage_type_game_rules() {
+        type SetRule = fn(&mut crate::world::Rules, bool);
+        let mut ctx = TestCtx::new();
+        let cases: [(&str, &[&str], SetRule); 4] = [
+            (
+                "fall",
+                &[
+                    "minecraft:fall",
+                    "minecraft:stalagmite",
+                    "minecraft:ender_pearl",
+                ],
+                |r, v| r.fall_damage = v,
+            ),
+            (
+                "fire",
+                &[
+                    "minecraft:in_fire",
+                    "minecraft:on_fire",
+                    "minecraft:lava",
+                    "minecraft:hot_floor",
+                ],
+                |r, v| r.fire_damage = v,
+            ),
+            ("drowning", &["minecraft:drown"], |r, v| {
+                r.drowning_damage = v;
+            }),
+            ("freeze", &["minecraft:freeze"], |r, v| r.freeze_damage = v),
+        ];
+        for (name, kinds, set) in cases {
+            for kind in kinds {
+                let source = DamageSource::of(kind);
+                assert!(!refused(&mut ctx, &source), "{name}: {kind} hurts");
+                set(&mut ctx.world.context().rules, false);
+                assert!(refused(&mut ctx, &source), "{name}: {kind} refused");
+                assert!(!refused(&mut ctx, &DamageSource::of("minecraft:cactus")));
+                set(&mut ctx.world.context().rules, true);
+            }
+        }
+    }
+
+    /// D23 (S21): the scaling table; `mob_attack` by a living non-player scales (6 / 10 / 15,
+    /// refused at peaceful), a player's does not, `explosion` always does.
+    #[test]
+    fn difficulty_scaling_table() {
+        assert_eq!(scale_for_difficulty(10.0, 0), 0.0);
+        assert_eq!(scale_for_difficulty(10.0, 1), 6.0);
+        assert_eq!(scale_for_difficulty(1.0, 1), 1.0);
+        assert_eq!(scale_for_difficulty(1.5, 1), 1.5);
+        assert_eq!(scale_for_difficulty(10.0, 2), 10.0);
+        assert_eq!(scale_for_difficulty(10.0, 3), 15.0);
+
+        let mut ctx = TestCtx::new();
+        let mob = by("minecraft:mob_attack", EntityRef::Stored(STAND));
+        for (difficulty, health) in [(1, 14.0), (2, 10.0), (3, 5.0)] {
+            ctx.world.context().environment.difficulty = difficulty;
+            let (outcome, state, _) = fresh(&mut ctx, &mob, 10.0);
+            assert!(outcome.hurt);
+            assert_eq!(state.health, health, "difficulty {difficulty}");
+            let (_, state, _) = fresh(&mut ctx, &melee(), 10.0);
+            assert_eq!(state.health, 10.0, "players do not scale");
+        }
+        ctx.world.context().environment.difficulty = 0;
+        assert!(refused(&mut ctx, &mob));
+        assert!(refused(&mut ctx, &DamageSource::of("minecraft:explosion")));
+        assert!(!refused(&mut ctx, &DamageSource::of("minecraft:generic")));
+        ctx.world.context().environment.difficulty = 3;
+        let (_, state, _) = fresh(&mut ctx, &DamageSource::of("minecraft:explosion"), 2.0);
+        assert_eq!(state.health, 17.0);
+        // A zero amount is refused at any difficulty.
+        ctx.world.context().environment.difficulty = 2;
+        let mut state = LivingState::new_player();
+        assert!(
+            !hurt(
+                &mut state,
+                &mut ctx,
+                &DamageSource::of("minecraft:generic"),
+                0.0
+            )
+            .hurt
+        );
+    }
+
+    /// D23 (S21): 5, 5, 7 in one burst: one full hurt with its events, a refused one with
+    /// none, a partial one (2) with only the health change; the window ends at 10.
+    #[test]
+    fn cooldown_branch_5_5_7() {
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        let generic = DamageSource::of("minecraft:generic");
+        let first = hurt(&mut state, &mut ctx, &generic, 5.0);
+        assert!(first.hurt);
+        assert_eq!(
+            (state.health, state.damage_cooldown, state.hurt_time),
+            (15.0, 20, 10)
+        );
+        let events = ctx.take();
+        assert_eq!(events[0], LivingEvent::HealthChanged);
+        assert_eq!(
+            events[1],
+            LivingEvent::DamageEvent {
+                source: generic.clone()
+            }
+        );
+        assert_eq!(events[2], LivingEvent::MotionChanged);
+        assert!(matches!(events[3], LivingEvent::Sound { .. }));
+        assert_eq!(events.len(), 4);
+
+        assert!(!hurt(&mut state, &mut ctx, &generic, 5.0).hurt);
+        assert!(ctx.take().is_empty());
+
+        let third = hurt(&mut state, &mut ctx, &generic, 7.0);
+        assert!(third.hurt);
+        assert_eq!(third.dealt, 2.0);
+        assert_eq!(state.health, 13.0);
+        assert_eq!(state.last_hurt, 7.0);
+        assert_eq!(ctx.take(), [LivingEvent::HealthChanged]);
+
+        // Down to 10 the window is over: a smaller hurt is full again.
+        state.damage_cooldown = 11;
+        assert!(!hurt(&mut state, &mut ctx, &generic, 3.0).hurt);
+        state.damage_cooldown = 10;
+        assert!(hurt(&mut state, &mut ctx, &generic, 3.0).hurt);
+        assert_eq!(state.health, 10.0);
+        assert_eq!(state.damage_cooldown, 20);
+    }
+
+    /// D23 (S21): `d × (1 − clamp(a − d / (2 + t/4), 0.2a, 20) / 25)` over the grid, and
+    /// through the pipeline with armor from attributes.
+    #[test]
+    fn armor_toughness_grid() {
+        for armor in [0.0_f32, 5.0, 10.0, 20.0, 30.0] {
+            for toughness in [0.0_f32, 4.0, 8.0, 12.0] {
+                for damage in [4.0_f32, 10.0, 16.0] {
+                    let fraction = armor_fraction(damage, armor, toughness);
+                    let effective = (armor - damage / (2.0 + toughness / 4.0))
+                        .max(armor * 0.2)
+                        .min(20.0);
+                    assert!(close(fraction, effective / 25.0));
+                    assert!(fraction >= armor * 0.2 / 25.0 - 1e-6 && fraction <= 0.8 + 1e-6);
+                }
+            }
+        }
+        assert!(close(10.0 * (1.0 - armor_fraction(10.0, 20.0, 0.0)), 4.0));
+        assert!(close(4.0 * (1.0 - armor_fraction(4.0, 30.0, 0.0)), 0.8));
+        assert!(close(16.0 * (1.0 - armor_fraction(16.0, 5.0, 0.0)), 15.36));
+        assert!(close(16.0 * (1.0 - armor_fraction(16.0, 10.0, 8.0)), 12.16));
+        assert!(close(16.0 * (1.0 - armor_fraction(16.0, 30.0, 12.0)), 3.2));
+
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        state.attributes.set_base(names::ARMOR, 20.0);
+        hurt(&mut state, &mut ctx, &melee(), 10.0);
+        assert!(close(state.health, 16.0));
+        // `generic` bypasses armor.
+        let mut state = LivingState::new_player();
+        state.attributes.set_base(names::ARMOR, 20.0);
+        hurt(
+            &mut state,
+            &mut ctx,
+            &DamageSource::of("minecraft:generic"),
+            10.0,
+        );
+        assert_eq!(state.health, 10.0);
+    }
+
+    /// D23: each worn piece loses `max(1, ⌊d / 4⌋)` (feet, legs, chest, head); armor-bypassing
+    /// types and creative players spare it; a broken piece raises its break event.
+    #[test]
+    fn armor_durability_quarter() {
+        let pieces = [
+            (EquipmentSlot::Feet, "minecraft:iron_boots"),
+            (EquipmentSlot::Legs, "minecraft:iron_leggings"),
+            (EquipmentSlot::Chest, "minecraft:iron_chestplate"),
+            (EquipmentSlot::Head, "minecraft:iron_helmet"),
+        ];
+        let dress = |ctx: &mut TestCtx, state: &mut LivingState| {
+            for (slot, name) in pieces {
+                ctx.wear(slot, item(name), state);
+            }
+        };
+        for (amount, points) in [(10.0, 2), (3.0, 1), (17.0, 4)] {
+            let mut ctx = TestCtx::new();
+            let mut state = LivingState::new_player();
+            dress(&mut ctx, &mut state);
+            hurt(&mut state, &mut ctx, &melee(), amount);
+            for (slot, _) in pieces {
+                assert_eq!(ctx.slot(slot).damage(), points, "{amount}: {slot:?}");
+            }
+        }
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        dress(&mut ctx, &mut state);
+        hurt(
+            &mut state,
+            &mut ctx,
+            &DamageSource::of("minecraft:generic"),
+            10.0,
+        );
+        assert!(pieces.iter().all(|(slot, _)| ctx.slot(*slot).damage() == 0));
+        let mut ctx = TestCtx::new();
+        ctx.abilities.instabuild = true;
+        let mut state = LivingState::new_player();
+        dress(&mut ctx, &mut state);
+        hurt(&mut state, &mut ctx, &melee(), 10.0);
+        assert!(pieces.iter().all(|(slot, _)| ctx.slot(*slot).damage() == 0));
+        // A worn-out helmet breaks.
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        let mut helmet = item("minecraft:iron_helmet");
+        let max = helmet.max_damage().unwrap();
+        helmet.set(ComponentType::DAMAGE, ComponentValue::Int(max - 1));
+        ctx.wear(EquipmentSlot::Head, helmet, &mut state);
+        hurt(&mut state, &mut ctx, &melee(), 4.0);
+        assert!(ctx.slot(EquipmentSlot::Head).is_empty());
+        assert!(ctx.take().contains(&LivingEvent::EntityEvent(49)));
+    }
+
+    /// D23 (Paper): the helmet's own durability is taken inside `actually_hurt` from the
+    /// amount before the ×0.75 less the cooldown's last hurt, so a refused hit in the window
+    /// spares it.
+    #[test]
+    fn helmet_durability_inside_actually_hurt() {
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        ctx.wear(
+            EquipmentSlot::Head,
+            item("minecraft:leather_helmet"),
+            &mut state,
+        );
+        let falling = DamageSource::of("minecraft:falling_block");
+        hurt(&mut state, &mut ctx, &falling, 8.0);
+        // The helmet hurt from 8 (2) and the armor hurt from 6 (1).
+        assert_eq!(ctx.slot(EquipmentSlot::Head).damage(), 3);
+        assert_eq!(state.last_hurt, 6.0);
+        // 4 × 0.75 = 3 ≤ 6: refused, the helmet untouched.
+        assert!(!hurt(&mut state, &mut ctx, &falling, 4.0).hurt);
+        assert_eq!(ctx.slot(EquipmentSlot::Head).damage(), 3);
+        // 16 × 0.75 = 12 > 6: the helmet from 16 − 6 = 10 (2), the armor from 6 (1).
+        assert!(hurt(&mut state, &mut ctx, &falling, 16.0).hurt);
+        assert_eq!(ctx.slot(EquipmentSlot::Head).damage(), 6);
+        // Without a helmet, no ×0.75.
+        let mut ctx = TestCtx::new();
+        let (_, state, _) = fresh(&mut ctx, &falling, 8.0);
+        assert_eq!(state.health, 12.0);
+    }
+
+    /// D23 (S21): resistance I–IV leave 8, 6, 4, 2 of 10; V leaves 0 and still counts as a
+    /// hurt (events, knockback) without a health change.
+    #[test]
+    fn resistance_levels() {
+        let mut ctx = TestCtx::new();
+        for (amplifier, left) in [(0, 8.0), (1, 6.0), (2, 4.0), (3, 2.0)] {
+            let mut state = LivingState::new_player();
+            with_effect(&mut state, "minecraft:resistance", amplifier);
+            hurt(&mut state, &mut ctx, &melee(), 10.0);
+            assert!(close(20.0 - state.health, left), "resistance {amplifier}");
+            ctx.take();
+        }
+        ctx.motion = Vec3::new(0.0, -0.0784, 0.0);
+        let mut state = LivingState::new_player();
+        with_effect(&mut state, "minecraft:resistance", 4);
+        let outcome = hurt(&mut state, &mut ctx, &melee(), 10.0);
+        assert!(outcome.hurt);
+        assert_eq!(outcome.dealt, 0.0);
+        assert_eq!(state.health, 20.0);
+        let events = ctx.take();
+        assert!(!events.contains(&LivingEvent::HealthChanged));
+        assert!(events.contains(&LivingEvent::DamageEvent { source: melee() }));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, LivingEvent::HurtAnimation { .. }))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, LivingEvent::Sound { .. }))
+        );
+        assert!((ctx.motion.x - 0.4).abs() < 1e-9, "knocked back");
+        // `generic_kill` bypasses resistance.
+        let mut state = LivingState::new_player();
+        with_effect(&mut state, "minecraft:resistance", 4);
+        hurt(&mut state, &mut ctx, &DamageSource::generic_kill(), 3.0);
+        assert_eq!(state.health, 17.0);
+    }
+
+    /// D23, D34 (S21): Protection IV on four diamond pieces leaves 1.08 of a 10 melee hit.
+    #[test]
+    fn epf_from_enchant() {
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        for (slot, name) in [
+            (EquipmentSlot::Feet, "minecraft:diamond_boots"),
+            (EquipmentSlot::Legs, "minecraft:diamond_leggings"),
+            (EquipmentSlot::Chest, "minecraft:diamond_chestplate"),
+            (EquipmentSlot::Head, "minecraft:diamond_helmet"),
+        ] {
+            ctx.wear(slot, tool(name, &[("minecraft:protection", 4)]), &mut state);
+        }
+        assert_eq!(state.attributes.value(names::ARMOR), 20.0);
+        let outcome = hurt(&mut state, &mut ctx, &melee(), 10.0);
+        assert!(close(outcome.dealt, 1.08));
+        assert!(close(state.health, 18.92));
+        // `bypasses_enchantments` (sonic boom) ignores it; the cap is 20.
+        let mut state = LivingState::new_player();
+        hurt(
+            &mut state,
+            &mut ctx,
+            &DamageSource::of("minecraft:sonic_boom"),
+            10.0,
+        );
+        assert_eq!(state.health, 10.0);
+    }
+
+    /// D23 (S21): absorption is capped by `max_absorption`, consumed first with no health
+    /// change, then the rest reaches the health.
+    #[test]
+    fn absorption_capped() {
+        let mut state = LivingState::new_player();
+        state.set_absorption(10.0);
+        assert_eq!(state.absorption, 0.0);
+        state.attributes.set_base(names::MAX_ABSORPTION, 8.0);
+        state.set_absorption(10.0);
+        assert_eq!(state.absorption, 8.0);
+
+        let mut ctx = TestCtx::new();
+        let generic = DamageSource::of("minecraft:generic");
+        let outcome = hurt(&mut state, &mut ctx, &generic, 6.0);
+        assert_eq!(outcome.dealt, 6.0);
+        assert_eq!((state.absorption, state.health), (2.0, 20.0));
+        assert!(!ctx.take().contains(&LivingEvent::HealthChanged));
+        state.damage_cooldown = 0;
+        hurt(&mut state, &mut ctx, &generic, 10.0);
+        assert_eq!((state.absorption, state.health), (0.0, 12.0));
+    }
+
+    /// D23: the food exhaustion of a hurt comes from the damage type.
+    #[test]
+    fn exhaustion_by_type() {
+        let exhaustion = |kind: &str| damage_type(kind).unwrap().exhaustion;
+        assert!(close(exhaustion("minecraft:player_attack"), 0.1));
+        assert!(close(exhaustion("minecraft:in_fire"), 0.1));
+        assert_eq!(exhaustion("minecraft:fall"), 0.0);
+        assert_eq!(exhaustion("minecraft:starve"), 0.0);
+        assert_eq!(exhaustion("minecraft:generic"), 0.0);
+        assert_eq!(
+            damage_type("minecraft:player_attack").unwrap().message_id,
+            "player"
+        );
+        assert_eq!(
+            damage_type("minecraft:fall").unwrap().death_message_type,
+            DeathMessageType::FallVariants
+        );
+        // The pipeline pays it through `FoodData::add_exhaustion` (FO fills the food rules;
+        // until then the food is unchanged); creative players pay none.
+        let mut ctx = TestCtx::new();
+        let (_, state, _) = fresh(&mut ctx, &melee(), 2.0);
+        assert!(state.food.exhaustion == 0.0 || close(state.food.exhaustion, 0.1));
+    }
+
+    /// D23: `damage_event`, `markHurt`, knockback, `hurt_animation` and the sound only for a
+    /// full hurt; `hurt_animation` and knockback only for a source with an entity; `drown`
+    /// (`no_impact`) marks nothing.
+    #[test]
+    fn damage_event_only_full() {
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        hurt(&mut state, &mut ctx, &melee(), 4.0);
+        let events = ctx.take();
+        assert_eq!(events[0], LivingEvent::CombatEnter);
+        assert_eq!(events[1], LivingEvent::HealthChanged);
+        assert_eq!(events[2], LivingEvent::DamageEvent { source: melee() });
+        assert_eq!(events[3], LivingEvent::MotionChanged);
+        let LivingEvent::HurtAnimation { yaw } = events[4] else {
+            panic!("{events:?}");
+        };
+        assert!((yaw - 90.0).abs() < 1e-4, "struck from the west, facing 90");
+        assert!(matches!(events[5], LivingEvent::Sound { .. }));
+        assert!((ctx.motion.x - 0.4).abs() < 1e-9);
+        assert!((ctx.motion.y - 0.3608).abs() < 1e-9);
+        assert_eq!(state.kill_credit, Some((ATTACKER, 0)));
+        // The partial hurt in the window: the health only.
+        hurt(&mut state, &mut ctx, &melee(), 6.0);
+        assert_eq!(ctx.take(), [LivingEvent::HealthChanged]);
+
+        // No entity: no knockback, no animation, the hurt still marked.
+        let mut ctx = TestCtx::new();
+        let positioned = DamageSource {
+            position: Some(Vec3::new(3.5, 64.0, 0.5)),
+            ..DamageSource::of("minecraft:player_explosion")
+        };
+        let (_, _, events) = fresh(&mut ctx, &positioned, 2.0);
+        assert!(events.contains(&LivingEvent::MotionChanged));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, LivingEvent::HurtAnimation { .. }))
+        );
+        assert_eq!(ctx.motion, Vec3::new(0.0, -0.0784, 0.0));
+        let (_, _, events) = fresh(&mut ctx, &DamageSource::of("minecraft:drown"), 2.0);
+        assert!(!events.contains(&LivingEvent::MotionChanged));
+    }
+
+    /// D23: the hurt sound of a player is its damage type's, unheard by the player; pitch
+    /// `1 ± 0.2` from the entity random; non-players use the generic hurt sound.
+    #[test]
+    fn hurt_sound_excludes_player() {
+        for (kind, name) in [
+            ("minecraft:player_attack", "minecraft:entity.player.hurt"),
+            ("minecraft:drown", "minecraft:entity.player.hurt_drown"),
+            ("minecraft:on_fire", "minecraft:entity.player.hurt_on_fire"),
+            (
+                "minecraft:sweet_berry_bush",
+                "minecraft:entity.player.hurt_sweet_berry_bush",
+            ),
+            ("minecraft:freeze", "minecraft:entity.player.hurt_freeze"),
+            ("minecraft:thorns", "minecraft:enchant.thorns.hit"),
+        ] {
+            let mut ctx = TestCtx::new();
+            let (_, _, events) = fresh(&mut ctx, &DamageSource::of(kind), 1.0);
+            let Some(LivingEvent::Sound {
+                sound: id,
+                volume,
+                pitch,
+                exclude_self,
+            }) = events.last().cloned()
+            else {
+                panic!("{kind}: {events:?}");
+            };
+            assert_eq!(id, sound(name), "{kind}");
+            assert_eq!(volume, 1.0);
+            assert!((0.8..=1.2).contains(&pitch));
+            assert!(exclude_self);
+        }
+        let mut ctx = TestCtx::new();
+        ctx.player = false;
+        let (_, _, events) = fresh(&mut ctx, &DamageSource::of("minecraft:cactus"), 1.0);
+        assert!(matches!(
+            events.last(),
+            Some(LivingEvent::Sound { sound: id, exclude_self: false, .. })
+                if *id == sound("minecraft:entity.generic.hurt")
+        ));
+        // A lethal hurt plays no hurt sound; the death (D31) plays its own.
+        let mut ctx = TestCtx::new();
+        let (outcome, _, events) = fresh(&mut ctx, &DamageSource::of("minecraft:cactus"), 30.0);
+        assert!(outcome.died);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, LivingEvent::Sound { .. }))
+        );
+        assert_eq!(
+            events.last(),
+            Some(&LivingEvent::Died {
+                source: DamageSource::of("minecraft:cactus"),
+                silent: false
+            })
+        );
+    }
+
+    /// D23, D31 (S21): a lethal hurt uses the main hand's totem first, then the off hand's;
+    /// health 1, entity event 35 after the effects, no death.
+    #[test]
+    fn totem_main_then_off_hand() {
+        let totem = item("minecraft:totem_of_undying");
+        assert!(totem.get(ComponentType::DEATH_PROTECTION).is_some());
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        ctx.wear(EquipmentSlot::Mainhand, totem.clone(), &mut state);
+        ctx.wear(EquipmentSlot::Offhand, totem.clone(), &mut state);
+        with_effect(&mut state, "minecraft:speed", 0);
+        let outcome = hurt(&mut state, &mut ctx, &melee(), 100.0);
+        assert!(outcome.hurt && !outcome.died);
+        assert_eq!(state.health, 1.0);
+        assert!(ctx.slot(EquipmentSlot::Mainhand).is_empty());
+        assert_eq!(ctx.slot(EquipmentSlot::Offhand).count(), 1);
+        let events = ctx.take();
+        let speed = effect_id("minecraft:speed").unwrap();
+        let removed = events
+            .iter()
+            .position(|e| *e == LivingEvent::EffectRemoved { effect: speed })
+            .expect("the effects are cleared");
+        let totem_event = events
+            .iter()
+            .position(|e| *e == LivingEvent::EntityEvent(35))
+            .unwrap();
+        assert!(removed < totem_event);
+        assert_eq!(events.last(), Some(&LivingEvent::EntityEvent(35)));
+        assert!(!events.iter().any(|e| matches!(e, LivingEvent::Died { .. })));
+
+        state.damage_cooldown = 0;
+        hurt(&mut state, &mut ctx, &melee(), 100.0);
+        assert_eq!(state.health, 1.0);
+        assert!(ctx.slot(EquipmentSlot::Offhand).is_empty());
+        state.damage_cooldown = 0;
+        ctx.take();
+        assert!(hurt(&mut state, &mut ctx, &melee(), 100.0).died);
+
+        // A custom death protection's effects run in order (clear, then apply).
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        let mut custom = item("minecraft:stick");
+        custom.set(
+            ComponentType::DEATH_PROTECTION,
+            ComponentValue::DeathProtection(Arc::new(DeathProtection {
+                death_effects: vec![ConsumeEffect::ClearAllEffects],
+            })),
+        );
+        ctx.wear(EquipmentSlot::Offhand, custom, &mut state);
+        assert!(!hurt(&mut state, &mut ctx, &melee(), 100.0).died);
+    }
+
+    /// D31 (S21): `/kill` (`bypasses_invulnerability`) ignores the totem.
+    #[test]
+    fn kill_bypasses_totem() {
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        ctx.wear(
+            EquipmentSlot::Mainhand,
+            item("minecraft:totem_of_undying"),
+            &mut state,
+        );
+        let outcome = hurt(
+            &mut state,
+            &mut ctx,
+            &DamageSource::generic_kill(),
+            f32::MAX,
+        );
+        assert!(outcome.died);
+        assert_eq!(state.health, 0.0);
+        assert_eq!(ctx.slot(EquipmentSlot::Mainhand).count(), 1);
+        let events = ctx.take();
+        assert_eq!(
+            events.last(),
+            Some(&LivingEvent::Died {
+                source: DamageSource::generic_kill(),
+                silent: false
+            })
+        );
+        assert!(!events.contains(&LivingEvent::EntityEvent(35)));
+    }
+
+    /// D23: the entity outbox's player hurts run through the pipeline in event order (the
+    /// memory world's drain).
+    #[test]
+    fn player_hurt_request_in_order() {
+        let mut world = MemoryWorld::new();
+        world.add_player(PlayerFacts::standing(7, Vec3::new(0.5, 64.0, 0.5)));
+        let entities = &mut world.context().events.entities;
+        entities.push(EntityEvent::PlayerHurt {
+            target: 7,
+            source: DamageSource::of("minecraft:generic"),
+            amount: 2.0,
+        });
+        entities.push(EntityEvent::PlayerHurt {
+            target: 7,
+            source: DamageSource::of("minecraft:cactus"),
+            amount: 3.0,
+        });
+        world.step(1);
+        let state = world.living(7).unwrap();
+        assert_eq!(state.health, 17.0);
+        assert_eq!(state.last_hurt, 3.0);
+        let events = world.take_living_events(7);
+        let health_changes = events
+            .iter()
+            .filter(|e| **e == LivingEvent::HealthChanged)
+            .count();
+        assert_eq!(health_changes, 2);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, LivingEvent::DamageEvent { .. }))
+                .collect::<Vec<_>>(),
+            [&LivingEvent::DamageEvent {
+                source: DamageSource::of("minecraft:generic")
+            }]
+        );
+    }
+
+    /// D33: `setHealth` and `heal` raise the change on every call, also at full health; a dead
+    /// entity does not heal.
+    #[test]
+    fn heal_raises_the_change() {
+        let mut ctx = TestCtx::new();
+        let mut state = LivingState::new_player();
+        heal(&mut state, &mut ctx, 4.0);
+        assert_eq!(state.health, 20.0);
+        assert_eq!(ctx.take(), [LivingEvent::HealthChanged]);
+        state.health = 5.0;
+        heal(&mut state, &mut ctx, 4.0);
+        assert_eq!(state.health, 9.0);
+        state.health = 0.0;
+        ctx.take();
+        heal(&mut state, &mut ctx, 4.0);
+        assert!(ctx.take().is_empty());
+        set_health(&mut state, &mut ctx, f32::NAN);
+        assert_eq!(state.health, 20.0);
+    }
 }

@@ -1,14 +1,23 @@
 //! Knockback (M10 design D26, DM §1.4): `LivingEntity.knockback(power, x, z)` with
 //! `knockback_resistance`, the entity-random fallback direction and the on-ground vertical
 //! cap; the caller marks the entity hurt (`hurtMarked`) so the tracker syncs the motion.
-//!
-//! W0 stub: the motion is returned unchanged. LS (W2) fills it.
 
 use plank_types::Vec3;
 
+use super::{LivingCtx, LivingEvent, LivingState};
+use crate::attribute::definitions::names;
 use crate::util::java_random::JavaRandom;
 
+/// The smallest squared direction length vanilla accepts (a float `1e-5` widened).
+const MIN_DIRECTION_SQR: f64 = 1.0e-5_f32 as f64;
+
 /// `LivingEntity.knockback(strength, x, z)`: the new motion of an entity with `motion`.
+///
+/// The strength is scaled by `1 − knockback_resistance`; nothing changes when it is not
+/// positive. A direction shorter than `1e-5` squared is replaced by small random ones (two
+/// `nextDouble` differences per try, x then z, from the entity random) until it is not. The
+/// lateral motion halves and moves away from `(x, z)` by the strength; on the ground the
+/// vertical motion becomes `min(0.4, y / 2 + strength)`, in the air it stays.
 pub fn knockback(
     motion: Vec3,
     on_ground: bool,
@@ -18,6 +27,96 @@ pub fn knockback(
     knockback_resistance: f64,
     random: &mut JavaRandom,
 ) -> Vec3 {
-    let _ = (on_ground, strength, x, z, knockback_resistance, random);
-    motion
+    let strength = strength * (1.0 - knockback_resistance);
+    if strength <= 0.0 {
+        return motion;
+    }
+    let (mut x, mut z) = (x, z);
+    while x * x + z * z < MIN_DIRECTION_SQR {
+        x = (random.next_double() - random.next_double()) * 0.01;
+        z = (random.next_double() - random.next_double()) * 0.01;
+    }
+    let length = (x * x + z * z).sqrt();
+    let (dx, dz) = (x / length * strength, z / length * strength);
+    Vec3::new(
+        motion.x / 2.0 - dx,
+        if on_ground {
+            (motion.y / 2.0 + strength).min(0.4)
+        } else {
+            motion.y
+        },
+        motion.z / 2.0 - dz,
+    )
+}
+
+/// [`knockback`] applied to the entity behind `ctx` with its `knockback_resistance`, its
+/// motion and the level's entity random; raises [`LivingEvent::MotionChanged`] when the motion
+/// changed (vanilla's `needsSync`). Melee's extra and sweep knockback call it too (D37).
+pub fn apply_knockback(
+    state: &LivingState,
+    ctx: &mut dyn LivingCtx,
+    strength: f64,
+    x: f64,
+    z: f64,
+) -> bool {
+    let resistance = state.attributes.value(names::KNOCKBACK_RESISTANCE);
+    let motion = ctx.motion();
+    let on_ground = ctx.on_ground();
+    let random = &mut ctx.world().context().entity_random;
+    let new = knockback(motion, on_ground, strength, x, z, resistance, random);
+    if new == motion {
+        return false;
+    }
+    ctx.set_motion(new);
+    ctx.events().push(LivingEvent::MotionChanged);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RESTING: Vec3 = Vec3::new(0.0, -0.0784, 0.0);
+
+    /// D26 (S16): a standing victim struck from the west, the sprint's second knockback, the
+    /// resistance scale and the random fallback for a zero direction.
+    #[test]
+    fn knockback_fallback_direction() {
+        let mut random = JavaRandom::new(42);
+        // The attacker stands west of the victim: the direction points at it (negative x).
+        let hit = knockback(RESTING, true, 0.4, -1.0, 0.0, 0.0, &mut random);
+        assert!((hit.x - 0.4).abs() < 1e-12);
+        assert!((hit.y - 0.3608).abs() < 1e-12);
+        assert!(hit.z.abs() < 1e-12);
+        let sprint = knockback(hit, true, 0.5, -1.0, 0.0, 0.0, &mut random);
+        assert!((sprint.x - 0.7).abs() < 1e-12);
+        assert!((sprint.y - 0.4).abs() < 1e-12);
+        // In the air the vertical motion stays.
+        let air = knockback(RESTING, false, 0.4, -1.0, 0.0, 0.0, &mut random);
+        assert!((air.y - RESTING.y).abs() < 1e-12);
+        // Full resistance: nothing, and no draw.
+        let mut before = random.clone();
+        assert_eq!(
+            knockback(RESTING, true, 0.4, 0.0, 0.0, 1.0, &mut random),
+            RESTING
+        );
+        assert_eq!(random.next_long(), before.next_long());
+
+        // A zero direction draws x then z until the square length reaches 1e-5.
+        let mut random = JavaRandom::new(7);
+        let mut expected = JavaRandom::new(7);
+        let (mut x, mut z) = (0.0_f64, 0.0_f64);
+        while x * x + z * z < MIN_DIRECTION_SQR {
+            x = (expected.next_double() - expected.next_double()) * 0.01;
+            z = (expected.next_double() - expected.next_double()) * 0.01;
+        }
+        let pushed = knockback(Vec3::ZERO, true, 0.4, 0.0, 0.0, 0.0, &mut random);
+        let length = (x * x + z * z).sqrt();
+        assert!((pushed.x + x / length * 0.4).abs() < 1e-12);
+        assert!((pushed.z + z / length * 0.4).abs() < 1e-12);
+        assert_eq!(random.next_long(), expected.next_long());
+        // Half resistance halves the push.
+        let half = knockback(Vec3::ZERO, false, 0.4, 1.0, 0.0, 0.5, &mut random);
+        assert!((half.x + 0.2).abs() < 1e-12);
+    }
 }
