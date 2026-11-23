@@ -10,10 +10,16 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use plank_data::blocks;
+use plank_data::dimension::DimensionType;
 use plank_data::worldgen;
+use plank_ports::ChunkGenerator;
+use plank_types::ChunkPos;
+use plank_world::{Chunk, HeightmapKind};
 use serde_json::{Map, Value};
 
 use crate::noise::{BlendedNoise, BlendedSampler, Noise, NoiseStack, NormalNoise};
+use crate::plains_biome_id;
 use crate::random::Random;
 
 type Expr = Arc<Node>;
@@ -131,6 +137,7 @@ impl DensityCompiler {
         Ok(CompiledNoiseSettings {
             min_y,
             height,
+            sea_level: i32_field(object, "sea_level")?,
             default_block: string_field(object, "default_block")?.to_owned(),
             default_fluid: string_field(object, "default_fluid")?.to_owned(),
             legacy_random_source,
@@ -148,6 +155,7 @@ impl DensityCompiler {
 pub struct CompiledNoiseSettings {
     min_y: i32,
     height: i32,
+    sea_level: i32,
     default_block: String,
     default_fluid: String,
     legacy_random_source: bool,
@@ -163,6 +171,11 @@ impl CompiledNoiseSettings {
     /// Build height.
     pub const fn height(&self) -> i32 {
         self.height
+    }
+
+    /// Sea level used for the default fluid.
+    pub const fn sea_level(&self) -> i32 {
+        self.sea_level
     }
 
     /// Default solid block identifier.
@@ -183,6 +196,229 @@ impl CompiledNoiseSettings {
     /// Bound density router.
     pub const fn router(&self) -> &NoiseRouter {
         &self.router
+    }
+}
+
+/// A chunk-local grid of final-density samples with vanilla-sized trilinear cells.
+#[derive(Debug)]
+pub struct NoiseChunk<'a> {
+    router: &'a NoiseRouter,
+    origin_x: i32,
+    origin_z: i32,
+    min_y: i32,
+    height: i32,
+    cell_width: i32,
+    cell_height: i32,
+    size_x: usize,
+    size_y: usize,
+    size_z: usize,
+    corners: Vec<f32>,
+}
+
+impl<'a> NoiseChunk<'a> {
+    /// Samples every cell corner needed by one chunk.
+    pub fn new(
+        router: &'a NoiseRouter,
+        pos: ChunkPos,
+        min_y: i32,
+        height: i32,
+        cell_width: i32,
+        cell_height: i32,
+    ) -> Self {
+        assert!(cell_width > 0 && 16 % cell_width == 0);
+        assert!(cell_height > 0 && height % cell_height == 0);
+        let size_x = usize::try_from(16 / cell_width + 1).unwrap_or(0);
+        let size_y = usize::try_from(height / cell_height + 1).unwrap_or(0);
+        let size_z = size_x;
+        let origin_x = pos.x * 16;
+        let origin_z = pos.z * 16;
+        let mut corners = Vec::with_capacity(size_x * size_y * size_z);
+        for z in 0..size_z {
+            for x in 0..size_x {
+                for y in 0..size_y {
+                    let world_x = origin_x + i32::try_from(x).unwrap_or(0) * cell_width;
+                    let world_y = min_y + i32::try_from(y).unwrap_or(0) * cell_height;
+                    let world_z = origin_z + i32::try_from(z).unwrap_or(0) * cell_width;
+                    corners.push(router.final_density(DensityPos::new(world_x, world_y, world_z)));
+                }
+            }
+        }
+        Self {
+            router,
+            origin_x,
+            origin_z,
+            min_y,
+            height,
+            cell_width,
+            cell_height,
+            size_x,
+            size_y,
+            size_z,
+            corners,
+        }
+    }
+
+    fn index(&self, x: usize, y: usize, z: usize) -> usize {
+        debug_assert!(x < self.size_x && y < self.size_y && z < self.size_z);
+        (z * self.size_x + x) * self.size_y + y
+    }
+
+    fn corner(&self, x: usize, y: usize, z: usize) -> f32 {
+        self.corners[self.index(x, y, z)]
+    }
+
+    /// Interpolated final density at chunk-local `x`/`z` and world `y`.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "cell coordinates are small non-negative integers and vanilla interpolates in float"
+    )]
+    pub fn final_density(&self, x: i32, y: i32, z: i32) -> f32 {
+        assert!((0..=16).contains(&x));
+        assert!((0..=16).contains(&z));
+        assert!((self.min_y..=self.min_y + self.height).contains(&y));
+        if x % self.cell_width == 0
+            && z % self.cell_width == 0
+            && (y - self.min_y) % self.cell_height == 0
+        {
+            return self.corner(
+                (x / self.cell_width) as usize,
+                ((y - self.min_y) / self.cell_height) as usize,
+                (z / self.cell_width) as usize,
+            );
+        }
+
+        let cell_x = (x / self.cell_width) as usize;
+        let cell_y = ((y - self.min_y) / self.cell_height) as usize;
+        let cell_z = (z / self.cell_width) as usize;
+        let alpha_x = (x % self.cell_width) as f32 / self.cell_width as f32;
+        let alpha_y = ((y - self.min_y) % self.cell_height) as f32 / self.cell_height as f32;
+        let alpha_z = (z % self.cell_width) as f32 / self.cell_width as f32;
+        let lerp = |alpha: f32, first: f32, second: f32| first + alpha * (second - first);
+        let x00 = lerp(
+            alpha_x,
+            self.corner(cell_x, cell_y, cell_z),
+            self.corner(cell_x + 1, cell_y, cell_z),
+        );
+        let x10 = lerp(
+            alpha_x,
+            self.corner(cell_x, cell_y + 1, cell_z),
+            self.corner(cell_x + 1, cell_y + 1, cell_z),
+        );
+        let x01 = lerp(
+            alpha_x,
+            self.corner(cell_x, cell_y, cell_z + 1),
+            self.corner(cell_x + 1, cell_y, cell_z + 1),
+        );
+        let x11 = lerp(
+            alpha_x,
+            self.corner(cell_x, cell_y + 1, cell_z + 1),
+            self.corner(cell_x + 1, cell_y + 1, cell_z + 1),
+        );
+        lerp(alpha_z, lerp(alpha_y, x00, x10), lerp(alpha_y, x01, x11))
+    }
+
+    /// Exact scalar router sample, useful for parity diagnostics.
+    pub fn scalar_final_density(&self, x: i32, y: i32, z: i32) -> f32 {
+        self.router
+            .final_density(DensityPos::new(self.origin_x + x, y, self.origin_z + z))
+    }
+}
+
+/// Base stone/fluid/air terrain generated from one compiled noise setting.
+#[derive(Debug)]
+pub struct NoiseGenerator {
+    settings: CompiledNoiseSettings,
+    default_block: u16,
+    default_fluid: u16,
+    simple_light: bool,
+}
+
+impl NoiseGenerator {
+    /// Compiles `settings_id` for `seed`.
+    pub fn new(seed: i64, settings_id: &str) -> Result<Self, DensityError> {
+        let settings = DensityCompiler::new(seed).compile_settings(settings_id)?;
+        let default_block = blocks::default_state(settings.default_block()).ok_or_else(|| {
+            DensityError::new(format!(
+                "unknown default block '{}'",
+                settings.default_block()
+            ))
+        })?;
+        let default_fluid = blocks::default_state(settings.default_fluid()).ok_or_else(|| {
+            DensityError::new(format!(
+                "unknown default fluid '{}'",
+                settings.default_fluid()
+            ))
+        })?;
+        Ok(Self {
+            settings,
+            default_block,
+            default_fluid,
+            simple_light: true,
+        })
+    }
+
+    /// Returns chunks without generator-provided light for the server light engine.
+    #[must_use]
+    pub fn unlit(mut self) -> Self {
+        self.simple_light = false;
+        self
+    }
+
+    /// Compiled settings.
+    pub const fn settings(&self) -> &CompiledNoiseSettings {
+        &self.settings
+    }
+}
+
+impl ChunkGenerator for NoiseGenerator {
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        let mut chunk = Chunk::empty(pos, dimension, plains_biome_id());
+        let min_y = self.settings.min_y.max(dimension.min_y);
+        let top =
+            (self.settings.min_y + self.settings.height).min(dimension.min_y + dimension.height);
+        let noise = NoiseChunk::new(
+            &self.settings.router,
+            pos,
+            self.settings.min_y,
+            self.settings.height,
+            4,
+            8,
+        );
+        for z in 0usize..16 {
+            for x in 0usize..16 {
+                for y in min_y..top {
+                    let local_x = i32::try_from(x).unwrap_or(0);
+                    let local_z = i32::try_from(z).unwrap_or(0);
+                    let state = if noise.final_density(local_x, y, local_z) > 0.0 {
+                        self.default_block
+                    } else if y < self.settings.sea_level {
+                        self.default_fluid
+                    } else {
+                        continue;
+                    };
+                    chunk.set_block(x, y, z, state);
+                }
+            }
+        }
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        if self.simple_light {
+            chunk.fill_simple_light(dimension.has_skylight);
+        }
+        chunk
+    }
+
+    fn sea_level(&self) -> i32 {
+        self.settings.sea_level
+    }
+
+    fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+        self.settings.sea_level + 1
+    }
+
+    fn persistent(&self) -> bool {
+        true
     }
 }
 
