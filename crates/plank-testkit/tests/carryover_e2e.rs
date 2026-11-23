@@ -10,7 +10,8 @@
 //! * [`carryover_exact`] (deterministic paths and random-delay windows, D3's exact mode):
 //!   - a pointed dripstone hanging from stone under a water source drips into a cauldron
 //!     (stepped at `random_tick_speed` 4096 until level event 1504, then 0): the cauldron's
-//!     saved delay (50 + the fall distance) and the fill exactly at it;
+//!     saved delay (50 + the fall distance) and the fill within a step of it (its packets and
+//!     update trace compared);
 //!   - a dry coral wall fan's random delay falls in 60..99 and it dies exactly at its saved
 //!     delay; a waterlogged coral schedules nothing;
 //!   - composters: a first layer from seeds, a pie onto level 6, the ready step 20 ticks
@@ -428,9 +429,67 @@ async fn dripstone_phase(s: &mut TickScript<'_>) -> Result<()> {
         delay.map_or_else(|| "no tick".to_owned(), |d| d.to_string()),
     );
     if let Some(delay) = delay {
-        let before = run_to(s, "dripstone: the cauldron's tick", DRIP_CAULDRON, delay).await?;
-        s.put("dripstone: changes at the cauldron before its tick", before);
+        drip_fill_window(s, delay).await?;
     }
+    Ok(())
+}
+
+/// The steps around the cauldron's saved delay that are searched for its fill.
+const DRIP_WINDOW: [i32; 3] = [-1, 0, 1];
+
+/// The cauldron's fill, searched in the steps `delay − 1 ..= delay + 1` (W0a gate: Paper's
+/// fill once came one step after the saved delay while Plank's came at it, and both agreed on
+/// a rerun). The window is compared, not the step: nothing at the cauldron before it, the
+/// fill's packets and update trace, and a check that exactly one step of the window filled.
+async fn drip_fill_window(s: &mut TickScript<'_>, delay: i32) -> Result<()> {
+    let first = delay + DRIP_WINDOW[0];
+    let mut before = "-".to_owned();
+    if first > 1 {
+        let wait = s
+            .run_ticks(&format!("{RAW}dripstone: wait"), u32::try_from(first - 1)?)
+            .await?
+            .clone();
+        before = changes_at(&s.changes(&wait, "Alpha"), DRIP_CAULDRON);
+    }
+    s.put(
+        "dripstone: changes at the cauldron before its window",
+        before,
+    );
+    let mut fills = Vec::new();
+    for offset in DRIP_WINDOW {
+        let record = s
+            .step(&format!("{RAW}dripstone: window step {offset:+}"))
+            .await?
+            .clone();
+        if changes_at(&s.changes(&record, "Alpha"), DRIP_CAULDRON) != "-" {
+            fills.push((offset, record));
+        }
+    }
+    println!(
+        "{:?} dripstone: fill offsets from the saved delay {delay}: {:?}",
+        s.kind(),
+        fills.iter().map(|(offset, _)| *offset).collect::<Vec<_>>()
+    );
+    s.put(
+        format!("{CHECK}dripstone: one fill within a step of the saved delay"),
+        match fills.len() {
+            1 => "true".to_owned(),
+            n => format!("false: {n} steps changed the cauldron"),
+        },
+    );
+    let (lines, trace) = fills.first().map_or_else(
+        || ("-".to_owned(), "-".to_owned()),
+        |(_, record)| {
+            let lines = debug_trace::without_updates(record.lines("Alpha"));
+            let trace: Vec<String> = debug_trace::of_record(record, "Alpha")
+                .iter()
+                .map(|pos| format!("({}, {}, {})", pos.x, pos.y, pos.z))
+                .collect();
+            (lines.join(" | "), trace.join(" "))
+        },
+    );
+    s.put("dripstone: the cauldron's fill", lines);
+    s.put("dripstone: the fill's update trace", trace);
     Ok(())
 }
 

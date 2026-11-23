@@ -10,7 +10,7 @@
 //!
 //! The pinned rows are Plank's for steps whose Paper counterpart in the differential suites
 //! is equal (same packets, slots and state ids for the same kind of step); rows those suites
-//! pin as known differences (equipped item attributes, `/give`'s fake item) are not asserted
+//! pin as known differences (`/give`'s fake item) are not asserted
 //! here.
 
 // Test code: panicking on failure is the point.
@@ -214,8 +214,9 @@ fn join_and_window_zero_clicks() {
 }
 
 /// Rows of [`join_and_window_zero_clicks`] where Plank shows what Paper showed for the same
-/// kind of step in `differential_inventory.rs` (the helmet rows, whose equipped item
-/// attributes are pinned there, are left out).
+/// kind of step in `differential_inventory.rs`. Taking the helmet off removes its armor and
+/// toughness modifiers, so the self and tracker rows carry the `update_attributes` with both
+/// emptied lists, as Paper's "take helmet from 5" does there (M10 W1-AT).
 const JOIN_AND_CLICKS: &[(&str, &str)] = &[
     (
         "join @Alpha",
@@ -238,7 +239,14 @@ const JOIN_AND_CLICKS: &[(&str, &str)] = &[
     ("quick move 20 @Bravo", "equipment Alpha [0=33 dirt]"),
     (
         "take helmet @Alpha",
-        "slot w0 s13 #5 - | slot w0 s14 #0 - | slot w0 s15 #5 - | cursor 1 leather_helmet",
+        concat!(
+            "slot w0 s13 #5 - | slot w0 s14 #0 - | slot w0 s15 #5 - | cursor 1 leather_helmet | ",
+            "attributes Alpha 1=0 [] 2=0 []"
+        ),
+    ),
+    (
+        "take helmet @Bravo",
+        "equipment Alpha [5=-] | attributes Alpha 1=0 [] 2=0 []",
     ),
     (
         "swap 36 with the off-hand @Alpha",

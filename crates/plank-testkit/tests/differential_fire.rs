@@ -24,7 +24,7 @@
 //!   the air above itself or the four cells beside the wool, so one random tick lights a pool
 //!   with probability 38/243 (see [`LAVA_Q`]); 20 ticks at `random_tick_speed` 1024, four
 //!   rounds, the lit pools within 4σ of `1 − (1 − q / 4096)^(20 · 1024)` on each server, and
-//!   the fire states by position compared exactly.
+//!   the fire states compared exactly at the positions (relative to the lava) lit on both.
 //!
 //! Rows named `check: …` hold a property that must be `true` on both servers; every other row
 //! must be equal. Deliberate differences are pinned in [`KNOWN_FIRE`] with the reason.
@@ -1136,10 +1136,61 @@ async fn lava_script(server: &TickServer) -> Result<Report> {
     );
     s.put("lava: fires outside the pools", stray.to_string());
     s.put(
-        "lava: fire states by position relative to the lava",
+        LAVA_STATES,
         by_position.keys().cloned().collect::<Vec<_>>().join(" | "),
     );
     finish(s).await
+}
+
+/// The row of the fire states the lava lit, by position relative to the lava.
+const LAVA_STATES: &str = "lava: fire states by position relative to the lava";
+
+/// The relative position of an entry of the [`LAVA_STATES`] row (`(-1, 2, 0) fire[...]`).
+fn lava_entry_position(entry: &str) -> &str {
+    entry.split_once(") ").map_or(entry, |(pos, _)| pos)
+}
+
+/// Which positions get lit is random (W0a gate: Paper once lit the cell above a wool, Plank
+/// not), so the [`LAVA_STATES`] row keeps, on both servers, only the positions lit on both,
+/// whose states must then be equal; a check row asks for at least one such position. The
+/// rate check is untouched.
+fn lava_states_lit_on_both(paper: &mut Report, plank: &mut Report) {
+    let positions = |report: &Report| -> BTreeSet<String> {
+        report
+            .rows
+            .iter()
+            .filter(|(label, _)| label == LAVA_STATES)
+            .flat_map(|(_, value)| value.split(" | "))
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| lava_entry_position(entry).to_owned())
+            .collect()
+    };
+    let (on_paper, on_plank) = (positions(paper), positions(plank));
+    let common: BTreeSet<String> = on_paper.intersection(&on_plank).cloned().collect();
+    println!(
+        "lava: positions lit on Paper only {:?}, on Plank only {:?}",
+        on_paper.difference(&on_plank).collect::<Vec<_>>(),
+        on_plank.difference(&on_paper).collect::<Vec<_>>()
+    );
+    for report in [paper, plank] {
+        for (label, value) in &mut report.rows {
+            if label == LAVA_STATES {
+                let kept: Vec<&str> = value
+                    .split(" | ")
+                    .filter(|entry| common.contains(lava_entry_position(entry)))
+                    .collect();
+                *value = kept.join(" | ");
+            }
+        }
+        report.put(
+            format!("{CHECK}lava: a fire position lit on both servers"),
+            if common.is_empty() {
+                "false: none"
+            } else {
+                "true"
+            },
+        );
+    }
 }
 
 /// Lava ignition against the analytic rate on each server (see the module documentation).
@@ -1147,7 +1198,8 @@ async fn lava_script(server: &TickServer) -> Result<Report> {
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn fire_lava_ignition() {
     let setup = TickSetup::default().with_distances(4, 4);
-    let (paper, plank) = both(&setup, lava);
+    let (mut paper, mut plank) = both(&setup, lava);
+    lava_states_lit_on_both(&mut paper, &mut plank);
     assert_none(
         "fire_lava_ignition",
         &problems("fire_lava_ignition", &paper, &plank),

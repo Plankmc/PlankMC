@@ -550,7 +550,14 @@ impl ServerState {
     /// TICKING) record seen for the first time is paired here; a tracked id no longer in the
     /// store, or HIDDEN, is unpaired. Items keep their M7 tracker step
     /// ([`ServerState::sync_items`]).
+    ///
+    /// First, Paper's `MinecraftServer.currentTick` for the activation range (D7, EA): the
+    /// store's server tick is this tick's count, frozen ticks included, with the server's
+    /// simulation distance.
     pub(super) fn tick_entity_trackers(&mut self) {
+        let activation = &mut self.block_changes.context.entities.activation;
+        activation.set_server_tick(i64::try_from(self.tick_count).unwrap_or(i64::MAX));
+        activation.set_simulation_distance(i32::from(self.settings.simulation_distance));
         self.push_chunk_levels();
         // The pass below reads each record's visibility itself.
         let _ = self

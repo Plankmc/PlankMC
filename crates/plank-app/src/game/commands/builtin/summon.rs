@@ -7,9 +7,9 @@
 //! `commands.summon.failed.uuid` or `commands.summon.invalidPosition`; success broadcasts
 //! `commands.summon.success` with the entity's display name to ops and returns 1.
 //!
-//! Known difference: vanilla announces the `entity` argument's suggestions as the named
-//! provider `minecraft:summonable_entities`; Plank's command tree announces every custom
-//! provider as `minecraft:ask_server` and answers the request with the summonable types.
+//! The `entity` argument's suggestions are the named provider `minecraft:summonable_entities`
+//! (the client lists the summonable types itself); a suggestion request is still answered with
+//! the summonable types.
 
 use plank_brigadier::{
     ArgumentType, ArgumentValue, ArgumentWire, CommandContext, CommandSyntaxError, MessageArg,
@@ -22,6 +22,7 @@ use plank_types::text::TextComponent;
 use crate::game::commands::arguments::{
     Coordinates, ResourceArgument, ResourceRef, Vec3Argument, command_error, suggest_resources,
 };
+use crate::game::commands::tree::named_provider;
 use crate::game::commands::world_impl::StateWorld;
 use crate::game::commands::{
     BuilderExt, CommandOutcome, CommandRegistry, CommandSource, Context, Exec, command_error_key,
@@ -67,6 +68,9 @@ impl ArgumentType<CommandSource> for CompoundTagArgument {
     }
 }
 
+/// The name of `SuggestionProviders.SUMMONABLE_ENTITIES` on the wire.
+pub(crate) const SUMMONABLE_ENTITIES: &str = "summonable_entities";
+
 /// The summonable entity types (`SuggestionProviders.SUMMONABLE_ENTITIES`).
 fn summonable_types() -> impl Iterator<Item = &'static str> {
     plank_data::entities::ENTITY_TYPES
@@ -97,7 +101,7 @@ pub(super) fn register(registry: &mut CommandRegistry) {
         .runs(registry, |context, exec| summon(context, exec, true, false))
         .then(nbt);
     let entity = argument("entity", ResourceArgument::new(entity_types))
-        .suggests(suggest_summonable)
+        .suggests_shared(named_provider(SUMMONABLE_ENTITIES, suggest_summonable))
         .runs(registry, |context, exec| {
             summon(context, exec, false, false)
         })

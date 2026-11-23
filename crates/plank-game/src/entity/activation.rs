@@ -35,11 +35,13 @@
 //!
 //! # Wiring
 //!
-//! The level keeps one [`ActivationState`]; the application advances its server tick every
-//! tick ([`ActivationState::set_server_tick`]), frozen or not. [`update_activation`] and
-//! [`is_active`] are the entity phase's entry points over a [`BlockWorld`]; until the entity
-//! store holds the level's [`ActivationState`] (a seam addition, see the M10 W1 hand-off) they
-//! keep every entity active.
+//! The level keeps one [`ActivationState`] in its entity store
+//! ([`super::store::EntityStore::activation`]); the application sets its server tick once per
+//! tick at the top of the entity tracker pass ([`ActivationState::set_server_tick`]), frozen or
+//! not, with the level's simulation distance
+//! ([`ActivationState::set_simulation_distance`]). [`update_activation`] and [`is_active`] are
+//! the entity phase's entry points over a [`BlockWorld`]; a removed entity's state is
+//! forgotten by the store.
 
 use std::collections::HashMap;
 
@@ -47,6 +49,7 @@ use plank_data::entities::{ActivationType, entity_type};
 use plank_data::shapes::Aabb;
 use plank_types::Vec3;
 
+use super::EntityBase;
 use crate::world::BlockWorld;
 
 /// `entity-activation-range.misc-activation-range`.
@@ -208,6 +211,24 @@ pub struct ActivationFacts {
     pub motion: Vec3,
 }
 
+impl ActivationFacts {
+    /// The facts of the entity whose common fields are `base` (after its `commonTick`).
+    /// Every entity M10 simulates is pushed by fluids, so "in water" is `wasTouchingWater`.
+    pub fn of(base: &EntityBase) -> Self {
+        Self {
+            id: base.id,
+            type_id: base.type_id,
+            tick_count: base.tick_count,
+            alive: base.is_alive(),
+            portal_cooldown: base.portal_cooldown,
+            remaining_fire_ticks: base.remaining_fire_ticks,
+            on_ground: base.on_ground,
+            in_water: base.physics.in_water,
+            motion: base.motion,
+        }
+    }
+}
+
 /// The answer of [`ActivationState::check`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activity {
@@ -256,16 +277,37 @@ pub fn immunity(facts: &ActivationFacts, entity: &EntityActivation, server_tick:
 }
 
 /// The level's activation state; see the module documentation.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ActivationState {
     server_tick: i64,
+    simulation_distance: i32,
     entities: HashMap<i32, EntityActivation>,
 }
 
+impl Default for ActivationState {
+    fn default() -> Self {
+        Self {
+            server_tick: 0,
+            simulation_distance: DEFAULT_SIMULATION_DISTANCE,
+            entities: HashMap::new(),
+        }
+    }
+}
+
 impl ActivationState {
-    /// A state at server tick 0 with no entity seen.
+    /// A state at server tick 0 with no entity seen and the default simulation distance.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The simulation distance that caps the largest activation range.
+    pub const fn simulation_distance(&self) -> i32 {
+        self.simulation_distance
+    }
+
+    /// Sets the level's simulation distance (the application's setting).
+    pub fn set_simulation_distance(&mut self, distance: i32) {
+        self.simulation_distance = distance;
     }
 
     /// `MinecraftServer.currentTick`.
@@ -412,20 +454,20 @@ fn intersects(a: &Aabb, b: &Aabb) -> bool {
 }
 
 /// Step 6b (c): refreshes every player's activation boxes and marks the active entities
-/// ([`ActivationState::activate`] over the store and the players' boxes).
-///
-/// The entity store does not hold the level's [`ActivationState`] yet (M10 W1 hand-off), so
-/// this does nothing and [`is_active`] keeps every entity active.
+/// ([`ActivationState::activate`] over the store's players and loaded records).
 pub fn update_activation(world: &mut dyn BlockWorld) {
-    let _ = world;
+    let height = world.height();
+    world.context().entities.update_activation(height);
 }
 
 /// Whether the entity `id` gets its full tick this tick (`ActivationRange.checkIfActive`,
-/// [`ActivationState::check`]). Every entity is active until the store holds the level's
-/// [`ActivationState`] (see [`update_activation`]).
-pub fn is_active(world: &dyn BlockWorld, id: i32) -> bool {
-    let _ = (world, id);
-    true
+/// [`ActivationState::check`] on the record's [`ActivationFacts`]); an unknown id is active.
+pub fn is_active(world: &mut dyn BlockWorld, id: i32) -> bool {
+    world
+        .context()
+        .entities
+        .check_activation(id)
+        .runs_full_tick()
 }
 
 #[cfg(test)]

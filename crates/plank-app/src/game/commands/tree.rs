@@ -14,13 +14,19 @@
 //!   children and its redirect target are enqueued; nodes are keyed by Brigadier's structural
 //!   equality, so a node equal to an already numbered one reuses that id;
 //! * flags: executable (has a command), redirect, custom suggestions (argument nodes with a
-//!   provider are announced as `minecraft:ask_server`, the id vanilla uses for every unnamed
-//!   provider), restricted (the requirement fails at level 0).
+//!   provider are announced by the provider's name if it was registered with
+//!   [`named_provider`], vanilla's `SuggestionProviders.register` wrappers such as
+//!   `minecraft:summonable_entities`, otherwise as `minecraft:ask_server`, the id vanilla uses
+//!   for every unnamed provider), restricted (the requirement fails at level 0).
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
-use plank_brigadier::{CommandTree, NodeId, NodeKind};
+use plank_brigadier::{
+    CommandContext, CommandSyntaxError, CommandTree, NodeId, NodeKind, SuggestionProvider,
+    Suggestions, SuggestionsBuilder,
+};
 use plank_ports::LevelId;
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play::command::{
@@ -34,6 +40,54 @@ use super::{CommandSource, Dispatcher, MAX_PERMISSION_LEVEL, PermissionSet, Send
 
 /// The suggestion provider id the client answers by asking the server.
 pub const ASK_SERVER: &str = "ask_server";
+
+/// The named suggestion providers, in registration order (vanilla `SuggestionProviders`'
+/// registered wrappers). A name is registered once for the life of the process, so every
+/// dispatcher built afterwards shares the same provider and the packet can recognise it.
+static NAMED_PROVIDERS: Mutex<Vec<(Identifier, SuggestionProvider<CommandSource>)>> =
+    Mutex::new(Vec::new());
+
+/// `SuggestionProviders.register`: the provider announced on the wire as `name` (a
+/// `minecraft:` id the client knows, such as `summonable_entities`) instead of
+/// `minecraft:ask_server`. The first registration of a name wins; later calls return it.
+/// The server still answers suggestion requests for the node with the provider.
+pub fn named_provider(
+    name: &str,
+    provider: impl Fn(
+        &CommandContext<CommandSource>,
+        SuggestionsBuilder,
+    ) -> Result<Suggestions, CommandSyntaxError>
+    + Send
+    + Sync
+    + 'static,
+) -> SuggestionProvider<CommandSource> {
+    let mut named = NAMED_PROVIDERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let Ok(id) = Identifier::minecraft(name) else {
+        warn!("invalid suggestion provider name `{name}`; it is announced as ask_server");
+        return Arc::new(provider);
+    };
+    if let Some((_, existing)) = named.iter().find(|(n, _)| *n == id) {
+        return Arc::clone(existing);
+    }
+    let shared: SuggestionProvider<CommandSource> = Arc::new(provider);
+    named.push((id, Arc::clone(&shared)));
+    shared
+}
+
+/// `SuggestionProviders.getName`: the registered name of `provider`, or
+/// `minecraft:ask_server`.
+fn provider_name(provider: &SuggestionProvider<CommandSource>) -> Option<Identifier> {
+    let named = NAMED_PROVIDERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    named
+        .iter()
+        .find(|(_, p)| Arc::ptr_eq(p, provider))
+        .map(|(id, _)| id.clone())
+        .or_else(|| Identifier::minecraft(ASK_SERVER).ok())
+}
 
 /// The encoded `commands` packet for each op level.
 #[derive(Debug, Clone, Default)]
@@ -184,7 +238,6 @@ fn encode_tree(copy: &CommandTree<CommandSource>) -> Commands {
     }
 
     let level_zero = level_source(0);
-    let ask_server = Identifier::minecraft(ASK_SERVER).ok();
     let nodes = order
         .iter()
         .map(|&id| {
@@ -206,9 +259,7 @@ fn encode_tree(copy: &CommandTree<CommandSource>) -> Commands {
                     CommandNodeKind::Argument {
                         name: argument.name().to_owned(),
                         parser,
-                        suggestions: argument
-                            .custom_suggestions()
-                            .and_then(|_| ask_server.clone()),
+                        suggestions: argument.custom_suggestions().and_then(provider_name),
                     }
                 }
             };

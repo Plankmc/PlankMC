@@ -357,6 +357,12 @@ impl MemoryWorld {
     pub fn step(&mut self, n: u32) {
         for _ in 0..n {
             self.game_time += 1;
+            // The activation range's server tick (the application's tick count).
+            let server_tick = self.context.entities.activation.server_tick() + 1;
+            self.context
+                .entities
+                .activation
+                .set_server_tick(server_tick);
             level::scheduled_ticks(self);
             let mut chunks: Vec<ChunkPos> = self
                 .chunks

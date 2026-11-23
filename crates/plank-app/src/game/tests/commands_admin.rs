@@ -360,6 +360,36 @@ fn levels_order_parsers_and_suggestion_providers() {
 }
 
 #[test]
+fn summon_announces_the_named_summonable_entities_provider() {
+    // Two registries: the named provider is registered once and recognised in both.
+    for _ in 0..2 {
+        let registry = crate::game::commands::CommandRegistry::vanilla();
+        let packet = commands_packet(registry.dispatcher(), 2);
+        let (summon, kind) = child(&packet, 0, "summon");
+        let (_, kind_entity) = child(&packet, summon, "entity");
+        assert!(matches!(kind, CommandNodeKind::Literal { .. }));
+        let CommandNodeKind::Argument { suggestions, .. } = kind_entity else {
+            panic!("{kind_entity:?}");
+        };
+        assert_eq!(
+            suggestions.as_ref().map(ToString::to_string).as_deref(),
+            Some("minecraft:summonable_entities")
+        );
+        // Other providers keep `ask_server`.
+        let level4 = commands_packet(registry.dispatcher(), 4);
+        let (op, _) = child(&level4, 0, "op");
+        let (_, targets) = child(&level4, op, "targets");
+        let CommandNodeKind::Argument { suggestions, .. } = targets else {
+            panic!("{targets:?}");
+        };
+        assert_eq!(
+            suggestions.as_ref().map(ToString::to_string).as_deref(),
+            Some("minecraft:ask_server")
+        );
+    }
+}
+
+#[test]
 fn non_ops_do_not_have_admin_commands_and_level_three_ops_do() {
     let (mut state, storage, rx) = state(2);
     state.admin.op(user("Moderator"));

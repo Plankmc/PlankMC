@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use plank_data::shapes::Aabb;
 use plank_types::{ChunkPos, Vec3};
 
+use super::activation::{ActivationFacts, ActivationState, Activity};
 pub use super::index::Visibility;
 use super::index::{EntityIndex, IndexEntry};
 use super::{Entity, RemovalReason};
@@ -53,6 +54,9 @@ pub struct EntityStore {
     /// Spigot's `max-tnt-per-tick` counter (D18): primed TNT ticked this tick, reset by the
     /// application after step 6b′.
     pub tnt_ticked: u32,
+    /// Paper's activation range for the level (D7, EA): the server tick, set by the
+    /// application every tick, and what is kept per entity.
+    pub activation: ActivationState,
 }
 
 impl EntityStore {
@@ -95,7 +99,33 @@ impl EntityStore {
         entity.base.removal = Some(reason);
         self.index.remove(IndexEntry::Entity(id));
         self.leave_tick_list(id);
+        self.activation.forget(id);
         Some(entity)
+    }
+
+    /// `ActivationRange.activateEntities` for this tick: every player's box against every
+    /// loaded record (hidden ones are never found), the vertical reach being the level's
+    /// `height`.
+    pub fn update_activation(&mut self, height: i32) {
+        let players: Vec<Aabb> = self.player_boxes.values().copied().collect();
+        let candidates: Vec<(i32, i32, Aabb)> = self
+            .entities
+            .values()
+            .filter(|e| self.visibility(e.id()).is_some_and(Visibility::is_loaded))
+            .map(|e| (e.id(), e.base.type_id, e.bounding_box()))
+            .collect();
+        let distance = self.activation.simulation_distance();
+        self.activation
+            .activate(&players, &candidates, distance, height);
+    }
+
+    /// `ActivationRange.checkIfActive` for the record `id` (after its `commonTick`); an
+    /// unknown id is active.
+    pub fn check_activation(&mut self, id: i32) -> Activity {
+        match self.entities.get(&id) {
+            Some(entity) => self.activation.check(&ActivationFacts::of(&entity.base)),
+            None => Activity::Active,
+        }
     }
 
     /// The entity `id` changed its position: its index entry follows (appended to its new

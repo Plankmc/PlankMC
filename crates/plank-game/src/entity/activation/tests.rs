@@ -304,3 +304,80 @@ fn orb_temporary_move_cancelled() {
     assert_eq!(state.check(&resting(23, stand, 401)), Activity::Inactive);
     assert!(!state.is_temporarily_active(23));
 }
+
+/// An old item (past the first-tick immunity) at `pos` in the air, as the store keeps it.
+fn old_item(id: i32, pos: Vec3) -> crate::entity::Entity {
+    use crate::entity::item::{ItemEntity, SpawnSpec};
+    use crate::entity::{Entity, EntityBase, EntityKind};
+    let stack = plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:stone").unwrap(),
+        1,
+    );
+    let spawn = SpawnSpec {
+        pos: [pos.x, pos.y, pos.z],
+        motion: [0.0; 3],
+        pickup_delay: 10,
+        thrower: None,
+    };
+    let uuid = 0x3000 + u128::from(id.unsigned_abs());
+    let mut base = EntityBase::new(id, uuid, type_of("minecraft:item"), pos, 0.25, 0.25);
+    base.tick_count = 400;
+    Entity {
+        base,
+        kind: EntityKind::Item(Box::new(ItemEntity::new(uuid, stack, &spawn, 0.0))),
+    }
+}
+
+#[test]
+fn store_activation_drives_the_entity_phase() {
+    use crate::entity::{RemovalReason, add_fresh_entity};
+    use crate::world::memory::MemoryWorld;
+    use crate::world::{BlockWorld, PlayerFacts};
+
+    let mut world = MemoryWorld::new();
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    // The chunks of both items exist (loaded and entity ticking).
+    world.put(plank_types::BlockPos::new(0, 0, 0), stone);
+    world.put(plank_types::BlockPos::new(48, 0, 0), stone);
+    world.add_player(PlayerFacts::standing(1, Vec3::new(0.5, 64.0, 0.5)));
+    // Old items falling in the air: one 8 blocks from the player (inside the misc range of
+    // 16), one 48 blocks away.
+    let (near, far) = (100, 101);
+    add_fresh_entity(&mut world, old_item(near, Vec3::new(8.5, 100.0, 0.5)));
+    add_fresh_entity(&mut world, old_item(far, Vec3::new(48.5, 100.0, 0.5)));
+
+    // Server ticks 1..=12 are clear of the far item's first immunity check (on the server
+    // ticks ≡ 13 mod 20 counted from `Integer.MIN_VALUE`), so it runs its full tick only when
+    // `(tick_count + id) % 4 == 0` and stays still otherwise.
+    for step in 1..=12 {
+        let y =
+            |world: &MemoryWorld, id: i32| world.context_ref().entities.get(id).unwrap().base.pos.y;
+        let (near_y, far_y) = (y(&world, near), y(&world, far));
+        world.step(1);
+        let activation = &world.context_ref().entities.activation;
+        assert_eq!(activation.server_tick(), i64::from(step));
+        assert_eq!(activation.entity(near).activated_tick, i64::from(step));
+        assert_ne!(activation.entity(far).activated_tick, i64::from(step));
+        assert!(y(&world, near) < near_y, "step {step}: the near item falls");
+        let tick_count = world
+            .context_ref()
+            .entities
+            .get(far)
+            .unwrap()
+            .base
+            .tick_count;
+        let full = (tick_count + far) % 4 == 0;
+        assert_eq!(
+            y(&world, far) < far_y,
+            full,
+            "step {step}: tick {tick_count}"
+        );
+    }
+
+    // A removed entity's activation state is forgotten.
+    let store = &mut world.context().entities;
+    assert!(store.remove(near, RemovalReason::Discarded).is_some());
+    assert_eq!(store.activation.entity(near), EntityActivation::default());
+    // An unknown id is active.
+    assert_eq!(store.check_activation(near), Activity::Active);
+}
