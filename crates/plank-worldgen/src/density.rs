@@ -1676,3 +1676,25 @@ fn value_f64(value: &Value) -> Result<f64, DensityError> {
         .as_f64()
         .ok_or_else(|| DensityError::new("expected a number"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{DensityPos, HashMap, Mutex, Node, sample_interpolated_corner};
+    use std::sync::Arc;
+
+    #[test]
+    fn interpolated_corner_cache_is_bounded() {
+        let input = Arc::new(Node::Constant(1.0));
+        let corners = Mutex::new(HashMap::new());
+        for x in 0..5_000 {
+            sample_interpolated_corner(&input, &corners, DensityPos::new(x, 0, 0));
+        }
+        assert!(
+            corners
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+                <= 4_096
+        );
+    }
+}
