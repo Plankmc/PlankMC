@@ -1008,6 +1008,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Rail(_) => rail::neighbor_changed(world, state, pos, source, moved),
             R::Shelf => shelf::neighbor_changed(world, state, pos, source, moved),
             R::Tnt => crate::blocks::tnt::neighbor_changed(world, state, pos),
+            R::BigDripleaf => crate::blocks::dripleaf::neighbor_changed(world, state, pos),
             _ => {}
         }
     }
@@ -1047,6 +1048,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Rail(_) => rail::on_place(world, state, pos, old, moved),
             R::Shelf => shelf::on_place(world, state, pos, old, moved),
             R::Tnt => crate::blocks::tnt::on_place(world, state, pos, old),
+            R::Tripwire => tripwire::on_place(world, state, pos, old),
             _ => {}
         }
     }
@@ -1095,6 +1097,10 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Shelf => shelf::affect_neighbors_after_removal(world, old, pos, moved),
             R::PressurePlate(kind) => {
                 plate::affect_neighbors_after_removal(world, kind, old, pos, moved);
+            }
+            R::Tripwire => tripwire::affect_neighbors_after_removal(world, old, pos, moved),
+            _ if tripwire::is_hook(old) => {
+                tripwire::hook_affect_neighbors_after_removal(world, old, pos, moved);
             }
             _ => {}
         }
@@ -1154,6 +1160,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             // Hanging moss has no reaction of its own: its survival tick comes with its
             // family.
             _ if family(state) == Family::HangingMoss => growth_plants::tick(world, state, pos),
+            _ if tripwire::is_hook(state) => tripwire::hook_tick(world, state, pos),
             _ => {}
         }
     }
@@ -1282,6 +1289,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             Reactor::Kelp => growth_plants::draw_head_age(world),
             Reactor::Coral(_) => coral::set_placed_by(world, state, pos),
             Reactor::Jukebox => jukebox::set_placed_by(world, state, pos),
+            _ if tripwire::is_hook(state) => tripwire::hook_set_placed_by(world, state, pos),
             _ if is_growth_plant(family(state)) => {
                 growth_plants::set_placed_by(world, state, pos);
             }
@@ -1316,6 +1324,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Lectern => lectern::is_signal_source(state),
             R::Jukebox => jukebox::is_signal_source(state),
             R::PressurePlate(kind) => plate::is_signal_source(kind, state),
+            _ if tripwire::is_hook(state) => tripwire::hook_is_signal_source(state),
             _ => false,
         }
     }
@@ -1342,6 +1351,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Lectern => lectern::signal(world, state, pos, direction),
             R::Jukebox => jukebox::signal(world, state, pos, direction),
             R::PressurePlate(kind) => plate::signal(kind, state, direction),
+            _ if tripwire::is_hook(state) => tripwire::hook_signal(state, direction),
             _ => 0,
         }
     }
@@ -1365,6 +1375,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::TrappedChest => trapped::direct_signal(world, state, pos, direction),
             R::Lectern => lectern::direct_signal(world, state, pos, direction),
             R::PressurePlate(kind) => plate::direct_signal(kind, state, direction),
+            _ if tripwire::is_hook(state) => tripwire::hook_direct_signal(state, direction),
             _ => 0,
         }
     }

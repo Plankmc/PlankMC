@@ -29,7 +29,8 @@
 //!
 //! Not here: the hopper's passive pickup (IT, `block_entity/hopper.rs`; wired at integration),
 //! pressure plates and tripwire (RS, routed before this module), big dripleaf (its own
-//! module), farmland and turtle-egg trampling (RS). The bounce after landing lives in
+//! module), farmland and turtle-egg trampling (RS, [`crate::entity::push_up`], routed from
+//! [`step_on`] and [`fall_on`]). The bounce after landing lives in
 //! `Entity.move` (MV); [`update_entity_movement_after_fall_on`] keeps vanilla's base for the
 //! callers of the behaviour hook.
 
@@ -277,6 +278,11 @@ fn body_of(world: &dyn BlockWorld, entity: EntityRef) -> Option<ContactBody> {
 
 /// `stepOn` of the contact blocks (magma, slime) for `entity`, outside the contact pass.
 pub fn step_on(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, entity: EntityRef) {
+    // RS (M10 D40): turtle eggs break under entities.
+    if name(state) == "minecraft:turtle_egg" {
+        crate::entity::push_up::turtle_egg_step_on(world, state, pos, entity);
+        return;
+    }
     if !steps_on_body(state) {
         return;
     }
@@ -339,7 +345,6 @@ pub fn fall_on(
     entity: EntityRef,
     fall_distance: f64,
 ) -> FallDamage {
-    let _ = pos;
     let scaled = |multiplier: f32| FallDamage {
         multiplier,
         ..FallDamage::plain(fall_distance)
@@ -373,6 +378,15 @@ pub fn fall_on(
                 play_sound(world, &body, sound, 1.0, 1.0);
             }
             scaled(0.0)
+        }
+        // RS (M10 D40): trampling, then the base fall.
+        "minecraft:farmland" => {
+            crate::entity::push_up::farmland_fall_on(world, state, pos, entity, fall_distance);
+            base_fall(state, fall_distance)
+        }
+        "minecraft:turtle_egg" => {
+            crate::entity::push_up::turtle_egg_fall_on(world, state, pos, entity);
+            base_fall(state, fall_distance)
         }
         "minecraft:pointed_dripstone"
             if get(state, "vertical_direction") == Some("up")

@@ -1,7 +1,8 @@
 //! Redstone ore (M9 design D27, D10): lit by use or attack, unlit by its random tick.
 //!
 //! * `interact` (a click with anything, a left click): an unlit ore becomes lit (flags 3).
-//!   Stepping on it ([`step_on`]) is M10's (design D39; the W0 stub does nothing).
+//!   Stepping on it ([`step_on`], M10 design D39) lights it too, unless the entity steps
+//!   carefully (a sneaking player).
 //! * `useItemOn` always interacts, then passes when the held item is a block item that could
 //!   be placed against the clicked face (so the block is placed), and succeeds otherwise;
 //!   `useWithoutItem` is therefore never reached.
@@ -33,9 +34,19 @@ pub fn attack(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, player: i32
     interact(world, state, pos);
 }
 
-/// `RedStoneOreBlock.stepOn`: an entity on unlit ore lights it (M10 design D39; RS, W4).
+/// `RedStoneOreBlock.stepOn`: an entity on the ore lights it (M10 design D39), unless it
+/// steps carefully (`isSteppingCarefully`: a sneaking player; stored entities never do).
 pub fn step_on(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, entity: EntityRef) {
-    let _ = (world, state, pos, entity);
+    let careful = match entity {
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .any(|facts| facts.entity_id == id && facts.sneaking),
+        EntityRef::Stored(_) => false,
+    };
+    if !careful {
+        interact(world, state, pos);
+    }
 }
 
 /// `randomTick` (redstone ore): lit ore goes dark (flags 3).
@@ -145,5 +156,31 @@ mod tests {
         world.step(20);
         assert!(!lit(&world, deep));
         assert_eq!(listed(&world), 0);
+    }
+
+    /// D39: stepping on the ore lights it; a sneaking player does not.
+    #[test]
+    fn redstone_ore_step() {
+        let mut world = MemoryWorld::new();
+        let ore = p(0, 0, 0);
+        set(&mut world, ore, s("redstone_ore"));
+        let mut sneaking = crate::world::PlayerFacts::standing(5, Vec3::new(0.5, 1.0, 0.5));
+        sneaking.sneaking = true;
+        world.add_player(sneaking);
+        let state = world.state(ore);
+        step_on(&mut world, state, ore, EntityRef::Player(5));
+        assert!(!lit(&world, ore));
+        step_on(&mut world, state, ore, EntityRef::Stored(3));
+        assert!(lit(&world, ore));
+        set(&mut world, ore, s("redstone_ore"));
+        world.add_player(crate::world::PlayerFacts::standing(
+            6,
+            Vec3::new(0.5, 1.0, 0.5),
+        ));
+        let state = world.state(ore);
+        world
+            .behaviour()
+            .step_on(&mut world, state, ore, EntityRef::Player(6));
+        assert!(lit(&world, ore));
     }
 }

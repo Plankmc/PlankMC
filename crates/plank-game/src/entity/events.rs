@@ -10,6 +10,7 @@
 use plank_types::{BlockPos, Vec3};
 
 use super::RemovalReason;
+use super::physics::movement::MoverType;
 use crate::living::damage::DamageSource;
 use crate::world::events::SoundSource;
 use crate::world::explosion::ExplosionOutcome;
@@ -123,6 +124,24 @@ pub enum EntityEvent {
         target: i32,
         /// Fire ticks.
         ticks: i32,
+    },
+    /// Move a player (`Entity.move(mover, delta)`: a piston or a shulker lid, M10 design D40):
+    /// the application moves the player's box with collisions (the piston clamp included).
+    PlayerMove {
+        /// The player's entity id.
+        target: i32,
+        /// Who moves the player.
+        mover: MoverType,
+        /// The movement asked for.
+        delta: Vec3,
+    },
+    /// `teleportRelative(delta)` of a player (`Block.pushEntitiesUp`, D40): the application
+    /// moves the player by `delta` with no collision and tells its client.
+    PlayerTeleportRelative {
+        /// The player's entity id.
+        target: i32,
+        /// The offset.
+        delta: Vec3,
     },
 }
 

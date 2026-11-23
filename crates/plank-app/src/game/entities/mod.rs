@@ -753,11 +753,15 @@ impl ServerState {
                 }
             }
             // The tracker sends dirty data at its next update (`sendChanges` on `isDirty`); the
-            // player requests and explosions are handled by the drain itself.
+            // player requests and explosions are handled by the drain itself. Player moves by
+            // pistons, shulker lids and `pushEntitiesUp` (M10 D40) are not applied yet: the
+            // client moves itself and its next move packet carries the position.
             EntityEvent::DataDirty { .. }
             | EntityEvent::PlayerHurt { .. }
             | EntityEvent::PlayerPush { .. }
             | EntityEvent::PlayerIgnite { .. }
+            | EntityEvent::PlayerMove { .. }
+            | EntityEvent::PlayerTeleportRelative { .. }
             | EntityEvent::Explode(_) => {}
         }
     }

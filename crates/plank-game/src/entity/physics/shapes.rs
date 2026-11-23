@@ -166,8 +166,9 @@ fn scaffolding(state: u16, pos: BlockPos, context: &CollisionContext) -> &'stati
     &[]
 }
 
-/// `MovingPistonBlock.getCollisionShape`: the block entity's shape, empty without one. The
-/// "no clip" direction of a piston pushing entities (RS, W4) is not modelled here.
+/// `MovingPistonBlock.getCollisionShape`: the block entity's shape, empty without one. While a
+/// piston pushes an entity (`NOCLIP`, [`crate::piston::entities::no_clip`]), a move of that
+/// movement direction that has not landed keeps only the retracting base's part.
 fn moving_piston(
     world: &dyn BlockWorld,
     pos: BlockPos,
@@ -185,6 +186,10 @@ fn moving_piston(
     if !piston.extending && piston.source && is_base {
         let extended = with_bool(moved, "extended", true);
         boxes.extend_from_slice(&collision_shape_for(world, extended, pos, context));
+    }
+    if piston.progress < 1.0 && crate::piston::entities::no_clip() == Some(piston.push_direction())
+    {
+        return Cow::Owned(boxes);
     }
     let shown = if piston.source {
         let head = plank_data::blocks::default_state("minecraft:piston_head").unwrap_or(0);

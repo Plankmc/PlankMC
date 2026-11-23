@@ -1,16 +1,113 @@
-//! Tripwire strings and entities (M10 design D39): any entity not ignoring block triggers
-//! powers the string, and the hooks arm and fire (the M9 hook logic in
-//! [`crate::blocks::families::tier2_tripwire`] gains the entity input).
+//! Tripwire strings, tripwire hooks and entities (M10 design D39): any entity not ignoring
+//! block triggers powers the string, and the hooks arm and fire. The visual part (connections,
+//! the hook's wall) is M9's [`crate::blocks::families::tier2_tripwire`]; the arming logic
+//! (`TripWireHookBlock.calculateState`) and the string's source updates are here.
 //!
-//! W0 stub: strings ignore entities, as before M10. RS (W4) fills it.
+//! **String.** `entityInside` of an unpowered string checks the entity alone; the scheduled
+//! re-check of a powered string queries the string's shape box. A change of `powered` is
+//! written with flags 3 and the hooks are told (`updateSource`: south, then west, up to 41
+//! blocks along strings, the first hook facing back); a powered string re-checks in 10 ticks.
+//! A placed string (a new block) and a removed one (not by a piston, as if powered) update
+//! their source too.
+//!
+//! **Hook** (`calculateState(destroying, canUpdate, wireSource, wireSourceState)`): the line
+//! of up to 41 blocks in front of the hook is scanned for strings until the first hook; the
+//! hook is attached when every block before a facing hook (more than one block away) is a
+//! string (not disarmed at the source), and powered when attached and a string that is not
+//! disarmed is powered. The receiving hook is written (flags 3) and its neighbours told, then
+//! the sounds of both, then the hook itself (flags 3, its neighbours told when `canUpdate`);
+//! when the attachment changed every string of the line gets `attached` (flags 3). A hook
+//! told by its source string re-checks in 10 ticks. Hooks are signal sources: 15 when
+//! powered, strongly into the wall. Game events are not sent (no listener in Plank).
+//!
+//! Who ignores block triggers: see [`crate::redstone::plate`].
 
+use plank_data::shapes::Aabb;
 use plank_types::BlockPos;
 
+use super::plate::{at_block, triggering_entities, triggers_blocks};
+use crate::blocks::families::state::{get_bool, get_dir, name, with_bool, with_dir};
 use crate::entity::EntityRef;
+use crate::entity::index::IndexEntry;
 use crate::entity::physics::inside::InsideEffectCollector;
-use crate::world::BlockWorld;
+use crate::loot::random::RandomSource;
+use crate::redstone::interact::play_sound;
+use crate::redstone::signal::MAX_SIGNAL;
+use crate::world::events::SoundSource;
+use crate::world::flags::UpdateFlags;
+use crate::world::ticks::schedule_block_tick;
+use crate::world::{BlockWorld, Direction, block_id, updater};
 
-/// `TripWireBlock.entityInside`.
+const TRIPWIRE: &str = "minecraft:tripwire";
+const HOOK: &str = "minecraft:tripwire_hook";
+
+/// The longest line a hook scans (`WIRE_DIST_MAX`): blocks 1 to 41.
+const WIRE_DIST_MAX: i32 = 42;
+
+/// The re-check delay of a powered string and of a hook told by its source (`RECHECK_PERIOD`).
+pub const RECHECK_PERIOD: i32 = 10;
+
+/// Whether `state` is a tripwire hook.
+pub fn is_hook(state: u16) -> bool {
+    name(state) == HOOK
+}
+
+/// Whether `state` is a tripwire string.
+pub fn is_string(state: u16) -> bool {
+    name(state) == TRIPWIRE
+}
+
+/// `pos` moved `distance` blocks towards `direction`.
+fn offset(pos: BlockPos, direction: Direction, distance: i32) -> BlockPos {
+    let (dx, dy, dz) = match direction {
+        Direction::Down => (0, -1, 0),
+        Direction::Up => (0, 1, 0),
+        Direction::North => (0, 0, -1),
+        Direction::South => (0, 0, 1),
+        Direction::West => (-1, 0, 0),
+        Direction::East => (1, 0, 0),
+    };
+    BlockPos::new(
+        pos.x + dx * distance,
+        pos.y + dy * distance,
+        pos.z + dz * distance,
+    )
+}
+
+/// The bounds of the string's outline shape (`getShape(level, pos).bounds()`).
+fn shape_bounds(state: u16) -> Aabb {
+    let shape = plank_data::physics::state(state).map_or(&[][..], |p| p.outline_shape());
+    shape.iter().fold(
+        [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |acc, b| {
+            [
+                acc[0].min(b[0]),
+                acc[1].min(b[1]),
+                acc[2].min(b[2]),
+                acc[3].max(b[3]),
+                acc[4].max(b[4]),
+                acc[5].max(b[5]),
+            ]
+        },
+    )
+}
+
+/// The index entry of an entity a block hook names.
+const fn entry_of(entity: EntityRef) -> IndexEntry {
+    match entity {
+        EntityRef::Stored(id) => IndexEntry::Entity(id),
+        EntityRef::Player(id) => IndexEntry::Player(id),
+    }
+}
+
+/// `TripWireBlock.entityInside`: an unpowered string checks the entity inside.
 pub fn entity_inside(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -18,10 +115,384 @@ pub fn entity_inside(
     entity: EntityRef,
     collector: &mut InsideEffectCollector,
 ) {
-    let _ = (world, state, pos, entity, collector);
+    let _ = collector;
+    if !get_bool(state, "powered") {
+        let pressed = triggers_blocks(world.as_dyn(), entry_of(entity));
+        check_pressed(world, pos, pressed);
+    }
 }
 
-/// `TripWireBlock.tick`: the scheduled re-check of a powered string.
+/// `TripWireBlock.tick`: the scheduled re-check of a powered string (its shape box queried).
 pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let _ = (world, state, pos);
+    let _ = state;
+    let current = world.state(pos);
+    if is_string(current) && get_bool(current, "powered") {
+        let aabb = at_block(&shape_bounds(current), pos);
+        let pressed = !triggering_entities(world.as_dyn(), &aabb, |_| true).is_empty();
+        check_pressed(world, pos, pressed);
+    }
+}
+
+/// `TripWireBlock.checkPressed` with whether an entity that does not ignore block triggers is
+/// on the string.
+fn check_pressed(world: &mut dyn BlockWorld, pos: BlockPos, pressed: bool) {
+    let mut state = world.state(pos);
+    if !is_string(state) {
+        return;
+    }
+    if pressed != get_bool(state, "powered") {
+        state = with_bool(state, "powered", pressed);
+        world.set_block_default(pos, state, UpdateFlags::ALL);
+        update_source(world, pos, state);
+    }
+    if pressed {
+        schedule_block_tick(world, pos, state, RECHECK_PERIOD);
+    }
+}
+
+/// `TripWireBlock.updateSource`: south, then west, the first hook facing back along strings
+/// recalculates with this string (`state`) as its source.
+pub fn update_source(world: &mut dyn BlockWorld, pos: BlockPos, state: u16) {
+    for direction in [Direction::South, Direction::West] {
+        for i in 1..WIRE_DIST_MAX {
+            let test_pos = offset(pos, direction, i);
+            let test = world.state(test_pos);
+            if is_hook(test) {
+                if get_dir(test, "facing") == Some(direction.opposite()) {
+                    calculate_state(world, test_pos, test, false, true, i, Some(state));
+                }
+                break;
+            }
+            if !is_string(test) {
+                break;
+            }
+        }
+    }
+}
+
+/// `TripWireBlock.onPlace`: a new string tells its hooks.
+pub fn on_place(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, old_state: u16) {
+    if !is_string(old_state) {
+        update_source(world, pos, state);
+    }
+}
+
+/// `TripWireBlock.affectNeighborsAfterRemoval`: a removed string (not by a piston) tells its
+/// hooks as if it were powered.
+pub fn affect_neighbors_after_removal(
+    world: &mut dyn BlockWorld,
+    old_state: u16,
+    pos: BlockPos,
+    moved_by_piston: bool,
+) {
+    if !moved_by_piston {
+        update_source(world, pos, with_bool(old_state, "powered", true));
+    }
+}
+
+/// `TripWireHookBlock.calculateState`; see the module documentation. `wire_source` is the
+/// distance of the string that asked (−1 for none), `wire_source_state` its state.
+#[allow(
+    clippy::too_many_lines,
+    clippy::fn_params_excessive_bools,
+    reason = "vanilla's calculateState, step by step"
+)]
+pub fn calculate_state(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    state: u16,
+    being_destroyed: bool,
+    can_update: bool,
+    wire_source: i32,
+    wire_source_state: Option<u16>,
+) {
+    let Some(direction) = get_dir(state, "facing") else {
+        return;
+    };
+    let was_attached = get_bool(state, "attached");
+    let was_powered = get_bool(state, "powered");
+    let mut attached = !being_destroyed;
+    let mut powered = false;
+    let mut receiver = 0;
+    let mut wires: [Option<u16>; WIRE_DIST_MAX as usize] = [None; WIRE_DIST_MAX as usize];
+    for i in 1..WIRE_DIST_MAX {
+        let test_pos = offset(pos, direction, i);
+        let mut test = world.state(test_pos);
+        if is_hook(test) {
+            if get_dir(test, "facing") == Some(direction.opposite()) {
+                receiver = i;
+            }
+            break;
+        }
+        let index = usize::try_from(i).unwrap_or(0);
+        if !is_string(test) && i != wire_source {
+            wires[index] = None;
+            attached = false;
+        } else {
+            if i == wire_source {
+                test = wire_source_state.unwrap_or(test);
+            }
+            let armed = !get_bool(test, "disarmed");
+            powered |= armed && get_bool(test, "powered");
+            wires[index] = Some(test);
+            if i == wire_source {
+                schedule_block_tick(world, pos, state, RECHECK_PERIOD);
+                attached &= armed;
+            }
+        }
+    }
+    attached &= receiver > 1;
+    powered &= attached;
+    let hook = plank_data::blocks::default_state(HOOK).unwrap_or(state);
+    let fresh = with_bool(with_bool(hook, "attached", attached), "powered", powered);
+    if receiver > 0 {
+        let receiver_pos = offset(pos, direction, receiver);
+        let opposite = direction.opposite();
+        world.set_block_default(
+            receiver_pos,
+            with_dir(fresh, "facing", opposite),
+            UpdateFlags::ALL,
+        );
+        notify_neighbors(world, fresh, receiver_pos, opposite);
+        emit_state(
+            world,
+            receiver_pos,
+            (attached, powered),
+            (was_attached, was_powered),
+        );
+    }
+    emit_state(world, pos, (attached, powered), (was_attached, was_powered));
+    if !being_destroyed {
+        world.set_block_default(pos, with_dir(fresh, "facing", direction), UpdateFlags::ALL);
+        if can_update {
+            notify_neighbors(world, fresh, pos, direction);
+        }
+    }
+    if was_attached != attached {
+        for i in 1..receiver {
+            let wire_pos = offset(pos, direction, i);
+            let Some(wire) = wires[usize::try_from(i).unwrap_or(0)] else {
+                continue;
+            };
+            let now = world.state(wire_pos);
+            if is_string(now) || is_hook(now) {
+                world.set_block_default(
+                    wire_pos,
+                    with_bool(wire, "attached", attached),
+                    UpdateFlags::ALL,
+                );
+            }
+        }
+    }
+}
+
+/// `TripWireHookBlock.emitState`: the click, attach and detach sounds (volume 0.4).
+fn emit_state(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    (attached, powered): (bool, bool),
+    (was_attached, was_powered): (bool, bool),
+) {
+    let (sound, pitch) = if powered && !was_powered {
+        ("minecraft:block.tripwire.click_on", 0.6)
+    } else if !powered && was_powered {
+        ("minecraft:block.tripwire.click_off", 0.5)
+    } else if attached && !was_attached {
+        ("minecraft:block.tripwire.attach", 0.7)
+    } else if !attached && was_attached {
+        let draw = world.context().random.next_float();
+        ("minecraft:block.tripwire.detach", 1.2 / (draw * 0.2 + 0.9))
+    } else {
+        return;
+    };
+    play_sound(world, pos, sound, SoundSource::Blocks, 0.4, pitch, None);
+}
+
+/// `TripWireHookBlock.notifyNeighbors`: six-neighbour updates around the hook, then around its
+/// wall (`facing` points away from the wall).
+fn notify_neighbors(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, facing: Direction) {
+    let block = block_id(state);
+    updater::update_neighbors_at(world, pos, block, None);
+    updater::update_neighbors_at(world, offset(pos, facing.opposite(), 1), block, None);
+}
+
+/// `TripWireHookBlock.tick`: the re-check after a string told the hook.
+pub fn hook_tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    calculate_state(world, pos, state, false, true, -1, None);
+}
+
+/// `TripWireHookBlock.setPlacedBy`: a placed hook arms when its line is complete.
+pub fn hook_set_placed_by(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    calculate_state(world, pos, state, false, false, -1, None);
+}
+
+/// `TripWireHookBlock.affectNeighborsAfterRemoval`: a removed attached or powered hook (not by
+/// a piston) disarms the line; a powered one tells its neighbours and its wall.
+pub fn hook_affect_neighbors_after_removal(
+    world: &mut dyn BlockWorld,
+    old_state: u16,
+    pos: BlockPos,
+    moved_by_piston: bool,
+) {
+    if moved_by_piston {
+        return;
+    }
+    let attached = get_bool(old_state, "attached");
+    let powered = get_bool(old_state, "powered");
+    if attached || powered {
+        calculate_state(world, pos, old_state, true, false, -1, None);
+    }
+    if powered && let Some(facing) = get_dir(old_state, "facing") {
+        notify_neighbors(world, old_state, pos, facing);
+    }
+}
+
+/// `TripWireHookBlock.isSignalSource`: always.
+pub fn hook_is_signal_source(state: u16) -> bool {
+    let _ = state;
+    true
+}
+
+/// `TripWireHookBlock.getSignal`: 15 when powered.
+pub fn hook_signal(state: u16, direction: Direction) -> i32 {
+    let _ = direction;
+    if get_bool(state, "powered") {
+        MAX_SIGNAL
+    } else {
+        0
+    }
+}
+
+/// `TripWireHookBlock.getDirectSignal`: 15 into the wall when powered.
+pub fn hook_direct_signal(state: u16, direction: Direction) -> i32 {
+    if get_bool(state, "powered") && get_dir(state, "facing") == Some(direction) {
+        MAX_SIGNAL
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::redstone::interact::testing::{clear_events, p, s, sound_names, sw};
+    use crate::redstone::plate::tests::item_at;
+    use crate::world::memory::MemoryWorld;
+
+    /// Two hooks facing each other along X with `len` strings between them, the hooks on
+    /// stone walls; returns the world and the hooks' positions (west, east).
+    fn line(len: i32) -> (MemoryWorld, BlockPos, BlockPos) {
+        let mut world = MemoryWorld::new();
+        let west = p(0, 64, 0);
+        let east = p(len + 1, 64, 0);
+        for x in -1..=len + 2 {
+            world.put(p(x, 63, 0), s("stone"));
+        }
+        world.put(p(-1, 64, 0), s("stone"));
+        world.put(p(len + 2, 64, 0), s("stone"));
+        world.put(west, sw("tripwire_hook", &[("facing", "east")]));
+        world.put(east, sw("tripwire_hook", &[("facing", "west")]));
+        for x in 1..=len {
+            world.put(
+                p(x, 64, 0),
+                sw("tripwire", &[("east", "true"), ("west", "true")]),
+            );
+        }
+        (world, west, east)
+    }
+
+    /// D39: a placed hook arms a complete line (attach sounds, every string attached); an
+    /// item on a string powers it, the hooks fire (click-on, powered, signal into the wall);
+    /// the scheduled re-checks release it once the item is gone.
+    #[test]
+    fn tripwire_entity_powers_hooks() {
+        let (mut world, west, east) = line(3);
+        let state = world.state(west);
+        hook_set_placed_by(&mut world, state, west);
+        assert!(get_bool(world.state(west), "attached"));
+        assert!(get_bool(world.state(east), "attached"));
+        for x in 1..=3 {
+            assert!(get_bool(world.state(p(x, 64, 0)), "attached"), "string {x}");
+        }
+        assert_eq!(
+            sound_names(&world),
+            [
+                "minecraft:block.tripwire.attach",
+                "minecraft:block.tripwire.attach"
+            ]
+        );
+        clear_events(&mut world);
+
+        let string = p(2, 64, 0);
+        let item = item_at(&mut world, Vec3::new(2.5, 64.0, 0.5));
+        let state = world.state(string);
+        let mut collector = InsideEffectCollector::new();
+        entity_inside(
+            &mut world,
+            state,
+            string,
+            EntityRef::Stored(item),
+            &mut collector,
+        );
+        assert!(get_bool(world.state(string), "powered"));
+        for hook in [west, east] {
+            let hook_state = world.state(hook);
+            assert!(get_bool(hook_state, "powered"), "{hook:?}");
+            assert_eq!(hook_signal(hook_state, Direction::Up), 15);
+        }
+        assert_eq!(hook_direct_signal(world.state(west), Direction::East), 15);
+        assert_eq!(hook_direct_signal(world.state(west), Direction::West), 0);
+        assert_eq!(
+            sound_names(&world),
+            [
+                "minecraft:block.tripwire.click_on",
+                "minecraft:block.tripwire.click_on"
+            ]
+        );
+        // Still pressed at the re-check; released once the item is gone.
+        world.step(10);
+        assert!(get_bool(world.state(string), "powered"));
+        crate::entity::remove_entity(&mut world, item, crate::entity::RemovalReason::Discarded);
+        world.step(10);
+        assert!(!get_bool(world.state(string), "powered"));
+        assert!(!get_bool(world.state(west), "powered"));
+        assert!(!get_bool(world.state(east), "powered"));
+        assert!(get_bool(world.state(west), "attached"));
+    }
+
+    /// A disarmed string does not power the hooks; a gap in the line leaves them detached.
+    #[test]
+    fn tripwire_disarmed_and_gaps() {
+        let (mut world, west, east) = line(2);
+        world.put(
+            p(1, 64, 0),
+            sw(
+                "tripwire",
+                &[("east", "true"), ("west", "true"), ("disarmed", "true")],
+            ),
+        );
+        let state = world.state(west);
+        hook_set_placed_by(&mut world, state, west);
+        assert!(get_bool(world.state(west), "attached"));
+        let disarmed = p(1, 64, 0);
+        let state = world.state(disarmed);
+        let mut collector = InsideEffectCollector::new();
+        entity_inside(
+            &mut world,
+            state,
+            disarmed,
+            EntityRef::Player(9),
+            &mut collector,
+        );
+        assert!(get_bool(world.state(disarmed), "powered"));
+        assert!(!get_bool(world.state(east), "powered"));
+
+        let (mut world, west, _) = line(3);
+        world.put(p(2, 64, 0), s("air"));
+        let state = world.state(west);
+        hook_set_placed_by(&mut world, state, west);
+        assert!(!get_bool(world.state(west), "attached"));
+    }
 }
