@@ -40,17 +40,18 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use plank_items::ItemStack;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::configuration::RegistryData;
 use plank_protocol::packets::play::{
     self, AcceptTeleportation, AddEntity, Animate, BlockUpdate, ChangeDifficulty, ChatCommand,
-    ChunkBatchReceived, ClientCommand, ClientCommandAction, ContainerClose, Cooldown, DamageEvent,
-    EntityDataValue, EntityEvent, GameEvent, HurtAnimation, InteractionHand, LevelEvent,
-    PlayerAbilities, PlayerAction, PlayerActionKind, PlayerCombatEnd, PlayerCombatKill,
-    PlayerInput, PlayerLoaded, PlayerPosition, RemoveEntities, RemoveMobEffect, Respawn,
-    SetCarriedItem, SetDefaultSpawnPosition, SetEntityData, SetEntityMotion, SetExperience,
-    SetHealth, SetHeldSlot, Sound, SoundEntity, SoundEventRef, TakeItemEntity, UpdateAttributes,
-    UpdateMobEffect, UseItem, UseItemOn,
+    ChunkBatchReceived, ClickType, ClientCommand, ClientCommandAction, ContainerClick,
+    ContainerClose, Cooldown, DamageEvent, EntityDataValue, EntityEvent, GameEvent, HurtAnimation,
+    InteractionHand, LevelEvent, PlayerAbilities, PlayerAction, PlayerActionKind, PlayerCombatEnd,
+    PlayerCombatKill, PlayerInput, PlayerLoaded, PlayerPosition, RemoveEntities, RemoveMobEffect,
+    Respawn, SetCarriedItem, SetDefaultSpawnPosition, SetEntityData, SetEntityMotion,
+    SetExperience, SetHealth, SetHeldSlot, Sound, SoundEntity, SoundEventRef, TakeItemEntity,
+    UpdateAttributes, UpdateMobEffect, UseItem, UseItemOn,
 };
 use plank_protocol::types::{BlockHitResult, BoundedString, VarInt};
 use plank_protocol::{Decode, Encode, Packet, State, decode_exact};
@@ -59,7 +60,7 @@ use plank_types::BlockPos;
 use crate::client::{Captured, JoinTrace, KnownPacks, SystemMessage, TestClient, teleported};
 use crate::inventory_cases::encoded_text;
 use crate::rcon::Rcon;
-use crate::stacks;
+use crate::stacks::{self, MenuView};
 pub use crate::tick_cases::Kind;
 use crate::tick_cases::{OPERATOR_LEVEL, TickServer};
 
@@ -818,7 +819,8 @@ impl LivingCrew {
         self.pump(LANDING_WATCH).await
     }
 
-    fn index(&self, name: &str) -> Result<usize> {
+    /// The position of `name` in [`LivingCrew::players`] (for [`LivingCrew::pump_until`]).
+    pub fn index(&self, name: &str) -> Result<usize> {
         self.players
             .iter()
             .position(|p| p.name == name)
@@ -895,6 +897,448 @@ impl LivingCrew {
             .map(|p| (p.name.clone(), p.into_trace()))
             .collect()
     }
+}
+
+// =============================================================================================
+// Differential living suites (M10 W5, SL)
+// =============================================================================================
+
+/// How often a scene build retries a command whose area is not loaded yet (every 250 ms).
+const BUILD_RETRIES: u32 = 40;
+
+/// The synched data a normalised timeline keeps: shared flags (on fire, sneaking), air, pose,
+/// frozen ticks, living flags (using an item), health, the effect particles, ambience and
+/// absorption. Arrows, stingers, skin parts, the main arm and the score are left out.
+pub const KEPT_DATA: &[u8] = &[0, 1, 6, 7, 8, 9, 10, 11, 17];
+
+/// Sounds whose volume is drawn at random (the per-tick consume sounds: 0.5 or 1.0).
+const RANDOM_VOLUME_SOUNDS: &[&str] = &[
+    "entity.generic.eat src 7",
+    "entity.generic.drink src 7",
+    "item.honey_bottle.drink src 7",
+];
+
+impl LivingPlayer {
+    /// Shift-clicks inventory-menu slot `slot` (window 0, `QUICK_MOVE`) without predicting
+    /// anything: armor in the hotbar goes to its armor slot, a shield to the off hand. (Plank
+    /// has no `/item`; this equips the same way on both servers.)
+    pub async fn quick_move(&mut self, slot: i16) -> Result<()> {
+        let state_id = MenuView::from_trace(&self.trace).map_or(0, |v| v.state_id(0));
+        self.send(&ContainerClick {
+            container_id: VarInt(0),
+            state_id: VarInt(state_id),
+            slot,
+            button: 0,
+            input: ClickType::QuickMove,
+            changed_slots: Vec::new(),
+            carried: stacks::hashed(&ItemStack::EMPTY)?,
+        })
+        .await
+    }
+
+    /// Swaps the main hand and the off hand (`player_action` `SWAP_ITEM_WITH_OFFHAND`).
+    pub async fn swap_hands(&mut self) -> Result<()> {
+        self.send(&PlayerAction {
+            action: PlayerActionKind::SwapItemWithOffhand,
+            pos: BlockPos::new(0, 0, 0),
+            face: 0,
+            sequence: VarInt(0),
+        })
+        .await
+    }
+}
+
+/// One packet of a normalised timeline ([`LivingCrew::lines`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LivingLine {
+    /// Milliseconds since the crew's epoch.
+    pub ms: u128,
+    /// The packet name without `minecraft:` (`set_health`).
+    pub packet: String,
+    /// The normalised text (see [`LivingCrew::lines`]).
+    pub text: String,
+}
+
+impl LivingCrew {
+    /// Builds a scene with RCON once the crew is online: no chunk is loaded before the first
+    /// join and a force-loaded chunk loads asynchronously, so a command whose area is "not
+    /// loaded" is retried every 250 ms. Returns the answers.
+    pub async fn build(&mut self, commands: &[&str]) -> Result<Vec<String>> {
+        let mut answers = Vec::new();
+        for command in commands {
+            let mut answer = String::new();
+            for _ in 0..BUILD_RETRIES {
+                answer = self.rcon(command).await?;
+                if !answer.contains("not loaded") {
+                    break;
+                }
+                self.pump(Duration::from_millis(250)).await?;
+            }
+            answers.push(answer);
+        }
+        Ok(answers)
+    }
+
+    /// Full health again: instant health V, then 0.6 s of pumping (past the 10-tick hurt
+    /// window of an earlier hit).
+    pub async fn heal(&mut self, name: &str) -> Result<()> {
+        self.rcon(&format!("effect give {name} minecraft:instant_health 1 5"))
+            .await?;
+        self.pump(Duration::from_millis(600)).await
+    }
+
+    /// Pumps until `name` is dead (a `set_health` of 0 or less) or `timeout` elapses.
+    pub async fn until_dead(&mut self, name: &str, timeout: Duration) -> Result<bool> {
+        let index = self.index(name)?;
+        self.pump_until(timeout, &mut |players| players[index].is_dead())
+            .await
+    }
+
+    /// Pumps until the last `set_health` of `name` satisfies `done` or `timeout` elapses.
+    pub async fn until_health(
+        &mut self,
+        name: &str,
+        timeout: Duration,
+        done: &dyn Fn(&SetHealth) -> bool,
+    ) -> Result<bool> {
+        let index = self.index(name)?;
+        self.pump_until(timeout, &mut |players| {
+            players[index].last_set_health().is_some_and(|h| done(&h))
+        })
+        .await
+    }
+
+    /// Respawns a dead `name` (the death screen's button) and pumps until it is alive and
+    /// loaded again (or confirmed its position, with [`LoadedPolicy::Hold`]), then one more
+    /// second.
+    pub async fn respawn_and_load(&mut self, name: &str) -> Result<()> {
+        let index = self.index(name)?;
+        self.players[index].respawn().await?;
+        let back = self
+            .pump_until(Duration::from_secs(20), &mut |players| {
+                let p = &players[index];
+                !p.is_dead()
+                    && p.confirmed_teleport
+                    && (p.loaded_sent || p.loaded == LoadedPolicy::Hold)
+            })
+            .await?;
+        if !back {
+            bail!("{name} did not respawn within 20 s");
+        }
+        self.pump(Duration::from_secs(1)).await
+    }
+
+    /// The packets `name` received since `marks`, normalised for a comparison between two
+    /// servers (M10 design §4): the noise of [`is_noise`] left out; entities other than the
+    /// players named by spawn order (`E1`, `E2`, … for each `add_entity` since `marks`);
+    /// sounds without pitch (and without volume where it is random); `update_attributes`
+    /// with its attributes sorted (Paper's order is a per-start hash order, D21); synched
+    /// data reduced to [`KEPT_DATA`] (a packet left with nothing is dropped) with the effect
+    /// particles sorted; items and orbs spawned without their random velocity; each run of
+    /// consecutive `update_mob_effect`/`remove_mob_effect` lines sorted (Paper ticks a
+    /// player's effects in hash-map order, D27); and each run of `remove_entities` sorted (a
+    /// dead player's client loses every tracked entity in Paper's hash order).
+    pub fn lines(&self, marks: &Marks, name: &str) -> Result<Vec<LivingLine>> {
+        let index = self.index(name)?;
+        let player = &self.players[index];
+        let from = marks.0.get(index).copied().unwrap_or(0);
+        let mut names = self.names();
+        let mut spawned = 0;
+        for packet in player.trace.packets.iter().skip(from) {
+            if packet.state == State::Play
+                && packet.id == cb::ADD_ENTITY
+                && let Ok(a) = decode_exact::<AddEntity>(&packet.body)
+                && !names.contains_key(&a.entity_id.0)
+            {
+                spawned += 1;
+                names.insert(a.entity_id.0, format!("E{spawned}"));
+            }
+        }
+        let own = player.entity_id();
+        let mut out: Vec<LivingLine> = Vec::new();
+        for (i, packet) in player.trace.packets.iter().enumerate().skip(from) {
+            if packet.state != State::Play || is_noise(packet.id) {
+                continue;
+            }
+            let Some(text) = normalized_line(packet, own, &names, &self.damage_types) else {
+                continue;
+            };
+            let ms = player
+                .arrival(i)
+                .map_or(0, |t| t.saturating_duration_since(self.epoch).as_millis());
+            out.push(LivingLine {
+                ms,
+                packet: packet.name().trim_start_matches("minecraft:").to_owned(),
+                text,
+            });
+        }
+        sort_runs(&mut out, &["update_mob_effect", "remove_mob_effect"]);
+        sort_runs(&mut out, &["remove_entities"]);
+        Ok(out)
+    }
+
+    /// [`LivingCrew::lines`] with one line per **value**: each kept synched data value of a
+    /// `set_entity_data` becomes a line of its own (packet `set_entity_data/<index>`, text
+    /// `<who> <index>=<value>`) and each attribute of an `update_attributes` too (packet
+    /// `update_attributes/<attribute>`), so a comparison per value does not depend on how a
+    /// server groups values into packets (Paper sends the effect particles one tick after the
+    /// health, Plank may send them together).
+    pub fn values(&self, marks: &Marks, name: &str) -> Result<Vec<LivingLine>> {
+        let mut out = Vec::new();
+        for line in self.lines(marks, name)? {
+            match line.packet.as_str() {
+                "set_entity_data" => {
+                    let (who, rest) = split_who(&line.text, "set_entity_data ");
+                    for value in split_values(rest, false) {
+                        let index = value.split('=').next().unwrap_or("?");
+                        out.push(LivingLine {
+                            ms: line.ms,
+                            packet: format!("set_entity_data/{index}"),
+                            text: format!("{who} {value}"),
+                        });
+                    }
+                }
+                "update_attributes" => {
+                    let (who, rest) = split_who(&line.text, "update_attributes ");
+                    for value in split_values(&format!("[{rest}]"), true) {
+                        let attribute = value.split('=').next().unwrap_or("?");
+                        out.push(LivingLine {
+                            ms: line.ms,
+                            packet: format!("update_attributes/{attribute}"),
+                            text: format!("{who} {value}"),
+                        });
+                    }
+                }
+                _ => out.push(line),
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// `(who, rest)` of a normalised line `<prefix><who> <rest>`.
+fn split_who<'a>(text: &'a str, prefix: &str) -> (&'a str, &'a str) {
+    let body = text.strip_prefix(prefix).unwrap_or(text);
+    body.split_once(' ').unwrap_or((body, ""))
+}
+
+/// The top-level values of a bracketed list `[a, b [x, y], c]` (commas inside nested
+/// brackets, braces or parentheses do not split); with `attributes`, a list separated by
+/// spaces (`a=1 [..] b=2 [..]`) where a value starts at each `name=` outside brackets.
+fn split_values(list: &str, attributes: bool) -> Vec<String> {
+    let inner = list
+        .strip_prefix('[')
+        .and_then(|l| l.strip_suffix(']'))
+        .unwrap_or(list);
+    let mut values = Vec::new();
+    let mut depth = 0i32;
+    let mut current = String::new();
+    let chars: Vec<char> = inner.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '[' | '{' | '(' => depth += 1,
+            ']' | '}' | ')' => depth -= 1,
+            _ => {}
+        }
+        let comma = c == ',' && depth == 0;
+        // An attribute list: a space at depth 0 followed by `name=`.
+        let attribute_break = attributes
+            && c == ' '
+            && depth == 0
+            && chars[i + 1..]
+                .iter()
+                .take_while(|c| !matches!(c, ' ' | '[' | ','))
+                .any(|c| *c == '=');
+        if comma || attribute_break {
+            if !current.trim().is_empty() {
+                values.push(current.trim().to_owned());
+            }
+            current.clear();
+        } else {
+            current.push(c);
+        }
+        i += 1;
+    }
+    if !current.trim().is_empty() {
+        values.push(current.trim().to_owned());
+    }
+    values
+}
+
+/// Sorts each run of consecutive packets of `kinds` by text (their times kept in place).
+fn sort_runs(lines: &mut [LivingLine], kinds: &[&str]) {
+    let is_effect = |l: &LivingLine| kinds.contains(&l.packet.as_str());
+    let mut start = 0;
+    while start < lines.len() {
+        if !is_effect(&lines[start]) {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while end < lines.len() && is_effect(&lines[end]) {
+            end += 1;
+        }
+        let mut texts: Vec<(String, String)> = lines[start..end]
+            .iter()
+            .map(|l| (l.text.clone(), l.packet.clone()))
+            .collect();
+        texts.sort();
+        for (line, (text, packet)) in lines[start..end].iter_mut().zip(texts) {
+            line.text = text;
+            line.packet = packet;
+        }
+        start = end;
+    }
+}
+
+/// One packet as a normalised line (see [`LivingCrew::lines`]); `None` drops it.
+#[allow(clippy::too_many_lines, reason = "one arm per normalised packet kind")]
+pub fn normalized_line(
+    packet: &Captured,
+    own: i32,
+    names: &BTreeMap<i32, String>,
+    damage_types: &[String],
+) -> Option<String> {
+    let w = |id: i32| who(id, own, names);
+    match packet.id {
+        cb::SET_ENTITY_DATA => {
+            let Ok(d) = decoded::<SetEntityData>(packet) else {
+                return Some(render_line(packet, own, names, damage_types));
+            };
+            let values: Vec<String> = d
+                .items
+                .iter()
+                .filter(|i| KEPT_DATA.contains(&i.index))
+                .map(|i| {
+                    let value = match &i.value {
+                        EntityDataValue::Particles(list) => {
+                            let mut texts: Vec<String> = list
+                                .iter()
+                                .map(|p| {
+                                    crate::tick_cases::data_value_text(&EntityDataValue::Particle(
+                                        *p,
+                                    ))
+                                })
+                                .collect();
+                            texts.sort();
+                            format!("[{}]", texts.join(", "))
+                        }
+                        other => crate::tick_cases::data_value_text(other),
+                    };
+                    format!("{}={value}", i.index)
+                })
+                .collect();
+            if values.is_empty() {
+                return None;
+            }
+            Some(format!(
+                "set_entity_data {} [{}]",
+                w(d.entity_id.0),
+                values.join(", ")
+            ))
+        }
+        cb::UPDATE_ATTRIBUTES => {
+            let line = render_line(packet, own, names, damage_types);
+            let Ok(u) = decoded::<UpdateAttributes>(packet) else {
+                return Some(line);
+            };
+            let mut attributes: Vec<String> = u
+                .attributes
+                .iter()
+                .map(|a| {
+                    let mut modifiers: Vec<String> = a
+                        .modifiers
+                        .iter()
+                        .map(|m| {
+                            format!(
+                                "{} {} op{}",
+                                short(&m.id.to_string()),
+                                m.amount,
+                                m.operation.0
+                            )
+                        })
+                        .collect();
+                    modifiers.sort();
+                    format!(
+                        "{}={} [{}]",
+                        entry("minecraft:attribute", a.attribute.0),
+                        a.base,
+                        modifiers.join(", ")
+                    )
+                })
+                .collect();
+            attributes.sort();
+            Some(format!(
+                "update_attributes {} {}",
+                w(u.entity_id.0),
+                attributes.join(" ")
+            ))
+        }
+        cb::SOUND | cb::SOUND_ENTITY => {
+            let line = render_line(packet, own, names, damage_types);
+            let line = line
+                .rsplit_once(" pitch ")
+                .map_or(line.as_str(), |(head, _)| head)
+                .to_owned();
+            if RANDOM_VOLUME_SOUNDS.iter().any(|s| line.contains(s)) {
+                return Some(
+                    line.rsplit_once(" vol ")
+                        .map_or(line.as_str(), |(head, _)| head)
+                        .to_owned(),
+                );
+            }
+            Some(line)
+        }
+        cb::ADD_ENTITY => {
+            let Ok(a) = decoded::<AddEntity>(packet) else {
+                return Some(render_line(packet, own, names, damage_types));
+            };
+            let kind = entry("minecraft:entity_type", a.entity_type.0);
+            if kind == "item" || kind == "experience_orb" {
+                return Some(format!(
+                    "add_entity {} {kind} at ({:.2}, {:.2}, {:.2})",
+                    w(a.entity_id.0),
+                    a.x,
+                    a.y,
+                    a.z
+                ));
+            }
+            Some(render_line(packet, own, names, damage_types))
+        }
+        _ => Some(render_line(packet, own, names, damage_types)),
+    }
+}
+
+/// The tick of each line after the first (milliseconds / 50, rounded).
+pub fn tick_offsets(lines: &[LivingLine]) -> Vec<i64> {
+    let Some(first) = lines.first().map(|l| l.ms) else {
+        return Vec::new();
+    };
+    lines
+        .iter()
+        .map(|l| {
+            let ms = i64::try_from(l.ms.saturating_sub(first)).unwrap_or(i64::MAX);
+            (ms + 25) / 50
+        })
+        .collect()
+}
+
+/// Whether two tick lists (written as numbers separated by spaces) have the same length and
+/// each pair differs by at most `slack` ticks plus 10 % of the larger value: the scripted
+/// client's arrival jitter, and the script's own pauses (an RCON round trip) between two
+/// events of one kind.
+pub fn ticks_close(a: &str, b: &str, slack: i64) -> bool {
+    let parse =
+        |s: &str| -> Option<Vec<i64>> { s.split_whitespace().map(|t| t.parse().ok()).collect() };
+    let (Some(a), Some(b)) = (parse(a), parse(b)) else {
+        return false;
+    };
+    a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(x, y)| (x - y).abs() <= slack + x.abs().max(y.abs()) / 10)
 }
 
 // =============================================================================================
@@ -1416,6 +1860,27 @@ mod tests {
         assert!(!is_noise(cb::SET_HEALTH));
         assert!(is_living_packet(cb::RESPAWN));
         assert!(!is_living_packet(cb::LEVEL_CHUNK_WITH_LIGHT));
+    }
+
+    #[test]
+    fn values_split_at_the_top_level_only() {
+        assert_eq!(
+            split_values(
+                "[8=1 bread {damage=Int(2), x=y}, 9=20f, 10=[a #1, b #2]]",
+                false
+            ),
+            ["8=1 bread {damage=Int(2), x=y}", "9=20f", "10=[a #1, b #2]"]
+        );
+        assert_eq!(
+            split_values(
+                "[armor=0 [armor.boots 3 op0, armor.helmet 3 op0] max_health=20 []]",
+                true
+            ),
+            [
+                "armor=0 [armor.boots 3 op0, armor.helmet 3 op0]",
+                "max_health=20 []"
+            ]
+        );
     }
 
     #[test]

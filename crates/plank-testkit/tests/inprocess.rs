@@ -17,6 +17,7 @@ mod golden_codec;
 mod growth_e2e;
 mod inventory_e2e;
 mod light_relight;
+mod living_e2e;
 mod movement_e2e;
 mod multiplayer_e2e;
 mod online_e2e;
