@@ -1,7 +1,13 @@
 //! M12 layer-5 contracts for 26.3 material rules, surfaces and carvers.
 
+use plank_data::blocks;
+use plank_data::dimension::dimension_type;
 use plank_data::worldgen::{MATERIAL_CONDITIONS, MATERIAL_RULES};
-use plank_worldgen::material::MaterialCompiler;
+use plank_ports::ChunkGenerator;
+use plank_types::ChunkPos;
+use plank_worldgen::biome::MultiNoiseBiomeSource;
+use plank_worldgen::density::{DensityCompiler, NoiseGenerator};
+use plank_worldgen::material::{MaterialCompiler, SurfaceGenerator};
 
 #[test]
 fn every_vanilla_material_rule_and_condition_compiles() {
@@ -18,5 +24,124 @@ fn every_vanilla_material_rule_and_condition_compiles() {
         compiler
             .compile_rule(id)
             .unwrap_or_else(|error| panic!("{id}: {error}"));
+    }
+}
+
+#[test]
+fn overworld_post_surface_chunks_match_vanilla_26_3() {
+    let cases = [
+        (
+            0,
+            5,
+            5,
+            8_614_227_832_526_800_126u64,
+            [776, 16_716, 256, 780, 0, 0, 0, 14_347, 0, 0, 0, 0, 0, 0, 0],
+        ),
+        (
+            0,
+            15,
+            5,
+            5_456_402_458_899_502_847,
+            [761, 16_224, 0, 0, 70, 183, 0, 9_657, 0, 97, 0, 0, 0, 45, 1],
+        ),
+        (
+            0,
+            40,
+            69,
+            (-4_647_124_601_353_850_472i64).cast_unsigned(),
+            [786, 15_356, 256, 509, 0, 0, 0, 22_453, 0, 0, 0, 0, 0, 0, 0],
+        ),
+        (
+            0,
+            41,
+            71,
+            (-8_539_007_058_648_644_346i64).cast_unsigned(),
+            [754, 15_422, 40, 100, 0, 0, 0, 12_123, 0, 13, 0, 0, 0, 5, 0],
+        ),
+        (
+            1_234_567,
+            -2,
+            2,
+            (-4_142_945_380_819_002_036i64).cast_unsigned(),
+            [772, 16_751, 0, 16, 53, 237, 0, 11_710, 0, 0, 0, 0, 0, 0, 0],
+        ),
+        (
+            1_234_567,
+            -27,
+            -27,
+            8_700_045_475_861_550_085,
+            [766, 16_759, 256, 941, 0, 0, 0, 16_170, 0, 0, 0, 0, 0, 0, 0],
+        ),
+        (
+            1_234_567,
+            8,
+            -45,
+            (-6_502_086_009_043_608_563i64).cast_unsigned(),
+            [
+                764, 16_607, 111, 348, 0, 0, 136, 20_382, 0, 9, 0, 0, 0, 0, 0,
+            ],
+        ),
+        (
+            1_234_567,
+            7,
+            -46,
+            (-2_051_716_855_728_574_756i64).cast_unsigned(),
+            [765, 16_767, 31, 87, 0, 0, 273, 25_384, 0, 0, 0, 0, 0, 0, 0],
+        ),
+    ];
+    let counted_states = [
+        "minecraft:bedrock",
+        "minecraft:deepslate",
+        "minecraft:grass_block",
+        "minecraft:dirt",
+        "minecraft:sand",
+        "minecraft:gravel",
+        "minecraft:snow_block",
+        "minecraft:stone",
+        "minecraft:granite",
+        "minecraft:tuff",
+        "minecraft:copper_ore",
+        "minecraft:raw_copper_block",
+        "minecraft:iron_ore",
+        "minecraft:deepslate_iron_ore",
+        "minecraft:raw_iron_block",
+    ]
+    .map(|name| blocks::default_state(name).unwrap());
+    let overworld = dimension_type("minecraft:overworld").unwrap();
+    let biome_source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+
+    for (seed, chunk_x, chunk_z, expected_hash, expected_counts) in cases {
+        let settings = DensityCompiler::new(seed)
+            .compile_settings("minecraft:overworld")
+            .unwrap();
+        let generator = NoiseGenerator::new(seed, "minecraft:overworld").unwrap();
+        let mut chunk = generator.generate(ChunkPos::new(chunk_x, chunk_z), overworld);
+        biome_source.fill_chunk(settings.router(), &mut chunk);
+        SurfaceGenerator::new(seed, "minecraft:overworld", &settings)
+            .unwrap()
+            .apply(&mut chunk);
+
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut counts = [0usize; 15];
+        for y in chunk.min_y()..chunk.min_y() + i32::try_from(chunk.height()).unwrap() {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let state = chunk.block(x, y, z);
+                    hash ^= u64::from(state);
+                    hash = hash.wrapping_mul(0x100_0000_01b3);
+                    if let Some(index) = counted_states.iter().position(|value| *value == state) {
+                        counts[index] += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            hash, expected_hash,
+            "seed {seed}, chunk {chunk_x},{chunk_z}"
+        );
+        assert_eq!(
+            counts, expected_counts,
+            "state counts for seed {seed}, chunk {chunk_x},{chunk_z}"
+        );
     }
 }
