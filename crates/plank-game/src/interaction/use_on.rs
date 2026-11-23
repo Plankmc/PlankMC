@@ -27,6 +27,12 @@
 //! shelf's swap) and the item's `useOn` (`m9b_item_use_on`: bone meal, flint and steel, fire
 //! charges). Each answers `None` for a click it does not take, and the M9 path goes on.
 //!
+//! The M10 blocks (design D46) join the same two steps first (`m10_block_use_item_on`: TNT
+//! with flint and steel or a fire charge, cakes, respawn anchors; `m10_use_without_item`:
+//! cakes, beds as spawn points, respawn anchors, the dragon egg), through
+//! [`crate::blocks::tnt`], [`crate::blocks::cake`], [`crate::blocks::respawn_anchor`],
+//! [`crate::blocks::bed_spawn`] and [`crate::blocks::falling`].
+//!
 //! [`use_item_with`] handles items used without a block target: buckets
 //! ([`super::bucket::use_item_with`], M9 D21) and the items that place on water (lily pads,
 //! frogspawn), which aim with the same ray trace ([`super::clip`]) as buckets.
@@ -354,6 +360,9 @@ fn block_use_item_on(
     {
         return outcome;
     }
+    if let Some(outcome) = m10_block_use_item_on(world, context, hand, stack, state, hit) {
+        return outcome;
+    }
     if let Some(outcome) = m9b_block_use_item_on(world, context, hand, stack, state, hit) {
         return outcome;
     }
@@ -399,13 +408,57 @@ fn m9b_block_use_item_on(
         Reactor::Shelf => {
             crate::blocks::shelf::use_item_on(world, context, hand, stack, state, hit)
         }
-        _ if name(state) == "minecraft:tnt"
-            && matches!(
+        _ => None,
+    }
+}
+
+/// The `useItemOn` of the M10 blocks (design D46): TNT with flint and steel or a fire charge,
+/// cakes and candle cakes, respawn anchors; `None` for other blocks or a click they do not
+/// take.
+fn m10_block_use_item_on(
+    world: &mut dyn BlockWorld,
+    context: &mut UseContext<'_, '_>,
+    hand: Hand,
+    stack: &mut ItemStack,
+    state: u16,
+    hit: Hit,
+) -> Option<UseOutcome> {
+    use crate::blocks::{cake, respawn_anchor, tnt};
+    match reactor(state) {
+        Reactor::Tnt
+            if matches!(
                 stack.item().name(),
                 "minecraft:flint_and_steel" | "minecraft:fire_charge"
             ) =>
         {
-            fire::starter::tnt_use_item_on(world, context, hand, stack, state, hit)
+            tnt::use_item_on(world, context, hand, stack, state, hit)
+        }
+        Reactor::Cake => cake::use_item_on(world, context, hand, stack, state, hit),
+        Reactor::RespawnAnchor => {
+            respawn_anchor::use_item_on(world, context, hand, stack, state, hit)
+        }
+        _ => None,
+    }
+}
+
+/// The `useWithoutItem` of the M10 blocks (design D46): cakes, beds as spawn points, respawn
+/// anchors and the dragon egg; `None` for other blocks or a click they do not take.
+fn m10_use_without_item(
+    world: &mut dyn BlockWorld,
+    context: &mut UseContext<'_, '_>,
+    state: u16,
+    hit: Hit,
+) -> Option<UseOutcome> {
+    use crate::blocks::reactor::FallingKind;
+    use crate::blocks::{bed_spawn, cake, falling, respawn_anchor};
+    match reactor(state) {
+        Reactor::Cake => cake::use_without_item(world, context, state, hit),
+        Reactor::RespawnAnchor => respawn_anchor::use_without_item(world, context, state, hit),
+        Reactor::Falling(FallingKind::DragonEgg) => {
+            falling::dragon_egg_use(world, context, state, hit)
+        }
+        _ if family(state) == Family::Bed => {
+            bed_spawn::use_without_item(world, context, state, hit)
         }
         _ => None,
     }
@@ -480,6 +533,9 @@ fn block_use_without_item(
         _ => {
             if let Some(outcome) = redstone::interact::use_without_item(world, context, state, hit)
             {
+                return outcome;
+            }
+            if let Some(outcome) = m10_use_without_item(world, context, state, hit) {
                 return outcome;
             }
             if let Some(outcome) = m9b_use_without_item(world, context, state, hit) {

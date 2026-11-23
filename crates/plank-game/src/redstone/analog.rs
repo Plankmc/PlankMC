@@ -75,6 +75,12 @@ pub fn analog_output(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> i
             }
         }
         R::Analog(kind) => by_kind(world.as_dyn(), state, pos, kind),
+        // M10 gave cakes and respawn anchors their own reactors (design D46).
+        R::Cake if property(state, "bites").is_some() => {
+            by_kind(world.as_dyn(), state, pos, A::Cake)
+        }
+        R::Cake => by_kind(world.as_dyn(), state, pos, A::CandleCake),
+        R::RespawnAnchor => by_kind(world.as_dyn(), state, pos, A::RespawnAnchor),
         R::Cauldron(kind) => cauldron(state, kind),
         R::Composter => int_property(state, "level"),
         R::Lectern => lectern::analog_output(world, state, pos),

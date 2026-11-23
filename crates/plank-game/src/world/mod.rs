@@ -33,10 +33,17 @@
 //! [`can_spread_fire_around`]), [`light`] (brightness as Paper's light engine answers it) and
 //! [`weather`] (precipitation at a position), and the quiet block-entity mutator
 //! ([`BlockWorld::block_entity_quiet_mut`]).
+//!
+//! M10 (design D5, D46) adds the entity store ([`WorldContext::entities`]), the level's entity
+//! random ([`WorldContext::entity_random`]), the shared entity id allocator
+//! ([`WorldContext::entity_ids`]), the statistics port ([`WorldContext::award`]), the
+//! entity-facing [`PlayerFacts`], the entity and living game rules in [`Rules`] and
+//! [`explosion`].
 
 pub mod be_tickers;
 pub mod block_events;
 pub mod events;
+pub mod explosion;
 pub mod flags;
 pub mod level;
 pub mod light;
@@ -54,10 +61,14 @@ use plank_world::{BlockEntity, BlockWrite, Chunk, ScheduledTicks};
 
 pub use plank_data::shapes::Face as Direction;
 
+use crate::award::{AwardSink, NoAwards};
 use crate::block_entity::BlockEntityStore;
 use crate::blocks::{self, BlockBehaviour};
+use crate::entity::EntityIds;
+use crate::entity::store::EntityStore;
 use crate::loot::random::{LegacyRandom, RandomSource};
 use crate::redstone::RedstoneState;
+use crate::util::java_random::JavaRandom;
 use be_tickers::BlockEntityTickers;
 use block_events::BlockEvents;
 use events::{LightWork, WorldEvent, WorldEvents};
@@ -144,6 +155,15 @@ pub struct WorldContext {
     pub environment: Environment,
     /// Wires muted and the torches' burnout list (D25, D27).
     pub redstone: RedstoneState,
+    /// The entity store: records, tick list and spatial index (M10 D5, D6).
+    pub entities: EntityStore,
+    /// The level's entity random (M10 D3): every entity draw (item yaw and scatter, orb
+    /// motion, TNT launch angles, knockback fallback, ...). Unseeded on a real server.
+    pub entity_random: JavaRandom,
+    /// The entity id allocator, shared with the application's players (M10 D5).
+    pub entity_ids: EntityIds,
+    /// Statistics and advancement triggers (M10 D4): a no-op sink in M10.
+    pub award: Box<dyn AwardSink>,
 }
 
 impl Default for WorldContext {
@@ -173,11 +193,16 @@ impl WorldContext {
             rules: Rules::default(),
             environment: Environment::default(),
             redstone: RedstoneState::default(),
+            entities: EntityStore::new(),
+            // Drawn after the M9 randoms, so their seeds stay as they were.
+            entity_random: JavaRandom::new(seeder.next_long()),
+            entity_ids: EntityIds::new(),
+            award: Box::new(NoAwards),
         }
     }
 }
 
-/// The game rules the block rules read (M9 design D13; M9b design D4).
+/// The game rules the block rules read (M9 design D13; M9b design D4; M10 design D46).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)] // independent boolean game rules
 pub struct Rules {
@@ -197,6 +222,46 @@ pub struct Rules {
     /// `block_drops` (default on): whether `Block.popResource` spawns its item (harvests and
     /// bone meal's popped items read it here).
     pub block_drops: bool,
+    // M10 (design D46).
+    /// `entity_drops` (default on): falling blocks' items, static entities' drops.
+    pub entity_drops: bool,
+    /// `mob_griefing` (default on): item damage from mob sources, farmland trampling by
+    /// non-players.
+    pub mob_griefing: bool,
+    /// `tnt_explodes` (default on).
+    pub tnt_explodes: bool,
+    /// `tnt_explosion_drop_decay` (default off).
+    pub tnt_explosion_drop_decay: bool,
+    /// `block_explosion_drop_decay` (default on).
+    pub block_explosion_drop_decay: bool,
+    /// `mob_explosion_drop_decay` (default on).
+    pub mob_explosion_drop_decay: bool,
+    /// `projectiles_can_break_blocks` (default on; M10b).
+    pub projectiles_can_break_blocks: bool,
+    /// `fall_damage` (default on).
+    pub fall_damage: bool,
+    /// `fire_damage` (default on).
+    pub fire_damage: bool,
+    /// `drowning_damage` (default on).
+    pub drowning_damage: bool,
+    /// `freeze_damage` (default on).
+    pub freeze_damage: bool,
+    /// `natural_health_regeneration` (default on).
+    pub natural_health_regeneration: bool,
+    /// `keep_inventory` (default off).
+    pub keep_inventory: bool,
+    /// `show_death_messages` (default on).
+    pub show_death_messages: bool,
+    /// `immediate_respawn` (default off).
+    pub immediate_respawn: bool,
+    /// `pvp` (default on).
+    pub pvp: bool,
+    /// `respawn_radius` (default 10).
+    pub respawn_radius: i32,
+    /// `max_entity_cramming` (default 24).
+    pub max_entity_cramming: i32,
+    /// `mob_drops` (default on): the player loot table on death.
+    pub mob_drops: bool,
 }
 
 impl Default for Rules {
@@ -209,6 +274,25 @@ impl Default for Rules {
             max_snow_accumulation_height: 1,
             spread_vines: true,
             block_drops: true,
+            entity_drops: true,
+            mob_griefing: true,
+            tnt_explodes: true,
+            tnt_explosion_drop_decay: false,
+            block_explosion_drop_decay: true,
+            mob_explosion_drop_decay: true,
+            projectiles_can_break_blocks: true,
+            fall_damage: true,
+            fire_damage: true,
+            drowning_damage: true,
+            freeze_damage: true,
+            natural_health_regeneration: true,
+            keep_inventory: false,
+            show_death_messages: true,
+            immediate_respawn: false,
+            pvp: true,
+            respawn_radius: 10,
+            max_entity_cramming: 24,
+            mob_drops: true,
         }
     }
 }
@@ -282,17 +366,61 @@ impl Default for Environment {
     }
 }
 
-/// A player in the level, as the fire and growth rules see them (M9b design D4): the
-/// application builds the snapshot when it creates a block world, like
+/// A player in the level, as the fire, growth and entity rules see them (M9b design D4; M10
+/// design D5): the application builds the snapshot when it creates a block world, like
 /// [`ContainerViewer`]s.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the player"
+)]
 pub struct PlayerFacts {
     /// The player's entity id.
     pub entity_id: i32,
     /// The player's feet position (`Entity.position`).
     pub feet: Vec3,
+    /// The player's box (standing or crouching).
+    pub bounding_box: Aabb,
+    /// The eye position.
+    pub eyes: Vec3,
+    /// The game mode.
+    pub game_mode: plank_types::GameMode,
+    /// Alive (not dead or dying).
+    pub alive: bool,
+    /// Sneaking (the shift key is down).
+    pub sneaking: bool,
+    /// Flying in creative (`abilities.flying`).
+    pub creative_flying: bool,
     /// Whether the player is a spectator.
     pub spectator: bool,
+    /// On the ground (the last accepted move).
+    pub on_ground: bool,
+}
+
+impl PlayerFacts {
+    /// A standing survival player at `feet`: box 0.6 by 1.8, eyes at 1.62, alive, on the
+    /// ground (tests and the facts' defaults).
+    pub fn standing(entity_id: i32, feet: Vec3) -> Self {
+        Self {
+            entity_id,
+            feet,
+            bounding_box: [
+                feet.x - 0.3,
+                feet.y,
+                feet.z - 0.3,
+                feet.x + 0.3,
+                feet.y + 1.8,
+                feet.z + 0.3,
+            ],
+            eyes: Vec3::new(feet.x, feet.y + 1.62, feet.z),
+            game_mode: plank_types::GameMode::Survival,
+            alive: true,
+            sneaking: false,
+            creative_flying: false,
+            spectator: false,
+            on_ground: true,
+        }
+    }
 }
 
 /// A player who has a container menu open, as the opener rechecks see them (M9 design D17):

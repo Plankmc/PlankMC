@@ -21,7 +21,8 @@
 //!    through blocks a drip passes ([`can_drip_through`]), gets level event 1504 at the tip
 //!    and a block tick of its block at 50 + the fall distance; that tick fills it
 //!    ([`super::cauldron::tick`], which looks for the free-hanging tip above again).
-//!    Pushing entities up out of the clay is M10; game events are M11.
+//!    Entities are pushed up out of the clay ([`crate::entity::push_up`], M10 design D40);
+//!    game events are M11.
 //! 2. *growth*: below [`GROWTH_CHANCE`], a start that can grow (the block above is the block
 //!    it grows on: dripstone blocks under pointed dripstone, with a water source two above
 //!    the start, or sulfur under sulfur spikes) and whose tip is found within the growth
@@ -147,6 +148,12 @@ pub fn maybe_transfer_fluid(world: &mut dyn BlockWorld, state: u16, pos: BlockPo
     };
     if name(above.source_state) == MUD && fluid == DripFluid::Water {
         if let Some(clay) = default_of("minecraft:clay") {
+            let clay = crate::entity::push_up::push_entities_up(
+                world,
+                above.source_state,
+                clay,
+                above.pos,
+            );
             world.set_block_default(above.pos, clay, UpdateFlags::ALL);
         }
         level_event(world, LEVEL_EVENT_DRIP, tip);

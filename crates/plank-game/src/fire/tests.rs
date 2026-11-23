@@ -116,9 +116,8 @@ fn within_5_sigma(count: u32, n: u32, p: f64) -> bool {
 
 fn player(entity_id: i32, feet: [f64; 3], spectator: bool) -> PlayerFacts {
     PlayerFacts {
-        entity_id,
-        feet: Vec3::new(feet[0], feet[1], feet[2]),
         spectator,
+        ..PlayerFacts::standing(entity_id, Vec3::new(feet[0], feet[1], feet[2]))
     }
 }
 

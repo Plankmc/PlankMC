@@ -1,6 +1,7 @@
 //! Pistons (M9 design D32, RS §1.13): the base ([`base`]), the structure resolver
 //! ([`resolver`]), the moving piston block entity and its ticker ([`moving`]) and the head
-//! ([`head`]). Entities are neither pushed nor dragged (M10).
+//! ([`head`]). Entities are neither pushed nor dragged yet: [`entities`] holds the M10
+//! seam (D40), called from the moving piston's tick.
 //!
 //! # One push, tick by tick (spikes S3 and S4)
 //!
@@ -31,6 +32,7 @@
 //!   destroying it ([`moving`]).
 
 pub mod base;
+pub mod entities;
 pub mod head;
 pub mod moving;
 pub mod resolver;

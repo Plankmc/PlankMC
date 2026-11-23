@@ -1,7 +1,7 @@
 //! Redstone ore (M9 design D27, D10): lit by use or attack, unlit by its random tick.
 //!
 //! * `interact` (a click with anything, a left click): an unlit ore becomes lit (flags 3).
-//!   Stepping on it is M10 (entities).
+//!   Stepping on it ([`step_on`]) is M10's (design D39; the W0 stub does nothing).
 //! * `useItemOn` always interacts, then passes when the held item is a block item that could
 //!   be placed against the clicked face (so the block is placed), and succeeds otherwise;
 //!   `useWithoutItem` is therefore never reached.
@@ -12,6 +12,7 @@ use plank_items::ItemStack;
 use plank_types::BlockPos;
 
 use crate::blocks::families::state::{get_bool, with_bool};
+use crate::entity::EntityRef;
 use crate::interaction::place::block_of_item;
 use crate::interaction::place_context::{Hand, Hit, PlaceContext, Placer};
 use crate::interaction::use_on::{InteractionResult, SwingSource};
@@ -30,6 +31,11 @@ fn interact(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
 pub fn attack(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, player: i32) {
     let _ = player;
     interact(world, state, pos);
+}
+
+/// `RedStoneOreBlock.stepOn`: an entity on unlit ore lights it (M10 design D39; RS, W4).
+pub fn step_on(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, entity: EntityRef) {
+    let _ = (world, state, pos, entity);
 }
 
 /// `randomTick` (redstone ore): lit ore goes dark (flags 3).

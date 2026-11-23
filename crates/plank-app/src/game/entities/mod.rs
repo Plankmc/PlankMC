@@ -3,8 +3,18 @@
 //! * [`ItemStore`] holds the simulated items of the loaded chunks by entity id. It lives in the
 //!   chunk manager, which moves loaded items into it when their chunk becomes `Ready`, encodes
 //!   them into the chunk's entity save and drops them when the chunk unloads (`chunks`).
-//! * [`Entities`] is the rest of the per-level state: the level random and the per-player drop
-//!   limits.
+//! * [`Entities`] is the rest of the per-level state: the per-player drop limits (the level's
+//!   entity random moved into the rules' context in M10, `WorldContext::entity_random`).
+//!
+//! # M10 (design D8, D47)
+//!
+//! The entity phase ([`ServerState::tick_entity_phase`], step 6b) replaces the item step: the
+//! players' `commonTick` part, today's items (M7), the domain entity phase over the store
+//! (`plank_game::world::level::entities`), then drain 2b (the phase's world side effects and
+//! the entity outbox, [`ServerState::drain_entity_events`]). The non-player tracker pass of the
+//! store's entities is step 6a″ ([`ServerState::tick_entity_trackers`]); items keep their M7
+//! tracker step until EA (W1) moves them. `orb`, `falling`, `explosion` and `static_view` build
+//! the tracker views of their kinds; `summon` is `/summon`'s spawn.
 //! * `item` spawns items ([`ServerState::spawn_item`]: pairing at once, like vanilla's
 //!   `addFreshEntity`), ticks them (D7 step 6b: physics, despawn, pickup) and syncs them with
 //!   their viewers (step 6c: removals, then `sendChanges`).
@@ -18,18 +28,28 @@
 //! `container_set_slot` comes from the open menu's broadcast later in the tick.
 
 mod drops;
+mod explosion;
+mod falling;
 mod item;
+mod orb;
+mod static_view;
+mod summon;
 
 use std::collections::BTreeMap;
 
+use plank_game::entity::events::EntityEvent;
 use plank_game::entity::item::{ItemEntity, PickupTarget};
+use plank_game::entity::{Entity, EntityKind};
+use plank_game::world::level;
 use plank_items::ItemStack;
 use plank_nbt::Compound;
 use plank_types::ChunkPos;
 
 pub(crate) use drops::{CreativeDropThrottle, DropRate};
 
+use super::ServerState;
 use super::player::Player;
+use super::tracking::EntityView;
 
 /// A player's inventory as a pickup target (`Inventory.add`).
 pub(crate) struct PickupInventory<'a> {
@@ -123,10 +143,8 @@ impl ItemStore {
 }
 
 /// The per-level entity state that is not stored with chunks.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Entities {
-    /// The level random (spawn offsets and motions, yaw, push out of blocks).
-    random: plank_game::entity::item::JavaRandom,
     /// Items removed this tick (picked up or despawned), untracked at the sync step so their
     /// `remove_entities` follows the pickup's other packets (spike S5).
     discarded: Vec<i32>,
@@ -140,29 +158,7 @@ pub(crate) struct Entities {
     creative_drops: rustc_hash::FxHashMap<plank_ports::ConnectionId, CreativeDropThrottle>,
 }
 
-impl Default for Entities {
-    fn default() -> Self {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        // Any 64 bits of the clock make a seed.
-        #[allow(clippy::cast_possible_truncation)]
-        Self::with_seed(seed as i64)
-    }
-}
-
 impl Entities {
-    /// A state whose random starts from `seed` (tests).
-    pub fn with_seed(seed: i64) -> Self {
-        Self {
-            random: plank_game::entity::item::JavaRandom::new(seed),
-            discarded: Vec::new(),
-            collectors: Vec::new(),
-            drop_rates: rustc_hash::FxHashMap::default(),
-            creative_drops: rustc_hash::FxHashMap::default(),
-        }
-    }
-
     /// A player left: their drop limits go.
     pub fn remove_player(&mut self, connection: plank_ports::ConnectionId) {
         self.drop_rates.remove(&connection);
@@ -180,6 +176,83 @@ impl Entities {
         for throttle in self.creative_drops.values_mut() {
             throttle.tick();
         }
+    }
+}
+
+/// The tracker view of a store entity of a simulated or static kind (D8, D12); items are
+/// still tracked from the [`ItemStore`] (M7) until EA (W1) moves them.
+fn entity_view(entity: &Entity) -> Option<EntityView> {
+    match &entity.kind {
+        EntityKind::Item(_) => None,
+        EntityKind::ExperienceOrb(_) => orb::view(entity),
+        EntityKind::FallingBlock(_) => falling::view(entity),
+        EntityKind::PrimedTnt(_) => explosion::tnt_view(entity),
+        EntityKind::Static(_) => static_view::view(entity),
+    }
+}
+
+impl ServerState {
+    /// Step 6a″ (D8): the tracker pass of the store's non-player entities, right after the
+    /// chunk broadcast and before the block events (vanilla's `ChunkMap.tick`). The store holds
+    /// no tracked kind in W0, so nothing is sent; items keep their M7 tracker step
+    /// ([`ServerState::sync_items`]).
+    pub(super) fn tick_entity_trackers(&mut self) {
+        let ids: Vec<i32> = self.block_changes.context.entities.tick_list().to_vec();
+        for id in ids {
+            let view = self
+                .block_changes
+                .context
+                .entities
+                .get(id)
+                .and_then(entity_view);
+            if let Some(view) = view {
+                self.tracking.tick_entity(&view, &mut self.players);
+            }
+        }
+    }
+
+    /// Step 6b (D8, D47): the entity phase, then drain 2b; see the module documentation.
+    pub(super) fn tick_entity_phase(&mut self) {
+        let mark = self.outbox_len();
+        // (a) The players' `commonTick` part, frozen or not (players are never frozen).
+        self.players_common_tick();
+        // Today's item entities (M7): physics, despawn and pickup.
+        self.tick_items();
+        // (b)–(d) The domain entity phase over the store, while the game runs normally.
+        if self.tick_rate.runs_normally() {
+            let mut world = self.level_blocks();
+            level::entities(&mut world);
+        }
+        // Drain 2b: the phase's world side effects, then the entity outbox.
+        self.drain_phase_outbox(mark);
+        self.drain_entity_events();
+    }
+
+    /// Drains the entity outbox in order (D5, D23): spawns, removals, syncs and sounds go to
+    /// the trackers; player requests run the player's pipeline; explosions send their packet
+    /// work. W0: nothing produces entity events yet.
+    pub(super) fn drain_entity_events(&mut self) {
+        for event in self.block_changes.context.events.entities.take() {
+            match event {
+                EntityEvent::PlayerHurt {
+                    target,
+                    source,
+                    amount,
+                } => self.hurt_player(target, &source, amount),
+                EntityEvent::PlayerPush { target, motion } => self.push_player(target, motion),
+                EntityEvent::PlayerIgnite { target, ticks } => self.ignite_player(target, ticks),
+                EntityEvent::Explode(outcome) => self.send_explosion(&outcome),
+                other => self.apply_entity_event(&other),
+            }
+        }
+    }
+
+    /// The tracker side of one entity event (pairing at once, removals, data, syncs,
+    /// `take_item_entity`, `entity_event`, sounds, level events, transient blocks, teleports).
+    /// W0 stub: EA (W1) fills it.
+    #[allow(clippy::unused_self, reason = "M10 W0 stub: EA's body uses the state")]
+    fn apply_entity_event(&mut self, event: &EntityEvent) {
+        tracing::trace!("entity event not applied yet: {event:?}");
     }
 }
 

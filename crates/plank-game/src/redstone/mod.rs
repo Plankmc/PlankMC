@@ -31,10 +31,12 @@ pub mod note;
 pub mod observer;
 pub mod openable;
 pub mod ore;
+pub mod plate;
 pub mod repeater;
 pub mod signal;
 pub mod torch;
 pub mod trapped;
+pub mod tripwire;
 pub mod wire;
 
 /// The level's redstone state ([`WorldContext::redstone`](crate::world::WorldContext)).

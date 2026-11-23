@@ -5,19 +5,24 @@
 use super::CommandRegistry;
 
 pub(crate) mod admin_common;
+mod attribute;
 mod ban;
 mod ban_ip;
 mod banlist;
 mod clear;
+mod damage;
 mod defaultgamemode;
 mod deop;
 mod difficulty;
+mod effect;
+mod experience;
 mod fill;
 mod gamemode;
 mod gamerule;
 pub(crate) mod give;
 mod help;
 mod kick;
+mod kill;
 mod list;
 mod me;
 mod msg;
@@ -32,7 +37,9 @@ mod say;
 mod seed;
 mod setblock;
 mod setworldspawn;
+mod spawnpoint;
 mod stop;
+mod summon;
 mod teleport;
 mod tellraw;
 mod tick;
@@ -46,16 +53,23 @@ mod whitelist;
 /// Registers every built-in command. Keep vanilla's registration order: it is the order of
 /// the root's children in the `commands` packet and in `help`.
 pub fn register_all(registry: &mut CommandRegistry) {
+    // M10 (design D43): the entity and living commands' stubs register nothing until their
+    // owners fill them; their calls already sit in vanilla's order.
+    attribute::register(registry);
     clear::register(registry);
+    damage::register(registry);
     defaultgamemode::register(registry);
     difficulty::register(registry);
+    effect::register(registry);
     me::register(registry);
+    experience::register(registry);
     fill::register(registry);
     gamemode::register(registry);
     gamerule::register(registry);
     give::register(registry);
     help::register(registry);
     kick::register(registry);
+    kill::register(registry);
     list::register(registry);
     msg::register(registry);
     recipe::register(registry);
@@ -63,7 +77,9 @@ pub fn register_all(registry: &mut CommandRegistry) {
     seed::register(registry);
     version::register(registry);
     setblock::register(registry);
+    spawnpoint::register(registry);
     setworldspawn::register(registry);
+    summon::register(registry);
     teleport::register(registry);
     tellraw::register(registry);
     tick::register(registry);

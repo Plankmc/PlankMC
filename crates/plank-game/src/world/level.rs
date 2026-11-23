@@ -1,7 +1,7 @@
-//! The tick phase driver (M9 design D38): the four game-loop phases that run game rules over
-//! any [`BlockWorld`]. The application calls them at D7's steps 5a, 5c, 6a′ and 6b′ (only
-//! while the game runs normally, after the game time advanced); [`MemoryWorld::step`]
-//! runs them in that order for the in-process tests.
+//! The tick phase driver (M9 design D38): the game-loop phases that run game rules over any
+//! [`BlockWorld`]. The application calls them at D7's steps 5a, 5c, 6a′, 6b (the entity phase,
+//! M10 design D8) and 6b′ (only while the game runs normally, after the game time advanced);
+//! [`MemoryWorld::step`] runs them in that order for the in-process tests.
 //!
 //! `handling_tick` is set at the start of [`scheduled_ticks`] and cleared at the end of
 //! [`block_events`] (pistons read it).
@@ -32,6 +32,13 @@ pub fn random_ticks(world: &mut dyn BlockWorld, entity_ticking: &[ChunkPos]) {
 pub fn block_events(world: &mut dyn BlockWorld) {
     super::block_events::run(world);
     world.context().handling_tick = false;
+}
+
+/// Step 6b (M10 design D8): the domain part of the entity phase
+/// ([`crate::entity::tick_entities`]); the players' `commonTick` part runs before it and the
+/// entity outbox is drained after it (drain 2b).
+pub fn entities(world: &mut dyn BlockWorld) {
+    crate::entity::tick_entities(world);
 }
 
 /// Step 6b′: the block-entity tickers (D9).

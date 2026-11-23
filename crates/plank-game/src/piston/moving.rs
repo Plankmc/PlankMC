@@ -250,7 +250,11 @@ pub fn ticker(world: &mut dyn BlockWorld, pos: BlockPos) {
         remove(world, pos);
         land(world, pos, &piston);
     } else {
-        piston.progress = (piston.progress + STEP).min(1.0);
+        // M10 (design D40): entities in the way move with the progress about to be reached.
+        let next = piston.progress + STEP;
+        super::entities::move_collided_entities(world, pos, next, &piston);
+        super::entities::move_stuck_entities(world, pos, next, &piston);
+        piston.progress = next.min(1.0);
         store(world, pos, piston);
     }
 }

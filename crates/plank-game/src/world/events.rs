@@ -218,6 +218,9 @@ pub struct WorldEvents {
     light: Vec<LightWork>,
     poi: Vec<SectionPos>,
     poi_seen: HashSet<SectionPos>,
+    /// The entity outbox (M10 design D5): entity side effects and player requests, drained by
+    /// the application after the entity phase (drain 2b) and the other phases.
+    pub entities: crate::entity::events::EntityEvents,
 }
 
 impl WorldEvents {
@@ -290,7 +293,10 @@ impl WorldEvents {
 
     /// Whether nothing at all is recorded.
     pub fn is_empty(&self) -> bool {
-        self.events.is_empty() && self.light.is_empty() && self.poi.is_empty()
+        self.events.is_empty()
+            && self.light.is_empty()
+            && self.poi.is_empty()
+            && self.entities.is_empty()
     }
 }
 

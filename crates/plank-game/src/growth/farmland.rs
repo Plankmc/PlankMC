@@ -7,7 +7,8 @@
 //! loses one moisture level; dry farmland at 0 turns into dirt (`setBlockAndUpdate`) unless the
 //! block above is in `#maintains_farmland`. Moisture writes use flags 2. Paper's
 //! `tick-rates.wet-farmland` and `tick-rates.dry-farmland` are 1 (D2): no random tick is
-//! skipped. Entities standing on farmland that turns into dirt are not pushed up (M10).
+//! skipped. Entities standing on farmland that turns into dirt are pushed up
+//! ([`crate::entity::push_up`], M10 design D40).
 //!
 //! Dirt paths share the reaction but do not tick randomly; the scheduled tick that turns both
 //! into dirt under a solid block is the families' ([`crate::blocks::families`]).
@@ -53,6 +54,7 @@ pub fn random_tick(
     } else if !maintained(world.as_dyn(), pos)
         && let Some(dirt) = default_of(BASE)
     {
+        let dirt = crate::entity::push_up::push_entities_up(world, state, dirt, pos);
         world.set_block_default(pos, dirt, UpdateFlags::ALL);
     }
 }

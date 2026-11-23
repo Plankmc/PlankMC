@@ -43,7 +43,14 @@
 //! spikes ([`dripstone`]), fire and soul fire and the nether portal ([`crate::fire`]), rails
 //! ([`crate::rail`]), the daylight detector ([`crate::redstone::daylight`]) and shelves
 //! ([`crate::blocks::shelf`]); living corals schedule their death from [`coral`]. Only M10's and
-//! M11's classes stay deferred. The M9b plants' and coral blocks' `setPlacedBy` (a head's
+//! M11's classes stay deferred.
+//!
+//! M10 (design D46) maps big dripleaf ([`crate::blocks::dripleaf`]), keeps only detector rails
+//! (vehicles, M11 or later) and M11's sculk deferred, and routes the entity hooks
+//! (`entity_inside`, `step_on`, `fall_on`, `update_entity_movement_after_fall_on`,
+//! `collision_shape_for`) and the explosion hooks to [`crate::blocks::contact`],
+//! [`crate::redstone::plate`], [`crate::redstone::tripwire`], [`crate::blocks::tnt`],
+//! [`crate::blocks::dripleaf`] and [`crate::entity::physics::shapes`]. The M9b plants' and coral blocks' `setPlacedBy` (a head's
 //! random age, the small dripleaf's upper half, the mossy carpet's topper, the dried ghast's
 //! sound, a dry coral block's death tick) is the [`BlockBehaviour::set_placed_by`] hook, and
 //! crops and mushrooms read the light where they stand ([`crate::world::light`]).
@@ -80,22 +87,29 @@ mod tests;
 #[cfg(test)]
 mod tier2_tests;
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use plank_data::blocks::{BLOCKS, block_index};
-use plank_types::BlockPos;
+use plank_data::shapes::Aabb;
+use plank_types::{BlockPos, Vec3};
 
 use super::BlockBehaviour;
 use super::reactor::{AnalogKind, GrowingKind, RailKind, Reactor, reactor};
 use super::shape_update::ShapeUpdate;
 use super::{amethyst, cauldron, composter, coral as coral_blocks, shelf, weathering};
 use crate::block_entity::{gateway, jukebox, lectern};
+use crate::entity::EntityRef;
+use crate::entity::physics::inside::InsideEffectCollector;
+use crate::entity::physics::movement::FallDamage;
+use crate::entity::physics::shapes::CollisionContext;
 use crate::growth;
 use crate::interaction::place_context::{PlaceContext, Placer};
 use crate::redstone::{
     bell, bulb, button, comparator, crafter, daylight, diode, dispenser, hopper, lamp, lever, note,
-    observer, openable, ore, repeater, signal, torch, trapped, wire,
+    observer, openable, ore, plate, repeater, signal, torch, trapped, tripwire, wire,
 };
+use crate::world::explosion::ExplosionParams;
 use crate::world::flags::UpdateFlags;
 use crate::world::precipitation::Precipitation;
 use crate::world::random::SimpleRandom;
@@ -273,15 +287,16 @@ pub enum Family {
     Rail,
     DaylightDetector,
     Shelf,
+    /// Big dripleaf and its stem (M10 D39; until RS fills it, as when deferred).
+    BigDripleaf,
 }
 
 /// Probe classes that are not implemented yet, with the milestone that implements them
 /// (`M10` = entities; `M11` = mobs and sculk; `M12` = world generation features).
 pub const DEFERRED: &[(&str, &str)] = &[
-    ("BigDripleafBlock", "M10"),
-    ("BigDripleafStemBlock", "M10"),
     ("CalibratedSculkSensorBlock", "M11"),
-    ("DetectorRailBlock", "M10"),
+    // Vehicles (and with them detector rails) are deferred to M11 or later (M10 D1).
+    ("DetectorRailBlock", "M11"),
     ("PotentSulfurBlock", "M11"),
     ("SculkSensorBlock", "M11"),
     ("SculkShriekerBlock", "M11"),
@@ -528,6 +543,7 @@ fn family_of_class(class: &str, name: &str) -> Option<Family> {
         "RailBlock" | "PoweredRailBlock" => F::Rail,
         "DaylightDetectorBlock" => F::DaylightDetector,
         "ShelfBlock" => F::Shelf,
+        "BigDripleafBlock" | "BigDripleafStemBlock" => F::BigDripleaf,
         _ => return None,
     })
 }
@@ -681,6 +697,7 @@ pub fn state_for_placement(
         F::Rail => rail::state_for_placement(world, fresh, context),
         F::DaylightDetector => daylight::state_for_placement(world, fresh, context),
         F::Shelf => shelf::state_for_placement(world, fresh, context),
+        F::BigDripleaf => crate::blocks::dripleaf::state_for_placement(world, default, context),
     }
 }
 
@@ -791,6 +808,7 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
         }
         F::Plain
         | F::Deferred
+        | F::BigDripleaf
         | F::Unreplaceable
         | F::Waterlogged
         | F::Axis
@@ -989,6 +1007,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Rail(RailKind::Detector) => {}
             R::Rail(_) => rail::neighbor_changed(world, state, pos, source, moved),
             R::Shelf => shelf::neighbor_changed(world, state, pos, source, moved),
+            R::Tnt => crate::blocks::tnt::neighbor_changed(world, state, pos),
             _ => {}
         }
     }
@@ -1027,6 +1046,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Rail(RailKind::Detector) => {}
             R::Rail(_) => rail::on_place(world, state, pos, old, moved),
             R::Shelf => shelf::on_place(world, state, pos, old, moved),
+            R::Tnt => crate::blocks::tnt::on_place(world, state, pos, old),
             _ => {}
         }
     }
@@ -1066,11 +1086,16 @@ impl BlockBehaviour for FamiliesBehaviour {
             | R::Composter
             | R::Jukebox
             | R::Lectern
-            | R::Analog(_) => {
+            | R::Analog(_)
+            | R::Cake
+            | R::RespawnAnchor => {
                 crate::redstone::analog::affect_neighbors_after_removal(world, old, pos, moved);
             }
             R::Rail(_) => rail::affect_neighbors_after_removal(world, old, pos, moved),
             R::Shelf => shelf::affect_neighbors_after_removal(world, old, pos, moved),
+            R::PressurePlate(kind) => {
+                plate::affect_neighbors_after_removal(world, kind, old, pos, moved);
+            }
             _ => {}
         }
     }
@@ -1110,7 +1135,10 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Chorus => ticked::chorus(world, state, pos),
             R::Tilled => ticked::tilled(world, state, pos),
             R::Scaffolding => ticked::scaffolding(world, state, pos),
-            R::Falling => ticked::falling(world, state, pos),
+            R::Falling(_) => ticked::falling(world, state, pos),
+            R::PressurePlate(kind) => plate::tick(world, kind, state, pos),
+            R::Tripwire => tripwire::tick(world, state, pos),
+            R::BigDripleaf => crate::blocks::dripleaf::tick(world, state, pos),
             R::Fire => fire::tick::tick(world, state, pos),
             R::Bamboo | R::GrowingHead(_) | R::GrowingBody(_) => {
                 growth_plants::tick(world, state, pos);
@@ -1229,8 +1257,12 @@ impl BlockBehaviour for FamiliesBehaviour {
         pos: BlockPos,
         player: i32,
     ) {
-        if let Reactor::Fire | Reactor::SoulFire = reactor(state) {
-            fire::place::player_will_destroy(world, state, pos, player);
+        match reactor(state) {
+            Reactor::Fire | Reactor::SoulFire => {
+                fire::place::player_will_destroy(world, state, pos, player);
+            }
+            Reactor::Tnt => crate::blocks::tnt::player_will_destroy(world, state, pos, player),
+            _ => {}
         }
     }
 
@@ -1280,6 +1312,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::DaylightDetector => daylight::is_signal_source(state),
             R::Lectern => lectern::is_signal_source(state),
             R::Jukebox => jukebox::is_signal_source(state),
+            R::PressurePlate(kind) => plate::is_signal_source(kind, state),
             _ => false,
         }
     }
@@ -1305,6 +1338,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::DaylightDetector => daylight::signal(world, state, pos, direction),
             R::Lectern => lectern::signal(world, state, pos, direction),
             R::Jukebox => jukebox::signal(world, state, pos, direction),
+            R::PressurePlate(kind) => plate::signal(kind, state, direction),
             _ => 0,
         }
     }
@@ -1327,6 +1361,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Button => button::direct_signal(world, state, pos, direction),
             R::TrappedChest => trapped::direct_signal(world, state, pos, direction),
             R::Lectern => lectern::direct_signal(world, state, pos, direction),
+            R::PressurePlate(kind) => plate::direct_signal(kind, state, direction),
             _ => 0,
         }
     }
@@ -1345,6 +1380,99 @@ impl BlockBehaviour for FamiliesBehaviour {
             Reactor::Repeater => repeater::wire_connects(state, direction),
             Reactor::Observer => observer::wire_connects(state, direction),
             _ => direction.is_some() && self.is_signal_source(state),
+        }
+    }
+
+    // M10 (design D46).
+
+    fn entity_inside(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        entity: EntityRef,
+        precise: bool,
+        collector: &mut InsideEffectCollector,
+    ) {
+        match reactor(state) {
+            Reactor::PressurePlate(kind) => {
+                plate::entity_inside(world, kind, state, pos, entity, collector);
+            }
+            Reactor::Tripwire => tripwire::entity_inside(world, state, pos, entity, collector),
+            Reactor::BigDripleaf => {
+                crate::blocks::dripleaf::entity_inside(
+                    world, state, pos, entity, precise, collector,
+                );
+            }
+            _ => {
+                crate::blocks::contact::entity_inside(
+                    world, state, pos, entity, precise, collector,
+                );
+            }
+        }
+    }
+
+    fn step_on(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos, entity: EntityRef) {
+        match reactor(state) {
+            Reactor::RedstoneOre => ore::step_on(world, state, pos, entity),
+            _ => crate::blocks::contact::step_on(world, state, pos, entity),
+        }
+    }
+
+    fn fall_on(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        entity: EntityRef,
+        fall_distance: f64,
+    ) -> FallDamage {
+        crate::blocks::contact::fall_on(world, state, pos, entity, fall_distance)
+    }
+
+    fn update_entity_movement_after_fall_on(
+        &self,
+        world: &dyn BlockWorld,
+        state: u16,
+        motion: Vec3,
+        living: bool,
+        suppresses_bounce: bool,
+    ) -> Vec3 {
+        crate::blocks::contact::update_entity_movement_after_fall_on(
+            world,
+            state,
+            motion,
+            living,
+            suppresses_bounce,
+        )
+    }
+
+    fn collision_shape_for(
+        &self,
+        world: &dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        context: &CollisionContext,
+    ) -> Cow<'static, [Aabb]> {
+        crate::entity::physics::shapes::collision_shape_for(world, state, pos, context)
+    }
+
+    fn drop_from_explosion(&self, state: u16, explosion: &ExplosionParams) -> bool {
+        match reactor(state) {
+            Reactor::Tnt => crate::blocks::tnt::drop_from_explosion(state, explosion),
+            _ => true,
+        }
+    }
+
+    fn was_exploded(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        explosion: &ExplosionParams,
+    ) {
+        if reactor(state) == Reactor::Tnt {
+            crate::blocks::tnt::was_exploded(world, state, pos, explosion);
         }
     }
 }

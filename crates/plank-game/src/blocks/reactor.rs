@@ -10,7 +10,8 @@
 //! owning module (fluids, redstone, pistons, the ticked families, containers).
 //!
 //! The table is complete for M9 and M9b; the M9b bodies arrive with their packages (the W0
-//! routing calls their stubs).
+//! routing calls their stubs). M10 (design D46) adds pressure plates, tripwire strings, the
+//! falling blocks by kind, TNT, cakes, respawn anchors and big dripleaf.
 
 use std::sync::OnceLock;
 
@@ -98,8 +99,9 @@ pub enum Reactor {
     Tilled,
     /// Scaffolding (the distance tick).
     Scaffolding,
-    /// Falling blocks (their tick does nothing until M10).
-    Falling,
+    /// Falling blocks, by kind (M10 design D17; their fall tick stays in
+    /// [`crate::blocks::families::ticked::falling`]).
+    Falling(FallingKind),
     /// A block whose only M9 reaction is its analog output (comparator input).
     Analog(AnalogKind),
     // M9b (design D39).
@@ -191,8 +193,49 @@ pub enum Reactor {
     Shelf,
     /// The end gateway.
     EndGateway,
+    // M10 (design D46).
+    /// Pressure plates, by kind (D39).
+    PressurePlate(PlateKind),
+    /// Tripwire strings (D39).
+    Tripwire,
+    /// TNT (D18).
+    Tnt,
+    /// Cakes and candle cakes (D30; their analog output is unchanged).
+    Cake,
+    /// Respawn anchors (D32; their analog output is unchanged).
+    RespawnAnchor,
+    /// Big dripleaf (D39; the stem has no reaction).
+    BigDripleaf,
     /// No reaction.
     None,
+}
+
+/// Which falling block a [`Reactor::Falling`] is (M10 design D17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FallingKind {
+    /// Sand, red sand, gravel and the other colored falling blocks.
+    Plain,
+    /// Suspicious sand and gravel (`BrushableBlock`).
+    Brushable,
+    /// The dragon egg (delay 5, teleports).
+    DragonEgg,
+    /// Concrete powder (hardens in water).
+    ConcretePowder,
+    /// Anvils (damage and chipping).
+    Anvil,
+}
+
+/// Which pressure plate a [`Reactor::PressurePlate`] is (M10 design D39).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlateKind {
+    /// Wooden plates: every entity not ignoring block triggers.
+    Everything,
+    /// Stone and polished blackstone plates: living entities.
+    Mobs,
+    /// The light weighted plate (gold, max 15).
+    Light,
+    /// The heavy weighted plate (iron, max 150).
+    Heavy,
 }
 
 /// Which growing plant a [`Reactor::GrowingHead`] or [`Reactor::GrowingBody`] is.
@@ -332,17 +375,15 @@ fn reactor_of_class(class: &str, name: &str) -> Reactor {
         "ChorusPlantBlock" | "ChorusFlowerBlock" => R::Chorus,
         "FarmlandBlock" | "PathBlock" => R::Tilled,
         "ScaffoldingBlock" => R::Scaffolding,
-        "SandBlock"
-        | "ColoredFallingBlock"
-        | "BrushableBlock"
-        | "DragonEggBlock"
-        | "ConcretePowderBlock"
-        | "AnvilBlock" => R::Falling,
+        "SandBlock" | "ColoredFallingBlock" => R::Falling(FallingKind::Plain),
+        "BrushableBlock" => R::Falling(FallingKind::Brushable),
+        "DragonEggBlock" => R::Falling(FallingKind::DragonEgg),
+        "ConcretePowderBlock" => R::Falling(FallingKind::ConcretePowder),
+        "AnvilBlock" => R::Falling(FallingKind::Anvil),
         "ShulkerBoxBlock" => R::Analog(A::ShulkerBox),
-        "CakeBlock" => R::Analog(A::Cake),
-        "CandleCakeBlock" => R::Analog(A::CandleCake),
+        "CakeBlock" | "CandleCakeBlock" => R::Cake,
         "EndPortalFrameBlock" => R::Analog(A::EndPortalFrame),
-        "RespawnAnchorBlock" => R::Analog(A::RespawnAnchor),
+        "RespawnAnchorBlock" => R::RespawnAnchor,
         "BeehiveBlock" => R::Analog(A::Beehive),
         "ChiseledBookShelfBlock" => R::Analog(A::ChiseledBookshelf),
         "CopperGolemStatueBlock" | "WeatheringCopperGolemStatueBlock" => {
@@ -438,6 +479,30 @@ fn m9b_reactor_of_class(class: &str, name: &str) -> Reactor {
         "LecternBlock" => R::Lectern,
         "ShelfBlock" => R::Shelf,
         "EndGatewayBlock" => R::EndGateway,
+        _ => m10_reactor_of_class(class, name),
+    }
+}
+
+/// The M10 reactors (design D46).
+fn m10_reactor_of_class(class: &str, name: &str) -> Reactor {
+    use Reactor as R;
+    match class {
+        "PressurePlateBlock"
+            if matches!(
+                name,
+                "minecraft:stone_pressure_plate" | "minecraft:polished_blackstone_pressure_plate"
+            ) =>
+        {
+            R::PressurePlate(PlateKind::Mobs)
+        }
+        "PressurePlateBlock" => R::PressurePlate(PlateKind::Everything),
+        "WeightedPressurePlateBlock" if name == "minecraft:light_weighted_pressure_plate" => {
+            R::PressurePlate(PlateKind::Light)
+        }
+        "WeightedPressurePlateBlock" => R::PressurePlate(PlateKind::Heavy),
+        "TripWireBlock" => R::Tripwire,
+        "TntBlock" => R::Tnt,
+        "BigDripleafBlock" => R::BigDripleaf,
         _ => R::None,
     }
 }
@@ -526,11 +591,14 @@ mod tests {
             ("farmland", R::Tilled),
             ("dirt_path", R::Tilled),
             ("scaffolding", R::Scaffolding),
-            ("sand", R::Falling),
-            ("anvil", R::Falling),
-            ("white_concrete_powder", R::Falling),
+            ("sand", R::Falling(FallingKind::Plain)),
+            ("anvil", R::Falling(FallingKind::Anvil)),
+            (
+                "white_concrete_powder",
+                R::Falling(FallingKind::ConcretePowder),
+            ),
             ("shulker_box", R::Analog(A::ShulkerBox)),
-            ("cake", R::Analog(A::Cake)),
+            ("cake", R::Cake),
             ("stone", R::None),
             ("air", R::None),
         ] {
@@ -610,6 +678,42 @@ mod tests {
             ("lectern", R::Lectern),
             ("oak_shelf", R::Shelf),
             ("end_gateway", R::EndGateway),
+        ] {
+            assert_eq!(of(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn m10_blocks_have_their_reactor() {
+        use Reactor as R;
+        for (name, expected) in [
+            (
+                "oak_pressure_plate",
+                R::PressurePlate(PlateKind::Everything),
+            ),
+            ("stone_pressure_plate", R::PressurePlate(PlateKind::Mobs)),
+            (
+                "polished_blackstone_pressure_plate",
+                R::PressurePlate(PlateKind::Mobs),
+            ),
+            (
+                "light_weighted_pressure_plate",
+                R::PressurePlate(PlateKind::Light),
+            ),
+            (
+                "heavy_weighted_pressure_plate",
+                R::PressurePlate(PlateKind::Heavy),
+            ),
+            ("tripwire", R::Tripwire),
+            ("tnt", R::Tnt),
+            ("cake", R::Cake),
+            ("white_candle_cake", R::Cake),
+            ("respawn_anchor", R::RespawnAnchor),
+            ("big_dripleaf", R::BigDripleaf),
+            ("big_dripleaf_stem", R::None),
+            ("gravel", R::Falling(FallingKind::Plain)),
+            ("suspicious_sand", R::Falling(FallingKind::Brushable)),
+            ("dragon_egg", R::Falling(FallingKind::DragonEgg)),
         ] {
             assert_eq!(of(name), expected, "{name}");
         }

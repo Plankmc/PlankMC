@@ -17,6 +17,7 @@ mod chat;
 mod chunk_packet;
 mod chunk_view;
 mod chunks;
+mod combat;
 pub mod commands;
 mod containers;
 mod debug;
@@ -270,7 +271,6 @@ pub(crate) struct ServerState {
     outstanding_loads: FxHashMap<Uuid, u32>,
     /// The rolling player autosave (R66).
     player_saves: PlayerSaveSchedule,
-    next_entity_id: i32,
     /// The tab list latency broadcast timer (D14).
     latency_timer: chat::LatencyTimer,
     /// Players seeing each other and the locator bar (M4 W1-A).
@@ -292,7 +292,7 @@ pub(crate) struct ServerState {
     tick_samples: TickSamples,
     /// Block changes waiting for the broadcast, the rules' outbox and the acks (M7 D6, D7).
     block_changes: block_world::BlockChanges,
-    /// Item entity state outside the chunks: the level random and drop limits (M7 D26).
+    /// Item entity state outside the chunks: the drop limits (M7 D26).
     entities: entities::Entities,
     /// Digging states and the drop random (M7 D12, D16).
     interaction: interaction::InteractionState,
@@ -351,7 +351,6 @@ impl ServerState {
             pending: FxHashMap::default(),
             pending_by_conn: FxHashMap::default(),
             outstanding_loads: FxHashMap::default(),
-            next_entity_id: 1,
             latency_timer: chat::LatencyTimer::default(),
             tracking: tracking::Tracking::default(),
             tick_count: 0,
@@ -460,6 +459,12 @@ impl ServerState {
             {
                 let all = action.action == play::PlayerActionKind::DropAllItems;
                 self.drop_from_hand(connection, all);
+            }
+            // M10 (D35, D36, D38, D32): combat and respawn packets (W0 stubs until CI and DR).
+            // M10 (D29, D32, D35, D36, D38): combat, respawn, releasing the used item and the
+            // spear stab (ignored until M10b).
+            ref packet if combat::is_combat_packet(packet) => {
+                self.handle_combat_packet(connection, packet);
             }
             // M7 W3-J: digging (the other actions join this dispatch).
             S::PlayerAction(action) => self.handle_player_action(connection, action),
@@ -690,8 +695,8 @@ impl ServerState {
         now: Instant,
         previous_name: Option<&str>,
     ) {
-        let entity_id = self.next_entity_id;
-        self.next_entity_id += 1;
+        // The entity id allocator is shared with the rules' entities (M10 D5).
+        let entity_id = self.block_changes.context.entity_ids.next();
         let name = request.profile.name.clone();
         let id = request.profile.id;
         let connection = request.connection;
@@ -795,7 +800,9 @@ impl ServerState {
         self.world.level_state.game_time()
     }
 
-    /// One tick, in the order of §4.2 with M9's phases (design D7; `level_tick`).
+    /// One tick, in the order of §4.2 with M9's phases (design D7; `level_tick`) and M10's
+    /// (design D8, D47): 6a″ entity trackers, the 6b entity phase with drain 2b, the Spigot TNT
+    /// counter reset after 6b′ and the 6b″ player living ticks.
     fn tick(&mut self, now: Instant) {
         // 1. Time: the tick rate manager first, then game time, clocks and weather while the
         // game runs normally (M6 D16).
@@ -866,6 +873,10 @@ impl ServerState {
             &mut self.players,
         );
 
+        // 6a″ (M10 D8). The non-player entity trackers, after the chunk broadcast and before
+        // the block events (vanilla's `ChunkMap.tick`).
+        self.tick_entity_trackers();
+
         // 6a′ (M9 D7). Block events, then outbox drain 2.
         if runs {
             let mark = self.outbox_len();
@@ -876,8 +887,9 @@ impl ServerState {
         // 6b. Digging (M7 D12): its level events and crack stages go out at once, block
         // changes and drops with the next tick's broadcast, like vanilla.
         self.tick_digging(now);
-        // 6b. Item entities (M7 D7, D26): physics, despawn and pickup.
-        self.tick_items();
+        // 6b. The entity phase (M10 D8): the players' `commonTick` part, the item entities
+        // (M7 D7, D26: physics, despawn and pickup), the store's entities, then drain 2b.
+        self.tick_entity_phase();
 
         // 6. Chunk batches.
         for player in self.players.values_mut() {
@@ -902,6 +914,11 @@ impl ServerState {
             self.tick_block_entities();
             self.drain_phase_outbox(mark);
         }
+        // Spigot's `max-tnt-per-tick` counter (M10 D18).
+        self.block_changes.context.entities.reset_tnt_counter();
+
+        // 6b″ (M10 D8, D33). The player living ticks, in connection order.
+        self.tick_players_living();
 
         // M9 D30: the debug subscriptions advance every tick, frozen or not.
         self.tick_debug_subscriptions();

@@ -4,6 +4,7 @@
 pub mod bone_meal;
 pub mod bucket;
 pub mod clip;
+pub mod consume;
 pub mod destroy_speed;
 pub mod dig;
 pub mod place;

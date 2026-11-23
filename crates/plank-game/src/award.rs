@@ -1,0 +1,81 @@
+//! Statistics and advancement triggers (M10 design D4): the [`AwardSink`] port.
+//!
+//! Vanilla awards statistics (`Player.awardStat`) and fires advancement criteria triggers at
+//! many call sites of the damage pipeline, item use, pickup and death. Plank has neither
+//! statistics nor advancements yet, so the rules call a no-op sink at vanilla's call sites
+//! with the stat or trigger id as a named constant ([`stat`], [`trigger`]); a later milestone
+//! fills one adapter. The sink lives in [`crate::world::WorldContext::award`].
+
+/// Receives the statistics and advancement triggers the rules award (D4).
+pub trait AwardSink: std::fmt::Debug + Send {
+    /// `Player.awardStat(stat, amount)` for the player with entity id `player`.
+    fn award_stat(&mut self, player: i32, stat: &'static str, amount: i32) {
+        let _ = (player, stat, amount);
+    }
+
+    /// A criteria trigger (`CriteriaTriggers.<trigger>.trigger(player, ...)`) for the player
+    /// with entity id `player`.
+    fn trigger(&mut self, player: i32, trigger: &'static str) {
+        let _ = (player, trigger);
+    }
+}
+
+/// The sink of M10: every award is dropped.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoAwards;
+
+impl AwardSink for NoAwards {}
+
+/// Custom statistic ids (`Stats.*`, `minecraft:custom` entries) the M10 rules award.
+pub mod stat {
+    /// `Stats.DAMAGE_DEALT` (tenths of a heart).
+    pub const DAMAGE_DEALT: &str = "minecraft:damage_dealt";
+    /// `Stats.DAMAGE_DEALT_ABSORBED`.
+    pub const DAMAGE_DEALT_ABSORBED: &str = "minecraft:damage_dealt_absorbed";
+    /// `Stats.DAMAGE_DEALT_RESISTED`.
+    pub const DAMAGE_DEALT_RESISTED: &str = "minecraft:damage_dealt_resisted";
+    /// `Stats.DAMAGE_TAKEN`.
+    pub const DAMAGE_TAKEN: &str = "minecraft:damage_taken";
+    /// `Stats.DAMAGE_ABSORBED`.
+    pub const DAMAGE_ABSORBED: &str = "minecraft:damage_absorbed";
+    /// `Stats.DAMAGE_RESISTED`.
+    pub const DAMAGE_RESISTED: &str = "minecraft:damage_resisted";
+    /// `Stats.DAMAGE_BLOCKED_BY_SHIELD`.
+    pub const DAMAGE_BLOCKED_BY_SHIELD: &str = "minecraft:damage_blocked_by_shield";
+    /// `Stats.ITEM_PICKED_UP` (per item).
+    pub const PICKED_UP: &str = "minecraft:picked_up";
+    /// `Stats.ITEM_USED` (per item).
+    pub const ITEM_USED: &str = "minecraft:used";
+    /// `Stats.DEATHS`.
+    pub const DEATHS: &str = "minecraft:deaths";
+    /// `Stats.PLAYER_KILLS`.
+    pub const PLAYER_KILLS: &str = "minecraft:player_kills";
+    /// `Stats.TIME_SINCE_DEATH` (reset on death).
+    pub const TIME_SINCE_DEATH: &str = "minecraft:time_since_death";
+    /// `Stats.EAT_CAKE_SLICE`.
+    pub const EAT_CAKE_SLICE: &str = "minecraft:eat_cake_slice";
+    /// `Stats.FALL_ONE_CM`.
+    pub const FALL_ONE_CM: &str = "minecraft:fall_one_cm";
+}
+
+/// Advancement criteria trigger ids (`CriteriaTriggers.*`) the M10 rules fire.
+pub mod trigger {
+    /// `CriteriaTriggers.ENTITY_HURT_PLAYER`.
+    pub const ENTITY_HURT_PLAYER: &str = "minecraft:entity_hurt_player";
+    /// `CriteriaTriggers.PLAYER_HURT_ENTITY`.
+    pub const PLAYER_HURT_ENTITY: &str = "minecraft:player_hurt_entity";
+    /// `CriteriaTriggers.CONSUME_ITEM`.
+    pub const CONSUME_ITEM: &str = "minecraft:consume_item";
+    /// `CriteriaTriggers.USED_TOTEM`.
+    pub const USED_TOTEM: &str = "minecraft:used_totem";
+    /// `CriteriaTriggers.ENTITY_KILLED_PLAYER`.
+    pub const ENTITY_KILLED_PLAYER: &str = "minecraft:entity_killed_player";
+    /// `CriteriaTriggers.PLAYER_KILLED_ENTITY`.
+    pub const PLAYER_KILLED_ENTITY: &str = "minecraft:player_killed_entity";
+    /// `CriteriaTriggers.EFFECTS_CHANGED`.
+    pub const EFFECTS_CHANGED: &str = "minecraft:effects_changed";
+    /// `CriteriaTriggers.FALL_FROM_HEIGHT`.
+    pub const FALL_FROM_HEIGHT: &str = "minecraft:fall_from_height";
+    /// `CriteriaTriggers.ITEM_DURABILITY_CHANGED`.
+    pub const ITEM_DURABILITY_CHANGED: &str = "minecraft:item_durability_changed";
+}

@@ -24,8 +24,11 @@
 //! The constants are vanilla's (`WaterFluid`, `LavaFluid`, FL §1.2): water ticks every 5 game
 //! ticks with a drop-off of 1 and a slope search of 4; lava 30, 2 and 2, or 10, 1 and 4 where
 //! the dimension has `gameplay/fast_lava` (D22, [`super::lava::params`]).
+//!
+//! M10 (design D11) adds the flow vector entities are pushed along ([`flow_vector`],
+//! vanilla's `FlowingFluid.getFlow`; the W0 stub answers no flow, CF fills it in W2).
 
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 
 use super::state::{FluidState, fluid_state, is_lava_type, is_water_type};
 use super::{FLOWING_LAVA, FLOWING_WATER, LAVA, WATER, hold, lava, wall};
@@ -609,6 +612,13 @@ impl SpreadContext {
         }
         hole
     }
+}
+
+/// `FlowingFluid.getFlow`: the normalised direction the fluid at `pos` (in block `state`)
+/// flows, from the heights of its sides (M10 design D11; W0 stub: no flow).
+pub fn flow_vector(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> Vec3 {
+    let _ = (world, pos, state);
+    Vec3::default()
 }
 
 #[cfg(test)]

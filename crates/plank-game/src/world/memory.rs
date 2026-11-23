@@ -6,17 +6,26 @@
 //! chunk is block and entity ticking unless [`MemoryWorld::set_ticking`] says otherwise;
 //! clients updates are recorded in order ([`MemoryWorld::changed`]); obstruction boxes,
 //! container viewers and players are given by the test. [`MemoryWorld::step`] runs whole ticks
-//! of the M9 phases (design D38).
+//! of the M9 phases (design D38) and the M10 entity phase (M10 design D8, D46).
+//!
+//! Players (M10 design D46): [`MemoryWorld::add_player`] files a player's facts, their proxy
+//! in the entity index and a minimal [`LivingState`], so domain packages test the entity and
+//! living rules tick by tick; the entity phase runs the players' `commonTick` part, then the
+//! entities, then applies the entity outbox's player requests (`PlayerHurt`) through
+//! [`crate::living::damage::hurt`].
 //!
 //! Light (M9b design D40): chunks start without light data, which reads as full sky light and
 //! no block light ([`super::light`]); [`MemoryWorld::light_all`] lights every chunk with M8's
 //! engine, and the setters write single levels. The environment, the biome of new chunks and
 //! the sea level are set by the test too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
 
 use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::shapes::Aabb;
+use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::light::{AreaChunk, LightArea, LightChunks, LightEngine, VanillaLightTable};
 use plank_world::{
@@ -28,6 +37,8 @@ use super::be_tickers::{self, Ticker};
 use super::updater::NeighborUpdater;
 use super::{BlockWorld, ContainerViewer, Environment, PlayerFacts, WorldContext, level};
 use crate::blocks::{self, BlockBehaviour};
+use crate::entity::events::EntityEvent;
+use crate::living::{Abilities, LivingCtx, LivingEvents, LivingState};
 
 /// An in-memory world; see the module documentation.
 #[derive(Debug)]
@@ -40,6 +51,9 @@ pub struct MemoryWorld {
     obstacles: Vec<Aabb>,
     viewers: Vec<ContainerViewer>,
     players: Vec<PlayerFacts>,
+    /// The living state and living outbox of each player added with
+    /// [`MemoryWorld::add_player`], by entity id.
+    living: BTreeMap<i32, (LivingState, LivingEvents)>,
     /// The biome new chunks are filled with.
     biome: u32,
     game_time: i64,
@@ -72,6 +86,7 @@ impl MemoryWorld {
             obstacles: Vec::new(),
             viewers: Vec::new(),
             players: Vec::new(),
+            living: BTreeMap::new(),
             biome: 0,
             game_time: 0,
             context: WorldContext::default(),
@@ -167,6 +182,66 @@ impl MemoryWorld {
     /// Sets the players in the level ([`BlockWorld::players`]).
     pub fn set_players(&mut self, players: Vec<PlayerFacts>) {
         self.players = players;
+    }
+
+    /// Adds a player (M10 design D46): their facts ([`BlockWorld::players`]), their proxy in
+    /// the entity index and a fresh player [`LivingState`]. A player with the same entity id
+    /// is replaced.
+    pub fn add_player(&mut self, facts: PlayerFacts) {
+        let id = facts.entity_id;
+        self.players.retain(|player| player.entity_id != id);
+        self.players.push(facts);
+        self.context.entities.add_player(id, facts.bounding_box);
+        self.living
+            .insert(id, (LivingState::new_player(), LivingEvents::new()));
+    }
+
+    /// The living state of the player with entity id `id`.
+    pub fn living(&self, id: i32) -> Option<&LivingState> {
+        self.living.get(&id).map(|(state, _)| state)
+    }
+
+    /// The living state of the player with entity id `id`, mutable.
+    pub fn living_mut(&mut self, id: i32) -> Option<&mut LivingState> {
+        self.living.get_mut(&id).map(|(state, _)| state)
+    }
+
+    /// The living outbox of the player with entity id `id`, emptied.
+    pub fn take_living_events(&mut self, id: i32) -> Vec<crate::living::LivingEvent> {
+        self.living
+            .get_mut(&id)
+            .map_or_else(Vec::new, |(_, events)| events.take())
+    }
+
+    /// The entity phase (M10 design D8): the players' `commonTick` part, the entities, then
+    /// the entity outbox's player requests in order (the other events stay queued).
+    fn entity_phase(&mut self) {
+        for (state, _) in self.living.values_mut() {
+            crate::living::tick::common_tick(state);
+        }
+        level::entities(self);
+        let events = self.context.events.entities.take();
+        for event in events {
+            match event {
+                EntityEvent::PlayerHurt {
+                    target,
+                    source,
+                    amount,
+                } => {
+                    if let Some((mut state, events)) = self.living.remove(&target) {
+                        let mut ctx = MemoryLivingCtx {
+                            world: self,
+                            id: target,
+                            events,
+                        };
+                        crate::living::damage::hurt(&mut state, &mut ctx, &source, amount);
+                        let events = ctx.events;
+                        self.living.insert(target, (state, events));
+                    }
+                }
+                other => self.context.events.entities.push(other),
+            }
+        }
     }
 
     /// Replaces the level's environment snapshot ([`WorldContext::environment`]).
@@ -278,7 +353,7 @@ impl MemoryWorld {
 
     /// Runs `n` whole ticks (M9 design D38): game time + 1, then the scheduled ticks (5a), the
     /// random ticks over every created ticking chunk in chunk order (5c), the block events
-    /// (6a′) and the block-entity tickers (6b′).
+    /// (6a′), the entity phase (6b, M10 design D8) and the block-entity tickers (6b′).
     pub fn step(&mut self, n: u32) {
         for _ in 0..n {
             self.game_time += 1;
@@ -292,6 +367,7 @@ impl MemoryWorld {
             chunks.sort_unstable();
             level::random_ticks(self, &chunks);
             level::block_events(self);
+            self.entity_phase();
             match self.ticker_dispatch {
                 Some(mut dispatch) => be_tickers::run_with(self, &mut dispatch),
                 None => level::block_entities(self),
@@ -335,6 +411,37 @@ impl MemoryWorld {
             self.chunks.insert(chunk_pos, chunk);
         }
         self.chunks.get_mut(&chunk_pos)
+    }
+}
+
+/// The [`LivingCtx`] of a [`MemoryWorld`] player: empty equipment, no abilities.
+struct MemoryLivingCtx<'a> {
+    world: &'a mut MemoryWorld,
+    id: i32,
+    events: LivingEvents,
+}
+
+impl LivingCtx for MemoryLivingCtx<'_> {
+    fn entity_id(&self) -> i32 {
+        self.id
+    }
+
+    fn world(&mut self) -> &mut dyn BlockWorld {
+        self.world
+    }
+
+    fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
+        static EMPTY: OnceLock<ItemStack> = OnceLock::new();
+        let _ = slot;
+        EMPTY.get_or_init(|| ItemStack::EMPTY)
+    }
+
+    fn abilities(&self) -> Abilities {
+        Abilities::default()
+    }
+
+    fn events(&mut self) -> &mut LivingEvents {
+        &mut self.events
     }
 }
 
@@ -715,6 +822,36 @@ mod tests {
             })
             .collect();
         assert_eq!(codes, [3, 4]);
+    }
+
+    /// M10 W0 (design D46): a player is filed in the index with a living state, and the entity
+    /// phase consumes the player requests of the entity outbox (the stub pipeline hurts
+    /// nobody) while other entity events stay queued.
+    #[test]
+    fn players_are_filed_and_the_entity_phase_consumes_requests() {
+        use crate::entity::index::IndexEntry;
+        use crate::living::damage::DamageSource;
+        use plank_types::Vec3;
+
+        let mut world = MemoryWorld::new();
+        world.add_player(PlayerFacts::standing(7, Vec3::new(0.5, 64.0, 0.5)));
+        assert_eq!(world.players().len(), 1);
+        assert!(world.living(7).is_some());
+        let around = [0.0, 64.0, 0.0, 1.0, 65.0, 1.0];
+        let found = world.context_ref().entities.query(&around, |_| true);
+        assert_eq!(found, [IndexEntry::Player(7)]);
+        let entities = &mut world.context().events.entities;
+        entities.push(EntityEvent::PlayerHurt {
+            target: 7,
+            source: DamageSource::of("minecraft:generic"),
+            amount: 2.0,
+        });
+        entities.push(EntityEvent::Spawned { id: 9 });
+        world.step(1);
+        assert_eq!(
+            world.context_ref().events.entities.events(),
+            [EntityEvent::Spawned { id: 9 }]
+        );
     }
 
     #[test]

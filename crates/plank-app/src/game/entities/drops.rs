@@ -116,8 +116,9 @@ impl ServerState {
                     thrower,
                     owner,
                 } => {
-                    let motion =
-                        motion.unwrap_or_else(|| default_motion(&mut self.entities.random));
+                    let motion = motion.unwrap_or_else(|| {
+                        default_motion(&mut self.block_changes.context.entity_random)
+                    });
                     let spawn = SpawnSpec {
                         pos,
                         motion,
@@ -198,7 +199,7 @@ impl ServerState {
             look,
             false,
             thrower,
-            &mut self.entities.random,
+            &mut self.block_changes.context.entity_random,
         );
         self.spawn_item(stack, &spawn)
     }

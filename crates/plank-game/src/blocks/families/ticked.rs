@@ -7,7 +7,7 @@
 //!   with drops (`destroyBlock(pos, true)`); a cactus flower has no tick of its own (it goes
 //!   at once in its shape update);
 //! * farmland that cannot survive, and a dirt path whatever is above it, turn into dirt with
-//!   flags 3 (players are not pushed up: M10);
+//!   flags 3, pushing entities up ([`crate::entity::push_up`], M10 design D40);
 //! * scaffolding recomputes `distance` and `bottom`: a new distance of 7 destroys it with
 //!   drops, unless it already was 7 (vanilla makes it fall, which does nothing until M10, D1);
 //!   any other change is set with flags 3;
@@ -59,10 +59,12 @@ pub fn tilled(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     turn_to_dirt(world, pos);
 }
 
-/// `FarmlandBlock.turnToDirt`: dirt with flags 3. Entities standing on the block are not
-/// pushed up (M10).
+/// `FarmlandBlock.turnToDirt`: dirt with flags 3, entities standing on the block pushed up
+/// first ([`crate::entity::push_up`], M10 design D40).
 fn turn_to_dirt(world: &mut dyn BlockWorld, pos: BlockPos) {
     if let Some(dirt) = state::default_of(DIRT) {
+        let old = world.state(pos);
+        let dirt = crate::entity::push_up::push_entities_up(world, old, dirt, pos);
         world.set_block_default(pos, dirt, UpdateFlags::ALL);
     }
 }

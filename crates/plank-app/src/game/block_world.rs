@@ -51,6 +51,12 @@ use super::world_state::game_rules::GameRules;
 const PLAYER_HALF_WIDTH: f64 = 0.3;
 /// Height of a standing player's bounding box.
 const PLAYER_HEIGHT: f64 = 1.8;
+/// Height of a crouching player's bounding box.
+const CROUCHING_HEIGHT: f64 = 1.5;
+/// Eye height of a standing player.
+const STANDING_EYE_HEIGHT: f64 = 1.62;
+/// Eye height of a crouching player.
+const CROUCHING_EYE_HEIGHT: f64 = 1.27;
 
 /// What block changes leave behind between ticks.
 #[derive(Debug)]
@@ -204,9 +210,10 @@ fn infiniburn(dimension: &DimensionType) -> &'static str {
     })
 }
 
-/// The game rules the block rules read (D13; M9b D4), as they are now.
+/// The game rules the block rules read (D13; M9b D4; M10 D46), as they are now.
 fn rules(rules: &GameRules) -> Rules {
     let defaults = Rules::default();
+    let int = |name: &str, default: i32| rules.get_int(name).unwrap_or(default);
     Rules {
         random_tick_speed: rules
             .get_int("random_tick_speed")
@@ -221,6 +228,25 @@ fn rules(rules: &GameRules) -> Rules {
             .unwrap_or(defaults.max_snow_accumulation_height),
         spread_vines: rules.get_bool("spread_vines"),
         block_drops: rules.get_bool("block_drops"),
+        entity_drops: rules.get_bool("entity_drops"),
+        mob_griefing: rules.get_bool("mob_griefing"),
+        tnt_explodes: rules.get_bool("tnt_explodes"),
+        tnt_explosion_drop_decay: rules.get_bool("tnt_explosion_drop_decay"),
+        block_explosion_drop_decay: rules.get_bool("block_explosion_drop_decay"),
+        mob_explosion_drop_decay: rules.get_bool("mob_explosion_drop_decay"),
+        projectiles_can_break_blocks: rules.get_bool("projectiles_can_break_blocks"),
+        fall_damage: rules.get_bool("fall_damage"),
+        fire_damage: rules.get_bool("fire_damage"),
+        drowning_damage: rules.get_bool("drowning_damage"),
+        freeze_damage: rules.get_bool("freeze_damage"),
+        natural_health_regeneration: rules.get_bool("natural_health_regeneration"),
+        keep_inventory: rules.get_bool("keep_inventory"),
+        show_death_messages: rules.get_bool("show_death_messages"),
+        immediate_respawn: rules.get_bool("immediate_respawn"),
+        pvp: rules.get_bool("pvp"),
+        respawn_radius: int("respawn_radius", defaults.respawn_radius),
+        max_entity_cramming: int("max_entity_cramming", defaults.max_entity_cramming),
+        mob_drops: rules.get_bool("mob_drops"),
     }
 }
 
@@ -377,7 +403,7 @@ impl ServerState {
         self.refresh_rules();
         self.refresh_difficulty();
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players);
-        let players = player_snapshot(&self.players);
+        let players = player_snapshot(&self.players, &self.tracking);
         let obstacles = self
             .players
             .values()
@@ -406,19 +432,46 @@ impl ServerState {
     }
 }
 
-/// The players in the level as the block rules see them (M9b D4), in connection order.
+/// The players in the level as the block and entity rules see them (M9b D4; M10 D5), in
+/// connection order.
 fn player_snapshot(
     players: &rustc_hash::FxHashMap<plank_ports::ConnectionId, super::player::Player>,
+    tracking: &super::tracking::Tracking,
 ) -> Vec<PlayerFacts> {
     let mut connections: Vec<_> = players.keys().copied().collect();
     connections.sort_unstable();
     connections
         .into_iter()
-        .filter_map(|connection| players.get(&connection))
-        .map(|player| PlayerFacts {
-            entity_id: player.entity_id(),
-            feet: player.pos(),
-            spectator: player.is_spectator(),
+        .filter_map(|connection| players.get(&connection).map(|p| (connection, p)))
+        .map(|(connection, player)| {
+            let feet = player.pos();
+            let crouching = tracking.is_crouching(connection);
+            let (height, eye) = if crouching {
+                (CROUCHING_HEIGHT, CROUCHING_EYE_HEIGHT)
+            } else {
+                (PLAYER_HEIGHT, STANDING_EYE_HEIGHT)
+            };
+            let game_mode = player.game_mode();
+            PlayerFacts {
+                entity_id: player.entity_id(),
+                feet,
+                bounding_box: [
+                    feet.x - PLAYER_HALF_WIDTH,
+                    feet.y,
+                    feet.z - PLAYER_HALF_WIDTH,
+                    feet.x + PLAYER_HALF_WIDTH,
+                    feet.y + height,
+                    feet.z + PLAYER_HALF_WIDTH,
+                ],
+                eyes: plank_types::Vec3::new(feet.x, feet.y + eye, feet.z),
+                game_mode,
+                // Players do not die before M10's damage pipeline (W2 fills it).
+                alive: true,
+                sneaking: crouching,
+                creative_flying: game_mode == plank_types::GameMode::Creative && player.is_flying(),
+                spectator: player.is_spectator(),
+                on_ground: player.on_ground(),
+            }
         })
         .collect()
 }

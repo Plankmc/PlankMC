@@ -19,18 +19,26 @@
 //! * [`menu`], [`inventory`], [`container`]: menus, player inventories and container blocks;
 //! * [`recipe`]: the recipe manager, matching and unlocks;
 //! * [`providers`]: the context number providers of compost, furnace and brewing fuel (M9b);
-//! * [`entity`]: item entities;
-//! * [`util`]: Java hash iteration order.
+//! * [`entity`]: the entity store, entity physics and the simulated kinds (M7 items; M10);
+//! * [`living`], [`attribute`], [`enchant`], [`combat`], [`award`]: living entities, the
+//!   damage pipeline, effects, food and experience; attributes; the enchantment-effect
+//!   evaluator; melee; the statistics and advancements port (M10);
+//! * [`util`]: Java hash iteration order and `java.util.Random`.
 //!
 //! Design: `reference/m7-research/M7-M8-DESIGN.md`, decisions D4 and D6-D30;
-//! `reference/m9-research/M9-DESIGN.md` for M9, `reference/m9-research/M9B-DESIGN.md` for M9b.
+//! `reference/m9-research/M9-DESIGN.md` for M9, `reference/m9-research/M9B-DESIGN.md` for M9b,
+//! `reference/m10-research/M10-DESIGN.md` for M10.
 
 #![forbid(unsafe_code)]
 
+pub mod attribute;
+pub mod award;
 pub mod block_entity;
 pub mod blocks;
+pub mod combat;
 pub mod container;
 pub mod embedded;
+pub mod enchant;
 pub mod entity;
 pub mod environment;
 pub mod fire;
@@ -38,6 +46,7 @@ pub mod fluids;
 pub mod growth;
 pub mod interaction;
 pub mod inventory;
+pub mod living;
 pub mod loot;
 pub mod menu;
 pub mod piston;

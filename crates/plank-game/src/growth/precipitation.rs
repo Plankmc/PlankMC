@@ -8,7 +8,8 @@
 //! * [`pile_snow`]: while raining and the rule is above 0, where the biome snows at the top
 //!   ([`should_snow`]: cold enough, block light below 10, air or a snow layer that survives
 //!   there), a snow layer gains one layer below `min(rule, 8)` or one layer is placed (flags
-//!   3). Entities are not pushed up (M10). A snow layer never becomes the motion-blocking top,
+//!   3); a layer added to a snow layer pushes entities up first ([`crate::entity::push_up`],
+//!   M10 design D40). A snow layer never becomes the motion-blocking top,
 //!   so the layers grow in place up to the cap (S7).
 //!
 //! Paper sends these writes through `BlockFormEvent`, which is not modelled (D2).
@@ -52,7 +53,9 @@ pub fn pile_snow(world: &mut dyn BlockWorld, biome: u32, top: BlockPos) -> bool 
         if layers >= rule.min(MAX_SNOW_LAYERS) {
             return false;
         }
-        world.set_block_default(top, with_int(state, "layers", layers + 1), UpdateFlags::ALL)
+        let grown = with_int(state, "layers", layers + 1);
+        let grown = crate::entity::push_up::push_entities_up(world, state, grown, top);
+        world.set_block_default(top, grown, UpdateFlags::ALL)
     } else {
         world.set_block_default(top, snow, UpdateFlags::ALL)
     }

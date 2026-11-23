@@ -122,9 +122,8 @@ impl ServerState {
             );
             return None;
         }
-        let id = self.next_entity_id;
-        self.next_entity_id += 1;
-        let yaw = self.entities.random.next_float() * 360.0;
+        let id = self.block_changes.context.entity_ids.next();
+        let yaw = self.block_changes.context.entity_random.next_float() * 360.0;
         let item = ItemEntity::new(Uuid::new_v4().as_u128(), stack, spawn, yaw);
         self.tracking
             .add_entity(&view(id, &item), &mut self.players);
@@ -141,8 +140,7 @@ impl ServerState {
         }
         // Items loaded with a chunk.
         for mut item in std::mem::take(&mut self.world.chunks.items.arrivals) {
-            let id = self.next_entity_id;
-            self.next_entity_id += 1;
+            let id = self.block_changes.context.entity_ids.next();
             if item.uuid == 0 {
                 item.uuid = Uuid::new_v4().as_u128();
             }
@@ -152,7 +150,7 @@ impl ServerState {
         }
 
         if self.tick_rate.runs_normally() {
-            let random = &mut self.entities.random;
+            let random = &mut self.block_changes.context.entity_random;
             let discarded = &mut self.entities.discarded;
             let (store, blocks) = self.world.chunks.items_and_blocks();
             let ids: Vec<i32> = store.live.keys().copied().collect();
@@ -173,7 +171,10 @@ impl ServerState {
         self.pick_up_items();
     }
 
-    /// `Player.aiStep`'s touch of nearby items, for every player who can pick up.
+    /// `Player.aiStep`'s touch of nearby items, for every player who can pick up. M10 moves it
+    /// into the player living tick (step 6b″, design D8) once S1 and S6 confirm the timing;
+    /// until then it runs at the end of the item tick, where spike S5's order (take, the
+    /// receiving slots, then `remove_entities`, all in one tick) is pinned.
     fn pick_up_items(&mut self) {
         let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
         connections.sort_unstable();

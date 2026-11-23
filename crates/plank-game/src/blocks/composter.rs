@@ -151,6 +151,8 @@ pub fn add_layer(world: &mut dyn BlockWorld, pos: BlockPos, state: u16, item: &I
     }
     let new_level = level(state).saturating_add(layers).clamp(0, READY_LEVEL);
     let new_state = with_int(state, "level", new_level);
+    // M10 (design D40): the rising contents push entities up.
+    let new_state = crate::entity::push_up::push_entities_up(world, state, new_state, pos);
     world.set_block_default(pos, new_state, UpdateFlags::ALL);
     if new_level == READY_LEVEL {
         schedule_block_tick(world, pos, state, READY_DELAY);

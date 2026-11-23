@@ -2,5 +2,7 @@
 //!
 //! * [`java_hash`]: Java `HashSet<BlockPos>` / `HashMap<BlockPos, _>` iteration order (M9
 //!   design D24), where vanilla's update order depends on it.
+//! * [`java_random`]: `java.util.Random`, the level's entity random (M10 design D3).
 
 pub mod java_hash;
+pub mod java_random;

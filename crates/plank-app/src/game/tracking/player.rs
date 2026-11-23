@@ -1,0 +1,552 @@
+//! The player entity tracker (M4 design D9-D11): each placed player's [`Tracked`] state
+//! (vanilla's `ServerEntity` plus `seenBy`), its synched data, the viewer update, the change
+//! pass (`ServerEntity.sendChanges` with Paper patch 0031) and the player's entity tick.
+//!
+//! Split out of `tracking.rs` mechanically in M10 W0 (design D45): no behaviour changed. PL
+//! (W2) owns it.
+
+#[allow(
+    clippy::wildcard_imports,
+    reason = "a part of the tracker split out mechanically: it sees the whole module"
+)]
+use super::*;
+
+// =============================================================================================
+// Synched data and attributes
+// =============================================================================================
+
+/// The synched data values of a player that M4 can change (every other index keeps its
+/// default and is never sent).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct AvatarData {
+    /// Index 0: shared flags.
+    pub(super) flags: u8,
+    /// Index 6: pose id.
+    pub(super) pose: i32,
+    /// Index 9: health.
+    pub(super) health: f32,
+    /// Index 15: main hand (0 left, 1 right).
+    pub(super) main_hand: i32,
+    /// Index 16: displayed skin parts.
+    pub(super) skin_parts: u8,
+}
+
+impl AvatarData {
+    /// The defaults of `defineSynchedData` (health 1.0, right-handed, standing).
+    pub(super) const DEFAULT: Self = Self {
+        flags: 0,
+        pose: pose::STANDING,
+        health: 1.0,
+        main_hand: 1,
+        skin_parts: 0,
+    };
+
+    /// The indices this model covers, ascending (vanilla's packing order).
+    pub(super) const INDICES: [u8; 5] = [
+        player_data::SHARED_FLAGS,
+        player_data::POSE,
+        player_data::HEALTH,
+        player_data::MAIN_HAND,
+        player_data::SKIN_PARTS,
+    ];
+
+    pub(super) fn value(&self, index: u8) -> EntityDataValue {
+        match index {
+            player_data::SHARED_FLAGS => EntityDataValue::Byte(self.flags),
+            player_data::POSE => EntityDataValue::Pose(self.pose),
+            player_data::HEALTH => EntityDataValue::Float(self.health),
+            player_data::MAIN_HAND => EntityDataValue::humanoid_arm(self.main_hand),
+            _ => EntityDataValue::Byte(self.skin_parts),
+        }
+    }
+
+    pub(super) fn item(&self, index: u8) -> EntityDataItem {
+        EntityDataItem {
+            index,
+            value: self.value(index),
+        }
+    }
+
+    /// `SynchedEntityData.getNonDefaultValues`.
+    pub(super) fn non_default(&self) -> Vec<EntityDataItem> {
+        Self::INDICES
+            .into_iter()
+            .filter(|&index| self.value(index) != Self::DEFAULT.value(index))
+            .map(|index| self.item(index))
+            .collect()
+    }
+}
+
+/// `SynchedEntityData` for [`AvatarData`]: values plus a dirty bit per index.
+#[derive(Debug, Clone)]
+pub(super) struct SynchedData {
+    pub(super) values: AvatarData,
+    pub(super) dirty: u32,
+}
+
+impl SynchedData {
+    /// The values a player is placed with. Vanilla sets them while the player loads, so the
+    /// non-default ones start dirty and the first change pass sends them to viewers and self.
+    pub(super) fn placed(player: &Player) -> Self {
+        let values = AvatarData {
+            health: PLAYER_HEALTH,
+            main_hand: player.main_hand(),
+            skin_parts: player.skin_parts(),
+            ..AvatarData::DEFAULT
+        };
+        let dirty = values
+            .non_default()
+            .iter()
+            .fold(0, |mask, item| mask | 1 << item.index);
+        Self { values, dirty }
+    }
+
+    pub(super) fn is_dirty(&self) -> bool {
+        self.dirty != 0
+    }
+
+    /// `SynchedEntityData.set`: marks the index dirty only when the value changes.
+    pub(super) fn set(&mut self, index: u8, update: impl FnOnce(&mut AvatarData)) {
+        let before = self.values.value(index);
+        update(&mut self.values);
+        if self.values.value(index) != before {
+            self.dirty |= 1 << index;
+        }
+    }
+
+    pub(super) fn set_flag(&mut self, flag: u8, on: bool) {
+        self.set(player_data::SHARED_FLAGS, |v| {
+            if on {
+                v.flags |= flag;
+            } else {
+                v.flags &= !flag;
+            }
+        });
+    }
+
+    /// `SynchedEntityData.packDirty`: the dirty values in index order, clearing them.
+    pub(super) fn pack_dirty(&mut self) -> Option<Vec<EntityDataItem>> {
+        if self.dirty == 0 {
+            return None;
+        }
+        let items = AvatarData::INDICES
+            .into_iter()
+            .filter(|&index| self.dirty & (1 << index) != 0)
+            .map(|index| self.values.item(index))
+            .collect();
+        self.dirty = 0;
+        Some(items)
+    }
+}
+
+// =============================================================================================
+// Tracker state
+// =============================================================================================
+
+/// The tracker of one player entity: vanilla's `ServerEntity` and `seenBy`.
+#[derive(Debug)]
+pub(super) struct Tracked {
+    pub(super) entity_id: i32,
+    pub(super) uuid: Uuid,
+    /// The viewers (`seenBy`).
+    pub(super) seen_by: BTreeSet<ConnectionId>,
+    /// `positionCodec` base: the last position sent.
+    pub(super) base: Vec3,
+    pub(super) last_yaw: i8,
+    pub(super) last_pitch: i8,
+    pub(super) last_head_yaw: i8,
+    /// `yHeadRot`: set to the yaw by every entity tick (`Player.aiStep`), so it lags one tick.
+    pub(super) head_yaw: f32,
+    pub(super) was_on_ground: bool,
+    pub(super) tick_count: u32,
+    pub(super) teleport_delay: u32,
+    /// `SteppedInterpolationTracker.ticksSinceLastStep` (starts at -1).
+    pub(super) ticks_since_last_step: i32,
+    /// Paper patch 0031: a viewer was added since the last change pass.
+    pub(super) force_resync: bool,
+    pub(super) data: SynchedData,
+    /// `trackedDataValues`: the non-default values as of the last data sync (pairing uses it).
+    pub(super) pairing_values: Vec<EntityDataItem>,
+    pub(super) attributes: Attributes,
+    pub(super) swing: SwingState,
+    /// `Entity.firstTick`: until the first entity tick ends, no waypoint connection is made.
+    pub(super) first_tick: bool,
+}
+
+impl Tracked {
+    /// `ServerEntity`'s constructor and `ChunkMap.addEntity` for a placed player.
+    pub(super) fn new(player: &Player) -> Self {
+        let data = SynchedData::placed(player);
+        let pairing_values = data.values.non_default();
+        Self {
+            entity_id: player.entity_id(),
+            uuid: player.uuid(),
+            seen_by: BTreeSet::new(),
+            base: player.pos(),
+            last_yaw: pack_degrees(player.yaw()),
+            last_pitch: pack_degrees(player.pitch()),
+            last_head_yaw: pack_degrees(player.yaw()),
+            head_yaw: player.yaw(),
+            was_on_ground: player.on_ground(),
+            tick_count: 0,
+            teleport_delay: 0,
+            ticks_since_last_step: -1,
+            force_resync: false,
+            data,
+            pairing_values,
+            // A player loaded from a save reads its attribute instances from the file
+            // (`readAdditionalSaveData`), so they exist before its first tick and its first
+            // pairing bundle carries them; the first tick's sync sends them again.
+            attributes: Attributes {
+                created: player.loaded_from_save(),
+                ..Attributes::default()
+            },
+            swing: SwingState::default(),
+            first_tick: true,
+        }
+    }
+
+    /// `ServerEntity.sendPairingData` as one bundle; `add_entity` carries the current
+    /// position (Paper patch 0031).
+    pub(super) fn pairing_bundle(&self, player: &Player) -> Vec<Bytes> {
+        let pos = player.pos();
+        let mut packets = Vec::with_capacity(6);
+        packets.extend(encode(&BundleDelimiter));
+        packets.extend(encode(&AddEntity {
+            entity_id: VarInt(self.entity_id),
+            uuid: self.uuid,
+            entity_type: VarInt(player_entity_type()),
+            x: pos.x,
+            y: pos.y,
+            z: pos.z,
+            velocity: LpVec3::ZERO,
+            pitch: self.last_pitch,
+            yaw: self.last_yaw,
+            head_yaw: self.last_head_yaw,
+            data: VarInt(0),
+        }));
+        if !self.pairing_values.is_empty() {
+            packets.extend(encode(&SetEntityData {
+                entity_id: VarInt(self.entity_id),
+                items: self.pairing_values.clone(),
+            }));
+        }
+        if self.attributes.created {
+            packets.extend(encode(&UpdateAttributes {
+                entity_id: VarInt(self.entity_id),
+                attributes: self.attributes.all(),
+            }));
+        }
+        // `sendPairingData`: the equipment after the attributes (M7 D24).
+        if let Some(equipment) = crate::game::inventory::equipment::pairing_packet(player) {
+            packets.extend(encode(&equipment));
+        }
+        packets.extend(encode(&BundleDelimiter));
+        packets
+    }
+}
+
+/// `minecraft:entity_type` id of `minecraft:player`.
+pub(super) fn player_entity_type() -> i32 {
+    pub(super) static ID: OnceLock<i32> = OnceLock::new();
+    *ID.get_or_init(|| {
+        static_registry("minecraft:entity_type")
+            .and_then(|registry| registry.id_of("minecraft:player"))
+            .and_then(|id| i32::try_from(id).ok())
+            .unwrap_or_else(|| panic!("minecraft:player is in the generated registry"))
+    })
+}
+
+impl Tracking {
+    /// `ServerPlayer.updateOptions` stores skin parts and main hand in synched data when the
+    /// client information arrives; Plank copies them at the next tracker tick, before anything
+    /// reads them.
+    pub(super) fn sync_client_options(
+        &mut self,
+        connection: ConnectionId,
+        players: &FxHashMap<ConnectionId, Player>,
+    ) {
+        let (Some(player), Some(tracked)) =
+            (players.get(&connection), self.tracked.get_mut(&connection))
+        else {
+            return;
+        };
+        let (skin_parts, main_hand) = (player.skin_parts(), player.main_hand());
+        tracked
+            .data
+            .set(player_data::SKIN_PARTS, |v| v.skin_parts = skin_parts);
+        tracked
+            .data
+            .set(player_data::MAIN_HAND, |v| v.main_hand = main_hand);
+    }
+
+    /// `moonrise$tick`: pairs new viewers and unpairs the ones that no longer see the player.
+    pub(super) fn update_viewers(
+        &mut self,
+        connection: ConnectionId,
+        order: &[(i32, ConnectionId)],
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let (Some(entity), Some(tracked)) =
+            (players.get(&connection), self.tracked.get_mut(&connection))
+        else {
+            return;
+        };
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        for &(_, viewer) in order {
+            let Some(viewer_player) = players.get(&viewer) else {
+                continue;
+            };
+            let visible = can_see(viewer_player, entity);
+            let seen = tracked.seen_by.contains(&viewer);
+            if visible && !seen {
+                added.push(viewer);
+            } else if !visible && seen {
+                removed.push(viewer);
+            }
+        }
+        let bundle = if added.is_empty() {
+            Vec::new()
+        } else {
+            tracked.pairing_bundle(entity)
+        };
+        for viewer in added {
+            tracked.seen_by.insert(viewer);
+            tracked.force_resync = true;
+            for packet in &bundle {
+                send_to(players, viewer, packet);
+            }
+        }
+        if !removed.is_empty()
+            && let Some(bytes) = encode(&RemoveEntities::single(tracked.entity_id))
+        {
+            for viewer in removed {
+                tracked.seen_by.remove(&viewer);
+                send_to(players, viewer, &bytes);
+            }
+        }
+    }
+
+    /// `ServerEntity.sendChanges` (non-passenger path) with Paper patch 0031.
+    #[allow(clippy::too_many_lines)] // one vanilla method, kept in its order
+    pub(super) fn send_changes(
+        &mut self,
+        connection: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let (Some(entity), Some(tracked)) =
+            (players.get(&connection), self.tracked.get_mut(&connection))
+        else {
+            return;
+        };
+        let current = entity.pos();
+        let (yaw, pitch, on_ground) = (entity.yaw(), entity.pitch(), entity.on_ground());
+
+        // `updateTracking`.
+        tracked.ticks_since_last_step += 1;
+        let gate = tracked.force_resync
+            || tracked.tick_count.is_multiple_of(UPDATE_INTERVAL)
+            || tracked.data.is_dirty()
+            || tracked.attributes.initial_due;
+        let mut outgoing: Vec<Bytes> = Vec::new();
+        let mut to_self: Vec<Bytes> = Vec::new();
+        if gate {
+            let yaw_packed = pack_degrees(yaw);
+            let pitch_packed = pack_degrees(pitch);
+            let should_send_rotation = (i32::from(yaw_packed) - i32::from(tracked.last_yaw)).abs()
+                >= TOLERANCE_LEVEL_ROTATION
+                || (i32::from(pitch_packed) - i32::from(tracked.last_pitch)).abs()
+                    >= TOLERANCE_LEVEL_ROTATION;
+            tracked.teleport_delay += 1;
+            // `getPositionPath` then `clear`.
+            let ticks = tracked.ticks_since_last_step;
+            tracked.ticks_since_last_step = 0;
+            let path = if ticks > 0 {
+                PositionPath::Stepped(vec![PositionStep {
+                    position: current,
+                    tick_offset: VarInt(ticks),
+                }])
+            } else {
+                PositionPath::Linear(current)
+            };
+            let delta = Vec3::new(
+                current.x - tracked.base.x,
+                current.y - tracked.base.y,
+                current.z - tracked.base.z,
+            );
+            let position_changed = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z
+                >= TOLERANCE_LEVEL_POSITION;
+            let should_send_position =
+                position_changed || tracked.tick_count.is_multiple_of(FORCED_POS_UPDATE_PERIOD);
+
+            // `createMovePacket`: (packet, has position, has rotation).
+            let sync = |path: PositionPath| EntityPositionSync {
+                entity_id: VarInt(tracked.entity_id),
+                position: path,
+                yaw,
+                pitch,
+                on_ground,
+            };
+            let packet: Option<(Option<Bytes>, bool, bool)> = if tracked.force_resync
+                || tracked.teleport_delay > FORCED_TELEPORT_PERIOD
+                || tracked.was_on_ground != on_ground
+            {
+                tracked.was_on_ground = on_ground;
+                tracked.teleport_delay = 0;
+                Some((encode(&sync(path)), true, true))
+            } else if should_send_position {
+                match encode_delta(tracked.base, &path) {
+                    None => Some((encode(&sync(path)), true, true)),
+                    Some(delta) if should_send_rotation => Some((
+                        encode(&MoveEntityPosRot {
+                            entity_id: VarInt(tracked.entity_id),
+                            delta,
+                            yaw: yaw_packed,
+                            pitch: pitch_packed,
+                            on_ground,
+                        }),
+                        true,
+                        true,
+                    )),
+                    Some(delta) => Some((
+                        encode(&MoveEntityPos {
+                            entity_id: VarInt(tracked.entity_id),
+                            delta,
+                            on_ground,
+                        }),
+                        true,
+                        false,
+                    )),
+                }
+            } else if should_send_rotation {
+                Some((
+                    encode(&MoveEntityRot {
+                        entity_id: VarInt(tracked.entity_id),
+                        on_ground,
+                        yaw: yaw_packed,
+                        pitch: pitch_packed,
+                    }),
+                    false,
+                    true,
+                ))
+            } else {
+                None
+            };
+
+            if let Some((bytes, has_position, has_rotation)) = packet {
+                outgoing.extend(bytes);
+                if has_position {
+                    tracked.base = current;
+                }
+                if has_rotation {
+                    tracked.last_yaw = yaw_packed;
+                    tracked.last_pitch = pitch_packed;
+                }
+            }
+            // `sendDirtyEntityData`: viewers and self.
+            for bytes in dirty_data(tracked) {
+                outgoing.push(bytes.clone());
+                to_self.push(bytes);
+            }
+
+            let head_packed = pack_degrees(tracked.head_yaw);
+            if (i32::from(head_packed) - i32::from(tracked.last_head_yaw)).abs()
+                >= TOLERANCE_LEVEL_ROTATION
+            {
+                outgoing.extend(encode(&RotateHead {
+                    entity_id: VarInt(tracked.entity_id),
+                    head_yaw: head_packed,
+                }));
+                tracked.last_head_yaw = head_packed;
+            }
+            tracked.force_resync = false;
+        }
+        tracked.tick_count += 1;
+
+        // Viewers get everything in order; self only the synched data and attributes.
+        let viewers: Vec<ConnectionId> = tracked.seen_by.iter().copied().collect();
+        for viewer in viewers {
+            for packet in &outgoing {
+                send_to(players, viewer, packet);
+            }
+        }
+        for packet in &to_self {
+            send_to(players, connection, packet);
+        }
+    }
+
+    /// The entity tick of a player, which vanilla runs after the tracker: head yaw, pose,
+    /// swing, and the end of the first tick (attributes and waypoint become available).
+    pub(super) fn entity_tick(
+        &mut self,
+        connection: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let Some(player) = players.get(&connection) else {
+            return;
+        };
+        let Some(tracked) = self.tracked.get_mut(&connection) else {
+            return;
+        };
+        // `Player.aiStep`: the head follows the body.
+        tracked.head_yaw = player.yaw();
+        // `Player.updatePlayerPose` (every pose fits: no collisions in M4).
+        let crouching = tracked.data.values.flags & FLAG_SHIFT_KEY_DOWN != 0 && !player.is_flying();
+        let pose = if crouching {
+            pose::CROUCHING
+        } else {
+            pose::STANDING
+        };
+        tracked.data.set(player_data::POSE, |v| v.pose = pose);
+        tracked.swing.tick();
+        if !tracked.first_tick {
+            return;
+        }
+        tracked.first_tick = false;
+        tracked.attributes.created = true;
+        tracked.attributes.initial_due = true;
+        // The player's waypoint reaches the others now (capture line 272).
+        let views = self.waypoint_views(players);
+        let mut out = Vec::new();
+        self.waypoints.update_waypoint(&views, connection, &mut out);
+        send_waypoints(players, out);
+    }
+
+    /// Whether a player is crouching (its pose), for the eye height of a drop.
+    pub(in crate::game) fn is_crouching(&self, connection: ConnectionId) -> bool {
+        self.tracked
+            .get(&connection)
+            .is_some_and(|t| t.data.values.pose == pose::CROUCHING)
+    }
+}
+
+/// `sendDirtyEntityData`: dirty synched data (refreshing the pairing snapshot), then dirty
+/// attributes.
+pub(super) fn dirty_data(tracked: &mut Tracked) -> Vec<Bytes> {
+    let mut packets = Vec::new();
+    if let Some(items) = tracked.data.pack_dirty() {
+        tracked.pairing_values = tracked.data.values.non_default();
+        packets.extend(encode(&SetEntityData {
+            entity_id: VarInt(tracked.entity_id),
+            items,
+        }));
+    }
+    let attributes = &mut tracked.attributes;
+    let snapshots = if attributes.initial_due {
+        attributes.initial_due = false;
+        attributes.initial()
+    } else if attributes.speed_dirty && attributes.created {
+        vec![attributes.movement_speed()]
+    } else {
+        Vec::new()
+    };
+    attributes.speed_dirty = false;
+    if !snapshots.is_empty() {
+        packets.extend(encode(&UpdateAttributes {
+            entity_id: VarInt(tracked.entity_id),
+            attributes: snapshots,
+        }));
+    }
+    packets
+}

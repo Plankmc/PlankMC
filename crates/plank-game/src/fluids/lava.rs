@@ -431,9 +431,8 @@ mod tests {
         use crate::world::PlayerFacts;
         use plank_types::Vec3;
         let player = |x: f64, spectator: bool| PlayerFacts {
-            entity_id: 1,
-            feet: Vec3::new(x, 64.0, 8.0),
             spectator,
+            ..PlayerFacts::standing(1, Vec3::new(x, 64.0, 8.0))
         };
         // Radius 0: nothing is drawn (the empty script would fail on a draw).
         let mut world = lava_world();

@@ -8,26 +8,47 @@
 //! these hooks is "do nothing" / "keep the state" / "no signal", so [`NoBehaviour`] is a
 //! complete, inert implementation. The placement families and the M9 reaction table
 //! ([`reactor`]) provide the real one; [`vanilla`] returns the implementation the server uses.
+//!
+//! M10 (design D46) adds the entity hooks (`entity_inside`, `step_on`, `fall_on`,
+//! `update_entity_movement_after_fall_on`, `collision_shape_for`) and the explosion hooks
+//! (`on_explosion_hit`, `drop_from_explosion`, `was_exploded`), and the modules their bodies
+//! live in: [`contact`], [`falling`], [`tnt`], [`cake`], [`respawn_anchor`], [`bed_spawn`] and
+//! [`dripleaf`].
 
 pub mod amethyst;
+pub mod bed_spawn;
+pub mod cake;
 pub mod cauldron;
 pub mod composter;
+pub mod contact;
 pub mod coral;
+pub mod dripleaf;
 pub mod dripstone;
+pub mod falling;
 pub mod families;
 pub mod reactor;
+pub mod respawn_anchor;
 pub mod shape_update;
 pub mod shelf;
 pub mod sign;
 pub mod support;
+pub mod tnt;
 pub mod weathering;
 
-use plank_types::BlockPos;
+use std::borrow::Cow;
+
+use plank_data::shapes::Aabb;
+use plank_types::{BlockPos, Vec3};
 use plank_world::BlockEntity;
 
 pub use shape_update::ShapeUpdate;
 
+use crate::entity::EntityRef;
+use crate::entity::physics::inside::InsideEffectCollector;
+use crate::entity::physics::movement::FallDamage;
+use crate::entity::physics::shapes::{CollisionContext, default_collision_shape};
 use crate::interaction::place_context::Placer;
+use crate::world::explosion::{self, ExplosionDrops, ExplosionParams};
 use crate::world::flags::UpdateFlags;
 use crate::world::precipitation::Precipitation;
 use crate::world::random::SimpleRandom;
@@ -239,6 +260,101 @@ pub trait BlockBehaviour: Sync + std::fmt::Debug {
     /// signal source, for a horizontal direction.
     fn wire_connects(&self, state: u16, direction: Option<Direction>) -> bool {
         direction.is_some() && self.is_signal_source(state)
+    }
+
+    // M10 (design D46): entities and explosions.
+
+    /// `entityInside`: `entity` is inside the block `state` at `pos` during the contact pass
+    /// (D11); `precise` when the entity's box (not just its movement) intersects the shape.
+    /// Effects that flush per step go to `collector`.
+    fn entity_inside(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        entity: EntityRef,
+        precise: bool,
+        collector: &mut InsideEffectCollector,
+    ) {
+        let _ = (world, state, pos, entity, precise, collector);
+    }
+
+    /// `stepOn`: `entity` stands on `state` at `pos` (on ground, the legacy on-position).
+    fn step_on(&self, world: &mut dyn BlockWorld, state: u16, pos: BlockPos, entity: EntityRef) {
+        let _ = (world, state, pos, entity);
+    }
+
+    /// `fallOn`: `entity` landed on `state` at `pos` after falling `fall_distance` blocks.
+    /// Returns the `causeFallDamage` the block asks for; vanilla's base is the full fall
+    /// with multiplier 1 and the `fall` damage type.
+    fn fall_on(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        entity: EntityRef,
+        fall_distance: f64,
+    ) -> FallDamage {
+        let _ = (world, state, pos, entity);
+        FallDamage::plain(fall_distance)
+    }
+
+    /// `updateEntityMovementAfterFallOn`: the motion of an entity that landed on `state`
+    /// (`living`: a living entity; `suppresses_bounce`: `#suppresses_bounce` or sneaking).
+    /// Vanilla's base stops the vertical motion.
+    fn update_entity_movement_after_fall_on(
+        &self,
+        world: &dyn BlockWorld,
+        state: u16,
+        motion: Vec3,
+        living: bool,
+        suppresses_bounce: bool,
+    ) -> Vec3 {
+        let _ = (world, state, living, suppresses_bounce);
+        Vec3::new(motion.x, 0.0, motion.z)
+    }
+
+    /// `getCollisionShape(level, pos, context)`: the block's collision boxes (relative to the
+    /// block) as the entity of `context` sees them (D10).
+    fn collision_shape_for(
+        &self,
+        world: &dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        context: &CollisionContext,
+    ) -> Cow<'static, [Aabb]> {
+        let _ = (world, pos, context);
+        Cow::Borrowed(default_collision_shape(state))
+    }
+
+    /// `onExplosionHit`: the explosion breaks `state` at `pos` (D19); the base drops the
+    /// block's loot into `drops`, sets air and calls `was_exploded`.
+    fn on_explosion_hit(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        explosion: &ExplosionParams,
+        drops: &mut ExplosionDrops,
+    ) {
+        explosion::default_on_explosion_hit(world, state, pos, explosion, drops);
+    }
+
+    /// `dropFromExplosion`: whether `state` drops its loot when an explosion breaks it.
+    fn drop_from_explosion(&self, state: u16, explosion: &ExplosionParams) -> bool {
+        let _ = (state, explosion);
+        true
+    }
+
+    /// `wasExploded`: an explosion removed `state` from `pos` (TNT chains).
+    fn was_exploded(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        explosion: &ExplosionParams,
+    ) {
+        let _ = (world, state, pos, explosion);
     }
 }
 

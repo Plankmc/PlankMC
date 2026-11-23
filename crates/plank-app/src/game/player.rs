@@ -38,6 +38,13 @@ use super::world::World;
 use crate::ServerSettings;
 
 mod movement;
+// M10 (design D45): the player's living tick, falls, item use, experience, death and respawn.
+mod death;
+mod experience;
+mod fall;
+mod living;
+mod respawn;
+mod using;
 
 use movement::Movement;
 
@@ -102,6 +109,9 @@ pub(crate) struct Player {
     // --- Entity tracking state (M4 W1-A) ---
     /// Main hand from the client information: 0 left, 1 right (synched data index 15).
     main_hand: i32,
+    /// The living state (M10 D22). W0: a fresh player's; PL (W2) loads it from the player's
+    /// file and moves its keys out of `raw` in one go.
+    living: plank_game::living::LivingState,
 }
 
 impl Player {
@@ -187,7 +197,13 @@ impl Player {
             loaded: false,
             disconnected: false,
             main_hand,
+            living: plank_game::living::LivingState::new_player(),
         }
+    }
+
+    /// The living state, mutable (M10 D22).
+    pub fn living_mut(&mut self) -> &mut plank_game::living::LivingState {
+        &mut self.living
     }
 
     pub fn name(&self) -> &str {
@@ -748,6 +764,13 @@ impl Player {
             }
             ignored @ (S::PlayerCommand(_) | S::PlayerInput(_) | S::Punch(_)) => {
                 trace!("{}: ignoring {ignored:?}", self.profile.name);
+            }
+            // Combat and respawn packets are dispatched by the game loop (M10).
+            S::Attack(_) | S::Interact(_) | S::SpectatorAction(_) | S::ClientCommand(_) => {
+                trace!(
+                    "{}: combat packet handled by the game loop",
+                    self.profile.name
+                );
             }
             // Inventory packets are dispatched by the game loop (`game::inventory`), which
             // also owns the world outbox their drops go to.
