@@ -156,20 +156,12 @@ fn xoroshiro_sequences_match_vanilla() {
     ];
     for (seed, longs, ints, doubles, floats, bools, bounded) in cases {
         let mut random = xoroshiro_seeded(seed);
-        for expected in longs {
-            assert_long(&mut random, expected);
-        }
-        for expected in ints {
-            assert_int(&mut random, expected);
-        }
-        for expected in doubles {
-            assert_double(&mut random, expected);
-        }
-        for expected in floats {
-            assert_float(&mut random, expected);
-        }
-        for expected in bools {
-            assert_boolean(&mut random, expected);
+        for i in 0..5 {
+            assert_long(&mut random, longs[i]);
+            assert_int(&mut random, ints[i]);
+            assert_double(&mut random, doubles[i]);
+            assert_float(&mut random, floats[i]);
+            assert_boolean(&mut random, bools[i]);
         }
         for expected in bounded {
             assert_bounded(&mut random, 10, expected);
@@ -252,20 +244,12 @@ fn legacy_sequences_match_vanilla() {
     ];
     for (seed, longs, ints, doubles, floats, bools, bounded) in cases {
         let mut random = legacy_seeded(seed);
-        for expected in longs {
-            assert_long(&mut random, expected);
-        }
-        for expected in ints {
-            assert_int(&mut random, expected);
-        }
-        for expected in doubles {
-            assert_double(&mut random, expected);
-        }
-        for expected in floats {
-            assert_float(&mut random, expected);
-        }
-        for expected in bools {
-            assert_boolean(&mut random, expected);
+        for i in 0..5 {
+            assert_long(&mut random, longs[i]);
+            assert_int(&mut random, ints[i]);
+            assert_double(&mut random, doubles[i]);
+            assert_float(&mut random, floats[i]);
+            assert_boolean(&mut random, bools[i]);
         }
         for expected in bounded {
             assert_bounded(&mut random, 10, expected);
