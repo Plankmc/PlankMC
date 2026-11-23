@@ -32,8 +32,12 @@
 //! awards the furnace's used recipes to the player's recipe book
 //! (`block_entity::furnace::award_used_recipes`): the menu needs [`FurnaceAwards`], the player's
 //! book and the furnace's `RecipesUsed` ids, which the application refreshes with the data
-//! slots ([`new_menu_with_awards`]). A menu without them ([`new_menu`]) awards nothing. The
-//! experience is M10's.
+//! slots ([`new_menu_with_awards`]). A menu without them ([`new_menu`]) awards nothing.
+//!
+//! Each such take also counts a pending experience payout in the awards
+//! ([`FurnaceAwards::take_payouts`], M10 design D16): the application, which holds the live
+//! furnace, pays `RecipesUsed` at the player's feet and clears it
+//! (`block_entity::furnace::pop_recipe_experience`; S6: 3 × 0.7 → two orbs of 1).
 //!
 //! # Recipe-book placement (`handlePlacement`, should)
 //!
@@ -41,6 +45,7 @@
 //! input and the result into the inventory, with the furnace's input and result counted as
 //! available (Paper leaves the fuel out, MC-243057).
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use plank_items::{ItemSlot, ItemStack};
@@ -88,6 +93,8 @@ const USE_ROW_SLOT_END: usize = 39;
 pub struct FurnaceAwards {
     book: CraftingContext,
     used: Arc<Mutex<Vec<String>>>,
+    /// Result takes whose experience is not paid yet (`awardUsedRecipesAndPopExperience`).
+    payouts: Arc<AtomicU32>,
 }
 
 impl FurnaceAwards {
@@ -96,6 +103,7 @@ impl FurnaceAwards {
         Self {
             book,
             used: Arc::new(Mutex::new(Vec::new())),
+            payouts: Arc::new(AtomicU32::new(0)),
         }
     }
 
@@ -112,11 +120,19 @@ impl FurnaceAwards {
             .clone()
     }
 
-    /// `awardUsedRecipesAndPopExperience` without the experience: the used recipes become
-    /// known (their `recipe_book_add` waits in the book's pending list).
+    /// `awardUsedRecipesAndPopExperience`: the used recipes become known (their
+    /// `recipe_book_add` waits in the book's pending list) and the experience payout is
+    /// counted for the application ([`FurnaceAwards::take_payouts`]).
     fn award(&self) -> Vec<RecipeIdx> {
+        self.payouts.fetch_add(1, Ordering::Relaxed);
         let used = self.used();
         award_used_recipes(&used, &mut self.book.lock().book)
+    }
+
+    /// Whether a result was taken since the last call (the experience of the furnace's
+    /// `RecipesUsed` is then due, once: the first payout clears the counts).
+    pub fn take_payouts(&self) -> bool {
+        self.payouts.swap(0, Ordering::Relaxed) > 0
     }
 }
 
@@ -770,6 +786,51 @@ mod tests {
         u.click(0, 0, ClickInput::Pickup);
         assert_eq!(u.carried(), item("iron_ore", 1));
         assert!(u.pending().is_empty());
+    }
+
+    /// D16 (S6): every result take counts one payout, read once; the payout itself
+    /// (`recipe_experience`, with the level random) gives 3 × 0.7 as 2 plus the 0.1 chance,
+    /// and the live counts are cleared by whoever pays them.
+    #[test]
+    fn furnace_take_pays_and_clears() {
+        use crate::block_entity::furnace::recipe_experience;
+        use crate::loot::random::LegacyRandom;
+
+        let mut h = Harness::new("minecraft:furnace");
+        h.set(2, item("iron_ingot", 3));
+        h.keys
+            .recipes_used
+            .push(("minecraft:iron_ingot_from_smelting_raw_iron".to_owned(), 3));
+        assert!(!h.awards.take_payouts());
+        h.click(2, 1, ClickInput::Pickup);
+        h.click(2, 0, ClickInput::Pickup);
+        assert!(h.awards.take_payouts(), "two takes, one payout due");
+        assert!(!h.awards.take_payouts());
+        // A quick move of the result counts too; the input does not.
+        h.set(2, item("iron_ingot", 1));
+        h.click(2, 0, ClickInput::QuickMove);
+        assert!(h.awards.take_payouts());
+        h.set(0, item("raw_iron", 1));
+        h.click(0, 0, ClickInput::QuickMove);
+        assert!(!h.awards.take_payouts());
+        // The amounts: floor(3 × 0.7) = 2, one more when the float falls below 0.1.
+        let used = h.keys.take_recipes_used();
+        assert!(h.keys.recipes_used.is_empty());
+        let mut seen = std::collections::BTreeSet::new();
+        let mut random = LegacyRandom::new(7);
+        for _ in 0..200 {
+            let amounts = recipe_experience(&used, &mut random);
+            assert_eq!(amounts.len(), 1);
+            seen.insert(amounts[0]);
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [2, 3]);
+        // 10 × 0.7 = 7 exactly: no draw. Unknown and non-cooking ids pay nothing.
+        let ten = vec![
+            ("minecraft:iron_ingot_from_smelting_raw_iron".to_owned(), 10),
+            ("minecraft:stick".to_owned(), 4),
+            ("minecraft:no_such_recipe".to_owned(), 4),
+        ];
+        assert_eq!(recipe_experience(&ten, &mut LegacyRandom::new(1)), [7]);
     }
 
     /// D26 (should): the recipe book places the recipe's ingredient into the input (one more

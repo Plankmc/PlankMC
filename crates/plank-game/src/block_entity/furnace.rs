@@ -48,16 +48,19 @@
 //! The recipe is looked up without the block entity's last-recipe hint
 //! ([`crate::recipe::cooking`]: no item has two recipes of one cooking type).
 //!
-//! # Awards (D26, lead)
+//! # Awards (D26, lead; experience M10 D16)
 //!
 //! Taking from the result slot awards every recipe in `RecipesUsed` to the player's recipe
-//! book and keeps `RecipesUsed` as it is (vanilla clears it while paying the experience: the
-//! orbs are M10's, which will pay from the kept counts). A broken furnace drops its items and
-//! no experience (§5).
+//! book ([`award_used_recipes`]) and pays the experience at the player's feet
+//! ([`FurnaceLive::take_recipes_used`] and [`pop_recipe_experience`]: per recipe
+//! `floor(n × xp)` plus one more with the chance of the fraction, split by the orbs' award
+//! ladder), clearing `RecipesUsed` (S6: 3 × 0.7 → two orbs of 1). A broken furnace pays the
+//! same at its block centre after its items (`loot::drops::pre_remove_side_effects`; S6: 10 ×
+//! 0.7 → one orb of 7).
 
 use plank_items::{ItemSlot, ItemStack};
 use plank_nbt::{Compound, Tag};
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 
 use super::{Live, LiveState, numeric_double, numeric_float, numeric_int};
 use crate::blocks::families::state::{get_bool, with_bool};
@@ -235,6 +238,59 @@ impl FurnaceLive {
     /// The ids in `RecipesUsed`, in the order they were first counted.
     pub fn used_ids(&self) -> Vec<String> {
         self.recipes_used.iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    /// `RecipesUsed`, taken (`recipesUsed.clear()` after the experience is paid).
+    pub fn take_recipes_used(&mut self) -> Vec<(String, i32)> {
+        std::mem::take(&mut self.recipes_used)
+    }
+}
+
+/// `createExperience(level, pos, count, experience)` for each cooking recipe of
+/// `recipes_used` (ids no cooking recipe has are skipped): `floor(count × xp)`, one more when a
+/// `nextFloat` of the level random falls below the fraction, then the amount in orbs.
+pub fn recipe_experience(
+    recipes_used: &[(String, i32)],
+    random: &mut dyn RandomSource,
+) -> Vec<i32> {
+    let manager = crate::recipe::manager();
+    let mut amounts = Vec::new();
+    for (id, count) in recipes_used {
+        let Some(experience) = manager
+            .by_id(id)
+            .and_then(cooking::cooking)
+            .map(|c| c.experience)
+        else {
+            continue;
+        };
+        let total = java_float(*count) * experience;
+        #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of a float")]
+        let mut amount = total.floor() as i32;
+        let fraction = total - total.floor();
+        if fraction != 0.0 && random.next_float() < fraction {
+            amount += 1;
+        }
+        amounts.push(amount);
+    }
+    amounts
+}
+
+/// Pays the experience of `recipes_used` ([`recipe_experience`], with the level random) at
+/// `pos`: orbs paired at once for a taken result (`pair_now`), or with the next tracker pass for
+/// a broken furnace (after its items, S6).
+pub fn pop_recipe_experience(
+    world: &mut dyn BlockWorld,
+    pos: Vec3,
+    recipes_used: &[(String, i32)],
+    pair_now: bool,
+) {
+    let amounts = recipe_experience(recipes_used, &mut world.context().random);
+    for amount in amounts {
+        if pair_now {
+            crate::entity::orb::award(world, pos, amount);
+        } else {
+            crate::entity::orb::award_after_drops(world, pos, amount);
+        }
     }
 }
 

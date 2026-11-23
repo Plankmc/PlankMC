@@ -473,6 +473,18 @@ pub(crate) fn with_menus<R>(
         f(&mut inv.menus, &mut inv.items, external, valid)
     });
     commit(state, &positions);
+    // XP (D16): a furnace result taken through the menu pays its RecipesUsed experience.
+    if let Some(viewing) = viewing
+        && let Some(pos) = viewing.target.positions().next()
+        && state
+            .containers
+            .data_views
+            .get(&connection)
+            .and_then(|v| v.awards.as_ref())
+            .is_some_and(FurnaceAwards::take_payouts)
+    {
+        state.pay_furnace_experience(connection, pos);
+    }
     Some(result)
 }
 

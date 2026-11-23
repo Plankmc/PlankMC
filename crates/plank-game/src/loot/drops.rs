@@ -1,10 +1,24 @@
 //! Turning loot into item entities: `Block.dropResources`/`popResource`, container contents
-//! scattered on removal (`Containers.dropContents`), the creative shulker box drop, and the
-//! outbox's [`WorldEvent::DropResources`] records.
+//! scattered on removal (`Containers.dropContents`), the creative shulker box drop, the
+//! outbox's [`WorldEvent::DropResources`] records, and the experience of broken blocks and
+//! furnaces (M10 design D16).
 //!
 //! Item entities are spawned by the application from [`WorldEvent::SpawnItem`]. Random
 //! positions and the split sizes of scattered stacks come from the level's random
 //! ([`DropRandom::level`]); loot rolls from the table's random sequence.
+//!
+//! # Block experience (D16, S6)
+//!
+//! A block with an experience provider (the probe's per-block table: ores, redstone ore,
+//! spawners; the sculk blocks' values wait for M11) pays `base + nextInt(bound)…` of the level
+//! random ([`block_experience`]), run through the tool's `block_experience` enchantment effects
+//! (Silk Touch sets it to 0) except for spawners. A player's break samples it **before** the
+//! loot rolls (Paper's `getExpDrop`); any other break with drops (`setblock … destroy`, fluids,
+//! pistons) after them (`spawnAfterBreak`, S6). Either way the orbs spawn at the block centre
+//! after the item drops, and only with the `block_drops` game rule ([`pop_experience`]); they
+//! reach the viewers with the tracker pass that follows the outbox's item spawns
+//! ([`crate::entity::orb::award_after_drops`]). A broken furnace pays its `RecipesUsed` the
+//! same way after its contents ([`pre_remove_side_effects`]).
 
 use plank_items::{ItemId, ItemStack};
 use plank_types::BlockPos;
@@ -100,8 +114,10 @@ fn roll(
 }
 
 /// `Block.dropResources(state, level, pos, blockEntity, breaker, tool)`: the drops, each
-/// popped at `pos` ([`pop_resource`]). `block_drops` is the `block_drops` game rule.
-/// Experience (`spawnAfterBreak`) is not spawned (M10).
+/// popped at `pos` ([`pop_resource`]), then the block's experience (see the module
+/// documentation: a breaking entity, the player, samples it before the loot rolls). The
+/// caller has checked the player's tool (`hasCorrectToolForDrops`). `block_drops` is the
+/// `block_drops` game rule.
 pub fn drop_resources(
     world: &mut dyn BlockWorld,
     random: &mut DropRandom,
@@ -111,12 +127,101 @@ pub fn drop_resources(
     breaker: Breaker<'_>,
     block_drops_rule: bool,
 ) {
+    let sampled = breaker
+        .entity
+        .map(|_| block_experience(&mut random.level, state, breaker.tool));
     let stacks = block_drops(world.as_dyn(), random, pos, state, block_entity, breaker);
     for stack in stacks {
         if let Some(event) = pop_resource(&mut random.level, pos, stack, block_drops_rule) {
             world.context().events.push(event);
         }
     }
+    let experience =
+        sampled.unwrap_or_else(|| block_experience(&mut random.level, state, breaker.tool));
+    pop_experience(world, pos, experience, block_drops_rule);
+}
+
+/// Block classes whose experience the tool's enchantments do not change (`SpawnerBlock`
+/// pops its draws as they are).
+const UNENCHANTED_EXPERIENCE: &[&str] = &["SpawnerBlock"];
+
+/// Block classes whose experience waits for M11 (the sculk family, design D16).
+const LATER_EXPERIENCE: &[&str] = &[
+    "SculkBlock",
+    "SculkSensorBlock",
+    "CalibratedSculkSensorBlock",
+    "SculkCatalystBlock",
+    "SculkShriekerBlock",
+];
+
+/// The experience breaking `state` with `tool` gives (`spawnAfterBreak`'s amount, Paper's
+/// `getExpDrop`): the provider's base plus one `nextInt` of `random` per draw, then the tool's
+/// `block_experience` effects (Silk Touch: 0) unless the block is a spawner. 0 for blocks
+/// without a provider (no draw).
+pub fn block_experience(random: &mut dyn RandomSource, state: u16, tool: &ItemStack) -> i32 {
+    let Some(physics) = plank_data::physics::block_of_state(state) else {
+        return 0;
+    };
+    let Some(provider) = physics.experience else {
+        return 0;
+    };
+    if LATER_EXPERIENCE.contains(&physics.class) {
+        return 0;
+    }
+    let mut amount = i32::from(provider.base);
+    for &bound in provider.draws {
+        amount += random.next_int_bounded(i32::from(bound));
+    }
+    if UNENCHANTED_EXPERIENCE.contains(&physics.class) {
+        return amount;
+    }
+    crate::enchant::process_item_value(
+        "block_experience",
+        tool,
+        tool,
+        amount,
+        &mut crate::enchant::value::SourceRandom(random),
+    )
+}
+
+/// `Block.popExperience`: with the `block_drops` game rule and a positive amount, orbs at the
+/// block centre, paired after the outbox's item spawns.
+pub fn pop_experience(
+    world: &mut dyn BlockWorld,
+    pos: BlockPos,
+    amount: i32,
+    block_drops_rule: bool,
+) {
+    if block_drops_rule && amount > 0 {
+        crate::entity::orb::award_after_drops(world, centre(pos), amount);
+    }
+}
+
+/// `spawnAfterBreak(level, pos, tool, dropExperience)` for the breaks that do not go through
+/// [`drop_resources`] (an explosion: `drop_experience` only when a player caused it): the
+/// block's experience sampled now and popped.
+pub fn spawn_after_break(
+    world: &mut dyn BlockWorld,
+    random: &mut dyn RandomSource,
+    pos: BlockPos,
+    state: u16,
+    tool: &ItemStack,
+    drop_experience: bool,
+    block_drops_rule: bool,
+) {
+    if drop_experience {
+        let amount = block_experience(random, state, tool);
+        pop_experience(world, pos, amount, block_drops_rule);
+    }
+}
+
+/// `Vec3.atCenterOf(pos)`.
+fn centre(pos: BlockPos) -> plank_types::Vec3 {
+    plank_types::Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y) + 0.5,
+        f64::from(pos.z) + 0.5,
+    )
 }
 
 /// `Block.popResource`: an item entity at a random point around the block centre, lowered by
@@ -281,6 +386,15 @@ pub fn pre_remove_side_effects(
     for event in events {
         outbox.push(event);
     }
+    // `AbstractFurnaceBlockEntity.preRemoveSideEffects`: after the contents, the experience
+    // of `RecipesUsed` at the block centre (S6).
+    if matches!(
+        name,
+        "minecraft:furnace" | "minecraft:smoker" | "minecraft:blast_furnace"
+    ) {
+        let used = crate::block_entity::furnace::FurnaceLive::decode(nbt).recipes_used;
+        crate::block_entity::furnace::pop_recipe_experience(world, centre(pos), &used, false);
+    }
 }
 
 /// [`pre_remove_side_effects`] for the block behaviour hook, which has no random of its own:
@@ -399,9 +513,200 @@ pub fn resolve_drop_resources(
                 block_drops_rule,
             ));
         }
+        // `spawnAfterBreak(level, pos, ItemStack.EMPTY, true)`: after the drops (S6).
+        let experience = block_experience(&mut random.level, state, &ItemStack::EMPTY);
+        pop_experience(world, pos, experience, block_drops_rule);
     }
     let outbox = &mut world.context().events;
     for event in out {
         outbox.push(event);
+    }
+}
+
+#[cfg(test)]
+mod experience_tests {
+    //! Block and furnace experience (D16, S6).
+
+    use plank_data::blocks::default_state;
+    use plank_items::{ItemId, ItemStack};
+    use plank_nbt::{Compound, Tag};
+    use plank_types::{BlockPos, Vec3};
+    use plank_world::BlockEntity;
+
+    use super::*;
+    use crate::entity::EntityKind;
+    use crate::loot::tests::tool;
+    use crate::world::memory::MemoryWorld;
+
+    fn st(name: &str) -> u16 {
+        default_state(name).unwrap()
+    }
+
+    /// Every orb of the store: position, value and count, in store order.
+    fn orbs(world: &MemoryWorld) -> Vec<(Vec3, i32, i32)> {
+        world
+            .context_ref()
+            .entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::ExperienceOrb(orb) => Some((e.base.pos, orb.value, orb.count)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn total(world: &MemoryWorld) -> i32 {
+        orbs(world)
+            .iter()
+            .map(|(_, value, count)| value * count)
+            .sum()
+    }
+
+    fn items(world: &MemoryWorld) -> Vec<String> {
+        world
+            .context_ref()
+            .events
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                WorldEvent::SpawnItem { stack, .. } => Some(stack.item().name().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ore_xp_before_loot_after_drops() {
+        let ore = st("minecraft:diamond_ore");
+        let pos = BlockPos::new(6, -60, 6);
+        let centre = Vec3::new(6.5, -59.5, 6.5);
+        let pickaxe = tool("minecraft:diamond_pickaxe", &[]);
+        // A player's break: the amount is the level random's first draw (before the loot),
+        // the item goes to the outbox, the orbs to the store after it, paired later.
+        for seed in 0..20 {
+            let mut world = MemoryWorld::new();
+            let mut random = DropRandom::new(5, seed);
+            let expected = 3 + random.level.clone().next_int_bounded(5);
+            let breaker = Breaker {
+                entity: Some(1),
+                tool: &pickaxe,
+            };
+            drop_resources(&mut world, &mut random, pos, ore, None, breaker, true);
+            assert_eq!(items(&world), ["minecraft:diamond"]);
+            assert_eq!(total(&world), expected, "seed {seed}");
+            assert!(orbs(&world).iter().all(|(at, _, _)| *at == centre));
+            assert!(world.context_ref().events.entities.is_empty());
+        }
+        // `setblock … destroy` (no breaker): the drops' positions first, then the amount.
+        for seed in 0..20 {
+            let mut world = MemoryWorld::new();
+            world.context().events.push(WorldEvent::DropResources {
+                pos,
+                state: ore,
+                block_entity: None,
+                breaker: None,
+            });
+            let mut random = DropRandom::new(5, seed);
+            let mut level = random.level.clone();
+            let diamond = ItemStack::of(ItemId::from_name("minecraft:diamond").unwrap(), 1);
+            let _ = pop_resource(&mut level, pos, diamond, true);
+            let expected = 3 + level.next_int_bounded(5);
+            resolve_drop_resources(&mut world, &mut random, true);
+            assert_eq!(items(&world), ["minecraft:diamond"]);
+            assert_eq!(total(&world), expected, "seed {seed}");
+            // S6: 6 is paid as two orbs of 3.
+            if expected == 6 {
+                assert_eq!(orbs(&world).iter().map(|o| o.1).collect::<Vec<_>>(), [3, 3]);
+            }
+        }
+        // `block_drops` off: neither items nor orbs; a block without a provider: no draw.
+        let mut world = MemoryWorld::new();
+        let mut random = DropRandom::new(5, 1);
+        let breaker = Breaker {
+            entity: Some(1),
+            tool: &pickaxe,
+        };
+        drop_resources(&mut world, &mut random, pos, ore, None, breaker, false);
+        assert!(items(&world).is_empty() && orbs(&world).is_empty());
+        let mut level = random.level.clone();
+        assert_eq!(
+            block_experience(&mut random.level, st("minecraft:stone"), &pickaxe),
+            0
+        );
+        assert_eq!(random.level.next_long(), level.next_long());
+    }
+
+    #[test]
+    fn silk_touch_no_xp() {
+        let silk = tool("minecraft:diamond_pickaxe", &[("silk_touch", 1)]);
+        let plain = tool("minecraft:diamond_pickaxe", &[("fortune", 3)]);
+        let mut random = crate::loot::random::LegacyRandom::new(8);
+        for _ in 0..50 {
+            assert_eq!(
+                block_experience(&mut random, st("minecraft:diamond_ore"), &silk),
+                0
+            );
+            let coal = block_experience(&mut random, st("minecraft:coal_ore"), &plain);
+            assert!((0..=2).contains(&coal));
+            let redstone =
+                block_experience(&mut random, st("minecraft:redstone_ore"), &ItemStack::EMPTY);
+            assert!((1..=5).contains(&redstone));
+            // Spawners ignore the tool's enchantments.
+            let spawner = block_experience(&mut random, st("minecraft:spawner"), &silk);
+            assert!((15..=43).contains(&spawner));
+            // The sculk family waits for M11.
+            assert_eq!(
+                block_experience(&mut random, st("minecraft:sculk_catalyst"), &plain),
+                0
+            );
+        }
+        // A silk-touch break pops the ore itself and no orb.
+        let mut world = MemoryWorld::new();
+        let mut random = DropRandom::new(5, 3);
+        let breaker = Breaker {
+            entity: Some(1),
+            tool: &silk,
+        };
+        let ore = st("minecraft:diamond_ore");
+        drop_resources(
+            &mut world,
+            &mut random,
+            BlockPos::new(0, 0, 0),
+            ore,
+            None,
+            breaker,
+            true,
+        );
+        assert_eq!(items(&world), ["minecraft:diamond_ore"]);
+        assert!(orbs(&world).is_empty());
+    }
+
+    #[test]
+    fn furnace_break_pays() {
+        let pos = BlockPos::new(2, -60, 2);
+        let kind = plank_items::registry::id_of("minecraft:block_entity_type", "minecraft:furnace")
+            .unwrap();
+        let mut entity = BlockEntity::new_at(kind, pos.x, pos.y, pos.z).unwrap();
+        let mut used = Compound::new();
+        used.insert("minecraft:iron_ingot_from_smelting_raw_iron", Tag::Int(10));
+        entity.nbt.insert("RecipesUsed", Tag::Compound(used));
+        let ingots = ItemStack::of(ItemId::from_name("minecraft:iron_ingot").unwrap(), 3);
+        let slot = ingots.to_nbt().unwrap().with("Slot", 2_i8);
+        entity
+            .nbt
+            .insert("Items", Tag::List(vec![Tag::Compound(slot)]));
+        let mut world = MemoryWorld::new();
+        let state = st("minecraft:furnace");
+        let mut random = crate::loot::random::LegacyRandom::new(4);
+        pre_remove_side_effects(&mut world, &mut random, pos, state, &entity);
+        // S6: the contents, then one orb of 7 (10 × 0.7) at the block centre, paired later.
+        assert_eq!(items(&world), ["minecraft:iron_ingot"]);
+        assert_eq!(orbs(&world), [(Vec3::new(2.5, -59.5, 2.5), 7, 1)]);
+        assert!(world.context_ref().events.entities.is_empty());
+        // A furnace that cooked nothing pays nothing.
+        let mut world = MemoryWorld::new();
+        let empty = BlockEntity::new_at(kind, pos.x, pos.y, pos.z).unwrap();
+        pre_remove_side_effects(&mut world, &mut random, pos, state, &empty);
+        assert!(orbs(&world).is_empty());
     }
 }
