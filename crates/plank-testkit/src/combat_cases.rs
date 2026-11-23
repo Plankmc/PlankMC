@@ -45,7 +45,7 @@
 //! # }
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -67,7 +67,7 @@ use plank_types::Vec3;
 
 use crate::client::{Captured, Kicked, Session, SystemMessage};
 pub use crate::inventory_cases::Kind;
-use crate::inventory_cases::encoded_text;
+use crate::inventory_cases::{Row, clip, encoded_text};
 use crate::rcon::{Rcon, RconTarget};
 use crate::stacks;
 use crate::tick_cases::{OPERATOR_LEVEL, TickServer, TickSetup};
@@ -1142,6 +1142,264 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// One rendered line made comparable between two servers (the differential suites, M10 design
+/// §4): sound pitches (random) are dropped, entities other than the players lose their id
+/// (`item#41` → `item`, an unknown `#41` → `#?`), and the attributes of an `update_attributes`
+/// line are sorted (Paper's order inside the packet is a hash order that changes between server
+/// starts, D21). Health, motion and every other number stay exact.
+pub fn comparable(line: &str) -> String {
+    let line = match line.find(" pitch ") {
+        Some(at) if line.starts_with("sound") => &line[..at],
+        _ => line,
+    };
+    let mut out = String::with_capacity(line.len());
+    for (index, word) in line.split(' ').enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        out.push_str(&anonymous(word));
+    }
+    if let Some(rest) = out.strip_prefix("attributes ")
+        && let Some((entity, list)) = rest.split_once(' ')
+    {
+        let mut attributes: Vec<&str> = list.split("; ").collect();
+        attributes.sort_unstable();
+        return format!("attributes {entity} {}", attributes.join("; "));
+    }
+    out
+}
+
+/// `word` without an entity id suffix (`item#41` → `item`, `#41` → `#?`; punctuation kept).
+fn anonymous(word: &str) -> String {
+    let Some(hash) = word.find('#') else {
+        return word.to_owned();
+    };
+    let digits = word[hash + 1..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    if digits == 0 {
+        return word.to_owned();
+    }
+    let prefix = &word[..hash];
+    let suffix = &word[hash + 1 + digits..];
+    if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        format!("{prefix}#?{suffix}")
+    } else {
+        format!("{prefix}{suffix}")
+    }
+}
+
+/// The key of a state line (a value the server re-sends at the next player tick or tracker
+/// pass: `set_health`, entity data, `update_attributes`, own inventory slots), or `None` for an
+/// event line. State lines with the same key keep their order; lines of different keys may
+/// leave in either order, one tick apart, as the real-time ticks fall.
+pub fn state_key(line: &str) -> Option<String> {
+    let words: Vec<&str> = line.split(' ').collect();
+    let first = |n: usize| words.get(..n).map(|w| w.join(" "));
+    match words.first().copied()? {
+        "set_health" => Some("set_health".to_owned()),
+        "data" => {
+            let index = words.get(2)?.split('=').next()?;
+            Some(format!("data {} {index}", words.get(1)?))
+        }
+        "attributes" => first(2),
+        "container_slot" => first(4),
+        "inventory" => first(3),
+        _ => None,
+    }
+}
+
+/// The [`comparable`] lines of `log` without their times, joined by ` | ` (`-` when empty):
+/// the event lines in arrival order, then the state lines (see [`state_key`]) sorted by key
+/// (stable, so each key keeps its own order), then `KICKED: <reason>` after a kick. This is the
+/// one-tick tolerance of M10 design §4 for real-time scenarios: events and values are compared
+/// exactly, and so is the order of the events and of each value's updates, while the
+/// interleaving of re-sent values with each other and with the events is not.
+pub fn comparable_log(log: &PlayerLog) -> String {
+    let all: Vec<String> = log.lines.iter().map(|(_, l)| comparable(l)).collect();
+    let (mut state, mut lines): (Vec<String>, Vec<String>) =
+        all.into_iter().partition(|l| state_key(l).is_some());
+    state.sort_by_cached_key(|l| state_key(l).unwrap_or_default());
+    lines.extend(state);
+    if let Some(reason) = &log.kicked {
+        lines.push(format!("KICKED: {reason}"));
+    }
+    if lines.is_empty() {
+        "-".to_owned()
+    } else {
+        lines.join(" | ")
+    }
+}
+
+// =============================================================================================
+// Comparison
+// =============================================================================================
+
+/// How a known difference between Paper and Plank shows in one row of a combat suite (the row
+/// is a [`comparable_log`]: lines joined by ` | `). Each fix removes exactly the difference it
+/// names, so everything else in the row is still compared exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fix {
+    /// Plank's lines containing `plank` read `paper` instead (both texts must be present).
+    Swap {
+        /// The text in Paper's line.
+        paper: &'static str,
+        /// The text in Plank's line.
+        plank: &'static str,
+    },
+    /// Paper has this line (more often) and Plank does not: Paper's surplus copies are dropped.
+    PaperOnly(&'static str),
+    /// Plank has this line (more often) and Paper does not: Plank's surplus copies are dropped.
+    PlankOnly(&'static str),
+    /// Lines containing this text may sit at another place in the row: they are taken out of
+    /// both sides and compared on their own, in order.
+    Unordered(&'static str),
+}
+
+/// A pinned difference of a combat suite: the test, the rows (a label, or a prefix followed by
+/// `*`), the fix and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KnownCombat {
+    /// The test.
+    pub test: &'static str,
+    /// The row label, or a prefix followed by `*` (`*` alone: every row of the test).
+    pub label: &'static str,
+    /// What differs.
+    pub fix: Fix,
+    /// Why (documentation; `plank bug, reported` for bugs awaiting a fix).
+    pub why: &'static str,
+}
+
+impl KnownCombat {
+    fn covers(&self, test: &str, label: &str) -> bool {
+        self.test == test
+            && match self.label.strip_suffix('*') {
+                Some(prefix) => label.starts_with(prefix),
+                None => self.label == label,
+            }
+    }
+}
+
+/// Applies `fix` to one row's lines; returns whether it changed (or explained) anything.
+fn apply_fix(fix: Fix, paper: &mut Vec<String>, plank: &mut Vec<String>) -> bool {
+    match fix {
+        Fix::Swap { paper: p, plank: q } => {
+            if !paper.iter().any(|l| l.contains(p)) || !plank.iter().any(|l| l.contains(q)) {
+                return false;
+            }
+            for line in plank.iter_mut().filter(|l| l.contains(q)) {
+                *line = line.replace(q, p);
+            }
+            true
+        }
+        Fix::PaperOnly(line) => drop_surplus(paper, plank, line),
+        Fix::PlankOnly(line) => drop_surplus(plank, paper, line),
+        Fix::Unordered(text) => {
+            let at = |lines: &[String]| -> Vec<usize> {
+                lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| l.contains(text))
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+            let moved = at(paper) != at(plank);
+            let take = |lines: &mut Vec<String>| -> Vec<String> {
+                let (taken, kept): (Vec<String>, Vec<String>) =
+                    lines.drain(..).partition(|l| l.contains(text));
+                *lines = kept;
+                taken
+            };
+            let (a, b) = (take(paper), take(plank));
+            if a != b {
+                paper.push(format!("[unordered] {}", a.join(" / ")));
+                plank.push(format!("[unordered] {}", b.join(" / ")));
+            }
+            moved
+        }
+    }
+}
+
+/// Drops the copies of `line` that `more` has beyond `fewer`'s count.
+fn drop_surplus(more: &mut Vec<String>, fewer: &[String], line: &str) -> bool {
+    let count = |lines: &[String]| lines.iter().filter(|l| *l == line).count();
+    let mut surplus = count(more).saturating_sub(count(fewer));
+    if surplus == 0 {
+        return false;
+    }
+    more.retain(|l| {
+        if surplus > 0 && l == line {
+            surplus -= 1;
+            false
+        } else {
+            true
+        }
+    });
+    true
+}
+
+/// Compares the rows of `test`: a row passes when both sides are equal after the fixes of
+/// `known` that cover it (in list order); every pin of `test` must change at least one row.
+/// Returns every problem found.
+pub fn compare_combat(test: &str, rows: &[Row], known: &[KnownCombat]) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut used = BTreeSet::new();
+    for row in rows {
+        let mut paper: Vec<String> = row.paper.split(" | ").map(str::to_owned).collect();
+        let mut plank: Vec<String> = row.plank.split(" | ").map(str::to_owned).collect();
+        for (index, pin) in known.iter().enumerate() {
+            if pin.covers(test, &row.label) && apply_fix(pin.fix, &mut paper, &mut plank) {
+                used.insert(index);
+            }
+        }
+        if paper != plank {
+            failures.push(format!(
+                "DIFFERENT {}\n  Paper: {}\n  Plank: {}\n  after the pins:\n  Paper: {}\n  Plank: {}",
+                row.label,
+                row.paper,
+                row.plank,
+                paper.join(" | "),
+                plank.join(" | ")
+            ));
+        }
+    }
+    for (index, pin) in known.iter().enumerate() {
+        if pin.test == test && !used.contains(&index) {
+            failures.push(format!(
+                "KNOWN DIFFERENCE WITHOUT A ROW {} {:?}",
+                pin.label, pin.fix
+            ));
+        }
+    }
+    failures
+}
+
+/// Prints every row (values clipped) and panics with every problem [`compare_combat`] found.
+pub fn assert_combat(test: &str, rows: &[Row], known: &[KnownCombat]) {
+    for row in rows {
+        let mark = if row.paper == row.plank { " " } else { "!" };
+        println!(
+            "{mark} {}\n   Paper: {}\n   Plank: {}",
+            row.label,
+            clip(&row.paper, 1200),
+            clip(&row.plank, 1200)
+        );
+    }
+    let failures = compare_combat(test, rows, known);
+    println!(
+        "{test}: {} rows compared, {} problems",
+        rows.len(),
+        failures.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "{test}: {} problems\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
 /// The `set_health` values of `log`, in order.
 pub fn healths(log: &PlayerLog) -> Vec<f32> {
     log.lines
@@ -1277,6 +1535,132 @@ mod tests {
         assert_eq!(names.name(40), "armor_stand#40");
         assert_eq!(names.name(1), "Attacker");
         assert_eq!(names.name(99), "#99");
+    }
+
+    #[test]
+    fn comparable_lines_drop_randomness_and_ids() {
+        assert_eq!(
+            comparable(
+                "sound entity.player.attack.strong player at (1, -60, 0.5) volume 1 pitch 0.913"
+            ),
+            "sound entity.player.attack.strong player at (1, -60, 0.5) volume 1"
+        );
+        assert_eq!(
+            comparable("add_entity item#41 at (0.5, -59, 3.5)"),
+            "add_entity item at (0.5, -59, 3.5)"
+        );
+        assert_eq!(comparable("entity_event #7 35"), "entity_event #? 35");
+        assert_eq!(
+            comparable("remove_entities armor_stand#12 item#13"),
+            "remove_entities armor_stand item"
+        );
+        assert_eq!(
+            comparable(
+                "attributes Attacker movement_speed base 0.1 []; attack_speed base 4 [minecraft:base_attack_speed -2.4 op 0]"
+            ),
+            "attributes Attacker attack_speed base 4 [minecraft:base_attack_speed -2.4 op 0]; movement_speed base 0.1 []"
+        );
+        let log = PlayerLog {
+            name: "Victim".to_owned(),
+            from: 0,
+            to: 0,
+            lines: vec![
+                (3, "set_health 13 food 20 saturation 5".to_owned()),
+                (
+                    4,
+                    "damage_event Victim type generic cause - direct -".to_owned(),
+                ),
+                (5, "data Victim 9=Float(13.0)".to_owned()),
+                (6, "data Attacker 0=Byte(8)".to_owned()),
+                (
+                    7,
+                    "sound entity.player.hurt player at (0, 0, 0) volume 1 pitch 1.2".to_owned(),
+                ),
+                (8, "data Attacker 0=Byte(0)".to_owned()),
+            ],
+            kicked: Some("bye".to_owned()),
+        };
+        assert_eq!(
+            comparable_log(&log),
+            "damage_event Victim type generic cause - direct - | \
+             sound entity.player.hurt player at (0, 0, 0) volume 1 | data Attacker 0=Byte(8) | \
+             data Attacker 0=Byte(0) | data Victim 9=Float(13.0) | \
+             set_health 13 food 20 saturation 5 | KICKED: bye"
+        );
+        assert_eq!(
+            state_key("container_slot 0 slot 36 1 diamond_sword").as_deref(),
+            Some("container_slot 0 slot 36")
+        );
+        assert_eq!(
+            state_key("attributes Attacker attack_speed base 4 []").as_deref(),
+            Some("attributes Attacker")
+        );
+        assert_eq!(state_key("motion Victim (0, 0, 0)"), None);
+    }
+
+    #[test]
+    fn known_fixes_remove_only_their_difference() {
+        let known = [
+            KnownCombat {
+                test: "t",
+                label: "*",
+                fix: Fix::Unordered(" 9=Float("),
+                why: "",
+            },
+            KnownCombat {
+                test: "t",
+                label: "hit @*",
+                fix: Fix::Swap {
+                    paper: "yaw 89.99999",
+                    plank: "yaw 90",
+                },
+                why: "",
+            },
+            KnownCombat {
+                test: "t",
+                label: "hit @Observer",
+                fix: Fix::PaperOnly("motion Victim (0, -0.0784, 0)"),
+                why: "",
+            },
+        ];
+        let rows = [
+            Row::new(
+                "hit @Victim",
+                "hurt_animation Victim yaw 89.99999 | data Victim 9=Float(13.0) | set_health 13",
+                "hurt_animation Victim yaw 90 | set_health 13 | data Victim 9=Float(13.0)",
+            ),
+            Row::new(
+                "hit @Observer",
+                "sound a | motion Victim (0, -0.0784, 0) | data Victim 9=Float(13.0)",
+                "sound a | data Victim 9=Float(13.0)",
+            ),
+        ];
+        assert_eq!(compare_combat("t", &rows, &known), Vec::<String>::new());
+        // A further difference in a pinned row still fails, and so does a different value of
+        // an unordered line.
+        let rows = [
+            Row::new(
+                "hit @Victim",
+                "hurt_animation Victim yaw 89.99999 | data Victim 9=Float(13.0) | set_health 13",
+                "hurt_animation Victim yaw 90 | set_health 12 | data Victim 9=Float(13.0)",
+            ),
+            Row::new(
+                "hit @Observer",
+                "sound a | motion Victim (0, -0.0784, 0) | data Victim 9=Float(13.0)",
+                "sound a | data Victim 9=Float(12.0)",
+            ),
+        ];
+        let failures = compare_combat("t", &rows, &known);
+        assert_eq!(failures.len(), 2, "{failures:#?}");
+        // Pins that explain nothing are reported.
+        let rows = [Row::new("other", "x", "x")];
+        let failures = compare_combat("t", &rows, &known);
+        assert_eq!(failures.len(), 3, "{failures:#?}");
+        assert!(
+            failures
+                .iter()
+                .all(|f| f.starts_with("KNOWN DIFFERENCE WITHOUT A ROW"))
+        );
     }
 
     #[test]
