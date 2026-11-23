@@ -6,7 +6,9 @@
 //! Buckets fill and empty (M9 design D21) and lily pads and frogspawn are placed on the water
 //! the player looks at; both aim with the server's ray trace over the player's
 //! `block_interaction_range` (4.5, 5 in creative mode) and respect the level's spawn
-//! protection. Everything else passes.
+//! protection. An item on cooldown passes silently, and a consumable (food, potions, milk,
+//! honey, stews, chorus fruit) starts its use (M10 D29, D30; `player/using.rs`). Everything
+//! else passes.
 //!
 //! What the players see, in order (Paper's `useItem`):
 //!
@@ -77,6 +79,15 @@ impl ServerState {
         let before = self.hand_stack(connection, hand);
         if before.is_empty() {
             return;
+        }
+        if placer.mode != GameMode::Spectator {
+            // An item cooling down passes silently (M10 D29, S15); a consumable starts its use
+            // (D30): nothing goes out now, the living flags follow with the tracker pass.
+            if self.on_cooldown(connection, &before)
+                || self.start_consuming(connection, hand, &before)
+            {
+                return;
+            }
         }
         let range = if placer.mode == GameMode::Creative {
             DEFAULT_BLOCK_INTERACTION_RANGE + CREATIVE_RANGE_BONUS

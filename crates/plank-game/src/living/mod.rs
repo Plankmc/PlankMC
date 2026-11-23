@@ -231,6 +231,24 @@ pub enum LivingEvent {
     },
     /// The motion changed and must be synced (`hurtMarked`).
     MotionChanged,
+    /// Paper's immediate `set_health` after a food change (`FoodLevelChangeEvent`: a food
+    /// decrement from exhaustion, also at food 0, and every `FoodData.eat`), sent at once with
+    /// the current values; the tick's own check still follows (D28, D30).
+    HealthSync,
+    /// A sound at the entity in `source`, heard by everyone in range, the entity included
+    /// (the consume sound of food, neutral, D30).
+    SourcedSound {
+        /// `minecraft:sound_event` registry id.
+        sound: u32,
+        /// Category.
+        source: crate::world::events::SoundSource,
+        /// Volume.
+        volume: f32,
+        /// Pitch.
+        pitch: f32,
+    },
+    /// `entity_event` to the player itself only (9: the item use finished, D30).
+    OwnEntityEvent(i8),
 }
 
 /// The outbox of the living rules.

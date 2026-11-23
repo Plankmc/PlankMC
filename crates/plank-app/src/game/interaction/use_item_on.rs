@@ -324,6 +324,8 @@ impl ServerState {
         let mut hotbar = self.hotbar(connection);
         let before = hotbar.clone();
         let mut menu = None;
+        // M10 D30: the user lent to a cake for the use (FO).
+        self.block_changes.context.eater = self.cake_eater(connection);
         let result = {
             let mut world = LevelBlocks::new(
                 &mut self.world.chunks,
@@ -357,6 +359,11 @@ impl ServerState {
         };
         if let Some(hotbar) = hotbar.filter(|hotbar| Some(hotbar) != before.as_ref()) {
             self.store_hotbar(connection, hotbar);
+        }
+        if let Some(eater) = self.block_changes.context.eater.take()
+            && eater.slices > 0
+        {
+            self.feed_cake_slices(connection, eater.slices);
         }
         (result, menu)
     }

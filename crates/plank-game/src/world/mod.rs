@@ -164,6 +164,9 @@ pub struct WorldContext {
     pub entity_ids: EntityIds,
     /// Statistics and advancement triggers (M10 D4): a no-op sink in M10.
     pub award: Box<dyn AwardSink>,
+    /// The player of the block use in progress as a cake reads and feeds them (M10 D30): lent
+    /// by the application for one use, `None` otherwise.
+    pub eater: Option<crate::blocks::cake::Eater>,
 }
 
 impl Default for WorldContext {
@@ -198,6 +201,7 @@ impl WorldContext {
             entity_random: JavaRandom::new(seeder.next_long()),
             entity_ids: EntityIds::new(),
             award: Box::new(NoAwards),
+            eater: None,
         }
     }
 }

@@ -1,0 +1,444 @@
+//! Eating and consumables (M10 design D29, D30; S15).
+
+#![allow(
+    clippy::float_cmp,
+    clippy::unwrap_used,
+    reason = "exact values in tests"
+)]
+
+use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ItemId, ItemStack};
+use plank_types::BlockPos;
+
+use super::*;
+use crate::interaction::place_context::Hand;
+use crate::inventory::use_state::{self, FLAG_USING};
+use crate::living::effects::effect_id;
+use crate::living::{Abilities, LivingEvents};
+use crate::world::PlayerFacts;
+use crate::world::memory::MemoryWorld;
+
+const ID: i32 = 5;
+
+struct Ctx<'a> {
+    world: &'a mut MemoryWorld,
+    main: ItemStack,
+    off: ItemStack,
+    empty: ItemStack,
+    abilities: Abilities,
+    events: LivingEvents,
+}
+
+impl LivingCtx for Ctx<'_> {
+    fn entity_id(&self) -> i32 {
+        ID
+    }
+
+    fn world(&mut self) -> &mut dyn BlockWorld {
+        self.world
+    }
+
+    fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
+        match slot {
+            EquipmentSlot::Mainhand => &self.main,
+            EquipmentSlot::Offhand => &self.off,
+            _ => &self.empty,
+        }
+    }
+
+    fn abilities(&self) -> Abilities {
+        self.abilities
+    }
+
+    fn events(&mut self) -> &mut LivingEvents {
+        &mut self.events
+    }
+
+    fn set_equipment(&mut self, slot: EquipmentSlot, stack: ItemStack) {
+        match slot {
+            EquipmentSlot::Mainhand => self.main = stack,
+            EquipmentSlot::Offhand => self.off = stack,
+            _ => {}
+        }
+    }
+}
+
+fn stack(name: &str, count: i32) -> ItemStack {
+    ItemStack::of(
+        ItemId::from_name(&format!("minecraft:{name}")).unwrap(),
+        count,
+    )
+}
+
+fn hungry() -> LivingState {
+    let mut state = LivingState::new_player();
+    state.food.food_level = 10;
+    state.food.saturation = 0.0;
+    state
+}
+
+/// A player eating from the main hand, tick by tick.
+struct Eating {
+    world: MemoryWorld,
+    state: LivingState,
+    main: ItemStack,
+    abilities: Abilities,
+}
+
+impl Eating {
+    fn new(state: LivingState, main: ItemStack) -> Self {
+        let mut world = MemoryWorld::new();
+        world.add_player(PlayerFacts::standing(ID, Vec3::new(0.5, 0.0, 0.5)));
+        Self {
+            world,
+            state,
+            main,
+            abilities: Abilities::default(),
+        }
+    }
+
+    fn start(&mut self) -> ConsumeStart {
+        let main = self.main.clone();
+        start_consuming(
+            &mut self.state,
+            Hand::Main,
+            &main,
+            self.abilities.invulnerable,
+        )
+    }
+
+    /// One living tick's item-use update: its events.
+    fn tick(&mut self) -> Vec<LivingEvent> {
+        let mut ctx = Ctx {
+            world: &mut self.world,
+            main: self.main.clone(),
+            off: ItemStack::EMPTY,
+            empty: ItemStack::EMPTY,
+            abilities: self.abilities,
+            events: LivingEvents::new(),
+        };
+        use_state::updating_using_item(&mut self.state, &mut ctx);
+        self.main = ctx.main;
+        ctx.events.take()
+    }
+
+    /// Ticks until the use ends: the update index and events of each tick.
+    fn run(&mut self) -> Vec<(usize, Vec<LivingEvent>)> {
+        let mut out = Vec::new();
+        for k in 0..200 {
+            if !self.state.use_state.is_using() {
+                break;
+            }
+            out.push((k, self.tick()));
+        }
+        out
+    }
+}
+
+/// The update indices with a use-tick sound (to the others only).
+fn use_sounds(ticks: &[(usize, Vec<LivingEvent>)]) -> Vec<usize> {
+    ticks
+        .iter()
+        .flat_map(|(k, events)| {
+            events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        LivingEvent::Sound {
+                            exclude_self: true,
+                            ..
+                        }
+                    )
+                })
+                .map(move |_| *k)
+        })
+        .collect()
+}
+
+/// D30, S15: the use-tick sound from the first tick past 0.21875 of the use time, then every
+/// 4 ticks; one more in the completion (`onConsume`). Bread: 32 ticks, the first at update 8;
+/// honey: 40 ticks, the first at update 12.
+#[test]
+fn eat_cadence_after_7_every_4() {
+    let mut bread = Eating::new(hungry(), stack("bread", 4));
+    assert_eq!(bread.start(), ConsumeStart::Started(32));
+    let ticks = bread.run();
+    assert_eq!(ticks.len(), 32, "completes in the 32nd update");
+    assert_eq!(use_sounds(&ticks), [8, 12, 16, 20, 24, 28, 31]);
+    for (_, events) in &ticks {
+        for event in events {
+            if let LivingEvent::Sound {
+                volume,
+                exclude_self: true,
+                ..
+            } = event
+            {
+                assert!(*volume == 0.5 || *volume == 1.0);
+            }
+        }
+    }
+
+    let mut honey = Eating::new(hungry(), stack("honey_bottle", 1));
+    assert_eq!(honey.start(), ConsumeStart::Started(40));
+    let ticks = honey.run();
+    assert_eq!(use_sounds(&ticks)[0], 12);
+    assert_eq!(*use_sounds(&ticks).last().unwrap(), 39);
+}
+
+/// D30, S15: the completion tick: entity event 9 to the eater, the last use-tick sound, the
+/// neutral consume sound (volume 1), the burp (volume 0.5, everyone), Paper's immediate
+/// `set_health`; +5 food and 6 saturation; one bread less; the using flag cleared.
+#[test]
+fn eat_completion_order() {
+    let mut bread = Eating::new(hungry(), stack("bread", 4));
+    bread.start();
+    let ticks = bread.run();
+    let (_, last) = ticks.last().unwrap();
+    let eat = named_sound("minecraft:entity.generic.eat").unwrap();
+    let burp = named_sound(BURP).unwrap();
+    let shape: Vec<String> = last
+        .iter()
+        .map(|event| match event {
+            LivingEvent::OwnEntityEvent(id) => format!("event {id}"),
+            LivingEvent::Sound {
+                sound,
+                volume,
+                exclude_self,
+                ..
+            } => {
+                let name = if *sound == eat {
+                    "eat"
+                } else if *sound == burp {
+                    "burp"
+                } else {
+                    "?"
+                };
+                format!("{name} players {volume} others_only={exclude_self}")
+            }
+            LivingEvent::SourcedSound {
+                sound,
+                source,
+                volume,
+                ..
+            } => format!(
+                "{} {source:?} {volume}",
+                if *sound == eat { "eat" } else { "?" }
+            ),
+            LivingEvent::HealthSync => "set_health".to_owned(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(shape[0], "event 9");
+    assert!(shape[1].starts_with("eat players") && shape[1].ends_with("others_only=true"));
+    assert_eq!(
+        shape[2..],
+        [
+            "eat Neutral 1".to_owned(),
+            "burp players 0.5 others_only=false".to_owned(),
+            "set_health".to_owned(),
+        ]
+    );
+    assert_eq!(
+        (bread.state.food.food_level, bread.state.food.saturation),
+        (15, 6.0)
+    );
+    assert_eq!(bread.main, stack("bread", 3));
+    assert_eq!(bread.state.use_state.living_flags() & FLAG_USING, 0);
+    assert!(
+        bread.state.use_state.after_use.is_empty(),
+        "bread: no cooldown"
+    );
+}
+
+/// D30: `canEat`: below 20 food, `can_always_eat` (chorus fruit, golden apples), the
+/// invulnerable ability; items without food (milk, potions) always.
+#[test]
+fn can_always_eat() {
+    let full = LivingState::new_player();
+    for (item, can) in [
+        ("bread", false),
+        ("chorus_fruit", true),
+        ("golden_apple", true),
+        ("milk_bucket", true),
+        ("honey_bottle", true),
+        ("cooked_beef", false),
+    ] {
+        assert_eq!(can_consume(&full, &stack(item, 1), false), can, "{item}");
+    }
+    assert!(can_consume(&full, &stack("bread", 1), true), "creative");
+    assert!(can_consume(&hungry(), &stack("bread", 1), false));
+
+    let mut refused = Eating::new(LivingState::new_player(), stack("bread", 1));
+    assert_eq!(refused.start(), ConsumeStart::Refused);
+    assert!(!refused.state.use_state.is_using());
+    let mut stone = Eating::new(hungry(), stack("stone", 1));
+    assert_eq!(stone.start(), ConsumeStart::NotConsumable);
+}
+
+/// S15: a golden apple adds 4 food and 9.6 saturation, then regeneration II (100 ticks) and
+/// absorption I (2400) after Paper's immediate `set_health` (the tick's comes later).
+#[test]
+fn golden_apple_effects() {
+    let mut apple = Eating::new(hungry(), stack("golden_apple", 1));
+    apple.start();
+    let ticks = apple.run();
+    let (_, last) = ticks.last().unwrap();
+    assert_eq!(
+        (apple.state.food.food_level, apple.state.food.saturation),
+        (14, 9.6)
+    );
+    let regeneration = apple
+        .state
+        .effects
+        .get(effect_id("minecraft:regeneration"))
+        .unwrap();
+    assert_eq!((regeneration.amplifier, regeneration.duration), (1, 100));
+    let absorption = apple
+        .state
+        .effects
+        .get(effect_id("minecraft:absorption"))
+        .unwrap();
+    assert_eq!((absorption.amplifier, absorption.duration), (0, 2400));
+    let sync = last
+        .iter()
+        .position(|e| *e == LivingEvent::HealthSync)
+        .unwrap();
+    let first_effect = last
+        .iter()
+        .position(|e| matches!(e, LivingEvent::EffectUpdated { .. }))
+        .unwrap();
+    assert!(sync < first_effect);
+    assert!(apple.main.is_empty());
+}
+
+/// D30, S15: chorus fruit leaves its teleport and its 20-tick cooldown for the tick after;
+/// the search lands within 8 blocks sideways on the first floor below, never in a wall.
+#[test]
+fn chorus_teleport_search() {
+    let mut chorus = Eating::new(LivingState::new_player(), stack("chorus_fruit", 2));
+    assert_eq!(chorus.start(), ConsumeStart::Started(32));
+    chorus.run();
+    assert_eq!(
+        chorus.state.use_state.after_use,
+        [
+            AfterUse::Teleport { diameter: 16.0 },
+            AfterUse::Cooldown {
+                group: "minecraft:chorus_fruit".to_owned(),
+                ticks: 20,
+            },
+        ]
+    );
+
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    let mut world = MemoryWorld::new();
+    for x in -10..=10 {
+        for z in -10..=10 {
+            world.put(BlockPos::new(x, -61, z), stone);
+        }
+    }
+    let origin = Vec3::new(0.5, -60.0, 0.5);
+    for _ in 0..20 {
+        let target = teleport_randomly(&mut world, origin, 0.6, 1.8, 16.0).unwrap();
+        assert!((target.x - origin.x).abs() <= 8.0 && (target.z - origin.z).abs() <= 8.0);
+        assert!(target.y >= -60.0 && target.y < -59.0, "{target:?}");
+    }
+    // Buried: no free box anywhere.
+    let mut walls = MemoryWorld::new();
+    for x in -10..=10 {
+        for z in -10..=10 {
+            for y in -64..-50 {
+                walls.put(BlockPos::new(x, y, z), stone);
+            }
+        }
+    }
+    assert_eq!(
+        teleport_randomly(&mut walls, Vec3::new(0.5, -60.0, 0.5), 0.6, 1.8, 16.0),
+        None
+    );
+}
+
+/// D30, S15: milk clears every effect (one removal each), no food sounds or `set_health`, the
+/// bucket stays in the hand.
+#[test]
+fn milk_clears() {
+    let mut state = LivingState::new_player();
+    let speed = effect_id("minecraft:speed");
+    let poison = effect_id("minecraft:poison");
+    state.effects.add(MobEffectInstance::new(speed, 600, 1));
+    state.effects.add(MobEffectInstance::new(poison, 600, 0));
+    let mut milk = Eating::new(state, stack("milk_bucket", 1));
+    assert_eq!(milk.start(), ConsumeStart::Started(32));
+    let ticks = milk.run();
+    let (_, last) = ticks.last().unwrap();
+    assert!(milk.state.effects.is_empty());
+    let removed = last
+        .iter()
+        .filter(|e| matches!(e, LivingEvent::EffectRemoved { .. }))
+        .count();
+    assert_eq!(removed, 2);
+    assert!(!last.contains(&LivingEvent::HealthSync));
+    assert!(
+        !last
+            .iter()
+            .any(|e| matches!(e, LivingEvent::SourcedSound { .. }))
+    );
+    assert_eq!(milk.main, stack("bucket", 1));
+}
+
+/// D30: `use_remainder`: an emptied stack becomes its remainder (bowl), a stack of several
+/// keeps the rest and hands the remainder out; honey removes poison; creative players keep
+/// the item and get no remainder.
+#[test]
+fn bowl_and_bottle_remainders() {
+    let mut stew = Eating::new(hungry(), stack("mushroom_stew", 1));
+    stew.start();
+    stew.run();
+    assert_eq!(stew.main, stack("bowl", 1));
+    assert_eq!(stew.state.food.food_level, 16);
+
+    let mut state = hungry();
+    let poison = effect_id("minecraft:poison");
+    state.effects.add(MobEffectInstance::new(poison, 600, 0));
+    let mut honey = Eating::new(state, stack("honey_bottle", 2));
+    honey.start();
+    honey.run();
+    assert_eq!(honey.main, stack("honey_bottle", 1));
+    assert_eq!(
+        honey.state.use_state.after_use,
+        [AfterUse::Give(stack("glass_bottle", 1))]
+    );
+    assert!(!honey.state.effects.has(poison));
+    assert_eq!(
+        (honey.state.food.food_level, honey.state.food.saturation),
+        (16, 1.2)
+    );
+
+    let mut creative = Eating::new(hungry(), stack("mushroom_stew", 1));
+    creative.abilities = Abilities {
+        invulnerable: true,
+        instabuild: true,
+        may_fly: true,
+        flying: false,
+    };
+    creative.start();
+    creative.run();
+    assert_eq!(creative.main, stack("mushroom_stew", 1));
+    assert!(creative.state.use_state.after_use.is_empty());
+}
+
+/// D29: another item in the used hand stops the use at the next update (nothing eaten); the
+/// same item with another count goes on.
+#[test]
+fn swap_stops_use() {
+    let mut bread = Eating::new(hungry(), stack("bread", 4));
+    bread.start();
+    bread.tick();
+    bread.main = stack("bread", 2);
+    bread.tick();
+    assert!(bread.state.use_state.is_using());
+    bread.main = stack("apple", 4);
+    bread.tick();
+    assert!(!bread.state.use_state.is_using());
+    assert_eq!(bread.state.food.food_level, 10);
+}

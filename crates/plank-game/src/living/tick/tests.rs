@@ -139,6 +139,7 @@ fn living_tick_order() {
             TickStep::LocationChanged,
             TickStep::HurtTime,
             TickStep::Effects,
+            TickStep::UseItem,
             TickStep::CombatRecheck,
             TickStep::PeacefulRegeneration,
             TickStep::FallResets,
@@ -148,6 +149,7 @@ fn living_tick_order() {
             TickStep::DirtyAttributes,
             TickStep::TurtleHelmet,
             TickStep::Cooldowns,
+            TickStep::Food,
         ]
     );
     // Standing still in the same block: no location hook, no recheck off the 20-tick phase.

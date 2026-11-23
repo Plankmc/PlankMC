@@ -12,7 +12,8 @@
 //!
 //! Known gaps (their owners fill them): pushes between players change no server-side velocity
 //! yet (D42); a death (`LivingEvent::Died`) is
-//! DR's (D31); the item-use update and `FoodData.tick` are FO's.
+//! DR's (D31). The item use after the tick (flags, remainders, the deferred chorus teleport
+//! and cooldown) is FO's `player/using.rs`.
 
 use std::sync::Arc;
 
@@ -404,6 +405,8 @@ impl ServerState {
             return;
         };
         self.apply_living_events(connection, events);
+        // FO (D29, D30): the use flags, remainders, the deferred teleport and cooldown.
+        self.after_item_use(connection);
         if let Some(player) = self.players.get_mut(&connection) {
             for group in report.expired_cooldowns {
                 if let Ok(group) = Identifier::parse(&group) {
@@ -664,7 +667,33 @@ impl ServerState {
                 }
                 LivingEvent::EffectUpdated { .. } | LivingEvent::EffectRemoved { .. } => {}
                 LivingEvent::MotionChanged => player.movement.vitals.body.hurt_marked = true,
+                // FO (D28, D30): Paper's immediate `set_health`, the neutral consume sound and
+                // entity event 9 to the eater.
+                LivingEvent::HealthSync => super::using::send_health_now(player),
+                LivingEvent::SourcedSound {
+                    sound,
+                    source,
+                    volume,
+                    pitch,
+                } => {
+                    let pos = player.pos();
+                    crate::game::inventory::play_sound_now(
+                        self,
+                        sound,
+                        source,
+                        [pos.x, pos.y, pos.z],
+                        volume,
+                        pitch,
+                    );
+                }
+                LivingEvent::OwnEntityEvent(event) => {
+                    player.send(&EntityEvent { entity_id, event });
+                }
             }
+        }
+        // Food hooks of eats that raised no event (the saturation effect outside the tick).
+        if let Some(player) = self.players.get_mut(&connection) {
+            super::using::send_food_syncs(player);
         }
     }
 

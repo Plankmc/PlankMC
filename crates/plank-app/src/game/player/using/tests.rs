@@ -1,0 +1,386 @@
+//! Item use through the game loop (M10 design D29, D30; S15): an eater and an observer.
+
+#![allow(
+    clippy::float_cmp,
+    clippy::unwrap_used,
+    reason = "exact values in tests"
+)]
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use plank_game::world::BlockWorld;
+use plank_ports::testing::MemoryStorage;
+use plank_ports::{JoinRequest, Outbound, SpawnPoint, WorldInfo};
+use plank_protocol::Decode;
+use plank_protocol::packets::play::{
+    self, ContainerSetSlot, PlayerActionKind, PlayerPosition, SetEntityData, Sound, SoundEventRef,
+};
+use plank_types::{Difficulty, GameProfile};
+
+use super::super::super::Inbound;
+use super::super::super::tests::{Channel, Recorder, pump, state_full, test_ports};
+use super::*;
+
+fn world_info() -> WorldInfo {
+    WorldInfo::transient(
+        "world",
+        5,
+        SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        Difficulty::Easy,
+        false,
+    )
+}
+
+fn join_as(
+    state: &mut ServerState,
+    storage: &MemoryStorage,
+    channel: &Channel,
+    connection: ConnectionId,
+    name: &str,
+) -> Recorder {
+    let recorder = Recorder::default();
+    state.handle(
+        Inbound::Join(JoinRequest {
+            connection,
+            profile: GameProfile::offline(name),
+            client_info: None,
+            address: None,
+            sink: Box::new(recorder.clone()),
+        }),
+        Instant::now(),
+    );
+    pump(state, storage, channel);
+    send(
+        state,
+        connection,
+        play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+    );
+    state.tick(Instant::now());
+    pump(state, storage, channel);
+    state.tick(Instant::now());
+    recorder
+}
+
+fn send(state: &mut ServerState, connection: ConnectionId, packet: play::Serverbound) {
+    state.handle(Inbound::Packet { connection, packet }, Instant::now());
+}
+
+struct Scene {
+    state: ServerState,
+    storage: Arc<MemoryStorage>,
+    channel: Channel,
+    eater: Recorder,
+    observer: Recorder,
+    sequence: i32,
+}
+
+impl Scene {
+    /// Alpha (1) holding `count` of `item` in slot 0 with food 10 and no saturation, Bravo (2)
+    /// beside; recordings cleared.
+    fn new(item: &str, count: i32) -> Self {
+        let (mut state, storage, channel) =
+            state_full(2, |_| {}, world_info(), |_| {}, test_ports());
+        let eater = join_as(&mut state, &storage, &channel, 1, "Alpha");
+        let observer = join_as(&mut state, &storage, &channel, 2, "Bravo");
+        let player = state.players.get_mut(&1).unwrap();
+        player
+            .inventory_mut()
+            .items
+            .set_stack(0, stack(item, count));
+        player.living.food.food_level = 10;
+        player.living.food.saturation = 0.0;
+        let mut scene = Self {
+            state,
+            storage,
+            channel,
+            eater,
+            observer,
+            sequence: 0,
+        };
+        scene.ticks(4);
+        scene.clear();
+        scene
+    }
+
+    fn clear(&self) {
+        self.eater.0.lock().unwrap().clear();
+        self.observer.0.lock().unwrap().clear();
+    }
+
+    fn ticks(&mut self, n: usize) {
+        for _ in 0..n {
+            self.state.tick(Instant::now());
+            pump(&mut self.state, &self.storage, &self.channel);
+        }
+    }
+
+    fn use_item(&mut self) {
+        self.sequence += 1;
+        send(
+            &mut self.state,
+            1,
+            play::Serverbound::UseItem(play::UseItem {
+                hand: play::InteractionHand::MainHand,
+                sequence: VarInt(self.sequence),
+                yaw: 0.0,
+                pitch: 0.0,
+            }),
+        );
+    }
+
+    fn action(&mut self, action: PlayerActionKind) {
+        send(
+            &mut self.state,
+            1,
+            play::Serverbound::PlayerAction(play::PlayerAction {
+                action,
+                pos: BlockPos::new(0, 0, 0),
+                face: 0,
+                sequence: VarInt(0),
+            }),
+        );
+    }
+
+    fn using(&self) -> bool {
+        self.state.players[&1].living.use_state.is_using()
+    }
+
+    fn held(&self) -> ItemStack {
+        self.state.players[&1]
+            .inventory()
+            .items
+            .stack(0)
+            .unwrap_or(ItemStack::EMPTY)
+    }
+
+    /// One tick: what Alpha and Bravo received.
+    fn step(&mut self) -> (Vec<Outbound>, Vec<Outbound>) {
+        self.ticks(1);
+        let eater = std::mem::take(&mut *self.eater.0.lock().unwrap());
+        let observer = std::mem::take(&mut *self.observer.0.lock().unwrap());
+        (eater, observer)
+    }
+}
+
+fn stack(item: &str, count: i32) -> ItemStack {
+    ItemStack::of(
+        plank_items::ItemId::from_name(&format!("minecraft:{item}")).unwrap(),
+        count,
+    )
+}
+
+fn decoded<P: plank_protocol::Packet + Decode>(messages: &[Outbound]) -> Vec<P> {
+    messages
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::Packet(bytes) => {
+                let mut body: &[u8] = bytes;
+                let id = VarInt::decode(&mut body).ok()?;
+                (id.0 == P::ID)
+                    .then(|| plank_protocol::decode_exact::<P>(body).ok())
+                    .flatten()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The living flags values (index 8) in the messages.
+fn flags(messages: &[Outbound]) -> Vec<u8> {
+    decoded::<SetEntityData>(messages)
+        .into_iter()
+        .flat_map(|data| data.items)
+        .filter(|item| item.index == LIVING_FLAGS)
+        .filter_map(|item| match item.value {
+            EntityDataValue::Byte(flags) => Some(flags),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The sounds as (name, source).
+fn sounds(messages: &[Outbound]) -> Vec<(String, i32)> {
+    let registry = plank_data::registry::static_registry("minecraft:sound_event").unwrap();
+    decoded::<Sound>(messages)
+        .into_iter()
+        .filter_map(|sound| match sound.sound {
+            SoundEventRef::Registry(id) => Some((
+                registry
+                    .entry(u32::try_from(id).ok()?)?
+                    .trim_start_matches("minecraft:")
+                    .to_owned(),
+                sound.source.0,
+            )),
+            SoundEventRef::Direct { .. } => None,
+        })
+        .collect()
+}
+
+fn entity_events(messages: &[Outbound]) -> Vec<i8> {
+    decoded::<EntityEvent>(messages)
+        .into_iter()
+        .map(|e| e.event)
+        .collect()
+}
+
+/// S15 item 1: bread from food 10, Bravo three blocks away. The flags at the use (both);
+/// eat sounds to Bravo only (player source) from use tick 8 every 4 ticks, one more at the
+/// completion; the completion tick (use tick 31): entity event 9, the neutral consume sound
+/// and the burp to both, two identical `set_health 20 / 15 / 6` to Alpha; the next tick the
+/// cleared flags to both and the slot with 3 bread.
+#[test]
+fn eating_matches_s15() {
+    let mut scene = Scene::new("bread", 4);
+    scene.use_item();
+    let mut bravo_eats = Vec::new();
+    let mut ticks = Vec::new();
+    for t in 0..=32 {
+        let (alpha, bravo) = scene.step();
+        for (name, source) in sounds(&bravo) {
+            if name == "entity.generic.eat" && source == SoundSource::Players as i32 {
+                bravo_eats.push(t);
+            }
+        }
+        ticks.push((alpha, bravo));
+    }
+    let (alpha0, bravo0) = &ticks[0];
+    assert_eq!(flags(alpha0), [1]);
+    assert_eq!(flags(bravo0), [1]);
+    assert_eq!(bravo_eats, [8, 12, 16, 20, 24, 28, 31]);
+    for (t, (alpha, _)) in ticks.iter().enumerate() {
+        let own: Vec<_> = sounds(alpha);
+        if t == 31 {
+            assert_eq!(
+                own,
+                [
+                    ("entity.generic.eat".to_owned(), SoundSource::Neutral as i32),
+                    ("entity.player.burp".to_owned(), SoundSource::Players as i32),
+                ]
+            );
+        } else {
+            assert!(own.is_empty(), "tick {t}: {own:?}");
+        }
+    }
+    let (alpha31, bravo31) = &ticks[31];
+    assert_eq!(entity_events(alpha31), [9]);
+    assert!(!entity_events(bravo31).contains(&9));
+    let healths: Vec<SetHealth> = decoded(alpha31);
+    let fed = SetHealth {
+        health: 20.0,
+        food: VarInt(15),
+        saturation: 6.0,
+    };
+    assert_eq!(healths, [fed, fed]);
+    assert!(
+        sounds(bravo31).contains(&("entity.player.burp".to_owned(), SoundSource::Players as i32))
+    );
+    let (alpha32, bravo32) = &ticks[32];
+    assert_eq!(flags(alpha32), [0]);
+    assert_eq!(flags(bravo32), [0]);
+    assert!(!decoded::<ContainerSetSlot>(alpha32).is_empty());
+    assert_eq!(scene.held(), stack("bread", 3));
+}
+
+/// D29, S15 item 2: `player_action` `RELEASE_USE_ITEM` (status 6 on the wire) stops the use:
+/// the flags clear, nothing is eaten, no entity event 9.
+#[test]
+fn release_status_5() {
+    let mut scene = Scene::new("bread", 4);
+    scene.use_item();
+    scene.ticks(10);
+    assert!(scene.using());
+    scene.clear();
+    scene.action(PlayerActionKind::ReleaseUseItem);
+    assert!(!scene.using());
+    let mut all = Vec::new();
+    for _ in 0..40 {
+        let (alpha, bravo) = scene.step();
+        all.extend(alpha);
+        all.extend(bravo);
+    }
+    assert_eq!(flags(&all), [0, 0]);
+    assert!(!entity_events(&all).contains(&9));
+    assert_eq!(scene.held(), stack("bread", 4));
+    assert_eq!(scene.state.players[&1].living.food.food_level, 10);
+}
+
+/// D29: a hand swap and a hotbar change away from the used main hand stop the use.
+#[test]
+fn swap_and_hotbar_change_stop_use() {
+    let mut scene = Scene::new("bread", 4);
+    scene.use_item();
+    scene.ticks(3);
+    scene.action(PlayerActionKind::SwapItemWithOffhand);
+    assert!(!scene.using());
+
+    let mut scene = Scene::new("bread", 4);
+    scene.use_item();
+    scene.ticks(3);
+    send(
+        &mut scene.state,
+        1,
+        play::Serverbound::SetCarriedItem(play::SetCarriedItem { slot: 1 }),
+    );
+    assert!(!scene.using());
+}
+
+/// D29, S15 item 4: chorus fruit at full food; the tick after the completion the teleport
+/// (`player_position`, entity event 46) and `cooldown chorus_fruit 20`; a use during the
+/// cooldown is refused silently; `cooldown chorus_fruit 0` 20 ticks later.
+#[test]
+fn cooldown_packets_and_pass() {
+    let mut scene = Scene::new("chorus_fruit", 2);
+    scene
+        .state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .living
+        .food
+        .food_level = 20;
+    // A floor to land on (the test chunks are empty).
+    let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+    for x in -10..=10 {
+        for z in -10..=10 {
+            scene.state.level_blocks().set_block_default(
+                BlockPos::new(x, -61, z),
+                stone,
+                plank_game::world::flags::UpdateFlags::ALL,
+            );
+        }
+    }
+    let origin = scene.state.players[&1].pos();
+    scene.use_item();
+    let mut cooldowns = Vec::new();
+    let mut teleports = 0;
+    for t in 0..60 {
+        if t == 33 {
+            scene.use_item();
+            assert!(!scene.using(), "refused while cooling down");
+        }
+        let (alpha, _) = scene.step();
+        teleports += decoded::<PlayerPosition>(&alpha).len();
+        for cooldown in decoded::<Cooldown>(&alpha) {
+            cooldowns.push((t, cooldown.group.to_string(), cooldown.duration.0));
+            if cooldown.duration.0 == 20 {
+                assert!(entity_events(&alpha).contains(&TELEPORT_EVENT));
+            }
+        }
+    }
+    assert_eq!(
+        cooldowns,
+        [
+            (32, "minecraft:chorus_fruit".to_owned(), 20),
+            (52, "minecraft:chorus_fruit".to_owned(), 0),
+        ]
+    );
+    assert_eq!(teleports, 1);
+    let moved = scene.state.players[&1].pos();
+    assert!((moved.x - origin.x).abs() <= 8.0 && (moved.z - origin.z).abs() <= 8.0);
+    assert_eq!(scene.held(), stack("chorus_fruit", 1));
+}

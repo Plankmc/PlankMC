@@ -283,6 +283,8 @@ impl Tracked {
             let default = match value {
                 EntityDataValue::Particles(list) => list.is_empty(),
                 EntityDataValue::Boolean(on) => !on,
+                // The living flags (index 8, FO): 0 is the default.
+                EntityDataValue::Byte(flags) => *flags == 0,
                 _ => false,
             };
             if !default {

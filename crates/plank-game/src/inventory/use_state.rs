@@ -4,11 +4,52 @@
 //! `RELEASE_USE_ITEM`, stop, and the swap and drop rules. M10's users are consumables (and the
 //! goat horn and spyglass); bows, crossbows, tridents, shields and spears join in M10b.
 //!
-//! W0 stub: nothing is ever in use. FO (W3) fills it.
+//! The living tick runs [`updating_using_item`] after the effects (D33): while the used hand
+//! still holds the same item the use goes on (the consumable's sounds, see
+//! [`crate::interaction::consume::on_use_tick`]), and at 0 remaining it completes (entity
+//! event 9 to the player, `Consumable.onConsume`, the hand's new stack); another item in the
+//! hand stops it. Stopping clears the using bit only (vanilla keeps the off-hand bit). The
+//! flags reach the trackers through [`UseState::take_flags_change`], read by the application
+//! after a start, a release and each living tick (S15: the cleared flags arrive the tick after
+//! completion, with the shrunk slot).
+//!
+//! What a completion leaves for the application is in [`UseState::after_use`]: a remainder
+//! that did not replace the hand (added to the inventory or thrown), and, the tick after
+//! (S15), chorus fruit's random teleport and the item's cooldown.
 
 use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
 
+use crate::interaction::consume;
 use crate::interaction::place_context::Hand;
+use crate::living::{LivingCtx, LivingEvent, LivingState};
+
+/// Living flag bit: using an item.
+pub const FLAG_USING: u8 = 1;
+/// Living flag bit: the off hand is used.
+pub const FLAG_OFF_HAND: u8 = 2;
+/// `entity_event` 9: the item use finished (to the player only).
+pub const USE_FINISHED_EVENT: i8 = 9;
+
+/// Work a completed use leaves for the application.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AfterUse {
+    /// A remainder beyond the hand (`handleExtraItemsCreatedOnUse`): into the inventory, or
+    /// thrown when it does not fit. At once.
+    Give(ItemStack),
+    /// `teleport_randomly` (chorus fruit), the tick after the completion (S15).
+    Teleport {
+        /// The search area's size.
+        diameter: f32,
+    },
+    /// The item's `use_cooldown`, the tick after the completion, after the teleport (S15).
+    Cooldown {
+        /// The cooldown group.
+        group: String,
+        /// Its length in ticks.
+        ticks: i32,
+    },
+}
 
 /// `LivingEntity.useItem` and friends.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -19,31 +60,162 @@ pub struct UseState {
     pub hand: Hand,
     /// `useItemRemaining`.
     pub remaining: i32,
+    /// The living flags byte (synched index 8): bit 1 using, bit 2 off hand.
+    pub flags: u8,
+    /// The flags the trackers last got.
+    sent_flags: u8,
+    /// What completed uses left for the application, in order.
+    pub after_use: Vec<AfterUse>,
+    /// The work the application holds for the next tick (S15: the teleport and the cooldown
+    /// of a completion run the tick after it).
+    pub deferred: Vec<AfterUse>,
 }
 
 impl UseState {
-    /// `isUsingItem`.
+    /// `isUsingItem`: the using flag.
     pub fn is_using(&self) -> bool {
-        !self.item.is_empty()
+        self.flags & FLAG_USING != 0
     }
 
-    /// `startUsingItem(hand)` with `stack` for `duration` ticks.
+    /// `startUsingItem(hand)` with `stack` for `duration` ticks: nothing when the stack is
+    /// empty or an item is already in use.
     pub fn start(&mut self, hand: Hand, stack: ItemStack, duration: i32) {
-        let _ = (hand, stack, duration);
+        if stack.is_empty() || self.is_using() {
+            return;
+        }
+        self.item = stack;
+        self.hand = hand;
+        self.remaining = duration;
+        self.flags = FLAG_USING
+            | if hand == Hand::Off {
+                FLAG_OFF_HAND
+            } else {
+                self.flags & !FLAG_OFF_HAND
+            };
     }
 
-    /// `stopUsingItem`.
+    /// `stopUsingItem`: the using bit cleared (the off-hand bit stays), the stack dropped.
     pub fn stop(&mut self) {
+        self.flags &= !FLAG_USING;
         self.item = ItemStack::EMPTY;
         self.remaining = 0;
     }
 
+    /// `releaseUsingItem` (`player_action` `RELEASE_USE_ITEM`): consumables do nothing on
+    /// release, so the use stops with nothing consumed.
+    pub fn release(&mut self) {
+        self.stop();
+    }
+
     /// The living flags byte (synched index 8): bit 1 using, bit 2 off hand.
     pub fn living_flags(&self) -> u8 {
-        if self.is_using() {
-            1 | if self.hand == Hand::Off { 2 } else { 0 }
-        } else {
-            0
-        }
+        self.flags
+    }
+
+    /// The flags when they changed since the last call (for the trackers).
+    pub fn take_flags_change(&mut self) -> Option<u8> {
+        (self.flags != self.sent_flags).then(|| {
+            self.sent_flags = self.flags;
+            self.flags
+        })
+    }
+
+    /// The equipment slot of the used hand.
+    pub fn slot(&self) -> EquipmentSlot {
+        slot_of(self.hand)
+    }
+}
+
+/// The equipment slot of `hand`.
+pub fn slot_of(hand: Hand) -> EquipmentSlot {
+    match hand {
+        Hand::Main => EquipmentSlot::Mainhand,
+        Hand::Off => EquipmentSlot::Offhand,
+    }
+}
+
+/// `updatingUsingItem`: while using, the used hand still holding the same item goes on
+/// ([`update_using_item`]); another item stops the use.
+pub fn updating_using_item(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
+    if !state.use_state.is_using() {
+        return;
+    }
+    let held = ctx.equipment(state.use_state.slot()).clone();
+    if held.is_same_item(&state.use_state.item) {
+        state.use_state.item = held;
+        update_using_item(state, ctx);
+    } else {
+        state.use_state.stop();
+    }
+}
+
+/// `updateUsingItem`: the use tick (sounds), then completion when the remaining time
+/// reaches 0.
+fn update_using_item(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
+    let stack = state.use_state.item.clone();
+    consume::on_use_tick(state, ctx, &stack);
+    state.use_state.remaining -= 1;
+    if state.use_state.remaining == 0 {
+        complete_using_item(state, ctx);
+    }
+}
+
+/// `ServerPlayer.completeUsingItem`: entity event 9 to the player, then, when the hand still
+/// holds the stack in use, `finishUsingItem` and the hand's new stack; otherwise a release.
+pub fn complete_using_item(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
+    if !state.use_state.is_using() || state.use_state.item.is_empty() {
+        return;
+    }
+    if ctx.is_player() {
+        ctx.events()
+            .push(LivingEvent::OwnEntityEvent(USE_FINISHED_EVENT));
+    }
+    let slot = state.use_state.slot();
+    let held = ctx.equipment(slot).clone();
+    if held != state.use_state.item {
+        state.use_state.release();
+        return;
+    }
+    let result = consume::finish_consuming(state, ctx, held.clone());
+    if result != held {
+        ctx.set_equipment(slot, result);
+    }
+    state.use_state.stop();
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test data")]
+mod tests {
+    use plank_items::ItemId;
+
+    use super::*;
+
+    /// D29, S15: the start sets bit 1 (and bit 2 for the off hand); a second start while using
+    /// does nothing; a release clears the using bit with nothing consumed; the flags are
+    /// reported once per change.
+    #[test]
+    fn use_start_flags_equipment() {
+        let bread = ItemStack::of(ItemId::from_name("minecraft:bread").unwrap(), 4);
+        let mut state = UseState::default();
+        state.start(Hand::Main, bread.clone(), 32);
+        assert!(state.is_using());
+        assert_eq!((state.living_flags(), state.remaining), (1, 32));
+        assert_eq!(state.take_flags_change(), Some(1));
+        assert_eq!(state.take_flags_change(), None);
+        state.start(Hand::Off, bread.clone(), 10);
+        assert_eq!((state.hand, state.remaining), (Hand::Main, 32));
+
+        state.release();
+        assert!(!state.is_using());
+        assert_eq!(state.item, ItemStack::EMPTY);
+        assert_eq!(state.take_flags_change(), Some(0));
+
+        state.start(Hand::Off, bread, 32);
+        assert_eq!(state.take_flags_change(), Some(3));
+        state.stop();
+        // Vanilla clears the using bit only.
+        assert_eq!(state.take_flags_change(), Some(2));
+        state.start(Hand::Main, ItemStack::EMPTY, 32);
+        assert!(!state.is_using());
     }
 }

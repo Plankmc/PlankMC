@@ -13,8 +13,9 @@
 //! per-tick fluid facts (eyes in water, in water, in lava) come from the caller
 //! ([`TickInput`]), which reads them through `entity::physics::fluid`.
 //!
-//! Not here (their owners fill them): the item-use update (D29), the attack-strength ticker
-//! (D36), `FoodData.tick` (D28) and the take-XP delay (D15).
+//! The item-use update (D29, [`crate::inventory::use_state::updating_using_item`]) runs after
+//! the effects and `FoodData.tick` (D28, [`super::food::tick`]) after the cooldowns. Not here
+//! (their owners fill them): the attack-strength ticker (D36) and the take-XP delay (D15).
 
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
@@ -233,6 +234,10 @@ pub enum TickStep {
     TurtleHelmet,
     /// Item cooldowns.
     Cooldowns,
+    /// The item-use update (`updatingUsingItem`, D29).
+    UseItem,
+    /// `FoodData.tick` (D28).
+    Food,
 }
 
 /// One hurt the tick asked for.
@@ -282,6 +287,11 @@ pub fn player_tick(
 
     report.steps.push(TickStep::Effects);
     super::effects::tick_effects(state, ctx);
+    // The saturation effect eats: Paper's food hook sends `set_health` at once.
+    super::food::flush_syncs(state, ctx);
+
+    report.steps.push(TickStep::UseItem);
+    crate::inventory::use_state::updating_using_item(state, ctx);
 
     if body.tick_count % 20 == 0 {
         report.steps.push(TickStep::CombatRecheck);
@@ -298,6 +308,10 @@ pub fn player_tick(
     turtle_helmet(state, ctx, input, &equipment);
     report.steps.push(TickStep::Cooldowns);
     report.expired_cooldowns = state.cooldowns.tick();
+    report.steps.push(TickStep::Food);
+    if let Some(hurt) = super::food::tick(state, ctx) {
+        report.hurts.push(hurt);
+    }
     report
 }
 
@@ -407,6 +421,9 @@ fn ai_step(
         report.steps.push(TickStep::PeacefulRegeneration);
         if state.health > 0.0 && state.health < max_health(state) && body.tick_count % 20 == 0 {
             damage::heal(state, ctx, 1.0);
+        }
+        if state.food.saturation < 20.0 && body.tick_count % 20 == 0 {
+            state.food.saturation += 1.0;
         }
         if state.food.food_level < super::food::MAX_FOOD && body.tick_count % 10 == 0 {
             state.food.food_level += 1;

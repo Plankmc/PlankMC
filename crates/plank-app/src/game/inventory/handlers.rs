@@ -72,6 +72,8 @@ fn set_carried_item(state: &mut ServerState, connection: ConnectionId, slot: i16
         return;
     }
     player.inventory_mut().items.set_selected(slot);
+    // M10 D29 (FO): a hotbar change stops a use of the main hand.
+    state.stop_using_main_hand(connection);
     equipment::detect_changes(&mut state.players, connection);
 }
 
@@ -266,6 +268,8 @@ fn swap_hands(state: &mut ServerState, connection: ConnectionId) {
         deliver_now(state, connection, out);
         return;
     }
+    // M10 D29 (FO): swapping the hands stops the use.
+    state.stop_using_item(connection);
     equipment::detect_changes(&mut state.players, connection);
 }
 
