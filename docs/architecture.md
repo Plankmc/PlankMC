@@ -32,15 +32,15 @@ authentication, plugins) can change without touching game rules.
 |---|---|---|
 | Foundation | `plank-types` | Identifiers, coordinates, vectors, game modes, profiles, text components |
 | | `plank-nbt` | NBT model and codecs (network and file forms, modified UTF-8, allocation limits), SNBT |
-| | `plank-data` | Generated vanilla tables: version, blocks/states, registries, synced registries, tags, dimension types, game rules; from the data probe ([ADR 0013](adr/0013-data-probe.md)) block physics, shapes, light properties, item facts and sound types |
+| | `plank-data` | Generated vanilla tables: version, blocks/states, registries, synced registries, tags, dimension types, game rules; from the data probe ([ADR 0013](adr/0013-data-probe.md)) block physics, shapes, light properties, item facts, sound types, and since M10 attributes, entity types and synched-data layouts, mob effects and potions |
 | | `plank-macros` | `#[derive(Encode, Decode, Packet)]` |
 | | `plank-brigadier` | Port of Mojang's Brigadier: command graph, parsing, suggestions ([ADR 0012](adr/0012-commands.md)) |
 | Contract | `plank-protocol` | Wire types, packets per state, generated packet ids, framing + compression, connection crypto (sans-IO); item stacks travel as pre-encoded bytes ([ADR 0014](adr/0014-items-and-game-domain.md)) |
 | Domain | `plank-world` | Bit storage, paletted containers, sections, chunks (copy-on-write sections), heightmaps, light storage and the light engine (a port of Starlight, [ADR 0016](adr/0016-light-engine.md)), block entities, vanilla's per-chunk scheduled tick containers and per-section random-tick lists ([ADR 0017](adr/0017-scheduled-ticks-and-tick-phases.md)), carried data |
 | | `plank-items` | Item stacks, data components with their NBT, JSON, network and hash codecs, inventory slots, creative validation ([ADR 0014](adr/0014-items-and-game-domain.md)) |
-| | `plank-game` | The block mutation seam and update queue, block behaviour, digging and placement rules, block loot, menus and player inventories, container blocks, recipes, item entities ([ADR 0015](adr/0015-block-interaction.md)); the level tick (scheduled ticks, block events, random ticks, block-entity tickers), fluids and buckets, redstone, pistons and the live block-entity store ([ADR 0017](adr/0017-scheduled-ticks-and-tick-phases.md), [ADR 0018](adr/0018-fluids-redstone-and-live-block-entities.md)) |
+| | `plank-game` | The block mutation seam and update queue, block behaviour, digging and placement rules, block loot, menus and player inventories, container blocks, recipes, item entities ([ADR 0015](adr/0015-block-interaction.md)); the level tick (scheduled ticks, block events, random ticks, block-entity tickers), fluids and buckets, redstone, pistons and the live block-entity store ([ADR 0017](adr/0017-scheduled-ticks-and-tick-phases.md), [ADR 0018](adr/0018-fluids-redstone-and-live-block-entities.md)); growth, fire and ticking block entities ([ADR 0019](adr/0019-growth-fire-and-ticking-block-entities.md)); the entity store and index, entity physics, explosions, attributes, enchantment effects, living state, damage, effects, food, experience and melee combat ([ADR 0020](adr/0020-entities-living-and-damage.md)) |
 | Ports | `plank-ports` | Traits and DTOs between the application and adapters |
-| Application | `plank-app` | Server state, configuration plan, game loop, players, chunk lifecycle (load, generate, light, unload, autosave), level state, player data rules, chunk encoding, pregeneration, commands; the game-loop side of block interaction, inventories, containers, recipes, light and item entities; chunk ticking levels, the level-tick phases and debug subscriptions |
+| Application | `plank-app` | Server state, configuration plan, game loop, players, chunk lifecycle (load, generate, light, unload, autosave), level state, player data rules, chunk encoding, pregeneration, commands; the game-loop side of block interaction, inventories, containers, recipes, light and item entities; chunk ticking levels, the level-tick phases and debug subscriptions; the entity phase, trackers and entity saving, the player's living tick, death and respawn, combat handlers and movement physics |
 | Adapters | `plank-net` | TCP, framing, handshake/status/login/configuration, play reader/writer tasks, RCON |
 | | `plank-config` | `server.properties` (vanilla-compatible) and `plank.toml` (Plank-only settings) |
 | | `plank-auth` | Mojang session service, services keys, proxy forwarding, user cache ([ADR 0011](adr/0011-auth-crypto-and-proxies.md)) |
@@ -138,6 +138,22 @@ weathering, dripstone, cauldron, composter, shelf}`); bone meal (`interaction::b
 and the data pack's context providers (`providers`), which give fuel times, compost chances
 and brewing fuel.
 
+M10 brings entities and the living player into the domain
+([ADR 0020](adr/0020-entities-living-and-damage.md)): the entity store, its spatial index,
+codecs, types and synched data, Paper's activation range (`entity::{store, index, nbt, types,
+data, activation}`); `Entity.move` with Moonrise's collisions, the block contact pass and fluid
+pushing (`entity::physics`, `fluids::flow`, `blocks::contact`); the simulated kinds (`entity::
+{item, orb, falling_block, tnt}`), static entities shown as stored (`entity::static_entity`) and
+blocks that push entities up (`entity::push_up`); explosions (`world::explosion`); the attribute
+system (`attribute`) and the data-driven enchantment-effect evaluator (`enchant`); living state,
+the damage pipeline, knockback, the combat tracker and death messages, the living tick, all
+status effects, food, experience and respawn rules (`living`); item use and cooldowns
+(`inventory::{use_state, cooldowns}`, `interaction::consume`); melee combat (`combat`); entity
+redstone and pistons moving entities (`redstone::{plate, tripwire, ore}`, `piston::entities`,
+`blocks::dripleaf`); and the blocks that react to entities (`blocks::{falling, tnt, cake,
+respawn_anchor, bed_spawn}`). Statistics and advancements are a no-op `AwardSink` port
+(`award`) called at vanilla's call sites.
+
 `plank-app` adapts them to the server: it owns the players, the chunk manager, entity ids and
 packet encoding, and calls the rules from its packet handlers and its tick. For the level tick
 it computes which chunks tick (`game/chunks/ticking.rs`), calls the phases at their steps
@@ -149,8 +165,11 @@ debug channel (`game/debug.rs`).
 chunks (`game/block_world.rs`); the rules half (`set_block`, `destroy_block`, ...) is written
 once in `plank-game`. Rules never send packets: their effects go to outboxes in the order
 vanilla would send or perform them (`WorldEvents` for block changes: sounds, level events,
-block events, crack stages, drops, item spawns, scheduled ticks, light work, POI sections;
-`MenuOutput` for menus), and the application drains and encodes them. A region (M13) will lend
+block events, crack stages, drops, item spawns, scheduled ticks, light work, POI sections, and
+since M10 the entity outbox `EntityEvents`: spawns, removals, synched data, motion and position
+syncs, pickups, entity events, entity sounds, transient blocks, explosions, teleports and the
+player requests; `LivingEvents` for a living entity; `MenuOutput` for menus), and the
+application drains and encodes them. A region (M13) will lend
 its own chunks through the same seam.
 
 **Stacks cross the protocol pre-encoded.** `plank-protocol` depends on foundation crates only,
@@ -167,7 +186,9 @@ broadcast sends `light_update` to the players for whom the chunk is a border chu
 ### Tick order
 
 `GameLoop` runs one tick as follows (the numbers are the step labels in `game/mod.rs`); M9 maps
-vanilla's level tick onto it (design D7, [ADR 0017](adr/0017-scheduled-ticks-and-tick-phases.md)).
+vanilla's level tick onto it (design D7, [ADR 0017](adr/0017-scheduled-ticks-and-tick-phases.md))
+and M10 adds the entity steps 6a″, the entity phase in 6b and 6b″
+([ADR 0020](adr/0020-entities-living-and-damage.md)).
 "Runs" means only while the tick rate manager runs normally: `/tick freeze` skips those steps,
 and `/tick step` and sprints run whole ticks.
 
@@ -178,11 +199,13 @@ and `/tick step` and sprints run whole ticks.
 | 5 | Chunks: unloads (their tick lists packed with the current game time), loads, generation, the lighting step, autosave | — |
 | 5a | `handling_tick` set; scheduled block ticks, then scheduled fluid ticks | Runs |
 | 5b | Ticking levels: the entity-ticking and block-ticking squares recomputed after joins, leaves, chunk changes and holder transitions; chunks registered with the tick runners when Ready, their saved ticks unpacked the first time they block tick, unregistered with their live block entities and tickers dropped at unload; tickers added for the block entities of new chunks | Always |
-| 5c | Random ticks (growth, spread, decay, melting, fire from lava, copper, amethyst, dripstone since M9b) and precipitation (freezing, snow, cauldrons) over the entity-ticking chunks, in Paper's list order | Runs |
+| 5c | Random ticks (growth, spread, decay, melting, fire from lava, copper, amethyst, dripstone since M9b) and precipitation (freezing, snow, cauldrons) over the entity-ticking chunks, in Paper's list order; then the entity outbox, so entities the block ticks spawned (falling blocks, primed TNT) pair before the broadcast sends the cells they left | Runs (the drain always) |
 | 6a | Outbox drain 1, then the broadcast: the outbox's sounds, level events and crack stages from packets, 5a and 5c in push order; item spawns and block drops; per chunk holder its `light_update` (from the previous light pass), then `block_update` / `section_blocks_update` and `block_entity_data` | Always |
-| 6a′ | Block events (pistons, note blocks, bells, container lids), then outbox drain 2: their sounds, then the `block_event` packets to players within 64 blocks; `handling_tick` cleared | Runs |
-| 6b | Digging (wall-clock progress, delayed destroys); item entities in entity-ticking chunks (physics, despawn, pickup); chunk batches; entity tracking; open menus' `broadcastChanges` and equipment; container validity; recipe unlocks; item entity removals and trackers | — |
-| 6b′ | Block-entity tickers (moving pistons, crafters; since M9b furnaces, smokers, blast furnaces, brewing stands, campfires, hoppers, daylight detectors, jukebox songs, end gateways and shulker lids), then outbox drain 3 | Runs |
+| 6a″ | The non-player entity trackers (M10): pairing, per-entity update slots counted from pairing, motion and position syncs, synched data, removals (vanilla's `ChunkMap.tick`) | Always (frozen ticks too, as Paper's trackers) |
+| 6a′ | Block events (pistons, note blocks, bells, container lids; since M10 pistons push entities), then outbox drain 2: their sounds, then the `block_event` packets to players within 64 blocks; `handling_tick` cleared | Runs |
+| 6b | Digging (wall-clock progress, delayed destroys); the entity phase (M10): every player's `commonTick` countdowns, then the store's lifecycle, activation and tick list, then drain 2b (spawns, removals, sounds, player requests in order); chunk batches; the player tracker; open menus' `broadcastChanges` and equipment; container validity; recipe unlocks; item entity removals | The store's tick runs only when the tick runs normally |
+| 6b′ | Block-entity tickers (moving pistons, crafters; since M9b furnaces, smokers, blast furnaces, brewing stands, campfires, hoppers, daylight detectors, jukebox songs, end gateways and shulker lids), then outbox drain 3 and the entity outbox (hopper pulls); then Spigot's TNT-per-tick counter is reset | Runs (the reset always) |
+| 6b″ | The player living ticks in connection order (M10): the living base tick, effects, item use, contact and fluid passes, the touch of items and orbs, attack strength, cooldowns, food, then `set_health` and `set_experience` when they changed | Always (players are never frozen) |
 | — | Debug subscriptions advance, frozen or not | — |
 | 6d | Light pass over this tick's light work (its packets go out at the next 6a) | — |
 | 6c | Tab list latencies every 601 ticks | — |
@@ -296,6 +319,112 @@ M9b's rules read the level through three services, all over the same `BlockWorld
  light pass (6d) ──▶ chunk light ──▶ world::light ───────────────────────┼──▶ 5a, 5c, 6b′ rules
  biome sections, hashed seed ──▶ climate, biome_zoom ──▶ world::weather ─┘
 ```
+
+### Entity store and index
+
+Since M10 the entities other than players live in the domain, in
+`plank_game::entity::store::EntityStore`, a field of `WorldContext` beside the block-entity store
+([ADR 0020](adr/0020-entities-living-and-damage.md)), so every phase that holds a `BlockWorld`
+can query and change entities without a new seam:
+
+- **Records.** `Entity { base: EntityBase, kind: EntityKind }`. `EntityBase` holds what every
+  entity has (id, UUID, type, position and old position, motion, rotation, ground and collision
+  flags, fall distance, fire, air and frozen ticks, invulnerability, gravity, silence, glowing,
+  name, tags, tick count, removal reason, the sync flags, dirty synched values, the move state
+  between `Entity.move` calls, the opaque passengers and unknown keys). `EntityKind` is `Item`,
+  `ExperienceOrb`, `FallingBlock`, `PrimedTnt` or `Static` (frames, paintings, armor stands,
+  vehicles, end crystals and leash knots, kept as their stored compound); M10b adds projectiles
+  and M11 mobs. Ids come from the application's allocator, shared with players, through a handle
+  in the context. Per-type constants (size, eye height, tracking class, update interval, fire
+  immunity, the synched-data layout per class) come from the data probe.
+- **Spatial index.** `EntityIndex` keeps, per chunk and per section, insertion-ordered lists
+  with order-preserving removal. A query walks candidate chunks by 32 × 32-chunk region (Z, then
+  X), then chunk Z, then chunk X, sections from bottom to top and insertion order inside a
+  section, then the exact box test: Moonrise's order, so every "first match" rule (merge
+  partner, hopper pickup, orb merge, plate counting, explosion and sweep victims) sees entities in
+  Paper's order. Players are meant to appear in the index as proxy entries
+  (`IndexEntry::Player`) moved by their accepted moves; their state stays in the application and
+  the rules read it as `PlayerFacts` (feet, box, eyes, game mode, alive, sneaking, flying,
+  spectator, on ground).
+- **Tick list and visibility.** The tick list is an ordered set: an entity is appended when it
+  becomes ticking (spawned in, loaded with or moving into an entity-ticking chunk) and removed in
+  place when it stops. Each entity's visibility (hidden, tracked, ticking) follows its chunk's
+  level, which the chunk manager pushes to the store every tick. An entity that moves out of the
+  entity-ticking area stops in the loaded ring with its motion kept, stays tracked and is saved
+  in the chunk of its current position.
+- **Activation range.** `entity::activation` ports Paper's: per player and activation type a box
+  inflated by the type's range on the lateral axes (tested per axis), refreshed every tick; the
+  200-tick first-tick immunity and the periodic wake-ups; an inactive item runs one full tick
+  when `(tick_count + id) % 4 == 0` and only its timers otherwise; primed TNT and falling blocks
+  are never throttled; pistons keep the entities they move active.
+- **Persistence.** Each simulated kind is encoded with vanilla's keys in vanilla's order and
+  keeps the unknown keys of a loaded entity (Paper's `Paper.*`, `Bukkit.*`, `Spigot.*`); static
+  kinds and unknown types are written back byte for byte unless changed
+  ([ADR 0010](adr/0010-entities-and-poi.md)'s slot life cycle, with "simulated" widened).
+- **The phase.** `entity::tick_entities` is the domain part of step 6b: lifecycle, activation,
+  then the tick list as it stood when the pass started, each kind's tick with its block effects
+  (the contact pass calls each block's `entity_inside`, `step_on` and `fall_on` hooks, routed by
+  the families like the other block hooks). Effects go to the entity outbox, which the
+  application drains after the phase (drain 2b), after the scheduled and random ticks, and after
+  the block-entity tickers. The application's trackers (step 6a″, `game/tracking/generic.rs`)
+  pair, sync and unpair records with per-kind spawn data and Paper's per-entity update slots.
+
+```
+ 5a/5c block ticks ──▶ falling blocks, TNT ─┐
+ 6a′ pistons ──▶ pushes ────────────────────┤
+ 6b entity phase: activation, tick list ────┼──▶ EntityStore + EntityIndex ──▶ EntityEvents ──▶ drains
+ 6b′ hoppers ──▶ pulls ─────────────────────┤        (records, order)          (spawns, removals,
+ 6b″ player touch ──▶ pickups, orbs ────────┘                                   sounds, requests)
+ 6a″ trackers ◀── records, sync flags                                   ──▶ packets, PlayerHurt…
+```
+
+### Living players and combat
+
+- **Living state and the port.** `living::LivingState` holds what a living entity carries:
+  health, absorption, the hurt cooldown, hurt and death time, the last damage source, kill
+  credit, the combat tracker, attributes, effects, food, item use, cooldowns and experience. The
+  rules are pure domain over a `LivingCtx` port (the entity id, the level for rules, difficulty,
+  the entity random and block reads, equipment, abilities) and write a `LivingEvents` outbox; the
+  application implements the port for players and owns their `LivingState` (`game/player/
+  living.rs`), M11's mobs will keep theirs in the store. The player file's living keys (health,
+  attributes, effects, food, experience, fire, air, fall distance, respawn data) are owned by the
+  state's codecs.
+- **Player requests.** A domain rule that hurts, pushes or ignites a player (an explosion, an
+  anvil, a stalactite, a block's contact) pushes `PlayerHurt`, `PlayerPush` or `PlayerIgnite`
+  into the entity outbox; the application runs the damage pipeline for it during the drain, in
+  event order, so the packets sit where vanilla's do. `/damage`, `/kill`, the melee resolver and
+  the player's own living tick call the same pipeline directly.
+- **The damage pipeline.** `living::damage::hurt` runs Paper's form: the tag-driven gates
+  (invulnerability, fire and fall immunity, enchantment immunity, the damage-type game rules,
+  the load window, `pvp`, difficulty scaling), the shield hook (M10b), the hurt cooldown, armor
+  and toughness, resistance, enchantment protection, absorption, the combat record, the health
+  change (which raises Paper's lone `max_health` snapshot), knockback and the hurt or death
+  outcome. Death and respawn (`game/player/{death, respawn}.rs`) follow Paper's packet order.
+- **The living tick (6b″).** Per player in connection order: the base tick (enchantment tick
+  effects, burning, the void, suffocation, air), effects, item use, the combat recheck,
+  regeneration and fall resets, the contact and fluid passes over the segments the accepted moves
+  recorded, freezing, pushing, the touch of items and orbs, the attack-strength ticker,
+  cooldowns, food, then `set_health` (with Paper's sentinels after join and respawn) and
+  `set_experience` when they changed.
+- **Attributes.** `attribute::AttributeMap` holds the instances of an entity type's default
+  supplier with modifiers by id and vanilla's three operations and clamps; equipment
+  (`attribute_modifiers` per slot group), enchantment `attributes` effects, sprinting, the
+  creative ranges and effects add and remove modifiers. Dirty syncable attributes leave in
+  `update_attributes` at the next tracker pass, in registry order (`game/tracking/attributes.rs`).
+- **Enchantments.** `enchant` decodes every enchantment from the registry data into value
+  effects with level-based values and requirements evaluated by the loot-condition engine, and
+  offers entry points to the damage pipeline (damage, protection, immunity, knockback, armor
+  effectiveness), the melee resolver (post-attack effects), durability (Unbreaking), experience
+  (Mending), the attribute map and location-changed effects (Frost Walker, Soul Speed).
+- **Combat.** Serverbound `attack` and `interact` are validated in Paper's order by the
+  application (`game/combat/handlers.rs`); the pure resolver `combat::attack` turns an attacker
+  and a target snapshot into ordered effects (strength scale, crit, sweep, knockback, sounds,
+  particles, post-attack effects, weapon wear), which `game/combat/apply.rs` applies with
+  Paper's sound fan-out and the victim's direct motion packet.
+- **Movement.** The move handler (`game/player/movement.rs`) replays each accepted move with
+  `Entity.move` over the pose's box, checks "moved wrongly" and new collisions, widens the speed
+  check by the server-side velocity and runs the flying kick with real shapes; falls are counted
+  from the moves (`game/player/fall.rs`).
 
 ## Storage threads
 

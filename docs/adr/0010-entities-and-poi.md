@@ -1,6 +1,8 @@
 # ADR 0010: Entities and POI storage
 
-- Status: Accepted (2026-11-15)
+- Status: Accepted (2026-11-15), amended by [ADR 0020](0020-entities-living-and-damage.md)
+  (items, experience orbs, falling blocks and primed TNT are simulated; static kinds are paired
+  from their stored keys and still written back byte for byte)
 
 ## Context
 

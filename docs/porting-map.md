@@ -30,9 +30,9 @@ observed behaviour and reading, never copied.
 | `server.players.PlayerList.placeNewPlayer`, `sendLevelInfo` (subset) | `plank-app::game::player::send_join_sequence` | |
 | `server.players.PlayerList.placeNewPlayer` / `remove` (Paper order), `tick` latency | `plank-app::game::chat` (`announce_join`, `announce_quit`, `broadcast_latency`) | Paper's join/quit order and messages |
 | `ServerGamePacketListenerImpl.handleChat`, `OutgoingChatMessage`, `PlayerChatMessage` (unsigned) | `plank-app::game::chat::handle_chat` | Offline-mode chat only (M5: signing) |
-| `ChunkMap.TrackedEntity`, Moonrise entity tracker, `ServerEntity` (pairing, `sendChanges`) | `plank-app::game::tracking` | Players and item entities; Paper patch 0031 |
+| `ChunkMap.TrackedEntity`, Moonrise entity tracker, `ServerEntity` (pairing, `sendChanges`) | `plank-app::game::tracking::{mod, player, generic, attributes, swing}` | Players and every store entity (step 6a″, per-entity update slots from pairing, per-kind spawn data); `update_attributes` in registry order; swings; Paper patch 0031 |
 | `ServerWaypointManager`, `WaypointTransmitter` | `plank-app::game::tracking` (waypoints) | Locator bar for players |
-| `ServerGamePacketListenerImpl.handleMovePlayer`, `handleAcceptTeleportPacket`, flying kick | `plank-app::game::player::movement` | Arithmetic checks with Paper's speed formula; no collision yet |
+| `ServerGamePacketListenerImpl.handleMovePlayer`, `handleAcceptTeleportPacket`, flying kick | `plank-app::game::player::movement` | Paper's speed formula widened by the server-side velocity; since M10 the server move, "moved wrongly", the clip check and the flying kick with real shapes |
 | `server.network.PlayerChunkSender`, `server.level.ChunkTrackingView` | `plank-app::game::chunk_view` | Vanilla pacing, not Moonrise's; two-chunk buffer (473 chunks at view distance 10) |
 | `server.MinecraftServer` tick loop | `plank-app::game::GameLoop` | 20 TPS, "Can't keep up!" |
 | `server.dedicated.DedicatedServerProperties` (subset) | `plank-config` | Same keys and defaults |
@@ -56,9 +56,9 @@ observed behaviour and reading, never copied.
 | `server.players.GameProfileCache` (`usercache.json`) | `plank-auth::usercache` | Renamed join message |
 | Brigadier 1.3.11 (`CommandDispatcher`, `StringReader`, tree, suggestions, built-in arguments) | `plank-brigadier` | MIT port with the upstream tests; UTF-16 positions |
 | `commands.Commands` (registration, `sendCommands`), `CommandSourceStack` | `plank-app::game::commands::{mod, source, tree, dispatch, feedback}` | One encoded tree per op level; feedback as data |
-| `commands.arguments.*` (selectors, coordinates, components, game profiles, resources, time, game mode, block states and predicates, item stacks and predicates) | `plank-app::game::commands::arguments` | Players-only selectors; `item_predicate` supports the `count`, `damage` and `custom_data` sub-predicates |
+| `commands.arguments.*` (selectors, coordinates, components, game profiles, resources, time, game mode, block states and predicates, item stacks and predicates) | `plank-app::game::commands::arguments` | Selectors over players and store entities (`type`, `distance`, `limit`, `sort` since M10); `item_predicate` supports the `count`, `damage` and `custom_data` sub-predicates |
 | `nbt.TagParser` / SNBT grammar | `plank-nbt::snbt` | |
-| `server.commands.*` (the M6 set; `GiveCommand`, `ClearInventoryCommands`, `SetBlockCommand`, `FillCommand`, `RecipeCommand` in M7) | `plank-app::game::commands::builtin` | One file per command |
+| `server.commands.*` (the M6 set; `GiveCommand`, `ClearInventoryCommands`, `SetBlockCommand`, `FillCommand`, `RecipeCommand` in M7; `SummonCommand`, `KillCommand`, `DamageCommand`, `EffectCommands`, `SetSpawnCommand`, `ExperienceCommand`, `AttributeCommand` and entity targets of `TeleportCommand` in M10) | `plank-app::game::commands::builtin` | One file per command |
 | `server.players.{ServerOpList, UserWhiteList, UserBanList, IpBanList, StoredUserList}`, `PlayerList.canPlayerLogin` | `plank-userfiles`, `plank-app::admin` | Gson-style JSON, Paper's semantics |
 | `server.rcon.thread.RconThread`, `RconClient` | `plank-net::rcon` | |
 | `server.ServerTickRateManager`, `world.TickRateManager` | `plank-app::game::tick_rate` | |
@@ -83,7 +83,7 @@ observed behaviour and reading, never copied.
 | `SignBlock`, `SignBlockEntity`, `SignApplicator` items (dyes, glow and ink sacs, honeycomb), `handleSignUpdate` | `plank-game::blocks::sign`, `plank-app::game::interaction::sign` | Paper's editor rules |
 | Fresh block entity saved keys, `BlockItem.updateCustomBlockEntityTag`, `BlockEntity.applyComponentsFromItemStack` | `plank-game::blocks::families::block_entity` | |
 | `ServerPlayerGameMode` (digging) with Paper's lag-compensated clock | `plank-game::interaction::dig`, `plank-app::game::interaction::dig` | Wall-clock timing |
-| `BlockBehaviour.getDestroyProgress`, `Player.getDestroySpeed` | `plank-game::interaction::destroy_speed` | No status effects yet |
+| `BlockBehaviour.getDestroyProgress`, `Player.getDestroySpeed` | `plank-game::interaction::destroy_speed` | Haste, Mining Fatigue and Conduit Power not read yet |
 | `Player.blockActionRestricted`, spawn protection, adventure `can_break` and `can_place_on` | `plank-game::interaction::rules` | |
 | `UseOnContext`, `BlockPlaceContext`, `Direction.orderedByNearest` | `plank-game::interaction::place_context` | Vanilla's sine table |
 | `BlockItem.place`, `ItemStack.useOn` with Paper's block capture | `plank-game::interaction::place` | Capture and replay; sound at the clicked block |
@@ -98,8 +98,8 @@ observed behaviour and reading, never copied.
 | The hidden recipe advancements (`inventory_changed`, `enter_block`, `tick`) | `plank-game::recipe::unlock` | Narrow evaluator; no progress files |
 | `PlayerList` recipe join packets, `handlePlaceRecipe` with Paper's packet limiter and recipe-spam throttler | `plank-app::game::recipes` | |
 | `handleContainerClick`, `handleContainerClose`, `handleSetCreativeModeSlot`, `handleSetCarriedItem`, `handlePickItemFromBlock`, the hand swap; `LivingEntity.detectEquipmentUpdates` and Paper's sanitising of items shown to others | `plank-app::game::inventory` | |
-| `world.entity.item.ItemEntity` | `plank-game::entity::item` | Simplified physics, no merging |
-| `ServerLevel.addFreshEntity`, item ticking, `ItemEntity.playerTouch`, `PersistentEntitySectionManager` (items only) | `plank-app::game::entities` | |
+| `world.entity.item.ItemEntity` | `plank-game::entity::item`, `plank-app::game::entities::item` | Full tick, merging with Paper's rules, damage, Paper's inactive tick (M10) |
+| `ServerLevel.addFreshEntity`, `PersistentEntitySectionManager`, `Player.touch` / `ItemEntity.playerTouch` | `plank-app::game::entities` | Spawns pair at once; pickups in the player living tick (6b″) |
 | `world.level.chunk.storage.EntityStorage`, `SimpleRegionStorage` (entity chunks) | `plank-anvil::entities`, `plank-anvil::io` | Opaque entities kept byte for byte ([ADR 0010](adr/0010-entities-and-poi.md)) |
 | `world.entity.ai.village.poi.PoiManager`, `SectionStorage` (`Valid` flag) | `plank-anvil::poi` | Edited sections marked `Valid:0b` only |
 | Starlight `StarLightEngine`, `BlockStarLightEngine`, `SkyStarLightEngine` (Moonrise patch) | `plank-world::light::{engine, block, sky, queue, empty, edges, relight}` | Ported (GPLv3, [ADR 0016](adr/0016-light-engine.md)) |
@@ -121,7 +121,7 @@ observed behaviour and reading, never copied.
 | `FlowingFluid.canPassThroughWall`, `Shapes.mergedFaceOccludes` | `plank-game::fluids::wall` | Exact on collision box lists, memoised per shape pair and direction |
 | `LiquidBlockContainer`, `BucketPickup`, `SimpleWaterloggedBlock` | `plank-game::fluids::hold` | |
 | `LiquidBlock` | `plank-game::fluids::block` | Lava–water conversions, soul-soil basalt |
-| `BubbleColumnBlock` | `plank-game::fluids::bubble` | No entity effects (M10) |
+| `BubbleColumnBlock` | `plank-game::fluids::bubble` | Entity drag and lift in `blocks::contact` (M10) |
 | `SpongeBlock`, `WetSpongeBlock` (+ Paper's two-phase absorption) | `plank-game::fluids::sponge` | Paper's single nested absorption (spike SP2) |
 | `SeagrassBlock`, `TallSeagrassBlock`, `KelpBlock`, `KelpPlantBlock` | `plank-game::blocks::families::water_plants` | Kelp grows through `growth::growing` (M9b) |
 | `BucketItem`, `SolidBucketItem`, `MobBucketItem`, `ItemUtils.createFilledResult` | `plank-game::interaction::bucket`, `plank-app::game::interaction::use_item` | Mob buckets do nothing until M11 |
@@ -134,7 +134,7 @@ observed behaviour and reading, never copied.
 | `DoorBlock`, `TrapDoorBlock` (+ Paper's early wire break), `FenceGateBlock` (power) | `plank-game::redstone::openable` | |
 | `TrappedChestBlock` signal, `RedStoneOreBlock`, `HopperBlock` (`enabled`) | `plank-game::redstone::{trapped, ore, hopper}` | |
 | `DiodeBlock`, `RepeaterBlock`, `ComparatorBlock`, `ComparatorBlockEntity`, `ObserverBlock` | `plank-game::redstone::{diode, repeater, comparator, observer}` | |
-| `DispenserBlock`, `DropperBlock`, `DispenseItemBehavior` and its registered behaviours | `plank-game::redstone::dispenser` | Behaviours that spawn entities are inert |
+| `DispenserBlock`, `DropperBlock`, `DispenseItemBehavior` and its registered behaviours | `plank-game::redstone::dispenser` | TNT and flint and steel on TNT since M10; other behaviours that spawn entities are inert |
 | `CrafterBlock`, `CrafterBlockEntity` | `plank-game::redstone::crafter`, `plank-game::menu::crafter` | |
 | Block `useWithoutItem` and `attack` of redstone blocks | `plank-game::redstone::interact` | Dispatch only |
 | `PistonBaseBlock` (+ Paper's changes), `PistonStructureResolver`, `MovingPistonBlock`, `PistonMovingBlockEntity`, `PistonHeadBlock` | `plank-game::piston::{base, resolver, moving, head}` | Paper's facing check, border check and old-position writes (spikes S3, S4) |
@@ -150,22 +150,53 @@ observed behaviour and reading, never copied.
 | `SugarCaneBlock`, `CactusBlock`, `BambooStalkBlock`, `BambooSaplingBlock` (+ Paper's `max-growth-height`) | `plank-game::growth::{stalks, bamboo}` | Paper's write order for bamboo |
 | `GrowingPlantHeadBlock` and its kinds (kelp, twisting, weeping and cave vines), `CaveVines`, `VineBlock`, `ChorusFlowerBlock`, `MushroomBlock` | `plank-game::growth::{growing, vines, chorus, mushroom}` | Mushrooms never grow huge (M12) |
 | `SaplingBlock`, `MangrovePropaguleBlock`, `TreeGrower` (the failure path) | `plank-game::growth::sapling` | Stage only until world-generation features exist (M12) |
-| `TurtleEggBlock`, `SnifferEggBlock`, `FrogspawnBlock`, `DriedGhastBlock`, `EyeblossomBlock` (and its potted form) | `plank-game::growth::{eggs, eyeblossom}` | Hatching keeps the block (no mobs before M10/M11) |
+| `TurtleEggBlock`, `SnifferEggBlock`, `FrogspawnBlock`, `DriedGhastBlock`, `EyeblossomBlock` (and its potted form) | `plank-game::growth::{eggs, eyeblossom}` | Hatching keeps the block (no mobs before M11) |
 | `SpreadingSnowyDirtBlock`, `NyliumBlock` (+ Paper's dirt and snow spreading changes), `LeavesBlock` decay, `IceBlock`, `SnowLayerBlock` melting, `FrostedIceBlock` | `plank-game::growth::{spread, leaves, ice}` | Unloaded targets skipped, as in Paper |
-| `BaseFireBlock`, `FireBlock`, `SoulFireBlock` (+ Paper's `fire-tick-delay`) | `plank-game::fire::{tick, place}` | Burn and ignite odds from the data probe; TNT is never primed (M10) |
-| `PortalShape`, `NetherPortalBlock` (frame and survival), `FlintAndSteelItem`, `FireChargeItem`, `LavaFluid.randomTick` | `plank-game::fire::{portal, starter}`, `plank-game::fluids::lava` | No portal travel (M10) |
-| `BaseRailBlock`, `RailState`, `RailBlock`, `PoweredRailBlock` (+ Paper's rail fix) | `plank-game::rail::{mod, state, powered}` | Detector rails stay deferred (M10) |
+| `BaseFireBlock`, `FireBlock`, `SoulFireBlock` (+ Paper's `fire-tick-delay`) | `plank-game::fire::{tick, place}` | Burn and ignite odds from the data probe; burning TNT is primed (M10) |
+| `PortalShape`, `NetherPortalBlock` (frame and survival), `FlintAndSteelItem`, `FireChargeItem`, `LavaFluid.randomTick` | `plank-game::fire::{portal, starter}`, `plank-game::fluids::lava` | Flint and steel and fire charges prime TNT (M10); no portal travel |
+| `BaseRailBlock`, `RailState`, `RailBlock`, `PoweredRailBlock` (+ Paper's rail fix) | `plank-game::rail::{mod, state, powered}` | Detector rails stay deferred (vehicles, M11 or later) |
 | `DaylightDetectorBlock`, `DaylightDetectorBlockEntity` | `plank-game::redstone::daylight` | Vanilla's table cosine |
-| `AbstractFurnaceBlockEntity` (furnace, smoker, blast furnace; + Paper's cook speed multiplier), `CampfireBlockEntity` (+ Paper's stop-cooking flags) | `plank-game::block_entity::{furnace, campfire}` | No experience orbs (M10) |
+| `AbstractFurnaceBlockEntity` (furnace, smoker, blast furnace; + Paper's cook speed multiplier), `CampfireBlockEntity` (+ Paper's stop-cooking flags) | `plank-game::block_entity::{furnace, campfire}` | Furnaces pay `RecipesUsed` as orbs (M10) |
 | `BrewingStandBlockEntity`, `PotionBrewing` | `plank-game::block_entity::brewing`, `plank-game::recipe::brewing` | Recipes keep their potion predicates |
-| `HopperBlockEntity` (ticker; + Paper's `cooldown-when-full`, push and pull changes) | `plank-game::block_entity::hopper` | No item entities or container entities (M10) |
-| `JukeboxBlockEntity`, `JukeboxSongPlayer`, `LecternBlockEntity`, `LecternBlock`, `TheEndGatewayBlockEntity` (age and beam), `ShulkerBoxBlockEntity` (lid animation) | `plank-game::block_entity::{jukebox, lectern, gateway, shulker}` | Gateways do not teleport, lids push nothing (M10) |
+| `HopperBlockEntity` (ticker; + Paper's `cooldown-when-full`, push and pull changes) | `plank-game::block_entity::hopper` | Item entities pulled actively and passively (M10); no container entities |
+| `JukeboxBlockEntity`, `JukeboxSongPlayer`, `LecternBlockEntity`, `LecternBlock`, `TheEndGatewayBlockEntity` (age and beam), `ShulkerBoxBlockEntity` (lid animation) | `plank-game::block_entity::{jukebox, lectern, gateway, shulker}` | Gateways do not teleport; lids push entities (M10) |
 | `AbstractFurnaceMenu`, `FurnaceFuelSlot`, `FurnaceResultSlot`, `BrewingStandMenu`, `LecternMenu` | `plank-game::menu::{furnace, brewing, lectern}`, `plank-app::game::containers` | Data slots refreshed before each click and broadcast |
 | `AbstractCookingRecipe` and the cooking recipe types | `plank-game::recipe::cooking` | Lookup per recipe type |
 | `ComposterBlock`, `CauldronBlock` and `LayeredCauldronBlock` (precipitation and drips) | `plank-game::blocks::{composter, cauldron}` | |
-| `CoralBlock` and the coral plants and fans, `BuddingAmethystBlock`, `WeatheringCopper`, `ChangeOverTimeBlock`, `SpeleothemBlock`, `PointedDripstoneBlock`, `SulfurSpikeBlock` | `plank-game::blocks::{coral, amethyst, weathering, dripstone}`, `plank-game::blocks::families::{coral, dripstone}` | Weathering stages from the data probe; stalactites do not fall (M10) |
+| `CoralBlock` and the coral plants and fans, `BuddingAmethystBlock`, `WeatheringCopper`, `ChangeOverTimeBlock`, `SpeleothemBlock`, `PointedDripstoneBlock`, `SulfurSpikeBlock` | `plank-game::blocks::{coral, amethyst, weathering, dripstone}`, `plank-game::blocks::families::{coral, dripstone}` | Weathering stages from the data probe; stalactites fall since M10 (`blocks::falling`) |
 | `ShelfBlock`, `SideChainPartBlock`, `ShelfBlockEntity` | `plank-game::blocks::shelf` | |
 | Placement and survival of bamboo, growing plants, pitcher crops, attached stems, propagules, small dripleaf, hanging moss, mossy carpet, shelf mushrooms | `plank-game::blocks::families::{growth_plants, plants, water_plants}` | |
 | `BoneMealItem`, the `BonemealableBlock` implementations (+ Paper's tree capture), the dispenser's bone meal | `plank-game::interaction::bone_meal` | Feature-backed targets refused until M12 |
 | `ClientboundLevelParticlesPacket` (the trail option), `ServerLevel.sendParticles` | `plank-protocol::packets::play::particles`, `plank-app::game::broadcast` | Only the eyeblossom's trail particle |
 | `BlockBehaviour.isSolid` (legacy), `isRedstoneConductor`, `isSignalSource`, `hasAnalogOutputSignal`, `LiquidBlock`, dimension `fast_lava` / `water_evaporates` attributes, `FireBlock` ignite and burn odds, `ignitedByLava`, `WeatheringCopper` next stages | `plank-data::{physics, dimension}` | Printed by the data probe ([ADR 0013](adr/0013-data-probe.md)), not ported |
+| `world.entity.Entity` (common state and saved keys), `EntityType`, `SynchedEntityData` | `plank-game::entity::{mod, nbt, types, data}` | Vanilla's key order; unknown keys of loaded entities kept; sizes, tracking classes and synched layouts from the data probe ([ADR 0020](adr/0020-entities-living-and-damage.md)) |
+| Moonrise `EntityLookup`, `ChunkEntitySlices`, vanilla `EntityTickList`, entity visibility | `plank-game::entity::{store, index}` | Insertion-ordered sections, Moonrise's query order; an ordered tick list; chunk levels pushed by the application |
+| Paper `ActivationRange` | `plank-game::entity::activation` | Per-axis boxes, immunities, the item's 4-tick rule, never-throttled types, the piston keep-alive |
+| `Entity.move`, `collide`, Moonrise's collision search, `checkSupportingBlock`, `getOnPos`, `checkFallDamage` | `plank-game::entity::physics::{movement, collide, shapes, support}` | Collision contexts (powder snow, scaffolding, moving pistons); the world border; no entity colliders yet |
+| `Entity.checkInsideBlocks`, `InsideBlockEffectApplier`, `updateFluidHeightAndDoFluidPushing`, `FlowingFluid.getFlow` | `plank-game::entity::physics::{inside, fluid}`, `plank-game::fluids::flow` | |
+| Block `entityInside`, `stepOn`, `fallOn` (fire, soul fire, lava and water cauldrons, powder snow, cobweb, cactus, sweet berry bush, wither rose, campfire, magma, honey, bubble columns, slime, hay, beds, dripstone) | `plank-game::blocks::contact` | |
+| `ExperienceOrb`, `Player.giveExperiencePoints` and the level ladder, block and furnace experience | `plank-game::entity::orb`, `plank-game::living::experience`, `plank-app::game::{entities::orb, player::experience}` | Paper's award ladder and merge groups |
+| `FallingBlockEntity`, `FallingBlock`, `AnvilBlock`, the stalactite fall of `PointedDripstoneBlock`, `DragonEggBlock` | `plank-game::entity::falling_block`, `plank-game::blocks::falling`, `plank-app::game::entities::falling` | 26.3's string block state; Paper's game-master filter on landing |
+| `PrimedTnt`, `TntBlock` (+ Spigot's `max-tnt-per-tick`, Paper's explode-then-discard) | `plank-game::entity::tnt`, `plank-game::blocks::tnt` | |
+| `ServerExplosion`, `ExplosionDamageCalculator`, `ClientboundExplodePacket` (+ Paper's block list order and undestroyable filter) | `plank-game::world::explosion`, `plank-app::game::entities::explosion` | Ray positions in Java `HashSet` order |
+| `ItemFrame`, `Painting`, `ArmorStand`, `AbstractMinecart`, `AbstractBoat`, `EndCrystal`, `LeashFenceKnotEntity` (saved form and pairing only) | `plank-game::entity::static_entity`, `plank-app::game::entities::static_view` | Never ticked; saved byte for byte |
+| `Block.pushEntitiesUp` | `plank-game::entity::push_up` | Players' moves raised as requests |
+| `PistonMovingBlockEntity.moveCollidedEntities`, `moveStuckEntities` | `plank-game::piston::entities` | Players' moves raised as requests |
+| `BasePressurePlateBlock`, `PressurePlateBlock`, `WeightedPressurePlateBlock`, `TripWireBlock` and `TripWireHookBlock` (entity input), `RedStoneOreBlock.stepOn` | `plank-game::redstone::{plate, tripwire, ore}` | |
+| `BigDripleafBlock`, `BigDripleafStemBlock` | `plank-game::blocks::dripleaf` | Tilt schedule |
+| `ai.attributes` (`Attribute`, `AttributeMap`, `AttributeInstance`, `AttributeModifier`, `DefaultAttributes`), `LivingEntity.detectEquipmentUpdates` (+ Paper's detection at packet time) | `plank-game::attribute::{definitions, map, equipment, player}`, `plank-app::game::{tracking::attributes, inventory::equipment}` | Sync in registry order |
+| `item.enchantment` (`Enchantment`, `EnchantmentHelper`, `LevelBasedValue`, the value and entity effect types) | `plank-game::enchant::{registry, value, effects, condition, location}` | Requirements through the loot-condition engine; projectile effects parsed, inert until M10b |
+| `LivingEntity` health and `hurtServer` / `actuallyHurt`, `CombatRules`, `knockback`, `CombatTracker`, `DamageSource` and the damage type tags (+ Paper's hurt form) | `plank-game::living::{state, damage, knockback, combat_tracker, death_message}` | Player hurts from domain rules arrive as outbox requests |
+| `LivingEntity.baseTick` and `aiStep`, `Player.tick`, `ServerPlayer.doTick` | `plank-game::living::tick`, `plank-app::game::player::living` | Step 6b″; Paper's `set_health` sentinels and `max_health` snapshot |
+| `MobEffectInstance`, `MobEffect` and its subclasses, `LivingEntity.tickEffects` (+ Paper's deferred changes and hidden-chain collapse) | `plank-game::living::effects::{instance, behaviour}` | Insertion order |
+| `FoodData` (+ Paper's `set_health` on decrements) | `plank-game::living::food` | |
+| `LivingEntity.startUsingItem` and `updatingUsingItem`, `ItemCooldowns`, `Consumable`, `ConsumeEffect` types | `plank-game::{inventory::{use_state, cooldowns}, interaction::consume}`, `plank-app::game::{player::using, interaction::use_item}` | |
+| `CakeBlock`, `CandleCakeBlock` | `plank-game::blocks::cake` | |
+| `ServerPlayer.die`, `PlayerList.respawn`, `ServerPlayer.findRespawnPositionAndUseSpawnBlock`, `BedBlock` (spawn), `RespawnAnchorBlock` | `plank-game::{living::respawn, blocks::{bed_spawn, respawn_anchor}}`, `plank-app::game::player::{death, respawn}` | Paper's death order; no sleeping |
+| `LivingEntity.checkFallDamage`, `Player.causeFallDamage` | `plank-app::game::player::fall` | Falls counted from move packets |
+| `Player.attack`, `getAttackStrengthScale`, `sweepAttack` | `plank-game::combat::{attack, strength, sweep}`, `plank-app::game::combat::apply` | Paper's sound fan-out |
+| `ServerGamePacketListenerImpl.handleInteract` (+ Paper's checks), `handleClientCommand` | `plank-app::game::combat::handlers`, `plank-app::game::player::respawn` | |
+| `Player.awardStat`, `CriteriaTriggers` call sites | `plank-game::award` | No-op `AwardSink` |
+| The M10 packets (`set_health`, `damage_event`, `hurt_animation`, `entity_event`, the combat packets, `respawn`, effect updates, `set_experience`, `explode`, `add_transient_block`, `teleport_entity`, `cooldown`, `attack`, `interact`, `client_command`, ...) | `plank-protocol::packets::play::{living, combat, explosion, entity}` | Entity data serializers 16 and 17 (particles) |
+| `java.util.Random` | `plank-game::util::java_random` | The level's shared entity random |
+| Attributes, entity types and synched-data layouts, mob effects, potions, block friction, speed and jump factors, fall reduction and bounce, suffocation, block experience | `plank-data::{attributes, entities, effects, physics}` | Printed by the data probe ([ADR 0013](adr/0013-data-probe.md)), not ported |

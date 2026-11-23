@@ -18,13 +18,14 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 | M9 | Scheduled ticks, fluids, random ticks, redstone with exact update order: the tick runner and chunk ticking levels, block events, random ticks (Paper's per-section model), water and lava with buckets, redstone components and pistons | Medium | ✅ Done: vanilla's scheduled block and fluid ticks with their saved lists and `plank.toml [ticks]` caps, Paper's ticking squares, block events, block-entity tickers and per-section random ticks; water and lava with waterlogging, conversions, bubble columns, Paper's sponge and buckets; vanilla redstone in Java's hash order (wire, torches, repeaters, comparators, observers, levers, buttons, lamps, copper bulbs, note blocks, bells, powered doors, trapdoors and gates, dispensers, droppers and the crafter) over one live block-entity store; pistons with Paper's changes; the `neighbor_updates` order oracle served to operators; tick, fluid and redstone differential tests against Paper stepped one tick at a time |
 | ★ **v0.2 "Build/Creative"** | | — | |
 | M9b | Blocks that grow and burn, and ticking block entities: crops and the other plants, grass, mycelium and nylium, leaf decay, fire, lava ignition and nether portals, ice and snow with precipitation, furnaces, smokers, blast furnaces, campfires, brewing stands, hoppers moving items with the composter, the daylight detector and rails; the blocks M9 left over (coral, budding amethyst, copper weathering, pointed dripstone, bone meal, jukeboxes, end gateways, shulker lids, lecterns, shelves); saplings only advance their stage until M12 | Medium | ✅ Done: crops, plants, grass, leaves, ice and snow under precipitation, fire with portals and lava ignition, furnaces, campfires, brewing stands, hoppers and the composter, rails, the daylight detector and the M9 carry-overs with bone meal, on Paper's growth and hopper settings; growth, fire, rails, block-entity and carry-over differential suites against Paper (exact, converged and statistical) and seven world lab tick scenarios |
-| M10 | Entity physics: items, XP, projectiles, damage, combat | Medium | |
+| M10 | Entities and the survival player: the entity store and index with Paper's activation range, `Entity.move` with block contact effects and fluids, item entities in full, experience orbs, falling blocks, primed TNT and explosions, entity redstone and blocks moving entities; attributes, the damage pipeline, all status effects, food and item use, death and respawn, melee combat with the enchantment effects, the player's movement physics; frames, paintings, armor stands, vehicles, end crystals and leash knots shown as stored | Medium | |
+| M10b | Projectiles (arrows, tridents, throwables, potions, fireballs, wind charges, fireworks), bows, crossbows and dispensers shooting, shields, the mace, spears | Medium | |
 | M11 | Mobs: goals and brains, pathfinding, spawning | Low-Medium (compare statistically) | |
 | M12 | Vanilla-seed noise worldgen and structures (until then: pregenerate on Paper) | Low-Medium | |
 | ★ **v1.0 "Survival"** | | — | |
 | M13 | `RegionizedDriver` (Folia semantics) | Medium | |
 | M14 | Plugins: Folia-shaped `plank-api` over WASM (wasmtime component model), then a JVM/JNI bridge for the public Paper API | WASM: Medium. Bukkit bridge: Low (simple plugins only) | |
-| Ongoing | Paper features: anti-xray, entity activation range, profiler, Paper config compatibility | Medium | |
+| Ongoing | Paper features: anti-xray, profiler, Paper config compatibility (entity activation range ported in M10) | Medium | |
 
 M13 can move earlier (for example right after v0.1) because game state is already owned by the
 loop and addressed by ids.
@@ -65,30 +66,27 @@ the archive to several nodes and merges their reports (`cargo nextest archive` a
 Measured but not adopted: starting Paper without the image's init (about 4 s per start) and
 reusing warm Paper containers between tests.
 
-## Known gaps after M9b
+## Known gaps after M10
 
 Details and the Paper behaviour for each item are in [`known-differences.md`](known-differences.md).
 
 - Blocks: players break and place blocks with Paper's timing, packet order and limits, and the
   tier-1 and tier-2 block families and the tool transformations behave like vanilla; the
-  families still listed in `DEFERRED` (big dripleaf, detector rails, sculk) place their default
-  state.
+  families still listed in `DEFERRED` (detector rails, sculk) place their default state.
 - Ticks: scheduled ticks, block events and random ticks run in vanilla's order inside Paper's
   ticking squares. Plants grow, grass spreads, leaves decay, ice and snow melt and freeze, rain
   and snow fill cauldrons, fire spreads and burns out, and copper, amethyst, coral and dripstone
   change over time; growth and fire are random on both servers, so they are compared with
   Paper by end state and rate. Saplings stop at stage 1 and mushrooms never grow huge (world
-  generation features, M12), mob eggs never hatch (M10, M11), fire never primes TNT and falling
-  blocks stay where they are (M10). Furnaces, smokers, blast furnaces, campfires, brewing
-  stands, hoppers, daylight detectors, jukeboxes, end gateways and shulker lids tick; furnaces
-  pay no experience (M10). Paper keeps ticking a chunk a player left for a while and unloads
+  generation features, M12) and mob eggs never hatch (M11). Furnaces, smokers, blast furnaces, campfires, brewing
+  stands, hoppers, daylight detectors, jukeboxes, end gateways and shulker lids tick. Paper keeps ticking a chunk a player left for a while and unloads
   nothing while frozen; Plank stops ticking such a chunk at once and unloads while frozen.
 - Fluids and redstone: water and lava flow, convert and waterlog, buckets fill and pour, and
   redstone, pistons, dispensers, droppers and the crafter follow vanilla with Paper's changes.
-  Nothing involving entities happens yet: pistons and water move no entity, dispensers spawn no
-  entity, pressure plates, tripwires, targets and detector rails give no power, mob buckets do
-  nothing and powered TNT stays (M10, M11). Rails take their shapes and powered and activator
-  rails carry power; detector rails give none (M10).
+  Pistons, water and bubble columns move entities, pressure plates and tripwire give power and
+  TNT is primed by power, fire and flint and steel; pistons, shulker lids and push-up do not yet
+  move players on the server. Targets and arrows on buttons wait for projectiles (M10b),
+  detector rails for vehicles, mob buckets and spawn eggs for mobs (M11).
 - Menus: the player inventory, creative mode, the crafting table, the crafter and the storage
   containers work (chests, barrels, ender chests, shulker boxes, dispensers, droppers and
   hoppers), and so do furnaces, smokers, blast furnaces, brewing stands and lecterns. Anvils,
@@ -97,20 +95,27 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
   between container blocks but do not reach chiseled bookshelves, decorated pots, jukeboxes or
   shelves.
 - Items: every data component is modelled; a stack Plank cannot decode stays locked in its slot
-  and is written back unchanged. Equipped items' attributes are not applied, bundles have no
-  click rules of their own, and item hashes are verified against Paper with the scripted client
+  and is written back unchanged. Bundles have no click rules of their own, and item hashes are verified against Paper with the scripted client
   only (a session with the official client is pending).
 - Recipes: every crafting recipe except map extending; unlocks follow the vanilla recipe
   advancements without writing advancement progress. Vanilla's built-in recipes and loot tables
   only (no datapacks).
-- Item entities have simplified physics (no merging, flowing water or hopper pickup); there
-  are no experience orbs, and no other entity is simulated (M10, M11).
+- Entities: items, experience orbs, falling blocks and primed TNT are simulated as on Paper
+  (with its activation range) and saved with their chunks; item frames, paintings, armor
+  stands, minecarts, boats, end crystals and leash knots are shown and saved as stored but never
+  move, break or carry riders (M11 or later). Projectiles come with M10b; vehicles, lightning
+  and fishing in M11 or later; mobs in M11.
+- Living players: health, damage with armor, enchantments and effects, every status effect,
+  food and eating, experience, death and respawn (beds and respawn anchors as spawn points, no
+  sleeping) and melee combat follow Paper. Shields, the mace and spears come with M10b;
+  statistics, advancements and teams do not exist (everyone is teamless).
 - Light is Paper's (a port of Starlight). Light updates follow block updates by one tick, and
   Plank's own light is saved trusted, in Starlight form, as Paper does (`[light] write-trusted`,
   on by default since the M7+M8 close).
 - Commands cover lobby administration, players, chat, world state and, since M7, `/give`,
-  `/clear`, `/setblock`, `/fill` and `/recipe`; commands that need entities, the scoreboard or
-  datapacks come with those milestones, and signed command arguments are relayed unsigned.
+  `/clear`, `/setblock`, `/fill` and `/recipe`, and since M10 `/summon`, `/kill`, `/damage`,
+  `/effect`, `/spawnpoint`, `/experience` and `/attribute` with entity selectors; `/data`,
+  `/execute` and commands that need the scoreboard or datapacks come later, and signed command arguments are relayed unsigned.
 - Online mode, proxies and signed chat work; the remaining differences (Java exception texts in
   kick reasons, BungeeCord hostnames, chat reports) are listed in the known differences.
 - Overworld only: the nether and the end are neither loaded nor written, and players saved there
@@ -124,12 +129,14 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
   instruction to open them once in Paper 26.3. Chunks and player files with other versions are
   kept untouched and not saved (the gate and the safety rules are in
   [ADR 0009](adr/0009-persistence-safety.md)).
-- Stored entities other than items are kept untouched and not sent
+- Stored mobs, projectiles, displays, markers and interactions are kept untouched and not sent
   ([ADR 0010](adr/0010-entities-and-poi.md)); POI sections where blocks changed are left for
   Paper to rebuild.
 - The world border and `InhabitedTime` are frozen, game rules for systems Plank lacks have no
   effect, and `forceload` chunks are not kept loaded (no command yet).
 - Pregeneration runs only when Plank creates a world, and an interrupted run does not resume.
-- The join sequence still lacks advancements, health, experience and attributes.
-- Movement checks that need collision ("moved wrongly", clipping into blocks) and entity
-  pushing wait for the physics milestone; chat is unsigned (offline mode) and has no spam throttle.
+- The join sequence still lacks advancements.
+- Movement is replayed on the server with collisions ("moved wrongly", clipping, the flying
+  kick with real shapes, the speed check with the server-side velocity); the supporting-block
+  resend and the sneaking edge back-off are not ported. Chat is unsigned (offline mode) and has
+  no spam throttle.

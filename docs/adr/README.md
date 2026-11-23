@@ -14,13 +14,14 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0007](0007-gplv3.md) | GPLv3 license | Accepted |
 | [0008](0008-storage-and-io-threads.md) | Storage ports and IO threads | Accepted |
 | [0009](0009-persistence-safety.md) | Persistence safety | Accepted |
-| [0010](0010-entities-and-poi.md) | Entities and POI storage | Accepted |
+| [0010](0010-entities-and-poi.md) | Entities and POI storage | Accepted, amended by 0020 |
 | [0011](0011-auth-crypto-and-proxies.md) | Authentication crypto, advisories and proxies | Accepted |
 | [0012](0012-commands.md) | Commands | Accepted |
 | [0013](0013-data-probe.md) | Data probe | Accepted |
 | [0014](0014-items-and-game-domain.md) | Items and the game domain | Accepted |
 | [0015](0015-block-interaction.md) | Block interaction | Accepted, amended by 0017 and 0018 |
 | [0016](0016-light-engine.md) | Light engine | Accepted |
-| [0017](0017-scheduled-ticks-and-tick-phases.md) | Scheduled ticks and tick phases | Accepted, amended by 0019 |
+| [0017](0017-scheduled-ticks-and-tick-phases.md) | Scheduled ticks and tick phases | Accepted, amended by 0019 and 0020 |
 | [0018](0018-fluids-redstone-and-live-block-entities.md) | Fluids, redstone and live block entities | Accepted, amended by 0019 |
 | [0019](0019-growth-fire-and-ticking-block-entities.md) | Growth, fire and ticking block entities | Accepted |
+| [0020](0020-entities-living-and-damage.md) | Entities, living players and damage | Accepted |

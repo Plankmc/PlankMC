@@ -16,7 +16,8 @@ Goals:
 > **Status: pre-alpha.** Plank can host a flat Anvil world that vanilla clients join and build
 > in: breaking and placing blocks, inventories, storage containers, crafting, Paper's light,
 > scheduled ticks, water and lava, redstone and pistons, crops and other plants, fire,
-> furnaces, brewing stands and hoppers.
+> furnaces, brewing stands and hoppers, and survive in: health and damage, effects, food,
+> experience, falling blocks, TNT, death and respawn, and melee combat.
 > See [`docs/roadmap.md`](docs/roadmap.md) for what works today and what comes next.
 
 ## Non-goals
@@ -125,8 +126,8 @@ buttons, lamps, copper bulbs, note blocks, bells, powered doors, trapdoors and f
 dispensers, droppers and the crafter), and pistons move blocks with Paper's changes. The game
 rules `random_tick_speed`, `water_source_conversion` and `lava_source_conversion` apply.
 Operators can subscribe to the `minecraft:neighbor_updates` debug channel to watch the update
-order. Things that need entities (pistons pushing mobs, dispensers firing arrows, pressure
-plates) wait for the entity milestones.
+order. Since M10 pistons push entities, pressure plates and tripwire react to them and TNT is
+primed; dispensers firing projectiles wait for M10b, and anything involving mobs for M11.
 
 Blocks grow, decay and burn as on Paper: crops, stems, berries, cocoa, sugar cane, cactus,
 bamboo, kelp, vines, chorus, mushrooms and eyeblossoms grow, farmland dries and gets wet, grass,
@@ -153,6 +154,25 @@ Ticks over a cap run first in the next game tick. Paper's other redstone and flu
 fixed to their defaults (vanilla redstone, no piston duplication, `water-over-lava-flow-speed`
 5); a world that enables the `redstone_experiments` feature logs a warning and runs vanilla
 redstone.
+
+## Entities, living players and combat
+
+Dropped items, experience orbs, falling blocks and primed TNT behave as on Paper, with Paper's
+entity activation range: items glide, float, merge and are pulled by hoppers, orbs follow
+players and repair with Mending, sand, gravel, concrete powder, anvils and stalactites fall,
+and TNT is primed by power, fire, flint and steel, fire charges and dispensers and explodes with
+vanilla's rays and Paper's block order. Item frames, paintings, armor stands, minecarts, boats,
+end crystals and leash knots stored in a world are shown and saved as they are, but do not move
+or break yet. Players have health, armor and attributes, take fall, fire, lava, contact,
+drowning, suffocation and void damage, get every status effect, eat and drink, gain
+experience, die with Paper's drops and messages and respawn at beds, respawn anchors or
+`/spawnpoint`; they fight with Paper's attack strength, crits, sweeps, knockback and enchantment
+effects, and the server replays their moves with real collisions. The commands `/summon`,
+`/kill`, `/damage`, `/effect`, `/spawnpoint`, `/experience` and `/attribute` are available, and
+selectors reach entities. The game rules for drops, TNT, damage kinds, regeneration,
+`keep_inventory`, death messages, `immediate_respawn` and `pvp` apply; Paper's entity, hunger,
+TNT and explosion settings are fixed to their defaults. Projectiles, shields, the mace and spears
+come next (M10b), vehicles and mobs later.
 
 ## Development
 
