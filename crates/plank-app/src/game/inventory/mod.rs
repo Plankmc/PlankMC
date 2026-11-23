@@ -351,7 +351,7 @@ pub(crate) fn tick(state: &mut ServerState) {
     let collectors = state.entities.take_collectors();
     for connection in connections {
         if !collectors.contains(&connection) {
-            equipment::detect_changes(&mut state.players, connection);
+            state.detect_equipment_updates(connection);
         }
     }
 }

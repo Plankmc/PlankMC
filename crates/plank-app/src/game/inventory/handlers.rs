@@ -21,7 +21,7 @@ use plank_protocol::types::{DelimitedStack, HashedStack, VarInt};
 use plank_types::{BlockPos, GameMode, TextComponent};
 use tracing::{debug, warn};
 
-use super::{deliver_now, equipment, player_state};
+use super::{deliver_now, player_state};
 use crate::game::{ServerState, containers, recipes};
 
 /// Standing eye height.
@@ -74,7 +74,7 @@ fn set_carried_item(state: &mut ServerState, connection: ConnectionId, slot: i16
     player.inventory_mut().items.set_selected(slot);
     // M10 D29 (FO): a hotbar change stops a use of the main hand.
     state.stop_using_main_hand(connection);
-    equipment::detect_changes(&mut state.players, connection);
+    state.detect_equipment_updates(connection);
 }
 
 fn invalid_hotbar(player: &mut crate::game::player::Player) {
@@ -145,7 +145,7 @@ fn set_creative_mode_slot(
             &mut out,
         );
         deliver_now(state, connection, out);
-        equipment::detect_changes(&mut state.players, connection);
+        state.detect_equipment_updates(connection);
     } else if slot < 0 && valid_data {
         // The item entities' `dropSpamThrottler` (logged and ignored over its threshold).
         state.creative_drop(connection, stack);
@@ -231,7 +231,7 @@ fn container_click(state: &mut ServerState, connection: ConnectionId, packet: &C
         recipes::inventory_changed(player);
     }
     deliver_now(state, connection, out);
-    equipment::detect_changes(&mut state.players, connection);
+    state.detect_equipment_updates(connection);
 }
 
 /// `handleContainerClose`: vanilla ignores the window id and closes the container menu
@@ -270,7 +270,7 @@ fn swap_hands(state: &mut ServerState, connection: ConnectionId) {
     }
     // M10 D29 (FO): swapping the hands stops the use.
     state.stop_using_item(connection);
-    equipment::detect_changes(&mut state.players, connection);
+    state.detect_equipment_updates(connection);
 }
 
 /// `ServerPlayer.drop(all)` for `DROP_ITEM` / `DROP_ALL_ITEMS` (`player_action` 5 and 4,
@@ -296,7 +296,12 @@ pub(crate) fn drop_selected(state: &mut ServerState, connection: ConnectionId, a
     inv.menus
         .set_container_remote_inventory_slot(selected, &remaining);
     state.drop_from_player(connection, removed, true);
-    equipment::detect_changes(&mut state.players, connection);
+    // M10 D36: a drop from the hand resets the attack strength at packet time (S17).
+    state.tracking.strength_event(
+        connection,
+        plank_game::combat::strength::StrengthEvent::Drop,
+    );
+    state.detect_equipment_updates(connection);
     true
 }
 
@@ -378,7 +383,7 @@ fn try_pick_item(state: &mut ServerState, connection: ConnectionId, stack: ItemS
         slot: VarInt(i32::from(selected)),
     });
     deliver_now(state, connection, out);
-    equipment::detect_changes(&mut state.players, connection);
+    state.detect_equipment_updates(connection);
 }
 
 #[cfg(test)]

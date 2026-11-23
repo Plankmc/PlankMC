@@ -50,7 +50,7 @@ use std::sync::OnceLock;
 use bytes::Bytes;
 use plank_data::registry::static_registry;
 use plank_ports::ConnectionId;
-use plank_protocol::packets::play::entity::{hand, player_data, pose, swing_type};
+use plank_protocol::packets::play::entity::{hand, player_data, pose};
 use plank_protocol::packets::play::{
     self, AddEntity, AttributeModifier, AttributeSnapshot, BundleDelimiter, DeltaStep,
     EntityDataItem, EntityDataValue, EntityPositionSync, MoveEntityPos, MoveEntityPosRot,
@@ -89,8 +89,6 @@ const TOLERANCE_LEVEL_ROTATION: i32 = 1;
 const FLAG_SHIFT_KEY_DOWN: u8 = 1 << 1;
 /// Shared flags bit of sprinting (`Entity.FLAG_SPRINTING` = 3).
 const FLAG_SPRINTING: u8 = 1 << 3;
-/// `SwingAnimation.DEFAULT` (an empty main hand): `WHACK` for 6 ticks.
-const DEFAULT_SWING_DURATION: u32 = 6;
 
 /// `WaypointTransmitter.REALLY_FAR_DISTANCE`.
 const REALLY_FAR_DISTANCE: f32 = 332.0;
@@ -352,21 +350,9 @@ impl Tracking {
                     attributes::set_sprinting(player, sprinting);
                 }
             }
-            // `handlePunch` → `swing(MAIN_HAND, DEFAULT, false)`: viewers only.
-            PacketInput::Punch if tracked.swing.start_if_able(DEFAULT_SWING_DURATION) => {
-                let packet = SwingAnimation {
-                    entity_id: VarInt(tracked.entity_id),
-                    hand: VarInt(hand::MAIN_HAND),
-                    kind: VarInt(swing_type::WHACK),
-                    duration: VarInt(i32::try_from(DEFAULT_SWING_DURATION).unwrap_or(6)),
-                };
-                if let Some(bytes) = encode(&packet) {
-                    let viewers: Vec<ConnectionId> = tracked.seen_by.iter().copied().collect();
-                    for viewer in viewers {
-                        send_to(players, viewer, &bytes);
-                    }
-                }
-            }
+            // `handlePunch` (M10 D36): the item's attack swing to the viewers, both strength
+            // tickers reset (`swing.rs`).
+            PacketInput::Punch => self.punch(connection, players),
             _ => {}
         }
 

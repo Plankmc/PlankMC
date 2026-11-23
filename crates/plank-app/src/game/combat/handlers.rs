@@ -1,21 +1,140 @@
 //! Attack, interact and spectator packets (M10 design D35, D36, D38): validation in vanilla's
 //! order with Paper's additions (immobile players, client loaded, spectators, Paper's self
-//! kick, AFK reset, the target and the border, the ranges, the held item, the invalid-entity
-//! kick, `minimum_attack_charge`), the interact's sneak flag, and the spectator camera.
+//! kick, the target and the border, the ranges, the held item, the invalid-entity kick,
+//! `minimum_attack_charge`), the interact's sneak flag, Paper's post-action equipment
+//! detection and the spectator camera.
 //!
-//! W0 stub: every handler does nothing. CI (W4) fills them; the lead adds the dispatch arms
-//! for `attack`, `interact` and `spectator_action` with W0-P's packets.
+//! # `attack` (CB §1.3, S20)
+//!
+//! In order: a dead player is ignored (Paper's immobile check); the client must have loaded
+//! and the player must not be a spectator; attacking oneself kicks with Paper's literal
+//! `Cannot interact with self!`; the target must exist with its block inside the world
+//! border; the eye-to-box distance must lie between `min − margin − 3` and `max + margin + 3`
+//! (the held item's `attack_range`, else 0 and `entity_interaction_range` with no margin:
+//! 6 in survival, 8 in creative); a held `piercing_weapon` does nothing; an item entity, an
+//! experience orb or an arrow kicks with `multiplayer.disconnect.invalid_entity_attacked`; the
+//! held item must be enabled and not refused by `minimum_attack_charge` (five ticks ahead).
+//! Every failure is silent. Then:
+//!
+//! * a player target goes through the melee resolver (`plank_game::combat::attack`, MR) with
+//!   the strength `getAttackStrengthScale(0.5)` read before `onAttack` resets the attack
+//!   ticker, and its effects are applied (`apply.rs`);
+//! * an armor stand wobbles for a survival or adventure attacker (D38 amendment, S20): entity
+//!   event 32 to its viewers, then the attack sound chosen by strength (`attack.strong` above
+//!   0.9, else `attack.weak`) through the resolver's sound fan-out; breaking it stays M11;
+//! * any other static entity and primed TNT accept the attack and nothing happens (D38); a
+//!   falling block is not attackable.
+//!
+//! Paper's `update-equipment-on-player-actions` then runs the equipment detection at packet
+//! time ([`ServerState::detect_equipment_updates`]), which also resets the strength when the
+//! main hand now holds a different item (D36).
+//!
+//! # `interact` (CB §1.8, S20)
+//!
+//! A dead player is ignored; the client must have loaded (spectators may interact); a
+//! non-spectator interacting with itself is kicked like an attack; the packet's sneak flag
+//! sets the shift key even when the target is missing (flag 0x02 at the next tracker pass,
+//! the crouching pose a tick later); the target must exist, inside the border, with the
+//! squared eye-to-box distance strictly below `(entity_interaction_range + 3)²`, and the
+//! hand's item must be enabled. `interactOn` passes for every M10 target (an armor stand's
+//! slot chosen by the location relative to its feet is M11), so nothing swings; the
+//! equipment detection runs as after an attack.
+//!
+//! # `spectator_action` (CB §1.9)
+//!
+//! A spectator asks to watch a pickable entity within reach (squared distance below
+//! `(entity_interaction_range + 3)²`, inside the border): `set_camera` with its id; no target
+//! returns the view to the player. The camera does not follow the target afterwards and the
+//! player is not moved (a known gap, see the hand-off of M10 W4 CI).
 
-#![allow(
-    clippy::unused_self,
-    reason = "M10 W0 stubs: the bodies CI fills use the state"
-)]
-
+use plank_data::entities::entity_type_id;
+use plank_data::shapes::Aabb;
+use plank_game::attribute::definitions::names;
+use plank_game::blocks::families::state as block_state;
+use plank_game::combat::attack::{self, AttackEffect, AttackerSnapshot, TargetSnapshot};
+use plank_game::combat::strength::{self, ATTACK_TICKS_AHEAD, AttackStrength, StrengthEvent};
+use plank_game::entity::store::Visibility;
+use plank_game::entity::{EntityKind, EntityRef};
+use plank_game::interaction::rules::{distance_to_box_squared, within_world_border};
+use plank_game::living::effects::effect_id;
+use plank_game::world::BlockWorld;
+use plank_items::ItemStack;
+use plank_items::components::{ComponentType, ComponentValue};
+use plank_items::creative::is_item_enabled;
 use plank_ports::ConnectionId;
-use plank_protocol::packets::play;
-use plank_types::Vec3;
+use plank_protocol::packets::play::{self, EntityEvent, SetCamera};
+use plank_protocol::types::VarInt;
+use plank_protocol::{Encode, Packet, encode_packet};
+use plank_types::{BlockPos, GameMode, TextComponent, Vec3};
 
 use super::super::ServerState;
+use super::super::inventory::equipment;
+use super::super::player::Player;
+
+#[cfg(test)]
+mod tests;
+
+/// Paper's kick of a player attacking or interacting with itself (a literal text).
+const SELF_INTERACTION_KICK: &str = "Cannot interact with self!";
+/// The kick of an attack on an item entity, an experience orb or an arrow.
+const INVALID_ENTITY_ATTACKED: &str = "multiplayer.disconnect.invalid_entity_attacked";
+/// Paper's `misc.client-interaction-leniency-distance` (vanilla's buffer, 3.0).
+const INTERACTION_BUFFER: f64 = 3.0;
+/// `ArmorStand`'s hit wobble (`Level.broadcastEntityEvent(stand, 32)`).
+const ARMOR_STAND_HIT_EVENT: i8 = 32;
+/// The attack strength above which an attack is "strong" (`Player.attack`).
+const STRONG_ATTACK: f32 = 0.9;
+/// The player's box half width (`EntityDimensions` keeps floats: 0.6f / 2 widened).
+const PLAYER_HALF_WIDTH: f64 = 0.300_000_011_920_928_96;
+/// The standing box height (1.8f widened).
+const STANDING_HEIGHT: f64 = 1.799_999_952_316_284_2;
+/// The crouching box height (1.5f).
+const CROUCHING_HEIGHT: f64 = 1.5;
+/// The standing eye height (1.62f widened).
+const STANDING_EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
+/// The crouching eye height (1.27f widened).
+const CROUCHING_EYE_HEIGHT: f64 = 1.269_999_980_926_513_7;
+
+/// The entity types whose attack kicks besides items and orbs (`AbstractArrow.isAttackable` is
+/// false for every arrow; the entities themselves arrive with M10b).
+const ARROWS: [&str; 3] = [
+    "minecraft:arrow",
+    "minecraft:spectral_arrow",
+    "minecraft:trident",
+];
+
+/// What the handlers need to know about a target.
+#[derive(Debug, Clone, PartialEq)]
+struct Target {
+    /// The target as the rules name it.
+    entity: EntityRef,
+    kind: TargetKind,
+    bounding_box: Aabb,
+    /// `blockPosition()` (the border check).
+    block_pos: BlockPos,
+}
+
+/// The kinds of target the handlers tell apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetKind {
+    /// A player (spectators included: the hurt refuses them).
+    Player,
+    /// An item entity, an experience orb or an arrow: attacking it kicks.
+    Invalid,
+    /// An armor stand (`Invulnerable` when the tag is set).
+    ArmorStand { invulnerable: bool },
+    /// A falling block (`isAttackable` is false: an attack does nothing, not even `onAttack`).
+    FallingBlock,
+    /// Any other static entity or primed TNT: attackable, nothing happens (D38).
+    Inert,
+}
+
+impl TargetKind {
+    /// `isPickable` for the spectator camera: items and orbs are not.
+    const fn pickable(self) -> bool {
+        !matches!(self, Self::Invalid)
+    }
+}
 
 /// Whether `packet` goes to [`ServerState::handle_combat_packet`].
 pub(in crate::game) fn is_combat_packet(packet: &play::Serverbound) -> bool {
@@ -64,13 +183,188 @@ impl ServerState {
         }
     }
 
-    /// Serverbound `attack` (id 1): `connection` attacks the entity `target`.
+    /// Serverbound `attack` (id 1): `connection` attacks the entity `target` (see the module
+    /// documentation).
     pub(in crate::game) fn handle_attack(&mut self, connection: ConnectionId, target: i32) {
-        let _ = (connection, target);
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if player.is_dead() || !player.client_loaded() || player.is_spectator() {
+            return;
+        }
+        if target == player.entity_id() {
+            self.kick(connection, TextComponent::text(SELF_INTERACTION_KICK));
+            return;
+        }
+        self.attack_target(connection, target);
+        self.detect_equipment_updates(connection);
+    }
+
+    /// The checks of `attack` after the self kick, then the attack itself.
+    fn attack_target(&mut self, connection: ConnectionId, target: i32) {
+        let Some(target) = self
+            .combat_target(target)
+            .filter(|t| within_world_border(t.block_pos))
+        else {
+            return;
+        };
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let weapon = player.main_hand_stack();
+        let creative = player.game_mode() == GameMode::Creative;
+        let attributes = &player.living().attributes;
+        let entity_range = attributes.value(names::ENTITY_INTERACTION_RANGE);
+        let attack_speed = attributes.value(names::ATTACK_SPEED);
+        let eye = self.eye_position(connection, player);
+        if !within_attack_range(&weapon, creative, entity_range, eye, &target.bounding_box) {
+            return;
+        }
+        if strength::is_piercing_weapon(&weapon) {
+            return;
+        }
+        if target.kind == TargetKind::Invalid {
+            tracing::warn!("{} tried to attack an invalid entity", player.name());
+            self.kick(
+                connection,
+                TextComponent::translatable(INVALID_ENTITY_ATTACKED, vec![]),
+            );
+            return;
+        }
+        let ticker = self.tracking.attack_strength(connection);
+        let minimum = strength::minimum_attack_charge(&weapon);
+        if !is_item_enabled(weapon.item())
+            || ticker.cannot_attack_with(attack_speed, minimum, ATTACK_TICKS_AHEAD)
+        {
+            return;
+        }
+        self.perform_attack(connection, &target, ticker, attack_speed, creative);
+    }
+
+    /// `Player.attack(target)` after the handler's checks.
+    fn perform_attack(
+        &mut self,
+        connection: ConnectionId,
+        target: &Target,
+        ticker: AttackStrength,
+        attack_speed: f64,
+        creative: bool,
+    ) {
+        let strength = ticker.scale(attack_speed, 0.5);
+        match target.kind {
+            TargetKind::Player => {
+                let Some(attacker) = self.attacker_snapshot(connection, strength) else {
+                    return;
+                };
+                let target = TargetSnapshot {
+                    target: target.entity,
+                    bounding_box: target.bounding_box,
+                    living: true,
+                    attackable: true,
+                };
+                let effects = attack::attack(
+                    &attacker,
+                    &target,
+                    &mut self.block_changes.context.entity_random,
+                );
+                self.tracking
+                    .strength_event(connection, StrengthEvent::Attack);
+                self.apply_attack(connection, effects);
+            }
+            TargetKind::ArmorStand { invulnerable } => {
+                self.tracking
+                    .strength_event(connection, StrengthEvent::Attack);
+                if creative || invulnerable {
+                    return;
+                }
+                let id = target.entity.id();
+                if let Some(bytes) = encode(&EntityEvent::new(id, ARMOR_STAND_HIT_EVENT)) {
+                    self.tracking
+                        .send_to_entity_viewers(id, &bytes, &mut self.players);
+                }
+                let name = if strength > STRONG_ATTACK {
+                    "minecraft:entity.player.attack.strong"
+                } else {
+                    "minecraft:entity.player.attack.weak"
+                };
+                if let Some(sound) = sound_id(name) {
+                    self.apply_attack(connection, vec![AttackEffect::Sound { sound }]);
+                }
+            }
+            TargetKind::Inert => {
+                self.tracking
+                    .strength_event(connection, StrengthEvent::Attack);
+            }
+            TargetKind::FallingBlock | TargetKind::Invalid => {}
+        }
+    }
+
+    /// What the melee resolver reads about the attacking player.
+    fn attacker_snapshot(
+        &mut self,
+        connection: ConnectionId,
+        strength: f32,
+    ) -> Option<AttackerSnapshot> {
+        let sprinting = self.tracking.is_sprinting(connection);
+        let on_climbable = self.on_climbable(connection);
+        let player = self.players.get_mut(&connection)?;
+        let vitals = player.vitals_mut();
+        let in_water = vitals.body.was_touching_water;
+        // `knownMovement`: the last accepted move's delta (none since the last living tick
+        // counts as standing still).
+        let known_lateral_speed_sqr = vitals.movements.last().map_or(0.0, |(from, to)| {
+            let (dx, dz) = (to.x - from.x, to.z - from.z);
+            dx * dx + dz * dz
+        });
+        let living = player.living();
+        let attributes = &living.attributes;
+        Some(AttackerSnapshot {
+            id: player.entity_id(),
+            pos: player.pos(),
+            yaw: player.yaw(),
+            weapon: player.main_hand_stack(),
+            attack_damage: attributes.value(names::ATTACK_DAMAGE),
+            attack_knockback: attributes.value(names::ATTACK_KNOCKBACK),
+            strength,
+            fall_distance: living.fall_distance,
+            on_ground: player.on_ground(),
+            on_climbable,
+            in_water,
+            blind: living.effects.has(effect_id("minecraft:blindness")),
+            passenger: false,
+            sprinting,
+            known_lateral_speed_sqr,
+            movement_speed: attributes.value(names::MOVEMENT_SPEED),
+        })
+    }
+
+    /// `LivingEntity.onClimbable` of a player: the block at its feet is `#climbable`, or an
+    /// open trapdoor above a ladder facing the same way; never for a spectator.
+    fn on_climbable(&mut self, connection: ConnectionId) -> bool {
+        let Some(player) = self.players.get(&connection) else {
+            return false;
+        };
+        if player.is_spectator() {
+            return false;
+        }
+        let pos = block_of(player.pos());
+        let blocks = self.level_blocks();
+        let state = blocks.state(pos);
+        if block_state::in_tag(state, "minecraft:climbable") {
+            return true;
+        }
+        if !block_state::name(state).ends_with("_trapdoor") || !block_state::get_bool(state, "open")
+        {
+            return false;
+        }
+        let below = blocks.state(BlockPos::new(pos.x, pos.y - 1, pos.z));
+        block_state::name(below) == "minecraft:ladder"
+            && block_state::get_dir(below, "facing") == block_state::get_dir(state, "facing")
     }
 
     /// Serverbound `interact` (id 26): `connection` interacts with `target` with `hand` (an
-    /// `InteractionHand` id) at `location` (relative to the target), sneaking or not.
+    /// `InteractionHand` id) at `location` (relative to the target), sneaking or not (see the
+    /// module documentation).
     pub(in crate::game) fn handle_interact(
         &mut self,
         connection: ConnectionId,
@@ -79,7 +373,47 @@ impl ServerState {
         location: Vec3,
         sneaking: bool,
     ) {
-        let _ = (connection, target, hand, location, sneaking);
+        let _ = location;
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if player.is_dead() || !player.client_loaded() {
+            return;
+        }
+        if target == player.entity_id() && !player.is_spectator() {
+            self.kick(connection, TextComponent::text(SELF_INTERACTION_KICK));
+            return;
+        }
+        self.tracking.set_shift_key(connection, sneaking);
+        self.interact_target(connection, target, hand);
+        self.detect_equipment_updates(connection);
+    }
+
+    /// The checks of `interact` after the shift key, then `interactOn` (PASS for every M10
+    /// target: nothing happens and nothing swings).
+    fn interact_target(&mut self, connection: ConnectionId, target: i32, hand: i32) {
+        let Some(target) = self
+            .combat_target(target)
+            .filter(|t| within_world_border(t.block_pos))
+        else {
+            return;
+        };
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if !self.within_interaction_range(connection, player, &target.bounding_box) {
+            return;
+        }
+        let stack = if hand == 1 {
+            player.off_hand_stack()
+        } else {
+            player.main_hand_stack()
+        };
+        if !is_item_enabled(stack.item()) {
+            return;
+        }
+        // `interactOn`: every M10 target passes (static entities' uses are M11).
+        tracing::trace!("connection {connection}: interact_on passes");
     }
 
     /// Serverbound `spectator_action` (id 63): a spectator asks to watch the entity `target`
@@ -89,11 +423,205 @@ impl ServerState {
         connection: ConnectionId,
         target: Option<i32>,
     ) {
-        let _ = (connection, target);
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        if !player.is_spectator() {
+            return;
+        }
+        let own = player.entity_id();
+        let camera = match target {
+            None => own,
+            Some(id) => {
+                let Some(target) = self
+                    .combat_target(id)
+                    .filter(|t| within_world_border(t.block_pos) && t.kind.pickable())
+                else {
+                    return;
+                };
+                if !self.within_interaction_range(connection, player, &target.bounding_box) {
+                    return;
+                }
+                id
+            }
+        };
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.send(&SetCamera {
+                camera_id: VarInt(camera),
+            });
+        }
     }
 
     /// `player_action` STAB (status 8): decoded and ignored until M10b's spears.
+    #[allow(clippy::unused_self, reason = "M10b's spears use the state")]
     pub(in crate::game) fn handle_stab(&mut self, connection: ConnectionId) {
         tracing::trace!("connection {connection}: spear stab ignored until M10b");
     }
+
+    /// Paper's post-action `detectEquipmentUpdates` (and the tick's): a main hand that now
+    /// holds a different item than the trackers were last shown resets both strength tickers
+    /// (D36, S17; the same item with other components does not), then the equipment changes
+    /// go to the trackers and swap the attribute modifiers (`inventory::equipment`).
+    pub(in crate::game) fn detect_equipment_updates(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get(&connection) else {
+            return;
+        };
+        let last = &player.inventory().last_equipment[0];
+        let current = equipment::current_equipment(player);
+        if strength::main_hand_item_changed(last, &current[0]) {
+            self.tracking
+                .strength_event(connection, StrengthEvent::MainHandItemChanged);
+        }
+        equipment::detect_changes(&mut self.players, connection);
+    }
+
+    /// The entity `id` as a combat target: an online player whose body is still there, or a
+    /// loaded, living record of the entity store.
+    fn combat_target(&self, id: i32) -> Option<Target> {
+        if let Some((connection, player)) = self
+            .players
+            .iter()
+            .find(|(_, player)| player.entity_id() == id && !player.body_removed())
+        {
+            let pos = player.pos();
+            let height = if self.tracking.is_crouching(*connection) {
+                CROUCHING_HEIGHT
+            } else {
+                STANDING_HEIGHT
+            };
+            return Some(Target {
+                entity: EntityRef::Player(id),
+                kind: TargetKind::Player,
+                bounding_box: [
+                    pos.x - PLAYER_HALF_WIDTH,
+                    pos.y,
+                    pos.z - PLAYER_HALF_WIDTH,
+                    pos.x + PLAYER_HALF_WIDTH,
+                    pos.y + height,
+                    pos.z + PLAYER_HALF_WIDTH,
+                ],
+                block_pos: block_of(pos),
+            });
+        }
+        let store = &self.block_changes.context.entities;
+        if !store.visibility(id).is_some_and(Visibility::is_loaded) {
+            return None;
+        }
+        let entity = store.get(id).filter(|e| e.base.is_alive())?;
+        let kind = match &entity.kind {
+            EntityKind::Item(_) | EntityKind::ExperienceOrb(_) => TargetKind::Invalid,
+            EntityKind::FallingBlock(_) => TargetKind::FallingBlock,
+            EntityKind::Static(_) if is_type(entity.base.type_id, "minecraft:armor_stand") => {
+                TargetKind::ArmorStand {
+                    invulnerable: entity.base.invulnerable,
+                }
+            }
+            EntityKind::Static(_)
+                if ARROWS.iter().any(|name| is_type(entity.base.type_id, name)) =>
+            {
+                TargetKind::Invalid
+            }
+            EntityKind::PrimedTnt(_) | EntityKind::Static(_) => TargetKind::Inert,
+        };
+        Some(Target {
+            entity: EntityRef::Stored(id),
+            kind,
+            bounding_box: entity.bounding_box(),
+            block_pos: entity.base.block_pos(),
+        })
+    }
+
+    /// `getEyePosition()` of a player (crouching lowers the eyes).
+    fn eye_position(&self, connection: ConnectionId, player: &Player) -> Vec3 {
+        let eye = if self.tracking.is_crouching(connection) {
+            CROUCHING_EYE_HEIGHT
+        } else {
+            STANDING_EYE_HEIGHT
+        };
+        let feet = player.pos();
+        Vec3::new(feet.x, feet.y + eye, feet.z)
+    }
+
+    /// `isWithinEntityInteractionRange(box, 3.0)`: the squared eye-to-box distance strictly
+    /// below `(entity_interaction_range + 3)²`.
+    fn within_interaction_range(
+        &self,
+        connection: ConnectionId,
+        player: &Player,
+        bounding_box: &Aabb,
+    ) -> bool {
+        let range = player
+            .living()
+            .attributes
+            .value(names::ENTITY_INTERACTION_RANGE);
+        within_interaction(range, self.eye_position(connection, player), bounding_box)
+    }
+
+    /// Kicks the player with `reason`.
+    fn kick(&mut self, connection: ConnectionId, reason: TextComponent) {
+        if let Some(player) = self.players.get_mut(&connection) {
+            player.kick(reason);
+        }
+    }
+}
+
+/// `isWithinEntityInteractionRange`'s test: the squared eye-to-box distance strictly below
+/// `(range + 3)²`.
+fn within_interaction(range: f64, eye: Vec3, bounding_box: &Aabb) -> bool {
+    let reach = range + INTERACTION_BUFFER;
+    distance_to_box_squared(bounding_box, eye) < reach * reach
+}
+
+/// `isWithinAttackRange(stack, box, 3.0)`: the eye-to-box distance between `min − margin − 3`
+/// and `max + margin + 3`, with the stack's `attack_range` (its creative reach for a creative
+/// player) or `AttackRange.defaultFor(player)` (0, `entity_interaction_range`, no margin).
+fn within_attack_range(
+    stack: &ItemStack,
+    creative: bool,
+    entity_range: f64,
+    eye: Vec3,
+    bounding_box: &Aabb,
+) -> bool {
+    let (min, max, margin) = match stack.get(ComponentType::ATTACK_RANGE) {
+        Some(ComponentValue::AttackRange(range)) if creative => (
+            f64::from(range.min_creative_reach),
+            f64::from(range.max_creative_reach),
+            f64::from(range.hitbox_margin),
+        ),
+        Some(ComponentValue::AttackRange(range)) => (
+            f64::from(range.min_reach),
+            f64::from(range.max_reach),
+            f64::from(range.hitbox_margin),
+        ),
+        _ => (0.0, entity_range, 0.0),
+    };
+    let distance = distance_to_box_squared(bounding_box, eye).sqrt();
+    distance >= min - margin - INTERACTION_BUFFER && distance <= max + margin + INTERACTION_BUFFER
+}
+
+/// Whether the `minecraft:entity_type` id `type_id` is `name`.
+fn is_type(type_id: i32, name: &str) -> bool {
+    entity_type_id(name).is_some_and(|id| i32::from(id) == type_id)
+}
+
+/// `Entity.blockPosition`: the floored position.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "saturating, like Java's `Mth.floor`"
+)]
+fn block_of(pos: Vec3) -> BlockPos {
+    BlockPos::new(
+        pos.x.floor() as i32,
+        pos.y.floor() as i32,
+        pos.z.floor() as i32,
+    )
+}
+
+/// The `minecraft:sound_event` id of `name`.
+fn sound_id(name: &str) -> Option<u32> {
+    plank_data::registry::static_registry("minecraft:sound_event")?.id_of(name)
+}
+
+fn encode<P: Packet + Encode>(packet: &P) -> Option<bytes::Bytes> {
+    encode_packet(packet).ok().map(bytes::Bytes::from)
 }
