@@ -1,7 +1,7 @@
 //! Fire (M9b design D20–D22; package FI): fire and soul fire (placement state, survival,
 //! the scheduled tick that ages, burns out and spreads, rain, `infiniburn`), lava ignition
 //! ([`crate::fluids::lava::random_tick`]), fire starters (flint and steel, fire charges, the
-//! dispenser's flint and steel), TNT left as it is, and nether portals (lighting a frame, the
+//! dispenser's flint and steel), burnt TNT primed, and nether portals (lighting a frame, the
 //! portal block's survival).
 //!
 //! * [`place`]: the fire family (placement, survival, shape updates), `onPlace` (portal
@@ -10,12 +10,12 @@
 //! * [`tick`]: fire's scheduled tick;
 //! * [`portal`]: `PortalShape` (finding and filling an empty obsidian frame) and the nether
 //!   portal's family;
-//! * [`starter`]: flint and steel and fire charges used on blocks, TNT clicked with them and
-//!   the dispenser's flint and steel.
+//! * [`starter`]: flint and steel and fire charges used on blocks and the dispenser's flint
+//!   and steel.
 //!
-//! **TNT** (lead decision; §5 "TNT and fire"): fire writes nothing to TNT and nothing primes
-//! it. Paper primes TNT reached by fire, clicked with flint and steel or a fire charge, or in
-//! front of a dispenser's flint and steel (M10 brings the entity).
+//! **TNT** (M10 design D18): a TNT that fire burns out is replaced like any other block and
+//! primed; the dispenser's flint and steel primes TNT in front. TNT clicked with flint and
+//! steel or a fire charge is [`crate::blocks::tnt::use_item_on`].
 //!
 //! Flammability (`FireBlock`'s ignite and burn odds, `ignitedByLava`) comes from the data probe
 //! ([`plank_data::physics::StatePhysics`], M9b D36): waterlogged states have no odds.

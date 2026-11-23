@@ -1,20 +1,61 @@
-//! Explosions (M10 design D19, D20; EN §1.11): `ServerExplosion.explode` in vanilla's steps:
-//! the 1352 rays and their losses, Paper's undestroyable-block filter, the position set in
-//! Java's `HashSet<BlockPos>` order ([`crate::util::java_hash`]), the victims in query order
-//! with exposure, damage and knockback (players through
-//! [`crate::entity::events::EntityEvent::PlayerHurt`]), the blocks (shuffled with the level
-//! random, then Paper's reversed non-air list, each block's `on_explosion_hit`), the 16-stack
-//! drop collectors, fire for fire explosions, and the `explode` packet work after it
-//! ([`crate::entity::events::EntityEvent::Explode`]).
+//! Explosions (M10 design D19, D20; EN §1.11): `ServerExplosion.explode` in vanilla's steps,
+//! with Paper's changes.
 //!
-//! W0 stub: nothing breaks or moves; the outcome is empty. TN (W3) fills it.
+//! 1. **Positions** ([`calculate_positions`]): for each of the 1352 points on the surface of a
+//!    16³ grid, a unit direction and a power `radius × (0.7 + nextFloat() × 0.6)` from the level
+//!    random; from the centre, while the power is positive: stop outside the build height; a
+//!    non-air block or a fluid costs `(max(block resistance, fluid resistance) + 0.3) × 0.3`
+//!    (water and lava resist 100); a position still under power is listed when Paper calls its
+//!    block destroyable ([`is_destroyable`]); a moving piston that is its piston's own part also
+//!    lists the base behind it (Paper's headless-piston fix); then a 0.3 step and a 0.225 loss.
+//!    The list is Java's `HashSet<BlockPos>` order ([`crate::util::java_hash`]).
+//! 2. **Entities** ([`hurt_entities`]): with a radius of at least 1e-5, every entity in the
+//!    box `centre ± (2r + 1)` (floored) in query order except the source, alive and not
+//!    spectating (Paper); items are skipped when the explosion does not affect block-like
+//!    entities. Within `2r` (feet distance): the direction from the centre to the eyes (a
+//!    TNT: its position), the exposure ([`seen_percent`]), the damage
+//!    `((1 − d) e)² + (1 − d) e) / 2 × 7 × 2r + 1` ([`damage_amount`]) through the hurt rules
+//!    (players: [`EntityEvent::PlayerHurt`]), then the push `(1 − d) e` along the direction
+//!    (players: [`EntityEvent::PlayerPush`]; records: their motion and `needs_sync`); players
+//!    that are neither spectating nor flying in creative are recorded for the packet.
+//! 3. **Blocks** (an interaction other than KEEP): the list is shuffled with the level random,
+//!    then Paper walks it backwards keeping the non-air positions; each position's block runs
+//!    its `on_explosion_hit` ([`default_on_explosion_hit`]: the loot into the 16-stack
+//!    collectors, air with flags 3, `was_exploded`, where TNT chains); the collected stacks pop
+//!    at their positions afterwards (`block_drops`).
+//! 4. **Fire** (fire explosions): each listed position, with `nextInt(3) == 0`, air above a
+//!    solid-render block, becomes fire (flags 3).
+//! 5. **The packet work** ([`EntityEvent::Explode`]): pushed last, so the application sends
+//!    `explode` to every player within 64 blocks after the explosion's spawns and removals
+//!    (D20, S2: killed items' removals, chained TNT, drops, `explode`; the caller's own
+//!    removal follows).
+//!
+//! The block count is the size of the final list (Paper's non-air list when blocks are
+//! touched, the raw position set for KEEP).
+//!
+//! # Known differences (design §5)
+//!
+//! * Loot tables roll with the level random even when they name a random sequence (the
+//!   sequences live with the application's interaction state).
+//! * `spawnAfterBreak` (ore experience for player-caused explosions, silverfish) is not run.
+//! * Static entities (frames, paintings, armour stands) are neither hurt nor pushed (D41); a
+//!   player's `explosion_knockback_resistance` (Blast Protection) is not known to the domain
+//!   and counts as 0.
 
+use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
 use plank_types::{BlockPos, Vec3};
 
-use crate::entity::EntityRef;
+use super::flags::UpdateFlags;
+use super::{BlockWorld, Direction, Rules, relative};
+use crate::entity::events::EntityEvent;
+use crate::entity::physics::inside;
+use crate::entity::physics::shapes::CollisionContext;
+use crate::entity::{EntityKind, EntityRef, index::IndexEntry};
+use crate::fluids::state::fluid_state;
 use crate::living::damage::DamageSource;
-use crate::world::BlockWorld;
+use crate::loot::random::RandomSource;
+use crate::util::java_hash::BlockPosSet;
 
 /// `Explosion.BlockInteraction`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +100,21 @@ pub struct ExplosionOutcome {
     pub knockback: Vec<(i32, Vec3)>,
     /// Whether the explosion interacted with blocks (the particle choice).
     pub interacts_with_blocks: bool,
+    /// The source entity is silent: the packet asks the client not to play the sound.
+    pub silent: bool,
+}
+
+impl ExplosionOutcome {
+    /// `isSmall`: a radius below 2 or no block interaction (the `explosion` particle instead of
+    /// the emitter).
+    pub fn is_small(&self) -> bool {
+        self.radius < 2.0 || !self.interacts_with_blocks
+    }
+
+    /// The block count of the packet.
+    pub fn block_count(&self) -> i32 {
+        i32::try_from(self.blocks.len()).unwrap_or(i32::MAX)
+    }
 }
 
 /// The drops of the blocks an explosion breaks, merged into stacks of up to 16 per position
@@ -69,18 +125,665 @@ pub struct ExplosionDrops {
     pub stacks: Vec<(BlockPos, ItemStack)>,
 }
 
+/// The most items a collector holds (`ServerExplosion`'s merge cap).
+pub const COLLECTOR_CAP: i32 = 16;
+/// Fluids' explosion resistance (water and lava).
+pub const FLUID_RESISTANCE: f32 = 100.0;
+/// The squared range of the `explode` packet (`distanceToSqr < 4096`).
+pub const PACKET_RANGE_SQ: f64 = 4096.0;
+
+/// The block interaction of a TNT explosion (`ExplosionInteraction.TNT`):
+/// `DESTROY_WITH_DECAY` with `tnt_explosion_drop_decay`, else `DESTROY`.
+pub const fn tnt_interaction(rules: &Rules) -> BlockInteraction {
+    if rules.tnt_explosion_drop_decay {
+        BlockInteraction::DestroyWithDecay
+    } else {
+        BlockInteraction::Destroy
+    }
+}
+
+/// The block interaction of a block explosion (`ExplosionInteraction.BLOCK`: beds, respawn
+/// anchors): `DESTROY_WITH_DECAY` with `block_explosion_drop_decay`, else `DESTROY`.
+pub const fn block_interaction(rules: &Rules) -> BlockInteraction {
+    if rules.block_explosion_drop_decay {
+        BlockInteraction::DestroyWithDecay
+    } else {
+        BlockInteraction::Destroy
+    }
+}
+
+/// The block interaction of a mob explosion (`ExplosionInteraction.MOB`): KEEP without
+/// `mob_griefing`, else by `mob_explosion_drop_decay`.
+pub const fn mob_interaction(rules: &Rules) -> BlockInteraction {
+    if !rules.mob_griefing {
+        BlockInteraction::Keep
+    } else if rules.mob_explosion_drop_decay {
+        BlockInteraction::DestroyWithDecay
+    } else {
+        BlockInteraction::Destroy
+    }
+}
+
+/// `Explosion.getIndirectSourceEntity`: a TNT's owner, a player itself, otherwise nobody (no
+/// living records or projectiles in M10).
+pub fn indirect_source(world: &dyn BlockWorld, explosion: &ExplosionParams) -> Option<EntityRef> {
+    match explosion.source? {
+        player @ EntityRef::Player(_) => Some(player),
+        EntityRef::Stored(id) => match &world.context_ref().entities.get(id)?.kind {
+            EntityKind::PrimedTnt(tnt) => tnt.owner_ref,
+            _ => None,
+        },
+    }
+}
+
+/// The explosion's damage source: the given one, else `damageSources().explosion(this)`:
+/// `player_explosion` when both a direct and an indirect source exist, else `explosion`.
+pub fn damage_source(world: &dyn BlockWorld, explosion: &ExplosionParams) -> DamageSource {
+    if let Some(source) = &explosion.damage_source {
+        return source.clone();
+    }
+    let causing = indirect_source(world, explosion);
+    let kind = if explosion.source.is_some() && causing.is_some() {
+        "minecraft:player_explosion"
+    } else {
+        "minecraft:explosion"
+    };
+    DamageSource {
+        kind: kind.to_owned(),
+        direct: explosion.source,
+        causing,
+        position: None,
+    }
+}
+
 /// `ServerExplosion.explode` (D19); see the module documentation.
 #[allow(
     clippy::needless_pass_by_value,
-    reason = "D19 fixes the signature; TN's body consumes the parameters"
+    reason = "D19 fixes the signature (the W0 seam other packages call)"
 )]
 pub fn explode(world: &mut dyn BlockWorld, params: ExplosionParams) -> ExplosionOutcome {
-    let _ = world;
-    ExplosionOutcome {
+    let interacts = params.interaction != BlockInteraction::Keep;
+    let mut outcome = ExplosionOutcome {
         center: params.center,
         radius: params.radius,
+        interacts_with_blocks: interacts,
+        silent: source_silent(world.as_dyn(), &params),
         ..ExplosionOutcome::default()
+    };
+    // CraftBukkit: an explosion smaller than 0.1 does nothing (the packet still goes out).
+    if params.radius >= 0.1 {
+        let mut positions = calculate_positions(world, &params);
+        hurt_entities(world, &params, &mut outcome);
+        if interacts {
+            positions = interact_with_blocks(world, &params, positions);
+        }
+        if params.fire {
+            create_fire(world, &positions);
+        }
+        outcome.blocks = positions;
     }
+    world
+        .context()
+        .events
+        .entities
+        .push(EntityEvent::Explode(Box::new(outcome.clone())));
+    outcome
+}
+
+/// Whether the source entity is silent.
+fn source_silent(world: &dyn BlockWorld, params: &ExplosionParams) -> bool {
+    match params.source {
+        Some(EntityRef::Stored(id)) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .is_some_and(|e| e.base.silent),
+        _ => false,
+    }
+}
+
+// =============================================================================================
+// Positions
+// =============================================================================================
+
+/// Paper's `Block.isDestroyable` (with `allow-permanent-block-break-exploits` off): every
+/// block but bedrock, end portal frames, end portals, end gateways, command blocks, barriers,
+/// structure blocks and jigsaws.
+pub fn is_destroyable(state: u16) -> bool {
+    !matches!(
+        plank_data::blocks::block_of_state(state).map_or("", |b| b.name),
+        "minecraft:bedrock"
+            | "minecraft:end_portal_frame"
+            | "minecraft:end_portal"
+            | "minecraft:end_gateway"
+            | "minecraft:command_block"
+            | "minecraft:repeating_command_block"
+            | "minecraft:chain_command_block"
+            | "minecraft:barrier"
+            | "minecraft:structure_block"
+            | "minecraft:jigsaw"
+    )
+}
+
+/// `ExplosionDamageCalculator.getBlockExplosionResistance`: `None` for air without a fluid,
+/// else the larger of the block's and the fluid's resistance.
+pub fn block_resistance(state: u16) -> Option<f32> {
+    let fluid = fluid_state(state);
+    let air = plank_data::blocks::is_air(state);
+    if air && fluid.is_empty() {
+        return None;
+    }
+    let block = if air {
+        0.0
+    } else {
+        plank_data::physics::block_of_state(state).map_or(0.0, |b| b.explosion_resistance)
+    };
+    let fluid = if fluid.is_empty() {
+        0.0
+    } else {
+        FLUID_RESISTANCE
+    };
+    Some(block.max(fluid))
+}
+
+/// `Mth.floor` of a coordinate, saturating like Java.
+#[allow(clippy::cast_possible_truncation, reason = "Java's Mth.floor")]
+fn floor(value: f64) -> i32 {
+    value.floor() as i32
+}
+
+/// `BlockPos.containing`.
+fn containing(x: f64, y: f64, z: f64) -> BlockPos {
+    BlockPos::new(floor(x), floor(y), floor(z))
+}
+
+/// `ServerExplosion.calculateExplodedPositions` (step 1 of the module documentation): the
+/// positions in Java's hash-set order. Draws one `nextFloat` of the level random per ray.
+#[allow(clippy::cast_precision_loss, reason = "grid indices below 16")]
+pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams) -> Vec<BlockPos> {
+    let mut set = BlockPosSet::new();
+    let center = params.center;
+    for j in 0..16 {
+        for k in 0..16 {
+            for l in 0..16 {
+                if !(j == 0 || j == 15 || k == 0 || k == 15 || l == 0 || l == 15) {
+                    continue;
+                }
+                let mut dx = f64::from(j as f32 / 15.0 * 2.0 - 1.0);
+                let mut dy = f64::from(k as f32 / 15.0 * 2.0 - 1.0);
+                let mut dz = f64::from(l as f32 / 15.0 * 2.0 - 1.0);
+                let length = (dx * dx + dy * dy + dz * dz).sqrt();
+                dx /= length;
+                dy /= length;
+                dz /= length;
+                let draw = world.context().random.next_float();
+                let mut power = params.radius * (0.7 + draw * 0.6);
+                let (mut x, mut y, mut z) = (center.x, center.y, center.z);
+                let step = f64::from(0.3_f32);
+                while power > 0.0 {
+                    let pos = containing(x, y, z);
+                    if !world.in_bounds(pos) {
+                        break;
+                    }
+                    let state = world.state(pos);
+                    if let Some(resistance) = block_resistance(state) {
+                        power -= (resistance + 0.3) * 0.3;
+                    }
+                    if power > 0.0 && is_destroyable(state) {
+                        set.insert(pos);
+                        headless_piston_base(world, state, pos, &mut set);
+                    }
+                    x += dx * step;
+                    y += dy * step;
+                    z += dz * step;
+                    power -= 0.225_000_01;
+                }
+            }
+        }
+    }
+    set.iter().collect()
+}
+
+/// Paper's headless-piston fix: a moving piston that is its piston's own part adds the
+/// position behind it (against its facing).
+fn headless_piston_base(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    set: &mut BlockPosSet,
+) {
+    if crate::blocks::families::state::name(state) != "minecraft:moving_piston" {
+        return;
+    }
+    if let Some(moving) = crate::piston::moving::get(world, pos)
+        && moving.source
+    {
+        let facing =
+            crate::blocks::families::state::get_dir(state, "facing").unwrap_or(moving.direction);
+        set.insert(relative(pos, facing.opposite()));
+    }
+}
+
+// =============================================================================================
+// Entities
+// =============================================================================================
+
+/// `ServerExplosion.shouldAffectBlocklikeEntities`: with `mob_griefing`, every explosion but a
+/// wind charge's (the TRIGGER interaction); without, only the destroying interactions.
+pub fn affects_blocklike_entities(rules: &Rules, interaction: BlockInteraction) -> bool {
+    let not_wind = interaction != BlockInteraction::TriggerBlock;
+    if rules.mob_griefing {
+        not_wind
+    } else {
+        matches!(
+            interaction,
+            BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay
+        ) && not_wind
+    }
+}
+
+/// `ExplosionDamageCalculator.getEntityDamageAmount`: with `x = (1 − d) e`, the damage is
+/// `(x² + x) / 2 × 7 × 2r + 1`, where `d` is the feet distance over `2r` and `e` the exposure.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::manual_midpoint,
+    reason = "vanilla's formula and (float) cast"
+)]
+pub fn damage_amount(radius: f32, distance: f64, seen: f32) -> f32 {
+    let diameter = radius * 2.0;
+    let d = distance / f64::from(diameter);
+    let e = (1.0 - d) * f64::from(seen);
+    ((e * e + e) / 2.0 * 7.0 * f64::from(diameter) + 1.0) as f32
+}
+
+/// `Vec3.normalize`: zero below a length of 1e-5.
+fn normalize(v: Vec3) -> Vec3 {
+    let length = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+    if length < f64::from(1.0e-5_f32) {
+        Vec3::ZERO
+    } else {
+        Vec3::new(v.x / length, v.y / length, v.z / length)
+    }
+}
+
+/// A victim as the explosion sees it.
+struct Victim {
+    entity: EntityRef,
+    feet: Vec3,
+    /// The eyes, or a TNT's position.
+    aim: Vec3,
+    bounding_box: Aabb,
+    context: CollisionContext,
+    /// A player recorded for the packet.
+    recorded: bool,
+}
+
+/// The victims of the explosion, in query order (step 2 of the module documentation).
+fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
+    let reach = f64::from(params.radius * 2.0);
+    let c = params.center;
+    let area = [
+        f64::from(floor(c.x - reach - 1.0)),
+        f64::from(floor(c.y - reach - 1.0)),
+        f64::from(floor(c.z - reach - 1.0)),
+        f64::from(floor(c.x + reach + 1.0)),
+        f64::from(floor(c.y + reach + 1.0)),
+        f64::from(floor(c.z + reach + 1.0)),
+    ];
+    let blocklike = affects_blocklike_entities(&world.context_ref().rules, params.interaction);
+    let entities = &world.context_ref().entities;
+    let source = params.source.map(EntityRef::id);
+    let mut out = Vec::new();
+    for entry in entities.query(&area, |entry| Some(entry.id()) != source) {
+        match entry {
+            IndexEntry::Player(id) => {
+                let Some(facts) = world.players().iter().find(|p| p.entity_id == id) else {
+                    continue;
+                };
+                if facts.spectator || !facts.alive {
+                    continue;
+                }
+                out.push(Victim {
+                    entity: EntityRef::Player(id),
+                    feet: facts.feet,
+                    aim: facts.eyes,
+                    bounding_box: facts.bounding_box,
+                    context: CollisionContext {
+                        entity: Some(EntityRef::Player(id)),
+                        entity_bottom: facts.feet.y,
+                        descending: facts.sneaking,
+                        ..CollisionContext::empty()
+                    },
+                    recorded: !facts.creative_flying,
+                });
+            }
+            IndexEntry::Entity(id) => {
+                let Some(entity) = entities.get(id) else {
+                    continue;
+                };
+                let base = &entity.base;
+                let aim = match &entity.kind {
+                    EntityKind::Static(_) => continue,
+                    EntityKind::Item(_) if !blocklike => continue,
+                    EntityKind::PrimedTnt(_) => base.pos,
+                    _ => {
+                        let eye = crate::entity::types::info(base.type_id)
+                            .map_or(0.0, |info| info.eye_height);
+                        Vec3::new(base.pos.x, base.pos.y + f64::from(eye), base.pos.z)
+                    }
+                };
+                if !base.is_alive() {
+                    continue;
+                }
+                let falling = matches!(entity.kind, EntityKind::FallingBlock(_));
+                out.push(Victim {
+                    entity: EntityRef::Stored(id),
+                    feet: base.pos,
+                    aim,
+                    bounding_box: base.bounding_box(),
+                    context: CollisionContext::of_entity(EntityRef::Stored(id), base, falling),
+                    recorded: false,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// `ServerExplosion.hurtEntities` (step 2 of the module documentation).
+pub fn hurt_entities(
+    world: &mut dyn BlockWorld,
+    params: &ExplosionParams,
+    outcome: &mut ExplosionOutcome,
+) {
+    if params.radius < 1.0e-5 {
+        return;
+    }
+    let diameter = f64::from(params.radius * 2.0);
+    let center = params.center;
+    let source = damage_source(world.as_dyn(), params);
+    for victim in victims(world.as_dyn(), params) {
+        if let EntityRef::Stored(id) = victim.entity
+            && !world
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|e| e.base.is_alive())
+        {
+            continue;
+        }
+        let distance = victim.feet.distance_squared(center).sqrt();
+        let d = distance / diameter;
+        if d > 1.0 {
+            continue;
+        }
+        let direction = normalize(Vec3::new(
+            victim.aim.x - center.x,
+            victim.aim.y - center.y,
+            victim.aim.z - center.z,
+        ));
+        let seen = seen_percent(
+            world.as_dyn(),
+            center,
+            &victim.bounding_box,
+            &victim.context,
+        );
+        let amount = damage_amount(params.radius, distance, seen);
+        match victim.entity {
+            EntityRef::Player(target) => {
+                world
+                    .context()
+                    .events
+                    .entities
+                    .push(EntityEvent::PlayerHurt {
+                        target,
+                        source: source.clone(),
+                        amount,
+                    });
+            }
+            EntityRef::Stored(id) => {
+                inside::hurt_stored(world, id, &source, amount);
+            }
+        }
+        let strength = (1.0 - d) * f64::from(seen);
+        let push = Vec3::new(
+            direction.x * strength,
+            direction.y * strength,
+            direction.z * strength,
+        );
+        match victim.entity {
+            EntityRef::Player(target) => {
+                world
+                    .context()
+                    .events
+                    .entities
+                    .push(EntityEvent::PlayerPush {
+                        target,
+                        motion: push,
+                    });
+                if victim.recorded {
+                    outcome.knockback.push((target, push));
+                }
+            }
+            EntityRef::Stored(id) => {
+                if let Some(entity) = world.context().entities.get_mut(id)
+                    && entity.base.is_alive()
+                    && push.x.is_finite()
+                    && push.y.is_finite()
+                    && push.z.is_finite()
+                {
+                    let m = entity.base.motion;
+                    entity.base.motion = Vec3::new(m.x + push.x, m.y + push.y, m.z + push.z);
+                    entity.base.needs_sync = true;
+                }
+            }
+        }
+    }
+}
+
+/// `ServerExplosion.getSeenPercent(centre, entity)`: the share of the points of a grid over
+/// the entity's box (steps `1 / (2 × size + 1)` per axis, centred laterally) from which a
+/// collider ray to the centre (no fluids) misses every block.
+pub fn seen_percent(
+    world: &dyn BlockWorld,
+    center: Vec3,
+    aabb: &Aabb,
+    context: &CollisionContext,
+) -> f32 {
+    let sx = 1.0 / ((aabb[3] - aabb[0]) * 2.0 + 1.0);
+    let sy = 1.0 / ((aabb[4] - aabb[1]) * 2.0 + 1.0);
+    let sz = 1.0 / ((aabb[5] - aabb[2]) * 2.0 + 1.0);
+    let gx = (1.0 - (1.0 / sx).floor() * sx) / 2.0;
+    let gz = (1.0 - (1.0 / sz).floor() * sz) / 2.0;
+    if sx < 0.0 || sy < 0.0 || sz < 0.0 {
+        return 0.0;
+    }
+    let mut seen = 0_u16;
+    let mut total = 0_u16;
+    let mut fx = 0.0;
+    while fx <= 1.0 {
+        let mut fy = 0.0;
+        while fy <= 1.0 {
+            let mut fz = 0.0;
+            while fz <= 1.0 {
+                let from = Vec3::new(
+                    aabb[0] + fx * (aabb[3] - aabb[0]) + gx,
+                    aabb[1] + fy * (aabb[4] - aabb[1]),
+                    aabb[2] + fz * (aabb[5] - aabb[2]) + gz,
+                );
+                if !collider_hit(world, from, center, context) {
+                    seen = seen.saturating_add(1);
+                }
+                total = total.saturating_add(1);
+                fz += sz;
+            }
+            fy += sy;
+        }
+        fx += sx;
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    f32::from(seen) / f32::from(total)
+}
+
+/// `Level.clip(new ClipContext(from, to, COLLIDER, NONE, entity))` reduced to hit or miss:
+/// the cells along the segment (lengthened by 1e-7 of itself at both ends, Moonrise's walk)
+/// until one holds a collision box the segment starts inside or enters.
+fn collider_hit(world: &dyn BlockWorld, from: Vec3, to: Vec3, context: &CollisionContext) -> bool {
+    const EPSILON: f64 = 1.0e-7;
+    let adjust = [
+        EPSILON * (from.x - to.x),
+        EPSILON * (from.y - to.y),
+        EPSILON * (from.z - to.z),
+    ];
+    if adjust.iter().all(|&a| a == 0.0) {
+        return false;
+    }
+    let start = [from.x + adjust[0], from.y + adjust[1], from.z + adjust[2]];
+    let end = [to.x - adjust[0], to.y - adjust[1], to.z - adjust[2]];
+    let mut cell = start.map(floor);
+    let mut step = [0; 3];
+    let mut delta = [f64::MAX; 3];
+    let mut next = [0.0; 3];
+    for axis in 0..3 {
+        let diff = end[axis] - start[axis];
+        step[axis] = if diff > 0.0 {
+            1
+        } else if diff < 0.0 {
+            -1
+        } else {
+            0
+        };
+        if step[axis] != 0 {
+            delta[axis] = f64::from(step[axis]) / diff;
+        }
+        let frac = start[axis] - start[axis].floor();
+        next[axis] = delta[axis] * if diff > 0.0 { 1.0 - frac } else { frac };
+    }
+    loop {
+        let pos = BlockPos::new(cell[0], cell[1], cell[2]);
+        if cell_hit(world, pos, from, to, context) {
+            return true;
+        }
+        if next[0] > 1.0 && next[1] > 1.0 && next[2] > 1.0 {
+            return false;
+        }
+        let axis = if next[0] < next[1] {
+            if next[0] < next[2] { 0 } else { 2 }
+        } else if next[1] < next[2] {
+            1
+        } else {
+            2
+        };
+        cell[axis] += step[axis];
+        next[axis] += delta[axis];
+    }
+}
+
+/// `VoxelShape.clip` of the collision shape at `pos` reduced to hit or miss.
+fn cell_hit(
+    world: &dyn BlockWorld,
+    pos: BlockPos,
+    from: Vec3,
+    to: Vec3,
+    context: &CollisionContext,
+) -> bool {
+    let state = world.state(pos);
+    if plank_data::blocks::is_air(state) {
+        return false;
+    }
+    let shapes = world
+        .behaviour()
+        .collision_shape_for(world, state, pos, context);
+    if shapes.is_empty() {
+        return false;
+    }
+    let diff = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
+    if diff.x * diff.x + diff.y * diff.y + diff.z * diff.z < 1.0e-7 {
+        return false;
+    }
+    let (px, py, pz) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    let test = Vec3::new(
+        from.x + diff.x * 0.001,
+        from.y + diff.y * 0.001,
+        from.z + diff.z * 0.001,
+    );
+    shapes.iter().any(|b| {
+        let moved = [
+            b[0] + px,
+            b[1] + py,
+            b[2] + pz,
+            b[3] + px,
+            b[4] + py,
+            b[5] + pz,
+        ];
+        let inside = (moved[0]..moved[3]).contains(&test.x)
+            && (moved[1]..moved[4]).contains(&test.y)
+            && (moved[2]..moved[5]).contains(&test.z);
+        inside || inside::clip(&moved, from, to).is_some()
+    })
+}
+
+// =============================================================================================
+// Blocks
+// =============================================================================================
+
+/// `Util.shuffle(list, random)`: from the end, each slot swaps with `nextInt(j)`.
+fn shuffle(list: &mut [BlockPos], random: &mut dyn RandomSource) {
+    for j in (2..=list.len()).rev() {
+        let bound = i32::try_from(j).unwrap_or(i32::MAX);
+        let k = usize::try_from(random.next_int_bounded(bound)).unwrap_or(0);
+        list.swap(j - 1, k);
+    }
+}
+
+/// `ServerExplosion.interactWithBlocks` with Paper's list (step 3 of the module
+/// documentation). Returns the processed list.
+fn interact_with_blocks(
+    world: &mut dyn BlockWorld,
+    params: &ExplosionParams,
+    mut positions: Vec<BlockPos>,
+) -> Vec<BlockPos> {
+    shuffle(&mut positions, &mut world.context().random);
+    let list: Vec<BlockPos> = positions
+        .iter()
+        .rev()
+        .copied()
+        .filter(|&pos| !plank_data::blocks::is_air(world.state(pos)))
+        .collect();
+    let mut drops = ExplosionDrops::default();
+    let behaviour = world.behaviour();
+    for &pos in &list {
+        let state = world.state(pos);
+        behaviour.on_explosion_hit(world, state, pos, params, &mut drops);
+    }
+    if world.context_ref().rules.block_drops {
+        for (pos, stack) in drops.stacks {
+            let spawn = crate::entity::item::pop_resource(pos, &mut world.context().entity_random);
+            crate::entity::item::spawn(world, stack, &spawn);
+        }
+    }
+    list
+}
+
+/// `ServerExplosion.addOrAppendStack`: `stack` merges into the earlier collectors (up to 16
+/// items each, same item and components); what is left starts a collector at `pos`.
+pub fn add_or_append(drops: &mut ExplosionDrops, mut stack: ItemStack, pos: BlockPos) {
+    for (_, collected) in &mut drops.stacks {
+        if crate::entity::item::are_mergeable(collected, &stack) {
+            let room = collected.max_stack_size().min(COLLECTOR_CAP) - collected.count();
+            let moved = room.min(stack.count()).max(0);
+            if moved > 0 {
+                *collected = collected.copy_with_count(collected.count() + moved);
+                stack.shrink(moved);
+            }
+        }
+        if stack.is_empty() {
+            return;
+        }
+    }
+    drops.stacks.push((pos, stack));
 }
 
 /// `BlockBehaviour.onExplosionHit`'s base: the block's loot (with `explosion_radius` when the
@@ -93,5 +796,83 @@ pub fn default_on_explosion_hit(
     explosion: &ExplosionParams,
     drops: &mut ExplosionDrops,
 ) {
-    let _ = (world, state, pos, explosion, drops);
+    if plank_data::blocks::is_air(state) || explosion.interaction == BlockInteraction::TriggerBlock
+    {
+        return;
+    }
+    let behaviour = world.behaviour();
+    if behaviour.drop_from_explosion(state, explosion) {
+        let radius = (explosion.interaction == BlockInteraction::DestroyWithDecay)
+            .then_some(explosion.radius);
+        for stack in explosion_loot(world, state, pos, explosion, radius) {
+            add_or_append(drops, stack, pos);
+        }
+    }
+    world.set_block_default(pos, air(), UpdateFlags::ALL);
+    behaviour.was_exploded(world, state, pos, explosion);
 }
+
+/// The air state.
+fn air() -> u16 {
+    static AIR: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    *AIR.get_or_init(|| plank_data::blocks::default_state("minecraft:air").unwrap_or(0))
+}
+
+/// The loot of `state` at `pos` broken by `explosion`: origin the block's centre, the empty
+/// tool, its block entity, the direct source as `this_entity`, `radius` when decaying. Drawn
+/// from the level random.
+fn explosion_loot(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    explosion: &ExplosionParams,
+    radius: Option<f32>,
+) -> Vec<ItemStack> {
+    let Some(table) = crate::loot::block_table(state) else {
+        return Vec::new();
+    };
+    let block_entity = if crate::blocks::has_block_entity(state) {
+        world.block_entity(pos).cloned()
+    } else {
+        None
+    };
+    let mut random = world.context_ref().random.clone();
+    let tool = ItemStack::EMPTY;
+    let stacks = {
+        let ctx = crate::loot::eval::LootContext {
+            world: world.as_dyn(),
+            pos,
+            state,
+            block_entity: block_entity.as_ref(),
+            tool: Some(&tool),
+            entity_present: explosion.source.is_some(),
+            luck: 0.0,
+        };
+        crate::loot::eval::generate_exploded(table, &ctx, radius, &mut random)
+    };
+    world.context().random = random;
+    stacks
+}
+
+/// `ServerExplosion.createFire` (step 4 of the module documentation).
+fn create_fire(world: &mut dyn BlockWorld, positions: &[BlockPos]) {
+    for &pos in positions {
+        if world.context().random.next_int_bounded(3) != 0 {
+            continue;
+        }
+        let below = world.state(relative(pos, Direction::Down));
+        if plank_data::blocks::is_air(world.state(pos)) && is_solid_render(below) {
+            let fire = crate::fire::place::get_state(world.as_dyn(), pos);
+            world.set_block_default(pos, fire, UpdateFlags::ALL);
+        }
+    }
+}
+
+/// `BlockState.isSolidRender`.
+fn is_solid_render(state: u16) -> bool {
+    plank_data::light::properties(state)
+        .is_some_and(|p| p.flags & plank_data::light::SOLID_RENDER != 0)
+}
+
+#[cfg(test)]
+mod tests;

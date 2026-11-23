@@ -4,6 +4,11 @@
 //! that drops to zero or below keeps its item like vanilla's `ItemStack.setCount` (a later
 //! `limit_count` can raise it again); the finished stack is then split into stacks of at most
 //! the item's max stack size (`createStackSplitter`) and empty results are dropped.
+//!
+//! Explosions (M10 design D19) roll with [`generate_exploded`]: the explosion radius decides
+//! `survives_explosion` and `explosion_decay`; every other roll passes both.
+
+use std::ops::Deref;
 
 use plank_data::blocks::{block_index, block_of_state};
 use plank_items::components::records::BlockStateProperties;
@@ -62,12 +67,44 @@ impl Drop {
     }
 }
 
+/// A roll's parameters: the context and the optional `EXPLOSION_RADIUS` (D19), which only
+/// explosions with decay give (`DESTROY_WITH_DECAY`).
+struct Roll<'c, 'a> {
+    ctx: &'c LootContext<'a>,
+    explosion_radius: Option<f32>,
+}
+
+impl<'a> Deref for Roll<'_, 'a> {
+    type Target = LootContext<'a>;
+
+    fn deref(&self) -> &LootContext<'a> {
+        self.ctx
+    }
+}
+
 /// Every stack `table` produces in `ctx`, split to max stack sizes, empty stacks removed.
 pub fn generate(
     table: &LootTable,
     ctx: &LootContext<'_>,
     random: &mut dyn RandomSource,
 ) -> Vec<ItemStack> {
+    generate_exploded(table, ctx, None, random)
+}
+
+/// [`generate`] for a block an explosion breaks (M10 design D19): with `explosion_radius`
+/// (`LootContextParams.EXPLOSION_RADIUS`, given for `DESTROY_WITH_DECAY`),
+/// `survives_explosion` keeps the entry with odds `1 / radius` and `explosion_decay` keeps each
+/// item of the stack with odds `1 / radius` (one `nextFloat` per item); without it both pass.
+pub fn generate_exploded(
+    table: &LootTable,
+    ctx: &LootContext<'_>,
+    explosion_radius: Option<f32>,
+    random: &mut dyn RandomSource,
+) -> Vec<ItemStack> {
+    let ctx = &Roll {
+        ctx,
+        explosion_radius,
+    };
     let mut drops = Vec::new();
     for pool in &table.pools {
         roll_pool(pool, ctx, random, &mut drops);
@@ -98,14 +135,9 @@ fn split_into(stack: ItemStack, out: &mut Vec<ItemStack>) {
     }
 }
 
-fn roll_pool(
-    pool: &Pool,
-    ctx: &LootContext<'_>,
-    random: &mut dyn RandomSource,
-    out: &mut Vec<Drop>,
-) {
+fn roll_pool(pool: &Pool, ctx: &Roll<'_, '_>, random: &mut dyn RandomSource, out: &mut Vec<Drop>) {
     if let Some(condition) = &pool.condition
-        && !test(condition, ctx, random)
+        && !test_in(condition, ctx, random)
     {
         return;
     }
@@ -123,12 +155,7 @@ fn roll_pool(
 }
 
 /// `LootPool.addRandomItem`: expand the entries, then pick one by weight.
-fn roll_once(
-    pool: &Pool,
-    ctx: &LootContext<'_>,
-    random: &mut dyn RandomSource,
-    out: &mut Vec<Drop>,
-) {
+fn roll_once(pool: &Pool, ctx: &Roll<'_, '_>, random: &mut dyn RandomSource, out: &mut Vec<Drop>) {
     let mut valid: Vec<(&Entry, i32)> = Vec::new();
     for entry in &pool.entries {
         expand(entry, ctx, random, &mut |e| {
@@ -167,12 +194,12 @@ fn weight_of(entry: &Entry, luck: f32) -> i32 {
 /// `LootPoolEntryContainer.expand`: whether the entry (and its children) produced candidates.
 fn expand<'e>(
     entry: &'e Entry,
-    ctx: &LootContext<'_>,
+    ctx: &Roll<'_, '_>,
     random: &mut dyn RandomSource,
     output: &mut dyn FnMut(&'e Entry),
 ) -> bool {
     if let Some(condition) = &entry.condition
-        && !test(condition, ctx, random)
+        && !test_in(condition, ctx, random)
     {
         return false;
     }
@@ -203,12 +230,7 @@ fn expand<'e>(
 }
 
 /// `createItemStack` of a singleton entry, through its functions.
-fn create(
-    entry: &Entry,
-    ctx: &LootContext<'_>,
-    random: &mut dyn RandomSource,
-    out: &mut Vec<Drop>,
-) {
+fn create(entry: &Entry, ctx: &Roll<'_, '_>, random: &mut dyn RandomSource, out: &mut Vec<Drop>) {
     let base: Vec<Drop> = match &entry.kind {
         EntryKind::Item(item) => vec![Drop {
             item: *item,
@@ -224,7 +246,7 @@ fn create(
 }
 
 /// `DecoratedPotBlock`'s dynamic drop: the sides left, back, front, right.
-fn sherds(ctx: &LootContext<'_>) -> Vec<Drop> {
+fn sherds(ctx: &Roll<'_, '_>) -> Vec<Drop> {
     let Some(entity) = ctx.block_entity else {
         return Vec::new();
     };
@@ -251,7 +273,7 @@ fn sherds(ctx: &LootContext<'_>) -> Vec<Drop> {
 fn apply_all(
     functions: &[Function],
     mut drop: Drop,
-    ctx: &LootContext<'_>,
+    ctx: &Roll<'_, '_>,
     random: &mut dyn RandomSource,
 ) -> Drop {
     for function in functions {
@@ -263,11 +285,11 @@ fn apply_all(
 fn apply(
     function: &Function,
     mut drop: Drop,
-    ctx: &LootContext<'_>,
+    ctx: &Roll<'_, '_>,
     random: &mut dyn RandomSource,
 ) -> Drop {
     if let Some(condition) = &function.condition
-        && !test(condition, ctx, random)
+        && !test_in(condition, ctx, random)
     {
         return drop;
     }
@@ -276,7 +298,18 @@ fn apply(
             let base = if *add { drop.count } else { 0 };
             drop.count = base.saturating_add(int(count, random));
         }
-        FunctionKind::ExplosionDecay => {}
+        FunctionKind::ExplosionDecay => {
+            if let Some(radius) = ctx.explosion_radius {
+                let chance = 1.0 / radius;
+                let mut kept = 0;
+                for _ in 0..drop.count {
+                    if random.next_float() <= chance {
+                        kept += 1;
+                    }
+                }
+                drop.count = kept;
+            }
+        }
         FunctionKind::ApplyBonus {
             enchantment,
             formula,
@@ -405,15 +438,26 @@ fn float(provider: &FloatProvider, random: &mut dyn RandomSource) -> f32 {
     }
 }
 
-/// Whether `condition` holds (`LootItemCondition.test`).
+/// Whether `condition` holds (`LootItemCondition.test`) outside an explosion.
 pub fn test(condition: &Condition, ctx: &LootContext<'_>, random: &mut dyn RandomSource) -> bool {
+    let roll = Roll {
+        ctx,
+        explosion_radius: None,
+    };
+    test_in(condition, &roll, random)
+}
+
+/// `LootItemCondition.test` with the roll's parameters.
+fn test_in(condition: &Condition, ctx: &Roll<'_, '_>, random: &mut dyn RandomSource) -> bool {
     match condition {
         Condition::EntityPresent => ctx.entity_present,
-        Condition::SurvivesExplosion => true,
+        Condition::SurvivesExplosion => ctx
+            .explosion_radius
+            .is_none_or(|radius| random.next_float() <= 1.0 / radius),
         Condition::MatchBlock(matcher) => block_matches(matcher, ctx.state),
-        Condition::AnyOf(terms) => terms.iter().any(|t| test(t, ctx, random)),
-        Condition::AllOf(terms) => terms.iter().all(|t| test(t, ctx, random)),
-        Condition::Inverted(term) => !test(term, ctx, random),
+        Condition::AnyOf(terms) => terms.iter().any(|t| test_in(t, ctx, random)),
+        Condition::AllOf(terms) => terms.iter().all(|t| test_in(t, ctx, random)),
+        Condition::Inverted(term) => !test_in(term, ctx, random),
         Condition::TableBonus {
             enchantment,
             chances,

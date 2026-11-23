@@ -722,8 +722,9 @@ fn placement_side_flags() {
 // ---------------------------------------------------------------------------------------
 
 #[test]
-fn tnt_stays_and_click_consumed() {
-    // The burn roll: TNT keeps its block, the draws are the same as any block's.
+fn tnt_burnt_out_primes_and_click_primes() {
+    // The burn roll (M10 D18): TNT is replaced like any block (the new fire's own tick delay
+    // draws from the level random too), then primed from the entity random.
     let tnt = s("tnt");
     let mut hits = 0;
     for trial in 0..300 {
@@ -732,42 +733,60 @@ fn tnt_stays_and_click_consumed() {
         seed(&mut world, trial);
         let mut expected = LegacyRandom::new(trial);
         tick::check_burn_out(&mut world, F.east(), 300, 4);
-        if expected.next_int_bounded(300) < 100 {
+        let burnt = expected.next_int_bounded(300) < 100;
+        if burnt {
             hits += 1;
             if expected.next_int_bounded(14) < 5 {
                 let _ = expected.next_int_bounded(5);
             }
         }
-        assert_eq!(level_random(&world), expected, "trial {trial}");
-        assert_eq!(world.state(F.east()), tnt);
-        assert!(world.changed().is_empty());
+        if !burnt {
+            assert_eq!(level_random(&world), expected, "trial {trial}");
+        }
+        let entities = world.context_ref().entities.len();
+        if burnt {
+            assert_ne!(world.state(F.east()), tnt, "trial {trial}");
+            assert_eq!(entities, 1, "trial {trial}");
+        } else {
+            assert_eq!(world.state(F.east()), tnt, "trial {trial}");
+            assert_eq!(entities, 0, "trial {trial}");
+        }
     }
     assert!(hits > 50, "{hits}");
-    // Over a burning neighbourhood the TNT stays; fire may still be set beside it.
+    // `tnt_explodes` false: the TNT still burns away, nothing primes.
     let mut world = fire_world();
-    world.put(F.below(), s("netherrack"));
+    world.context().rules.tnt_explodes = false;
     world.put(F.east(), tnt);
-    world.set_block_default(F, fire_default(), UpdateFlags::ALL);
-    world.step(2000);
-    assert_eq!(world.state(F.east()), tnt);
+    let mut burnt = false;
+    for trial in 0..300 {
+        seed(&mut world, trial);
+        tick::check_burn_out(&mut world, F.east(), 300, 4);
+        if world.state(F.east()) != tnt {
+            burnt = true;
+            break;
+        }
+    }
+    assert!(burnt);
+    assert!(world.context_ref().entities.is_empty());
 
-    // Flint and steel or a fire charge on TNT: consumed, nothing happens.
+    // Flint and steel or a fire charge on TNT: primed, the block to air, the item used.
     for item in ["flint_and_steel", "fire_charge"] {
         let mut world = fire_world();
         world.put(F, tnt);
         let mut stack = item_stack(item, if item == "fire_charge" { 4 } else { 1 });
-        let before = stack.clone();
         let outcome = dispatch(&mut world, &survival(), &mut stack, top(F));
         assert_eq!(
             outcome.result,
             InteractionResult::Success(SwingSource::Client),
             "{item}"
         );
-        assert_eq!(world.state(F), tnt);
-        assert_eq!(world.state(F.above()), 0);
-        assert_eq!(stack, before, "{item}");
-        assert!(world.context_ref().events.events().is_empty());
-        assert!(world.changed().is_empty());
+        assert_eq!(world.state(F), 0, "{item}");
+        assert_eq!(world.context_ref().entities.len(), 1, "{item}");
+        if item == "fire_charge" {
+            assert_eq!(stack.count(), 3);
+        } else {
+            assert_eq!(stack.damage(), 1);
+        }
     }
 }
 

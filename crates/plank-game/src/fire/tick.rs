@@ -16,8 +16,8 @@
 //! 8. burn-out of the neighbours east, west, down, up, north, south with chance bases 300,
 //!    300, 250, 250, 300, 300 (−50 each with `gameplay/increased_fire_burnout` at the fire):
 //!    `nextInt(base) < burn odds` → with `nextInt(age + 10) < 5` and no rain there, fire of
-//!    age + `nextInt(5) / 4` (the placement state there), else the block is removed; **TNT**
-//!    keeps its block (lead decision, §5; the draws still happen, nothing is primed);
+//!    age + `nextInt(5) / 4` (the placement state there), else the block is removed; a burnt
+//!    **TNT** is then primed (M10 design D18: no owner, refused when `tnt_explodes` is false);
 //! 9. spread over x −1..1, z −1..1, y −1..4 (that nesting, the fire itself skipped) with rate
 //!    100, plus 100 per block above 1: an air position's odds are (the highest ignite odds of
 //!    its six neighbours + 40 + difficulty × 7) / (age + 30), halved with increased burnout;
@@ -168,23 +168,23 @@ pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     spread(world, pos, age, increased_burnout);
 }
 
-/// `FireBlock.checkBurnOut(level, pos, chance, random, age)` (step 8); TNT keeps its block
-/// (lead).
+/// `FireBlock.checkBurnOut(level, pos, chance, random, age)` (step 8): a burnt TNT is
+/// replaced like any block, then primed (M10 design D18).
 pub(crate) fn check_burn_out(world: &mut dyn BlockWorld, pos: BlockPos, chance: i32, age: i32) {
     let odds = burn_odds(world.state(pos));
     if random(world).next_int_bounded(chance) >= odds {
         return;
     }
     let old = world.state(pos);
-    let tnt = state::name(old) == "minecraft:tnt";
     if random(world).next_int_bounded(age + 10) < 5 && !is_raining_at(world.as_dyn(), pos) {
         let new_age = (age + random(world).next_int_bounded(5) / 4).min(MAX_AGE);
-        if !tnt {
-            let fire = place::state_with_age(world.as_dyn(), pos, new_age);
-            world.set_block_default(pos, fire, UpdateFlags::ALL);
-        }
-    } else if !tnt {
+        let fire = place::state_with_age(world.as_dyn(), pos, new_age);
+        world.set_block_default(pos, fire, UpdateFlags::ALL);
+    } else {
         remove_block(world, pos, false);
+    }
+    if state::name(old) == "minecraft:tnt" {
+        crate::entity::tnt::prime(world, pos, None);
     }
 }
 

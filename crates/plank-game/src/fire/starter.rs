@@ -1,5 +1,5 @@
 //! Fire starters (design D22; package FI): flint and steel and fire charges used on a block,
-//! TNT clicked with either, and the dispenser's flint and steel.
+//! and the dispenser's flint and steel (TNT clicked with either is [`crate::blocks::tnt`]).
 //!
 //! **Use on a block** ([`use_on`], `FlintAndSteelItem.useOn` and `FireChargeItem.useOn`): an
 //! unlit campfire, candle or candle cake that is not waterlogged ([`can_light`]) becomes lit;
@@ -12,17 +12,14 @@
 //! with flags 3 and shrinks by one (creative keeps it, through the use dispatch). The pitches
 //! come from the use's level random, drawn before the write.
 //!
-//! **TNT** clicked with either ([`tnt_use_item_on`]): the click is consumed and nothing
-//! happens (lead decision, §5 "TNT and fire"; Paper primes it, removes the block and uses the
-//! item).
-//!
 //! **The dispenser's flint and steel** ([`dispense_flint_and_steel`],
 //! `FlintAndSteelDispenseItemBehavior`): fire where it can be placed in front (flags 3, facing
-//! the dispenser's facing), else a campfire, candle or candle cake in front is lit (flags 3);
-//! TNT in front fails (vanilla's path when priming is refused: level event 1001, no
-//! durability). Anything else still counts as a success, as in vanilla (the behaviour starts
-//! successful and only a refused priming fails it): the dispenser clicks (1000) and the item
-//! takes its durability point. Sulfur cubes in front (entities) are M10.
+//! the dispenser's facing), else a campfire, candle or candle cake in front is lit (flags 3),
+//! else TNT in front primes (M10 design D18: no owner, the block removed with flags 3) or,
+//! when `tnt_explodes` is false, the behaviour fails (level event 1001, no durability).
+//! Anything else still counts as a success, as in vanilla (the behaviour starts successful and
+//! only a refused priming fails it): the dispenser clicks (1000) and the item takes its
+//! durability point. Sulfur cubes in front (mobs) are M11.
 
 use plank_items::ItemStack;
 use plank_types::BlockPos;
@@ -35,7 +32,7 @@ use crate::interaction::place_context::{Hand, Hit};
 use crate::interaction::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
 use crate::world::events::{SoundSource, WorldEvent};
 use crate::world::flags::UpdateFlags;
-use crate::world::{BlockWorld, Direction, relative};
+use crate::world::{BlockWorld, Direction, relative, remove_block};
 
 /// The flint and steel's use sound.
 pub const FLINT_AND_STEEL_SOUND: &str = "minecraft:item.flintandsteel.use";
@@ -140,21 +137,6 @@ pub fn use_on(
     })
 }
 
-/// `TntBlock.useItemOn` with flint and steel or a fire charge (the use dispatch asks only for
-/// TNT): the click is consumed and nothing happens (lead decision; Paper primes the TNT).
-pub fn tnt_use_item_on(
-    world: &mut dyn BlockWorld,
-    context: &mut UseContext<'_, '_>,
-    hand: Hand,
-    stack: &mut ItemStack,
-    state: u16,
-    hit: Hit,
-) -> Option<UseOutcome> {
-    let _ = (world, context, hand, stack, hit);
-    (name(state) == "minecraft:tnt")
-        .then(|| UseOutcome::of(InteractionResult::Success(SwingSource::Client)))
-}
-
 /// `FlintAndSteelDispenseItemBehavior.execute` for a dispenser at the block behind `target`
 /// facing `facing`: whether it succeeded (the caller then damages the item and clicks 1000,
 /// else 1001); see the module documentation. The portal axis draw of a vertical facing comes
@@ -179,9 +161,16 @@ pub fn dispense_flint_and_steel(
             UpdateFlags::ALL,
         );
         true
+    } else if name(target_state) == "minecraft:tnt" {
+        // `TntBlock.prime(level, pos)`, then `removeBlock`; a refused priming fails.
+        if crate::entity::tnt::prime(world, target, None).is_some() {
+            remove_block(world, target, false);
+            true
+        } else {
+            false
+        }
     } else {
-        // TNT stays (lead; Paper primes it): vanilla's refused priming fails the behaviour.
         // Anything else leaves the behaviour's initial success.
-        name(target_state) != "minecraft:tnt"
+        true
     }
 }

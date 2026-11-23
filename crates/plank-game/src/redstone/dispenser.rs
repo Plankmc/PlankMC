@@ -24,8 +24,11 @@
 //!   shears without a full beehive, brushes, carved pumpkins and wither skeleton skulls fail
 //!   (1001; a pumpkin or skull is placed only when it completes a golem or a wither, which
 //!   needs entities: M10/M11);
-//! * behaviours that would spawn an entity are inert: nothing happens (no item used, no level
-//!   event): projectiles, spawn eggs, armour stands, primed TNT, mob buckets, and boats and
+//! * TNT (M10 design D18): a primed TNT at the bottom centre of the block in front (no owner,
+//!   `entity.tnt.primed`), one item used; when `tnt_explodes` is false the behaviour fails
+//!   (1001) and keeps the item;
+//! * behaviours that would spawn another entity are inert: nothing happens (no item used, no
+//!   level event): projectiles, spawn eggs, armour stands, mob buckets, and boats and
 //!   minecarts where they would be placed (where vanilla drops them instead, on land or away
 //!   from rails, they are dropped);
 //! * bone meal (M9b D34): `growCrop`, else `growWaterPlant`, on the block in front
@@ -33,7 +36,8 @@
 //!   the failed click (1001) otherwise;
 //! * flint and steel (M9b D22): fire placed in front, or a campfire, candle or candle cake lit
 //!   ([`fire::starter::dispense_flint_and_steel`]), one durability point on success; TNT in
-//!   front fails (1001) and stays (no primed TNT, M10);
+//!   front primes and is removed (M10 design D18), or fails (1001) when `tnt_explodes` is
+//!   false;
 //! * the default drop: one item spawned at the dispense position (0.7 blocks out of the centre,
 //!   lowered by 0.125 vertically or 0.15625 horizontally) with vanilla's spread from the level
 //!   random (accuracy 6), no pickup delay;
@@ -425,11 +429,13 @@ enum Behaviour {
     FlintAndSteel,
     /// Bone meal (M9b D34).
     BoneMeal,
+    /// TNT (M10 design D18).
+    Tnt,
 }
 
-/// Items whose behaviour spawns an entity (projectiles, armour stands, primed TNT, mob
-/// buckets).
-const INERT_ITEMS: [&str; 22] = [
+/// Items whose behaviour spawns an entity M10 does not simulate (projectiles, armour stands,
+/// mob buckets).
+const INERT_ITEMS: [&str; 21] = [
     "arrow",
     "tipped_arrow",
     "spectral_arrow",
@@ -444,7 +450,6 @@ const INERT_ITEMS: [&str; 22] = [
     "fire_charge",
     "wind_charge",
     "armor_stand",
-    "tnt",
     "salmon_bucket",
     "cod_bucket",
     "pufferfish_bucket",
@@ -472,6 +477,7 @@ fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> B
         "potion" => Behaviour::Potion,
         "flint_and_steel" => Behaviour::FlintAndSteel,
         "bone_meal" => Behaviour::BoneMeal,
+        "tnt" => Behaviour::Tnt,
         "brush" | "carved_pumpkin" | "wither_skeleton_skull" => Behaviour::Fail,
         "chest" => Behaviour::Default,
         _ if insert::is_shulker_box_item(stack) => Behaviour::ShulkerBox,
@@ -641,6 +647,13 @@ fn execute(
         Behaviour::BoneMeal => {
             let grown = bone_meal::dispense(world, source.target(), &mut stack);
             (stack, grown)
+        }
+        Behaviour::Tnt => {
+            let primed = crate::entity::tnt::prime(world, source.target(), None).is_some();
+            if primed {
+                stack.shrink(1);
+            }
+            (stack, primed)
         }
     }
 }
@@ -1121,7 +1134,6 @@ mod tests {
             "fire_charge",
             "wind_charge",
             "armor_stand",
-            "tnt",
             "pig_spawn_egg",
             "salmon_bucket",
         ] {
@@ -1133,6 +1145,37 @@ mod tests {
             assert_eq!(summary(&mut world, P), vec![(0, name.to_owned(), 1)]);
             assert_eq!(world.block_entity(P).unwrap().nbt, before, "{name}");
         }
+    }
+
+    #[test]
+    fn dispenser_primes_tnt() {
+        // M10 D18: a primed TNT at the bottom centre of the block in front, one item used.
+        let mut world = MemoryWorld::new();
+        dispenser(&mut world, "north", &[(0, stack("tnt", 3))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(summary(&mut world, P), vec![(0, "tnt".to_owned(), 2)]);
+        let entities: Vec<_> = world.context_ref().entities.iter().cloned().collect();
+        assert_eq!(entities.len(), 1);
+        let front = BlockPos::new(0, 64, -1);
+        assert_eq!(
+            entities[0].base.pos,
+            Vec3::new(
+                f64::from(front.x) + 0.5,
+                f64::from(front.y),
+                f64::from(front.z) + 0.5
+            )
+        );
+        // `tnt_explodes` false: the behaviour fails and keeps the item.
+        let mut world = MemoryWorld::new();
+        world.context().rules.tnt_explodes = false;
+        dispenser(&mut world, "north", &[(0, stack("tnt", 3))]);
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![FAIL, SMOKE]);
+        assert_eq!(summary(&mut world, P), vec![(0, "tnt".to_owned(), 3)]);
+        assert!(world.context_ref().entities.is_empty());
     }
 
     #[test]
@@ -1165,12 +1208,23 @@ mod tests {
             assert_eq!(events(&world), vec![CLICK, SMOKE], "{name}");
             assert_eq!(damage(&mut world), 1, "{name}");
         }
-        // TNT stays (no primed TNT, M10): the behaviour fails, no durability is used.
+        // TNT in front primes and is removed (M10 D18): a click and one durability point.
         let mut world = MemoryWorld::new();
         world.put(front, sw("tnt", &[]));
         dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
         fire(&mut world);
+        assert_eq!(world.state(front), 0);
+        assert_eq!(world.context_ref().entities.len(), 1);
+        assert_eq!(events(&world), vec![CLICK, SMOKE]);
+        assert_eq!(damage(&mut world), 1);
+        // With `tnt_explodes` false the TNT stays: the behaviour fails, no durability is used.
+        let mut world = MemoryWorld::new();
+        world.context().rules.tnt_explodes = false;
+        world.put(front, sw("tnt", &[]));
+        dispenser(&mut world, "north", &[(0, stack("flint_and_steel", 1))]);
+        fire(&mut world);
         assert_eq!(world.state(front), sw("tnt", &[]));
+        assert!(world.context_ref().entities.is_empty());
         assert_eq!(events(&world), vec![FAIL, SMOKE]);
         assert_eq!(damage(&mut world), 0);
         // Nothing to do (a solid block, or air where fire would not survive) still succeeds,
