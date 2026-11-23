@@ -9,6 +9,7 @@
 //! worldlab relight-disk --paper DIR/world [--radius R] [--interior N] [--order load|fixlight]
 //! worldlab edits [--view-distance V] [--no-write-trusted] [--compare-radius N] [--out DIR]
 //! worldlab ticks --scenario FILE [--view-distance V] [--steps N] [--out DIR]
+//! worldlab entities --scenario FILE [--view-distance V] [--steps N] [--seconds S] [--out DIR]
 //! worldlab paper-cleanup [--force]
 //! ```
 //!
@@ -27,6 +28,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use plank_worldlab::edits::{self, EditsOptions};
+use plank_worldlab::entities::{self, EntitiesOptions, EntityScenario};
 use plank_worldlab::known::KnownDifferences;
 use plank_worldlab::model::ChunkCoord;
 use plank_worldlab::relight::{self, RelightOptions, RelightOrder};
@@ -69,6 +71,9 @@ enum Command {
     /// Run a tick scenario (strict builds, one trigger, N frozen tick steps) on Paper and
     /// Plank and compare the saved worlds, scheduled tick lists included (M9).
     Ticks(TicksArgs),
+    /// Run an entity scenario (falling blocks, TNT craters, or players at real time) on Paper
+    /// and Plank and compare the saved worlds, entity chunks included (M10).
+    Entities(EntitiesArgs),
     /// Remove leftover world lab containers (never the long-lived reference containers).
     PaperCleanup(CleanupArgs),
 }
@@ -365,6 +370,28 @@ struct TicksArgs {
     out: Option<PathBuf>,
 }
 
+#[derive(Debug, Args)]
+struct EntitiesArgs {
+    /// The scenario file (format: `crates/plank-worldlab/README.md`, "entities").
+    #[arg(long)]
+    scenario: PathBuf,
+    /// View and simulation distance of both servers.
+    #[arg(long, default_value_t = 6)]
+    view_distance: u8,
+    #[command(flatten)]
+    diff: DiffArgs,
+    /// Run this many tick steps instead of the scenario's `steps` (frozen scenarios).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(ticks::MAX_STEPS)))]
+    steps: Option<u32>,
+    /// Run this many seconds instead of the scenario's `seconds` (living scenarios).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(entities::MAX_SECONDS)))]
+    seconds: Option<u32>,
+    /// Output directory: the report and both worlds' region and entity files (default:
+    /// target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
 /// Writes the report, prints the summary and maps the outcome to an exit status.
 fn finish(report: &RunReport, dir: &Path) -> Result<ExitCode> {
     let paths = report::write_report(report, dir)
@@ -547,6 +574,21 @@ fn run_ticks(args: TicksArgs) -> Result<ExitCode> {
     finish(&report, &out)
 }
 
+fn run_entities(args: EntitiesArgs) -> Result<ExitCode> {
+    let scenario = EntityScenario::load(&args.scenario)?;
+    let out = args.out.unwrap_or_else(util::default_run_dir);
+    let options = EntitiesOptions {
+        scenario,
+        view_distance: args.view_distance,
+        diff: args.diff.options(),
+        steps: args.steps,
+        seconds: args.seconds,
+        out_dir: out.clone(),
+    };
+    let report = entities::run_entities(&options, &args.diff.known())?;
+    finish(&report, &out)
+}
+
 fn paper_cleanup(args: &CleanupArgs) -> Result<ExitCode> {
     let removed = paper::cleanup(args.force)?;
     if removed.is_empty() {
@@ -565,6 +607,7 @@ fn execute(command: Command) -> Result<ExitCode> {
         Command::RelightDisk(args) => relight_disk(args),
         Command::Edits(args) => run_edits(args),
         Command::Ticks(args) => run_ticks(args),
+        Command::Entities(args) => run_entities(args),
         Command::PaperCleanup(args) => paper_cleanup(&args),
     }
 }

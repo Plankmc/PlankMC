@@ -1,0 +1,193 @@
+# M10 world lab: falling blocks over varied terrain, compared on disk (M10 design §3 W5-WL).
+#
+# Four rows (sand, gravel, anvils, red concrete powder) of ten columns. Each column rests on
+# a glass support 5 to 15 blocks above the ground and holds 1 to 4 blocks; under each column
+# a different landing: grass, a water pool (the powder turns into concrete), a torch, a
+# rail and a carpet (the blocks break into items), slabs, a snow layer (replaced), a stone
+# pillar and a fence post. Everything is built strictly (nothing falls yet); the triggers
+# remove every support while the game is frozen, so all columns start in the same tick.
+# Anvils chip at random on landing (`blocks.anvil_damage`, chip rates checked); the items
+# are compared by census and position. The items of a station (up to four blocks breaking on
+# the same torch, rail or carpet) scatter and merge at random: positions are matched within
+# 2.5 blocks (the breaking stations of a row are 9 blocks apart).
+
+name    drop
+kind    drop
+player  40 -60 40
+area    16 16 1
+steps   200
+tolerance 2.5
+
+# x = 2: grass
+# x = 5: water pool
+fill 4 -62 2 6 -61 4 minecraft:water
+fill 4 -62 9 6 -61 11 minecraft:water
+fill 4 -62 16 6 -61 18 minecraft:water
+fill 4 -62 23 6 -61 25 minecraft:water
+# x = 8: torch (breaks the blocks into items)
+set 8 -60 3 minecraft:torch
+set 8 -60 10 minecraft:torch
+set 8 -60 17 minecraft:torch
+set 8 -60 24 minecraft:torch
+# x = 11: bottom slab
+set 11 -60 3 minecraft:stone_slab[type=bottom]
+set 11 -60 10 minecraft:stone_slab[type=bottom]
+set 11 -60 17 minecraft:stone_slab[type=bottom]
+set 11 -60 24 minecraft:stone_slab[type=bottom]
+# x = 14: top slab
+set 14 -60 3 minecraft:stone_slab[type=top]
+set 14 -60 10 minecraft:stone_slab[type=top]
+set 14 -60 17 minecraft:stone_slab[type=top]
+set 14 -60 24 minecraft:stone_slab[type=top]
+# x = 17: one snow layer (replaced)
+set 17 -60 3 minecraft:snow[layers=1]
+set 17 -60 10 minecraft:snow[layers=1]
+set 17 -60 17 minecraft:snow[layers=1]
+set 17 -60 24 minecraft:snow[layers=1]
+# x = 20: rail (breaks the blocks into items)
+set 20 -60 3 minecraft:rail[shape=north_south]
+set 20 -60 10 minecraft:rail[shape=north_south]
+set 20 -60 17 minecraft:rail[shape=north_south]
+set 20 -60 24 minecraft:rail[shape=north_south]
+# x = 23: stone pillar
+fill 23 -60 3 23 -57 3 minecraft:stone
+fill 23 -60 10 23 -57 10 minecraft:stone
+fill 23 -60 17 23 -57 17 minecraft:stone
+fill 23 -60 24 23 -57 24 minecraft:stone
+# x = 26: fence post
+set 26 -60 3 minecraft:oak_fence
+set 26 -60 10 minecraft:oak_fence
+set 26 -60 17 minecraft:oak_fence
+set 26 -60 24 minecraft:oak_fence
+# x = 29: carpet (breaks the blocks into items)
+set 29 -60 3 minecraft:white_carpet
+set 29 -60 10 minecraft:white_carpet
+set 29 -60 17 minecraft:white_carpet
+set 29 -60 24 minecraft:white_carpet
+
+# z = 3: minecraft:sand
+set 2 -55 3 minecraft:glass
+set 2 -54 3 minecraft:sand
+set 5 -53 3 minecraft:glass
+fill 5 -52 3 5 -51 3 minecraft:sand
+set 8 -51 3 minecraft:glass
+fill 8 -50 3 8 -48 3 minecraft:sand
+set 11 -49 3 minecraft:glass
+fill 11 -48 3 11 -45 3 minecraft:sand
+set 14 -47 3 minecraft:glass
+set 14 -46 3 minecraft:sand
+set 17 -45 3 minecraft:glass
+fill 17 -44 3 17 -43 3 minecraft:sand
+set 20 -55 3 minecraft:glass
+fill 20 -54 3 20 -52 3 minecraft:sand
+set 23 -53 3 minecraft:glass
+fill 23 -52 3 23 -49 3 minecraft:sand
+set 26 -51 3 minecraft:glass
+set 26 -50 3 minecraft:sand
+set 29 -49 3 minecraft:glass
+fill 29 -48 3 29 -47 3 minecraft:sand
+# z = 10: minecraft:gravel
+set 2 -53 10 minecraft:glass
+fill 2 -52 10 2 -50 10 minecraft:gravel
+set 5 -51 10 minecraft:glass
+fill 5 -50 10 5 -47 10 minecraft:gravel
+set 8 -49 10 minecraft:glass
+set 8 -48 10 minecraft:gravel
+set 11 -47 10 minecraft:glass
+fill 11 -46 10 11 -45 10 minecraft:gravel
+set 14 -45 10 minecraft:glass
+fill 14 -44 10 14 -42 10 minecraft:gravel
+set 17 -55 10 minecraft:glass
+fill 17 -54 10 17 -51 10 minecraft:gravel
+set 20 -53 10 minecraft:glass
+set 20 -52 10 minecraft:gravel
+set 23 -51 10 minecraft:glass
+fill 23 -50 10 23 -49 10 minecraft:gravel
+set 26 -49 10 minecraft:glass
+fill 26 -48 10 26 -46 10 minecraft:gravel
+set 29 -47 10 minecraft:glass
+fill 29 -46 10 29 -43 10 minecraft:gravel
+# z = 17: minecraft:anvil[facing=north]
+set 2 -51 17 minecraft:glass
+set 2 -50 17 minecraft:anvil[facing=north]
+set 5 -49 17 minecraft:glass
+fill 5 -48 17 5 -47 17 minecraft:anvil[facing=north]
+set 8 -47 17 minecraft:glass
+fill 8 -46 17 8 -44 17 minecraft:anvil[facing=north]
+set 11 -45 17 minecraft:glass
+fill 11 -44 17 11 -41 17 minecraft:anvil[facing=north]
+set 14 -55 17 minecraft:glass
+set 14 -54 17 minecraft:anvil[facing=north]
+set 17 -53 17 minecraft:glass
+fill 17 -52 17 17 -51 17 minecraft:anvil[facing=north]
+set 20 -51 17 minecraft:glass
+fill 20 -50 17 20 -48 17 minecraft:anvil[facing=north]
+set 23 -49 17 minecraft:glass
+fill 23 -48 17 23 -45 17 minecraft:anvil[facing=north]
+set 26 -47 17 minecraft:glass
+set 26 -46 17 minecraft:anvil[facing=north]
+set 29 -45 17 minecraft:glass
+fill 29 -44 17 29 -43 17 minecraft:anvil[facing=north]
+# z = 24: minecraft:red_concrete_powder
+set 2 -49 24 minecraft:glass
+fill 2 -48 24 2 -46 24 minecraft:red_concrete_powder
+set 5 -47 24 minecraft:glass
+fill 5 -46 24 5 -43 24 minecraft:red_concrete_powder
+set 8 -45 24 minecraft:glass
+set 8 -44 24 minecraft:red_concrete_powder
+set 11 -55 24 minecraft:glass
+fill 11 -54 24 11 -53 24 minecraft:red_concrete_powder
+set 14 -53 24 minecraft:glass
+fill 14 -52 24 14 -50 24 minecraft:red_concrete_powder
+set 17 -51 24 minecraft:glass
+fill 17 -50 24 17 -47 24 minecraft:red_concrete_powder
+set 20 -49 24 minecraft:glass
+set 20 -48 24 minecraft:red_concrete_powder
+set 23 -47 24 minecraft:glass
+fill 23 -46 24 23 -45 24 minecraft:red_concrete_powder
+set 26 -45 24 minecraft:glass
+fill 26 -44 24 26 -42 24 minecraft:red_concrete_powder
+set 29 -55 24 minecraft:glass
+fill 29 -54 24 29 -51 24 minecraft:red_concrete_powder
+
+# One pulse: every support removed before the first step.
+trigger setblock 2 -55 3 minecraft:air
+trigger setblock 5 -53 3 minecraft:air
+trigger setblock 8 -51 3 minecraft:air
+trigger setblock 11 -49 3 minecraft:air
+trigger setblock 14 -47 3 minecraft:air
+trigger setblock 17 -45 3 minecraft:air
+trigger setblock 20 -55 3 minecraft:air
+trigger setblock 23 -53 3 minecraft:air
+trigger setblock 26 -51 3 minecraft:air
+trigger setblock 29 -49 3 minecraft:air
+trigger setblock 2 -53 10 minecraft:air
+trigger setblock 5 -51 10 minecraft:air
+trigger setblock 8 -49 10 minecraft:air
+trigger setblock 11 -47 10 minecraft:air
+trigger setblock 14 -45 10 minecraft:air
+trigger setblock 17 -55 10 minecraft:air
+trigger setblock 20 -53 10 minecraft:air
+trigger setblock 23 -51 10 minecraft:air
+trigger setblock 26 -49 10 minecraft:air
+trigger setblock 29 -47 10 minecraft:air
+trigger setblock 2 -51 17 minecraft:air
+trigger setblock 5 -49 17 minecraft:air
+trigger setblock 8 -47 17 minecraft:air
+trigger setblock 11 -45 17 minecraft:air
+trigger setblock 14 -55 17 minecraft:air
+trigger setblock 17 -53 17 minecraft:air
+trigger setblock 20 -51 17 minecraft:air
+trigger setblock 23 -49 17 minecraft:air
+trigger setblock 26 -47 17 minecraft:air
+trigger setblock 29 -45 17 minecraft:air
+trigger setblock 2 -49 24 minecraft:air
+trigger setblock 5 -47 24 minecraft:air
+trigger setblock 8 -45 24 minecraft:air
+trigger setblock 11 -55 24 minecraft:air
+trigger setblock 14 -53 24 minecraft:air
+trigger setblock 17 -51 24 minecraft:air
+trigger setblock 20 -49 24 minecraft:air
+trigger setblock 23 -47 24 minecraft:air
+trigger setblock 26 -45 24 minecraft:air
+trigger setblock 29 -55 24 minecraft:air

@@ -19,6 +19,9 @@
 //! * **Ticks (M9):** [`ticks`] runs a scenario file (strict builds, one trigger, N frozen
 //!   `tick step`s) on both servers and compares the saved worlds, the scheduled tick lists
 //!   included.
+//! * **Entities (M10):** [`entities`] runs an entity scenario (falling blocks, TNT craters, or
+//!   players at real time) on both servers and compares the saved worlds with their entity
+//!   chunks, crater statistics, or the players' health and food.
 //!
 //! Everything is reduced to one comparison model, [`model::NormalizedChunk`], compared by
 //! [`diff`] and written as Markdown, JSON and HTML by [`report`]. The `worldlab` binary
@@ -42,6 +45,7 @@
 //! worldlab relight-disk --paper target/paper-r12/world           # M8 light oracle
 //! worldlab edits --view-distance 6                             # M8 light edits script
 //! worldlab ticks --scenario crates/plank-worldlab/scenarios/torch-tower.txt  # M9 ticks
+//! worldlab entities --scenario crates/plank-worldlab/scenarios/entities/drop.txt  # M10
 //! worldlab paper-cleanup                                       # leftover containers
 //! ```
 //!
@@ -73,6 +77,7 @@ pub mod diff;
 pub mod disk;
 pub mod dump;
 pub mod edits;
+pub mod entities;
 pub mod interrupt;
 pub mod known;
 pub mod model;

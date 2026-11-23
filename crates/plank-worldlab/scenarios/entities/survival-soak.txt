@@ -1,0 +1,27 @@
+# M10 world lab: players in the rain on magma with regeneration and hunger, compared by
+# their health and food (M10 design §3 W5-WL, §4).
+#
+# Players are never frozen, so this runs at 20 ticks per second. Four survival players stand
+# on a magma floor in the rain (difficulty normal, natural regeneration on); once the clock
+# starts they get Regeneration III and Hunger II for the whole run. Magma hurts them, the
+# regeneration effect and the natural regeneration heal them, the damage, the healing and
+# Hunger drain their food and saturation. Each player's health and food are sampled every
+# second; the per-second means, the end distributions and the deaths are compared.
+
+name    survival soak
+kind    living
+weather rain
+difficulty normal
+rule    natural_health_regeneration true
+seconds 120
+health_tolerance 3
+food_tolerance 2
+
+stand   4 -60 4
+stand   8 -60 4
+stand   12 -60 4
+stand   16 -60 4
+fill    0 -61 0 20 -61 8 minecraft:magma_block
+
+trigger effect give @a minecraft:regeneration 1000000 2 true
+trigger effect give @a minecraft:hunger 1000000 1 true

@@ -55,6 +55,19 @@
 //! Known like the stale-lava rule: the document's row for the token or for `ticks.block`, else
 //! the pin.
 //!
+//! **Entity pins (M10).** The world lab's entity scenarios (`worldlab entities`,
+//! [`crate::entities`]) compare what unseeded randoms decide by window or statistically, and
+//! count what the window excuses under its own category, known through the document's row
+//! for the token or else through the pin: [`ANVIL_DAMAGE`] (`blocks.anvil_damage`, the chip
+//! of a landing anvil), [`SCATTER`] (`entities.scatter`, item and TNT spawn motion),
+//! [`RANDOM_COUNT`] (`entities.count.random`, explosion drops), [`CRATER`]
+//! (`craters.ring.random`, crater rings within the statistical bound) and [`LIVING_TIMING`]
+//! (`living.timing`, real-time sampling of a player's health and food). [`ANVIL_ITEM`]
+//! (`entities.anvil_item`) is a Plank bug the `drop` scenario found, pinned until it is fixed.
+//! The categories beyond
+//! the windows (`entities.count`, `entities.position`, `entities.data`, `craters.ring`,
+//! `living.health`, `living.food`) have no pin: they fail unless the document lists them.
+//!
 //! **Owner: WP-B** (this file and the `## World lab` section of the document); the light pins
 //! belong to M8 W5-S, the tick pins to M9 W4-TL and M9b W4-TL.
 
@@ -364,8 +377,110 @@ pub const RANDOM_DELAY: RandomDelayRule = RandomDelayRule {
     },
 };
 
+/// The `blocks.anvil_damage` category token (M10).
+pub const ANVIL_DAMAGE_CATEGORY: &str = "blocks.anvil_damage";
+
+/// M10 D3: a falling anvil's chip on landing is drawn from the unseeded entity random.
+pub const ANVIL_DAMAGE: Pin = Pin {
+    scope: "disk",
+    category: ANVIL_DAMAGE_CATEGORY,
+    reason: "A landing anvil chips one stage with probability 0.05 + 0.05 per block fallen \
+             beyond the first, drawn from the unseeded entity random on both servers (M10 D3): \
+             anvils whose saved states differ only in the damage stage (`anvil`, \
+             `chipped_anvil`, `damaged_anvil`, same facing) are counted here, and the chip rate \
+             of each server is checked against the analytic expectation in a note",
+    status: "By design (M10 D3)",
+};
+
+/// The `entities.count.random` category token (M10).
+pub const RANDOM_COUNT_CATEGORY: &str = "entities.count.random";
+
+/// M10 D3: how many items an explosion drops is a draw per destroyed block.
+pub const RANDOM_COUNT: Pin = Pin {
+    scope: "disk",
+    category: RANDOM_COUNT_CATEGORY,
+    reason: "Explosion drops follow a random crater (and, with `tnt_explosion_drop_decay` \
+             on, a draw per destroyed block), from unseeded randoms on both servers (M10 D3): in a statistical \
+             scenario the item totals per item are compared within 3 standard deviations of \
+             a Poisson difference (3 √(a + b)) plus 2; a larger difference is \
+             `entities.count`",
+    status: "By design (M10 D3)",
+};
+
+/// The `entities.scatter` category token (M10).
+pub const SCATTER_CATEGORY: &str = "entities.scatter";
+
+/// M10 D3: items spawn with a random motion, primed TNT with a random lateral push.
+pub const SCATTER: Pin = Pin {
+    scope: "disk",
+    category: SCATTER_CATEGORY,
+    reason: "Items dropped by blocks start with a random motion (±0.1 sideways) and primed TNT \
+             with a random lateral push, both from unseeded randoms (M10 D3): an entity is \
+             matched to the nearest unmatched counterpart of the same census group within the \
+             scenario's `tolerance`; when that counterpart lies elsewhere it is counted here \
+             (its compared keys are still checked), farther away it is `entities.position`",
+    status: "By design (M10 D3)",
+};
+
+/// The `craters.ring.random` category token (M10).
+pub const CRATER_CATEGORY: &str = "craters.ring.random";
+
+/// M10 D3, design §4: explosion shapes come from unseeded randoms.
+pub const CRATER: Pin = Pin {
+    scope: "disk",
+    category: CRATER_CATEGORY,
+    reason: "Explosion rays draw their strength from unseeded randoms (M10 D3): craters are \
+             compared per ring of distance from each site as removed-block counts, the mean \
+             over the sites within three pooled standard deviations plus one block (design \
+             §4); a ring outside that bound is `craters.ring`. Inside the crater spheres the \
+             blocks, light, heightmaps and section counts are not compared exactly",
+    status: "By design (M10 D3)",
+};
+
+/// The `living.timing` category token (M10).
+pub const LIVING_TIMING_CATEGORY: &str = "living.timing";
+
+/// M10 §4: players are never frozen, so a living scenario runs at real time.
+pub const LIVING_TIMING: Pin = Pin {
+    scope: "*",
+    category: LIVING_TIMING_CATEGORY,
+    reason: "Players are never frozen by `/tick freeze` (M10 DM §1.1): a living scenario runs \
+             at 20 ticks per second and samples each player's last `set_health` once per \
+             second of wall-clock time, so a tick of jitter shifts the samples; health and food \
+             that differ within the scenario's tolerances are counted here, beyond them as \
+             `living.health` / `living.food`",
+    status: "By design (M10 §4)",
+};
+
+/// The `entities.anvil_item` category token (M10).
+pub const ANVIL_ITEM_CATEGORY: &str = "entities.anvil_item";
+
+/// Found by the `drop` scenario (M10 W5-WL, 2026-11-23): a falling anvil that cannot be placed
+/// where it lands (on a torch, a rail, a carpet) drops an item of the stage it had when it
+/// started falling on Paper, while Plank chips it first (the landing's chip roll) and drops a
+/// `chipped_anvil` or `damaged_anvil` item.
+pub const ANVIL_ITEM: Pin = Pin {
+    scope: "disk",
+    category: ANVIL_ITEM_CATEGORY,
+    reason: "Plank bug, reported (M10 W5-WL): a falling anvil that breaks on landing (on a \
+             torch, rail or carpet) drops a chipped or damaged anvil item about as often as a \
+             placed anvil chips, where Paper dropped the undamaged stage in every case of the \
+             run (12 of 12); the anvil items are one census group, their stages are counted \
+             here",
+    status: "Plank bug, reported (M10 W5-WL)",
+};
+
 /// The built-in rows [`KnownDifferences::lookup_or_pin`] falls back to.
-const PINS: [Pin; 2] = [STALE_LAVA.pin, RANDOM_DELAY.pin];
+const PINS: [Pin; 8] = [
+    STALE_LAVA.pin,
+    RANDOM_DELAY.pin,
+    ANVIL_DAMAGE,
+    RANDOM_COUNT,
+    SCATTER,
+    CRATER,
+    LIVING_TIMING,
+    ANVIL_ITEM,
+];
 
 /// The saved tick list categories, compared exactly: a document row naming one never excuses
 /// the whole list (D23). A `ticks.fluid` row is read as the stale-lava rule's row.
@@ -903,5 +1018,33 @@ Some text.
         );
         // D3's random-delay row names the category the comparison reports.
         assert!(known.lookup(Scope::Disk, RANDOM_DELAY_CATEGORY).is_some());
+    }
+
+    /// M10: the entity pins label their own categories only.
+    #[test]
+    fn entity_pins() {
+        let known = KnownDifferences::default();
+        for token in [
+            ANVIL_DAMAGE_CATEGORY,
+            RANDOM_COUNT_CATEGORY,
+            SCATTER_CATEGORY,
+            CRATER_CATEGORY,
+        ] {
+            assert!(known.lookup_or_pin(Scope::Disk, token).is_some(), "{token}");
+            assert!(known.lookup_or_pin(Scope::Net, token).is_none(), "{token}");
+        }
+        for scope in [Scope::Disk, Scope::Net] {
+            assert!(known.lookup_or_pin(scope, LIVING_TIMING_CATEGORY).is_some());
+        }
+        for token in [
+            "entities.count",
+            "entities.position",
+            "entities.data",
+            "craters.ring",
+            "living.health",
+            "living.food",
+        ] {
+            assert!(known.lookup_or_pin(Scope::Disk, token).is_none(), "{token}");
+        }
     }
 }

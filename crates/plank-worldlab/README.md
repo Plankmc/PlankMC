@@ -261,6 +261,102 @@ trigger setblock 0 -60 -8 minecraft:redstone_block
 steps   9
 ```
 
+### `entities`: entity scenarios (M10)
+
+```sh
+worldlab entities --scenario crates/plank-worldlab/scenarios/entities/drop.txt
+worldlab entities --scenario crates/plank-worldlab/scenarios/entities/tnt-field.txt
+worldlab entities --scenario crates/plank-worldlab/scenarios/entities/survival-soak.txt --seconds 30
+```
+
+Runs one entity scenario on a throwaway Paper and on Plank in-process, both started like the
+tick suites' servers (the test kit's `TickServer`: classic flat, structures off, no mob
+spawning, `random_tick_speed` 0, Paper's default configuration) and driven over RCON, at view
+and simulation distance `--view-distance` (6). `--steps` and `--seconds` override the
+scenario's. Three kinds, each compared its own way:
+
+* **`drop`** (frozen): strict builds lay out terrain and columns of gravity blocks on glass
+  supports; the triggers remove every support while the game is frozen (one pulse); `tick step
+  N`; both saved worlds are compared on disk like `ticks` (blocks, heightmaps, light, block
+  entities, saved tick lists), with one window: anvils whose damage stage alone differs are
+  `blocks.anvil_damage` (the chip on landing is random, M10 D3), and the two servers' chip
+  rates must agree within 3σ + 0.1. The saved entity chunks are compared by census.
+* **`craters`** (frozen): platforms with embedded TNT at the scenario's `site`s, one redstone
+  pulse, `tick step N` past the fuses. Per site, the blocks the builds placed within `rings`
+  blocks that are air afterwards are counted per ring of distance; per ring the means over the
+  sites must agree within three pooled standard deviations plus one block (design §4).
+  Inside the crater spheres Paper's side stands for both (and for the light, heightmaps and
+  section counts of the chunks they touch); everything else is compared on disk exactly.
+  Item totals are compared statistically.
+* **`living`** (real time; players are never frozen): one scripted survival client per
+  `stand` joins, is teleported onto it, the builds are placed under the players, the triggers
+  (effects) are sent and the crew is pumped for `seconds`. Health and food are sampled every
+  second from each player's last `set_health`; the per-second means over the players, the end
+  values and the deaths are compared within the scenario's tolerances.
+
+Frozen runs, on each server: the world rules (`mob_griefing` off, no fire spread, the day clock
+stopped) and the scenario's `rule`, `weather`, `time` and `difficulty`; the observer
+(`Watcher`) joins, is made creative, is teleported to `player` and waits for its chunks; every
+non-player entity is killed twice (Paper's flat world starts with animals); `tick freeze`; the
+builds (each must succeed); the triggers; `tick step N`; `save-all flush`; the server is
+stopped and its `region` and `entities` folders are kept under `<out>/paper/world` and
+`<out>/plank/world`.
+
+Saved entities are compared by census group (an item by its item id, a falling block by its
+block state, anything else by its type). Anvil items of every damage stage form one group, `item minecraft:anvil (any stage)`. Never compared: `UUID`, `Motion`, `Rotation`, `Pos`
+(matched by tolerance instead), `WorldUUIDLeast`/`Most` and keys starting with `Paper.`,
+`Bukkit.` or `Spigot.`; key sets are compared as sets (Paper writes them in hash order).
+Each unit (an item stack once per item, so merges do not matter) is matched to the nearest
+unmatched unit of its group on the other side within the scenario's `tolerance`; the items of
+a `craters` scenario are compared by totals only.
+
+The report has the `disk` comparison (frozen kinds) and an `entities` comparison (frozen
+kinds) or a `living` one, with these categories beside the chunk differ's:
+
+| Category | Counts |
+|---|---|
+| `blocks.anvil_damage` | an anvil whose damage stage alone differs (same facing). Known by the built-in pin `known::ANVIL_DAMAGE` |
+| `entities.count` | a census group whose total (items: the sum of the stack counts) differs |
+| `entities.count.random` | a `craters` item group whose totals differ by at most `3 √(a + b) + 2` (explosion drops follow a random crater). Known by `known::RANDOM_COUNT` |
+| `entities.position` | a unit without a counterpart within the tolerance |
+| `entities.scatter` | a unit matched within the tolerance but more than 0.001 blocks away (random spawn motion). Known by `known::SCATTER` |
+| `entities.data` | a group whose key sets differ, a matched entity whose deterministic values differ (falling block state, `Time` and fall hurt keys; primed TNT `fuse`, `block_state`, `explosion_power`), or an entity saved outside the chunk it stands in |
+| `entities.anvil_item` | the anvil items (one census group whatever their stage) whose per-stage totals differ. Known by the built-in pin `known::ANVIL_ITEM`: a Plank bug the `drop` scenario found (a falling anvil that breaks on landing drops a chipped item on Plank, the undamaged one on Paper), reported |
+| `craters.ring` | a ring whose means differ beyond the bound |
+| `craters.ring.random` | a ring whose means differ within the bound. Known by `known::CRATER` |
+| `living.health` / `living.food` | the largest per-second gap of the players' mean health (food) beyond the tolerance, end values beyond three pooled standard deviations plus the tolerance, or a different number of deaths |
+| `living.timing` | health or food that differ within the tolerances (real-time sampling). Known by `known::LIVING_TIMING` |
+
+In the `entities` and `living` comparisons "chunks compared" counts the area's chunks and the
+players compared, so a comparison that compared nothing still fails.
+
+Entity scenario files live in `scenarios/entities/` (M10: `drop`, `tnt-field`,
+`survival-soak`) and use the `ticks` format with these keys:
+
+| Key | Values | |
+|---|---|---|
+| `name` | free text | optional (default: the file name without extension) |
+| `kind` | `drop`, `craters` or `living` | required |
+| `seed` | integer | optional, default 1234567890 |
+| `player` | `x y z` | frozen kinds: where the observer stands (feet) |
+| `area` | `x z radius` | frozen kinds: the compared chunks |
+| `set` / `fill` | as in `ticks` | strict builds |
+| `trigger` | a command | at least one, after the builds, in file order (frozen kinds: all before the first step; `living`: when the clock starts) |
+| `steps` | 1..=24000 | frozen kinds, required |
+| `rule` | `name value` | any number: `gamerule name value` before the build |
+| `weather` | `clear`, `rain` or `thunder` | optional, default `clear` |
+| `time` | 0..24000 | optional, default 6000 |
+| `difficulty` | `peaceful`, `easy`, `normal` or `hard` | optional, default `normal` |
+| `tolerance` | blocks | optional, default 1.5: the entity position tolerance |
+| `site` | `x y z` | `craters`, at least two: an explosion centre (the TNT block) |
+| `rings` | 1..=16 | `craters`, optional, default 8 |
+| `stand` | `x y z` | `living`, one per player (at most 8) |
+| `seconds` | 1..=3600 | `living`, required |
+| `health_tolerance` / `food_tolerance` | number | `living`, optional, defaults 3 and 2 |
+
+Every build, site and the area must lie within `view distance - 1` chunks of the observer's
+chunk (`living`: of the first stand).
+
 ### `paper-cleanup`
 
 ```sh

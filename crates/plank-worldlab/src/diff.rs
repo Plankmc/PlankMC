@@ -25,6 +25,13 @@
 //! | `ticks.fluid.stale_lava` | a `ticks.fluid` entry that differs only by the delay D23's stale-lava rule excuses ([`crate::known::STALE_LAVA`]) | the tick's block |
 //! | `ticks.block.random_delay` | a `ticks.block` entry of a random-delay type (fire, coral, frosted ice, eyeblossoms) that differs only by a delay D3's window excuses ([`crate::known::RANDOM_DELAY`]), or a list holding such entries whose order alone differs (M9b) | the tick's block |
 //!
+//! The M10 entity scenarios ([`crate::entities`]) add categories the chunk differ never counts
+//! ([`Category::ADDED`], through [`add_category`]): `blocks.anvil_damage` (an anvil whose damage
+//! stage alone differs), `entities.count`, `entities.count.random`, `entities.position`,
+//! `entities.scatter`, `entities.data`, `entities.anvil_item` (saved entity censuses), `craters.ring`,
+//! `craters.ring.random` (crater statistics) and `living.health`, `living.food`,
+//! `living.timing` (players' health and food); see that module for what each counts.
+//!
 //! Tick lists are compared only when both sides store them (two Anvil worlds read by
 //! [`crate::disk::read_world`]); otherwise the tick categories are not in
 //! [`DiffReport::compared`] and a note says why. The lists are ordered: the same entries in
@@ -128,11 +135,39 @@ pub enum Category {
     /// A `block_ticks` entry of a random-delay type that differs only by a delay D3's window
     /// excuses, or a list of such entries in another order (M9b).
     TicksRandomDelay,
+    /// M10: an anvil whose damage stage alone differs (the chip on landing is drawn from the
+    /// unseeded entity random), counted instead of `blocks.state`.
+    AnvilDamage,
+    /// M10: a census group (entity type, item or block) whose total differs.
+    EntityCount,
+    /// M10: a census group of a statistical scenario whose totals differ within the bound.
+    EntityCountRandom,
+    /// M10: an entity without a counterpart within the position tolerance.
+    EntityPosition,
+    /// M10: an entity whose counterpart lies within the position tolerance but elsewhere
+    /// (random spawn motion).
+    EntityScatter,
+    /// M10: the compared keys or values of a matched entity differ, or an entity is saved
+    /// outside its chunk.
+    EntityData,
+    /// M10: the anvil items of the census whose damage stages differ (a broken falling anvil's
+    /// drop).
+    AnvilItem,
+    /// M10: a crater ring whose mean removed-block counts differ beyond the bound.
+    CraterRing,
+    /// M10: a crater ring whose means differ within the bound.
+    CraterRingRandom,
+    /// M10: a player's health (or death) differs beyond the tolerance.
+    LivingHealth,
+    /// M10: a player's food level differs beyond the tolerance.
+    LivingFood,
+    /// M10: health or food that differ within the tolerance (real-time sampling).
+    LivingTiming,
 }
 
 impl Category {
     /// Every category, in report order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 34] = [
         Self::OnlyLeft,
         Self::OnlyRight,
         Self::ChunkSkipped,
@@ -155,6 +190,35 @@ impl Category {
         Self::TicksFluid,
         Self::TicksStaleLava,
         Self::TicksRandomDelay,
+        Self::AnvilDamage,
+        Self::EntityCount,
+        Self::EntityCountRandom,
+        Self::EntityPosition,
+        Self::EntityScatter,
+        Self::EntityData,
+        Self::AnvilItem,
+        Self::CraterRing,
+        Self::CraterRingRandom,
+        Self::LivingHealth,
+        Self::LivingFood,
+        Self::LivingTiming,
+    ];
+
+    /// The categories of the M10 entity scenarios (`worldlab entities`): never produced by the
+    /// chunk differ, added to a report by [`add_category`] (which also lists them as compared).
+    pub const ADDED: [Self; 12] = [
+        Self::AnvilDamage,
+        Self::EntityCount,
+        Self::EntityCountRandom,
+        Self::EntityPosition,
+        Self::EntityScatter,
+        Self::EntityData,
+        Self::AnvilItem,
+        Self::CraterRing,
+        Self::CraterRingRandom,
+        Self::LivingHealth,
+        Self::LivingFood,
+        Self::LivingTiming,
     ];
 
     /// The saved tick list categories (compared only when both sides store tick lists).
@@ -210,6 +274,18 @@ impl Category {
             Self::TicksFluid => "ticks.fluid",
             Self::TicksStaleLava => crate::known::STALE_LAVA_CATEGORY,
             Self::TicksRandomDelay => crate::known::RANDOM_DELAY_CATEGORY,
+            Self::AnvilDamage => crate::known::ANVIL_DAMAGE_CATEGORY,
+            Self::EntityCount => "entities.count",
+            Self::EntityCountRandom => crate::known::RANDOM_COUNT_CATEGORY,
+            Self::EntityPosition => "entities.position",
+            Self::EntityScatter => crate::known::SCATTER_CATEGORY,
+            Self::EntityData => "entities.data",
+            Self::AnvilItem => crate::known::ANVIL_ITEM_CATEGORY,
+            Self::CraterRing => "craters.ring",
+            Self::CraterRingRandom => crate::known::CRATER_CATEGORY,
+            Self::LivingHealth => "living.health",
+            Self::LivingFood => "living.food",
+            Self::LivingTiming => crate::known::LIVING_TIMING_CATEGORY,
         }
     }
 
@@ -227,7 +303,17 @@ impl Category {
             | Self::ChunkMissing
             | Self::Status
             | Self::LightUnknown => "chunk",
-            Self::BlockState | Self::SkyLightLevel | Self::BlockLightLevel => "block",
+            Self::BlockState | Self::SkyLightLevel | Self::BlockLightLevel | Self::AnvilDamage => {
+                "block"
+            }
+            Self::EntityCount
+            | Self::EntityCountRandom
+            | Self::EntityPosition
+            | Self::EntityScatter
+            | Self::EntityData
+            | Self::AnvilItem => "entity",
+            Self::CraterRing | Self::CraterRingRandom => "ring",
+            Self::LivingHealth | Self::LivingFood | Self::LivingTiming => "player",
             Self::Biome => "cell",
             Self::NonAirCount | Self::FluidCount => "section",
             Self::Heightmap(_) => "column",
@@ -537,6 +623,92 @@ pub fn diff_worlds_expecting(
     report
 }
 
+/// Adds the differences of an [`Category::ADDED`] category that a mode computed itself (M10
+/// entity scenarios) to `report`: the category is listed as compared, and when `found` holds
+/// differences its entry is inserted in [`Category::ALL`] order with at most
+/// [`DiffOptions::max_examples`] examples, labelled from `known` (document rows, then the
+/// built-in pins) for the report's scope.
+pub fn add_category(
+    report: &mut DiffReport,
+    category: Category,
+    found: AddedDifferences,
+    options: &DiffOptions,
+    known: &KnownDifferences,
+) {
+    let order = |c: &Category| Category::ALL.iter().position(|a| a == c);
+    if !report.compared.contains(&category) {
+        report.compared.push(category);
+        report.compared.sort_by_key(order);
+    }
+    if found.count == 0 {
+        return;
+    }
+    let mut examples = found.examples;
+    examples.truncate(options.max_examples);
+    if let Some(entry) = report
+        .categories
+        .iter_mut()
+        .find(|c| c.category == category)
+    {
+        entry.count += found.count;
+        entry.chunks_affected += found.chunks_affected;
+        let room = options.max_examples.saturating_sub(entry.examples.len());
+        entry.examples.extend(examples.into_iter().take(room));
+        return;
+    }
+    report.categories.push(CategoryDiff {
+        category,
+        count: found.count,
+        chunks_affected: found.chunks_affected,
+        known: known.lookup_or_pin(report.scope, category.token()),
+        examples,
+    });
+    report.categories.sort_by_key(|c| order(&c.category));
+}
+
+/// What a mode found for one [`Category::ADDED`] category (see [`add_category`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddedDifferences {
+    /// Differing units (blocks, entities, rings, players).
+    pub count: u64,
+    /// Chunks with at least one of them (0 when the unit is not tied to chunks).
+    pub chunks_affected: usize,
+    /// Examples, in the order found.
+    pub examples: Vec<Example>,
+}
+
+impl AddedDifferences {
+    /// Counts one difference with its example.
+    pub fn push(&mut self, example: Example) {
+        self.count += 1;
+        self.examples.push(example);
+    }
+}
+
+/// An empty report of `scope` for a comparison that is not chunk by chunk (M10 entity
+/// censuses and living timelines): `compared` units stand in for the compared chunks, so a
+/// comparison that compared nothing is still `NOT_COMPARED`.
+pub fn empty_report(
+    scope: Scope,
+    title: &str,
+    (left_label, right_label): (&str, &str),
+    compared: usize,
+) -> DiffReport {
+    DiffReport {
+        title: title.to_owned(),
+        scope,
+        left_label: left_label.to_owned(),
+        right_label: right_label.to_owned(),
+        chunks_compared: compared,
+        only_left: Vec::new(),
+        only_right: Vec::new(),
+        compared: Vec::new(),
+        categories: Vec::new(),
+        chunk_map: Vec::new(),
+        notes: Vec::new(),
+    }
+}
+
 /// `N block ticks and M fluid ticks in K chunks` over a world's compared (FULL) chunks.
 fn tick_totals(world: &NormalizedWorld) -> String {
     let (mut block, mut fluid, mut chunks) = (0, 0, 0);
@@ -759,6 +931,7 @@ impl DiffAccumulator {
             .filter(|c| options.compare_light || !Category::LIGHT.contains(c))
             .filter(|c| options.compare_block_entities || *c != Category::BlockEntity)
             .filter(|c| self.ticks_compared || !Category::TICKS.contains(c))
+            .filter(|c| !Category::ADDED.contains(c))
             .collect();
         let mut notes = Vec::new();
         if options.compare_light && self.light_unknown_both > 0 {
@@ -1527,7 +1700,7 @@ mod tests {
         // Without tick lists on either side the tick categories are not compared.
         assert_eq!(
             report.compared.len(),
-            Category::ALL.len() - Category::TICKS.len()
+            Category::ALL.len() - Category::TICKS.len() - Category::ADDED.len()
         );
         assert!(Category::TICKS.iter().all(|c| !report.compared.contains(c)));
         assert_eq!(
@@ -2376,7 +2549,10 @@ mod tests {
         let (left, right) = tick_worlds(ticks.clone(), ticks);
         let report = diff(&left, &right);
         assert_eq!(report.verdict(), Verdict::Equal);
-        assert_eq!(report.compared.len(), Category::ALL.len());
+        assert_eq!(
+            report.compared.len(),
+            Category::ALL.len() - Category::ADDED.len()
+        );
         assert!(
             report
                 .notes
@@ -2600,5 +2776,62 @@ mod tests {
                 .iter()
                 .any(|n| n.contains("saved tick lists not compared: only paper"))
         );
+    }
+
+    /// M10: an added category is listed as compared, inserted in report order and labelled
+    /// from its pin; a second call merges into the same entry.
+    #[test]
+    fn added_categories() {
+        let left = world(SourceKind::PaperDisk, "paper", &square(0));
+        let right = world(SourceKind::PlankAnvil, "plank", &square(0));
+        let mut report = diff(&left, &right);
+        assert!(!report.compared.contains(&Category::AnvilDamage));
+        let options = DiffOptions::default();
+        let known = KnownDifferences::default();
+        let mut found = AddedDifferences::default();
+        found.push(example(
+            ChunkCoord::new(0, 0),
+            Some([1, -60, 1]),
+            None,
+            "minecraft:anvil[facing=north]",
+            "minecraft:chipped_anvil[facing=north]",
+        ));
+        add_category(
+            &mut report,
+            Category::AnvilDamage,
+            found.clone(),
+            &options,
+            &known,
+        );
+        add_category(
+            &mut report,
+            Category::EntityCount,
+            AddedDifferences::default(),
+            &options,
+            &known,
+        );
+        assert!(report.compared.contains(&Category::AnvilDamage));
+        assert!(report.compared.contains(&Category::EntityCount));
+        let anvil = report.category(Category::AnvilDamage).unwrap();
+        assert_eq!(anvil.count, 1);
+        assert!(anvil.known.is_some(), "the anvil pin labels it");
+        assert_eq!(report.verdict(), Verdict::KnownOnly);
+        add_category(&mut report, Category::AnvilDamage, found, &options, &known);
+        assert_eq!(report.category(Category::AnvilDamage).unwrap().count, 2);
+        let mut position = AddedDifferences::default();
+        position.push(example(ChunkCoord::new(0, 0), None, None, "item", "-"));
+        add_category(
+            &mut report,
+            Category::EntityPosition,
+            position,
+            &options,
+            &known,
+        );
+        assert_eq!(report.verdict(), Verdict::Different);
+        let empty = empty_report(Scope::Disk, "x", ("paper", "plank"), 0);
+        assert_eq!(empty.verdict(), Verdict::NotCompared);
+        for category in Category::ADDED {
+            assert_eq!(Category::from_token(category.token()), Some(category));
+        }
     }
 }

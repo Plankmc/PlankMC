@@ -1,0 +1,85 @@
+# M10 world lab: a field of TNT, one pulse, crater statistics per ring and item counts
+# (M10 design §3 W5-WL, §4).
+#
+# Nine platforms, 15 x 8 x 15 (four layers of stone under four of dirt), 16 blocks apart so
+# no blast reaches another site, each with one TNT embedded in its top layer. The triggers
+# put a redstone block on every TNT and take it away again while the game is frozen: every
+# TNT is primed in the same tick (fuse 80) and they all explode together. After the steps
+# the removed blocks are counted per ring of distance from each site and compared by the
+# means over the nine sites; the item drops by their totals within the statistical bound
+# (26.3's `tnt_explosion_drop_decay` is off by default: nearly every destroyed block drops).
+# Outside the crater spheres the worlds must match.
+
+name    tnt field
+kind    craters
+player  24 -60 60
+area    24 24 1
+steps   180
+rings   8
+
+# site (8, -53, 8)
+fill 1 -60 1 15 -57 15 minecraft:stone
+fill 1 -56 1 15 -53 15 minecraft:dirt
+set 8 -53 8 minecraft:tnt
+# site (24, -53, 8)
+fill 17 -60 1 31 -57 15 minecraft:stone
+fill 17 -56 1 31 -53 15 minecraft:dirt
+set 24 -53 8 minecraft:tnt
+# site (40, -53, 8)
+fill 33 -60 1 47 -57 15 minecraft:stone
+fill 33 -56 1 47 -53 15 minecraft:dirt
+set 40 -53 8 minecraft:tnt
+# site (8, -53, 24)
+fill 1 -60 17 15 -57 31 minecraft:stone
+fill 1 -56 17 15 -53 31 minecraft:dirt
+set 8 -53 24 minecraft:tnt
+# site (24, -53, 24)
+fill 17 -60 17 31 -57 31 minecraft:stone
+fill 17 -56 17 31 -53 31 minecraft:dirt
+set 24 -53 24 minecraft:tnt
+# site (40, -53, 24)
+fill 33 -60 17 47 -57 31 minecraft:stone
+fill 33 -56 17 47 -53 31 minecraft:dirt
+set 40 -53 24 minecraft:tnt
+# site (8, -53, 40)
+fill 1 -60 33 15 -57 47 minecraft:stone
+fill 1 -56 33 15 -53 47 minecraft:dirt
+set 8 -53 40 minecraft:tnt
+# site (24, -53, 40)
+fill 17 -60 33 31 -57 47 minecraft:stone
+fill 17 -56 33 31 -53 47 minecraft:dirt
+set 24 -53 40 minecraft:tnt
+# site (40, -53, 40)
+fill 33 -60 33 47 -57 47 minecraft:stone
+fill 33 -56 33 47 -53 47 minecraft:dirt
+set 40 -53 40 minecraft:tnt
+
+site 8 -53 8
+site 24 -53 8
+site 40 -53 8
+site 8 -53 24
+site 24 -53 24
+site 40 -53 24
+site 8 -53 40
+site 24 -53 40
+site 40 -53 40
+
+# The pulse.
+trigger setblock 8 -52 8 minecraft:redstone_block
+trigger setblock 24 -52 8 minecraft:redstone_block
+trigger setblock 40 -52 8 minecraft:redstone_block
+trigger setblock 8 -52 24 minecraft:redstone_block
+trigger setblock 24 -52 24 minecraft:redstone_block
+trigger setblock 40 -52 24 minecraft:redstone_block
+trigger setblock 8 -52 40 minecraft:redstone_block
+trigger setblock 24 -52 40 minecraft:redstone_block
+trigger setblock 40 -52 40 minecraft:redstone_block
+trigger setblock 8 -52 8 minecraft:air
+trigger setblock 24 -52 8 minecraft:air
+trigger setblock 40 -52 8 minecraft:air
+trigger setblock 8 -52 24 minecraft:air
+trigger setblock 24 -52 24 minecraft:air
+trigger setblock 40 -52 24 minecraft:air
+trigger setblock 8 -52 40 minecraft:air
+trigger setblock 24 -52 40 minecraft:air
+trigger setblock 40 -52 40 minecraft:air
