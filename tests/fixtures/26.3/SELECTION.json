@@ -5,115 +5,172 @@
     {
       "out": "chunks/flat.full.0.0",
       "from": "reference/dimensions/minecraft/overworld/region/r.0.0.mca",
-      "chunk": [0, 0],
+      "chunk": [
+        0,
+        0
+      ],
       "reason": "Paper's classic flat FULL chunk at the origin: trusted Starlight light (sky states 2 at Y -4/-3, state 1 at Y -5), four 37-long FINAL heightmaps, empty ticks and structures; GP1 compares it with FlatGenerator::classic()"
     },
     {
       "out": "chunks/flat.full.0.-2",
       "from": "reference/dimensions/minecraft/overworld/region/r.0.-1.mca",
-      "chunk": [0, -2],
+      "chunk": [
+        0,
+        -2
+      ],
       "reason": "FULL chunk with two player edits (grass_block became dirt at (9,-61,4) and (14,-61,9)): FULL chunks must be loaded from disk, never regenerated"
     },
     {
       "out": "chunks/flat.initialize_light.13.0",
       "from": "reference/dimensions/minecraft/overworld/region/r.0.0.mca",
-      "chunk": [13, 0],
+      "chunk": [
+        13,
+        0
+      ],
       "reason": "proto chunk at status initialize_light: all six heightmaps (FINAL and _WG), an empty `entities` list, no light keys and no isLightOn (NotFull)"
     },
     {
       "out": "chunks/flat.biomes.15.0",
       "from": "reference/dimensions/minecraft/overworld/region/r.0.0.mca",
-      "chunk": [15, 0],
+      "chunk": [
+        15,
+        0
+      ],
       "reason": "proto chunk at status biomes: only the _WG heightmaps, all-air sections (NotFull)"
     },
     {
       "out": "chunks/flat.structure_starts.16.0",
       "from": "reference/dimensions/minecraft/overworld/region/r.0.0.mca",
-      "chunk": [16, 0],
+      "chunk": [
+        16,
+        0
+      ],
       "reason": "proto chunk at the lowest stored status, structure_starts, with empty starts and References (NotFull)"
     },
     {
       "out": "chunks/nether.full.0.0",
       "from": "reference/dimensions/minecraft/the_nether/region/r.0.0.mca",
-      "chunk": [0, 0],
+      "chunk": [
+        0,
+        0
+      ],
       "reason": "the only FULL nether chunk: every palette entry is a bare String (default states only), 10 lava fluid ticks with `t`, block light at light indices 1..8, no sky light (GP6)"
     },
     {
       "out": "chunks/nether.proto.1.0",
       "from": "reference/dimensions/minecraft/the_nether/region/r.0.0.mca",
-      "chunk": [1, 0],
+      "chunk": [
+        1,
+        0
+      ],
       "reason": "nether proto chunk at status initialize_light: mixed palettes ({id, properties} compounds next to wrapped Strings), 13 lava fluid ticks, an `entities` list and _WG heightmaps (NotFull)"
     },
     {
       "out": "chunks/end.full.0.0",
       "from": "reference/dimensions/minecraft/the_end/region/r.0.0.mca",
-      "chunk": [0, 0],
+      "chunk": [
+        0,
+        0
+      ],
       "reason": "the only FULL end chunk: sky light Init at Y 3/4 and Uninit below, no block light (GP6)"
     },
     {
       "out": "chunks/terrain.full.2.1",
       "from": "S/dimensions/minecraft/overworld/region/r.0.0.mca",
-      "chunk": [2, 1],
+      "chunk": [
+        2,
+        1
+      ],
       "reason": "largest block palette of snapshot S (47 entries in one section, so 6 bits on disk), mixed palettes with 48 {id, properties} entries next to wrapped Strings, water and leaves"
     },
     {
       "out": "chunks/terrain.full.-9.4",
       "from": "S/dimensions/minecraft/overworld/region/r.-1.0.mca",
-      "chunk": [-9, 4],
+      "chunk": [
+        -9,
+        4
+      ],
       "reason": "river and sparse jungle: water and leaves, so WORLD_SURFACE, MOTION_BLOCKING and MOTION_BLOCKING_NO_LEAVES all differ"
     },
     {
       "out": "chunks/terrain.full.0.-8",
       "from": "S/dimensions/minecraft/overworld/region/r.0.-1.mca",
-      "chunk": [0, -8],
+      "chunk": [
+        0,
+        -8
+      ],
       "reason": "most biomes in one chunk (beach, jungle, lukewarm_ocean, lush_caves) and a dungeon: 3 block entities (chests and a mob_spawner)"
     },
     {
       "out": "chunks/terrain.full.9.-10",
       "from": "S/dimensions/minecraft/overworld/region/r.0.-1.mca",
-      "chunk": [9, -10],
+      "chunk": [
+        9,
+        -10
+      ],
       "reason": "FULL chunk with a structure start and References (ocean_ruin_warm) and a brushable_block block entity"
     },
     {
       "out": "chunks/terrain.proto_structures.10.-12",
       "from": "S/dimensions/minecraft/overworld/region/r.0.-1.mca",
-      "chunk": [10, -12],
+      "chunk": [
+        10,
+        -12
+      ],
       "reason": "proto chunk (status terrain) from the ring outside the forceload square with a non-empty structure start and References (shipwreck): GP8 proto replacement keeps them"
     },
     {
       "out": "chunks/probe_be.full.0.0",
       "from": "probe/world/r.0.0.mca",
-      "chunk": [0, 0],
+      "chunk": [
+        0,
+        0
+      ],
       "reason": "block-entity probe chunk with 16 block entities (signs, banners, beacons, pots, spawner, campfires, chest, hanging sign) placed with RCON"
     },
     {
       "out": "chunks/probe_be.full.1.0",
       "from": "probe/world/r.0.0.mca",
-      "chunk": [1, 0],
+      "chunk": [
+        1,
+        0
+      ],
       "reason": "block-entity probe chunk with the same 15 block entities placed while a client was connected, plus the sherd pot at (29,-60,10)"
     },
     {
       "out": "chunks/compression/gzip.full.0.0",
       "from": "compression/gzip/dimensions/minecraft/overworld/region/r.0.0.mca",
-      "chunk": [0, 0],
+      "chunk": [
+        0,
+        0
+      ],
       "reason": "FULL flat chunk written with region-file-compression=gzip (record id 1)"
     },
     {
       "out": "chunks/compression/zlib.full.0.0",
       "from": "compression/zlib/dimensions/minecraft/overworld/region/r.0.0.mca",
-      "chunk": [0, 0],
+      "chunk": [
+        0,
+        0
+      ],
       "reason": "FULL flat chunk written with region-file-compression=deflate (record id 2)"
     },
     {
       "out": "chunks/compression/none.full.0.0",
       "from": "compression/none/dimensions/minecraft/overworld/region/r.0.0.mca",
-      "chunk": [0, 0],
+      "chunk": [
+        0,
+        0
+      ],
       "reason": "FULL flat chunk written with region-file-compression=none (record id 3)"
     },
     {
       "out": "chunks/compression/lz4.full.0.0",
       "from": "compression/lz4/dimensions/minecraft/overworld/region/r.0.0.mca",
-      "chunk": [0, 0],
+      "chunk": [
+        0,
+        0
+      ],
       "reason": "FULL flat chunk written with region-file-compression=lz4 (record id 4, LZ4Block)"
     }
   ],
@@ -121,19 +178,54 @@
     {
       "out": "worlds/flat/dimensions/minecraft/overworld/region/r.0.0.mca",
       "from": "reference/dimensions/minecraft/overworld/region/r.0.0.mca",
-      "chunks": [[0, 0], [1, 0], [0, 1], [13, 0], [15, 0], [16, 0]],
+      "chunks": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0
+        ],
+        [
+          0,
+          1
+        ],
+        [
+          13,
+          0
+        ],
+        [
+          15,
+          0
+        ],
+        [
+          16,
+          0
+        ]
+      ],
       "reason": "flat world region: FULL (0,0), (1,0), (0,1) plus the initialize_light, biomes and structure_starts protos, original timestamps, padded"
     },
     {
       "out": "worlds/flat/dimensions/minecraft/overworld/region/r.0.-1.mca",
       "from": "reference/dimensions/minecraft/overworld/region/r.0.-1.mca",
-      "chunks": [[0, -2]],
+      "chunks": [
+        [
+          0,
+          -2
+        ]
+      ],
       "reason": "flat world region holding the edited FULL chunk (0,-2)"
     },
     {
       "out": "worlds/flat/dimensions/minecraft/overworld/entities/r.0.0.mca",
       "from": "reference/dimensions/minecraft/overworld/entities/r.0.0.mca",
-      "chunks": [[0, 0]],
+      "chunks": [
+        [
+          0,
+          0
+        ]
+      ],
       "reason": "one-record entities region (a zombie horse and an item at chunk (0,0)) that Plank must never touch"
     }
   ],
@@ -873,170 +965,331 @@
       "from": "m10-x3/bodies/set_health.player_attack.bin",
       "kind": "packet",
       "reason": "S16: the victim's health after the 7-point hit: 13, food 20, saturation 5"
+    },
+    {
+      "out": "m10/x1/add_entity.falling_sand.bin",
+      "from": "m10/x1/s1/add_entity.s1.0.alpha.bin",
+      "kind": "packet",
+      "reason": "falling sand summoned at (2.5, -59, 9.5) (S1): type falling_block, data 121 (the sand state), zero motion (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/add_entity.primed_tnt.bin",
+      "from": "m10/x1/s2/add_entity.s2.2.alpha.bin",
+      "kind": "packet",
+      "reason": "TNT primed by a lever at (20, -60, 0) (S2): type tnt, data 0, the random launch motion (0.0145, 0.2, 0.0137) (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/add_transient_block.sand_landing.bin",
+      "from": "m10/x1/s1/add_transient_block.s1.0.alpha.bin",
+      "kind": "packet",
+      "reason": "falling sand landing at (2, -60, 9) (S1): the sand state, sent between the landing's block_update and the entity's removal (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/entity_event.op_level_0.bin",
+      "from": "m10/x1/s1/entity_event.s1.1.bravo.bin",
+      "kind": "packet",
+      "reason": "`deop Bravo` (S1): Bravo's own entity, event 24 (permission level 0) (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/entity_event.op_level_4.bin",
+      "from": "m10/x1/s1/entity_event.s1.0.bravo.bin",
+      "kind": "packet",
+      "reason": "`op Bravo` (S1): Bravo's own entity, event 28 (permission level 4) (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/explode.tnt_in_water.bin",
+      "from": "m10/x1/s2/explode.s2.7.alpha.bin",
+      "kind": "packet",
+      "reason": "a TNT exploding in water at (12.5, -62.33, -47.5) (S2): radius 4, 0 blocks, knockback present and zero, explosion_emitter, the default block particles (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/explode.tnt_player_3_blocks.bin",
+      "from": "m10/x1/s2/explode.s2.0.bravo.bin",
+      "kind": "packet",
+      "reason": "a lever-primed TNT at (20.647, -59.939, 0.639) seen by a creative player 3 blocks east (S2): radius 4, 95 blocks, knockback (0.5636, 0.3080, -0.0275) (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/explode.tnt_player_61_blocks.bin",
+      "from": "m10/x1/s2/explode.s2.0.charlie.bin",
+      "kind": "packet",
+      "reason": "the same explosion seen by a player 61 blocks away (S2): no knockback (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/explode.tnt_player_6_blocks.bin",
+      "from": "m10/x1/s2/explode.s2.0.alpha.bin",
+      "kind": "packet",
+      "reason": "the same explosion seen by a creative player 6 blocks west (S2): knockback (-0.2242, 0.0569, -0.0051) (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/remove_entities.sand_landing.bin",
+      "from": "m10/x1/s1/remove_entities.s1.0.alpha.bin",
+      "kind": "packet",
+      "reason": "the landed falling sand's removal (S1): one id (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/set_entity_data.item_stack.bin",
+      "from": "m10/x1/s1/set_entity_data.s1.0.alpha.bin",
+      "kind": "packet",
+      "reason": "an item entity's stack in its spawn bundle (S1): index 8, 1 cobblestone (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/set_entity_motion.falling_sand.bin",
+      "from": "m10/x1/s1/set_entity_motion.s1.0.alpha.bin",
+      "kind": "packet",
+      "reason": "falling sand's first tracker motion (S1): (0, -0.0392, 0) (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/set_experience.orb_total_1.bin",
+      "from": "m10/x1/s6/set_experience.s6.0.alpha.bin",
+      "kind": "packet",
+      "reason": "a survival player taking an orb of 1 from 0 (S6): level 0, progress 1/7, total 1 (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/set_experience.orb_total_7_level_1.bin",
+      "from": "m10/x1/s6/set_experience.s6.6.alpha.bin",
+      "kind": "packet",
+      "reason": "the seventh orb of 1 (S6): level 1, progress 0, total 7 (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/take_item_entity.item_pickup.bin",
+      "from": "m10/x1/s1/take_item_entity.s1.0.alpha.bin",
+      "kind": "packet",
+      "reason": "Alpha picking up a 1-stone item whose pickup delay ran out (S1): item, collector, count 1 (M10 W0b X1)"
+    },
+    {
+      "out": "m10/x1/teleport_entity.item_tp.bin",
+      "from": "m10/x1/s1/teleport_entity.s1.0.alpha.bin",
+      "kind": "packet",
+      "reason": "`tp` of an item to (3.5, -60, 3.5) (S1): zero delta and rotation, no relative flags, on ground (M10 W0b X1)"
     }
   ],
   "derived": [
     {
       "out": "block_entities/probe_be.update_tags.json",
       "op": "trim_capture",
-      "from": ["probe/capture2.json"],
-      "keep": ["x", "y", "z", "packed_xz", "type", "type_id", "raw_hex"],
+      "from": [
+        "probe/capture2.json"
+      ],
+      "keep": [
+        "x",
+        "y",
+        "z",
+        "packed_xz",
+        "type",
+        "type_id",
+        "raw_hex"
+      ],
       "reason": "Paper's wire update tags for the probe: 31 block entities from the chunk packets of chunks (0,0) and (1,0) plus, under be_data, the block_entity_data packet of the pot placed while connected (GP3)"
     },
     {
       "out": "block_entities/probe_be.saved.nbt",
       "op": "block_entities",
-      "from": ["probe/world/r.0.0.mca#0,0", "probe/world/r.0.0.mca#1,0"],
+      "from": [
+        "probe/world/r.0.0.mca#0,0",
+        "probe/world/r.0.0.mca#1,0"
+      ],
       "reason": "the 32 saved block-entity compounds of both probe chunks, verbatim, as uncompressed NBT {DataVersion, chunks:[{xPos, zPos, block_entities}]}"
     },
     {
       "out": "block_entities/probe_be.rcon.txt",
       "op": "concat",
-      "from": ["probe/setA.txt", "probe/setB.txt", "probe/setC.txt"],
+      "from": [
+        "probe/setA.txt",
+        "probe/setB.txt",
+        "probe/setC.txt"
+      ],
       "reason": "the RCON commands that built the probe (setA in chunk 0,0, setB in chunk 1,0 while connected, setC); the pot at (13,-60,10) came from the setC command at x=13 (probe-server.log 22:03:01)"
     },
     {
       "out": "m4/bundle_delimiter.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:266"],
+      "from": [
+        "m4/paper-capture.txt#A:266"
+      ],
       "reason": "bundle_delimiter (empty body) that opens Bravo's pairing bundle"
     },
     {
       "out": "m4/add_entity.player.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:267"],
+      "from": [
+        "m4/paper-capture.txt#A:267"
+      ],
       "reason": "add_entity of player Bravo (type 159) at its current position, zero LpVec3 velocity, zero angles (Paper patch 0031)"
     },
     {
       "out": "m4/add_entity.velocity.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#B:95"],
+      "from": [
+        "m4/paper-capture.txt#B:95"
+      ],
       "reason": "add_entity of a mob with a non-zero 6-byte LpVec3 velocity (scale 1)"
     },
     {
       "out": "m4/set_entity_data.player.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:268"],
+      "from": [
+        "m4/paper-capture.txt#A:268"
+      ],
       "reason": "set_entity_data of a fresh player: index 9 health FLOAT 20.0, index 16 skin parts BYTE 0x7f"
     },
     {
       "out": "m4/set_entity_data.mob.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:278"],
+      "from": [
+        "m4/paper-capture.txt#A:278"
+      ],
       "reason": "set_entity_data of a mob: FLOAT, BYTE and INT values"
     },
     {
       "out": "m4/update_attributes.player.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:275"],
+      "from": [
+        "m4/paper-capture.txt#A:275"
+      ],
       "reason": "update_attributes of a fresh player in Paper's map order: ids 8 (4.5), 26 (0.1), 13 (3.0), no modifiers"
     },
     {
       "out": "m4/update_attributes.mob.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:279"],
+      "from": [
+        "m4/paper-capture.txt#A:279"
+      ],
       "reason": "update_attributes of a mob: two attributes, no modifiers"
     },
     {
       "out": "m4/entity_position_sync.linear.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:270"],
+      "from": [
+        "m4/paper-capture.txt#A:270"
+      ],
       "reason": "entity_position_sync with a LINEAR path sent right after pairing (Paper patch 0031)"
     },
     {
       "out": "m4/entity_position_sync.stepped.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:285"],
+      "from": [
+        "m4/paper-capture.txt#A:285"
+      ],
       "reason": "entity_position_sync of Bravo with a STEPPED path (one step, tick offset 2), on ground"
     },
     {
       "out": "m4/move_entity_pos.player.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:522"],
+      "from": [
+        "m4/paper-capture.txt#A:522"
+      ],
       "reason": "move_entity_pos of walking Bravo: properties 3 (on ground, one step), tick offset 2, x delta 1229/4096"
     },
     {
       "out": "m4/move_entity_pos_rot.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:289"],
+      "from": [
+        "m4/paper-capture.txt#A:289"
+      ],
       "reason": "move_entity_pos_rot of a mob: one stepped delta and packed yaw/pitch"
     },
     {
       "out": "m4/move_entity_rot.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:506"],
+      "from": [
+        "m4/paper-capture.txt#A:506"
+      ],
       "reason": "move_entity_rot of a mob: on_ground before the packed angles"
     },
     {
       "out": "m4/rotate_head.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:290"],
+      "from": [
+        "m4/paper-capture.txt#A:290"
+      ],
       "reason": "rotate_head of a mob"
     },
     {
       "out": "m4/remove_entities.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:865"],
+      "from": [
+        "m4/paper-capture.txt#A:865"
+      ],
       "reason": "remove_entities of Bravo when it quits"
     },
     {
       "out": "m4/player_info_remove.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:867"],
+      "from": [
+        "m4/paper-capture.txt#A:867"
+      ],
       "reason": "player_info_remove of Bravo when it quits"
     },
     {
       "out": "m4/player_info_update.bravo.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:265"],
+      "from": [
+        "m4/paper-capture.txt#A:265"
+      ],
       "reason": "player_info_update with all actions (0xff) adding Bravo: no properties, no chat session, survival, listed, latency 0, list order 0, hat shown"
     },
     {
       "out": "m4/player_info_update.alpha.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#B:24"],
+      "from": [
+        "m4/paper-capture.txt#B:24"
+      ],
       "reason": "player_info_update with all actions adding Alpha for Bravo, with latency 12"
     },
     {
       "out": "m4/player_chat.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:643"],
+      "from": [
+        "m4/paper-capture.txt#A:643"
+      ],
       "reason": "unsigned player_chat \"hello\" from Bravo: index 0, no signature, salt 0, chat type 1 (minecraft:chat), sender name as a plain NBT string (Paper)"
     },
     {
       "out": "m4/system_chat.joined.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:264"],
+      "from": [
+        "m4/paper-capture.txt#A:264"
+      ],
       "reason": "system_chat \"Bravo joined the game\": yellow multiplayer.player.joined with the display name (insertion, suggest_command click, show_entity hover) in Paper's compound key order"
     },
     {
       "out": "m4/system_chat.left.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:868"],
+      "from": [
+        "m4/paper-capture.txt#A:868"
+      ],
       "reason": "system_chat \"Bravo left the game\" (multiplayer.player.left) with the same display name"
     },
     {
       "out": "m4/waypoint.track_vec3i.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:272"],
+      "from": [
+        "m4/paper-capture.txt#A:272"
+      ],
       "reason": "waypoint TRACK of Bravo, icon minecraft:default, VEC3I position (8, -60, -9)"
     },
     {
       "out": "m4/waypoint.update_vec3i.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:541"],
+      "from": [
+        "m4/paper-capture.txt#A:541"
+      ],
       "reason": "waypoint UPDATE of Bravo with a VEC3I position"
     },
     {
       "out": "m4/waypoint.untrack.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#A:866"],
+      "from": [
+        "m4/paper-capture.txt#A:866"
+      ],
       "reason": "waypoint UNTRACK of Bravo (default icon, EMPTY position)"
     },
     {
       "out": "m4/waypoint.track_chunk.bin",
       "op": "capture_packet",
-      "from": ["m4/paper-capture.txt#B:19"],
+      "from": [
+        "m4/paper-capture.txt#B:19"
+      ],
       "reason": "waypoint TRACK of Alpha for Bravo with a CHUNK position (0, 0)"
     }
   ]

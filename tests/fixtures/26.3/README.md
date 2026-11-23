@@ -5,8 +5,8 @@ what the M3 (Anvil worlds) and M4 (multiplayer packets) tests need; the M6 comma
 and the M7 packets (`m7/`) come from **Paper 26.3-252** (same protocol), the M9 packets (`m9/`)
 from **Paper 26.3-256**, `m9/java_hash_cases.txt` from the JDK 25 collections,
 `m9b/climate_cases.txt` from the official 26.3 server jar (Plank's climate probe) and the M9b
-particles (`m9b/level_particles.*`) from **Paper 26.3-257**, and the M10 combat packets
-(`m10/x3/`) from **Paper 26.3-258**. The whole folder stays under 578 KiB:
+particles (`m9b/level_particles.*`) from **Paper 26.3-257**, and the M10 entity and combat packets
+(`m10/x1/`, `m10/x3/`) from **Paper 26.3-258**. The whole folder stays under 578 KiB:
 450 KiB, plus 64 KiB added in M9 for `m9/` and 64 KiB in M9b for `m9b/`
 (`cargo xtask fixtures verify` enforces it).
 
@@ -279,6 +279,7 @@ struct and re-encode to the same bytes (`crates/plank-protocol/tests/packet_gold
 | Fixture | Why |
 |---|---|
 | `m9/debug_event.neighbor_update.click.bin` | first `neighbor_updates` event of a traced lever click: subscription 14, position (1, -60, -3) |
+| `m10/x1/` | `plank-testkit` `tests/paper_m10_entities.rs` (M10 spikes S1, S2, S6): a throwaway flat Paper 26.3-258-main@9ee1fac (offline, view and simulation distance 4, `spawn-protection=0`, no structures, no mobs, default Paper configuration) started through `plank_testkit::tick_cases`, frozen before the players joined; entities summoned and TNT primed between ticks, then frozen steps; every staged body is `<packet>.<test>.<n>.<player>.bin` in `target/fixture-staging/m10/x1/<test>/` |
 | `m9/debug_event.neighbor_update.tick.bin` | first event of a stepped repeater tick: position (4, -60, 12) |
 | `m9/ticking_state.frozen.bin` | join while frozen: tick rate 20, frozen |
 | `m9/ticking_step.join.bin` | join while frozen: 0 steps to run |
@@ -343,6 +344,34 @@ are in `reference/m10-research/spikes-m10-x3.md`.
 | `m10/x3/update_attributes.sprint_start.bin` | S16: sprinting started: movement_speed base 0.1 with minecraft:sprinting 0.3 (add_multiplied_total) |
 | `m10/x3/update_attributes.sprint_stop.bin` | S16: the sprint stopped by a sprint-knockback hit that also changed the sword's durability: attack_speed (modifier re-added) and movement_speed without modifiers |
 | `m10/x3/update_attributes.sword_hotbar.bin` | S19: the player's own snapshot after selecting a diamond sword: attack_speed base 4 with minecraft:base_attack_speed -2.4 (add_value) |
+### M10 entity packet fixtures (`m10/x1/`)
+
+The `.bin` files are bodies exactly as Paper 26.3-258 sent them, without the packet id or length
+prefix, copied from the staging folder written by `plank-testkit` `tests/paper_m10_entities.rs`
+(the manifest `source` is the staged file, `m10/x1/<test>/<packet>.<test>.<n>.<player>.bin`).
+Each must decode into its packet and re-encode to the same bytes
+(`crates/plank-protocol/tests/packet_golden.rs`, `m10_every_captured_body_round_trips`, which
+takes the packet from the file name before the first dot). The spike answers are in
+`reference/m10-research/spikes-m10-x1.md`.
+
+| Fixture | Why |
+|---|---|
+| `m10/x1/add_entity.falling_sand.bin` | falling sand summoned at (2.5, -59, 9.5) (S1): type falling_block, data 121 (the sand state), zero motion |
+| `m10/x1/add_entity.primed_tnt.bin` | TNT primed by a lever at (20, -60, 0) (S2): type tnt, data 0, the random launch motion (0.0145, 0.2, 0.0137) |
+| `m10/x1/add_transient_block.sand_landing.bin` | falling sand landing at (2, -60, 9) (S1): the sand state, sent between the landing's block_update and the entity's removal |
+| `m10/x1/entity_event.op_level_0.bin` | `deop Bravo` (S1): Bravo's own entity, event 24 (permission level 0) |
+| `m10/x1/entity_event.op_level_4.bin` | `op Bravo` (S1): Bravo's own entity, event 28 (permission level 4) |
+| `m10/x1/explode.tnt_in_water.bin` | a TNT exploding in water at (12.5, -62.33, -47.5) (S2): radius 4, 0 blocks, knockback present and zero, explosion_emitter, the default block particles |
+| `m10/x1/explode.tnt_player_3_blocks.bin` | a lever-primed TNT at (20.647, -59.939, 0.639) seen by a creative player 3 blocks east (S2): radius 4, 95 blocks, knockback (0.5636, 0.3080, -0.0275) |
+| `m10/x1/explode.tnt_player_61_blocks.bin` | the same explosion seen by a player 61 blocks away (S2): no knockback |
+| `m10/x1/explode.tnt_player_6_blocks.bin` | the same explosion seen by a creative player 6 blocks west (S2): knockback (-0.2242, 0.0569, -0.0051) |
+| `m10/x1/remove_entities.sand_landing.bin` | the landed falling sand's removal (S1): one id |
+| `m10/x1/set_entity_data.item_stack.bin` | an item entity's stack in its spawn bundle (S1): index 8, 1 cobblestone |
+| `m10/x1/set_entity_motion.falling_sand.bin` | falling sand's first tracker motion (S1): (0, -0.0392, 0) |
+| `m10/x1/set_experience.orb_total_1.bin` | a survival player taking an orb of 1 from 0 (S6): level 0, progress 1/7, total 1 |
+| `m10/x1/set_experience.orb_total_7_level_1.bin` | the seventh orb of 1 (S6): level 1, progress 0, total 7 |
+| `m10/x1/take_item_entity.item_pickup.bin` | Alpha picking up a 1-stone item whose pickup delay ran out (S1): item, collector, count 1 |
+| `m10/x1/teleport_entity.item_tp.bin` | `tp` of an item to (3.5, -60, 3.5) (S1): zero delta and rotation, no relative flags, on ground |
 
 ### Worlds (`worlds/`)
 

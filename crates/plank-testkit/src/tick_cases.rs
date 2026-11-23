@@ -71,6 +71,22 @@
 //!   shovel, flint and steel); [`saved_last_update`] tells whether a save wrote a chunk again
 //!   (the dirty rule).
 //!
+//! Entities (M10 design §3 W0b, X1):
+//!
+//! * [`EntityRender`] ([`TickScript::set_entities`], [`render_full`]) adds the entity packets to
+//!   the rendered lines: spawns (`add_entity` with its type, exact position, data and, with
+//!   [`EntityRender::motion`], its motion), synched data, motion, relative moves, position
+//!   syncs, teleports, rotations, pickups (`take_item_entity`), removals, explosions,
+//!   transient blocks, entity events, entity sounds and `set_experience`. Entities are named by
+//!   spawn order within the script (`E1`, `E2`, …; [`EntityLabels`]), players by their name
+//!   (`@Alpha`), so Paper and Plank render the same text although their ids differ.
+//! * [`TickScript::summon`] summons an entity between ticks (recorded) and returns its label;
+//!   [`TickScript::entities_nbt`] reads entities as the server holds them (a `tellraw` with an
+//!   `nbt` component and an entity selector, Paper only) and [`entity_text`] summarises them;
+//!   [`TickServer::entity_records`] and [`saved_entities`] read the saved entity chunks.
+//! * [`TickScript::timeline`] lists every packet of a record with its arrival time, for spikes
+//!   that need to tell a stepped tick from the frozen ticks after it.
+//!
 //! ```no_run
 //! # async fn demo() -> anyhow::Result<()> {
 //! use plank_testkit::tick_cases::{Kind, TickScript, TickServer, TickSetup};
@@ -100,9 +116,12 @@ use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, BlockEntityData, BlockEvent, BlockUpdate, ContainerClose, ContainerSetData,
-    DebugEvent, DebugEventValue, EntityDataValue, InteractionHand, LevelEvent, OpenScreen,
-    SectionBlocksUpdate, SetEntityData, Sound, SoundEventRef, debug_subscription,
+    AddEntity, AddTransientBlock, BlockEntityData, BlockEvent, BlockUpdate, ContainerClose,
+    ContainerSetData, DebugEvent, DebugEventValue, EntityDataValue, EntityEvent,
+    EntityPositionSync, Explode, InteractionHand, LevelEvent, MoveEntityPos, MoveEntityPosRot,
+    MoveEntityRot, OpenScreen, ParticleOptions, PositionPath, RemoveEntities, SectionBlocksUpdate,
+    SetEntityData, SetEntityMotion, SetExperience, Sound, SoundEntity, SoundEventRef,
+    TakeItemEntity, TeleportEntity, VecDelta, debug_subscription, unpack_degrees,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, State, decode_exact};
@@ -156,6 +175,9 @@ const RCON_READY: Duration = Duration::from_secs(60);
 
 /// The overworld's region folder inside a 26.3 world folder.
 pub const OVERWORLD_REGIONS: &str = "dimensions/minecraft/overworld/region";
+
+/// The overworld's entity region folder inside a 26.3 world folder.
+pub const OVERWORLD_ENTITIES: &str = "dimensions/minecraft/overworld/entities";
 
 // =============================================================================================
 // Servers
@@ -453,16 +475,37 @@ impl TickServer {
     /// first): Plank's files are read in place, Paper's are copied out of the container. A chunk
     /// that was never saved is missing from the map.
     pub fn chunk_records(&self, chunks: &[ChunkPos]) -> Result<BTreeMap<ChunkPos, ChunkRecord>> {
+        self.records_in(OVERWORLD_REGIONS, chunks)
+    }
+
+    /// The saved entity chunks of `chunks` (the overworld's `entities` folder), read like
+    /// [`TickServer::chunk_records`]; [`saved_entities`] lists a record's entities.
+    pub fn entity_records(&self, chunks: &[ChunkPos]) -> Result<BTreeMap<ChunkPos, ChunkRecord>> {
+        self.records_in(OVERWORLD_ENTITIES, chunks)
+    }
+
+    /// The records of `chunks` in the region files of `folder` (relative to the world folder).
+    fn records_in(
+        &self,
+        folder: &str,
+        chunks: &[ChunkPos],
+    ) -> Result<BTreeMap<ChunkPos, ChunkRecord>> {
         let regions: BTreeSet<(i32, i32)> = chunks.iter().map(|c| (c.x >> 5, c.z >> 5)).collect();
         let copies = tempfile::tempdir().context("creating a temporary folder")?;
         let mut records = BTreeMap::new();
         for (rx, rz) in regions {
             let name = format!("r.{rx}.{rz}.mca");
             let path = match &self.backend {
-                Backend::Plank(plank) => plank.world_path().join(OVERWORLD_REGIONS).join(&name),
+                Backend::Plank(plank) => plank.world_path().join(folder).join(&name),
                 Backend::Paper(paper) => {
                     let dest = copies.path().join(&name);
-                    paper.copy_out(&format!("/data/world/{OVERWORLD_REGIONS}/{name}"), &dest)?;
+                    let copied = paper.copy_out(&format!("/data/world/{folder}/{name}"), &dest);
+                    match copied {
+                        Ok(()) => {}
+                        // Paper writes an entity region file only once it saves an entity.
+                        Err(_) if folder == OVERWORLD_ENTITIES => continue,
+                        Err(e) => return Err(e),
+                    }
                     dest
                 }
             };
@@ -612,8 +655,22 @@ impl RenderExtras {
 /// Whether [`render_with`] shows `packet` with `options` and `extras`; only these keep a step's
 /// settle going. An item's `set_entity_data` does not count (its `add_entity` does).
 pub fn is_rendered_packet(packet: &Captured, options: RenderOptions, extras: RenderExtras) -> bool {
+    is_rendered_full(packet, options, extras, EntityRender::default())
+}
+
+/// Whether [`render_full`] shows `packet`; only these keep a step's settle going. Entity data
+/// alone does not count (it follows the spawn or the movement it belongs to).
+pub fn is_rendered_full(
+    packet: &Captured,
+    options: RenderOptions,
+    extras: RenderExtras,
+    entities: EntityRender,
+) -> bool {
     if packet.state != State::Play {
         return false;
+    }
+    if entities.entities && is_entity_signal(packet.id) {
+        return true;
     }
     if is_rendered(packet.id, options) {
         return true;
@@ -635,7 +692,26 @@ pub fn render_with(
     options: RenderOptions,
     extras: RenderExtras,
 ) -> Vec<String> {
-    if extras.items {
+    render_full(
+        packets,
+        options,
+        extras,
+        EntityRender::default(),
+        &mut EntityLabels::default(),
+    )
+}
+
+/// [`render_with`] plus the entity packets `entities` asks for, all in arrival order; entities
+/// are named through `labels` (new spawns get the next label). With [`EntityRender::entities`]
+/// an item's spawn renders as an entity line rather than [`RenderExtras::items`]' item line.
+pub fn render_full(
+    packets: &[Captured],
+    options: RenderOptions,
+    extras: RenderExtras,
+    entities: EntityRender,
+    labels: &mut EntityLabels,
+) -> Vec<String> {
+    if extras.items || entities.entities {
         // Entity data with stacks decodes through the process-wide component measure.
         stacks::install();
     }
@@ -649,6 +725,8 @@ pub fn render_with(
         }
         let text = if is_rendered(packet.id, options) {
             Some(line(packet, options))
+        } else if let Some(text) = entity_line(packet, entities, labels) {
+            Some(text)
         } else {
             extra_line(packet, extras, &mut items)
         };
@@ -754,6 +832,418 @@ fn extra_line(
         _ => return None,
     };
     Some(text.unwrap_or_else(|e| format!("{} {e}", packet.name())))
+}
+
+// =============================================================================================
+// Entities (M10 W0b, X1)
+// =============================================================================================
+
+/// What [`render_full`] shows of the entity packets (M10 design §3 W0b, X1). Everything is off
+/// by default, so scripts that do not ask render exactly as before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntityRender {
+    /// Entity packets, in arrival order: `add_entity E1 item at (x, y, z) data 0`,
+    /// `entity_data E1 [8=1 dirt]`, `motion E1`, `move E1 (dx, dy, dz)/4096 ground`,
+    /// `rot E1 yaw pitch`, `sync E1 at (x, y, z) …`, `teleport E1 …`, `take E1 by @Alpha 1`,
+    /// `remove [E1, E2]`, `explode at (x, y, z) r 4 blocks 12 …`, `transient_block (x, y, z)
+    /// sand`, `entity_event E1 3`, `sound_entity …`, `set_experience …` and `bundle` (each
+    /// `bundle_delimiter`).
+    pub entities: bool,
+    /// With `entities`: the motion of spawns and `set_entity_motion` values (four decimals).
+    /// Off where the motion is drawn from a random.
+    pub motion: bool,
+    /// With `entities`: the values of `set_entity_data` (off: only the indices).
+    pub data: bool,
+}
+
+impl EntityRender {
+    /// Every entity packet with its motion and data.
+    pub const ALL: Self = Self {
+        entities: true,
+        motion: true,
+        data: true,
+    };
+    /// Every entity packet with its data, motions hidden.
+    pub const NO_MOTION: Self = Self {
+        entities: true,
+        motion: false,
+        data: true,
+    };
+}
+
+/// Entity names for rendering: players by name (`@Alpha`), other entities by spawn order
+/// within a script (`E1`, `E2`, …; an entity paired again keeps its label).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntityLabels {
+    by_id: BTreeMap<i32, String>,
+    spawned: u32,
+}
+
+impl EntityLabels {
+    /// Names the entity id of player `name` `@name`.
+    pub fn player(&mut self, id: i32, name: &str) {
+        self.by_id.insert(id, format!("@{name}"));
+    }
+
+    /// The label of `id`, giving it the next spawn label when it has none.
+    pub fn spawned(&mut self, id: i32) -> String {
+        if let Some(label) = self.by_id.get(&id) {
+            return label.clone();
+        }
+        self.spawned += 1;
+        let label = format!("E{}", self.spawned);
+        self.by_id.insert(id, label.clone());
+        label
+    }
+
+    /// The label of `id` (`#<id>` when it never spawned in view).
+    pub fn label(&self, id: i32) -> String {
+        self.by_id
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("#{id}"))
+    }
+
+    /// The entity id labelled `label`.
+    pub fn id_of(&self, label: &str) -> Option<i32> {
+        self.by_id
+            .iter()
+            .find_map(|(id, l)| (l == label).then_some(*id))
+    }
+
+    /// How many non-player entities got a label.
+    pub fn spawn_count(&self) -> u32 {
+        self.spawned
+    }
+}
+
+/// Whether an entity packet with this clientbound id keeps a step's settle going (with
+/// [`EntityRender::entities`]).
+fn is_entity_signal(id: i32) -> bool {
+    matches!(
+        id,
+        cb::ADD_ENTITY
+            | cb::REMOVE_ENTITIES
+            | cb::SET_ENTITY_MOTION
+            | cb::MOVE_ENTITY_POS
+            | cb::MOVE_ENTITY_POS_ROT
+            | cb::MOVE_ENTITY_ROT
+            | cb::ENTITY_POSITION_SYNC
+            | cb::TELEPORT_ENTITY
+            | cb::TAKE_ITEM_ENTITY
+            | cb::EXPLODE
+            | cb::ADD_TRANSIENT_BLOCK
+            | cb::ENTITY_EVENT
+            | cb::SOUND_ENTITY
+            | cb::SET_EXPERIENCE
+    )
+}
+
+/// A vector of doubles as `(x, y, z)` with Rust's shortest exact form.
+fn exact3(x: f64, y: f64, z: f64) -> String {
+    format!("({x}, {y}, {z})")
+}
+
+/// A velocity as `(x, y, z)` with four decimals.
+fn motion3(v: plank_types::Vec3) -> String {
+    format!("({:.4}, {:.4}, {:.4})", v.x, v.y, v.z)
+}
+
+fn ground(on_ground: bool) -> &'static str {
+    if on_ground { " ground" } else { "" }
+}
+
+fn delta_text(delta: &VecDelta) -> String {
+    match delta {
+        VecDelta::Linear { xa, ya, za } => format!("({xa}, {ya}, {za})/4096"),
+        VecDelta::Stepped(steps) => {
+            let parts: Vec<String> = steps
+                .iter()
+                .map(|s| format!("+{}t ({}, {}, {})", s.ticks, s.xa, s.ya, s.za))
+                .collect();
+            format!("[{}]/4096", parts.join(", "))
+        }
+    }
+}
+
+/// A synched data value as text (`b3`, `7`, `0.5f`, `true`, item stacks and block states by
+/// name).
+pub fn data_value_text(value: &EntityDataValue) -> String {
+    match value {
+        EntityDataValue::Byte(b) => format!("b{b}"),
+        EntityDataValue::Int(i) => i.to_string(),
+        EntityDataValue::Long(l) => format!("{l}L"),
+        EntityDataValue::Float(f) => format!("{f}f"),
+        EntityDataValue::String(s) => format!("{s:?}"),
+        EntityDataValue::ItemStack(stack) => encoded_text(stack),
+        EntityDataValue::Boolean(b) => b.to_string(),
+        EntityDataValue::BlockPos(pos) => pos_text(*pos),
+        EntityDataValue::OptionalBlockPos(pos) => pos.map_or_else(|| "-".to_owned(), pos_text),
+        EntityDataValue::BlockState(state) => state_name(*state),
+        EntityDataValue::OptionalBlockState(state) => {
+            state.map_or_else(|| "-".to_owned(), state_name)
+        }
+        EntityDataValue::Pose(pose) => format!("pose {pose}"),
+        EntityDataValue::OptionalUnsignedInt(v) => {
+            v.map_or_else(|| "-".to_owned(), |v| v.to_string())
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+fn particle_name(particle: &ParticleOptions) -> String {
+    entry("minecraft:particle_type", particle.type_id())
+}
+
+fn sound_name(sound: &SoundEventRef) -> String {
+    match sound {
+        SoundEventRef::Registry(id) => entry("minecraft:sound_event", *id),
+        SoundEventRef::Direct { location, .. } => location.to_string(),
+    }
+}
+
+/// An `explode` as a line.
+fn explode_text(e: &Explode) -> String {
+    let knockback = e
+        .player_knockback
+        .map_or_else(|| "-".to_owned(), |k| exact3(k.x, k.y, k.z));
+    let particles: Vec<String> = e
+        .block_particles
+        .iter()
+        .map(|p| {
+            format!(
+                "{}x{} {}/{}",
+                particle_name(&p.info.particle),
+                p.weight.0,
+                p.info.scaling,
+                p.info.speed
+            )
+        })
+        .collect();
+    format!(
+        "explode at {} r {} blocks {} knockback {knockback} {} {}{} [{}]",
+        exact3(e.center.x, e.center.y, e.center.z),
+        e.radius,
+        e.block_count,
+        particle_name(&e.explosion_particle),
+        sound_name(&e.explosion_sound),
+        if e.play_sound { "" } else { " silent" },
+        particles.join(", ")
+    )
+}
+
+/// An `entity_position_sync` as a line.
+fn sync_text(m: &EntityPositionSync, labels: &EntityLabels) -> String {
+    let at = match &m.position {
+        PositionPath::Linear(p) => exact3(p.x, p.y, p.z),
+        PositionPath::Stepped(steps) => {
+            let parts: Vec<String> = steps
+                .iter()
+                .map(|s| {
+                    format!(
+                        "+{}t {}",
+                        s.tick_offset.0,
+                        exact3(s.position.x, s.position.y, s.position.z)
+                    )
+                })
+                .collect();
+            format!("[{}]", parts.join(", "))
+        }
+    };
+    format!(
+        "sync {} at {at} rot {} {}{}",
+        labels.label(m.entity_id.0),
+        m.yaw,
+        m.pitch,
+        ground(m.on_ground)
+    )
+}
+
+/// An entity packet as a line (`None`: not an entity packet, or `entities` is off).
+fn entity_line(
+    packet: &Captured,
+    entities: EntityRender,
+    labels: &mut EntityLabels,
+) -> Option<String> {
+    if !entities.entities {
+        return None;
+    }
+    let body = packet.body.as_slice();
+    let text = match packet.id {
+        cb::BUNDLE_DELIMITER => Ok("bundle".to_owned()),
+        cb::ADD_ENTITY => decoded::<AddEntity>(body).map(|add| {
+            let label = labels.spawned(add.entity_id.0);
+            let motion = if entities.motion {
+                format!(" motion {}", motion3(add.velocity.0))
+            } else {
+                String::new()
+            };
+            format!(
+                "add_entity {label} {} at {} data {}{motion}",
+                entry("minecraft:entity_type", add.entity_type.0),
+                exact3(add.x, add.y, add.z),
+                add.data.0
+            )
+        }),
+        cb::SET_ENTITY_DATA => Ok(match decode_exact::<SetEntityData>(body) {
+            Ok(data) => {
+                let values: Vec<String> = data
+                    .items
+                    .iter()
+                    .map(|item| {
+                        if entities.data {
+                            format!("{}={}", item.index, data_value_text(&item.value))
+                        } else {
+                            item.index.to_string()
+                        }
+                    })
+                    .collect();
+                format!(
+                    "entity_data {} [{}]",
+                    labels.label(data.entity_id.0),
+                    values.join(", ")
+                )
+            }
+            // Particle and profile serializers are not modelled.
+            Err(_) => format!("entity_data <undecodable> {}", hex(body)),
+        }),
+        cb::SET_ENTITY_MOTION => decoded::<SetEntityMotion>(body).map(|m| {
+            let label = labels.label(m.entity_id.0);
+            if entities.motion {
+                format!("motion {label} {}", motion3(m.velocity.0))
+            } else {
+                format!("motion {label}")
+            }
+        }),
+        cb::MOVE_ENTITY_POS => decoded::<MoveEntityPos>(body).map(|m| {
+            format!(
+                "move {} {}{}",
+                labels.label(m.entity_id.0),
+                delta_text(&m.delta),
+                ground(m.on_ground)
+            )
+        }),
+        cb::MOVE_ENTITY_POS_ROT => decoded::<MoveEntityPosRot>(body).map(|m| {
+            format!(
+                "move {} {} rot {} {}{}",
+                labels.label(m.entity_id.0),
+                delta_text(&m.delta),
+                unpack_degrees(m.yaw),
+                unpack_degrees(m.pitch),
+                ground(m.on_ground)
+            )
+        }),
+        cb::MOVE_ENTITY_ROT => decoded::<MoveEntityRot>(body).map(|m| {
+            format!(
+                "rot {} {} {}{}",
+                labels.label(m.entity_id.0),
+                unpack_degrees(m.yaw),
+                unpack_degrees(m.pitch),
+                ground(m.on_ground)
+            )
+        }),
+        cb::ENTITY_POSITION_SYNC => {
+            decoded::<EntityPositionSync>(body).map(|m| sync_text(&m, labels))
+        }
+        _ => return other_entity_line(packet, labels),
+    };
+    Some(text.unwrap_or_else(|e| format!("{} {e}", packet.name())))
+}
+
+/// The entity packets [`entity_line`] leaves to this function: teleports, pickups, removals,
+/// explosions, transient blocks, entity events and sounds, experience.
+fn other_entity_line(packet: &Captured, labels: &EntityLabels) -> Option<String> {
+    let body = packet.body.as_slice();
+    let text = match packet.id {
+        cb::TELEPORT_ENTITY => decoded::<TeleportEntity>(body).map(|t| {
+            let c = t.change;
+            format!(
+                "teleport {} at {} delta {} rot {} {} relative {:#x}{}",
+                labels.label(t.entity_id.0),
+                exact3(c.position.x, c.position.y, c.position.z),
+                exact3(c.delta.x, c.delta.y, c.delta.z),
+                c.yaw,
+                c.pitch,
+                t.relatives,
+                ground(t.on_ground)
+            )
+        }),
+        cb::TAKE_ITEM_ENTITY => decoded::<TakeItemEntity>(body).map(|t| {
+            format!(
+                "take {} by {} {}",
+                labels.label(t.item_id.0),
+                labels.label(t.player_id.0),
+                t.amount.0
+            )
+        }),
+        cb::REMOVE_ENTITIES => decoded::<RemoveEntities>(body).map(|r| {
+            let ids: Vec<String> = r.entity_ids.iter().map(|id| labels.label(id.0)).collect();
+            format!("remove [{}]", ids.join(", "))
+        }),
+        cb::EXPLODE => decoded::<Explode>(body).map(|e| explode_text(&e)),
+        cb::ADD_TRANSIENT_BLOCK => decoded::<AddTransientBlock>(body).map(|t| {
+            format!(
+                "transient_block {} {}",
+                pos_text(t.pos),
+                state_name(t.block_state.0)
+            )
+        }),
+        cb::ENTITY_EVENT => decoded::<EntityEvent>(body)
+            .map(|e| format!("entity_event {} {}", labels.label(e.entity_id), e.event)),
+        cb::SOUND_ENTITY => decoded::<SoundEntity>(body).map(|s| {
+            format!(
+                "sound_entity {} {} at {} volume {}",
+                sound_name(&s.sound),
+                source_name(s.source.0),
+                labels.label(s.entity_id.0),
+                s.volume
+            )
+        }),
+        cb::SET_EXPERIENCE => decoded::<SetExperience>(body).map(|x| {
+            format!(
+                "set_experience level {} progress {} total {}",
+                x.level.0, x.progress, x.total.0
+            )
+        }),
+        _ => return None,
+    };
+    Some(text.unwrap_or_else(|e| format!("{} {e}", packet.name())))
+}
+
+/// The entities of a saved entity chunk ([`TickServer::entity_records`]), in stored order.
+pub fn saved_entities(record: &ChunkRecord) -> Vec<&Compound> {
+    record
+        .nbt()
+        .and_then(|root| root.list("Entities"))
+        .map_or_else(Vec::new, |list| {
+            list.iter().filter_map(Tag::as_compound).collect()
+        })
+}
+
+/// An entity compound as a line: its `id` (without `minecraft:`) when it has one, then `key=value` (canonical
+/// SNBT) for each of `keys` it has, in that order; an empty `keys` lists every key in sorted
+/// order.
+pub fn entity_text(entity: &Compound, keys: &[&str]) -> String {
+    // A `tellraw` `nbt` read of an entity carries no `id`; a saved entity does.
+    let mut parts: Vec<String> = entity
+        .string("id")
+        .map(|id| id.trim_start_matches("minecraft:").to_owned())
+        .into_iter()
+        .collect();
+    if keys.is_empty() {
+        let mut all: Vec<(&str, &Tag)> = entity.iter().filter(|(key, _)| *key != "id").collect();
+        all.sort_by_key(|(key, _)| *key);
+        for (key, value) in all {
+            parts.push(format!("{key}={}", canon(value)));
+        }
+    } else {
+        for key in keys {
+            if let Some(value) = entity.get(key) {
+                parts.push(format!("{key}={}", canon(value)));
+            }
+        }
+    }
+    parts.join(" ")
 }
 
 fn decoded<T: Decode>(body: &[u8]) -> Result<T, String> {
@@ -1392,6 +1882,8 @@ pub struct TickScript<'a> {
     players: Vec<TickPlayer>,
     options: RenderOptions,
     extras: RenderExtras,
+    entities: EntityRender,
+    labels: EntityLabels,
     quiet: Duration,
     records: Vec<StepRecord>,
     steps_run: u32,
@@ -1427,12 +1919,20 @@ impl<'a> TickScript<'a> {
                 session,
             });
         }
+        let mut labels = EntityLabels::default();
+        for player in &joined {
+            if let Some(id) = player.session.trace().own_entity_id() {
+                labels.player(id, &player.name);
+            }
+        }
         let mut script = Self {
             server,
             rcon,
             players: joined,
             options: RenderOptions::default(),
             extras: RenderExtras::default(),
+            entities: EntityRender::default(),
+            labels,
             quiet: STEP_QUIET,
             records: Vec::new(),
             steps_run: 0,
@@ -1471,6 +1971,28 @@ impl<'a> TickScript<'a> {
     /// The render extras.
     pub fn extras(&self) -> RenderExtras {
         self.extras
+    }
+
+    /// The same script rendering entity packets as `entities` says.
+    #[must_use]
+    pub fn with_entities(mut self, entities: EntityRender) -> Self {
+        self.entities = entities;
+        self
+    }
+
+    /// Renders the next records' entity packets as `entities` says.
+    pub fn set_entities(&mut self, entities: EntityRender) {
+        self.entities = entities;
+    }
+
+    /// The entity rendering.
+    pub fn entities(&self) -> EntityRender {
+        self.entities
+    }
+
+    /// The entity labels so far (players and every entity rendered or summoned).
+    pub fn labels(&self) -> &EntityLabels {
+        &self.labels
     }
 
     /// The same script settling after `quiet` instead of [`STEP_QUIET`].
@@ -1582,6 +2104,8 @@ impl<'a> TickScript<'a> {
     /// Settles, then records what every player received since `marks` as an action.
     pub async fn end(&mut self, label: &str, marks: &Marks) -> Result<&StepRecord> {
         self.settle().await?;
+        let (options, extras, entities) = (self.options, self.extras, self.entities);
+        let labels = &mut self.labels;
         let players = self
             .players
             .iter()
@@ -1594,10 +2118,12 @@ impl<'a> TickScript<'a> {
                     delimiter: None,
                     end: packets.len(),
                     early: Vec::new(),
-                    lines: render_with(
+                    lines: render_full(
                         packets.get(start..).unwrap_or_default(),
-                        self.options,
-                        self.extras,
+                        options,
+                        extras,
+                        entities,
+                        labels,
                     ),
                 }
             })
@@ -1645,6 +2171,8 @@ impl<'a> TickScript<'a> {
             });
         let delimiters: Vec<usize> = join_all(waits).await.into_iter().collect::<Result<_>>()?;
         self.settle().await?;
+        let (options, extras, entities) = (self.options, self.extras, self.entities);
+        let labels = &mut self.labels;
         let players = self
             .players
             .iter()
@@ -1656,15 +2184,19 @@ impl<'a> TickScript<'a> {
                     start,
                     delimiter: Some(delimiter),
                     end: packets.len(),
-                    early: render_with(
+                    early: render_full(
                         packets.get(start..delimiter).unwrap_or_default(),
-                        self.options,
-                        self.extras,
+                        options,
+                        extras,
+                        entities,
+                        labels,
                     ),
-                    lines: render_with(
+                    lines: render_full(
                         packets.get(delimiter + 1..).unwrap_or_default(),
-                        self.options,
-                        self.extras,
+                        options,
+                        extras,
+                        entities,
+                        labels,
                     ),
                 }
             })
@@ -1864,6 +2396,7 @@ impl<'a> TickScript<'a> {
         let quiet = self.quiet;
         let options = self.options;
         let extras = self.extras;
+        let entities = self.entities;
         let reads = self.players.iter_mut().map(|player| async move {
             let read = match duration {
                 Some(duration) => player.session.pump_for(duration).await.map(|()| true),
@@ -1871,7 +2404,7 @@ impl<'a> TickScript<'a> {
                     player
                         .session
                         .pump_until_signal_quiet(quiet, STEP_MAX, &mut |p| {
-                            is_rendered_packet(p, options, extras)
+                            is_rendered_full(p, options, extras, entities)
                         })
                         .await
                 }
@@ -1983,6 +2516,194 @@ impl TickScript<'_> {
             .use_item_on(InteractionHand::MainHand, pos, face, face_centre(face))
             .await?;
         self.end(label, &marks).await
+    }
+}
+
+// =============================================================================================
+// Entities (M10 W0b, X1)
+// =============================================================================================
+
+/// How long [`TickScript::timeline`] lists a packet as part of the stepped tick: on Paper a
+/// stepped tick's packets arrive within 49 ms of its `ticking_step` (M9 spike S7), so later
+/// packets come from the frozen ticks after it.
+pub const STEPPED_TICK_WINDOW: Duration = Duration::from_millis(49);
+
+/// One packet of [`TickScript::timeline`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineEntry {
+    /// Trace index.
+    pub index: usize,
+    /// Milliseconds after the record's `ticking_step` (ticks) or its first packet (actions).
+    pub millis: i64,
+    /// The packet name (`minecraft:` dropped).
+    pub name: String,
+    /// The rendered line when [`render_full`] shows the packet with the script's options.
+    pub line: Option<String>,
+}
+
+/// A coordinate for a command, always with a decimal point: commands centre whole X and Z
+/// coordinates on their block (`1` means 1.5), so `1.0` must not be written as `1`.
+pub fn command_coordinate(value: f64) -> String {
+    let text = value.to_string();
+    if text.contains('.') || !value.is_finite() {
+        text
+    } else {
+        format!("{text}.0")
+    }
+}
+
+impl TickScript<'_> {
+    /// Summons `entity` (`minecraft:` may be left out) at `at` with SNBT `nbt` (empty for none)
+    /// between ticks, recorded as an action labelled `label`, and returns the label the first
+    /// player's `add_entity` gave it (`None` when no player saw it spawn). The label is
+    /// assigned whether or not [`EntityRender::entities`] is on.
+    pub async fn summon(
+        &mut self,
+        label: &str,
+        entity: &str,
+        at: [f64; 3],
+        nbt: &str,
+    ) -> Result<Option<String>> {
+        let entity = entity.trim_start_matches("minecraft:");
+        let command = format!(
+            "summon minecraft:{entity} {} {} {} {nbt}",
+            command_coordinate(at[0]),
+            command_coordinate(at[1]),
+            command_coordinate(at[2])
+        );
+        let answer = self.command_step(label, &command).await?;
+        if !answer.to_ascii_lowercase().contains("summoned") {
+            bail!("`{command}` answered {answer:?}");
+        }
+        let record = self.records.last().context("summon recorded nothing")?;
+        let Some(step) = record.players.first() else {
+            return Ok(None);
+        };
+        let player = &self.players[0];
+        let spawned: Vec<i32> = player
+            .session
+            .trace()
+            .packets
+            .get(step.start..step.end)
+            .unwrap_or_default()
+            .iter()
+            .filter(|p| p.state == State::Play && p.id == cb::ADD_ENTITY)
+            .filter_map(|p| decode_exact::<AddEntity>(&p.body).ok())
+            .filter(|add| entry("minecraft:entity_type", add.entity_type.0) == entity)
+            .map(|add| add.entity_id.0)
+            .collect();
+        Ok(spawned.last().map(|&id| self.labels.spawned(id)))
+    }
+
+    /// The entities `selector` matches, as the server holds them now, read by the first player
+    /// of the script like [`TickScript::block_data`]: a `tellraw` whose `nbt` component selects
+    /// each matched entity's whole compound (path `{}`), separated by a marker. Paper only
+    /// (Plank's `tellraw` resolves no `nbt` components). Empty when nothing matched.
+    pub async fn entities_nbt(&mut self, selector: &str) -> Result<Vec<Compound>> {
+        const SEPARATOR: &str = " |plank-entity| ";
+        self.queries += 1;
+        let marker = format!("plank-entity-data-{} ", self.queries);
+        let player = self
+            .players
+            .first()
+            .map(|p| p.name.clone())
+            .context("entities_nbt needs a player")?;
+        let quoted = selector.replace('\\', "\\\\").replace('"', "\\\"");
+        let command = format!(
+            "tellraw {player} [{{text:\"{marker}\"}},{{nbt:\"{{}}\",entity:\"{quoted}\",separator:{{text:\"{SEPARATOR}\"}}}}]"
+        );
+        let answer = self.rcon.command(&command)?;
+        let session = self.session(&player)?;
+        let mark = session.mark();
+        let mut text = None;
+        session
+            .pump_until(DELIMITER_TIMEOUT, &mut |t| {
+                text = t.system_chats_since(mark).ok().and_then(|chats| {
+                    chats
+                        .iter()
+                        .map(crate::client::SystemMessage::plain)
+                        .find(|plain| plain.starts_with(&marker))
+                });
+                text.is_some()
+            })
+            .await?;
+        let text = text
+            .with_context(|| format!("`{command}` (answer {answer:?}) sent {player} no message"))?;
+        let mut entities = Vec::new();
+        for snbt in text[marker.len()..].split(SEPARATOR) {
+            let snbt = snbt.trim();
+            if snbt.is_empty() {
+                continue;
+            }
+            match plank_nbt::snbt::parse(snbt) {
+                Ok(Tag::Compound(entity)) => entities.push(entity),
+                Ok(other) => bail!("`{command}` gave {other:?}"),
+                Err(e) => bail!("`{command}` gave {snbt:?}: {e:?}"),
+            }
+        }
+        Ok(entities)
+    }
+
+    /// Every play packet `name` received during record `record` (an index into
+    /// [`TickScript::records`]) with its arrival time and its rendered line, keep-alives,
+    /// chunks and light left out. Rendering here labels entities like the records do.
+    pub fn timeline(&mut self, record: usize, name: &str) -> Vec<TimelineEntry> {
+        let Some(step) = self
+            .records
+            .get(record)
+            .and_then(|r| r.player(name))
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let Some(player) = self.players.iter().find(|p| p.name == name) else {
+            return Vec::new();
+        };
+        let session = &player.session;
+        let packets = &session.trace().packets;
+        let zero_index = step.delimiter.unwrap_or(step.start);
+        let zero = session
+            .arrival(zero_index)
+            .or_else(|| session.arrival(step.start));
+        let mut entries = Vec::new();
+        for index in step.start..step.end {
+            let Some(packet) = packets.get(index) else {
+                break;
+            };
+            if packet.state != State::Play
+                || matches!(
+                    packet.id,
+                    cb::KEEP_ALIVE | cb::LEVEL_CHUNK_WITH_LIGHT | cb::LIGHT_UPDATE
+                )
+            {
+                continue;
+            }
+            let millis = match (zero, session.arrival(index)) {
+                (Some(zero), Some(at)) if at >= zero => {
+                    i64::try_from(at.duration_since(zero).as_millis()).unwrap_or(i64::MAX)
+                }
+                (Some(zero), Some(at)) => {
+                    -i64::try_from(zero.duration_since(at).as_millis()).unwrap_or(i64::MAX)
+                }
+                _ => 0,
+            };
+            let line = render_full(
+                std::slice::from_ref(packet),
+                self.options,
+                self.extras,
+                self.entities,
+                &mut self.labels,
+            )
+            .into_iter()
+            .next();
+            entries.push(TimelineEntry {
+                index,
+                millis,
+                name: packet.name().trim_start_matches("minecraft:").to_owned(),
+                line,
+            });
+        }
+        entries
     }
 }
 
@@ -2606,5 +3327,95 @@ mod tests {
         assert!(labels.contains(&"more 2/2 @Alpha"), "{labels:?}");
         let place = report.get("place @Bravo").unwrap();
         assert!(place.contains("block_update (3, -60, 3) stone"), "{place}");
+    }
+
+    #[test]
+    fn m10_entity_render_lines() {
+        use plank_protocol::packets::play::{BundleDelimiter, RemoveEntities, TakeItemEntity};
+        use plank_protocol::types::LpVec3;
+        let packets = vec![
+            captured(&BundleDelimiter),
+            captured(&AddEntity {
+                entity_id: VarInt(40),
+                uuid: uuid::Uuid::nil(),
+                entity_type: VarInt(
+                    i32::try_from(
+                        plank_items::registry::id_of("minecraft:entity_type", "minecraft:tnt")
+                            .unwrap(),
+                    )
+                    .unwrap(),
+                ),
+                x: 20.5,
+                y: -60.0,
+                z: 0.5,
+                velocity: LpVec3::ZERO,
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: VarInt(0),
+            }),
+            captured(&BundleDelimiter),
+            captured(&MoveEntityPos {
+                entity_id: VarInt(40),
+                delta: VecDelta::Linear {
+                    xa: 0,
+                    ya: -164,
+                    za: 0,
+                },
+                on_ground: false,
+            }),
+            captured(&TakeItemEntity {
+                item_id: VarInt(40),
+                player_id: VarInt(7),
+                amount: VarInt(1),
+            }),
+            captured(&RemoveEntities {
+                entity_ids: vec![VarInt(40), VarInt(41)],
+            }),
+            captured(&AddTransientBlock {
+                pos: BlockPos::new(1, -60, 2),
+                block_state: VarInt(stone()),
+            }),
+            captured(&EntityEvent::new(7, 28)),
+        ];
+        let mut labels = EntityLabels::default();
+        labels.player(7, "Alpha");
+        // Off by default: nothing is rendered.
+        assert!(render(&packets, RenderOptions::default()).is_empty());
+        let lines = render_full(
+            &packets,
+            RenderOptions::default(),
+            RenderExtras::default(),
+            EntityRender::ALL,
+            &mut labels,
+        );
+        assert_eq!(
+            lines,
+            [
+                "bundle",
+                "add_entity E1 tnt at (20.5, -60, 0.5) data 0 motion (0.0000, 0.0000, 0.0000)",
+                "bundle",
+                "move E1 (0, -164, 0)/4096",
+                "take E1 by @Alpha 1",
+                "remove [E1, #41]",
+                "transient_block (1, -60, 2) stone",
+                "entity_event @Alpha 28",
+            ]
+        );
+        assert_eq!(labels.id_of("E1"), Some(40));
+        assert_eq!(command_coordinate(1.0), "1.0");
+        assert_eq!(command_coordinate(-60.0), "-60.0");
+        assert_eq!(command_coordinate(15.875), "15.875");
+        assert!(is_rendered_full(
+            &packets[3],
+            RenderOptions::default(),
+            RenderExtras::default(),
+            EntityRender::ALL
+        ));
+        assert!(!is_rendered_packet(
+            &packets[3],
+            RenderOptions::default(),
+            RenderExtras::default()
+        ));
     }
 }

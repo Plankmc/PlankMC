@@ -1402,6 +1402,134 @@
       "kind": "nbt-gzip",
       "source": "S/level.dat",
       "note": "level.dat of the normal-terrain snapshot S"
+    },
+    {
+      "path": "m10/x1/add_entity.falling_sand.bin",
+      "bytes": 47,
+      "sha256": "7b8581d51f8ff29e02bfb70390c864aa88a749742bdd2bd52bba0bc56dc30c99",
+      "kind": "packet",
+      "source": "m10/x1/s1/add_entity.s1.0.alpha.bin",
+      "note": "falling sand summoned at (2.5, -59, 9.5) (S1): type falling_block, data 121 (the sand state), zero motion"
+    },
+    {
+      "path": "m10/x1/add_entity.primed_tnt.bin",
+      "bytes": 53,
+      "sha256": "3092814d6330337cb2fb5aca535010d938aa0c644fa9affc0106af50bc1b4878",
+      "kind": "packet",
+      "source": "m10/x1/s2/add_entity.s2.2.alpha.bin",
+      "note": "TNT primed by a lever at (20, -60, 0) (S2): type tnt, data 0, the random launch motion (0.0145, 0.2, 0.0137)"
+    },
+    {
+      "path": "m10/x1/add_transient_block.sand_landing.bin",
+      "bytes": 9,
+      "sha256": "a2086c9a3926e99bf0ff7bf5e58b1d5af538842aefd7c40358dbe3dfcfbbc679",
+      "kind": "packet",
+      "source": "m10/x1/s1/add_transient_block.s1.0.alpha.bin",
+      "note": "falling sand landing at (2, -60, 9) (S1): the sand state, sent between the landing's block_update and the entity's removal"
+    },
+    {
+      "path": "m10/x1/entity_event.op_level_0.bin",
+      "bytes": 5,
+      "sha256": "b3a9f1534cdd6572ed363f6766b1fe8b86afe4d38b8be6c47d063c6437090122",
+      "kind": "packet",
+      "source": "m10/x1/s1/entity_event.s1.1.bravo.bin",
+      "note": "`deop Bravo` (S1): Bravo's own entity, event 24 (permission level 0)"
+    },
+    {
+      "path": "m10/x1/entity_event.op_level_4.bin",
+      "bytes": 5,
+      "sha256": "0d9064b35caf3050b93b3e05844bdffdeaf2823c5c0ccdb9e72d15063d7ed89f",
+      "kind": "packet",
+      "source": "m10/x1/s1/entity_event.s1.0.bravo.bin",
+      "note": "`op Bravo` (S1): Bravo's own entity, event 28 (permission level 4)"
+    },
+    {
+      "path": "m10/x1/explode.tnt_in_water.bin",
+      "bytes": 82,
+      "sha256": "37d7e57f8be4cc3a868a9d8dbd2d79b9dcc0974792455f6f41077f4773804129",
+      "kind": "packet",
+      "source": "m10/x1/s2/explode.s2.7.alpha.bin",
+      "note": "a TNT exploding in water at (12.5, -62.33, -47.5) (S2): radius 4, 0 blocks, knockback present and zero, explosion_emitter, the default block particles"
+    },
+    {
+      "path": "m10/x1/explode.tnt_player_3_blocks.bin",
+      "bytes": 82,
+      "sha256": "8c979c6d9993d7273b691504b10d75cbf41db482a6de8929edca129f813259b3",
+      "kind": "packet",
+      "source": "m10/x1/s2/explode.s2.0.bravo.bin",
+      "note": "a lever-primed TNT at (20.647, -59.939, 0.639) seen by a creative player 3 blocks east (S2): radius 4, 95 blocks, knockback (0.5636, 0.3080, -0.0275)"
+    },
+    {
+      "path": "m10/x1/explode.tnt_player_61_blocks.bin",
+      "bytes": 58,
+      "sha256": "edcc40400f73459b43f8e5d3af9979df4d8dc61991f113ddea74fb817aeaeecd",
+      "kind": "packet",
+      "source": "m10/x1/s2/explode.s2.0.charlie.bin",
+      "note": "the same explosion seen by a player 61 blocks away (S2): no knockback"
+    },
+    {
+      "path": "m10/x1/explode.tnt_player_6_blocks.bin",
+      "bytes": 82,
+      "sha256": "b6af1ffa1bc882666ea3f959c7df7741dfa2cfb8aed53600ec47847ba1c93a3e",
+      "kind": "packet",
+      "source": "m10/x1/s2/explode.s2.0.alpha.bin",
+      "note": "the same explosion seen by a creative player 6 blocks west (S2): knockback (-0.2242, 0.0569, -0.0051)"
+    },
+    {
+      "path": "m10/x1/remove_entities.sand_landing.bin",
+      "bytes": 2,
+      "sha256": "c79b932e1e1da3c0e098e5ad2c422937eb904a76cf61d83975a74a68fbb04b99",
+      "kind": "packet",
+      "source": "m10/x1/s1/remove_entities.s1.0.alpha.bin",
+      "note": "the landed falling sand's removal (S1): one id"
+    },
+    {
+      "path": "m10/x1/set_entity_data.item_stack.bin",
+      "bytes": 8,
+      "sha256": "63b2193e9cb79c85e36a19dca01c81866a6263449a1ba0842daf500910e2f29f",
+      "kind": "packet",
+      "source": "m10/x1/s1/set_entity_data.s1.0.alpha.bin",
+      "note": "an item entity's stack in its spawn bundle (S1): index 8, 1 cobblestone"
+    },
+    {
+      "path": "m10/x1/set_entity_motion.falling_sand.bin",
+      "bytes": 7,
+      "sha256": "8ba77f36b296d3128a321591090b63085cc4715cfd9c94f48e59a8dd32d8cfee",
+      "kind": "packet",
+      "source": "m10/x1/s1/set_entity_motion.s1.0.alpha.bin",
+      "note": "falling sand's first tracker motion (S1): (0, -0.0392, 0)"
+    },
+    {
+      "path": "m10/x1/set_experience.orb_total_1.bin",
+      "bytes": 6,
+      "sha256": "95716b71d7d68b70cc2ddf9e2881164d7b3e7c203e735153c1d666fce9a070c4",
+      "kind": "packet",
+      "source": "m10/x1/s6/set_experience.s6.0.alpha.bin",
+      "note": "a survival player taking an orb of 1 from 0 (S6): level 0, progress 1/7, total 1"
+    },
+    {
+      "path": "m10/x1/set_experience.orb_total_7_level_1.bin",
+      "bytes": 6,
+      "sha256": "827007c9c5205c7ee3613b642e3277ee753d394766207bcc724c73a25316f500",
+      "kind": "packet",
+      "source": "m10/x1/s6/set_experience.s6.6.alpha.bin",
+      "note": "the seventh orb of 1 (S6): level 1, progress 0, total 7"
+    },
+    {
+      "path": "m10/x1/take_item_entity.item_pickup.bin",
+      "bytes": 3,
+      "sha256": "61cb19c66b314eefad58962a7f12f33094ede0022174e2baf1f7d95fca0a1b9c",
+      "kind": "packet",
+      "source": "m10/x1/s1/take_item_entity.s1.0.alpha.bin",
+      "note": "Alpha picking up a 1-stone item whose pickup delay ran out (S1): item, collector, count 1"
+    },
+    {
+      "path": "m10/x1/teleport_entity.item_tp.bin",
+      "bytes": 62,
+      "sha256": "001719bd4cacb91a436bce84439ab75a4244085b99a8137955b265af0955715e",
+      "kind": "packet",
+      "source": "m10/x1/s1/teleport_entity.s1.0.alpha.bin",
+      "note": "`tp` of an item to (3.5, -60, 3.5) (S1): zero delta and rotation, no relative flags, on ground"
     }
   ]
 }
