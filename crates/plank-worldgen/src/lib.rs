@@ -38,6 +38,7 @@ use plank_world::{Chunk, HeightmapKind};
 pub mod biome;
 pub mod climate;
 pub mod density;
+pub mod material;
 pub mod noise;
 pub mod random;
 
