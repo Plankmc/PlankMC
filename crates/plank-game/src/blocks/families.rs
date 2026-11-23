@@ -1293,6 +1293,9 @@ impl BlockBehaviour for FamiliesBehaviour {
         match reactor(state) {
             Reactor::NoteBlock => note::attack(world, state, pos, player),
             Reactor::RedstoneOre => ore::attack(world, state, pos, player),
+            Reactor::Falling(super::reactor::FallingKind::DragonEgg) => {
+                crate::blocks::falling::dragon_egg_attack(world, state, pos);
+            }
             _ => {}
         }
     }

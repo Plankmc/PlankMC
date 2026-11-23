@@ -1404,7 +1404,8 @@ mod m9b {
         assert_eq!(world.state(p(20, 0, 0)), 0);
         assert!(dropped(&mut world, p(20, 0, 0)));
         // An unsupported stalactite schedules its fall in 2 ticks, ignores shape updates while
-        // it waits, and stays after the tick (falling blocks are M10).
+        // it waits, and falls at the tick (M10 D17). Still a tip, it ends the column: the one
+        // below falls at its own tick 2 ticks later.
         world.put(p(23, 3, 0), s("stone"));
         place(&mut world, &up(), "pointed_dripstone", bottom(p(23, 3, 0)));
         let stalactite = world.state(p(23, 2, 0));
@@ -1414,8 +1415,12 @@ mod m9b {
         assert_eq!(thickness(&world, p(23, 1, 0)), Some("tip"));
         assert_eq!(world.state(p(23, 2, 0)), stalactite, "still a tip");
         world.step(2);
-        assert_eq!(world.state(p(23, 2, 0)), stalactite);
+        assert_eq!(world.state(p(23, 2, 0)), 0);
         assert_eq!(tick_delay(&world, p(23, 2, 0), stalactite), None);
+        let below = world.state(p(23, 1, 0));
+        assert_eq!(tick_delay(&world, p(23, 1, 0), below), Some(2));
+        world.step(2);
+        assert_eq!(world.state(p(23, 1, 0)), 0);
     }
 
     #[test]

@@ -861,6 +861,9 @@ impl ServerState {
         if runs {
             self.tick_random();
         }
+        // M10 D8 (S1): the entities the block ticks spawned (falling blocks) pair at once,
+        // before the chunk broadcast sends the cells they left.
+        self.drain_entity_events();
 
         // 6a. Outbox drain 1 and the chunk broadcast (M7 D7): the outbox's packet side effects,
         // then the light updates of the holders whose light changed (M8 D35), then each changed

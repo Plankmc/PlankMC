@@ -18,8 +18,9 @@
 //!   merging). A speleothem whose base side lost its hold schedules a tick (1 for a
 //!   stalagmite, 2 for a stalactite) and keeps its state; a stalactite with that tick pending
 //!   ignores its shape updates.
-//! * **The tick** destroys an unsupported stalagmite with drops; a stalactite would fall as a
-//!   falling block, which is M10 (nothing happens; it stays where it is).
+//! * **The tick** destroys an unsupported stalagmite with drops; a stalactite falls with the
+//!   column below it as falling blocks ([`crate::blocks::falling::spawn_falling_stalactite`],
+//!   M10 design D17).
 
 use plank_types::BlockPos;
 
@@ -150,10 +151,12 @@ pub fn update_shape(world: &mut dyn BlockWorld, update: &ShapeUpdate) -> u16 {
     )
 }
 
-/// The scheduled tick: an unsupported stalagmite is destroyed with drops; a stalactite would
-/// fall (a falling block entity, M10), so nothing happens to it.
+/// The scheduled tick: an unsupported stalagmite is destroyed with drops; otherwise a
+/// stalactite falls with the column below it (`spawnFallingStalactite`, M10 design D17).
 pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     if points(state, Direction::Up) && !can_survive(world.as_dyn(), state, pos) {
         destroy_block(world, pos, true, None, UPDATE_LIMIT);
+    } else {
+        crate::blocks::falling::spawn_falling_stalactite(world, state, pos);
     }
 }

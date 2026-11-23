@@ -9,17 +9,18 @@
 //! * farmland that cannot survive, and a dirt path whatever is above it, turn into dirt with
 //!   flags 3, pushing entities up ([`crate::entity::push_up`], M10 design D40);
 //! * scaffolding recomputes `distance` and `bottom`: a new distance of 7 destroys it with
-//!   drops, unless it already was 7 (vanilla makes it fall, which does nothing until M10, D1);
-//!   any other change is set with flags 3;
+//!   drops, unless it already was 7: then it falls as a falling block (M10 design D17); any
+//!   other change is set with flags 3;
 //! * falling blocks (sand, gravel, concrete powder, anvils, dragon eggs, suspicious sand and
-//!   gravel) do nothing until falling blocks exist (D1, M10).
+//!   gravel) fall when the block below is free and they are not below `min_y`
+//!   ([`crate::blocks::falling::start_falling`], M10 design D17).
 
 use plank_types::BlockPos;
 
 use super::state::{self, get_int};
 use super::{Family, family, plants, tier2_chorus, tier2_scaffolding, tier2_stalks, tier2_tilled};
 use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
-use crate::world::{BlockWorld, destroy_block};
+use crate::world::{BlockWorld, Direction, destroy_block, relative};
 
 /// The block farmland and dirt paths turn into.
 const DIRT: &str = "minecraft:dirt";
@@ -70,12 +71,15 @@ fn turn_to_dirt(world: &mut dyn BlockWorld, pos: BlockPos) {
 }
 
 /// `ScaffoldingBlock.tick`: `distance` and `bottom` recomputed. A distance of 7 destroys a
-/// scaffolding that had a smaller one (with drops) and leaves one that already had 7 alone
-/// (vanilla's fall, D1); any other change is set with flags 3.
+/// scaffolding that had a smaller one (with drops) and makes one that already had 7 fall as a
+/// falling block with the recomputed state (M10 design D17); any other change is set with
+/// flags 3.
 pub fn scaffolding(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     let updated = tier2_scaffolding::recomputed(world.as_dyn(), state, pos);
     if get_int(updated, "distance") == Some(tier2_scaffolding::MAX_DISTANCE) {
-        if get_int(state, "distance") != Some(tier2_scaffolding::MAX_DISTANCE) {
+        if get_int(state, "distance") == Some(tier2_scaffolding::MAX_DISTANCE) {
+            crate::entity::falling_block::fall(world, pos, updated);
+        } else {
             destroy_block(world, pos, true, None, UPDATE_LIMIT);
         }
     } else if updated != state {
@@ -83,10 +87,16 @@ pub fn scaffolding(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     }
 }
 
-/// The tick of falling blocks (sand, gravel, concrete powder, anvils, dragon eggs, suspicious
-/// sand and gravel): they do nothing until falling blocks exist (M10).
+/// `FallingBlock.tick` of sand, gravel, concrete powder, anvils, dragon eggs and suspicious
+/// sand and gravel: when the block below is free (`isFree`) and the block is not below
+/// `min_y`, it falls ([`crate::blocks::falling::start_falling`]: the hole, then the entity;
+/// anvils hurt, brushable blocks never drop). A brushable block's brushing reset
+/// (`checkReset`) has nothing to reset: brushing is not simulated.
 pub fn falling(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let _ = (world, state, pos);
+    let below = world.state(relative(pos, Direction::Down));
+    if crate::blocks::falling::is_free(below) && pos.y >= world.min_y() {
+        crate::blocks::falling::start_falling(world, state, pos);
+    }
 }
 
 #[cfg(test)]
@@ -337,8 +347,7 @@ mod tests {
     }
 
     /// D14: scaffolding recomputes distance and bottom; an arm that loses its support climbs
-    /// to 7 one tick at a time and is destroyed with drops; one already at 7 stays (its fall
-    /// does nothing, D1).
+    /// to 7 one tick at a time and is destroyed with drops.
     #[test]
     fn scaffolding_recompute() {
         // A wrong distance and bottom on a sturdy block are corrected (flags 3).
@@ -350,12 +359,8 @@ mod tests {
         assert_eq!(scaffold_at(&world, p(0, 65, 0)), Some((0, false)));
         assert_eq!(world.changed(), [p(0, 65, 0)]);
 
-        // A floating scaffolding already at 7 stays as it is.
-        world.put(p(5, 70, 5), scaffold(7, true));
-        schedule(&mut world, p(5, 70, 5), 1);
-        world.step(2);
-        assert_eq!(world.state(p(5, 70, 5)), scaffold(7, true));
-        assert!(destroyed(&mut world).is_empty());
+        // A floating scaffolding already at 7 falls (M10 D17; `scaffolding_distance_7_falls`
+        // in the falling block tests follows it).
 
         // An arm: S0 on stone, S1 beside it. The stone goes; S0 and S1 take turns, each tick
         // the one that changed last runs first (its own `onPlace` tick was scheduled before
@@ -390,38 +395,5 @@ mod tests {
         world.step(1);
         assert_eq!(destroyed(&mut world), [(s0, scaffold(6, true))]);
         assert_eq!(world.state(s0), 0);
-    }
-
-    /// D14, D1: the ticks of falling blocks run and do nothing.
-    #[test]
-    fn falling_tick_does_nothing() {
-        let mut world = MemoryWorld::new();
-        let blocks = [
-            "sand",
-            "red_sand",
-            "gravel",
-            "suspicious_sand",
-            "suspicious_gravel",
-            "red_concrete_powder",
-            "anvil",
-            "dragon_egg",
-        ];
-        let at = |i: usize| p(i32::try_from(i).unwrap() * 2, 80, 0);
-        for (i, block) in blocks.iter().enumerate() {
-            world.put(at(i), s(block));
-            schedule(&mut world, at(i), 2);
-        }
-        world.step(3);
-        for (i, block) in blocks.iter().enumerate() {
-            assert_eq!(world.state(at(i)), s(block), "{block}");
-            assert!(!has_scheduled_tick(
-                &world,
-                TickKind::Block,
-                at(i),
-                block_id(s(block))
-            ));
-        }
-        assert!(world.changed().is_empty());
-        assert!(world.context().events.events().is_empty());
     }
 }

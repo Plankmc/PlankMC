@@ -950,6 +950,9 @@ fn menu_blocks_outside_m7_consume_the_click_without_a_menu() {
     for block in ["minecraft:stonecutter", "minecraft:anvil"] {
         let mut setup = setup("stone");
         let target = setup.target;
+        // The target floats: an anvil would fall (M10 D17), so it gets a floor.
+        let below = BlockPos::new(target.x, target.y - 1, target.z);
+        put_block(&mut setup, below, "minecraft:stone");
         put_block(&mut setup, target, block);
         let observer = observe(&mut setup);
         place_on_top(&mut setup.state, target, 1);

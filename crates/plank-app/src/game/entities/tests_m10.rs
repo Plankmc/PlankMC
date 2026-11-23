@@ -54,10 +54,11 @@ fn kinds(sent: &[(i32, Vec<u8>)]) -> Vec<i32> {
     sent.iter().map(|(k, _)| *k).collect()
 }
 
-/// A summoned falling sand block hanging at `pos` (the falling block's tick is FB's, W3: it
-/// does not move yet).
+/// A summoned falling sand block hanging at `pos` (`NoGravity`: it stays where it is, FB W3).
 fn sand_at(state: &mut ServerState, pos: Vec3) -> i32 {
-    let nbt = Compound::new().with("BlockState", "minecraft:sand");
+    let nbt = Compound::new()
+        .with("BlockState", "minecraft:sand")
+        .with("NoGravity", true);
     state
         .summon_entity("minecraft:falling_block", pos, Some(&nbt))
         .unwrap()
@@ -348,7 +349,8 @@ fn save_load_each_kind() {
             }
             EntityKind::FallingBlock(block) => {
                 assert_eq!(block.state, default_state("minecraft:red_sand").unwrap());
-                assert_eq!(block.time, 5);
+                // It ticks from the save on (FB W3).
+                assert!(block.time >= 5, "{}", block.time);
                 "falling"
             }
             EntityKind::PrimedTnt(primed) => {

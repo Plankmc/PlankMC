@@ -1,7 +1,6 @@
 //! Orientation families: axis from the clicked face, facing rules, chests (pairing), hoppers,
 //! rods, amethyst clusters, and falling blocks (sand, anvils, concrete powder), which schedule
-//! their fall tick like vanilla; the tick runs and does nothing until M10
-//! ([`super::ticked::falling`], M9 D1).
+//! their fall tick like vanilla ([`super::ticked::falling`], M10 D17).
 
 use plank_types::BlockPos;
 
@@ -14,9 +13,6 @@ use crate::blocks::shape_update::ShapeUpdate;
 use crate::interaction::place_context::PlaceContext;
 use crate::world::ticks::{TickKind, TickPriority, schedule_tick};
 use crate::world::{BlockWorld, Direction, block_id, relative};
-
-/// `FallingBlock.getDelayAfterPlace`.
-pub const FALL_DELAY: i32 = 2;
 
 /// `getStateForPlacement` of the orientation families (`fresh` is the default state with
 /// its water).
@@ -182,7 +178,8 @@ fn chest_update(update: &ShapeUpdate) -> u16 {
     state
 }
 
-/// `scheduleTick(pos, block, 2)` of a falling block.
+/// `scheduleTick(pos, block, getDelayAfterPlace())` of a falling block (2; 5 for the dragon
+/// egg, [`crate::blocks::falling::fall_delay`]).
 pub fn schedule_fall(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     let block = block_id(state);
     if block != u32::MAX {
@@ -191,7 +188,7 @@ pub fn schedule_fall(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
             TickKind::Block,
             pos,
             block,
-            FALL_DELAY,
+            crate::blocks::falling::fall_delay(state),
             TickPriority::Normal,
         );
     }

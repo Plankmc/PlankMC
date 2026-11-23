@@ -63,8 +63,7 @@ use plank_nbt::{Compound, Tag};
 use plank_ports::LevelId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::{
-    AddTransientBlock, EntityDataItem, EntityDataValue, LevelEvent, Sound, SoundEventRef,
-    TakeItemEntity,
+    EntityDataItem, EntityDataValue, LevelEvent, Sound, SoundEventRef, TakeItemEntity,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, Encode, Packet, encode_packet};
@@ -736,13 +735,7 @@ impl ServerState {
                 }
             }
             EntityEvent::AddTransientBlock { id, pos, state } => {
-                if let Some(packet) = encode(&AddTransientBlock {
-                    pos: *pos,
-                    block_state: VarInt(i32::from(*state)),
-                }) {
-                    self.tracking
-                        .send_to_entity_viewers(*id, &packet, &mut self.players);
-                }
+                self.send_falling_landing(*id, *pos, *state);
             }
             EntityEvent::TeleportEntity { id } => {
                 if let Some((view, _)) = self
