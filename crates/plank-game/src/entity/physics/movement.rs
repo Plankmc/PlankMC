@@ -1,14 +1,56 @@
-//! `Entity.move` (M10 design D10, EN §1.4): the `noPhysics` free move; the piston clamp ±0.51
-//! per axis per game tick; the stuck-speed multiplier; `collide`; the step-up candidates; the
-//! fall-distance clip reset; the collision flags; the supporting block; `checkFallDamage`
-//! with the block's `fall_on`; the bounce (`update_entity_movement_after_fall_on`); the block
-//! speed factor. Gravity and drag per type come from [`gravity_and_drag`].
+//! `Entity.move` (M10 design D10, EN §1.4) for the stored entities, in vanilla's order:
 //!
-//! W0 stub: entities do not move. MV (W1) ports it; the M7 item sweep in
-//! [`crate::entity::item`] is replaced then.
+//! 1. a `noPhysics` entity (an item stuck in a block this tick) translates freely and clears
+//!    its collision flags;
+//! 2. a piston move is clamped to ±0.51 per axis per game tick (only its first non-zero axis
+//!    counts; a result of at most 1e-5 is no move);
+//! 3. a pending stuck-speed multiplier (cobweb, powder snow, sweet berry bush; longer than
+//!    √1e-7) scales the movement (not a piston's) and zeroes the motion;
+//! 4. [`collide_entity`] clips the movement;
+//! 5. the position changes when the clipped movement is longer than √1e-7 or almost all of the
+//!    movement was kept (so a box 1e-7 short of a wall stays put, S7); before that, an entity
+//!    that is falling and moves at least one block resets its fall distance when an 8-block ray
+//!    along the movement meets a `#fall_damage_resetting` block or water; the movement is
+//!    recorded for the block contact pass;
+//! 6. the flags: a sideways collision when X or Z was clipped by more than 1e-5, a vertical
+//!    collision when Y was clipped at all, on ground when that was downwards, then the
+//!    supporting block ([`super::support`]);
+//! 7. `checkFallDamage`: out of water a fall adds to the fall distance (as a float); landing
+//!    with a fall runs the block's `fall_on` (at the legacy on-position, 0.2 below) and the
+//!    distance resets;
+//! 8. the bounce (`restituteMovementAfterCollisions`): a sideways collision reverses the
+//!    clipped axis by the entity's restitution (0 for every M10 kind); a vertical collision
+//!    from above faster than gravity on a block outside `#suppresses_bounce` takes the block's
+//!    restitution (× 0.8 for a non-living entity: slime 0.8, beds 0.6), and the new Y motion is
+//!    `(gravity × kept − old Y) × lerp(kept, 1, air drag) × restitution` where `kept` is the
+//!    share of the Y movement made; any other vertical collision stops the Y motion; a bounce
+//!    asks the tracker for a position sync;
+//! 9. the block speed factor (soul sand and honey 0.4) scales the lateral motion: the block at
+//!    the position (water and bubble columns count as themselves), else the block below.
+//!
+//! Movement sounds and `step` game events are `NONE` for every M10 kind. Gravity and drag per
+//! kind come from [`gravity_and_drag`]; ground friction from [`ground_friction`].
+//!
+//! The per-entity memory `Entity.move` needs between calls (the stuck multiplier, the
+//! supporting block, the piston deltas, the movements of the tick, "in water") is a
+//! [`MoveState`]; until the entity record carries one, a kind's tick holds it and calls
+//! [`move_with`] (see [`move_entity`]).
 
-use plank_types::Vec3;
+#![allow(
+    clippy::float_cmp,
+    clippy::neg_cmp_op_on_partial_ord,
+    reason = "vanilla's and Moonrise's exact comparisons (NaN included)"
+)]
 
+use plank_data::shapes::Aabb;
+use plank_types::{BlockPos, Vec3};
+
+use super::collide::collide_entity;
+use super::shapes::CollisionContext;
+use super::support::{self, Support};
+use crate::blocks::families::state::in_tag;
+use crate::entity::{Entity, EntityBase, EntityKind, EntityRef};
+use crate::fluids::state::fluid_state;
 use crate::world::BlockWorld;
 
 /// `MoverType`: who moves the entity.
@@ -71,14 +113,1519 @@ impl FallDamage {
     }
 }
 
-/// `Entity.move(mover, delta)` of the stored entity `id`: position, collision flags, fall
-/// distance and the block reactions, in vanilla's order.
+/// `Entity.Movement`: one recorded move of the tick, for the block contact pass (D11).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Movement {
+    /// Where the move started.
+    pub from: Vec3,
+    /// Where it ended.
+    pub to: Vec3,
+    /// The movement asked for (`axisDependentOriginalMovement`; `None` for merged or
+    /// synthesised moves).
+    pub delta: Option<Vec3>,
+}
+
+/// `movementThisTick` keeps at most this many moves (the oldest two merge).
+pub const MAX_MOVEMENTS: usize = 100;
+
+/// What `Entity.move` remembers about an entity between calls (fields of `Entity`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MoveState {
+    /// `stuckSpeedMultiplier`, set by cobwebs, powder snow and sweet berry bushes (CF).
+    pub stuck_speed_multiplier: Vec3,
+    /// The supporting block memory.
+    pub support: Support,
+    /// `pistonDeltas` (X, Y, Z).
+    pub piston_deltas: [f64; 3],
+    /// `pistonDeltasGameTime`.
+    pub piston_deltas_game_time: i64,
+    /// `movementThisTick`.
+    pub movements: Vec<Movement>,
+    /// `wasTouchingWater` (set by the fluid pass, CF): a fall in water does not count.
+    pub in_water: bool,
+}
+
+impl MoveState {
+    /// `addMovementThisTick`: records a move, merging the oldest two beyond
+    /// [`MAX_MOVEMENTS`].
+    pub fn record(&mut self, movement: Movement) {
+        if self.movements.len() >= MAX_MOVEMENTS {
+            let first = self.movements.remove(0);
+            let second = self.movements.remove(0);
+            self.movements.insert(
+                0,
+                Movement {
+                    from: first.from,
+                    to: second.to,
+                    delta: None,
+                },
+            );
+        }
+        self.movements.push(movement);
+    }
+
+    /// The first half of `applyEffectsFromBlocks`: the moves of the tick (taken, the record
+    /// cleared), one from `old_pos` to `pos` when there was none, and a closing one from the
+    /// last recorded end to `pos` when the entity has moved on since.
+    pub fn take_movements(&mut self, old_pos: Vec3, pos: Vec3) -> Vec<Movement> {
+        let mut movements = std::mem::take(&mut self.movements);
+        match movements.last() {
+            None => movements.push(Movement {
+                from: old_pos,
+                to: pos,
+                delta: None,
+            }),
+            Some(last) if last.to.distance_squared(pos) > f64::from(9.999_999_4e-11_f32) => {
+                movements.push(Movement {
+                    from: last.to,
+                    to: pos,
+                    delta: None,
+                });
+            }
+            Some(_) => {}
+        }
+        movements
+    }
+
+    /// `makeStuckInBlock`: the next move is scaled by `multiplier`.
+    pub fn make_stuck(&mut self, multiplier: Vec3) {
+        self.stuck_speed_multiplier = multiplier;
+    }
+}
+
+/// What `Entity.move` needs to know about the moving entity's class.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the entity class"
+)]
+pub struct MoveFacts {
+    /// `getGravity` (0 with `NoGravity`); the effective gravity of the bounce.
+    pub gravity: f64,
+    /// `getAirDrag`.
+    pub air_drag: f32,
+    /// `getBlockPosBelowThatAffectsMyMovement`'s offset ([`support::BELOW_OFFSET`], or
+    /// [`support::ITEM_BELOW_OFFSET`] for items and orbs).
+    pub below_offset: f32,
+    /// A living entity (full block restitution).
+    pub living: bool,
+    /// `maxUpStep` (0 for every M10 kind; players 0.6).
+    pub max_up_step: f32,
+    /// `isSuppressingBounce` (a sneaking player).
+    pub suppresses_bounce: bool,
+    /// `noPhysics` this tick.
+    pub no_physics: bool,
+    /// A falling block (powder snow is solid for it).
+    pub falling_block: bool,
+    /// `getEntityBounciness` (0 for every M10 kind).
+    pub bounciness: f64,
+}
+
+impl MoveFacts {
+    /// The facts of a non-living entity of motion kind `kind` (`no_gravity`: `NoGravity`).
+    pub const fn for_kind(kind: MotionKind, no_gravity: bool) -> Self {
+        let (gravity, air_drag) = gravity_and_drag(kind);
+        Self {
+            gravity: if no_gravity { 0.0 } else { gravity },
+            air_drag,
+            below_offset: match kind {
+                MotionKind::Item | MotionKind::ExperienceOrb => support::ITEM_BELOW_OFFSET,
+                MotionKind::FallingBlock | MotionKind::PrimedTnt => support::BELOW_OFFSET,
+            },
+            living: false,
+            max_up_step: 0.0,
+            suppresses_bounce: false,
+            no_physics: false,
+            falling_block: matches!(kind, MotionKind::FallingBlock),
+            bounciness: 0.0,
+        }
+    }
+
+    /// The facts of a stored entity (a static entity: no gravity, the default drag).
+    pub fn of(entity: &Entity) -> Self {
+        let kind = match &entity.kind {
+            EntityKind::Item(_) => MotionKind::Item,
+            EntityKind::ExperienceOrb(_) => MotionKind::ExperienceOrb,
+            EntityKind::FallingBlock(_) => MotionKind::FallingBlock,
+            EntityKind::PrimedTnt(_) => MotionKind::PrimedTnt,
+            EntityKind::Static(_) => {
+                return Self {
+                    gravity: 0.0,
+                    below_offset: support::BELOW_OFFSET,
+                    falling_block: false,
+                    ..Self::for_kind(MotionKind::PrimedTnt, true)
+                };
+            }
+        };
+        Self::for_kind(kind, entity.base.no_gravity)
+    }
+}
+
+/// Where an entity landed with a fall (`fallOn` ran).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Landing {
+    /// The block landed on (the legacy on-position).
+    pub pos: BlockPos,
+    /// Its state.
+    pub state: u16,
+    /// What the block's `fall_on` asks for; the kind applies it (`causeFallDamage`: only the
+    /// falling block hurts anything among the M10 kinds).
+    pub damage: FallDamage,
+}
+
+/// What one `Entity.move` did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MoveOutcome {
+    /// The position changed.
+    pub moved: bool,
+    /// The clipped movement.
+    pub movement: Vec3,
+    /// The entity landed with a fall.
+    pub landing: Option<Landing>,
+    /// The entity bounced (the tracker syncs its position).
+    pub bounced: bool,
+}
+
+/// `Entity.move(mover, delta)` of the stored entity `id` with a fresh [`MoveState`]: position,
+/// collision flags, fall distance and the block reactions, in vanilla's order. The state's
+/// memory (supporting block, stuck multiplier, piston deltas, moves of the tick) is lost; a
+/// kind's tick keeps its own [`MoveState`] and calls [`move_with`].
 pub fn move_entity(world: &mut dyn BlockWorld, id: i32, mover: MoverType, delta: Vec3) {
-    let _ = (world, id, mover, delta);
+    let Some(facts) = world.context_ref().entities.get(id).map(MoveFacts::of) else {
+        return;
+    };
+    // The state lives in the entity (`EntityBase::physics`): take it out for the move, so the
+    // world stays borrowable, and put it back afterwards.
+    let mut state =
+        base_mut(world, id).map_or_else(MoveState::default, |b| std::mem::take(&mut b.physics));
+    move_with(world, id, &mut state, &facts, mover, delta);
+    if let Some(base) = base_mut(world, id) {
+        base.physics = state;
+    }
+}
+
+/// The stored entity's common fields.
+fn base(world: &dyn BlockWorld, id: i32) -> Option<&EntityBase> {
+    world.context_ref().entities.get(id).map(|e| &e.base)
+}
+
+/// The stored entity's common fields, mutable.
+fn base_mut(world: &mut dyn BlockWorld, id: i32) -> Option<&mut EntityBase> {
+    world.context().entities.get_mut(id).map(|e| &mut e.base)
+}
+
+/// `Entity.setPos`: the position, and the index entry following it.
+fn set_pos(world: &mut dyn BlockWorld, id: i32, pos: Vec3) {
+    if let Some(base) = base_mut(world, id) {
+        base.pos = pos;
+    }
+    world.context().entities.moved(id);
+}
+
+/// `Entity.move(mover, delta)` of the stored entity `id` with its [`MoveState`] and class
+/// facts; see the module documentation.
+#[allow(
+    clippy::too_many_lines,
+    reason = "vanilla's `Entity.move`, step by step"
+)]
+pub fn move_with(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    state: &mut MoveState,
+    facts: &MoveFacts,
+    mover: MoverType,
+    mut delta: Vec3,
+) -> MoveOutcome {
+    let mut outcome = MoveOutcome::default();
+    let Some(start) = base(world, id).cloned() else {
+        return outcome;
+    };
+    if facts.no_physics {
+        let pos = add(start.pos, delta);
+        set_pos(world, id, pos);
+        if let Some(base) = base_mut(world, id) {
+            base.horizontal_collision = false;
+            base.vertical_collision = false;
+            base.vertical_collision_below = false;
+            base.minor_horizontal_collision = false;
+        }
+        outcome.moved = true;
+        outcome.movement = delta;
+        return outcome;
+    }
+    if mover == MoverType::Piston {
+        delta = limit_piston_movement(world.game_time(), state, delta);
+        if delta == Vec3::ZERO {
+            return outcome;
+        }
+    }
+    let multiplier = state.stuck_speed_multiplier;
+    if length_sqr(multiplier) > 1.0e-7 {
+        if mover != MoverType::Piston {
+            delta = Vec3::new(
+                delta.x * multiplier.x,
+                delta.y * multiplier.y,
+                delta.z * multiplier.z,
+            );
+        }
+        state.stuck_speed_multiplier = Vec3::ZERO;
+        if let Some(base) = base_mut(world, id) {
+            base.motion = Vec3::ZERO;
+        }
+    }
+
+    let context = CollisionContext::of_entity(EntityRef::Stored(id), &start, facts.falling_block);
+    let aabb = start.bounding_box();
+    let movement = collide_entity(
+        world.as_dyn(),
+        &aabb,
+        delta,
+        &context,
+        facts.max_up_step,
+        start.on_ground,
+    );
+    outcome.movement = movement;
+    let moved_sqr = length_sqr(movement);
+    let mut fall_distance = start.fall_distance;
+    let mut pos = start.pos;
+    if moved_sqr > 1.0e-7 || length_sqr(delta) - moved_sqr < 1.0e-7 {
+        if fall_distance != 0.0
+            && moved_sqr >= 1.0
+            && fall_reset_ray_hits(world.as_dyn(), pos, movement)
+        {
+            fall_distance = 0.0;
+        }
+        let new_pos = add(pos, movement);
+        state.record(Movement {
+            from: pos,
+            to: new_pos,
+            delta: Some(delta),
+        });
+        pos = new_pos;
+        set_pos(world, id, pos);
+        outcome.moved = true;
+    }
+
+    let x_collision = !mth_equal(delta.x, movement.x);
+    let z_collision = !mth_equal(delta.z, movement.z);
+    let horizontal = x_collision || z_collision;
+    let moved_vertically = delta.y.abs() > 0.0;
+    // The server is authoritative for its entities: the vertical flags always follow.
+    #[allow(clippy::float_cmp, reason = "vanilla compares exactly")]
+    let vertical = delta.y != movement.y;
+    let below = vertical && delta.y < 0.0;
+    let on_ground = below;
+    let moved_box = moved_box(&start, pos);
+    support::check_supporting_block(
+        world.as_dyn(),
+        &context,
+        &mut state.support,
+        &moved_box,
+        pos,
+        on_ground,
+        Some(movement),
+    );
+    if let Some(base) = base_mut(world, id) {
+        base.horizontal_collision = horizontal;
+        base.vertical_collision = vertical;
+        base.vertical_collision_below = below;
+        base.on_ground = on_ground;
+        base.minor_horizontal_collision = false;
+        base.fall_distance = fall_distance;
+    }
+
+    // `checkFallDamage` at the legacy on-position.
+    let effect_pos = support::on_pos(
+        world.as_dyn(),
+        pos,
+        state.support.block,
+        support::LEGACY_OFFSET,
+    );
+    let effect_state = world.state(effect_pos);
+    if !state.in_water && movement.y < 0.0 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla subtracts the movement as a float"
+        )]
+        let fallen = movement.y as f32;
+        fall_distance -= f64::from(fallen);
+    }
+    if on_ground {
+        if fall_distance > 0.0 {
+            if let Some(base) = base_mut(world, id) {
+                base.fall_distance = fall_distance;
+            }
+            let behaviour = world.behaviour();
+            let damage = behaviour.fall_on(
+                world,
+                effect_state,
+                effect_pos,
+                EntityRef::Stored(id),
+                fall_distance,
+            );
+            outcome.landing = Some(Landing {
+                pos: effect_pos,
+                state: effect_state,
+                damage,
+            });
+        }
+        fall_distance = 0.0;
+    }
+    let Some(base) = base_mut(world, id) else {
+        return outcome;
+    };
+    base.fall_distance = fall_distance;
+    if base.removal.is_some() {
+        return outcome;
+    }
+
+    if (moved_vertically && vertical) || horizontal {
+        let current = base.motion;
+        let (after, bounced) = restitute(
+            facts,
+            current,
+            movement,
+            x_collision,
+            z_collision,
+            vertical,
+            below,
+            effect_state,
+        );
+        base.motion = after;
+        if bounced {
+            // `bounceOn` has no M10 implementer; game event `bounce` (M11).
+            base.sync_position = true;
+            outcome.bounced = true;
+        }
+    }
+
+    let factor = f64::from(block_speed_factor(
+        world.as_dyn(),
+        pos,
+        state.support.block,
+        facts,
+    ));
+    if let Some(base) = base_mut(world, id) {
+        base.motion = Vec3::new(
+            base.motion.x * factor,
+            base.motion.y,
+            base.motion.z * factor,
+        );
+    }
+    outcome
+}
+
+/// `restituteMovementAfterCollisions`: the motion after a collision, and whether it bounced.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "vanilla's collision facts"
+)]
+fn restitute(
+    facts: &MoveFacts,
+    current: Vec3,
+    movement: Vec3,
+    x_collision: bool,
+    z_collision: bool,
+    vertical: bool,
+    below: bool,
+    effect_state: u16,
+) -> (Vec3, bool) {
+    let mut restitution = if facts.suppresses_bounce {
+        0.0
+    } else {
+        facts.bounciness
+    };
+    let mut after = current;
+    if x_collision {
+        after.x = -current.x * restitution;
+    }
+    if z_collision {
+        after.z = -current.z * restitution;
+    }
+    let mut bounced = restitution > 0.0 && (x_collision || z_collision);
+    if vertical {
+        if below {
+            restitution = if !(-current.y <= facts.gravity)
+                && !facts.suppresses_bounce
+                && !in_tag(effect_state, "minecraft:suppresses_bounce")
+            {
+                restitution.max(block_bounciness(effect_state, facts.living))
+            } else {
+                0.0
+            };
+        }
+        let (compensation, drag) = if restitution > 0.0 {
+            let portion = movement.y / current.y;
+            bounced = true;
+            (
+                portion * facts.gravity,
+                lerp(portion, 1.0, f64::from(facts.air_drag)),
+            )
+        } else {
+            (0.0, 1.0)
+        };
+        after.y = (compensation - current.y) * drag * restitution;
+    }
+    (after, bounced)
+}
+
+/// `getBlockBounciness`: the block's restitution, × 0.8 (as floats) for a non-living entity.
+fn block_bounciness(state: u16, living: bool) -> f64 {
+    let restitution = support::bounce_restitution(state);
+    f64::from(if living {
+        restitution
+    } else {
+        restitution * 0.8
+    })
+}
+
+/// `getBlockSpeedFactor`: the factor of the block at the position (water and bubble columns
+/// count as themselves), else of the block below that affects the movement.
+pub fn block_speed_factor(
+    world: &dyn BlockWorld,
+    pos: Vec3,
+    supporting: Option<BlockPos>,
+    facts: &MoveFacts,
+) -> f32 {
+    let here = world.state(floor_pos(pos));
+    let factor = support::speed_factor(here);
+    let is_fluid_block = matches!(
+        plank_data::blocks::block_of_state(here).map(|b| b.name),
+        Some("minecraft:water" | "minecraft:bubble_column")
+    );
+    #[allow(clippy::float_cmp, reason = "vanilla compares with 1.0 exactly")]
+    if !is_fluid_block && factor == 1.0 {
+        let below = support::on_pos(world, pos, supporting, facts.below_offset);
+        return support::speed_factor(world.state(below));
+    }
+    factor
+}
+
+/// The ground friction of an item, orb or TNT after its move: the air drag, × the friction of
+/// the block below that affects the movement when on the ground (as floats).
+pub fn ground_friction(
+    world: &dyn BlockWorld,
+    base: &EntityBase,
+    state: &MoveState,
+    facts: &MoveFacts,
+) -> f32 {
+    if !base.on_ground {
+        return facts.air_drag;
+    }
+    let below = support::on_pos(world, base.pos, state.support.block, facts.below_offset);
+    facts.air_drag * support::friction(world.state(below))
+}
+
+/// `limitPistonMovement`: the piston's share of `vec` this game tick, ±0.51 per axis.
+fn limit_piston_movement(game_time: i64, state: &mut MoveState, vec: Vec3) -> Vec3 {
+    if length_sqr(vec) <= 1.0e-7 {
+        return vec;
+    }
+    if game_time != state.piston_deltas_game_time {
+        state.piston_deltas = [0.0; 3];
+        state.piston_deltas_game_time = game_time;
+    }
+    let mut restrict = |axis: usize, amount: f64| {
+        let clamped = (amount + state.piston_deltas[axis]).clamp(-0.51, 0.51);
+        let allowed = clamped - state.piston_deltas[axis];
+        state.piston_deltas[axis] = clamped;
+        allowed
+    };
+    let tiny = |v: f64| v.abs() <= f64::from(1.0e-5_f32);
+    if vec.x != 0.0 {
+        let x = restrict(0, vec.x);
+        if tiny(x) {
+            Vec3::ZERO
+        } else {
+            Vec3::new(x, 0.0, 0.0)
+        }
+    } else if vec.y != 0.0 {
+        let y = restrict(1, vec.y);
+        if tiny(y) {
+            Vec3::ZERO
+        } else {
+            Vec3::new(0.0, y, 0.0)
+        }
+    } else if vec.z != 0.0 {
+        let z = restrict(2, vec.z);
+        if tiny(z) {
+            Vec3::ZERO
+        } else {
+            Vec3::new(0.0, 0.0, z)
+        }
+    } else {
+        Vec3::ZERO
+    }
+}
+
+/// The fall-distance ray of `Entity.move`: from `pos` along `movement` for at most 8 blocks,
+/// stopped by `#fall_damage_resetting` blocks (as full cubes) and water (its fluid box).
+fn fall_reset_ray_hits(world: &dyn BlockWorld, pos: Vec3, movement: Vec3) -> bool {
+    let length = length_sqr(movement).sqrt();
+    let distance = length.min(8.0);
+    let scale = distance / length;
+    let to = Vec3::new(
+        pos.x + movement.x * scale,
+        pos.y + movement.y * scale,
+        pos.z + movement.z * scale,
+    );
+    let mut hit = false;
+    walk_cells(pos, to, |cell| {
+        let state = world.state(cell);
+        if plank_data::blocks::is_air(state) {
+            return false;
+        }
+        let origin = [f64::from(cell.x), f64::from(cell.y), f64::from(cell.z)];
+        if in_tag(state, "minecraft:fall_damage_resetting") {
+            let full = [
+                origin[0],
+                origin[1],
+                origin[2],
+                origin[0] + 1.0,
+                origin[1] + 1.0,
+                origin[2] + 1.0,
+            ];
+            if segment_hits(pos, to, &full) {
+                hit = true;
+                return true;
+            }
+        }
+        let fluid = fluid_state(state);
+        if fluid.is_water() {
+            let height = f64::from(fluid.height(world, cell));
+            let water = [
+                origin[0],
+                origin[1],
+                origin[2],
+                origin[0] + 1.0,
+                origin[1] + height,
+                origin[2] + 1.0,
+            ];
+            if segment_hits(pos, to, &water) {
+                hit = true;
+                return true;
+            }
+        }
+        false
+    });
+    hit
+}
+
+/// `BlockGetter.traverseBlocks`: the cells along `from` → `to` (both lengthened by 1e-7 of the
+/// segment), in order, until `visit` answers `true`.
+fn walk_cells(from: Vec3, to: Vec3, mut visit: impl FnMut(BlockPos) -> bool) {
+    if from == to {
+        return;
+    }
+    let lerp_v = |t: f64, a: f64, b: f64| a + t * (b - a);
+    let start = [
+        lerp_v(-1.0e-7, from.x, to.x),
+        lerp_v(-1.0e-7, from.y, to.y),
+        lerp_v(-1.0e-7, from.z, to.z),
+    ];
+    let end = [
+        lerp_v(-1.0e-7, to.x, from.x),
+        lerp_v(-1.0e-7, to.y, from.y),
+        lerp_v(-1.0e-7, to.z, from.z),
+    ];
+    let mut cell = start.map(super::collide::floor);
+    if visit(BlockPos::new(cell[0], cell[1], cell[2])) {
+        return;
+    }
+    let d = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
+    let sign = d.map(|v| {
+        if v > 0.0 {
+            1
+        } else if v < 0.0 {
+            -1
+        } else {
+            0
+        }
+    });
+    let step = [0, 1, 2].map(|a| {
+        if sign[a] == 0 {
+            f64::MAX
+        } else {
+            f64::from(sign[a]) / d[a]
+        }
+    });
+    let mut t = [0, 1, 2].map(|a| {
+        let frac = start[a] - start[a].floor();
+        step[a] * if sign[a] > 0 { 1.0 - frac } else { frac }
+    });
+    while t[0] <= 1.0 || t[1] <= 1.0 || t[2] <= 1.0 {
+        let axis = if t[0] < t[1] {
+            if t[0] < t[2] { 0 } else { 2 }
+        } else if t[1] < t[2] {
+            1
+        } else {
+            2
+        };
+        cell[axis] += sign[axis];
+        t[axis] += step[axis];
+        if visit(BlockPos::new(cell[0], cell[1], cell[2])) {
+            return;
+        }
+    }
+}
+
+/// Whether the segment `from` → `to` meets the closed box `b`.
+fn segment_hits(from: Vec3, to: Vec3, b: &Aabb) -> bool {
+    let p = [from.x, from.y, from.z];
+    let d = [to.x - from.x, to.y - from.y, to.z - from.z];
+    let (mut low, mut high) = (0.0_f64, 1.0_f64);
+    for a in 0..3 {
+        if d[a] == 0.0 {
+            if p[a] < b[a] || p[a] > b[a + 3] {
+                return false;
+            }
+            continue;
+        }
+        let t1 = (b[a] - p[a]) / d[a];
+        let t2 = (b[a + 3] - p[a]) / d[a];
+        low = low.max(t1.min(t2));
+        high = high.min(t1.max(t2));
+        if low > high {
+            return false;
+        }
+    }
+    true
 }
 
 /// `Entity.moveTowardsClosestSpace(x, y, z)` of the stored entity `id`, with the entity
-/// random.
+/// random: the motion along the axis of the nearest neighbour (north, south, west, east, up;
+/// the first nearest wins) whose collision shape is not a full block becomes 0.1–0.3 towards
+/// it, the other axes × 0.75.
 pub fn move_towards_closest_space(world: &mut dyn BlockWorld, id: i32, at: Vec3) {
-    let _ = (world, id, at);
+    let Some(motion) = base(world, id).map(|b| b.motion) else {
+        return;
+    };
+    let cell = floor_pos(at);
+    let delta = [
+        at.x - f64::from(cell.x),
+        at.y - f64::from(cell.y),
+        at.z - f64::from(cell.z),
+    ];
+    // (axis, step) for north, south, west, east, up.
+    let directions: [(usize, i32); 5] = [(2, -1), (2, 1), (0, -1), (0, 1), (1, 1)];
+    let mut best = (1_usize, 1_i32);
+    let mut closest = f64::MAX;
+    for (axis, step) in directions {
+        let mut neighbour = [cell.x, cell.y, cell.z];
+        neighbour[axis] += step;
+        let neighbour = BlockPos::new(neighbour[0], neighbour[1], neighbour[2]);
+        let full =
+            plank_data::physics::state(world.state(neighbour)).is_some_and(|p| p.full_collision);
+        if full {
+            continue;
+        }
+        let oriented = if step > 0 {
+            1.0 - delta[axis]
+        } else {
+            delta[axis]
+        };
+        if oriented < closest {
+            closest = oriented;
+            best = (axis, step);
+        }
+    }
+    let speed = world.context().entity_random.next_float() * 0.2 + 0.1;
+    let step = if best.1 > 0 { 1.0_f32 } else { -1.0 };
+    let toward = f64::from(step * speed);
+    let scaled = Vec3::new(motion.x * 0.75, motion.y * 0.75, motion.z * 0.75);
+    let new_motion = match best.0 {
+        0 => Vec3::new(toward, scaled.y, scaled.z),
+        1 => Vec3::new(scaled.x, toward, scaled.z),
+        _ => Vec3::new(scaled.x, scaled.y, toward),
+    };
+    if let Some(base) = base_mut(world, id) {
+        base.motion = new_motion;
+    }
+}
+
+/// The box of `base` moved to `pos`.
+fn moved_box(base: &EntityBase, pos: Vec3) -> Aabb {
+    let half = f64::from(base.width) / 2.0;
+    let height = f64::from(base.height);
+    [
+        pos.x - half,
+        pos.y,
+        pos.z - half,
+        pos.x + half,
+        pos.y + height,
+        pos.z + half,
+    ]
+}
+
+fn floor_pos(v: Vec3) -> BlockPos {
+    BlockPos::new(
+        super::collide::floor(v.x),
+        super::collide::floor(v.y),
+        super::collide::floor(v.z),
+    )
+}
+
+fn add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+fn length_sqr(v: Vec3) -> f64 {
+    v.x * v.x + v.y * v.y + v.z * v.z
+}
+
+/// `Mth.equal`: within 1e-5 (a float literal).
+fn mth_equal(a: f64, b: f64) -> bool {
+    (b - a).abs() < f64::from(1.0e-5_f32)
+}
+
+/// `Mth.lerp(t, a, b)`.
+fn lerp(t: f64, a: f64, b: f64) -> f64 {
+    a + t * (b - a)
+}
+
+#[cfg(test)]
+mod tests {
+    use plank_types::{BlockPos, Vec3};
+
+    use super::*;
+    use crate::entity::orb::ExperienceOrb;
+    use crate::entity::physics::collide::{
+        collide, collide_entity, find_free_position as free_position, no_collision,
+    };
+    use crate::entity::physics::shapes::{
+        CollisionContext, FULL_BLOCK, collision_shape_for, default_collision_shape,
+    };
+    use crate::entity::physics::support::{
+        Support, check_supporting_block, friction, jump_factor, on_pos, speed_factor,
+    };
+    use crate::entity::{Entity, EntityBase, EntityKind};
+    use crate::world::BlockWorld;
+    use crate::world::memory::MemoryWorld;
+
+    fn st(name: &str) -> u16 {
+        plank_data::blocks::default_state(name).unwrap()
+    }
+
+    fn put(world: &mut MemoryWorld, x: i32, y: i32, z: i32, name: &str) {
+        world.put(BlockPos::new(x, y, z), st(name));
+    }
+
+    /// A stone floor at `y` over `x0..=x1`, `z0..=z1`.
+    fn floor(world: &mut MemoryWorld, y: i32, (x0, x1): (i32, i32), (z0, z1): (i32, i32)) {
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                put(world, x, y, z, "minecraft:stone");
+            }
+        }
+    }
+
+    /// A stored entity (an orb record: the kind does not matter to `Entity.move`).
+    fn spawn(world: &mut MemoryWorld, pos: Vec3, size: f32, motion: Vec3) -> i32 {
+        let id = world.context().entity_ids.next();
+        let mut base = EntityBase::new(id, 0, 0, pos, size, size);
+        base.motion = motion;
+        world.context().entities.add(Entity {
+            base,
+            kind: EntityKind::ExperienceOrb(ExperienceOrb::new(1)),
+        });
+        id
+    }
+
+    fn base_of(world: &MemoryWorld, id: i32) -> &EntityBase {
+        &world.context_ref().entities.get(id).unwrap().base
+    }
+
+    fn item_facts() -> MoveFacts {
+        MoveFacts::for_kind(MotionKind::Item, false)
+    }
+
+    fn entity_ctx() -> CollisionContext {
+        CollisionContext {
+            entity: Some(EntityRef::Stored(1)),
+            entity_bottom: 0.0,
+            ..CollisionContext::empty()
+        }
+    }
+
+    /// A box `size` wide and high with its bottom centre at `(x, y, z)`.
+    fn box_at(x: f64, y: f64, z: f64, size: f64) -> Aabb {
+        let h = size / 2.0;
+        [x - h, y, z - h, x + h, y + size, z + h]
+    }
+
+    fn self_move(
+        world: &mut MemoryWorld,
+        id: i32,
+        state: &mut MoveState,
+        delta: Vec3,
+    ) -> MoveOutcome {
+        move_with(world, id, state, &item_facts(), MoverType::SelfMove, delta)
+    }
+
+    #[test]
+    fn axis_order_y_then_larger_lateral() {
+        let mut world = MemoryWorld::new();
+        floor(&mut world, -1, (-1, 3), (-1, 3));
+        put(&mut world, 1, 0, 1, "minecraft:stone");
+        let ctx = CollisionContext::empty();
+        let aabb = [0.6, 0.0, 0.6, 0.9, 0.3, 0.9];
+        // X is larger: X moves first (free), then Z hits the block.
+        let m = collide(&world, &aabb, Vec3::new(0.5, -0.5, 0.4), &ctx, 0.0);
+        assert_eq!(m.y, 0.0, "Y first: the floor stops the fall");
+        assert!((m.x - 0.5).abs() < 1e-12);
+        assert!((m.z - 0.1).abs() < 1e-9, "{m:?}");
+        // Z is larger: Z first (free), then X hits.
+        let m = collide(&world, &aabb, Vec3::new(0.4, -0.5, 0.5), &ctx, 0.0);
+        assert!((m.z - 0.5).abs() < 1e-12);
+        assert!((m.x - 0.1).abs() < 1e-9, "{m:?}");
+        // Equal magnitudes: X first.
+        let m = collide(&world, &aabb, Vec3::new(0.5, 0.0, 0.5), &ctx, 0.0);
+        assert!(
+            (m.x - 0.5).abs() < 1e-12 && (m.z - 0.1).abs() < 1e-9,
+            "{m:?}"
+        );
+    }
+
+    #[test]
+    fn clip_epsilons() {
+        let mut world = MemoryWorld::new();
+        floor(&mut world, -1, (12, 17), (-1, 1));
+        for y in 0..2 {
+            for z in -1..=1 {
+                put(&mut world, 16, y, z, "minecraft:stone");
+            }
+        }
+        let ctx = CollisionContext::empty();
+        let east = Vec3::new(0.1, 0.0, 0.0);
+        // Touching: no movement at all.
+        let m = collide(&world, &box_at(15.875, 0.0, 0.5, 0.25), east, &ctx, 0.0);
+        assert_eq!(m.x, 0.0);
+        // 1e-7 short: Moonrise lets the box close the gap (no rounding to zero) ...
+        let m = collide(
+            &world,
+            &box_at(15.874_999_9, 0.0, 0.5, 0.25),
+            east,
+            &ctx,
+            0.0,
+        );
+        assert!(m.x > 0.0 && m.x < 2.0e-7, "{m:?}");
+        // ... and 1e-7 into the wall it passes through.
+        let m = collide(
+            &world,
+            &box_at(15.875_000_1, 0.0, 0.5, 0.25),
+            east,
+            &ctx,
+            0.0,
+        );
+        assert_eq!(m.x, 0.1);
+        // The move itself: both stay exactly where they were, lateral motion zeroed (S7).
+        for x in [15.875, 15.874_999_9] {
+            let id = spawn(&mut world, Vec3::new(x, 0.0, 0.5), 0.25, east);
+            let out = self_move(&mut world, id, &mut MoveState::default(), east);
+            let base = base_of(&world, id);
+            assert!(!out.moved);
+            assert_eq!(base.pos.x, x);
+            assert_eq!(base.motion.x, 0.0);
+            assert!(base.horizontal_collision && !base.vertical_collision);
+        }
+        // A vertical collision is exact; resting on the floor stops the Y motion.
+        let down = Vec3::new(0.0, -0.04, 0.0);
+        let id = spawn(&mut world, Vec3::new(14.5, 0.0, 0.5), 0.25, down);
+        let mut state = MoveState::default();
+        self_move(&mut world, id, &mut state, down);
+        let base = base_of(&world, id);
+        assert!(base.vertical_collision && base.vertical_collision_below && base.on_ground);
+        assert_eq!(base.motion.y, 0.0);
+        assert_eq!(state.support.block, Some(BlockPos::new(14, -1, 0)));
+    }
+
+    #[test]
+    fn step_up_candidates() {
+        let mut world = MemoryWorld::new();
+        floor(&mut world, -1, (-1, 3), (-1, 2));
+        put(&mut world, 1, 0, 0, "minecraft:stone_slab");
+        put(&mut world, 1, 0, 1, "minecraft:stone");
+        let ctx = CollisionContext::empty();
+        let aabb = [0.1, 0.0, 0.2, 0.7, 1.8, 0.8];
+        let delta = Vec3::new(0.5, -0.08, 0.0);
+        // No step height (items, orbs, TNT, falling blocks): stopped at the slab.
+        let m = collide_entity(&world, &aabb, delta, &ctx, 0.0, true);
+        assert!((m.x - 0.3).abs() < 1e-9 && m.y == 0.0, "{m:?}");
+        // 0.6: the slab top (0.5) is the first candidate that gains distance.
+        let m = collide_entity(&world, &aabb, delta, &ctx, 0.6, true);
+        assert!(
+            (m.x - 0.5).abs() < 1e-9 && (m.y - 0.5).abs() < 1e-9,
+            "{m:?}"
+        );
+        // A full block (1.0 high) is out of reach.
+        let full = [0.1, 0.0, 1.2, 0.7, 1.8, 1.8];
+        let m = collide_entity(&world, &full, delta, &ctx, 0.6, true);
+        assert!((m.x - 0.3).abs() < 1e-9 && m.y == 0.0, "{m:?}");
+        // Neither on the ground nor landing: no step.
+        let flying = [0.1, 0.2, 0.2, 0.7, 2.0, 0.8];
+        let m = collide_entity(&world, &flying, Vec3::new(0.5, 0.0, 0.0), &ctx, 0.6, false);
+        assert!((m.x - 0.3).abs() < 1e-9 && m.y == 0.0, "{m:?}");
+    }
+
+    #[test]
+    fn supporting_block_under_edges() {
+        let mut world = MemoryWorld::new();
+        put(&mut world, 0, -1, 0, "minecraft:stone");
+        put(&mut world, 1, -1, 0, "minecraft:stone");
+        let ctx = CollisionContext::empty();
+        let check = |world: &MemoryWorld, x: f64, support: &mut Support, movement: Option<Vec3>| {
+            let pos = Vec3::new(x, 0.0, 0.5);
+            let aabb = box_at(x, 0.0, 0.5, 0.6);
+            check_supporting_block(world, &ctx, support, &aabb, pos, true, movement);
+            support.block
+        };
+        // The nearest block centre wins.
+        let found = check(&world, 0.9, &mut Support::default(), None);
+        assert_eq!(found, Some(BlockPos::new(0, -1, 0)));
+        // A tie goes to the greater position.
+        let found = check(&world, 1.0, &mut Support::default(), None);
+        assert_eq!(found, Some(BlockPos::new(1, -1, 0)));
+        // Over the edge with nothing below: the slab moved back by the lateral movement.
+        world.put(BlockPos::new(1, -1, 0), 0);
+        let back = Some(Vec3::new(0.3, 0.0, 0.0));
+        let mut support = Support::default();
+        assert_eq!(
+            check(&world, 1.35, &mut support, back),
+            Some(BlockPos::new(0, -1, 0))
+        );
+        assert!(!support.on_ground_no_blocks);
+        // Already on "no block": no retry.
+        let mut support = Support {
+            block: None,
+            on_ground_no_blocks: true,
+        };
+        assert_eq!(check(&world, 1.35, &mut support, back), None);
+        assert!(support.on_ground_no_blocks);
+        // Not on the ground: forgotten.
+        let mut support = Support {
+            block: Some(BlockPos::new(0, -1, 0)),
+            on_ground_no_blocks: false,
+        };
+        let aabb = box_at(0.5, 0.0, 0.5, 0.6);
+        let pos = Vec3::new(0.5, 0.0, 0.5);
+        check_supporting_block(&world, &ctx, &mut support, &aabb, pos, false, None);
+        assert_eq!(support.block, None);
+    }
+
+    #[test]
+    fn fall_distance_clip_reset() {
+        let fall = |marker: Option<&str>| {
+            let mut world = MemoryWorld::new();
+            floor(&mut world, -1, (-1, 1), (-1, 1));
+            if let Some(name) = marker {
+                put(&mut world, 0, 1, 0, name);
+            }
+            let delta = Vec3::new(0.0, -1.5, 0.0);
+            let id = spawn(&mut world, Vec3::new(0.5, 3.0, 0.5), 0.25, delta);
+            world
+                .context()
+                .entities
+                .get_mut(id)
+                .unwrap()
+                .base
+                .fall_distance = 5.0;
+            self_move(&mut world, id, &mut MoveState::default(), delta);
+            base_of(&world, id).fall_distance
+        };
+        assert_eq!(fall(None), 6.5);
+        // The 8-block ray meets a `#fall_damage_resetting` block, or water: reset, then the
+        // move's own 1.5 counts.
+        assert_eq!(fall(Some("minecraft:cobweb")), 1.5);
+        assert_eq!(fall(Some("minecraft:water")), 1.5);
+        // A move shorter than a block never resets.
+        let mut world = MemoryWorld::new();
+        put(&mut world, 0, 1, 0, "minecraft:cobweb");
+        let delta = Vec3::new(0.0, -0.9, 0.0);
+        let id = spawn(&mut world, Vec3::new(0.5, 2.5, 0.5), 0.25, delta);
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .fall_distance = 5.0;
+        self_move(&mut world, id, &mut MoveState::default(), delta);
+        let fallen = base_of(&world, id).fall_distance;
+        assert_eq!(fallen, 5.0 + f64::from(0.9_f32));
+        // In water the fall does not count; landing runs `fall_on` and resets it.
+        let mut world = MemoryWorld::new();
+        floor(&mut world, -1, (-1, 1), (-1, 1));
+        let delta = Vec3::new(0.0, -0.3, 0.0);
+        let id = spawn(&mut world, Vec3::new(0.5, 0.2, 0.5), 0.25, delta);
+        world
+            .context()
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .base
+            .fall_distance = 2.0;
+        let mut state = MoveState {
+            in_water: true,
+            ..MoveState::default()
+        };
+        let out = self_move(&mut world, id, &mut state, delta);
+        assert_eq!(base_of(&world, id).fall_distance, 0.0);
+        let landing = out.landing.unwrap();
+        assert_eq!(landing.pos, BlockPos::new(0, -1, 0));
+        assert_eq!(landing.damage, FallDamage::plain(2.0));
+    }
+
+    #[test]
+    fn bounce_slime_bed_suppressed() {
+        let bounce = |block: &str, top: f64, vy: f64| {
+            let mut world = MemoryWorld::new();
+            put(&mut world, 0, -1, 0, block);
+            let pos = Vec3::new(0.5, -1.0 + top, 0.5);
+            let delta = Vec3::new(0.0, vy, 0.0);
+            let id = spawn(&mut world, pos, 0.25, delta);
+            let out = self_move(&mut world, id, &mut MoveState::default(), delta);
+            let base = base_of(&world, id);
+            (base.motion.y, out.bounced, base.sync_position)
+        };
+        // Slime: 1.0 × 0.8 for a non-living entity (S7: −0.0973 → 0.0778).
+        let (y, bounced, sync) = bounce("minecraft:slime_block", 1.0, -0.0973);
+        assert_eq!(y, 0.0973 * f64::from(0.8_f32));
+        assert!(bounced && sync);
+        // Beds: 0.75 × 0.8.
+        let bed_top = default_collision_shape(st("minecraft:red_bed"))
+            .iter()
+            .map(|b| b[4])
+            .fold(0.0, f64::max);
+        let (y, bounced, _) = bounce("minecraft:red_bed", bed_top, -0.5);
+        assert_eq!(y, 0.5 * f64::from(0.75_f32 * 0.8_f32));
+        assert!(bounced);
+        // Honey suppresses the bounce; stone has no restitution; a fall no faster than gravity
+        // does not bounce.
+        assert_eq!(
+            bounce("minecraft:honey_block", 0.9375, -0.5),
+            (0.0, false, false)
+        );
+        assert_eq!(bounce("minecraft:stone", 1.0, -0.5), (0.0, false, false));
+        assert_eq!(
+            bounce("minecraft:slime_block", 1.0, -0.04),
+            (0.0, false, false)
+        );
+        // A partial move before the landing: gravity compensation and drag by the share kept.
+        let mut world = MemoryWorld::new();
+        put(&mut world, 0, -1, 0, "minecraft:slime_block");
+        let delta = Vec3::new(0.0, -0.6, 0.0);
+        let id = spawn(&mut world, Vec3::new(0.5, 0.5, 0.5), 0.25, delta);
+        self_move(&mut world, id, &mut MoveState::default(), delta);
+        let portion = -0.5 / -0.6;
+        let drag = 1.0 + portion * (f64::from(0.98_f32) - 1.0);
+        let expected = (portion * 0.04 + 0.6) * drag * f64::from(0.8_f32);
+        assert!((base_of(&world, id).motion.y - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn speed_factor_water_vs_below() {
+        let mut world = MemoryWorld::new();
+        put(&mut world, 0, -1, 0, "minecraft:soul_sand");
+        let facts = MoveFacts::for_kind(MotionKind::PrimedTnt, false);
+        let support = Some(BlockPos::new(0, -1, 0));
+        // On soul sand (inside its cell, its top is 0.875): its own factor.
+        let on_sand = Vec3::new(0.5, -0.125, 0.5);
+        assert_eq!(block_speed_factor(&world, on_sand, support, &facts), 0.4);
+        // In the air above it: the block below.
+        let above = Vec3::new(0.5, 0.2, 0.5);
+        assert_eq!(block_speed_factor(&world, above, None, &facts), 0.4);
+        // In water above it: the water's own factor, never the block below.
+        put(&mut world, 0, 0, 0, "minecraft:water");
+        assert_eq!(block_speed_factor(&world, above, None, &facts), 1.0);
+        // The move applies it to the lateral motion only.
+        let mut world = MemoryWorld::new();
+        put(&mut world, 0, -1, 0, "minecraft:honey_block");
+        let delta = Vec3::new(0.1, -0.04, 0.0);
+        let id = spawn(&mut world, Vec3::new(0.5, -0.0625, 0.5), 0.25, delta);
+        self_move(&mut world, id, &mut MoveState::default(), delta);
+        assert_eq!(base_of(&world, id).motion.x, 0.1 * f64::from(0.4_f32));
+    }
+
+    #[test]
+    fn stuck_speed_cobweb_powder_snow() {
+        let mut world = MemoryWorld::new();
+        let id = spawn(
+            &mut world,
+            Vec3::new(0.5, 10.0, 0.5),
+            0.25,
+            Vec3::new(1.0, 1.0, 1.0),
+        );
+        let mut state = MoveState::default();
+        state.make_stuck(Vec3::new(0.25, 0.05, 0.25));
+        let out = self_move(&mut world, id, &mut state, Vec3::new(0.4, -0.4, 0.4));
+        assert_eq!(out.movement, Vec3::new(0.1, -0.4 * 0.05, 0.1));
+        assert_eq!(base_of(&world, id).motion, Vec3::ZERO);
+        assert_eq!(state.stuck_speed_multiplier, Vec3::ZERO);
+        // Powder snow's (0.9, 1.5, 0.9); a piston move is not scaled but clears it.
+        state.make_stuck(Vec3::new(0.9, 1.5, 0.9));
+        let piston = MoverType::Piston;
+        let push = Vec3::new(0.2, 0.0, 0.0);
+        let out = move_with(&mut world, id, &mut state, &item_facts(), piston, push);
+        assert_eq!(out.movement, push);
+        assert_eq!(state.stuck_speed_multiplier, Vec3::ZERO);
+        state.make_stuck(Vec3::new(0.9, 1.5, 0.9));
+        let out = self_move(&mut world, id, &mut state, Vec3::new(0.0, -0.2, 0.0));
+        assert!((out.movement.y + 0.3).abs() < 1e-12);
+    }
+
+    #[test]
+    fn piston_clamp_051() {
+        let mut world = MemoryWorld::new();
+        world.set_game_time(100);
+        let id = spawn(&mut world, Vec3::new(0.5, 10.0, 0.5), 0.25, Vec3::ZERO);
+        let mut state = MoveState::default();
+        let facts = item_facts();
+        let push = |world: &mut MemoryWorld, state: &mut MoveState, d: Vec3| {
+            move_with(world, id, state, &facts, MoverType::Piston, d).movement
+        };
+        let x = |v: f64| Vec3::new(v, 0.0, 0.0);
+        assert_eq!(push(&mut world, &mut state, x(0.3)), x(0.3));
+        let second = push(&mut world, &mut state, x(0.3));
+        assert!((second.x - 0.21).abs() < 1e-12 && second.y == 0.0);
+        // Nothing left this tick: no move at all.
+        assert_eq!(push(&mut world, &mut state, x(0.3)), Vec3::ZERO);
+        assert!((base_of(&world, id).pos.x - 1.01).abs() < 1e-12);
+        // Only the first non-zero axis counts.
+        let m = push(&mut world, &mut state, Vec3::new(0.0, 0.2, 0.3));
+        assert_eq!(m, Vec3::new(0.0, 0.2, 0.0));
+        // The next game tick starts again.
+        world.set_game_time(101);
+        assert_eq!(push(&mut world, &mut state, x(-0.6)), x(-0.51));
+    }
+
+    #[test]
+    fn collision_context_powder_snow_scaffolding() {
+        use crate::blocks::families::state::{with_bool, with_int};
+        let world = MemoryWorld::new();
+        let pos = BlockPos::new(0, 0, 0);
+        let snow = st("minecraft:powder_snow");
+        let shape = |ctx: &CollisionContext, state: u16| {
+            collision_shape_for(&world, state, pos, ctx).into_owned()
+        };
+        assert!(shape(&CollisionContext::empty(), snow).is_empty());
+        let item = entity_ctx();
+        assert!(shape(&item, snow).is_empty(), "an item sinks in");
+        let falling = CollisionContext {
+            falling_block: true,
+            ..item
+        };
+        assert_eq!(shape(&falling, snow), vec![FULL_BLOCK]);
+        let fallen = CollisionContext {
+            fall_distance: 2.6,
+            ..item
+        };
+        assert_eq!(shape(&fallen, snow), vec![[0.0, 0.0, 0.0, 1.0, 0.9, 1.0]]);
+        let boots = CollisionContext {
+            walks_on_powder_snow: true,
+            entity_bottom: 1.0,
+            ..item
+        };
+        assert_eq!(shape(&boots, snow), vec![FULL_BLOCK]);
+        let sneaking = CollisionContext {
+            descending: true,
+            ..boots
+        };
+        assert!(shape(&sneaking, snow).is_empty());
+        let sunk = CollisionContext {
+            entity_bottom: 0.5,
+            ..boots
+        };
+        assert!(shape(&sunk, snow).is_empty());
+
+        let scaffold = st("minecraft:scaffolding");
+        let stable = default_collision_shape(scaffold).to_vec();
+        assert!(stable.len() > 1, "top slab and posts");
+        assert_eq!(shape(&CollisionContext::empty(), scaffold), stable);
+        let on_top = CollisionContext {
+            entity_bottom: 1.0,
+            ..item
+        };
+        assert_eq!(shape(&on_top, scaffold), stable);
+        // Beside it (bottom below its top): nothing for a distance-0 piece ...
+        let beside = CollisionContext {
+            entity_bottom: 0.5,
+            ..item
+        };
+        assert!(shape(&beside, scaffold).is_empty());
+        // ... the bottom slab of an unstable bottom piece, for an entity above the block below.
+        let unstable = with_bool(with_int(scaffold, "distance", 3), "bottom", true);
+        assert_eq!(
+            shape(&beside, unstable),
+            vec![[0.0, 0.0, 0.0, 1.0, 0.125, 1.0]]
+        );
+        let under = CollisionContext {
+            entity_bottom: -0.5,
+            ..item
+        };
+        assert!(shape(&under, unstable).is_empty());
+
+        // In a move: an item falls into powder snow, a falling block lands on it.
+        let mut world = MemoryWorld::new();
+        put(&mut world, 0, 0, 0, "minecraft:powder_snow");
+        let delta = Vec3::new(0.0, -0.3, 0.0);
+        let item = spawn(&mut world, Vec3::new(0.5, 1.0, 0.5), 0.25, delta);
+        self_move(&mut world, item, &mut MoveState::default(), delta);
+        assert!((base_of(&world, item).pos.y - 0.7).abs() < 1e-12);
+        let block = spawn(&mut world, Vec3::new(0.5, 1.0, 0.5), 0.98, delta);
+        let facts = MoveFacts::for_kind(MotionKind::FallingBlock, false);
+        let mut state = MoveState::default();
+        move_with(
+            &mut world,
+            block,
+            &mut state,
+            &facts,
+            MoverType::SelfMove,
+            delta,
+        );
+        assert_eq!(base_of(&world, block).pos.y, 1.0);
+        assert!(base_of(&world, block).on_ground);
+    }
+
+    #[test]
+    fn move_towards_closest_space() {
+        let mut world = MemoryWorld::new();
+        for (x, y, z) in [(0, 0, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (0, 1, 0)] {
+            put(&mut world, x, y, z, "minecraft:stone");
+        }
+        let id = spawn(
+            &mut world,
+            Vec3::new(0.5, 0.25, 0.5),
+            0.25,
+            Vec3::new(0.4, 0.4, 0.4),
+        );
+        let inside = base_of(&world, id).bounding_box();
+        assert!(!no_collision(&world, &inside, &entity_ctx()));
+        let mut random = world.context_ref().entity_random.clone();
+        // East is the only free side.
+        super::move_towards_closest_space(&mut world, id, Vec3::new(0.5, 0.375, 0.5));
+        let speed = f64::from(random.next_float() * 0.2 + 0.1);
+        assert_eq!(
+            base_of(&world, id).motion,
+            Vec3::new(speed, 0.4 * 0.75, 0.4 * 0.75)
+        );
+        // The nearer free side wins (north at 0.1 before east at 0.5).
+        world.put(BlockPos::new(0, 0, -1), 0);
+        let before = base_of(&world, id).motion;
+        super::move_towards_closest_space(&mut world, id, Vec3::new(0.5, 0.375, 0.1));
+        let speed = random.next_float() * 0.2 + 0.1;
+        let expected = Vec3::new(before.x * 0.75, before.y * 0.75, f64::from(-speed));
+        assert_eq!(base_of(&world, id).motion, expected);
+        // Every side full: up.
+        world.put(BlockPos::new(0, 0, -1), st("minecraft:stone"));
+        world.put(BlockPos::new(1, 0, 0), st("minecraft:stone"));
+        super::move_towards_closest_space(&mut world, id, Vec3::new(0.5, 0.375, 0.5));
+        let speed = random.next_float() * 0.2 + 0.1;
+        assert_eq!(base_of(&world, id).motion.y, f64::from(speed));
+    }
+
+    #[test]
+    fn find_free_position() {
+        let mut world = MemoryWorld::new();
+        put(&mut world, 0, 0, 0, "minecraft:stone");
+        put(&mut world, 2, 0, 0, "minecraft:stone");
+        let ctx = CollisionContext::empty();
+        let allowed = [0.0, 0.4, 0.4, 2.0, 0.6, 0.6];
+        let preferred = Vec3::new(0.6, 0.5, 0.5);
+        let free = free_position(&world, &ctx, &allowed, preferred, [0.6, 0.6, 0.6]).unwrap();
+        assert!(
+            (free.x - 1.3).abs() < 1e-12 && free.y == 0.5 && free.z == 0.5,
+            "{free:?}"
+        );
+        // No room for a box wider than the gap.
+        let wide = free_position(&world, &ctx, &allowed, preferred, [1.2, 0.6, 0.6]);
+        assert_eq!(wide, None);
+        // Nothing in the way: the preferred point itself.
+        let open = [10.0, 10.0, 10.0, 11.0, 11.0, 11.0];
+        let centre = Vec3::new(10.5, 10.5, 10.5);
+        let found = free_position(&world, &ctx, &open, centre, [0.6, 0.6, 0.6]);
+        assert_eq!(found, Some(centre));
+    }
+
+    #[test]
+    fn friction_table() {
+        assert_eq!(friction(st("minecraft:stone")), 0.6);
+        assert_eq!(friction(st("minecraft:ice")), 0.98);
+        assert_eq!(friction(st("minecraft:packed_ice")), 0.98);
+        assert_eq!(friction(st("minecraft:blue_ice")), 0.989);
+        assert_eq!(friction(st("minecraft:slime_block")), 0.8);
+        assert_eq!(speed_factor(st("minecraft:soul_sand")), 0.4);
+        assert_eq!(speed_factor(st("minecraft:honey_block")), 0.4);
+        assert_eq!(speed_factor(st("minecraft:stone")), 1.0);
+        assert_eq!(jump_factor(st("minecraft:honey_block")), 0.5);
+        // The block that gives the friction: a wall (any offset) or a fence (offsets up to
+        // 0.5) is the supporting block itself; otherwise its column at floor(y − offset).
+        let mut world = MemoryWorld::new();
+        put(&mut world, 0, 0, 0, "minecraft:oak_fence");
+        put(&mut world, 1, 0, 0, "minecraft:cobblestone_wall");
+        let on_fence = Vec3::new(0.5, 1.5, 0.5);
+        let fence = Some(BlockPos::new(0, 0, 0));
+        let legacy = on_pos(&world, on_fence, fence, support::LEGACY_OFFSET);
+        assert_eq!(legacy, BlockPos::new(0, 0, 0));
+        let below = on_pos(&world, on_fence, fence, support::BELOW_OFFSET);
+        assert_eq!(
+            below,
+            BlockPos::new(0, 0, 0),
+            "floor(1.5 − 0.500001) is the fence's cell"
+        );
+        let on_item = on_pos(
+            &world,
+            Vec3::new(0.5, 1.4, 0.5),
+            fence,
+            support::ITEM_BELOW_OFFSET,
+        );
+        assert_eq!(on_item, BlockPos::new(0, 0, 0));
+        let wall = Some(BlockPos::new(1, 0, 0));
+        let on_wall = on_pos(
+            &world,
+            Vec3::new(1.5, 1.5, 0.5),
+            wall,
+            support::LEGACY_OFFSET,
+        );
+        assert_eq!(on_wall, BlockPos::new(1, 0, 0));
+        let stone = Some(BlockPos::new(5, -1, 5));
+        let column = on_pos(
+            &world,
+            Vec3::new(5.9, 0.0, 5.5),
+            stone,
+            support::ITEM_BELOW_OFFSET,
+        );
+        assert_eq!(column, BlockPos::new(5, -1, 5));
+        let unsupported = on_pos(
+            &world,
+            Vec3::new(5.9, 0.0, 5.5),
+            None,
+            support::LEGACY_OFFSET,
+        );
+        assert_eq!(unsupported, BlockPos::new(5, -1, 5));
+    }
+
+    #[test]
+    fn gravity_drag_per_type() {
+        assert_eq!(gravity_and_drag(MotionKind::Item), (0.04, 0.98));
+        assert_eq!(gravity_and_drag(MotionKind::ExperienceOrb), (0.03, 0.98));
+        assert_eq!(gravity_and_drag(MotionKind::FallingBlock), (0.04, 0.98));
+        assert_eq!(gravity_and_drag(MotionKind::PrimedTnt), (0.04, 0.98));
+        let item = MoveFacts::for_kind(MotionKind::Item, false);
+        assert_eq!(item.below_offset, support::ITEM_BELOW_OFFSET);
+        let orb = MoveFacts::for_kind(MotionKind::ExperienceOrb, false);
+        assert_eq!(orb.below_offset, support::ITEM_BELOW_OFFSET);
+        let tnt = MoveFacts::for_kind(MotionKind::PrimedTnt, false);
+        assert_eq!(tnt.below_offset, support::BELOW_OFFSET);
+        assert!(MoveFacts::for_kind(MotionKind::FallingBlock, false).falling_block);
+        assert_eq!(MoveFacts::for_kind(MotionKind::Item, true).gravity, 0.0);
+        assert_eq!(item.max_up_step, 0.0);
+        assert!(!item.living);
+    }
+
+    /// One `ItemEntity.tick` movement part (gravity, the `noPhysics` push, the rest rule, the
+    /// move, friction and the ground bounce), with slime's `stepOn` slow-down standing in for
+    /// the contact pass (CF, W2).
+    fn item_tick(world: &mut MemoryWorld, id: i32, state: &mut MoveState, tick: i32) {
+        let facts = item_facts();
+        let entity = world.context().entities.get_mut(id).unwrap();
+        entity.base.motion.y -= facts.gravity;
+        let base = entity.base.clone();
+        let b = base.bounding_box();
+        let e = 1.0e-7;
+        let deflated = [b[0] + e, b[1] + e, b[2] + e, b[3] - e, b[4] - e, b[5] - e];
+        let ctx = CollisionContext::of_entity(EntityRef::Stored(id), &base, false);
+        let no_physics = !no_collision(world, &deflated, &ctx);
+        if no_physics {
+            let centre = Vec3::new(base.pos.x, f64::midpoint(b[1], b[4]), base.pos.z);
+            super::move_towards_closest_space(world, id, centre);
+        }
+        let base = base_of(world, id).clone();
+        let lateral = base.motion.x * base.motion.x + base.motion.z * base.motion.z;
+        let rests = base.on_ground && lateral <= f64::from(1.0e-5_f32) && (tick + id) % 4 != 0;
+        if !rests {
+            let facts = MoveFacts {
+                no_physics,
+                ..facts
+            };
+            move_with(world, id, state, &facts, MoverType::SelfMove, base.motion);
+        }
+        let base = base_of(world, id).clone();
+        state.take_movements(base.old_pos, base.pos);
+        if base.on_ground {
+            let on = on_pos(world, base.pos, state.support.block, support::LEGACY_OFFSET);
+            let d = base.motion.y.abs();
+            if world.state(on) == st("minecraft:slime_block") && d < 0.1 {
+                let e = 0.4 + d * 0.2;
+                let m = &mut world.context().entities.get_mut(id).unwrap().base.motion;
+                m.x *= e;
+                m.z *= e;
+            }
+        }
+        if !rests {
+            let base = base_of(world, id).clone();
+            let ground = f64::from(ground_friction(world, &base, state, &facts));
+            let drag = f64::from(facts.air_drag);
+            let b = &mut world.context().entities.get_mut(id).unwrap().base;
+            b.motion = Vec3::new(b.motion.x * ground, b.motion.y * drag, b.motion.z * ground);
+            if b.on_ground && b.motion.y < 0.0 {
+                b.motion.y *= -0.5;
+            }
+        }
+    }
+
+    /// S7 (a): a strip of `block` at y = −61 over dirt, a stone item on it at x = 2.5 on the
+    /// block's top (`top` above −61) with motion 0.3 east, on the ground from the start; the
+    /// position and lateral motion after each of 40 ticks. `skip` ids are taken first (the
+    /// rest-rule phase).
+    fn glide(block: &str, top: f64, skip: i32) -> Vec<(f64, f64)> {
+        let mut world = MemoryWorld::new();
+        for x in 0..=17 {
+            put(&mut world, x, -62, 8, "minecraft:dirt");
+            put(&mut world, x, -61, 8, block);
+        }
+        for _ in 0..skip {
+            world.context().entity_ids.next();
+        }
+        let start = Vec3::new(2.5, -61.0 + top, 8.5);
+        let id = spawn(&mut world, start, 0.25, Vec3::new(0.3, 0.0, 0.0));
+        let mut state = MoveState::default();
+        (1..=40)
+            .map(|tick| {
+                item_tick(&mut world, id, &mut state, tick);
+                let base = base_of(&world, id);
+                (base.pos.x, base.motion.x)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn item_glide_matches_s7() {
+        let ice = glide("minecraft:ice", 1.0, 0);
+        assert_eq!(ice[0].1, 0.3 * f64::from(0.98_f32 * 0.98_f32));
+        assert!((ice[0].1 - 0.288_120_01).abs() < 1e-8);
+        assert_eq!(ice[0].0, 2.8);
+        assert_eq!(ice[1].0, 3.088_120_013_475_418);
+        assert_eq!(ice[2].0, 3.364_830_487_359_001_6);
+        let blue = glide("minecraft:blue_ice", 1.0, 0);
+        assert_eq!(blue[0].1, 0.290_766_012_668_609_63);
+        for (block, top) in [
+            ("minecraft:soul_sand", 0.875),
+            ("minecraft:honey_block", 0.9375),
+        ] {
+            for skip in 0..4 {
+                let track = glide(block, top, skip);
+                assert_eq!(track[0].1, 0.070_560_008_146_762_96, "{block}");
+                // They stop within 8 ticks (a lateral move shorter than √1e-7 with the fall
+                // clipped is refused) at the same place whatever the rest-rule phase.
+                assert_eq!(track[39].0, 2.891_977_096_073_362, "{block} {skip}");
+            }
+        }
+        let slime = glide("minecraft:slime_block", 1.0, 0);
+        assert_eq!(slime[0].1, 0.094_080_004_692_077_64);
+        // Slime keeps bouncing (the first landing, no faster than gravity, does not); where it
+        // settles depends on the rest-rule phase, and one phase is S7's item exactly.
+        let slime = glide("minecraft:slime_block", 1.0, 1);
+        assert_eq!(slime[39].0, 2.934_019_610_985_905_6);
+    }
 }

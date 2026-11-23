@@ -218,6 +218,9 @@ pub struct EntityBase {
     pub passengers: Vec<Compound>,
     /// Keys Plank does not own (Paper's `Paper.*`, `Bukkit.*`), written back unchanged (D9).
     pub unknown: Compound,
+    /// What `Entity.move` remembers between calls (stuck speed, supporting block, piston
+    /// deltas, this tick's movements, in water; not saved).
+    pub physics: physics::movement::MoveState,
 }
 
 impl EntityBase {
@@ -266,6 +269,7 @@ impl EntityBase {
             data: data::SynchedData::default(),
             passengers: Vec::new(),
             unknown: Compound::new(),
+            physics: physics::movement::MoveState::default(),
         }
     }
 
