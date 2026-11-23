@@ -135,7 +135,7 @@ pub fn slot_of(hand: Hand) -> EquipmentSlot {
 }
 
 /// `updatingUsingItem`: while using, the used hand still holding the same item goes on
-/// ([`update_using_item`]); another item stops the use.
+/// (`update_using_item`); another item stops the use.
 pub fn updating_using_item(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
     if !state.use_state.is_using() {
         return;
