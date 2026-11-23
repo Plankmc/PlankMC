@@ -1214,10 +1214,13 @@ fn sample_interpolated_corner(
         return value;
     }
     let value = input.sample(pos);
-    corners
+    let mut corners = corners
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(pos, value);
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if corners.len() >= 4_096 {
+        corners.clear();
+    }
+    corners.insert(pos, value);
     value
 }
 
