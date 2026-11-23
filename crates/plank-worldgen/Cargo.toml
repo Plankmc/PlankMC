@@ -14,6 +14,7 @@ plank-data.workspace = true
 plank-world.workspace = true
 plank-ports.workspace = true
 plank-game.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

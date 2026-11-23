@@ -192,7 +192,7 @@ impl GradientNoise {
 }
 
 /// A noise sampled at a 3D point (`Noise.get`).
-pub trait Noise: std::fmt::Debug {
+pub trait Noise: std::fmt::Debug + Send + Sync {
     /// `get(x, y, z)`.
     fn get(&self, x: f64, y: f64, z: f64) -> f32;
 }

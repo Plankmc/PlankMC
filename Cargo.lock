@@ -1204,6 +1204,7 @@ dependencies = [
  "plank-ports",
  "plank-types",
  "plank-world",
+ "serde_json",
 ]
 
 [[package]]

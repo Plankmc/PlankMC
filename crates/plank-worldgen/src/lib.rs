@@ -35,6 +35,7 @@ use plank_ports::{ChunkGenerator, FlatSettings};
 use plank_types::ChunkPos;
 use plank_world::{Chunk, HeightmapKind};
 
+pub mod density;
 pub mod noise;
 pub mod random;
 
