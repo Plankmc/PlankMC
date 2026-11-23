@@ -1,23 +1,54 @@
 //! Block contact effects (M10 design D11, D24 block side; EN §1.5, DM §1.3): the
-//! `entity_inside`, `step_on` and `fall_on` bodies of the blocks that touch entities — fire,
-//! soul fire, lava and water cauldrons, powder snow and its cauldron, cobwebs, cactus, sweet
-//! berry bushes, wither roses, campfires, magma, honey, bubble columns, slime, hoppers (the
-//! passive pull, IT), farmland and turtle eggs (trampling, RS). Cactus, campfire and berry
-//! bushes hurt directly inside `entity_inside` (visit order, before the collector).
+//! `entity_inside`, `step_on` and `fall_on` bodies of the blocks that touch entities.
 //!
-//! [`crate::blocks::families::FamiliesBehaviour`] routes every block without a reactor of its
-//! own here; each body dispatches on the block.
+//! `entity_inside` (the contact pass, [`crate::entity::physics::inside`], hands the entity as
+//! the collector's [`ContactBody`]):
 //!
-//! W0 stub: no block reacts. CF (W2) fills it.
+//! | Block | Effect |
+//! |---|---|
+//! | fire, soul fire | clear freezing, ignite (the negative grace counts up first), then `in_fire` 1.0 (soul fire 2.0) after the ignite |
+//! | lava cauldron | as lava: clear freezing, ignite 15 s, then `lava` 4.0 |
+//! | water and powder snow cauldrons | a burning entity lowers the level before the extinguish; extinguish |
+//! | powder snow | stuck (0.9, 1.5, 0.9) for non-living entities and living ones whose feet are in it; a burning entity melts it (with `mob_griefing`, or a player) before the extinguish; freeze; extinguish |
+//! | cobweb | stuck (0.25, 0.05, 0.25), (0.5, 0.25, 0.5) with weaving |
+//! | cactus | `cactus` 1.0 at once |
+//! | sweet berry bush | living entities but foxes and bees: stuck (0.8, 0.75, 0.8); grown (age > 0) and moved 0.003 or more on X or Z: `sweet_berry_bush` 1.0 at once |
+//! | wither rose | living entities, not on peaceful: wither for 40 ticks |
+//! | lit campfire | living entities: `campfire` 1.0 (soul campfire 2.0) at once |
+//! | honey block | sliding down a side: the slide motion, fall distance reset, sound and event 53 one time in five each |
+//! | bubble column | precise contact only: above the column's top the motion rises (`min(1.8, vy + 0.1)`) or sinks (`max(−0.9, vy − 0.03)` with drag); inside `min(0.7, vy + 0.06)` or `max(−0.3, vy − 0.03)` and the fall distance resets |
+//!
+//! `step_on`: magma hurts living entities that are not sneaking (`hot_floor` 1.0); slime slows
+//! an entity that is not sneaking and moves slowly up or down (`|vy| < 0.1`: lateral ×
+//! `0.4 + |vy| × 0.2`). Redstone ore is RS's (`redstone::ore`).
+//!
+//! `fall_on` (D25): hay ×0.2 damage, slime no damage unless sneaking, honey ×0.2 (slide sound,
+//! event 54), powder snow no damage (the fall sound from 4 blocks for living entities),
+//! pointed dripstone tips pointing up +2.5 blocks and ×2 as `stalagmite`, every other block
+//! the distance less its probe reduction (beds and shelf mushrooms half).
+//!
+//! Not here: the hopper's passive pickup (IT, `block_entity/hopper.rs`; wired at integration),
+//! pressure plates and tripwire (RS, routed before this module), big dripleaf (its own
+//! module), farmland and turtle-egg trampling (RS). The bounce after landing lives in
+//! `Entity.move` (MV); [`update_entity_movement_after_fall_on`] keeps vanilla's base for the
+//! callers of the behaviour hook.
 
 use plank_types::{BlockPos, Vec3};
 
+use crate::blocks::families::state::{default_of, get, get_bool, get_int, name, with_int};
 use crate::entity::EntityRef;
-use crate::entity::physics::inside::InsideEffectCollector;
+use crate::entity::events::EntityEvent;
+use crate::entity::physics::collide::floor;
+use crate::entity::physics::inside::{
+    ContactAction, ContactBody, ContactHost, InsideEffect, InsideEffectCollector, WorldHost,
+    is_type, play_sound, write_back,
+};
 use crate::entity::physics::movement::FallDamage;
+use crate::fluids::state::fluid_state;
 use crate::world::BlockWorld;
+use crate::world::flags::UpdateFlags;
 
-/// `entityInside` of the contact blocks.
+/// `entityInside` of the contact blocks; see the module documentation.
 pub fn entity_inside(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -26,17 +57,265 @@ pub fn entity_inside(
     precise: bool,
     collector: &mut InsideEffectCollector,
 ) {
-    let _ = (world, state, pos, entity, precise, collector);
+    let _ = entity;
+    match name(state) {
+        "minecraft:fire" => fire(collector, 1.0),
+        "minecraft:soul_fire" => fire(collector, 2.0),
+        "minecraft:lava_cauldron" => {
+            collector.apply(InsideEffect::ClearFreeze);
+            collector.apply(InsideEffect::LavaIgnite);
+            collector.run_after(InsideEffect::LavaIgnite, ContactAction::LavaHurt);
+        }
+        "minecraft:water_cauldron" | "minecraft:powder_snow_cauldron" => {
+            collector.run_before(InsideEffect::Extinguish, ContactAction::LowerCauldron(pos));
+            collector.apply(InsideEffect::Extinguish);
+        }
+        "minecraft:powder_snow" => powder_snow(world, state, pos, collector),
+        "minecraft:cobweb" => {
+            let body = collector.body_mut();
+            let multiplier = if body.weaving {
+                Vec3::new(0.5, 0.25, 0.5)
+            } else {
+                Vec3::new(0.25, f64::from(0.05_f32), 0.25)
+            };
+            body.make_stuck(multiplier);
+        }
+        "minecraft:cactus" => collector.hurt("minecraft:cactus", 1.0),
+        "minecraft:sweet_berry_bush" => sweet_berry_bush(state, collector),
+        "minecraft:wither_rose" => {
+            let peaceful = world.context_ref().environment.difficulty == 0;
+            let body = collector.body_mut();
+            if !peaceful && body.living {
+                body.added_effects.push(("minecraft:wither", 40));
+            }
+        }
+        "minecraft:campfire" | "minecraft:soul_campfire" => {
+            if get_bool(state, "lit") && collector.body().living {
+                let damage = if name(state) == "minecraft:soul_campfire" {
+                    2.0
+                } else {
+                    1.0
+                };
+                collector.hurt("minecraft:campfire", damage);
+            }
+        }
+        "minecraft:honey_block" => honey_slide(world, pos, collector.body_mut()),
+        "minecraft:bubble_column" if precise => {
+            bubble_column(world, state, pos, collector.body_mut());
+        }
+        _ => {}
+    }
 }
 
-/// `stepOn` of the contact blocks (magma, slime, honey).
+/// `BaseFireBlock.entityInside`.
+fn fire(collector: &mut InsideEffectCollector, damage: f32) {
+    collector.apply(InsideEffect::ClearFreeze);
+    collector.apply(InsideEffect::FireIgnite);
+    collector.run_after(
+        InsideEffect::FireIgnite,
+        ContactAction::Hurt {
+            kind: "minecraft:in_fire",
+            amount: damage,
+        },
+    );
+}
+
+/// `PowderSnowBlock.entityInside`.
+fn powder_snow(
+    world: &dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    collector: &mut InsideEffectCollector,
+) {
+    let body = collector.body_mut();
+    let feet = BlockPos::new(floor(body.pos.x), floor(body.pos.y), floor(body.pos.z));
+    if !body.living || name(world.state(feet)) == name(state) {
+        body.make_stuck(Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32)));
+    }
+    collector.run_before(InsideEffect::Extinguish, ContactAction::MeltPowderSnow(pos));
+    collector.apply(InsideEffect::Freeze);
+    collector.apply(InsideEffect::Extinguish);
+}
+
+/// `SweetBerryBushBlock.entityInside`.
+fn sweet_berry_bush(state: u16, collector: &mut InsideEffectCollector) {
+    let body = collector.body_mut();
+    if !body.living
+        || is_type(body.type_id, "minecraft:fox")
+        || is_type(body.type_id, "minecraft:bee")
+    {
+        return;
+    }
+    body.make_stuck(Vec3::new(f64::from(0.8_f32), 0.75, f64::from(0.8_f32)));
+    if get_int(state, "age").unwrap_or(0) == 0 {
+        return;
+    }
+    let moved = body.known_movement();
+    if moved.x * moved.x + moved.z * moved.z > 0.0 {
+        let least = f64::from(0.003_f32);
+        if moved.x.abs() >= least || moved.z.abs() >= least {
+            collector.hurt("minecraft:sweet_berry_bush", 1.0);
+        }
+    }
+}
+
+/// `HoneyBlock.entityInside`: an entity off the ground, below the block's top, falling faster
+/// than 0.08 and past the block's side slides: Y motion −0.05 (lateral scaled by `−0.05 / vy`
+/// below −0.13), the fall distance resets; living entities and primed TNT then play the
+/// slide sound and broadcast event 53, each one time in five on the entity random.
+fn honey_slide(world: &mut dyn BlockWorld, pos: BlockPos, body: &mut ContactBody) {
+    if body.on_ground || body.pos.y > f64::from(pos.y) + 0.9375 - 1.0e-7 || body.motion.y >= -0.08 {
+        return;
+    }
+    let dx = (f64::from(pos.x) + 0.5 - body.pos.x).abs();
+    let dz = (f64::from(pos.z) + 0.5 - body.pos.z).abs();
+    let reach = 0.4375 + f64::from(body.width / 2.0);
+    if dx + 1.0e-7 <= reach && dz + 1.0e-7 <= reach {
+        return;
+    }
+    let v = body.motion;
+    body.motion = if v.y < -0.13 {
+        let k = -0.05 / v.y;
+        Vec3::new(v.x * k, -0.05, v.z * k)
+    } else {
+        Vec3::new(v.x, -0.05, v.z)
+    };
+    body.fall_distance = 0.0;
+    if body.living || is_type(body.type_id, "minecraft:tnt") {
+        if world.context().entity_random.next_int(5) == 0 {
+            play_sound(world, body, "minecraft:block.honey_block.slide", 1.0, 1.0);
+        }
+        if world.context().entity_random.next_int(5) == 0 {
+            entity_event(world, body.entity, 53);
+        }
+    }
+}
+
+/// `BubbleColumnBlock.entityInside` (precise only).
+fn bubble_column(world: &dyn BlockWorld, state: u16, pos: BlockPos, body: &mut ContactBody) {
+    if body.entity.is_player() && !body.pushed_by_fluid {
+        // A flying player ignores the column.
+        return;
+    }
+    let drag = get_bool(state, "drag");
+    let above = world.state(BlockPos::new(pos.x, pos.y + 1, pos.z));
+    let open = crate::entity::physics::shapes::default_collision_shape(above).is_empty()
+        && fluid_state(above).is_empty();
+    let v = body.motion;
+    let y = if open {
+        if drag {
+            (v.y - 0.03).max(-0.9)
+        } else {
+            (v.y + 0.1).min(1.8)
+        }
+    } else {
+        body.fall_distance = 0.0;
+        if drag {
+            (v.y - 0.03).max(-0.3)
+        } else {
+            (v.y + 0.06).min(0.7)
+        }
+    };
+    body.motion = Vec3::new(v.x, y, v.z);
+}
+
+/// `broadcastEntityEvent(entity, event)`.
+fn entity_event(world: &mut dyn BlockWorld, entity: EntityRef, event: i8) {
+    world
+        .context()
+        .events
+        .entities
+        .push(EntityEvent::EntityEvent {
+            id: entity.id(),
+            event,
+        });
+}
+
+/// Whether the contact pass runs this block's `stepOn` on the body itself (magma, slime).
+pub fn steps_on_body(state: u16) -> bool {
+    matches!(
+        name(state),
+        "minecraft:magma_block" | "minecraft:slime_block"
+    )
+}
+
+/// `stepOn` of magma and slime on `body` (see the module documentation).
+pub fn step_on_body(host: &mut dyn ContactHost, state: u16, pos: BlockPos, body: &mut ContactBody) {
+    let _ = pos;
+    match name(state) {
+        "minecraft:magma_block" => {
+            if !body.sneaking && body.living {
+                let source = crate::living::damage::DamageSource::of("minecraft:hot_floor");
+                host.hurt(body, &source, 1.0);
+            }
+        }
+        "minecraft:slime_block" => {
+            let d = body.motion.y.abs();
+            if d < 0.1 && !body.sneaking {
+                let e = 0.4 + d * 0.2;
+                body.motion = Vec3::new(body.motion.x * e, body.motion.y, body.motion.z * e);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The body of `entity` (a stored record or a player's facts).
+fn body_of(world: &dyn BlockWorld, entity: EntityRef) -> Option<ContactBody> {
+    match entity {
+        EntityRef::Stored(id) => ContactBody::of_stored(world, id),
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|p| p.entity_id == id)
+            .map(ContactBody::of_player),
+    }
+}
+
+/// `stepOn` of the contact blocks (magma, slime) for `entity`, outside the contact pass.
 pub fn step_on(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, entity: EntityRef) {
-    let _ = (world, state, pos, entity);
+    if !steps_on_body(state) {
+        return;
+    }
+    let Some(mut body) = body_of(world, entity) else {
+        return;
+    };
+    let before = body.clone();
+    step_on_body(&mut WorldHost(world), state, pos, &mut body);
+    write_back(world, &before, &body);
 }
 
-/// `updateEntityMovementAfterFallOn` of every block: slime (1.0) and beds and shelf
-/// mushrooms (0.75) bounce, × 0.8 for a non-living entity, unless `suppresses_bounce`;
-/// otherwise vanilla's base stops the vertical motion.
+/// `handleEntityOnFireInside` of a layered cauldron at `pos`: one level less (a powder snow
+/// cauldron turns into a water cauldron of its level first); level 0 leaves an empty
+/// cauldron. Written with `setBlockAndUpdate`.
+pub fn lower_cauldron_on_fire(world: &mut dyn BlockWorld, pos: BlockPos) {
+    let state = world.state(pos);
+    let level = match name(state) {
+        "minecraft:water_cauldron" | "minecraft:powder_snow_cauldron" => {
+            get_int(state, "level").unwrap_or(1)
+        }
+        _ => return,
+    };
+    let lowered = if level <= 1 {
+        default_of("minecraft:cauldron")
+    } else {
+        default_of("minecraft:water_cauldron").map(|water| {
+            let kept = if name(state) == "minecraft:water_cauldron" {
+                state
+            } else {
+                water
+            };
+            with_int(kept, "level", level - 1)
+        })
+    };
+    if let Some(lowered) = lowered {
+        world.set_block_default(pos, lowered, UpdateFlags::ALL);
+    }
+}
+
+/// `updateEntityMovementAfterFallOn` of every block: vanilla's base stops the vertical
+/// motion. The bounces of slime, beds and shelf mushrooms are applied by `Entity.move` itself
+/// in 26.3 (MV, D10), so no block overrides this hook.
 pub fn update_entity_movement_after_fall_on(
     world: &dyn BlockWorld,
     state: u16,
@@ -48,8 +327,8 @@ pub fn update_entity_movement_after_fall_on(
     Vec3::new(motion.x, 0.0, motion.z)
 }
 
-/// `fallOn` of every block: hay, slime, beds and shelf mushrooms, honey, powder snow,
-/// pointed dripstone, farmland and turtle eggs, otherwise vanilla's base.
+/// `fallOn` of every block (see the module documentation): the `causeFallDamage` the landing
+/// asks for.
 pub fn fall_on(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -57,6 +336,61 @@ pub fn fall_on(
     entity: EntityRef,
     fall_distance: f64,
 ) -> FallDamage {
-    let _ = (world, state, pos, entity);
-    FallDamage::plain(fall_distance)
+    let _ = pos;
+    let scaled = |multiplier: f32| FallDamage {
+        multiplier,
+        ..FallDamage::plain(fall_distance)
+    };
+    match name(state) {
+        "minecraft:hay_block" => scaled(0.2),
+        "minecraft:slime_block" => {
+            if body_of(world, entity).is_some_and(|b| b.sneaking) {
+                base_fall(state, fall_distance)
+            } else {
+                scaled(0.0)
+            }
+        }
+        "minecraft:honey_block" => {
+            if let Some(body) = body_of(world, entity) {
+                play_sound(world, &body, "minecraft:block.honey_block.slide", 1.0, 1.0);
+                entity_event(world, entity, 54);
+            }
+            scaled(0.2)
+        }
+        "minecraft:powder_snow" => {
+            if fall_distance >= 4.0
+                && let Some(body) = body_of(world, entity)
+                && body.living
+            {
+                let sound = if fall_distance < 7.0 {
+                    "minecraft:entity.player.small_fall"
+                } else {
+                    "minecraft:entity.player.big_fall"
+                };
+                play_sound(world, &body, sound, 1.0, 1.0);
+            }
+            scaled(0.0)
+        }
+        "minecraft:pointed_dripstone"
+            if get(state, "vertical_direction") == Some("up")
+                && get(state, "thickness") == Some("tip") =>
+        {
+            FallDamage {
+                distance: fall_distance + 2.5,
+                multiplier: 2.0,
+                kind: "minecraft:stalagmite",
+            }
+        }
+        _ => base_fall(state, fall_distance),
+    }
 }
+
+/// Vanilla's base `fallOn`: the distance less the block's reduction, multiplier 1, `fall`.
+fn base_fall(state: u16, fall_distance: f64) -> FallDamage {
+    let reduction =
+        plank_data::physics::block_of_state(state).map_or(0.0, |b| b.fall_distance_reduction);
+    FallDamage::plain(fall_distance * f64::from(1.0 - reduction))
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,470 @@
+//! Tests of the contact blocks (M10 design D11, D24 block side; S12).
+
+use plank_types::{BlockPos, Vec3};
+
+use super::*;
+use crate::entity::physics::inside::{ContactBody, apply_effects_to_body};
+use crate::entity::physics::movement::Movement;
+use crate::living::damage::DamageSource;
+use crate::util::java_random::JavaRandom;
+use crate::world::memory::MemoryWorld;
+
+fn st(name: &str) -> u16 {
+    plank_data::blocks::default_state(name).unwrap()
+}
+
+fn state_with(name: &str, properties: &[(&str, &str)]) -> u16 {
+    plank_data::blocks::block(name)
+        .unwrap()
+        .state_with(properties)
+        .unwrap()
+}
+
+fn type_id(name: &str) -> i32 {
+    i32::from(plank_data::entities::entity_type_id(name).unwrap())
+}
+
+fn player_at(pos: Vec3) -> ContactBody {
+    ContactBody {
+        entity: EntityRef::Player(1),
+        type_id: type_id("minecraft:player"),
+        pos,
+        old_pos: pos,
+        width: 0.6,
+        height: 1.8,
+        eye_height: 1.62,
+        living: true,
+        remaining_fire_ticks: -20,
+        ..ContactBody::default()
+    }
+}
+
+/// A stored `minecraft:item` record (an orb record) at `pos` in `host`'s world, as a body.
+fn item_at(host: &mut Host, pos: Vec3) -> ContactBody {
+    let world = &mut host.world;
+    let id = world.context().entity_ids.next();
+    let base = crate::entity::EntityBase::new(id, 0, type_id("minecraft:item"), pos, 0.25, 0.25);
+    world.context().entities.add(crate::entity::Entity {
+        base,
+        kind: crate::entity::EntityKind::ExperienceOrb(crate::entity::orb::ExperienceOrb::new(1)),
+    });
+    ContactBody::of_stored(world, id).unwrap()
+}
+
+struct Host {
+    world: MemoryWorld,
+    hurts: Vec<(String, f32)>,
+}
+
+impl Host {
+    fn new(world: MemoryWorld) -> Self {
+        Self {
+            world,
+            hurts: Vec::new(),
+        }
+    }
+}
+
+impl ContactHost for Host {
+    fn world(&mut self) -> &mut dyn BlockWorld {
+        &mut self.world
+    }
+
+    fn hurt(&mut self, _: &mut ContactBody, source: &DamageSource, amount: f32) -> bool {
+        self.hurts.push((source.kind.clone(), amount));
+        true
+    }
+}
+
+/// One contact pass of `body` standing still in `host`'s world.
+fn tick(host: &mut Host, body: &mut ContactBody) {
+    let still = [Movement {
+        from: body.pos,
+        to: body.pos,
+        delta: None,
+    }];
+    apply_effects_to_body(host, body, &still);
+}
+
+/// A world with `state` at the origin.
+fn world_with(state: u16) -> Host {
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), state);
+    Host::new(world)
+}
+
+#[test]
+fn berry_bush_moving_only() {
+    let bush = |age: i32| state_with("minecraft:sweet_berry_bush", &[("age", &age.to_string())]);
+    let slowed = Vec3::new(f64::from(0.8_f32), 0.75, f64::from(0.8_f32));
+    // Standing still (S12): slowed, never hurt.
+    let mut host = world_with(bush(3));
+    let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+    body.fall_distance = 1.5;
+    tick(&mut host, &mut body);
+    assert!(host.hurts.is_empty());
+    assert_eq!(body.stuck_speed_multiplier, slowed);
+    assert_eq!(body.fall_distance, 0.0);
+    // Moving 0.05 sideways (the client's known movement): hurt.
+    body.known_movement = Some(Vec3::new(0.05, 0.0, 0.0));
+    tick(&mut host, &mut body);
+    assert_eq!(host.hurts, [("minecraft:sweet_berry_bush".to_owned(), 1.0)]);
+    // Below 0.003 on both axes: not; vertical movement alone: not.
+    for moved in [Vec3::new(0.002, 0.0, 0.002), Vec3::new(0.0, -0.5, 0.0)] {
+        let mut host = world_with(bush(3));
+        let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+        body.known_movement = Some(moved);
+        tick(&mut host, &mut body);
+        assert!(host.hurts.is_empty(), "{moved:?}");
+    }
+    // A stored living entity's movement is old − new position; age 0 never hurts.
+    let mut host = world_with(bush(1));
+    let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+    body.known_movement = None;
+    body.old_pos = Vec3::new(0.45, 0.0, 0.5);
+    tick(&mut host, &mut body);
+    assert_eq!(host.hurts.len(), 1);
+    let mut host = world_with(bush(0));
+    let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+    body.known_movement = Some(Vec3::new(0.2, 0.0, 0.0));
+    tick(&mut host, &mut body);
+    assert!(host.hurts.is_empty());
+    assert_eq!(body.stuck_speed_multiplier, slowed);
+    // Items and foxes are not touched.
+    let mut host = world_with(bush(3));
+    let mut item = item_at(&mut host, Vec3::new(0.5, 0.0, 0.5));
+    tick(&mut host, &mut item);
+    assert_eq!(item.stuck_speed_multiplier, Vec3::ZERO);
+    let mut fox = player_at(Vec3::new(0.5, 0.0, 0.5));
+    fox.type_id = type_id("minecraft:fox");
+    fox.known_movement = Some(Vec3::new(0.2, 0.0, 0.0));
+    tick(&mut host, &mut fox);
+    assert!(host.hurts.is_empty());
+    assert_eq!(fox.stuck_speed_multiplier, Vec3::ZERO);
+}
+
+#[test]
+fn magma_not_sneaking() {
+    let on_magma = |sneaking: bool, living: bool| {
+        let mut host = world_with(st("minecraft:magma_block"));
+        let mut body = player_at(Vec3::new(0.5, 1.0, 0.5));
+        body.on_ground = true;
+        body.sneaking = sneaking;
+        body.living = living;
+        tick(&mut host, &mut body);
+        host.hurts
+    };
+    // Standing still on it, not sneaking: `hot_floor` 1.0 (S12).
+    assert_eq!(
+        on_magma(false, true),
+        [("minecraft:hot_floor".to_owned(), 1.0)]
+    );
+    // Sneaking: nothing; a non-living entity: nothing.
+    assert!(on_magma(true, true).is_empty());
+    assert!(on_magma(false, false).is_empty());
+    // Off the ground: no step.
+    let mut host = world_with(st("minecraft:magma_block"));
+    let mut body = player_at(Vec3::new(0.5, 1.0, 0.5));
+    tick(&mut host, &mut body);
+    assert!(host.hurts.is_empty());
+    // The hook outside the pass reaches a player through the entity outbox.
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), st("minecraft:magma_block"));
+    world.add_player(crate::world::PlayerFacts::standing(
+        4,
+        Vec3::new(0.5, 1.0, 0.5),
+    ));
+    let magma = st("minecraft:magma_block");
+    step_on(
+        &mut world,
+        magma,
+        BlockPos::new(0, 0, 0),
+        EntityRef::Player(4),
+    );
+    let events = world.context().events.entities.take();
+    assert!(matches!(
+        events.as_slice(),
+        [EntityEvent::PlayerHurt { target: 4, source, .. }] if source.kind == "minecraft:hot_floor"
+    ));
+}
+
+#[test]
+fn slime_step_on_slows_slow_vertical_motion() {
+    let mut host = world_with(st("minecraft:slime_block"));
+    let mut body = item_at(&mut host, Vec3::new(0.5, 1.0, 0.5));
+    body.on_ground = true;
+    body.motion = Vec3::new(0.3, -0.04, 0.1);
+    tick(&mut host, &mut body);
+    let e = 0.4 + 0.04 * 0.2;
+    assert_eq!(body.motion, Vec3::new(0.3 * e, -0.04, 0.1 * e));
+    // Fast vertical motion is left alone.
+    body.motion = Vec3::new(0.3, -0.2, 0.0);
+    tick(&mut host, &mut body);
+    assert_eq!(body.motion, Vec3::new(0.3, -0.2, 0.0));
+}
+
+#[test]
+fn campfire_lit_only() {
+    let campfire = |name: &str, lit: bool| state_with(name, &[("lit", &lit.to_string())]);
+    for (name, lit, living, expected) in [
+        ("minecraft:campfire", true, true, Some(1.0)),
+        ("minecraft:soul_campfire", true, true, Some(2.0)),
+        ("minecraft:campfire", false, true, None),
+        ("minecraft:campfire", true, false, None),
+    ] {
+        let mut host = world_with(campfire(name, lit));
+        // Standing on it (7/16 up, inside its cell), still (S12).
+        let mut body = player_at(Vec3::new(0.5, 7.0 / 16.0, 0.5));
+        body.living = living;
+        tick(&mut host, &mut body);
+        let expected: Vec<(String, f32)> = expected
+            .map(|amount| ("minecraft:campfire".to_owned(), amount))
+            .into_iter()
+            .collect();
+        assert_eq!(host.hurts, expected, "{name} {lit} {living}");
+    }
+}
+
+#[test]
+fn powder_snow_stuck_and_freeze() {
+    let snow = st("minecraft:powder_snow");
+    let stuck = Vec3::new(f64::from(0.9_f32), 1.5, f64::from(0.9_f32));
+    // Feet in it: stuck and freezing (+1 per tick, to 140).
+    let mut host = world_with(snow);
+    let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+    tick(&mut host, &mut body);
+    assert_eq!(body.stuck_speed_multiplier, stuck);
+    assert!(body.in_powder_snow);
+    assert_eq!(body.ticks_frozen, 1);
+    body.ticks_frozen = 139;
+    tick(&mut host, &mut body);
+    tick(&mut host, &mut body);
+    assert_eq!(body.ticks_frozen, 140);
+    // Leather boots (cannot freeze): in powder snow, no frozen ticks.
+    let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+    body.can_freeze = false;
+    tick(&mut host, &mut body);
+    assert!(body.in_powder_snow);
+    assert_eq!(body.ticks_frozen, 0);
+    // Only the head in it (feet in the air below): freezing, not stuck.
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 1, 0), snow);
+    let mut host = Host::new(world);
+    let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+    tick(&mut host, &mut body);
+    assert_eq!(body.stuck_speed_multiplier, Vec3::ZERO);
+    assert_eq!(body.ticks_frozen, 1);
+    // A non-living entity anywhere in it: stuck.
+    let mut host = world_with(snow);
+    let mut item = item_at(&mut host, Vec3::new(0.5, 0.6, 0.5));
+    tick(&mut host, &mut item);
+    assert_eq!(item.stuck_speed_multiplier, stuck);
+    // A burning player melts it (before the extinguish) and is put out.
+    let mut host = world_with(snow);
+    let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+    body.remaining_fire_ticks = 50;
+    tick(&mut host, &mut body);
+    assert_eq!(host.world.state(BlockPos::new(0, 0, 0)), 0);
+    assert_eq!(body.remaining_fire_ticks, -20);
+    // A burning item melts it only with `mob_griefing`.
+    let mut host = world_with(snow);
+    host.world.context().rules.mob_griefing = false;
+    let mut item = item_at(&mut host, Vec3::new(0.5, 0.6, 0.5));
+    item.remaining_fire_ticks = 50;
+    tick(&mut host, &mut item);
+    assert_eq!(host.world.state(BlockPos::new(0, 0, 0)), snow);
+    assert_eq!(item.remaining_fire_ticks, -1);
+}
+
+#[test]
+fn cobweb_stuck() {
+    let mut host = world_with(st("minecraft:cobweb"));
+    let mut item = item_at(&mut host, Vec3::new(0.5, 0.2, 0.5));
+    item.fall_distance = 4.0;
+    tick(&mut host, &mut item);
+    assert_eq!(
+        item.stuck_speed_multiplier,
+        Vec3::new(0.25, f64::from(0.05_f32), 0.25)
+    );
+    assert_eq!(item.fall_distance, 0.0);
+    let mut body = player_at(Vec3::new(0.5, 0.0, 0.5));
+    body.weaving = true;
+    tick(&mut host, &mut body);
+    assert_eq!(body.stuck_speed_multiplier, Vec3::new(0.5, 0.25, 0.5));
+    // Through the store: the stored entity's move state keeps it for MV's next move.
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), st("minecraft:cobweb"));
+    let id = world.context().entity_ids.next();
+    let base = crate::entity::EntityBase::new(
+        id,
+        0,
+        type_id("minecraft:item"),
+        Vec3::new(0.5, 0.2, 0.5),
+        0.25,
+        0.25,
+    );
+    world.context().entities.add(crate::entity::Entity {
+        base,
+        kind: crate::entity::EntityKind::ExperienceOrb(crate::entity::orb::ExperienceOrb::new(1)),
+    });
+    crate::entity::physics::inside::apply_recorded_effects(&mut world, id);
+    let state = &world.context_ref().entities.get(id).unwrap().base.physics;
+    assert_eq!(
+        state.stuck_speed_multiplier,
+        Vec3::new(0.25, f64::from(0.05_f32), 0.25)
+    );
+}
+
+#[test]
+fn honey_slide() {
+    let honey = st("minecraft:honey_block");
+    // Falling past the block's east side (0.74 from its centre > 0.4375 + 0.3), below its
+    // top: the slide. Faster than 0.13: lateral scaled by −0.05 / vy.
+    let mut host = world_with(honey);
+    host.world.context().entity_random = JavaRandom::new(5);
+    let mut body = player_at(Vec3::new(1.24, 0.5, 0.5));
+    body.motion = Vec3::new(0.1, -0.2, 0.02);
+    body.fall_distance = 3.0;
+    tick(&mut host, &mut body);
+    let k = -0.05 / -0.2;
+    assert_eq!(body.motion, Vec3::new(0.1 * k, -0.05, 0.02 * k));
+    assert_eq!(body.fall_distance, 0.0);
+    // The two one-in-five draws on the entity random (sound, event 53).
+    let mut random = JavaRandom::new(5);
+    let (sound, event) = (random.next_int(5) == 0, random.next_int(5) == 0);
+    let events = host.world.context().events.entities.take();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, EntityEvent::Sound { .. }))
+            .count(),
+        usize::from(sound)
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, EntityEvent::EntityEvent { event: 53, .. }))
+            .count(),
+        usize::from(event)
+    );
+    assert_eq!(
+        host.world.context().entity_random.next_long(),
+        random.next_long()
+    );
+    // Slower than 0.13: only Y changes.
+    let mut body = player_at(Vec3::new(1.24, 0.5, 0.5));
+    body.motion = Vec3::new(0.1, -0.1, 0.0);
+    tick(&mut host, &mut body);
+    assert_eq!(body.motion, Vec3::new(0.1, -0.05, 0.0));
+    // Not past the side, falling slowly, on the ground or above the top: nothing.
+    for (x, y, vy, ground) in [
+        (1.2, 0.5, -0.2, false),
+        (1.24, 0.5, -0.05, false),
+        (1.24, 0.5, -0.2, true),
+        (1.24, 0.95, -0.2, false),
+    ] {
+        let mut host = world_with(honey);
+        let mut body = player_at(Vec3::new(x, y, 0.5));
+        body.motion = Vec3::new(0.1, vy, 0.0);
+        body.on_ground = ground;
+        tick(&mut host, &mut body);
+        assert_eq!(
+            body.motion,
+            Vec3::new(0.1, vy, 0.0),
+            "{x} {y} {vy} {ground}"
+        );
+    }
+}
+
+#[test]
+fn bubble_column_numbers() {
+    let column = |drag: bool| state_with("minecraft:bubble_column", &[("drag", &drag.to_string())]);
+    let water = st("minecraft:water");
+    let run = |drag: bool, top: bool, vy: f64| {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), column(drag));
+        if !top {
+            world.put(BlockPos::new(0, 1, 0), water);
+        }
+        let mut host = Host::new(world);
+        let mut item = item_at(&mut host, Vec3::new(0.5, 0.2, 0.5));
+        item.motion = Vec3::new(0.0, vy, 0.0);
+        item.fall_distance = 2.0;
+        tick(&mut host, &mut item);
+        (item.motion.y, item.fall_distance)
+    };
+    // Inside (water above): up 0.06 to 0.7, down 0.03 to −0.3; the fall distance resets.
+    assert_eq!(run(false, false, 0.0), (0.06, 0.0));
+    assert_eq!(run(false, false, 0.68), (0.7, 0.0));
+    assert_eq!(run(true, false, 0.0), (-0.03, 0.0));
+    assert_eq!(run(true, false, -0.29), (-0.3, 0.0));
+    // At the top (air above): up 0.1 to 1.8, down 0.03 to −0.9; the fall distance kept.
+    assert_eq!(run(false, true, 0.0), (0.1, 2.0));
+    assert_eq!(run(false, true, 1.75), (1.8, 2.0));
+    assert_eq!(run(true, true, 0.0), (-0.03, 2.0));
+    assert_eq!(run(true, true, -0.89), (-0.9, 2.0));
+    // Not precise (a long move into it): nothing.
+    let mut world = MemoryWorld::new();
+    world.put(BlockPos::new(0, 0, 0), column(false));
+    world.put(BlockPos::new(0, 1, 0), water);
+    let mut host = Host::new(world);
+    let mut item = item_at(&mut host, Vec3::new(0.5, 0.2, 0.5));
+    let long = [Movement {
+        from: Vec3::new(0.5, 3.2, 0.5),
+        to: item.pos,
+        delta: None,
+    }];
+    apply_effects_to_body(&mut host, &mut item, &long);
+    assert_eq!(item.motion, Vec3::ZERO);
+}
+
+#[test]
+fn fall_on_table() {
+    let mut world = MemoryWorld::new();
+    let pos = BlockPos::new(0, 0, 0);
+    world.add_player(crate::world::PlayerFacts::standing(
+        2,
+        Vec3::new(0.5, 1.0, 0.5),
+    ));
+    let player = EntityRef::Player(2);
+    let mut fall = |state: u16| fall_on(&mut world, state, pos, player, 10.0);
+    assert_eq!(fall(st("minecraft:stone")), FallDamage::plain(10.0));
+    assert_eq!(fall(st("minecraft:hay_block")).multiplier, 0.2);
+    assert_eq!(fall(st("minecraft:honey_block")).multiplier, 0.2);
+    assert_eq!(fall(st("minecraft:slime_block")).multiplier, 0.0);
+    assert_eq!(fall(st("minecraft:powder_snow")).multiplier, 0.0);
+    assert_eq!(fall(st("minecraft:red_bed")).distance, 5.0);
+    let tip = state_with(
+        "minecraft:pointed_dripstone",
+        &[("vertical_direction", "up"), ("thickness", "tip")],
+    );
+    assert_eq!(
+        fall(tip),
+        FallDamage {
+            distance: 12.5,
+            multiplier: 2.0,
+            kind: "minecraft:stalagmite",
+        }
+    );
+    let down = state_with(
+        "minecraft:pointed_dripstone",
+        &[("vertical_direction", "down"), ("thickness", "tip")],
+    );
+    assert_eq!(fall(down), FallDamage::plain(10.0));
+    // Honey's slide sound and event 54.
+    let events = world.context().events.entities.take();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EntityEvent::EntityEvent { id: 2, event: 54 }))
+    );
+    // A sneaking player lands on slime as on any block.
+    let mut sneaking = crate::world::PlayerFacts::standing(3, Vec3::new(0.5, 1.0, 0.5));
+    sneaking.sneaking = true;
+    world.add_player(sneaking);
+    let slime = st("minecraft:slime_block");
+    assert_eq!(
+        fall_on(&mut world, slime, pos, EntityRef::Player(3), 10.0),
+        FallDamage::plain(10.0)
+    );
+}

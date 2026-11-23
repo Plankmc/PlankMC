@@ -1,13 +1,41 @@
-//! Entities in fluids (M10 design D11, EN §1.6): the fluid interaction box scan, heights,
-//! eye-in-fluid, the flow push (water 0.014; lava 0.0023333333333333335, or 0.007 with
-//! `fast_lava`; the normalised sum for non-players and the 0.0045 minimum impulse), the
-//! fall-distance reset in water and the splash (sound, particles' draws on the entity random,
-//! game event `splash`).
+//! Entities in fluids (M10 design D11, EN §1.6): `Entity.updateInWaterStateAndDoFluidPushing`
+//! and `updateFluidOnEyes`.
 //!
-//! W0 stub: no entity is in a fluid. CF (W2) ports it.
+//! Water first, then lava, each a scan of the blocks in the box (deflated by 0.001) holding
+//! that fluid whose top (block Y + fluid height) is not below the box bottom: the height over
+//! the box bottom (the largest), and, for an entity pushed by fluids, the flow vectors
+//! ([`crate::fluids::flow::flow_vector`]) summed (each scaled by the height found so far while
+//! it is under 0.4) and counted. A non-zero sum is averaged, normalised for non-players,
+//! scaled (water 0.014; lava 0.0023333333333333335, or 0.007 where the dimension has
+//! `fast_lava`) and stretched to 0.0045 when both lateral motions are under 0.003 and it is
+//! shorter; then added to the motion. An entity touching an unloaded chunk (its box grown by
+//! one) sees no fluid.
+//!
+//! Touching water resets the fall distance and, on entering (not on the first tick), plays the
+//! splash: `entity.generic.splash` (players: `entity.player.splash`, or the high-speed splash
+//! at a volume of 0.25 or more) with the volume `min(1, √(0.2 vx² + vy² + 0.2 vz²) × 0.2)`
+//! and the pitch `1 ± 0.4` from the entity random, then the particle draws:
+//! `4 × (1 + width × 20)` doubles on the entity random (rounded up as the loop runs), and
+//! game event `splash` (not modelled, M11).
 
+use plank_data::shapes::Aabb;
+use plank_types::{BlockPos, Vec3};
+
+use super::collide::floor;
+use super::inside::{ContactBody, is_type, play_sound};
 use crate::entity::EntityRef;
+use crate::fluids::flow::flow_vector;
+use crate::fluids::state::fluid_state;
 use crate::world::BlockWorld;
+
+/// Water's push scale.
+pub const WATER_PUSH: f64 = 0.014;
+/// Lava's push scale.
+pub const LAVA_PUSH: f64 = 0.002_333_333_333_333_333_5;
+/// Lava's push scale where the dimension has `gameplay/fast_lava`.
+pub const FAST_LAVA_PUSH: f64 = 0.007;
+/// The smallest push given to an entity barely moving sideways.
+pub const MIN_PUSH: f64 = 0.004_500_000_000_000_000_5;
 
 /// `Entity.fluidHeight` for water and lava after an update.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -16,17 +44,489 @@ pub struct FluidHeights {
     pub water: f64,
     /// Height of lava over the box bottom (0 when not in lava).
     pub lava: f64,
+    /// Touching water (`isInWater`).
+    pub in_water: bool,
+    /// Touching lava (`isInLava` once past the first tick).
+    pub in_lava: bool,
 }
 
 /// `Entity.updateInWaterStateAndDoFluidPushing` (and the lava part) for `entity`: pushes it
-/// and returns the heights.
+/// and returns the heights. A stored entity is changed in the store (motion, fall distance,
+/// "in water"; its first tick, `tick_count` ≤ 1, plays no splash); for a player only the
+/// heights are read (PL runs [`update_body`] on its own body).
 pub fn update_fluid_state(world: &mut dyn BlockWorld, entity: EntityRef) -> FluidHeights {
-    let _ = (world, entity);
-    FluidHeights::default()
+    match entity {
+        EntityRef::Stored(id) => {
+            let Some(mut body) = ContactBody::of_stored(world, id) else {
+                return FluidHeights::default();
+            };
+            let first_tick = body.tick_count <= 1;
+            let before = body.clone();
+            let heights = update_body(world, &mut body, first_tick);
+            super::inside::write_back(world, &before, &body);
+            heights
+        }
+        EntityRef::Player(id) => {
+            let Some(facts) = world.players().iter().find(|p| p.entity_id == id).copied() else {
+                return FluidHeights::default();
+            };
+            let body = ContactBody {
+                pushed_by_fluid: false,
+                ..ContactBody::of_player(&facts)
+            };
+            let (in_water, water) = scan(world, &body, true).map_or((false, 0.0), |s| (true, s.0));
+            let (in_lava, lava) = scan(world, &body, false).map_or((false, 0.0), |s| (true, s.0));
+            FluidHeights {
+                water,
+                lava,
+                in_water,
+                in_lava,
+            }
+        }
+    }
 }
 
-/// `Entity.updateFluidOnEyes`: whether the entity's eyes are in water.
+/// [`update_fluid_state`] on `body` (`first_tick`: the entity's first tick, no splash).
+pub fn update_body(
+    world: &mut dyn BlockWorld,
+    body: &mut ContactBody,
+    first_tick: bool,
+) -> FluidHeights {
+    let mut heights = FluidHeights::default();
+    if let Some(water) = push(world, body, true, WATER_PUSH) {
+        heights.water = water;
+        heights.in_water = true;
+        if !body.in_water && !first_tick {
+            splash(world, body);
+        }
+        body.fall_distance = 0.0;
+        body.in_water = true;
+    } else {
+        body.in_water = false;
+    }
+    let lava_scale = if world.context_ref().environment.fast_lava {
+        FAST_LAVA_PUSH
+    } else {
+        LAVA_PUSH
+    };
+    if let Some(lava) = push(world, body, false, lava_scale) {
+        heights.lava = lava;
+        heights.in_lava = !first_tick;
+    }
+    heights
+}
+
+/// `updateFluidHeightAndDoFluidPushing(fluid, scale)`: the height when touching the fluid
+/// (`None` otherwise), the push added to the body's motion.
+fn push(world: &dyn BlockWorld, body: &mut ContactBody, water: bool, scale: f64) -> Option<f64> {
+    let (height, flow, count) = scan(world, body, water)?;
+    if length(flow) > 0.0 {
+        let mut flow = if count > 0 {
+            mul(flow, 1.0 / f64::from(count))
+        } else {
+            flow
+        };
+        if !body.entity.is_player() {
+            flow = normalize(flow);
+        }
+        flow = mul(flow, scale);
+        let motion = body.motion;
+        if motion.x.abs() < 0.003 && motion.z.abs() < 0.003 && length(flow) < MIN_PUSH {
+            flow = mul(normalize(flow), MIN_PUSH);
+        }
+        body.motion = Vec3::new(motion.x + flow.x, motion.y + flow.y, motion.z + flow.z);
+    }
+    Some(height)
+}
+
+/// The scan of one fluid (water or lava): the height over the box bottom, the summed flow
+/// and its count; `None` when not touching it.
+fn scan(world: &dyn BlockWorld, body: &ContactBody, water: bool) -> Option<(f64, Vec3, i32)> {
+    let b = body.bounding_box();
+    if touching_unloaded_chunk(world, &b) {
+        return None;
+    }
+    let e = 0.001;
+    let area = [b[0] + e, b[1] + e, b[2] + e, b[3] - e, b[4] - e, b[5] - e];
+    let (x0, x1) = (floor(area[0]), ceil(area[3]));
+    let (y0, y1) = (floor(area[1]), ceil(area[4]));
+    let (z0, z1) = (floor(area[2]), ceil(area[5]));
+    let mut height = 0.0_f64;
+    let mut touching = false;
+    let mut flow = Vec3::ZERO;
+    let mut count = 0;
+    for x in x0..x1 {
+        for y in y0..y1 {
+            for z in z0..z1 {
+                let pos = BlockPos::new(x, y, z);
+                let state = world.state(pos);
+                let fluid = fluid_state(state);
+                let matches = if water {
+                    fluid.is_water()
+                } else {
+                    fluid.is_lava()
+                };
+                if !matches {
+                    continue;
+                }
+                let top = f64::from(y) + f64::from(fluid.height(world, pos));
+                if top < area[1] {
+                    continue;
+                }
+                touching = true;
+                height = height.max(top - area[1]);
+                if body.pushed_by_fluid {
+                    let mut current = flow_vector(world, pos, state);
+                    if height < 0.4 {
+                        current = mul(current, height);
+                    }
+                    flow = Vec3::new(flow.x + current.x, flow.y + current.y, flow.z + current.z);
+                    count += 1;
+                }
+            }
+        }
+    }
+    touching.then_some((height, flow, count))
+}
+
+/// `touchingUnloadedChunk`: some chunk under the box grown by one is not loaded.
+fn touching_unloaded_chunk(world: &dyn BlockWorld, b: &Aabb) -> bool {
+    let (x0, x1) = (floor(b[0] - 1.0) >> 4, ceil(b[3] + 1.0) >> 4);
+    let (z0, z1) = (floor(b[2] - 1.0) >> 4, ceil(b[5] + 1.0) >> 4);
+    let y = world.min_y();
+    (x0..=x1).any(|cx| (z0..=z1).any(|cz| !world.is_loaded(BlockPos::new(cx << 4, y, cz << 4))))
+}
+
+/// `doWaterSplashEffect`; see the module documentation.
+#[allow(clippy::cast_possible_truncation, reason = "Java's (float) casts")]
+fn splash(world: &mut dyn BlockWorld, body: &ContactBody) {
+    let v = body.motion;
+    let lateral = f64::from(0.2_f32);
+    let speed = (v.x * v.x * lateral + v.y * v.y + v.z * v.z * lateral).sqrt() as f32;
+    let volume = (speed * 0.2).min(1.0);
+    let player = body.entity.is_player() || is_type(body.type_id, "minecraft:player");
+    let sound = match (player, volume < 0.25) {
+        (true, true) => "minecraft:entity.player.splash",
+        (true, false) => "minecraft:entity.player.splash.high_speed",
+        (false, _) => "minecraft:entity.generic.splash",
+    };
+    let pitch = {
+        let random = &mut world.context().entity_random;
+        1.0 + (random.next_float() - random.next_float()) * 0.4
+    };
+    play_sound(world, body, sound, volume, pitch);
+    let rounds = particle_rounds(body.width);
+    let random = &mut world.context().entity_random;
+    for _ in 0..rounds * 4 {
+        random.next_double();
+    }
+}
+
+/// How many times each particle loop of the splash runs: `i < 1 + width × 20` (floats).
+#[allow(clippy::cast_precision_loss, reason = "small loop counts")]
+pub fn particle_rounds(width: f32) -> u32 {
+    let limit = 1.0 + width * 20.0;
+    let mut i = 0_u32;
+    while (i as f32) < limit {
+        i += 1;
+    }
+    i
+}
+
+/// `updateFluidOnEyes` for `entity`: whether its eyes are in water (`eyeY − 1/9` in a water
+/// block, below the water's surface).
 pub fn eyes_in_water(world: &dyn BlockWorld, entity: EntityRef) -> bool {
-    let _ = (world, entity);
-    false
+    let eyes = match entity {
+        EntityRef::Stored(id) => match ContactBody::of_stored(world, id) {
+            Some(body) => Vec3::new(
+                body.pos.x,
+                body.pos.y + f64::from(body.eye_height),
+                body.pos.z,
+            ),
+            None => return false,
+        },
+        EntityRef::Player(id) => match world.players().iter().find(|p| p.entity_id == id) {
+            Some(facts) => facts.eyes,
+            None => return false,
+        },
+    };
+    eyes_in_water_at(world, eyes)
+}
+
+/// Whether eyes at `eyes` are in water.
+pub fn eyes_in_water_at(world: &dyn BlockWorld, eyes: Vec3) -> bool {
+    crate::interaction::rules::eyes_in_water(&|pos| world.state(pos), eyes)
+}
+
+/// `Mth.ceil`, saturating.
+#[allow(clippy::cast_possible_truncation, reason = "saturating, like Java")]
+fn ceil(value: f64) -> i32 {
+    value.ceil() as i32
+}
+
+fn length(v: Vec3) -> f64 {
+    (v.x * v.x + v.y * v.y + v.z * v.z).sqrt()
+}
+
+fn mul(v: Vec3, k: f64) -> Vec3 {
+    Vec3::new(v.x * k, v.y * k, v.z * k)
+}
+
+/// `Vec3.normalize`: zero when shorter than 1e-5.
+fn normalize(v: Vec3) -> Vec3 {
+    let l = length(v);
+    if l < f64::from(1.0e-5_f32) {
+        Vec3::ZERO
+    } else {
+        Vec3::new(v.x / l, v.y / l, v.z / l)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::orb::ExperienceOrb;
+    use crate::entity::{Entity, EntityBase, EntityKind};
+    use crate::util::java_random::JavaRandom;
+    use crate::world::memory::MemoryWorld;
+
+    fn st(name: &str) -> u16 {
+        plank_data::blocks::default_state(name).unwrap()
+    }
+
+    fn water(level: u8) -> u16 {
+        plank_data::blocks::block("minecraft:water")
+            .unwrap()
+            .state_with(&[("level", &level.to_string())])
+            .unwrap()
+    }
+
+    fn item_type() -> i32 {
+        i32::from(plank_data::entities::entity_type_id("minecraft:item").unwrap())
+    }
+
+    fn spawn(world: &mut MemoryWorld, pos: Vec3, motion: Vec3) -> i32 {
+        let id = world.context().entity_ids.next();
+        let mut base = EntityBase::new(id, 0, item_type(), pos, 0.25, 0.25);
+        base.motion = motion;
+        base.tick_count = 5;
+        world.context().entities.add(Entity {
+            base,
+            kind: EntityKind::ExperienceOrb(ExperienceOrb::new(1)),
+        });
+        id
+    }
+
+    fn motion(world: &MemoryWorld, id: i32) -> Vec3 {
+        world.context_ref().entities.get(id).unwrap().base.motion
+    }
+
+    /// Stone under a 3 × 3 area at y = 0; a source at (0, 1, 0) with flowing water (amount 7)
+    /// east of it.
+    fn stream() -> MemoryWorld {
+        let mut world = MemoryWorld::new();
+        for x in -2..=3 {
+            for z in -2..=2 {
+                world.put(BlockPos::new(x, 0, z), st("minecraft:stone"));
+            }
+        }
+        world.put(BlockPos::new(0, 1, 0), water(0));
+        world.put(BlockPos::new(1, 1, 0), water(1));
+        world
+    }
+
+    #[test]
+    fn water_push_normalised_minimum() {
+        // An item still in the flowing cell (flow (1, 0, 0), height 7/9 − 0.001 ≥ 0.4): the
+        // normalised flow × 0.014 is shorter than 0.0045? No: 0.014 is kept as is.
+        let mut world = stream();
+        let id = spawn(&mut world, Vec3::new(1.5, 1.0, 0.5), Vec3::ZERO);
+        let heights = update_fluid_state(&mut world, EntityRef::Stored(id));
+        assert!(heights.in_water && !heights.in_lava);
+        assert!((heights.water - (7.0_f64 / 9.0 - 0.001)).abs() < 1e-6);
+        assert_eq!(motion(&world, id), Vec3::new(WATER_PUSH, 0.0, 0.0));
+        // Shallow contact (the box bottom 0.02 under the surface): the flow is scaled by the
+        // height, then normalised for a non-player, so the push is 0.014 again.
+        let mut world = stream();
+        let surface = 1.0 + f64::from(7.0_f32 / 9.0);
+        let id = spawn(&mut world, Vec3::new(1.5, surface - 0.02, 0.5), Vec3::ZERO);
+        update_fluid_state(&mut world, EntityRef::Stored(id));
+        assert!((motion(&world, id).x - WATER_PUSH).abs() < 1e-12);
+        // A player's push is not normalised: the averaged flow (scaled by the small height)
+        // × 0.014 is under 0.0045 with no lateral motion, so it is stretched to 0.0045.
+        let mut world = stream();
+        let mut body = ContactBody {
+            entity: EntityRef::Player(77),
+            width: 0.6,
+            height: 1.8,
+            pos: Vec3::new(1.5, surface - 0.02, 0.5),
+            ..ContactBody::default()
+        };
+        update_body(&mut world, &mut body, false);
+        assert!(
+            (body.motion.x - MIN_PUSH).abs() < 1e-12,
+            "{:?}",
+            body.motion
+        );
+        // Already moving sideways (0.003 or more): no stretch.
+        let mut body = ContactBody {
+            entity: EntityRef::Player(77),
+            width: 0.6,
+            height: 1.8,
+            pos: Vec3::new(1.5, surface - 0.02, 0.5),
+            motion: Vec3::new(0.0, 0.0, 0.003),
+            in_water: true,
+            ..ContactBody::default()
+        };
+        update_body(&mut world, &mut body, false);
+        assert!(
+            body.motion.x > 0.0 && body.motion.x < MIN_PUSH,
+            "{:?}",
+            body.motion
+        );
+        // Touching water resets the fall distance; a still source pushes nothing.
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), st("minecraft:stone"));
+        world.put(BlockPos::new(0, 1, 0), water(0));
+        let mut body = ContactBody {
+            width: 0.25,
+            height: 0.25,
+            pos: Vec3::new(0.5, 1.2, 0.5),
+            fall_distance: 3.0,
+            in_water: true,
+            ..ContactBody::default()
+        };
+        update_body(&mut world, &mut body, false);
+        assert_eq!(body.fall_distance, 0.0);
+        assert_eq!(body.motion, Vec3::ZERO);
+        assert!(body.in_water);
+    }
+
+    #[test]
+    fn lava_push_fast_lava() {
+        let lava = |level: u8| {
+            plank_data::blocks::block("minecraft:lava")
+                .unwrap()
+                .state_with(&[("level", &level.to_string())])
+                .unwrap()
+        };
+        for (fast, scale) in [(false, LAVA_PUSH), (true, FAST_LAVA_PUSH)] {
+            let mut world = MemoryWorld::new();
+            for x in -2..=3 {
+                world.put(BlockPos::new(x, 0, 0), st("minecraft:stone"));
+            }
+            world.put(BlockPos::new(0, 1, 0), lava(0));
+            world.put(BlockPos::new(1, 1, 0), lava(2));
+            world.context().environment.fast_lava = fast;
+            let mut body = ContactBody {
+                width: 0.25,
+                height: 0.25,
+                pos: Vec3::new(1.5, 1.0, 0.5),
+                motion: Vec3::new(0.01, 0.0, 0.0),
+                ..ContactBody::default()
+            };
+            let heights = update_body(&mut world, &mut body, false);
+            assert!(heights.in_lava && !heights.in_water);
+            assert!((body.motion.x - (0.01 + scale)).abs() < 1e-15, "{fast}");
+            // The first tick touches lava without counting as in lava.
+            let mut body = ContactBody {
+                width: 0.25,
+                height: 0.25,
+                pos: Vec3::new(1.5, 1.0, 0.5),
+                ..ContactBody::default()
+            };
+            assert!(!update_body(&mut world, &mut body, true).in_lava);
+        }
+    }
+
+    #[test]
+    fn splash_sound_and_draws() {
+        assert_eq!(particle_rounds(0.25), 6);
+        assert_eq!(particle_rounds(0.6), 13);
+        assert_eq!(particle_rounds(0.98), 21);
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), water(0));
+        world.context().entity_random = JavaRandom::new(42);
+        // S7: an item entering water after a 6-block fall (vy −0.5697...): volume 0.1139.
+        let vy = -0.569_729_47;
+        let id = spawn(
+            &mut world,
+            Vec3::new(0.5, 0.5, 0.5),
+            Vec3::new(0.0, vy, 0.0),
+        );
+        let mut expected = JavaRandom::new(42);
+        let pitch = 1.0 + (expected.next_float() - expected.next_float()) * 0.4;
+        for _ in 0..24 {
+            expected.next_double();
+        }
+        let heights = update_fluid_state(&mut world, EntityRef::Stored(id));
+        assert!(heights.in_water);
+        let events = world.context().events.entities.take();
+        let [
+            crate::entity::events::EntityEvent::Sound {
+                sound,
+                source,
+                volume,
+                pitch: got,
+                ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(
+            *sound,
+            crate::blocks::sign::sound_id("minecraft:entity.generic.splash").unwrap()
+        );
+        assert_eq!(*source, crate::world::events::SoundSource::Ambient);
+        assert!((volume - 0.113_945_89).abs() < 1e-6, "{volume}");
+        assert_eq!(*got, pitch);
+        assert_eq!(
+            world.context().entity_random.next_long(),
+            expected.next_long()
+        );
+        // Already in water: no second splash; on the first tick: none either.
+        update_fluid_state(&mut world, EntityRef::Stored(id));
+        assert!(world.context().events.entities.is_empty());
+        let fresh = spawn(&mut world, Vec3::new(0.5, 0.5, 0.5), Vec3::ZERO);
+        world
+            .context()
+            .entities
+            .get_mut(fresh)
+            .unwrap()
+            .base
+            .tick_count = 1;
+        update_fluid_state(&mut world, EntityRef::Stored(fresh));
+        assert!(world.context().events.entities.is_empty());
+        // A fast entry is still the generic splash for a non-player; players switch.
+        let mut body = ContactBody {
+            entity: EntityRef::Player(9),
+            width: 0.6,
+            height: 1.8,
+            pos: Vec3::new(0.5, 0.5, 0.5),
+            motion: Vec3::new(0.0, -2.0, 0.0),
+            ..ContactBody::default()
+        };
+        update_body(&mut world, &mut body, false);
+        let events = world.context().events.entities.take();
+        let [crate::entity::events::EntityEvent::Sound { sound, volume, .. }] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(
+            *sound,
+            crate::blocks::sign::sound_id("minecraft:entity.player.splash.high_speed").unwrap()
+        );
+        assert!((volume - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn eyes_in_water_by_eye_height() {
+        let mut world = MemoryWorld::new();
+        world.put(BlockPos::new(0, 0, 0), water(0));
+        let id = spawn(&mut world, Vec3::new(0.5, 0.2, 0.5), Vec3::ZERO);
+        assert!(eyes_in_water(&world, EntityRef::Stored(id)));
+        let dry = spawn(&mut world, Vec3::new(0.5, 0.9, 0.5), Vec3::ZERO);
+        assert!(!eyes_in_water(&world, EntityRef::Stored(dry)));
+    }
 }

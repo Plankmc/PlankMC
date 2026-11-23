@@ -1,44 +1,431 @@
-//! The block contact pass (M10 design D11, EN §1.5): the movements of the tick (at most 100,
-//! the oldest merged) replayed through the blocks they cross, at most 16 blocks per movement,
-//! each block once per tick, the box deflated by 1e-5; `step_on` of the block at the legacy
-//! on-position when on ground; inside → the block's `entity_inside` hook
-//! ([`crate::blocks::BlockBehaviour::entity_inside`]), in fluid → the fluid's; the collector
-//! ([`InsideEffectCollector`]) flushes per step in enum order with each effect's before and
-//! after callbacks.
+//! The block contact pass (M10 design D11, D24 block side; EN §1.5, DM §1.3):
+//! `Entity.applyEffectsFromBlocks`.
 //!
-//! W0 stub: the collector records; the pass visits nothing. CF (W2) ports it.
+//! 1. An entity that is alive and not `noPhysics`, on the ground, runs `stepOn` of the block at
+//!    its legacy on-position (0.2 below; magma and slime here, redstone ore through RS).
+//! 2. The movements of the tick (at most 100, the oldest merged: [`super::movement::MoveState`])
+//!    are replayed: a movement with its original delta axis by axis in step order (Y first, then
+//!    the lateral axis with the larger magnitude), otherwise whole; each part visits the blocks
+//!    the box (at the part's end, deflated by 1e-5) crosses
+//!    ([`for_each_block_intersected_between`]), at most 16 steps per movement (a spent budget
+//!    adds one visit at the movement's end), each block once per pass, air skipped. A block
+//!    whose inside shape is the full cube, or whose inside shape the box crosses moving along
+//!    the part, gets `entity_inside` (`precise` when the part is shorter than a block); a fluid
+//!    whose box the moving box crosses gets the fluid's (water extinguishes; lava clears
+//!    freezing, ignites for 15 s and hurts 4.0 after).
+//! 3. The [`InsideEffectCollector`] groups the effects by step: when the step changes, the
+//!    step's effects flush in [`InsideEffect`] order, each type with its "before" actions, the
+//!    effect itself, then its "after" actions; once the pass ends the flushed list runs in
+//!    order, stopping when the entity is no longer alive. Hurts a block makes directly (cactus,
+//!    campfire, sweet berry bush) run right after its `entity_inside`, before the collector.
+//! 4. Rain at the feet or the top of the box clears fire; the extinguish sound
+//!    (`entity.generic.extinguish_fire`, 0.7, 1.6 ± 0.4 from the entity random) plays when the
+//!    entity stopped burning or freezing during the pass; an entity that is not burning and was
+//!    not ignited during the pass gets `−fire_immune_ticks` fire ticks (−1, players −20), the
+//!    grace a fire block counts up before it ignites again.
+//!
+//! Contact applies with no move in the tick: the closing movement from the old to the current
+//! position (zero long for an entity standing still) visits the blocks the box touches (S7,
+//! S12).
+//!
+//! The entity's fields the pass reads and changes travel as a [`ContactBody`] inside the
+//! collector, so the block hooks (which name the entity by [`EntityRef`]) change a stored
+//! entity and a player alike; hurts go through a [`ContactHost`]. Stored entities use
+//! [`apply_effects_from_movements`] (or [`apply_recorded_effects`], which takes the moves the
+//! entity recorded); the player living tick (PL) builds a body from the player's state, runs
+//! [`apply_effects_to_body`] with its own host and reads the body back (fire ticks, frozen
+//! ticks, powder snow, stuck speed, fall distance, effects to add).
 
-use plank_types::Vec3;
+#![allow(
+    clippy::float_cmp,
+    reason = "vanilla's exact comparisons of movement components"
+)]
 
-use crate::entity::EntityRef;
-use crate::world::BlockWorld;
+use std::collections::HashSet;
+
+use plank_data::shapes::Aabb;
+use plank_types::{BlockPos, Vec3};
+
+use super::collide::floor;
+use super::movement::Movement;
+use super::support::{self, LEGACY_OFFSET};
+use crate::blocks::families::state::{get_int, is_air, name};
+use crate::entity::events::EntityEvent;
+use crate::entity::{EntityKind, EntityRef, RemovalReason, remove_entity};
+use crate::fluids::state::fluid_state;
+use crate::living::damage::DamageSource;
+use crate::loot::random::RandomSource;
+use crate::world::events::SoundSource;
+use crate::world::{BlockWorld, PlayerFacts};
+
+/// The steps one movement may visit (`checkInsideBlocks`' budget).
+pub const MAX_STEPS_PER_MOVEMENT: i32 = 16;
+
+/// `getTicksRequiredToFreeze`.
+pub const TICKS_REQUIRED_TO_FREEZE: i32 = 140;
+
+/// `Player.getFireImmuneTicks` (every other entity: 1).
+pub const PLAYER_FIRE_IMMUNE_TICKS: i32 = 20;
+
+/// The sound of an entity that stopped burning or freezing.
+pub const EXTINGUISH_SOUND: &str = "minecraft:entity.generic.extinguish_fire";
+
+/// The sound of a successful lava hurt.
+pub const BURN_SOUND: &str = "minecraft:entity.generic.burn";
 
 /// `InsideBlockEffectType`, in its flush order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum InsideEffect {
     /// Powder snow: freezing builds up.
     Freeze,
-    /// Out of powder snow: freezing clears.
+    /// Fire and lava: freezing clears.
     ClearFreeze,
     /// Fire and soul fire.
     FireIgnite,
     /// Lava (and lava cauldrons).
     LavaIgnite,
-    /// Water, water cauldrons, rain.
+    /// Water, water cauldrons, powder snow.
     Extinguish,
 }
 
-/// `InsideBlockEffectApplier.StepBasedCollector`: the effects of one movement step, flushed in
-/// [`InsideEffect`] order.
-#[derive(Debug, Clone, Default)]
+impl InsideEffect {
+    /// Every type, in flush order.
+    pub const ALL: [InsideEffect; 5] = [
+        Self::Freeze,
+        Self::ClearFreeze,
+        Self::FireIgnite,
+        Self::LavaIgnite,
+        Self::Extinguish,
+    ];
+}
+
+/// Something the pass runs for a block: a collector effect, a "before" or "after" action of
+/// one, or a hurt the block makes directly.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ContactAction {
+    /// The effect itself (`InsideBlockEffectType.effect`).
+    Effect(InsideEffect),
+    /// `hurtServer(damageSources().source(kind), amount)`.
+    Hurt {
+        /// The `minecraft:damage_type` key.
+        kind: &'static str,
+        /// The amount.
+        amount: f32,
+    },
+    /// `Entity.lavaHurt`: 4.0 `lava` unless fire immune, the burn sound on success.
+    LavaHurt,
+    /// A burning entity lowers the layered cauldron at the position by one level (a powder
+    /// snow cauldron becomes a water cauldron first).
+    LowerCauldron(BlockPos),
+    /// A burning entity melts the powder snow at the position (with `mob_griefing`, or a
+    /// player).
+    MeltPowderSnow(BlockPos),
+}
+
+/// The fields of an entity the contact pass and the fluid pass read and change (a stored
+/// entity's [`crate::entity::EntityBase`], or the player's state as PL holds it).
+#[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "vanilla's independent entity flags"
+)]
+pub struct ContactBody {
+    /// Who.
+    pub entity: EntityRef,
+    /// The `minecraft:entity_type` id (players: the player type).
+    pub type_id: i32,
+    /// The position (bottom centre of the box).
+    pub pos: Vec3,
+    /// The position at the start of the tick.
+    pub old_pos: Vec3,
+    /// Box width.
+    pub width: f32,
+    /// Box height.
+    pub height: f32,
+    /// Eye height above the feet.
+    pub eye_height: f32,
+    /// `deltaMovement`.
+    pub motion: Vec3,
+    /// `onGround`.
+    pub on_ground: bool,
+    /// The supporting block (for the legacy on-position).
+    pub support: Option<BlockPos>,
+    /// `fallDistance`.
+    pub fall_distance: f64,
+    /// `remainingFireTicks`.
+    pub remaining_fire_ticks: i32,
+    /// `TicksFrozen`.
+    pub ticks_frozen: i32,
+    /// `isInPowderSnow`, set by the freeze effect (the living tick reads and clears it).
+    pub in_powder_snow: bool,
+    /// `stuckSpeedMultiplier` (cobweb, powder snow, sweet berry bush).
+    pub stuck_speed_multiplier: Vec3,
+    /// `wasTouchingWater` (the fluid pass keeps it).
+    pub in_water: bool,
+    /// Alive and in the level.
+    pub alive: bool,
+    /// `noPhysics` this tick (not affected by blocks).
+    pub no_physics: bool,
+    /// A living entity.
+    pub living: bool,
+    /// `fireImmune`.
+    pub fire_immune: bool,
+    /// `canFreeze` (players: not wearing `#freeze_immune_wearables`, not a spectator).
+    pub can_freeze: bool,
+    /// `isSteppingCarefully` / `isSuppressingBounce`: sneaking.
+    pub sneaking: bool,
+    /// Has the weaving effect (cobwebs hold less).
+    pub weaving: bool,
+    /// `isPushedByFluid` (players: not flying).
+    pub pushed_by_fluid: bool,
+    /// The `minecraft:burning_time` attribute (1 for non-living entities).
+    pub burning_time: f64,
+    /// `getKnownMovement` of a client-controlled player (`None`: `old_pos − pos`).
+    pub known_movement: Option<Vec3>,
+    /// `Silent`.
+    pub silent: bool,
+    /// `tickCount`.
+    pub tick_count: i32,
+    /// Effects the blocks gave (wither rose): `(minecraft:mob_effect key, duration)`, for the
+    /// living rules to add.
+    pub added_effects: Vec<(&'static str, i32)>,
+}
+
+impl Default for ContactBody {
+    fn default() -> Self {
+        Self {
+            entity: EntityRef::Stored(0),
+            type_id: 0,
+            pos: Vec3::ZERO,
+            old_pos: Vec3::ZERO,
+            width: 0.0,
+            height: 0.0,
+            eye_height: 0.0,
+            motion: Vec3::ZERO,
+            on_ground: false,
+            support: None,
+            fall_distance: 0.0,
+            remaining_fire_ticks: -1,
+            ticks_frozen: 0,
+            in_powder_snow: false,
+            stuck_speed_multiplier: Vec3::ZERO,
+            in_water: false,
+            alive: true,
+            no_physics: false,
+            living: false,
+            fire_immune: false,
+            can_freeze: true,
+            sneaking: false,
+            weaving: false,
+            pushed_by_fluid: true,
+            burning_time: 1.0,
+            known_movement: None,
+            silent: false,
+            tick_count: 0,
+            added_effects: Vec::new(),
+        }
+    }
+}
+
+impl ContactBody {
+    /// The body of the stored entity `id` (`None` when there is no such record).
+    pub fn of_stored(world: &dyn BlockWorld, id: i32) -> Option<Self> {
+        let entity = world.context_ref().entities.get(id)?;
+        let base = &entity.base;
+        let facts = u16::try_from(base.type_id)
+            .ok()
+            .and_then(plank_data::entities::entity_type);
+        Some(Self {
+            entity: EntityRef::Stored(id),
+            type_id: base.type_id,
+            pos: base.pos,
+            old_pos: base.old_pos,
+            width: base.width,
+            height: base.height,
+            eye_height: facts.map_or(0.0, |t| t.eye_height),
+            motion: base.motion,
+            on_ground: base.on_ground,
+            support: base.physics.support.block,
+            fall_distance: base.fall_distance,
+            remaining_fire_ticks: base.remaining_fire_ticks,
+            ticks_frozen: base.ticks_frozen,
+            stuck_speed_multiplier: base.physics.stuck_speed_multiplier,
+            in_water: base.physics.in_water,
+            alive: base.is_alive(),
+            living: facts.is_some_and(plank_data::entities::EntityType::is_living),
+            fire_immune: facts.is_some_and(|t| t.fire_immune),
+            silent: base.silent,
+            tick_count: base.tick_count,
+            ..Self::default()
+        })
+    }
+
+    /// The body of a player from its facts: position, box, eyes, ground and sneaking; the
+    /// fire, frozen and fall state at their defaults (−20 fire ticks). PL overwrites the
+    /// fields it keeps.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "box and eye sizes are small"
+    )]
+    pub fn of_player(facts: &PlayerFacts) -> Self {
+        let b = facts.bounding_box;
+        let width = (b[3] - b[0]) as f32;
+        let height = (b[4] - b[1]) as f32;
+        let eye_height = (facts.eyes.y - facts.feet.y) as f32;
+        Self {
+            entity: EntityRef::Player(facts.entity_id),
+            type_id: plank_data::entities::entity_type_id("minecraft:player").map_or(0, i32::from),
+            pos: facts.feet,
+            old_pos: facts.feet,
+            width,
+            height,
+            eye_height,
+            on_ground: facts.on_ground,
+            remaining_fire_ticks: -PLAYER_FIRE_IMMUNE_TICKS,
+            alive: facts.alive,
+            no_physics: facts.spectator,
+            living: true,
+            can_freeze: !facts.spectator,
+            sneaking: facts.sneaking,
+            pushed_by_fluid: !facts.creative_flying,
+            ..Self::default()
+        }
+    }
+
+    /// `makeBoundingBox(pos)`.
+    pub fn box_at(&self, pos: Vec3) -> Aabb {
+        let half = f64::from(self.width) / 2.0;
+        [
+            pos.x - half,
+            pos.y,
+            pos.z - half,
+            pos.x + half,
+            pos.y + f64::from(self.height),
+            pos.z + half,
+        ]
+    }
+
+    /// The box at the current position.
+    pub fn bounding_box(&self) -> Aabb {
+        self.box_at(self.pos)
+    }
+
+    /// `isOnFire` on the server: burning and not fire immune.
+    pub fn is_on_fire(&self) -> bool {
+        !self.fire_immune && self.remaining_fire_ticks > 0
+    }
+
+    /// `getFireImmuneTicks`: 20 for players, 1 for every other entity.
+    pub fn fire_immune_ticks(&self) -> i32 {
+        if self.entity.is_player() {
+            PLAYER_FIRE_IMMUNE_TICKS
+        } else {
+            1
+        }
+    }
+
+    /// `makeStuckInBlock`: the fall distance resets and the next move is scaled.
+    pub fn make_stuck(&mut self, multiplier: Vec3) {
+        self.fall_distance = 0.0;
+        self.stuck_speed_multiplier = multiplier;
+    }
+
+    /// `igniteForTicks`: the fire ticks rise to `ticks` (× `burning_time` for living
+    /// entities), never fall.
+    #[allow(clippy::cast_possible_truncation, reason = "Java's (int) floor")]
+    pub fn ignite_for_ticks(&mut self, ticks: i32) {
+        let ticks = if self.living {
+            (f64::from(ticks) * self.burning_time).floor() as i32
+        } else {
+            ticks
+        };
+        if self.remaining_fire_ticks < ticks {
+            self.remaining_fire_ticks = ticks;
+        }
+    }
+
+    /// `igniteForSeconds`: `floor(seconds × 20)` ticks.
+    #[allow(clippy::cast_possible_truncation, reason = "Mth.floor of a float")]
+    pub fn ignite_for_seconds(&mut self, seconds: f32) {
+        self.ignite_for_ticks((seconds * 20.0).floor() as i32);
+    }
+
+    /// `clearFire`: burning stops; a negative grace is kept.
+    pub fn clear_fire(&mut self) {
+        self.remaining_fire_ticks = self.remaining_fire_ticks.min(0);
+    }
+
+    /// `getKnownMovement` for a client-controlled player, `old_pos − pos` otherwise.
+    pub fn known_movement(&self) -> Vec3 {
+        self.known_movement
+            .unwrap_or_else(|| sub(self.old_pos, self.pos))
+    }
+
+    /// The category the entity's sounds play in (`getSoundSource`): players, ambient for items
+    /// (S5, S7), neutral otherwise.
+    pub fn sound_source(&self) -> SoundSource {
+        if self.entity.is_player() {
+            SoundSource::Players
+        } else if is_type(self.type_id, "minecraft:item") {
+            SoundSource::Ambient
+        } else {
+            SoundSource::Neutral
+        }
+    }
+}
+
+/// `InsideBlockEffectApplier.StepBasedCollector`, with the entity's [`ContactBody`]: the
+/// effects and actions of one movement step, flushed in [`InsideEffect`] order when the step
+/// changes.
+#[derive(Debug, Clone)]
 pub struct InsideEffectCollector {
+    body: ContactBody,
     effects: Vec<InsideEffect>,
+    before: Vec<(InsideEffect, ContactAction)>,
+    after: Vec<(InsideEffect, ContactAction)>,
+    direct: Vec<ContactAction>,
+    flushed: Vec<ContactAction>,
+    last_step: i32,
+}
+
+impl Default for InsideEffectCollector {
+    fn default() -> Self {
+        Self::with_body(ContactBody::default())
+    }
 }
 
 impl InsideEffectCollector {
-    /// An empty collector.
+    /// An empty collector (with a default body).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty collector for `body`.
+    pub fn with_body(body: ContactBody) -> Self {
+        Self {
+            body,
+            effects: Vec::new(),
+            before: Vec::new(),
+            after: Vec::new(),
+            direct: Vec::new(),
+            flushed: Vec::new(),
+            last_step: -1,
+        }
+    }
+
+    /// The entity the pass is for.
+    pub fn body(&self) -> &ContactBody {
+        &self.body
+    }
+
+    /// The entity the pass is for, mutable (stuck speed, motion, effects).
+    pub fn body_mut(&mut self) -> &mut ContactBody {
+        &mut self.body
+    }
+
+    /// The body, ending the collector.
+    pub fn into_body(self) -> ContactBody {
+        self.body
     }
 
     /// `apply(type)`: records an effect for this step (each type once).
@@ -48,20 +435,912 @@ impl InsideEffectCollector {
         }
     }
 
-    /// The effects recorded, in flush order, clearing them.
+    /// `runBefore(type, action)`: runs `action` just before `effect` in this step's flush.
+    pub fn run_before(&mut self, effect: InsideEffect, action: ContactAction) {
+        self.before.push((effect, action));
+    }
+
+    /// `runAfter(type, action)`: runs `action` just after `effect` in this step's flush.
+    pub fn run_after(&mut self, effect: InsideEffect, action: ContactAction) {
+        self.after.push((effect, action));
+    }
+
+    /// A hurt the block makes at once (`hurtServer` inside `entityInside`): it runs as soon
+    /// as the block's hook returns, before any flushed effect.
+    pub fn hurt(&mut self, kind: &'static str, amount: f32) {
+        self.direct.push(ContactAction::Hurt { kind, amount });
+    }
+
+    /// The effects recorded in this step, in flush order, clearing them.
     pub fn take(&mut self) -> Vec<InsideEffect> {
         let mut effects = std::mem::take(&mut self.effects);
         effects.sort_unstable();
         effects
     }
+
+    /// `advanceStep(step)`: a new step flushes the previous one.
+    pub fn advance_step(&mut self, step: i32) {
+        if self.last_step != step {
+            self.last_step = step;
+            self.flush_step();
+        }
+    }
+
+    /// `flushStep`: per type in order, its "before" actions, the effect, its "after" actions
+    /// join the list the pass runs.
+    pub fn flush_step(&mut self) {
+        for effect in InsideEffect::ALL {
+            for (_, action) in self.before.iter().filter(|(e, _)| *e == effect) {
+                self.flushed.push(action.clone());
+            }
+            if self.effects.contains(&effect) {
+                self.flushed.push(ContactAction::Effect(effect));
+            }
+            for (_, action) in self.after.iter().filter(|(e, _)| *e == effect) {
+                self.flushed.push(action.clone());
+            }
+        }
+        self.effects.clear();
+        self.before.clear();
+        self.after.clear();
+    }
+
+    /// The flushed list, in run order (what `applyAndClear` runs), clearing it.
+    pub fn take_flushed(&mut self) -> Vec<ContactAction> {
+        std::mem::take(&mut self.flushed)
+    }
+
+    /// The direct hurts queued by the last hook, clearing them.
+    fn take_direct(&mut self) -> Vec<ContactAction> {
+        std::mem::take(&mut self.direct)
+    }
 }
 
-/// `Entity.applyEffectsFromBlocks` for `entity` over the movements of its tick (`from`, `to`
-/// pairs in order).
+/// What the pass needs besides the body: the world, and `hurtServer` for the entity.
+pub trait ContactHost {
+    /// The level.
+    fn world(&mut self) -> &mut dyn BlockWorld;
+    /// `hurtServer(source, amount)` on the body's entity: whether the hurt went through.
+    fn hurt(&mut self, body: &mut ContactBody, source: &DamageSource, amount: f32) -> bool;
+}
+
+/// The host over the world alone: stored entities take damage by their kind
+/// ([`hurt_stored`]); a player's hurt goes to the entity outbox
+/// ([`EntityEvent::PlayerHurt`], applied by the application through LS's pipeline) and counts
+/// as a success.
+pub struct WorldHost<'a>(pub &'a mut dyn BlockWorld);
+
+impl ContactHost for WorldHost<'_> {
+    fn world(&mut self) -> &mut dyn BlockWorld {
+        &mut *self.0
+    }
+
+    fn hurt(&mut self, body: &mut ContactBody, source: &DamageSource, amount: f32) -> bool {
+        match body.entity {
+            EntityRef::Stored(id) => {
+                let hurt = hurt_stored(&mut *self.0, id, source, amount);
+                if !stored_alive(&*self.0, id) {
+                    body.alive = false;
+                }
+                hurt
+            }
+            EntityRef::Player(target) => {
+                self.0
+                    .context()
+                    .events
+                    .entities
+                    .push(EntityEvent::PlayerHurt {
+                        target,
+                        source: source.clone(),
+                        amount,
+                    });
+                true
+            }
+        }
+    }
+}
+
+/// Damage types in `#minecraft:is_fire` that blocks deal.
+const FIRE_DAMAGE: [&str; 5] = [
+    "minecraft:in_fire",
+    "minecraft:on_fire",
+    "minecraft:lava",
+    "minecraft:hot_floor",
+    "minecraft:campfire",
+];
+
+/// `hurtServer` of a non-living stored entity: items and orbs lose `amount` health
+/// (truncated), are marked hurt and are discarded at 0; removed, invulnerable (outside
+/// `out_of_world` and `generic_kill`) and fire-immune (fire sources) entities refuse; falling
+/// blocks, TNT and static entities never take damage.
+///
+/// IT (D13) owns the item's full rules (`damage_resistant`, mob sources without
+/// `mob_griefing`, spilling containers); this is the part the contact pass needs.
+pub fn hurt_stored(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    source: &DamageSource,
+    amount: f32,
+) -> bool {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return false;
+    };
+    let fire_immune = u16::try_from(entity.base.type_id)
+        .ok()
+        .and_then(plank_data::entities::entity_type)
+        .is_some_and(|t| t.fire_immune);
+    let bypasses = matches!(
+        source.kind.as_str(),
+        "minecraft:out_of_world" | "minecraft:generic_kill"
+    );
+    if !entity.base.is_alive()
+        || (entity.base.invulnerable && !bypasses)
+        || (fire_immune && FIRE_DAMAGE.contains(&source.kind.as_str()))
+    {
+        return false;
+    }
+    let health = match &mut entity.kind {
+        EntityKind::Item(item) => &mut item.health,
+        EntityKind::ExperienceOrb(orb) => &mut orb.health,
+        _ => return false,
+    };
+    #[allow(clippy::cast_possible_truncation, reason = "Java's (int) cast")]
+    let left = (f32::from(*health) - amount) as i32;
+    *health = i16::try_from(left).unwrap_or(i16::MIN);
+    entity.base.sync_velocity = true;
+    if left <= 0 {
+        remove_entity(world, id, RemovalReason::Discarded);
+    }
+    true
+}
+
+/// Whether the stored entity `id` is still in the level.
+fn stored_alive(world: &dyn BlockWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|e| e.base.is_alive())
+}
+
+/// `applyEffectsFromBlocks` for `entity` over explicit `from`, `to` pairs (each replayed
+/// whole, with no original delta). Stored entities are changed in the store; a player is read
+/// from [`BlockWorld::players`] and its hurts go to the entity outbox (its fire and frozen
+/// state is PL's: see [`apply_effects_to_body`]).
 pub fn apply_effects_from_blocks(
     world: &mut dyn BlockWorld,
     entity: EntityRef,
     movements: &[(Vec3, Vec3)],
 ) {
-    let _ = (world, entity, movements);
+    let movements: Vec<Movement> = movements
+        .iter()
+        .map(|&(from, to)| Movement {
+            from,
+            to,
+            delta: None,
+        })
+        .collect();
+    apply_effects_from_movements(world, entity, &movements);
 }
+
+/// `applyEffectsFromBlocks` for `entity` over `movements` (with their original deltas, for
+/// the per-axis replay); see [`apply_effects_from_blocks`].
+pub fn apply_effects_from_movements(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+    movements: &[Movement],
+) {
+    match entity {
+        EntityRef::Stored(id) => {
+            let Some(mut body) = ContactBody::of_stored(world, id) else {
+                return;
+            };
+            let before = body.clone();
+            apply_effects_to_body(&mut WorldHost(world), &mut body, movements);
+            write_back(world, &before, &body);
+        }
+        EntityRef::Player(id) => {
+            let Some(facts) = world.players().iter().find(|p| p.entity_id == id).copied() else {
+                return;
+            };
+            let mut body = ContactBody::of_player(&facts);
+            apply_effects_to_body(&mut WorldHost(world), &mut body, movements);
+        }
+    }
+}
+
+/// `applyEffectsFromBlocks` for the stored entity `id` over the moves it recorded this tick
+/// ([`super::movement::MoveState::take_movements`]: the record is cleared; with no move, one
+/// from the old to the current position).
+pub fn apply_recorded_effects(world: &mut dyn BlockWorld, id: i32) {
+    let Some(base) = world.context().entities.get_mut(id).map(|e| &mut e.base) else {
+        return;
+    };
+    let (old, pos) = (base.old_pos, base.pos);
+    let movements = base.physics.take_movements(old, pos);
+    apply_effects_from_movements(world, EntityRef::Stored(id), &movements);
+}
+
+/// Writes the fields a pass may change back into the stored entity (`before`: the body as
+/// read, so the frozen ticks' synched data is set only when they changed).
+pub fn write_back(world: &mut dyn BlockWorld, before: &ContactBody, body: &ContactBody) {
+    let EntityRef::Stored(id) = body.entity else {
+        return;
+    };
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let base = &mut entity.base;
+    if !base.is_alive() {
+        return;
+    }
+    base.motion = body.motion;
+    base.fall_distance = body.fall_distance;
+    base.remaining_fire_ticks = body.remaining_fire_ticks;
+    base.physics.stuck_speed_multiplier = body.stuck_speed_multiplier;
+    base.physics.in_water = body.in_water;
+    if body.ticks_frozen != before.ticks_frozen {
+        base.ticks_frozen = body.ticks_frozen;
+        if let Some(index) = crate::entity::data::index(base.type_id, "DATA_TICKS_FROZEN") {
+            base.data.set(
+                index,
+                crate::entity::data::DataValue::Int(body.ticks_frozen),
+            );
+        }
+    }
+}
+
+/// `applyEffectsFromBlocks` on `body` (see the module documentation), with `host` for the
+/// world and the hurts. The caller reads the body back.
+pub fn apply_effects_to_body(
+    host: &mut dyn ContactHost,
+    body: &mut ContactBody,
+    movements: &[Movement],
+) {
+    if !body.alive || body.no_physics {
+        return;
+    }
+    if body.on_ground {
+        step_on(host, body);
+    }
+    if !body.alive {
+        return;
+    }
+    let was_on_fire = body.is_on_fire();
+    let was_freezing = body.ticks_frozen > 0;
+    let fire_before = body.remaining_fire_ticks;
+    let mut collector = InsideEffectCollector::with_body(std::mem::take(body));
+    check_inside_blocks(host, &mut collector, movements);
+    collector.flush_step();
+    let flushed = collector.take_flushed();
+    *body = collector.into_body();
+    for action in &flushed {
+        if !body.alive {
+            break;
+        }
+        run_action(host, body, action);
+    }
+    if !body.alive {
+        return;
+    }
+    if is_in_rain(host.world(), body) {
+        body.clear_fire();
+    }
+    if (was_on_fire && !body.is_on_fire()) || (was_freezing && body.ticks_frozen <= 0) {
+        let world = host.world();
+        let pitch = {
+            let random = &mut world.context().entity_random;
+            1.6 + (random.next_float() - random.next_float()) * 0.4
+        };
+        play_sound(world, body, EXTINGUISH_SOUND, 0.7, pitch);
+    }
+    let ignited = body.remaining_fire_ticks > fire_before;
+    if !body.is_on_fire() && !ignited {
+        body.remaining_fire_ticks = -body.fire_immune_ticks();
+    }
+}
+
+/// The `stepOn` of the block at the legacy on-position: magma and slime act on the body,
+/// every other block through the behaviour's hook.
+fn step_on(host: &mut dyn ContactHost, body: &mut ContactBody) {
+    let world = host.world();
+    let on = support::on_pos(world, body.pos, body.support, LEGACY_OFFSET);
+    let state = world.state(on);
+    if crate::blocks::contact::steps_on_body(state) {
+        crate::blocks::contact::step_on_body(host, state, on, body);
+    } else {
+        let behaviour = world.behaviour();
+        behaviour.step_on(world, state, on, body.entity);
+        refresh_alive(world, body);
+    }
+}
+
+/// Marks a stored body dead when its record left the level.
+fn refresh_alive(world: &dyn BlockWorld, body: &mut ContactBody) {
+    if let EntityRef::Stored(id) = body.entity
+        && !stored_alive(world, id)
+    {
+        body.alive = false;
+    }
+}
+
+/// `checkInsideBlocks` over the movements of the tick.
+fn check_inside_blocks(
+    host: &mut dyn ContactHost,
+    collector: &mut InsideEffectCollector,
+    movements: &[Movement],
+) {
+    let mut visited = HashSet::new();
+    for movement in movements {
+        let delta = sub(movement.to, movement.from);
+        let mut remaining = MAX_STEPS_PER_MOVEMENT;
+        match movement.delta {
+            Some(original) if length_sqr(delta) > 0.0 => {
+                let mut from = movement.from;
+                for axis in axis_step_order(original) {
+                    let d = component(delta, axis);
+                    if d != 0.0 {
+                        let to = with_component(from, axis, component(from, axis) + d);
+                        let spent =
+                            check_between(host, collector, &mut visited, (from, to), remaining);
+                        remaining -= spent;
+                        from = to;
+                    }
+                }
+            }
+            _ => {
+                let part = (movement.from, movement.to);
+                let spent =
+                    check_between(host, collector, &mut visited, part, MAX_STEPS_PER_MOVEMENT);
+                remaining -= spent;
+            }
+        }
+        if remaining <= 0 {
+            let part = (movement.to, movement.to);
+            check_between(host, collector, &mut visited, part, 1);
+        }
+        if !collector.body.alive {
+            break;
+        }
+    }
+}
+
+/// One part `(from, to)` of a movement: the blocks the box crosses, at most `max_steps`
+/// steps. Returns the last step visited + 1 (the budget spent).
+fn check_between(
+    host: &mut dyn ContactHost,
+    collector: &mut InsideEffectCollector,
+    visited: &mut HashSet<BlockPos>,
+    (from, to): (Vec3, Vec3),
+    max_steps: i32,
+) -> i32 {
+    let deflate = f64::from(1.0e-5_f32);
+    let b = collector.body.box_at(to);
+    let area = [
+        b[0] + deflate,
+        b[1] + deflate,
+        b[2] + deflate,
+        b[3] - deflate,
+        b[4] - deflate,
+        b[5] - deflate,
+    ];
+    let limit = 0.999_990_000_000_252_6_f64;
+    let precise = from.distance_squared(to) <= limit * limit;
+    let mut last = 0;
+    for_each_block_intersected_between(from, to, &area, &mut |pos, step| {
+        if !collector.body.alive || step >= max_steps {
+            return false;
+        }
+        last = step;
+        let world = host.world();
+        let state = world.state(pos);
+        if is_air(state) || !visited.insert(pos) {
+            return true;
+        }
+        let inside = match inside_shape(state) {
+            None => true,
+            Some(boxes) => {
+                let boxes: Vec<Aabb> = boxes.iter().map(|b| offset(b, pos)).collect();
+                collided_with_shape_moving_from(&collector.body, from, to, &boxes)
+            }
+        };
+        let fluid = fluid_state(state);
+        let in_fluid = !fluid.is_empty() && {
+            let top = f64::from(pos.y) + f64::from(fluid.height(world, pos));
+            let fluid_box = [
+                f64::from(pos.x),
+                f64::from(pos.y),
+                f64::from(pos.z),
+                f64::from(pos.x) + 1.0,
+                top,
+                f64::from(pos.z) + 1.0,
+            ];
+            collided_with_shape_moving_from(&collector.body, from, to, &[fluid_box])
+        };
+        if inside {
+            collector.advance_step(step);
+            let entity = collector.body.entity;
+            let behaviour = world.behaviour();
+            behaviour.entity_inside(world, state, pos, entity, precise, collector);
+            for action in collector.take_direct() {
+                if !collector.body.alive {
+                    break;
+                }
+                run_action(host, &mut collector.body, &action);
+            }
+            refresh_alive(host.world(), &mut collector.body);
+        }
+        if in_fluid && collector.body.alive {
+            collector.advance_step(step);
+            fluid_entity_inside(fluid.is_lava(), collector);
+        }
+        true
+    });
+    last + 1
+}
+
+/// `FluidState.entityInside`: water extinguishes; lava clears freezing, ignites and hurts.
+fn fluid_entity_inside(lava: bool, collector: &mut InsideEffectCollector) {
+    if lava {
+        collector.apply(InsideEffect::ClearFreeze);
+        collector.apply(InsideEffect::LavaIgnite);
+        collector.run_after(InsideEffect::LavaIgnite, ContactAction::LavaHurt);
+    } else {
+        collector.apply(InsideEffect::Extinguish);
+    }
+}
+
+/// `getEntityInsideCollisionShape` relative to the block: `None` for the full cube (every
+/// block but the cauldrons), the content of a cauldron otherwise (an empty cauldron has none).
+pub fn inside_shape(state: u16) -> Option<Vec<Aabb>> {
+    let content = match name(state) {
+        "minecraft:cauldron" => return Some(Vec::new()),
+        "minecraft:lava_cauldron" => 15.0 / 16.0,
+        "minecraft:water_cauldron" | "minecraft:powder_snow_cauldron" => {
+            let level = f64::from(get_int(state, "level").unwrap_or(1));
+            (6.0 + level * 3.0) / 16.0
+        }
+        _ => return None,
+    };
+    Some(vec![[
+        2.0 / 16.0,
+        4.0 / 16.0,
+        2.0 / 16.0,
+        14.0 / 16.0,
+        content,
+        14.0 / 16.0,
+    ]])
+}
+
+/// Runs one action of the pass on `body`.
+fn run_action(host: &mut dyn ContactHost, body: &mut ContactBody, action: &ContactAction) {
+    match action {
+        ContactAction::Effect(effect) => apply_effect(host.world(), body, *effect),
+        ContactAction::Hurt { kind, amount } => {
+            host.hurt(body, &DamageSource::of(kind), *amount);
+        }
+        ContactAction::LavaHurt => lava_hurt(host, body),
+        ContactAction::LowerCauldron(pos) => {
+            if body.is_on_fire() {
+                crate::blocks::contact::lower_cauldron_on_fire(host.world(), *pos);
+            }
+        }
+        ContactAction::MeltPowderSnow(pos) => {
+            let world = host.world();
+            if body.is_on_fire()
+                && (world.context_ref().rules.mob_griefing || body.entity.is_player())
+            {
+                crate::world::destroy_block(
+                    world,
+                    *pos,
+                    false,
+                    None,
+                    crate::world::flags::UPDATE_LIMIT,
+                );
+            }
+        }
+    }
+}
+
+/// `InsideBlockEffectType.effect` on `body`.
+fn apply_effect(world: &mut dyn BlockWorld, body: &mut ContactBody, effect: InsideEffect) {
+    match effect {
+        InsideEffect::Freeze => {
+            body.in_powder_snow = true;
+            if body.can_freeze {
+                body.ticks_frozen = TICKS_REQUIRED_TO_FREEZE.min(body.ticks_frozen + 1);
+            }
+        }
+        InsideEffect::ClearFreeze => body.ticks_frozen = 0,
+        InsideEffect::FireIgnite => fire_ignite(world, body),
+        InsideEffect::LavaIgnite => {
+            if !body.fire_immune {
+                body.ignite_for_seconds(15.0);
+            }
+        }
+        InsideEffect::Extinguish => body.clear_fire(),
+    }
+}
+
+/// `BaseFireBlock.fireIgnite`: negative fire ticks count up by 1; a player already at 0 or
+/// more gains `nextInt(1, 3)` ticks from the level random; at 0 or more the entity burns for
+/// 8 s.
+pub fn fire_ignite(world: &mut dyn BlockWorld, body: &mut ContactBody) {
+    if body.fire_immune {
+        return;
+    }
+    if body.remaining_fire_ticks < 0 {
+        body.remaining_fire_ticks += 1;
+    } else if body.entity.is_player() {
+        let extra = 1 + world.context().random.next_int_bounded(2);
+        body.remaining_fire_ticks += extra;
+    }
+    if body.remaining_fire_ticks >= 0 {
+        body.ignite_for_seconds(8.0);
+    }
+}
+
+/// `Entity.lavaHurt`: 4.0 `lava` unless fire immune; a successful hurt plays
+/// `entity.generic.burn` (0.4, 2 + 0.4 × the entity random) — for an item only on the
+/// killing hurt or every 10 ticks (S5, D13).
+fn lava_hurt(host: &mut dyn ContactHost, body: &mut ContactBody) {
+    if body.fire_immune || !host.hurt(body, &DamageSource::of("minecraft:lava"), 4.0) {
+        return;
+    }
+    if is_type(body.type_id, "minecraft:item") && body.alive && body.tick_count % 10 != 0 {
+        return;
+    }
+    let world = host.world();
+    let pitch = 2.0 + world.context().entity_random.next_float() * 0.4;
+    play_sound(world, body, BURN_SOUND, 0.4, pitch);
+}
+
+/// The burning part of `Entity.baseTick` on `body`: a burning fire-immune entity is put
+/// out; otherwise, every tick whose fire ticks are a multiple of 20 (not in lava), 1.0
+/// `on_fire`, then one fire tick less.
+pub fn burn_tick(host: &mut dyn ContactHost, body: &mut ContactBody, in_lava: bool) {
+    if body.remaining_fire_ticks <= 0 {
+        return;
+    }
+    if body.fire_immune {
+        body.clear_fire();
+        return;
+    }
+    if body.remaining_fire_ticks % 20 == 0 && !in_lava {
+        host.hurt(body, &DamageSource::of("minecraft:on_fire"), 1.0);
+    }
+    body.remaining_fire_ticks -= 1;
+}
+
+/// The part of `Entity.baseTick` after the fluid update for the non-living stored entity
+/// `id` (D11; `in_lava` from that update): burning ([`burn_tick`]), the fall distance halved
+/// in lava, the discard below `min_y − 64` (Paper's default void damage), then the on-fire
+/// shared flag (bit 0 of data 0) following the fire ticks.
+pub fn base_tick_stored(world: &mut dyn BlockWorld, id: i32, in_lava: bool) {
+    let Some(mut body) = ContactBody::of_stored(world, id) else {
+        return;
+    };
+    let before = body.clone();
+    burn_tick(&mut WorldHost(world), &mut body, in_lava);
+    if !body.alive {
+        return;
+    }
+    if in_lava {
+        body.fall_distance *= 0.5;
+    }
+    write_back(world, &before, &body);
+    if body.pos.y < f64::from(world.min_y() - 64) {
+        remove_entity(world, id, RemovalReason::Discarded);
+        return;
+    }
+    let Some(base) = world.context().entities.get_mut(id).map(|e| &mut e.base) else {
+        return;
+    };
+    if let Some(index) = crate::entity::data::index(base.type_id, "DATA_SHARED_FLAGS_ID") {
+        let old = match base.data.get(index) {
+            Some(crate::entity::data::DataValue::Byte(flags)) => Some(*flags),
+            _ => None,
+        };
+        let flags = old.unwrap_or(0);
+        let flags = if body.remaining_fire_ticks > 0 {
+            flags | 1
+        } else {
+            flags & !1
+        };
+        if old.is_some() || flags != 0 {
+            base.data
+                .set(index, crate::entity::data::DataValue::Byte(flags));
+        }
+    }
+}
+
+/// `Entity.isInRain`: rain at the block position or at the top of the box.
+pub fn is_in_rain(world: &dyn BlockWorld, body: &ContactBody) -> bool {
+    let feet = BlockPos::new(floor(body.pos.x), floor(body.pos.y), floor(body.pos.z));
+    let top = BlockPos::new(
+        floor(body.pos.x),
+        floor(body.pos.y + f64::from(body.height)),
+        floor(body.pos.z),
+    );
+    crate::world::weather::is_raining_at(world, feet)
+        || crate::world::weather::is_raining_at(world, top)
+}
+
+/// `Entity.playSound(sound, volume, pitch)` at the body: heard by everyone in range (nothing
+/// for a silent entity).
+pub fn play_sound(
+    world: &mut dyn BlockWorld,
+    body: &ContactBody,
+    sound: &str,
+    volume: f32,
+    pitch: f32,
+) {
+    if body.silent {
+        return;
+    }
+    let Some(sound) = crate::blocks::sign::sound_id(sound) else {
+        return;
+    };
+    world.context().events.entities.push(EntityEvent::Sound {
+        sound,
+        source: body.sound_source(),
+        pos: body.pos,
+        volume,
+        pitch,
+        except: None,
+    });
+}
+
+/// Whether `type_id` is the entity type `name`.
+pub fn is_type(type_id: i32, name: &str) -> bool {
+    plank_data::entities::entity_type_id(name).is_some_and(|id| i32::from(id) == type_id)
+}
+
+// =============================================================================================
+// Geometry
+// =============================================================================================
+
+/// `BlockGetter.forEachBlockIntersectedBetween(from, to, area)`: a short move (under 0.99999
+/// blocks) visits the blocks of `area` (the box at `to`) as step 0; a longer one walks the
+/// grid cells the box's minimum corner crosses, visiting at each the cells the box covers
+/// from there (steps 1, 2, ...), then the rest of `area` as the next step. Each cell once;
+/// `visit` returns `false` to stop (and so does this function).
+pub fn for_each_block_intersected_between(
+    from: Vec3,
+    to: Vec3,
+    area: &Aabb,
+    visit: &mut dyn FnMut(BlockPos, i32) -> bool,
+) -> bool {
+    let delta = sub(to, from);
+    let short = 0.999_99_f32 * 0.999_99_f32;
+    if length_sqr(delta) < f64::from(short) {
+        return between_closed(area).into_iter().all(|pos| visit(pos, 0));
+    }
+    let mut seen = HashSet::new();
+    let min = Vec3::new(area[0], area[1], area[2]);
+    let start = sub(min, delta);
+    let step = collisions_along_travel(&mut seen, (start, min), area, visit);
+    if step < 0 {
+        return false;
+    }
+    between_closed(area)
+        .into_iter()
+        .filter(|pos| !seen.contains(pos))
+        .all(|pos| visit(pos, step + 1))
+}
+
+/// `addCollisionsAlongTravel`: a grid walk of `from → to`; returns the last step, or −1 when
+/// `visit` stopped.
+fn collisions_along_travel(
+    seen: &mut HashSet<BlockPos>,
+    (from, to): (Vec3, Vec3),
+    area: &Aabb,
+    visit: &mut dyn FnMut(BlockPos, i32) -> bool,
+) -> i32 {
+    let d = sub(to, from);
+    let mut cell = [floor(from.x), floor(from.y), floor(from.z)];
+    let start = [from.x, from.y, from.z];
+    let dv = [d.x, d.y, d.z];
+    let mut sign = [0; 3];
+    let mut delta_t = [f64::MAX; 3];
+    let mut next_t = [0.0; 3];
+    for axis in 0..3 {
+        sign[axis] = if dv[axis] > 0.0 {
+            1
+        } else if dv[axis] < 0.0 {
+            -1
+        } else {
+            0
+        };
+        if sign[axis] != 0 {
+            delta_t[axis] = f64::from(sign[axis]) / dv[axis];
+        }
+        let frac = start[axis] - start[axis].floor();
+        next_t[axis] = delta_t[axis] * if sign[axis] > 0 { 1.0 - frac } else { frac };
+    }
+    let edge = f64::from(1.0e-5_f32);
+    let size = [area[3] - area[0], area[4] - area[1], area[5] - area[2]];
+    let mut step = 0;
+    while next_t.iter().any(|&t| t <= 1.0) {
+        let axis = if next_t[0] < next_t[1] {
+            if next_t[0] < next_t[2] { 0 } else { 2 }
+        } else if next_t[1] < next_t[2] {
+            1
+        } else {
+            2
+        };
+        cell[axis] += sign[axis];
+        next_t[axis] += delta_t[axis];
+        let lo = [f64::from(cell[0]), f64::from(cell[1]), f64::from(cell[2])];
+        let unit = [lo[0], lo[1], lo[2], lo[0] + 1.0, lo[1] + 1.0, lo[2] + 1.0];
+        let Some(hit) = clip(&unit, from, to) else {
+            continue;
+        };
+        step += 1;
+        let hit = [hit.x, hit.y, hit.z];
+        let mut end = [0; 3];
+        for axis in 0..3 {
+            let c = hit[axis].clamp(lo[axis] + edge, lo[axis] + 1.0 - edge);
+            end[axis] = floor(c + size[axis]);
+        }
+        for bx in cell[0]..=end[0] {
+            for by in cell[1]..=end[1] {
+                for bz in cell[2]..=end[2] {
+                    let pos = BlockPos::new(bx, by, bz);
+                    if seen.insert(pos) && !visit(pos, step) {
+                        return -1;
+                    }
+                }
+            }
+        }
+    }
+    step
+}
+
+/// `BlockPos.betweenClosed(area)`: X fastest, then Y, then Z.
+pub fn between_closed(area: &Aabb) -> Vec<BlockPos> {
+    let (x0, y0, z0) = (floor(area[0]), floor(area[1]), floor(area[2]));
+    let (x1, y1, z1) = (floor(area[3]), floor(area[4]), floor(area[5]));
+    let mut out = Vec::new();
+    for z in z0..=z1 {
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                out.push(BlockPos::new(x, y, z));
+            }
+        }
+    }
+    out
+}
+
+/// `AABB.clip(from, to)`: where the segment enters the box (`None` when it starts inside or
+/// misses).
+pub fn clip(area: &Aabb, from: Vec3, to: Vec3) -> Option<Vec3> {
+    const E: f64 = 1.0e-7;
+    let dir = [to.x - from.x, to.y - from.y, to.z - from.z];
+    let start = [from.x, from.y, from.z];
+    let mut best = 1.0;
+    let mut hit = false;
+    for axis in 0..3 {
+        let plane = if dir[axis] > E {
+            area[axis]
+        } else if dir[axis] < -E {
+            area[axis + 3]
+        } else {
+            continue;
+        };
+        let along = (plane - start[axis]) / dir[axis];
+        let (o1, o2) = match axis {
+            0 => (1, 2),
+            1 => (0, 2),
+            _ => (0, 1),
+        };
+        let p1 = start[o1] + along * dir[o1];
+        let p2 = start[o2] + along * dir[o2];
+        if 0.0 < along
+            && along < best
+            && area[o1] - E < p1
+            && p1 < area[o1 + 3] + E
+            && area[o2] - E < p2
+            && p2 < area[o2 + 3] + E
+        {
+            best = along;
+            hit = true;
+        }
+    }
+    hit.then(|| {
+        Vec3::new(
+            start[0] + best * dir[0],
+            start[1] + best * dir[1],
+            start[2] + best * dir[2],
+        )
+    })
+}
+
+/// `Entity.collidedWithShapeMovingFrom(from, to, boxes)`: the box at `from` moved along
+/// `to − from` meets one of `boxes` (`AABB.collidedAlongVector`).
+pub fn collided_with_shape_moving_from(
+    body: &ContactBody,
+    from: Vec3,
+    to: Vec3,
+    boxes: &[Aabb],
+) -> bool {
+    let b = body.box_at(from);
+    let centre = Vec3::new(
+        f64::midpoint(b[0], b[3]),
+        f64::midpoint(b[1], b[4]),
+        f64::midpoint(b[2], b[5]),
+    );
+    let end = Vec3::new(
+        centre.x + (to.x - from.x),
+        centre.y + (to.y - from.y),
+        centre.z + (to.z - from.z),
+    );
+    let half = [
+        (b[3] - b[0]) * 0.5,
+        (b[4] - b[1]) * 0.5,
+        (b[5] - b[2]) * 0.5,
+    ];
+    boxes.iter().any(|shape| {
+        let inflated = [
+            shape[0] - half[0],
+            shape[1] - half[1],
+            shape[2] - half[2],
+            shape[3] + half[0],
+            shape[4] + half[1],
+            shape[5] + half[2],
+        ];
+        contains(&inflated, end)
+            || contains(&inflated, centre)
+            || clip(&inflated, centre, end).is_some()
+    })
+}
+
+/// `AABB.contains(point)`: min inclusive, max exclusive.
+fn contains(b: &Aabb, p: Vec3) -> bool {
+    p.x >= b[0] && p.x < b[3] && p.y >= b[1] && p.y < b[4] && p.z >= b[2] && p.z < b[5]
+}
+
+/// A relative box moved to the block `pos`.
+fn offset(b: &Aabb, pos: BlockPos) -> Aabb {
+    let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    [b[0] + x, b[1] + y, b[2] + z, b[3] + x, b[4] + y, b[5] + z]
+}
+
+/// `Direction.axisStepOrder(v)`: Y, then the lateral axis with the larger magnitude (X on a
+/// tie), then the other (0 = X, 1 = Y, 2 = Z).
+pub fn axis_step_order(v: Vec3) -> [usize; 3] {
+    if v.x.abs() < v.z.abs() {
+        [1, 2, 0]
+    } else {
+        [1, 0, 2]
+    }
+}
+
+fn component(v: Vec3, axis: usize) -> f64 {
+    match axis {
+        0 => v.x,
+        1 => v.y,
+        _ => v.z,
+    }
+}
+
+fn with_component(v: Vec3, axis: usize, value: f64) -> Vec3 {
+    match axis {
+        0 => Vec3::new(value, v.y, v.z),
+        1 => Vec3::new(v.x, value, v.z),
+        _ => Vec3::new(v.x, v.y, value),
+    }
+}
+
+/// `a − b`.
+pub(crate) fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+/// `lengthSqr`.
+pub(crate) fn length_sqr(v: Vec3) -> f64 {
+    v.x * v.x + v.y * v.y + v.z * v.z
+}
+
+#[cfg(test)]
+mod tests;

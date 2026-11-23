@@ -615,10 +615,111 @@ impl SpreadContext {
 }
 
 /// `FlowingFluid.getFlow`: the normalised direction the fluid at `pos` (in block `state`)
-/// flows, from the heights of its sides (M10 design D11; W0 stub: no flow).
+/// flows (M10 design D11), from its sides in [`HORIZONTAL`] order. A side holding no fluid or
+/// the same fluid counts: with fluid, the difference of the own heights (`own − side`); empty
+/// and not blocking motion, the fluid below it at `own − (below − 8/9)`. The sum (in floats per
+/// side, then doubles) points from high to low. A falling fluid with a solid face beside it
+/// (at its level or above) turns the normalised flow down by 6. The result is normalised
+/// (zero under 1e-5).
 pub fn flow_vector(world: &dyn BlockWorld, pos: BlockPos, state: u16) -> Vec3 {
-    let _ = (world, pos, state);
-    Vec3::default()
+    let fluid = fluid_state(state);
+    if fluid.is_empty() {
+        return Vec3::ZERO;
+    }
+    let affects = |side: FluidState| side.is_empty() || side.is_same(fluid.fluid);
+    let own = fluid.own_height();
+    let (mut x, mut z) = (0.0_f64, 0.0_f64);
+    for direction in HORIZONTAL {
+        let side_pos = relative(pos, direction);
+        let side_state = world.state(side_pos);
+        let side = fluid_state(side_state);
+        if !affects(side) {
+            continue;
+        }
+        let mut height = side.own_height();
+        let mut difference = 0.0_f32;
+        if height == 0.0 {
+            if !blocks_motion(side_state) {
+                let below = fluid_state(world.state(relative(side_pos, Direction::Down)));
+                if affects(below) {
+                    height = below.own_height();
+                    if height > 0.0 {
+                        difference = own - (height - 0.888_888_9);
+                    }
+                }
+            }
+        } else if height > 0.0 {
+            difference = own - height;
+        }
+        if difference != 0.0 {
+            let (step_x, step_z) = step(direction);
+            x += f64::from(step_x * difference);
+            z += f64::from(step_z * difference);
+        }
+    }
+    let mut flow = Vec3::new(x, 0.0, z);
+    if fluid.falling {
+        for direction in HORIZONTAL {
+            let side_pos = relative(pos, direction);
+            if is_solid_face(world, fluid.fluid, side_pos, direction)
+                || is_solid_face(
+                    world,
+                    fluid.fluid,
+                    relative(side_pos, Direction::Up),
+                    direction,
+                )
+            {
+                let n = normalize(flow);
+                flow = Vec3::new(n.x, n.y - 6.0, n.z);
+                break;
+            }
+        }
+    }
+    normalize(flow)
+}
+
+/// `Direction.getStepX`, `getStepZ` of a lateral direction, as the floats they multiply.
+fn step(direction: Direction) -> (f32, f32) {
+    match direction {
+        Direction::North => (0.0, -1.0),
+        Direction::South => (0.0, 1.0),
+        Direction::West => (-1.0, 0.0),
+        Direction::East => (1.0, 0.0),
+        Direction::Up | Direction::Down => (0.0, 0.0),
+    }
+}
+
+/// `BlockState.blocksMotion`: legacy solid, except cobwebs and bamboo saplings.
+fn blocks_motion(state: u16) -> bool {
+    let name = blocks::families::state::name(state);
+    name != "minecraft:cobweb"
+        && name != "minecraft:bamboo_sapling"
+        && blocks::families::state::is_solid(state)
+}
+
+/// `FlowingFluid.isSolidFace(level, pos, side)`: the same fluid never; otherwise a sturdy
+/// `side` face, ice excepted.
+fn is_solid_face(world: &dyn BlockWorld, fluid: u32, pos: BlockPos, side: Direction) -> bool {
+    let state = world.state(pos);
+    if fluid_state(state).is_same(fluid) {
+        return false;
+    }
+    if side == Direction::Up {
+        return true;
+    }
+    let ice = plank_data::physics::block_of_state(state)
+        .is_some_and(|b| matches!(b.class, "IceBlock" | "FrostedIceBlock"));
+    !ice && blocks::families::state::sturdy(state, side)
+}
+
+/// `Vec3.normalize`: zero when shorter than 1e-5.
+fn normalize(v: Vec3) -> Vec3 {
+    let length = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+    if length < f64::from(1.0e-5_f32) {
+        Vec3::ZERO
+    } else {
+        Vec3::new(v.x / length, v.y / length, v.z / length)
+    }
 }
 
 #[cfg(test)]
@@ -1335,5 +1436,50 @@ mod tests {
             frontier = next;
         }
         NO_HOLE
+    }
+
+    #[test]
+    fn flow_vector_slope() {
+        let mut world = MemoryWorld::new();
+        floor(&mut world, 0, 0, 3);
+        // A source with flowing water east of it (amount 7): the flowing cell flows east,
+        // away from the source; the source flows towards it.
+        world.put(p(0, 0), water(0));
+        world.put(p(1, 0), water(1));
+        let east = flow_vector(&world, p(1, 0), water(1));
+        assert_eq!(east, Vec3::new(1.0, 0.0, 0.0));
+        let source = flow_vector(&world, p(0, 0), water(0));
+        assert_eq!(source, Vec3::new(1.0, 0.0, 0.0));
+        // A lone source over stone does not flow; lava beside water does not count.
+        let mut lone = MemoryWorld::new();
+        floor(&mut lone, 0, 0, 3);
+        lone.put(p(0, 0), water(0));
+        lone.put(p(0, 1), lava(1));
+        assert_eq!(flow_vector(&lone, p(0, 0), water(0)), Vec3::ZERO);
+        // An empty side over lower fluid: own − (below − 8/9), here 8/9 − (8/9 − 8/9) to the
+        // north, so the flow points north.
+        let mut ledge = MemoryWorld::new();
+        floor(&mut ledge, 0, 0, 3);
+        ledge.put(p(0, 0), water(0));
+        ledge.put(BlockPos::new(0, Y - 1, -1), water(0));
+        let north = flow_vector(&ledge, p(0, 0), water(0));
+        assert_eq!(north, Vec3::new(0.0, 0.0, -1.0));
+        // A diagonal pair sums before normalising.
+        world.put(p(0, 1), water(1));
+        let both = flow_vector(&world, p(0, 0), water(0));
+        let k = 1.0 / 2.0_f64.sqrt();
+        assert!((both.x - k).abs() < 1e-12 && (both.z - k).abs() < 1e-12 && both.y == 0.0);
+        // A falling fluid beside a sturdy face turns down: (0, −6, 0) normalised.
+        let mut wall = MemoryWorld::new();
+        let falling = water(8);
+        wall.put(p(0, 0), falling);
+        wall.put(p(1, 0), s("stone"));
+        assert_eq!(
+            flow_vector(&wall, p(0, 0), falling),
+            Vec3::new(0.0, -1.0, 0.0)
+        );
+        // Beside ice it does not.
+        wall.put(p(1, 0), s("ice"));
+        assert_eq!(flow_vector(&wall, p(0, 0), falling), Vec3::ZERO);
     }
 }
