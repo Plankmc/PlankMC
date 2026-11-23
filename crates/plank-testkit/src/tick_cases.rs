@@ -984,6 +984,15 @@ pub fn data_value_text(value: &EntityDataValue) -> String {
             state.map_or_else(|| "-".to_owned(), state_name)
         }
         EntityDataValue::Pose(pose) => format!("pose {pose}"),
+        EntityDataValue::Particle(particle) => particle_text(particle),
+        EntityDataValue::Particles(particles) => format!(
+            "[{}]",
+            particles
+                .iter()
+                .map(particle_text)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         EntityDataValue::OptionalUnsignedInt(v) => {
             v.map_or_else(|| "-".to_owned(), |v| v.to_string())
         }
@@ -993,6 +1002,15 @@ pub fn data_value_text(value: &EntityDataValue) -> String {
 
 fn particle_name(particle: &ParticleOptions) -> String {
     entry("minecraft:particle_type", particle.type_id())
+}
+
+/// A particle of a synched particle list: its name, with the colour of an effect particle
+/// (`minecraft:entity_effect #fff82423`).
+fn particle_text(particle: &ParticleOptions) -> String {
+    match particle {
+        ParticleOptions::EntityEffect(argb) => format!("{} #{argb:08x}", particle_name(particle)),
+        other => particle_name(other),
+    }
 }
 
 fn sound_name(sound: &SoundEventRef) -> String {

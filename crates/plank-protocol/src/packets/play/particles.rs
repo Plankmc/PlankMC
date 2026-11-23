@@ -1,7 +1,9 @@
 //! Particles sent by the server: `minecraft:level_particles` (`ClientboundLevelParticlesPacket`)
 //! with the trail of an eyeblossom that opens or closes (M9b design §2, D12) and the option-less
 //! particles of M10: combat's damage indicator, sweep and crit particles, and the explosion
-//! particles of `minecraft:explode` (M10 design §2).
+//! particles of `minecraft:explode` (M10 design §2), and the status-effect particles of a living
+//! entity's synched particle list (M10 design D27: `minecraft:entity_effect` with its colour and
+//! the option-less particles of the effects that have their own).
 //!
 //! The particle comes first on the wire: the `minecraft:particle_type` registry id, then the
 //! fields of that type's option. Only the types in [`ParticleOptions`] are modelled; any other
@@ -22,38 +24,58 @@ pub mod particle_type {
     pub const DAMAGE_INDICATOR: i32 = 14;
     /// `minecraft:enchanted_hit` (no option).
     pub const ENCHANTED_HIT: i32 = 25;
+    /// `minecraft:entity_effect` (a colour option): the particles of most status effects.
+    pub const ENTITY_EFFECT: i32 = 28;
     /// `minecraft:explosion_emitter` (no option): the large explosion.
     pub const EXPLOSION_EMITTER: i32 = 29;
     /// `minecraft:explosion` (no option): the small explosion.
     pub const EXPLOSION: i32 = 30;
     /// `minecraft:gust` (no option).
     pub const GUST: i32 = 31;
+    /// `minecraft:small_gust` (no option): wind charged.
+    pub const SMALL_GUST: i32 = 32;
     /// `minecraft:gust_emitter_large` (no option).
     pub const GUST_EMITTER_LARGE: i32 = 33;
     /// `minecraft:gust_emitter_small` (no option).
     pub const GUST_EMITTER_SMALL: i32 = 34;
+    /// `minecraft:infested` (no option): infested.
+    pub const INFESTED: i32 = 40;
     /// `minecraft:trail` ([`TrailParticle`](super::TrailParticle)).
     pub const TRAIL: i32 = 59;
+    /// `minecraft:item_slime` (no option): oozing.
+    pub const ITEM_SLIME: i32 = 62;
+    /// `minecraft:item_cobweb` (no option): weaving.
+    pub const ITEM_COBWEB: i32 = 63;
     /// `minecraft:poof` (no option).
     pub const POOF: i32 = 69;
     /// `minecraft:smoke` (no option).
     pub const SMOKE: i32 = 72;
     /// `minecraft:sweep_attack` (no option).
     pub const SWEEP_ATTACK: i32 = 77;
+    /// `minecraft:raid_omen` (no option).
+    pub const RAID_OMEN: i32 = 123;
+    /// `minecraft:trial_omen` (no option).
+    pub const TRIAL_OMEN: i32 = 124;
 
     /// The option-less (`SimpleParticleType`) ids above.
-    pub const SIMPLE: [i32; 11] = [
+    pub const SIMPLE: [i32; 17] = [
         CRIT,
         DAMAGE_INDICATOR,
         ENCHANTED_HIT,
         EXPLOSION_EMITTER,
         EXPLOSION,
         GUST,
+        SMALL_GUST,
         GUST_EMITTER_LARGE,
         GUST_EMITTER_SMALL,
+        INFESTED,
+        ITEM_SLIME,
+        ITEM_COBWEB,
         POOF,
         SMOKE,
         SWEEP_ATTACK,
+        RAID_OMEN,
+        TRIAL_OMEN,
     ];
 }
 
@@ -85,6 +107,9 @@ pub struct TrailParticle {
 pub enum ParticleOptions {
     /// `minecraft:trail`.
     Trail(TrailParticle),
+    /// `minecraft:entity_effect` (`ColorParticleOption`): the colour as `0xAARRGGBB` (a plain
+    /// int; status effects use alpha 255, or 38 when ambient).
+    EntityEffect(u32),
     /// A type without an option: only its id is written. The id must be one of
     /// [`particle_type::SIMPLE`]; encoding any other id is an error.
     Simple(i32),
@@ -108,6 +133,7 @@ impl ParticleOptions {
     pub const fn type_id(&self) -> i32 {
         match self {
             Self::Trail(_) => particle_type::TRAIL,
+            Self::EntityEffect(_) => particle_type::ENTITY_EFFECT,
             Self::Simple(id) => *id,
         }
     }
@@ -124,6 +150,10 @@ impl Encode for ParticleOptions {
                 VarInt(particle_type::TRAIL).encode(out)?;
                 trail.encode(out)
             }
+            Self::EntityEffect(argb) => {
+                VarInt(particle_type::ENTITY_EFFECT).encode(out)?;
+                argb.cast_signed().encode(out)
+            }
             Self::Simple(id) if is_simple(*id) => VarInt(*id).encode(out),
             Self::Simple(_) => Err(EncodeError::InvalidValue(
                 "particle type without an option that Plank does not model",
@@ -136,6 +166,9 @@ impl Decode for ParticleOptions {
     fn decode(input: &mut &[u8]) -> Result<Self, DecodeError> {
         match VarInt::decode(input)?.0 {
             particle_type::TRAIL => Ok(Self::Trail(TrailParticle::decode(input)?)),
+            particle_type::ENTITY_EFFECT => {
+                Ok(Self::EntityEffect(i32::decode(input)?.cast_unsigned()))
+            }
             id if is_simple(id) => Ok(Self::Simple(id)),
             other => Err(DecodeError::InvalidValue {
                 what: "particle type (not modelled)",
@@ -272,6 +305,17 @@ mod tests {
                 .encode(&mut out)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn m10_particles_entity_effect_colour() {
+        // S10: instant health's particle, `1c ff f8 24 23`.
+        let option = ParticleOptions::EntityEffect(0xFFF8_2423);
+        let mut out = Vec::new();
+        option.encode(&mut out).unwrap();
+        assert_eq!(out, [0x1c, 0xff, 0xf8, 0x24, 0x23]);
+        assert_eq!(decode_exact::<ParticleOptions>(&out).unwrap(), option);
+        assert_eq!(option.type_id(), particle_type::ENTITY_EFFECT);
     }
 
     #[test]

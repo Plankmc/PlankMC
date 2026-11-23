@@ -1,31 +1,226 @@
 //! The server behaviour of each effect (M10 design D27): the `base >> amplifier` intervals of
 //! poison (25), wither (40) and regeneration (50), instant health and damage, absorption,
 //! health boost, saturation, hunger, the attribute modifiers from the data scaled by
-//! `amplifier + 1`, and the on-death and on-hurt hooks (weaving, wind charged; oozing and
+//! `amplifier + 1`, and the on-removal and on-hurt hooks (weaving, wind charged; oozing and
 //! infested spawn nothing until M11).
 //!
-//! W0 stub: no effect does anything. EF (W2) fills it.
+//! Effects that only other rules read (resistance, fire resistance, water breathing, conduit
+//! power, breath of the nautilus, slow falling, levitation, blindness, night vision, nausea,
+//! darkness, dolphin's grace, invisibility, glowing) and the mob-only ones of M11 (bad omen,
+//! raid omen, trial omen, hero of the village, oozing, infested) have no tick of their own
+//! here: they exist, count down and sync like every other effect. Every living entity of M10 is
+//! a player, so saturation and hunger always reach the food data.
+
+use plank_data::physics::SupportType;
+use plank_data::shapes::Face;
+use plank_types::{BlockPos, Vec3};
 
 use super::MobEffectInstance;
-use crate::living::{LivingCtx, LivingState};
+use crate::attribute::definitions::names;
+use crate::attribute::map::AttributeMap;
+use crate::attribute::{AttributeModifier, Operation};
+use crate::entity::EntityRef;
+use crate::living::damage::{self, DamageSource};
+use crate::living::{LivingCtx, LivingEvent, LivingState};
+use crate::world::events::WorldEvent;
+use crate::world::explosion::{self, BlockInteraction, ExplosionParams};
+use crate::world::flags::UpdateFlags;
 
-/// `MobEffect.shouldApplyEffectTickThisTick(duration, amplifier)` of `effect`.
-pub fn should_apply_tick(effect: u32, duration: i32, amplifier: i32) -> bool {
-    let _ = (effect, duration, amplifier);
-    false
+/// `minecraft:mob_effect` names of the effects with server behaviour.
+pub mod names_of {
+    #![allow(missing_docs)] // named after the vanilla effects
+    pub const REGENERATION: &str = "minecraft:regeneration";
+    pub const POISON: &str = "minecraft:poison";
+    pub const WITHER: &str = "minecraft:wither";
+    pub const HUNGER: &str = "minecraft:hunger";
+    pub const SATURATION: &str = "minecraft:saturation";
+    pub const INSTANT_HEALTH: &str = "minecraft:instant_health";
+    pub const INSTANT_DAMAGE: &str = "minecraft:instant_damage";
+    pub const ABSORPTION: &str = "minecraft:absorption";
+    pub const HEALTH_BOOST: &str = "minecraft:health_boost";
+    pub const INVISIBILITY: &str = "minecraft:invisibility";
+    pub const GLOWING: &str = "minecraft:glowing";
+    pub const BAD_OMEN: &str = "minecraft:bad_omen";
+    pub const RAID_OMEN: &str = "minecraft:raid_omen";
+    pub const WEAVING: &str = "minecraft:weaving";
+    pub const WIND_CHARGED: &str = "minecraft:wind_charged";
+    pub const OOZING: &str = "minecraft:oozing";
+    pub const INFESTED: &str = "minecraft:infested";
 }
 
-/// `MobEffect.applyEffectTick`: `false` removes the effect (poison at 1 health keeps it).
+/// The `minecraft:mob_effect` registry id of `name`.
+///
+/// # Panics
+///
+/// When `name` is not a mob effect of the generated data.
+pub fn effect_id(name: &str) -> u32 {
+    plank_data::effects::mob_effect_id(name).map_or_else(
+        || panic!("{name} is a mob effect of the generated data"),
+        u32::from,
+    )
+}
+
+/// The registry name of `effect` (`""` for an unknown id).
+pub fn effect_name(effect: u32) -> &'static str {
+    data(effect).map_or("", |data| data.name)
+}
+
+/// The probe's data of `effect`.
+pub fn data(effect: u32) -> Option<&'static plank_data::effects::MobEffect> {
+    u16::try_from(effect)
+        .ok()
+        .and_then(plank_data::effects::mob_effect)
+}
+
+/// `MobEffect.isInstantenous` (instant health, instant damage, saturation).
+pub fn is_instantaneous(effect: u32) -> bool {
+    data(effect).is_some_and(|data| data.instantaneous)
+}
+
+/// Java's `base >> amplifier` (the shift distance masked to 5 bits), then vanilla's rule: a
+/// positive interval applies when `duration` is a multiple of it, 0 applies every tick.
+fn every(base: i32, duration: i32, amplifier: i32) -> bool {
+    let interval = base >> (amplifier & 31);
+    interval <= 0 || duration % interval == 0
+}
+
+/// `MobEffect.shouldApplyEffectTickThisTick(duration, amplifier)` of `effect` (`duration` is
+/// the entity's tick count for an infinite effect).
+pub fn should_apply_tick(effect: u32, duration: i32, amplifier: i32) -> bool {
+    match effect_name(effect) {
+        names_of::REGENERATION => every(50, duration, amplifier),
+        names_of::POISON => every(25, duration, amplifier),
+        names_of::WITHER => every(40, duration, amplifier),
+        names_of::HUNGER | names_of::ABSORPTION | names_of::BAD_OMEN => true,
+        names_of::INSTANT_HEALTH | names_of::INSTANT_DAMAGE | names_of::SATURATION => duration >= 1,
+        names_of::RAID_OMEN => duration == 1,
+        _ => false,
+    }
+}
+
+/// What an effect's tick does to its entity (the decision part of `applyEffectTick`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TickAction {
+    /// Nothing (an effect without a tick, poison at 1 health, regeneration at full health,
+    /// hunger on an invulnerable player, the M11 hooks).
+    Nothing,
+    /// Hurt through the damage pipeline (`minecraft:magic` or `minecraft:wither`).
+    Hurt {
+        /// The damage type.
+        kind: &'static str,
+        /// The amount.
+        amount: f32,
+    },
+    /// `heal(amount)`.
+    Heal(f32),
+    /// `FoodData.eat(nutrition, saturation modifier)` (saturation).
+    Eat {
+        /// Food points.
+        nutrition: i32,
+        /// The saturation modifier.
+        saturation: f32,
+    },
+    /// `causeFoodExhaustion(amount)` (hunger).
+    Exhaust(f32),
+    /// The effect ends this tick (absorption with nothing left to absorb).
+    End,
+}
+
+/// `minecraft:max_health` of the entity.
+fn max_health(state: &LivingState) -> f32 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla's (float) getValue"
+    )]
+    let max = state.attributes.value(names::MAX_HEALTH) as f32;
+    max
+}
+
+/// Java's `(int) value` for a double.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's saturating (int) cast"
+)]
+const fn java_int(value: f64) -> i32 {
+    value as i32
+}
+
+/// The decision of `applyEffectTick` for `effect` at `amplifier` on the entity as it is now.
+pub fn tick_action(
+    state: &LivingState,
+    invulnerable: bool,
+    effect: u32,
+    amplifier: i32,
+) -> TickAction {
+    let amp = amplifier & 31;
+    #[allow(clippy::cast_precision_loss, reason = "small amplifiers")]
+    let level = (amplifier + 1) as f32;
+    match effect_name(effect) {
+        names_of::REGENERATION if state.health < max_health(state) => TickAction::Heal(1.0),
+        names_of::POISON if state.health > 1.0 => TickAction::Hurt {
+            kind: "minecraft:magic",
+            amount: 1.0,
+        },
+        names_of::WITHER => TickAction::Hurt {
+            kind: "minecraft:wither",
+            amount: 1.0,
+        },
+        names_of::HUNGER if !invulnerable => TickAction::Exhaust(0.005 * level),
+        names_of::SATURATION => TickAction::Eat {
+            nutrition: amplifier + 1,
+            saturation: 1.0,
+        },
+        #[allow(clippy::cast_precision_loss, reason = "vanilla's float of an int")]
+        names_of::INSTANT_HEALTH => {
+            TickAction::Heal(4i32.wrapping_shl(amp.cast_unsigned()).max(0) as f32)
+        }
+        #[allow(clippy::cast_precision_loss, reason = "vanilla's float of an int")]
+        names_of::INSTANT_DAMAGE => TickAction::Hurt {
+            kind: "minecraft:magic",
+            amount: 6i32.wrapping_shl(amp.cast_unsigned()) as f32,
+        },
+        names_of::ABSORPTION if state.absorption <= 0.0 => TickAction::End,
+        _ => TickAction::Nothing,
+    }
+}
+
+/// Runs a [`TickAction`]; `false` when the effect ends.
+fn run(state: &mut LivingState, ctx: &mut dyn LivingCtx, action: TickAction) -> bool {
+    match action {
+        TickAction::Nothing => {}
+        TickAction::Hurt { kind, amount } => {
+            damage::hurt(state, ctx, &DamageSource::of(kind), amount);
+        }
+        TickAction::Heal(amount) => damage::heal(state, ctx, amount),
+        TickAction::Eat {
+            nutrition,
+            saturation,
+        } => state.food.eat(nutrition, saturation),
+        TickAction::Exhaust(amount) => state.food.add_exhaustion(amount),
+        TickAction::End => return false,
+    }
+    true
+}
+
+/// `MobEffect.applyEffectTick`: `false` removes the effect (absorption with no absorption
+/// left; poison at 1 health keeps it).
 pub fn apply_tick(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
     instance: &MobEffectInstance,
 ) -> bool {
-    let _ = (state, ctx, instance);
-    true
+    let action = tick_action(
+        state,
+        ctx.abilities().invulnerable,
+        instance.effect,
+        instance.amplifier,
+    );
+    run(state, ctx, action)
 }
 
-/// `MobEffect.applyInstantenousEffect` (instant health and damage).
+/// `MobEffect.applyInstantenousEffect` (instant health and damage from a splash or lingering
+/// potion, M10b): `(int) (health_multiplier × (4 << amplifier) + 0.5)` healed, or
+/// `(int) (health_multiplier × (6 << amplifier) + 0.5)` of `magic` (undead inversion is M11).
 pub fn apply_instant(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
@@ -33,5 +228,219 @@ pub fn apply_instant(
     amplifier: i32,
     health_multiplier: f64,
 ) {
-    let _ = (state, ctx, effect, amplifier, health_multiplier);
+    let amp = (amplifier & 31).cast_unsigned();
+    let action = match effect_name(effect) {
+        #[allow(clippy::cast_precision_loss, reason = "vanilla's float of an int")]
+        names_of::INSTANT_HEALTH => TickAction::Heal(java_int(
+            health_multiplier * f64::from(4i32.wrapping_shl(amp)) + 0.5,
+        ) as f32),
+        #[allow(clippy::cast_precision_loss, reason = "vanilla's float of an int")]
+        names_of::INSTANT_DAMAGE => TickAction::Hurt {
+            kind: "minecraft:magic",
+            amount: java_int(health_multiplier * f64::from(6i32.wrapping_shl(amp)) + 0.5) as f32,
+        },
+        _ => {
+            let instance = MobEffectInstance::new(effect, 1, amplifier);
+            apply_tick(state, ctx, &instance);
+            return;
+        }
+    };
+    run(state, ctx, action);
+}
+
+/// `MobEffect.onEffectStarted`: absorption raises the absorption to `4 × (amplifier + 1)`
+/// (never lowers it), clamped to `max_absorption`.
+pub(super) fn on_effect_started(state: &mut LivingState, effect: u32, amplifier: i32) {
+    if effect_name(effect) == names_of::ABSORPTION {
+        #[allow(clippy::cast_precision_loss, reason = "small amplifiers")]
+        let wanted = state.absorption.max(4.0 * (amplifier + 1) as f32);
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla's (float) getValue"
+        )]
+        let max = state.attributes.value(names::MAX_ABSORPTION) as f32;
+        state.absorption = wanted.clamp(0.0, max.max(0.0));
+    }
+}
+
+/// The game's form of an attribute operation of the data.
+const fn operation(op: plank_data::attributes::Operation) -> Operation {
+    match op {
+        plank_data::attributes::Operation::AddValue => Operation::AddValue,
+        plank_data::attributes::Operation::AddMultipliedBase => Operation::AddMultipliedBase,
+        plank_data::attributes::Operation::AddMultipliedTotal => Operation::AddMultipliedTotal,
+    }
+}
+
+/// `MobEffect.addAttributeModifiers(map, amplifier)`: each modifier of the data, its amount
+/// times `amplifier + 1`, replaces the one with its id as a permanent modifier.
+pub fn add_attribute_modifiers(map: &mut AttributeMap, effect: u32, amplifier: i32) {
+    for modifier in data(effect).map_or(&[][..], |data| data.modifiers) {
+        let Some(attribute) = plank_data::attributes::attribute(modifier.attribute) else {
+            continue;
+        };
+        map.remove_modifier(attribute.name, modifier.id);
+        map.add_modifier(
+            attribute.name,
+            AttributeModifier::new(
+                modifier.id,
+                modifier.amount * f64::from(amplifier + 1),
+                operation(modifier.operation),
+            ),
+            true,
+        );
+    }
+}
+
+/// `MobEffect.removeAttributeModifiers(map)`.
+pub fn remove_attribute_modifiers(map: &mut AttributeMap, effect: u32) {
+    for modifier in data(effect).map_or(&[][..], |data| data.modifiers) {
+        if let Some(attribute) = plank_data::attributes::attribute(modifier.attribute) {
+            map.remove_modifier(attribute.name, modifier.id);
+        }
+    }
+}
+
+/// `MobEffect.onMobHurt`: infested's silverfish are M11, so nothing happens in M10.
+pub fn on_mob_hurt(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    instance: &MobEffectInstance,
+    source: &DamageSource,
+    amount: f32,
+) {
+    let _ = (state, ctx, instance, source, amount);
+}
+
+/// Where a removed body was: its feet and its height (wind charged bursts at half height).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Body {
+    /// The feet.
+    pub feet: Vec3,
+    /// The bounding-box height.
+    pub height: f64,
+    /// A player (weaving places cobwebs for players regardless of `mob_griefing`).
+    pub player: bool,
+}
+
+/// `MobEffect.onMobRemoved` for a body removed after its death (reason `KILLED`): weaving
+/// places 2–3 cobwebs around the body, wind charged bursts (a `TRIGGER` explosion of radius
+/// 3–5, whose block triggers are M10b's), oozing's slimes are M11.
+pub fn on_mob_removed(ctx: &mut dyn LivingCtx, instance: &MobEffectInstance, body: Body) {
+    match effect_name(instance.effect) {
+        names_of::WEAVING if body.player || ctx.world().context_ref().rules.mob_griefing => {
+            spawn_cobwebs(ctx, body.feet);
+        }
+        names_of::WIND_CHARGED => {
+            let world = ctx.world();
+            let radius = 3.0 + world.context().entity_random.next_float() * 2.0;
+            let center = Vec3::new(body.feet.x, body.feet.y + body.height / 2.0, body.feet.z);
+            // Every living entity of M10 is a player.
+            let source = Some(EntityRef::Player(ctx.entity_id()));
+            explosion::explode(
+                ctx.world(),
+                ExplosionParams {
+                    center,
+                    radius,
+                    fire: false,
+                    interaction: BlockInteraction::TriggerBlock,
+                    source,
+                    damage_source: None,
+                },
+            );
+        }
+        _ => {}
+    }
+}
+
+/// `WeavingMobEffect.spawnCobwebsRandomlyAround`: up to `2..=3` distinct positions among 15
+/// random ones in the 3×3×3 cube around the body's block, each replaceable and standing on a
+/// sturdy top face; a cobweb is set at each (`UPDATE_ALL`) with level event 3018.
+fn spawn_cobwebs(ctx: &mut dyn LivingCtx, feet: Vec3) {
+    let world = ctx.world();
+    let center = BlockPos::new(
+        java_int(feet.x.floor()),
+        java_int(feet.y.floor()),
+        java_int(feet.z.floor()),
+    );
+    let random = &mut world.context().entity_random;
+    let max = 2 + random.next_int(2);
+    let mut candidates = Vec::with_capacity(15);
+    for _ in 0..15 {
+        let random = &mut world.context().entity_random;
+        let x = center.x - 1 + random.next_int(3);
+        let y = center.y - 1 + random.next_int(3);
+        let z = center.z - 1 + random.next_int(3);
+        candidates.push(BlockPos::new(x, y, z));
+    }
+    let mut chosen: Vec<BlockPos> = Vec::new();
+    for pos in candidates {
+        if chosen.contains(&pos) {
+            continue;
+        }
+        let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+        if crate::blocks::families::state::replaceable(world.state(pos))
+            && crate::blocks::support::is_face_sturdy_at(world, below, Face::Up, SupportType::Full)
+        {
+            chosen.push(pos);
+            if i32::try_from(chosen.len()).unwrap_or(i32::MAX) >= max {
+                break;
+            }
+        }
+    }
+    let Some(cobweb) = plank_data::blocks::default_state("minecraft:cobweb") else {
+        return;
+    };
+    for pos in chosen {
+        world.set_block_default(pos, cobweb, UpdateFlags::NEIGHBORS | UpdateFlags::CLIENTS);
+        world.context().events.push(WorldEvent::LevelEvent {
+            event: 3018,
+            pos,
+            data: 0,
+            global: false,
+            except: None,
+        });
+    }
+}
+
+/// `Player.getDestroySpeed`'s effect factor: haste or conduit power multiply by
+/// `1 + (amplifier + 1) × 0.2` (the larger amplifier of the two), mining fatigue by 0.3, 0.09,
+/// 0.0027 or 0.00081 (amplifier 0, 1, 2, more). Digging (not an effect rule) applies it.
+pub fn dig_speed_multiplier(effects: &super::Effects) -> f32 {
+    let haste = effects.amplifier(effect_id("minecraft:haste"));
+    let conduit = effects.amplifier(effect_id("minecraft:conduit_power"));
+    let mut factor = 1.0;
+    if let Some(amplifier) = haste.max(conduit) {
+        #[allow(clippy::cast_precision_loss, reason = "small amplifiers")]
+        let level = (amplifier + 1) as f32;
+        factor *= 1.0 + level * 0.2;
+    }
+    if let Some(amplifier) = effects.amplifier(effect_id("minecraft:mining_fatigue")) {
+        factor *= match amplifier {
+            0 => 0.3,
+            1 => 0.09,
+            2 => 0.0027,
+            _ => 8.1e-4,
+        };
+    }
+    factor
+}
+
+/// The sound `effect` plays when added (`MobEffect.onEffectAdded`: bad, raid and trial
+/// omen), as a living event heard by everyone around, the entity included.
+pub(super) fn sound_on_added(ctx: &mut dyn LivingCtx, effect: u32) {
+    let Some(sound) = data(effect).and_then(|data| data.sound_on_added) else {
+        return;
+    };
+    let Some(id) = plank_data::registry::static_registry("minecraft:sound_event")
+        .and_then(|registry| registry.id_of(sound))
+    else {
+        return;
+    };
+    ctx.events().push(LivingEvent::Sound {
+        sound: id,
+        volume: 1.0,
+        pitch: 1.0,
+        exclude_self: false,
+    });
 }

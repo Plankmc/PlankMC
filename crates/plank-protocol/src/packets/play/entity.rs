@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::GlobalPos;
 use super::block::SoundEventRef;
+use super::particles::ParticleOptions;
 use crate::codec::read_length;
 use crate::ids::play::clientbound as cb;
 use crate::types::{EncodedStack, LpVec3, VarInt, VarLong};
@@ -473,9 +474,10 @@ pub mod item_entity_data {
 
 /// A synched entity data value with its serializer.
 ///
-/// Item stacks (`ITEM_STACK`) are carried pre-encoded (see [`EncodedStack`]). Serializers whose
-/// values carry particles, profiles or inline registry entries (`PARTICLE`, `PARTICLES`,
-/// `PAINTING_VARIANT`, `RESOLVABLE_PROFILE`) are not modelled; decoding them fails.
+/// Item stacks (`ITEM_STACK`) are carried pre-encoded (see [`EncodedStack`]). Particles
+/// (`PARTICLE`, `PARTICLES`) use the particle codec of [`super::particles`], so only the
+/// particle types it models decode. Serializers whose values carry profiles or inline registry
+/// entries (`PAINTING_VARIANT`, `RESOLVABLE_PROFILE`) are not modelled; decoding them fails.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityDataValue {
     /// `BYTE`.
@@ -510,6 +512,10 @@ pub enum EntityDataValue {
     BlockState(i32),
     /// `OPTIONAL_BLOCK_STATE`: a block state id, `None` for air (id 0).
     OptionalBlockState(Option<i32>),
+    /// `PARTICLE`: one particle with its option.
+    Particle(ParticleOptions),
+    /// `PARTICLES`: a list of particles (a living entity's effect particles, index 10).
+    Particles(Vec<ParticleOptions>),
     /// `VILLAGER_DATA`: type and profession registry ids, level.
     VillagerData {
         /// `minecraft:villager_type` id.
@@ -576,6 +582,8 @@ impl EntityDataValue {
             Self::OptionalLivingEntityReference(_) => s::OPTIONAL_LIVING_ENTITY_REFERENCE,
             Self::BlockState(_) => s::BLOCK_STATE,
             Self::OptionalBlockState(_) => s::OPTIONAL_BLOCK_STATE,
+            Self::Particle(_) => s::PARTICLE,
+            Self::Particles(_) => s::PARTICLES,
             Self::VillagerData { .. } => s::VILLAGER_DATA,
             Self::OptionalUnsignedInt(_) => s::OPTIONAL_UNSIGNED_INT,
             Self::Pose(_) => s::POSE,
@@ -638,6 +646,15 @@ impl Encode for EntityDataValue {
             Self::OptionalBlockPos(v) => v.encode(out),
             Self::OptionalLivingEntityReference(v) => v.encode(out),
             Self::OptionalBlockState(v) => VarInt(v.unwrap_or(0)).encode(out),
+            Self::Particle(particle) => particle.encode(out),
+            Self::Particles(particles) => {
+                let count = i32::try_from(particles.len())
+                    .map_err(|_| EncodeError::InvalidValue("too many particles"))?;
+                VarInt(count).encode(out)?;
+                particles
+                    .iter()
+                    .try_for_each(|particle| particle.encode(out))
+            }
             Self::VillagerData {
                 kind,
                 profession,
@@ -690,6 +707,15 @@ impl Decode for EntityDataValue {
             s::OPTIONAL_BLOCK_STATE => {
                 let id = varint(input)?;
                 Self::OptionalBlockState((id != 0).then_some(id))
+            }
+            s::PARTICLE => Self::Particle(ParticleOptions::decode(input)?),
+            s::PARTICLES => {
+                let count = read_length(input)?;
+                let mut particles = Vec::with_capacity(count.min(64));
+                for _ in 0..count {
+                    particles.push(ParticleOptions::decode(input)?);
+                }
+                Self::Particles(particles)
             }
             s::VILLAGER_DATA => Self::VillagerData {
                 kind: varint(input)?,
@@ -1495,8 +1521,10 @@ mod tests {
 
     #[test]
     fn entity_data_rejects_unmodelled_serializers() {
-        // Index 8, PARTICLE.
+        // Index 8, PARTICLE with a type the particle codec does not model (angry villager).
         assert!(decode_exact::<SetEntityData>(&[1, 8, 16, 0, 0xff]).is_err());
+        // Index 8, PAINTING_VARIANT.
+        assert!(decode_exact::<SetEntityData>(&[1, 8, 34, 0, 0xff]).is_err());
         let bad = SetEntityData {
             entity_id: VarInt(1),
             items: vec![EntityDataItem {
@@ -1531,6 +1559,65 @@ mod tests {
             attributes: vec![snapshot; MAX_ATTRIBUTES + 1],
         };
         assert!(too_many.encode(&mut Vec::new()).is_err());
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        let digits: String = text.split_whitespace().collect();
+        (0..digits.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn effect_particles_serializer_17_round_trip() {
+        // S10: one instant-health particle at index 10 (raw `0a 11 01 1c fff82423`).
+        let body = hex("05 0a 11 01 1c fff82423 ff");
+        let packet = decode_exact::<SetEntityData>(&body).unwrap();
+        assert_eq!(
+            packet.items,
+            [EntityDataItem {
+                index: 10,
+                value: EntityDataValue::Particles(vec![ParticleOptions::EntityEffect(0xFFF8_2423)]),
+            }]
+        );
+        assert_eq!(enc(&packet), body);
+        // S21, after the totem (victim id 2): health 1, three effect particles (regeneration,
+        // absorption, fire resistance), ambience false, absorption 8.
+        let body = hex(
+            "02 09 03 3f800000 0a 11 03 1cffcd5cab 1cff2552a5 1cffff9900 0b 08 00 11 03 41000000 ff",
+        );
+        let packet = decode_exact::<SetEntityData>(&body).unwrap();
+        let values: Vec<_> = packet.items.iter().map(|i| (i.index, &i.value)).collect();
+        assert_eq!(values[0], (9, &EntityDataValue::Float(1.0)));
+        assert_eq!(
+            values[1],
+            (
+                10,
+                &EntityDataValue::Particles(vec![
+                    ParticleOptions::EntityEffect(0xFFCD_5CAB),
+                    ParticleOptions::EntityEffect(0xFF25_52A5),
+                    ParticleOptions::EntityEffect(0xFFFF_9900),
+                ])
+            )
+        );
+        assert_eq!(values[2], (11, &EntityDataValue::Boolean(false)));
+        assert_eq!(values[3], (17, &EntityDataValue::Float(8.0)));
+        assert_eq!(enc(&packet), body);
+        // The respawn's empty list, and one PARTICLE value (serializer 16).
+        let empty = hex("02 0a 11 00 ff");
+        let packet = decode_exact::<SetEntityData>(&empty).unwrap();
+        assert_eq!(
+            packet.items[0].value,
+            EntityDataValue::Particles(Vec::new())
+        );
+        assert_eq!(enc(&packet), empty);
+        let one = EntityDataValue::Particle(ParticleOptions::Simple(
+            super::super::particles::particle_type::ITEM_COBWEB,
+        ));
+        let bytes = enc(&one);
+        assert_eq!(bytes, [16, 63]);
+        assert_eq!(decode_exact::<EntityDataValue>(&bytes).unwrap(), one);
     }
 
     #[test]

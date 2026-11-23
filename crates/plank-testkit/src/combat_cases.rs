@@ -973,7 +973,7 @@ pub fn render_packet(packet: &Captured, names: &Names) -> Option<String> {
         cb::LEVEL_PARTICLES => decoded::<LevelParticles>(body).map(|p| {
             let particle = match &p.particle {
                 ParticleOptions::Simple(id) => entry("minecraft:particle_type", *id),
-                other @ ParticleOptions::Trail(_) => format!("{other:?}"),
+                other => format!("{other:?}"),
             };
             format!(
                 "particles {particle} at ({:.4}, {:.4}, {:.4}) dist ({}, {}, {}) speed ({}, {}, {}) count {}",
