@@ -1,56 +1,693 @@
-//! The player living tick (M10 design D8, D33): the players' `commonTick` part at the start of
-//! the entity phase, step 6b″ (per player in connection order: the living tick, food,
-//! `set_health`, `set_experience`, the touch of items and orbs), and the player requests of
-//! the entity outbox (hurt, push, ignite) applied in event order during the drains (D23).
+//! The player living tick (M10 design D8, D24 living side, D26 sync, D33): the players'
+//! `commonTick` part at the start of the entity phase, step 6b″ (per player in connection
+//! order: the living tick, `set_health`, the synched living values, the touch of orbs), the
+//! player requests of the entity outbox (hurt, push, ignite) applied in event order during the
+//! drains (D23), and the packets of the living rules' events (Paper's lone `max_health`
+//! snapshot at every health change, `damage_event`, `hurt_animation`, entity events, sounds,
+//! effect updates, `hurtMarked`).
 //!
-//! W0 stub: the skeleton runs and does nothing visible. PL (W2) fills it.
+//! The player's living state (D22) is loaded from the save when the player is placed
+//! ([`Player::load_saved_living`]) and written back by [`Player::living_save_raw`]: the keys of
+//! D22 are no longer owned by the stored document.
+//!
+//! Known gaps (their owners fill them): pushes between players change no server-side velocity
+//! yet (D42); item damage from Soul Speed is not applied; a death (`LivingEvent::Died`) is
+//! DR's (D31); the item-use update and `FoodData.tick` are FO's.
 
-#![allow(
-    clippy::unused_self,
-    reason = "M10 W0 stubs: the bodies PL fills use the state"
-)]
+use std::sync::Arc;
 
+use bytes::Bytes;
+use plank_data::registry::static_registry;
+use plank_game::enchant::EQUIPMENT_ORDER;
+use plank_game::entity::EntityRef;
 use plank_game::living::damage::DamageSource;
+use plank_game::living::tick::{self, HealthSync, PlayerBody, TickInput};
+use plank_game::living::{
+    Abilities, LivingCtx, LivingEvent, LivingEvents, LivingState, SourceEntity,
+};
+use plank_game::world::events::SoundSource;
+use plank_game::world::{BlockWorld, PlayerFacts};
+use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_nbt::Compound;
 use plank_ports::ConnectionId;
-use plank_types::Vec3;
+use plank_protocol::packets::play::block::sound_coord;
+use plank_protocol::packets::play::command::EntityEvent;
+use plank_protocol::packets::play::recipe::OptionalVarInt;
+use plank_protocol::packets::play::{
+    AttributeSnapshot, Cooldown, DamageEvent, HurtAnimation, PlayerCombatEnd, PlayerCombatEnter,
+    SetHealth, Sound, SoundEventRef, UpdateAttributes,
+};
+use plank_protocol::types::VarInt;
+use plank_protocol::{Encode, Packet, encode_packet};
+use plank_types::{Identifier, TextComponent, Vec3};
+use tracing::debug;
 
 use super::super::ServerState;
+use super::super::tracking::LivingData;
+use super::Player;
 
-impl ServerState {
-    /// D8 (a): every player's `commonTick` part (`invulnerable_time − 1`,
-    /// `damage_cooldown − 1`), at the start of the entity phase.
-    pub(in crate::game) fn players_common_tick(&mut self) {
-        for player in self.players.values_mut() {
-            plank_game::living::tick::common_tick(player.living_mut());
+/// The keys of the player's file the living state owns (D22): the stored document no longer
+/// decides them; a save writes them from the living state and the body.
+pub(in crate::game) const LIVING_KEYS: [&str; 22] = [
+    "Health",
+    "HurtTime",
+    "DeathTime",
+    "AbsorptionAmount",
+    "attributes",
+    "active_effects",
+    "Fire",
+    "Air",
+    "TicksFrozen",
+    "fall_distance",
+    "invulnerable_time",
+    "foodLevel",
+    "foodTickTimer",
+    "foodSaturationLevel",
+    "foodExhaustionLevel",
+    "XpLevel",
+    "XpP",
+    "XpTotal",
+    "XpSeed",
+    "Score",
+    "LastDeathLocation",
+    "respawn",
+];
+
+/// At most this many moves are kept for the contact pass.
+const MAX_MOVEMENTS: usize = 100;
+
+/// What a player keeps beside its [`LivingState`]: the body (`Entity`'s fields), the
+/// `set_health` memory and the accepted moves.
+#[derive(Debug, Clone, Default)]
+pub(in crate::game) struct Vitals {
+    /// Fire, air, frozen ticks, fall distance, tick count, motion, location effects.
+    pub body: PlayerBody,
+    /// The last `set_health` sent (sentinels after a join or a respawn).
+    pub health_sync: HealthSync,
+    /// The moves accepted since the last living tick (`from`, `to`), for the contact pass.
+    pub movements: Vec<(Vec3, Vec3)>,
+    /// The moves accepted since the last fall check: from, to, on ground before and after.
+    pub(super) fall_moves: Vec<(Vec3, Vec3, bool, bool)>,
+    /// Whether the saved living state was loaded.
+    loaded: bool,
+}
+
+impl Vitals {
+    /// Records an accepted move.
+    pub(super) fn record_move(
+        &mut self,
+        from: Vec3,
+        to: Vec3,
+        was_on_ground: bool,
+        on_ground: bool,
+    ) {
+        if self.movements.len() >= MAX_MOVEMENTS {
+            self.movements.remove(0);
+        }
+        self.movements.push((from, to));
+        self.fall_moves.push((from, to, was_on_ground, on_ground));
+    }
+}
+
+impl Player {
+    /// The living memory beside the living state, mutable.
+    pub(in crate::game) fn vitals_mut(&mut self) -> &mut Vitals {
+        &mut self.movement.vitals
+    }
+
+    /// `readAdditionalSaveData` for the living state (D22): the stored keys become the living
+    /// state (the attribute map through `AttributeMap::load`) and the body. A player reset to
+    /// full health (D12) gets the maximum health. Runs once, when the player is placed.
+    pub(in crate::game) fn load_saved_living(&mut self) {
+        if self.movement.vitals.loaded {
+            return;
+        }
+        self.movement.vitals.loaded = true;
+        if self.loaded_from_save()
+            && let Some(raw) = self.raw.as_deref()
+        {
+            self.living = LivingState::from_nbt(raw);
+        }
+        if self.health_reset {
+            self.living.health = tick::max_health(&self.living);
+            self.living.death_time = 0;
         }
     }
 
-    /// Step 6b″ (D33): the living tick of every player in connection order, then the touch
-    /// of items, orbs (one per tick) and, in M10b, arrows.
+    /// The document a save hands to storage: the stored one with every key of
+    /// [`LIVING_KEYS`] taken from the living state and the body (in place when the document
+    /// had it, removed when the state has none).
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the save request's `raw` field is optional"
+    )]
+    pub(in crate::game) fn living_save_raw(&self) -> Option<Arc<Compound>> {
+        let mut doc = self.raw.as_deref().cloned().unwrap_or_default();
+        let mut owned = Compound::new();
+        self.living.write_nbt(&mut owned);
+        for key in LIVING_KEYS {
+            match owned.get(key) {
+                Some(tag) => {
+                    doc.insert(key, tag.clone());
+                }
+                None => {
+                    doc.remove(key);
+                }
+            }
+        }
+        Some(Arc::new(doc))
+    }
+
+    /// The abilities as the living rules read them.
+    fn living_abilities(&self) -> Abilities {
+        Abilities {
+            invulnerable: self.abilities.invulnerable,
+            flying: self.abilities.flying,
+            may_fly: self.abilities.may_fly,
+            instabuild: self.abilities.instabuild,
+        }
+    }
+}
+
+/// The [`LivingCtx`] of a player: the level, its equipment (a snapshot in
+/// [`EQUIPMENT_ORDER`]; changes are written back afterwards), its abilities, its position,
+/// motion and load state, the players as damage sources, and the outbox.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the player"
+)]
+struct PlayerCtx<'a> {
+    world: &'a mut dyn BlockWorld,
+    entity_id: i32,
+    equipment: [ItemStack; 8],
+    changed: Vec<(EquipmentSlot, ItemStack)>,
+    abilities: Abilities,
+    position: Vec3,
+    yaw: f32,
+    on_ground: bool,
+    in_water: bool,
+    client_loaded: bool,
+    motion: Vec3,
+    motion_set: bool,
+    sources: Vec<(i32, SourceEntity)>,
+    events: LivingEvents,
+}
+
+impl LivingCtx for PlayerCtx<'_> {
+    fn entity_id(&self) -> i32 {
+        self.entity_id
+    }
+
+    fn world(&mut self) -> &mut dyn BlockWorld {
+        self.world
+    }
+
+    fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
+        let index = EQUIPMENT_ORDER.iter().position(|s| *s == slot).unwrap_or(0);
+        &self.equipment[index]
+    }
+
+    fn abilities(&self) -> Abilities {
+        self.abilities
+    }
+
+    fn events(&mut self) -> &mut LivingEvents {
+        &mut self.events
+    }
+
+    fn position(&self) -> Vec3 {
+        self.position
+    }
+
+    fn yaw(&self) -> f32 {
+        self.yaw
+    }
+
+    fn motion(&self) -> Vec3 {
+        self.motion
+    }
+
+    fn set_motion(&mut self, motion: Vec3) {
+        self.motion = motion;
+        self.motion_set = true;
+    }
+
+    fn on_ground(&self) -> bool {
+        self.on_ground
+    }
+
+    fn in_water(&self) -> bool {
+        self.in_water
+    }
+
+    fn client_loaded(&self) -> bool {
+        self.client_loaded
+    }
+
+    fn set_equipment(&mut self, slot: EquipmentSlot, stack: ItemStack) {
+        if let Some(index) = EQUIPMENT_ORDER.iter().position(|s| *s == slot) {
+            self.equipment[index] = stack.clone();
+        }
+        self.changed.push((slot, stack));
+    }
+
+    fn source_entity(&mut self, entity: EntityRef) -> Option<SourceEntity> {
+        match entity {
+            EntityRef::Player(id) => self
+                .sources
+                .iter()
+                .find(|(source, _)| *source == id)
+                .map(|(_, source)| source.clone()),
+            EntityRef::Stored(id) => {
+                let stored = self.world.context_ref().entities.get(id)?;
+                let living = u16::try_from(stored.base.type_id)
+                    .ok()
+                    .and_then(plank_data::entities::entity_type)
+                    .is_some_and(plank_data::entities::EntityType::is_living);
+                Some(SourceEntity {
+                    position: stored.base.pos,
+                    living,
+                    player: false,
+                    creative: false,
+                    name: TextComponent::text(""),
+                    held_item_name: None,
+                    weapon: ItemStack::EMPTY,
+                })
+            }
+        }
+    }
+}
+
+/// A player as a damage source: position, game mode, display name, the main hand's name
+/// when it has a custom one (`death.attack.*.item`) and the weapon.
+fn source_of(player: &Player) -> SourceEntity {
+    let weapon = player.main_hand_stack();
+    let held_item_name = (!weapon.is_empty()
+        && weapon.has(plank_items::ComponentType::CUSTOM_NAME))
+    .then(|| crate::game::commands::arguments::display_name(&weapon));
+    SourceEntity {
+        position: player.pos(),
+        living: true,
+        player: true,
+        creative: player.game_mode() == plank_types::GameMode::Creative,
+        name: crate::game::chat::display_name(player.name(), player.uuid()),
+        held_item_name,
+        weapon,
+    }
+}
+
+/// Writes a changed equipment slot into the player's inventory.
+fn write_equipment(player: &mut Player, slot: EquipmentSlot, stack: ItemStack) {
+    let items = &mut player.inventory_mut().items;
+    let index = match slot {
+        EquipmentSlot::Mainhand => {
+            items.set_main_hand(stack);
+            return;
+        }
+        EquipmentSlot::Offhand => 40,
+        EquipmentSlot::Feet => 36,
+        EquipmentSlot::Legs => 37,
+        EquipmentSlot::Chest => 38,
+        EquipmentSlot::Head => 39,
+        EquipmentSlot::Body => 41,
+        EquipmentSlot::Saddle => 42,
+    };
+    items.set(index, plank_items::ItemSlot::from_stack(stack));
+}
+
+impl Player {
+    /// The synched living values of the player now (D33).
+    pub(in crate::game) fn living_data(&self) -> LivingData {
+        let effects = self.living.effects.data();
+        LivingData {
+            health: self.living.health,
+            absorption: self.living.absorption,
+            air: self.living.air,
+            ticks_frozen: self.living.ticks_frozen,
+            on_fire: tick::is_on_fire(&self.living),
+            invisible: effects.invisible,
+            glowing: effects.glowing,
+        }
+    }
+}
+
+impl ServerState {
+    /// D8 (a): every player's `commonTick` part (`invulnerable_time − 1`,
+    /// `damage_cooldown − 1`, `++tickCount`), at the start of the entity phase.
+    pub(in crate::game) fn players_common_tick(&mut self) {
+        for player in self.players.values_mut() {
+            tick::common_tick(&mut player.living);
+            tick::common_tick_body(&mut player.movement.vitals.body);
+        }
+    }
+
+    /// Step 6b″ (D33): the living tick of every player in connection order, each followed by
+    /// the drains of what it pushed, its `set_health`, its synched values and the touch of
+    /// items and orbs (arrows in M10b).
     pub(in crate::game) fn tick_players_living(&mut self) {
         let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
         connections.sort_unstable();
+        let facts = self.player_facts();
         for connection in connections {
-            // `Player.aiStep`: items (and arrows) are touched in the loop, orbs after it.
+            self.tick_player_living(connection, &facts);
+            self.send_health(connection);
+            if let Some(player) = self.players.get_mut(&connection) {
+                let data = player.living_data();
+                let effect_data =
+                    crate::game::commands::builtin::effect::take_effect_data(&mut player.living);
+                self.tracking.sync_living(connection, data);
+                self.tracking.sync_effect_data(connection, effect_data);
+            }
             self.touch_items(connection);
             self.touch_experience_orbs(connection);
         }
     }
 
+    /// One player's living tick and what it asks the application to do.
+    fn tick_player_living(&mut self, connection: ConnectionId, facts: &[PlayerFacts]) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let entity_id = player.entity_id();
+        let mut input = TickInput::standing(player.pos());
+        if let Some(own) = facts.iter().find(|f| f.entity_id == entity_id) {
+            input.eyes = own.eyes;
+            input.bounding_box = own.bounding_box;
+        }
+        input.game_mode = player.game_mode();
+        input.flying = player.is_flying();
+        input.movements = std::mem::take(&mut player.movement.vitals.movements);
+        input.others = facts
+            .iter()
+            .filter(|f| f.entity_id != entity_id && !f.spectator)
+            .map(|f| (f.entity_id, f.bounding_box))
+            .collect();
+        let mark = self.outbox_len();
+        let outcome = self.with_player_living(connection, facts, |state, body, ctx| {
+            tick::player_tick(state, body, ctx, &input)
+        });
+        let Some((report, events)) = outcome else {
+            return;
+        };
+        self.apply_living_events(connection, events);
+        if let Some(player) = self.players.get_mut(&connection) {
+            for group in report.expired_cooldowns {
+                if let Ok(group) = Identifier::parse(&group) {
+                    player.send(&Cooldown {
+                        group,
+                        duration: VarInt(0),
+                    });
+                }
+            }
+        }
+        if !report.item_damage.is_empty() {
+            debug!("item damage from enchantment effects is not applied yet");
+        }
+        self.drain_phase_outbox(mark);
+        self.drain_entity_events();
+    }
+
+    /// `set_health` when health, food or "saturation is zero" changed since the last send.
+    fn send_health(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        if let Some((health, food, saturation)) =
+            player.movement.vitals.health_sync.check(&player.living)
+        {
+            player.send(&SetHealth {
+                health,
+                food: VarInt(food),
+                saturation,
+            });
+        }
+    }
+
+    /// Runs `body` with `connection`'s living state, body and a [`LivingCtx`] over the level
+    /// (the player is taken out of the map meanwhile; `facts` keeps them in the level's
+    /// player snapshot). Returns its result and the living events it raised.
+    pub(in crate::game) fn with_player_living<R>(
+        &mut self,
+        connection: ConnectionId,
+        facts: &[PlayerFacts],
+        body: impl FnOnce(&mut LivingState, &mut PlayerBody, &mut dyn LivingCtx) -> R,
+    ) -> Option<(R, Vec<LivingEvent>)> {
+        let mut sources: Vec<(i32, SourceEntity)> = self
+            .players
+            .values()
+            .map(|player| (player.entity_id(), source_of(player)))
+            .collect();
+        sources.sort_unstable_by_key(|(id, _)| *id);
+        let mut player = self.players.remove(&connection)?;
+        let equipment = crate::game::inventory::equipment::current_equipment(&player);
+        let abilities = player.living_abilities();
+        let entity_id = player.entity_id();
+        let (position, yaw, on_ground) = (player.pos(), player.yaw(), player.on_ground());
+        let in_water = player.movement.vitals.body.was_touching_water;
+        let client_loaded = player.movement.has_client_loaded();
+        let motion = player.movement.vitals.body.motion;
+        let (result, events, changed, motion) = {
+            let mut world = self.level_blocks().with_players(facts.to_vec());
+            let mut ctx = PlayerCtx {
+                world: &mut world,
+                entity_id,
+                equipment,
+                changed: Vec::new(),
+                abilities,
+                position,
+                yaw,
+                on_ground,
+                in_water,
+                client_loaded,
+                motion,
+                motion_set: false,
+                sources,
+                events: LivingEvents::new(),
+            };
+            let result = body(
+                &mut player.living,
+                &mut player.movement.vitals.body,
+                &mut ctx,
+            );
+            let motion = ctx.motion_set.then_some(ctx.motion);
+            (result, ctx.events.take(), ctx.changed, motion)
+        };
+        if let Some(motion) = motion {
+            player.movement.vitals.body.motion = motion;
+        }
+        for (slot, stack) in changed {
+            write_equipment(&mut player, slot, stack);
+        }
+        self.players.insert(connection, player);
+        Some((result, events))
+    }
+
+    /// The level's player snapshot (the facts the living rules see).
+    pub(in crate::game) fn player_facts(&mut self) -> Vec<PlayerFacts> {
+        self.level_blocks().players().to_vec()
+    }
+
     /// Runs the damage pipeline for the player with entity id `target` (an entity outbox
     /// `PlayerHurt`, `/damage`, `/kill`), sending its packets where vanilla does.
     pub(in crate::game) fn hurt_player(&mut self, target: i32, source: &DamageSource, amount: f32) {
-        let _ = (target, source, amount);
+        let Some(connection) = self.connection_of(target) else {
+            return;
+        };
+        let facts = self.player_facts();
+        if let Some((_, events)) = self.with_player_living(connection, &facts, |state, _, ctx| {
+            plank_game::living::damage::hurt(state, ctx, source, amount)
+        }) {
+            self.apply_living_events(connection, events);
+        }
     }
 
     /// `Entity.push` on the player with entity id `target` (explosions, pistons), with
     /// `hurtMarked`.
     pub(in crate::game) fn push_player(&mut self, target: i32, motion: Vec3) {
-        let _ = (target, motion);
+        let Some(connection) = self.connection_of(target) else {
+            return;
+        };
+        if let Some(player) = self.players.get_mut(&connection) {
+            let body = &mut player.movement.vitals.body;
+            body.motion = Vec3::new(
+                body.motion.x + motion.x,
+                body.motion.y + motion.y,
+                body.motion.z + motion.z,
+            );
+            body.hurt_marked = true;
+        }
     }
 
     /// Sets the player with entity id `target` on fire for `ticks`.
     pub(in crate::game) fn ignite_player(&mut self, target: i32, ticks: i32) {
-        let _ = (target, ticks);
+        let Some(connection) = self.connection_of(target) else {
+            return;
+        };
+        if let Some(player) = self.players.get_mut(&connection) {
+            tick::ignite_for_ticks(&mut player.living, ticks);
+        }
+    }
+
+    /// The connection of the player with entity id `id`.
+    pub(in crate::game) fn connection_of(&self, id: i32) -> Option<ConnectionId> {
+        self.players
+            .iter()
+            .find(|(_, player)| player.entity_id() == id)
+            .map(|(connection, _)| *connection)
+    }
+
+    /// The packets of the living rules' events, in order (D23, D26, D33).
+    pub(in crate::game) fn apply_living_events(
+        &mut self,
+        connection: ConnectionId,
+        events: Vec<LivingEvent>,
+    ) {
+        for event in events {
+            // Effect updates and removals (blend bit on a new effect) and the omen sounds
+            // are EF's.
+            if self.send_effect_event(connection, &event) {
+                continue;
+            }
+            let Some(player) = self.players.get_mut(&connection) else {
+                return;
+            };
+            let entity_id = player.entity_id();
+            match event {
+                LivingEvent::HealthChanged => {
+                    if let Some(packet) = max_health_snapshot(player) {
+                        player.send(&packet);
+                    }
+                }
+                LivingEvent::DamageEvent { source } => {
+                    if let Some(bytes) = encode(&damage_event(entity_id, &source)) {
+                        self.tracking.send_to_player_viewers_and_self(
+                            connection,
+                            &bytes,
+                            &mut self.players,
+                        );
+                    }
+                }
+                LivingEvent::HurtAnimation { yaw } => player.send(&HurtAnimation {
+                    entity_id: VarInt(entity_id),
+                    yaw,
+                }),
+                LivingEvent::EntityEvent(event) => {
+                    if let Some(bytes) = encode(&EntityEvent { entity_id, event }) {
+                        self.tracking.send_to_player_viewers_and_self(
+                            connection,
+                            &bytes,
+                            &mut self.players,
+                        );
+                    }
+                }
+                LivingEvent::Sound {
+                    sound,
+                    volume,
+                    pitch,
+                    exclude_self,
+                } => {
+                    let pos = player.pos();
+                    let except = exclude_self.then_some(connection);
+                    self.send_sound_near(except, sound, pos, volume, pitch);
+                }
+                LivingEvent::CombatEnter => player.send(&PlayerCombatEnter),
+                LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
+                    duration: VarInt(duration),
+                }),
+                LivingEvent::Died { source, .. } => {
+                    debug!("player {entity_id} died from {} (D31: DR)", source.kind);
+                }
+                LivingEvent::EffectUpdated { .. } | LivingEvent::EffectRemoved { .. } => {}
+                LivingEvent::MotionChanged => player.movement.vitals.body.hurt_marked = true,
+            }
+        }
+    }
+
+    /// A sound at the player in the players category: to every player but `except` within
+    /// `16 × max(volume, 1)` blocks, in connection order.
+    pub(in crate::game) fn send_sound_near(
+        &mut self,
+        except: Option<ConnectionId>,
+        sound: u32,
+        pos: Vec3,
+        volume: f32,
+        pitch: f32,
+    ) {
+        let packet = Sound {
+            sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
+            source: VarInt(SoundSource::Players as i32),
+            x: sound_coord(pos.x),
+            y: sound_coord(pos.y),
+            z: sound_coord(pos.z),
+            volume,
+            pitch,
+            seed: self.block_changes.next_seed(),
+        };
+        let range = 16.0 * f64::from(volume.max(1.0));
+        let mut targets: Vec<ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(id, _)| Some(**id) != except)
+            .filter(|(_, p)| p.pos().distance_squared(pos) < range * range)
+            .map(|(id, _)| *id)
+            .collect();
+        targets.sort_unstable();
+        for target in targets {
+            if let Some(player) = self.players.get_mut(&target) {
+                player.send(&packet);
+            }
+        }
     }
 }
+
+/// Paper's lone `max_health` snapshot (D33): one attribute, base = the current maximum
+/// (modifiers folded in), no modifiers; to the player only, at every health change.
+pub(in crate::game) fn max_health_snapshot(player: &Player) -> Option<UpdateAttributes> {
+    let max = player
+        .living
+        .attributes
+        .value(plank_game::attribute::definitions::names::MAX_HEALTH);
+    Some(UpdateAttributes {
+        entity_id: VarInt(player.entity_id()),
+        attributes: vec![AttributeSnapshot {
+            attribute: VarInt(attribute_id("minecraft:max_health")?),
+            base: max,
+            modifiers: Vec::new(),
+        }],
+    })
+}
+
+/// `damage_event` for `source` hurting `entity_id`.
+fn damage_event(entity_id: i32, source: &DamageSource) -> DamageEvent {
+    let source_type = plank_items::registry::id_of("minecraft:damage_type", &source.kind)
+        .and_then(|id| i32::try_from(id).ok())
+        .unwrap_or(0);
+    let causing = source.causing.map(plank_game::entity::EntityRef::id);
+    let direct = source.direct.map(plank_game::entity::EntityRef::id);
+    DamageEvent {
+        entity_id: VarInt(entity_id),
+        source_type: VarInt(source_type),
+        source_cause_id: OptionalVarInt(causing),
+        source_direct_id: OptionalVarInt(direct),
+        source_position: if causing.is_none() && direct.is_none() {
+            source.position
+        } else {
+            None
+        },
+    }
+}
+
+/// `minecraft:attribute` id of `name`.
+fn attribute_id(name: &str) -> Option<i32> {
+    static_registry("minecraft:attribute")
+        .and_then(|registry| registry.id_of(name))
+        .and_then(|id| i32::try_from(id).ok())
+}
+
+fn encode<P: Packet + Encode>(packet: &P) -> Option<Bytes> {
+    encode_packet(packet).ok().map(Bytes::from)
+}
+
+#[cfg(test)]
+mod tests;

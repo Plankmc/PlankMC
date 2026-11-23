@@ -1,19 +1,1142 @@
-//! The living tick (M10 design D8, D33): the players' `commonTick` part at the start of the
-//! entity phase ([`common_tick`]) and the player living tick of step 6b″ ([`player_tick`]:
-//! the base tick, effects, item use, the combat tracker, `aiStep`, the touch of items and
-//! orbs, the attack-strength ticker, cooldowns, then `FoodData.tick`).
+//! The living tick (M10 design D8, D24 living side, D25, D33): the players' `commonTick` part
+//! at the start of the entity phase ([`common_tick`]) and the player living tick of step 6b″
+//! ([`player_tick`]: the base tick, effects, the combat tracker, `aiStep`, the turtle helmet
+//! and cooldowns), plus the fall rules of the move handler ([`check_fall`], [`fall_damage`]),
+//! movement exhaustion and the `set_health` cadence ([`HealthSync`]).
 //!
-//! W0 stub: nothing changes. PL (W2) fills it.
+//! The entity-level state vanilla keeps on `Entity` for a player (fire ticks, air, frozen
+//! ticks, fall distance, the tick count, the server-side motion and the location-effect memory)
+//! is a [`PlayerBody`]; the application owns it beside the player's [`LivingState`].
+//!
+//! Every hurt the tick asks for goes through [`damage::hurt`] at once, in vanilla's order; the
+//! [`TickReport`] lists them too (the caller and the tests read the cadence from it). The
+//! per-tick fluid facts (eyes in water, in water, in lava) come from the caller
+//! ([`TickInput`]), which reads them through `entity::physics::fluid`.
+//!
+//! Not here (their owners fill them): the item-use update (D29), the attack-strength ticker
+//! (D36), `FoodData.tick` (D28) and the take-XP delay (D15).
 
-use super::{LivingCtx, LivingState};
+use plank_data::shapes::Aabb;
+use plank_items::ItemStack;
+use plank_items::components::equippable::EquipmentSlot;
+use plank_types::{BlockPos, GameMode, Vec3};
+
+use super::damage::{self, DamageSource};
+use super::effects::MobEffectInstance;
+use super::{LivingCtx, LivingEvent, LivingState};
+use crate::attribute::definitions::names;
+use crate::attribute::{AttributeModifier, Operation};
+use crate::enchant::EQUIPMENT_ORDER;
+use crate::enchant::condition::EntityFacts;
+use crate::enchant::location::{
+    EnchantOutcome, LocationEffectState, facts_from_world, run_location_changed, run_tick_effects,
+};
+use crate::entity::EntityRef;
+use crate::entity::physics::fluid;
+use crate::entity::physics::inside::{self, ContactBody, ContactHost};
+use crate::entity::physics::movement::{FallDamage, Movement};
+use crate::util::java_random::JavaRandom;
+use crate::world::BlockWorld;
+use crate::world::events::{SoundSource, WorldEvent};
+
+pub use super::state::{MAX_AIR, PLAYER_FIRE_IMMUNE_TICKS};
+
+/// `Entity.getTicksRequiredToFreeze` (140).
+pub const TICKS_REQUIRED_TO_FREEZE: i32 = 140;
+/// Paper's `collisions.max-entity-collisions` default: at most 8 pushes per tick.
+pub const MAX_ENTITY_COLLISIONS: usize = 8;
+/// `LivingEntity.SPEED_MODIFIER_POWDER_SNOW_ID`.
+pub const POWDER_SNOW_MODIFIER_ID: &str = "minecraft:powder_snow";
+
+/// The motion a standing player's server side keeps (gravity 0.08 times the 0.98 drag): what a
+/// hurt without knockback syncs (D26, S12).
+pub fn resting_motion() -> Vec3 {
+    Vec3::new(0.0, -0.08 * f64::from(0.98_f32), 0.0)
+}
+
+/// The per-tick memory of a player beside its [`LivingState`] (which holds the saved fire
+/// ticks, air, frozen ticks and fall distance); see the module documentation.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "vanilla's independent entity flags"
+)]
+pub struct PlayerBody {
+    /// `wasInPowderSnow`.
+    pub was_in_powder_snow: bool,
+    /// `isInPowderSnow` (set by the contact pass, cleared at the start of the base tick).
+    pub is_in_powder_snow: bool,
+    /// `wasTouchingWater` (the fluid pass keeps it).
+    pub was_touching_water: bool,
+    /// `stuckSpeedMultiplier` (cobweb, powder snow, sweet berry bush; zero when free).
+    pub stuck_speed: Vec3,
+    /// `tickCount` (advanced by the entity phase, [`common_tick_body`]).
+    pub tick_count: i32,
+    /// The server-side motion (`deltaMovement`), synced to self and trackers when
+    /// [`PlayerBody::hurt_marked`] is set.
+    pub motion: Vec3,
+    /// `hurtMarked`: the next tracker pass sends `set_entity_motion` to viewers and self.
+    pub hurt_marked: bool,
+    /// The location-based enchantment memory (`activeLocationDependentEnchantments`).
+    pub location: LocationEffectState,
+    /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
+    pub last_block: Option<BlockPos>,
+}
+
+impl Default for PlayerBody {
+    fn default() -> Self {
+        Self::new_player()
+    }
+}
+
+impl PlayerBody {
+    /// A fresh player at rest.
+    pub fn new_player() -> Self {
+        Self {
+            was_in_powder_snow: false,
+            is_in_powder_snow: false,
+            was_touching_water: false,
+            stuck_speed: Vec3::ZERO,
+            tick_count: 0,
+            motion: resting_motion(),
+            hurt_marked: false,
+            location: LocationEffectState::default(),
+            last_block: None,
+        }
+    }
+}
+
+/// Whether the entity burns (`isOnFire`, shared flag bit 0).
+pub fn is_on_fire(state: &LivingState) -> bool {
+    state.fire_ticks > 0
+}
+
+/// `igniteForTicks`: the fire ticks become at least `ticks`.
+pub fn ignite_for_ticks(state: &mut LivingState, ticks: i32) {
+    if state.fire_ticks < ticks {
+        state.fire_ticks = ticks;
+    }
+}
+
+/// `isFullyFrozen`.
+pub fn is_fully_frozen(state: &LivingState) -> bool {
+    state.ticks_frozen >= TICKS_REQUIRED_TO_FREEZE
+}
 
 /// D8 (a): the part of `Entity.tick` vanilla runs for a player in the entity list:
 /// `invulnerable_time − 1` and `damage_cooldown − 1`.
 pub fn common_tick(state: &mut LivingState) {
-    let _ = state;
+    if state.invulnerable_time > 0 {
+        state.invulnerable_time -= 1;
+    }
+    if state.damage_cooldown > 0 {
+        state.damage_cooldown -= 1;
+    }
 }
 
-/// D33: one player living tick (step 6b″), in vanilla's order.
-pub fn player_tick(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
-    let _ = (state, ctx);
+/// D8 (a), the body part: `++tickCount` (`ServerLevel.tickNonPassenger`).
+pub fn common_tick_body(body: &mut PlayerBody) {
+    body.tick_count = body.tick_count.wrapping_add(1);
 }
+
+/// What the player tick reads about the player that neither the living state nor the body
+/// holds: the position and box, the game mode, the fluid facts and the moves of this tick.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the player this tick"
+)]
+pub struct TickInput {
+    /// The feet position.
+    pub feet: Vec3,
+    /// The eye position.
+    pub eyes: Vec3,
+    /// The box (standing or crouching).
+    pub bounding_box: Aabb,
+    /// The game mode.
+    pub game_mode: GameMode,
+    /// Whether the player flies (`abilities.flying`).
+    pub flying: bool,
+    /// The eyes are in water (`isEyeInFluid(WATER)`): filled by the tick from the fluid
+    /// pass (a value given is replaced).
+    pub eyes_in_water: bool,
+    /// The box touches water (`isInWater`): filled by the tick.
+    pub in_water: bool,
+    /// The box touches lava (`isInLava`): filled by the tick.
+    pub in_lava: bool,
+    /// The moves accepted since the last tick (`from`, `to`), for the contact pass.
+    pub movements: Vec<(Vec3, Vec3)>,
+    /// The other players' entity ids and boxes in index order, for pushing (spectators left
+    /// out).
+    pub others: Vec<(i32, Aabb)>,
+}
+
+impl TickInput {
+    /// A standing survival player at `feet` (0.6 by 1.8, eyes at 1.62), out of every fluid.
+    pub fn standing(feet: Vec3) -> Self {
+        Self {
+            feet,
+            eyes: Vec3::new(feet.x, feet.y + 1.62, feet.z),
+            bounding_box: [
+                feet.x - 0.3,
+                feet.y,
+                feet.z - 0.3,
+                feet.x + 0.3,
+                feet.y + 1.8,
+                feet.z + 0.3,
+            ],
+            game_mode: GameMode::Survival,
+            flying: false,
+            eyes_in_water: false,
+            in_water: false,
+            in_lava: false,
+            movements: Vec::new(),
+            others: Vec::new(),
+        }
+    }
+}
+
+/// One step of the player tick, in the order it ran (the `living_tick_order` pin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickStep {
+    /// The enchantments' `tick` effects.
+    EnchantTick,
+    /// Burning (`Entity.baseTick`).
+    Burning,
+    /// `checkBelowWorld`.
+    Void,
+    /// `isInWall`.
+    Suffocation,
+    /// Air and drowning.
+    Air,
+    /// The location-changed enchantment hook (the block changed).
+    LocationChanged,
+    /// Hurt time and `tickDeath`.
+    HurtTime,
+    /// `tickEffects`.
+    Effects,
+    /// The combat tracker's recheck (every 20 ticks).
+    CombatRecheck,
+    /// Peaceful regeneration.
+    PeacefulRegeneration,
+    /// The fall-distance resets of `aiStep`.
+    FallResets,
+    /// `applyEffectsFromBlocks`.
+    BlockEffects,
+    /// Freezing and the powder-snow slowdown.
+    Freezing,
+    /// `pushEntities`.
+    Pushing,
+    /// `refreshDirtyAttributes`.
+    DirtyAttributes,
+    /// The turtle helmet.
+    TurtleHelmet,
+    /// Item cooldowns.
+    Cooldowns,
+}
+
+/// One hurt the tick asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TickHurt {
+    /// The `minecraft:damage_type` key.
+    pub kind: String,
+    /// The amount asked.
+    pub amount: f32,
+    /// Whether the pipeline accepted it.
+    pub hurt: bool,
+}
+
+/// What one player tick did that the caller applies or reads.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TickReport {
+    /// The steps in the order they ran.
+    pub steps: Vec<TickStep>,
+    /// The hurts asked for, in order.
+    pub hurts: Vec<TickHurt>,
+    /// The other players pushed: entity id and the motion added (`Entity.push`).
+    pub pushes: Vec<(i32, Vec3)>,
+    /// Item damage asked by enchantment effects (Soul Speed): slot and amount.
+    pub item_damage: Vec<(EquipmentSlot, i32)>,
+    /// The item cooldown groups that expired (`cooldown <group> 0`).
+    pub expired_cooldowns: Vec<String>,
+    /// The death time reached 20: the body is due for removal (D31).
+    pub body_removal_due: bool,
+}
+
+/// D33: one player living tick (step 6b″), in vanilla's order; see the module documentation.
+pub fn player_tick(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+) -> TickReport {
+    let mut report = TickReport::default();
+    let equipment: Vec<ItemStack> = EQUIPMENT_ORDER
+        .iter()
+        .map(|slot| ctx.equipment(*slot).clone())
+        .collect();
+    let mut input = input.clone();
+    let input = &mut input;
+
+    base_tick(state, body, ctx, input, &equipment, &mut report);
+
+    report.steps.push(TickStep::Effects);
+    super::effects::tick_effects(state, ctx);
+
+    if body.tick_count % 20 == 0 {
+        report.steps.push(TickStep::CombatRecheck);
+        let game_time = ctx.world().game_time();
+        if let Some(duration) = state.combat.recheck_status(game_time) {
+            ctx.events().push(LivingEvent::CombatEnd { duration });
+        }
+    }
+
+    ai_step(state, body, ctx, input, &equipment, &mut report);
+
+    // `Player.tick` tail: the turtle helmet, then the cooldowns.
+    report.steps.push(TickStep::TurtleHelmet);
+    turtle_helmet(state, ctx, input, &equipment);
+    report.steps.push(TickStep::Cooldowns);
+    report.expired_cooldowns = state.cooldowns.tick();
+    report
+}
+
+/// The living base tick: the enchantments' `tick` effects, `Entity.baseTick` (powder-snow
+/// memory, burning, lava, the void), then `LivingEntity.baseTick` (suffocation, air, the
+/// location-changed hook, hurt time, `tickDeath`).
+fn base_tick(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &mut TickInput,
+    equipment: &[ItemStack],
+    report: &mut TickReport,
+) {
+    let id = ctx.entity_id();
+    report.steps.push(TickStep::EnchantTick);
+    if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
+        let outcomes = with_entity_random(ctx.world(), |world, random| {
+            run_tick_effects(world, &facts, equipment, random)
+        });
+        apply_outcomes(state, ctx, outcomes, report);
+    }
+
+    body.was_in_powder_snow = body.is_in_powder_snow;
+    body.is_in_powder_snow = false;
+    // The fluid pass (CF): water and lava heights, the push, the fall reset in water, the
+    // splash; then the eyes.
+    let mut contact = contact_body(state, body, ctx, input, equipment);
+    let first_tick = body.tick_count <= 1;
+    let heights = fluid::update_body(ctx.world(), &mut contact, first_tick);
+    input.in_water = heights.in_water;
+    input.in_lava = heights.in_lava;
+    input.eyes_in_water = fluid::eyes_in_water_at(ctx.world().as_dyn(), input.eyes);
+    report.steps.push(TickStep::Burning);
+    inside::burn_tick(
+        &mut TickHost {
+            state: &mut *state,
+            ctx: &mut *ctx,
+            report: &mut *report,
+        },
+        &mut contact,
+        input.in_lava,
+    );
+    if input.in_lava {
+        contact.fall_distance *= 0.5;
+    }
+    read_back(state, body, &contact);
+    report.steps.push(TickStep::Void);
+    let min_y = f64::from(ctx.world().min_y());
+    if input.feet.y < min_y - 64.0 {
+        hurt(state, ctx, report, "minecraft:out_of_world", 4.0);
+    }
+
+    report.steps.push(TickStep::Suffocation);
+    let spectator = input.game_mode == GameMode::Spectator;
+    if !state.is_dead_or_dying() && !spectator && is_in_wall(ctx.world().as_dyn(), input.eyes) {
+        hurt(state, ctx, report, "minecraft:in_wall", 1.0);
+    }
+    report.steps.push(TickStep::Air);
+    if !state.is_dead_or_dying() {
+        tick_air(state, ctx, input, report);
+    }
+    let block = block_containing(input.feet);
+    if !state.is_dead_or_dying() && body.last_block != Some(block) {
+        body.last_block = Some(block);
+        report.steps.push(TickStep::LocationChanged);
+        if let Some(facts) = enchant_facts(ctx.world(), id, state, body, input, equipment) {
+            let mut location = std::mem::take(&mut body.location);
+            let outcomes = with_entity_random(ctx.world(), |world, random| {
+                run_location_changed(world, &facts, equipment, &mut location, random)
+            });
+            body.location = location;
+            apply_outcomes(state, ctx, outcomes, report);
+        }
+    }
+    report.steps.push(TickStep::HurtTime);
+    if state.hurt_time > 0 {
+        state.hurt_time -= 1;
+    }
+    if state.is_dead_or_dying() {
+        // `tickDeath`: the body is removed when the death time reaches 20 (D31).
+        state.death_time += 1;
+        if state.death_time == 20 {
+            report.body_removal_due = true;
+        }
+    }
+}
+
+/// `aiStep` for a player: peaceful regeneration, the fall-distance resets, the contact pass,
+/// freezing, pushing, then `refreshDirtyAttributes`.
+fn ai_step(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+    report: &mut TickReport,
+) {
+    let (difficulty, natural_regeneration) = {
+        let context = ctx.world().context_ref();
+        (
+            context.environment.difficulty,
+            context.rules.natural_health_regeneration,
+        )
+    };
+    if difficulty == 0 && natural_regeneration {
+        report.steps.push(TickStep::PeacefulRegeneration);
+        if state.health > 0.0 && state.health < max_health(state) && body.tick_count % 20 == 0 {
+            damage::heal(state, ctx, 1.0);
+        }
+        if state.food.food_level < super::food::MAX_FOOD && body.tick_count % 10 == 0 {
+            state.food.food_level += 1;
+        }
+    }
+    report.steps.push(TickStep::FallResets);
+    let has = |name: &str| effect_id(name).is_some_and(|effect| state.effects.has(effect));
+    if input.flying
+        || has("minecraft:levitation")
+        || (has("minecraft:slow_falling") && body.motion.y <= 0.0)
+    {
+        state.fall_distance = 0.0;
+    }
+    // The contact pass over the moves of the tick (D11: the standing position counts).
+    report.steps.push(TickStep::BlockEffects);
+    let movements = if input.movements.is_empty() {
+        vec![(input.feet, input.feet)]
+    } else {
+        input.movements.clone()
+    };
+    let movements: Vec<Movement> = movements
+        .into_iter()
+        .map(|(from, to)| Movement {
+            from,
+            to,
+            delta: None,
+        })
+        .collect();
+    let mut contact = contact_body(state, body, ctx, input, equipment);
+    contact.old_pos = movements.first().map_or(input.feet, |m| m.from);
+    inside::apply_effects_to_body(
+        &mut TickHost {
+            state: &mut *state,
+            ctx: &mut *ctx,
+            report: &mut *report,
+        },
+        &mut contact,
+        &movements,
+    );
+    read_back(state, body, &contact);
+    for (name, duration) in std::mem::take(&mut contact.added_effects) {
+        if let Some(effect) = effect_id(name) {
+            super::effects::add_effect(state, ctx, MobEffectInstance::new(effect, duration, 0));
+        }
+    }
+    report.steps.push(TickStep::Freezing);
+    if !state.is_dead_or_dying() {
+        tick_freezing(state, body, ctx, input, equipment, report);
+    }
+    report.steps.push(TickStep::Pushing);
+    if input.game_mode != GameMode::Spectator {
+        report.pushes = push_entities(input.feet, &input.bounding_box, &input.others);
+    }
+    report.steps.push(TickStep::DirtyAttributes);
+    refresh_dirty_attributes(state, ctx);
+}
+
+/// The contact host of the player tick: a block's hurt runs the damage pipeline at once and
+/// is recorded in the report.
+struct TickHost<'a> {
+    state: &'a mut LivingState,
+    ctx: &'a mut dyn LivingCtx,
+    report: &'a mut TickReport,
+}
+
+impl ContactHost for TickHost<'_> {
+    fn world(&mut self) -> &mut dyn BlockWorld {
+        self.ctx.world()
+    }
+
+    fn hurt(&mut self, body: &mut ContactBody, source: &DamageSource, amount: f32) -> bool {
+        // The pipeline sees the body's current fire and frozen ticks.
+        self.state.fire_ticks = body.remaining_fire_ticks;
+        self.state.ticks_frozen = body.ticks_frozen;
+        let outcome = damage::hurt(self.state, self.ctx, source, amount);
+        self.report.hurts.push(TickHurt {
+            kind: source.kind.clone(),
+            amount,
+            hurt: outcome.hurt,
+        });
+        if self.state.is_dead_or_dying() {
+            body.alive = false;
+        }
+        outcome.hurt
+    }
+}
+
+/// The player as CF's contact and fluid passes see it: the level's facts (box, eyes, ground,
+/// sneaking) with the living state's fire, frozen and fall values and the body's memory.
+fn contact_body(
+    state: &LivingState,
+    body: &PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+) -> ContactBody {
+    let id = ctx.entity_id();
+    let facts = ctx
+        .world()
+        .players()
+        .iter()
+        .find(|p| p.entity_id == id)
+        .copied();
+    let mut contact = facts.as_ref().map_or_else(
+        || ContactBody {
+            entity: EntityRef::Player(id),
+            width: 0.6,
+            height: 1.8,
+            eye_height: 1.62,
+            living: true,
+            ..ContactBody::default()
+        },
+        ContactBody::of_player,
+    );
+    let has = |name: &str| effect_id(name).is_some_and(|effect| state.effects.has(effect));
+    contact.pos = input.feet;
+    contact.old_pos = input.feet;
+    contact.motion = body.motion;
+    contact.fall_distance = state.fall_distance;
+    contact.remaining_fire_ticks = state.fire_ticks;
+    contact.ticks_frozen = state.ticks_frozen;
+    contact.in_powder_snow = body.is_in_powder_snow;
+    contact.stuck_speed_multiplier = body.stuck_speed;
+    contact.in_water = body.was_touching_water;
+    contact.alive = !state.is_dead_or_dying();
+    contact.no_physics = input.game_mode == GameMode::Spectator;
+    contact.can_freeze = can_freeze(input.game_mode, equipment);
+    contact.weaving = has("minecraft:weaving");
+    contact.pushed_by_fluid = !input.flying;
+    contact.burning_time = state.attributes.value("minecraft:burning_time");
+    contact.tick_count = body.tick_count;
+    contact
+}
+
+/// Reads back what the contact and fluid passes changed.
+fn read_back(state: &mut LivingState, body: &mut PlayerBody, contact: &ContactBody) {
+    state.fire_ticks = contact.remaining_fire_ticks;
+    state.ticks_frozen = contact.ticks_frozen;
+    state.fall_distance = contact.fall_distance;
+    body.motion = contact.motion;
+    body.is_in_powder_snow = contact.in_powder_snow;
+    body.stuck_speed = contact.stuck_speed_multiplier;
+    body.was_touching_water = contact.in_water;
+}
+
+/// Runs the damage pipeline for an environmental hurt and records it.
+fn hurt(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    report: &mut TickReport,
+    kind: &str,
+    amount: f32,
+) -> bool {
+    let outcome = damage::hurt(state, ctx, &DamageSource::of(kind), amount);
+    report.hurts.push(TickHurt {
+        kind: kind.to_owned(),
+        amount,
+        hurt: outcome.hurt,
+    });
+    outcome.hurt
+}
+
+/// `getMaxHealth`.
+pub fn max_health(state: &LivingState) -> f32 {
+    state.max_health()
+}
+
+/// `refreshDirtyAttributes`: a lower maximum health clamps the health, a lower maximum
+/// absorption the absorption (the attribute map's changed set).
+fn refresh_dirty_attributes(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
+    for name in state.attributes.take_changed() {
+        if name == names::MAX_HEALTH {
+            if state.health > max_health(state) {
+                damage::set_health(state, ctx, max_health(state));
+            }
+        } else if name == names::MAX_ABSORPTION {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla narrows the attribute value to a float"
+            )]
+            let max = state.attributes.value(names::MAX_ABSORPTION) as f32;
+            if state.absorption > max {
+                state.absorption = max.max(0.0);
+            }
+        }
+    }
+}
+
+/// Air and drowning (`LivingEntity.baseTick`): with the eyes in water (not a bubble column)
+/// and no water breathing (nor the abilities' invulnerability) the air drops by one per tick,
+/// `oxygen_bonus` skipping some; at −20 the air becomes 0, entity event 67 and `drown` 2.0.
+/// Otherwise it recovers 4 per tick.
+fn tick_air(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    report: &mut TickReport,
+) {
+    let eye_state = ctx.world().state(block_containing(input.eyes));
+    let bubble_column = plank_data::blocks::block_of_state(eye_state)
+        .is_some_and(|block| block.name == "minecraft:bubble_column");
+    if input.eyes_in_water && !bubble_column {
+        let breathes = ["minecraft:water_breathing", "minecraft:conduit_power"]
+            .iter()
+            .filter_map(|name| effect_id(name))
+            .any(|effect| state.effects.has(effect));
+        if !breathes && !ctx.abilities().invulnerable {
+            state.air = decrease_air_supply(state, ctx, state.air);
+            if state.air == -20 {
+                state.air = 0;
+                ctx.events().push(LivingEvent::EntityEvent(67));
+                hurt(state, ctx, report, "minecraft:drown", 2.0);
+            }
+        }
+    } else if state.air < MAX_AIR {
+        state.air = (state.air + 4).min(MAX_AIR);
+    }
+}
+
+/// `decreaseAirSupply`: `oxygen_bonus` (Respiration) skips the decrement when
+/// `nextInt(bonus + 1) > 0` on the entity random.
+fn decrease_air_supply(state: &LivingState, ctx: &mut dyn LivingCtx, air: i32) -> i32 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla's `(int)` of the attribute value"
+    )]
+    let bonus = state.attributes.value("minecraft:oxygen_bonus") as i32;
+    if bonus > 0 && ctx.world().context().entity_random.next_int(bonus + 1) > 0 {
+        air
+    } else {
+        air - 1
+    }
+}
+
+/// Freezing (`LivingEntity.aiStep`; the +1 per tick in powder snow up to 140 comes from the
+/// contact pass): −2 frozen ticks per tick outside; the powder-snow slowdown on movement speed (removed,
+/// then added again while frozen above a non-air block); `freeze` 1.0 every 40 ticks when fully
+/// frozen.
+fn tick_freezing(
+    state: &mut LivingState,
+    body: &mut PlayerBody,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+    report: &mut TickReport,
+) {
+    let can_freeze = can_freeze(input.game_mode, equipment);
+    // The +1 per tick in powder snow is the contact pass's freeze effect (CF); outside (or
+    // unable to freeze) the frozen ticks melt by 2.
+    if !(body.is_in_powder_snow && can_freeze) {
+        state.ticks_frozen = (state.ticks_frozen - 2).max(0);
+    }
+    // `removeFrost`, then `tryAddFrost` at the legacy on-position.
+    state
+        .attributes
+        .remove_modifier(names::MOVEMENT_SPEED, POWDER_SNOW_MODIFIER_ID);
+    let below = ctx.world().state(block_containing(Vec3::new(
+        input.feet.x,
+        input.feet.y - 0.2,
+        input.feet.z,
+    )));
+    if !plank_data::blocks::is_air(below) && state.ticks_frozen > 0 {
+        state.attributes.add_modifier(
+            names::MOVEMENT_SPEED,
+            powder_snow_modifier(state.ticks_frozen),
+            false,
+        );
+    }
+    if body.tick_count % 40 == 0 && is_fully_frozen(state) && can_freeze {
+        hurt(state, ctx, report, "minecraft:freeze", 1.0);
+    }
+}
+
+/// The powder-snow slowdown for `ticks_frozen`: `−0.05 × percent frozen` (a float), `add_value`.
+pub fn powder_snow_modifier(ticks_frozen: i32) -> AttributeModifier {
+    #[allow(clippy::cast_precision_loss, reason = "tick counts up to 140")]
+    let percent =
+        ticks_frozen.min(TICKS_REQUIRED_TO_FREEZE) as f32 / TICKS_REQUIRED_TO_FREEZE as f32;
+    AttributeModifier::new(
+        POWDER_SNOW_MODIFIER_ID,
+        -0.05 * f64::from(percent),
+        Operation::AddValue,
+    )
+}
+
+/// `canFreeze`: not a spectator and no piece of `#freeze_immune_wearables` worn.
+fn can_freeze(game_mode: GameMode, equipment: &[ItemStack]) -> bool {
+    if game_mode == GameMode::Spectator {
+        return false;
+    }
+    let Some(tag) =
+        plank_data::tags::registry_tag("minecraft:item", "minecraft:freeze_immune_wearables")
+    else {
+        return true;
+    };
+    !EQUIPMENT_ORDER
+        .iter()
+        .zip(equipment)
+        .filter(|(slot, _)| {
+            matches!(
+                slot,
+                EquipmentSlot::Head
+                    | EquipmentSlot::Chest
+                    | EquipmentSlot::Legs
+                    | EquipmentSlot::Feet
+            )
+        })
+        .any(|(_, stack)| !stack.is_empty() && tag.contains(u32::from(stack.item().raw())))
+}
+
+/// `Entity.isInWall`: a box 0.8 × the width (0.48) wide and 1e-6 high around the eyes
+/// intersects the collision shape of a suffocating, non-air block.
+pub fn is_in_wall(world: &dyn BlockWorld, eyes: Vec3) -> bool {
+    let half = f64::from(0.6_f32 * 0.8) / 2.0;
+    let half_y = 1.0E-6 / 2.0;
+    let aabb: Aabb = [
+        eyes.x - half,
+        eyes.y - half_y,
+        eyes.z - half,
+        eyes.x + half,
+        eyes.y + half_y,
+        eyes.z + half,
+    ];
+    let [x0, y0, z0] = [aabb[0], aabb[1], aabb[2]].map(floor);
+    let [x1, y1, z1] = [aabb[3], aabb[4], aabb[5]].map(floor);
+    for x in x0..=x1 {
+        for y in y0..=y1 {
+            for z in z0..=z1 {
+                let state = world.state(BlockPos::new(x, y, z));
+                if plank_data::blocks::is_air(state) {
+                    continue;
+                }
+                let Some(physics) = plank_data::physics::state(state) else {
+                    continue;
+                };
+                if !physics.suffocating {
+                    continue;
+                }
+                let offset = [f64::from(x), f64::from(y), f64::from(z)];
+                let hit = physics.collision_shape().iter().any(|shape| {
+                    let moved = [
+                        shape[0] + offset[0],
+                        shape[1] + offset[1],
+                        shape[2] + offset[2],
+                        shape[3] + offset[0],
+                        shape[4] + offset[1],
+                        shape[5] + offset[2],
+                    ];
+                    intersects(&moved, &aabb)
+                });
+                if hit {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `pushEntities` for a player: every other player whose box intersects this one (in the
+/// given order) up to Paper's 8 collisions; each gets `Entity.push`'s share. Players take no
+/// cramming damage (Paper), so the cramming rule never draws.
+pub fn push_entities(feet: Vec3, aabb: &Aabb, others: &[(i32, Aabb)]) -> Vec<(i32, Vec3)> {
+    others
+        .iter()
+        .filter(|(_, other)| intersects(aabb, other))
+        .take(MAX_ENTITY_COLLISIONS)
+        .filter_map(|(id, other)| {
+            let centre = Vec3::new(
+                f64::midpoint(other[0], other[3]),
+                other[1],
+                f64::midpoint(other[2], other[5]),
+            );
+            push_share(feet, centre).map(|push| (*id, push))
+        })
+        .collect()
+}
+
+/// `Entity.push(Entity)`: the motion the other entity at `other` gets from the one at `this`
+/// (`None` when they are closer than 0.01 on both axes).
+pub fn push_share(this: Vec3, other: Vec3) -> Option<Vec3> {
+    let mut dx = other.x - this.x;
+    let mut dz = other.z - this.z;
+    let mut distance = dx.abs().max(dz.abs());
+    if distance < f64::from(0.01_f32) {
+        return None;
+    }
+    distance = distance.sqrt();
+    dx /= distance;
+    dz /= distance;
+    let scale = (1.0 / distance).min(1.0);
+    dx *= scale;
+    dz *= scale;
+    dx *= f64::from(0.05_f32);
+    dz *= f64::from(0.05_f32);
+    Some(Vec3::new(dx, 0.0, dz))
+}
+
+fn intersects(a: &Aabb, b: &Aabb) -> bool {
+    a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
+}
+
+/// `Player.turtleHelmetTick`: a turtle helmet with the eyes out of water gives water
+/// breathing for 200 ticks (no particles, icon shown).
+fn turtle_helmet(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    input: &TickInput,
+    equipment: &[ItemStack],
+) {
+    let head = EQUIPMENT_ORDER
+        .iter()
+        .position(|slot| *slot == EquipmentSlot::Head)
+        .and_then(|index| equipment.get(index));
+    let turtle = plank_items::registry::id_of("minecraft:item", "minecraft:turtle_helmet");
+    let wears = head.is_some_and(|stack| {
+        !stack.is_empty() && turtle.is_some_and(|id| u32::from(stack.item().raw()) == id)
+    });
+    if !wears || input.eyes_in_water {
+        return;
+    }
+    let Some(effect) = effect_id("minecraft:water_breathing") else {
+        return;
+    };
+    let instance = MobEffectInstance {
+        visible: false,
+        ..MobEffectInstance::new(effect, 200, 0)
+    };
+    if state.effects.add(instance) {
+        ctx.events().push(LivingEvent::EffectUpdated { effect });
+    }
+}
+
+/// Applies what the location and tick enchantment effects asked: modifiers, fire and hurts at
+/// once; item damage through the report; sounds as world events.
+fn apply_outcomes(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    outcomes: Vec<EnchantOutcome>,
+    report: &mut TickReport,
+) {
+    for outcome in outcomes {
+        match outcome {
+            EnchantOutcome::AddModifier {
+                attribute,
+                modifier,
+            } => state.attributes.add_modifier(&attribute, modifier, false),
+            EnchantOutcome::RemoveModifier {
+                attribute,
+                modifier,
+            } => {
+                state.attributes.remove_modifier(&attribute, &modifier.id);
+            }
+            EnchantOutcome::Ignite { seconds } => {
+                #[allow(clippy::cast_possible_truncation, reason = "vanilla's `(int)`")]
+                ignite_for_ticks(state, (seconds * 20.0) as i32);
+            }
+            EnchantOutcome::Damage { kind, amount } => {
+                hurt(state, ctx, report, &kind, amount);
+            }
+            EnchantOutcome::ItemDamage { slot, amount } => report.item_damage.push((slot, amount)),
+            EnchantOutcome::Sound {
+                sound,
+                pos,
+                volume,
+                pitch,
+            } => {
+                if let Some(id) = plank_items::registry::id_of("minecraft:sound_event", &sound) {
+                    ctx.world().context().events.push(WorldEvent::Sound {
+                        sound: id,
+                        source: SoundSource::Players,
+                        pos: [pos.x, pos.y, pos.z],
+                        volume,
+                        pitch,
+                        except: None,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The enchantment facts of the player: the world's facts with the body's values.
+fn enchant_facts(
+    world: &mut dyn BlockWorld,
+    id: i32,
+    state: &LivingState,
+    body: &PlayerBody,
+    input: &TickInput,
+    equipment: &[ItemStack],
+) -> Option<EntityFacts> {
+    let mut facts = facts_from_world(world.as_dyn(), EntityRef::Player(id))?;
+    facts.pos = input.feet;
+    facts.on_fire = is_on_fire(state);
+    facts.in_water = input.in_water;
+    facts.fall_distance = state.fall_distance;
+    facts.tick_count = body.tick_count;
+    facts.equipment = EQUIPMENT_ORDER
+        .iter()
+        .copied()
+        .zip(equipment.iter().cloned())
+        .collect();
+    Some(facts)
+}
+
+/// Runs `body` with the level's entity random taken out of the world.
+fn with_entity_random<T>(
+    world: &mut dyn BlockWorld,
+    body: impl FnOnce(&mut dyn BlockWorld, &mut JavaRandom) -> T,
+) -> T {
+    let mut random = std::mem::replace(&mut world.context().entity_random, JavaRandom::new(0));
+    let out = body(world, &mut random);
+    world.context().entity_random = random;
+    out
+}
+
+/// `minecraft:mob_effect` registry id of `name`.
+fn effect_id(name: &str) -> Option<u32> {
+    plank_items::registry::id_of("minecraft:mob_effect", name)
+}
+
+/// `BlockPos.containing`.
+pub fn block_containing(pos: Vec3) -> BlockPos {
+    BlockPos::new(floor(pos.x), floor(pos.y), floor(pos.z))
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "positions are clamped to the world"
+)]
+fn floor(value: f64) -> i32 {
+    value.floor() as i32
+}
+
+// =============================================================================================
+// Falls and movement exhaustion (D25)
+// =============================================================================================
+
+/// What `checkFallDamage` decided for one accepted move.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FallCheck {
+    /// No landing: the new fall distance.
+    Falling(f64),
+    /// Landed after a fall of this distance: the supporting block's `fall_on` runs, then the
+    /// distance resets.
+    Landed(f64),
+}
+
+/// `Entity.checkFallDamage(y, onGround)` for the client's move: out of water a downward
+/// `delta_y` adds to the distance (as a float) — the landing move's own delta included (S13)
+/// — then a landing with a positive distance asks for `fall_on`. Water, flying, slow falling
+/// and levitation reset the distance (`reset`).
+pub fn check_fall(
+    distance: f64,
+    delta_y: f64,
+    on_ground: bool,
+    in_water: bool,
+    reset: bool,
+) -> FallCheck {
+    if in_water || reset {
+        return FallCheck::Falling(0.0);
+    }
+    let mut distance = distance;
+    if delta_y < 0.0 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "vanilla subtracts the movement as a float"
+        )]
+        let fallen = delta_y as f32;
+        distance -= f64::from(fallen);
+    }
+    if on_ground {
+        if distance > 0.0 {
+            FallCheck::Landed(distance)
+        } else {
+            FallCheck::Falling(0.0)
+        }
+    } else {
+        FallCheck::Falling(distance)
+    }
+}
+
+/// `LivingEntity.calculateFallDamage`: `floor((distance − safe_fall_distance) × multiplier ×
+/// fall_damage_multiplier)` (S13: 23.5 onto stone is 20), 0 at or below the safe distance.
+pub fn fall_damage(fall: &FallDamage, safe_fall_distance: f64, attribute_multiplier: f64) -> i32 {
+    let over = fall.distance - safe_fall_distance;
+    if over <= 0.0 {
+        return 0;
+    }
+    let damage = over * f64::from(fall.multiplier) * attribute_multiplier;
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla's `Mth.floor` of a bounded value"
+    )]
+    let floored = damage.floor() as i32;
+    floored.max(0)
+}
+
+/// `LivingEntity.causeFallDamage` for a player: the damage of `fall` with the player's
+/// attributes, through the pipeline (the `fall_damage` rule, creative and Feather Falling are
+/// the pipeline's). Returns the damage asked (0: nothing was asked) and whether the hurt went
+/// through (Paper plays the fall sounds only then).
+pub fn cause_fall_damage(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    fall: &FallDamage,
+) -> (i32, bool) {
+    let safe = state.attributes.value(names::SAFE_FALL_DISTANCE);
+    let multiplier = state.attributes.value(names::FALL_DAMAGE_MULTIPLIER);
+    let damage = fall_damage(fall, safe, multiplier);
+    if damage <= 0 {
+        return (0, false);
+    }
+    #[allow(clippy::cast_precision_loss, reason = "small damage values")]
+    let outcome = damage::hurt(state, ctx, &DamageSource::of(fall.kind), damage as f32);
+    (damage, outcome.hurt)
+}
+
+/// The fall sound of a landing that hurt (`getFallDamageSound`): `entity.player.small_fall`
+/// up to 4 damage, `entity.player.big_fall` above.
+pub fn fall_sound(damage: i32) -> &'static str {
+    if damage > 4 {
+        "minecraft:entity.player.big_fall"
+    } else {
+        "minecraft:entity.player.small_fall"
+    }
+}
+
+/// How a player moved for the movement statistics (`checkMovementStatistics`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "vanilla's independent movement states"
+)]
+pub struct MoveKind {
+    /// Swimming (the swimming pose).
+    pub swimming: bool,
+    /// The eyes are in water.
+    pub eyes_in_water: bool,
+    /// The box touches water.
+    pub in_water: bool,
+    /// On the ground.
+    pub on_ground: bool,
+    /// Sprinting.
+    pub sprinting: bool,
+    /// Flying.
+    pub flying: bool,
+}
+
+/// Movement exhaustion per accepted move (`ServerPlayer.checkMovementStatistics`, the
+/// distance rounded to whole centimetres): swimming and under water 0.01 per metre of the
+/// whole move, walking in water 0.01 per metre laterally, sprinting on the ground 0.1 per metre
+/// laterally; nothing else (walking, flying, falling).
+pub fn movement_exhaustion(delta: Vec3, kind: MoveKind) -> f32 {
+    let centimetres = |d: f64| -> f32 {
+        #[allow(clippy::cast_possible_truncation, reason = "Math.round to an int")]
+        let rounded = (d * 100.0).round() as i32;
+        #[allow(clippy::cast_precision_loss, reason = "small distances")]
+        let value = rounded as f32;
+        value
+    };
+    let full = (delta.x * delta.x + delta.y * delta.y + delta.z * delta.z).sqrt();
+    let lateral = (delta.x * delta.x + delta.z * delta.z).sqrt();
+    let (per_cm, cm) = if kind.flying {
+        (0.0, 0.0)
+    } else if kind.swimming || kind.eyes_in_water {
+        (0.01, centimetres(full))
+    } else if kind.in_water {
+        (0.01, centimetres(lateral))
+    } else if kind.on_ground && kind.sprinting {
+        (0.1, centimetres(lateral))
+    } else {
+        (0.0, 0.0)
+    };
+    if cm > 0.0 { per_cm * cm * 0.01 } else { 0.0 }
+}
+
+/// The jump exhaustion (`Player.jumpFromGround`): 0.2 sprinting, 0.05 otherwise.
+pub fn jump_exhaustion(sprinting: bool) -> f32 {
+    if sprinting { 0.2 } else { 0.05 }
+}
+
+// =============================================================================================
+// `set_health` (D33)
+// =============================================================================================
+
+/// `ServerPlayer`'s last sent health, food and "saturation is zero": a `set_health` goes out
+/// when any of them changed. The sentinels (−1e8 health, −99999999 food) force one after a
+/// join or a respawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HealthSync {
+    health: f32,
+    food: i32,
+    saturation_zero: bool,
+}
+
+impl Default for HealthSync {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HealthSync {
+    /// The sentinels of a joined or respawned player.
+    pub const fn new() -> Self {
+        Self {
+            health: -1.0E8,
+            food: -99_999_999,
+            saturation_zero: true,
+        }
+    }
+
+    /// The `set_health` values (health, food, saturation) when they changed since the last
+    /// send, remembering them.
+    #[allow(clippy::float_cmp, reason = "vanilla compares the sent values exactly")]
+    pub fn check(&mut self, state: &LivingState) -> Option<(f32, i32, f32)> {
+        let food = &state.food;
+        let saturation_zero = food.saturation == 0.0;
+        if state.health == self.health
+            && food.food_level == self.food
+            && saturation_zero == self.saturation_zero
+        {
+            return None;
+        }
+        self.health = state.health;
+        self.food = food.food_level;
+        self.saturation_zero = saturation_zero;
+        Some((state.health, food.food_level, food.saturation))
+    }
+}
+
+#[cfg(test)]
+mod tests;

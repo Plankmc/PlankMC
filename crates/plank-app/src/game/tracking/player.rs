@@ -15,47 +15,91 @@ use super::*;
 // Synched data and attributes
 // =============================================================================================
 
-/// The synched data values of a player that M4 can change (every other index keeps its
+/// The synched living values the tracker sends (M10 D33): health (9), absorption (17), air
+/// (1), frozen ticks (7) and the on-fire flag (shared flags bit 0).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::game) struct LivingData {
+    /// Health.
+    pub health: f32,
+    /// Absorption.
+    pub absorption: f32,
+    /// Air supply.
+    pub air: i32,
+    /// Frozen ticks.
+    pub ticks_frozen: i32,
+    /// Burning.
+    pub on_fire: bool,
+    /// Invisible (the effect, shared flags bit 5).
+    pub invisible: bool,
+    /// Glowing (the effect, shared flags bit 6).
+    pub glowing: bool,
+}
+
+/// `Entity.DATA_TICKS_FROZEN` (int).
+const TICKS_FROZEN: u8 = 7;
+/// Shared flags bit of burning (`Entity.FLAG_ONFIRE` = 0).
+const FLAG_ON_FIRE: u8 = 1;
+/// Shared flags bit of invisibility (`Entity.FLAG_INVISIBLE` = 5).
+const FLAG_INVISIBLE: u8 = 1 << 5;
+/// Shared flags bit of glowing (`Entity.FLAG_GLOWING` = 6).
+const FLAG_GLOWING: u8 = 1 << 6;
+
+/// The synched data values of a player that Plank changes (every other index keeps its
 /// default and is never sent).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct AvatarData {
     /// Index 0: shared flags.
     pub(super) flags: u8,
+    /// Index 1: air supply (M10 D33).
+    pub(super) air: i32,
     /// Index 6: pose id.
     pub(super) pose: i32,
+    /// Index 7: frozen ticks (M10 D33).
+    pub(super) ticks_frozen: i32,
     /// Index 9: health.
     pub(super) health: f32,
     /// Index 15: main hand (0 left, 1 right).
     pub(super) main_hand: i32,
     /// Index 16: displayed skin parts.
     pub(super) skin_parts: u8,
+    /// Index 17: absorption (M10 D33).
+    pub(super) absorption: f32,
 }
 
 impl AvatarData {
     /// The defaults of `defineSynchedData` (health 1.0, right-handed, standing).
     pub(super) const DEFAULT: Self = Self {
         flags: 0,
+        air: 300,
         pose: pose::STANDING,
+        ticks_frozen: 0,
         health: 1.0,
         main_hand: 1,
         skin_parts: 0,
+        absorption: 0.0,
     };
 
     /// The indices this model covers, ascending (vanilla's packing order).
-    pub(super) const INDICES: [u8; 5] = [
+    pub(super) const INDICES: [u8; 8] = [
         player_data::SHARED_FLAGS,
+        player_data::AIR_SUPPLY,
         player_data::POSE,
+        TICKS_FROZEN,
         player_data::HEALTH,
         player_data::MAIN_HAND,
         player_data::SKIN_PARTS,
+        player_data::ABSORPTION,
     ];
 
     pub(super) fn value(&self, index: u8) -> EntityDataValue {
         match index {
             player_data::SHARED_FLAGS => EntityDataValue::Byte(self.flags),
+            player_data::AIR_SUPPLY => EntityDataValue::Int(self.air),
             player_data::POSE => EntityDataValue::Pose(self.pose),
+            TICKS_FROZEN => EntityDataValue::Int(self.ticks_frozen),
             player_data::HEALTH => EntityDataValue::Float(self.health),
             player_data::MAIN_HAND => EntityDataValue::humanoid_arm(self.main_hand),
+            player_data::ABSORPTION => EntityDataValue::Float(self.absorption),
             _ => EntityDataValue::Byte(self.skin_parts),
         }
     }
@@ -88,8 +132,15 @@ impl SynchedData {
     /// The values a player is placed with. Vanilla sets them while the player loads, so the
     /// non-default ones start dirty and the first change pass sends them to viewers and self.
     pub(super) fn placed(player: &Player) -> Self {
+        let living = player.living_data();
         let values = AvatarData {
-            health: PLAYER_HEALTH,
+            flags: (u8::from(living.on_fire) * FLAG_ON_FIRE)
+                | (u8::from(living.invisible) * FLAG_INVISIBLE)
+                | (u8::from(living.glowing) * FLAG_GLOWING),
+            air: living.air,
+            ticks_frozen: living.ticks_frozen,
+            health: living.health,
+            absorption: living.absorption,
             main_hand: player.main_hand(),
             skin_parts: player.skin_parts(),
             ..AvatarData::DEFAULT
@@ -168,6 +219,10 @@ pub(super) struct Tracked {
     /// `trackedDataValues`: the non-default values as of the last data sync (pairing uses it).
     pub(super) pairing_values: Vec<EntityDataItem>,
     pub(super) attributes: Attributes,
+    /// The effects' synched values (indices 10 and 11), as last set, for pairing.
+    pub(super) effect_data: BTreeMap<u8, EntityDataValue>,
+    /// The effects' values not sent yet.
+    pub(super) effect_dirty: BTreeMap<u8, EntityDataValue>,
     pub(super) swing: SwingState,
     /// `Entity.firstTick`: until the first entity tick ends, no waypoint connection is made.
     pub(super) first_tick: bool,
@@ -196,6 +251,8 @@ impl Tracked {
             pairing_values,
             // The instances live in the player's attribute map (`attributes.rs`).
             attributes: Attributes::default(),
+            effect_data: BTreeMap::new(),
+            effect_dirty: BTreeMap::new(),
             swing: SwingState::default(),
             first_tick: true,
         }
@@ -220,10 +277,26 @@ impl Tracked {
             head_yaw: self.last_head_yaw,
             data: VarInt(0),
         }));
-        if !self.pairing_values.is_empty() {
+        let mut values = self.pairing_values.clone();
+        // The effects' values when not at their defaults (an empty list, not ambient).
+        for (&index, value) in &self.effect_data {
+            let default = match value {
+                EntityDataValue::Particles(list) => list.is_empty(),
+                EntityDataValue::Boolean(on) => !on,
+                _ => false,
+            };
+            if !default {
+                values.push(EntityDataItem {
+                    index,
+                    value: value.clone(),
+                });
+            }
+        }
+        values.sort_by_key(|item| item.index);
+        if !values.is_empty() {
             packets.extend(encode(&SetEntityData {
                 entity_id: VarInt(self.entity_id),
-                items: self.pairing_values.clone(),
+                items: values,
             }));
         }
         // A fresh player has no instances before its first tick: no `update_attributes`.
@@ -345,6 +418,7 @@ impl Tracking {
         let gate = tracked.force_resync
             || tracked.tick_count.is_multiple_of(UPDATE_INTERVAL)
             || tracked.data.is_dirty()
+            || !tracked.effect_dirty.is_empty()
             || tracked.attributes.initial_due;
         let mut outgoing: Vec<Bytes> = Vec::new();
         let mut to_self: Vec<Bytes> = Vec::new();
@@ -468,8 +542,23 @@ impl Tracking {
             tracked.force_resync = false;
         }
         tracked.tick_count += 1;
+        // `hurtMarked` (M10 D26): the server-side motion to viewers and self.
+        if let Some(player) = players.get_mut(&connection) {
+            let body = &mut player.vitals_mut().body;
+            if body.hurt_marked {
+                body.hurt_marked = false;
+                if let Some(bytes) = encode(&SetEntityMotion {
+                    entity_id: VarInt(tracked.entity_id),
+                    velocity: LpVec3(body.motion),
+                }) {
+                    outgoing.push(bytes.clone());
+                    to_self.push(bytes);
+                }
+            }
+        }
 
-        // Viewers get everything in order; self only the synched data and attributes.
+        // Viewers get everything in order; self only the synched data, the attributes and
+        // the motion of a hurt.
         let viewers: Vec<ConnectionId> = tracked.seen_by.iter().copied().collect();
         for viewer in viewers {
             for packet in &outgoing {
@@ -520,6 +609,52 @@ impl Tracking {
         send_waypoints(players, out);
     }
 
+    /// The synched living values of a player (M10 D33), set at the end of its living tick:
+    /// the next tracker pass sends what changed to viewers and self.
+    pub(in crate::game) fn sync_living(&mut self, connection: ConnectionId, data: LivingData) {
+        let Some(tracked) = self.tracked.get_mut(&connection) else {
+            return;
+        };
+        tracked
+            .data
+            .set(player_data::HEALTH, |v| v.health = data.health);
+        tracked
+            .data
+            .set(player_data::ABSORPTION, |v| v.absorption = data.absorption);
+        tracked
+            .data
+            .set(player_data::AIR_SUPPLY, |v| v.air = data.air);
+        tracked
+            .data
+            .set(TICKS_FROZEN, |v| v.ticks_frozen = data.ticks_frozen);
+        tracked.data.set_flag(FLAG_ON_FIRE, data.on_fire);
+        tracked.data.set_flag(FLAG_INVISIBLE, data.invisible);
+        tracked.data.set_flag(FLAG_GLOWING, data.glowing);
+    }
+
+    /// The effects' synched values (living indices 10 and 11, EF) set since the last call:
+    /// they go out with the next data sync and are kept for pairing.
+    pub(in crate::game) fn sync_effect_data(
+        &mut self,
+        connection: ConnectionId,
+        items: Vec<EntityDataItem>,
+    ) {
+        let Some(tracked) = self.tracked.get_mut(&connection) else {
+            return;
+        };
+        for item in items {
+            tracked.effect_data.insert(item.index, item.value.clone());
+            tracked.effect_dirty.insert(item.index, item.value);
+        }
+    }
+
+    /// Whether a player is sprinting (shared flags bit 3).
+    pub(in crate::game) fn is_sprinting(&self, connection: ConnectionId) -> bool {
+        self.tracked
+            .get(&connection)
+            .is_some_and(|t| t.data.values.flags & FLAG_SPRINTING != 0)
+    }
+
     /// Whether a player is crouching (its pose), for the eye height of a drop.
     pub(in crate::game) fn is_crouching(&self, connection: ConnectionId) -> bool {
         self.tracked
@@ -532,8 +667,17 @@ impl Tracking {
 /// dirty attributes `attributes` (taken from the player's map by the caller).
 pub(super) fn dirty_data(tracked: &mut Tracked, attributes: Vec<AttributeSnapshot>) -> Vec<Bytes> {
     let mut packets = Vec::new();
-    if let Some(items) = tracked.data.pack_dirty() {
+    let mut items = tracked.data.pack_dirty().unwrap_or_default();
+    if !items.is_empty() {
         tracked.pairing_values = tracked.data.values.non_default();
+    }
+    items.extend(
+        std::mem::take(&mut tracked.effect_dirty)
+            .into_iter()
+            .map(|(index, value)| EntityDataItem { index, value }),
+    );
+    items.sort_by_key(|item| item.index);
+    if !items.is_empty() {
         packets.extend(encode(&SetEntityData {
             entity_id: VarInt(tracked.entity_id),
             items,

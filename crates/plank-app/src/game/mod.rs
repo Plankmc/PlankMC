@@ -496,6 +496,8 @@ impl ServerState {
                 // M4 W1-A: sneaking, sprinting, arm swings and locator bar updates.
                 self.tracking
                     .on_packet(connection, input, Some(before), &mut self.players);
+                // M10 D25: the fall checks and movement exhaustion of the accepted moves.
+                self.after_move_packet(connection);
                 if hat_changed {
                     chat::broadcast_hat(&mut self.players, connection);
                 }
@@ -718,6 +720,8 @@ impl ServerState {
         self.tracking.add_player(&mut player, &self.players);
         let (pos, address, ticket_chunk) = (player.pos(), player.address(), player.ticket_chunk());
         self.players.insert(connection, player);
+        // M10 D27, D33: the saved effects reach the player.
+        self.resend_player_effects(connection);
 
         // Join message to everyone (the newcomer included), the newcomer's tab list entry to
         // everyone, then the others' entries to the newcomer. Entity tracking pairs the

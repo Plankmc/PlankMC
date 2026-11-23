@@ -1,0 +1,306 @@
+//! The player living tick in the application (M10 design D22, D25, D33): the join's
+//! `set_health`, Paper's lone `max_health` snapshot, the synched living values, the fall
+//! distance from move packets and the saved keys.
+
+#![allow(
+    clippy::float_cmp,
+    clippy::unwrap_used,
+    reason = "exact values in tests"
+)]
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use crate::Inbound;
+use plank_game::attribute::definitions::names;
+use plank_game::attribute::{AttributeModifier, Operation};
+use plank_nbt::{Compound, Tag};
+use plank_ports::testing::MemoryStorage;
+use plank_ports::{
+    JoinRequest, Outbound, PlayerData, PlayerLoadResult, SpawnPoint, StoredPlayer, WorldInfo,
+};
+use plank_protocol::Decode;
+use plank_protocol::packets::play::entity::player_data;
+use plank_protocol::packets::play::{
+    self, EntityDataValue, SetEntityData, SetHealth, UpdateAttributes,
+};
+use plank_protocol::types::VarInt;
+use plank_types::{BlockPos, Difficulty, GameProfile};
+
+use super::super::super::tests::{Channel, Recorder, pump, state_with};
+use super::*;
+
+fn world() -> WorldInfo {
+    WorldInfo::transient(
+        "world",
+        5,
+        SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        Difficulty::Easy,
+        false,
+    )
+}
+
+fn join(
+    state: &mut ServerState,
+    storage: &MemoryStorage,
+    channel: &Channel,
+    name: &str,
+) -> Recorder {
+    let recorder = Recorder::default();
+    state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 1,
+            profile: GameProfile::offline(name),
+            client_info: None,
+            address: None,
+            sink: Box::new(recorder.clone()),
+        }),
+        Instant::now(),
+    );
+    pump(state, storage, channel);
+    assert!(state.players.contains_key(&1));
+    recorder
+}
+
+fn packets<P: plank_protocol::Packet + Decode>(recorder: &Recorder) -> Vec<P> {
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::Packet(bytes) => {
+                let mut body: &[u8] = bytes;
+                let id = VarInt::decode(&mut body).ok()?;
+                (id.0 == P::ID)
+                    .then(|| plank_protocol::decode_exact::<P>(body).ok())
+                    .flatten()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn clear(recorder: &Recorder) {
+    recorder.0.lock().unwrap().clear();
+}
+
+fn send(state: &mut ServerState, packet: play::Serverbound) {
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet,
+        },
+        Instant::now(),
+    );
+}
+
+#[test]
+fn join_sends_health_food_attributes() {
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    let client = join(&mut state, &storage, &channel, "Alex");
+    state.tick(Instant::now());
+    state.tick(Instant::now());
+    // One `set_health 20/20/5` from the sentinels, then nothing while unchanged.
+    let healths: Vec<SetHealth> = packets(&client);
+    assert_eq!(
+        healths,
+        [SetHealth {
+            health: 20.0,
+            food: VarInt(20),
+            saturation: 5.0
+        }]
+    );
+    // The health data (index 9) reaches the player with the first data sync.
+    let data: Vec<SetEntityData> = packets(&client);
+    assert!(data.iter().any(|d| {
+        d.items
+            .iter()
+            .any(|i| i.index == player_data::HEALTH && i.value == EntityDataValue::Float(20.0))
+    }));
+}
+
+#[test]
+fn paper_update_attributes_on_health_change() {
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    let client = join(&mut state, &storage, &channel, "Alex");
+    state.tick(Instant::now());
+    clear(&client);
+    state.apply_living_events(1, vec![LivingEvent::HealthChanged]);
+    let snapshots: Vec<UpdateAttributes> = packets(&client);
+    assert_eq!(snapshots.len(), 1);
+    let attributes = &snapshots[0].attributes;
+    assert_eq!(attributes.len(), 1);
+    assert_eq!(
+        attributes[0].attribute.0,
+        attribute_id("minecraft:max_health").unwrap()
+    );
+    assert_eq!(attributes[0].base, 20.0);
+    assert!(attributes[0].modifiers.is_empty());
+    // A +4 modifier is folded into the base (`base 24 []`).
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .living
+        .attributes
+        .add_modifier(
+            names::MAX_HEALTH,
+            AttributeModifier::new("minecraft:effect.health_boost", 4.0, Operation::AddValue),
+            false,
+        );
+    clear(&client);
+    state.apply_living_events(1, vec![LivingEvent::HealthChanged]);
+    let snapshots: Vec<UpdateAttributes> = packets(&client);
+    assert_eq!(snapshots[0].attributes[0].base, 24.0);
+    assert!(snapshots[0].attributes[0].modifiers.is_empty());
+}
+
+#[test]
+fn synched_health_absorption_air() {
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    let client = join(&mut state, &storage, &channel, "Alex");
+    state.tick(Instant::now());
+    state.tick(Instant::now());
+    {
+        let player = state.players.get_mut(&1).unwrap();
+        player.living.health = 17.0;
+        player.living.absorption = 4.0;
+        player.living.air = 100;
+        player.living.fire_ticks = 30;
+    }
+    clear(&client);
+    // The living tick copies the values; the next tracker pass sends them to self.
+    state.tick(Instant::now());
+    let healths: Vec<SetHealth> = packets(&client);
+    assert_eq!(healths.len(), 1);
+    assert_eq!(healths[0].health, 17.0);
+    state.tick(Instant::now());
+    let data: Vec<SetEntityData> = packets(&client);
+    let items: Vec<_> = data.iter().flat_map(|d| d.items.iter()).collect();
+    let value = |index: u8| {
+        items
+            .iter()
+            .rev()
+            .find(|i| i.index == index)
+            .map(|i| i.value.clone())
+    };
+    assert_eq!(
+        value(player_data::HEALTH),
+        Some(EntityDataValue::Float(17.0))
+    );
+    assert_eq!(
+        value(player_data::ABSORPTION),
+        Some(EntityDataValue::Float(4.0))
+    );
+    // The air recovers 4 per tick out of water before it is sent.
+    assert!(matches!(value(player_data::AIR_SUPPLY), Some(EntityDataValue::Int(air)) if air > 100));
+    assert!(
+        matches!(value(player_data::SHARED_FLAGS), Some(EntityDataValue::Byte(flags)) if flags & 1 == 1)
+    );
+}
+
+#[test]
+fn fall_distance_from_moves() {
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    join(&mut state, &storage, &channel, "Alex");
+    // Load the chunks around the spawn (a fall in an unloaded chunk is not checked).
+    for _ in 0..3 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+    }
+    let spawn = state.players[&1].pos();
+    send(
+        &mut state,
+        play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
+            teleport_id: VarInt(1),
+            x: spawn.x,
+            y: spawn.y,
+            z: spawn.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        }),
+    );
+    send(
+        &mut state,
+        play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+    );
+    let mut y = spawn.y + 3.0;
+    let move_to = |state: &mut ServerState, y: f64, flags: u8| {
+        send(
+            state,
+            play::Serverbound::MovePlayerPos(play::MovePlayerPos {
+                x: spawn.x,
+                y,
+                z: spawn.z,
+                flags,
+            }),
+        );
+        send(state, play::Serverbound::ClientTickEnd(play::ClientTickEnd));
+    };
+    move_to(&mut state, y, 0);
+    for _ in 0..2 {
+        y -= 1.0;
+        move_to(&mut state, y, 0);
+    }
+    assert_eq!(state.players[&1].living.fall_distance, 2.0);
+    // The landing move's own delta counts, then the distance resets.
+    move_to(&mut state, y - 1.0, play::move_flags::ON_GROUND);
+    assert_eq!(state.players[&1].living.fall_distance, 0.0);
+}
+
+#[test]
+fn player_nbt_keys_owned_round_trip() {
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    let mut raw = Compound::new();
+    raw.insert("Marker", Tag::Int(42));
+    raw.insert("Air", Tag::Short(150));
+    raw.insert("Fire", Tag::Short(-20));
+    raw.insert("TicksFrozen", Tag::Int(0));
+    let mut speed = Compound::new();
+    speed.insert("id", "minecraft:movement_speed");
+    speed.insert("base", 0.1f64);
+    raw.insert("attributes", Tag::List(vec![Tag::Compound(speed)]));
+    raw.insert("Tail", Tag::Int(1));
+    let uuid = GameProfile::offline("Alex").id;
+    storage.script_player(
+        uuid,
+        PlayerLoadResult::Loaded(Box::new(PlayerData {
+            stored: StoredPlayer {
+                pos: Some([0.5, -60.0, 0.5]),
+                ..StoredPlayer::default()
+            },
+            raw: Arc::new(raw),
+        })),
+    );
+    join(&mut state, &storage, &channel, "Alex");
+    {
+        let player = &state.players[&1];
+        // Loaded into the body and the attribute map (no shim instances).
+        assert_eq!(player.living.air, 150);
+        let names: Vec<&str> = player
+            .living
+            .attributes
+            .instances()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(names, ["minecraft:movement_speed"]);
+    }
+    state.players.get_mut(&1).unwrap().living.air = 77;
+    state.handle(Inbound::Leave { connection: 1 }, Instant::now());
+    storage.complete_all();
+    let saved = storage.player(uuid).unwrap();
+    let raw = saved.raw.unwrap();
+    assert_eq!(raw.int("Marker"), Some(42));
+    assert_eq!(raw.get("Air"), Some(&Tag::Short(77)));
+    assert!(raw.get("attributes").is_some());
+    // The owned keys keep their place in the document.
+    let keys: Vec<&str> = raw.iter().map(|(k, _)| k).collect();
+    let air = keys.iter().position(|k| *k == "Air").unwrap();
+    let tail = keys.iter().position(|k| *k == "Tail").unwrap();
+    assert!(air < tail);
+}

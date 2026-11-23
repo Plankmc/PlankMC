@@ -14,7 +14,7 @@ mod damage;
 mod defaultgamemode;
 mod deop;
 mod difficulty;
-mod effect;
+pub(crate) mod effect;
 mod experience;
 mod fill;
 mod gamemode;

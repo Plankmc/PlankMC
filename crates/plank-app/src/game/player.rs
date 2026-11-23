@@ -291,7 +291,8 @@ impl Player {
             return None;
         }
         Some(PlayerSave {
-            raw: self.raw.clone(),
+            // M10 D22: the living state's keys replace the stored ones.
+            raw: self.living_save_raw(),
             fields: PlayerFields {
                 pos: [self.pos.x, self.pos.y, self.pos.z],
                 rotation: [self.yaw, self.pitch],

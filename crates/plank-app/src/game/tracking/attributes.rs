@@ -14,7 +14,6 @@
 )]
 use super::*;
 
-use plank_game::attribute::definitions::names;
 use plank_game::attribute::map::{AttributeInstance, AttributeMap};
 
 /// `minecraft:attribute` id of `name`.
@@ -81,26 +80,4 @@ pub(super) fn set_sprinting(player: &mut Player, sprinting: bool) {
 pub(super) fn player_tick(player: &mut Player) {
     let creative = player.game_mode() == plank_types::GameMode::Creative;
     plank_game::attribute::player::player_tick(&mut player.living_mut().attributes, creative);
-}
-
-/// A player loaded from a save has its attribute instances before its first tick
-/// (`readAdditionalSaveData`), so its first pairing bundle carries them and its first sync
-/// sends them again (M7 W5). Until PL (W2) loads the saved `attributes` into the living
-/// state, the instances every saved player has are created here: the two interaction ranges
-/// and movement speed, at their supplier bases.
-pub(super) fn create_saved_instances(player: &mut Player) {
-    if !player.loaded_from_save() {
-        return;
-    }
-    let map = &mut player.living_mut().attributes;
-    if map.instances().next().is_some() {
-        return;
-    }
-    for name in [
-        names::BLOCK_INTERACTION_RANGE,
-        names::ENTITY_INTERACTION_RANGE,
-        names::MOVEMENT_SPEED,
-    ] {
-        map.touch(name);
-    }
 }

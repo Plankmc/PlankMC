@@ -9,8 +9,9 @@
 //! `allowedPlayerTicks` allowance. Vanilla's own formula is noted where it differs.
 //!
 //! Not ported yet (they need collisions, M4 design §0): `player.move` with collisions, "moved
-//! wrongly", the clip-into-block rejection, support-block resends, fall damage and
-//! statistics. Every move that passes the arithmetic checks is accepted as if `move()`
+//! wrongly", the clip-into-block rejection and support-block resends. Each accepted move is
+//! recorded (M10 D25) for the fall check and the movement exhaustion (`player/fall.rs`) and
+//! the contact pass of the living tick (`player/living.rs`). Every move that passes the arithmetic checks is accepted as if `move()`
 //! reached the target, which is exact above flat ground.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -78,6 +79,10 @@ pub(super) struct Movement {
     allowed_player_ticks: i32,
     /// Paper's `lastTick`: wall-clock milliseconds / 50 at the last checked move.
     last_tick: i32,
+    /// The living memory beside the living state (M10 D25, D33): the body, the `set_health`
+    /// memory and the accepted moves for the fall check and the contact pass
+    /// (`player/living.rs`).
+    pub(in crate::game) vitals: super::living::Vitals,
     /// `tickRateManager().runsNormally()` when the packet arrived (set by the packet
     /// dispatch from the world's tick state): while `/tick` freezes the game, move packets
     /// are neither counted nor speed-checked.
@@ -106,12 +111,13 @@ impl Movement {
             // allowance. 0 reproduces that quirk closely enough: the allowance only decides
             // whether more than five moves in one tick are counted.
             last_tick: 0,
+            vitals: super::living::Vitals::default(),
             runs_normally: true,
         }
     }
 
     /// `hasClientLoaded`: `player_loaded` arrived or 60 ticks passed.
-    fn has_client_loaded(&self) -> bool {
+    pub(super) fn has_client_loaded(&self) -> bool {
         self.client_load_timer <= 0
     }
 
@@ -323,6 +329,11 @@ impl Player {
             && !settings.allow_flight
             && !self.abilities.may_fly
             && no_blocks_around(chunks, target);
+        // M10 D25: the accepted move's segment, for the fall check and the contact pass.
+        let was_on_ground = self.on_ground;
+        self.movement
+            .vitals
+            .record_move(start, self.pos, was_on_ground, on_ground);
         self.on_ground = on_ground;
         self.update_chunk_center(settings);
         self.movement.last_good = self.pos;

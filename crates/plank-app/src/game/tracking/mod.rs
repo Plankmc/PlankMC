@@ -89,8 +89,6 @@ const TOLERANCE_LEVEL_ROTATION: i32 = 1;
 const FLAG_SHIFT_KEY_DOWN: u8 = 1 << 1;
 /// Shared flags bit of sprinting (`Entity.FLAG_SPRINTING` = 3).
 const FLAG_SPRINTING: u8 = 1 << 3;
-/// The health every player has in M4 (no damage yet): `DATA_HEALTH_ID` is non-default.
-const PLAYER_HEALTH: f32 = 20.0;
 /// `SwingAnimation.DEFAULT` (an empty main hand): `WHACK` for 6 ticks.
 const DEFAULT_SWING_DURATION: u32 = 6;
 
@@ -165,6 +163,7 @@ mod swing;
 use attributes::Attributes;
 use generic::EntityTracker;
 pub(super) use generic::{EntityExtras, EntityView};
+pub(in crate::game) use player::LivingData;
 use player::Tracked;
 use swing::SwingState;
 
@@ -238,7 +237,8 @@ impl Tracking {
         others: &FxHashMap<ConnectionId, Player>,
     ) {
         let id = newcomer.connection_id();
-        attributes::create_saved_instances(newcomer);
+        // M10 D22: the saved living state (attributes, health, air, ...) before pairing.
+        newcomer.load_saved_living();
         self.tracked.insert(id, Tracked::new(newcomer));
         let mut views = self.waypoint_views(others);
         // Paper's chunk loader has not added the newcomer yet, so no chunk counts as visible

@@ -1,0 +1,556 @@
+//! The player living tick (M10 design D24 living side, D25, D33): order, cadences, falls and
+//! the `set_health` sentinels. The damage pipeline is LS's; these tests read the hurts the tick
+//! asked for from its report.
+
+#![allow(
+    clippy::float_cmp,
+    clippy::unwrap_used,
+    reason = "exact values in tests"
+)]
+
+use plank_items::{ItemId, ItemStack};
+use plank_types::{BlockPos, GameMode, Vec3};
+
+use super::*;
+use crate::living::{Abilities, LivingEvents};
+use crate::world::memory::MemoryWorld;
+use crate::world::{Environment, PlayerFacts};
+
+const ID: i32 = 7;
+
+struct Ctx<'a> {
+    world: &'a mut MemoryWorld,
+    equipment: Vec<ItemStack>,
+    abilities: Abilities,
+    events: LivingEvents,
+}
+
+impl LivingCtx for Ctx<'_> {
+    fn entity_id(&self) -> i32 {
+        ID
+    }
+
+    fn world(&mut self) -> &mut dyn BlockWorld {
+        self.world
+    }
+
+    fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
+        let index = EQUIPMENT_ORDER.iter().position(|s| *s == slot).unwrap();
+        &self.equipment[index]
+    }
+
+    fn abilities(&self) -> Abilities {
+        self.abilities
+    }
+
+    fn events(&mut self) -> &mut LivingEvents {
+        &mut self.events
+    }
+}
+
+struct Rig {
+    world: MemoryWorld,
+    state: LivingState,
+    body: PlayerBody,
+    equipment: Vec<ItemStack>,
+    abilities: Abilities,
+    input: TickInput,
+}
+
+impl Rig {
+    fn new(feet: Vec3) -> Self {
+        let mut world = MemoryWorld::new();
+        world.add_player(PlayerFacts::standing(ID, feet));
+        Self {
+            world,
+            state: LivingState::new_player(),
+            body: PlayerBody::new_player(),
+            equipment: vec![ItemStack::EMPTY; EQUIPMENT_ORDER.len()],
+            abilities: Abilities::default(),
+            input: TickInput::standing(feet),
+        }
+    }
+
+    /// One entity phase tick plus one player tick.
+    fn tick(&mut self) -> (TickReport, Vec<LivingEvent>) {
+        common_tick(&mut self.state);
+        common_tick_body(&mut self.body);
+        let mut ctx = Ctx {
+            world: &mut self.world,
+            equipment: self.equipment.clone(),
+            abilities: self.abilities,
+            events: LivingEvents::new(),
+        };
+        let report = player_tick(&mut self.state, &mut self.body, &mut ctx, &self.input);
+        (report, ctx.events.take())
+    }
+
+    fn hurts(&mut self, ticks: usize) -> Vec<(i32, String, f32)> {
+        let mut out = Vec::new();
+        for _ in 0..ticks {
+            let (report, _) = self.tick();
+            for hurt in report.hurts {
+                out.push((self.body.tick_count, hurt.kind, hurt.amount));
+            }
+        }
+        out
+    }
+}
+
+/// Water (or air) in the player's column, feet to above the head.
+fn flood(rig: &mut Rig, water: bool) {
+    let state = if water {
+        state_of("minecraft:water")
+    } else {
+        0
+    };
+    for y in 0..3 {
+        rig.world.put(BlockPos::new(0, y, 0), state);
+    }
+}
+
+fn state_of(name: &str) -> u16 {
+    plank_data::blocks::default_state(name).unwrap()
+}
+
+fn stack(name: &str) -> ItemStack {
+    ItemStack::of(ItemId::from_name(name).unwrap(), 1)
+}
+
+#[test]
+fn living_tick_order() {
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    let environment = Environment {
+        difficulty: 0,
+        ..Environment::default()
+    };
+    rig.world.set_environment(environment);
+    // Tick 20: the combat recheck runs; the first tick runs the location hook.
+    rig.body.tick_count = 19;
+    let (report, _) = rig.tick();
+    assert_eq!(
+        report.steps,
+        [
+            TickStep::EnchantTick,
+            TickStep::Burning,
+            TickStep::Void,
+            TickStep::Suffocation,
+            TickStep::Air,
+            TickStep::LocationChanged,
+            TickStep::HurtTime,
+            TickStep::Effects,
+            TickStep::CombatRecheck,
+            TickStep::PeacefulRegeneration,
+            TickStep::FallResets,
+            TickStep::BlockEffects,
+            TickStep::Freezing,
+            TickStep::Pushing,
+            TickStep::DirtyAttributes,
+            TickStep::TurtleHelmet,
+            TickStep::Cooldowns,
+        ]
+    );
+    // Standing still in the same block: no location hook, no recheck off the 20-tick phase.
+    let (report, _) = rig.tick();
+    assert!(!report.steps.contains(&TickStep::LocationChanged));
+    assert!(!report.steps.contains(&TickStep::CombatRecheck));
+}
+
+#[test]
+fn common_tick_counts_down_the_cooldown_and_up_the_tick_count() {
+    let mut state = LivingState::new_player();
+    let mut body = PlayerBody::new_player();
+    state.damage_cooldown = 2;
+    state.invulnerable_time = 1;
+    common_tick(&mut state);
+    common_tick(&mut state);
+    common_tick(&mut state);
+    assert_eq!(state.damage_cooldown, 0);
+    assert_eq!(state.invulnerable_time, 0);
+    common_tick_body(&mut body);
+    assert_eq!(body.tick_count, 1);
+}
+
+#[test]
+fn burning_every_20() {
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    rig.state.fire_ticks = 41;
+    let hurts = rig.hurts(45);
+    // Fire ticks 40 and 20 hurt (`% 20 == 0`), each `on_fire` 1.0.
+    assert_eq!(
+        hurts,
+        [
+            (2, "minecraft:on_fire".to_owned(), 1.0),
+            (22, "minecraft:on_fire".to_owned(), 1.0),
+        ]
+    );
+    // Burnt out: the contact pass puts the fire ticks back to the player's −20.
+    assert!(rig.state.fire_ticks <= 0);
+    assert!(!is_on_fire(&rig.state));
+    // In lava the burning tick does not hurt (lava hurts on its own).
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    rig.state.fire_ticks = 20;
+    rig.world
+        .put(BlockPos::new(0, 0, 0), state_of("minecraft:lava"));
+    rig.state.fall_distance = 8.0;
+    rig.body.tick_count = 5;
+    let hurts = rig.hurts(1);
+    assert!(hurts.iter().all(|(_, kind, _)| kind != "minecraft:on_fire"));
+    assert!(rig.state.fall_distance <= 4.0);
+}
+
+#[test]
+fn suffocation_eye_box() {
+    let feet = Vec3::new(0.5, 0.0, 0.5);
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 1, 0), state_of("minecraft:sand"));
+    assert_eq!(
+        rig.hurts(2),
+        [
+            (1, "minecraft:in_wall".to_owned(), 1.0),
+            (2, "minecraft:in_wall".to_owned(), 1.0),
+        ]
+    );
+    // Glass does not suffocate.
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 1, 0), state_of("minecraft:glass"));
+    assert!(rig.hurts(2).is_empty());
+    // The eye box is 0.48 wide: sand in the next block reaches it from 0.25 away, not from
+    // 0.3 (at x = 0.75 the box ends at 0.99; at 0.78 it reaches 1.02).
+    let mut rig = Rig::new(Vec3::new(0.75, 0.0, 0.5));
+    rig.world
+        .put(BlockPos::new(1, 1, 0), state_of("minecraft:sand"));
+    assert!(rig.hurts(1).is_empty());
+    let mut rig = Rig::new(Vec3::new(0.78, 0.0, 0.5));
+    rig.world
+        .put(BlockPos::new(1, 1, 0), state_of("minecraft:sand"));
+    assert_eq!(rig.hurts(1).len(), 1);
+    // Spectators never suffocate.
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 1, 0), state_of("minecraft:sand"));
+    rig.input.game_mode = GameMode::Spectator;
+    assert!(rig.hurts(1).is_empty());
+}
+
+#[test]
+fn air_and_drowning_cadence() {
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    flood(&mut rig, true);
+    let mut drowns = Vec::new();
+    let mut events_67 = 0;
+    for _ in 0..360 {
+        let (report, events) = rig.tick();
+        if report.hurts.iter().any(|h| h.kind == "minecraft:drown") {
+            drowns.push(rig.body.tick_count);
+            assert!(
+                report
+                    .hurts
+                    .iter()
+                    .any(|h| h.kind == "minecraft:drown" && h.amount == 2.0)
+            );
+            assert_eq!(rig.state.air, 0);
+        }
+        events_67 += events
+            .iter()
+            .filter(|e| **e == LivingEvent::EntityEvent(67))
+            .count();
+        if rig.body.tick_count == 300 {
+            assert_eq!(rig.state.air, 0);
+        }
+    }
+    // 300 ticks to empty, 20 more to −20; then every 20 ticks.
+    assert_eq!(drowns, [320, 340, 360]);
+    assert_eq!(events_67, 3);
+    // Out of the water: +4 per tick up to 300.
+    flood(&mut rig, false);
+    rig.tick();
+    assert_eq!(rig.state.air, 4);
+    for _ in 0..80 {
+        rig.tick();
+    }
+    assert_eq!(rig.state.air, MAX_AIR);
+    // Water breathing through the abilities' invulnerability: no air lost.
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    flood(&mut rig, true);
+    rig.abilities.invulnerable = true;
+    rig.tick();
+    assert_eq!(rig.state.air, MAX_AIR);
+}
+
+#[test]
+fn oxygen_bonus_skip() {
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    flood(&mut rig, true);
+    rig.state.attributes.set_base("minecraft:oxygen_bonus", 3.0);
+    rig.world.context().entity_random = JavaRandom::new(42);
+    let mut model = JavaRandom::new(42);
+    let mut expected = MAX_AIR;
+    for _ in 0..50 {
+        if model.next_int(4) == 0 {
+            expected -= 1;
+        }
+        rig.tick();
+        assert_eq!(rig.state.air, expected);
+    }
+    // Most draws skip the decrement (3 in 4).
+    assert!(expected > MAX_AIR - 25);
+}
+
+#[test]
+fn void_damage_bypasses_creative() {
+    // The overworld's floor is −64: below −128 the void hurts, in creative too (the pipeline's
+    // `bypasses_invulnerability` and its 10-tick cooldown decide the rest).
+    let mut rig = Rig::new(Vec3::new(0.5, -130.0, 0.5));
+    rig.input.game_mode = GameMode::Creative;
+    rig.abilities.invulnerable = true;
+    let hurts = rig.hurts(3);
+    assert_eq!(hurts.len(), 3);
+    assert!(
+        hurts
+            .iter()
+            .all(|(_, kind, amount)| kind == "minecraft:out_of_world" && *amount == 4.0)
+    );
+    let mut rig = Rig::new(Vec3::new(0.5, -128.0, 0.5));
+    assert!(rig.hurts(1).is_empty());
+}
+
+#[test]
+fn freezing_140_and_40() {
+    let feet = Vec3::new(0.5, 0.0, 0.5);
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 0, 0), state_of("minecraft:powder_snow"));
+    rig.world
+        .put(BlockPos::new(0, -1, 0), state_of("minecraft:stone"));
+    let mut freezes = Vec::new();
+    for tick in 1..=240 {
+        let (report, _) = rig.tick();
+        assert_eq!(rig.state.ticks_frozen, tick.min(140));
+        // The slowdown follows the frozen ticks (−0.000357 per tick).
+        let modifier = rig
+            .state
+            .attributes
+            .modifier(names::MOVEMENT_SPEED, POWDER_SNOW_MODIFIER_ID)
+            .unwrap();
+        assert_eq!(modifier.amount, powder_snow_modifier(tick.min(140)).amount);
+        if report.hurts.iter().any(|h| h.kind == "minecraft:freeze") {
+            freezes.push(rig.body.tick_count);
+        }
+    }
+    assert!((powder_snow_modifier(1).amount + 0.000_357).abs() < 1e-6);
+    // Fully frozen from tick 140: the hurt lands on the 40-tick phase of the tick count.
+    assert_eq!(freezes, [160, 200, 240]);
+    // Out of the snow: −2 per tick, the modifier follows while frozen and leaves at 0.
+    rig.world.put(BlockPos::new(0, 0, 0), 0);
+    rig.tick();
+    assert_eq!(rig.state.ticks_frozen, 138);
+    for _ in 0..69 {
+        rig.tick();
+    }
+    assert_eq!(rig.state.ticks_frozen, 0);
+    assert!(
+        !rig.state
+            .attributes
+            .has_modifier(names::MOVEMENT_SPEED, POWDER_SNOW_MODIFIER_ID)
+    );
+    // Leather boots: no frozen ticks.
+    let mut rig = Rig::new(feet);
+    rig.world
+        .put(BlockPos::new(0, 0, 0), state_of("minecraft:powder_snow"));
+    let feet_index = EQUIPMENT_ORDER
+        .iter()
+        .position(|s| *s == EquipmentSlot::Feet)
+        .unwrap();
+    rig.equipment[feet_index] = stack("minecraft:leather_boots");
+    for _ in 0..10 {
+        rig.tick();
+    }
+    assert_eq!(rig.state.ticks_frozen, 0);
+}
+
+#[test]
+fn players_push_players_max_8() {
+    let feet = Vec3::new(0.0, 0.0, 0.0);
+    let me = TickInput::standing(feet);
+    let others: Vec<(i32, Aabb)> = (0..10)
+        .map(|i| {
+            let x = 0.1 + f64::from(i) * 0.01;
+            (
+                100 + i,
+                TickInput::standing(Vec3::new(x, 0.0, 0.0)).bounding_box,
+            )
+        })
+        .collect();
+    let pushes = push_entities(feet, &me.bounding_box, &others);
+    assert_eq!(pushes.len(), MAX_ENTITY_COLLISIONS);
+    assert_eq!(pushes[0].0, 100);
+    // `Entity.push`: 0.1 apart → sqrt → scale capped at 1, × 0.05 laterally.
+    let push = push_share(feet, Vec3::new(0.1, 0.0, 0.0)).unwrap();
+    let d = 0.1_f64.sqrt();
+    assert_eq!(push.x, 0.1 / d * 1.0 * f64::from(0.05_f32));
+    assert_eq!(push.y, 0.0);
+    // Far apart (4 blocks): the scale is 1 / sqrt(4).
+    let far = push_share(feet, Vec3::new(4.0, 0.0, 0.0)).unwrap();
+    assert_eq!(far.x, 4.0 / 2.0 * 0.5 * f64::from(0.05_f32));
+    // Closer than 0.01 on both axes: no push.
+    assert!(push_share(feet, Vec3::new(0.005, 0.0, 0.005)).is_none());
+    // A player not touching is not pushed.
+    let apart = [(
+        1,
+        TickInput::standing(Vec3::new(2.0, 0.0, 0.0)).bounding_box,
+    )];
+    assert!(push_entities(feet, &me.bounding_box, &apart).is_empty());
+}
+
+#[test]
+fn no_player_cramming_damage() {
+    let feet = Vec3::new(0.5, 0.0, 0.5);
+    let mut rig = Rig::new(feet);
+    rig.input.others = (0..30)
+        .map(|i| (100 + i, TickInput::standing(feet).bounding_box))
+        .collect();
+    let (report, _) = rig.tick();
+    assert!(report.hurts.is_empty());
+    // Everyone sits on the same spot: nobody is pushed either (closer than 0.01).
+    assert!(report.pushes.is_empty());
+}
+
+#[test]
+fn fall_damage_per_s13() {
+    // Onto stone (safe 3, multiplier 1): 3 / 4 / 10 / 23.5 → 0 / 1 / 7 / 20 (floor).
+    for (distance, damage) in [(3.0, 0), (4.0, 1), (10.0, 7), (23.5, 20)] {
+        assert_eq!(
+            fall_damage(&FallDamage::plain(distance), 3.0, 1.0),
+            damage,
+            "{distance}"
+        );
+    }
+    // Three −1 moves in the air, then a −1 landing move: the landing delta counts (4 → 1).
+    let mut distance = 0.0;
+    for _ in 0..3 {
+        let FallCheck::Falling(next) = check_fall(distance, -1.0, false, false, false) else {
+            panic!("no landing in the air");
+        };
+        distance = next;
+    }
+    assert_eq!(
+        check_fall(distance, -1.0, true, false, false),
+        FallCheck::Landed(4.0)
+    );
+    // Moving up keeps the distance; water, flying and slow falling reset it.
+    assert_eq!(
+        check_fall(2.0, 0.5, false, false, false),
+        FallCheck::Falling(2.0)
+    );
+    assert_eq!(
+        check_fall(5.0, -1.0, false, true, false),
+        FallCheck::Falling(0.0)
+    );
+    assert_eq!(
+        check_fall(5.0, -1.0, true, false, true),
+        FallCheck::Falling(0.0)
+    );
+    // Landing without a fall asks nothing.
+    assert_eq!(
+        check_fall(0.0, 0.0, true, false, false),
+        FallCheck::Falling(0.0)
+    );
+    // `fall_damage false` and creative refuse in the pipeline; the sound follows the damage.
+    assert_eq!(fall_sound(4), "minecraft:entity.player.small_fall");
+    assert_eq!(fall_sound(5), "minecraft:entity.player.big_fall");
+}
+
+#[test]
+fn fall_on_multipliers() {
+    let at = |distance: f64, multiplier: f32| FallDamage {
+        distance,
+        multiplier,
+        kind: "minecraft:fall",
+    };
+    // Hay and honey: × 0.2 damage (10 → 1, 23.5 → 4).
+    assert_eq!(fall_damage(&at(10.0, 0.2), 3.0, 1.0), 1);
+    assert_eq!(fall_damage(&at(23.5, 0.2), 3.0, 1.0), 4);
+    // Beds: half the distance (10 → 2, 23.5 → 8).
+    assert_eq!(fall_damage(&at(5.0, 1.0), 3.0, 1.0), 2);
+    assert_eq!(fall_damage(&at(11.75, 1.0), 3.0, 1.0), 8);
+    // Pointed dripstone: + 2.5 and × 2 (3 → 5, 4 → 7, 10 → 19).
+    for (fall, damage) in [(3.0, 5), (4.0, 7), (10.0, 19)] {
+        assert_eq!(fall_damage(&at(fall + 2.5, 2.0), 3.0, 1.0), damage);
+    }
+    // Slime (not sneaking), water and powder snow: nothing.
+    assert_eq!(fall_damage(&at(23.5, 0.0), 3.0, 1.0), 0);
+    // The attribute multiplier scales inside the floor.
+    assert_eq!(fall_damage(&at(10.0, 1.0), 3.0, 0.5), 3);
+}
+
+#[test]
+fn movement_exhaustion_per_move() {
+    let sprint = MoveKind {
+        on_ground: true,
+        sprinting: true,
+        ..MoveKind::default()
+    };
+    // Sprinting 0.28 blocks: 28 cm × 0.1 × 0.01.
+    let delta = Vec3::new(0.28, 0.0, 0.0);
+    assert_eq!(super::movement_exhaustion(delta, sprint), 0.1 * 28.0 * 0.01);
+    // Walking costs nothing; under water the whole move counts.
+    assert_eq!(super::movement_exhaustion(delta, MoveKind::default()), 0.0);
+    let under = MoveKind {
+        eyes_in_water: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        super::movement_exhaustion(Vec3::new(0.3, -0.4, 0.0), under),
+        0.01 * 50.0 * 0.01
+    );
+    // On water only the lateral part.
+    let on_water = MoveKind {
+        in_water: true,
+        ..MoveKind::default()
+    };
+    assert_eq!(
+        super::movement_exhaustion(Vec3::new(0.3, -0.4, 0.0), on_water),
+        0.01 * 30.0 * 0.01
+    );
+    let flying = MoveKind {
+        flying: true,
+        ..sprint
+    };
+    assert_eq!(super::movement_exhaustion(delta, flying), 0.0);
+    assert_eq!(jump_exhaustion(false), 0.05);
+    assert_eq!(jump_exhaustion(true), 0.2);
+}
+
+#[test]
+fn set_health_sentinels_and_changes() {
+    let mut sync = HealthSync::new();
+    let mut state = LivingState::new_player();
+    // The sentinels force one send after a join.
+    assert_eq!(sync.check(&state), Some((20.0, 20, 5.0)));
+    assert_eq!(sync.check(&state), None);
+    state.health = 17.0;
+    assert_eq!(sync.check(&state), Some((17.0, 20, 5.0)));
+    // A saturation drop alone sends nothing until it reaches 0.
+    state.food.saturation = 3.0;
+    assert_eq!(sync.check(&state), None);
+    state.food.saturation = 0.0;
+    assert_eq!(sync.check(&state), Some((17.0, 20, 0.0)));
+    state.food.food_level = 19;
+    assert_eq!(sync.check(&state), Some((17.0, 19, 0.0)));
+    // A respawn restarts the sentinels.
+    sync = HealthSync::new();
+    assert!(sync.check(&state).is_some());
+}
+
+#[test]
+fn health_clamped_to_a_lower_maximum() {
+    let mut rig = Rig::new(Vec3::new(0.5, 0.0, 0.5));
+    rig.tick();
+    rig.state.attributes.set_base(names::MAX_HEALTH, 10.0);
+    let (_, events) = rig.tick();
+    assert_eq!(rig.state.health, 10.0);
+    assert!(events.contains(&LivingEvent::HealthChanged));
+}
