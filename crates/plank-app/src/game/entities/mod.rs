@@ -449,11 +449,24 @@ fn plain_name(entity: &Entity, type_name: &str) -> String {
     if let Some(name) = entity.base.custom_name.as_ref().and_then(tag_text) {
         return name;
     }
-    let key = match &entity.kind {
+    plank_data::lang::get_or_key(&description(entity, type_name)).to_owned()
+}
+
+/// `Entity.getName`: the custom name, else the translatable description (an item entity's
+/// is its stack's item, `ItemEntity.getName`), as the client renders it.
+fn name_component(entity: &Entity, type_name: &str) -> TextComponent {
+    match entity.base.custom_name.as_ref().and_then(tag_text) {
+        Some(name) => TextComponent::text(name),
+        None => TextComponent::translatable(description(entity, type_name), vec![]),
+    }
+}
+
+/// The description id `Entity.getName` translates when there is no custom name.
+fn description(entity: &Entity, type_name: &str) -> String {
+    match &entity.kind {
         EntityKind::Item(item) => item_description(item.stack().item().name()),
         _ => entity_description(type_name),
-    };
-    plank_data::lang::get_or_key(&key).to_owned()
+    }
 }
 
 /// The plain text of a stored custom name (a string or a text compound's `text`).
@@ -908,7 +921,11 @@ impl ServerState {
                 Some(EntityTargetView {
                     id: entity.base.id,
                     uuid: Uuid::from_u128(entity.base.uuid),
-                    display_name: display_name(&name, &type_id, entity.base.uuid),
+                    display_name: display_name(
+                        name_component(entity, info.name),
+                        &type_id,
+                        entity.base.uuid,
+                    ),
                     type_id,
                     name,
                     pos: entity.base.pos,
@@ -947,16 +964,16 @@ impl ServerState {
     }
 }
 
-/// `Entity.getDisplayName`: the plain name with the entity's hover (`show_entity`) and its
-/// UUID as the insertion (no teams, D4).
-fn display_name(name: &str, type_id: &Identifier, uuid: u128) -> TextComponent {
+/// `Entity.getDisplayName`: the name (`Entity.getName`) with the entity's hover
+/// (`show_entity`) and its UUID as the insertion (no teams, D4).
+fn display_name(name: TextComponent, type_id: &Identifier, uuid: u128) -> TextComponent {
     let uuid = Uuid::from_u128(uuid);
-    TextComponent::text(name)
+    name.clone()
         .insertion(uuid.to_string())
         .hover(HoverEvent::ShowEntity {
             entity_type: type_id.clone(),
             uuid,
-            name: Some(Box::new(TextComponent::text(name))),
+            name: Some(Box::new(name)),
         })
 }
 

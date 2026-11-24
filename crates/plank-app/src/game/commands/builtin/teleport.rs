@@ -451,6 +451,9 @@ impl ServerState {
             self.world
                 .chunks
                 .move_player(connection, center, self.tick_count);
+            // Moonrise schedules the moved tickets' loads at once: a client confirming the
+            // teleport finds its destination loaded (not floating over unloaded chunks).
+            self.world.chunks.issue_loads_now(self.storage.as_ref());
         }
         self.tracking.on_packet(
             connection,

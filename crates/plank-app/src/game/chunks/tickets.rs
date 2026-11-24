@@ -147,6 +147,13 @@ impl ChunkManager {
         }
     }
 
+    /// Issues the queued loads at once, between ticks: a command teleport moves its player's
+    /// tickets and Moonrise schedules their loads right away, so the destination is loaded
+    /// when the client confirms the teleport (about two ticks later) instead of a tick late.
+    pub fn issue_loads_now(&mut self, storage: &dyn WorldStorage) -> u32 {
+        self.issue_loads(storage)
+    }
+
     /// Issues loads round-robin across players (one per player per round, starting with a
     /// different player each tick) until every queue is empty or a cap is reached: the
     /// per-player cap and the global `max_in_flight_chunk_loads` (R73). Returns how many
