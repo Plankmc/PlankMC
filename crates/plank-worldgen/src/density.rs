@@ -234,6 +234,20 @@ impl CompiledNoiseSettings {
     pub const fn seed(&self) -> i64 {
         self.seed
     }
+
+    pub(crate) fn carving_aquifer(&self, pos: ChunkPos) -> Option<NoiseAquifer<'_>> {
+        self.aquifer.as_ref().map(|config| {
+            NoiseAquifer::new(
+                config,
+                self.seed,
+                self.legacy_random_source,
+                self.sea_level,
+                pos,
+                self.min_y,
+                self.height,
+            )
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -467,7 +481,7 @@ impl NoiseRouter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fluid {
+pub(crate) enum Fluid {
     Air,
     Default,
     Lava,
@@ -498,7 +512,7 @@ struct AquiferCell {
 /// Chunk-local 26.3 noise aquifer. Hash maps replace vanilla's flat cache arrays without changing
 /// the keyed values or their deterministic sampling order.
 #[derive(Debug)]
-struct NoiseAquifer<'a> {
+pub(crate) struct NoiseAquifer<'a> {
     config: &'a AquiferConfig,
     factory: PositionalRandomFactory,
     sea_level: i32,
@@ -650,7 +664,7 @@ impl<'a> NoiseAquifer<'a> {
         status
     }
 
-    fn compute_substance(&mut self, pos: DensityPos, density: f32) -> Option<Fluid> {
+    pub(crate) fn compute_substance(&mut self, pos: DensityPos, density: f32) -> Option<Fluid> {
         if density > 0.0 {
             return None;
         }

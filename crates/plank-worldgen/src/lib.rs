@@ -36,6 +36,7 @@ use plank_types::ChunkPos;
 use plank_world::{Chunk, HeightmapKind};
 
 pub mod biome;
+pub mod carver;
 pub mod climate;
 pub mod density;
 pub mod material;

@@ -6,6 +6,7 @@ use plank_data::worldgen::{MATERIAL_CONDITIONS, MATERIAL_RULES};
 use plank_ports::ChunkGenerator;
 use plank_types::ChunkPos;
 use plank_worldgen::biome::MultiNoiseBiomeSource;
+use plank_worldgen::carver::CarverSet;
 use plank_worldgen::density::{DensityCompiler, NoiseGenerator};
 use plank_worldgen::material::{MaterialCompiler, SurfaceGenerator};
 
@@ -181,6 +182,61 @@ fn overworld_post_surface_chunks_match_vanilla_26_3() {
             counts, expected_counts,
             "state counts for seed {seed}, chunk {chunk_x},{chunk_z}"
         );
+        assert_eq!(
+            hash, expected_hash,
+            "seed {seed}, chunk {chunk_x},{chunk_z}"
+        );
+    }
+}
+
+#[test]
+fn overworld_post_carver_chunks_match_vanilla_26_3() {
+    let cases = [
+        (0, 5, 5, 2_227_807_652_893_688_564u64),
+        (0, 15, 5, (-7_913_480_064_958_167_189i64).cast_unsigned()),
+        (0, 40, 69, (-1_381_786_984_832_077_178i64).cast_unsigned()),
+        (0, 41, 71, 8_496_695_120_559_317_496),
+        (
+            1_234_567,
+            -2,
+            2,
+            (-1_822_133_741_444_619_094i64).cast_unsigned(),
+        ),
+        (
+            1_234_567,
+            -27,
+            -27,
+            (-3_499_021_663_074_791_642i64).cast_unsigned(),
+        ),
+        (1_234_567, 8, -45, 8_118_780_342_518_228_518),
+        (1_234_567, 7, -46, 506_552_412_280_754_613),
+    ];
+    let overworld = dimension_type("minecraft:overworld").unwrap();
+    let biome_source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+    let carvers = CarverSet::overworld().unwrap();
+
+    for (seed, chunk_x, chunk_z, expected_hash) in cases {
+        let settings = DensityCompiler::new(seed)
+            .compile_settings("minecraft:overworld")
+            .unwrap();
+        let generator = NoiseGenerator::new(seed, "minecraft:overworld").unwrap();
+        let mut chunk = generator.generate(ChunkPos::new(chunk_x, chunk_z), overworld);
+        biome_source.fill_chunk(settings.router(), &mut chunk);
+        SurfaceGenerator::new(seed, "minecraft:overworld", &settings)
+            .unwrap()
+            .apply(&mut chunk);
+        carvers.carve(seed, &settings, &mut chunk).unwrap();
+
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for y in chunk.min_y()..chunk.min_y() + i32::try_from(chunk.height()).unwrap() {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let state = chunk.block(x, y, z);
+                    hash ^= u64::from(state);
+                    hash = hash.wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
         assert_eq!(
             hash, expected_hash,
             "seed {seed}, chunk {chunk_x},{chunk_z}"

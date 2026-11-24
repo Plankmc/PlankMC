@@ -560,6 +560,55 @@ impl<'a> SurfaceGenerator<'a> {
         chunk.fill_simple_light(true);
     }
 
+    /// Re-evaluates the material exposed below a carved grass or mycelium block.
+    pub fn top_material(
+        &self,
+        chunk: &Chunk,
+        x: usize,
+        y: i32,
+        z: usize,
+        under_fluid: bool,
+    ) -> Option<u16> {
+        let min_y = chunk.min_y().max(self.settings.min_y());
+        let max_y = (chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0))
+            .min(self.settings.min_y() + self.settings.height());
+        let world_x = chunk.pos().x * 16 + i32::try_from(x).unwrap_or(0);
+        let world_z = chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0);
+        let surface_depth = self.surface_depth(world_x, world_z);
+        let preliminary = self
+            .settings
+            .router()
+            .chunk_surface_level(DensityPos::new(world_x, 0, world_z));
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "Java Mth.floor narrows the bounded preliminary surface"
+        )]
+        let min_surface_level = preliminary.floor() as i32 + surface_depth - 8;
+        let context = MaterialContext {
+            x: world_x,
+            y,
+            z: world_z,
+            min_y,
+            height: max_y - min_y,
+            surface_depth,
+            surface_secondary: f64::from(self.noise("minecraft:surface_secondary").get(
+                f64::from(world_x),
+                0.0,
+                f64::from(world_z),
+            )),
+            min_surface_level,
+            stone_depth_above: 1,
+            stone_depth_below: 1,
+            water_height: if under_fluid { y + 1 } else { i32::MIN },
+            gradient_x: column_height(chunk, x.min(14) + 1, z, min_y, max_y)
+                - column_height(chunk, x.saturating_sub(1), z, min_y, max_y),
+            gradient_z: column_height(chunk, x, z.min(14) + 1, min_y, max_y)
+                - column_height(chunk, x, z.saturating_sub(1), min_y, max_y),
+            biome: self.block_biome(chunk, world_x, y, world_z),
+        };
+        self.evaluate_rule(&self.rule, &context)
+    }
+
     #[allow(
         clippy::cast_possible_truncation,
         reason = "the bounded extension heights intentionally use Java numeric narrowing"
