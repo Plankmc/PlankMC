@@ -100,6 +100,15 @@ impl DensityCompiler {
         worldgen::NOISES.len()
     }
 
+    /// Compiles one named normal-noise stack with the settings' random algorithm.
+    pub(crate) fn compile_noise(
+        self,
+        id: &str,
+        legacy_random_source: bool,
+    ) -> Result<Arc<NoiseStack>, DensityError> {
+        Builder::new(self.seed, legacy_random_source).noise(id)
+    }
+
     /// Compiles one `minecraft:worldgen/noise_settings` entry.
     pub fn compile_settings(&self, id: &str) -> Result<CompiledNoiseSettings, DensityError> {
         let source = worldgen::noise_settings(id)
@@ -150,6 +159,7 @@ impl DensityCompiler {
                 })
             })
             .transpose()?;
+        let densities = builder.named.clone();
 
         Ok(CompiledNoiseSettings {
             min_y,
@@ -162,6 +172,7 @@ impl DensityCompiler {
             aquifer,
             router: NoiseRouter {
                 fields,
+                densities,
                 final_density,
                 chunk_surface_level,
             },
@@ -217,6 +228,11 @@ impl CompiledNoiseSettings {
     /// Bound density router.
     pub const fn router(&self) -> &NoiseRouter {
         &self.router
+    }
+
+    /// World seed bound into these settings.
+    pub const fn seed(&self) -> i64 {
+        self.seed
     }
 }
 
@@ -410,6 +426,7 @@ impl ChunkGenerator for NoiseGenerator {
 #[derive(Debug)]
 pub struct NoiseRouter {
     fields: HashMap<String, Expr>,
+    densities: HashMap<String, Expr>,
     final_density: Expr,
     chunk_surface_level: Expr,
 }
@@ -428,6 +445,11 @@ impl NoiseRouter {
     /// Samples another named router output.
     pub fn sample(&self, name: &str, pos: DensityPos) -> Option<f32> {
         self.fields.get(name).map(|node| node.sample(pos))
+    }
+
+    /// Samples one named density-function definition.
+    pub fn sample_density(&self, name: &str, pos: DensityPos) -> Option<f32> {
+        self.densities.get(name).map(|node| node.sample(pos))
     }
 
     /// Samples the six biome-climate outputs at quart coordinates.
