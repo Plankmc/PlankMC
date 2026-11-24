@@ -20,7 +20,10 @@
 
 The Paper reference server is defined in `docker/paper/compose.yml` (itzg image, `TYPE=PAPER`,
 `VERSION=26.3`, offline, superflat, fixed seed). `plank_testkit::harness::ensure_paper()` starts
-or reuses it; Plank is started in-process with the same settings.
+or reuses it; Plank is started in-process with the same settings. The Paper build is pinned
+(`PAPER_BUILD`, default 259): unpinned, the container took the newest build at each start, and
+build 262 changed the saved light version under the suites. Moving to a newer build is a
+deliberate step, with every Docker suite and the world lab re-run.
 
 The test client decodes only what it must answer (keep-alives, teleports, chunk batches) and
 records raw packet bodies, so Paper's bytes are captured independently of Plank's clientbound
