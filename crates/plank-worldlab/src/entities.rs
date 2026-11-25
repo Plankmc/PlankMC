@@ -32,8 +32,16 @@
 //!   received; the per-second means over the players, the end values and the deaths are
 //!   compared within the scenario's tolerances (`living.health`, `living.food`; differences
 //!   within the tolerances are `living.timing`, [`crate::known::LIVING_TIMING`]).
+//! * **`gallery`** (projectiles, frozen; M10b design §3 W3-WL): strict builds lay out
+//!   dispensers on redstone clocks, loaded with projectiles, firing at targets wired to lamps
+//!   and at wooden buttons; the triggers start the clocks; `tick step N` runs. During the
+//!   steps the observer's block updates at the scenario's `lamp`s are recorded with their
+//!   arrival times (see "Lamps" below). Both saved worlds are compared on disk exactly with
+//!   one window: a target that is powered on both sides at different levels (the level
+//!   depends on where the projectile hit, a random spread) gets Paper's level on Plank's side,
+//!   counted in a note. Projectiles on disk are compared per `zone` (see "Entities").
 //!
-//! # Frozen runs (`drop`, `craters`)
+//! # Frozen runs (`drop`, `craters`, `gallery`)
 //!
 //! On each server: the world rules ([`RULES`] beside the tick suites' own, then the scenario's
 //! `rule`, `weather`, `time` and `difficulty`); one client ([`OBSERVER`]) joins, is made
@@ -61,11 +69,34 @@
 //!   not matter) is matched to the nearest unmatched unit of its group on the other side,
 //!   pairs in order of distance. A unit without a counterpart within the scenario's
 //!   `tolerance` is `entities.position`; a pair farther apart than 0.001 but within it is
-//!   `entities.scatter` ([`crate::known::SCATTER`]).
+//!   `entities.scatter` ([`crate::known::SCATTER`]). An item without a counterpart is
+//!   `entities.scatter` too when its group's totals match on both sides: the random spawn
+//!   motion of a merging cluster can carry one beyond the tolerance (M10b lead ruling).
+//! * In a `gallery` scenario the projectiles ([`PROJECTILES`]) form one census group per type
+//!   and `zone` (`minecraft:arrow in fast`; `in no zone` outside every zone). Their totals
+//!   are compared statistically like a `craters` scenario's items (`entities.count.random`
+//!   within `3 √(a + b) + 2`, else `entities.count`); their positions are not matched (the
+//!   spread is random); the distinct rows of their deterministic values (pickup, crit,
+//!   damage, pierce level, whether in the ground, the item) must be the same on both sides,
+//!   else `entities.data`. A note counts them per group, in the ground and in flight.
 //! * `entities.data`: a group whose key sets differ, a matched pair (not items) whose
 //!   deterministic values differ ([`COMPARED_VALUES`]: block state, `Time` and the fall hurt
 //!   keys of a falling block; `fuse`, `block_state` and `explosion_power` of primed TNT), or an
 //!   entity saved in a chunk other than the one it stands in (M10 D9).
+//!
+//! # Lamps (`gallery`)
+//!
+//! Every `lamp` is followed through the `block_update` and `section_blocks_update` packets the
+//! observer receives during the steps (`tick step N` runs them at 20 ticks per second; the
+//! session is pumped without RCON calls for most of the run so arrival times stay sharp). An
+//! arrival time becomes a tick through the tick length measured on that server (the wall
+//! clock from the `tick step` answer to the game time reaching its target, over N). Per lamp
+//! and server: the pulses (unlit to lit), the ticks lit and the median length of the closed
+//! pulses. A run fails when, for a lamp, one side never lights it while the other does, the
+//! pulses differ by more than `3 √(a + b) + 2`, the
+//! ticks lit by more than `3 √(a + b) + 2` plus one tick per pulse (arrival jitter), or the
+//! median pulse lengths by more than [`PULSE_SLACK`] ticks. Every lamp's numbers are notes
+//! of the `lamps` comparison.
 //!
 //! # Scenario files
 //!
@@ -75,7 +106,7 @@
 //! | Key | Values | |
 //! |---|---|---|
 //! | `name` | free text | optional; default: the file name without extension |
-//! | `kind` | `drop`, `craters` or `living` | required |
+//! | `kind` | `drop`, `craters`, `living` or `gallery` | required |
 //! | `seed` | integer | optional, default 1234567890 |
 //! | `player` | `x y z` | frozen kinds: where the observer stands (feet) |
 //! | `area` | `x z radius` | frozen kinds: the compared chunks, the square of `radius` chunks around the chunk of block column `(x, z)` |
@@ -94,12 +125,15 @@
 //! | `seconds` | 1..=3600 | `living`, required: how long the crew is pumped after the triggers |
 //! | `health_tolerance` | number | `living`, optional, default 3: health points |
 //! | `food_tolerance` | number | `living`, optional, default 2: food points |
+//! | `lamp` | `name x y z` | `gallery`, at least one, at most 16: a redstone lamp followed during the steps |
+//! | `zone` | `name x1 y1 z1 x2 y2 z2` | `gallery`, any number: a box whose projectiles on disk are counted apart (the first zone holding a projectile wins) |
 //!
 //! Coordinates are absolute integers; block states are checked against Plank's block data when
-//! the file is read ([`crate::ticks::check_block`]). Every build, site and the area must lie
-//! within `view distance - 1` chunks of the observer's chunk (`living`: of the first stand).
+//! the file is read ([`crate::ticks::check_block`]). Every build, site, stand, lamp and the area
+//! must lie within `view distance - 1` chunks of the observer's chunk (`living`: of the first
+//! stand).
 //!
-//! **Owner: M10 W5-WL.**
+//! **Owner: M10 W5-WL; `gallery`: M10b W3-WL.**
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -109,9 +143,11 @@ use anyhow::{Context, Result, bail, ensure};
 use plank_nbt::{Compound, Tag};
 use plank_protocol::decode_exact;
 use plank_protocol::ids::play::clientbound as cb;
-use plank_protocol::packets::play::SetHealth;
+use plank_protocol::packets::play::{BlockUpdate, SectionBlocksUpdate, SetHealth};
+use plank_testkit::client::JoinTrace;
 use plank_testkit::living_cases::LivingCrew;
 use plank_testkit::rcon::Rcon;
+use plank_testkit::session::PlaySession;
 use plank_testkit::tick_cases::{
     Kind, OVERWORLD_ENTITIES, OVERWORLD_REGIONS, TickServer, TickSetup,
 };
@@ -161,8 +197,34 @@ pub const IGNORED_KEYS: [&str; 6] = [
 ];
 /// Key prefixes never compared (Paper's, Bukkit's and Spigot's own keys, M10 D9).
 pub const IGNORED_PREFIXES: [&str; 3] = ["Paper.", "Bukkit.", "Spigot."];
-/// The deterministic values compared for matched entities, per type.
-pub const COMPARED_VALUES: [(&str, &[&str]); 2] = [
+/// The most lamps of a gallery scenario.
+pub const MAX_LAMPS: usize = 16;
+/// How far two servers' median pulse lengths of a lamp may lie apart, in ticks (arrival
+/// jitter of the two edges).
+pub const PULSE_SLACK: u32 = 2;
+/// The nominal length of a tick while `tick step` runs.
+const TICK_MS: f64 = 50.0;
+/// The share of the steps' nominal time a gallery run pumps the observer before it polls.
+const QUIET_SHARE: f64 = 0.95;
+/// The projectile types a gallery scenario counts per zone.
+pub const PROJECTILES: [&str; 13] = [
+    "minecraft:arrow",
+    "minecraft:spectral_arrow",
+    "minecraft:trident",
+    "minecraft:snowball",
+    "minecraft:egg",
+    "minecraft:ender_pearl",
+    "minecraft:experience_bottle",
+    "minecraft:splash_potion",
+    "minecraft:lingering_potion",
+    "minecraft:small_fireball",
+    "minecraft:fireball",
+    "minecraft:wind_charge",
+    "minecraft:firework_rocket",
+];
+/// The deterministic values compared for matched entities, per type (projectiles: as the
+/// set of distinct rows of a group, see the module documentation).
+pub const COMPARED_VALUES: [(&str, &[&str]); 4] = [
     (
         "minecraft:falling_block",
         &[
@@ -175,6 +237,28 @@ pub const COMPARED_VALUES: [(&str, &[&str]); 2] = [
         ],
     ),
     ("minecraft:tnt", &["fuse", "block_state", "explosion_power"]),
+    (
+        "minecraft:arrow",
+        &[
+            "pickup",
+            "crit",
+            "damage",
+            "PierceLevel",
+            "inGround",
+            "item",
+        ],
+    ),
+    (
+        "minecraft:spectral_arrow",
+        &[
+            "pickup",
+            "crit",
+            "damage",
+            "PierceLevel",
+            "inGround",
+            "item",
+        ],
+    ),
 ];
 /// Frozen time after the chunks arrived and after the freeze.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -211,6 +295,8 @@ pub enum ScenarioKind {
     Craters,
     /// Players at real time, compared by health and food.
     Living,
+    /// Projectiles, frozen, compared by lamp pulses, projectiles per zone and on disk.
+    Gallery,
 }
 
 impl ScenarioKind {
@@ -220,12 +306,40 @@ impl ScenarioKind {
             Self::Drop => "drop",
             Self::Craters => "craters",
             Self::Living => "living",
+            Self::Gallery => "gallery",
         }
     }
 
     /// Whether the scenario runs frozen with `tick step`.
     pub const fn frozen(self) -> bool {
         !matches!(self, Self::Living)
+    }
+}
+
+/// A redstone lamp a gallery scenario follows during the steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lamp {
+    /// Shown in the report.
+    pub name: String,
+    /// The lamp's block.
+    pub pos: [i32; 3],
+}
+
+/// A box of blocks whose projectiles on disk a gallery scenario counts apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Zone {
+    /// Shown in the census groups.
+    pub name: String,
+    /// The least corner block.
+    pub min: [i32; 3],
+    /// The greatest corner block.
+    pub max: [i32; 3],
+}
+
+impl Zone {
+    /// Whether a position lies in one of the zone's blocks.
+    pub fn contains(&self, pos: [f64; 3]) -> bool {
+        (0..3).all(|i| f64::from(self.min[i]) <= pos[i] && pos[i] < f64::from(self.max[i]) + 1.0)
     }
 }
 
@@ -270,6 +384,10 @@ pub struct EntityScenario {
     pub health_tolerance: f64,
     /// Food tolerance (`living`).
     pub food_tolerance: f64,
+    /// The lamps followed (`gallery`).
+    pub lamps: Vec<Lamp>,
+    /// The zones projectiles are counted in (`gallery`).
+    pub zones: Vec<Zone>,
 }
 
 /// Exactly `N` integers.
@@ -392,6 +510,20 @@ struct Parsed {
     seconds: Option<u32>,
     health_tolerance: Option<f64>,
     food_tolerance: Option<f64>,
+    lamps: Vec<Lamp>,
+    zones: Vec<Zone>,
+}
+
+/// A name and `N` integers (`lamp`, `zone`).
+fn named<const N: usize>(words: &[&str], key: &str, line: usize) -> Result<(String, [i32; N])> {
+    let Some((name, rest)) = words.split_first() else {
+        bail!("line {line}: `{key}` takes a name and {N} integers");
+    };
+    ensure!(
+        name.parse::<f64>().is_err(),
+        "line {line}: `{key}` starts with a name, not `{name}`"
+    );
+    Ok(((*name).to_owned(), ints::<N>(rest, key, line)?))
 }
 
 impl Parsed {
@@ -408,7 +540,10 @@ impl Parsed {
                     "drop" => ScenarioKind::Drop,
                     "craters" => ScenarioKind::Craters,
                     "living" => ScenarioKind::Living,
-                    other => bail!("line {line}: `kind` is drop, craters or living, not `{other}`"),
+                    "gallery" => ScenarioKind::Gallery,
+                    other => bail!(
+                        "line {line}: `kind` is drop, craters, living or gallery, not `{other}`"
+                    ),
                 };
                 once(&mut self.kind, kind, key, line)?;
             }
@@ -534,6 +669,30 @@ impl Parsed {
                 );
                 once(&mut self.seconds, value, key, line)?;
             }
+            "lamp" => {
+                ensure!(
+                    self.lamps.len() < MAX_LAMPS,
+                    "line {line}: at most {MAX_LAMPS} lamps"
+                );
+                let (name, pos) = named::<3>(words, key, line)?;
+                ensure!(
+                    !self.lamps.iter().any(|l| l.name == name || l.pos == pos),
+                    "line {line}: lamp `{name}` given twice"
+                );
+                self.lamps.push(Lamp { name, pos });
+            }
+            "zone" => {
+                let (name, c) = named::<6>(words, key, line)?;
+                ensure!(
+                    !self.zones.iter().any(|z| z.name == name),
+                    "line {line}: zone `{name}` given twice"
+                );
+                self.zones.push(Zone {
+                    name,
+                    min: [c[0].min(c[3]), c[1].min(c[4]), c[2].min(c[5])],
+                    max: [c[0].max(c[3]), c[1].max(c[4]), c[2].max(c[5])],
+                });
+            }
             other => bail!("line {line}: unknown key `{other}`"),
         }
         Ok(())
@@ -571,6 +730,14 @@ impl Parsed {
                 "`site` and `rings` belong to craters scenarios"
             );
         }
+        if kind == ScenarioKind::Gallery {
+            ensure!(!self.lamps.is_empty(), "a gallery scenario needs a `lamp`");
+        } else {
+            ensure!(
+                self.lamps.is_empty() && self.zones.is_empty(),
+                "`lamp` and `zone` belong to gallery scenarios"
+            );
+        }
         Ok(EntityScenario {
             name: self.name.unwrap_or_else(|| default_name.to_owned()),
             kind,
@@ -591,6 +758,8 @@ impl Parsed {
             seconds: self.seconds,
             health_tolerance: self.health_tolerance.unwrap_or(3.0),
             food_tolerance: self.food_tolerance.unwrap_or(2.0),
+            lamps: self.lamps,
+            zones: self.zones,
         })
     }
 }
@@ -689,7 +858,8 @@ impl EntityScenario {
                 );
             }
         }
-        for [x, _, z] in self.sites.iter().chain(&self.stands) {
+        let lamps = self.lamps.iter().map(|l| &l.pos);
+        for [x, _, z] in self.sites.iter().chain(&self.stands).chain(lamps) {
             ensure!(
                 near(*x, *z),
                 "({x}, {z}) is more than {reach} chunks from chunk {center}"
@@ -714,6 +884,14 @@ impl EntityScenario {
                 .all(|i| a[i].min(b[i]) <= pos[i] && pos[i] <= a[i].max(b[i]))
                 .then(|| build_block(build))
         })
+    }
+
+    /// The name of the first zone holding `pos`.
+    pub fn zone_of(&self, pos: [f64; 3]) -> Option<&str> {
+        self.zones
+            .iter()
+            .find(|z| z.contains(pos))
+            .map(|z| z.name.as_str())
     }
 }
 
@@ -744,7 +922,7 @@ pub struct EntitiesOptions {
 }
 
 /// What one server's frozen run gave.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FrozenCapture {
     /// Replies to the settings, the kills and the freeze.
     pub setup: Vec<(String, String)>,
@@ -754,6 +932,19 @@ pub struct FrozenCapture {
     pub triggers: Vec<String>,
     /// Game time before and after the steps.
     pub game_time: (i64, i64),
+    /// The followed lamps' changes, in the scenario's order (`gallery`).
+    pub lamps: Vec<LampTrace>,
+    /// The measured length of a tick during the steps, in milliseconds (`gallery`).
+    pub tick_ms: f64,
+}
+
+/// One lamp's changes as the observer received them during the steps.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LampTrace {
+    /// The lamp's name.
+    pub name: String,
+    /// `(milliseconds after the steps started, lit)`, in arrival order.
+    pub changes: Vec<(f64, bool)>,
 }
 
 /// `worldlab entities` (see the module documentation).
@@ -823,6 +1014,14 @@ pub fn run_entities(options: &EntitiesOptions, known: &KnownDifferences) -> Resu
             name: "entities".to_owned(),
             diff: entities,
         });
+        if scenario.kind == ScenarioKind::Gallery {
+            let (lamps, failures) = compare_lamps(scenario, steps, &paper.0, &plank.0);
+            report.errors.extend(failures);
+            report.extra.push(NamedDiff {
+                name: "lamps".to_owned(),
+                diff: lamps,
+            });
+        }
         report.stages.push(StageInfo {
             name: "compare".to_owned(),
             seconds: started.elapsed().as_secs_f64(),
@@ -998,12 +1197,53 @@ fn drive_frozen(
             .triggers
             .push(rcon.command(trigger)?.trim().to_owned());
     }
+    run_steps(
+        rcon,
+        runtime,
+        &mut session,
+        (scenario, steps, label),
+        &mut capture,
+    )?;
+    let saved = rcon.command("save-all flush")?;
+    ensure!(
+        saved.contains("Saved the game"),
+        "`save-all flush` on {label} answered `{}`",
+        saved.trim()
+    );
+    Ok(capture)
+}
+
+/// Runs the steps of a frozen run (`tick step N`) and waits for them, following the lamps
+/// (most of the run without RCON calls, so arrival times stay sharp); fills the game times,
+/// the tick length and the lamp traces of `capture`.
+fn run_steps(
+    rcon: &mut Rcon,
+    runtime: &tokio::runtime::Runtime,
+    session: &mut PlaySession,
+    (scenario, steps, label): (&EntityScenario, u32, &str),
+    capture: &mut FrozenCapture,
+) -> Result<()> {
     let start = game_time(rcon, label)?;
+    let mut lamps = LampRecorder::new(&scenario.lamps, session.trace().packets.len());
+    let pump = |session: &mut PlaySession, lamps: &mut LampRecorder, duration: Duration| {
+        runtime.block_on(session.pump_until(duration, &mut |trace| {
+            lamps.scan(trace);
+            false
+        }))
+    };
     let reply = rcon.command(&format!("tick step {steps}"))?;
+    let stepping = Instant::now();
+    lamps.start = stepping;
     let target = start + i64::from(steps);
     let timeout = Duration::from_millis(u64::from(steps) * STEP_MS) + Duration::from_secs(30);
-    let deadline = Instant::now() + timeout;
-    let mut now = start;
+    let deadline = stepping + timeout;
+    if !scenario.lamps.is_empty() {
+        // Most of the run without RCON calls: arrival times stay sharp.
+        let quiet = f64::from(steps) * TICK_MS * QUIET_SHARE;
+        pump(session, &mut lamps, Duration::from_secs_f64(quiet / 1000.0))?;
+    }
+    let mut reached = Instant::now();
+    let mut now = game_time(rcon, label)?;
     while now < target {
         ensure!(
             Instant::now() < deadline,
@@ -1012,19 +1252,16 @@ fn drive_frozen(
             timeout.as_secs(),
             reply.trim()
         );
-        runtime.block_on(session.pump_for(POLL))?;
+        pump(session, &mut lamps, POLL)?;
+        reached = Instant::now();
         now = game_time(rcon, label)?;
     }
-    runtime.block_on(session.pump_for(AFTER_STEPS))?;
+    pump(session, &mut lamps, AFTER_STEPS)?;
     let end = game_time(rcon, label)?;
     capture.game_time = (start, end);
-    let saved = rcon.command("save-all flush")?;
-    ensure!(
-        saved.contains("Saved the game"),
-        "`save-all flush` on {label} answered `{}`",
-        saved.trim()
-    );
-    Ok(capture)
+    capture.tick_ms = reached.duration_since(stepping).as_secs_f64() * 1000.0 / f64::from(steps);
+    capture.lamps = lamps.traces(&scenario.lamps);
+    Ok(())
 }
 
 /// Copies the files of `from` (if it exists) into `to`.
@@ -1041,6 +1278,100 @@ fn copy_files(from: &Path, to: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Follows the lamps of a gallery scenario through the observer's block updates.
+struct LampRecorder {
+    /// The lamps' blocks.
+    positions: Vec<[i32; 3]>,
+    /// Trace packets already scanned.
+    seen: usize,
+    /// When the steps started.
+    start: Instant,
+    /// Per lamp: when it changed and whether it is lit.
+    changes: Vec<Vec<(Duration, bool)>>,
+}
+
+impl LampRecorder {
+    fn new(lamps: &[Lamp], seen: usize) -> Self {
+        Self {
+            positions: lamps.iter().map(|l| l.pos).collect(),
+            seen,
+            start: Instant::now(),
+            changes: vec![Vec::new(); lamps.len()],
+        }
+    }
+
+    /// Records the lamp changes among the packets received since the last scan, at the
+    /// current time.
+    fn scan(&mut self, trace: &JoinTrace) {
+        if self.positions.is_empty() {
+            self.seen = trace.packets.len();
+            return;
+        }
+        let at = Instant::now().saturating_duration_since(self.start);
+        for packet in trace.packets.iter().skip(self.seen) {
+            if packet.state != plank_protocol::State::Play {
+                continue;
+            }
+            for (pos, state) in block_changes(packet.id, &packet.body) {
+                if let Some(lamp) = self.positions.iter().position(|p| *p == pos) {
+                    let lit = u16::try_from(state)
+                        .ok()
+                        .and_then(crate::model::canonical_state_name)
+                        .is_some_and(|name| name.contains("lit=true"));
+                    self.changes[lamp].push((at, lit));
+                }
+            }
+        }
+        self.seen = trace.packets.len();
+    }
+
+    /// The traces, named after `lamps`.
+    fn traces(self, lamps: &[Lamp]) -> Vec<LampTrace> {
+        lamps
+            .iter()
+            .zip(self.changes)
+            .map(|(lamp, changes)| LampTrace {
+                name: lamp.name.clone(),
+                changes: changes
+                    .into_iter()
+                    .map(|(at, lit)| (at.as_secs_f64() * 1000.0, lit))
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
+/// The block changes of a `block_update` or `section_blocks_update` body (none for other
+/// packets or bodies that do not decode).
+pub fn block_changes(id: i32, body: &[u8]) -> Vec<([i32; 3], i32)> {
+    if id == cb::BLOCK_UPDATE {
+        decode_exact::<BlockUpdate>(body).map_or_else(
+            |_| Vec::new(),
+            |u| vec![([u.pos.x, u.pos.y, u.pos.z], u.state.0)],
+        )
+    } else if id == cb::SECTION_BLOCKS_UPDATE {
+        decode_exact::<SectionBlocksUpdate>(body).map_or_else(
+            |_| Vec::new(),
+            |u| {
+                let s = u.section;
+                u.changes
+                    .iter()
+                    .map(|c| {
+                        let pos = [
+                            s.x * 16 + i32::from(c.x),
+                            s.y * 16 + i32::from(c.y),
+                            s.z * 16 + i32::from(c.z),
+                        ];
+                        (pos, c.state)
+                    })
+                    .collect()
+            },
+        )
+    } else {
+        Vec::new()
+    }
 }
 
 /// The failures of two frozen runs: every build must have succeeded and both servers must
@@ -1131,6 +1462,18 @@ fn compare_frozen(
                  side; light, heightmaps and section counts of the chunks they touch not compared",
                 scenario.rings,
                 scenario.sites.len()
+            ));
+        }
+        ScenarioKind::Gallery => {
+            let targets = excuse_target_power(&paper, &mut plank);
+            notes.push(format!(
+                "targets powered on both sides at different levels (the level follows where the \
+                 projectile hit): {targets}, given Paper's level on Plank's side"
+            ));
+            notes.push(format!(
+                "fire blocks: Paper {}, Plank {} (compared on disk with every other block)",
+                count_blocks(&paper, "minecraft:fire"),
+                count_blocks(&plank, "minecraft:fire")
             ));
         }
         ScenarioKind::Living => {}
@@ -1308,6 +1651,75 @@ pub fn excuse_anvil_damage(paper: &NormalizedWorld, plank: &mut NormalizedWorld)
     }
     window.found.chunks_affected = chunks.len();
     window
+}
+
+/// The power of a target block state (`None` for other blocks).
+pub fn target_power(state: &str) -> Option<u8> {
+    let (name, properties) = state.split_once('[').unwrap_or((state, ""));
+    (name == "minecraft:target").then(|| {
+        properties
+            .trim_end_matches(']')
+            .split(',')
+            .find_map(|p| p.strip_prefix("power="))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+/// The target window (`gallery`): where both sides hold a target, both powered, at different
+/// levels, Plank's side gets Paper's state. Returns the number of such targets.
+pub fn excuse_target_power(paper: &NormalizedWorld, plank: &mut NormalizedWorld) -> usize {
+    let mut excused = 0;
+    for (pos, chunk) in &mut plank.chunks {
+        let Some(reference) = paper.chunks.get(pos) else {
+            continue;
+        };
+        for section in &mut chunk.sections {
+            let Some(theirs) = reference.sections.iter().find(|s| s.y == section.y) else {
+                continue;
+            };
+            let has_target = |p: &Paletted| p.palette.iter().any(|s| target_power(s).is_some());
+            if !has_target(&section.blocks) || !has_target(&theirs.blocks) {
+                continue;
+            }
+            let mut values: Vec<String> = (0..SECTION_BLOCKS)
+                .map(|i| section.blocks.get(i).to_owned())
+                .collect();
+            let mut changed = false;
+            for (i, value) in values.iter_mut().enumerate() {
+                let left = theirs.blocks.get(i);
+                if let (Some(a), Some(b)) = (target_power(left), target_power(value))
+                    && a != b
+                    && a > 0
+                    && b > 0
+                {
+                    left.clone_into(value);
+                    excused += 1;
+                    changed = true;
+                }
+            }
+            if changed {
+                section.blocks = Paletted::from_values(&values);
+            }
+        }
+    }
+    excused
+}
+
+/// How many blocks of `block` (any state) a world holds.
+pub fn count_blocks(world: &NormalizedWorld, block: &str) -> usize {
+    let matches = |state: &str| state.split('[').next() == Some(block);
+    world
+        .chunks
+        .values()
+        .flat_map(|chunk| &chunk.sections)
+        .filter(|section| section.blocks.palette.iter().any(|s| matches(s)))
+        .map(|section| {
+            (0..SECTION_BLOCKS)
+                .filter(|&i| matches(section.blocks.get(i)))
+                .count()
+        })
+        .sum()
 }
 
 /// Mean and sample standard deviation.
@@ -1657,6 +2069,38 @@ const fn items_scatter(kind: ScenarioKind) -> bool {
     matches!(kind, ScenarioKind::Craters)
 }
 
+/// The census group of a projectile in a gallery scenario (`minecraft:arrow in fast`);
+/// `None` for other entities and other kinds.
+pub fn projectile_group(scenario: &EntityScenario, entity: &SavedEntity) -> Option<String> {
+    (scenario.kind == ScenarioKind::Gallery && PROJECTILES.contains(&entity.id.as_str())).then(
+        || {
+            format!(
+                "{} in {}",
+                entity.id,
+                scenario.zone_of(entity.pos).unwrap_or("no zone")
+            )
+        },
+    )
+}
+
+/// Whether a saved projectile is in the ground (`inGround` true).
+fn in_ground(entity: &SavedEntity) -> bool {
+    entity
+        .values
+        .get("inGround")
+        .is_some_and(|v| v == "1b" || v == "true")
+}
+
+/// An entity's compared values as one line.
+fn values_text(entity: &SavedEntity) -> String {
+    entity
+        .values
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The entity comparison (see the module documentation).
 #[allow(clippy::too_many_lines, reason = "one pass per rule")]
 pub fn compare_entities(
@@ -1679,6 +2123,20 @@ pub fn compare_entities(
     let mut data = AddedDifferences::default();
     let mut anvil_items = AddedDifferences::default();
     let anywhere = ChunkCoord::new(0, 0);
+    let regroup = |side: &[SavedEntity]| -> Vec<SavedEntity> {
+        side.iter()
+            .cloned()
+            .map(|mut e| {
+                if let Some(group) = projectile_group(scenario, &e) {
+                    e.group = group;
+                }
+                e
+            })
+            .collect()
+    };
+    let (paper, plank) = (regroup(paper), regroup(plank));
+    let (paper, plank) = (paper.as_slice(), plank.as_slice());
+    let mut projectiles = Vec::new();
     let summary = |totals: &BTreeMap<&str, u64>| {
         totals
             .iter()
@@ -1727,6 +2185,11 @@ pub fn compare_entities(
             right.get(group).copied().unwrap_or(0),
         );
         let is_item = group.starts_with("item ");
+        let is_projectile = paper
+            .iter()
+            .chain(plank)
+            .any(|e| e.group == *group && projectile_group(scenario, e).is_some());
+        let random_total = (is_item && items_scatter(scenario.kind)) || is_projectile;
         if a != b {
             let example = Example {
                 chunk: anywhere,
@@ -1740,7 +2203,7 @@ pub fn compare_entities(
             let bound = 3.0 * ((a + b) as f64).sqrt() + 2.0;
             #[allow(clippy::cast_precision_loss, reason = "entity counts")]
             let within = (a.abs_diff(b) as f64) <= bound;
-            if is_item && items_scatter(scenario.kind) && within {
+            if random_total && within {
                 count_random.push(example);
             } else {
                 count.push(example);
@@ -1768,6 +2231,34 @@ pub fn compare_entities(
             });
         }
         if is_item && items_scatter(scenario.kind) {
+            continue;
+        }
+        if is_projectile {
+            let grounded = |side: &[SavedEntity]| side.iter().filter(|e| in_ground(e)).count();
+            projectiles.push(format!(
+                "{group}: Paper {} ({} in the ground), Plank {} ({} in the ground)",
+                ours.len(),
+                grounded(&ours),
+                theirs.len(),
+                grounded(&theirs)
+            ));
+            let rows = |side: &[SavedEntity]| -> BTreeSet<String> {
+                side.iter().map(values_text).collect()
+            };
+            let (ra, rb) = (rows(&ours), rows(&theirs));
+            if !ours.is_empty() && !theirs.is_empty() && ra != rb {
+                let only = |x: &BTreeSet<String>, y: &BTreeSet<String>| {
+                    x.difference(y).cloned().collect::<Vec<_>>().join("; ")
+                };
+                data.push(Example {
+                    chunk: anywhere,
+                    block: None,
+                    section: None,
+                    left: only(&ra, &rb),
+                    right: only(&rb, &ra),
+                    note: Some(format!("{group}: value rows on one side only")),
+                });
+            }
             continue;
         }
         // Units: an item stack once per item, so merges do not matter.
@@ -1803,43 +2294,54 @@ pub fn compare_entities(
                 ));
             }
             if !is_item && checked_pairs.insert((ua[ia], ub[ib])) && ea.values != eb.values {
-                let text = |e: &SavedEntity| {
-                    e.values
-                        .iter()
-                        .map(|(k, v)| format!("{k}={v}"))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                };
                 data.push(Example {
                     chunk: ea.chunk,
                     block: Some(block_of_pos(ea.pos)),
                     section: None,
-                    left: text(ea),
-                    right: text(eb),
+                    left: values_text(ea),
+                    right: values_text(eb),
                     note: Some(format!("{group}: values")),
                 });
             }
         }
+        // An item cluster's random spawn motion can carry a unit beyond the tolerance: when
+        // the group's totals match, an unmatched item is scatter (M10b lead ruling).
+        let unmatched_scatter = is_item && a == b;
+        let (missing, extra) = if unmatched_scatter {
+            (
+                "no Plank counterpart within the tolerance; the totals match",
+                "no Paper counterpart within the tolerance; the totals match",
+            )
+        } else {
+            (
+                "no Plank counterpart within the tolerance",
+                "no Paper counterpart within the tolerance",
+            )
+        };
+        let found = if unmatched_scatter {
+            &mut scatter
+        } else {
+            &mut position
+        };
         for (ia, used) in used_a.iter().enumerate() {
             if !used {
-                let e = &ours[ua[ia]];
-                position.push(entity_example(
-                    e,
-                    None,
-                    group,
-                    "no Plank counterpart within the tolerance",
-                ));
+                found.push(entity_example(&ours[ua[ia]], None, group, missing));
             }
         }
         for (ib, used) in used_b.iter().enumerate() {
             if !used {
-                let e = &theirs[ub[ib]];
-                let mut example =
-                    entity_example(e, None, group, "no Paper counterpart within the tolerance");
+                let mut example = entity_example(&theirs[ub[ib]], None, group, extra);
                 std::mem::swap(&mut example.left, &mut example.right);
-                position.push(example);
+                found.push(example);
             }
         }
+    }
+    if !projectiles.is_empty() {
+        report.notes.push(format!(
+            "projectiles on disk per zone (totals compared within 3√(a + b) + 2, positions not \
+             matched): {}",
+            projectiles.join("; ")
+        ));
     }
     for (label, side) in [("Paper", paper), ("Plank", plank)] {
         for e in side {
@@ -1886,10 +2388,12 @@ pub fn compare_entities(
         IGNORED_KEYS.join(", "),
         IGNORED_PREFIXES.join(", "),
         scenario.tolerance,
-        if items_scatter(scenario.kind) {
-            "; items compared by totals only (statistical bound 3√(a + b) + 2)"
-        } else {
-            ""
+        match scenario.kind {
+            ScenarioKind::Craters => {
+                "; items compared by totals only (statistical bound 3√(a + b) + 2)"
+            }
+            ScenarioKind::Gallery => "; projectiles compared per zone by totals and value rows",
+            _ => "; an unmatched item is scatter when its group's totals match",
         }
     ));
     report
@@ -1930,6 +2434,154 @@ fn entity_example(
         right: other.map_or_else(|| "-".to_owned(), show),
         note: Some(format!("{group}: {note}")),
     }
+}
+
+// =============================================================================================
+// Lamps (gallery)
+// =============================================================================================
+
+/// One lamp's pulses on one server, in ticks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LampStats {
+    /// Pulses (unlit to lit).
+    pub pulses: u32,
+    /// Ticks lit (a pulse still lit at the end counts up to the last step).
+    pub on_ticks: u32,
+    /// The lengths of the closed pulses, in order.
+    pub lengths: Vec<u32>,
+    /// Whether the lamp was lit at the end.
+    pub lit_at_end: bool,
+}
+
+impl LampStats {
+    /// The median length of the closed pulses (the lower middle one; `None` without one).
+    pub fn median(&self) -> Option<u32> {
+        let mut sorted = self.lengths.clone();
+        sorted.sort_unstable();
+        sorted.get(sorted.len().saturating_sub(1) / 2).copied()
+    }
+}
+
+/// A lamp's pulses from its changes (milliseconds after the steps started), with `tick_ms`
+/// milliseconds per tick, over `steps` ticks. Repeated states (a lamp updated without a
+/// change) are ignored.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "tick counts of a run of at most 24000 steps"
+)]
+pub fn lamp_stats(changes: &[(f64, bool)], tick_ms: f64, steps: u32) -> LampStats {
+    let tick_ms = if tick_ms.is_finite() && tick_ms > 0.0 {
+        tick_ms
+    } else {
+        TICK_MS
+    };
+    let ticks = |ms: f64| (ms / tick_ms).clamp(0.0, f64::from(steps));
+    let mut stats = LampStats::default();
+    let mut lit_since: Option<f64> = None;
+    for &(at, lit) in changes {
+        match (lit, lit_since) {
+            (true, None) => {
+                stats.pulses += 1;
+                lit_since = Some(ticks(at));
+            }
+            (false, Some(since)) => {
+                let length = (ticks(at) - since).round().max(0.0) as u32;
+                stats.lengths.push(length);
+                stats.on_ticks += length;
+                lit_since = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(since) = lit_since {
+        stats.on_ticks += (f64::from(steps) - since).round().max(0.0) as u32;
+        stats.lit_at_end = true;
+    }
+    stats
+}
+
+/// Whether two counts agree within `3 √(a + b) + 2 + slack`.
+#[allow(clippy::cast_precision_loss, reason = "tick counts")]
+fn counts_agree(a: u32, b: u32, slack: u32) -> bool {
+    let bound = 3.0 * f64::from(a + b).sqrt() + 2.0 + f64::from(slack);
+    f64::from(a.abs_diff(b)) <= bound
+}
+
+/// The lamp comparison of a gallery run (see the module documentation): a notes-only report
+/// and the failures.
+pub fn compare_lamps(
+    scenario: &EntityScenario,
+    steps: u32,
+    paper: &FrozenCapture,
+    plank: &FrozenCapture,
+) -> (DiffReport, Vec<String>) {
+    let mut report = empty_report(
+        Scope::Disk,
+        &format!("Lamps during `{}`: Paper vs Plank", scenario.name),
+        (crate::disk::PAPER_LABEL, crate::plank_source::LABEL),
+        scenario.lamps.len(),
+    );
+    let mut failures = Vec::new();
+    report.notes.push(format!(
+        "measured tick length during the {steps} steps: Paper {:.1} ms, Plank {:.1} ms",
+        paper.tick_ms, plank.tick_ms
+    ));
+    let stats = |capture: &FrozenCapture, index: usize| {
+        capture
+            .lamps
+            .get(index)
+            .map_or_else(LampStats::default, |t| {
+                lamp_stats(&t.changes, capture.tick_ms, steps)
+            })
+    };
+    let show = |s: &LampStats| {
+        format!(
+            "{} pulses, {} ticks lit, median {}{}",
+            s.pulses,
+            s.on_ticks,
+            s.median().map_or_else(|| "-".to_owned(), |m| m.to_string()),
+            if s.lit_at_end { ", lit at the end" } else { "" }
+        )
+    };
+    for (index, lamp) in scenario.lamps.iter().enumerate() {
+        let (a, b) = (stats(paper, index), stats(plank, index));
+        report.notes.push(format!(
+            "lamp {} {:?}: Paper {}; Plank {}",
+            lamp.name,
+            lamp.pos,
+            show(&a),
+            show(&b)
+        ));
+        let name = &lamp.name;
+        if (a.pulses == 0) != (b.pulses == 0) {
+            failures.push(format!(
+                "lamp {name}: lit on one side only: Paper {} pulses, Plank {}",
+                a.pulses, b.pulses
+            ));
+        } else if !counts_agree(a.pulses, b.pulses, 0) {
+            failures.push(format!(
+                "lamp {name}: pulses differ beyond 3√(a + b) + 2: Paper {}, Plank {}",
+                a.pulses, b.pulses
+            ));
+        }
+        if !counts_agree(a.on_ticks, b.on_ticks, a.pulses.max(b.pulses)) {
+            failures.push(format!(
+                "lamp {name}: ticks lit differ beyond 3√(a + b) + 2 + one per pulse: Paper {}, \
+                 Plank {}",
+                a.on_ticks, b.on_ticks
+            ));
+        }
+        if let (Some(ma), Some(mb)) = (a.median(), b.median())
+            && ma.abs_diff(mb) > PULSE_SLACK
+        {
+            failures.push(format!(
+                "lamp {name}: median pulse lengths differ by more than {PULSE_SLACK} ticks: \
+                 Paper {ma}, Plank {mb}"
+            ));
+        }
+    }
+    (report, failures)
 }
 
 // =============================================================================================
@@ -2316,7 +2968,10 @@ steps 100
     fn malformed_scenarios_are_refused() {
         let error = |text: &str| format!("{:#}", EntityScenario::parse(text, "x").unwrap_err());
         assert!(error(&DROP.replace("kind drop\n", "")).contains("no `kind`"));
-        assert!(error(&DROP.replace("kind drop", "kind boom")).contains("drop, craters or living"));
+        assert!(
+            error(&DROP.replace("kind drop", "kind boom"))
+                .contains("drop, craters, living or gallery")
+        );
         assert!(error(&DROP.replace("steps 100\n", "")).contains("no `steps`"));
         assert!(error(&format!("{DROP}set 1 -60 1 minecraft:stone\n")).contains("after a trigger"));
         assert!(error(&format!("{DROP}site 1 2 3\n")).contains("craters"));
@@ -2439,9 +3094,21 @@ health_tolerance 4
         let report = compare_entities(&s, (&paper, &plank), 9, &options, &known);
         assert_eq!(report.category(Category::EntityCount).unwrap().count, 1);
         assert_eq!(report.category(Category::EntityPosition).unwrap().count, 1);
+        // Far away with matching totals: scatter (M10b lead ruling); with other totals the
+        // unmatched units are positions.
         let plank = [entity("item minecraft:sand", [15.6, -60.0, 5.5], 2)];
         let report = compare_entities(&s, (&paper, &plank), 9, &options, &known);
-        assert_eq!(report.category(Category::EntityPosition).unwrap().count, 4);
+        assert!(report.category(Category::EntityPosition).is_none());
+        assert_eq!(report.category(Category::EntityScatter).unwrap().count, 4);
+        assert_eq!(report.verdict(), crate::diff::Verdict::KnownOnly);
+        let plank = [entity("item minecraft:sand", [15.6, -60.0, 5.5], 3)];
+        let report = compare_entities(&s, (&paper, &plank), 9, &options, &known);
+        assert_eq!(report.category(Category::EntityPosition).unwrap().count, 5);
+        // Not for other entities: a falling block far away is a position.
+        let paper_tnt = [entity("minecraft:tnt", [5.5, -60.0, 5.5], 1)];
+        let plank_tnt = [entity("minecraft:tnt", [12.5, -60.0, 5.5], 1)];
+        let report = compare_entities(&s, (&paper_tnt, &plank_tnt), 9, &options, &known);
+        assert_eq!(report.category(Category::EntityPosition).unwrap().count, 2);
         // Saved in the wrong chunk.
         let mut wrong = entity("item minecraft:sand", [5.6, -60.0, 5.5], 2);
         wrong.chunk = ChunkCoord::new(1, 0);
@@ -2463,6 +3130,248 @@ health_tolerance 4
         let plank = [entity("item minecraft:dirt", [9.5, -60.0, 5.5], 90)];
         let report = compare_entities(&craters, (&paper, &plank), 9, &options, &known);
         assert_eq!(report.verdict(), crate::diff::Verdict::Different);
+    }
+
+    const GALLERY: &str = "\
+kind gallery
+player 24 -60 16
+area 8 16 1
+steps 400
+set 7 -57 5 minecraft:target[power=0]
+set 7 -57 4 minecraft:redstone_lamp[lit=false]
+lamp t1 7 -57 4
+zone fast 2 -62 2 9 -54 15
+zone slow 2 -62 18 11 -54 31
+trigger setblock 4 -56 7 minecraft:redstone_block
+";
+
+    #[test]
+    fn gallery_scenarios() {
+        let s = EntityScenario::parse(GALLERY, "gallery").unwrap();
+        assert_eq!(s.kind, ScenarioKind::Gallery);
+        assert!(s.kind.frozen());
+        assert_eq!(
+            s.lamps,
+            [Lamp {
+                name: "t1".to_owned(),
+                pos: [7, -57, 4]
+            }]
+        );
+        assert_eq!(s.zones.len(), 2);
+        assert_eq!(s.zone_of([7.5, -56.9, 5.1]), Some("fast"));
+        assert_eq!(s.zone_of([9.99, -62.0, 31.99]), Some("slow"));
+        assert_eq!(s.zone_of([12.0, -60.0, 20.0]), None);
+        s.check(6).unwrap();
+        let error = |text: &str| format!("{:#}", EntityScenario::parse(text, "x").unwrap_err());
+        assert!(error(&GALLERY.replace("lamp t1 7 -57 4\n", "")).contains("needs a `lamp`"));
+        assert!(error(&GALLERY.replace("lamp t1", "lamp")).contains("starts with a name"));
+        assert!(error(&format!("{GALLERY}lamp t2 7 -57 4\n")).contains("given twice"));
+        assert!(error(&format!("{GALLERY}zone fast 0 0 0 1 1 1\n")).contains("given twice"));
+        assert!(error(&format!("{DROP}lamp t1 5 -50 5\n")).contains("gallery"));
+        assert!(error(&format!("{DROP}zone z 0 0 0 1 1 1\n")).contains("gallery"));
+        let far = GALLERY.replace("lamp t1 7 -57 4", "lamp t1 200 -57 4");
+        assert!(EntityScenario::parse(&far, "x").unwrap().check(6).is_err());
+    }
+
+    #[test]
+    fn lamp_pulses_from_changes() {
+        // 50 ms ticks: lit at tick 10 for 24 ticks, a repeated lit update, lit again at 100
+        // until the end (tick 120).
+        let changes = [
+            (500.0, true),
+            (600.0, true),
+            (1700.0, false),
+            (5000.0, true),
+        ];
+        let stats = lamp_stats(&changes, 50.0, 120);
+        assert_eq!(stats.pulses, 2);
+        assert_eq!(stats.lengths, [24]);
+        assert_eq!(stats.on_ticks, 24 + 20);
+        assert!(stats.lit_at_end);
+        assert_eq!(stats.median(), Some(24));
+        // A slower server: the measured tick length converts the same changes.
+        let slow = lamp_stats(&changes.map(|(t, l)| (t * 1.2, l)), 60.0, 120);
+        assert_eq!(slow, stats);
+        assert_eq!(lamp_stats(&[], 50.0, 10).median(), None);
+        assert!(counts_agree(40, 40, 0));
+        assert!(counts_agree(40, 30, 0));
+        assert!(!counts_agree(40, 0, 0));
+    }
+
+    #[test]
+    fn lamps_are_compared_per_lamp() {
+        let s = EntityScenario::parse(GALLERY, "gallery").unwrap();
+        // Twelve 24-tick pulses, every 32 ticks.
+        let pulses = |count: u32, length: f64, shift: f64| -> FrozenCapture {
+            let changes = (0..count)
+                .flat_map(|i| {
+                    let on = (f64::from(i) * 32.0 + 5.0 + shift) * 50.0;
+                    [(on, true), (on + length * 50.0, false)]
+                })
+                .collect();
+            FrozenCapture {
+                lamps: vec![LampTrace {
+                    name: "t1".to_owned(),
+                    changes,
+                }],
+                tick_ms: 50.0,
+                ..FrozenCapture::default()
+            }
+        };
+        let paper = pulses(12, 24.0, 0.0);
+        let (report, failures) = compare_lamps(&s, 400, &paper, &pulses(12, 24.0, 0.4));
+        assert!(failures.is_empty(), "{failures:?}");
+        assert!(report.notes.iter().any(|n| n.contains("12 pulses")));
+        assert_eq!(report.verdict(), crate::diff::Verdict::Equal);
+        // Pulses missing, or pulses of another length (a target held 8 ticks, not 20).
+        let (_, failures) = compare_lamps(&s, 400, &paper, &pulses(0, 24.0, 0.0));
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        let (_, failures) = compare_lamps(&s, 400, &paper, &pulses(12, 12.0, 0.0));
+        assert!(
+            failures.iter().any(|f| f.contains("median")),
+            "{failures:?}"
+        );
+    }
+
+    #[test]
+    fn gallery_projectiles_by_zone() {
+        let s = EntityScenario::parse(GALLERY, "gallery").unwrap();
+        let options = DiffOptions::default();
+        let known = KnownDifferences::default();
+        let arrow = |pos: [f64; 3], ground: bool| {
+            let mut e = entity("minecraft:arrow", pos, 1);
+            e.values = [
+                (
+                    "inGround".to_owned(),
+                    if ground { "1b" } else { "0b" }.to_owned(),
+                ),
+                ("pickup".to_owned(), "1b".to_owned()),
+            ]
+            .into_iter()
+            .collect();
+            e
+        };
+        assert_eq!(
+            projectile_group(&s, &arrow([7.5, -57.0, 6.1], true)).as_deref(),
+            Some("minecraft:arrow in fast")
+        );
+        assert_eq!(
+            projectile_group(&s, &arrow([30.5, -60.0, 6.1], true)).as_deref(),
+            Some("minecraft:arrow in no zone")
+        );
+        assert_eq!(
+            projectile_group(&s, &entity("minecraft:tnt", [7.5, -57.0, 6.1], 1)),
+            None
+        );
+        // Ten arrows in the fast zone against eleven, scattered: random counts, no positions.
+        let paper: Vec<SavedEntity> = (0..10)
+            .map(|i| arrow([7.5 + f64::from(i) * 0.03, -56.8, 6.05], true))
+            .collect();
+        let mut plank: Vec<SavedEntity> = (0..11)
+            .map(|i| arrow([7.2 + f64::from(i) * 0.05, -56.6, 6.05], true))
+            .collect();
+        let report = compare_entities(&s, (&paper, &plank), 9, &options, &known);
+        assert!(report.category(Category::EntityPosition).is_none());
+        assert!(report.category(Category::EntityCount).is_none());
+        assert_eq!(
+            report.category(Category::EntityCountRandom).unwrap().count,
+            1
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("minecraft:arrow in fast: Paper 10 (10 in the ground)"))
+        );
+        assert_eq!(report.verdict(), crate::diff::Verdict::KnownOnly);
+        // An arrow still flying on one side only: its value row differs.
+        plank[0] = arrow([7.5, -56.6, 7.5], false);
+        let report = compare_entities(&s, (&paper, &plank), 9, &options, &known);
+        assert_eq!(report.category(Category::EntityData).unwrap().count, 1);
+        // No arrows at all on one side: beyond the bound.
+        let many: Vec<SavedEntity> = (0..30).map(|_| arrow([7.5, -56.8, 6.05], true)).collect();
+        let report = compare_entities(&s, (&many, &[]), 9, &options, &known);
+        assert_eq!(report.category(Category::EntityCount).unwrap().count, 1);
+    }
+
+    /// One chunk at (0, 0) of one section (y -4) holding `blocks` at local indices.
+    fn section_world(blocks: &[(usize, &str)]) -> NormalizedWorld {
+        let mut values = vec!["minecraft:air"; SECTION_BLOCKS];
+        for &(i, state) in blocks {
+            values[i] = state;
+        }
+        let mut world = NormalizedWorld::new(
+            crate::model::SourceInfo {
+                kind: SourceKind::PaperDisk,
+                label: "x".to_owned(),
+                details: BTreeMap::new(),
+            },
+            "minecraft:overworld",
+            -4,
+            1,
+        );
+        let pos = ChunkCoord::new(0, 0);
+        world.chunks.insert(
+            pos,
+            crate::model::NormalizedChunk {
+                pos,
+                status: "minecraft:full".to_owned(),
+                min_section_y: -4,
+                sections: vec![crate::model::NormalizedSection {
+                    y: -4,
+                    blocks: Paletted::from_values(values),
+                    biomes: Paletted::single("minecraft:plains"),
+                    non_air: None,
+                    fluids: None,
+                }],
+                heightmaps: BTreeMap::new(),
+                light: None,
+                block_entities: Vec::new(),
+            },
+        );
+        world
+    }
+
+    #[test]
+    fn target_window_and_fire_count() {
+        assert_eq!(target_power("minecraft:target[power=7]"), Some(7));
+        assert_eq!(target_power("minecraft:target"), Some(0));
+        assert_eq!(target_power("minecraft:stone"), None);
+        let paper = section_world(&[
+            (1, "minecraft:target[power=7]"),
+            (2, "minecraft:target[power=3]"),
+            (3, "minecraft:target[power=0]"),
+            (
+                4,
+                "minecraft:fire[age=0,east=false,north=false,south=false,up=false,west=false]",
+            ),
+        ]);
+        let mut plank = section_world(&[
+            (1, "minecraft:target[power=15]"),
+            (2, "minecraft:target[power=0]"),
+            (3, "minecraft:target[power=0]"),
+        ]);
+        // Both powered: excused; powered on one side only: left for the differ.
+        assert_eq!(excuse_target_power(&paper, &mut plank), 1);
+        let chunk = &plank.chunks[&ChunkCoord::new(0, 0)];
+        assert_eq!(chunk.sections[0].blocks.get(1), "minecraft:target[power=7]");
+        assert_eq!(chunk.sections[0].blocks.get(2), "minecraft:target[power=0]");
+        assert_eq!(count_blocks(&paper, "minecraft:fire"), 1);
+        assert_eq!(count_blocks(&plank, "minecraft:fire"), 0);
+    }
+
+    #[test]
+    fn block_changes_decode() {
+        use plank_protocol::Encode as _;
+        let mut body = Vec::new();
+        BlockUpdate {
+            pos: plank_types::BlockPos { x: 7, y: -57, z: 4 },
+            state: plank_protocol::types::VarInt(42),
+        }
+        .encode(&mut body)
+        .unwrap();
+        assert_eq!(block_changes(cb::BLOCK_UPDATE, &body), [([7, -57, 4], 42)]);
+        assert!(block_changes(cb::SET_HEALTH, &body).is_empty());
     }
 
     #[test]
@@ -2523,10 +3432,29 @@ health_tolerance 4
             }
         }
         names.sort();
-        assert_eq!(names, ["drop", "survival-soak", "tnt-field"]);
+        assert_eq!(names, ["drop", "gallery", "survival-soak", "tnt-field"]);
         let load = |name: &str| {
             EntityScenario::load(&scenarios_dir().join(format!("{name}.txt"))).unwrap()
         };
+        let gallery = load("gallery");
+        assert_eq!(gallery.kind, ScenarioKind::Gallery);
+        assert_eq!(gallery.lamps.len(), 5);
+        for lamp in &gallery.lamps {
+            assert_eq!(
+                gallery.built_at(lamp.pos),
+                Some("minecraft:redstone_lamp[lit=false]"),
+                "{}",
+                lamp.name
+            );
+        }
+        assert_eq!(
+            gallery
+                .zones
+                .iter()
+                .map(|z| z.name.as_str())
+                .collect::<Vec<_>>(),
+            ["fast", "slow"]
+        );
         assert_eq!(load("drop").kind, ScenarioKind::Drop);
         let tnt = load("tnt-field");
         assert_eq!(tnt.kind, ScenarioKind::Craters);

@@ -6,8 +6,8 @@
 //! ```
 //!
 //! The frozen scenarios (`drop`, `tnt-field`) are cheap and run at their full length; the living
-//! one (`survival-soak`) runs 30 seconds instead of 120. The full runs are the world lab's
-//! milestone close. Each report is written under the temporary directory and its summary
+//! one (`survival-soak`) runs 30 seconds instead of 120 and the projectile `gallery` (M10b)
+//! 400 steps instead of 2000. The full runs are the world lab's milestone close. Each report is written under the temporary directory and its summary
 //! printed with every category and its first examples.
 
 #![cfg(feature = "docker")]
@@ -65,9 +65,9 @@ fn print_diff(name: &str, diff: &DiffReport) {
     }
 }
 
-/// Runs the shipped scenario `name` (with `seconds` for a living one), writes and prints the
-/// report and checks that it ran: no error.
-fn run_small(name: &str, seconds: Option<u32>) -> RunReport {
+/// Runs the shipped scenario `name` (with `steps` for a frozen one, `seconds` for a living
+/// one), writes and prints the report and checks that it ran: no error.
+fn run_small(name: &str, steps: Option<u32>, seconds: Option<u32>) -> RunReport {
     let scenario = EntityScenario::load(&entities::scenarios_dir().join(format!("{name}.txt")))
         .expect("the shipped scenario");
     let out = out_dir(name);
@@ -75,7 +75,7 @@ fn run_small(name: &str, seconds: Option<u32>) -> RunReport {
         scenario,
         view_distance: 6,
         diff: DiffOptions::default(),
-        steps: None,
+        steps,
         seconds,
         out_dir: out.clone(),
     };
@@ -124,7 +124,7 @@ fn assert_passes(diff: &DiffReport) {
 
 #[test]
 fn drop_matches_on_disk_and_by_census() {
-    let report = run_small("drop", None);
+    let report = run_small("drop", None, None);
     let disk = report.disk.as_ref().expect("a disk comparison");
     assert_eq!(disk.chunks_compared, 9);
     assert!(disk.compared.contains(&Category::AnvilDamage));
@@ -137,7 +137,7 @@ fn drop_matches_on_disk_and_by_census() {
 
 #[test]
 fn tnt_field_matches_by_crater_statistics() {
-    let report = run_small("tnt-field", None);
+    let report = run_small("tnt-field", None, None);
     let disk = report.disk.as_ref().expect("a disk comparison");
     assert_eq!(disk.chunks_compared, 9);
     assert!(disk.compared.contains(&Category::CraterRing));
@@ -148,9 +148,32 @@ fn tnt_field_matches_by_crater_statistics() {
 
 #[test]
 fn survival_soak_matches_by_health_and_food() {
-    let report = run_small("survival-soak", Some(30));
+    let report = run_small("survival-soak", None, Some(30));
     assert!(report.disk.is_none());
     let living = extra(&report, "living");
     assert_eq!(living.chunks_compared, 4);
     assert_passes(living);
+}
+
+/// 400 steps of the gallery: both clocks run, the dispensers still hold ammunition, arrows
+/// stand in the targets and the button; the lamps' pulses, the projectiles per zone and the
+/// blocks on disk must agree.
+#[test]
+fn gallery_short_volley_matches_by_lamps_and_zones() {
+    let report = run_small("gallery", Some(400), None);
+    let disk = report.disk.as_ref().expect("a disk comparison");
+    assert_eq!(disk.chunks_compared, 9);
+    let entities = extra(&report, "entities");
+    assert!(
+        entities
+            .notes
+            .iter()
+            .any(|n| n.contains("minecraft:arrow in fast")),
+        "{:#?}",
+        entities.notes
+    );
+    let lamps = extra(&report, "lamps");
+    assert_eq!(lamps.chunks_compared, 5);
+    assert_passes(disk);
+    assert_passes(entities);
 }

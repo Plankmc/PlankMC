@@ -1,0 +1,87 @@
+# M10b world lab: a shooting gallery, dispensers on two clocks firing at targets wired to lamps
+# and at a wooden button (M10b design §3 W3-WL, §4).
+#
+# Two repeater rings on stone platforms at y -57 (the dust and the repeaters at y -56), each
+# with one pulse circulating (8 ticks on): ring F (four repeaters of delay 4, a pulse every 32
+# ticks) at x 4..7, z 8..9 and ring S (eight repeaters, every 64 ticks) at x 4..9, z 24..25.
+# A ring corner dust powers the dispenser under it; every dispenser holds one stack in slot 0
+# (one slot: which slot a dispenser picks is random), so it fires that many times and then
+# only clicks:
+#
+# * F, north (7, -57, 8): 40 arrows at a target two blocks away (7, -57, 5); lamp behind it;
+# * F, south (7, -57, 9): 16 snowballs at a target (7, -57, 12); lamp behind it;
+# * F, down (4, -57, 9): 40 arrows onto a wooden button on the grass (4, -60, 9): an arrow in
+#   it holds it pressed; the button powers the grass under it and the lamp beside that
+#   (3, -61, 9);
+# * S, north (9, -57, 24): 24 arrows at a target (9, -57, 21); lamp behind it;
+# * S, south (9, -57, 25): 24 fire charges at a target (9, -57, 28); lamp behind it. The fire
+#   lands in front of the target (9, -57, 27) on a stone (`fire_spread_radius_around_player`
+#   is 0: it never ages, burns or goes out).
+#
+# The triggers start each ring with a redstone block beside its west corner, taken away again
+# in the same frozen tick (the first repeater stretches the pulse to its delay). Firing ends
+# near tick 1300 (F) and 1540 (S); arrows stay 1200 ticks in the ground, so after the 2000
+# steps the last 15 or so of F's and 12 or so of S's are on disk. Compared: every lamp's
+# pulses, on-ticks and median pulse length (sampled from the observer's block updates,
+# statistical: spreads are random); the arrows on disk per zone (rate) by total and data; the
+# blocks on disk exactly (a powered target's level depends on where the projectile hit and is
+# compared as powered or not), the fire included.
+
+name    gallery
+kind    gallery
+player  24 -60 16
+area    8 16 1
+steps   2000
+
+# Ring F: platform, dispensers, the ring.
+fill 4 -57 8 7 -57 9 minecraft:stone
+set 7 -57 8 minecraft:dispenser[facing=north,triggered=false]{Items:[{Slot:0b,id:"minecraft:arrow",count:40}]}
+set 7 -57 9 minecraft:dispenser[facing=south,triggered=false]{Items:[{Slot:0b,id:"minecraft:snowball",count:16}]}
+set 4 -57 9 minecraft:dispenser[facing=down,triggered=false]{Items:[{Slot:0b,id:"minecraft:arrow",count:40}]}
+set 4 -56 8 minecraft:redstone_wire[east=side,north=none,power=0,south=side,west=none]
+set 5 -56 8 minecraft:repeater[delay=4,facing=west,locked=false,powered=false]
+set 6 -56 8 minecraft:repeater[delay=4,facing=west,locked=false,powered=false]
+set 7 -56 8 minecraft:redstone_wire[east=none,north=none,power=0,south=side,west=side]
+set 7 -56 9 minecraft:redstone_wire[east=none,north=side,power=0,south=none,west=side]
+set 6 -56 9 minecraft:repeater[delay=4,facing=east,locked=false,powered=false]
+set 5 -56 9 minecraft:repeater[delay=4,facing=east,locked=false,powered=false]
+set 4 -56 9 minecraft:redstone_wire[east=side,north=side,power=0,south=none,west=none]
+# Ring F's lanes.
+set 7 -57 5 minecraft:target[power=0]
+set 7 -57 4 minecraft:redstone_lamp[lit=false]
+set 7 -57 12 minecraft:target[power=0]
+set 7 -57 13 minecraft:redstone_lamp[lit=false]
+set 4 -60 9 minecraft:oak_button[face=floor,facing=north,powered=false]
+set 3 -61 9 minecraft:redstone_lamp[lit=false]
+
+# Ring S: platform, dispensers, the ring.
+fill 4 -57 24 9 -57 25 minecraft:stone
+set 9 -57 24 minecraft:dispenser[facing=north,triggered=false]{Items:[{Slot:0b,id:"minecraft:arrow",count:24}]}
+set 9 -57 25 minecraft:dispenser[facing=south,triggered=false]{Items:[{Slot:0b,id:"minecraft:fire_charge",count:24}]}
+set 4 -56 24 minecraft:redstone_wire[east=side,north=none,power=0,south=side,west=none]
+fill 5 -56 24 8 -56 24 minecraft:repeater[delay=4,facing=west,locked=false,powered=false]
+set 9 -56 24 minecraft:redstone_wire[east=none,north=none,power=0,south=side,west=side]
+set 9 -56 25 minecraft:redstone_wire[east=none,north=side,power=0,south=none,west=side]
+fill 5 -56 25 8 -56 25 minecraft:repeater[delay=4,facing=east,locked=false,powered=false]
+set 4 -56 25 minecraft:redstone_wire[east=side,north=side,power=0,south=none,west=none]
+# Ring S's lanes.
+set 9 -57 21 minecraft:target[power=0]
+set 9 -57 20 minecraft:redstone_lamp[lit=false]
+set 9 -58 27 minecraft:stone
+set 9 -57 28 minecraft:target[power=0]
+set 9 -57 29 minecraft:redstone_lamp[lit=false]
+
+# Sampled lamps and the zones the projectiles on disk are counted in (one per ring: its rate).
+lamp f-arrows   7 -57 4
+lamp f-snowball 7 -57 13
+lamp f-button   3 -61 9
+lamp s-arrows   9 -57 20
+lamp s-fire     9 -57 29
+zone fast 2 -62 2 9 -54 15
+zone slow 2 -62 18 11 -54 31
+
+# Start both rings.
+trigger setblock 4 -56 7 minecraft:redstone_block
+trigger setblock 4 -56 23 minecraft:redstone_block
+trigger setblock 4 -56 7 minecraft:air
+trigger setblock 4 -56 23 minecraft:air
