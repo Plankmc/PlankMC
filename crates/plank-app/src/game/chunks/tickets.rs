@@ -4,15 +4,149 @@
 //! their chunk (625 chunks at view distance 10). The client's view distance has no effect:
 //! like vanilla, the server loads the whole area so every chunk the player may be sent has
 //! loaded neighbours (R71, R72).
+//!
+//! # Ender pearl tickets (M10b design B22; PJ §1.8)
+//!
+//! A live ender pearl owned by an online player keeps its chunk loaded with an `ender_pearl`
+//! ticket: radius 2 (the 5×5 square around the chunk), a 40-tick timeout. Asking again for a
+//! ticket that exists resets its timeout (vanilla keeps one ticket per type and level per
+//! chunk); a pearl asks whenever its ticket timer runs out (39 ticks) or it changes chunk, and
+//! the player's join asks for each pearl it re-adds. Each tick's chunk step first counts the
+//! tickets down ([`ChunkManager::purge_pearl_tickets`], vanilla's `purgeStaleTickets` before the
+//! distance updates): a ticket whose centre is still loading does not count down (the type
+//! cannot expire while unloaded); a ticket counted below zero (41 steps without a refresh)
+//! goes and its square loses one reference each, so an unwanted position unloads after the
+//! usual delay. Positions a pearl ticket needs load after the players' queues, within the
+//! global in-flight cap, so they load with no player near them.
+//!
+//! Like vanilla's ticket level 31, a ticket also simulates its centre: the ticking levels make
+//! it entity ticking and its ring block ticking (`chunks/ticking.rs`).
+//!
+//! Known difference: Plank counts pearl tickets down while `/tick freeze` holds the level
+//! (vanilla purges only while the tick rate runs normally).
 
 use std::collections::VecDeque;
 
 use plank_ports::{ConnectionId, WorldStorage};
 use plank_types::ChunkPos;
+use rustc_hash::FxHashMap;
 
 use super::{ChunkHolder, ChunkManager, HolderState, PlayerTickets, Scheduled};
 
+/// The radius of an `ender_pearl` ticket's square (`addTicketWithRadius(ENDER_PEARL, _, 2)`).
+pub(crate) const PEARL_TICKET_RADIUS: i32 = 2;
+/// The timeout of an `ender_pearl` ticket in ticks (`TicketType.ENDER_PEARL`).
+pub(crate) const PEARL_TICKET_TIMEOUT: i64 = 40;
+
+/// The level's `ender_pearl` tickets and the loads they wait for (B22).
+#[derive(Debug, Default)]
+pub(crate) struct PearlTickets {
+    /// The ticks left of each ticket, by its centre chunk.
+    left: FxHashMap<ChunkPos, i64>,
+    /// Positions a pearl ticket wants that may still need a load, in request order (nearest
+    /// the ticket's centre first).
+    queue: VecDeque<ChunkPos>,
+}
+
 impl ChunkManager {
+    /// Every position of the square of radius `radius` around `center`, row by row.
+    fn square_of(center: ChunkPos, radius: i32) -> impl Iterator<Item = ChunkPos> {
+        (center.x - radius..=center.x + radius).flat_map(move |x| {
+            (center.z - radius..=center.z + radius).map(move |z| ChunkPos::new(x, z))
+        })
+    }
+
+    /// A live pearl (or a join re-adding one) asks for an `ender_pearl` ticket at `center`:
+    /// an existing ticket's timeout is reset; a new one references its 5×5 square and queues
+    /// the positions that still need a load, nearest the centre first.
+    pub(in crate::game) fn add_pearl_ticket(&mut self, center: ChunkPos) {
+        if let Some(left) = self.pearl_tickets.left.get_mut(&center) {
+            *left = PEARL_TICKET_TIMEOUT;
+            return;
+        }
+        self.pearl_tickets.left.insert(center, PEARL_TICKET_TIMEOUT);
+        let mut wanted: Vec<ChunkPos> = Self::square_of(center, PEARL_TICKET_RADIUS).collect();
+        for &pos in &wanted {
+            self.add_ref(pos);
+        }
+        wanted.retain(|pos| {
+            self.holders
+                .get(pos)
+                .is_some_and(|h| h.state == HolderState::Queued)
+        });
+        wanted.sort_by_key(|p| {
+            let dx = i64::from(p.x - center.x);
+            let dz = i64::from(p.z - center.z);
+            (dx * dx + dz * dz, p.x, p.z)
+        });
+        self.pearl_tickets.queue.extend(wanted);
+    }
+
+    /// One count-down of the `ender_pearl` tickets (the chunk step's first part): a ticket
+    /// whose centre is not loading loses a tick; one below zero is removed and its square
+    /// loses its references (an unwanted position unloads `chunk_unload_delay_ticks` after
+    /// `now`). Expired tickets are released in ascending packed-key order.
+    pub(in crate::game) fn purge_pearl_tickets(&mut self, now: u64) {
+        let mut expired = Vec::new();
+        for (center, left) in &mut self.pearl_tickets.left {
+            let loading = self
+                .holders
+                .get(center)
+                .is_some_and(|holder| !holder.is_ready());
+            if loading {
+                continue;
+            }
+            *left -= 1;
+            if *left < 0 {
+                expired.push(*center);
+            }
+        }
+        expired.sort_unstable_by_key(|pos| pos.pack());
+        for center in expired {
+            self.pearl_tickets.left.remove(&center);
+            for pos in Self::square_of(center, PEARL_TICKET_RADIUS) {
+                self.remove_ref(pos, now);
+            }
+        }
+    }
+
+    /// The centres of the `ender_pearl` tickets, in ascending packed-key order (the ticking
+    /// levels simulate them, `ticking.rs`).
+    pub(super) fn pearl_ticket_centres(&self) -> Vec<ChunkPos> {
+        let mut centres: Vec<ChunkPos> = self.pearl_tickets.left.keys().copied().collect();
+        centres.sort_unstable_by_key(|pos| pos.pack());
+        centres
+    }
+
+    /// The ticks left of the `ender_pearl` ticket at `center`, if there is one.
+    #[cfg(test)]
+    pub(in crate::game) fn pearl_ticket_left(&self, center: ChunkPos) -> Option<i64> {
+        self.pearl_tickets.left.get(&center).copied()
+    }
+
+    /// Issues the loads the pearl tickets wait for, within the global in-flight cap; positions
+    /// no longer queued (loaded, loading for a player, or released) are skipped.
+    fn issue_pearl_loads(&mut self, storage: &dyn WorldStorage) -> u32 {
+        let mut issued = 0;
+        while self.in_flight < self.tuning.max_in_flight_chunk_loads {
+            let Some(pos) = self.pearl_tickets.queue.pop_front() else {
+                break;
+            };
+            let Some(holder) = self.holders.get_mut(&pos) else {
+                continue;
+            };
+            if holder.state != HolderState::Queued {
+                continue;
+            }
+            holder.state = HolderState::Loading { doomed: false };
+            holder.issued_by = None;
+            self.in_flight += 1;
+            storage.load_chunk(plank_ports::ChunkKey::new(self.level, pos));
+            issued += 1;
+        }
+        issued
+    }
+
     /// Whether `pos` lies in the loaded square around `center`.
     fn in_square(&self, center: ChunkPos, pos: ChunkPos) -> bool {
         (pos.x - center.x).abs() <= self.radius && (pos.z - center.z).abs() <= self.radius
@@ -20,9 +154,7 @@ impl ChunkManager {
 
     /// Every position of the loaded square around `center`.
     fn square(&self, center: ChunkPos) -> impl Iterator<Item = ChunkPos> + use<> {
-        let r = self.radius;
-        (center.x - r..=center.x + r)
-            .flat_map(move |x| (center.z - r..=center.z + r).map(move |z| ChunkPos::new(x, z)))
+        Self::square_of(center, self.radius)
     }
 
     /// A player entered the level with their chunk at `center`.
@@ -156,9 +288,15 @@ impl ChunkManager {
 
     /// Issues loads round-robin across players (one per player per round, starting with a
     /// different player each tick) until every queue is empty or a cap is reached: the
-    /// per-player cap and the global `max_in_flight_chunk_loads` (R73). Returns how many
-    /// loads were issued.
+    /// per-player cap and the global `max_in_flight_chunk_loads` (R73), then the loads the
+    /// `ender_pearl` tickets wait for (B22). Returns how many loads were issued.
     pub(super) fn issue_loads(&mut self, storage: &dyn WorldStorage) -> u32 {
+        let issued = self.issue_player_loads(storage);
+        issued + self.issue_pearl_loads(storage)
+    }
+
+    /// The players' part of [`ChunkManager::issue_loads`].
+    fn issue_player_loads(&mut self, storage: &dyn WorldStorage) -> u32 {
         let mut ids: Vec<ConnectionId> = self.players.keys().copied().collect();
         if ids.is_empty() {
             return 0;
@@ -206,5 +344,237 @@ impl ChunkManager {
             }
         }
         issued
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The `ender_pearl` tickets (M10b B22) on the in-memory storage double.
+
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use std::sync::Arc;
+
+    use plank_data::dimension::{DimensionType, dimension_type};
+    use plank_ports::testing::{CollectingSink, MemoryStorage};
+    use plank_ports::{ChunkGenerator, IoCompletion, LevelId};
+    use plank_world::Chunk;
+
+    use super::super::ChunkCtx;
+    use super::*;
+    use crate::StorageTuning;
+
+    struct EmptyGenerator;
+
+    impl ChunkGenerator for EmptyGenerator {
+        fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+            Chunk::empty(pos, dimension, 0)
+        }
+
+        fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+            0
+        }
+    }
+
+    /// A view-distance-2 manager with no player, ticked with storage completing after every
+    /// step.
+    struct Harness {
+        chunks: ChunkManager,
+        storage: MemoryStorage,
+        sink: Arc<CollectingSink>,
+        now: u64,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let sink = CollectingSink::new();
+            let tuning = StorageTuning::default();
+            let overworld = dimension_type("minecraft:overworld").unwrap();
+            Self {
+                chunks: ChunkManager::new(LevelId::OVERWORLD, overworld, 2, &tuning),
+                storage: MemoryStorage::new(sink.clone()),
+                sink,
+                now: 0,
+            }
+        }
+
+        /// One chunk step, then every storage completion delivered.
+        fn tick(&mut self) {
+            self.now += 1;
+            let ctx = ChunkCtx {
+                storage: &self.storage,
+                generator: &EmptyGenerator,
+                game_time: i64::try_from(self.now).unwrap(),
+            };
+            self.chunks.tick(self.now, &ctx);
+            self.storage.complete_all();
+            for completion in self.sink.drain() {
+                if let IoCompletion::ChunkLoaded { key, result, .. } = completion {
+                    self.chunks.on_loaded(key.pos, result, self.now);
+                }
+            }
+        }
+
+        fn ready(&self, pos: ChunkPos) -> bool {
+            self.chunks
+                .holders
+                .get(&pos)
+                .is_some_and(ChunkHolder::is_ready)
+        }
+
+        fn refs(&self, pos: ChunkPos) -> u32 {
+            self.chunks.holders.get(&pos).map_or(0, |h| h.refs)
+        }
+
+        /// Ticks until `pos` is `Ready` (load, then generation: two steps here).
+        fn tick_until_ready(&mut self, pos: ChunkPos) -> u32 {
+            let mut steps = 0;
+            while !self.ready(pos) {
+                assert!(steps < 10, "{pos:?} never loads");
+                self.tick();
+                steps += 1;
+            }
+            steps
+        }
+    }
+
+    fn square(center: ChunkPos, radius: i32) -> Vec<ChunkPos> {
+        ChunkManager::square_of(center, radius).collect()
+    }
+
+    /// A ticket references the 5×5 square around its chunk, counts 40 steps down once its
+    /// centre is loaded and is released at the 41st; the square then unloads after the
+    /// unload delay.
+    #[test]
+    fn ender_pearl_ticket_radius_2_timeout_40() {
+        let mut h = Harness::new();
+        let center = ChunkPos::new(30, -12);
+        h.chunks.add_pearl_ticket(center);
+        assert_eq!(
+            h.chunks.pearl_ticket_left(center),
+            Some(PEARL_TICKET_TIMEOUT)
+        );
+        let area = square(center, PEARL_TICKET_RADIUS);
+        assert_eq!(area.len(), 25);
+        assert!(area.iter().all(|&pos| h.refs(pos) == 1));
+        assert_eq!(h.chunks.holders.len(), 25, "nothing outside the 5×5 square");
+
+        // No count-down while the centre loads.
+        assert_eq!(h.tick_until_ready(center), 2);
+        assert_eq!(
+            h.chunks.pearl_ticket_left(center),
+            Some(PEARL_TICKET_TIMEOUT)
+        );
+        assert!(
+            area.iter().all(|&pos| h.ready(pos)),
+            "loaded with no player"
+        );
+        // Then one tick per step: 0 left after 40 counted steps, gone at the 41st.
+        for _ in 0..40 {
+            h.tick();
+        }
+        assert_eq!(h.chunks.pearl_ticket_left(center), Some(0));
+        h.tick();
+        assert_eq!(h.chunks.pearl_ticket_left(center), None);
+        assert!(area.iter().all(|&pos| h.refs(pos) == 0));
+        assert!(area.iter().all(|&pos| h.ready(pos)), "unloads are delayed");
+        let delay = StorageTuning::default().chunk_unload_delay_ticks;
+        for _ in 0..delay {
+            h.tick();
+        }
+        assert!(h.chunks.holders.is_empty());
+    }
+
+    /// Asking again resets the timeout without a second reference; a pearl that changed chunk
+    /// asks at its new chunk, and the old ticket runs out on its own.
+    #[test]
+    fn ticket_refreshed_on_chunk_change() {
+        let mut h = Harness::new();
+        let first = ChunkPos::new(0, 0);
+        let second = ChunkPos::new(1, 0);
+        h.chunks.add_pearl_ticket(first);
+        h.tick_until_ready(first);
+        for _ in 0..20 {
+            h.tick();
+        }
+        assert_eq!(h.chunks.pearl_ticket_left(first), Some(20));
+        h.chunks.add_pearl_ticket(first);
+        assert_eq!(
+            h.chunks.pearl_ticket_left(first),
+            Some(PEARL_TICKET_TIMEOUT)
+        );
+        assert_eq!(h.refs(first), 1, "one ticket per chunk");
+        for _ in 0..20 {
+            h.tick();
+        }
+
+        // The pearl moved one chunk east.
+        h.chunks.add_pearl_ticket(second);
+        assert_eq!(
+            h.chunks.pearl_ticket_left(second),
+            Some(PEARL_TICKET_TIMEOUT)
+        );
+        // The overlap of the two squares holds two references.
+        assert_eq!(h.refs(first), 2);
+        assert_eq!(h.refs(ChunkPos::new(3, 0)), 1);
+        assert_eq!(h.refs(ChunkPos::new(-2, 0)), 1);
+        for _ in 0..21 {
+            h.tick();
+        }
+        assert_eq!(h.chunks.pearl_ticket_left(first), None);
+        assert_eq!(h.chunks.pearl_ticket_left(second), Some(19));
+        assert_eq!(h.refs(ChunkPos::new(-2, 0)), 0);
+        assert_eq!(h.refs(first), 1);
+        assert!(h.ready(ChunkPos::new(3, 0)), "the new square loaded");
+    }
+
+    /// A pearl refreshing its ticket every 39 steps (its ticket timer) keeps its chunks loaded
+    /// with no player anywhere; once it stops, they unload.
+    #[test]
+    fn pearl_keeps_chunk_loaded_without_player() {
+        let mut h = Harness::new();
+        let center = ChunkPos::new(-100, 250);
+        let area = square(center, PEARL_TICKET_RADIUS);
+        h.chunks.add_pearl_ticket(center);
+        for step in 1..=400 {
+            h.tick();
+            if step % 39 == 0 {
+                h.chunks.add_pearl_ticket(center);
+            }
+            assert!(h.chunks.pearl_ticket_left(center).is_some());
+        }
+        assert!(area.iter().all(|&pos| h.ready(pos)));
+        let delay = StorageTuning::default().chunk_unload_delay_ticks;
+        for _ in 0..=(41 + delay) {
+            h.tick();
+        }
+        assert!(h.chunks.holders.is_empty());
+    }
+
+    /// A position a player loads and a pearl ticket also wants stays loaded after the player
+    /// leaves, until the ticket goes.
+    #[test]
+    fn player_and_pearl_share_positions() {
+        let mut h = Harness::new();
+        h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+        h.tick();
+        let center = ChunkPos::new(4, 0);
+        h.chunks.add_pearl_ticket(center);
+        assert_eq!(h.refs(center), 2);
+        h.chunks.remove_player(1, h.now);
+        let delay = StorageTuning::default().chunk_unload_delay_ticks;
+        for _ in 0..=delay {
+            h.tick();
+            h.chunks.add_pearl_ticket(center);
+        }
+        assert!(
+            square(center, PEARL_TICKET_RADIUS)
+                .iter()
+                .all(|&pos| h.ready(pos))
+        );
+        assert!(
+            !h.ready(ChunkPos::new(0, 0)),
+            "the player's other chunks unloaded"
+        );
     }
 }

@@ -155,6 +155,8 @@ pub(crate) struct ChunkManager {
     pub(in crate::game) ticking: ticking::TickingAreas,
     /// Lifecycle transitions not taken yet, in order (M9 D5).
     transitions: Vec<ChunkTransition>,
+    /// The `ender_pearl` tickets (M10b B22, `tickets.rs`).
+    pearl_tickets: tickets::PearlTickets,
 }
 
 impl ChunkManager {
@@ -184,6 +186,7 @@ impl ChunkManager {
             lighting: Lighting::default(),
             ticking: ticking::TickingAreas::default(),
             transitions: Vec::new(),
+            pearl_tickets: tickets::PearlTickets::default(),
         }
     }
 
@@ -225,10 +228,11 @@ impl ChunkManager {
         ChunkKey::new(self.level, pos)
     }
 
-    /// Runs one lifecycle step, in the order of §4.1: unloads, loads, generation, lighting
-    /// (M8 D34), autosave.
+    /// Runs one lifecycle step, in the order of §4.1: the `ender_pearl` tickets' count-down
+    /// (M10b B22), unloads, loads, generation, lighting (M8 D34), autosave.
     pub fn tick(&mut self, now: u64, ctx: &ChunkCtx<'_>) -> ChunkTickStats {
         let mut stats = ChunkTickStats::default();
+        self.purge_pearl_tickets(now);
         self.run_unloads(now, ctx, &mut stats);
         stats.loads_issued = self.issue_loads(ctx.storage);
         self.run_generation(now, ctx, &mut stats);

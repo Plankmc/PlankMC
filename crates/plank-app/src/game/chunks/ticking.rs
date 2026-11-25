@@ -29,6 +29,14 @@
 //! `Ready` ticks nowhere, also between its unload (step 5) and the next update. Paper's
 //! one-tick delayed release of tick tickets is not modelled: a chunk stops ticking at the update
 //! after the player leaves (known difference).
+//!
+//! M10b (design B22): an `ender_pearl` ticket simulates its centre like vanilla's ticket level
+//! 31: the centre chunk is entity ticking once its 5×5 neighbourhood (the ticket's own load
+//! square) is `Ready` and lit, and block ticking spreads one ring out from it, the same rule
+//! as a player's with distance 0. Those centres are not in the entity-ticking list, so random
+//! ticks and the precipitation trigger stay where players are (Paper ticks them only in the
+//! players' ticking chunks). The ticket centres are part of the update's inputs, so a ticket
+//! that appears or expires recomputes the levels.
 
 use plank_types::ChunkPos;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -43,8 +51,10 @@ const NEIGHBOURHOOD: i32 = 2;
 /// The ticking levels of one level's chunks; see the module documentation.
 #[derive(Debug, Default)]
 pub(crate) struct TickingAreas {
-    /// The entity-ticking chunks, in Paper's list order.
+    /// The entity-ticking chunks around players, in Paper's list order.
     entity_ticking: Vec<ChunkPos>,
+    /// The entity-ticking centres of `ender_pearl` tickets that are not in the list (B22).
+    ticket_entity: FxHashSet<ChunkPos>,
     /// The index of each entity-ticking chunk in [`TickingAreas::entity_ticking`].
     entity_index: FxHashMap<ChunkPos, usize>,
     /// The block-ticking chunks (entity ticking included).
@@ -52,12 +62,14 @@ pub(crate) struct TickingAreas {
     /// The chunks that were block ticking at least once since their holder became `Ready`:
     /// their saved ticks were unpacked.
     started: FxHashSet<ChunkPos>,
-    /// The inputs of the last update (tick distance, player centres in connection order).
-    inputs: Option<(i32, Vec<ChunkPos>)>,
+    /// The inputs of the last update (tick distance, player centres in connection order, the
+    /// `ender_pearl` ticket centres in packed-key order).
+    inputs: Option<(i32, Vec<ChunkPos>, Vec<ChunkPos>)>,
 }
 
 impl TickingAreas {
-    /// The entity-ticking chunks, in list order (random ticks walk them in this order).
+    /// The entity-ticking chunks around players, in list order (random ticks walk them in this
+    /// order).
     pub fn entity_ticking(&self) -> &[ChunkPos] {
         &self.entity_ticking
     }
@@ -79,7 +91,8 @@ impl TickingAreas {
         holders: &FxHashMap<ChunkPos, ChunkHolder>,
         pos: ChunkPos,
     ) -> bool {
-        self.entity_index.contains_key(&pos) && is_ready(holders, pos)
+        (self.entity_index.contains_key(&pos) || self.ticket_entity.contains(&pos))
+            && is_ready(holders, pos)
     }
 
     /// The holder at `pos` unloaded: when the chunk is loaded again, its saved ticks unpack the
@@ -93,6 +106,7 @@ impl TickingAreas {
     /// whether a holder is `Ready` and lit. Returns the chunks that are block ticking for the
     /// first time since their holder became `Ready` (their saved ticks unpack now), in
     /// ascending packed-key order.
+    #[cfg(test)]
     pub fn update(
         &mut self,
         centers: Vec<ChunkPos>,
@@ -100,13 +114,31 @@ impl TickingAreas {
         changed: bool,
         lit: impl Fn(ChunkPos) -> bool,
     ) -> Vec<ChunkPos> {
-        let inputs = (distance, centers);
+        self.update_with_tickets(centers, Vec::new(), distance, changed, lit)
+    }
+
+    /// [`TickingAreas::update`] with the centres of the `ender_pearl` tickets (`tickets`, in
+    /// packed-key order), each simulated with distance 0 (B22).
+    pub fn update_with_tickets(
+        &mut self,
+        centers: Vec<ChunkPos>,
+        tickets: Vec<ChunkPos>,
+        distance: i32,
+        changed: bool,
+        lit: impl Fn(ChunkPos) -> bool,
+    ) -> Vec<ChunkPos> {
+        let inputs = (distance, centers, tickets);
         if !changed && self.inputs.as_ref() == Some(&inputs) {
             return Vec::new();
         }
-        let entity = entity_ticking_set(&inputs.1, distance, lit);
-        self.block_ticking = block_ticking_set(&entity);
+        let entity = entity_ticking_set(&inputs.1, distance, &lit);
+        let mut ticket_entity = entity_ticking_set(&inputs.2, 0, &lit);
+        ticket_entity.retain(|pos| !entity.contains(pos));
+        let mut simulated = entity.clone();
+        simulated.extend(ticket_entity.iter().copied());
+        self.block_ticking = block_ticking_set(&simulated);
         self.update_entity_list(&entity);
+        self.ticket_entity = ticket_entity;
         self.inputs = Some(inputs);
         let mut started: Vec<ChunkPos> = self
             .block_ticking
@@ -246,7 +278,7 @@ impl LitGrid {
 
 impl ChunkManager {
     /// Step 5b: recomputes the ticking levels for the players' ticket centres with tick
-    /// distance `distance` when anything they depend on changed (`changed`: lifecycle
+    /// distance `distance` and the `ender_pearl` tickets' centres (B22) when anything they depend on changed (`changed`: lifecycle
     /// transitions were taken). Returns the chunks that are block ticking for the first time
     /// since they became `Ready`, in ascending packed-key order.
     pub(in crate::game) fn update_ticking(
@@ -255,12 +287,14 @@ impl ChunkManager {
         changed: bool,
     ) -> Vec<ChunkPos> {
         let centers = self.players.values().map(|p| p.center).collect();
+        let tickets = self.pearl_ticket_centres();
         let holders = &self.holders;
-        self.ticking.update(centers, distance, changed, |pos| {
-            holders
-                .get(&pos)
-                .is_some_and(|h| h.light.lit && h.is_ready())
-        })
+        self.ticking
+            .update_with_tickets(centers, tickets, distance, changed, |pos| {
+                holders
+                    .get(&pos)
+                    .is_some_and(|h| h.light.lit && h.is_ready())
+            })
     }
 
     /// Whether the chunk at `pos` is entity ticking (D5).
@@ -514,5 +548,66 @@ mod tests {
         chunks.update_ticking(2, false);
         assert!(chunks.ticking.entity_ticking().is_empty());
         assert!(!chunks.is_block_ticking(ChunkPos::new(3, 0)));
+    }
+
+    /// An `ender_pearl` ticket far from the players simulates its centre (M10b B22): the centre
+    /// is entity ticking once its 5×5 square is Ready and lit, its ring block ticking, nothing
+    /// further; it stays out of the random-tick list; when the ticket expires it stops.
+    #[test]
+    fn pearl_ticket_centre_entity_ticking() {
+        let (mut chunks, storage) = manager();
+        let center = ChunkPos::new(20, 0);
+        chunks.add_pearl_ticket(center);
+        let ctx = ChunkCtx {
+            storage: &storage,
+            generator: &EmptyGenerator,
+            game_time: 0,
+        };
+        chunks.tick(2, &ctx);
+        let held = ChunkPos::new(22, 2);
+        for pos in square(center, 2) {
+            if pos != held {
+                chunks.on_loaded(pos, ChunkLoadResult::Loaded(stored(pos)), 2);
+            }
+        }
+        light_all(&mut chunks);
+        chunks.update_ticking(1, true);
+        assert!(
+            !chunks.is_entity_ticking(center),
+            "the 5×5 square is not complete"
+        );
+        assert!(!chunks.is_block_ticking(center));
+
+        chunks.on_loaded(held, ChunkLoadResult::Loaded(stored(held)), 2);
+        light_all(&mut chunks);
+        chunks.update_ticking(1, true);
+        assert!(chunks.is_entity_ticking(center));
+        assert_eq!(
+            chunks.entity_level(center),
+            plank_game::entity::store::Visibility::Ticking
+        );
+        for pos in square(center, 2) {
+            let d = chebyshev(pos, center);
+            assert_eq!(chunks.is_entity_ticking(pos), d == 0, "{pos}");
+            assert_eq!(chunks.is_block_ticking(pos), d <= 1, "{pos}");
+        }
+        assert!(
+            !chunks.ticking.entity_ticking().contains(&center),
+            "no random ticks"
+        );
+        assert_eq!(
+            chunks.ticking.entity_ticking().len(),
+            0,
+            "the player's area is not loaded"
+        );
+
+        // The ticket runs out: the next update recomputes (its inputs changed).
+        for now in 3..=43 {
+            chunks.purge_pearl_tickets(now);
+        }
+        assert_eq!(chunks.pearl_ticket_left(center), None);
+        chunks.update_ticking(1, false);
+        assert!(!chunks.is_entity_ticking(center));
+        assert!(!chunks.is_block_ticking(center));
     }
 }
