@@ -70,6 +70,9 @@ impl ServerState {
             {
                 self.apply_living_events(connection, events);
             }
+            // A released bow, trident or Riptide spawned its projectile and sounds in the
+            // entity outbox: they go out now, as vanilla sends them from the release packet.
+            self.drain_entity_events();
         } else if let Some(player) = self.players.get_mut(&connection) {
             player.living.use_state.release();
         }
