@@ -97,7 +97,9 @@ use plank_types::{BlockPos, Vec3};
 use super::reactor::{AnalogKind, GrowingKind, RailKind, Reactor, reactor};
 use super::shape_update::ShapeUpdate;
 use super::{BlockBehaviour, ProjectileFacts};
-use super::{amethyst, cauldron, composter, coral as coral_blocks, shelf, weathering};
+use super::{
+    amethyst, cauldron, composter, coral as coral_blocks, projectile_hit, shelf, weathering,
+};
 use crate::block_entity::{gateway, jukebox, lectern};
 use crate::entity::EntityRef;
 use crate::entity::physics::inside::InsideEffectCollector;
@@ -1049,6 +1051,10 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Shelf => shelf::on_place(world, state, pos, old, moved),
             R::Tnt => crate::blocks::tnt::on_place(world, state, pos, old),
             R::Tripwire => tripwire::on_place(world, state, pos, old),
+            // M10b (B38a): a target placed powered resets.
+            _ if projectile_hit::is_target(state) => {
+                projectile_hit::target_on_place(world, state, pos, old);
+            }
             _ => {}
         }
     }
@@ -1161,6 +1167,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             // family.
             _ if family(state) == Family::HangingMoss => growth_plants::tick(world, state, pos),
             _ if tripwire::is_hook(state) => tripwire::hook_tick(world, state, pos),
+            _ if projectile_hit::is_target(state) => projectile_hit::target_tick(world, state, pos),
             _ => {}
         }
     }
@@ -1325,7 +1332,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Jukebox => jukebox::is_signal_source(state),
             R::PressurePlate(kind) => plate::is_signal_source(kind, state),
             _ if tripwire::is_hook(state) => tripwire::hook_is_signal_source(state),
-            _ => false,
+            _ => projectile_hit::is_target(state),
         }
     }
 
@@ -1352,6 +1359,7 @@ impl BlockBehaviour for FamiliesBehaviour {
             R::Jukebox => jukebox::signal(world, state, pos, direction),
             R::PressurePlate(kind) => plate::signal(kind, state, direction),
             _ if tripwire::is_hook(state) => tripwire::hook_signal(state, direction),
+            _ if projectile_hit::is_target(state) => projectile_hit::target_signal(state),
             _ => 0,
         }
     }
@@ -1413,6 +1421,8 @@ impl BlockBehaviour for FamiliesBehaviour {
                 plate::entity_inside(world, kind, state, pos, entity, collector);
             }
             Reactor::Tripwire => tripwire::entity_inside(world, state, pos, entity, collector),
+            // M10b (B39): wooden buttons pressed by arrows.
+            Reactor::Button => button::entity_inside(world, state, pos),
             Reactor::BigDripleaf => {
                 crate::blocks::dripleaf::entity_inside(
                     world, state, pos, entity, precise, collector,
@@ -1518,8 +1528,8 @@ impl BlockBehaviour for FamiliesBehaviour {
         hit: &Hit,
         projectile: &ProjectileFacts,
     ) {
-        if crate::blocks::projectile_hit::reacts(state) {
-            crate::blocks::projectile_hit::on_projectile_hit(world, state, hit, projectile);
+        if projectile_hit::reacts(state) {
+            projectile_hit::on_projectile_hit(world, state, hit, projectile);
         }
     }
 }

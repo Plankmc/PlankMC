@@ -1147,19 +1147,9 @@ mod tests {
 
     #[test]
     fn entity_items_inert() {
+        // The projectile items shoot since M10b (`dispense_projectile`).
         let mut world = MemoryWorld::new();
-        for name in [
-            "arrow",
-            "egg",
-            "snowball",
-            "splash_potion",
-            "firework_rocket",
-            "fire_charge",
-            "wind_charge",
-            "armor_stand",
-            "pig_spawn_egg",
-            "salmon_bucket",
-        ] {
+        for name in ["armor_stand", "pig_spawn_egg", "salmon_bucket"] {
             dispenser(&mut world, "north", &[(0, stack(name, 1))]);
             let before = world.block_entity(P).unwrap().nbt.clone();
             clear_events(&mut world);

@@ -1,19 +1,27 @@
-//! Buttons (M9 design D27, RS §1.10): pressed by a player, released by their tick (stone and
-//! polished blackstone 20 ticks, every other button 30; arrows are M10).
+//! Buttons (M9 design D27, RS §1.10; M10b design B39): pressed by a player or by an arrow,
+//! released by their tick (stone and polished blackstone 20 ticks, every other button 30).
 //!
 //! A press (only of an unpowered button; a pressed one consumes the click) writes `powered`
 //! (flags 3), sends the lever's two six-neighbour updates
 //! ([`update_attached_neighbours`]), schedules the
-//! release and plays the set's click-on sound for everyone but the presser. The tick of a
-//! pressed button re-checks it: no arrow keeps a wooden button down until M10, so it is
-//! released (flags 3), the same updates run and the click-off sound plays for everyone. The
-//! press durations and the sound sets are hand tables (D33).
+//! release and plays the set's click-on sound for everyone but the presser.
+//!
+//! `checkPressed` ([`check_pressed`]) runs from the tick of a pressed button and from the
+//! `entityInside` of an unpowered wooden button (any entity inside: the check looks for
+//! arrows): the button should be pressed while an arrow, a spectral arrow or a trident
+//! (`AbstractArrow`) intersects the bounds of its outline shape, and only buttons whose set
+//! can be pressed by arrows (every button but stone and polished blackstone) look. A change
+//! writes `powered` (flags 3), runs the same updates and plays the click-on or click-off sound
+//! for everyone; while pressed the re-check is scheduled again. The press durations and the
+//! sound sets are hand tables (D33).
 
+use plank_data::shapes::Aabb;
 use plank_types::BlockPos;
 
 use super::interact::play_sound;
 use super::lever::{connected_direction, update_attached_neighbours};
 use crate::blocks::families::state::{get_bool, name, with_bool};
+use crate::entity::EntityKind;
 use crate::interaction::place_context::Placer;
 use crate::interaction::use_on::{InteractionResult, SwingSource};
 use crate::redstone::signal::MAX_SIGNAL;
@@ -29,6 +37,14 @@ pub fn ticks_to_stay_pressed(state: u16) -> i32 {
         "minecraft:stone_button" | "minecraft:polished_blackstone_button" => 20,
         _ => 30,
     }
+}
+
+/// `BlockSetType.canButtonBeActivatedByArrows`: every set but stone and polished blackstone.
+pub fn activated_by_arrows(state: u16) -> bool {
+    !matches!(
+        name(state),
+        "minecraft:stone_button" | "minecraft:polished_blackstone_button"
+    )
 }
 
 /// The button's `BlockSetType` sound family (`block.<family>_button.click_on`).
@@ -92,16 +108,78 @@ pub fn affect_neighbors_after_removal(
     }
 }
 
-/// The scheduled block tick (buttons): `checkPressed` of a pressed button. Without arrows (M10)
-/// nothing keeps it pressed: released with flags 3, the two updates, the click-off for
-/// everyone.
+/// The scheduled block tick (buttons): [`check_pressed`] of a pressed button (with no arrow
+/// in it, released with flags 3, the two updates, the click-off for everyone).
 pub fn tick(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    if !get_bool(state, "powered") {
-        return;
+    if get_bool(state, "powered") {
+        check_pressed(world, state, pos);
     }
-    world.set_block_default(pos, with_bool(state, "powered", false), UpdateFlags::ALL);
-    update_attached_neighbours(world, state, pos);
-    play_click(world, state, pos, false, None);
+}
+
+/// `ButtonBlock.entityInside` (B39): an entity inside an unpowered button that arrows can
+/// press runs [`check_pressed`].
+pub fn entity_inside(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    if activated_by_arrows(state) && !get_bool(state, "powered") {
+        check_pressed(world, state, pos);
+    }
+}
+
+/// `ButtonBlock.checkPressed`: the button should be pressed while an `AbstractArrow` (arrow,
+/// spectral arrow, trident) intersects the bounds of its outline shape at `pos` (only for sets
+/// that arrows press); a change writes `powered` (flags 3), runs the two updates and plays the
+/// click sound for everyone; a pressed button checks again after its press duration.
+pub fn check_pressed(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let pressed = activated_by_arrows(state) && arrow_inside(world.as_dyn(), state, pos);
+    if pressed != get_bool(state, "powered") {
+        world.set_block_default(pos, with_bool(state, "powered", pressed), UpdateFlags::ALL);
+        update_attached_neighbours(world, state, pos);
+        play_click(world, state, pos, pressed, None);
+    }
+    if pressed {
+        schedule_block_tick(world, pos, state, ticks_to_stay_pressed(state));
+    }
+}
+
+/// Whether an arrow, spectral arrow or trident record intersects the bounds of the outline
+/// shape of `state` at `pos` (`getEntitiesOfClass(AbstractArrow, bounds)`).
+fn arrow_inside(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+    let Some(bounds) = shape_bounds(state, pos) else {
+        return false;
+    };
+    !world
+        .context_ref()
+        .entities
+        .entities_in(&bounds, |entity| match &entity.kind {
+            EntityKind::Projectile(projectile) => projectile.kind.is_arrow(),
+            _ => false,
+        })
+        .is_empty()
+}
+
+/// `getShape(level, pos).bounds().move(pos)`: the bounds of the outline shape of `state`
+/// placed at `pos`; `None` for an empty shape.
+fn shape_bounds(state: u16, pos: BlockPos) -> Option<Aabb> {
+    let shape = plank_data::physics::state(state).map_or(&[][..], |p| p.outline_shape());
+    let first = shape.first()?;
+    let bounds = shape.iter().fold(*first, |acc, b| {
+        [
+            acc[0].min(b[0]),
+            acc[1].min(b[1]),
+            acc[2].min(b[2]),
+            acc[3].max(b[3]),
+            acc[4].max(b[4]),
+            acc[5].max(b[5]),
+        ]
+    });
+    let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+    Some([
+        bounds[0] + x,
+        bounds[1] + y,
+        bounds[2] + z,
+        bounds[3] + x,
+        bounds[4] + y,
+        bounds[5] + z,
+    ])
 }
 
 /// `isSignalSource` (buttons): always.
