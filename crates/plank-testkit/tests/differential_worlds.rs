@@ -91,6 +91,8 @@ const PLAYER_KEYS: &[&str] = &[
 /// excuse.
 const PLAYER_KEYS_ADDED: &[&str] = &[
     "AbsorptionAmount",
+    // Vanilla's LivingEntity always writes it (M10b W1a).
+    "current_impulse_context_reset_grace_time",
     "Air",
     "Fire",
     "HurtTime",

@@ -1052,6 +1052,9 @@ impl ServerState {
         connections.sort_unstable();
         for connection in &connections {
             self.save_pearls(*connection);
+            // M10b (B22): the pearls leave the level with their owner (vanilla's `removeAll`
+            // goes through the normal remove), so the chunk save below does not keep a copy.
+            self.remove_pearls(*connection);
             if let Some(player) = self.players.get_mut(connection) {
                 inventory::before_shutdown_save(player);
                 save_player(self.storage.as_ref(), world_uuid, player);

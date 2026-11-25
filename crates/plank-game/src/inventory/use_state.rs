@@ -18,7 +18,7 @@
 //! (S15), chorus fruit's random teleport and the item's cooldown.
 //!
 //! M10b (design B32): the per-tick work and the release go through the item-use kinds
-//! ([`crate::interaction::item_use`]): [`update_using_item`] runs its `on_use_tick`,
+//! ([`crate::interaction::item_use`]): `update_using_item` runs its `on_use_tick`,
 //! [`release_using_item`] its `release_using` when the hand still holds the same item (the
 //! crossbow, used on release, ticks once more) and then stops the use.
 

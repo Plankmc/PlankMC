@@ -27,7 +27,7 @@
 //!
 //! M10b (design B14): the 13 projectile types decode and encode through
 //! [`super::projectile::nbt`] and `minecraft:area_effect_cloud` through [`super::cloud`]; their
-//! codecs read the common keys with [`decode_common`].
+//! codecs read the common keys with `decode_common`.
 
 use plank_data::blocks::{block, block_of_state, default_state};
 use plank_items::ItemStack;

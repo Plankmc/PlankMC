@@ -11,9 +11,9 @@
 //! ([`ImpulseContext::tick`]), is 0 ([`ImpulseContext::on_landing`]); any fall damage resets
 //! it.
 //!
-//! Saved with the player: `current_explosion_impact_pos` (three doubles, only when set),
-//! `ignore_fall_damage_from_current_explosion` and `current_impulse_context_reset_grace_time`
-//! (vanilla's keys).
+//! Saved with the player as vanilla's `LivingEntity` does: `current_explosion_impact_pos` (three
+//! doubles, only when set) and `current_impulse_context_reset_grace_time` (always). The
+//! fall-damage flag is not saved (vanilla keeps it in memory only).
 
 use plank_nbt::{Compound, Tag};
 use plank_types::Vec3;
@@ -25,8 +25,6 @@ pub const SHORT_GRACE: i32 = 10;
 
 /// The saved key of the impact position.
 pub const IMPACT_KEY: &str = "current_explosion_impact_pos";
-/// The saved key of the fall-damage flag.
-pub const IGNORE_KEY: &str = "ignore_fall_damage_from_current_explosion";
 /// The saved key of the grace.
 pub const GRACE_KEY: &str = "current_impulse_context_reset_grace_time";
 
@@ -107,7 +105,7 @@ impl ImpulseContext {
         };
         Self {
             impact,
-            ignore_fall_damage: nbt.boolean(IGNORE_KEY).unwrap_or(false),
+            ignore_fall_damage: false,
             grace: nbt.int(GRACE_KEY).unwrap_or(0),
         }
     }
@@ -124,7 +122,6 @@ impl ImpulseContext {
                 ]),
             );
         }
-        out.insert(IGNORE_KEY, Tag::Byte(i8::from(self.ignore_fall_damage)));
         out.insert(GRACE_KEY, Tag::Int(self.grace));
     }
 }

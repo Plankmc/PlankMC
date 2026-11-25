@@ -60,7 +60,7 @@ use super::Player;
 
 /// The keys of the player's file the living state owns (D22): the stored document no longer
 /// decides them; a save writes them from the living state and the body.
-pub(in crate::game) const LIVING_KEYS: [&str; 25] = [
+pub(in crate::game) const LIVING_KEYS: [&str; 24] = [
     "Health",
     "HurtTime",
     "DeathTime",
@@ -85,7 +85,6 @@ pub(in crate::game) const LIVING_KEYS: [&str; 25] = [
     "respawn",
     // M10b (B29): the impulse context.
     plank_game::living::impulse::IMPACT_KEY,
-    plank_game::living::impulse::IGNORE_KEY,
     plank_game::living::impulse::GRACE_KEY,
 ];
 

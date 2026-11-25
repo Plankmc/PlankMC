@@ -51,10 +51,18 @@ fn save_all(exec: &mut Exec<'_>, flush: bool) -> CommandResult {
 /// vanilla's `saveEverything`).
 fn save_everything(state: &mut ServerState) {
     let world_uuid = state.world.level_state.world_uuid();
-    let mut players: Vec<_> = state.players.values().collect();
-    players.sort_by_key(|player| player.entity_id());
-    for player in players {
-        crate::game::save_player(state.storage.as_ref(), world_uuid, player);
+    let mut connections: Vec<_> = state
+        .players
+        .values()
+        .map(|p| (p.entity_id(), p.connection_id()))
+        .collect();
+    connections.sort_unstable();
+    for (_, connection) in connections {
+        // M10b (B22): the pearls are taken for the save with their owner.
+        state.save_pearls(connection);
+        if let Some(player) = state.players.get(&connection) {
+            crate::game::save_player(state.storage.as_ref(), world_uuid, player);
+        }
     }
     let ctx = ChunkCtx {
         storage: state.storage.as_ref(),
