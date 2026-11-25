@@ -14,7 +14,7 @@
 //!    tick's path.
 //! 4. `Projectile.tick` ([`super::begin_tick`]: has-been-shot, the left-owner latch), the entity
 //!    base tick (the fluid update, burning, the discard below the level), [`super::end_tick`].
-//! 5. A hit while still in the level: `hitTargetOrDeflectSelf` ([`hit_target`]). No entity
+//! 5. A hit while still in the level: `hitTargetOrDeflectSelf` (`hit_target`). No entity
 //!    Plank simulates deflects a thrown item (breezes are M11); a block hit whose block is
 //!    air by now does nothing (the projectile flies on next tick); otherwise `onHit`: an
 //!    entity hit first redirects a redirectable projectile (`AIM_DEFLECT` along the thrower's

@@ -7,7 +7,7 @@
 //! The owner is resolved first (dead players included). A pearl whose owner is a dead player
 //! is discarded when `ender_pearls_vanish_on_death` is on (the won-game exception needs the
 //! end credits, which Plank does not have); otherwise it runs the throwable tick
-//! ([`super::throwable::flight`]). Still alive, a player-owned pearl asks for its owner's
+//! (`throwable::flight`). Still alive, a player-owned pearl asks for its owner's
 //! `ender_pearl` ticket ([`EntityEvent::PearlTicket`]) when it changed chunk this tick or its
 //! ticket timer ran out.
 //!

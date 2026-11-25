@@ -3,8 +3,8 @@
 //!
 //! # The tick
 //!
-//! The throwable tick with gravity 0.05 ([`super::throwable::flight`]); a hit runs `onHit`
-//! ([`super::throwable::hit_target`]: no entity damage) and then the splash, in Paper's order
+//! The throwable tick with gravity 0.05 (`throwable::flight`); a hit runs `onHit`
+//! (`throwable::hit_target`: no entity damage) and then the splash, in Paper's order
 //! (Paper's `AbstractThrownPotion.splash`; X1 S11):
 //!
 //! 1. Water (`affectEntitiesAround`, for potions in `#extinguishes_entities`,
