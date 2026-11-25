@@ -27,6 +27,12 @@
 //! pair as `add_entity`, `set_entity_data`, `update_attributes`, `set_equipment`, and their
 //! first update repeats the data.
 //!
+//! M10b W1b (PX, design B5, B16) adds the projectiles' rules ([`Pairing`]'s M10b fields): the
+//! owner's entity id in every pairing's `add_entity` data, the arrows' position-and-rotation
+//! moves, the hurting projectiles' `set_entity_motion` + `projectile_power` bundles and the
+//! values a kind keeps in its own fields (sent again with the first update, then when they
+//! change).
+//!
 //! Split out of `tracking.rs` mechanically in M10 W0 (design D45). EA (W1) and ST (W4) own it.
 
 #[allow(
@@ -35,7 +41,7 @@
 )]
 use super::*;
 use plank_game::attribute::map::AttributeMap;
-use plank_protocol::packets::play::{PositionMoveRotation, TeleportEntity};
+use plank_protocol::packets::play::{PositionMoveRotation, ProjectilePower, TeleportEntity};
 
 // =============================================================================================
 // Non-player entities (M7 D26)
@@ -83,6 +89,7 @@ pub(in crate::game) struct EntityView {
 
 /// What a kind adds to the generic pairing (M10 D41; the default adds nothing).
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent tracker rules
 pub(in crate::game) struct Pairing {
     /// The `add_entity` position when it is not the tracked one (a frame's, painting's or
     /// leash knot's block: `getAddEntityPacket` with the block position).
@@ -101,6 +108,23 @@ pub(in crate::game) struct Pairing {
     /// Every update sends `entity_position_sync`, like `requiresPrecisePosition` (boats and
     /// minecarts: Paper syncs a resting one at each of its updates, M10 W4 capture).
     pub precise_position: bool,
+    /// M10b (B5): a projectile's owner UUID. Every pairing resolves it (`getOwner` in
+    /// `getAddEntityPacket`): the `add_entity` data is that player's entity id when the owner
+    /// is a player in the level, else [`EntityExtras::spawn_data`].
+    pub owner: Option<u128>,
+    /// M10b (B5): `ServerEntity`'s arrow rule (arrows, spectral arrows, tridents): an update
+    /// that moves sends position and rotation together, changed or not.
+    pub always_position_and_rotation: bool,
+    /// M10b (B5): a hurting projectile's `accelerationPower`: every motion its updates send
+    /// goes out in a bundle with `projectile_power`.
+    pub projectile_power: Option<f64>,
+    /// M10b (B5, B16): the values the kind keeps in its own fields (a projectile's stack,
+    /// flags, pierce level, a cloud's radius, ...) at every index the kind owns, defaults
+    /// included. Vanilla's `set` marks only a changed value dirty, so the tracker compares
+    /// them with the last update's: the first update sends every non-default one again (the
+    /// creation set them; Paper resends a thrown item's stack, X1 S2), later updates the
+    /// ones that changed. `None` for the other kinds.
+    pub kind_values: Option<Vec<EntityDataItem>>,
 }
 
 impl Pairing {
@@ -181,9 +205,60 @@ pub(in crate::game) struct EntityTracker {
     pub(super) spawn_data: i32,
     /// The values the load set are still dirty ([`Pairing::dirty_on_add`]).
     pub(super) loaded_dirty: bool,
+    /// M10b: the kind's own values as of the last update ([`Pairing::kind_values`]); `None`
+    /// before the first update.
+    pub(super) kind_values: Option<Vec<EntityDataItem>>,
+}
+
+/// `getOwner` of a projectile for its `add_entity` data: the entity id of the player with
+/// UUID `owner` while that player is in the level (connected, the body not removed).
+fn owner_entity_id(players: &FxHashMap<ConnectionId, Player>, owner: u128) -> Option<i32> {
+    players
+        .values()
+        .find(|p| p.uuid().as_u128() == owner && !p.is_disconnected() && !p.body_removed())
+        .map(Player::entity_id)
+}
+
+/// The values of `values` at the indices of `of` (the view's values the kind owns).
+fn at_indices(values: &[EntityDataItem], of: &[EntityDataItem]) -> Vec<EntityDataItem> {
+    values
+        .iter()
+        .filter(|v| of.iter().any(|k| k.index == v.index))
+        .cloned()
+        .collect()
+}
+
+/// `base` with every value of `extra` in index order (an extra value replaces one at the same
+/// index).
+fn merged(base: &[EntityDataItem], extra: &[EntityDataItem]) -> Vec<EntityDataItem> {
+    let mut out: Vec<EntityDataItem> = base
+        .iter()
+        .filter(|v| !extra.iter().any(|e| e.index == v.index))
+        .cloned()
+        .collect();
+    out.extend(extra.iter().cloned());
+    out.sort_by_key(|v| v.index);
+    out
 }
 
 impl EntityTracker {
+    /// The kind's values to send with this update ([`Pairing::kind_values`]): at the first
+    /// update every non-default one (the view's values at the kind's indices), later the ones
+    /// that differ from the last update's; `None` when nothing is due. The memory moves on.
+    fn take_kind_dirty(&mut self, view: &EntityView) -> Option<Vec<EntityDataItem>> {
+        let current = view.pairing.kind_values.as_ref()?;
+        let dirty = match self.kind_values.as_ref() {
+            None => at_indices(&view.data, current),
+            Some(last) => current
+                .iter()
+                .filter(|v| !last.contains(v))
+                .cloned()
+                .collect(),
+        };
+        self.kind_values = Some(current.clone());
+        (!dirty.is_empty()).then_some(dirty)
+    }
+
     pub(super) fn new(view: &EntityView, extras: &EntityExtras) -> Self {
         Self {
             seen_by: BTreeSet::new(),
@@ -198,13 +273,14 @@ impl EntityTracker {
             tracked_values: view.data.clone(),
             spawn_data: extras.spawn_data,
             loaded_dirty: view.pairing.dirty_on_add,
+            kind_values: None,
         }
     }
 
     /// `sendPairingData` as one bundle (`add_entity` at the current position, or the kind's
-    /// spawn position, Paper patch 0031, with the last sent motion; then the tracked data
-    /// values and the kind's pairing packets).
-    pub(super) fn pairing_bundle(&self, view: &EntityView) -> Vec<Bytes> {
+    /// spawn position, Paper patch 0031, with the last sent motion and the `add_entity` data
+    /// `spawn_data`; then the tracked data values and the kind's pairing packets).
+    pub(super) fn pairing_bundle(&self, view: &EntityView, spawn_data: i32) -> Vec<Bytes> {
         let mut packets = Vec::with_capacity(4 + view.pairing.packets.len());
         packets.extend(encode(&BundleDelimiter));
         let at = view.pairing.spawn_pos.unwrap_or(view.pos);
@@ -219,7 +295,7 @@ impl EntityTracker {
             pitch: self.last_pitch,
             yaw: self.last_yaw,
             head_yaw: 0,
-            data: VarInt(self.spawn_data),
+            data: VarInt(spawn_data),
         }));
         if !self.tracked_values.is_empty() {
             packets.extend(encode(&SetEntityData {
@@ -234,17 +310,27 @@ impl EntityTracker {
 
     /// `sendDirtyEntityData`: the dirty values (the extras' packed values, or the view's),
     /// then the kind's dirty packets when the load's values were still dirty.
+    /// A kind with values of its own ([`Pairing::kind_values`]) sends the base's dirty values
+    /// merged with `kind_dirty`.
     fn dirty_data_packets(
         &mut self,
         view: &EntityView,
         extras: &EntityExtras,
+        kind_dirty: Option<&[EntityDataItem]>,
         outgoing: &mut Vec<Bytes>,
     ) {
         self.tracked_values.clone_from(&view.data);
-        let items = extras
-            .dirty_data
-            .clone()
-            .unwrap_or_else(|| view.data.clone());
+        let items = if view.pairing.kind_values.is_some() {
+            merged(
+                extras.dirty_data.as_deref().unwrap_or_default(),
+                kind_dirty.unwrap_or_default(),
+            )
+        } else {
+            extras
+                .dirty_data
+                .clone()
+                .unwrap_or_else(|| view.data.clone())
+        };
         if !items.is_empty() {
             outgoing.extend(encode(&SetEntityData {
                 entity_id: VarInt(view.id),
@@ -279,7 +365,13 @@ impl EntityTracker {
             }
         }
         if !added.is_empty() {
-            let bundle = self.pairing_bundle(view);
+            // M10b (B5): a projectile's owner is looked up at each pairing.
+            let spawn_data = view
+                .pairing
+                .owner
+                .and_then(|owner| owner_entity_id(players, owner))
+                .unwrap_or(self.spawn_data);
+            let bundle = self.pairing_bundle(view, spawn_data);
             for id in added {
                 self.seen_by.insert(id);
                 self.force_resync = true;
@@ -328,13 +420,18 @@ impl EntityTracker {
         if extras.sync_position {
             self.tick_count = next_interval(self.tick_count, extras.update_interval);
         }
-        let mut data_dirty = view.data_dirty || extras.dirty_data.is_some() || self.loaded_dirty;
+        // M10b: the kind's own values that are due (the first update's, or the changed ones).
+        let kind_dirty = self.take_kind_dirty(view);
+        let mut data_dirty = view.data_dirty
+            || extras.dirty_data.is_some()
+            || self.loaded_dirty
+            || kind_dirty.is_some();
         // The item frame branch (every 10 ticks): the dirty data before anything else.
         if view.pairing.data_before_move
             && data_dirty
             && self.tick_count.is_multiple_of(ITEM_FRAME_DATA_PERIOD)
         {
-            self.dirty_data_packets(view, extras, &mut outgoing);
+            self.dirty_data_packets(view, extras, kind_dirty.as_deref(), &mut outgoing);
             data_dirty = false;
         }
         if self.force_resync
@@ -375,10 +472,11 @@ impl EntityTracker {
                 self.was_on_ground = view.on_ground;
                 self.teleport_delay = 0;
                 Some((encode(&sync()), true, true))
-            } else if should_send_position {
+            } else if should_send_position || view.pairing.always_position_and_rotation {
                 match encode_delta(self.base, &path) {
                     Some(delta) if !Self::needs_full_precision(view, &delta) => {
-                        if should_send_rotation {
+                        // M10b (B5): arrows always send both, changed or not.
+                        if should_send_rotation || view.pairing.always_position_and_rotation {
                             Some((
                                 encode(&MoveEntityPosRot {
                                     entity_id: VarInt(view.id),
@@ -431,10 +529,22 @@ impl EntityTracker {
                 && (diff > 1.0E-7 || diff > 0.0 && m.x * m.x + m.y * m.y + m.z * m.z == 0.0)
             {
                 self.last_motion = m;
-                outgoing.extend(encode(&SetEntityMotion {
+                let motion = encode(&SetEntityMotion {
                     entity_id: VarInt(view.id),
                     velocity: LpVec3(m),
-                }));
+                });
+                // M10b (B5): a hurting projectile bundles its motion with its power.
+                if let Some(power) = view.pairing.projectile_power {
+                    outgoing.extend(encode(&BundleDelimiter));
+                    outgoing.extend(motion);
+                    outgoing.extend(encode(&ProjectilePower {
+                        entity_id: VarInt(view.id),
+                        acceleration_power: power,
+                    }));
+                    outgoing.extend(encode(&BundleDelimiter));
+                } else {
+                    outgoing.extend(motion);
+                }
             }
             if let Some((bytes, has_position, has_rotation)) = packet {
                 outgoing.extend(bytes);
@@ -448,7 +558,7 @@ impl EntityTracker {
             }
             // `sendDirtyEntityData`.
             if data_dirty {
-                self.dirty_data_packets(view, extras, &mut outgoing);
+                self.dirty_data_packets(view, extras, kind_dirty.as_deref(), &mut outgoing);
             }
             self.force_resync = false;
         }
