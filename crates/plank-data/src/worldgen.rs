@@ -24,15 +24,16 @@
 //! * [`structure`] and [`structure_set`] (`minecraft:worldgen/structure` /
 //!   `structure_set`): structures and their placement sets.
 //! * [`template_pool`] (`minecraft:worldgen/template_pool`): jigsaw template pools.
+//! * [`biome_generation_settings`]: bootstrap-only ordered carver and placed-feature lists.
 
 #[rustfmt::skip]
 #[path = "generated/worldgen.rs"]
 mod generated;
 
 pub use generated::{
-    CARVERS, DENSITY_FUNCTIONS, FEATURES, MATERIAL_CONDITIONS, MATERIAL_RULES,
-    MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS, NOISE_SETTINGS, NOISES, PLACED_FEATURES,
-    STRUCTURE_SETS, STRUCTURES, TEMPLATE_POOLS,
+    BIOME_GENERATION_SETTINGS, CARVERS, DENSITY_FUNCTIONS, FEATURES, MATERIAL_CONDITIONS,
+    MATERIAL_RULES, MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS, NOISE_SETTINGS, NOISES,
+    PLACED_FEATURES, STRUCTURE_SETS, STRUCTURES, TEMPLATE_POOLS,
 };
 
 /// Finds the minified JSON of `id` in a `(id, json)` table sorted by id (byte order).
@@ -91,6 +92,11 @@ pub fn feature(id: &str) -> Option<&'static str> {
 /// The JSON of the `minecraft:worldgen/placed_feature` entry `id` (e.g. `minecraft:ore_diamond`).
 pub fn placed_feature(id: &str) -> Option<&'static str> {
     find(PLACED_FEATURES, id)
+}
+
+/// The ordered carver and placed-feature lists of the biome `id`.
+pub fn biome_generation_settings(id: &str) -> Option<&'static str> {
+    find(BIOME_GENERATION_SETTINGS, id)
 }
 
 /// The JSON of the `minecraft:worldgen/structure` entry `id` (e.g. `minecraft:ancient_city`).
@@ -227,5 +233,143 @@ mod tests {
             template_pool("minecraft:empty"),
             Some(r#"{"elements":[],"fallback":"minecraft:empty"}"#)
         );
+    }
+
+    #[test]
+    fn biome_generation_settings_are_sorted_and_complete() {
+        assert_eq!(BIOME_GENERATION_SETTINGS.len(), 67);
+        assert!(
+            BIOME_GENERATION_SETTINGS
+                .windows(2)
+                .all(|window| window[0].0 < window[1].0)
+        );
+        for (biome, json) in BIOME_GENERATION_SETTINGS {
+            let settings: serde_json::Value = serde_json::from_str(json).unwrap();
+            let carvers = settings["carvers"].as_array().unwrap();
+            let feature_steps = settings["features"].as_array().unwrap();
+            for id in carvers.iter().map(|value| value.as_str().unwrap()) {
+                assert!(carver(id).is_some(), "{biome} references missing {id}");
+            }
+            for id in feature_steps
+                .iter()
+                .flat_map(|step| step.as_array().unwrap())
+                .map(|value| value.as_str().unwrap())
+            {
+                assert!(
+                    placed_feature(id).is_some(),
+                    "{biome} references missing {id}"
+                );
+            }
+            assert_eq!(biome_generation_settings(biome), Some(*json));
+        }
+    }
+
+    const OVERWORLD_CARVERS: &[&str] = &[
+        "minecraft:cave",
+        "minecraft:cave_extra_underground",
+        "minecraft:canyon",
+    ];
+    const BIOME_VEGETATION: &[(&str, &[&str])] = &[
+        (
+            "minecraft:plains",
+            &[
+                "minecraft:glow_lichen",
+                "minecraft:patch_tall_grass_2",
+                "minecraft:patch_bush",
+                "minecraft:trees_plains",
+                "minecraft:flower_plains",
+                "minecraft:patch_grass_plain",
+                "minecraft:brown_mushroom_normal",
+                "minecraft:red_mushroom_normal",
+                "minecraft:patch_pumpkin",
+                "minecraft:patch_sugar_cane",
+                "minecraft:patch_firefly_bush_near_water",
+            ],
+        ),
+        (
+            "minecraft:forest",
+            &[
+                "minecraft:glow_lichen",
+                "minecraft:forest_flowers",
+                "minecraft:trees_birch_and_oak_leaf_litter",
+                "minecraft:patch_bush",
+                "minecraft:flower_default",
+                "minecraft:patch_grass_forest",
+                "minecraft:brown_mushroom_normal",
+                "minecraft:red_mushroom_normal",
+                "minecraft:patch_pumpkin",
+                "minecraft:patch_sugar_cane",
+                "minecraft:patch_firefly_bush_near_water",
+            ],
+        ),
+        (
+            "minecraft:ocean",
+            &[
+                "minecraft:glow_lichen",
+                "minecraft:trees_water",
+                "minecraft:flower_default",
+                "minecraft:patch_grass_badlands",
+                "minecraft:brown_mushroom_normal",
+                "minecraft:red_mushroom_normal",
+                "minecraft:patch_pumpkin",
+                "minecraft:patch_sugar_cane",
+                "minecraft:patch_firefly_bush_near_water",
+                "minecraft:seagrass_normal",
+                "minecraft:kelp_cold",
+            ],
+        ),
+        (
+            "minecraft:deep_dark",
+            &[
+                "minecraft:glow_lichen",
+                "minecraft:patch_tall_grass_2",
+                "minecraft:trees_plains",
+                "minecraft:flower_plains",
+                "minecraft:patch_grass_plain",
+                "minecraft:brown_mushroom_normal",
+                "minecraft:red_mushroom_normal",
+                "minecraft:patch_pumpkin",
+            ],
+        ),
+        (
+            "minecraft:lush_caves",
+            &[
+                "minecraft:glow_lichen",
+                "minecraft:patch_tall_grass_2",
+                "minecraft:lush_caves_ceiling_vegetation",
+                "minecraft:cave_vines",
+                "minecraft:lush_caves_clay",
+                "minecraft:lush_caves_vegetation",
+                "minecraft:rooted_azalea_tree",
+                "minecraft:spore_blossom",
+                "minecraft:classic_vines_cave_feature",
+            ],
+        ),
+    ];
+
+    #[test]
+    fn overworld_biome_feature_order_matches_26_3() {
+        for &(biome, vegetation) in BIOME_VEGETATION {
+            let settings: serde_json::Value =
+                serde_json::from_str(biome_generation_settings(biome).unwrap()).unwrap();
+            assert_eq!(
+                settings["carvers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|value| value.as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                OVERWORLD_CARVERS
+            );
+            assert_eq!(
+                settings["features"][9]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|value| value.as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                vegetation
+            );
+        }
     }
 }

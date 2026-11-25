@@ -1006,6 +1006,9 @@ dependencies = [
 [[package]]
 name = "plank-data"
 version = "0.0.1"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "plank-game"

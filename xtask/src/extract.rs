@@ -852,7 +852,12 @@ pub const WORLDGEN_REGISTRIES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Writes every worldgen registry in [`WORLDGEN_REGISTRIES`] into `data/<version>/worldgen/`.
+/// Bootstrap-only biome generation settings derived from the full biome registry entries.
+pub const BIOME_GENERATION_SETTINGS: (&str, &str) =
+    ("biome_generation_settings", "BIOME_GENERATION_SETTINGS");
+
+/// Writes every worldgen registry in [`WORLDGEN_REGISTRIES`] and the bootstrap-only biome
+/// generation settings into `data/<version>/worldgen/`.
 ///
 /// The entries come from `dynamic` (the same generator output `dynamic_registries.json` lists),
 /// so their ids and order match that file; each value is the data pack's JSON, unchanged. The
@@ -874,6 +879,45 @@ fn worldgen(dynamic: &BTreeMap<String, DynamicRegistry>, out: &Path) -> Result<(
         )?;
         eprintln!("worldgen: {file} ({} entries)", registry.entries.len());
     }
+    let biomes = dynamic
+        .get("minecraft:worldgen/biome")
+        .context("worldgen biome registry missing from generated data")?;
+    let mut generation_settings = IndexMap::new();
+    for (id, path) in &biomes.files {
+        let biome = read_json(path)?;
+        let biome = biome
+            .as_object()
+            .with_context(|| format!("biome {id} must be an object"))?;
+        let carvers = biome
+            .get("carvers")
+            .with_context(|| format!("biome {id} has no carvers"))?;
+        ensure!(carvers.is_array(), "biome {id} carvers must be an array");
+        let features = biome
+            .get("features")
+            .with_context(|| format!("biome {id} has no features"))?;
+        ensure!(
+            features
+                .as_array()
+                .is_some_and(|steps| steps.iter().all(Value::is_array)),
+            "biome {id} features must be an array of arrays"
+        );
+        generation_settings.insert(
+            id.clone(),
+            serde_json::json!({
+                "carvers": carvers,
+                "features": features,
+            }),
+        );
+    }
+    write_json(
+        &worldgen_dir.join(format!("{}.json", BIOME_GENERATION_SETTINGS.0)),
+        &serde_json::to_value(&generation_settings)?,
+    )?;
+    eprintln!(
+        "worldgen: {} ({} entries)",
+        BIOME_GENERATION_SETTINGS.0,
+        generation_settings.len()
+    );
     Ok(())
 }
 
