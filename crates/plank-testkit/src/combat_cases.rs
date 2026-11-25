@@ -3,8 +3,9 @@
 //!
 //! Players are never frozen (`/tick freeze` stops entities and blocks, not players), so combat
 //! scenarios run at real time: the script places two to five operator clients at exact positions
-//! and rotations, sends attack, punch, interact, hotbar, sprint, drop and move packets, and
-//! records what every client receives until the server goes quiet.
+//! and rotations, sends attack, punch, interact, hotbar, sprint, drop, move, item use, release,
+//! STAB, hand-swap and shift-click packets, and records what every client receives until the
+//! server goes quiet.
 //!
 //! * [`CombatServer`] is a [`TickServer`] (a throwaway Paper or an in-process Plank, flat, no
 //!   structures, no mobs, every player an operator) with the combat rules on top: difficulty
@@ -55,18 +56,19 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    self, AddEntity, Animate, Attack, ClientTickEnd, ContainerSetSlot, Cooldown, DamageEvent,
-    EntityEvent, Explode, HurtAnimation, Interact, InteractionHand, LevelEvent, LevelParticles,
-    ParticleOptions, PlayerAction, PlayerActionKind, PlayerCommand, PlayerPosition, Punch,
-    RemoveEntities, RemoveMobEffect, SetEntityData, SetEntityMotion, SetHealth, SetPlayerInventory,
-    Sound, SoundEntity, SoundEventRef, SwingAnimation, UpdateAttributes, UpdateMobEffect, UseItem,
-    move_flags, player_command_action,
+    self, AddEntity, Animate, Attack, ClickType, ClientTickEnd, ContainerSetSlot, Cooldown,
+    DamageEvent, EntityEvent, Explode, HurtAnimation, Interact, InteractionHand, LevelEvent,
+    LevelParticles, ParticleOptions, PlayerAction, PlayerActionKind, PlayerCommand, PlayerPosition,
+    Punch, RemoveEntities, RemoveMobEffect, SetEntityData, SetEntityMotion, SetHealth,
+    SetPlayerInventory, Sound, SoundEntity, SoundEventRef, SwingAnimation, UpdateAttributes,
+    UpdateMobEffect, UseItem, move_flags, player_command_action,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
 use plank_types::{BlockPos, Vec3};
 
 use crate::client::{Captured, Kicked, Session, SystemMessage};
+use crate::interaction::Click;
 pub use crate::inventory_cases::Kind;
 use crate::inventory_cases::{Row, clip, encoded_text};
 use crate::rcon::{Rcon, RconTarget};
@@ -275,6 +277,20 @@ pub enum Act {
         /// The player.
         who: String,
     },
+    /// `player_action` swap the main hand and the off hand (F): puts a held shield in the off
+    /// hand.
+    SwapHands {
+        /// The player.
+        who: String,
+    },
+    /// A shift click (`container_click` `QUICK_MOVE`) on slot `slot` of the player's inventory
+    /// menu: moves armor from the hotbar (slots 36..=44) to its equipment slot.
+    QuickMove {
+        /// The player.
+        who: String,
+        /// The inventory menu slot.
+        slot: i16,
+    },
     /// An RCON command (its answer is recorded).
     Command(String),
     /// Reads every client for this long before the next step.
@@ -365,6 +381,21 @@ impl Act {
         }
     }
 
+    /// [`Act::SwapHands`].
+    pub fn swap_hands(who: &str) -> Self {
+        Self::SwapHands {
+            who: who.to_owned(),
+        }
+    }
+
+    /// [`Act::QuickMove`].
+    pub fn quick_move(who: &str, slot: i16) -> Self {
+        Self::QuickMove {
+            who: who.to_owned(),
+            slot,
+        }
+    }
+
     /// [`Act::Command`].
     pub fn command(command: &str) -> Self {
         Self::Command(command.to_owned())
@@ -416,6 +447,8 @@ impl Act {
             } => format!("{who} use_item {hand:?} yaw {yaw} pitch {pitch}"),
             Self::Release { who } => format!("{who} release"),
             Self::Stab { who } => format!("{who} stab"),
+            Self::SwapHands { who } => format!("{who} swap hands"),
+            Self::QuickMove { who, slot } => format!("{who} quick move slot {slot}"),
             Self::Command(command) => format!("rcon {command}"),
             Self::Wait(duration) => format!("wait {} ms", duration.as_millis()),
         }
@@ -809,6 +842,12 @@ impl<'a> CombatScript<'a> {
             Act::Stab { who } => {
                 self.session(who)?
                     .send(&player_action(PlayerActionKind::Stab))
+                    .await
+            }
+            Act::SwapHands { who } => self.session(who)?.swap_hands().await,
+            Act::QuickMove { who, slot } => {
+                self.session(who)?
+                    .click(&Click::pickup(0, *slot, 0).input(ClickType::QuickMove))
                     .await
             }
             Act::Move {
@@ -1400,6 +1439,15 @@ pub enum Fix {
     /// Lines containing this text may sit at another place in the row: they are taken out of
     /// both sides and compared on their own, in order.
     Unordered(&'static str),
+    /// Paper's lines containing this text that Plank does not have (the same line, counted)
+    /// are dropped: lines both sides have stay compared.
+    PaperOnlyContaining(&'static str),
+    /// Plank's lines containing this text that Paper does not have (the same line, counted)
+    /// are dropped: lines both sides have stay compared.
+    PlankOnlyContaining(&'static str),
+    /// The word right after this text varies between runs (a random count, a real-time tick
+    /// count): it reads `?` on both sides; the rest of each line stays compared.
+    Varies(&'static str),
 }
 
 /// A pinned difference of a combat suite: the test, the rows (a label, or a prefix followed by
@@ -1440,6 +1488,13 @@ fn apply_fix(fix: Fix, paper: &mut Vec<String>, plank: &mut Vec<String>) -> bool
         }
         Fix::PaperOnly(line) => drop_surplus(paper, plank, line),
         Fix::PlankOnly(line) => drop_surplus(plank, paper, line),
+        Fix::PaperOnlyContaining(text) => drop_unmatched(paper, plank, text),
+        Fix::PlankOnlyContaining(text) => drop_unmatched(plank, paper, text),
+        Fix::Varies(text) => {
+            let a = mask_after(paper, text);
+            let b = mask_after(plank, text);
+            a || b
+        }
         Fix::Unordered(text) => {
             let at = |lines: &[String]| -> Vec<usize> {
                 lines
@@ -1464,6 +1519,49 @@ fn apply_fix(fix: Fix, paper: &mut Vec<String>, plank: &mut Vec<String>) -> bool
             moved
         }
     }
+}
+
+/// Drops the lines of `more` containing `text` that `other` does not have (each line of
+/// `other` matches one copy).
+fn drop_unmatched(more: &mut Vec<String>, other: &[String], text: &str) -> bool {
+    let mut left: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in other.iter().filter(|l| l.contains(text)) {
+        *left.entry(line.as_str()).or_default() += 1;
+    }
+    let before = more.len();
+    more.retain(|l| {
+        if !l.contains(text) {
+            return true;
+        }
+        match left.get_mut(l.as_str()) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                true
+            }
+            _ => false,
+        }
+    });
+    more.len() != before
+}
+
+/// Replaces the word after `text` by `?` in every line of `lines` containing it; returns
+/// whether a line changed.
+fn mask_after(lines: &mut [String], text: &str) -> bool {
+    let mut changed = false;
+    for line in lines.iter_mut() {
+        let Some(at) = line.find(text) else {
+            continue;
+        };
+        let start = at + text.len();
+        let rest = &line[start..];
+        let lead = rest.len() - rest.trim_start().len();
+        let word = rest[lead..].find(' ').map_or(rest.len(), |end| lead + end);
+        if &rest[lead..word] != "?" {
+            *line = format!("{}{}?{}", &line[..start], &rest[..lead], &rest[word..]);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Drops the copies of `line` that `more` has beyond `fewer`'s count.
@@ -1805,6 +1903,48 @@ mod tests {
             failures
                 .iter()
                 .all(|f| f.starts_with("KNOWN DIFFERENCE WITHOUT A ROW"))
+        );
+    }
+
+    #[test]
+    fn containing_and_varying_fixes_keep_the_rest_compared() {
+        let known = [
+            KnownCombat {
+                test: "t",
+                label: "*",
+                fix: Fix::PaperOnlyContaining("sound step"),
+                why: "",
+            },
+            KnownCombat {
+                test: "t",
+                label: "*",
+                fix: Fix::PlankOnlyContaining("motion "),
+                why: "",
+            },
+            KnownCombat {
+                test: "t",
+                label: "*",
+                fix: Fix::Varies("blocks"),
+                why: "",
+            },
+        ];
+        let rows = [Row::new(
+            "burst",
+            "explode blocks 282 r 3 | sound step at 1 | motion A (0, 1, 0) | sound step at 2",
+            "explode blocks 289 r 3 | motion A (0, 1, 0) | motion A (0, 2, 0)",
+        )];
+        assert_eq!(compare_combat("t", &rows, &known), Vec::<String>::new());
+        // A line both sides have stays compared, and so does the rest of a varying line.
+        let rows = [Row::new(
+            "burst",
+            "explode blocks 282 r 3 | sound step at 1 | motion A (0, 1, 0)",
+            "explode blocks 289 r 4 | sound other | motion A (0, 2, 0)",
+        )];
+        let failures = compare_combat("t", &rows, &known);
+        assert_eq!(failures.len(), 1, "{failures:#?}");
+        assert!(
+            failures[0].contains("explode blocks ? r 4"),
+            "{failures:#?}"
         );
     }
 

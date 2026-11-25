@@ -43,7 +43,41 @@
 //! packets that follow a kicking one in the same write (the punch's swing reaches the
 //! trackers), Plank drops them.
 //!
-//! Shields, the mace and spears (scenarios 11–13 and 19) are M10b.
+//! M10b W3-SQ2 adds shields, the mace and spears (combat research §7.2 scenarios 11–13 and 19;
+//! M10b design B40–B47; spikes X2 S5, S7, S11–S15), each scenario a replay of its X2 spike:
+//!
+//! * [`combat_shields`] (Attacker, Victim, Observer): a shield put in the off hand and raised, a
+//!   sword blocked in full and again 700 ms later (Paper's "not hurt": no invulnerability), a
+//!   fist below the durability threshold, the axe disable (the `cooldown` packet first, the
+//!   break sound, the use stopped), a raise during the cooldown, the cooldown's end, an axe on an
+//!   unraised shield, a hit 2 ticks after raising (block delay 5), a hit from behind; the damage
+//!   cooldown after a block (a blocked hit, the shield lowered, a second hit within 10 ticks);
+//!   a raised main-hand shield disabled; the partial block of a custom `blocks_attacks` (half of
+//!   any damage: health only, the defender pushed away to trackers only), the axe on it, and a
+//!   `/damage … by Attacker` that disables it through the attacker's main hand.
+//! * [`combat_shield_sources`] (Attacker, Victim, Observer; the victim has 1000 maximum health):
+//!   positioned `/damage` at 90° (blocked) and 91° (not), without a position, of a bypassing
+//!   type, `by` an empty-handed attacker; durability for 2.9, 3 and 10.5; a shield breaking on
+//!   the block (event 48 then a `damage_event` without health loss); TNT in front (blocked, its
+//!   knockback kept in `explode`) and behind; a summoned arrow on the raised shield (deflected)
+//!   and on the lowered one; and the arrow-in-invulnerability micro-case of open item Q3 (an
+//!   arrow worth 2 or 12 within the 10 hurt-cooldown ticks of a `/damage 10`, and one after).
+//!   The floor around the arena is obsidian, so the explosions break nothing.
+//! * [`combat_mace`] (Attacker, Victim, Observer 2 blocks from the victim, Witness 4 blocks):
+//!   a mace on the ground; falls of 1.5 (crit only), 1.6, 3 and 5.5 (heavy, area push doubled),
+//!   a 5-block fall without a hit (fall damage) for contrast; Density V; Breach IV and a plain
+//!   mace against a diamond chestplate; Wind Burst I (the attacker's `explode` one tick later);
+//!   a smash on an airborne victim (`smash_air`).
+//! * [`combat_spears`] (Attacker, Victim, Observer; 1000 maximum health): STAB at victims whose
+//!   box is 1.8 / 2.0 / 4.6 / 4.7 blocks from the eye (and in the middle); `punch` before and
+//!   after STAB, `attack` with a spear, a STAB not recharged and two at once; two players in
+//!   line; wooden, netherite and Sharpness V spears; Lunge II on a hit and into the air; a jab
+//!   on a raised shield; the creative reach; the kinetic charge held still and at 6 and
+//!   10 blocks per second.
+//!
+//! Health, damage, motion and explosion knockback are compared exactly as they decode from the
+//! wire (the shortest text that reads back as the same float or double). The answers of the
+//! RCON commands run inside an action are compared as a row of their own (`<label> rcon`).
 //!
 //! Known differences are pinned in [`KNOWN_COMBAT`] with the reason, each as a narrow fix of the
 //! rows it covers (`combat_cases::Fix`: a swapped text, a line only one side has, a line whose
@@ -65,6 +99,8 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::InteractionHand;
 use plank_testkit::combat_cases::{
     Act, CombatRecord, CombatScript, CombatServer, CombatSetup, Fix, Kind, KnownCombat,
     assert_combat, comparable_log, healths,
@@ -76,6 +112,11 @@ const V: &str = "Victim";
 const O: &str = "Observer";
 const W: &str = "Sweeper";
 const X: &str = "Outsider";
+/// The mace's second bystander (4 blocks from the victim, out of the area push).
+const T: &str = "Witness";
+
+/// The maximum health given to victims of large hits (every number stays visible).
+const TANK: f32 = 1000.0;
 
 /// Feet height of the flat world.
 const GROUND: f64 = -60.0;
@@ -102,7 +143,301 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         fix: Fix::PaperOnly("sound block.grass.step player at (2.625, -60, 1.875) volume 0.15"),
         why: SWEEP_STEP,
     },
+    // combat_shields
+    KnownCombat {
+        test: "combat_shields",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("sound item.armor.equip_generic"),
+        why: EQUIP_SOUND,
+    },
+    KnownCombat {
+        test: "combat_shields",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("sound block.grass.step"),
+        why: SERVER_STEP,
+    },
+    KnownCombat {
+        test: "combat_shields",
+        label: "damage at front while disabled*",
+        fix: Fix::PaperOnlyContaining("hurt_animation Victim"),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shields",
+        label: "damage at front while disabled*",
+        fix: Fix::PaperOnlyContaining("motion Victim ("),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shields",
+        label: "damage at front while disabled*",
+        fix: Fix::PlankOnlyContaining("motion Victim (0, -0.0783739241897089, 0)"),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    // combat_shield_sources
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("sound item.armor.equip_generic"),
+        why: EQUIP_SOUND,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("sound block.stone.step"),
+        why: SERVER_STEP,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "*",
+        fix: Fix::Swap {
+            paper: "Summoned new Primed TNT",
+            plank: "Summoned new entity.minecraft.tnt",
+        },
+        why: SUMMON_ANSWER,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "*",
+        fix: Fix::Swap {
+            paper: "Summoned new Arrow",
+            plank: "Summoned new entity.minecraft.arrow",
+        },
+        why: SUMMON_ANSWER,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "angle 91*",
+        fix: Fix::PaperOnlyContaining("hurt_animation Victim"),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "angle 91*",
+        fix: Fix::PaperOnlyContaining("motion Victim ("),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "angle 91*",
+        fix: Fix::PlankOnlyContaining("motion Victim (0, -0.0783739241897089, 0)"),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "no position*",
+        fix: Fix::PaperOnlyContaining("hurt_animation Victim"),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "no position*",
+        fix: Fix::PaperOnlyContaining("motion Victim ("),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "no position*",
+        fix: Fix::PlankOnlyContaining("motion Victim (0, -0.0783739241897089, 0)"),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "tnt *",
+        fix: Fix::PaperOnlyContaining("motion Victim ("),
+        why: EXPLOSION_MOTION,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "tnt *",
+        fix: Fix::PlankOnlyContaining("motion Victim ("),
+        why: EXPLOSION_MOTION,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "tnt *",
+        fix: Fix::PaperOnly("data tnt 8=Int(1)"),
+        why: TNT_DATA,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "arrow on the shield*",
+        fix: Fix::PaperOnlyContaining("chat chat.type.advancement.task"),
+        why: ADVANCEMENT,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "arrow unshielded*",
+        fix: Fix::PaperOnlyContaining("motion Victim ("),
+        why: ARROW_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "arrow unshielded*",
+        fix: Fix::PlankOnlyContaining(
+            "motion Victim (0.39998779222364655, 0.36080083012879194, 0)",
+        ),
+        why: ARROW_KNOCKBACK,
+    },
+    // The Q3 rows: a `/damage` without a position (random knockback on Paper), then an arrow.
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 *",
+        fix: Fix::PaperOnlyContaining("hurt_animation Victim"),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 *",
+        fix: Fix::PaperOnlyContaining("motion Victim ("),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 *",
+        fix: Fix::PlankOnlyContaining("motion Victim (0, -0.0783739241897089, 0)"),
+        why: NO_ENTITY_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 *",
+        fix: Fix::PlankOnlyContaining(
+            "motion Victim (0.39998779222364655, 0.36080083012879194, 0)",
+        ),
+        why: ARROW_KNOCKBACK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "arrow unshielded*",
+        fix: Fix::PaperOnlyContaining("data Victim 9=Float("),
+        why: ARROW_COUNT,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "arrow unshielded*",
+        fix: Fix::PlankOnlyContaining("data Victim 9=Float("),
+        why: ARROW_COUNT,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "arrow unshielded*",
+        fix: Fix::PlankOnlyContaining("data Victim 12=Int("),
+        why: ARROW_COUNT,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 *",
+        fix: Fix::PaperOnlyContaining("data Victim 9=Float("),
+        why: ARROW_COUNT,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 *",
+        fix: Fix::PlankOnlyContaining("data Victim 9=Float("),
+        why: ARROW_COUNT,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 *",
+        fix: Fix::PlankOnlyContaining("data Victim 12=Int("),
+        why: ARROW_COUNT,
+    },
+    // combat_mace
+    KnownCombat {
+        test: "combat_mace",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("sound block.grass.step"),
+        why: SERVER_STEP,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "fall 5 no hit*",
+        fix: Fix::Varies("motion Attacker (0,"),
+        why: FALL_TICKS,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "smash 5.5*",
+        fix: Fix::PaperOnlyContaining("motion Observer ("),
+        why: SERVER_STEP,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "smash 5.5*",
+        fix: Fix::PaperOnlyContaining("motion Witness ("),
+        why: SERVER_STEP,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst 1 smash 3*",
+        fix: Fix::Varies("r 3.5 blocks"),
+        why: WIND_BURST_BLOCKS,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst 1 smash 3*",
+        fix: Fix::Unordered("explode at "),
+        why: WIND_BURST_TICK,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst 1 smash 3*",
+        fix: Fix::PaperOnlyContaining("motion "),
+        why: WIND_BURST_MOTION,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst 1 smash 3*",
+        fix: Fix::PlankOnlyContaining("motion "),
+        why: WIND_BURST_MOTION,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "smash 3 victim in the air*",
+        fix: Fix::Varies("motion Victim (0,"),
+        why: FALL_TICKS,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "smash 3 victim in the air*",
+        fix: Fix::Varies("motion Victim (0.39998779222364655,"),
+        why: FALL_TICKS,
+    },
+    // combat_spears
+    KnownCombat {
+        test: "combat_spears",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("sound block.grass.step"),
+        why: SERVER_STEP,
+    },
+    KnownCombat {
+        test: "combat_spears",
+        label: "*",
+        fix: Fix::PaperOnlyContaining("sound item.armor.equip_generic"),
+        why: EQUIP_SOUND,
+    },
+    KnownCombat {
+        test: "combat_spears",
+        label: "charge*",
+        fix: Fix::Unordered("sound item.spear.use"),
+        why: SPEAR_USE_ORDER,
+    },
 ];
+
+const SERVER_STEP: &str = "plank bug, reported (as the sweep of `combat_hits`, kept since M10 W5: the server-side travel of D42 moves only the motion): Paper moves a pushed or lunging player on the server, so trackers hear its `block.*.step` sounds and get its later motion; Plank leaves it in place";
+const EQUIP_SOUND: &str = "plank bug, reported (M10b W3-SQ2): swapping a shield into the off hand (F) plays `item.armor.equip_generic` at the player on Paper; Plank plays nothing";
+const NO_ENTITY_KNOCKBACK: &str = "plank bug, reported (M10b W3-SQ2): a hurt whose source has no entity (`/damage ... at`, `/damage` without a position) gets no knockback and no `hurt_animation` in Plank (`living/damage.rs` requires `source.has_entity()`); vanilla pushes towards the source position, or in a random direction without one, and indicates the damage. Plank sends only the on-ground motion (0, -0.0784, 0)";
+const SUMMON_ANSWER: &str = "plank bug, reported (M10b W3-SQ2): the RCON answer to `/summon` names the entity by its translation key in Plank (`entity.minecraft.tnt`); Paper answers with the English name";
+const EXPLOSION_MOTION: &str = "plank bug, reported (M10b W3-SQ2): a player pushed by a TNT explosion gets a `set_entity_motion` of the pre-travel motion (0.59147, 0.38259, 0) from Plank (the victim included, also when the blast was blocked); Paper sends trackers the motion after one server-side travel tick (0.32296, 0.29653, 0) and the victim only the `explode` knockback when blocked";
+const TNT_DATA: &str = "plank bug, reported (M10b W3-SQ2): Paper sends a summoned TNT's fuse (data 8) in the spawn bundle and again at its first tracker pass; Plank once";
+const ADVANCEMENT: &str = "M10b design section 5 and D4 (deliberate): Paper announces the `story.deflect_arrow` advancement in chat; Plank has no advancements (X2 S15)";
+const ARROW_KNOCKBACK: &str = "plank bug, reported (M10b W3-SQ2): a player hit by an arrow: Plank sends the knockback as dealt (0.4, 0.3608, 0); Paper sends it after the player's server-side travel tick (0.21840, 0.27516, 0), as X1 S4 saw";
+const ARROW_COUNT: &str = "plank bug, reported (M10b W3-SQ2): Plank sends the stuck-arrow count (data 12) in its own `set_entity_data` before the health; Paper sends health and count in one packet (and, in the Q3 rows, a separate health update for the `/damage` one tracker pass earlier); `set_health` and the healths row still compare every health";
+const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
+const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
+const WIND_BURST_MOTION: &str = "plank bug, reported (M10b W3-SQ2): after a Wind Burst Paper sends each pushed player's motion at once (attacker (0, 1.21003, 0) = 1.2 + its 0.01) and again after a travel tick; Plank only after one travel tick, with other values (attacker (0, 1.10737, 0); victim (0.36367, 0.37350, 0) for Paper's (0.66606, 0.46109, 0))";
+const WIND_BURST_TICK: &str = "varies between runs: the Wind Burst explodes at the attacker's next tick, which falls before or after the smash's last lines in real time (Paper put it before the damage indicator in one run, after it in another)";
+const SPEAR_USE_ORDER: &str = "plank bug, reported (M10b W3-SQ2): starting a spear charge, Paper sends the spear's `set_equipment` to trackers before `item.spear.use`; Plank the sound first";
 
 // =============================================================================================
 // Running both servers
@@ -181,6 +516,15 @@ fn put(report: &mut Report, record: &CombatRecord) {
     if !healths.is_empty() {
         report.put(format!("{} healths", record.label), healths.join(", "));
     }
+    let answers: Vec<&str> = record
+        .steps
+        .iter()
+        .map(|(_, step)| step.as_str())
+        .filter(|step| step.starts_with("rcon "))
+        .collect();
+    if !answers.is_empty() {
+        report.put(format!("{} rcon", record.label), answers.join(" | "));
+    }
 }
 
 /// Runs `steps` as `label` and puts its rows.
@@ -212,6 +556,38 @@ async fn heal(s: &mut CombatScript<'_>, names: &[&str]) -> Result<()> {
         ))?;
     }
     s.wait(Duration::from_millis(1200)).await
+}
+
+/// Heals `names` to full and lets `ms` pass (more than 500 ms: the invulnerability is over).
+async fn heal_for(s: &mut CombatScript<'_>, names: &[&str], ms: u64) -> Result<()> {
+    for name in names {
+        s.command(&format!(
+            "effect give {name} minecraft:instant_health 1 10 true"
+        ))?;
+    }
+    s.wait(Duration::from_millis(ms)).await
+}
+
+/// Gives `name` [`TANK`] maximum health and heals it.
+async fn tank(s: &mut CombatScript<'_>, name: &str) -> Result<()> {
+    s.command(&format!(
+        "attribute {name} minecraft:max_health base set {TANK}"
+    ))?;
+    heal_for(s, &[name], 600).await
+}
+
+/// Runs `commands` outside any record (`give`: Paper's pickup animation is not compared) and
+/// lets `ms` pass.
+async fn setup(s: &mut CombatScript<'_>, commands: &[&str], ms: u64) -> Result<()> {
+    for command in commands {
+        s.command(command)?;
+    }
+    s.wait(Duration::from_millis(ms)).await
+}
+
+/// Raises the item in `hand` facing `yaw` and waits `ms` (a shield blocks after 5 ticks).
+fn raise(who: &str, hand: InteractionHand, yaw: f32, ms: u64) -> Vec<Act> {
+    vec![Act::use_item(who, hand, yaw, 0.0), Act::wait_ms(ms)]
 }
 
 /// Attacker at (0.5, -60, 0.5) facing +x, Victim two blocks east facing west, Observer six
@@ -562,4 +938,669 @@ async fn rules(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
     )
     .await?;
     s.rejoin(A).await
+}
+
+// =============================================================================================
+// combat_shields
+// =============================================================================================
+
+/// A shield whose only reduction blocks half of any damage within 90 degrees (X2 S7).
+const HALF_SHIELD: &str = "minecraft:shield[minecraft:blocks_attacks={block_delay_seconds:0.25f,\
+    damage_reductions:[{base:0.0f,factor:0.5f}],\
+    item_damage:{threshold:3.0f,base:1.0f,factor:1.0f},\
+    block_sound:\"minecraft:item.shield.block\",disabled_sound:\"minecraft:item.shield.break\"}]";
+
+#[test]
+#[ignore = "Docker: throwaway Paper; run with --run-ignored"]
+fn combat_shields() {
+    differential("combat_shields", &CombatSetup::default(), |s, r| {
+        Box::pin(shields(s, r))
+    });
+}
+
+async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
+    arena(s).await?;
+    setup(
+        s,
+        &[
+            "clear Attacker",
+            "clear Victim",
+            "give Attacker minecraft:diamond_sword",
+            "give Attacker minecraft:iron_axe",
+            "give Victim minecraft:shield",
+        ],
+        1500,
+    )
+    .await?;
+    let v = s.id(V)?;
+    let off = InteractionHand::OffHand;
+
+    // Scenario 11 (X2 S5): the shield to the off hand, raised, a sword blocked in full, again
+    // 700 ms later (a full block leaves no invulnerability), a fist (1, under the durability
+    // threshold).
+    act(s, r, "shield to the off hand", &[Act::swap_hands(V)]).await?;
+    act(s, r, "raise", &raise(V, off, 90.0, 600)).await?;
+    act(s, r, "sword blocked", &hit(v)).await?;
+    s.wait(Duration::from_millis(700)).await?;
+    act(s, r, "sword blocked again", &hit(v)).await?;
+    act(
+        s,
+        r,
+        "select empty",
+        &[Act::hotbar(A, 2), Act::wait_ms(1000)],
+    )
+    .await?;
+    act(s, r, "fist blocked", &hit(v)).await?;
+
+    // The axe disables it: `cooldown` 100 first, the break sound, the use stopped; a raise
+    // during the cooldown sends nothing; the server ends the cooldown.
+    act(s, r, "select axe", &[Act::hotbar(A, 1), Act::wait_ms(1600)]).await?;
+    act(s, r, "axe disable", &hit(v)).await?;
+    act(s, r, "raise during cooldown", &raise(V, off, 90.0, 600)).await?;
+    act(s, r, "release during cooldown", &[Act::release(V)]).await?;
+    act(s, r, "cooldown end", &[Act::wait_ms(4500)]).await?;
+    heal_for(s, &[V], 300).await?;
+
+    // An axe on an unraised shield: an ordinary hit.
+    act(s, r, "axe unraised", &hit(v)).await?;
+    heal_for(s, &[V], 1600).await?;
+
+    // The block delay: a hit 2 ticks after raising is not blocked.
+    let mut steps = raise(V, off, 90.0, 100);
+    steps.extend(hit(v));
+    act(s, r, "block delay 2 ticks", &steps).await?;
+    act(s, r, "release", &[Act::release(V)]).await?;
+    heal_for(s, &[V], 1600).await?;
+
+    // Scenario 12: from behind (the victim faces away).
+    s.place(V, [2.5, GROUND, 0.5], -90.0, 0.0).await?;
+    let mut steps = raise(V, off, -90.0, 600);
+    steps.extend(hit(v));
+    steps.push(Act::release(V));
+    act(s, r, "from behind", &steps).await?;
+    s.place(V, [2.5, GROUND, 0.5], 90.0, 0.0).await?;
+    heal_for(s, &[V], 1600).await?;
+
+    // The damage cooldown after a block: a blocked hit, the shield lowered, a second hit within
+    // the 10 cooldown ticks (Paper's "not hurt" leaves none).
+    let mut steps = raise(V, off, 90.0, 600);
+    steps.extend([
+        Act::command("damage Victim 5 minecraft:mob_attack at 0.5 -60 0.5"),
+        Act::release(V),
+        Act::wait_ms(150),
+        Act::command("damage Victim 5 minecraft:mob_attack at 0.5 -60 0.5"),
+    ]);
+    act(s, r, "damage blocked then lowered", &steps).await?;
+    heal_for(s, &[V], 1600).await?;
+    act(
+        s,
+        r,
+        "select empty again",
+        &[Act::hotbar(A, 2), Act::wait_ms(1000)],
+    )
+    .await?;
+    // The release waits 100 ms: sent in the same write as the attack, Paper handles the attack
+    // first and Plank the release (reported in the W3 hand-off).
+    let mut steps = raise(V, off, 90.0, 600);
+    steps.extend(hit(v));
+    steps.extend([Act::wait_ms(100), Act::release(V), Act::wait_ms(200)]);
+    steps.extend(hit(v));
+    act(s, r, "fist blocked then lowered", &steps).await?;
+    heal_for(s, &[V], 1600).await?;
+
+    // A raised main-hand shield disabled by the axe (flags 8=1 then 8=0, own slot 36).
+    setup(s, &["clear Victim", "give Victim minecraft:shield"], 600).await?;
+    act(
+        s,
+        r,
+        "select axe again",
+        &[Act::hotbar(A, 1), Act::wait_ms(1600)],
+    )
+    .await?;
+    let mut steps = raise(V, InteractionHand::MainHand, 90.0, 600);
+    steps.extend(hit(v));
+    act(s, r, "main hand axe disable", &steps).await?;
+    act(
+        s,
+        r,
+        "main hand release and cooldown end",
+        &[Act::release(V), Act::wait_ms(5200)],
+    )
+    .await?;
+    heal_for(s, &[V], 300).await?;
+
+    // X2 S7: a partial block (half of any damage) applies the rest to health only and pushes
+    // the defender away from the attacker, to trackers only.
+    let give_half = format!("give Victim {HALF_SHIELD}");
+    setup(s, &["clear Victim", &give_half], 600).await?;
+    act(s, r, "half shield to the off hand", &[Act::swap_hands(V)]).await?;
+    act(
+        s,
+        r,
+        "select sword",
+        &[Act::hotbar(A, 0), Act::wait_ms(1000)],
+    )
+    .await?;
+    let mut steps = raise(V, off, 90.0, 600);
+    steps.extend(hit(v));
+    act(s, r, "sword half", &steps).await?;
+    heal_for(s, &[V], 1300).await?;
+    act(s, r, "sword half again", &hit(v)).await?;
+    heal_for(s, &[V], 300).await?;
+    act(
+        s,
+        r,
+        "select axe half",
+        &[Act::hotbar(A, 1), Act::wait_ms(1600)],
+    )
+    .await?;
+    act(s, r, "axe half", &hit(v)).await?;
+    act(
+        s,
+        r,
+        "release and half cooldown end",
+        &[Act::release(V), Act::wait_ms(5500)],
+    )
+    .await?;
+    heal_for(s, &[V], 300).await?;
+
+    // `/damage … by Attacker`: blocked by half, and disabled through the attacker's main hand
+    // (the axe); then the disabled shield does not block.
+    let mut steps = raise(V, off, 90.0, 600);
+    steps.push(Act::command(
+        "damage Victim 6 minecraft:player_attack by Attacker",
+    ));
+    act(s, r, "damage by attacker disables", &steps).await?;
+    heal_for(s, &[V], 700).await?;
+    act(
+        s,
+        r,
+        "damage at front while disabled",
+        &[Act::command(
+            "damage Victim 6 minecraft:mob_attack at 0.5 -60 0.5",
+        )],
+    )
+    .await
+}
+
+// =============================================================================================
+// combat_shield_sources
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: throwaway Paper; run with --run-ignored"]
+fn combat_shield_sources() {
+    differential("combat_shield_sources", &CombatSetup::default(), |s, r| {
+        Box::pin(shield_sources(s, r))
+    });
+}
+
+/// Raises the victim's off-hand shield (facing -x), runs `command`, waits, lowers it.
+fn shielded(command: &str) -> Vec<Act> {
+    let mut steps = raise(V, InteractionHand::OffHand, 90.0, 600);
+    steps.extend([Act::command(command), Act::wait_ms(600), Act::release(V)]);
+    steps
+}
+
+/// A source position at `angle` degrees from the facing of a player at (`x`, `z`) whose yaw is
+/// 90 (facing -x), `radius` blocks away, at feet height.
+fn around(x: f64, z: f64, angle: f64, radius: f64) -> [f64; 3] {
+    let a = angle.to_radians();
+    [x - radius * a.cos(), GROUND, z + radius * a.sin()]
+}
+
+/// A straight ownerless arrow summoned at x 1.5 at the victim's chest height, flying east at
+/// `speed` blocks per tick (worth `ceil(2 × speed)`), hitting in its first tick.
+fn arrow_at_victim(speed: f64) -> String {
+    format!(
+        "summon minecraft:arrow 1.5 -58.6 0.5 {{Motion:[{speed:.1}d,0.0d,0.0d],NoGravity:1b,crit:0b,pickup:0b}}"
+    )
+}
+
+async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
+    s.also_record(&[cb::EXPLODE, cb::LEVEL_EVENT]);
+    // Obsidian under the arena: the explosions below break no block (no drops, no craters).
+    setup(
+        s,
+        &[
+            "fill -9 -61 -9 10 -61 10 minecraft:obsidian",
+            "clear Attacker",
+            "clear Victim",
+            "give Victim minecraft:shield",
+        ],
+        600,
+    )
+    .await?;
+    arena(s).await?;
+    tank(s, V).await?;
+    act(s, r, "shield to the off hand", &[Act::swap_hands(V)]).await?;
+
+    // The blocked angle: 90 degrees blocks (inclusive), 91 does not.
+    for angle in [90.0, 91.0] {
+        let [px, py, pz] = around(2.5, 0.5, angle, 2.0);
+        let command = format!("damage Victim 5 minecraft:mob_attack at {px} {py} {pz}");
+        act(s, r, &format!("angle {angle}"), &shielded(&command)).await?;
+        heal_for(s, &[V], 700).await?;
+    }
+
+    // No source position (never blocked), a type in `#bypasses_shield`, `by` the empty-handed
+    // attacker in front (blocked, no disable).
+    for (label, command) in [
+        ("no position", "damage Victim 5 minecraft:mob_attack"),
+        (
+            "generic at front",
+            "damage Victim 5 minecraft:generic at 0.5 -60 0.5",
+        ),
+        (
+            "by attacker",
+            "damage Victim 5 minecraft:player_attack by Attacker",
+        ),
+    ] {
+        act(s, r, label, &shielded(command)).await?;
+        heal_for(s, &[V], 700).await?;
+    }
+
+    // Durability `floor(1 + blocked)` from the threshold 3 on.
+    for amount in ["2.9", "3", "10.5"] {
+        let command = format!("damage Victim {amount} minecraft:mob_attack at 0.5 -60 0.5");
+        act(s, r, &format!("durability {amount}"), &shielded(&command)).await?;
+        heal_for(s, &[V], 700).await?;
+    }
+
+    // A shield 6 uses from breaking blocks 10: event 48, then a `damage_event` without health
+    // loss.
+    setup(
+        s,
+        &[
+            "clear Victim",
+            "give Victim minecraft:shield[minecraft:damage=330]",
+        ],
+        600,
+    )
+    .await?;
+    act(s, r, "worn shield to the off hand", &[Act::swap_hands(V)]).await?;
+    act(
+        s,
+        r,
+        "shield breaks",
+        &shielded("damage Victim 10 minecraft:mob_attack at 0.5 -60 0.5"),
+    )
+    .await?;
+    heal_for(s, &[V], 700).await?;
+    setup(s, &["clear Victim", "give Victim minecraft:shield"], 600).await?;
+    act(s, r, "new shield to the off hand", &[Act::swap_hands(V)]).await?;
+
+    // TNT two blocks in front (blocked, its knockback kept in `explode`), then behind.
+    s.place(A, [0.5, GROUND, 14.5], 180.0, 0.0).await?;
+    s.place(O, [-12.5, GROUND, 0.5], -90.0, 0.0).await?;
+    heal_for(s, &[V], 500).await?;
+    act(
+        s,
+        r,
+        "tnt in front",
+        &shielded("summon minecraft:tnt 0.5 -60 0.5 {fuse:1}"),
+    )
+    .await?;
+    heal_for(s, &[V], 700).await?;
+    s.place(V, [2.5, GROUND, 0.5], -90.0, 0.0).await?;
+    let mut steps = raise(V, InteractionHand::OffHand, -90.0, 600);
+    steps.extend([
+        Act::command("summon minecraft:tnt 0.5 -60 0.5 {fuse:1}"),
+        Act::wait_ms(600),
+        Act::release(V),
+    ]);
+    act(s, r, "tnt behind", &steps).await?;
+    s.place(V, [2.5, GROUND, 0.5], 90.0, 0.0).await?;
+    heal_for(s, &[V], 700).await?;
+
+    // X2 S15: a summoned arrow on the raised shield is deflected (no hurt, block sound,
+    // durability on its 3 damage) and lands; then one on the lowered shield.
+    act(
+        s,
+        r,
+        "arrow on the shield",
+        &shielded("summon minecraft:arrow -1.5 -58.6 0.5 {Motion:[1.5d,0.0d,0.0d]}"),
+    )
+    .await?;
+    setup(s, &["kill @e[type=minecraft:arrow]"], 300).await?;
+    heal_for(s, &[V], 700).await?;
+    act(
+        s,
+        r,
+        "arrow unshielded",
+        &[
+            Act::command("summon minecraft:arrow -1.5 -58.6 0.5 {Motion:[1.5d,0.0d,0.0d]}"),
+            Act::wait_ms(600),
+        ],
+    )
+    .await?;
+    heal_for(s, &[V], 1200).await?;
+
+    // Open item Q3: arrows within the 10 hurt-cooldown ticks of `/damage 10` (the arrow hits in
+    // its first tick): worth 2 at once and 300 ms later, worth 12 at once (more than the last
+    // hurt), and worth 2 after 700 ms (the cooldown over).
+    for (label, wait, speed) in [
+        ("q3 arrow 2 at once after damage 10", 0, 1.0),
+        ("q3 arrow 2 300 ms after damage 10", 300, 1.0),
+        ("q3 arrow 12 at once after damage 10", 0, 6.0),
+        ("q3 arrow 2 700 ms after damage 10", 700, 1.0),
+    ] {
+        let mut steps = vec![Act::command("damage Victim 10 minecraft:mob_attack")];
+        if wait > 0 {
+            steps.push(Act::wait_ms(wait));
+        }
+        steps.extend([Act::command(&arrow_at_victim(speed)), Act::wait_ms(600)]);
+        act(s, r, label, &steps).await?;
+        // A refused arrow bounces back and keeps flying (no gravity).
+        setup(s, &["kill @e[type=minecraft:arrow]"], 300).await?;
+        heal_for(s, &[V], 1200).await?;
+    }
+    Ok(())
+}
+
+// =============================================================================================
+// combat_mace
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: throwaway Paper; run with --run-ignored"]
+fn combat_mace() {
+    let setup = CombatSetup::default().with_players(&[A, V, O, T]);
+    differential("combat_mace", &setup, |s, r| Box::pin(mace(s, r)));
+}
+
+/// Moves `who` straight down from `top` to `bottom` in steps of at most one block, never on
+/// the ground (the server adds each step to the fall distance).
+fn fall_steps(who: &str, x: f64, z: f64, top: f64, bottom: f64) -> Vec<Act> {
+    let mut steps = Vec::new();
+    let mut y = top;
+    while y > bottom {
+        y = (y - 1.0).max(bottom);
+        steps.push(Act::move_to(who, [x, y, z], false));
+    }
+    steps
+}
+
+/// One smash: the attacker teleported `height` blocks up falls in one-block steps to the
+/// ground (never on it), attacks, punches, then lands.
+async fn smash(
+    s: &mut CombatScript<'_>,
+    r: &mut Report,
+    label: &str,
+    target: i32,
+    height: f64,
+) -> Result<()> {
+    s.place(A, [0.5, GROUND + height, 0.5], -90.0, 0.0).await?;
+    let mut steps = fall_steps(A, 0.5, 0.5, GROUND + height, GROUND);
+    steps.extend(hit(target));
+    steps.extend([Act::wait_ms(150), Act::move_to(A, [0.5, GROUND, 0.5], true)]);
+    act(s, r, label, &steps).await
+}
+
+async fn mace(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
+    s.also_record(&[cb::LEVEL_EVENT, cb::EXPLODE]);
+    arena(s).await?;
+    // The Observer 2 blocks from the victim (pushed), the Witness 4 blocks away (not).
+    s.place(O, [2.5, GROUND, 2.5], 180.0, 0.0).await?;
+    s.place(T, [2.5, GROUND, 4.5], 180.0, 0.0).await?;
+    tank(s, V).await?;
+    setup(
+        s,
+        &[
+            "clear Attacker",
+            "clear Victim",
+            "give Attacker minecraft:mace",
+            "give Attacker minecraft:mace[minecraft:enchantments={\"minecraft:density\":5}]",
+            "give Attacker minecraft:mace[minecraft:enchantments={\"minecraft:breach\":4}]",
+            "give Attacker minecraft:mace[minecraft:enchantments={\"minecraft:wind_burst\":1}]",
+            "give Victim minecraft:diamond_chestplate",
+        ],
+        2000,
+    )
+    .await?;
+    let v = s.id(V)?;
+
+    // On the ground: no smash.
+    act(s, r, "mace on the ground", &hit(v)).await?;
+    heal_for(s, &[V], 2000).await?;
+
+    // A 5-block fall without a hit: the attacker's own fall damage.
+    s.place(A, [0.5, GROUND + 5.0, 0.5], -90.0, 0.0).await?;
+    let mut steps = fall_steps(A, 0.5, 0.5, GROUND + 5.0, GROUND);
+    steps.push(Act::move_to(A, [0.5, GROUND, 0.5], true));
+    act(s, r, "fall 5 no hit", &steps).await?;
+    heal_for(s, &[A], 2000).await?;
+
+    // Scenario 13: smashes by fall height (1.5 is a crit only, 5.5 is heavy with the push
+    // doubled); the landing deals no fall damage.
+    for height in [1.5, 1.6, 3.0, 5.5] {
+        smash(s, r, &format!("smash {height}"), v, height).await?;
+        heal_for(s, &[A, V, O], 2000).await?;
+    }
+
+    // Density V at 3 blocks.
+    act(
+        s,
+        r,
+        "select density",
+        &[Act::hotbar(A, 1), Act::wait_ms(2000)],
+    )
+    .await?;
+    smash(s, r, "density 5 smash 3", v, 3.0).await?;
+    heal_for(s, &[A, V, O], 2000).await?;
+
+    // Breach IV against a diamond chestplate (the armor ignored), then the plain mace.
+    act(s, r, "victim wears a chestplate", &[Act::quick_move(V, 36)]).await?;
+    act(
+        s,
+        r,
+        "select breach",
+        &[Act::hotbar(A, 2), Act::wait_ms(2000)],
+    )
+    .await?;
+    smash(s, r, "breach 4 smash 3 armor", v, 3.0).await?;
+    heal_for(s, &[A, V, O], 300).await?;
+    act(
+        s,
+        r,
+        "select plain",
+        &[Act::hotbar(A, 0), Act::wait_ms(2000)],
+    )
+    .await?;
+    smash(s, r, "plain smash 3 armor", v, 3.0).await?;
+    setup(s, &["clear Victim"], 300).await?;
+    heal_for(s, &[A, V, O], 300).await?;
+
+    // Wind Burst I: the attacker's `explode` (radius 3.5, launched 1.2 up) one tick later.
+    act(
+        s,
+        r,
+        "select wind burst",
+        &[Act::hotbar(A, 3), Act::wait_ms(2000)],
+    )
+    .await?;
+    smash(s, r, "wind burst 1 smash 3", v, 3.0).await?;
+    heal_for(s, &[A, V, O], 2000).await?;
+
+    // A smash on a victim off the ground (`smash_air`).
+    act(
+        s,
+        r,
+        "select plain again",
+        &[Act::hotbar(A, 0), Act::wait_ms(2000)],
+    )
+    .await?;
+    s.place(V, [2.5, GROUND + 1.0, 0.5], 90.0, 0.0).await?;
+    s.act(
+        "victim airborne",
+        &[Act::move_to(V, [2.5, GROUND + 0.5, 0.5], false)],
+    )
+    .await?;
+    smash(s, r, "smash 3 victim in the air", v, 3.0).await
+}
+
+// =============================================================================================
+// combat_spears
+// =============================================================================================
+
+#[test]
+#[ignore = "Docker: throwaway Paper; run with --run-ignored"]
+fn combat_spears() {
+    differential("combat_spears", &CombatSetup::default(), |s, r| {
+        Box::pin(spears(s, r))
+    });
+}
+
+/// Holds use on the spear, waits `delay_ms`, then moves `steps` client ticks of `speed`
+/// blocks east (one every 50 ms), then releases.
+fn charge(delay_ms: u64, speed: f64, steps: usize) -> Vec<Act> {
+    let mut acts = vec![
+        Act::use_item(A, InteractionHand::MainHand, -90.0, 0.0),
+        Act::wait_ms(delay_ms),
+    ];
+    let mut x = 0.5;
+    for _ in 0..steps {
+        x += speed;
+        acts.push(Act::move_to(A, [x, GROUND, 0.5], true));
+        acts.push(Act::wait_ms(50));
+    }
+    acts.push(Act::release(A));
+    acts
+}
+
+async fn spears(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
+    arena(s).await?;
+    tank(s, V).await?;
+    tank(s, O).await?;
+    setup(
+        s,
+        &[
+            "clear Attacker",
+            "clear Victim",
+            "give Attacker minecraft:iron_spear",
+            "give Attacker minecraft:wooden_spear",
+            "give Attacker minecraft:netherite_spear",
+            "give Attacker minecraft:iron_spear[minecraft:enchantments={\"minecraft:lunge\":2}]",
+            "give Attacker minecraft:iron_spear[minecraft:enchantments={\"minecraft:sharpness\":5}]",
+            "give Victim minecraft:shield",
+        ],
+        1500,
+    )
+    .await?;
+    let v = s.id(V)?;
+
+    // Scenario 19: the reach [2, 4.5] with the 0.125 margin, by the victim's feet x (the
+    // attacker's eye at x 0.5): far face 1.8 misses, 2.0 hits, near face 4.6 hits, 4.7 misses.
+    for x in [2.0, 2.2, 3.5, 5.4, 5.5] {
+        s.place(V, [x, GROUND, 0.5], 90.0, 0.0).await?;
+        act(s, r, &format!("stab at {x}"), &[Act::stab(A)]).await?;
+        heal_for(s, &[V], 1300).await?;
+    }
+    s.place(V, [3.5, GROUND, 0.5], 90.0, 0.0).await?;
+    heal_for(s, &[V], 300).await?;
+
+    // What a client may send around it: a punch before cancels the jab, after it is a second
+    // swing; `attack` with a spear does nothing; a STAB not recharged is ignored.
+    act(s, r, "stab then punch", &[Act::stab(A), Act::punch(A)]).await?;
+    heal_for(s, &[V], 1300).await?;
+    act(s, r, "punch then stab", &[Act::punch(A), Act::stab(A)]).await?;
+    heal_for(s, &[V], 1300).await?;
+    act(s, r, "attack with a spear", &hit(v)).await?;
+    heal_for(s, &[V], 1300).await?;
+    act(
+        s,
+        r,
+        "stab recharging",
+        &[Act::stab(A), Act::wait_ms(300), Act::stab(A)],
+    )
+    .await?;
+    heal_for(s, &[V], 1300).await?;
+    act(s, r, "two stabs at once", &[Act::stab(A), Act::stab(A)]).await?;
+    heal_for(s, &[V], 1300).await?;
+
+    // Two players on the ray: both hit.
+    s.place(O, [4.6, GROUND, 0.5], 90.0, 0.0).await?;
+    act(s, r, "two in line", &[Act::stab(A)]).await?;
+    s.place(O, [0.5, GROUND, 6.5], 180.0, 0.0).await?;
+    heal_for(s, &[V, O], 1300).await?;
+
+    // Damage per spear: wooden 1, netherite 5, Sharpness V 6 (magic `animate`).
+    for (slot, name) in [(1, "wooden"), (2, "netherite"), (4, "iron sharpness 5")] {
+        act(
+            s,
+            r,
+            &format!("select {name}"),
+            &[Act::hotbar(A, slot), Act::wait_ms(1600)],
+        )
+        .await?;
+        act(s, r, &format!("stab {name}"), &[Act::stab(A)]).await?;
+        heal_for(s, &[V], 1300).await?;
+    }
+
+    // Lunge II: on a hit and into the air (the attacker's impulse at once, the lunge sound,
+    // one more point of durability).
+    act(
+        s,
+        r,
+        "select lunge",
+        &[Act::hotbar(A, 3), Act::wait_ms(1600)],
+    )
+    .await?;
+    act(s, r, "lunge hit", &[Act::stab(A)]).await?;
+    s.place(A, [0.5, GROUND, 0.5], -90.0, 0.0).await?;
+    heal_for(s, &[V], 1300).await?;
+    s.place(V, [12.5, GROUND, 0.5], 90.0, 0.0).await?;
+    act(s, r, "lunge into the air", &[Act::stab(A)]).await?;
+    s.place(A, [0.5, GROUND, 0.5], -90.0, 0.0).await?;
+    s.place(V, [3.5, GROUND, 0.5], 90.0, 0.0).await?;
+    heal_for(s, &[V], 1300).await?;
+
+    // A jab on a raised shield: blocked in full, the 0.4 knockback kept.
+    act(s, r, "shield to the off hand", &[Act::swap_hands(V)]).await?;
+    act(
+        s,
+        r,
+        "select iron",
+        &[Act::hotbar(A, 0), Act::wait_ms(1600)],
+    )
+    .await?;
+    let mut steps = raise(V, InteractionHand::OffHand, 90.0, 600);
+    steps.extend([Act::stab(A), Act::wait_ms(300), Act::release(V)]);
+    act(s, r, "stab on a raised shield", &steps).await?;
+    heal_for(s, &[V], 1300).await?;
+
+    // The creative reach (2 to 6.5): near face 6.1.
+    act(
+        s,
+        r,
+        "attacker creative",
+        &[Act::command("gamemode creative Attacker")],
+    )
+    .await?;
+    s.place(V, [6.9, GROUND, 0.5], 90.0, 0.0).await?;
+    heal_for(s, &[V], 1300).await?;
+    act(s, r, "creative stab at 6.9", &[Act::stab(A)]).await?;
+    act(
+        s,
+        r,
+        "attacker survival",
+        &[Act::command("gamemode survival Attacker")],
+    )
+    .await?;
+    heal_for(s, &[V], 1300).await?;
+
+    // The kinetic charge (X2 S13): held still, then at 6 and 10 blocks per second from 8
+    // blocks (two hits of 6 about 10 ticks apart; one hit of 10).
+    s.place(V, [4.5, GROUND, 0.5], 90.0, 0.0).await?;
+    heal_for(s, &[V], 1300).await?;
+    act(s, r, "charge held still", &charge(1500, 0.0, 0)).await?;
+    heal_for(s, &[V], 1300).await?;
+    for (speed, steps) in [(0.3, 22), (0.5, 13)] {
+        s.place(A, [0.5, GROUND, 0.5], -90.0, 0.0).await?;
+        s.place(V, [8.5, GROUND, 0.5], 90.0, 0.0).await?;
+        heal_for(s, &[V], 1300).await?;
+        act(s, r, &format!("charge {speed}"), &charge(700, speed, steps)).await?;
+        heal_for(s, &[V], 1300).await?;
+    }
+    Ok(())
 }
