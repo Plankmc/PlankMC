@@ -30,6 +30,7 @@ mod differential_inventory;
 mod differential_living;
 mod differential_multiplayer;
 mod differential_online;
+mod differential_projectiles;
 mod differential_proxy;
 mod differential_rails;
 mod differential_recipes;

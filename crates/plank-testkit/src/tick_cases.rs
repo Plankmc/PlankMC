@@ -905,6 +905,14 @@ impl EntityRender {
         data: true,
         projectiles: true,
     };
+    /// [`EntityRender::PROJECTILES`] with motions hidden (spawns whose motion is drawn from a
+    /// random: dispensed projectiles, primed TNT).
+    pub const PROJECTILES_NO_MOTION: Self = Self {
+        entities: true,
+        motion: false,
+        data: true,
+        projectiles: true,
+    };
 }
 
 /// Entity names for rendering: players by name (`@Alpha`), other entities by spawn order
@@ -2957,6 +2965,69 @@ pub fn event_lines(lines: &[String]) -> Vec<String> {
     out
 }
 
+/// Whether a rendered line is a tracker update of an entity: movement (`motion`, `move`,
+/// `rot`, `sync`), synched data or a hurting projectile's `projectile_power` (Paper bundles the
+/// power with the motion of every tracker pass).
+fn is_tracker_line(line: &str) -> bool {
+    is_movement_line(line)
+        || ["entity_data ", "projectile_power "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+}
+
+/// Whether a rendered line is entity movement (`motion`, `move`, `rot`, `sync`).
+fn is_movement_line(line: &str) -> bool {
+    ["motion ", "move ", "rot ", "sync "]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+}
+
+/// The event lines of a record rendered with [`EntityRender::projectiles`] (M10b design §4,
+/// the projectile suite): like [`event_lines`], with the tracker's own bundles taken apart. A
+/// bundle holding an `add_entity` is a spawn and stays whole except for its movement lines (its
+/// synched data and `projectile_power` are part of the pairing); any other bundle is a tracker
+/// pass (a hurting projectile's motion bundled with its power, sent on the wall clock while the
+/// game is frozen), so its delimiters and tracker lines go and only event lines in it remain.
+/// Outside bundles, tracker lines ([`event_lines`]' plus `projectile_power`) are left out.
+pub fn projectile_event_lines(lines: &[String]) -> Vec<String> {
+    fn flush(group: Vec<String>, out: &mut Vec<String>) {
+        if group.iter().any(|l| l.starts_with("add_entity ")) {
+            out.push("bundle".to_owned());
+            out.extend(group.into_iter().filter(|l| !is_movement_line(l)));
+            out.push("bundle".to_owned());
+        } else {
+            out.extend(group.into_iter().filter(|l| !is_tracker_line(l)));
+        }
+    }
+    let mut out = Vec::new();
+    let mut group: Option<Vec<String>> = None;
+    for line in lines {
+        if line == "bundle" {
+            match group.take() {
+                Some(open) => flush(open, &mut out),
+                None => group = Some(Vec::new()),
+            }
+            continue;
+        }
+        match &mut group {
+            Some(open) => open.push(line.clone()),
+            None if is_tracker_line(line) => {}
+            None => out.push(line.clone()),
+        }
+    }
+    if let Some(open) = group {
+        flush(open, &mut out);
+    }
+    out
+}
+
+/// An offline player's UUID as the SNBT int array an entity's `Owner` key holds
+/// (`[I;a,b,c,d]`), so a summon can name a scripted player as the owner on both servers.
+pub fn owner_snbt(name: &str) -> String {
+    let [a, b, c, d] = plank_types::text::uuid_to_ints(plank_types::offline_uuid(name));
+    format!("[I;{a},{b},{c},{d}]")
+}
+
 /// The tags of an entity compound (its `Tags` list), joined with `,`.
 pub fn entity_tags(entity: &Compound) -> String {
     entity
@@ -3699,5 +3770,41 @@ mod tests {
             RenderOptions::default(),
             RenderExtras::default()
         ));
+    }
+
+    #[test]
+    fn m10b_projectile_event_lines() {
+        let lines: Vec<String> = [
+            "bundle",
+            "add_entity E1 small_fireball at (0.5, -60, 0.5) data 0",
+            "motion E1 (0.1000, 0.0000, 0.0000)",
+            "projectile_power E1 0.1",
+            "bundle",
+            "bundle",
+            "motion E1 (0.1000, 0.0000, 0.0000)",
+            "projectile_power E1 0.1",
+            "bundle",
+            "projectile_power E1 0.1",
+            "entity_data E1 [8=1 fire_charge]",
+            "sync E1 at (1, 2, 3) rot 0 0",
+            "entity_event E1 3",
+            "remove [E1]",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            projectile_event_lines(&lines),
+            [
+                "bundle",
+                "add_entity E1 small_fireball at (0.5, -60, 0.5) data 0",
+                "projectile_power E1 0.1",
+                "bundle",
+                "entity_event E1 3",
+                "remove [E1]",
+            ]
+        );
+        let owner = owner_snbt("Alpha");
+        assert!(owner.starts_with("[I;") && owner.ends_with(']'));
+        assert_eq!(owner.matches(',').count(), 3);
     }
 }
