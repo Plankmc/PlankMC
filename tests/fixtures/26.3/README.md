@@ -426,6 +426,16 @@ answers are in `reference/m10-research/spikes-m10b-x1.md`.
 | `m10b/x1/damage_event.trident.bin` | S14: a thrown trident hitting a player: type trident, cause the thrower, direct the trident |
 | `m10b/x1/game_event.arrow_hit_player.bin` | S4: game event 6 to the owner of an arrow that hurt another player |
 
+### Shield and mace packets (`m10b/x2/`)
+
+Play bodies from Paper 26.3-259 staged by `tests/paper_m10b_combat.rs` (answers in
+`spikes-m10b-x2.md`).
+
+| Fixture | Why |
+|---|---|
+| `m10b/x2/cooldown.shield_disabled.bin` | CB S5: an axe disabled the victim's shield: minecraft:shield, 100 ticks |
+| `m10b/x2/level_event.mace_smash.bin` | CB S11: mace smash: event 2013 at (2, -61, 0), data 750 |
+
 ### Worlds (`worlds/`)
 
 `worlds/flat/` is a small copy of the reference world (open it through a copy):

@@ -1746,6 +1746,22 @@
       "kind": "packet",
       "source": "m10b/x1/s4/game_event.s4.0.alpha.bin",
       "note": "S4: game event 6 (arrow hit player) sent to the owner of an arrow that hurt another player"
+    },
+    {
+      "path": "m10b/x2/cooldown.shield_disabled.bin",
+      "bytes": 18,
+      "sha256": "bd83cab3c6e3b5e4a77a375fd37574a5f6eddfd6c061e9c8f58ea9b687593458",
+      "kind": "packet",
+      "source": "m10b-x2/bodies/cooldown.shield_disabled.bin",
+      "note": "CB S5: an axe disabled the victim's shield: minecraft:shield, 100 ticks"
+    },
+    {
+      "path": "m10b/x2/level_event.mace_smash.bin",
+      "bytes": 17,
+      "sha256": "f8f7138a262f6849147117906280ed6be8d2b017ceb4990e85e8cbbb868003dd",
+      "kind": "packet",
+      "source": "m10b-x2/bodies/level_event.mace_smash.bin",
+      "note": "CB S11: mace smash: event 2013 at (2, -61, 0), data 750"
     }
   ]
 }

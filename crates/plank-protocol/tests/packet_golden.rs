@@ -1440,8 +1440,14 @@ fn m10_registry_ids_match_the_registries() {
 /// Every body under `tests/fixtures/26.3/m10/` (any depth), with the packet name its file name
 /// starts with (`<packet>.<case>.bin`).
 fn m10_fixtures() -> Vec<(String, PathBuf)> {
+    captured_bodies("m10")
+}
+
+/// Every body under `tests/fixtures/26.3/<folder>/` (any depth), with the packet name its file
+/// name starts with (`<packet>.<case>.bin`), sorted.
+fn captured_bodies(folder: &str) -> Vec<(String, PathBuf)> {
     let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    dir.extend(["..", "..", "tests", "fixtures", "26.3", "m10"]);
+    dir.extend(["..", "..", "tests", "fixtures", "26.3", folder]);
     let mut found = Vec::new();
     let mut stack = vec![dir];
     while let Some(dir) = stack.pop() {
@@ -1498,6 +1504,10 @@ fn m10_round_trip(packet: &str, bytes: &[u8], what: &str) -> bool {
         "take_item_entity" => drop(round_trip::<TakeItemEntity>(bytes, what)),
         "system_chat" => drop(round_trip::<SystemChat>(bytes, what)),
         "sound" => drop(round_trip::<Sound>(bytes, what)),
+        "level_event" => drop(round_trip::<LevelEvent>(bytes, what)),
+        "game_event" => drop(round_trip::<plank_protocol::packets::play::GameEvent>(
+            bytes, what,
+        )),
         _ => return false,
     }
     true
@@ -1529,6 +1539,35 @@ fn m10_every_captured_body_round_trips() {
         assert!(
             seen.contains(packet),
             "no M10 capture of {packet} ({seen:?})"
+        );
+    }
+}
+
+/// M10b W0: the projectile, shield, mace and spear spike captures (`m10b/x1`, `m10b/x2`).
+#[test]
+fn m10b_every_captured_body_round_trips() {
+    install_measure();
+    let mut seen = std::collections::BTreeSet::new();
+    for (packet, path) in captured_bodies("m10b") {
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            m10_round_trip(&packet, &bytes, &path.display().to_string()),
+            "{} has no round trip",
+            path.display()
+        );
+        seen.insert(packet);
+    }
+    for packet in [
+        "add_entity",
+        "cooldown",
+        "projectile_power",
+        "sound_entity",
+        "damage_event",
+        "game_event",
+    ] {
+        assert!(
+            seen.contains(packet),
+            "no M10b capture of {packet} ({seen:?})"
         );
     }
 }

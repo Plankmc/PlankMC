@@ -55,15 +55,16 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    self, AddEntity, Animate, Attack, ClientTickEnd, ContainerSetSlot, DamageEvent, EntityEvent,
-    HurtAnimation, Interact, InteractionHand, LevelParticles, ParticleOptions, PlayerCommand,
-    PlayerPosition, Punch, RemoveEntities, RemoveMobEffect, SetEntityData, SetEntityMotion,
-    SetHealth, SetPlayerInventory, Sound, SoundEntity, SoundEventRef, SwingAnimation,
-    UpdateAttributes, UpdateMobEffect, move_flags, player_command_action,
+    self, AddEntity, Animate, Attack, ClientTickEnd, ContainerSetSlot, Cooldown, DamageEvent,
+    EntityEvent, Explode, HurtAnimation, Interact, InteractionHand, LevelEvent, LevelParticles,
+    ParticleOptions, PlayerAction, PlayerActionKind, PlayerCommand, PlayerPosition, Punch,
+    RemoveEntities, RemoveMobEffect, SetEntityData, SetEntityMotion, SetHealth, SetPlayerInventory,
+    Sound, SoundEntity, SoundEventRef, SwingAnimation, UpdateAttributes, UpdateMobEffect, UseItem,
+    move_flags, player_command_action,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Decode, State, decode_exact};
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use crate::client::{Captured, Kicked, Session, SystemMessage};
 pub use crate::inventory_cases::Kind;
@@ -252,6 +253,28 @@ pub enum Act {
         /// The on-ground flag.
         on_ground: bool,
     },
+    /// `use_item` with `hand` at a rotation (the server snaps the player to it first): raises a
+    /// shield, starts a spear's charge.
+    UseItem {
+        /// The player.
+        who: String,
+        /// The hand.
+        hand: InteractionHand,
+        /// The yaw sent with the packet.
+        yaw: f32,
+        /// The pitch sent with the packet.
+        pitch: f32,
+    },
+    /// `player_action` release the used item (lowers a shield, ends a spear's charge).
+    Release {
+        /// The player.
+        who: String,
+    },
+    /// `player_action` STAB (a spear jab).
+    Stab {
+        /// The player.
+        who: String,
+    },
     /// An RCON command (its answer is recorded).
     Command(String),
     /// Reads every client for this long before the next step.
@@ -318,6 +341,30 @@ impl Act {
         }
     }
 
+    /// [`Act::UseItem`].
+    pub fn use_item(who: &str, hand: InteractionHand, yaw: f32, pitch: f32) -> Self {
+        Self::UseItem {
+            who: who.to_owned(),
+            hand,
+            yaw,
+            pitch,
+        }
+    }
+
+    /// [`Act::Release`].
+    pub fn release(who: &str) -> Self {
+        Self::Release {
+            who: who.to_owned(),
+        }
+    }
+
+    /// [`Act::Stab`].
+    pub fn stab(who: &str) -> Self {
+        Self::Stab {
+            who: who.to_owned(),
+        }
+    }
+
     /// [`Act::Command`].
     pub fn command(command: &str) -> Self {
         Self::Command(command.to_owned())
@@ -361,6 +408,14 @@ impl Act {
                 "{who} move ({}, {}, {}) on_ground {on_ground}",
                 pos[0], pos[1], pos[2]
             ),
+            Self::UseItem {
+                who,
+                hand,
+                yaw,
+                pitch,
+            } => format!("{who} use_item {hand:?} yaw {yaw} pitch {pitch}"),
+            Self::Release { who } => format!("{who} release"),
+            Self::Stab { who } => format!("{who} stab"),
             Self::Command(command) => format!("rcon {command}"),
             Self::Wait(duration) => format!("wait {} ms", duration.as_millis()),
         }
@@ -486,6 +541,7 @@ pub struct CombatScript<'a> {
     fighters: Vec<Fighter>,
     names: Names,
     quiet: Duration,
+    extra: Vec<i32>,
     records: Vec<CombatRecord>,
 }
 
@@ -499,6 +555,7 @@ impl<'a> CombatScript<'a> {
             fighters: Vec::new(),
             names: Names::default(),
             quiet: COMBAT_QUIET,
+            extra: Vec::new(),
             records: Vec::new(),
         };
         for name in server.players() {
@@ -518,6 +575,12 @@ impl<'a> CombatScript<'a> {
     /// rates).
     pub fn set_quiet(&mut self, quiet: Duration) {
         self.quiet = quiet;
+    }
+
+    /// Also records (and waits on) the clientbound play packets `ids` that combat scripts leave
+    /// out by default; [`render_packet_with`] decodes `level_event` and `explode`.
+    pub fn also_record(&mut self, ids: &[i32]) {
+        self.extra.extend_from_slice(ids);
     }
 
     /// The entity id of player `name`.
@@ -720,6 +783,34 @@ impl<'a> CombatScript<'a> {
                     .await
             }
             Act::Drop { who, whole } => self.session(who)?.drop_item(*whole).await,
+            Act::UseItem {
+                who,
+                hand,
+                yaw,
+                pitch,
+            } => {
+                let session = self.session(who)?;
+                session.sequence += 1;
+                let sequence = session.sequence;
+                session
+                    .send(&UseItem {
+                        hand: *hand,
+                        sequence: VarInt(sequence),
+                        yaw: *yaw,
+                        pitch: *pitch,
+                    })
+                    .await
+            }
+            Act::Release { who } => {
+                self.session(who)?
+                    .send(&player_action(PlayerActionKind::ReleaseUseItem))
+                    .await
+            }
+            Act::Stab { who } => {
+                self.session(who)?
+                    .send(&player_action(PlayerActionKind::Stab))
+                    .await
+            }
             Act::Move {
                 who,
                 pos,
@@ -745,6 +836,7 @@ impl<'a> CombatScript<'a> {
     /// ended, with the reason.
     async fn read_all(&mut self, duration: Option<Duration>) -> BTreeMap<String, String> {
         let quiet = self.quiet;
+        let extra = &self.extra;
         let reads = self.fighters.iter_mut().filter_map(|fighter| {
             let session = fighter.session.as_mut()?;
             let name = fighter.name.clone();
@@ -753,7 +845,8 @@ impl<'a> CombatScript<'a> {
                     Some(duration) => session.pump_for(duration).await,
                     None => session
                         .pump_until_signal_quiet(quiet, COMBAT_MAX, &mut |p| {
-                            p.state == State::Play && is_combat_packet(p.id)
+                            p.state == State::Play
+                                && (is_combat_packet(p.id) || extra.contains(&p.id))
                         })
                         .await
                         .map(drop),
@@ -798,7 +891,7 @@ impl<'a> CombatScript<'a> {
             let mut lines = Vec::new();
             for index in from..to {
                 let packet = &session.trace().packets[index];
-                if let Some(line) = render_packet(packet, &self.names) {
+                if let Some(line) = render_packet_with(packet, &self.names, &self.extra) {
                     let ms = session
                         .arrival(index)
                         .map_or(-1, |arrival| millis(start, arrival));
@@ -818,6 +911,17 @@ impl<'a> CombatScript<'a> {
             steps,
             players,
         }
+    }
+}
+
+/// A `player_action` without a block (release, stab): origin, face down, sequence 0, as the
+/// client sends them.
+fn player_action(action: PlayerActionKind) -> PlayerAction {
+    PlayerAction {
+        action,
+        pos: BlockPos::new(0, 0, 0),
+        face: 0,
+        sequence: VarInt(0),
     }
 }
 
@@ -903,9 +1007,15 @@ pub fn is_combat_packet(id: i32) -> bool {
 /// One clientbound play packet as a line, or `None` for packets combat scripts leave out
 /// (movement, chunks, time, keep-alives, light). A body the codec cannot decode is shown as
 /// `<name> <undecodable: ...> <hex>`.
-#[allow(clippy::too_many_lines, reason = "one arm per packet")]
 pub fn render_packet(packet: &Captured, names: &Names) -> Option<String> {
-    if packet.state != State::Play || !is_combat_packet(packet.id) {
+    render_packet_with(packet, names, &[])
+}
+
+/// [`render_packet`] that also renders the packets `extra` (see [`CombatScript::also_record`]):
+/// `level_event` and `explode` are decoded, others shown by name and size.
+#[allow(clippy::too_many_lines, reason = "one arm per packet")]
+pub fn render_packet_with(packet: &Captured, names: &Names, extra: &[i32]) -> Option<String> {
+    if packet.state != State::Play || !(is_combat_packet(packet.id) || extra.contains(&packet.id)) {
         return None;
     }
     let body = packet.body.as_slice();
@@ -1093,6 +1203,34 @@ pub fn render_packet(packet: &Captured, names: &Names) -> Option<String> {
         cb::REMOVE_ENTITIES => decoded::<RemoveEntities>(body).map(|r| {
             let ids: Vec<String> = r.entity_ids.iter().map(|id| n(id.0)).collect();
             format!("remove_entities {}", ids.join(" "))
+        }),
+        cb::COOLDOWN => decoded::<Cooldown>(body)
+            .map(|c| format!("cooldown {} duration {}", c.group, c.duration.0)),
+        cb::LEVEL_EVENT => decoded::<LevelEvent>(body).map(|e| {
+            format!(
+                "level_event {} at ({}, {}, {}) data {}{}",
+                e.event,
+                e.pos.x,
+                e.pos.y,
+                e.pos.z,
+                e.data,
+                if e.global { " global" } else { "" }
+            )
+        }),
+        cb::EXPLODE => decoded::<Explode>(body).map(|e| {
+            let knockback = e
+                .player_knockback
+                .map_or_else(|| "-".to_owned(), |k| format!("({}, {}, {})", k.x, k.y, k.z));
+            format!(
+                "explode at ({}, {}, {}) r {} blocks {} knockback {knockback} sound {}{}",
+                e.center.x,
+                e.center.y,
+                e.center.z,
+                e.radius,
+                e.block_count,
+                sound_name(&e.explosion_sound),
+                if e.play_sound { "" } else { " silent" }
+            )
         }),
         _ => Ok(format!("{} ({} bytes)", packet.name(), body.len())),
     };
@@ -1671,6 +1809,36 @@ mod tests {
     }
 
     #[test]
+    fn renders_cooldowns_and_level_events_on_request() {
+        let names = names();
+        let cooldown = captured(
+            cb::COOLDOWN,
+            &Cooldown {
+                group: "minecraft:shield".parse().unwrap(),
+                duration: VarInt(100),
+            },
+        );
+        assert_eq!(
+            render_packet(&cooldown, &names).unwrap(),
+            "cooldown minecraft:shield duration 100"
+        );
+        let event = captured(
+            cb::LEVEL_EVENT,
+            &LevelEvent {
+                event: 2013,
+                pos: BlockPos::new(2, -61, 0),
+                data: 750,
+                global: false,
+            },
+        );
+        assert_eq!(render_packet(&event, &names), None);
+        assert_eq!(
+            render_packet_with(&event, &names, &[cb::LEVEL_EVENT]).unwrap(),
+            "level_event 2013 at (2, -61, 0) data 750"
+        );
+    }
+
+    #[test]
     fn act_texts() {
         let names = names();
         assert_eq!(
@@ -1678,6 +1846,12 @@ mod tests {
             "Attacker attack Victim"
         );
         assert_eq!(Act::wait_ms(250).text(&names), "wait 250 ms");
+        assert_eq!(
+            Act::use_item("Victim", InteractionHand::OffHand, 90.0, 0.0).text(&names),
+            "Victim use_item OffHand yaw 90 pitch 0"
+        );
+        assert_eq!(Act::release("Victim").text(&names), "Victim release");
+        assert_eq!(Act::stab("Attacker").text(&names), "Attacker stab");
         assert_eq!(
             Act::interact("Attacker", 2, [0.0, 1.8, 0.0], true).text(&names),
             "Attacker interact Victim MainHand at (0, 1.8, 0) sneak true"
