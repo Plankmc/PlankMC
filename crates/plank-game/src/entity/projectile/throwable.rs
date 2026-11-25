@@ -1,17 +1,362 @@
-//! Snowballs, eggs and experience bottles (M10b design B20, B23; PJ §1.8): the throwable tick
-//! ([`super::motion::throwable_step`], [`super::hit::single_entity_hit`]), the snowball's and
-//! the egg's `thrown` damage 0 and entity event 3, the egg's rolls (no chicks: M11), the
-//! experience bottle's 2002 and 1053 and its experience.
+//! Snowballs, eggs and experience bottles (M10b design B20, B23; PJ §1.8), and the throwable
+//! tick every thrown item shares (ender pearls and potions use it too: [`super::pearl`],
+//! [`super::potion`]).
 //!
-//! **Stub (W1a):** [`tick`] does nothing. PT (W2) fills it.
+//! # The throwable tick (`ThrowableProjectile.tick`)
+//!
+//! 1. Gravity (snowballs, eggs and pearls 0.03, potions 0.05, experience bottles 0.07; none
+//!    with `NoGravity`), then the drag (0.99f; 0.8f when last tick's fluid update left the
+//!    projectile in water): [`super::motion::throwable_step`].
+//! 2. The hit test along the new motion ([`super::hit::hit_on_move_vector`] with the
+//!    tick-count margin and [`super::can_hit_entity`]); the projectile moves to the hit point,
+//!    or by its motion.
+//! 3. The rotation lerp ([`super::shoot::update_rotation`]) and the block contact pass over the
+//!    tick's path.
+//! 4. `Projectile.tick` ([`super::begin_tick`]: has-been-shot, the left-owner latch), the entity
+//!    base tick (the fluid update, burning, the discard below the level), [`super::end_tick`].
+//! 5. A hit while still in the level: `hitTargetOrDeflectSelf` ([`hit_target`]). No entity
+//!    Plank simulates deflects a thrown item (breezes are M11); a block hit whose block is
+//!    air by now does nothing (the projectile flies on next tick); otherwise `onHit`: an
+//!    entity hit first redirects a redirectable projectile (`AIM_DEFLECT` along the thrower's
+//!    look, the thrower its new owner) and runs the kind's entity hit (the snowball's, egg's
+//!    and pearl's `thrown` hurt of 0, refused by players: M10 D23); a block hit runs the
+//!    block's `on_projectile_hit` (B38). The kind's own reaction follows.
+//!
+//! # The kinds
+//!
+//! * Snowballs and eggs (B20): entity event 3, then the discard. An egg draws `nextInt(8)`
+//!   and always `nextInt(32)` (Paper's egg-throw event reads both) and hatches nothing
+//!   (chicks are M11).
+//! * Experience bottles (B23): `3 + nextInt(5) + nextInt(5)` experience, level event 2002
+//!   (data −13083194) and 1053 (unless silent), the discard, then the orbs
+//!   ([`crate::entity::orb::award_with_direction`]: along the hit face's normal, or against the
+//!   bottle's motion for an entity hit). Paper awards the orbs before its two level events in
+//!   code but pairs new entities with their viewers later, so their `add_entity` follows (X1
+//!   S11 saw it for clouds); Plank spawns them last.
+//!
+//! Draws use the entity random (B7). Not modelled: the first tick's bubble-column push
+//! (`handleFirstTickBubbleColumn`) and the projectile-land game events.
 
-use crate::entity::players::PlayerPort;
+use plank_types::{BlockPos, GameMode, Vec3};
+
+use super::deflect::{self, Deflection, Deflector};
+use super::hit::{self, MoveHit};
+use super::motion::{EXPERIENCE_BOTTLE_GRAVITY, THROWABLE_GRAVITY, add, length, scale};
+use super::shoot::update_rotation;
+use super::{ProjectileKind, begin_tick, can_hit_entity, end_tick, get, owner};
+use crate::blocks::ProjectileFacts;
+use crate::entity::events::EntityEvent;
+use crate::entity::physics::{fluid, inside};
+use crate::entity::players::{HitKnockback, PlayerHit, PlayerPort};
+use crate::entity::{EntityKind, EntityRef, RemovalReason, remove_entity};
+use crate::interaction::clip::view_vector;
+use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
 
+/// Entity event 3 (`EntityEvent.DEATH`): the snowball's and egg's break particles.
+pub const BREAK_EVENT: i8 = 3;
+/// Level event 2002 (`PARTICLES_SPELL_POTION_SPLASH`).
+pub const SPLASH_EVENT: i32 = 2002;
+/// Level event 1053 (`SOUND_SPELL_POTION_SPLASH`).
+pub const SPLASH_SOUND_EVENT: i32 = 1053;
+/// The colour of an experience bottle's splash (`PotionContents.BASE_POTION_COLOR`).
+pub const BOTTLE_COLOR: i32 = -13_083_194;
+
 /// One snowball, egg or experience bottle tick (`ThrowableProjectile.tick` and the kind's
-/// `onHit`).
-///
-/// Stub (W1a): nothing; PT fills it.
+/// `onHit`); see the module documentation.
 pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
-    let _ = (world, players, id);
+    let Some(kind) = kind_of(world.as_dyn(), id) else {
+        return;
+    };
+    let gravity = match kind {
+        Thrown::Bottle => EXPERIENCE_BOTTLE_GRAVITY,
+        Thrown::Snowball | Thrown::Egg => THROWABLE_GRAVITY,
+    };
+    let Some(hit) = flight(world, players, id, gravity) else {
+        return;
+    };
+    let thrown_damage = !matches!(kind, Thrown::Bottle);
+    if !hit_target(world, players, id, &hit, thrown_damage) {
+        return;
+    }
+    match kind {
+        Thrown::Snowball => break_and_discard(world, id),
+        Thrown::Egg => {
+            // Paper draws both rolls; nothing hatches before M11.
+            let random = &mut world.context().entity_random;
+            let _hatching = random.next_int(8) == 0;
+            let _four = random.next_int(32) == 0;
+            break_and_discard(world, id);
+        }
+        Thrown::Bottle => bottle_hit(world, id, &hit),
+    }
 }
+
+/// The kinds this module ticks.
+#[derive(Clone, Copy)]
+enum Thrown {
+    Snowball,
+    Egg,
+    Bottle,
+}
+
+fn kind_of(world: &dyn BlockWorld, id: i32) -> Option<Thrown> {
+    match get(world, id)?.kind {
+        ProjectileKind::Snowball(_) => Some(Thrown::Snowball),
+        ProjectileKind::Egg(_) => Some(Thrown::Egg),
+        ProjectileKind::ExperienceBottle(_) => Some(Thrown::Bottle),
+        _ => None,
+    }
+}
+
+/// Steps 1–4 of the throwable tick (see the module documentation) for projectile `id` with
+/// `gravity`: the hit of this tick when there is one and the projectile is still in the
+/// level, `None` otherwise.
+pub(super) fn flight(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    gravity: f64,
+) -> Option<MoveHit> {
+    let base = &world.context_ref().entities.get(id)?.base;
+    let gravity = if base.no_gravity { 0.0 } else { gravity };
+    let (_, motion) =
+        super::motion::throwable_step(base.pos, base.motion, base.physics.in_water, gravity);
+    let (pos, bounding_box, margin) = (base.pos, base.bounding_box(), hit::margin(base.tick_count));
+    let found = {
+        let view = world.as_dyn();
+        let port: &dyn PlayerPort = players;
+        hit::hit_on_move_vector(view, pos, motion, &bounding_box, margin, &|target| {
+            can_hit_entity(view, port, id, target)
+        })
+    };
+    let target = found.map_or_else(|| add(pos, motion), |hit| hit.location());
+    {
+        let base = &mut world.context().entities.get_mut(id)?.base;
+        base.motion = motion;
+        base.pos = target;
+        update_rotation(base);
+    }
+    world.context().entities.moved(id);
+    inside::apply_recorded_effects(world, id);
+    if !alive(world.as_dyn(), id) {
+        return None;
+    }
+    begin_tick(world, players, id);
+    let heights = fluid::update_fluid_state(world, EntityRef::Stored(id));
+    inside::base_tick_stored(world, id, heights.in_lava);
+    end_tick(world, id);
+    if alive(world.as_dyn(), id) {
+        found
+    } else {
+        None
+    }
+}
+
+/// `hitTargetOrDeflectSelf` up to the kind's own reaction (see the module documentation):
+/// `false` when nothing happened (a block hit on air), `true` when `onHit` ran. With
+/// `thrown_damage`, an entity hit hurts the entity with `thrown` 0 (snowballs, eggs, pearls).
+pub(super) fn hit_target(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    hit: &MoveHit,
+    thrown_damage: bool,
+) -> bool {
+    match hit {
+        MoveHit::Entity(entity_hit) => {
+            let target = entity_hit.entity;
+            if let EntityRef::Stored(target_id) = target
+                && redirectable(world.as_dyn(), target_id)
+            {
+                let thrower = owner(world.as_dyn(), players, id)
+                    .and_then(|owner| deflector(world.as_dyn(), players, owner));
+                deflect::deflect(world, target_id, Deflection::Aim, thrower.as_ref(), true);
+            }
+            if thrown_damage {
+                hurt(world, players, id, target, "minecraft:thrown", 0.0);
+            }
+            true
+        }
+        MoveHit::Block(block) => {
+            let pos = block.hit.pos;
+            let state = world.state(pos);
+            if !block.world_border && plank_data::blocks::is_air(state) {
+                return false;
+            }
+            if let Some(facts) = projectile_facts(world.as_dyn(), players, id, pos) {
+                world
+                    .behaviour()
+                    .on_projectile_hit(world, state, &block.hit, &facts);
+            }
+            true
+        }
+    }
+}
+
+/// Whether record `id` is a redirectable projectile (`#redirectable_projectile`).
+fn redirectable(world: &dyn BlockWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| match &entity.kind {
+            EntityKind::Projectile(projectile) => projectile.kind.is_redirectable(),
+            _ => false,
+        })
+}
+
+/// What a deflection reads about `entity` (the thrower of a projectile that redirects
+/// another): a player's facts from the port, a record's from the store.
+fn deflector(
+    world: &dyn BlockWorld,
+    players: &dyn PlayerPort,
+    entity: EntityRef,
+) -> Option<Deflector> {
+    match entity {
+        EntityRef::Player(id) => players.living(id).map(|living| Deflector {
+            entity,
+            uuid: living.uuid,
+            look: view_vector(living.pitch, living.yaw),
+            motion: living.motion,
+        }),
+        EntityRef::Stored(id) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .map(|record| Deflector {
+                entity,
+                uuid: record.base.uuid,
+                look: view_vector(record.base.pitch, record.base.yaw),
+                motion: record.base.motion,
+            }),
+    }
+}
+
+/// `target.hurt(damageSources.<kind>(projectile, owner), amount)`: a player through the port
+/// with the projectile's knockback direction, a record through its own `hurtServer`. Returns
+/// whether it was hurt.
+pub(super) fn hurt(
+    world: &mut dyn BlockWorld,
+    players: &mut dyn PlayerPort,
+    id: i32,
+    target: EntityRef,
+    kind: &str,
+    amount: f32,
+) -> bool {
+    let source = DamageSource {
+        kind: kind.to_owned(),
+        direct: Some(EntityRef::Stored(id)),
+        causing: owner(world.as_dyn(), players, id),
+        position: None,
+    };
+    match target {
+        EntityRef::Player(player) => {
+            let knockback = world
+                .context_ref()
+                .entities
+                .get(id)
+                .and_then(super::hurt_knockback)
+                .map_or(HitKnockback::FromSource, |(x, z)| HitKnockback::Direction {
+                    x,
+                    z,
+                });
+            let hit = PlayerHit {
+                source,
+                amount,
+                knockback,
+            };
+            players.hurt(world, player, &hit).hurt
+        }
+        EntityRef::Stored(record) => inside::hurt_stored(world, record, &source, amount),
+    }
+}
+
+/// What a block's `on_projectile_hit` reads about projectile `id` hitting `pos` (B38).
+/// `mayInteract` and `mayBreak` need the owner's spawn protection and the server's default
+/// game mode, which the entity phase does not know yet: Plank passes no protection and
+/// survival.
+fn projectile_facts(
+    world: &dyn BlockWorld,
+    players: &dyn PlayerPort,
+    id: i32,
+    pos: BlockPos,
+) -> Option<ProjectileFacts> {
+    let entity = world.context_ref().entities.get(id)?;
+    let owner = owner(world, players, id);
+    Some(ProjectileFacts {
+        id,
+        type_id: entity.base.type_id,
+        owner,
+        owner_is_player: owner.is_some_and(EntityRef::is_player),
+        burning: entity.base.remaining_fire_ticks > 0,
+        speed: length(entity.base.motion),
+        may_interact: super::may_interact(world, owner, None, pos),
+        may_break: super::may_break(world, players, id, GameMode::Survival, pos),
+        is_arrow: false,
+    })
+}
+
+/// Entity event 3 then the discard (`onHit` of snowballs and eggs).
+fn break_and_discard(world: &mut dyn BlockWorld, id: i32) {
+    world
+        .context()
+        .events
+        .entities
+        .push(EntityEvent::EntityEvent {
+            id,
+            event: BREAK_EVENT,
+        });
+    remove_entity(world, id, RemovalReason::Discarded);
+}
+
+/// `ThrownExperienceBottle.onHit` after `Projectile.onHit` (B23).
+fn bottle_hit(world: &mut dyn BlockWorld, id: i32, hit: &MoveHit) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let (block_pos, silent, motion) = (
+        entity.base.block_pos(),
+        entity.base.silent,
+        entity.base.motion,
+    );
+    let random = &mut world.context().entity_random;
+    let amount = 3 + random.next_int(5) + random.next_int(5);
+    let (location, direction) = match hit {
+        MoveHit::Block(block) => {
+            let [x, y, z] = crate::blocks::families::state::step(block.hit.face);
+            (
+                block.hit.location,
+                Vec3::new(f64::from(x), f64::from(y), f64::from(z)),
+            )
+        }
+        MoveHit::Entity(entity_hit) => (entity_hit.location, scale(motion, -1.0)),
+    };
+    level_event(world, SPLASH_EVENT, block_pos, BOTTLE_COLOR);
+    if !silent {
+        level_event(world, SPLASH_SOUND_EVENT, block_pos, 0);
+    }
+    remove_entity(world, id, RemovalReason::Discarded);
+    crate::entity::orb::award_with_direction(world, location, direction, amount);
+}
+
+/// `level.levelEvent(event, pos, data)` from the entity phase, in the outbox's order.
+pub(super) fn level_event(world: &mut dyn BlockWorld, event: i32, pos: BlockPos, data: i32) {
+    world
+        .context()
+        .events
+        .entities
+        .push(EntityEvent::LevelEvent { event, pos, data });
+}
+
+/// Whether record `id` is still in the level.
+pub(super) fn alive(world: &dyn BlockWorld, id: i32) -> bool {
+    world
+        .context_ref()
+        .entities
+        .get(id)
+        .is_some_and(|entity| entity.base.is_alive())
+}
+
+#[cfg(test)]
+mod tests;

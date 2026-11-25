@@ -110,6 +110,19 @@ pub enum PlayerChange {
         /// The entity behind it (the projectile's owner, or the projectile).
         source: Option<EntityRef>,
     },
+    /// `MobEffect.applyInstantaneousEffect(source, owner, player, amplifier, scale)` (a splash
+    /// potion's or a cloud's instant effect, B24, B25): applied at once, the health amount
+    /// scaled by `scale` (instant health and harm; the others as one effect tick).
+    InstantEffect {
+        /// `minecraft:mob_effect` registry id.
+        effect: u32,
+        /// Amplifier.
+        amplifier: i32,
+        /// The health scale (a splash's distance scale, a cloud's 0.5).
+        scale: f64,
+        /// The entity behind it (the potion or the cloud).
+        source: Option<EntityRef>,
+    },
     /// `Entity.push(motion)` with `hurtMarked`.
     Push(Vec3),
     /// `LivingEntity.knockback(strength, x, z)` (Punch, the trident).

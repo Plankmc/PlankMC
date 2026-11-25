@@ -162,6 +162,21 @@ impl PlayerPort for GamePlayers<'_> {
                     plank_game::living::effects::add_effect(state, ctx, effect);
                 });
             }
+            PlayerChange::InstantEffect {
+                effect,
+                amplifier,
+                scale,
+                source,
+            } => {
+                // Vanilla's instant harm names the potion or cloud as the direct entity;
+                // Plank's is plain `magic`.
+                let _ = source;
+                self.run_living(world, connection, Knockback::Default, |state, ctx| {
+                    plank_game::living::effects::behaviour::apply_instant(
+                        state, ctx, effect, amplifier, scale,
+                    );
+                });
+            }
             PlayerChange::Knockback { strength, x, z } => {
                 self.knockback(world, connection, strength, x, z);
             }
@@ -206,6 +221,7 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
                 .set(impact, plank_game::living::impulse::IMPACT_GRACE);
         }
         PlayerChange::AddEffect { .. }
+        | PlayerChange::InstantEffect { .. }
         | PlayerChange::Knockback { .. }
         | PlayerChange::Teleport { .. } => {}
     }

@@ -187,7 +187,7 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         EntityKind::Projectile(projectile) => {
             super::projectile::nbt::encode(&mut out, projectile);
         }
-        EntityKind::AreaEffectCloud(cloud) => super::cloud::encode(&mut out, cloud),
+        EntityKind::AreaEffectCloud(cloud) => super::cloud::encode(&mut out, base, cloud),
         EntityKind::Static(_) => {}
     }
     if !base.passengers.is_empty() {

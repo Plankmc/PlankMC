@@ -599,6 +599,32 @@ impl PlayerPort for MemoryPlayers {
                 };
                 crate::living::effects::add_effect(&mut target.state, &mut ctx, effect);
             }
+            PlayerChange::InstantEffect {
+                effect,
+                amplifier,
+                scale,
+                source,
+            } => {
+                let _ = source;
+                let mut ctx = MemoryLivingCtx {
+                    world,
+                    id: player,
+                    uuid: target.uuid,
+                    facts: target.facts,
+                    yaw: target.yaw,
+                    pitch: target.pitch,
+                    motion: &mut target.motion,
+                    knockback: HitKnockback::FromSource,
+                    events: &mut target.events,
+                };
+                crate::living::effects::behaviour::apply_instant(
+                    &mut target.state,
+                    &mut ctx,
+                    effect,
+                    amplifier,
+                    scale,
+                );
+            }
             PlayerChange::Push(motion) => {
                 let m = target.motion;
                 target.motion = Vec3::new(m.x + motion.x, m.y + motion.y, m.z + motion.z);

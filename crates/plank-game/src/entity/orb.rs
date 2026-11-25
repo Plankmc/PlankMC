@@ -164,7 +164,15 @@ pub fn split(mut amount: i32) -> Vec<i32> {
 /// piece into an orb nearby or spawns a new one at `pos`; new orbs are paired at once (see the
 /// module documentation).
 pub fn award(world: &mut dyn BlockWorld, pos: Vec3, amount: i32) {
-    award_with(world, pos, amount, true);
+    award_with(world, pos, Vec3::ZERO, amount, true);
+}
+
+/// `ExperienceOrb.awardWithDirection(level, pos, direction, amount)` (M10b B23: an experience
+/// bottle's orbs): [`award`] whose new orbs start a quarter block (half their size) along the
+/// unit `direction` from `pos` and whose random motion is turned to point along it (a motion
+/// against `direction` is reversed). A zero `direction` is [`award`].
+pub fn award_with_direction(world: &mut dyn BlockWorld, pos: Vec3, direction: Vec3, amount: i32) {
+    award_with(world, pos, direction, amount, true);
 }
 
 /// [`award`] after the item spawns of the world outbox (block experience, a broken furnace;
@@ -184,14 +192,20 @@ pub fn award_after_drops(world: &mut dyn BlockWorld, pos: Vec3, amount: i32) {
 /// the caller pairs them. Returns the new orbs' ids, in spawn order (a piece merged into an
 /// existing orb adds none).
 pub fn award_unpaired(world: &mut dyn BlockWorld, pos: Vec3, amount: i32) -> Vec<i32> {
-    award_with(world, pos, amount, false)
+    award_with(world, pos, Vec3::ZERO, amount, false)
 }
 
-fn award_with(world: &mut dyn BlockWorld, pos: Vec3, amount: i32, pair_now: bool) -> Vec<i32> {
+fn award_with(
+    world: &mut dyn BlockWorld,
+    pos: Vec3,
+    direction: Vec3,
+    amount: i32,
+    pair_now: bool,
+) -> Vec<i32> {
     let mut new = Vec::new();
     for value in split(amount) {
         if !try_merge_to_existing(world, pos, value) {
-            new.extend(spawn(world, pos, value, pair_now));
+            new.extend(spawn(world, pos, direction, value, pair_now));
         }
     }
     new
@@ -263,9 +277,17 @@ fn insecure_uuid(random: &mut JavaRandom) -> u128 {
     (u128::from(most) << 64) | u128::from(least)
 }
 
-/// `new ExperienceOrb(level, pos, Vec3.ZERO, value)` and `addFreshEntity` (paired at once when
-/// `pair_now`). `None` in an unloaded chunk.
-fn spawn(world: &mut dyn BlockWorld, pos: Vec3, value: i32, pair_now: bool) -> Option<i32> {
+/// `new ExperienceOrb(level, pos, direction, value)` and `addFreshEntity` (paired at once when
+/// `pair_now`): the random motion turned along a non-zero `direction` (reversed when their dot
+/// product is negative), the orb moved half its size along the unit `direction`. `None` in an
+/// unloaded chunk.
+fn spawn(
+    world: &mut dyn BlockWorld,
+    pos: Vec3,
+    direction: Vec3,
+    value: i32,
+    pair_now: bool,
+) -> Option<i32> {
     if !world.is_loaded(block_of(pos)) {
         return None;
     }
@@ -277,7 +299,22 @@ fn spawn(world: &mut dyn BlockWorld, pos: Vec3, value: i32, pair_now: bool) -> O
     let x = (random.next_double() * 0.2 - 0.1) * 2.0;
     let y = random.next_double() * 0.2 * 2.0;
     let z = (random.next_double() * 0.2 - 0.1) * 2.0;
-    let mut entity = new_entity(id, uuid, pos, value, Vec3::new(x, y, z), yaw);
+    let mut motion = Vec3::new(x, y, z);
+    let length_sqr =
+        direction.x * direction.x + direction.y * direction.y + direction.z * direction.z;
+    let dot = direction.x * x + direction.y * y + direction.z * z;
+    if length_sqr > 0.0 && dot < 0.0 {
+        motion = Vec3::new(-x, -y, -z);
+    }
+    // `AABB.getSize`: the mean of the box's three sides.
+    let offset = SIZE * 0.5;
+    let unit = crate::entity::projectile::motion::normalize(direction);
+    let pos = Vec3::new(
+        pos.x + unit.x * offset,
+        pos.y + unit.y * offset,
+        pos.z + unit.z * offset,
+    );
+    let mut entity = new_entity(id, uuid, pos, value, motion, yaw);
     unstuck_if_possible(world.as_dyn(), &mut entity);
     if pair_now {
         Some(add_fresh_entity(world, entity))
