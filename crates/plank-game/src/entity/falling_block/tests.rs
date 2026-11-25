@@ -533,6 +533,25 @@ fn anvil_damage_and_chip() {
     );
 }
 
+/// D17 amendment, pinned against Paper by the entity suite's anvil chip rates: the float moves
+/// end a 3-block drop just above 3 and 6- and 11-block drops just below 6 and 11, so they count
+/// 3, 5 and 10 blocks (read from the damage at 1 per block).
+#[test]
+fn anvil_drop_counted_blocks() {
+    for (k, blocks) in [(3, 3.0_f32), (6, 5.0), (11, 10.0)] {
+        let mut world = floor_world();
+        world.add_player(PlayerFacts::standing(1000, Vec3::new(0.5, 61.0, 0.5)));
+        let id = summon(&mut world, s("anvil"), p(0, 61 + k, 0));
+        with_falling(&mut world, id, |_, block| block.set_hurts_entities(1.0, 40));
+        step_until_gone(&mut world, id, 60);
+        let health = world.living(1000).unwrap().health;
+        assert!(
+            ((20.0 - health) - blocks).abs() < f32::EPSILON,
+            "{k}-block drop: health {health}"
+        );
+    }
+}
+
 /// The counted blocks and the damage formula (`Mth.ceil(d − 1)`, the floor, the cap).
 #[test]
 fn counted_blocks_and_damage() {

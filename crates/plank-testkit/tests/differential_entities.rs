@@ -19,10 +19,11 @@
 //! * [`entities_anvil_chips`]: 800 anvils per height (3, 6 and 11 blocks) filled over air and
 //!   left to fall (the fall distance one tick before the landing compared exactly); the
 //!   chipped share per height compared between the servers (two-proportion z within 4) and
-//!   printed against both readings of the counted blocks (design §6 Q4). Paper counts 3, 5
-//!   and 10 blocks, Plank 2, 5 and 11 (pinned), so each server is held to its own reading
-//!   (within 4 σ) and the two are compared where they agree; every landing's level event 1031
-//!   counted exactly.
+//!   printed against both readings of the counted blocks (design §6 Q4). Both servers count
+//!   3, 5 and 10 blocks (the float moves end the falls at 3.00000002, 5.99999997 and
+//!   10.99999994), so each is held to that reading (within 4 σ); every landing's level event
+//!   1031 counted exactly (the saves between the steps are recorded, so a slow server's late
+//!   landing packets still count).
 //! * [`entities_item_glide`]: items sliding at 0.3 on stone, ice, packed ice, blue ice, frosted
 //!   ice, slime, honey and soul sand, and items touching, 1e-7 short of and 1e-7 into a wall
 //!   (D10 after S7); snapshots over 40 ticks.
@@ -947,14 +948,14 @@ const ANVIL_ROWS: [i32; 2] = [-29, 10];
 /// Anvils per height.
 const ANVILS: u32 = 800;
 
-/// The blocks Paper and Plank count for a k-block anvil fall (the chip chance is 0.05 + 0.05
-/// per block), measured over 2000 falls per height in three runs: Paper counts 3, 5 and 10
-/// for 3, 6 and 11 blocks, Plank 2, 5 and 11 (pinned with the fall distances).
-const fn anvil_blocks(k: i32) -> (i32, i32) {
+/// The blocks both servers count for a k-block anvil fall (the chip chance is 0.05 + 0.05 per
+/// block): `ceil(fall distance − 1)` of the float moves' sum, which ends a 3-block fall just
+/// above 3 and the 6- and 11-block falls just below 6 and 11 (Plank's unit test
+/// `anvil_drop_counted_blocks` pins the same).
+const fn anvil_blocks(k: i32) -> i32 {
     match k {
-        3 => (3, 2),
-        11 => (10, 11),
-        _ => (k - 1, k - 1),
+        3 => 3,
+        _ => k - 1,
     }
 }
 
@@ -990,7 +991,12 @@ async fn anvil_chips_script(server: &TickServer) -> Result<Report> {
     let mut last: BTreeMap<i32, (u32, String)> = BTreeMap::new();
     for n in 1..=40 {
         s.step(&format!("{RAW}fall t={n}")).await?;
+        // A slow server can still be sending the step's 800 landings when the step's quiet
+        // period ends: the save's settle reads them, so the save is recorded too (otherwise
+        // they would fall between two records and never be counted).
+        let marks = s.begin();
         let entities = s.saved_entity_list(&area).await?;
+        s.end(&format!("{RAW}save after t={n}"), &marks).await?;
         let mut falling = 0;
         for entity in &entities {
             let Some(x) = entity
@@ -1023,7 +1029,8 @@ async fn anvil_chips_script(server: &TickServer) -> Result<Report> {
         }
     }
     // Every landing sends level event 1031. A slow server can send a tick's packets after the
-    // step settled: they open the next record (before its `ticking_step`), so the events are
+    // step settled: they land in the recorded save after it or open the next record (before
+    // its `ticking_step`), so the events are
     // counted in whole records and the script steps on (nothing falls any more) until every
     // landing was heard or the count stops growing.
     let expected = ANVILS as usize * ANVIL_HEIGHTS.len();
@@ -1161,12 +1168,11 @@ fn judge_anvils(paper: &Report, plank: &Report) -> Vec<String> {
             sigma(a, reading(k - 1)),
             sigma(b, reading(k - 1)),
         );
-        // Pinned (see `KNOWN_ENTITIES`): which whole number of blocks a k-block fall counts
-        // depends on whether the landing fall distance ends just above or just below k, and
-        // Plank's double-precision drag moves it across at 3 and 11 blocks. Each server is
-        // held to its own reading.
-        let (paper_blocks, plank_blocks) = anvil_blocks(k);
-        for (side, count, blocks) in [("Paper", a, paper_blocks), ("Plank", b, plank_blocks)] {
+        // Which whole number of blocks a k-block fall counts depends on whether the landing
+        // fall distance ends just above or just below k ([`anvil_blocks`]); both servers are
+        // held to that reading.
+        let blocks = anvil_blocks(k);
+        for (side, count) in [("Paper", a), ("Plank", b)] {
             let off = sigma(count, reading(blocks));
             if off.abs() > 4.0 {
                 problems.push(format!(
@@ -1174,7 +1180,7 @@ fn judge_anvils(paper: &Report, plank: &Report) -> Vec<String> {
                 ));
             }
         }
-        if paper_blocks == plank_blocks && z.abs() > 4.0 {
+        if z.abs() > 4.0 {
             problems.push(format!(
                 "anvils k={k}: chipped Paper {a}/{N} vs Plank {b}/{N}: z = {z:.2} beyond 4"
             ));
