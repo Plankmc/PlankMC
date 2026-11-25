@@ -15,16 +15,24 @@
 //! [`LivingEvent::Died`] (Paper plays the death sound inside the death) or the hurt
 //! [`LivingEvent::Sound`]. Armor that breaks raises its slot's break entity event.
 //!
-//! Not in M10: shields (M10b; nothing is ever blocked), the projectile knockback direction
-//! (M10b), statistics and advancements (D4), the `onMobHurt` effect hooks (their effects spawn
-//! mobs, M11), mob kill credit (M11).
+//! Not here: statistics and advancements (D4), the `onMobHurt` effect hooks (their effects
+//! spawn mobs, M11), mob kill credit (M11).
 //!
-//! M10b seams (W1a): the blocking hook calls [`crate::combat::shield::apply_item_blocking`]
-//! where vanilla's `applyItemBlocking` runs (after the amount is clamped at 0, before the
-//! freezing and helmet factors) and takes its share off the amount (SH fills the blocking
-//! branch and Paper's outcome); the knockback direction of a full hurt is the direct entity's
+//! M10b: the knockback direction of a full hurt is the direct entity's
 //! [`SourceEntity::hurt_knockback`] when it has one (projectiles, B16), else the source's
 //! position as in M10.
+//!
+//! Blocking (M10b B40–B42, X2 S5, S7, S14) in Paper's form ([`crate::combat::shield`]): a dry
+//! run on the amount clamped at 0 decides whether anything is blocked; the share actually
+//! taken off is resolved on the amount after the freezing and helmet factors and the damage
+//! cooldown's `lastHurt` (`lastHurt` keeps the amount minus that share); the blocking item's
+//! effects (durability, the disable, a partial block's push) run inside `actually_hurt` after
+//! the armor's durability. A blocked hit is never marked hurt, gets no `hurt_animation` and
+//! is not a success (`success = !blocked`, no `lastDamageSource`); when it took full damage
+//! the item's block sound replaces the `damage_event` (unless the item broke on the block),
+//! the default knockback runs only when part of it went through, and the hurt sound plays as
+//! usual. The damage cooldown is set as for any hit (Paper's default
+//! `skip-vanilla-damage-tick-when-shield-blocked` false).
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -41,6 +49,7 @@ use super::effects::{self, MobEffectInstance};
 use super::knockback::knockback;
 use super::{LivingCtx, LivingEvent, LivingState, SourceEntity};
 use crate::attribute::definitions::names;
+use crate::combat::shield;
 use crate::enchant::condition::EntityFacts;
 use crate::enchant::{self, EQUIPMENT_ORDER};
 use crate::entity::EntityRef;
@@ -329,9 +338,14 @@ pub fn hurt(
         return refused;
     }
     let mut amount = amount.max(0.0);
-    // M10b (B40): `applyItemBlocking`, the blocking item's share (SH).
-    let blocked = crate::combat::shield::apply_item_blocking(state, ctx, source, amount);
-    amount -= blocked;
+    // M10b (B40): Paper's dry run of `applyItemBlocking` on the raw amount decides the
+    // outcome; the item in use is read now (`itemInUse`, the block sound's item).
+    let raw = amount;
+    let source_position = source
+        .position
+        .or_else(|| entities.direct.as_ref().map(|d| d.position));
+    let item_in_use = state.use_state.item.clone();
+    let blocked = shield::blocked_damage(state, ctx, source, source_position, raw) > 0.0;
     if source.is_tagged(tags::IS_FREEZING)
         && entity_type_tagged(ctx.entity_type(), "minecraft:freeze_hurts_extra_types")
     {
@@ -346,30 +360,21 @@ pub fn hurt(
     if !amount.is_finite() {
         amount = f32::MAX;
     }
-    let dealt;
-    let full = if state.damage_cooldown > 10 && !source.is_tagged(tags::BYPASSES_COOLDOWN) {
-        if amount <= state.last_hurt {
-            return refused;
-        }
-        let helmet_damage = helmet.then_some(before_helmet - state.last_hurt);
-        dealt = actually_hurt(
-            state,
-            ctx,
-            source,
-            kind,
-            &entities,
-            amount - state.last_hurt,
-            helmet_damage,
-        );
-        state.last_hurt = amount;
-        false
-    } else {
-        state.last_hurt = amount;
-        state.damage_cooldown = 20;
-        let helmet_damage = helmet.then_some(before_helmet);
-        dealt = actually_hurt(state, ctx, source, kind, &entities, amount, helmet_damage);
-        state.hurt_time = 10;
-        true
+    let hit = Hit {
+        raw,
+        amount,
+        before_helmet,
+        helmet,
+        source_position,
+    };
+    let Some(Applied {
+        dealt,
+        broke,
+        shield_share,
+        full,
+    }) = deal(state, ctx, source, kind, &entities, &hit)
+    else {
+        return refused;
     };
     let game_time = ctx.world().game_time();
     // Kill credit: a player cause is remembered for 100 ticks.
@@ -379,7 +384,14 @@ pub fn hurt(
         state.kill_credit = Some((cause.id(), game_time));
     }
     if full {
-        full_hurt_events(state, ctx, source, &entities);
+        let blocking = Blocking {
+            blocked,
+            fully: blocked && amount - shield_share <= 0.0,
+            // The block sound needs the item read at the start, unless it broke on the block.
+            sound_item: (blocked && !broke && shield::blocks_attacks(&item_in_use).is_some())
+                .then_some(&item_in_use),
+        };
+        full_hurt_events(state, ctx, source, &entities, &blocking);
     }
     let mut died = false;
     if state.is_dead_or_dying() {
@@ -393,13 +405,110 @@ pub fn hurt(
     } else if full {
         play_hurt_sound(ctx, kind);
     }
-    state.last_damage = Some((source.clone(), game_time));
+    // Paper: `success = !blocked`; only a success is remembered as the last damage.
+    if !blocked {
+        state.last_damage = Some((source.clone(), game_time));
+    }
     HurtOutcome {
-        hurt: true,
+        hurt: !blocked,
         dealt,
-        blocked,
+        blocked: shield_share,
         died,
     }
+}
+
+/// The amounts of a hurt past the gates.
+struct Hit {
+    /// The amount clamped at 0 (Paper's `originalDamage` of the blocking).
+    raw: f32,
+    /// After the freezing and helmet factors.
+    amount: f32,
+    /// After the freezing factor (the helmet's durability).
+    before_helmet: f32,
+    /// The helmet takes durability and a quarter off.
+    helmet: bool,
+    /// `getSourcePosition` (the raw position, else the direct entity's).
+    source_position: Option<Vec3>,
+}
+
+/// What [`deal`] did.
+struct Applied {
+    dealt: f32,
+    broke: bool,
+    shield_share: f32,
+    full: bool,
+}
+
+/// The damage cooldown's two branches: inside the window only the excess over `lastHurt`
+/// (refused when there is none), else the whole amount with a new window and hurt time. The
+/// blocking item's share is resolved on that amount and `lastHurt` keeps the amount minus
+/// the share (Paper). `None`: refused.
+fn deal(
+    state: &mut LivingState,
+    ctx: &mut dyn LivingCtx,
+    source: &DamageSource,
+    kind: &DamageType,
+    entities: &SourceEntities,
+    hit: &Hit,
+) -> Option<Applied> {
+    let amount = hit.amount;
+    let cooldown = state.damage_cooldown > 10 && !source.is_tagged(tags::BYPASSES_COOLDOWN);
+    if cooldown && amount <= state.last_hurt {
+        return None;
+    }
+    let previous = if cooldown { state.last_hurt } else { 0.0 };
+    let reduced = amount - previous;
+    let shield_share = shield::blocked_damage(state, ctx, source, hit.source_position, reduced);
+    let helmet_damage = hit
+        .helmet
+        .then_some(hit.before_helmet - previous - shield_share);
+    let block = Block {
+        original: hit.raw,
+        blocked: shield_share,
+    };
+    if !cooldown {
+        state.last_hurt = amount - shield_share;
+        state.damage_cooldown = 20;
+    }
+    let (dealt, broke) = actually_hurt(
+        state,
+        ctx,
+        source,
+        kind,
+        entities,
+        reduced - shield_share,
+        helmet_damage,
+        block,
+    );
+    if cooldown {
+        state.last_hurt = amount - shield_share;
+    } else {
+        state.hurt_time = 10;
+    }
+    Some(Applied {
+        dealt,
+        broke,
+        shield_share,
+        full: !cooldown,
+    })
+}
+
+/// The blocking a hurt's `actually_hurt` applies: the hit's amount before the blocking and
+/// the share taken off (0: nothing blocked, no item effects).
+#[derive(Clone, Copy)]
+struct Block {
+    original: f32,
+    blocked: f32,
+}
+
+/// What the tail of a full hurt knows about the blocking.
+struct Blocking<'a> {
+    /// Paper's dry run blocked something: no `markHurt`, no `hurt_animation`.
+    blocked: bool,
+    /// Nothing went through: no knockback.
+    fully: bool,
+    /// The item whose block sound replaces the `damage_event` (`None`: the `damage_event`).
+    sound_item: Option<&'a ItemStack>,
 }
 
 /// `ServerPlayer`'s pvp gate and `Player`'s stage (abilities, dead, difficulty scaling): the
@@ -429,24 +538,30 @@ fn player_stage(
     (amount != 0.0).then_some(amount)
 }
 
-/// The tail of a full hurt: `damage_event`, `markHurt` unless `no_impact`, then, for a source
-/// with an entity and without `no_knockback`, the default knockback (0.4 away from the
-/// source's position) and the player's `hurt_animation`.
+/// The tail of a full hurt: `damage_event` (a blocked hit: the item's block sound instead),
+/// `markHurt` unless `no_impact` or blocked, then, for a source with an entity and without
+/// `no_knockback`, unless fully blocked, the default knockback (0.4 away from the source's
+/// position) and, when nothing was blocked, the player's `hurt_animation`.
 fn full_hurt_events(
     state: &LivingState,
     ctx: &mut dyn LivingCtx,
     source: &DamageSource,
     entities: &SourceEntities,
+    blocking: &Blocking<'_>,
 ) {
     let player = ctx.is_player();
-    ctx.events().push(LivingEvent::DamageEvent {
-        source: source.clone(),
-    });
+    if let Some(item) = blocking.sound_item {
+        shield::on_blocked(ctx, item);
+    } else {
+        ctx.events().push(LivingEvent::DamageEvent {
+            source: source.clone(),
+        });
+    }
     let impact = !source.is_tagged(tags::NO_IMPACT);
-    if impact {
+    if impact && !blocking.blocked {
         ctx.events().push(LivingEvent::MotionChanged);
     }
-    if !source.is_tagged(tags::NO_KNOCKBACK) && source.has_entity() {
+    if !source.is_tagged(tags::NO_KNOCKBACK) && !blocking.fully && source.has_entity() {
         let at = ctx.position();
         // M10b (B16): a projectile's own direction first, then the source's position.
         let (x, z) = match entities.direct.as_ref().and_then(|d| d.hurt_knockback) {
@@ -463,11 +578,11 @@ fn full_hurt_events(
         let pushed = knockback(motion, on_ground, 0.4, x, z, resistance, random);
         if pushed != motion {
             ctx.set_motion(pushed);
-            if !impact {
+            if !impact && !blocking.blocked {
                 ctx.events().push(LivingEvent::MotionChanged);
             }
         }
-        if player {
+        if player && !blocking.blocked {
             #[allow(
                 clippy::cast_possible_truncation,
                 reason = "vanilla narrows the yaw to float"
@@ -551,9 +666,14 @@ pub fn scale_for_difficulty(amount: f32, difficulty: i32) -> f32 {
 }
 
 /// `actuallyHurt` in Paper's form (the helmet's durability from the cooldown-reduced amount
-/// before the ×0.75, then armor, resistance, enchantment protection, absorption; exhaustion,
+/// before the ×0.75, the armor's durability, the blocking item's effects when something was
+/// blocked (M10b B40), then armor, resistance, enchantment protection, absorption; exhaustion,
 /// the combat record and the health when damage is left). Returns the damage after the
-/// reductions (health and absorption).
+/// reductions (health and absorption) and whether the blocking item broke.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the pipeline's stages share the hurt's facts"
+)]
 fn actually_hurt(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
@@ -562,12 +682,14 @@ fn actually_hurt(
     entities: &SourceEntities,
     damage: f32,
     helmet_damage: Option<f32>,
-) -> f32 {
+    block: Block,
+) -> (f32, bool) {
     if let Some(helmet) = helmet_damage {
         hurt_equipment(ctx, source, helmet, &[EquipmentSlot::Head]);
     }
     let mut damage = damage;
-    if !source.is_tagged(tags::BYPASSES_ARMOR) {
+    let armor = !source.is_tagged(tags::BYPASSES_ARMOR);
+    if armor {
         hurt_equipment(
             ctx,
             source,
@@ -579,6 +701,17 @@ fn actually_hurt(
                 EquipmentSlot::Head,
             ],
         );
+    }
+    let broke = block.blocked > 0.0
+        && shield::blocking_item_effects(
+            state,
+            ctx,
+            source,
+            entities.direct.as_ref(),
+            block.original,
+            block.blocked,
+        );
+    if armor {
         damage = after_armor(state, ctx, source, entities, damage);
     }
     damage = after_magic(state, ctx, source, damage);
@@ -593,7 +726,7 @@ fn actually_hurt(
         let health = state.health - left;
         set_health(state, ctx, health);
     }
-    reduced
+    (reduced, broke)
 }
 
 /// `CombatRules.getDamageAfterAbsorb` with the entity's armor (floored) and toughness and the
