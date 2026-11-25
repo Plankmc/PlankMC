@@ -16,7 +16,12 @@
 //! Left out (each changes nothing a client can observe in M10): the sneaking back-off from
 //! edges (`maybeBackOffFromEdge`; the client already backed off), step sounds and game events
 //! of these moves, the fall-distance resets of the travel (ladders, the 8-block ray), the
-//! swimming pose's travel, elytra gliding (M10b) and riptide.
+//! swimming pose's travel and riptide.
+//!
+//! M10b (design B31, §7 Q1): a gliding player travels as `travelFallFlying` ([`travel`]): the
+//! glide's motion from the look and the pitch, the move, and the `fly_into_wall` damage of a
+//! sideways collision that slowed the glide ([`TravelState::wall_damage`], applied by the
+//! caller); on a climbable block it travels in the air and stops gliding.
 
 #![allow(
     clippy::float_cmp,
@@ -602,6 +607,12 @@ pub(super) struct TravelInput {
     pub water_movement_efficiency: f64,
     /// The fluids the player is in.
     pub fluids: FluidHeights,
+    /// Gliding (`isFallFlying`, M10b B31).
+    pub fall_flying: bool,
+    /// Yaw (the glide's look).
+    pub yaw: f32,
+    /// Pitch (the glide's look and lean).
+    pub pitch: f32,
 }
 
 /// What the travel changes and remembers between ticks.
@@ -615,6 +626,10 @@ pub(super) struct TravelState {
     pub on_ground: bool,
     /// `verticalCollisionBelow`.
     pub below: bool,
+    /// The `fly_into_wall` damage this travel dealt (`handleFallFlyingCollisions`, M10b B31).
+    pub wall_damage: Option<f32>,
+    /// The glide stopped on a climbable block (`stopFallFlying`, M10b B31).
+    pub stop_fall_flying: bool,
 }
 
 impl TravelInput {
@@ -636,12 +651,15 @@ impl TravelInput {
 }
 
 /// One tick of `Player.travel` with no input on the server: `travelInFluid` in water or lava
-/// (not while flying), else `travelInAir`; flying keeps 60 % of the vertical motion.
+/// (not while flying), else `travelFallFlying` while gliding (M10b), else `travelInAir`;
+/// flying keeps 60 % of the vertical motion.
 pub(super) fn travel(world: &dyn BlockWorld, input: &TravelInput, state: &mut TravelState) {
     let original_y = state.motion.y;
     let in_liquid = input.fluids.in_water || input.fluids.in_lava;
     if in_liquid && !input.flying {
         travel_in_fluid(world, input, state);
+    } else if input.fall_flying {
+        travel_fall_flying(world, input, state);
     } else {
         travel_in_air(world, input, state);
     }
@@ -704,6 +722,80 @@ fn travel_in_air(world: &dyn BlockWorld, input: &TravelInput, state: &mut Travel
     let friction = f64::from(block_friction * air_drag);
     let vertical = f64::from(modified_friction(0.98, input.air_drag_modifier));
     state.motion = Vec3::new(movement.x * friction, y * vertical, movement.z * friction);
+}
+
+/// `travelFallFlying` (M10b B31): on a climbable block, `travelInAir` and the glide stops;
+/// otherwise the glide's motion ([`fall_flying_motion`]), the move, and the `fly_into_wall`
+/// damage `(old lateral speed − new lateral speed) × 10 − 3` when the move collided sideways
+/// and that is positive (`handleFallFlyingCollisions`, server side).
+fn travel_fall_flying(world: &dyn BlockWorld, input: &TravelInput, state: &mut TravelState) {
+    if !input.move_input.no_physics && on_climbable(world, input.pos) {
+        travel_in_air(world, input, state);
+        state.stop_fall_flying = true;
+        return;
+    }
+    let last_speed = lateral_length(state.motion);
+    let gravity = input.effective_gravity(state.motion);
+    state.motion = fall_flying_motion(state.motion, input.pitch, input.yaw, gravity);
+    let result = travel_move(world, input, state);
+    if result.horizontal {
+        let new_speed = lateral_length(state.motion);
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let damage = ((last_speed - new_speed) * 10.0 - 3.0) as f32;
+        if damage > 0.0 {
+            state.wall_damage = Some(damage);
+        }
+    }
+}
+
+/// The lateral length of `v` (`Vec3`'s distance in x and z).
+fn lateral_length(v: Vec3) -> f64 {
+    (v.x * v.x + v.z * v.z).sqrt()
+}
+
+/// `LivingEntity.updateFallFlyingMovement`: gravity eased by the lift `cos²(pitch)`, the
+/// fall turned into forward speed, a climb paid with speed when looking up, the lateral
+/// motion steered 10 % towards the look, then the drag `(0.99f, 0.98f, 0.99f)`.
+pub(super) fn fall_flying_motion(movement: Vec3, pitch: f32, yaw: f32, gravity: f64) -> Vec3 {
+    let look = plank_game::interaction::clip::view_vector(pitch, yaw);
+    let lean = pitch * (std::f32::consts::PI / 180.0);
+    let look_lateral = (look.x * look.x + look.z * look.z).sqrt();
+    let move_lateral = lateral_length(movement);
+    let lift = f64::from(lean).cos().powi(2);
+    let mut m = Vec3::new(
+        movement.x,
+        movement.y + gravity * (-1.0 + lift * 0.75),
+        movement.z,
+    );
+    if m.y < 0.0 && look_lateral > 0.0 {
+        let convert = m.y * -0.1 * lift;
+        m = Vec3::new(
+            m.x + look.x * convert / look_lateral,
+            m.y + convert,
+            m.z + look.z * convert / look_lateral,
+        );
+    }
+    if lean < 0.0 && look_lateral > 0.0 {
+        let sin = -plank_game::interaction::place_context::mth_sin(f64::from(lean));
+        let convert = move_lateral * f64::from(sin) * 0.04;
+        m = Vec3::new(
+            m.x - look.x * convert / look_lateral,
+            m.y + convert * 3.2,
+            m.z - look.z * convert / look_lateral,
+        );
+    }
+    if look_lateral > 0.0 {
+        m = Vec3::new(
+            m.x + (look.x / look_lateral * move_lateral - m.x) * 0.1,
+            m.y,
+            m.z + (look.z / look_lateral * move_lateral - m.z) * 0.1,
+        );
+    }
+    Vec3::new(
+        m.x * f64::from(0.99_f32),
+        m.y * f64::from(0.98_f32),
+        m.z * f64::from(0.99_f32),
+    )
 }
 
 /// `handleOnClimbable`: lateral motion within ±0.15, falling at most 0.15, and none at all

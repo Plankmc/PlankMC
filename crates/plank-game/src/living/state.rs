@@ -94,6 +94,11 @@ pub struct LivingState {
     /// The weapons' memory: Wind Burst's queued bursts, the kinetic charge's contacts (M10b
     /// B44, B46; not saved).
     pub weapons: crate::combat::attack::WeaponMemory,
+    /// `isFallFlying`: gliding (shared flag bit 7, M10b B31; not saved: Paper's `FallFlying`
+    /// key is not written).
+    pub fall_flying: bool,
+    /// `fallFlyTicks`: the ticks spent gliding (M10b B31; not saved).
+    pub fall_fly_ticks: i32,
 }
 
 /// A player's fire-immune ticks (`Player.getFireImmuneTicks`): the starting fire ticks are the
@@ -138,6 +143,8 @@ impl LivingState {
             impulse: ImpulseContext::default(),
             spin_attack_ticks: 0,
             weapons: crate::combat::attack::WeaponMemory::default(),
+            fall_flying: false,
+            fall_fly_ticks: 0,
         }
     }
 

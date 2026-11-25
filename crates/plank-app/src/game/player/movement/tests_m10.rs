@@ -602,3 +602,114 @@ fn a_player_on_a_stone_plate_powers_it() {
     );
     assert_ne!(state, unpowered, "the plate is powered");
 }
+
+/// M10b (B31, design §7 Q1): a gliding player's server-side travel glides (the motion of
+/// `updateFallFlyingMovement`), and a sideways collision that slows the glide by more than 0.3
+/// a tick deals `fly_into_wall` `(lateral speed before the glide − after the move) × 10 − 3`,
+/// after the travels.
+#[test]
+fn glide_into_wall_deals_fly_into_wall() {
+    let mut rig = Rig::new();
+    rig.ticks(2);
+    let start = rig.offset(0.0, 3.0, 0.0);
+    let wall_z = start.z.floor() as i32 + 1;
+    for x in -2..=2 {
+        for y in FLOOR_Y..FLOOR_Y + 8 {
+            rig.set_block(
+                BlockPos::new(start.x.floor() as i32 + x, y, wall_z),
+                "minecraft:stone",
+            );
+        }
+    }
+    {
+        let player = rig.player();
+        player.pos = start;
+        player.yaw = 0.0;
+        player.pitch = 0.0;
+        player.living.fall_flying = true;
+        player.living.invulnerable_time = 0;
+        player.living.damage_cooldown = 0;
+        player.movement.travel_on_ground = Some(false);
+        player.movement.vitals.body.motion = Vec3::new(0.0, 0.0, 1.5);
+    }
+    // The glide's motion before the move: lift 1 at pitch 0, the fall turned forward, the
+    // lateral motion steered to the look, the drag.
+    let glide = physics::fall_flying_motion(Vec3::new(0.0, 0.0, 1.5), 0.0, 0.0, 0.08);
+    assert!(
+        (glide.y - (-0.018 * f64::from(0.98_f32))).abs() < 1e-12,
+        "{glide:?}"
+    );
+    assert!(
+        (glide.z - 1.5018 * f64::from(0.99_f32)).abs() < 1e-12,
+        "{glide:?}"
+    );
+    {
+        let ServerState { players, world, .. } = &mut rig.state;
+        players.get_mut(&1).unwrap().server_travel(&world.chunks);
+    }
+    let player = &rig.state.players[&1];
+    assert_eq!(player.movement.vitals.body.motion.z, 0.0);
+    // The lateral speed before the glide's update (1.5) against the one after the move (0).
+    let expected = 1.5_f32 * 10.0 - 3.0;
+    assert_eq!(player.movement.wall_damage, vec![expected]);
+    let health = player.living().health;
+    rig.state.players_server_travel();
+    let player = &rig.state.players[&1];
+    assert!(player.movement.wall_damage.is_empty());
+    assert!(
+        (player.living().health - (health - expected)).abs() < 1e-4,
+        "{}",
+        player.living().health
+    );
+    let (source, _) = player.living().last_damage.clone().unwrap();
+    assert_eq!(source.kind, "minecraft:fly_into_wall");
+}
+
+/// M10b (B31): `START_FALL_FLYING` with an elytra worn, in the air, sets the gliding flag (and
+/// the pose); every 20 gliding ticks the elytra wears by 1; on the ground the flag clears.
+/// Without a glider the command only re-sends the flags.
+#[test]
+fn start_fall_flying_glides_wears_and_lands() {
+    let mut rig = Rig::new();
+    rig.ticks(2);
+    let entity_id = rig.state.players[&1].entity_id();
+    let command = || {
+        play::Serverbound::PlayerCommand(play::PlayerCommand {
+            entity_id: VarInt(entity_id),
+            action: VarInt(play::player_command_action::START_FALL_FLYING),
+            data: VarInt(0),
+        })
+    };
+    rig.player().on_ground = false;
+    rig.send(command());
+    assert!(!rig.state.players[&1].is_fall_flying(), "no glider");
+
+    let elytra = plank_items::ItemStack::of(
+        plank_items::ItemId::from_name("minecraft:elytra").unwrap(),
+        1,
+    );
+    rig.player().inventory_mut().items.set(
+        plank_game::inventory::player::SLOT_CHEST,
+        plank_items::ItemSlot::from_stack(elytra),
+    );
+    rig.send(command());
+    assert!(rig.state.players[&1].is_fall_flying());
+    let chest = |rig: &Rig| {
+        rig.state.players[&1]
+            .inventory()
+            .items
+            .equipment_slot(plank_items::components::equippable::EquipmentSlot::Chest)
+            .stack()
+            .map(plank_items::ItemStack::damage)
+    };
+    rig.ticks(19);
+    assert_eq!(chest(&rig), Some(0));
+    rig.ticks(1);
+    assert_eq!(chest(&rig), Some(1));
+    assert!(rig.state.players[&1].is_fall_flying());
+
+    rig.player().on_ground = true;
+    rig.tick();
+    assert!(!rig.state.players[&1].is_fall_flying());
+    assert_eq!(rig.state.players[&1].living().fall_fly_ticks, 0);
+}

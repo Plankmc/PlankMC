@@ -47,6 +47,8 @@ const FLAG_ON_FIRE: u8 = 1;
 const FLAG_INVISIBLE: u8 = 1 << 5;
 /// Shared flags bit of glowing (`Entity.FLAG_GLOWING` = 6).
 const FLAG_GLOWING: u8 = 1 << 6;
+/// Shared flags bit of gliding (`Entity.FLAG_FALL_FLYING` = 7, M10b B31).
+const FLAG_FALL_FLYING: u8 = 1 << 7;
 
 /// The synched data values of a player that Plank changes (every other index keeps its
 /// default and is never sent).
@@ -626,9 +628,12 @@ impl Tracking {
         };
         // `Player.aiStep`: the head follows the body.
         tracked.head_yaw = player.yaw();
-        // `Player.updatePlayerPose` (every pose fits: no collisions in M4).
+        // `Player.updatePlayerPose` (every pose fits: no collisions in M4); gliding comes before
+        // crouching (M10b B31).
         let crouching = tracked.data.values.flags & FLAG_SHIFT_KEY_DOWN != 0 && !player.is_flying();
-        let pose = if crouching {
+        let pose = if player.is_fall_flying() {
+            pose::FALL_FLYING
+        } else if crouching {
             pose::CROUCHING
         } else {
             pose::STANDING
@@ -708,6 +713,23 @@ impl Tracking {
         for item in items {
             tracked.effect_data.insert(item.index, item.value.clone());
             tracked.effect_dirty.insert(item.index, item.value);
+        }
+    }
+
+    /// `setSharedFlag(FLAG_FALL_FLYING, on)` of a player (M10b B31): the next tracker pass
+    /// sends the flags to viewers and self when they changed.
+    pub(in crate::game) fn sync_fall_flying(&mut self, connection: ConnectionId, on: bool) {
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked.data.set_flag(FLAG_FALL_FLYING, on);
+        }
+    }
+
+    /// `LivingEntity.stopFallFlying` (M10b B31): the flag set then cleared, so the flags are
+    /// sent again even when the player was not gliding (the client's own guess is corrected).
+    pub(in crate::game) fn stop_fall_flying(&mut self, connection: ConnectionId) {
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked.data.set_flag(FLAG_FALL_FLYING, true);
+            tracked.data.set_flag(FLAG_FALL_FLYING, false);
         }
     }
 

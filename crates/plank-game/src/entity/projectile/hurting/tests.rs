@@ -1,0 +1,298 @@
+//! Fireballs (M10b design B26; package PH), and the helpers PH's wind charge and firework tests
+//! share.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    reason = "test data; X1 S1's trajectories compare bit for bit"
+)]
+
+use plank_data::blocks::default_state;
+use plank_types::{BlockPos, ChunkPos, Vec3};
+
+use super::super::{Projectile, ProjectileKind, get_mut};
+use super::*;
+use crate::blocks::families::state::name;
+use crate::entity::events::EntityEvent;
+use crate::entity::{Entity, EntityBase, add_fresh_entity, types};
+use crate::world::PlayerFacts;
+use crate::world::memory::MemoryWorld;
+
+// =============================================================================================
+// Shared helpers (PH)
+// =============================================================================================
+
+/// An empty overworld whose entity index knows the build height.
+pub(in crate::entity::projectile) fn world() -> MemoryWorld {
+    let mut world = MemoryWorld::new();
+    let (min_y, height) = (world.min_y(), world.height());
+    world.context().entities.set_height(min_y, height);
+    world
+}
+
+/// A projectile of type `name` (vanilla's defaults) at `pos` with `motion`, added.
+pub(in crate::entity::projectile) fn spawn(
+    world: &mut MemoryWorld,
+    name: &str,
+    pos: Vec3,
+    motion: Vec3,
+) -> i32 {
+    let type_id = types::type_id(name).unwrap();
+    let info = types::info(type_id).unwrap();
+    let id = world.context().entity_ids.next();
+    let mut base = EntityBase::new(
+        id,
+        0x7000 + u128::from(id.unsigned_abs()),
+        type_id,
+        pos,
+        info.width,
+        info.height,
+    );
+    base.motion = motion;
+    add_fresh_entity(
+        world,
+        Entity {
+            base,
+            kind: EntityKind::Projectile(Box::new(Projectile::for_type(name).unwrap())),
+        },
+    )
+}
+
+/// The record `id`'s common fields.
+pub(in crate::entity::projectile) fn base(world: &MemoryWorld, id: i32) -> &EntityBase {
+    &world.context_ref().entities.get(id).unwrap().base
+}
+
+/// Whether record `id` is still in the level.
+pub(in crate::entity::projectile) fn present(world: &MemoryWorld, id: i32) -> bool {
+    world.context_ref().entities.get(id).is_some()
+}
+
+/// The entity outbox, emptied.
+pub(in crate::entity::projectile) fn take_events(world: &mut MemoryWorld) -> Vec<EntityEvent> {
+    world.context().events.entities.take()
+}
+
+/// Whether `events` hold the removal of `id`.
+pub(in crate::entity::projectile) fn removed(events: &[EntityEvent], id: i32) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, EntityEvent::Removed { id: gone, .. } if *gone == id))
+}
+
+/// A standing survival player with entity id (and UUID) `id`.
+pub(in crate::entity::projectile) fn add_player(world: &mut MemoryWorld, id: i32, feet: Vec3) {
+    world.add_player(PlayerFacts::standing(id, feet));
+}
+
+/// The default state of block `name`.
+pub(in crate::entity::projectile) fn block(name: &str) -> u16 {
+    default_state(name).unwrap()
+}
+
+/// One row of an X1 S1 trajectory fixture: the tick, the position and the motion after it.
+pub(in crate::entity::projectile) struct Row {
+    /// The tick (0: as summoned).
+    pub tick: u32,
+    /// `Pos` after the tick.
+    pub pos: Vec3,
+    /// `Motion` after the tick.
+    pub motion: Vec3,
+}
+
+/// The rows of a trajectory fixture.
+pub(in crate::entity::projectile) fn rows(text: &str) -> Vec<Row> {
+    text.lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let f = |i: usize| fields[i].parse::<f64>().unwrap();
+            Row {
+                tick: fields[0].parse().unwrap(),
+                pos: Vec3::new(f(1), f(2), f(3)),
+                motion: Vec3::new(f(4), f(5), f(6)),
+            }
+        })
+        .collect()
+}
+
+/// Replays projectile `id` whole tick by whole tick against `rows` (bit for bit).
+pub(in crate::entity::projectile) fn replay(world: &mut MemoryWorld, id: i32, rows: &[Row]) {
+    assert_eq!(base(world, id).pos, rows[0].pos);
+    for row in &rows[1..] {
+        world.step(1);
+        let base = base(world, id);
+        assert_eq!(base.pos, row.pos, "position after tick {}", row.tick);
+        assert_eq!(base.motion, row.motion, "motion after tick {}", row.tick);
+    }
+}
+
+/// Sets the acceleration of hurting projectile `id`.
+pub(in crate::entity::projectile) fn accelerate(world: &mut MemoryWorld, id: i32, power: f64) {
+    match &mut get_mut(world, id).unwrap().kind {
+        ProjectileKind::SmallFireball(fireball) | ProjectileKind::LargeFireball(fireball) => {
+            fireball.acceleration_power = power;
+        }
+        ProjectileKind::WindCharge(charge) => charge.acceleration_power = power,
+        _ => panic!("not a hurting projectile"),
+    }
+}
+
+// =============================================================================================
+// Fireballs
+// =============================================================================================
+
+/// B2, B26 (X1 S1): a summoned small fireball (`acceleration_power` 0.05) replays the
+/// fixture through the whole entity tick; in water the inertia is 0.8f from the tick after the
+/// fluid update saw the water.
+#[test]
+fn fireball_acceleration_inertia_s1() {
+    let fixture =
+        include_str!("../../../../../../tests/fixtures/26.3/m10b/x1/trajectory.small_fireball.txt");
+    let rows = rows(fixture);
+    let mut world = world();
+    let id = spawn(
+        &mut world,
+        "minecraft:small_fireball",
+        rows[0].pos,
+        rows[0].motion,
+    );
+    accelerate(&mut world, id, 0.05);
+    replay(&mut world, id, &rows);
+    // A fireball keeps itself burning.
+    assert!(base(&world, id).remaining_fire_ticks >= BURN_TICKS - 1);
+
+    let water = block("minecraft:water");
+    let mut world = super::tests::world();
+    for x in 0..4 {
+        world.put(BlockPos::new(x, 64, 0), water);
+    }
+    let id = spawn(
+        &mut world,
+        "minecraft:small_fireball",
+        Vec3::new(0.5, 64.2, 0.5),
+        Vec3::new(0.1, 0.0, 0.0),
+    );
+    accelerate(&mut world, id, 0.0);
+    world.step(1);
+    let first = 0.1 * f64::from(0.95_f32);
+    assert_eq!(base(&world, id).motion.x, first);
+    world.step(1);
+    assert_eq!(base(&world, id).motion.x, first * f64::from(0.8_f32));
+}
+
+/// B26: a fireball whose block position's chunk is not loaded is discarded; an owner that
+/// left the level does not discard it (`getOwner` never returns a removed entity).
+#[test]
+fn fireball_discard_unloaded_or_owner_gone() {
+    let mut world = world();
+    let id = spawn(
+        &mut world,
+        "minecraft:small_fireball",
+        Vec3::new(40.5, 70.0, 0.5),
+        Vec3::new(0.2, 0.0, 0.0),
+    );
+    world.unload(ChunkPos::new(2, 0));
+    // The entity phase does not tick a record in an unloaded chunk at all; the tick's own
+    // check discards one whose block position's chunk is not loaded.
+    tick(&mut world, &mut crate::entity::players::NoPlayers, id);
+    assert!(!present(&world, id));
+    assert!(removed(&take_events(&mut world), id));
+
+    let mut world = super::tests::world();
+    let id = spawn(
+        &mut world,
+        "minecraft:fireball",
+        Vec3::new(0.5, 70.0, 0.5),
+        Vec3::new(0.2, 0.0, 0.0),
+    );
+    get_mut(&mut world, id).unwrap().common.owner = Some(0xDEAD);
+    world.step(5);
+    assert!(present(&world, id));
+    assert!(base(&world, id).pos.x > 1.5);
+}
+
+/// B26: a small fireball sets a player on fire for 5 s and hurts it with `fireball` 5
+/// (`unattributed_fireball` without an owner, the fireball direct and causing); a block hit
+/// lights the hit face's empty neighbour; any hit discards it.
+#[test]
+fn small_fireball_ignites_and_places_fire() {
+    let mut world = world();
+    add_player(&mut world, 5, Vec3::new(0.5, 64.0, 0.5));
+    let id = spawn(
+        &mut world,
+        "minecraft:small_fireball",
+        Vec3::new(-2.5, 65.0, 0.5),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    accelerate(&mut world, id, 0.0);
+    world.step(4);
+    assert!(!present(&world, id));
+    let state = world.living(5).unwrap();
+    assert_eq!(state.health, 15.0);
+    assert_eq!(state.fire_ticks, 100);
+    let (source, _) = state.last_damage.clone().unwrap();
+    assert_eq!(source.kind, "minecraft:unattributed_fireball");
+    assert_eq!(source.direct, Some(EntityRef::Stored(id)));
+    assert_eq!(source.causing, Some(EntityRef::Stored(id)));
+    let owned = fireball_source(id, Some(EntityRef::Player(5)));
+    assert_eq!(owned.kind, "minecraft:fireball");
+    assert_eq!(owned.causing, Some(EntityRef::Player(5)));
+
+    let mut world = super::tests::world();
+    world.put(BlockPos::new(0, 64, 0), block("minecraft:stone"));
+    let id = spawn(
+        &mut world,
+        "minecraft:small_fireball",
+        Vec3::new(0.5, 66.5, 0.5),
+        Vec3::new(0.0, -1.0, 0.0),
+    );
+    accelerate(&mut world, id, 0.0);
+    world.step(3);
+    assert!(!present(&world, id));
+    assert_eq!(name(world.state(BlockPos::new(0, 65, 0))), "minecraft:fire");
+}
+
+/// B26: a large fireball explodes where it hit with radius `ExplosionPower`: blocks break
+/// with `mob_griefing` (the mob interaction) and stay without it; a player owner makes the
+/// victims' source `player_explosion` (direct the fireball, causing the player).
+#[test]
+fn large_fireball_explodes_mob_rules() {
+    for griefing in [true, false] {
+        let mut world = world();
+        world.context().rules.mob_griefing = griefing;
+        let dirt = BlockPos::new(0, 64, 0);
+        world.put(dirt, block("minecraft:dirt"));
+        add_player(&mut world, 5, Vec3::new(40.5, 64.0, 0.5));
+        add_player(&mut world, 6, Vec3::new(1.5, 65.0, 0.5));
+        let id = spawn(
+            &mut world,
+            "minecraft:fireball",
+            Vec3::new(0.5, 66.5, 0.5),
+            Vec3::new(0.0, -1.0, 0.0),
+        );
+        accelerate(&mut world, id, 0.0);
+        get_mut(&mut world, id).unwrap().common.owner = Some(5);
+        world.step(3);
+        assert!(!present(&world, id));
+        let events = take_events(&mut world);
+        let explode = events
+            .iter()
+            .position(|event| matches!(event, EntityEvent::Explode(_)))
+            .unwrap();
+        let EntityEvent::Explode(outcome) = &events[explode] else {
+            unreachable!()
+        };
+        assert_eq!(outcome.radius, 1.0);
+        assert_eq!(outcome.center, Vec3::new(0.5, 65.0, 0.5));
+        assert_eq!(outcome.interacts_with_blocks, griefing);
+        assert!(removed(&events[explode..], id));
+        assert_eq!(world.state(dirt) == block("minecraft:dirt"), !griefing);
+        let (source, _) = world.living(6).unwrap().last_damage.clone().unwrap();
+        assert_eq!(source.kind, "minecraft:player_explosion");
+        assert_eq!(source.direct, Some(EntityRef::Stored(id)));
+        assert_eq!(source.causing, Some(EntityRef::Player(5)));
+    }
+    assert_eq!(explosion_source(3, None), None);
+    assert_eq!(explosion_source(3, Some(EntityRef::Stored(9))), None);
+}

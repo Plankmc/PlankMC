@@ -1,28 +1,150 @@
-//! Wind charges (M10b design B27; PJ §1.7; X1 S1, S7): inertia 1.0, the box offset, the
-//! entity hit's `wind_charge` 1 then the burst, the block hit's burst at the hit point plus
-//! 0.25 × the face normal, the burst above `max_y + 30`, and the burst itself (a TRIGGER
-//! explosion of radius 1.2 with knockback × 1.22 and the gust visuals, B28).
+//! Wind charges (M10b design B27; PJ §1.7; X1 S1, S7): the hurting-projectile tick with inertia
+//! 1.0 everywhere, no burning and the box 0.15 lower ([`super::hurting`]'s flight); the
+//! entity hit's `wind_charge` 1 then the burst at the charge, the block hit's burst at the hit
+//! point plus 0.25 × the face normal, the burst above `max_y + 30`, and the burst itself.
 //!
-//! **Stubs (W1a):** [`tick`] and [`burst`] do nothing. PH (W2) fills them (WT's explosion
-//! parameters carry the burst's fields).
+//! # The tick (`AbstractWindCharge.tick`)
+//!
+//! Above the build limit by more than 30 blocks (`getBlockY() > getMaxY() + 30`) the charge
+//! bursts where it is and is discarded. Otherwise it flies as a hurting projectile
+//! ([`super::hurting`]: the acceleration of `acceleration_power`, 0.1 for a summoned charge and
+//! 0 for a thrown one, then no change of speed), refusing other wind charges and end crystals
+//! as targets. `noDeflectTicks` is [`super::deflect`]'s (counted by the tick count).
+//!
+//! # Hits (`AbstractWindCharge.onHitEntity`, `onHitBlock`, `onHit`)
+//!
+//! * An entity hit: a redirectable victim is turned towards the owner's look (`onHit`'s
+//!   redirect), the victim is hurt with `wind_charge` 1 (direct the charge, causing a player
+//!   owner; the knockback along the charge's lateral motion), then the burst at the charge's
+//!   position (the hit location, the charge has moved there), then the discard.
+//! * A block hit: the block's `onProjectileHit`, the burst at the hit location plus 0.25 × the
+//!   hit face's normal, the discard.
+//!
+//! # The burst (`WindCharge.explode`, [`burst`])
+//!
+//! A TRIGGER explosion of radius 1.2 with no fire, the charge as the source (so its owner's
+//! UUID becomes the owner of the projectiles it redirects, WT's rule), the wind charge's
+//! damage calculator (no entity damage, knockback × 1.22, `#blocks_wind_charge_explosions`
+//! immune, flying players spared), `gust_emitter_small` / `gust_emitter_large`, no block
+//! particles, `entity.wind_charge.wind_burst`, and the impulse context on the players it
+//! reaches ([`ExplosionParams::wind_charge`]). Paper's prime event has no listener (radius 1.2,
+//! no fire).
 
 use plank_types::Vec3;
 
-use crate::entity::EntityRef;
+use super::hit::MoveHit;
+use super::hurting::{
+    Flight, alive, counts_as_hit, face_normal, fly, hit_block, hurt_entity,
+    redirect_if_redirectable,
+};
+use super::motion::{WIND_CHARGE_INERTIA, add, scale};
+use super::{ProjectileKind, owner};
 use crate::entity::players::PlayerPort;
+use crate::entity::{EntityKind, EntityRef, RemovalReason, remove_entity};
+use crate::living::damage::DamageSource;
 use crate::world::BlockWorld;
+use crate::world::explosion::{self, ExplosionParams};
 
-/// One wind charge tick (`AbstractWindCharge.tick` and `onHit`).
-///
-/// Stub (W1a): nothing; PH fills it.
+/// How much lower than its position a wind charge's box sits (`makeBoundingBox`'s 0.15F).
+pub const BOX_OFFSET: f32 = 0.15;
+/// The damage of a wind charge's entity hit.
+pub const DAMAGE: f32 = 1.0;
+/// The share of the hit face's normal a block hit's burst is moved out by.
+pub const BLOCK_HIT_OFFSET: f64 = 0.25;
+/// The height above the build limit beyond which a charge bursts.
+pub const ABOVE_LIMIT: i32 = 30;
+
+/// One wind charge tick (`AbstractWindCharge.tick` and `onHit`); see the module
+/// documentation.
 pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
-    let _ = (world, players, id);
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let EntityKind::Projectile(projectile) = &entity.kind else {
+        return;
+    };
+    let ProjectileKind::WindCharge(charge) = &projectile.kind else {
+        return;
+    };
+    let acceleration = charge.acceleration_power;
+    let pos = entity.base.pos;
+    let max_y = world.min_y() + world.height() - 1;
+    if entity.base.block_pos().y > max_y + ABOVE_LIMIT {
+        burst(world, pos, Some(EntityRef::Stored(id)));
+        remove_entity(world, id, RemovalReason::Discarded);
+        return;
+    }
+    let Flight::Hit(found) = fly(
+        world,
+        players,
+        id,
+        acceleration,
+        WIND_CHARGE_INERTIA,
+        false,
+        refuses,
+    ) else {
+        return;
+    };
+    if !alive(world.as_dyn(), id) || !counts_as_hit(world.as_dyn(), &found) {
+        return;
+    }
+    on_hit(world, players, id, &found);
+}
+
+/// `AbstractWindCharge.canHitEntity`'s own refusals: other wind charges and end crystals (no
+/// end crystal is simulated in M10b).
+fn refuses(world: &dyn BlockWorld, target: EntityRef) -> bool {
+    let EntityRef::Stored(id) = target else {
+        return false;
+    };
+    match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Projectile(projectile)) => {
+            matches!(projectile.kind, ProjectileKind::WindCharge(_))
+        }
+        _ => false,
+    }
+}
+
+/// `onHit`: the entity or block reaction (each with its burst), then the discard.
+fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit: &MoveHit) {
+    match hit {
+        MoveHit::Entity(entity) => {
+            redirect_if_redirectable(world, &*players, id, entity.entity);
+            let causing = match owner(world.as_dyn(), &*players, id) {
+                Some(player @ EntityRef::Player(_)) => Some(player),
+                _ => None,
+            };
+            let source = DamageSource {
+                kind: "minecraft:wind_charge".to_owned(),
+                direct: Some(EntityRef::Stored(id)),
+                causing,
+                position: None,
+            };
+            hurt_entity(world, players, id, entity.entity, source, DAMAGE);
+            if let Some(charge) = world.context_ref().entities.get(id) {
+                let pos = charge.base.pos;
+                burst(world, pos, Some(EntityRef::Stored(id)));
+            }
+        }
+        MoveHit::Block(block) => {
+            hit_block(world, &*players, id, block);
+            let pos = block_burst_position(block.hit.location, block.hit.face);
+            burst(world, pos, Some(EntityRef::Stored(id)));
+        }
+    }
+    remove_entity(world, id, RemovalReason::Discarded);
+}
+
+/// Where a block hit bursts: the hit location plus 0.25 × the hit face's normal.
+pub fn block_burst_position(location: Vec3, face: crate::world::Direction) -> Vec3 {
+    add(location, scale(face_normal(face), BLOCK_HIT_OFFSET))
 }
 
 /// `WindCharge.explode(pos)`: the TRIGGER explosion at `pos` with `source` the charge (its
-/// owner the indirect source).
-///
-/// Stub (W1a): nothing; PH fills it.
+/// owner the indirect source, by its stored UUID); see the module documentation.
 pub fn burst(world: &mut dyn BlockWorld, pos: Vec3, source: Option<EntityRef>) {
-    let _ = (world, pos, source);
+    explosion::explode(world, ExplosionParams::wind_charge(pos, source));
 }
+
+#[cfg(test)]
+mod tests;

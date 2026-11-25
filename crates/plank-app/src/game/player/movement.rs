@@ -21,7 +21,11 @@
 //! Each accepted move is recorded (M10 D25) for the fall check and the movement exhaustion
 //! (`player/fall.rs`) and the contact pass of the living tick (`player/living.rs`). Not ported:
 //! the support-block resend for a player standing on air (`forceSendPlayerSupportBlocks`), the
-//! post-impulse grace (wind charges and the mace, M10b), elytra and riptide (M10b).
+//! post-impulse grace (wind charges and the mace, M10b) and riptide (M10b).
+//!
+//! M10b (design B31): a gliding player's moves are checked against 300 squared blocks a move
+//! instead of 100 (`elytra_movement_check` on), never count as floating, and its server-side
+//! travel glides (`fly_into_wall` included, [`ServerState::players_server_travel`]).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -64,9 +68,10 @@ const MOVED_WRONGLY_THRESHOLD: f64 = 0.0625;
 /// At most this many missed travel ticks are caught up before a move (the motion has long
 /// settled by then).
 const MAX_TRAVEL_CATCH_UP: u32 = 100;
-/// Squared blocks a player may move per move packet on foot (`metersPerTick`; 300 with an
-/// elytra, which Plank does not model).
+/// Squared blocks a player may move per move packet on foot (`metersPerTick`).
 const METERS_PER_TICK: f32 = 100.0;
+/// Squared blocks a gliding player may move per move packet (M10b B31).
+const GLIDING_METERS_PER_TICK: f32 = 300.0;
 /// Paper's `allowedPlayerTicks` after a pause or a teleport.
 const ALLOWED_TICKS_RESET: i32 = 20;
 /// Vanilla's bound on x and z move targets.
@@ -136,6 +141,8 @@ pub(super) struct Movement {
     /// `pistonDeltas` (X, Y, Z) and `pistonDeltasGameTime`: a piston moves the player at most
     /// ±0.51 per axis per game tick.
     piston_deltas: ([f64; 3], i64),
+    /// The `fly_into_wall` damage of the gliding travels not applied yet (M10b B31).
+    wall_damage: Vec<f32>,
 }
 
 impl Movement {
@@ -169,6 +176,7 @@ impl Movement {
             shift_key_down: false,
             sprinting: false,
             piston_deltas: ([0.0; 3], i64::MIN),
+            wall_damage: Vec::new(),
         }
     }
 
@@ -378,11 +386,17 @@ impl Player {
             };
             // `shouldCheckPlayerMovement`: the `player_movement_check` gamerule is hard-coded
             // true (M4 design D3); Plank has no singleplayer owner and no dimension changes.
+            let meters_per_tick = if self.living.fall_flying {
+                GLIDING_METERS_PER_TICK
+            } else {
+                METERS_PER_TICK
+            };
             if moved_too_quickly(
                 moved - expected,
                 delta_packets,
                 f64::from(speed),
                 settings.moved_too_quickly_multiplier,
+                meters_per_tick,
             ) {
                 warn!("{}", too_quickly_message(&self.profile.name, dx, dy, dz));
                 self.teleport_to(self.pos, self.yaw, self.pitch);
@@ -475,6 +489,7 @@ impl Player {
             && !settings.allow_flight
             && !self.abilities.may_fly
             && !self.has_effect("minecraft:levitation")
+            && !self.living.fall_flying
             && no_blocks_around(chunks, &self.pose_box(target));
         // M10 D25: the accepted move's segment, for the fall check and the contact pass.
         self.movement
@@ -704,6 +719,9 @@ impl Player {
             air_drag_modifier: attribute("minecraft:air_drag_modifier"),
             water_movement_efficiency: attribute("minecraft:water_movement_efficiency"),
             fluids,
+            fall_flying: self.living.fall_flying,
+            yaw: self.yaw,
+            pitch: self.pitch,
         };
         let body = &self.movement.vitals.body;
         let mut state = TravelState {
@@ -711,8 +729,16 @@ impl Player {
             stuck: body.stuck_speed,
             on_ground: self.movement.travel_on_ground.unwrap_or(self.on_ground),
             below: self.movement.vertical_collision_below,
+            wall_damage: None,
+            stop_fall_flying: false,
         };
         physics::travel(&world, &input, &mut state);
+        if state.stop_fall_flying {
+            self.living.fall_flying = false;
+        }
+        if let Some(damage) = state.wall_damage {
+            self.movement.wall_damage.push(damage);
+        }
         let body = &mut self.movement.vitals.body;
         body.motion = state.motion;
         body.stuck_speed = state.stuck;
@@ -1037,6 +1063,23 @@ impl ServerState {
             );
             player.server_travel(chunks);
         }
+        // M10b (B31, Q1): the gliding travels' `fly_into_wall` hurts, after the travels.
+        let mut walls: Vec<(i32, f32)> = Vec::new();
+        let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
+        connections.sort_unstable();
+        for connection in connections {
+            if let Some(player) = self.players.get_mut(&connection) {
+                let id = player.entity_id();
+                walls.extend(
+                    std::mem::take(&mut player.movement.wall_damage)
+                        .into_iter()
+                        .map(|damage| (id, damage)),
+                );
+            }
+        }
+        for (id, damage) in walls {
+            self.apply_wall_damage(id, damage);
+        }
     }
 
     /// `Entity.push(Entity)` between players (M10 D24, D42): each pushed player (entity id,
@@ -1083,11 +1126,17 @@ fn clamp_horizontal(pos: Vec3) -> Vec3 {
 /// Paper's "moved too quickly" condition: `moved > max(metersPerTick, (multiplier * packets *
 /// speed)²)`, where `moved` is the squared distance minus the expected one. Vanilla's is
 /// `moved > metersPerTick * packets`; both agree for one move packet per tick.
-fn moved_too_quickly(moved: f64, delta_packets: i32, speed: f64, multiplier: f64) -> bool {
+fn moved_too_quickly(
+    moved: f64,
+    delta_packets: i32,
+    speed: f64,
+    multiplier: f64,
+    meters_per_tick: f32,
+) -> bool {
     #[allow(clippy::cast_precision_loss, reason = "Java's `(float) deltaPackets`")]
     let packets = f64::from(delta_packets as f32);
     let scaled = multiplier * packets * speed;
-    moved > f64::from(METERS_PER_TICK).max(scaled * scaled)
+    moved > f64::from(meters_per_tick).max(scaled * scaled)
 }
 
 /// Vanilla's (and Paper's) WARN line for a move that was too quick: the distances from the
@@ -1309,13 +1358,13 @@ mod tests {
     #[test]
     fn speed_threshold_is_papers() {
         // One packet: 100 squared blocks (10 blocks) on foot, like vanilla.
-        assert!(!moved_too_quickly(100.0, 1, 1.0, 10.0));
-        assert!(moved_too_quickly(121.0, 1, 1.0, 10.0));
+        assert!(!moved_too_quickly(100.0, 1, 1.0, 10.0, METERS_PER_TICK));
+        assert!(moved_too_quickly(121.0, 1, 1.0, 10.0, METERS_PER_TICK));
         // Two packets: Paper allows (10 * 2)² = 400 (vanilla 200).
-        assert!(!moved_too_quickly(399.0, 2, 1.0, 10.0));
-        assert!(moved_too_quickly(401.0, 2, 1.0, 10.0));
+        assert!(!moved_too_quickly(399.0, 2, 1.0, 10.0, METERS_PER_TICK));
+        assert!(moved_too_quickly(401.0, 2, 1.0, 10.0, METERS_PER_TICK));
         // A faster walk speed widens the allowance.
-        assert!(!moved_too_quickly(399.0, 1, 2.0, 10.0));
+        assert!(!moved_too_quickly(399.0, 1, 2.0, 10.0, METERS_PER_TICK));
     }
 
     #[test]
