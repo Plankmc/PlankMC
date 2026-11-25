@@ -1,11 +1,13 @@
 //! The explosion's packets (M10 design D20, S2): `explode` fields per player and its place
-//! between the explosion's spawns and the source's `remove_entities`.
+//! between the explosion's spawns and the source's `remove_entities`; M10b's visuals (B28),
+//! the impulse context of the players reached (B29) and redirected owners.
 
 use std::time::Instant;
 
-use plank_game::world::explosion::ExplosionOutcome;
+use plank_game::world::explosion::{ExplosionOutcome, ExplosionVisuals};
 use plank_nbt::Compound;
 use plank_protocol::ids::play::clientbound as cb;
+use plank_protocol::packets::play::SoundEventRef;
 use plank_protocol::packets::play::{Explode, ParticleOptions, RemoveEntities};
 use plank_types::{BlockPos, Vec3};
 
@@ -73,6 +75,7 @@ fn explode_packet_fields_and_order() {
         interacts_with_blocks: true,
         silent: true,
         visuals: plank_game::world::explosion::ExplosionVisuals::DEFAULT,
+        ..ExplosionOutcome::default()
     });
     let packet = &explodes(&packets(&recorder))[0];
     assert_eq!(packet.player_knockback, Some(Vec3::ZERO));
@@ -87,4 +90,165 @@ fn explode_packet_fields_and_order() {
         ..ExplosionOutcome::default()
     });
     assert!(explodes(&packets(&recorder)).is_empty());
+}
+
+/// B28: the packet's particle, sound and block-particle list come from the outcome's visuals;
+/// M10's visuals give M10's packet (`explosion` / `explosion_emitter`, `entity.generic.explode`
+/// 703, `poof` and `smoke`).
+#[test]
+fn explode_packet_visuals_from_outcome() {
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    let at = state.players[&1].pos();
+    let send = |state: &mut super::super::super::ServerState, radius: f32, visuals| {
+        recorder.0.lock().unwrap().clear();
+        state.send_explosion(&ExplosionOutcome {
+            center: at,
+            radius,
+            interacts_with_blocks: true,
+            visuals,
+            ..ExplosionOutcome::default()
+        });
+        explodes(&packets(&recorder)).pop().unwrap()
+    };
+    // M10's packet, small and large.
+    let small = send(&mut state, 1.5, ExplosionVisuals::DEFAULT);
+    assert_eq!(small.explosion_particle, ParticleOptions::EXPLOSION);
+    assert_eq!(small.explosion_sound, SoundEventRef::Registry(703));
+    assert_eq!(
+        plank_items::registry::id_of("minecraft:sound_event", "minecraft:entity.generic.explode"),
+        Some(703)
+    );
+    assert_eq!(
+        small.block_particles,
+        Explode::default_block_particles().to_vec()
+    );
+    let large = send(&mut state, 4.0, ExplosionVisuals::DEFAULT);
+    assert_eq!(large.explosion_particle, ParticleOptions::EXPLOSION_EMITTER);
+    let m10 = Explode::new(at, 4.0, 0, None, ParticleOptions::EXPLOSION_EMITTER);
+    assert_eq!(large, m10);
+    // A wind charge's burst (X1 S7): `gust_emitter_small`, `entity.wind_charge.wind_burst`, [].
+    let wind = send(&mut state, 1.2, ExplosionVisuals::WIND);
+    assert_eq!(
+        wind.explosion_particle,
+        ParticleOptions::Simple(
+            plank_protocol::packets::play::particles::particle_type::GUST_EMITTER_SMALL
+        )
+    );
+    let wind_burst = plank_items::registry::id_of(
+        "minecraft:sound_event",
+        "minecraft:entity.wind_charge.wind_burst",
+    )
+    .unwrap();
+    assert_eq!(
+        wind.explosion_sound,
+        SoundEventRef::Registry(i32::try_from(wind_burst).unwrap())
+    );
+    assert!(wind.block_particles.is_empty());
+    // Wind Burst's radius 3.5: the large gust emitter.
+    let burst = send(&mut state, 3.5, ExplosionVisuals::WIND);
+    assert_eq!(
+        burst.explosion_particle,
+        ParticleOptions::Simple(
+            plank_protocol::packets::play::particles::particle_type::GUST_EMITTER_LARGE
+        )
+    );
+    // The breeze visuals' sound.
+    let breeze = send(&mut state, 4.0, ExplosionVisuals::BREEZE);
+    let breeze_burst = plank_items::registry::id_of(
+        "minecraft:sound_event",
+        "minecraft:entity.breeze.wind_burst",
+    )
+    .unwrap();
+    assert_eq!(
+        breeze.explosion_sound,
+        SoundEventRef::Registry(i32::try_from(breeze_burst).unwrap())
+    );
+    // The packet bodies decode back (the gust particles are option-less).
+    assert!(plank_protocol::encode_packet(&wind).is_ok());
+}
+
+/// B29: a wind charge's explosion sets the impact of every player it reached to its position
+/// then, with a grace of at least 40; any other explosion zeroes the grace and keeps the
+/// impact; a redirected projectile gets the player's UUID as its owner.
+#[test]
+fn wind_charge_sets_impulse_on_players() {
+    use plank_game::living::impulse::IMPACT_GRACE;
+
+    let (mut state, _storage, _channel, _recorder) = ready(|_| {});
+    let me = state.players[&1].entity_id();
+    let at = Vec3::new(3.0, 70.0, -2.0);
+    state.send_explosion(&ExplosionOutcome {
+        center: at,
+        radius: 1.2,
+        hit_players: vec![(me, at)],
+        sets_impulse: true,
+        visuals: ExplosionVisuals::WIND,
+        ..ExplosionOutcome::default()
+    });
+    let impulse = state.players[&1].living().impulse;
+    assert_eq!(impulse.impact, Some(at));
+    assert_eq!(impulse.grace, IMPACT_GRACE);
+    // A longer grace is kept (`applyPostImpulseGraceTime` takes the larger).
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .living_mut()
+        .impulse
+        .grace = 55;
+    let later = Vec3::new(3.0, 72.0, -2.0);
+    state.send_explosion(&ExplosionOutcome {
+        center: later,
+        radius: 1.2,
+        hit_players: vec![(me, later)],
+        sets_impulse: true,
+        ..ExplosionOutcome::default()
+    });
+    let impulse = state.players[&1].living().impulse;
+    assert_eq!((impulse.impact, impulse.grace), (Some(later), 55));
+    // A TNT's explosion: the grace goes to 0, the impact stays.
+    state.send_explosion(&ExplosionOutcome {
+        center: later,
+        radius: 4.0,
+        hit_players: vec![(me, later)],
+        ..ExplosionOutcome::default()
+    });
+    let impulse = state.players[&1].living().impulse;
+    assert_eq!((impulse.impact, impulse.grace), (Some(later), 0));
+    // A wind charge redirected to the player: its UUID becomes the owner; the player's
+    // context is untouched (not reached).
+    let player_pos = state.players[&1].pos();
+    let id = {
+        use plank_game::entity::projectile::Projectile;
+        use plank_game::entity::{Entity, EntityBase, EntityKind, types};
+        let type_id = types::type_id("minecraft:wind_charge").unwrap();
+        let info = types::info(type_id).unwrap();
+        let entity = Entity {
+            base: EntityBase::new(
+                state.block_changes.context.entity_ids.next(),
+                5,
+                type_id,
+                player_pos,
+                info.width,
+                info.height,
+            ),
+            kind: EntityKind::Projectile(Box::new(
+                Projectile::for_type("minecraft:wind_charge").unwrap(),
+            )),
+        };
+        state.block_changes.context.entities.add(entity)
+    };
+    state.send_explosion(&ExplosionOutcome {
+        center: player_pos,
+        radius: 4.0,
+        redirected_to_players: vec![(id, me)],
+        ..ExplosionOutcome::default()
+    });
+    let owner = match &state.block_changes.context.entities.get(id).unwrap().kind {
+        plank_game::entity::EntityKind::Projectile(projectile) => projectile.common.owner,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(owner, Some(state.players[&1].uuid().as_u128()));
+    let impulse = state.players[&1].living().impulse;
+    assert_eq!((impulse.impact, impulse.grace), (Some(later), 0));
 }

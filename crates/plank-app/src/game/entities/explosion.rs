@@ -10,16 +10,25 @@
 //!   after the explosion's removals and spawns and before the TNT's own removal): to every
 //!   player of the level whose position is within 64 blocks of the centre (distance² < 4096),
 //!   with the centre, the radius, the block count, the player's own recorded knockback
-//!   (present even when zero, absent when not recorded), the `explosion` particle for a small
-//!   explosion (radius below 2 or no block interaction) else `explosion_emitter`, the sound
-//!   `entity.generic.explode`, the default block particles (`poof` × 0.5, `smoke`) and the
-//!   sound played unless the source is silent.
+//!   (present even when zero, absent when not recorded), the outcome's visuals (M10b B28): the
+//!   small particle for a small explosion (radius below 2 or no block interaction) else the
+//!   large one, the sound and the default block particles (`poof` × 0.5, `smoke`) or none;
+//!   M10's explosions keep `explosion` / `explosion_emitter`, `entity.generic.explode` and the
+//!   default list, wind charges `gust_emitter_small` / `gust_emitter_large`,
+//!   `entity.wind_charge.wind_burst` and an empty list (X1 S7). The sound is played unless the
+//!   source is silent.
+//! * Before the packets (M10b B29, `ServerPlayer.onExplosionHit`): every player the explosion
+//!   reached gets its impulse context: a wind charge's explosion sets the impact to the
+//!   player's position then and the grace to at least 40, any other explosion zeroes the
+//!   grace (the impact stays). Redirectable projectiles whose new owner is a player get that
+//!   player's UUID as their owner.
 
 use plank_game::entity::data::DataValue;
 use plank_game::entity::tnt::{DATA_BLOCK_STATE, DATA_FUSE, DEFAULT_FUSE, tnt_block};
 use plank_game::entity::{Entity, EntityKind};
-use plank_game::world::explosion::{ExplosionOutcome, PACKET_RANGE_SQ};
-use plank_protocol::packets::play::{Explode, ParticleOptions};
+use plank_game::living::impulse::IMPACT_GRACE;
+use plank_game::world::explosion::{ExplosionOutcome, ExplosionVisuals, PACKET_RANGE_SQ};
+use plank_protocol::packets::play::{Explode, ParticleOptions, SoundEventRef};
 use plank_types::Vec3;
 
 use super::super::ServerState;
@@ -53,11 +62,9 @@ pub(super) fn tnt_view(entity: &Entity) -> Option<EntityView> {
 impl ServerState {
     /// The packet work of an explosion (D20): `explode` per player within 64 blocks.
     pub(super) fn send_explosion(&mut self, outcome: &ExplosionOutcome) {
-        let particle = if outcome.is_small() {
-            ParticleOptions::EXPLOSION
-        } else {
-            ParticleOptions::EXPLOSION_EMITTER
-        };
+        self.explosion_hits(outcome);
+        let particle = particle(&outcome.visuals, outcome.is_small());
+        let sound = sound(&outcome.visuals);
         let mut ids: Vec<plank_ports::ConnectionId> = self
             .players
             .iter()
@@ -96,12 +103,79 @@ impl ServerState {
                 particle,
             );
             packet.play_sound = !outcome.silent;
+            if let Some(sound) = &sound {
+                packet.explosion_sound = sound.clone();
+            }
+            if !outcome.visuals.block_particles {
+                packet.block_particles.clear();
+            }
             if let Some(bytes) = encode(&packet) {
                 player.send_bytes(&bytes);
             }
         }
         self.entities.motion_before_push.clear();
     }
+
+    /// `onExplosionHit` of the players `outcome` reached (B29) and the owners of the
+    /// projectiles it redirected to players (see the module documentation).
+    fn explosion_hits(&mut self, outcome: &ExplosionOutcome) {
+        for &(entity_id, pos) in &outcome.hit_players {
+            let Some(connection) = self.player_by_entity_id(entity_id) else {
+                continue;
+            };
+            let Some(player) = self.players.get_mut(&connection) else {
+                continue;
+            };
+            let impulse = &mut player.living_mut().impulse;
+            if outcome.sets_impulse {
+                let grace = impulse.grace.max(IMPACT_GRACE);
+                impulse.set(pos, grace);
+            } else {
+                impulse.grace = 0;
+            }
+        }
+        for &(projectile, owner) in &outcome.redirected_to_players {
+            let Some(uuid) = self
+                .player_by_entity_id(owner)
+                .and_then(|connection| self.players.get(&connection))
+                .map(|player| player.uuid().as_u128())
+            else {
+                continue;
+            };
+            if let Some(EntityKind::Projectile(record)) = self
+                .block_changes
+                .context
+                .entities
+                .get_mut(projectile)
+                .map(|entity| &mut entity.kind)
+            {
+                record.common.owner = Some(uuid);
+            }
+        }
+    }
+}
+
+/// The `minecraft:particle_type` option of `visuals`' small or large particle (M10's
+/// `explosion` / `explosion_emitter` when the key is unknown).
+fn particle(visuals: &ExplosionVisuals, small: bool) -> ParticleOptions {
+    let key = if small { visuals.small } else { visuals.large };
+    plank_items::registry::id_of("minecraft:particle_type", key)
+        .and_then(|id| i32::try_from(id).ok())
+        .map_or(
+            if small {
+                ParticleOptions::EXPLOSION
+            } else {
+                ParticleOptions::EXPLOSION_EMITTER
+            },
+            ParticleOptions::Simple,
+        )
+}
+
+/// The sound holder of `visuals` (`None`: keep the packet's `entity.generic.explode`).
+fn sound(visuals: &ExplosionVisuals) -> Option<SoundEventRef> {
+    plank_items::registry::id_of("minecraft:sound_event", visuals.sound)
+        .and_then(|id| i32::try_from(id).ok())
+        .map(SoundEventRef::Registry)
 }
 
 #[cfg(test)]

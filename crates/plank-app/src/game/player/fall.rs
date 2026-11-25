@@ -6,6 +6,13 @@
 //! The move handler (`player/movement.rs`) records each accepted move; the packet dispatch
 //! then runs [`ServerState::after_move_packet`], which checks the falls in order.
 //!
+//! The impulse context (M10b B29; `LivingEntity.causeFallDamage`): while a player has an
+//! impact position (a wind charge's explosion, the mace's smash), a landing counts at most
+//! `impact.y − y` of the fall the block's `fall_on` asked for; landing at or above the impact
+//! resets the context, below it only once the grace is spent; any fall damage resets it. Each
+//! accepted move that ends on the ground then tries the reset (`tryResetCurrentImpulseContext`:
+//! only once the grace is 0).
+//!
 //! Paper's order for a damaging landing: the hurt first, then (only when it went through) the
 //! small or big fall sound and the block's fall sound (volume × 0.5, pitch × 0.75), to the
 //! other players only (S13, S11). The landing's block dust (`level_particles` of the landing
@@ -36,6 +43,20 @@ impl ServerState {
         for (from, to, was_on_ground, on_ground) in moves {
             self.move_exhaustion(connection, from, to, was_on_ground, on_ground);
             self.check_fall_damage(connection, to.y - from.y, on_ground);
+            if on_ground {
+                self.try_reset_impulse(connection);
+            }
+        }
+    }
+
+    /// `tryResetCurrentImpulseContext` after a move on the ground (B29): the context resets
+    /// once its grace is 0.
+    fn try_reset_impulse(&mut self, connection: ConnectionId) {
+        if let Some(player) = self.players.get_mut(&connection) {
+            let impulse = &mut player.living_mut().impulse;
+            if impulse.grace == 0 {
+                impulse.reset();
+            }
         }
     }
 
@@ -151,16 +172,24 @@ impl ServerState {
                     let safe = state.attributes.value(SAFE_FALL_DISTANCE);
                     let dust = landing_dust(before, safe, block, own.feet, pos);
                     let behaviour = world.behaviour();
-                    let fall = behaviour.fall_on(
+                    let mut fall = behaviour.fall_on(
                         world,
                         block,
                         pos,
                         EntityRef::Player(entity_id),
                         distance,
                     );
+                    // B29: the impact caps the fall; the landing may reset the context.
+                    if state.impulse.impact.is_some() {
+                        fall.distance = state.impulse.effective_fall(fall.distance, own.feet.y);
+                        state.impulse.on_landing(own.feet.y);
+                    }
                     // `causeFallDamage` runs inside `fallOn`, before the reset, so the combat
                     // entry records the fall distance (the fall death messages).
                     let (damage, hurt) = tick::cause_fall_damage(state, ctx, &fall);
+                    if damage > 0 {
+                        state.impulse.reset();
+                    }
                     state.fall_distance = 0.0;
                     Some((damage, hurt, block, dust))
                 }
@@ -270,3 +299,6 @@ fn landing_dust(
         randomization: VarInt(particle_randomization::DEFAULT),
     })
 }
+
+#[cfg(test)]
+mod tests;

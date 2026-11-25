@@ -1,21 +1,44 @@
-//! The TRIGGER explosion's block reactions (M10b design B28; X1 S7): wooden doors (both
-//! halves), wooden trapdoors and every fence gate toggle with their sound, buttons press
-//! (released on the usual delay), levers toggle, bells ring (`block.bell.use`, volume 2), lit
-//! candles and candle cakes go out (`block.candle.extinguish`); iron doors, iron trapdoors and
-//! copper bulbs never react. TRIGGER never breaks blocks.
+//! The TRIGGER explosion's block reactions (M10b design B28; X1 S7): each block's
+//! `onExplosionHit` when the explosion `canTriggerBlocks` (a TRIGGER interaction; a breeze
+//! charge's would also need `mob_griefing`, breezes are M11):
+//!
+//! * Doors (the lower half; every set but iron, copper included): `open` toggled with flags 10
+//!   (the upper half follows through its shape update), then the set's open or close sound;
+//!   not while powered.
+//! * Trapdoors (every set but iron): `open` toggled with flags 2, a water tick when
+//!   waterlogged, then the sound; not while powered.
+//! * Fence gates: `open` toggled with flags 3 (the facing kept), then the sound; not while
+//!   powered.
+//! * Buttons: pressed ([`crate::redstone::button::press`]: released on the usual delay with
+//!   `click_off`); not while already pressed.
+//! * Levers: pulled ([`crate::redstone::lever::pull`]).
+//! * Bells: rung towards their facing ([`crate::redstone::bell::attempt_to_ring`]:
+//!   `block.bell.use`, volume 2).
+//! * Lit candles and candle cakes: `lit` cleared with flags 11, then
+//!   `block.candle.extinguish` (volume 1, pitch 1; the smoke particles are client-side).
+//!
+//! The open and close sounds go to everyone (no player), volume 1, pitch `0.9 + 0.1 ×
+//! nextFloat()` from the level random. Copper bulbs are not routed here and never react;
+//! beehives and creaking hearts are M11's (design §5). TRIGGER never breaks a block: the
+//! default `onExplosionHit` that follows does nothing for it.
 //!
 //! [`crate::blocks::families::FamiliesBehaviour`] routes `on_explosion_hit` of doors,
 //! trapdoors, fence gates, buttons, levers, bells, candles and candle cakes here when the
 //! explosion's interaction is TRIGGER (the routing is [`reacts`]).
-//!
-//! **Stub (W1a):** [`on_explosion_hit`] delegates to the default (which does nothing for
-//! TRIGGER). WT (W1b) fills it.
 
 use plank_types::BlockPos;
 
+use super::families::state::{get, get_bool, name, with_bool};
 use super::reactor::{Reactor, reactor};
+use crate::loot::random::RandomSource;
+use crate::redstone::interact::play_sound;
 use crate::world::BlockWorld;
-use crate::world::explosion::{self, ExplosionDrops, ExplosionParams};
+use crate::world::events::SoundSource;
+use crate::world::explosion::{self, BlockInteraction, ExplosionDrops, ExplosionParams};
+use crate::world::flags::UpdateFlags;
+
+/// The sound of a candle going out.
+pub const EXTINGUISH_SOUND: &str = "minecraft:block.candle.extinguish";
 
 /// Whether the block of `state` is routed here for a TRIGGER explosion: doors, trapdoors,
 /// fence gates, buttons, levers, bells, candles and candle cakes (iron ones included; the
@@ -32,13 +55,23 @@ pub fn reacts(state: u16) -> bool {
     ) {
         return true;
     }
-    let name = plank_data::blocks::block_of_state(state).map_or("", |block| block.name);
+    is_candle(state)
+}
+
+/// A candle or a candle cake.
+fn is_candle(state: u16) -> bool {
+    let name = name(state);
     name.ends_with("candle") || name.ends_with("candle_cake")
 }
 
-/// `onExplosionHit` of a block [`reacts`] accepts under a TRIGGER explosion (B28).
-///
-/// Stub (W1a): [`explosion::default_on_explosion_hit`]; WT fills it.
+/// `Explosion.canTriggerBlocks`: a TRIGGER interaction (breeze charges' `mob_griefing` rule is
+/// M11's).
+pub fn can_trigger_blocks(explosion: &ExplosionParams) -> bool {
+    explosion.interaction == BlockInteraction::TriggerBlock
+}
+
+/// `onExplosionHit` of a block [`reacts`] accepts (B28): the reaction of the module
+/// documentation when the explosion triggers blocks, then the default (nothing for TRIGGER).
 pub fn on_explosion_hit(
     world: &mut dyn BlockWorld,
     state: u16,
@@ -46,5 +79,97 @@ pub fn on_explosion_hit(
     explosion: &ExplosionParams,
     drops: &mut ExplosionDrops,
 ) {
+    if can_trigger_blocks(explosion) {
+        react(world, state, pos);
+    }
     explosion::default_on_explosion_hit(world, state, pos, explosion, drops);
 }
+
+/// The reaction of the block `state` at `pos` (see the module documentation).
+fn react(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
+    let powered = get_bool(state, "powered");
+    match reactor(state) {
+        Reactor::Door => {
+            if get(state, "half") == Some("lower") && opens_by_wind(state) && !powered {
+                let open = !get_bool(state, "open");
+                world.set_block_default(
+                    pos,
+                    with_bool(state, "open", open),
+                    UpdateFlags::CLIENTS | UpdateFlags::IMMEDIATE,
+                );
+                toggle_sound(world, state, pos, open);
+            }
+        }
+        Reactor::Trapdoor => {
+            if opens_by_wind(state) && !powered {
+                let open = !get_bool(state, "open");
+                let toggled = with_bool(state, "open", open);
+                world.set_block_default(pos, toggled, UpdateFlags::CLIENTS);
+                if super::families::waterlogged(toggled) {
+                    super::families::schedule_water_tick(world, pos);
+                }
+                toggle_sound(world, state, pos, open);
+            }
+        }
+        Reactor::FenceGate => {
+            if !powered {
+                let open = !get_bool(state, "open");
+                world.set_block_default(pos, with_bool(state, "open", open), UpdateFlags::ALL);
+                toggle_sound(world, state, pos, open);
+            }
+        }
+        Reactor::Button => {
+            if !powered {
+                crate::redstone::button::press(world, state, pos, None);
+            }
+        }
+        Reactor::Lever => crate::redstone::lever::pull(world, state, pos),
+        Reactor::Bell => {
+            crate::redstone::bell::attempt_to_ring(world, pos, None);
+        }
+        _ => {
+            if is_candle(state) && get_bool(state, "lit") {
+                world.set_block_default(
+                    pos,
+                    with_bool(state, "lit", false),
+                    UpdateFlags::ALL_IMMEDIATE,
+                );
+                play_sound(
+                    world,
+                    pos,
+                    EXTINGUISH_SOUND,
+                    SoundSource::Blocks,
+                    1.0,
+                    1.0,
+                    None,
+                );
+            }
+        }
+    }
+}
+
+/// `BlockSetType.canOpenByWindCharge`: every door and trapdoor set but iron.
+fn opens_by_wind(state: u16) -> bool {
+    !matches!(
+        name(state),
+        "minecraft:iron_door" | "minecraft:iron_trapdoor"
+    )
+}
+
+/// The open or close sound of a door, trapdoor or gate of `state` for everyone, pitch from the
+/// level random.
+fn toggle_sound(world: &mut dyn BlockWorld, state: u16, pos: BlockPos, open: bool) {
+    let pitch = world.context().random.next_float() * 0.1 + 0.9;
+    play_sound(
+        world,
+        pos,
+        &crate::redstone::openable::toggle_sound(state, open),
+        SoundSource::Blocks,
+        1.0,
+        pitch,
+        None,
+    );
+}
+
+#[cfg(test)]
+mod tests;

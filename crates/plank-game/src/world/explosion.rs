@@ -42,15 +42,31 @@
 //!   player's `explosion_knockback_resistance` (Blast Protection) is not known to the domain
 //!   and counts as 0.
 //!
-//! # M10b (design B28)
+//! # M10b (design B28, B29)
 //!
-//! [`ExplosionParams`] gains the damage calculator's settings ([`ExplosionDamage`]: whether
-//! entities are damaged, the knockback multiplier, the immune blocks' tag), the packet's
-//! visuals ([`ExplosionVisuals`], copied into [`ExplosionOutcome::visuals`]) and whether the
-//! knockback sets a player's impulse context; M10's callers keep their behaviour with
-//! [`ExplosionDamage::DEFAULT`], [`ExplosionVisuals::DEFAULT`] and no impulse. Projectiles and
-//! clouds are not victims yet. **W1a seams:** the fields exist and the visuals reach the
-//! outcome; WT (W1b) makes the explosion read the damage settings and the impulse.
+//! [`ExplosionParams`] carries the damage calculator's settings ([`ExplosionDamage`], vanilla's
+//! `SimpleExplosionDamageCalculator` for wind charges, Wind Burst and the wind charged effect),
+//! the packet's visuals ([`ExplosionVisuals`], copied into [`ExplosionOutcome::visuals`]) and
+//! whether the explosion is a wind charge's ([`ExplosionParams::sets_impulse`]). M10's callers
+//! keep their behaviour with [`ExplosionDamage::DEFAULT`], [`ExplosionVisuals::DEFAULT`] and
+//! no impulse: every term below is the identity for them.
+//!
+//! * **Positions**: with immune blocks the resistance is 3 600 000 for a block of the tag and
+//!   nothing for every other block or fluid (the rays cross them for free).
+//! * **Entities**: the knockback multiplier is the calculator's (a simple calculator gives a
+//!   flying player 0); without damage and with a multiplier of 0 the exposure is 0 (not
+//!   computed); damage only when the calculator damages entities; the push is
+//!   `(1 − d) × exposure × multiplier`. Projectiles and area effect clouds are victims like any
+//!   entity: a projectile's hurt only marks its velocity for a sync (fireballs and wind charges
+//!   not even that), a cloud's does nothing; arrows and tridents in the ground and wind charges
+//!   are never pushed; a redirectable projectile (`#redirectable_projectile`: large fireballs
+//!   and wind charges) takes the damage source's causing entity as its owner (a player owner
+//!   through [`ExplosionOutcome::redirected_to_players`], the application knowing the UUID).
+//! * **`onExplosionHit`**: every player victim is listed in [`ExplosionOutcome::hit_players`]
+//!   with its position; the application sets the impulse context of each (B29: a wind charge's
+//!   explosion sets the impact there with a grace of at least 40, any other explosion zeroes the
+//!   grace).
+//! * **TRIGGER**: the block reactions are [`crate::blocks::wind_trigger`]'s.
 
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
@@ -61,6 +77,7 @@ use super::{BlockWorld, Direction, Rules, relative};
 use crate::entity::events::EntityEvent;
 use crate::entity::physics::inside;
 use crate::entity::physics::shapes::CollisionContext;
+use crate::entity::projectile::ProjectileKind;
 use crate::entity::{EntityKind, EntityRef, index::IndexEntry};
 use crate::fluids::state::fluid_state;
 use crate::living::damage::DamageSource;
@@ -99,13 +116,40 @@ pub struct ExplosionParams {
     pub damage: ExplosionDamage,
     /// The `explode` packet's particles and sound (M10b B28).
     pub particles: ExplosionVisuals,
-    /// The knockback of players sets their impulse context (wind charges and Wind Burst,
-    /// M10b B29).
+    /// The explosion is a thrown or summoned wind charge's (`ServerPlayer.onExplosionHit`
+    /// checks that the source is a `minecraft:wind_charge`): the players it reaches get an
+    /// impulse context (M10b B29); any other explosion zeroes their impulse grace.
     pub sets_impulse: bool,
 }
 
-/// The damage calculator of an explosion (M10b B28: `SimpleExplosionDamageCalculator`'s
-/// settings).
+impl ExplosionParams {
+    /// A wind charge's burst at `center` (B27, X1 S7): radius 1.2, no fire, TRIGGER, the wind
+    /// charge's calculator ([`ExplosionDamage::WIND_CHARGE`]), the wind visuals, the impulse;
+    /// `source` is the charge.
+    pub const fn wind_charge(center: Vec3, source: Option<EntityRef>) -> Self {
+        Self {
+            center,
+            radius: WIND_CHARGE_RADIUS,
+            fire: false,
+            interaction: BlockInteraction::TriggerBlock,
+            source,
+            damage_source: None,
+            damage: ExplosionDamage::WIND_CHARGE,
+            particles: ExplosionVisuals::WIND,
+            sets_impulse: true,
+        }
+    }
+}
+
+/// The radius of a wind charge's burst.
+pub const WIND_CHARGE_RADIUS: f32 = 1.2;
+/// The blocks wind explosions cannot affect (`#minecraft:blocks_wind_charge_explosions`).
+pub const WIND_IMMUNE_BLOCKS: &str = "minecraft:blocks_wind_charge_explosions";
+/// The resistance of an immune block (`SimpleExplosionDamageCalculator`).
+pub const IMMUNE_RESISTANCE: f32 = 3_600_000.0;
+
+/// The damage calculator of an explosion (M10b B28: `ExplosionDamageCalculator` or
+/// `SimpleExplosionDamageCalculator`'s settings).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExplosionDamage {
     /// Entities are damaged (wind charges and Wind Burst: no).
@@ -115,6 +159,9 @@ pub struct ExplosionDamage {
     /// The block tag whose blocks the explosion cannot affect (without `#`; wind charges
     /// `minecraft:blocks_wind_charge_explosions`).
     pub immune_blocks: Option<&'static str>,
+    /// A simple calculator: a flying player's knockback multiplier is 0 (M10's calculator:
+    /// `false`, flying players are pushed).
+    pub spares_flying_players: bool,
 }
 
 impl ExplosionDamage {
@@ -123,7 +170,63 @@ impl ExplosionDamage {
         damages_entities: true,
         knockback_multiplier: 1.0,
         immune_blocks: None,
+        spares_flying_players: false,
     };
+
+    /// A thrown or summoned wind charge's calculator (`WindCharge`): no damage, knockback ×
+    /// 1.22, the wind-immune blocks.
+    pub const WIND_CHARGE: Self = Self {
+        damages_entities: false,
+        knockback_multiplier: 1.22,
+        immune_blocks: Some(WIND_IMMUNE_BLOCKS),
+        spares_flying_players: true,
+    };
+
+    /// `AbstractWindCharge`'s calculator (breeze charges, the wind charged effect's burst): no
+    /// damage, knockback × 1.0, the wind-immune blocks.
+    pub const WIND: Self = Self {
+        damages_entities: false,
+        knockback_multiplier: 1.0,
+        immune_blocks: Some(WIND_IMMUNE_BLOCKS),
+        spares_flying_players: true,
+    };
+
+    /// Wind Burst's calculator at `level` (`enchantment/wind_burst.json`): no damage, the
+    /// knockback multiplier 1.2 / 1.75 / 2.2 (beyond: `1.5 + 0.35 × (level − 1)`), the
+    /// wind-immune blocks.
+    pub fn wind_burst(level: i32) -> Self {
+        let knockback_multiplier = match level {
+            1 => 1.2,
+            2 => 1.75,
+            3 => 2.2,
+            #[allow(clippy::cast_precision_loss, reason = "enchantment levels are small")]
+            _ => 1.5 + 0.35 * (level - 1) as f32,
+        };
+        Self {
+            knockback_multiplier,
+            ..Self::WIND
+        }
+    }
+
+    /// `getBlockExplosionResistance`: with immune blocks, 3 600 000 for a block of the tag and
+    /// `None` for anything else; otherwise [`block_resistance`].
+    pub fn resistance(&self, state: u16) -> Option<f32> {
+        match self.immune_blocks {
+            Some(tag) => {
+                crate::blocks::families::state::in_tag(state, tag).then_some(IMMUNE_RESISTANCE)
+            }
+            None => block_resistance(state),
+        }
+    }
+
+    /// `getKnockbackMultiplier` for an entity (`flying`: a player flying with its abilities).
+    pub fn knockback_multiplier_for(&self, flying: bool) -> f32 {
+        if flying && self.spares_flying_players {
+            0.0
+        } else {
+            self.knockback_multiplier
+        }
+    }
 }
 
 impl Default for ExplosionDamage {
@@ -164,6 +267,13 @@ impl ExplosionVisuals {
         block_particles: false,
         sound: "minecraft:entity.wind_charge.wind_burst",
     };
+
+    /// A breeze charge's and the wind charged effect's visuals: the wind ones with
+    /// `entity.breeze.wind_burst`.
+    pub const BREEZE: Self = Self {
+        sound: "minecraft:entity.breeze.wind_burst",
+        ..Self::WIND
+    };
 }
 
 impl Default for ExplosionVisuals {
@@ -189,6 +299,14 @@ pub struct ExplosionOutcome {
     pub silent: bool,
     /// The packet's particles and sound (M10b B28, from [`ExplosionParams::particles`]).
     pub visuals: ExplosionVisuals,
+    /// Every player the explosion reached (`onExplosionHit`), with its position then, in hit
+    /// order (M10b B29; creative fliers included).
+    pub hit_players: Vec<(i32, Vec3)>,
+    /// The explosion is a wind charge's (from [`ExplosionParams::sets_impulse`]).
+    pub sets_impulse: bool,
+    /// Redirectable projectiles whose new owner is a player, as `(projectile, player)` entity
+    /// ids: the application writes the player's UUID as the owner.
+    pub redirected_to_players: Vec<(i32, i32)>,
 }
 
 impl ExplosionOutcome {
@@ -296,6 +414,7 @@ pub fn explode(world: &mut dyn BlockWorld, params: ExplosionParams) -> Explosion
         interacts_with_blocks: interacts,
         silent: source_silent(world.as_dyn(), &params),
         visuals: params.particles,
+        sets_impulse: params.sets_impulse,
         ..ExplosionOutcome::default()
     };
     // CraftBukkit: an explosion smaller than 0.1 does nothing (the packet still goes out).
@@ -414,7 +533,7 @@ pub fn calculate_positions(world: &mut dyn BlockWorld, params: &ExplosionParams)
                         break;
                     }
                     let state = world.state(pos);
-                    if let Some(resistance) = block_resistance(state) {
+                    if let Some(resistance) = params.damage.resistance(state) {
                         power -= (resistance + 0.3) * 0.3;
                     }
                     if power > 0.0 && is_destroyable(state) {
@@ -504,6 +623,8 @@ struct Victim {
     context: CollisionContext,
     /// A player recorded for the packet.
     recorded: bool,
+    /// A player flying with its abilities (a simple calculator spares it).
+    flying: bool,
 }
 
 /// The victims of the explosion, in query order (step 2 of the module documentation).
@@ -543,6 +664,7 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                         ..CollisionContext::empty()
                     },
                     recorded: !facts.creative_flying,
+                    flying: facts.creative_flying,
                 });
             }
             IndexEntry::Entity(id) => {
@@ -551,10 +673,7 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                 };
                 let base = &entity.base;
                 let aim = match &entity.kind {
-                    // M10b: projectiles and clouds are not victims yet (WT, PC).
-                    EntityKind::Static(_)
-                    | EntityKind::Projectile(_)
-                    | EntityKind::AreaEffectCloud(_) => continue,
+                    EntityKind::Static(_) => continue,
                     EntityKind::Item(_) if !blocklike => continue,
                     EntityKind::PrimedTnt(_) => base.pos,
                     _ => {
@@ -574,6 +693,7 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                     bounding_box: base.bounding_box(),
                     context: CollisionContext::of_entity(EntityRef::Stored(id), base, falling),
                     recorded: false,
+                    flying: false,
                 });
             }
         }
@@ -613,30 +733,37 @@ pub fn hurt_entities(
             victim.aim.y - center.y,
             victim.aim.z - center.z,
         ));
-        let seen = seen_percent(
-            world.as_dyn(),
-            center,
-            &victim.bounding_box,
-            &victim.context,
-        );
-        let amount = damage_amount(params.radius, distance, seen);
-        match victim.entity {
-            EntityRef::Player(target) => {
-                world
-                    .context()
-                    .events
-                    .entities
-                    .push(EntityEvent::PlayerHurt {
-                        target,
-                        source: source.clone(),
-                        amount,
-                    });
-            }
-            EntityRef::Stored(id) => {
-                inside::hurt_stored(world, id, &source, amount);
+        let calculator = params.damage;
+        let multiplier = calculator.knockback_multiplier_for(victim.flying);
+        let seen = if !calculator.damages_entities && multiplier == 0.0 {
+            0.0
+        } else {
+            seen_percent(
+                world.as_dyn(),
+                center,
+                &victim.bounding_box,
+                &victim.context,
+            )
+        };
+        if calculator.damages_entities {
+            let amount = damage_amount(params.radius, distance, seen);
+            match victim.entity {
+                EntityRef::Player(target) => {
+                    world
+                        .context()
+                        .events
+                        .entities
+                        .push(EntityEvent::PlayerHurt {
+                            target,
+                            source: source.clone(),
+                            amount,
+                        });
+                }
+                EntityRef::Stored(id) => hurt_stored(world, id, &source, amount),
             }
         }
-        let strength = (1.0 - d) * f64::from(seen);
+        // No explosion knockback resistance (module documentation): the factor is 1.
+        let strength = (1.0 - d) * f64::from(seen) * f64::from(multiplier);
         let push = Vec3::new(
             direction.x * strength,
             direction.y * strength,
@@ -655,20 +782,121 @@ pub fn hurt_entities(
                 if victim.recorded {
                     outcome.knockback.push((target, push));
                 }
+                outcome.hit_players.push((target, victim.feet));
             }
             EntityRef::Stored(id) => {
-                if let Some(entity) = world.context().entities.get_mut(id)
-                    && entity.base.is_alive()
-                    && push.x.is_finite()
-                    && push.y.is_finite()
-                    && push.z.is_finite()
-                {
-                    let m = entity.base.motion;
-                    entity.base.motion = Vec3::new(m.x + push.x, m.y + push.y, m.z + push.z);
-                    entity.base.needs_sync = true;
+                push_stored(world, id, push);
+                if is_redirectable(world.as_dyn(), id) {
+                    redirect(world, params, &source, id, outcome);
                 }
             }
         }
+    }
+}
+
+/// `hurtServer` of a stored victim: a projectile only marks its velocity for a sync unless it
+/// is invulnerable (`Projectile.hurtServer`; fireballs and wind charges do nothing), a cloud
+/// does nothing, anything else follows [`inside::hurt_stored`].
+fn hurt_stored(world: &mut dyn BlockWorld, id: i32, source: &DamageSource, amount: f32) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    match &entity.kind {
+        EntityKind::Projectile(projectile) => {
+            let hurting = matches!(
+                projectile.kind,
+                ProjectileKind::SmallFireball(_)
+                    | ProjectileKind::LargeFireball(_)
+                    | ProjectileKind::WindCharge(_)
+            );
+            if !hurting && !entity.base.invulnerable {
+                entity.base.sync_velocity = true;
+            }
+            return;
+        }
+        EntityKind::AreaEffectCloud(_) => return,
+        _ => {}
+    }
+    inside::hurt_stored(world, id, source, amount);
+}
+
+/// `pushFromExplosion` of a stored victim still in the level: the motion grows by `push`
+/// (finite only) and the record syncs; arrows and tridents in the ground and wind charges
+/// ignore pushes.
+fn push_stored(world: &mut dyn BlockWorld, id: i32, push: Vec3) {
+    let Some(entity) = world.context().entities.get_mut(id) else {
+        return;
+    };
+    let pushable = match &entity.kind {
+        EntityKind::Projectile(projectile) => match &projectile.kind {
+            ProjectileKind::Arrow(arrow) | ProjectileKind::SpectralArrow(arrow) => !arrow.in_ground,
+            ProjectileKind::Trident(trident) => !trident.arrow.in_ground,
+            ProjectileKind::WindCharge(_) => false,
+            _ => true,
+        },
+        _ => true,
+    };
+    if pushable
+        && entity.base.is_alive()
+        && push.x.is_finite()
+        && push.y.is_finite()
+        && push.z.is_finite()
+    {
+        let m = entity.base.motion;
+        entity.base.motion = Vec3::new(m.x + push.x, m.y + push.y, m.z + push.z);
+        entity.base.needs_sync = true;
+    }
+}
+
+/// Whether the stored entity `id` is a projectile of `#redirectable_projectile` (large
+/// fireballs and wind charges; breeze charges are M11).
+fn is_redirectable(world: &dyn BlockWorld, id: i32) -> bool {
+    match world.context_ref().entities.get(id).map(|e| &e.kind) {
+        Some(EntityKind::Projectile(projectile)) => matches!(
+            projectile.kind,
+            ProjectileKind::LargeFireball(_) | ProjectileKind::WindCharge(_)
+        ),
+        _ => false,
+    }
+}
+
+/// `projectile.setOwner(damageSource.getEntity())` for the redirectable projectile `id`: the
+/// causing entity of `source` (an explosion whose source is a projectile and whose damage
+/// source was not given: the projectile's own owner, its UUID being all the domain knows of
+/// it); a player owner goes to the outcome for the application.
+fn redirect(
+    world: &mut dyn BlockWorld,
+    params: &ExplosionParams,
+    source: &DamageSource,
+    id: i32,
+    outcome: &mut ExplosionOutcome,
+) {
+    let owner = match (params.damage_source.is_none(), params.source) {
+        (true, Some(EntityRef::Stored(exploding))) => {
+            match world.context_ref().entities.get(exploding).map(|e| &e.kind) {
+                Some(EntityKind::Projectile(projectile)) => Some(projectile.common.owner),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let owner = match (owner, source.causing) {
+        (Some(uuid), _) => uuid,
+        (None, None) => None,
+        (None, Some(EntityRef::Player(player))) => {
+            outcome.redirected_to_players.push((id, player));
+            return;
+        }
+        (None, Some(EntityRef::Stored(causing))) => world
+            .context_ref()
+            .entities
+            .get(causing)
+            .map(|e| e.base.uuid),
+    };
+    if let Some(EntityKind::Projectile(projectile)) =
+        world.context().entities.get_mut(id).map(|e| &mut e.kind)
+    {
+        projectile.common.owner = owner;
     }
 }
 

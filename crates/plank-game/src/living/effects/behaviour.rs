@@ -325,7 +325,10 @@ pub struct Body {
 
 /// `MobEffect.onMobRemoved` for a body removed after its death (reason `KILLED`): weaving
 /// places 2–3 cobwebs around the body, wind charged bursts (a `TRIGGER` explosion of radius
-/// 3–5, whose block triggers are M10b's), oozing's slimes are M11.
+/// `3 + 2 × nextFloat()` at half height with `AbstractWindCharge`'s calculator: no damage,
+/// knockback × 1, the wind-immune blocks; the gust particles, no block particles and
+/// `entity.breeze.wind_burst`; the body is its source, so it sets no impulse), oozing's slimes
+/// are M11.
 pub fn on_mob_removed(ctx: &mut dyn LivingCtx, instance: &MobEffectInstance, body: Body) {
     match effect_name(instance.effect) {
         names_of::WEAVING if body.player || ctx.world().context_ref().rules.mob_griefing => {
@@ -346,8 +349,8 @@ pub fn on_mob_removed(ctx: &mut dyn LivingCtx, instance: &MobEffectInstance, bod
                     interaction: BlockInteraction::TriggerBlock,
                     source,
                     damage_source: None,
-                    damage: crate::world::explosion::ExplosionDamage::DEFAULT,
-                    particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
+                    damage: crate::world::explosion::ExplosionDamage::WIND,
+                    particles: crate::world::explosion::ExplosionVisuals::BREEZE,
                     sets_impulse: false,
                 },
             );
@@ -446,4 +449,113 @@ pub(super) fn sound_on_added(ctx: &mut dyn LivingCtx, effect: u32) {
         pitch: 1.0,
         exclude_self: false,
     });
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test data")]
+mod wind_charged_tests {
+    use std::sync::OnceLock;
+
+    use plank_items::ItemStack;
+    use plank_items::components::equippable::EquipmentSlot;
+    use plank_types::{BlockPos, Vec3};
+
+    use super::{Body, on_mob_removed};
+    use crate::entity::events::EntityEvent;
+    use crate::living::effects::{MobEffectInstance, effect_id};
+    use crate::living::{Abilities, LivingCtx, LivingEvents};
+    use crate::world::explosion::{ExplosionDamage, ExplosionVisuals};
+    use crate::world::memory::MemoryWorld;
+    use crate::world::{BlockWorld, PlayerFacts};
+
+    struct Ctx {
+        world: MemoryWorld,
+        events: LivingEvents,
+    }
+
+    impl LivingCtx for Ctx {
+        fn entity_id(&self) -> i32 {
+            1
+        }
+
+        fn world(&mut self) -> &mut dyn BlockWorld {
+            &mut self.world
+        }
+
+        fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
+            static EMPTY: OnceLock<ItemStack> = OnceLock::new();
+            let _ = slot;
+            EMPTY.get_or_init(|| ItemStack::EMPTY)
+        }
+
+        fn abilities(&self) -> Abilities {
+            Abilities::default()
+        }
+
+        fn events(&mut self) -> &mut LivingEvents {
+            &mut self.events
+        }
+    }
+
+    /// The wind charged effect's death burst (M10D D27, M10b B28): a TRIGGER explosion of radius
+    /// 3–5 at half height with `AbstractWindCharge`'s calculator (nobody hurt, a lit candle out)
+    /// and the breeze visuals; the body is the source and no impulse is set.
+    #[test]
+    fn wind_charged_death_burst() {
+        let mut ctx = Ctx {
+            world: MemoryWorld::new(),
+            events: LivingEvents::new(),
+        };
+        let candle = BlockPos::new(1, 0, 0);
+        let lit = plank_data::blocks::block("minecraft:candle")
+            .unwrap()
+            .state_with(&[("lit", "true")])
+            .unwrap();
+        ctx.world.put(candle, lit);
+        let near = Vec3::new(2.5, 0.0, 0.5);
+        ctx.world.add_player(PlayerFacts::standing(900, near));
+        ctx.world
+            .add_player(PlayerFacts::standing(1, Vec3::new(0.5, 0.0, 0.5)));
+        let effect = MobEffectInstance::new(effect_id("minecraft:wind_charged"), 100, 0);
+        on_mob_removed(
+            &mut ctx,
+            &effect,
+            Body {
+                feet: Vec3::new(0.5, 0.0, 0.5),
+                height: 1.8,
+                player: true,
+            },
+        );
+        let events = ctx.world.context().events.entities.take();
+        let outcome = events
+            .iter()
+            .find_map(|e| match e {
+                EntityEvent::Explode(outcome) => Some(outcome.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!((3.0..5.0).contains(&outcome.radius), "{}", outcome.radius);
+        assert!((outcome.center.y - 0.9).abs() < 1e-9);
+        assert_eq!(outcome.visuals, ExplosionVisuals::BREEZE);
+        assert_eq!(outcome.visuals.sound, "minecraft:entity.breeze.wind_burst");
+        assert!(!outcome.sets_impulse);
+        // Nobody hurt; the other player pushed and reached; the body (the source) is not.
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, EntityEvent::PlayerHurt { .. }))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, EntityEvent::PlayerPush { target: 900, .. }))
+        );
+        assert_eq!(outcome.hit_players, vec![(900, near)]);
+        // The candle is out.
+        assert_eq!(
+            ctx.world.state(candle),
+            plank_data::blocks::default_state("minecraft:candle").unwrap()
+        );
+        assert_eq!(ExplosionDamage::WIND.knockback_multiplier, 1.0);
+    }
 }

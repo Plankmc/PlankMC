@@ -1,0 +1,181 @@
+//! The impulse context in the fall checks (M10b design B29): the impact caps a landing's fall,
+//! the landing and the on-ground moves reset the context by the grace rules.
+
+#![allow(
+    clippy::float_cmp,
+    clippy::unwrap_used,
+    reason = "exact values in tests"
+)]
+
+use std::time::Instant;
+
+use plank_game::living::impulse::IMPACT_GRACE;
+use plank_ports::{JoinRequest, SpawnPoint, WorldInfo};
+use plank_protocol::packets::play;
+use plank_protocol::types::VarInt;
+use plank_types::{BlockPos, Difficulty, GameProfile, Vec3};
+
+use super::super::super::ServerState;
+use super::super::super::tests::{Recorder, pump, state_with};
+use crate::Inbound;
+
+fn world() -> WorldInfo {
+    WorldInfo::transient(
+        "world",
+        5,
+        SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        Difficulty::Easy,
+        false,
+    )
+}
+
+fn send(state: &mut ServerState, packet: play::Serverbound) {
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet,
+        },
+        Instant::now(),
+    );
+}
+
+/// A joined player standing at the spawn, its chunks loaded; returns the spawn position.
+fn joined() -> (ServerState, Vec3) {
+    let (mut state, storage, channel) = state_with(2, |_| {}, world());
+    state.handle(
+        Inbound::Join(JoinRequest {
+            connection: 1,
+            profile: GameProfile::offline("Alex"),
+            client_info: None,
+            address: None,
+            sink: Box::new(Recorder::default()),
+        }),
+        Instant::now(),
+    );
+    pump(&mut state, &storage, &channel);
+    for _ in 0..3 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+    }
+    let spawn = state.players[&1].pos();
+    send(
+        &mut state,
+        play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
+            teleport_id: VarInt(1),
+            x: spawn.x,
+            y: spawn.y,
+            z: spawn.z,
+            yaw: 0.0,
+            pitch: 0.0,
+        }),
+    );
+    send(
+        &mut state,
+        play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+    );
+    (state, spawn)
+}
+
+fn move_to(state: &mut ServerState, spawn: Vec3, y: f64, on_ground: bool) {
+    let flags = if on_ground {
+        play::move_flags::ON_GROUND
+    } else {
+        0
+    };
+    send(
+        state,
+        play::Serverbound::MovePlayerPos(play::MovePlayerPos {
+            x: spawn.x,
+            y,
+            z: spawn.z,
+            flags,
+        }),
+    );
+    send(state, play::Serverbound::ClientTickEnd(play::ClientTickEnd));
+}
+
+/// Climbs 10 blocks in the air (2 per move), then falls back to the spawn one block per move,
+/// landing on the last.
+fn fall_ten(state: &mut ServerState, spawn: Vec3, before_falling: impl FnOnce(&mut ServerState)) {
+    for step in 1..=5 {
+        move_to(state, spawn, spawn.y + 2.0 * f64::from(step), false);
+    }
+    before_falling(state);
+    for step in (0..10).rev() {
+        move_to(state, spawn, spawn.y + f64::from(step), step == 0);
+    }
+}
+
+fn set_impulse(state: &mut ServerState, impact: Vec3, grace: i32) {
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .living_mut()
+        .impulse
+        .set(impact, grace);
+}
+
+/// B29: without an impulse a 10-block fall deals 7; with an impact 6 blocks above the landing
+/// the fall counts 6 (3 damage), and the damage resets the context.
+#[test]
+fn impulse_caps_fall_to_impact_y() {
+    let (mut state, spawn) = joined();
+    fall_ten(&mut state, spawn, |_| {});
+    assert_eq!(state.players[&1].living().health, 13.0);
+
+    let (mut state, spawn) = joined();
+    let impact = Vec3::new(spawn.x, spawn.y + 6.0, spawn.z);
+    fall_ten(&mut state, spawn, |state| {
+        set_impulse(state, impact, IMPACT_GRACE);
+    });
+    assert_eq!(state.players[&1].living().health, 17.0);
+    assert_eq!(state.players[&1].living().impulse.impact, None);
+}
+
+/// B29: landing at or above the impact resets the context without damage; landing below it
+/// keeps the context while the grace lasts (no damage within the cap) and an on-ground move
+/// resets it once the grace is 0.
+#[test]
+fn impulse_grace_and_reset() {
+    // Landing at the impact's height.
+    let (mut state, spawn) = joined();
+    fall_ten(&mut state, spawn, |state| {
+        set_impulse(state, spawn, IMPACT_GRACE);
+    });
+    assert_eq!(state.players[&1].living().health, 20.0);
+    assert_eq!(state.players[&1].living().impulse.impact, None);
+
+    // Landing 2 below the impact with grace: the fall counts 2 (harmless), the context stays.
+    let (mut state, spawn) = joined();
+    let impact = Vec3::new(spawn.x, spawn.y + 2.0, spawn.z);
+    fall_ten(&mut state, spawn, |state| {
+        set_impulse(state, impact, IMPACT_GRACE);
+    });
+    assert_eq!(state.players[&1].living().health, 20.0);
+    assert_eq!(state.players[&1].living().impulse.impact, Some(impact));
+    // Standing moves keep it while the grace lasts, then reset it.
+    move_to(&mut state, spawn, spawn.y, true);
+    assert_eq!(state.players[&1].living().impulse.impact, Some(impact));
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .living_mut()
+        .impulse
+        .grace = 0;
+    move_to(&mut state, spawn, spawn.y, true);
+    assert_eq!(state.players[&1].living().impulse.impact, None);
+
+    // The same landing with the grace spent resets at once (and still counts the cap).
+    let (mut state, spawn) = joined();
+    fall_ten(&mut state, spawn, |state| {
+        set_impulse(state, impact, 0);
+    });
+    assert_eq!(state.players[&1].living().health, 20.0);
+    assert_eq!(state.players[&1].living().impulse.impact, None);
+}

@@ -1,6 +1,7 @@
 //! Explosions (M10 design D19, D20, S2) on [`MemoryWorld`]: the rays and their losses, fluids,
 //! Paper's filters and list, exposure, damage, knockback, the collectors, decaying loot, fire
-//! and seeded crater statistics.
+//! and seeded crater statistics; M10b's calculators, wind bursts, impulse hits and projectile
+//! victims.
 
 use plank_data::blocks::{block, default_state};
 use plank_items::{ItemId, ItemStack};
@@ -562,4 +563,327 @@ fn crater_statistics() {
         quadrants.iter().max().unwrap(),
     );
     assert!(high * 10 < low * 13, "{quadrants:?}");
+}
+
+// =============================================================================================
+// M10b (design B28, B29)
+// =============================================================================================
+
+/// A wind charge's burst at `center` (no source entity).
+fn wind(center: Vec3) -> ExplosionParams {
+    ExplosionParams::wind_charge(center, None)
+}
+
+/// The `PlayerPush` and `PlayerHurt` events of `target` in `events`.
+fn player_events(events: &[EntityEvent], target: i32) -> (Option<Vec3>, bool) {
+    let push = events.iter().find_map(|e| match e {
+        EntityEvent::PlayerPush { target: t, motion } if *t == target => Some(*motion),
+        _ => None,
+    });
+    let hurt = events
+        .iter()
+        .any(|e| matches!(e, EntityEvent::PlayerHurt { target: t, .. } if *t == target));
+    (push, hurt)
+}
+
+/// A record of entity type `name` (a projectile or the cloud) at `pos`, added fresh.
+fn record(world: &mut MemoryWorld, name: &str, pos: Vec3, uuid: u128) -> i32 {
+    let type_id = crate::entity::types::type_id(name).unwrap();
+    let info = crate::entity::types::info(type_id).unwrap();
+    let id = world.context().entity_ids.next();
+    let base = crate::entity::EntityBase::new(id, uuid, type_id, pos, info.width, info.height);
+    let kind = if name == "minecraft:area_effect_cloud" {
+        EntityKind::AreaEffectCloud(crate::entity::cloud::AreaEffectCloud::default())
+    } else {
+        EntityKind::Projectile(Box::new(
+            crate::entity::projectile::Projectile::for_type(name).unwrap(),
+        ))
+    };
+    crate::entity::add_fresh_entity(world, crate::entity::Entity { base, kind })
+}
+
+fn projectile(world: &MemoryWorld, id: i32) -> &crate::entity::projectile::Projectile {
+    match &world.context_ref().entities.get(id).unwrap().kind {
+        EntityKind::Projectile(projectile) => projectile,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn set_owner(world: &mut MemoryWorld, id: i32, owner: Option<u128>) {
+    if let Some(crate::entity::Entity {
+        kind: EntityKind::Projectile(p),
+        ..
+    }) = world.context().entities.get_mut(id)
+    {
+        p.common.owner = owner;
+    }
+}
+
+/// B28 (X1 S7): a wind charge hurts nobody and pushes 1.22 times the plain push; a player one
+/// block beside the burst (the burst 0.25 above its feet, the block hit's offset) gets X1 S7's
+/// knockback; a creative flier is neither pushed nor recorded (the plain calculator pushes it).
+#[test]
+fn wind_explosion_no_damage_knockback_122() {
+    let feet = Vec3::new(C.x - 1.0, C.y - 0.25, C.z);
+    let mut world = seeded(4);
+    world.add_player(PlayerFacts::standing(900, feet));
+    let outcome = explode(&mut world, wind(C));
+    let events = world.context().events.entities.take();
+    let (push, hurt) = player_events(&events, 900);
+    assert!(!hurt, "{events:?}");
+    let push = push.unwrap();
+    assert_eq!(outcome.knockback, vec![(900, push)]);
+    // X1 S7: `explode … knockback (−0.4104, 0.5622, 0)`.
+    assert!((push.x + 0.4104).abs() < 5e-5, "{push:?}");
+    assert!((push.y - 0.5622).abs() < 5e-5, "{push:?}");
+    assert!(push.z.abs() < 1e-12, "{push:?}");
+    // The plain calculator at the same spot: hurt, and pushed by exactly 1 / 1.22 of it.
+    let mut world = seeded(4);
+    world.add_player(PlayerFacts::standing(900, feet));
+    let mut plain = wind(C);
+    plain.damage = ExplosionDamage::DEFAULT;
+    explode(&mut world, plain.clone());
+    let events = world.context().events.entities.take();
+    let (plain_push, hurt) = player_events(&events, 900);
+    assert!(hurt);
+    let plain_push = plain_push.unwrap();
+    let k = f64::from(1.22_f32);
+    assert!((plain_push.x * k - push.x).abs() < 1e-12);
+    assert!((plain_push.y * k - push.y).abs() < 1e-12);
+    // A creative flier: zero push, not recorded, still reached (B29's hook).
+    let mut world = seeded(4);
+    let mut flier = PlayerFacts::standing(900, feet);
+    flier.creative_flying = true;
+    world.add_player(flier);
+    let outcome = explode(&mut world, wind(C));
+    let events = world.context().events.entities.take();
+    assert_eq!(player_events(&events, 900).0, Some(Vec3::ZERO));
+    assert!(outcome.knockback.is_empty());
+    assert_eq!(outcome.hit_players, vec![(900, feet)]);
+    let mut world = seeded(4);
+    world.add_player(flier);
+    explode(&mut world, plain);
+    let events = world.context().events.entities.take();
+    assert_ne!(player_events(&events, 900).0, Some(Vec3::ZERO));
+    // Wind Burst's multipliers by level.
+    assert_eq!(ExplosionDamage::wind_burst(1).knockback_multiplier, 1.2);
+    assert_eq!(ExplosionDamage::wind_burst(2).knockback_multiplier, 1.75);
+    assert_eq!(ExplosionDamage::wind_burst(3).knockback_multiplier, 2.2);
+    assert!((ExplosionDamage::wind_burst(4).knockback_multiplier - 2.55).abs() < 1e-6);
+    assert!(!ExplosionDamage::wind_burst(1).damages_entities);
+}
+
+/// B28: with immune blocks only the tag's blocks resist (3 600 000), every other block and
+/// fluid is crossed for free; the plain calculator keeps M10's resistances.
+#[test]
+fn wind_immune_blocks_tag() {
+    let calculator = ExplosionDamage::WIND_CHARGE;
+    assert_eq!(calculator.resistance(s("bedrock")), Some(IMMUNE_RESISTANCE));
+    assert_eq!(calculator.resistance(s("barrier")), Some(IMMUNE_RESISTANCE));
+    assert_eq!(calculator.resistance(s("obsidian")), None);
+    assert_eq!(calculator.resistance(s("water")), None);
+    assert_eq!(calculator.resistance(0), None);
+    assert_eq!(
+        ExplosionDamage::WIND.resistance(s("bedrock")),
+        Some(IMMUNE_RESISTANCE)
+    );
+    for state in [s("stone"), s("water"), 0, s("obsidian")] {
+        assert_eq!(
+            ExplosionDamage::DEFAULT.resistance(state),
+            block_resistance(state)
+        );
+    }
+    // A stone block at the centre stops a plain radius-1.2 burst; the wind's rays cross it.
+    let centre_block = BlockPos::new(8, 64, 8);
+    let mut world = seeded(2);
+    world.put(centre_block, s("stone"));
+    let mut plain = wind(C);
+    plain.damage = ExplosionDamage::DEFAULT;
+    assert!(calculate_positions(&mut world, &plain).is_empty());
+    let positions = calculate_positions(&mut world, &wind(C));
+    assert!(positions.contains(&centre_block));
+    assert!(positions.len() > 1);
+    // Bedrock at the centre stops every wind ray (and is never listed).
+    let mut world = seeded(2);
+    world.put(centre_block, s("bedrock"));
+    assert!(calculate_positions(&mut world, &wind(C)).is_empty());
+    // TRIGGER breaks nothing: the stone survives the burst.
+    let mut world = seeded(2);
+    world.put(centre_block, s("stone"));
+    let outcome = explode(&mut world, wind(C));
+    assert_eq!(world.state(centre_block), s("stone"));
+    assert!(outcome.blocks.contains(&centre_block));
+    assert!(outcome.is_small());
+    assert_eq!(outcome.visuals, ExplosionVisuals::WIND);
+}
+
+/// M10's callers are unchanged (TNT and respawn anchors): the plain calculator, the TNT-like
+/// visuals, no impulse; the plain calculator's terms are the identity (resistances, the
+/// multiplier, flying players pushed).
+#[test]
+fn m10_explosions_unchanged() {
+    assert_eq!(ExplosionDamage::default(), ExplosionDamage::DEFAULT);
+    assert_eq!(ExplosionVisuals::default(), ExplosionVisuals::DEFAULT);
+    assert_eq!(ExplosionDamage::DEFAULT.knockback_multiplier_for(true), 1.0);
+    assert_eq!(
+        ExplosionDamage::DEFAULT.knockback_multiplier_for(false),
+        1.0
+    );
+    let outcomes = |world: &mut MemoryWorld| -> Vec<ExplosionOutcome> {
+        world
+            .context()
+            .events
+            .entities
+            .take()
+            .into_iter()
+            .filter_map(|e| match e {
+                EntityEvent::Explode(outcome) => Some(*outcome),
+                _ => None,
+            })
+            .collect()
+    };
+    // A TNT with a fuse of 1 beside a player.
+    let mut world = seeded(6);
+    let feet = Vec3::new(C.x + 2.0, C.y, C.z);
+    world.add_player(PlayerFacts::standing(900, feet));
+    let id = tnt::prime(&mut world, BlockPos::new(8, 64, 8), None).unwrap();
+    world.context().events.entities.take();
+    if let Some(crate::entity::Entity {
+        base,
+        kind: EntityKind::PrimedTnt(record),
+    }) = world.context().entities.get_mut(id)
+    {
+        tnt::set_fuse(base, record, 1);
+    }
+    tnt::tick(&mut world, id);
+    let tnt_outcome = outcomes(&mut world).pop().unwrap();
+    assert_eq!(tnt_outcome.radius, 4.0);
+    assert_eq!(tnt_outcome.visuals, ExplosionVisuals::DEFAULT);
+    assert!(!tnt_outcome.sets_impulse);
+    assert_eq!(tnt_outcome.hit_players.len(), 1);
+    assert_eq!(tnt_outcome.hit_players[0].0, 900);
+    assert!(tnt_outcome.redirected_to_players.is_empty());
+    // A respawn anchor's blast.
+    let mut world = seeded(6);
+    crate::blocks::respawn_anchor::explode(&mut world, BlockPos::new(8, 64, 8));
+    let anchor = outcomes(&mut world).pop().unwrap();
+    assert_eq!(anchor.radius, 5.0);
+    assert_eq!(anchor.visuals, ExplosionVisuals::DEFAULT);
+    assert!(!anchor.sets_impulse);
+    assert!(!anchor.is_small());
+    // The same push as M10's formula `(1 − d) e` with a plain calculator.
+    let mut world = seeded(8);
+    world.add_player(PlayerFacts::standing(900, feet));
+    explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+    let events = world.context().events.entities.take();
+    let (push, hurt) = player_events(&events, 900);
+    assert!(hurt);
+    let facts = PlayerFacts::standing(900, feet);
+    let d = feet.distance_squared(C).sqrt() / 8.0;
+    let direction = normalize(Vec3::new(
+        facts.eyes.x - C.x,
+        facts.eyes.y - C.y,
+        facts.eyes.z - C.z,
+    ));
+    assert_eq!(
+        push,
+        Some(Vec3::new(
+            direction.x * (1.0 - d),
+            direction.y * (1.0 - d),
+            direction.z * (1.0 - d),
+        ))
+    );
+}
+
+/// B29: every player reached is listed with its position; a wind charge's explosion says so,
+/// any other does not; a player beyond `2r` is not reached.
+#[test]
+fn wind_charge_sets_impulse_on_players() {
+    let near = Vec3::new(C.x + 1.0, C.y - 0.25, C.z);
+    let far = Vec3::new(C.x + 3.0, C.y, C.z);
+    let mut world = seeded(1);
+    world.add_player(PlayerFacts::standing(900, near));
+    world.add_player(PlayerFacts::standing(901, far));
+    let outcome = explode(&mut world, wind(C));
+    assert!(outcome.sets_impulse);
+    assert_eq!(outcome.hit_players, vec![(900, near)]);
+    let mut world = seeded(1);
+    world.add_player(PlayerFacts::standing(900, near));
+    let mut other = wind(C);
+    other.sets_impulse = false;
+    let outcome = explode(&mut world, other);
+    assert!(!outcome.sets_impulse);
+    assert_eq!(outcome.hit_players, vec![(900, near)]);
+}
+
+/// Projectiles and clouds are victims: a flying snowball is pushed (and marked for a velocity
+/// sync), an arrow in the ground and a wind charge are not; redirectable projectiles take the
+/// causing entity as their owner (a TNT's player owner through the outcome; nobody; a wind
+/// charge's own owner).
+#[test]
+fn projectiles_and_clouds_are_victims() {
+    let at = Vec3::new(C.x + 1.5, C.y, C.z);
+    let mut world = seeded(3);
+    let snowball = record(&mut world, "minecraft:snowball", at, 1);
+    let arrow = record(&mut world, "minecraft:arrow", at, 2);
+    if let Some(crate::entity::Entity {
+        kind: EntityKind::Projectile(p),
+        ..
+    }) = world.context().entities.get_mut(arrow)
+        && let crate::entity::projectile::ProjectileKind::Arrow(state) = &mut p.kind
+    {
+        state.in_ground = true;
+    }
+    let charge = record(&mut world, "minecraft:wind_charge", at, 3);
+    let fireball = record(&mut world, "minecraft:fireball", at, 4);
+    let cloud = record(&mut world, "minecraft:area_effect_cloud", at, 5);
+    // A TNT primed by player 900 explodes at the centre.
+    let owner = tnt::Owner {
+        entity: EntityRef::Player(900),
+        uuid: Some(77),
+    };
+    let tnt_id = {
+        let mut entity = tnt::new_entity(&mut world, C, Some(owner));
+        entity.base.motion = Vec3::ZERO;
+        crate::entity::add_fresh_entity(&mut world, entity)
+    };
+    let mut explosion = params(C, 4.0, BlockInteraction::Keep);
+    explosion.source = Some(EntityRef::Stored(tnt_id));
+    let outcome = explode(&mut world, explosion);
+    let base = |id: i32| world.context_ref().entities.get(id).unwrap().base.clone();
+    assert_ne!(base(snowball).motion, Vec3::ZERO);
+    assert!(base(snowball).needs_sync && base(snowball).sync_velocity);
+    assert_eq!(base(arrow).motion, Vec3::ZERO);
+    assert_eq!(base(charge).motion, Vec3::ZERO);
+    assert!(!base(charge).sync_velocity);
+    assert_ne!(base(fireball).motion, Vec3::ZERO);
+    assert_ne!(base(cloud).motion, Vec3::ZERO);
+    assert!(base(cloud).is_alive());
+    // The player's UUID is the application's to write.
+    assert_eq!(
+        outcome.redirected_to_players,
+        vec![(charge, 900), (fireball, 900)]
+    );
+    assert_eq!(projectile(&world, charge).common.owner, None);
+    assert_eq!(projectile(&world, snowball).common.owner, None);
+    // A player as the source works the same; no cause clears the owner.
+    let mut world = seeded(3);
+    let charge = record(&mut world, "minecraft:wind_charge", at, 3);
+    let mut explosion = params(C, 4.0, BlockInteraction::Keep);
+    explosion.source = Some(EntityRef::Player(900));
+    let outcome = explode(&mut world, explosion);
+    assert_eq!(outcome.redirected_to_players, vec![(charge, 900)]);
+    set_owner(&mut world, charge, Some(5));
+    explode(&mut world, params(C, 4.0, BlockInteraction::Keep));
+    assert_eq!(projectile(&world, charge).common.owner, None);
+    // A wind charge's own burst passes its owner on to another charge.
+    let mut world = seeded(3);
+    let other = record(&mut world, "minecraft:wind_charge", at, 3);
+    let source = record(&mut world, "minecraft:wind_charge", C, 9);
+    set_owner(&mut world, source, Some(42));
+    explode(
+        &mut world,
+        ExplosionParams::wind_charge(C, Some(EntityRef::Stored(source))),
+    );
+    assert_eq!(projectile(&world, other).common.owner, Some(42));
 }
