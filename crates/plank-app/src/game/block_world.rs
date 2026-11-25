@@ -247,6 +247,7 @@ fn rules(rules: &GameRules) -> Rules {
         respawn_radius: int("respawn_radius", defaults.respawn_radius),
         max_entity_cramming: int("max_entity_cramming", defaults.max_entity_cramming),
         mob_drops: rules.get_bool("mob_drops"),
+        ender_pearls_vanish_on_death: rules.get_bool("ender_pearls_vanish_on_death"),
     }
 }
 
@@ -400,6 +401,21 @@ impl ServerState {
     /// (M9b D4); the rules' game-rule snapshot (D13) and the difficulty (M9b D4) are
     /// refreshed.
     pub(crate) fn level_blocks(&mut self) -> LevelBlocks<'_> {
+        let inputs = self.level_inputs();
+        LevelBlocks::new(
+            &mut self.world.chunks,
+            &mut self.block_changes,
+            inputs.game_time,
+            inputs.obstacles,
+        )
+        .with_viewers(inputs.viewers)
+        .with_players(inputs.players)
+    }
+
+    /// What [`ServerState::level_blocks`] builds its world from, with the rules and the
+    /// difficulty refreshed (M10b: the entity phase builds the world beside the player port,
+    /// `entities::player_port`).
+    pub(crate) fn level_inputs(&mut self) -> LevelInputs {
         self.refresh_rules();
         self.refresh_difficulty();
         let viewers = super::containers::viewer_snapshot(&self.containers, &self.players);
@@ -420,16 +436,25 @@ impl ServerState {
                 ]
             })
             .collect();
-        let game_time = self.game_time();
-        LevelBlocks::new(
-            &mut self.world.chunks,
-            &mut self.block_changes,
-            game_time,
+        LevelInputs {
+            game_time: self.game_time(),
             obstacles,
-        )
-        .with_viewers(viewers)
-        .with_players(players)
+            viewers,
+            players,
+        }
     }
+}
+
+/// The snapshots a [`LevelBlocks`] of the level is built from ([`ServerState::level_inputs`]).
+pub(crate) struct LevelInputs {
+    /// The level's game time.
+    pub(crate) game_time: i64,
+    /// The boxes of the players that block building.
+    pub(crate) obstacles: Vec<Aabb>,
+    /// The players with a container menu open.
+    pub(crate) viewers: Vec<ContainerViewer>,
+    /// The players' facts.
+    pub(crate) players: Vec<PlayerFacts>,
 }
 
 /// The players in the level as the block and entity rules see them (M9b D4; M10 D5), in

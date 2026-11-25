@@ -24,6 +24,10 @@
 //! (M10 W5 capture). Reading takes either form (properties leniently: a missing or bad value
 //! keeps the default); Plank's own earlier `name[key=value]` strings still read; any other tag
 //! (Paper ignores a `{Name: …}` compound) reads as the kind's default block.
+//!
+//! M10b (design B14): the 13 projectile types decode and encode through
+//! [`super::projectile::nbt`] and `minecraft:area_effect_cloud` through [`super::cloud`]; their
+//! codecs read the common keys with [`decode_common`].
 
 use plank_data::blocks::{block, block_of_state, default_state};
 use plank_items::ItemStack;
@@ -109,6 +113,11 @@ fn decode_record(stored: &Compound) -> Option<Box<Entity>> {
             FALLING_KEYS,
         ),
         "minecraft:tnt" => (EntityKind::PrimedTnt(decode_tnt(stored)), TNT_KEYS),
+        // M10b (B14): the projectile kinds and the cloud own their codecs.
+        _ if super::projectile::nbt::is_projectile_type(name) => {
+            return super::projectile::nbt::decode(stored, name, type_id);
+        }
+        "minecraft:area_effect_cloud" => return super::cloud::decode(stored, type_id),
         _ => {
             let entity = static_entity::decode(stored)?;
             let base = decode_base(stored, type_id, &[])?;
@@ -175,6 +184,10 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
         EntityKind::ExperienceOrb(orb) => encode_orb(&mut out, orb),
         EntityKind::FallingBlock(falling) => encode_falling(&mut out, falling),
         EntityKind::PrimedTnt(tnt) => encode_tnt(&mut out, tnt),
+        EntityKind::Projectile(projectile) => {
+            super::projectile::nbt::encode(&mut out, projectile);
+        }
+        EntityKind::AreaEffectCloud(cloud) => super::cloud::encode(&mut out, cloud),
         EntityKind::Static(_) => {}
     }
     if !base.passengers.is_empty() {
@@ -194,6 +207,20 @@ pub fn encode(entity: &Entity) -> Option<Compound> {
 // =============================================================================================
 // Common keys
 // =============================================================================================
+
+/// The common keys of `stored` into a fresh base of type `type_id` with the synched values
+/// they set (M10b: the codecs of [`super::projectile::nbt`] and [`super::cloud`]). Keys outside
+/// the common set and `kind_keys` are kept as unknown keys, in disk order. `None` without a
+/// valid `Pos`.
+pub(crate) fn decode_common(
+    stored: &Compound,
+    type_id: i32,
+    kind_keys: &[&str],
+) -> Option<EntityBase> {
+    let mut base = decode_base(stored, type_id, kind_keys)?;
+    load_synched_flags(&mut base);
+    Some(base)
+}
 
 /// The common keys of `stored` into a fresh base of type `type_id` (id 0: the caller assigns
 /// one; a missing `UUID` reads as 0). `None` without a valid `Pos`. Keys outside the common

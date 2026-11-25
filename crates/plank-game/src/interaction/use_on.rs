@@ -303,8 +303,8 @@ fn item_use_on(
 }
 
 /// The `useOn` of the M9b items (D39): bone meal ([`super::bone_meal::use_on`]), flint and
-/// steel and fire charges ([`fire::starter::use_on`]); `None` for other items or when nothing
-/// was done.
+/// steel and fire charges ([`fire::starter::use_on`]), and M10b's firework rockets
+/// ([`super::shoot::use_on`], B30); `None` for other items or when nothing was done.
 fn m9b_item_use_on(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
@@ -317,6 +317,7 @@ fn m9b_item_use_on(
         "minecraft:flint_and_steel" | "minecraft:fire_charge" => {
             fire::starter::use_on(world, context, hand, stack, hit)
         }
+        "minecraft:firework_rocket" => super::shoot::use_on(world, context, hand, stack, hit),
         _ => None,
     }
 }
@@ -695,6 +696,9 @@ pub struct ItemUse {
     pub protection: Option<SpawnProtection>,
     /// Out: a stack `ItemUtils.createFilledResult` puts into the player's inventory.
     pub give: Option<GiveItem>,
+    /// What a throw reads about the thrower beyond the placer (M10b B11, B30; filled by the
+    /// application for `use_item`).
+    pub shooter: super::shoot::ShooterMotion,
 }
 
 impl ItemUse {
@@ -704,6 +708,11 @@ impl ItemUse {
             range,
             protection: None,
             give: None,
+            shooter: super::shoot::ShooterMotion {
+                known_movement: plank_types::Vec3::ZERO,
+                on_ground: false,
+                fall_flying: false,
+            },
         }
     }
 }
@@ -736,10 +745,11 @@ pub fn use_item(
     use_item_with(world, context, hand, stack, &mut ItemUse::new(range))
 }
 
-/// `ServerPlayerGameMode.useItem`: items used without a block target. Buckets fill and empty
-/// ([`super::bucket::use_item_with`]); lily pads and frogspawn are placed on the water the
-/// player looks at (`PlaceOnWaterBlockItem`, `place_on_water`); other items do nothing to
-/// blocks.
+/// `ServerPlayerGameMode.useItem`: items used without a block target. The shooter items (M10b
+/// B30, B34, B35: the instant throwers, a charged crossbow, a firework while gliding) go to
+/// [`super::shoot::use_item`]; buckets fill and empty ([`super::bucket::use_item_with`]); lily
+/// pads and frogspawn are placed on the water the player looks at (`PlaceOnWaterBlockItem`,
+/// `place_on_water`); other items do nothing to blocks.
 pub fn use_item_with(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
@@ -750,6 +760,9 @@ pub fn use_item_with(
     let placer = context.placer;
     if placer.mode == GameMode::Spectator || stack.is_empty() {
         return UseOutcome::of(InteractionResult::Pass);
+    }
+    if let Some(outcome) = super::shoot::use_item(world, context, hand, stack, item_use) {
+        return outcome;
     }
     if let Some(outcome) = super::bucket::use_item_with(world, context, stack, item_use) {
         return outcome;

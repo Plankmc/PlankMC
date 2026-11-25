@@ -41,6 +41,16 @@
 //! * Static entities (frames, paintings, armour stands) are neither hurt nor pushed (D41); a
 //!   player's `explosion_knockback_resistance` (Blast Protection) is not known to the domain
 //!   and counts as 0.
+//!
+//! # M10b (design B28)
+//!
+//! [`ExplosionParams`] gains the damage calculator's settings ([`ExplosionDamage`]: whether
+//! entities are damaged, the knockback multiplier, the immune blocks' tag), the packet's
+//! visuals ([`ExplosionVisuals`], copied into [`ExplosionOutcome::visuals`]) and whether the
+//! knockback sets a player's impulse context; M10's callers keep their behaviour with
+//! [`ExplosionDamage::DEFAULT`], [`ExplosionVisuals::DEFAULT`] and no impulse. Projectiles and
+//! clouds are not victims yet. **W1a seams:** the fields exist and the visuals reach the
+//! outcome; WT (W1b) makes the explosion read the damage settings and the impulse.
 
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
@@ -85,6 +95,81 @@ pub struct ExplosionParams {
     pub source: Option<EntityRef>,
     /// The damage source (`None`: `explosion` from the source entity, or a block explosion).
     pub damage_source: Option<DamageSource>,
+    /// The damage calculator's settings (M10b B28).
+    pub damage: ExplosionDamage,
+    /// The `explode` packet's particles and sound (M10b B28).
+    pub particles: ExplosionVisuals,
+    /// The knockback of players sets their impulse context (wind charges and Wind Burst,
+    /// M10b B29).
+    pub sets_impulse: bool,
+}
+
+/// The damage calculator of an explosion (M10b B28: `SimpleExplosionDamageCalculator`'s
+/// settings).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExplosionDamage {
+    /// Entities are damaged (wind charges and Wind Burst: no).
+    pub damages_entities: bool,
+    /// The knockback multiplier (wind charges 1.22; Wind Burst 1.2 / 1.75 / 2.2).
+    pub knockback_multiplier: f32,
+    /// The block tag whose blocks the explosion cannot affect (without `#`; wind charges
+    /// `minecraft:blocks_wind_charge_explosions`).
+    pub immune_blocks: Option<&'static str>,
+}
+
+impl ExplosionDamage {
+    /// M10's calculator: damaging, knockback × 1.0, no immune blocks.
+    pub const DEFAULT: Self = Self {
+        damages_entities: true,
+        knockback_multiplier: 1.0,
+        immune_blocks: None,
+    };
+}
+
+impl Default for ExplosionDamage {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The `explode` packet's visuals (M10b B28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExplosionVisuals {
+    /// The particle of a small explosion (a `minecraft:particle_type` key).
+    pub small: &'static str,
+    /// The particle of a large explosion.
+    pub large: &'static str,
+    /// The default block particles (`poof` × 0.5, `smoke`) go; `false`: the empty list (wind
+    /// charges).
+    pub block_particles: bool,
+    /// The sound (a `minecraft:sound_event` key).
+    pub sound: &'static str,
+}
+
+impl ExplosionVisuals {
+    /// TNT-like visuals (M10's packet): `explosion` / `explosion_emitter`, the default block
+    /// particles, `entity.generic.explode`.
+    pub const DEFAULT: Self = Self {
+        small: "minecraft:explosion",
+        large: "minecraft:explosion_emitter",
+        block_particles: true,
+        sound: "minecraft:entity.generic.explode",
+    };
+
+    /// A wind charge's and Wind Burst's visuals (X1 S7): `gust_emitter_small` /
+    /// `gust_emitter_large`, no block particles, `entity.wind_charge.wind_burst`.
+    pub const WIND: Self = Self {
+        small: "minecraft:gust_emitter_small",
+        large: "minecraft:gust_emitter_large",
+        block_particles: false,
+        sound: "minecraft:entity.wind_charge.wind_burst",
+    };
+}
+
+impl Default for ExplosionVisuals {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// What an explosion did, for the `explode` packet (D20) and the callers.
@@ -102,6 +187,8 @@ pub struct ExplosionOutcome {
     pub interacts_with_blocks: bool,
     /// The source entity is silent: the packet asks the client not to play the sound.
     pub silent: bool,
+    /// The packet's particles and sound (M10b B28, from [`ExplosionParams::particles`]).
+    pub visuals: ExplosionVisuals,
 }
 
 impl ExplosionOutcome {
@@ -208,6 +295,7 @@ pub fn explode(world: &mut dyn BlockWorld, params: ExplosionParams) -> Explosion
         radius: params.radius,
         interacts_with_blocks: interacts,
         silent: source_silent(world.as_dyn(), &params),
+        visuals: params.particles,
         ..ExplosionOutcome::default()
     };
     // CraftBukkit: an explosion smaller than 0.1 does nothing (the packet still goes out).
@@ -463,7 +551,10 @@ fn victims(world: &dyn BlockWorld, params: &ExplosionParams) -> Vec<Victim> {
                 };
                 let base = &entity.base;
                 let aim = match &entity.kind {
-                    EntityKind::Static(_) => continue,
+                    // M10b: projectiles and clouds are not victims yet (WT, PC).
+                    EntityKind::Static(_)
+                    | EntityKind::Projectile(_)
+                    | EntityKind::AreaEffectCloud(_) => continue,
                     EntityKind::Item(_) if !blocklike => continue,
                     EntityKind::PrimedTnt(_) => base.pos,
                     _ => {

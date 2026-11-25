@@ -1,0 +1,267 @@
+//! The player port of the entity phase (M10b design B9): what a projectile's tick reads about a
+//! player and asks of them **at once**, the way vanilla calls the victim's `hurtServer` inside
+//! the projectile's tick and reads the result (a bounce or a discard, piercing, Loyalty's dealt
+//! damage, a pearl's teleport).
+//!
+//! M10's deferred [`super::events::EntityEvent::PlayerHurt`] cannot answer, so
+//! [`super::tick_entities`] takes a `&mut dyn` [`PlayerPort`]. The application implements it
+//! (`plank-app`'s `game/entities/player_port.rs`, package PX): its implementation **drains the
+//! entity outbox before** it runs a hurt or a change, so the packets interleave in vanilla's
+//! order (X1 S4: `damage_event`, the hurt sound, `game_event 6`, `entity.arrow.hit`,
+//! `remove_entities`). Explosions, falling blocks and the other M10 users keep `PlayerHurt`.
+//! [`crate::world::memory::MemoryPlayers`] is the domain tests' implementation; [`NoPlayers`]
+//! is a level without players.
+
+use plank_data::shapes::Aabb;
+use plank_types::Vec3;
+
+use super::EntityRef;
+use crate::living::damage::{DamageSource, HurtOutcome};
+use crate::living::effects::MobEffectInstance;
+use crate::world::BlockWorld;
+
+/// What a projectile reads about a player (B9): the facts the hit, owner and pickup rules need.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the player"
+)]
+pub struct PlayerLiving {
+    /// The player's entity id.
+    pub entity_id: i32,
+    /// The player's UUID (owners are stored by UUID, B10).
+    pub uuid: u128,
+    /// Alive (not dead or dying, the body not removed).
+    pub alive: bool,
+    /// A spectator (never hit, never picks up).
+    pub spectator: bool,
+    /// A creative player (`hasInfiniteMaterials`: `CREATIVE_ONLY` pickups).
+    pub creative: bool,
+    /// `remainingFireTicks` (a burning arrow's ignition is restored on a refused hurt, B16).
+    pub fire_ticks: i32,
+    /// Arrows stuck in the player (living data index 12).
+    pub arrow_count: i32,
+    /// Blocking with a `blocks_attacks` item past its block delay (B40).
+    pub blocking: bool,
+    /// Gliding (`isFallFlying`, shared flag bit 7; B31).
+    pub fall_flying: bool,
+    /// On the ground (the last accepted move).
+    pub on_ground: bool,
+    /// Feet position.
+    pub feet: Vec3,
+    /// The box (standing or crouching).
+    pub bounding_box: Aabb,
+    /// The eye position.
+    pub eyes: Vec3,
+    /// The server-side motion.
+    pub motion: Vec3,
+    /// Yaw.
+    pub yaw: f32,
+    /// Pitch.
+    pub pitch: f32,
+}
+
+/// The knockback of a hurt asked through the port (B16).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HitKnockback {
+    /// The pipeline's default: 0.4 away from the source's position (M10's rule).
+    FromSource,
+    /// The `(x, z)` handed to `LivingEntity.knockback` (the victim is pushed along `−(x, z)`):
+    /// a projectile's own hurt knockback direction negated, i.e. minus the
+    /// projectile's lateral motion for arrows, tridents and the like (potions and fireworks
+    /// use [`HitKnockback::FromSource`]: victim minus projectile is the default).
+    Direction {
+        /// Direction x.
+        x: f64,
+        /// Direction z.
+        z: f64,
+    },
+    /// No knockback at all (an ender pearl's 5 damage, B21).
+    None,
+}
+
+/// One hurt asked through [`PlayerPort::hurt`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerHit {
+    /// The source.
+    pub source: DamageSource,
+    /// The amount before the pipeline.
+    pub amount: f32,
+    /// The knockback direction.
+    pub knockback: HitKnockback,
+}
+
+/// One change asked through [`PlayerPort::apply`], applied at once.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlayerChange {
+    /// `setRemainingFireTicks(ticks)` (a refused burning-arrow hurt restores the fire, B16).
+    SetFireTicks(i32),
+    /// `igniteForSeconds(seconds)` (a burning arrow, a small fireball).
+    Ignite {
+        /// Seconds of fire.
+        seconds: f32,
+    },
+    /// `setArrowCount(count + 1)` (a non-piercing arrow that hurt the player, B16).
+    AddArrow,
+    /// `addEffect(effect, source)` (tipped and spectral arrows, splash potions, clouds).
+    AddEffect {
+        /// The effect.
+        effect: MobEffectInstance,
+        /// The entity behind it (the projectile's owner, or the projectile).
+        source: Option<EntityRef>,
+    },
+    /// `Entity.push(motion)` with `hurtMarked`.
+    Push(Vec3),
+    /// `LivingEntity.knockback(strength, x, z)` (Punch, the trident).
+    Knockback {
+        /// Strength.
+        strength: f64,
+        /// Direction x.
+        x: f64,
+        /// Direction z.
+        z: f64,
+    },
+    /// A teleport of the player (an ender pearl's, B21): `player_position` to the client.
+    Teleport {
+        /// The destination.
+        pos: Vec3,
+        /// Keep the yaw and pitch.
+        keep_rotation: bool,
+    },
+    /// `clearFire` / `extinguishFire` (a water splash, B24).
+    Extinguish,
+    /// The impulse context (B29): impact at `impact`, grace 40.
+    SetImpulse {
+        /// The impact position.
+        impact: Vec3,
+    },
+}
+
+/// The entity phase's port to the players (B9); see the module documentation.
+pub trait PlayerPort {
+    /// The player with entity id `player`, `None` when there is none in the level.
+    fn living(&self, player: i32) -> Option<PlayerLiving>;
+    /// `hurtServer` of the player now, through the damage pipeline (the outbox drained
+    /// first by the application). A missing player refuses.
+    fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome;
+    /// Applies `change` to the player now (the outbox drained first by the application).
+    fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange);
+}
+
+/// A level without players: no facts, every hurt refused, every change dropped.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoPlayers;
+
+impl PlayerPort for NoPlayers {
+    fn living(&self, player: i32) -> Option<PlayerLiving> {
+        let _ = player;
+        None
+    }
+
+    fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome {
+        let _ = (world, player, hit);
+        HurtOutcome::default()
+    }
+
+    fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
+        let _ = (world, player, change);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::float_cmp, reason = "test data")]
+mod tests {
+    use plank_nbt::{Compound, Tag};
+    use plank_types::Vec3;
+
+    use super::*;
+    use crate::entity::nbt::{self, Decoded};
+    use crate::entity::{EntityKind, add_fresh_entity};
+    use crate::world::PlayerFacts;
+    use crate::world::memory::MemoryWorld;
+
+    fn arrow_compound() -> Compound {
+        let mut stored = Compound::new();
+        stored.insert("id", Tag::String("minecraft:arrow".to_owned()));
+        stored.insert(
+            "Pos",
+            Tag::List(vec![Tag::Double(0.5), Tag::Double(65.0), Tag::Double(0.5)]),
+        );
+        stored.insert(
+            "Motion",
+            Tag::List(vec![Tag::Double(0.0), Tag::Double(0.0), Tag::Double(0.0)]),
+        );
+        stored.insert("life", Tag::Short(12));
+        stored.insert("pickup", Tag::Byte(1));
+        stored.insert("Paper.Origin", Tag::String("kept".to_owned()));
+        stored
+    }
+
+    /// W1a seams (B8, B14): a stored arrow decodes into a projectile record whose own keys
+    /// round-trip as stored (the stub codec); the entity phase routes it to the (stub) tick,
+    /// which leaves it where it is.
+    #[test]
+    fn projectile_record_round_trips_and_ticks() {
+        let stored = arrow_compound();
+        let Decoded::Record(record) = nbt::decode(&stored) else {
+            panic!("an arrow decodes into a record");
+        };
+        let EntityKind::Projectile(projectile) = &record.kind else {
+            panic!("an arrow is a projectile");
+        };
+        assert!(projectile.kind.is_arrow());
+        let encoded = nbt::encode(&record).unwrap();
+        for key in ["life", "pickup", "Paper.Origin"] {
+            assert_eq!(encoded.get(key), stored.get(key), "{key}");
+        }
+
+        let mut world = MemoryWorld::new();
+        let mut entity = *record;
+        entity.base.id = world.context().entity_ids.next();
+        let id = add_fresh_entity(&mut world, entity);
+        world.step(3);
+        let ticked = world.context_ref().entities.get(id).unwrap();
+        assert_eq!(ticked.base.tick_count, 3);
+        assert_eq!(ticked.base.pos, Vec3::new(0.5, 65.0, 0.5));
+    }
+
+    /// B9: the domain tests' port hurts at once and applies changes at once (a teleport moves
+    /// the facts); a missing player refuses.
+    #[test]
+    fn memory_port_hurts_and_changes_at_once() {
+        let mut world = MemoryWorld::new();
+        world.add_player(PlayerFacts::standing(5, Vec3::new(0.5, 64.0, 0.5)));
+        let mut players = world.memory_players().clone();
+        let living = players.living(5).unwrap();
+        assert!(living.alive && !living.spectator && !living.blocking);
+        assert_eq!(living.uuid, 5);
+
+        let mut source = crate::living::damage::DamageSource::of("minecraft:arrow");
+        source.position = Some(Vec3::new(10.5, 64.0, 0.5));
+        let hit = PlayerHit {
+            source,
+            amount: 4.0,
+            knockback: HitKnockback::Direction { x: -1.0, z: 0.0 },
+        };
+        let outcome = players.hurt(&mut world, 5, &hit);
+        assert!(outcome.hurt);
+        let player = players.get(5).unwrap();
+        assert_eq!(player.state.health, 16.0);
+        assert_eq!(players.hurt(&mut world, 6, &hit), HurtOutcome::default());
+
+        players.apply(&mut world, 5, PlayerChange::AddArrow);
+        players.apply(
+            &mut world,
+            5,
+            PlayerChange::Teleport {
+                pos: Vec3::new(3.5, 70.0, 0.5),
+                keep_rotation: true,
+            },
+        );
+        let living = players.living(5).unwrap();
+        assert_eq!(living.arrow_count, 1);
+        assert_eq!(living.feet, Vec3::new(3.5, 70.0, 0.5));
+        assert_eq!(living.eyes, Vec3::new(3.5, 71.62, 0.5));
+        assert!(NoPlayers.living(5).is_none());
+    }
+}

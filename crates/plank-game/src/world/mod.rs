@@ -39,6 +39,10 @@
 //! ([`WorldContext::entity_ids`]), the statistics port ([`WorldContext::award`]), the
 //! entity-facing [`PlayerFacts`], the entity and living game rules in [`Rules`] and
 //! [`explosion`].
+//!
+//! M10b (design B9, B21, B34) adds [`Rules::ender_pearls_vanish_on_death`], the crossbows'
+//! shared sound flags ([`WorldContext::crossbow_sounds`]) and the domain tests' player port
+//! ([`memory::MemoryPlayers`]).
 
 pub mod be_tickers;
 pub mod block_events;
@@ -167,6 +171,19 @@ pub struct WorldContext {
     /// The player of the block use in progress as a cake reads and feeds them (M10 D30): lent
     /// by the application for one use, `None` otherwise.
     pub eater: Option<crate::blocks::cake::Eater>,
+    /// The crossbow's charging sound flags (M10b B34, X1 S10): fields of vanilla's shared
+    /// `CrossbowItem` instance, so one pair per server, not per player.
+    pub crossbow_sounds: CrossbowSoundFlags,
+}
+
+/// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
+/// server (X1 S10: two players charging at once hear one start and one middle sound in total).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CrossbowSoundFlags {
+    /// The start sound played (at 20 % of the charge).
+    pub start: bool,
+    /// The middle sound played (at 50 % of the charge).
+    pub middle: bool,
 }
 
 impl Default for WorldContext {
@@ -202,6 +219,7 @@ impl WorldContext {
             entity_ids: EntityIds::new(),
             award: Box::new(NoAwards),
             eater: None,
+            crossbow_sounds: CrossbowSoundFlags::default(),
         }
     }
 }
@@ -266,6 +284,9 @@ pub struct Rules {
     pub max_entity_cramming: i32,
     /// `mob_drops` (default on): the player loot table on death.
     pub mob_drops: bool,
+    // M10b (design B21).
+    /// `ender_pearls_vanish_on_death` (default on): a dead player's pearls vanish.
+    pub ender_pearls_vanish_on_death: bool,
 }
 
 impl Default for Rules {
@@ -297,6 +318,7 @@ impl Default for Rules {
             respawn_radius: 10,
             max_entity_cramming: 24,
             mob_drops: true,
+            ender_pearls_vanish_on_death: true,
         }
     }
 }

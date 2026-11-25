@@ -166,7 +166,7 @@ fn periodic_merge_every_20() {
         orb.count = 2;
     }
     // Tick 1: `a` ticks first and absorbs `c` (count summed, the smaller age).
-    tick_entities(&mut world);
+    tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
     assert_eq!(orb(&world, a).map(|o| o.count), Some(3));
     assert!(orb(&world, c).is_none());
     assert_eq!(orb(&world, b).unwrap().count, 1);
@@ -178,15 +178,15 @@ fn periodic_merge_every_20() {
     );
     // A congruent newcomer scans on its own tick count 1 and absorbs `a`.
     for _ in 0..10 {
-        tick_entities(&mut world);
+        tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
     }
     let e = add_orb(&mut world, 123, 3, pos);
-    tick_entities(&mut world);
+    tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
     assert!(orb(&world, a).is_none(), "absorbed by the newcomer's scan");
     assert_eq!(orb(&world, e).map(|o| o.count), Some(4));
     // Between scans nothing merges, and other classes never do.
     for _ in 0..40 {
-        tick_entities(&mut world);
+        tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
     }
     assert_eq!(orb(&world, b).unwrap().count, 1);
     assert_eq!(orb(&world, e).unwrap().count, 4);
@@ -203,7 +203,7 @@ fn follow_nearest_within_8() {
     world.add_player(near);
     world.add_player(far);
     let id = add_orb(&mut world, 7, 1, Vec3::new(4.5, -60.0, 4.5));
-    tick_entities(&mut world);
+    tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
     // The spectator is skipped; 8.5 blocks is out of range: the player 6 blocks away.
     assert_eq!(orb(&world, id).unwrap().following, Some(100));
     let motion = world.context_ref().entities.get(id).unwrap().base.motion;
@@ -224,7 +224,7 @@ fn follow_nearest_within_8() {
     let mut alone = floor_world();
     alone.add_player(PlayerFacts::standing(100, Vec3::new(14.0, -60.0, 4.5)));
     let id = add_orb(&mut alone, 7, 1, Vec3::new(4.5, -60.0, 4.5));
-    tick_entities(&mut alone);
+    tick_entities(&mut alone, &mut crate::entity::players::NoPlayers);
     assert_eq!(orb(&alone, id).unwrap().following, None);
 }
 
@@ -232,7 +232,7 @@ fn follow_nearest_within_8() {
 fn falls_and_bounces_with_the_orb_constants() {
     let mut world = floor_world();
     let id = add_orb(&mut world, 9, 1, Vec3::new(2.5, -58.0, 2.5));
-    tick_entities(&mut world);
+    tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
     let base = &world.context_ref().entities.get(id).unwrap().base;
     // Gravity 0.03 then the 0.98 drag.
     assert!((base.motion.y - (-0.03 * f64::from(0.98_f32))).abs() < 1e-12);
@@ -240,7 +240,7 @@ fn falls_and_bounces_with_the_orb_constants() {
     let mut bounced = false;
     for _ in 0..80 {
         let before = world.context_ref().entities.get(id).unwrap().base.motion.y;
-        tick_entities(&mut world);
+        tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
         let after = world.context_ref().entities.get(id).unwrap().base.motion.y;
         bounced |= before < -0.03 && after > 0.0;
     }

@@ -401,6 +401,10 @@ impl ServerState {
 
     /// Dispatches a play packet. Chat reaches every player (and needs the auth ports), so it is
     /// handled here (`game::chat`); everything else goes to the sender's [`Player`].
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per packet family, each a few lines"
+    )]
     fn handle_packet(&mut self, connection: ConnectionId, packet: play::Serverbound) {
         use play::Serverbound as S;
         // A kick only closes the writer; the adapter's reader can keep delivering packets until
@@ -495,6 +499,7 @@ impl ServerState {
                 request.subscriptions.iter().map(|id| id.0).collect(),
             ),
             packet => {
+                let fall_flying = starts_fall_flying(&packet);
                 let Some(player) = self.players.get_mut(&connection) else {
                     return;
                 };
@@ -516,6 +521,9 @@ impl ServerState {
                 self.after_move_packet(connection);
                 if hat_changed {
                     chat::broadcast_hat(&mut self.players, connection);
+                }
+                if fall_flying {
+                    self.start_fall_flying(connection);
                 }
             }
         }
@@ -738,6 +746,8 @@ impl ServerState {
         self.players.insert(connection, player);
         // M10 D27, D33: the saved effects reach the player.
         self.resend_player_effects(connection);
+        // M10b (B22): the player's saved pearls come back.
+        self.load_pearls(connection);
 
         // Join message to everyone (the newcomer included), the newcomer's tab list entry to
         // everyone, then the others' entries to the newcomer. Entity tracking pairs the
@@ -779,6 +789,10 @@ impl ServerState {
             }
             return;
         }
+        // M10b (B22): the player's pearls are taken for the save, then leave the level
+        // (their `remove_entities` before the player's).
+        self.save_pearls(connection);
+        self.remove_pearls(connection);
         let Some(mut player) = self.players.remove(&connection) else {
             return;
         };
@@ -968,6 +982,8 @@ impl ServerState {
         // 7. Rolling player saves (R66).
         let world_uuid = self.world.level_state.world_uuid();
         for connection in self.player_saves.due(self.tick_count) {
+            // M10b (B22): the pearls are saved with the player.
+            self.save_pearls(connection);
             if let Some(player) = self.players.get(&connection) {
                 save_player(self.storage.as_ref(), world_uuid, player);
             }
@@ -1035,6 +1051,7 @@ impl ServerState {
         let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
         connections.sort_unstable();
         for connection in &connections {
+            self.save_pearls(*connection);
             if let Some(player) = self.players.get_mut(connection) {
                 inventory::before_shutdown_save(player);
                 save_player(self.storage.as_ref(), world_uuid, player);
@@ -1107,6 +1124,16 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Whether `packet` is `player_command` `START_FALL_FLYING` (M10b B31: it runs after the
+/// player and the trackers saw the packet).
+fn starts_fall_flying(packet: &play::Serverbound) -> bool {
+    matches!(
+        packet,
+        play::Serverbound::PlayerCommand(command)
+            if command.action.0 == play::player_command_action::START_FALL_FLYING
+    )
 }
 
 /// Submits a player's save unless their data is read-only (R61, R64).

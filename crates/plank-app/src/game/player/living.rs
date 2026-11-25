@@ -14,6 +14,14 @@
 //! after the tick (flags, remainders, the deferred chorus teleport and cooldown) is FO's
 //! `player/using.rs`; a death (`LivingEvent::Died`) and the body's removal go to
 //! `player/death.rs` (D31).
+//!
+//! M10b (design B9, B16, B17, B29, B32–B36, B40–B47, W1a seams): the living context gives the
+//! rules the player's UUID, pitch, eyes, known movement and inventory (ammunition); the living
+//! events of shields, spears and the mace become packets (an item cooldown, a stopped use, a
+//! sound to the others, a motion to the trackers only); the touch takes arrows after the orbs
+//! (`entities::arrows`); the living tick counts down the impulse grace and runs the Riptide
+//! spin; the synched values carry the stuck arrows (index 12); the impulse context's keys are
+//! the living state's; the save document gets the player's pearls (`player/pearls.rs`).
 
 use std::sync::Arc;
 
@@ -34,11 +42,13 @@ use plank_nbt::Compound;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::command::EntityEvent;
+use plank_protocol::packets::play::entity::SetEntityMotion;
 use plank_protocol::packets::play::recipe::OptionalVarInt;
 use plank_protocol::packets::play::{
     AttributeSnapshot, Cooldown, DamageEvent, HurtAnimation, PlayerCombatEnd, PlayerCombatEnter,
     SetHealth, Sound, SoundEventRef, UpdateAttributes,
 };
+use plank_protocol::types::LpVec3;
 use plank_protocol::types::VarInt;
 use plank_protocol::{Encode, Packet, encode_packet};
 use plank_types::{Identifier, TextComponent, Vec3};
@@ -50,7 +60,7 @@ use super::Player;
 
 /// The keys of the player's file the living state owns (D22): the stored document no longer
 /// decides them; a save writes them from the living state and the body.
-pub(in crate::game) const LIVING_KEYS: [&str; 22] = [
+pub(in crate::game) const LIVING_KEYS: [&str; 25] = [
     "Health",
     "HurtTime",
     "DeathTime",
@@ -73,10 +83,17 @@ pub(in crate::game) const LIVING_KEYS: [&str; 22] = [
     "Score",
     "LastDeathLocation",
     "respawn",
+    // M10b (B29): the impulse context.
+    plank_game::living::impulse::IMPACT_KEY,
+    plank_game::living::impulse::IGNORE_KEY,
+    plank_game::living::impulse::GRACE_KEY,
 ];
 
 /// At most this many moves are kept for the contact pass.
 const MAX_MOVEMENTS: usize = 100;
+
+/// The inventory slots the living rules see (hotbar and main inventory, M10b B33).
+const INVENTORY_SLOTS: usize = 36;
 
 /// What a player keeps beside its [`LivingState`]: the body (`Entity`'s fields), the
 /// `set_health` memory and the accepted moves.
@@ -90,6 +107,8 @@ pub(in crate::game) struct Vitals {
     pub movements: Vec<(Vec3, Vec3)>,
     /// The moves accepted since the last fall check: from, to, on ground before and after.
     pub(super) fall_moves: Vec<(Vec3, Vec3, bool, bool)>,
+    /// `getKnownMovement` (M10b B11, B46): the last accepted move's delta.
+    pub known_movement: Vec3,
     /// Whether the saved living state was loaded.
     loaded: bool,
 }
@@ -108,6 +127,7 @@ impl Vitals {
         }
         self.movements.push((from, to));
         self.fall_moves.push((from, to, was_on_ground, on_ground));
+        self.known_movement = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
     }
 }
 
@@ -162,6 +182,8 @@ impl Player {
                 }
             }
         }
+        // M10b (B22): the player's ender pearls.
+        super::pearls::write_pearls(&self.pearls, &mut doc);
         Some(Arc::new(doc))
     }
 
@@ -198,6 +220,14 @@ struct PlayerCtx<'a> {
     motion_set: bool,
     sources: Vec<(i32, SourceEntity)>,
     events: LivingEvents,
+    // M10b (B11, B33): the shooter's facts and the inventory (slots 0-35, a snapshot whose
+    // changes are written back afterwards).
+    uuid: u128,
+    pitch: f32,
+    eyes: Vec3,
+    known_movement: Vec3,
+    inventory: Vec<ItemStack>,
+    inventory_changed: Vec<(usize, ItemStack)>,
 }
 
 impl LivingCtx for PlayerCtx<'_> {
@@ -267,6 +297,7 @@ impl LivingCtx for PlayerCtx<'_> {
                 .map(|(_, source)| source.clone()),
             EntityRef::Stored(id) => {
                 let stored = self.world.context_ref().entities.get(id)?;
+                let hurt_knockback = plank_game::entity::projectile::hurt_knockback(stored);
                 let living = u16::try_from(stored.base.type_id)
                     .ok()
                     .and_then(plank_data::entities::entity_type)
@@ -279,8 +310,38 @@ impl LivingCtx for PlayerCtx<'_> {
                     name: TextComponent::text(""),
                     held_item_name: None,
                     weapon: ItemStack::EMPTY,
+                    hurt_knockback,
                 })
             }
+        }
+    }
+
+    fn uuid(&self) -> u128 {
+        self.uuid
+    }
+
+    fn pitch(&self) -> f32 {
+        self.pitch
+    }
+
+    fn eye_position(&self) -> Vec3 {
+        self.eyes
+    }
+
+    fn known_movement(&self) -> Vec3 {
+        self.known_movement
+    }
+
+    fn inventory_item(&self, slot: usize) -> &ItemStack {
+        self.inventory
+            .get(slot)
+            .unwrap_or_else(|| plank_game::living::empty_stack())
+    }
+
+    fn set_inventory_item(&mut self, slot: usize, stack: ItemStack) {
+        if let Some(target) = self.inventory.get_mut(slot) {
+            *target = stack.clone();
+            self.inventory_changed.push((slot, stack));
         }
     }
 }
@@ -300,6 +361,7 @@ fn source_of(player: &Player) -> SourceEntity {
         name: crate::game::chat::display_name(player.name(), player.uuid()),
         held_item_name,
         weapon,
+        hurt_knockback: None,
     }
 }
 
@@ -340,6 +402,7 @@ impl Player {
     pub(in crate::game) fn living_data(&self) -> LivingData {
         let effects = self.living.effects.data();
         LivingData {
+            arrow_count: self.living.arrow_count,
             health: self.living.health,
             absorption: self.living.absorption,
             air: self.living.air,
@@ -386,10 +449,12 @@ impl ServerState {
                 let data = player.living_data();
                 self.tracking.sync_living(connection, data);
             }
-            // `aiStep` touches items and orbs only while alive (D31).
+            // `aiStep` touches items and orbs only while alive (D31); arrows after them
+            // (M10b B17).
             if self.players.get(&connection).is_some_and(|p| !p.is_dead()) {
                 self.touch_items(connection);
                 self.touch_experience_orbs(connection);
+                self.touch_projectiles(connection);
             }
         }
     }
@@ -438,7 +503,11 @@ impl ServerState {
             .map(|state| (state.slot(), state.item.clone()));
         let mark = self.outbox_len();
         let outcome = self.with_player_living(connection, facts, |state, body, ctx| {
-            tick::player_tick(state, body, ctx, &input)
+            let report = tick::player_tick(state, body, ctx, &input);
+            // M10b (B29, B36): the impulse grace and the Riptide spin.
+            state.impulse.tick();
+            plank_game::interaction::shoot::spin_attack_tick(state, ctx);
+            report
         });
         let Some((report, events)) = outcome else {
             return;
@@ -453,6 +522,8 @@ impl ServerState {
         // D24, D42: the living tick's pushes between players move their server-side motion.
         self.apply_player_pushes(connection, &report.pushes);
         self.apply_living_events(connection, events);
+        // M10b (B31): `updateFallFlying` (gliding's flag and the elytra's wear).
+        self.update_fall_flying(connection);
         // FO (D29, D30): the use flags, remainders, the deferred teleport and cooldown.
         self.after_item_use(connection);
         // D31: the death time reached 20: the body is removed (DR).
@@ -566,6 +637,19 @@ impl ServerState {
         let in_water = player.movement.vitals.body.was_touching_water;
         let client_loaded = player.movement.has_client_loaded();
         let motion = player.movement.vitals.body.motion;
+        // M10b (B11, B33): the shooter's facts and the inventory.
+        let uuid = player.uuid().as_u128();
+        let pitch = player.pitch();
+        let eyes = facts
+            .iter()
+            .find(|f| f.entity_id == entity_id)
+            .map_or(Vec3::new(position.x, position.y + 1.62, position.z), |f| {
+                f.eyes
+            });
+        let known_movement = player.movement.vitals.known_movement;
+        let inventory: Vec<ItemStack> = (0..INVENTORY_SLOTS)
+            .map(|slot| player.inventory().items.client_view(slot))
+            .collect();
         let (result, events, changed, motion) = {
             let mut world = self.level_blocks().with_players(facts.to_vec());
             let mut ctx = PlayerCtx {
@@ -583,6 +667,12 @@ impl ServerState {
                 motion_set: false,
                 sources,
                 events: LivingEvents::new(),
+                uuid,
+                pitch,
+                eyes,
+                known_movement,
+                inventory,
+                inventory_changed: Vec::new(),
             };
             let result = body(
                 &mut player.living,
@@ -590,8 +680,15 @@ impl ServerState {
                 &mut ctx,
             );
             let motion = ctx.motion_set.then_some(ctx.motion);
-            (result, ctx.events.take(), ctx.changed, motion)
+            let changed: Vec<(EquipmentSlot, ItemStack)> = ctx.changed;
+            (
+                result,
+                ctx.events.take(),
+                (changed, ctx.inventory_changed),
+                motion,
+            )
         };
+        let (changed, inventory_changed) = changed;
         if let Some(motion) = motion {
             // Only the knockbacks set the motion here; `knockback` also sets `hasImpulse`,
             // whose motion goes to the trackers at the next tracker pass (D37 amendment).
@@ -600,6 +697,12 @@ impl ServerState {
                 body.sync_motion = true;
             }
             body.motion = motion;
+        }
+        for (slot, stack) in inventory_changed {
+            player
+                .inventory_mut()
+                .items
+                .set(slot, plank_items::ItemSlot::from_stack(stack));
         }
         for (slot, stack) in changed {
             write_equipment(&mut player, slot, stack);
@@ -671,7 +774,9 @@ impl ServerState {
         for event in events {
             // Effect updates and removals (blend bit on a new effect) and the omen sounds
             // are EF's.
-            if self.send_effect_event(connection, &event) {
+            if self.send_effect_event(connection, &event)
+                || self.send_item_event(connection, &event)
+            {
                 continue;
             }
             let Some(player) = self.players.get_mut(&connection) else {
@@ -731,7 +836,13 @@ impl ServerState {
                     debug!("player {entity_id} died from {}", source.kind);
                     self.player_died_from(connection, &source, silent);
                 }
-                LivingEvent::EffectUpdated { .. } | LivingEvent::EffectRemoved { .. } => {}
+                // M10b's item events are `send_item_event`'s.
+                LivingEvent::EffectUpdated { .. }
+                | LivingEvent::EffectRemoved { .. }
+                | LivingEvent::ItemCooldown { .. }
+                | LivingEvent::StopUsingItem
+                | LivingEvent::OthersSound { .. }
+                | LivingEvent::MotionToTrackers(_) => {}
                 LivingEvent::MotionChanged => player.movement.vitals.body.hurt_marked = true,
                 // FO (D28, D30): Paper's immediate `set_health`, the neutral consume sound and
                 // entity event 9 to the eater.
@@ -763,6 +874,43 @@ impl ServerState {
         }
     }
 
+    /// The packets of M10b's living events (B40, B41, B45, B46): a disabled blocking item's
+    /// cooldown and stopped use, a sound to the players in range (the player left out when
+    /// `except_self`), the motion to the trackers only, at once. `false` for the other events.
+    fn send_item_event(&mut self, connection: ConnectionId, event: &LivingEvent) -> bool {
+        match event {
+            LivingEvent::ItemCooldown { group, ticks } => {
+                self.start_cooldown(connection, group, *ticks);
+            }
+            LivingEvent::StopUsingItem => self.stop_using_item(connection),
+            LivingEvent::OthersSound {
+                sound,
+                source,
+                pos,
+                volume,
+                pitch,
+                except_self,
+            } => {
+                let except = except_self.then_some(connection);
+                self.send_sourced_sound_near(except, *sound, *source, *pos, *volume, *pitch);
+            }
+            LivingEvent::MotionToTrackers(motion) => {
+                let Some(entity_id) = self.players.get(&connection).map(Player::entity_id) else {
+                    return true;
+                };
+                if let Some(bytes) = encode(&SetEntityMotion {
+                    entity_id: VarInt(entity_id),
+                    velocity: LpVec3(*motion),
+                }) {
+                    self.tracking
+                        .send_to_player_viewers(connection, &bytes, &mut self.players);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// A sound at the player in the players category: to every player but `except` within
     /// `16 × max(volume, 1)` blocks, in connection order.
     pub(in crate::game) fn send_sound_near(
@@ -773,9 +921,23 @@ impl ServerState {
         volume: f32,
         pitch: f32,
     ) {
+        self.send_sourced_sound_near(except, sound, SoundSource::Players, pos, volume, pitch);
+    }
+
+    /// A sound in `source`: to every player but `except` within `16 × max(volume, 1)`
+    /// blocks of `pos`, in connection order (M10b: the living rules' sounds to the others).
+    pub(in crate::game) fn send_sourced_sound_near(
+        &mut self,
+        except: Option<ConnectionId>,
+        sound: u32,
+        source: SoundSource,
+        pos: Vec3,
+        volume: f32,
+        pitch: f32,
+    ) {
         let packet = Sound {
             sound: SoundEventRef::Registry(i32::try_from(sound).unwrap_or(i32::MAX)),
-            source: VarInt(SoundSource::Players as i32),
+            source: VarInt(source as i32),
             x: sound_coord(pos.x),
             y: sound_coord(pos.y),
             z: sound_coord(pos.z),

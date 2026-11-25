@@ -365,6 +365,8 @@ fn save_load_each_kind() {
             }
             EntityKind::Static(_) => "static",
             EntityKind::Item(_) => "item",
+            EntityKind::Projectile(_) => "projectile",
+            EntityKind::AreaEffectCloud(_) => "cloud",
         })
         .collect();
     assert_eq!(kinds, ["orb", "falling", "tnt", "static"]);

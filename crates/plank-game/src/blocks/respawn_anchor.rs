@@ -115,6 +115,9 @@ pub fn explode(world: &mut dyn BlockWorld, pos: plank_types::BlockPos) {
             interaction,
             source: None,
             damage_source: Some(source),
+            damage: crate::world::explosion::ExplosionDamage::DEFAULT,
+            particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
+            sets_impulse: false,
         },
     );
 }

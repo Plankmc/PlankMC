@@ -11,13 +11,23 @@
 //! W0: the types and the entry points exist with stub bodies; each owner of the M10 design
 //! §3 fills its module. The stub codecs keep their keys as loaded ([`RawKeys`]) so a player
 //! file round-trips until each owner writes its real codec.
+//!
+//! M10b (design B9, B16, B29, B32, W1a seams) adds the stuck arrows' decay ([`arrows`]), the
+//! impulse context ([`impulse`]), the shooter's facts and the inventory to [`LivingCtx`]
+//! (pitch, eyes, known movement, UUID, inventory slots: the weapons of B33–B36 read and use
+//! their ammunition through it), the projectile knockback direction of a damage source
+//! ([`SourceEntity::hurt_knockback`]) and the events of shields, spears and the mace
+//! ([`LivingEvent::ItemCooldown`], [`LivingEvent::StopUsingItem`],
+//! [`LivingEvent::OthersSound`], [`LivingEvent::MotionToTrackers`]).
 
+pub mod arrows;
 pub mod combat_tracker;
 pub mod damage;
 pub mod death_message;
 pub mod effects;
 pub mod experience;
 pub mod food;
+pub mod impulse;
 pub mod knockback;
 pub mod respawn;
 pub mod state;
@@ -117,6 +127,43 @@ pub trait LivingCtx {
     fn source_entity(&mut self, entity: EntityRef) -> Option<SourceEntity> {
         default_source_entity(self.world(), entity)
     }
+
+    // M10b (design B11, B33–B36, B45–B47): the shooter's facts and the inventory.
+
+    /// The UUID (a shot projectile's owner, B10).
+    fn uuid(&self) -> u128 {
+        0
+    }
+    /// Pitch (`shootFromRotation`, the spear's ray).
+    fn pitch(&self) -> f32 {
+        0.0
+    }
+    /// The eye position (a player's eyes: feet + 1.62, crouching 1.27).
+    fn eye_position(&self) -> Vec3 {
+        let feet = self.position();
+        Vec3::new(feet.x, feet.y + 1.62, feet.z)
+    }
+    /// The known movement (`getKnownMovement`: a player's last accepted move delta; B11, B46).
+    fn known_movement(&self) -> Vec3 {
+        Vec3::ZERO
+    }
+    /// The stack in inventory slot `slot` (0–35: hotbar then main inventory; `Player
+    /// .getProjectile`'s search after the hands, B33). Empty by default.
+    fn inventory_item(&self, slot: usize) -> &ItemStack {
+        let _ = slot;
+        empty_stack()
+    }
+    /// Replaces the stack in inventory slot `slot` (0–35; ammunition used, B33). A slot that
+    /// is also the main hand is the same stack.
+    fn set_inventory_item(&mut self, slot: usize, stack: ItemStack) {
+        let _ = (slot, stack);
+    }
+}
+
+/// The empty stack, for the default slot reads.
+pub fn empty_stack() -> &'static ItemStack {
+    static EMPTY: std::sync::OnceLock<ItemStack> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(|| ItemStack::EMPTY)
 }
 
 /// An entity behind a damage source, as the pipeline reads it.
@@ -137,10 +184,17 @@ pub struct SourceEntity {
     pub held_item_name: Option<TextComponent>,
     /// The weapon (`getWeaponItem`: a player's main hand), for Breach.
     pub weapon: ItemStack,
+    /// The knockback direction when this entity is the direct entity of a hurt (M10b B16:
+    /// the projectile's own hurt knockback direction negated, the `(x, z)` handed to
+    /// `knockback`); `None`: the pipeline's default (from the source's position).
+    pub hurt_knockback: Option<(f64, f64)>,
 }
 
-/// [`LivingCtx::source_entity`]'s default.
-fn default_source_entity(world: &mut dyn BlockWorld, entity: EntityRef) -> Option<SourceEntity> {
+/// [`LivingCtx::source_entity`]'s default (also for implementations that adjust it).
+pub fn default_source_entity(
+    world: &mut dyn BlockWorld,
+    entity: EntityRef,
+) -> Option<SourceEntity> {
     match entity {
         EntityRef::Player(id) => world
             .players()
@@ -154,6 +208,7 @@ fn default_source_entity(world: &mut dyn BlockWorld, entity: EntityRef) -> Optio
                 name: TextComponent::text(""),
                 held_item_name: None,
                 weapon: ItemStack::EMPTY,
+                hurt_knockback: None,
             }),
         EntityRef::Stored(id) => world.context_ref().entities.get(id).map(|stored| {
             let living = u16::try_from(stored.base.type_id)
@@ -168,6 +223,7 @@ fn default_source_entity(world: &mut dyn BlockWorld, entity: EntityRef) -> Optio
                 name: TextComponent::text(""),
                 held_item_name: None,
                 weapon: ItemStack::EMPTY,
+                hurt_knockback: crate::entity::projectile::hurt_knockback(stored),
             }
         }),
     }
@@ -249,6 +305,37 @@ pub enum LivingEvent {
     },
     /// `entity_event` to the player itself only (9: the item use finished, D30).
     OwnEntityEvent(i8),
+    // M10b (design B35, B40, B41, B45–B47).
+    /// `addCooldown(group, ticks)` and its `cooldown` packet to the player (a disabled
+    /// shield's group, B41).
+    ItemCooldown {
+        /// The cooldown group.
+        group: String,
+        /// Its length in ticks.
+        ticks: i32,
+    },
+    /// `stopUsingItem` (a disabled shield, B41): the use state and the living flags.
+    StopUsingItem,
+    /// A sound at `pos` heard by the players in range, the entity itself left out when
+    /// `except_self` (the spear's use sound to others, B46; the shield's block sound to all,
+    /// B40).
+    OthersSound {
+        /// `minecraft:sound_event` registry id.
+        sound: u32,
+        /// Category.
+        source: crate::world::events::SoundSource,
+        /// Where.
+        pos: Vec3,
+        /// Volume.
+        volume: f32,
+        /// Pitch.
+        pitch: f32,
+        /// The entity itself does not hear it.
+        except_self: bool,
+    },
+    /// The entity's motion goes to its trackers only (not to a player itself) at once: a
+    /// partial shield block's push of the defender (B40), a jab's knockback (B45).
+    MotionToTrackers(Vec3),
 }
 
 /// The outbox of the living rules.

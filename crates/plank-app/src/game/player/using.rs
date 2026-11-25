@@ -16,9 +16,17 @@
 //!   the destination, level event 2017 at the origin, then `cooldown <group> <ticks>`);
 //! - the cake slices a block use ate are fed to the player ([`ServerState::feed_cake_slices`]):
 //!   Paper's immediate `set_health`, the tick's follows.
+//!
+//! M10b (design B32): a `use_item` that is no consumable may start a use of a bow, a crossbow,
+//! a trident, a shield or a spear ([`ServerState::start_using`], after
+//! [`ServerState::start_consuming`]: `plank_game::interaction::item_use::start`); the release
+//! runs the item's `releaseUsing` through the living rules
+//! (`plank_game::inventory::use_state::release_using_item`: the bow shoots, the trident is
+//! thrown).
 
 use plank_game::blocks::cake::{self, Eater};
 use plank_game::interaction::consume::{self, ConsumeStart};
+use plank_game::interaction::item_use;
 use plank_game::interaction::place_context::Hand;
 use plank_game::inventory::use_state::{self, AfterUse};
 use plank_game::world::events::{SoundSource, WorldEvent};
@@ -46,12 +54,58 @@ const PLAYER_WIDTH: f64 = 0.6;
 const PLAYER_HEIGHT: f64 = 1.8;
 
 impl ServerState {
-    /// `player_action` `RELEASE_USE_ITEM` (status 6): `releaseUsingItem`.
+    /// `player_action` `RELEASE_USE_ITEM` (status 6): `releaseUsingItem` (M10b B32: the item's
+    /// `releaseUsing` when the hand still holds it, then the stop).
     pub(in crate::game) fn release_using_item(&mut self, connection: ConnectionId) {
-        if let Some(player) = self.players.get_mut(&connection) {
+        let using = self
+            .players
+            .get(&connection)
+            .is_some_and(|player| player.living.use_state.is_using());
+        if using {
+            let facts = self.player_facts();
+            if let Some(((), events)) =
+                self.with_player_living(connection, &facts, |state, _, ctx| {
+                    use_state::release_using_item(state, ctx);
+                })
+            {
+                self.apply_living_events(connection, events);
+            }
+        } else if let Some(player) = self.players.get_mut(&connection) {
             player.living.use_state.release();
         }
         self.sync_use_flags(connection);
+    }
+
+    /// `Item.use` of a used-over-time item (M10b B32: bows, crossbows, tridents, shields,
+    /// spears) with `stack` in `hand`: `false` when the stack is none of them, or a charged
+    /// crossbow (the other item rules go on); a refused start (no ammunition, ...) sends
+    /// nothing; a started one sends the used stack to the trackers and the living flags with
+    /// the next tracker pass.
+    pub(in crate::game) fn start_using(
+        &mut self,
+        connection: ConnectionId,
+        hand: Hand,
+        stack: &ItemStack,
+    ) -> bool {
+        if item_use::kind(stack) == item_use::UseKind::None {
+            return false;
+        }
+        let facts = self.player_facts();
+        let Some((start, events)) = self.with_player_living(connection, &facts, |state, _, ctx| {
+            item_use::start(state, ctx, hand, stack)
+        }) else {
+            return false;
+        };
+        self.apply_living_events(connection, events);
+        match start {
+            item_use::UseStart::NotUsed => false,
+            item_use::UseStart::Refused => true,
+            item_use::UseStart::Started => {
+                self.resend_used_stack(connection, use_state::slot_of(hand), stack);
+                self.sync_use_flags(connection);
+                true
+            }
+        }
     }
 
     /// Paper's `set_equipment` of the used hand to the trackers (not the player) at a use's
@@ -211,7 +265,12 @@ impl ServerState {
     }
 
     /// `addCooldown(group, ticks)` and its `cooldown` packet.
-    fn start_cooldown(&mut self, connection: ConnectionId, group: &str, ticks: i32) {
+    pub(in crate::game) fn start_cooldown(
+        &mut self,
+        connection: ConnectionId,
+        group: &str,
+        ticks: i32,
+    ) {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };

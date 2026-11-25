@@ -357,6 +357,9 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
                 interaction,
                 source: Some(EntityRef::Stored(id)),
                 damage_source: None,
+                damage: crate::world::explosion::ExplosionDamage::DEFAULT,
+                particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
+                sets_impulse: false,
             },
         );
         super::remove_entity(world, id, RemovalReason::Discarded);

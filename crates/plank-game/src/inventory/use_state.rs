@@ -16,12 +16,17 @@
 //! What a completion leaves for the application is in [`UseState::after_use`]: a remainder
 //! that did not replace the hand (added to the inventory or thrown), and, the tick after
 //! (S15), chorus fruit's random teleport and the item's cooldown.
+//!
+//! M10b (design B32): the per-tick work and the release go through the item-use kinds
+//! ([`crate::interaction::item_use`]): [`update_using_item`] runs its `on_use_tick`,
+//! [`release_using_item`] its `release_using` when the hand still holds the same item (the
+//! crossbow, used on release, ticks once more) and then stops the use.
 
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
 
-use crate::interaction::consume;
 use crate::interaction::place_context::Hand;
+use crate::interaction::{consume, item_use};
 use crate::living::{LivingCtx, LivingEvent, LivingState};
 
 /// Living flag bit: using an item.
@@ -149,15 +154,37 @@ pub fn updating_using_item(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
     }
 }
 
-/// `updateUsingItem`: the use tick (sounds), then completion when the remaining time
-/// reaches 0.
+/// `updateUsingItem`: the use tick ([`item_use::on_use_tick`]: a consumable's sounds, the
+/// crossbow's charge, the spear's kinetic charge), then completion when the remaining time
+/// reaches 0 (never for an item used on release).
 fn update_using_item(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
     let stack = state.use_state.item.clone();
-    consume::on_use_tick(state, ctx, &stack);
+    let remaining = state.use_state.remaining;
+    item_use::on_use_tick(state, ctx, &stack, remaining);
     state.use_state.remaining -= 1;
-    if state.use_state.remaining == 0 {
+    if state.use_state.remaining == 0 && !item_use::kind(&stack).use_on_release() {
         complete_using_item(state, ctx);
     }
+}
+
+/// `LivingEntity.releaseUsingItem` (`player_action` `RELEASE_USE_ITEM`, M10b B32): when the
+/// used hand still holds the same item, its `releaseUsing` with the remaining ticks
+/// ([`item_use::release_using`]: the bow shoots, the trident is thrown) and, for an item used
+/// on release, one more use tick; then the use stops. A consumable stops with nothing
+/// consumed.
+pub fn release_using_item(state: &mut LivingState, ctx: &mut dyn LivingCtx) {
+    if state.use_state.is_using() && !state.use_state.item.is_empty() {
+        let held = ctx.equipment(state.use_state.slot()).clone();
+        if held.is_same_item(&state.use_state.item) {
+            state.use_state.item = held.clone();
+            let remaining = state.use_state.remaining;
+            item_use::release_using(state, ctx, &held, remaining);
+            if item_use::kind(&held).use_on_release() && state.use_state.is_using() {
+                updating_using_item(state, ctx);
+            }
+        }
+    }
+    state.use_state.release();
 }
 
 /// `ServerPlayer.completeUsingItem`: entity event 9 to the player, then, when the hand still

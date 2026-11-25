@@ -346,6 +346,9 @@ pub fn on_mob_removed(ctx: &mut dyn LivingCtx, instance: &MobEffectInstance, bod
                     interaction: BlockInteraction::TriggerBlock,
                     source,
                     damage_source: None,
+                    damage: crate::world::explosion::ExplosionDamage::DEFAULT,
+                    particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
+                    sets_impulse: false,
                 },
             );
         }

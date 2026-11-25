@@ -70,6 +70,9 @@ fn params(center: Vec3) -> ExplosionParams {
         interaction: explosion::BlockInteraction::Destroy,
         source: None,
         damage_source: None,
+        damage: crate::world::explosion::ExplosionDamage::DEFAULT,
+        particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
+        sets_impulse: false,
     }
 }
 
@@ -202,7 +205,7 @@ fn fuse_80_chain_10_29() {
     let mut world = MemoryWorld::new();
     let id = summoned(&mut world, Vec3::new(8.5, 70.0, 8.5), 5);
     for tick in 1..=5 {
-        crate::entity::tick_entities(&mut world);
+        crate::entity::tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
         world.context().entities.reset_tnt_counter();
         let alive = world.context_ref().entities.get(id).is_some();
         assert_eq!(alive, tick < 5, "tick {tick}");
@@ -215,7 +218,7 @@ fn spigot_cap_100() {
     let ids: Vec<i32> = (0..101)
         .map(|i| summoned(&mut world, Vec3::new(f64::from(i) * 2.0, 100.0, 8.5), 50))
         .collect();
-    crate::entity::tick_entities(&mut world);
+    crate::entity::tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
     let ticked = ids
         .iter()
         .filter(|id| fuse_of(&world, **id) == Some(49))
@@ -224,10 +227,10 @@ fn spigot_cap_100() {
     // The 101st (last in the tick list) skipped its tick.
     assert_eq!(fuse_of(&world, ids[100]), Some(50));
     // Without a reset nobody ticks; after the reset 100 tick again.
-    crate::entity::tick_entities(&mut world);
+    crate::entity::tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
     assert_eq!(fuse_of(&world, ids[0]), Some(49));
     world.context().entities.reset_tnt_counter();
-    crate::entity::tick_entities(&mut world);
+    crate::entity::tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
     assert_eq!(fuse_of(&world, ids[0]), Some(48));
 }
 
@@ -250,7 +253,7 @@ fn explode_before_discard() {
     };
     let item = crate::entity::item::spawn(&mut world, dirt, &spec).unwrap();
     world.context().events.entities.take();
-    crate::entity::tick_entities(&mut world);
+    crate::entity::tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
     let events = world.context().events.entities.take();
     let item_removed = events
         .iter()

@@ -593,6 +593,21 @@ impl Tracking {
         send_to(players, connection, packet);
     }
 
+    /// `sendToTrackingPlayers` of a player: `packet` to the player's viewers only (M10b: a
+    /// partial block's push of the defender, a jab's knockback).
+    pub(in crate::game) fn send_to_player_viewers(
+        &self,
+        connection: ConnectionId,
+        packet: &Bytes,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        if let Some(tracked) = self.tracked.get(&connection) {
+            for viewer in &tracked.seen_by {
+                send_to(players, *viewer, packet);
+            }
+        }
+    }
+
     /// `sendToTrackingPlayers`: `packet` to the viewers of entity `id`.
     pub(in crate::game) fn send_to_entity_viewers(
         &self,

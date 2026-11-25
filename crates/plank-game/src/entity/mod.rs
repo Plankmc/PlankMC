@@ -19,10 +19,15 @@
 //!   TN, ST);
 //! * [`push_up`]: `Block.pushEntitiesUp` (RS).
 //!
+//! M10b (design B8, B9) adds [`projectile`] (the 13 projectile kinds), [`cloud`] (area effect
+//! clouds) and [`players`] (the player port the entity phase passes to the kinds that hurt or
+//! change players at once).
+//!
 //! The entity phase of a tick ([`tick_entities`], D8 step 6b) runs after the block events and
 //! before the block entities, like vanilla.
 
 pub mod activation;
+pub mod cloud;
 pub mod data;
 pub mod events;
 pub mod falling_block;
@@ -31,6 +36,8 @@ pub mod item;
 pub mod nbt;
 pub mod orb;
 pub mod physics;
+pub mod players;
+pub mod projectile;
 pub mod push_up;
 pub mod static_entity;
 pub mod store;
@@ -47,6 +54,7 @@ use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use crate::world::BlockWorld;
 use index::Visibility;
+use players::PlayerPort;
 
 /// Who an entity-facing rule acts on: a record of the store or a player proxy, by entity id
 /// (D5, D6). Block hooks (`entity_inside`, `step_on`, `fall_on`), damage sources and the
@@ -306,7 +314,8 @@ impl EntityBase {
     }
 }
 
-/// What kind of entity a record is (D5); M10b adds the projectiles, M11 the mobs.
+/// What kind of entity a record is (D5); M10b adds the projectiles and clouds (B8), M11 the
+/// mobs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntityKind {
     /// `minecraft:item` (D13).
@@ -319,6 +328,10 @@ pub enum EntityKind {
     PrimedTnt(tnt::PrimedTnt),
     /// A stored, unsimulated entity shown to clients (D41).
     Static(static_entity::StaticEntity),
+    /// One of the 13 projectile kinds (M10b B8).
+    Projectile(Box<projectile::Projectile>),
+    /// `minecraft:area_effect_cloud` (M10b B8, B25).
+    AreaEffectCloud(cloud::AreaEffectCloud),
 }
 
 /// One entity record of the store (D5).
@@ -357,7 +370,11 @@ impl Entity {
 /// inactive tick. Primed TNT and falling blocks are never throttled. Static entities do
 /// nothing. Items run [`item::tick`], or Paper's inactive item tick ([`item::inactive_tick`]:
 /// pickup delay, age, despawn) when inactive.
-pub fn tick_entities(world: &mut dyn BlockWorld) {
+///
+/// M10b (B8, B9): `players` is the port to the players the projectile and cloud ticks hurt
+/// and change at once. Projectiles are never throttled ([`projectile::tick`]); clouds tick
+/// only when active ([`cloud::tick`]).
+pub fn tick_entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
     // (b) Lifecycle.
     let (min_y, height) = (world.min_y(), world.height());
     world.context().entities.set_height(min_y, height);
@@ -380,7 +397,7 @@ pub fn tick_entities(world: &mut dyn BlockWorld) {
     let list = world.context_ref().entities.tick_list().to_vec();
     for id in list {
         if world.context_ref().entities.is_ticking(id) {
-            tick_entity(world, id);
+            tick_entity(world, players, id);
         }
     }
 }
@@ -405,10 +422,12 @@ enum Kind {
     Falling,
     Tnt,
     Static,
+    Projectile,
+    Cloud,
 }
 
 /// One entity of the tick list (`tickNonPassenger`).
-fn tick_entity(world: &mut dyn BlockWorld, id: i32) {
+fn tick_entity(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     let Some(entity) = world.context().entities.get_mut(id) else {
         return;
     };
@@ -422,17 +441,22 @@ fn tick_entity(world: &mut dyn BlockWorld, id: i32) {
         EntityKind::FallingBlock(_) => Kind::Falling,
         EntityKind::PrimedTnt(_) => Kind::Tnt,
         EntityKind::Static(_) => Kind::Static,
+        EntityKind::Projectile(_) => Kind::Projectile,
+        EntityKind::AreaEffectCloud(_) => Kind::Cloud,
     };
     match kind {
         // Never throttled (D7, S4).
         Kind::Falling => falling_block::tick(world, id),
         Kind::Tnt => tnt::tick(world, id),
+        // Never throttled (M10b B8, X1 S3).
+        Kind::Projectile => projectile::tick(world, players, id),
+        Kind::Cloud if activation::is_active(world, id) => cloud::tick(world, players, id),
         Kind::Item if activation::is_active(world, id) => item::tick(world, id),
         Kind::Item => item::inactive_tick(world, id),
         Kind::Orb if activation::is_active(world, id) => orb::tick(world, id),
-        // Static entities never tick; an inactive orb does nothing (`Entity.inactiveTick`,
-        // S4).
-        Kind::Static | Kind::Orb => {}
+        // Static entities never tick; an inactive orb or cloud does nothing
+        // (`Entity.inactiveTick`, S4).
+        Kind::Static | Kind::Orb | Kind::Cloud => {}
     }
 }
 

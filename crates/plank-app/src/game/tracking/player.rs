@@ -19,6 +19,8 @@ use super::*;
 /// (1), frozen ticks (7) and the on-fire flag (shared flags bit 0).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::game) struct LivingData {
+    /// Arrows stuck in the player (index 12, M10b B16).
+    pub arrow_count: i32,
     /// Health.
     pub health: f32,
     /// Absorption.
@@ -37,6 +39,8 @@ pub(in crate::game) struct LivingData {
 
 /// `Entity.DATA_TICKS_FROZEN` (int).
 const TICKS_FROZEN: u8 = 7;
+/// `LivingEntity.DATA_ARROW_COUNT_ID` (int, M10b B16).
+const ARROW_COUNT: u8 = 12;
 /// Shared flags bit of burning (`Entity.FLAG_ONFIRE` = 0).
 const FLAG_ON_FIRE: u8 = 1;
 /// Shared flags bit of invisibility (`Entity.FLAG_INVISIBLE` = 5).
@@ -58,6 +62,8 @@ pub(super) struct AvatarData {
     pub(super) ticks_frozen: i32,
     /// Index 9: health.
     pub(super) health: f32,
+    /// Index 12: stuck arrows (M10b B16).
+    pub(super) arrow_count: i32,
     /// Index 15: main hand (0 left, 1 right).
     pub(super) main_hand: i32,
     /// Index 16: displayed skin parts.
@@ -74,18 +80,20 @@ impl AvatarData {
         pose: pose::STANDING,
         ticks_frozen: 0,
         health: 1.0,
+        arrow_count: 0,
         main_hand: 1,
         skin_parts: 0,
         absorption: 0.0,
     };
 
     /// The indices this model covers, ascending (vanilla's packing order).
-    pub(super) const INDICES: [u8; 8] = [
+    pub(super) const INDICES: [u8; 9] = [
         player_data::SHARED_FLAGS,
         player_data::AIR_SUPPLY,
         player_data::POSE,
         TICKS_FROZEN,
         player_data::HEALTH,
+        ARROW_COUNT,
         player_data::MAIN_HAND,
         player_data::SKIN_PARTS,
         player_data::ABSORPTION,
@@ -98,6 +106,7 @@ impl AvatarData {
             player_data::POSE => EntityDataValue::Pose(self.pose),
             TICKS_FROZEN => EntityDataValue::Int(self.ticks_frozen),
             player_data::HEALTH => EntityDataValue::Float(self.health),
+            ARROW_COUNT => EntityDataValue::Int(self.arrow_count),
             player_data::MAIN_HAND => EntityDataValue::humanoid_arm(self.main_hand),
             player_data::ABSORPTION => EntityDataValue::Float(self.absorption),
             _ => EntityDataValue::Byte(self.skin_parts),
@@ -140,6 +149,7 @@ impl SynchedData {
             air: living.air,
             ticks_frozen: living.ticks_frozen,
             health: living.health,
+            arrow_count: living.arrow_count,
             absorption: living.absorption,
             main_hand: player.main_hand(),
             skin_parts: player.skin_parts(),
@@ -655,6 +665,9 @@ impl Tracking {
         tracked
             .data
             .set(TICKS_FROZEN, |v| v.ticks_frozen = data.ticks_frozen);
+        tracked
+            .data
+            .set(ARROW_COUNT, |v| v.arrow_count = data.arrow_count);
         tracked.data.set_flag(FLAG_ON_FIRE, data.on_fire);
         tracked.data.set_flag(FLAG_INVISIBLE, data.invisible);
         tracked.data.set_flag(FLAG_GLOWING, data.glowing);

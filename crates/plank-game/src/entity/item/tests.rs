@@ -118,7 +118,7 @@ fn count(world: &MemoryWorld, id: i32) -> i32 {
 
 fn steps(world: &mut MemoryWorld, n: u32) {
     for _ in 0..n {
-        tick_entities(world);
+        tick_entities(world, &mut crate::entity::players::NoPlayers);
     }
 }
 

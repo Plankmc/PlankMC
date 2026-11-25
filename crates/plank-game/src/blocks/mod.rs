@@ -14,6 +14,10 @@
 //! (`on_explosion_hit`, `drop_from_explosion`, `was_exploded`), and the modules their bodies
 //! live in: [`contact`], [`falling`], [`tnt`], [`cake`], [`respawn_anchor`], [`bed_spawn`] and
 //! [`dripleaf`].
+//!
+//! M10b (design B28, B38) adds `on_projectile_hit` with the facts a block reads about the
+//! projectile ([`ProjectileFacts`]; the reactions live in [`projectile_hit`]) and the TRIGGER
+//! explosion reactions ([`wind_trigger`]).
 
 pub mod amethyst;
 pub mod bed_spawn;
@@ -26,6 +30,7 @@ pub mod dripleaf;
 pub mod dripstone;
 pub mod falling;
 pub mod families;
+pub mod projectile_hit;
 pub mod reactor;
 pub mod respawn_anchor;
 pub mod shape_update;
@@ -34,6 +39,7 @@ pub mod sign;
 pub mod support;
 pub mod tnt;
 pub mod weathering;
+pub mod wind_trigger;
 
 use std::borrow::Cow;
 
@@ -47,7 +53,7 @@ use crate::entity::EntityRef;
 use crate::entity::physics::inside::InsideEffectCollector;
 use crate::entity::physics::movement::FallDamage;
 use crate::entity::physics::shapes::{CollisionContext, default_collision_shape};
-use crate::interaction::place_context::Placer;
+use crate::interaction::place_context::{Hit, Placer};
 use crate::world::explosion::{self, ExplosionDrops, ExplosionParams};
 use crate::world::flags::UpdateFlags;
 use crate::world::precipitation::Precipitation;
@@ -356,6 +362,48 @@ pub trait BlockBehaviour: Sync + std::fmt::Debug {
     ) {
         let _ = (world, state, pos, explosion);
     }
+
+    // M10b (design B38).
+
+    /// `onProjectileHit`: the projectile described by `projectile` hit `state` at `hit.pos`
+    /// (called from the projectile's block hit before its own reaction). Vanilla's base does
+    /// nothing.
+    fn on_projectile_hit(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        hit: &Hit,
+        projectile: &ProjectileFacts,
+    ) {
+        let _ = (world, state, hit, projectile);
+    }
+}
+
+/// What a block's `on_projectile_hit` reads about the projectile (M10b design B38).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the projectile"
+)]
+pub struct ProjectileFacts {
+    /// The projectile's entity id.
+    pub id: i32,
+    /// Its `minecraft:entity_type` id.
+    pub type_id: i32,
+    /// Its owner, when it resolves.
+    pub owner: Option<EntityRef>,
+    /// The owner is a player.
+    pub owner_is_player: bool,
+    /// The projectile is on fire (`isOnFire`).
+    pub burning: bool,
+    /// Its speed (`getDeltaMovement().length()`).
+    pub speed: f64,
+    /// `Projectile.mayInteract(level, pos)` at the hit block.
+    pub may_interact: bool,
+    /// `Projectile.mayBreak(level)`.
+    pub may_break: bool,
+    /// An `AbstractArrow` (arrows, spectral arrows, tridents).
+    pub is_arrow: bool,
 }
 
 /// Vanilla's base behaviour for every block: no block reacts to anything.

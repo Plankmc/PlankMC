@@ -127,6 +127,9 @@ enum TargetKind {
     FallingBlock,
     /// Any other static entity or primed TNT: attackable, nothing happens (D38).
     Inert,
+    /// A fireball, small fireball or wind charge (`#redirectable_projectile`, M10b B48): the
+    /// attack deflects it ([`ServerState::redirect_projectile`]).
+    Redirectable,
 }
 
 impl TargetKind {
@@ -295,6 +298,8 @@ impl ServerState {
                 self.tracking
                     .strength_event(connection, StrengthEvent::Attack);
             }
+            // M10b (B48): AIM_DEFLECT along the attacker's look (SM).
+            TargetKind::Redirectable => self.redirect_projectile(connection, target.entity.id()),
             TargetKind::FallingBlock | TargetKind::Invalid => {}
         }
     }
@@ -452,10 +457,9 @@ impl ServerState {
         }
     }
 
-    /// `player_action` STAB (status 8): decoded and ignored until M10b's spears.
-    #[allow(clippy::unused_self, reason = "M10b's spears use the state")]
+    /// `player_action` STAB (status 8): the spear's jab (M10b B45, [`ServerState::perform_stab`]).
     pub(in crate::game) fn handle_stab(&mut self, connection: ConnectionId) {
-        tracing::trace!("connection {connection}: spear stab ignored until M10b");
+        self.perform_stab(connection);
     }
 
     /// Paper's post-action `detectEquipmentUpdates` (and the tick's): a main hand that now
@@ -521,7 +525,16 @@ impl ServerState {
             {
                 TargetKind::Invalid
             }
-            EntityKind::PrimedTnt(_) | EntityKind::Static(_) => TargetKind::Inert,
+            // M10b (B48): arrows and tridents kick; redirectable projectiles deflect; the other
+            // projectiles and clouds are attackable with no effect.
+            EntityKind::Projectile(projectile) if projectile.kind.is_arrow() => TargetKind::Invalid,
+            EntityKind::Projectile(projectile) if projectile.kind.is_redirectable() => {
+                TargetKind::Redirectable
+            }
+            EntityKind::PrimedTnt(_)
+            | EntityKind::Static(_)
+            | EntityKind::Projectile(_)
+            | EntityKind::AreaEffectCloud(_) => TargetKind::Inert,
         };
         Some(Target {
             entity: EntityRef::Stored(id),

@@ -6,8 +6,13 @@
 //! Player requests ([`EntityEvent::PlayerHurt`], [`EntityEvent::PlayerPush`],
 //! [`EntityEvent::PlayerIgnite`]) are applied by the application in event order, so the
 //! packets of the hurt pipeline sit where vanilla's do.
+//!
+//! M10b (design B5, B9, B22) adds [`EntityEvent::SoundEntity`] (`sound_entity`: the trident's
+//! throw and Riptide), [`EntityEvent::GameEventTo`] (`game_event` 6 to an owning player) and
+//! [`EntityEvent::PearlTicket`] (an ender pearl's chunk ticket). Projectiles hurt and change
+//! players through [`super::players::PlayerPort`] instead of the player requests.
 
-use plank_types::{BlockPos, Vec3};
+use plank_types::{BlockPos, ChunkPos, Vec3};
 
 use super::RemovalReason;
 use super::physics::movement::MoverType;
@@ -142,6 +147,41 @@ pub enum EntityEvent {
         target: i32,
         /// The offset.
         delta: Vec3,
+    },
+    /// `sound_entity` (118) to the viewers of `entity` (and the player itself, unless it is
+    /// `except`), heard within `16 × max(volume, 1)` blocks (M10b B4, B5: the trident's throw
+    /// and Riptide). PX sends it.
+    SoundEntity {
+        /// `minecraft:sound_event` registry id.
+        sound: u32,
+        /// Category.
+        source: SoundSource,
+        /// The entity the sound follows (a player or a record).
+        entity: i32,
+        /// Volume.
+        volume: f32,
+        /// Pitch.
+        pitch: f32,
+        /// Entity id of the player the sound is not sent to.
+        except: Option<i32>,
+    },
+    /// `game_event` to one player only (M10b B5, B16: event 6 `ARROW_HIT_PLAYER`, value 0, to
+    /// the owning player whose arrow hit another player). PX sends it.
+    GameEventTo {
+        /// The player's entity id.
+        player: i32,
+        /// The game event id.
+        event: u8,
+        /// Its value.
+        value: f32,
+    },
+    /// A live ender pearl asks for an `ender_pearl` ticket (radius 2, 40-tick timeout) at
+    /// `chunk` (M10b B22: its timer ran out or it changed chunk). PP applies it.
+    PearlTicket {
+        /// The owner's UUID.
+        owner: u128,
+        /// The pearl's chunk.
+        chunk: ChunkPos,
     },
 }
 

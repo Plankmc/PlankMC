@@ -85,6 +85,7 @@ impl ServerState {
             // (D30): nothing goes out now, the living flags follow with the tracker pass.
             if self.on_cooldown(connection, &before)
                 || self.start_consuming(connection, hand, &before)
+                || self.start_using(connection, hand, &before)
             {
                 return;
             }

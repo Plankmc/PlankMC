@@ -3,7 +3,7 @@
 //! food, item use, cooldowns, experience and the arrow count.
 //!
 //! The state's own keys ([`OWN_KEYS`]) have their codec here; each component (attributes,
-//! effects, food, experience, respawn) owns its keys.
+//! effects, food, experience, respawn, M10b's impulse context) owns its keys.
 
 use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
@@ -13,6 +13,7 @@ use super::damage::DamageSource;
 use super::effects::Effects;
 use super::experience::Experience;
 use super::food::FoodData;
+use super::impulse::ImpulseContext;
 use super::respawn::RespawnData;
 use crate::attribute::map::AttributeMap;
 use crate::inventory::cooldowns::ItemCooldowns;
@@ -82,8 +83,14 @@ pub struct LivingState {
     pub experience: Experience,
     /// Respawn data and the last death location (players, D32).
     pub respawn: RespawnData,
-    /// Arrows stuck in the entity (synched; M10b).
+    /// Arrows stuck in the entity (synched index 12; M10b B16).
     pub arrow_count: i32,
+    /// `removeArrowTime`: the stuck arrows' decay timer (M10b B16, [`super::arrows`]).
+    pub remove_arrow_time: i32,
+    /// The impulse context (M10b B29; saved, [`super::impulse`]).
+    pub impulse: ImpulseContext,
+    /// `autoSpinAttackTicks`: the Riptide spin left (M10b B36; living flag bit 4, pose 4).
+    pub spin_attack_ticks: i32,
 }
 
 /// A player's fire-immune ticks (`Player.getFireImmuneTicks`): the starting fire ticks are the
@@ -124,6 +131,9 @@ impl LivingState {
             experience: Experience::default(),
             respawn: RespawnData::default(),
             arrow_count: 0,
+            remove_arrow_time: 0,
+            impulse: ImpulseContext::default(),
+            spin_attack_ticks: 0,
         }
     }
 
@@ -138,6 +148,7 @@ impl LivingState {
             food: FoodData::from_nbt(nbt),
             experience: Experience::from_nbt(nbt),
             respawn: RespawnData::from_nbt(nbt),
+            impulse: ImpulseContext::from_nbt(nbt),
             fall_distance: nbt.double("fall_distance").unwrap_or(0.0),
             fire_ticks: nbt.short("Fire").map_or(0, i32::from),
             air: nbt.short("Air").map_or(fresh.air, i32::from),
@@ -179,6 +190,7 @@ impl LivingState {
         self.food.write_nbt(out);
         self.experience.write_nbt(out);
         self.respawn.write_nbt(out);
+        self.impulse.write_nbt(out);
     }
 
     /// `isDeadOrDying`.

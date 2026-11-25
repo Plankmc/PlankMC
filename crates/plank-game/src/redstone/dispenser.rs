@@ -27,10 +27,14 @@
 //! * TNT (M10 design D18): a primed TNT at the bottom centre of the block in front (no owner,
 //!   `entity.tnt.primed`), one item used; when `tnt_explodes` is false the behaviour fails
 //!   (1001) and keeps the item;
+//! * the 13 projectile items (M10b design B37: arrow, tipped and spectral arrows, snowball, the
+//!   three eggs, experience bottle, splash and lingering potions, firework rocket, fire charge,
+//!   wind charge) shoot through [`super::dispense_projectile::dispense`] (its own level events
+//!   1002, 1004, 1018 or 1051, then 2000); while it dispenses nothing they stay inert;
 //! * behaviours that would spawn another entity are inert: nothing happens (no item used, no
-//!   level event): projectiles, spawn eggs, armour stands, mob buckets, and boats and
-//!   minecarts where they would be placed (where vanilla drops them instead, on land or away
-//!   from rails, they are dropped);
+//!   level event): spawn eggs, armour stands, mob buckets, and boats and minecarts where they
+//!   would be placed (where vanilla drops them instead, on land or away from rails, they are
+//!   dropped);
 //! * bone meal (M9b D34): `growCrop`, else `growWaterPlant`, on the block in front
 //!   ([`bone_meal::dispense`]): level event 1505 there and the click when it did something,
 //!   the failed click (1001) otherwise;
@@ -359,6 +363,16 @@ fn dispense_from(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     if behaviour == Behaviour::Inert {
         return;
     }
+    if behaviour == Behaviour::Projectile {
+        // M10b (B37): the projectile behaviour plays its own level events; when it dispenses
+        // nothing the item stays, like an inert behaviour.
+        let mut stack = stack;
+        if super::dispense_projectile::dispense(world, pos, source.facing, &mut stack) {
+            source.set_item(slot, stack);
+            source.close(world);
+        }
+        return;
+    }
     let result = dispense(world, &mut source, slot, stack, behaviour);
     source.set_item(slot, result);
     source.close(world);
@@ -431,11 +445,12 @@ enum Behaviour {
     BoneMeal,
     /// TNT (M10 design D18).
     Tnt,
+    /// The 13 projectile items (M10b design B37).
+    Projectile,
 }
 
-/// Items whose behaviour spawns an entity M10 does not simulate (projectiles, armour stands,
-/// mob buckets).
-const INERT_ITEMS: [&str; 21] = [
+/// The items `ProjectileDispenseBehavior` shoots (M10b design B37).
+const PROJECTILE_ITEMS: [&str; 13] = [
     "arrow",
     "tipped_arrow",
     "spectral_arrow",
@@ -449,6 +464,10 @@ const INERT_ITEMS: [&str; 21] = [
     "firework_rocket",
     "fire_charge",
     "wind_charge",
+];
+
+/// Items whose behaviour spawns an entity M10 does not simulate (armour stands, mob buckets).
+const INERT_ITEMS: [&str; 8] = [
     "armor_stand",
     "salmon_bucket",
     "cod_bucket",
@@ -464,6 +483,9 @@ const INERT_ITEMS: [&str; 21] = [
 fn behaviour_of(world: &dyn BlockWorld, source: &Source, stack: &ItemStack) -> Behaviour {
     let name = stack.item().name();
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    if PROJECTILE_ITEMS.contains(&name) {
+        return Behaviour::Projectile;
+    }
     if INERT_ITEMS.contains(&name) {
         return Behaviour::Inert;
     }
@@ -567,7 +589,8 @@ fn execute(
 ) -> (ItemStack, bool) {
     match behaviour {
         Behaviour::Default => (default_execute(world, source, stack), true),
-        Behaviour::Inert => (stack, true),
+        // The projectile behaviour runs before `dispense` (`dispense_from`).
+        Behaviour::Inert | Behaviour::Projectile => (stack, true),
         Behaviour::NestedDefault => (default_dispense(world, source, stack), true),
         Behaviour::Fail => (stack, false),
         Behaviour::FilledBucket => {

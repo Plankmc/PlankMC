@@ -38,12 +38,24 @@
 //! Pickup offers the stack to the player's inventory through [`PickupInventory`], vanilla's
 //! `Inventory.add` (creative players have infinite materials). The receiving slot's
 //! `container_set_slot` comes from the open menu's broadcast later in the tick.
+//!
+//! # M10b (design B5, B9, B16, B17)
+//!
+//! * Projectiles and clouds are tracked through `projectile_view` (their view and `add_entity`
+//!   data; the generic view while it has none).
+//! * The entity phase lends the domain the player port (`player_port`: `GamePlayers` beside
+//!   the level's blocks), so projectiles hurt and change players at once.
+//! * The outbox's `sound_entity`, `game_event` to one player and pearl tickets are PX's and
+//!   PP's (ignored until then); the touch of arrows is `arrows` (PA).
 
+mod arrows;
 mod drops;
 mod explosion;
 mod falling;
 mod item;
 mod orb;
+mod player_port;
+mod projectile_view;
 mod static_view;
 mod summon;
 
@@ -364,6 +376,10 @@ fn spawn_data(entity: &Entity) -> i32 {
                 _ => 0,
             }
         }
+        // M10b (B5): the owner's entity id.
+        EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => {
+            projectile_view::spawn_data(entity)
+        }
         _ => 0,
     }
 }
@@ -428,6 +444,7 @@ fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
         EntityKind::FallingBlock(_) => falling::view(entity),
         EntityKind::PrimedTnt(_) => explosion::tnt_view(entity),
         EntityKind::Static(_) => static_view::view(entity),
+        EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => projectile_view::view(entity),
     };
     let view = kind_view.unwrap_or_else(|| generic_view(entity, range));
     let base = &entity.base;
@@ -599,8 +616,9 @@ impl ServerState {
         self.tick_items();
         // (b)–(d) The domain entity phase over the store, while the game runs normally.
         if self.tick_rate.runs_normally() {
-            let mut world = self.level_blocks();
-            level::entities(&mut world);
+            // M10b (B9): the players' port beside the level's blocks.
+            let (mut world, mut players) = self.entity_phase_parts();
+            level::entities(&mut world, &mut players);
         }
         // Drain 2b: the phase's world side effects, then the entity outbox.
         self.drain_phase_outbox(mark);
@@ -748,7 +766,12 @@ impl ServerState {
     }
 
     /// The tracker side of one entity event (pairing at once, removals, data, syncs,
-    /// `take_item_entity`, `entity_event`, sounds, level events, transient blocks, teleports).
+    /// `take_item_entity`, `entity_event`, sounds, level events, transient blocks, teleports;
+    /// M10b's `sound_entity`, `game_event` and pearl tickets).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per entity event, each a few lines"
+    )]
     fn apply_entity_event(&mut self, event: &EntityEvent) {
         match event {
             EntityEvent::Spawned { id } => {
@@ -848,6 +871,12 @@ impl ServerState {
                     self.file_player_proxies();
                 }
             }
+            // M10b (B5, B16): `sound_entity` and `game_event` to one player (PX).
+            EntityEvent::SoundEntity { .. } | EntityEvent::GameEventTo { .. } => {
+                self.send_projectile_event(event);
+            }
+            // M10b (B22): an ender pearl's ticket (PP).
+            EntityEvent::PearlTicket { owner, chunk } => self.pearl_ticket(*owner, *chunk),
             // The tracker sends dirty data at its next update (`sendChanges` on `isDirty`); the
             // player requests and explosions are handled by the drain itself.
             EntityEvent::DataDirty { .. }

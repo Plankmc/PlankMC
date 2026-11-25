@@ -42,7 +42,9 @@ mod movement;
 mod death;
 mod experience;
 mod fall;
+mod gliding;
 mod living;
+mod pearls;
 mod respawn;
 mod using;
 
@@ -112,6 +114,8 @@ pub(crate) struct Player {
     /// The living state (M10 D22). W0: a fresh player's; PL (W2) loads it from the player's
     /// file and moves its keys out of `raw` in one go.
     living: plank_game::living::LivingState,
+    /// The ender pearls the player owns (M10b B22, `player/pearls.rs`).
+    pearls: pearls::PlayerPearls,
 }
 
 impl Player {
@@ -198,6 +202,7 @@ impl Player {
             disconnected: false,
             main_hand,
             living: plank_game::living::LivingState::new_player(),
+            pearls: pearls::PlayerPearls::default(),
         }
     }
 

@@ -246,14 +246,16 @@ impl MoveFacts {
         }
     }
 
-    /// The facts of a stored entity (a static entity: no gravity, the default drag).
+    /// The facts of a stored entity (a static entity, a projectile or a cloud: no gravity, the
+    /// default drag).
     pub fn of(entity: &Entity) -> Self {
         let kind = match &entity.kind {
             EntityKind::Item(_) => MotionKind::Item,
             EntityKind::ExperienceOrb(_) => MotionKind::ExperienceOrb,
             EntityKind::FallingBlock(_) => MotionKind::FallingBlock,
             EntityKind::PrimedTnt(_) => MotionKind::PrimedTnt,
-            EntityKind::Static(_) => {
+            // Projectiles move by their own rules (M10b B2); clouds do not move.
+            EntityKind::Static(_) | EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => {
                 return Self {
                     gravity: 0.0,
                     below_offset: support::BELOW_OFFSET,

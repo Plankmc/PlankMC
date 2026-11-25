@@ -10,6 +10,8 @@
 
 use plank_types::ChunkPos;
 
+use crate::entity::players::PlayerPort;
+
 use super::BlockWorld;
 use super::ticks::{TickKind, level as runner};
 
@@ -36,9 +38,10 @@ pub fn block_events(world: &mut dyn BlockWorld) {
 
 /// Step 6b (M10 design D8): the domain part of the entity phase
 /// ([`crate::entity::tick_entities`]); the players' `commonTick` part runs before it and the
-/// entity outbox is drained after it (drain 2b).
-pub fn entities(world: &mut dyn BlockWorld) {
-    crate::entity::tick_entities(world);
+/// entity outbox is drained after it (drain 2b). `players` is the port to the players the
+/// projectile ticks hurt and change at once (M10b B9).
+pub fn entities(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort) {
+    crate::entity::tick_entities(world, players);
 }
 
 /// Step 6b′: the block-entity tickers (D9).

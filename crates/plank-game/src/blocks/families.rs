@@ -94,9 +94,9 @@ use plank_data::blocks::{BLOCKS, block_index};
 use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
-use super::BlockBehaviour;
 use super::reactor::{AnalogKind, GrowingKind, RailKind, Reactor, reactor};
 use super::shape_update::ShapeUpdate;
+use super::{BlockBehaviour, ProjectileFacts};
 use super::{amethyst, cauldron, composter, coral as coral_blocks, shelf, weathering};
 use crate::block_entity::{gateway, jukebox, lectern};
 use crate::entity::EntityRef;
@@ -104,12 +104,12 @@ use crate::entity::physics::inside::InsideEffectCollector;
 use crate::entity::physics::movement::FallDamage;
 use crate::entity::physics::shapes::CollisionContext;
 use crate::growth;
-use crate::interaction::place_context::{PlaceContext, Placer};
+use crate::interaction::place_context::{Hit, PlaceContext, Placer};
 use crate::redstone::{
     bell, bulb, button, comparator, crafter, daylight, diode, dispenser, hopper, lamp, lever, note,
     observer, openable, ore, plate, repeater, signal, torch, trapped, tripwire, wire,
 };
-use crate::world::explosion::ExplosionParams;
+use crate::world::explosion::{BlockInteraction, ExplosionDrops, ExplosionParams};
 use crate::world::flags::UpdateFlags;
 use crate::world::precipitation::Precipitation;
 use crate::world::random::SimpleRandom;
@@ -1471,6 +1471,25 @@ impl BlockBehaviour for FamiliesBehaviour {
         crate::entity::physics::shapes::collision_shape_for(world, state, pos, context)
     }
 
+    // M10b (design B28): a TRIGGER explosion's reactions (doors, trapdoors, gates, buttons,
+    // levers, bells, candles); every other hit keeps the base.
+    fn on_explosion_hit(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        pos: BlockPos,
+        explosion: &ExplosionParams,
+        drops: &mut ExplosionDrops,
+    ) {
+        if explosion.interaction == BlockInteraction::TriggerBlock
+            && crate::blocks::wind_trigger::reacts(state)
+        {
+            crate::blocks::wind_trigger::on_explosion_hit(world, state, pos, explosion, drops);
+        } else {
+            crate::world::explosion::default_on_explosion_hit(world, state, pos, explosion, drops);
+        }
+    }
+
     fn drop_from_explosion(&self, state: u16, explosion: &ExplosionParams) -> bool {
         match reactor(state) {
             Reactor::Tnt => crate::blocks::tnt::drop_from_explosion(state, explosion),
@@ -1487,6 +1506,20 @@ impl BlockBehaviour for FamiliesBehaviour {
     ) {
         if reactor(state) == Reactor::Tnt {
             crate::blocks::tnt::was_exploded(world, state, pos, explosion);
+        }
+    }
+
+    // M10b (design B38): target, TNT, campfires, candles, candle cakes, chorus flowers,
+    // decorated pots, pointed dripstone, bells, the amethyst family and big dripleaf.
+    fn on_projectile_hit(
+        &self,
+        world: &mut dyn BlockWorld,
+        state: u16,
+        hit: &Hit,
+        projectile: &ProjectileFacts,
+    ) {
+        if crate::blocks::projectile_hit::reacts(state) {
+            crate::blocks::projectile_hit::on_projectile_hit(world, state, hit, projectile);
         }
     }
 }

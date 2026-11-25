@@ -22,6 +22,7 @@ pub mod comparator;
 pub mod crafter;
 pub mod daylight;
 pub mod diode;
+pub mod dispense_projectile;
 pub mod dispenser;
 pub mod hopper;
 pub mod interact;

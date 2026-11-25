@@ -296,6 +296,8 @@ pub fn player_tick(
 
     report.steps.push(TickStep::UseItem);
     crate::inventory::use_state::updating_using_item(state, ctx);
+    // M10b (B16): the stuck arrows' decay (`LivingEntity.tick` after the item use).
+    super::arrows::tick(state);
 
     if body.tick_count % 20 == 0 {
         report.steps.push(TickStep::CombatRecheck);

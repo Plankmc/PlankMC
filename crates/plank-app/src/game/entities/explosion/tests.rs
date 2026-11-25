@@ -72,6 +72,7 @@ fn explode_packet_fields_and_order() {
         knockback: vec![(me, Vec3::ZERO)],
         interacts_with_blocks: true,
         silent: true,
+        visuals: plank_game::world::explosion::ExplosionVisuals::DEFAULT,
     });
     let packet = &explodes(&packets(&recorder))[0];
     assert_eq!(packet.player_knockback, Some(Vec3::ZERO));

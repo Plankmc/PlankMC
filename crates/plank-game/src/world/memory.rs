@@ -14,6 +14,12 @@
 //! entities, then applies the entity outbox's player requests (`PlayerHurt`) through
 //! [`crate::living::damage::hurt`].
 //!
+//! M10b (design B9): the players live in a [`MemoryPlayers`], the domain tests' implementation
+//! of the entity phase's [`PlayerPort`]: facts, a [`LivingState`], a motion and a rotation each;
+//! its hurts run the damage pipeline at once and its changes apply at once. After the entity
+//! phase the players' facts (a pearl's teleport) are written back to [`BlockWorld::players`]
+//! and the index.
+//!
 //! Light (M9b design D40): chunks start without light data, which reads as full sky light and
 //! no block light ([`super::light`]); [`MemoryWorld::light_all`] lights every chunk with M8's
 //! engine, and the setters write single levels. The environment, the biome of new chunks and
@@ -26,7 +32,7 @@ use plank_data::dimension::{DimensionType, dimension_type};
 use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
 use plank_items::components::equippable::EquipmentSlot;
-use plank_types::{BlockPos, ChunkPos};
+use plank_types::{BlockPos, ChunkPos, GameMode, Vec3};
 use plank_world::light::{AreaChunk, LightArea, LightChunks, LightEngine, VanillaLightTable};
 use plank_world::{
     BlockEntity, BlockWrite, Chunk, ChunkLight, ContainerKind, LightLayer, LightNibble, LocalPos,
@@ -37,8 +43,11 @@ use super::be_tickers::{self, Ticker};
 use super::updater::NeighborUpdater;
 use super::{BlockWorld, ContainerViewer, Environment, PlayerFacts, WorldContext, level};
 use crate::blocks::{self, BlockBehaviour};
+use crate::entity::EntityRef;
 use crate::entity::events::EntityEvent;
-use crate::living::{Abilities, LivingCtx, LivingEvents, LivingState};
+use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerLiving, PlayerPort};
+use crate::living::damage::{DamageSource, HurtOutcome};
+use crate::living::{Abilities, LivingCtx, LivingEvents, LivingState, SourceEntity};
 
 /// An in-memory world; see the module documentation.
 #[derive(Debug)]
@@ -51,9 +60,8 @@ pub struct MemoryWorld {
     obstacles: Vec<Aabb>,
     viewers: Vec<ContainerViewer>,
     players: Vec<PlayerFacts>,
-    /// The living state and living outbox of each player added with
-    /// [`MemoryWorld::add_player`], by entity id.
-    living: BTreeMap<i32, (LivingState, LivingEvents)>,
+    /// The players added with [`MemoryWorld::add_player`] (M10b: the entity phase's port).
+    ports: MemoryPlayers,
     /// The biome new chunks are filled with.
     biome: u32,
     game_time: i64,
@@ -86,7 +94,7 @@ impl MemoryWorld {
             obstacles: Vec::new(),
             viewers: Vec::new(),
             players: Vec::new(),
-            living: BTreeMap::new(),
+            ports: MemoryPlayers::new(),
             biome: 0,
             game_time: 0,
             context: WorldContext::default(),
@@ -185,41 +193,52 @@ impl MemoryWorld {
     }
 
     /// Adds a player (M10 design D46): their facts ([`BlockWorld::players`]), their proxy in
-    /// the entity index and a fresh player [`LivingState`]. A player with the same entity id
-    /// is replaced.
+    /// the entity index and a fresh player [`LivingState`] (M10b: a [`MemoryPlayer`] of the
+    /// port, UUID = the entity id). A player with the same entity id is replaced.
     pub fn add_player(&mut self, facts: PlayerFacts) {
         let id = facts.entity_id;
         self.players.retain(|player| player.entity_id != id);
         self.players.push(facts);
         self.context.entities.add_player(id, facts.bounding_box);
-        self.living
-            .insert(id, (LivingState::new_player(), LivingEvents::new()));
+        self.ports.add(facts);
     }
 
     /// The living state of the player with entity id `id`.
     pub fn living(&self, id: i32) -> Option<&LivingState> {
-        self.living.get(&id).map(|(state, _)| state)
+        self.ports.get(id).map(|player| &player.state)
     }
 
     /// The living state of the player with entity id `id`, mutable.
     pub fn living_mut(&mut self, id: i32) -> Option<&mut LivingState> {
-        self.living.get_mut(&id).map(|(state, _)| state)
+        self.ports.get_mut(id).map(|player| &mut player.state)
     }
 
     /// The living outbox of the player with entity id `id`, emptied.
     pub fn take_living_events(&mut self, id: i32) -> Vec<crate::living::LivingEvent> {
-        self.living
-            .get_mut(&id)
-            .map_or_else(Vec::new, |(_, events)| events.take())
+        self.ports
+            .get_mut(id)
+            .map_or_else(Vec::new, |player| player.events.take())
     }
 
-    /// The entity phase (M10 design D8): the players' `commonTick` part, the entities, then
-    /// the entity outbox's player requests in order (the other events stay queued).
+    /// The players of the port (M10b B9).
+    pub fn memory_players(&self) -> &MemoryPlayers {
+        &self.ports
+    }
+
+    /// The players of the port, mutable (a test sets a motion, a rotation, gliding).
+    pub fn memory_players_mut(&mut self) -> &mut MemoryPlayers {
+        &mut self.ports
+    }
+
+    /// The entity phase (M10 design D8): the players' `commonTick` part, the entities with the
+    /// players' port (M10b B9), then the entity outbox's player requests in order (the other
+    /// events stay queued); the players' facts are written back.
     fn entity_phase(&mut self) {
-        for (state, _) in self.living.values_mut() {
-            crate::living::tick::common_tick(state);
+        let mut players = std::mem::take(&mut self.ports);
+        for player in players.players.values_mut() {
+            crate::living::tick::common_tick(&mut player.state);
         }
-        level::entities(self);
+        level::entities(self, &mut players);
         let events = self.context.events.entities.take();
         for event in events {
             match event {
@@ -228,18 +247,26 @@ impl MemoryWorld {
                     source,
                     amount,
                 } => {
-                    if let Some((mut state, events)) = self.living.remove(&target) {
-                        let mut ctx = MemoryLivingCtx {
-                            world: self,
-                            id: target,
-                            events,
-                        };
-                        crate::living::damage::hurt(&mut state, &mut ctx, &source, amount);
-                        let events = ctx.events;
-                        self.living.insert(target, (state, events));
-                    }
+                    players.hurt_with(self, target, &source, amount, HitKnockback::FromSource);
                 }
                 other => self.context.events.entities.push(other),
+            }
+        }
+        self.ports = players;
+        self.write_back_players();
+    }
+
+    /// The port's facts back into [`BlockWorld::players`] and the index (a teleport).
+    fn write_back_players(&mut self) {
+        for player in self.ports.players.values() {
+            let id = player.facts.entity_id;
+            if let Some(facts) = self.players.iter_mut().find(|f| f.entity_id == id)
+                && *facts != player.facts
+            {
+                *facts = player.facts;
+                self.context
+                    .entities
+                    .move_player(id, player.facts.bounding_box);
             }
         }
     }
@@ -420,11 +447,218 @@ impl MemoryWorld {
     }
 }
 
-/// The [`LivingCtx`] of a [`MemoryWorld`] player: empty equipment, no abilities.
+/// One player of [`MemoryPlayers`] (M10b B9).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemoryPlayer {
+    /// The facts (feet, box, eyes, game mode, ...).
+    pub facts: PlayerFacts,
+    /// The UUID (the entity id by default).
+    pub uuid: u128,
+    /// The living state.
+    pub state: LivingState,
+    /// The living outbox.
+    pub events: LivingEvents,
+    /// The server-side motion.
+    pub motion: Vec3,
+    /// Yaw.
+    pub yaw: f32,
+    /// Pitch.
+    pub pitch: f32,
+    /// Gliding.
+    pub fall_flying: bool,
+}
+
+/// The domain tests' players and [`PlayerPort`] (M10b B9): facts plus a [`LivingState`] each;
+/// hurts run [`crate::living::damage::hurt`] at once, changes apply at once (empty equipment,
+/// no abilities, as [`MemoryWorld`]'s players).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MemoryPlayers {
+    players: BTreeMap<i32, MemoryPlayer>,
+}
+
+impl MemoryPlayers {
+    /// No players.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds (or replaces) a fresh player with `facts`: a new player's living state, no motion,
+    /// UUID = the entity id.
+    pub fn add(&mut self, facts: PlayerFacts) {
+        let id = facts.entity_id;
+        self.players.insert(
+            id,
+            MemoryPlayer {
+                facts,
+                uuid: u128::from(id.cast_unsigned()),
+                state: LivingState::new_player(),
+                events: LivingEvents::new(),
+                motion: Vec3::ZERO,
+                yaw: 0.0,
+                pitch: 0.0,
+                fall_flying: false,
+            },
+        );
+    }
+
+    /// The player with entity id `id`.
+    pub fn get(&self, id: i32) -> Option<&MemoryPlayer> {
+        self.players.get(&id)
+    }
+
+    /// The player with entity id `id`, mutable.
+    pub fn get_mut(&mut self, id: i32) -> Option<&mut MemoryPlayer> {
+        self.players.get_mut(&id)
+    }
+
+    /// The players in entity id order.
+    pub fn iter(&self) -> impl Iterator<Item = &MemoryPlayer> {
+        self.players.values()
+    }
+
+    /// Runs the damage pipeline for player `target` now with `knockback`.
+    pub fn hurt_with(
+        &mut self,
+        world: &mut dyn BlockWorld,
+        target: i32,
+        source: &DamageSource,
+        amount: f32,
+        knockback: HitKnockback,
+    ) -> HurtOutcome {
+        let Some(player) = self.players.get_mut(&target) else {
+            return HurtOutcome::default();
+        };
+        let mut ctx = MemoryLivingCtx {
+            world,
+            id: target,
+            uuid: player.uuid,
+            facts: player.facts,
+            yaw: player.yaw,
+            pitch: player.pitch,
+            motion: &mut player.motion,
+            knockback,
+            events: &mut player.events,
+        };
+        crate::living::damage::hurt(&mut player.state, &mut ctx, source, amount)
+    }
+}
+
+impl PlayerPort for MemoryPlayers {
+    fn living(&self, player: i32) -> Option<PlayerLiving> {
+        let player = self.players.get(&player)?;
+        let facts = &player.facts;
+        Some(PlayerLiving {
+            entity_id: facts.entity_id,
+            uuid: player.uuid,
+            alive: facts.alive && !player.state.is_dead_or_dying(),
+            spectator: facts.spectator,
+            creative: facts.game_mode == GameMode::Creative,
+            fire_ticks: player.state.fire_ticks,
+            arrow_count: player.state.arrow_count,
+            blocking: crate::combat::shield::is_blocking(&player.state),
+            fall_flying: player.fall_flying,
+            on_ground: facts.on_ground,
+            feet: facts.feet,
+            bounding_box: facts.bounding_box,
+            eyes: facts.eyes,
+            motion: player.motion,
+            yaw: player.yaw,
+            pitch: player.pitch,
+        })
+    }
+
+    fn hurt(&mut self, world: &mut dyn BlockWorld, player: i32, hit: &PlayerHit) -> HurtOutcome {
+        self.hurt_with(world, player, &hit.source, hit.amount, hit.knockback)
+    }
+
+    fn apply(&mut self, world: &mut dyn BlockWorld, player: i32, change: PlayerChange) {
+        let Some(target) = self.players.get_mut(&player) else {
+            return;
+        };
+        match change {
+            PlayerChange::SetFireTicks(ticks) => target.state.fire_ticks = ticks,
+            PlayerChange::Ignite { seconds } => {
+                // `igniteForSeconds`: `seconds × 20` ticks, truncated.
+                #[allow(clippy::cast_possible_truncation, reason = "vanilla's (int) cast")]
+                let ticks = (seconds * 20.0) as i32;
+                crate::living::tick::ignite_for_ticks(&mut target.state, ticks);
+            }
+            PlayerChange::AddArrow => target.state.arrow_count += 1,
+            PlayerChange::AddEffect { effect, source } => {
+                let _ = source;
+                let mut ctx = MemoryLivingCtx {
+                    world,
+                    id: player,
+                    uuid: target.uuid,
+                    facts: target.facts,
+                    yaw: target.yaw,
+                    pitch: target.pitch,
+                    motion: &mut target.motion,
+                    knockback: HitKnockback::FromSource,
+                    events: &mut target.events,
+                };
+                crate::living::effects::add_effect(&mut target.state, &mut ctx, effect);
+            }
+            PlayerChange::Push(motion) => {
+                let m = target.motion;
+                target.motion = Vec3::new(m.x + motion.x, m.y + motion.y, m.z + motion.z);
+            }
+            PlayerChange::Knockback { strength, x, z } => {
+                let resistance = target
+                    .state
+                    .attributes
+                    .value(crate::attribute::definitions::names::KNOCKBACK_RESISTANCE);
+                target.motion = crate::living::knockback::knockback(
+                    target.motion,
+                    target.facts.on_ground,
+                    strength,
+                    x,
+                    z,
+                    resistance,
+                    &mut world.context().entity_random,
+                );
+            }
+            PlayerChange::Teleport { pos, .. } => {
+                let facts = &mut target.facts;
+                let (dx, dy, dz) = (
+                    pos.x - facts.feet.x,
+                    pos.y - facts.feet.y,
+                    pos.z - facts.feet.z,
+                );
+                let b = facts.bounding_box;
+                facts.bounding_box = [
+                    b[0] + dx,
+                    b[1] + dy,
+                    b[2] + dz,
+                    b[3] + dx,
+                    b[4] + dy,
+                    b[5] + dz,
+                ];
+                facts.eyes = Vec3::new(facts.eyes.x + dx, facts.eyes.y + dy, facts.eyes.z + dz);
+                facts.feet = pos;
+            }
+            PlayerChange::Extinguish => target.state.fire_ticks = 0,
+            PlayerChange::SetImpulse { impact } => target
+                .state
+                .impulse
+                .set(impact, crate::living::impulse::IMPACT_GRACE),
+        }
+    }
+}
+
+/// The [`LivingCtx`] of a [`MemoryWorld`] player: empty equipment, no abilities; the facts,
+/// motion and rotation of its [`MemoryPlayer`]; a projectile's knockback direction when the
+/// hurt asks for one.
 struct MemoryLivingCtx<'a> {
-    world: &'a mut MemoryWorld,
+    world: &'a mut dyn BlockWorld,
     id: i32,
-    events: LivingEvents,
+    uuid: u128,
+    facts: PlayerFacts,
+    yaw: f32,
+    pitch: f32,
+    motion: &'a mut Vec3,
+    knockback: HitKnockback,
+    events: &'a mut LivingEvents,
 }
 
 impl LivingCtx for MemoryLivingCtx<'_> {
@@ -434,6 +668,49 @@ impl LivingCtx for MemoryLivingCtx<'_> {
 
     fn world(&mut self) -> &mut dyn BlockWorld {
         self.world
+    }
+
+    fn position(&self) -> Vec3 {
+        self.facts.feet
+    }
+
+    fn yaw(&self) -> f32 {
+        self.yaw
+    }
+
+    fn pitch(&self) -> f32 {
+        self.pitch
+    }
+
+    fn eye_position(&self) -> Vec3 {
+        self.facts.eyes
+    }
+
+    fn uuid(&self) -> u128 {
+        self.uuid
+    }
+
+    fn motion(&self) -> Vec3 {
+        *self.motion
+    }
+
+    fn set_motion(&mut self, motion: Vec3) {
+        // `HitKnockback::None`: the hurt pushes nothing.
+        if self.knockback != HitKnockback::None {
+            *self.motion = motion;
+        }
+    }
+
+    fn on_ground(&self) -> bool {
+        self.facts.on_ground
+    }
+
+    fn source_entity(&mut self, entity: EntityRef) -> Option<SourceEntity> {
+        let mut source = crate::living::default_source_entity(self.world, entity)?;
+        if let HitKnockback::Direction { x, z } = self.knockback {
+            source.hurt_knockback = Some((x, z));
+        }
+        Some(source)
     }
 
     fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
@@ -447,7 +724,7 @@ impl LivingCtx for MemoryLivingCtx<'_> {
     }
 
     fn events(&mut self) -> &mut LivingEvents {
-        &mut self.events
+        self.events
     }
 }
 

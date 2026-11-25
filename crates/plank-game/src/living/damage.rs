@@ -18,6 +18,13 @@
 //! Not in M10: shields (M10b; nothing is ever blocked), the projectile knockback direction
 //! (M10b), statistics and advancements (D4), the `onMobHurt` effect hooks (their effects spawn
 //! mobs, M11), mob kill credit (M11).
+//!
+//! M10b seams (W1a): the blocking hook calls [`crate::combat::shield::apply_item_blocking`]
+//! where vanilla's `applyItemBlocking` runs (after the amount is clamped at 0, before the
+//! freezing and helmet factors) and takes its share off the amount (SH fills the blocking
+//! branch and Paper's outcome); the knockback direction of a full hurt is the direct entity's
+//! [`SourceEntity::hurt_knockback`] when it has one (projectiles, B16), else the source's
+//! position as in M10.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -209,7 +216,7 @@ pub struct HurtOutcome {
     pub hurt: bool,
     /// The damage dealt to health and absorption after every reduction.
     pub dealt: f32,
-    /// The damage a shield blocked (always 0 in M10).
+    /// The damage a shield blocked (M10b B40).
     pub blocked: f32,
     /// The entity died (the totem did not save it).
     pub died: bool,
@@ -322,6 +329,9 @@ pub fn hurt(
         return refused;
     }
     let mut amount = amount.max(0.0);
+    // M10b (B40): `applyItemBlocking`, the blocking item's share (SH).
+    let blocked = crate::combat::shield::apply_item_blocking(state, ctx, source, amount);
+    amount -= blocked;
     if source.is_tagged(tags::IS_FREEZING)
         && entity_type_tagged(ctx.entity_type(), "minecraft:freeze_hurts_extra_types")
     {
@@ -387,7 +397,7 @@ pub fn hurt(
     HurtOutcome {
         hurt: true,
         dealt,
-        blocked: 0.0,
+        blocked,
         died,
     }
 }
@@ -438,10 +448,14 @@ fn full_hurt_events(
     }
     if !source.is_tagged(tags::NO_KNOCKBACK) && source.has_entity() {
         let at = ctx.position();
-        let (x, z) = source
-            .position
-            .or(entities.direct.as_ref().map(|d| d.position))
-            .map_or((0.0, 0.0), |from| (from.x - at.x, from.z - at.z));
+        // M10b (B16): a projectile's own direction first, then the source's position.
+        let (x, z) = match entities.direct.as_ref().and_then(|d| d.hurt_knockback) {
+            Some(direction) => direction,
+            None => source
+                .position
+                .or(entities.direct.as_ref().map(|d| d.position))
+                .map_or((0.0, 0.0), |from| (from.x - at.x, from.z - at.z)),
+        };
         let resistance = state.attributes.value(names::KNOCKBACK_RESISTANCE);
         let motion = ctx.motion();
         let on_ground = ctx.on_ground();
@@ -997,6 +1011,7 @@ mod tests {
             name: TextComponent::text(name),
             held_item_name: None,
             weapon: ItemStack::EMPTY,
+            hurt_knockback: None,
         }
     }
 
