@@ -34,7 +34,9 @@ pub const GRACE_KEY: &str = "current_impulse_context_reset_grace_time";
 pub struct ImpulseContext {
     /// The impact position, when an impulse is current.
     pub impact: Option<Vec3>,
-    /// The fall damage of the current impulse is capped at the impact.
+    /// Set with the impact (kept for callers); vanilla 26.3 caps the fall whenever an impact
+    /// is current (`isIgnoringFallDamageFromCurrentImpulse` is `impact != null`), so the cap
+    /// survives a reload that restores only the impact.
     pub ignore_fall_damage: bool,
     /// Ticks before a landing below the impact resets the context.
     pub grace: i32,
@@ -45,7 +47,8 @@ impl ImpulseContext {
     pub fn set(&mut self, impact: Vec3, grace: i32) {
         self.impact = Some(impact);
         self.ignore_fall_damage = true;
-        self.grace = grace;
+        // `applyPostImpulseGraceTime`: the larger grace wins.
+        self.grace = self.grace.max(grace);
     }
 
     /// The mace's smash (B43): the impact is the lower of the current one and `pos`.
@@ -70,10 +73,10 @@ impl ImpulseContext {
     }
 
     /// The fall distance a landing at height `y` counts: at most `impact.y − y` (never below
-    /// 0) while the current impulse ignores fall damage, else `fall`.
+    /// 0) while an impact is current, else `fall`.
     pub fn effective_fall(&self, fall: f64, y: f64) -> f64 {
         match self.impact {
-            Some(impact) if self.ignore_fall_damage => fall.min((impact.y - y).max(0.0)),
+            Some(impact) => fall.min((impact.y - y).max(0.0)),
             _ => fall,
         }
     }
