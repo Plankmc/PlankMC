@@ -108,7 +108,7 @@ impl ImpulseContext {
         };
         Self {
             impact,
-            ignore_fall_damage: false,
+            ignore_fall_damage: impact.is_some(),
             grace: nbt.int(GRACE_KEY).unwrap_or(0),
         }
     }

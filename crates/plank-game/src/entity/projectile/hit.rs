@@ -1,6 +1,6 @@
 //! Projectile hit detection (M10b design B3, B12; PJ §1.3): the entity sweeps over M10's index
 //! (`EntityStore::query`, players included, D6). The block half is the collider clip of
-//! [`crate::interaction::clip`] ([`clip_collider`](crate::interaction::clip::clip_collider)).
+//! [`crate::interaction::clip`] ([`clip_collider`]).
 //!
 //! The candidates are the entries of the index intersecting `search` (vanilla's
 //! `bbox.expandTowards(motion).inflate(1)`, [`search_box`]) in the index's query order; each
