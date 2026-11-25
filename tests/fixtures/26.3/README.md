@@ -61,6 +61,7 @@ fixtures never depend on the code they test.
 | `m9b-world/eyeblossom/` | `plank-testkit` `tests/paper_m9b_world.rs` `s5_eyeblossom` (M9b spike S5): a throwaway flat Paper 26.3-257 (offline, view and simulation distance 4, `spawn-protection=0`, no structures, no mobs) started through `plank_testkit::tick_cases`, frozen before Alpha joined; closed eyeblossoms placed with RCON at time 6000, then `time set 12600` (later 23500) with `random_tick_speed 64` until the first flip and 0 after it; every `level_particles` and `sound` body Alpha received in the flipping steps |
 | `m10-x3/bodies/` | `plank-testkit` `tests/paper_m10_combat.rs` (M10 spikes S16–S21, X3): throwaway flat Paper 26.3-258 servers (offline, view and simulation distance 4, `spawn-protection=0`, no structures, no mobs, difficulty normal, `natural_health_regeneration false`) started through `plank_testkit::combat_cases`; three to five operators (Attacker, Victim, Observer, Sweeper, Outsider) placed with RCON `tp` at exact positions and rotations, then attacks, punches, interacts, hotbar changes, sprinting and `/damage` in real time (players are never frozen); each staged body is the `nth` body of one packet a player received during one action, plus one report per spike (`s16_pvp_hit.txt` … `s21_damage.txt`) |
 | `m10-x2/bodies/` | `plank-testkit` `tests/paper_m10_living.rs` (M10 spikes S9–S15, X2): throwaway flat Paper 26.3-258 servers (offline, view and simulation distance 4, `spawn-protection=0`, no structures, no mobs, difficulty normal, `natural_health_regeneration false`) started through `plank_testkit::tick_cases::TickServer`; Alpha (and Bravo watching) joined as operators and were scripted in real time with `plank_testkit::living_cases` (players are never frozen): kills, respawns, falls by move packets, contact scenes, effects and eating; each test staged every living-packet body per case (`<test>/<case>/<player>.<index>.<packet>.bin`) and its report (`<test>.txt`); the chosen bodies were copied to `bodies/<packet>.<case>.bin` |
+| `m10b/x1/` | `plank-testkit` `tests/paper_m10b_projectiles.rs` (M10b spikes, X1): throwaway flat Paper 26.3-259 servers (offline, view and simulation distance 4, `spawn-protection=0`, no structures, no mobs, difficulty normal, default Paper configuration) started through `plank_testkit::tick_cases`, frozen before the players joined; projectiles summoned with exact `Motion` between ticks or thrown and shot by scripted players in real time, then frozen steps; `s1/trajectory.<name>.txt` lists `Pos` and `Motion` read after every step with a `tellraw` `nbt` component; every staged body is `<packet>.<test>.<n>.<player>.bin` in `target/fixture-staging/m10b/x1/<test>/` |
 
 A throwaway's clean stop is detected by Paper's `All RegionFile I/O tasks to complete` line:
 26.3 no longer logs vanilla's `ThreadedAnvilChunkStorage: All dimensions are saved`.
@@ -394,6 +395,36 @@ re-encode to the same bytes (`crates/plank-protocol/tests/packet_golden.rs`,
 | `m10/x2/set_experience.respawn_kept.bin` | S11: the experience bar of a respawn with `keep_inventory` |
 | `m10/x2/update_mob_effect.hidden_chain_downgrade.bin` | S14: strength II expired over a hidden strength I: amplifier 0, 699 ticks, no blend flag |
 | `m10/x2/update_mob_effect.speed_ii.bin` | S14: `/effect give speed 30 1`: amplifier 1, 600 ticks, visible, icon and blend |
+
+### Projectile fixtures (`m10b/x1/`)
+
+Trajectories and packet bodies from `plank-testkit` `tests/paper_m10b_projectiles.rs` (the
+manifest `source` is the staged file under `m10b/x1/<test>/`). A trajectory is text: `#`
+comment lines (Paper build, the summon, the columns), then one row per frozen step `tick x y z vx
+vy vz ground` with Rust's shortest exact form of each double (tick 0 is the summoned state; ground
+is `inGround` for arrows and tridents, `OnGround` otherwise); rows are cut after the landing.
+Replay tests feed tick 0 into the domain `tick` and compare every later row exactly. The spike
+answers are in `reference/m10-research/spikes-m10b-x1.md`.
+
+| Fixture | Why |
+|---|---|
+| `m10b/x1/trajectory.arrow.txt` | S1: arrow, motion (1, 0.5, 0): move by the old motion, then drag 0.99f, then gravity 0.05; lands at tick 28 with the 0.05 back-off |
+| `m10b/x1/trajectory.trident.txt` | S1: trident, same motion: identical to the arrow in air |
+| `m10b/x1/trajectory.arrow_water.txt` | S1: arrow inside water, motion (1, 0, 0): water drag 0.6f from the second tick |
+| `m10b/x1/trajectory.snowball.txt` | S1: snowball, motion (1, 0.5, 0): gravity 0.03, drag 0.99f, then the move by the new motion (egg and ender pearl identical) |
+| `m10b/x1/trajectory.snowball_water.txt` | S1: snowball inside water, motion (1, 0, 0): water drag 0.8f from the second tick |
+| `m10b/x1/trajectory.experience_bottle.txt` | S1: experience bottle, motion (1, 0.5, 0): gravity 0.07 |
+| `m10b/x1/trajectory.splash_potion.txt` | S1: water splash potion, motion (1, 0.5, 0): gravity 0.05 (lingering identical) |
+| `m10b/x1/trajectory.small_fireball.txt` | S1: small fireball, motion (0.1, 0, 0), `acceleration_power` 0.05: plus the unit motion times the power, times 0.95f, then the move |
+| `m10b/x1/trajectory.wind_charge.txt` | S1: summoned wind charge, motion (0.5, 0, 0): acceleration 0.1 (summoned default), inertia 1 |
+| `m10b/x1/trajectory.firework.txt` | S1: firework rocket, motion (0.05, 0.1, 0), `LifeTime` 30: x and z times 1.15, y plus 0.04, then the move |
+| `m10b/x1/add_entity.snowball_thrown.bin` | S12: a snowball thrown by a survival player (id 1): data 1 (the owner), spawned at the eye minus 0.1 |
+| `m10b/x1/cooldown.ender_pearl_0.bin` | S12: the ender pearl cooldown ended (duration 0), 20 player ticks after the throw |
+| `m10b/x1/cooldown.wind_charge_10.bin` | S12: a wind charge thrown: group `minecraft:wind_charge`, 10 ticks |
+| `m10b/x1/projectile_power.wind_charge.bin` | S7: a summoned wind charge's acceleration power 0.1 |
+| `m10b/x1/sound_entity.trident_throw.bin` | S14: `item.trident.throw`, player source, on the thrown trident |
+| `m10b/x1/damage_event.trident.bin` | S14: a thrown trident hitting a player: type trident, cause the thrower, direct the trident |
+| `m10b/x1/game_event.arrow_hit_player.bin` | S4: game event 6 to the owner of an arrow that hurt another player |
 
 ### Worlds (`worlds/`)
 

@@ -1610,6 +1610,142 @@
       "kind": "packet",
       "source": "m10-x2/bodies/update_mob_effect.speed_ii.bin",
       "note": "S14: `/effect give speed 30 1`: speed amplifier 1, 600 ticks, flags visible, icon and blend"
+    },
+    {
+      "path": "m10b/x1/trajectory.arrow.txt",
+      "bytes": 2807,
+      "sha256": "3e118e854a5a58aef77a208341543640f5dcda69acafe9eb95109a844e2fd1b6",
+      "kind": "text",
+      "source": "m10b/x1/s1/trajectory.arrow.txt",
+      "note": "S1: an arrow summoned with motion (1, 0.5, 0) in open air: per-tick Pos and Motion (move by the old motion, then drag 0.99f, then gravity 0.05), the landing at tick 28 with the 0.05 back-off"
+    },
+    {
+      "path": "m10b/x1/trajectory.trident.txt",
+      "bytes": 2801,
+      "sha256": "5e05a48e2a30412b00ab79b6ccf56ba37dacf16015935e7ca3e150f8487cf321",
+      "kind": "text",
+      "source": "m10b/x1/s1/trajectory.trident.txt",
+      "note": "S1: a trident with the same motion: identical to the arrow in air (drag 0.99f, gravity 0.05)"
+    },
+    {
+      "path": "m10b/x1/trajectory.arrow_water.txt",
+      "bytes": 1295,
+      "sha256": "3de8912197b87f7dbab8733e74ed0818ab9b46262f1d2c1bcbf982c2fa8e2260",
+      "kind": "text",
+      "source": "m10b/x1/s1/trajectory.arrow_water.txt",
+      "note": "S1: an arrow summoned inside water with motion (1, 0, 0): water drag 0.6f from the second tick"
+    },
+    {
+      "path": "m10b/x1/trajectory.snowball.txt",
+      "bytes": 3336,
+      "sha256": "4944e499c7634e6ee665e184c823b52eec039108cb3290c8ee8802b6436e0244",
+      "kind": "text",
+      "source": "m10b/x1/s1/trajectory.snowball.txt",
+      "note": "S1: a snowball with motion (1, 0.5, 0): gravity 0.03, then drag 0.99f, then the move by the new motion; egg and ender pearl rows are identical"
+    },
+    {
+      "path": "m10b/x1/trajectory.snowball_water.txt",
+      "bytes": 1339,
+      "sha256": "eb40eed799511b3ce1edc10d3810e9fc8491863d91ddf75f21a78e889340ce49",
+      "kind": "text",
+      "source": "m10b/x1/s1/trajectory.snowball_water.txt",
+      "note": "S1: a snowball inside water with motion (1, 0, 0): water drag 0.8f from the second tick"
+    },
+    {
+      "path": "m10b/x1/trajectory.experience_bottle.txt",
+      "bytes": 1769,
+      "sha256": "e6a36348ef1656720ce8fcda75e4fa9abfc028c70e30f414d56f0434925bf2a4",
+      "kind": "text",
+      "source": "m10b/x1/s1/trajectory.experience_bottle.txt",
+      "note": "S1: an experience bottle with motion (1, 0.5, 0): gravity 0.07, drag 0.99f"
+    },
+    {
+      "path": "m10b/x1/trajectory.splash_potion.txt",
+      "bytes": 2418,
+      "sha256": "629ef729154d02a4afd3f211c8593d7d7ee64b7fa3b42cd032147fe6df6a0294",
+      "kind": "text",
+      "source": "m10b/x1/s1/trajectory.splash_potion.txt",
+      "note": "S1: a water splash potion with motion (1, 0.5, 0): gravity 0.05, drag 0.99f; the lingering potion rows are identical"
+    },
+    {
+      "path": "m10b/x1/trajectory.small_fireball.txt",
+      "bytes": 1224,
+      "sha256": "4a4af3ea161502c761c0e1d5ed0888179e4556c9a0cbf69c40281f28e649f46f",
+      "kind": "text",
+      "source": "m10b/x1/s1/trajectory.small_fireball.txt",
+      "note": "S1: a small fireball with motion (0.1, 0, 0) and acceleration_power 0.05: motion + unit(motion) x power, then x 0.95f, then the move"
+    },
+    {
+      "path": "m10b/x1/trajectory.wind_charge.txt",
+      "bytes": 1017,
+      "sha256": "2973f73a89b48ccdafa1f85e319c08b3a52a30680c06a20253ad775597538b6d",
+      "kind": "text",
+      "source": "m10b/x1/s1/trajectory.wind_charge.txt",
+      "note": "S1: a summoned wind charge with motion (0.5, 0, 0): acceleration 0.1 (the summoned default), inertia 1.0"
+    },
+    {
+      "path": "m10b/x1/trajectory.firework.txt",
+      "bytes": 1485,
+      "sha256": "5e7891b6daa9194c00ac11fdd17e0dd01afa58afcc2cc19597bb7e0166ffae5e",
+      "kind": "text",
+      "source": "m10b/x1/s1/trajectory.firework.txt",
+      "note": "S1: a firework rocket with motion (0.05, 0.1, 0) and LifeTime 30, not shot at an angle: x and z x 1.15, y + 0.04, then the move"
+    },
+    {
+      "path": "m10b/x1/add_entity.snowball_thrown.bin",
+      "bytes": 52,
+      "sha256": "cad6ec750e7f4ed348a2c0979ec4aca2424a477a0a68ea8fc7301a7f22952fa2",
+      "kind": "packet",
+      "source": "m10b/x1/s12/add_entity.s12.0.alpha.bin",
+      "note": "S12: a snowball thrown by survival Alpha (id 1): data 1 (the owner id), the spawn at the eye minus 0.1, the shot motion"
+    },
+    {
+      "path": "m10b/x1/cooldown.ender_pearl_0.bin",
+      "bytes": 23,
+      "sha256": "9137a42d01675d0d9b105424cc1d3c886be08b5c88e97cc6409b9cc2c0014c90",
+      "kind": "packet",
+      "source": "m10b/x1/s12/cooldown.s12.1.alpha.bin",
+      "note": "S12: the same group ended (duration 0), 20 player ticks later"
+    },
+    {
+      "path": "m10b/x1/cooldown.wind_charge_10.bin",
+      "bytes": 23,
+      "sha256": "ae77817a9fde7f58de52951c686067b734cf03b726626a09dfe376ac0994c71d",
+      "kind": "packet",
+      "source": "m10b/x1/s12/cooldown.s12.2.alpha.bin",
+      "note": "S12: cooldown minecraft:wind_charge 10 after a throw"
+    },
+    {
+      "path": "m10b/x1/projectile_power.wind_charge.bin",
+      "bytes": 9,
+      "sha256": "23d40c6160b7d8589db5cb533abda97306dbee769ab100cb119ff692461cc905",
+      "kind": "packet",
+      "source": "m10b/x1/s7/projectile_power.s7.0.alpha.bin",
+      "note": "S7: a summoned wind charge's acceleration power 0.1, bundled with its motion"
+    },
+    {
+      "path": "m10b/x1/sound_entity.trident_throw.bin",
+      "bytes": 20,
+      "sha256": "40ee6cd90e07bcc95f8e0f0962e9ff57590aff14da0cf3be692324876af9f147",
+      "kind": "packet",
+      "source": "m10b/x1/s14/sound_entity.s14.0.alpha.bin",
+      "note": "S14: item.trident.throw (player source) on the thrown trident"
+    },
+    {
+      "path": "m10b/x1/damage_event.trident.bin",
+      "bytes": 5,
+      "sha256": "93a4e7a08eb3b8c7c152dc3833926179de336f440a09cbe8e1df0a665a93cdc2",
+      "kind": "packet",
+      "source": "m10b/x1/s14/damage_event.s14.0.alpha.bin",
+      "note": "S14: a thrown trident hitting a survival player: type trident, cause the thrower, direct the trident"
+    },
+    {
+      "path": "m10b/x1/game_event.arrow_hit_player.bin",
+      "bytes": 5,
+      "sha256": "b45482224b439a3d548c65378929b7dcc16a42288530b7b20d5c8103cc879d10",
+      "kind": "packet",
+      "source": "m10b/x1/s4/game_event.s4.0.alpha.bin",
+      "note": "S4: game event 6 (arrow hit player) sent to the owner of an arrow that hurt another player"
     }
   ]
 }

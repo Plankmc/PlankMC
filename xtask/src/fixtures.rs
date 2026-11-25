@@ -36,8 +36,10 @@ const FIXTURE_DIR: &str = "tests/fixtures/26.3";
 /// orders are tested against, plus the debug and tick packet bodies — when the folder was
 /// already within 2 KiB of the old budget, and by 64 KiB in M9b (W0-A) for `m9b/` — the climate
 /// cases (38 KiB) the environment port is tested against, plus the M9b spikes' packet bodies —
-/// when 24 KiB were left.
-pub const SIZE_BUDGET: u64 = (450 + 64 + 64) * 1024;
+/// when 24 KiB were left, and by 64 KiB in M10b (W0) for `m10b/` — the projectile trajectories
+/// (20 KiB) the movement families are replayed against, plus the spikes' packet bodies — when
+/// half a KiB was left.
+pub const SIZE_BUDGET: u64 = (450 + 64 + 64 + 64) * 1024;
 
 /// Files of the fixture folder that describe the fixtures and are not listed in the manifest.
 const META_FILES: [&str; 3] = ["MANIFEST.json", "SELECTION.json", "README.md"];

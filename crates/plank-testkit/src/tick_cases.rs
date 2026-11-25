@@ -124,12 +124,14 @@ use plank_nbt::{Compound, Tag};
 use plank_net::RconSettings;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    AddEntity, AddTransientBlock, BlockEntityData, BlockEvent, BlockUpdate, ContainerClose,
-    ContainerSetData, DebugEvent, DebugEventValue, EntityDataValue, EntityEvent,
-    EntityPositionSync, Explode, InteractionHand, LevelEvent, MoveEntityPos, MoveEntityPosRot,
-    MoveEntityRot, OpenScreen, ParticleOptions, PositionPath, RemoveEntities, SectionBlocksUpdate,
-    SetEntityData, SetEntityMotion, SetExperience, Sound, SoundEntity, SoundEventRef,
-    TakeItemEntity, TeleportEntity, VecDelta, debug_subscription, unpack_degrees,
+    AddEntity, AddTransientBlock, Animate, BlockEntityData, BlockEvent, BlockUpdate,
+    ContainerClose, ContainerSetData, Cooldown, DamageEvent, DebugEvent, DebugEventValue,
+    EntityDataValue, EntityEvent, EntityPositionSync, Explode, GameEvent, HurtAnimation,
+    InteractionHand, LevelEvent, MoveEntityPos, MoveEntityPosRot, MoveEntityRot, OpenScreen,
+    ParticleOptions, PlayerPosition, PositionPath, ProjectilePower, RemoveEntities,
+    RemoveMobEffect, SectionBlocksUpdate, SetEntityData, SetEntityMotion, SetExperience, SetHealth,
+    Sound, SoundEntity, SoundEventRef, TakeItemEntity, TeleportEntity, UpdateMobEffect, VecDelta,
+    debug_subscription, unpack_degrees,
 };
 use plank_protocol::types::VarInt;
 use plank_protocol::{Decode, State, decode_exact};
@@ -680,6 +682,9 @@ pub fn is_rendered_full(
     if entities.entities && is_entity_signal(packet.id) {
         return true;
     }
+    if entities.entities && entities.projectiles && is_projectile_signal(packet.id) {
+        return true;
+    }
     if is_rendered(packet.id, options) {
         return true;
     }
@@ -849,6 +854,10 @@ fn extra_line(
 /// What [`render_full`] shows of the entity packets (M10 design §3 W0b, X1). Everything is off
 /// by default, so scripts that do not ask render exactly as before.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent render switches, like RenderOptions"
+)]
 pub struct EntityRender {
     /// Entity packets, in arrival order: `add_entity E1 item at (x, y, z) data 0`,
     /// `entity_data E1 [8=1 dirt]`, `motion E1`, `move E1 (dx, dy, dz)/4096 ground`,
@@ -862,6 +871,15 @@ pub struct EntityRender {
     pub motion: bool,
     /// With `entities`: the values of `set_entity_data` (off: only the indices).
     pub data: bool,
+    /// With `entities` (M10b W0): the owner of a spawn whose `add_entity` data names a known
+    /// entity (`data 7 (owner @Alpha)`), and the packets of shooting and being hit:
+    /// `projectile_power E1 0.1`, `cooldown minecraft:ender_pearl 20`, `game_event 6 0`,
+    /// `damage_event @Bravo minecraft:arrow cause @Alpha direct E1`, `hurt_animation @Bravo
+    /// yaw 90`, `set_health 14 food 20 saturation 5`, `equipment @Alpha 0=1 bow`, `effect
+    /// @Bravo minecraft:poison amplifier 0 duration 100 flags 2`, `remove_effect …`,
+    /// `animate @Alpha 0` and `player_position (x, y, z) yaw 0 pitch 0` (a teleport of the
+    /// receiving player).
+    pub projectiles: bool,
 }
 
 impl EntityRender {
@@ -870,12 +888,22 @@ impl EntityRender {
         entities: true,
         motion: true,
         data: true,
+        projectiles: false,
     };
     /// Every entity packet with its data, motions hidden.
     pub const NO_MOTION: Self = Self {
         entities: true,
         motion: false,
         data: true,
+        projectiles: false,
+    };
+    /// [`EntityRender::ALL`] plus the owners and the shooting and hit packets
+    /// ([`EntityRender::projectiles`]).
+    pub const PROJECTILES: Self = Self {
+        entities: true,
+        motion: true,
+        data: true,
+        projectiles: true,
     };
 }
 
@@ -912,6 +940,11 @@ impl EntityLabels {
             .unwrap_or_else(|| format!("#{id}"))
     }
 
+    /// The label of `id` when it has one.
+    fn known(&self, id: i32) -> Option<&str> {
+        self.by_id.get(&id).map(String::as_str)
+    }
+
     /// The entity id labelled `label`.
     pub fn id_of(&self, label: &str) -> Option<i32> {
         self.by_id
@@ -945,6 +978,114 @@ fn is_entity_signal(id: i32) -> bool {
             | cb::SOUND_ENTITY
             | cb::SET_EXPERIENCE
     )
+}
+
+/// Whether a clientbound id is one of the shooting and hit packets [`EntityRender::projectiles`]
+/// shows (each keeps a step's settle going).
+fn is_projectile_signal(id: i32) -> bool {
+    matches!(
+        id,
+        cb::PROJECTILE_POWER
+            | cb::COOLDOWN
+            | cb::GAME_EVENT
+            | cb::DAMAGE_EVENT
+            | cb::HURT_ANIMATION
+            | cb::SET_HEALTH
+            | cb::SET_EQUIPMENT
+            | cb::UPDATE_MOB_EFFECT
+            | cb::REMOVE_MOB_EFFECT
+            | cb::ANIMATE
+            | cb::PLAYER_POSITION
+    )
+}
+
+/// One of the packets [`is_projectile_signal`] lists, as a line.
+fn projectile_line(packet: &Captured, labels: &EntityLabels) -> Option<String> {
+    let body = packet.body.as_slice();
+    let n = |id: i32| labels.label(id);
+    let text = match packet.id {
+        cb::PROJECTILE_POWER => decoded::<ProjectilePower>(body).map(|p| {
+            format!(
+                "projectile_power {} {}",
+                n(p.entity_id.0),
+                p.acceleration_power
+            )
+        }),
+        cb::COOLDOWN => {
+            decoded::<Cooldown>(body).map(|c| format!("cooldown {} {}", c.group, c.duration.0))
+        }
+        cb::GAME_EVENT => {
+            decoded::<GameEvent>(body).map(|g| format!("game_event {} {}", g.event, g.param))
+        }
+        cb::DAMAGE_EVENT => decoded::<DamageEvent>(body).map(|d| {
+            let position = d
+                .source_position
+                .map_or_else(String::new, |p| format!(" at {}", exact3(p.x, p.y, p.z)));
+            format!(
+                "damage_event {} {} cause {} direct {}{position}",
+                n(d.entity_id.0),
+                entry("minecraft:damage_type", d.source_type.0),
+                d.source_cause_id.0.map_or_else(|| "-".to_owned(), n),
+                d.source_direct_id.0.map_or_else(|| "-".to_owned(), n),
+            )
+        }),
+        cb::HURT_ANIMATION => decoded::<HurtAnimation>(body)
+            .map(|h| format!("hurt_animation {} yaw {}", n(h.entity_id.0), h.yaw)),
+        cb::SET_HEALTH => decoded::<SetHealth>(body).map(|h| {
+            format!(
+                "set_health {} food {} saturation {}",
+                h.health, h.food.0, h.saturation
+            )
+        }),
+        cb::SET_EQUIPMENT => {
+            stacks::install();
+            match stacks::decode_set_equipment(body) {
+                Ok(e) => {
+                    let entries: Vec<String> = e
+                        .entries
+                        .iter()
+                        .map(|s| format!("{}={}", s.slot, encoded_text(&s.stack)))
+                        .collect();
+                    Ok(format!(
+                        "equipment {} {}",
+                        n(e.entity_id.0),
+                        entries.join(" ")
+                    ))
+                }
+                Err(e) => Ok(format!("equipment <undecodable: {e:#}> {}", hex(body))),
+            }
+        }
+        cb::UPDATE_MOB_EFFECT => decoded::<UpdateMobEffect>(body).map(|e| {
+            format!(
+                "effect {} {} amplifier {} duration {} flags {}",
+                n(e.entity_id.0),
+                entry("minecraft:mob_effect", e.effect.0),
+                e.amplifier.0,
+                e.duration.0,
+                e.flags
+            )
+        }),
+        cb::REMOVE_MOB_EFFECT => decoded::<RemoveMobEffect>(body).map(|e| {
+            format!(
+                "remove_effect {} {}",
+                n(e.entity_id.0),
+                entry("minecraft:mob_effect", e.effect.0)
+            )
+        }),
+        cb::ANIMATE => {
+            decoded::<Animate>(body).map(|a| format!("animate {} {}", n(a.entity_id.0), a.action))
+        }
+        cb::PLAYER_POSITION => decoded::<PlayerPosition>(body).map(|p| {
+            format!(
+                "player_position {} yaw {} pitch {}",
+                exact3(p.x, p.y, p.z),
+                p.yaw,
+                p.pitch
+            )
+        }),
+        _ => return None,
+    };
+    Some(text.unwrap_or_else(|e| format!("{} {e}", packet.name())))
 }
 
 /// A vector of doubles as `(x, y, z)` with Rust's shortest exact form.
@@ -1104,8 +1245,15 @@ fn entity_line(
             } else {
                 String::new()
             };
+            let owner = if entities.projectiles && add.data.0 != 0 {
+                labels
+                    .known(add.data.0)
+                    .map_or_else(String::new, |owner| format!(" (owner {owner})"))
+            } else {
+                String::new()
+            };
             format!(
-                "add_entity {label} {} at {} data {}{motion}",
+                "add_entity {label} {} at {} data {}{owner}{motion}",
                 entry("minecraft:entity_type", add.entity_type.0),
                 exact3(add.x, add.y, add.z),
                 add.data.0
@@ -1170,6 +1318,9 @@ fn entity_line(
         }),
         cb::ENTITY_POSITION_SYNC => {
             decoded::<EntityPositionSync>(body).map(|m| sync_text(&m, labels))
+        }
+        _ if entities.projectiles && is_projectile_signal(packet.id) => {
+            return projectile_line(packet, labels);
         }
         _ => return other_entity_line(packet, labels),
     };

@@ -1121,6 +1121,108 @@
       "from": "m10-x2/bodies/update_mob_effect.speed_ii.bin",
       "kind": "packet",
       "reason": "S14: `/effect give speed 30 1`: speed amplifier 1, 600 ticks, flags visible, icon and blend"
+    },
+    {
+      "out": "m10b/x1/trajectory.arrow.txt",
+      "from": "m10b/x1/s1/trajectory.arrow.txt",
+      "kind": "text",
+      "reason": "S1: an arrow summoned with motion (1, 0.5, 0) in open air: per-tick Pos and Motion (move by the old motion, then drag 0.99f, then gravity 0.05), the landing at tick 28 with the 0.05 back-off (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/trajectory.trident.txt",
+      "from": "m10b/x1/s1/trajectory.trident.txt",
+      "kind": "text",
+      "reason": "S1: a trident with the same motion: identical to the arrow in air (drag 0.99f, gravity 0.05) (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/trajectory.arrow_water.txt",
+      "from": "m10b/x1/s1/trajectory.arrow_water.txt",
+      "kind": "text",
+      "reason": "S1: an arrow summoned inside water with motion (1, 0, 0): water drag 0.6f from the second tick (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/trajectory.snowball.txt",
+      "from": "m10b/x1/s1/trajectory.snowball.txt",
+      "kind": "text",
+      "reason": "S1: a snowball with motion (1, 0.5, 0): gravity 0.03, then drag 0.99f, then the move by the new motion; egg and ender pearl rows are identical (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/trajectory.snowball_water.txt",
+      "from": "m10b/x1/s1/trajectory.snowball_water.txt",
+      "kind": "text",
+      "reason": "S1: a snowball inside water with motion (1, 0, 0): water drag 0.8f from the second tick (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/trajectory.experience_bottle.txt",
+      "from": "m10b/x1/s1/trajectory.experience_bottle.txt",
+      "kind": "text",
+      "reason": "S1: an experience bottle with motion (1, 0.5, 0): gravity 0.07, drag 0.99f (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/trajectory.splash_potion.txt",
+      "from": "m10b/x1/s1/trajectory.splash_potion.txt",
+      "kind": "text",
+      "reason": "S1: a water splash potion with motion (1, 0.5, 0): gravity 0.05, drag 0.99f; the lingering potion rows are identical (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/trajectory.small_fireball.txt",
+      "from": "m10b/x1/s1/trajectory.small_fireball.txt",
+      "kind": "text",
+      "reason": "S1: a small fireball with motion (0.1, 0, 0) and acceleration_power 0.05: motion + unit(motion) x power, then x 0.95f, then the move (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/trajectory.wind_charge.txt",
+      "from": "m10b/x1/s1/trajectory.wind_charge.txt",
+      "kind": "text",
+      "reason": "S1: a summoned wind charge with motion (0.5, 0, 0): acceleration 0.1 (the summoned default), inertia 1.0 (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/trajectory.firework.txt",
+      "from": "m10b/x1/s1/trajectory.firework.txt",
+      "kind": "text",
+      "reason": "S1: a firework rocket with motion (0.05, 0.1, 0) and LifeTime 30, not shot at an angle: x and z x 1.15, y + 0.04, then the move (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/add_entity.snowball_thrown.bin",
+      "from": "m10b/x1/s12/add_entity.s12.0.alpha.bin",
+      "kind": "packet",
+      "reason": "S12: a snowball thrown by survival Alpha (id 1): data 1 (the owner id), the spawn at the eye minus 0.1, the shot motion (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/cooldown.ender_pearl_0.bin",
+      "from": "m10b/x1/s12/cooldown.s12.1.alpha.bin",
+      "kind": "packet",
+      "reason": "S12: the same group ended (duration 0), 20 player ticks later (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/cooldown.wind_charge_10.bin",
+      "from": "m10b/x1/s12/cooldown.s12.2.alpha.bin",
+      "kind": "packet",
+      "reason": "S12: cooldown minecraft:wind_charge 10 after a throw (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/projectile_power.wind_charge.bin",
+      "from": "m10b/x1/s7/projectile_power.s7.0.alpha.bin",
+      "kind": "packet",
+      "reason": "S7: a summoned wind charge's acceleration power 0.1, bundled with its motion (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/sound_entity.trident_throw.bin",
+      "from": "m10b/x1/s14/sound_entity.s14.0.alpha.bin",
+      "kind": "packet",
+      "reason": "S14: item.trident.throw (player source) on the thrown trident (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/damage_event.trident.bin",
+      "from": "m10b/x1/s14/damage_event.s14.0.alpha.bin",
+      "kind": "packet",
+      "reason": "S14: a thrown trident hitting a survival player: type trident, cause the thrower, direct the trident (M10b W0 X1)"
+    },
+    {
+      "out": "m10b/x1/game_event.arrow_hit_player.bin",
+      "from": "m10b/x1/s4/game_event.s4.0.alpha.bin",
+      "kind": "packet",
+      "reason": "S4: game event 6 (arrow hit player) sent to the owner of an arrow that hurt another player (M10b W0 X1)"
     }
   ],
   "derived": [
