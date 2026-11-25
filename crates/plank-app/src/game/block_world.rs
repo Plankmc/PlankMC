@@ -47,10 +47,11 @@ use super::ServerState;
 use super::chunks::ChunkManager;
 use super::world_state::game_rules::GameRules;
 
-/// Half the width of a standing player's bounding box.
-const PLAYER_HALF_WIDTH: f64 = 0.3;
-/// Height of a standing player's bounding box.
-const PLAYER_HEIGHT: f64 = 1.8;
+/// Half the width of a standing player's bounding box: vanilla halves the float width (0.6f /
+/// 2.0f) and widens it, 0.30000001192092896 (a jab at a far face exactly 2.0 away hits, X2 S12).
+const PLAYER_HALF_WIDTH: f64 = 0.3_f32 as f64;
+/// Height of a standing player's bounding box (1.8f widened).
+const PLAYER_HEIGHT: f64 = 1.8_f32 as f64;
 /// Height of a crouching player's bounding box.
 const CROUCHING_HEIGHT: f64 = 1.5;
 /// Eye height of a standing player (1.62f widened, like `getEyeY`).
