@@ -141,6 +141,12 @@ impl Player {
         &mut self.movement.vitals
     }
 
+    /// `hasClientLoaded` as the living rules read it: `player_loaded` arrived or the 60-tick
+    /// fallback ran out, and the player is not waiting to respawn.
+    pub(in crate::game) fn has_client_loaded(&self) -> bool {
+        self.movement.has_client_loaded()
+    }
+
     /// `readAdditionalSaveData` for the living state (D22): the stored keys become the living
     /// state (the attribute map through `AttributeMap::load`) and the body. A player reset to
     /// full health (D12) gets the maximum health. Runs once, when the player is placed.
@@ -186,8 +192,9 @@ impl Player {
         Some(Arc::new(doc))
     }
 
-    /// The abilities as the living rules read them.
-    fn living_abilities(&self) -> Abilities {
+    /// The abilities as the living rules read them (the player's own, which the game mode
+    /// adjusted when it changed).
+    pub(in crate::game) fn living_abilities(&self) -> Abilities {
         Abilities {
             invulnerable: self.abilities.invulnerable,
             flying: self.abilities.flying,
@@ -199,12 +206,14 @@ impl Player {
 
 /// The [`LivingCtx`] of a player: the level, its equipment (a snapshot in
 /// [`EQUIPMENT_ORDER`]; changes are written back afterwards), its abilities, its position,
-/// motion and load state, the players as damage sources, and the outbox.
+/// motion and load state, the players as damage sources, and the outbox. The living tick and
+/// the player port (`entities::player_port`, M10b B9) both build it ([`PlayerCtx::new`]) and
+/// write it back ([`PlayerCtx::finish`]).
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent facts of the player"
 )]
-struct PlayerCtx<'a> {
+pub(in crate::game) struct PlayerCtx<'a> {
     world: &'a mut dyn BlockWorld,
     entity_id: i32,
     equipment: [ItemStack; 8],
@@ -227,6 +236,103 @@ struct PlayerCtx<'a> {
     known_movement: Vec3,
     inventory: Vec<ItemStack>,
     inventory_changed: Vec<(usize, ItemStack)>,
+    /// M10b (B9, B16): the knockback direction replacing a stored direct entity's own (the
+    /// player port's `HitKnockback::Direction`); `None`: the entity's own.
+    direct_knockback: Option<(f64, f64)>,
+}
+
+impl<'a> PlayerCtx<'a> {
+    /// The context of `player` over `world`, with its eyes at `eyes` and `sources` as the
+    /// players behind damage sources ([`damage_sources`]).
+    pub(in crate::game) fn new(
+        world: &'a mut dyn BlockWorld,
+        player: &Player,
+        eyes: Vec3,
+        sources: Vec<(i32, SourceEntity)>,
+    ) -> Self {
+        let vitals = &player.movement.vitals;
+        Self {
+            world,
+            entity_id: player.entity_id(),
+            equipment: crate::game::inventory::equipment::current_equipment(player),
+            changed: Vec::new(),
+            abilities: player.living_abilities(),
+            position: player.pos(),
+            yaw: player.yaw(),
+            on_ground: player.on_ground(),
+            in_water: vitals.body.was_touching_water,
+            client_loaded: player.has_client_loaded(),
+            motion: vitals.body.motion,
+            motion_set: false,
+            sources,
+            events: LivingEvents::new(),
+            // M10b (B11, B33): the shooter's facts and the inventory.
+            uuid: player.uuid().as_u128(),
+            pitch: player.pitch(),
+            eyes,
+            known_movement: vitals.known_movement,
+            inventory: (0..INVENTORY_SLOTS)
+                .map(|slot| player.inventory().items.client_view(slot))
+                .collect(),
+            inventory_changed: Vec::new(),
+            direct_knockback: None,
+        }
+    }
+
+    /// The knockback direction that replaces a stored direct entity's own (see the field).
+    pub(in crate::game) fn with_direct_knockback(mut self, direction: Option<(f64, f64)>) -> Self {
+        self.direct_knockback = direction;
+        self
+    }
+
+    /// Writes the context's changes back into `player` (the motion a knockback set, unless
+    /// `drop_motion`; the inventory, then the equipment) and returns the living events raised,
+    /// in order.
+    pub(in crate::game) fn finish(
+        self,
+        player: &mut Player,
+        drop_motion: bool,
+    ) -> Vec<LivingEvent> {
+        let Self {
+            changed,
+            motion,
+            motion_set,
+            mut events,
+            inventory_changed,
+            ..
+        } = self;
+        if motion_set && !drop_motion {
+            // Only the knockbacks set the motion here; `knockback` also sets `hasImpulse`,
+            // whose motion goes to the trackers at the next tracker pass (D37 amendment).
+            let body = &mut player.movement.vitals.body;
+            if body.motion != motion {
+                body.sync_motion = true;
+            }
+            body.motion = motion;
+        }
+        for (slot, stack) in inventory_changed {
+            player
+                .inventory_mut()
+                .items
+                .set(slot, plank_items::ItemSlot::from_stack(stack));
+        }
+        for (slot, stack) in changed {
+            write_equipment(player, slot, stack);
+        }
+        events.take()
+    }
+}
+
+/// The players as damage sources ([`source_of`]), in entity id order.
+pub(in crate::game) fn damage_sources<'p>(
+    players: impl IntoIterator<Item = &'p Player>,
+) -> Vec<(i32, SourceEntity)> {
+    let mut sources: Vec<(i32, SourceEntity)> = players
+        .into_iter()
+        .map(|player| (player.entity_id(), source_of(player)))
+        .collect();
+    sources.sort_unstable_by_key(|(id, _)| *id);
+    sources
 }
 
 impl LivingCtx for PlayerCtx<'_> {
@@ -296,7 +402,9 @@ impl LivingCtx for PlayerCtx<'_> {
                 .map(|(_, source)| source.clone()),
             EntityRef::Stored(id) => {
                 let stored = self.world.context_ref().entities.get(id)?;
-                let hurt_knockback = plank_game::entity::projectile::hurt_knockback(stored);
+                let hurt_knockback = self
+                    .direct_knockback
+                    .or_else(|| plank_game::entity::projectile::hurt_knockback(stored));
                 let living = u16::try_from(stored.base.type_id)
                     .ok()
                     .and_then(plank_data::entities::entity_type)
@@ -310,6 +418,7 @@ impl LivingCtx for PlayerCtx<'_> {
                     held_item_name: None,
                     weapon: ItemStack::EMPTY,
                     hurt_knockback,
+                    using_other_item: false,
                 })
             }
         }
@@ -346,8 +455,10 @@ impl LivingCtx for PlayerCtx<'_> {
 }
 
 /// A player as a damage source: position, game mode, display name, the main hand's name
-/// when it has a custom one (`death.attack.*.item`) and the weapon.
-fn source_of(player: &Player) -> SourceEntity {
+/// when it has a custom one (`death.attack.*.item`), the weapon and whether it is using an
+/// item other than the weapon (M10b B41: `getActiveItem` is then the used item, so the
+/// weapon does not disable a shield).
+pub(in crate::game) fn source_of(player: &Player) -> SourceEntity {
     let weapon = player.main_hand_stack();
     let held_item_name = (!weapon.is_empty()
         && weapon.has(plank_items::ComponentType::CUSTOM_NAME))
@@ -361,10 +472,17 @@ fn source_of(player: &Player) -> SourceEntity {
         held_item_name,
         weapon,
         hurt_knockback: None,
+        using_other_item: using_other_item(player),
     }
 }
 
-/// Writes a changed equipment slot into the player's inventory.
+/// Whether `player` is using an item that is not its main-hand stack (`getActiveItem` is
+/// the use item while using, the main hand otherwise): an off-hand use.
+fn using_other_item(player: &Player) -> bool {
+    let use_state = &player.living.use_state;
+    use_state.is_using() && use_state.slot() != EquipmentSlot::Mainhand
+}
+
 /// `LivingEntity.entityEventForEquipmentBreak`: the entity event of a broken item in `slot`.
 fn break_event(slot: EquipmentSlot) -> Option<i8> {
     match slot {
@@ -378,7 +496,8 @@ fn break_event(slot: EquipmentSlot) -> Option<i8> {
     }
 }
 
-fn write_equipment(player: &mut Player, slot: EquipmentSlot, stack: ItemStack) {
+/// Writes a changed equipment slot into the player's inventory.
+pub(in crate::game) fn write_equipment(player: &mut Player, slot: EquipmentSlot, stack: ItemStack) {
     let items = &mut player.inventory_mut().items;
     let index = match slot {
         EquipmentSlot::Mainhand => {
@@ -626,90 +745,26 @@ impl ServerState {
         facts: &[PlayerFacts],
         body: impl FnOnce(&mut LivingState, &mut PlayerBody, &mut dyn LivingCtx) -> R,
     ) -> Option<(R, Vec<LivingEvent>)> {
-        let mut sources: Vec<(i32, SourceEntity)> = self
-            .players
-            .values()
-            .map(|player| (player.entity_id(), source_of(player)))
-            .collect();
-        sources.sort_unstable_by_key(|(id, _)| *id);
+        let sources = damage_sources(self.players.values());
         let mut player = self.players.remove(&connection)?;
-        let equipment = crate::game::inventory::equipment::current_equipment(&player);
-        let abilities = player.living_abilities();
         let entity_id = player.entity_id();
-        let (position, yaw, on_ground) = (player.pos(), player.yaw(), player.on_ground());
-        let in_water = player.movement.vitals.body.was_touching_water;
-        let client_loaded = player.movement.has_client_loaded();
-        let motion = player.movement.vitals.body.motion;
-        // M10b (B11, B33): the shooter's facts and the inventory.
-        let uuid = player.uuid().as_u128();
-        let pitch = player.pitch();
+        let position = player.pos();
         let eyes = facts
             .iter()
             .find(|f| f.entity_id == entity_id)
             .map_or(Vec3::new(position.x, position.y + 1.62, position.z), |f| {
                 f.eyes
             });
-        let known_movement = player.movement.vitals.known_movement;
-        let inventory: Vec<ItemStack> = (0..INVENTORY_SLOTS)
-            .map(|slot| player.inventory().items.client_view(slot))
-            .collect();
-        let (result, events, changed, motion) = {
+        let (result, events) = {
             let mut world = self.level_blocks().with_players(facts.to_vec());
-            let mut ctx = PlayerCtx {
-                world: &mut world,
-                entity_id,
-                equipment,
-                changed: Vec::new(),
-                abilities,
-                position,
-                yaw,
-                on_ground,
-                in_water,
-                client_loaded,
-                motion,
-                motion_set: false,
-                sources,
-                events: LivingEvents::new(),
-                uuid,
-                pitch,
-                eyes,
-                known_movement,
-                inventory,
-                inventory_changed: Vec::new(),
-            };
+            let mut ctx = PlayerCtx::new(&mut world, &player, eyes, sources);
             let result = body(
                 &mut player.living,
                 &mut player.movement.vitals.body,
                 &mut ctx,
             );
-            let motion = ctx.motion_set.then_some(ctx.motion);
-            let changed: Vec<(EquipmentSlot, ItemStack)> = ctx.changed;
-            (
-                result,
-                ctx.events.take(),
-                (changed, ctx.inventory_changed),
-                motion,
-            )
+            (result, ctx.finish(&mut player, false))
         };
-        let (changed, inventory_changed) = changed;
-        if let Some(motion) = motion {
-            // Only the knockbacks set the motion here; `knockback` also sets `hasImpulse`,
-            // whose motion goes to the trackers at the next tracker pass (D37 amendment).
-            let body = &mut player.movement.vitals.body;
-            if body.motion != motion {
-                body.sync_motion = true;
-            }
-            body.motion = motion;
-        }
-        for (slot, stack) in inventory_changed {
-            player
-                .inventory_mut()
-                .items
-                .set(slot, plank_items::ItemSlot::from_stack(stack));
-        }
-        for (slot, stack) in changed {
-            write_equipment(&mut player, slot, stack);
-        }
         self.players.insert(connection, player);
         Some((result, events))
     }
@@ -982,8 +1037,9 @@ pub(in crate::game) fn max_health_snapshot(player: &Player) -> Option<UpdateAttr
     })
 }
 
-/// `damage_event` for `source` hurting `entity_id`.
-fn damage_event(entity_id: i32, source: &DamageSource) -> DamageEvent {
+/// `damage_event` for `source` hurting `entity_id` (the source's position only when no entity
+/// stands behind it, as Paper sends it).
+pub(in crate::game) fn damage_event(entity_id: i32, source: &DamageSource) -> DamageEvent {
     let source_type = plank_items::registry::id_of("minecraft:damage_type", &source.kind)
         .and_then(|id| i32::try_from(id).ok())
         .unwrap_or(0);

@@ -125,6 +125,9 @@ pub enum PlayerChange {
     },
     /// `Entity.push(motion)` with `hurtMarked`.
     Push(Vec3),
+    /// `setDeltaMovement(motion)` with no `hurtMarked`: the server-side motion only, no sync to
+    /// the client or the trackers (a firework rocket boosting its gliding holder, B31).
+    SetMotion(Vec3),
     /// `LivingEntity.knockback(strength, x, z)` (Punch, the trident).
     Knockback {
         /// Strength.

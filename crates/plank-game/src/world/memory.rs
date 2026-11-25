@@ -625,6 +625,7 @@ impl PlayerPort for MemoryPlayers {
                     scale,
                 );
             }
+            PlayerChange::SetMotion(motion) => target.motion = motion,
             PlayerChange::Push(motion) => {
                 let m = target.motion;
                 target.motion = Vec3::new(m.x + motion.x, m.y + motion.y, m.z + motion.z);

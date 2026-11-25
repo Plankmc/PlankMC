@@ -5,8 +5,9 @@
 //! NBT gets the type's `id` and goes through the entity codecs (`EntityType.loadEntityRecursive`)
 //! with the command's position written over its `Pos` (`snapTo`, the rotation kept); a taken
 //! UUID refuses the summon. Every simulated kind (an item needs a non-empty `Item` and a loaded
-//! chunk) and the static kinds (D41) go to the entity store; types Plank does not simulate yet
-//! (mobs, projectiles) are refused with `commands.summon.failed`.
+//! chunk; M10b's projectiles and area effect clouds through their codecs) and the static
+//! kinds (D41) go to the entity store; types Plank does not simulate yet (mobs) are refused
+//! with `commands.summon.failed`.
 
 use plank_data::entities::{entity_type_id, entity_type_named};
 use plank_game::entity::nbt::{self, Decoded};

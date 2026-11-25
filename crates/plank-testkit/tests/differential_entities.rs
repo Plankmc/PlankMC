@@ -1022,6 +1022,23 @@ async fn anvil_chips_script(server: &TickServer) -> Result<Report> {
             break;
         }
     }
+    // Every landing sends level event 1031. A slow server can send a tick's packets after the
+    // step settled: they open the next record (before its `ticking_step`), so the events are
+    // counted in whole records and the script steps on (nothing falls any more) until every
+    // landing was heard or the count stops growing.
+    let expected = ANVILS as usize * ANVIL_HEIGHTS.len();
+    let mut heard = landing_events(&s);
+    for n in 1..=ANVIL_EXTRA_STEPS {
+        if heard >= expected {
+            break;
+        }
+        s.step(&format!("{RAW}after the landings t={n}")).await?;
+        let now = landing_events(&s);
+        if now == heard && n > 1 {
+            break;
+        }
+        heard = now;
+    }
     for k in ANVIL_HEIGHTS {
         let (n, distance) = last.get(&k).cloned().unwrap_or((0, "-".to_owned()));
         s.put(
@@ -1029,13 +1046,29 @@ async fn anvil_chips_script(server: &TickServer) -> Result<Report> {
             format!("t={n} {distance}"),
         );
     }
-    let events = s
-        .records()
-        .iter()
-        .flat_map(|r| r.lines("Alpha").to_vec())
-        .filter(|l| l.starts_with("level_event 1031 "))
-        .count();
-    s.put("level events 1031 (anvil landed)", events.to_string());
+    // Where the landings were heard (printed only: which tick, before or after the delimiter).
+    for record in s.records() {
+        if let Some(p) = record.player("Alpha") {
+            let count = |lines: &[String]| {
+                lines
+                    .iter()
+                    .filter(|l| l.starts_with("level_event 1031 "))
+                    .count()
+            };
+            let (early, late) = (count(&p.early), count(&p.lines));
+            if early + late > 0 {
+                println!(
+                    "{:?} {}: 1031 x {early} before ticking_step, {late} after",
+                    s.kind(),
+                    record.label
+                );
+            }
+        }
+    }
+    s.put(
+        "level events 1031 (anvil landed)",
+        landing_events(&s).to_string(),
+    );
     let records = s.saved(&area).await?;
     for (i, k) in ANVIL_HEIGHTS.iter().enumerate() {
         let x0 = -30 + 20 * i32::try_from(i).unwrap();
@@ -1076,6 +1109,20 @@ async fn anvil_chips_script(server: &TickServer) -> Result<Report> {
         s.put(format!("{STAT}k={k} chipped"), chipped.to_string());
     }
     finish(s, &[]).await
+}
+
+/// At most this many steps after the last falling anvil wait for late landing events.
+const ANVIL_EXTRA_STEPS: u32 = 10;
+
+/// The anvil landings (level event 1031) Alpha heard in every record so far, before and after
+/// each `ticking_step` (a tick's late packets open the next record).
+fn landing_events(s: &TickScript<'_>) -> usize {
+    s.records()
+        .iter()
+        .filter_map(|r| r.player("Alpha"))
+        .flat_map(|p| p.early.iter().chain(&p.lines))
+        .filter(|l| l.starts_with("level_event 1031 "))
+        .count()
 }
 
 /// The two-proportion z score of `a` of `n` against `b` of `n`.

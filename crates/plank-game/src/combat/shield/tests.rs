@@ -144,6 +144,7 @@ fn attacker(weapon: ItemStack) -> SourceEntity {
         held_item_name: None,
         weapon,
         hurt_knockback: None,
+        using_other_item: false,
     }
 }
 
@@ -718,6 +719,28 @@ fn axe_disable_cooldown_100_stop_use_break_sound() {
     // `disable` itself does nothing for a player that is not blocking.
     disable(&mut state, &mut ctx, 5.0);
     assert!(ctx.take().is_empty());
+}
+
+/// `getSecondsToDisableBlocking` counts only when the weapon is the attacker's active item:
+/// an attacker with an axe in the main hand that is using another item (its own raised
+/// shield) only blocks: durability charged, no cooldown, the use goes on.
+#[test]
+fn attacker_using_another_item_does_not_disable() {
+    let mut ctx = TestCtx::new();
+    ctx.arm("minecraft:iron_axe");
+    ctx.sources[0].1.using_other_item = true;
+    let mut state = blocking_player(&mut ctx);
+    let outcome = hurt(&mut state, &mut ctx, &melee(), 9.0);
+    let events = ctx.take();
+    assert!(!outcome.hurt);
+    assert_eq!(state.health, 20.0);
+    assert_eq!(off_hand_damage(&ctx), 10);
+    assert!(is_blocking(&state));
+    assert!(!has(&events, |e| matches!(
+        e,
+        LivingEvent::ItemCooldown { .. } | LivingEvent::StopUsingItem
+    )));
+    assert!(!sounds(&events).contains(&sound("minecraft:item.shield.break")));
 }
 
 /// X2 S7, S14: `/damage … player_attack by <player>` reads the attacker's main hand: an axe

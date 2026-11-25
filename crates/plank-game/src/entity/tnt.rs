@@ -23,7 +23,8 @@
 //!    positions.
 //! 3. Drag × 0.98; on the ground × (0.7, −0.5, 0.7).
 //! 4. The fuse counts down (synched index 8); at 0 the TNT explodes at its position raised by
-//!    `height / 16` with its power and the `tnt` interaction, then is discarded (Paper's order:
+//!    `height / 16` with its power and the `tnt` interaction (its damage source carries the
+//!    TNT's feet, the shields' blocking angle, M10b B42), then is discarded (Paper's order:
 //!    the `explode` packet before its `remove_entities`, S2); otherwise the fluid update
 //!    (pushes, the splash).
 //!
@@ -44,6 +45,7 @@ use super::data::DataValue;
 use super::events::EntityEvent;
 use super::physics::{fluid, inside, movement};
 use super::{Entity, EntityBase, EntityKind, EntityRef, RemovalReason, add_fresh_entity};
+use crate::living::damage::DamageSource;
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
@@ -347,25 +349,36 @@ pub fn tick(world: &mut dyn BlockWorld, id: i32) {
             base.pos.z,
         );
         let radius = tnt.explosion_power;
+        let feet = base.pos;
         let interaction = explosion::tnt_interaction(&world.context_ref().rules);
-        explosion::explode(
-            world,
-            ExplosionParams {
-                center: centre,
-                radius,
-                fire: false,
-                interaction,
-                source: Some(EntityRef::Stored(id)),
-                damage_source: None,
-                damage: crate::world::explosion::ExplosionDamage::DEFAULT,
-                particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
-                sets_impulse: false,
-            },
-        );
+        let mut params = ExplosionParams {
+            center: centre,
+            radius,
+            fire: false,
+            interaction,
+            source: Some(EntityRef::Stored(id)),
+            damage_source: None,
+            damage: crate::world::explosion::ExplosionDamage::DEFAULT,
+            particles: crate::world::explosion::ExplosionVisuals::DEFAULT,
+            sets_impulse: false,
+        };
+        params.damage_source = Some(damage_source(world.as_dyn(), &params, feet));
+        explosion::explode(world, params);
         super::remove_entity(world, id, RemovalReason::Discarded);
     } else {
         fluid::update_fluid_state(world, EntityRef::Stored(id));
     }
+}
+
+/// The TNT's explosion damage source (`damageSources().explosion(this)`) carrying the TNT's
+/// feet as its position: vanilla's `getSourcePosition` falls back to the direct entity's
+/// position, but the TNT leaves the store before a player's hurt is drained, so the shield's
+/// blocking angle (B42) reads the position from the source itself. `damage_event` still sends
+/// no position (an entity stands behind the source), and explosions have no hurt knockback.
+fn damage_source(world: &dyn BlockWorld, params: &ExplosionParams, feet: Vec3) -> DamageSource {
+    let mut source = explosion::damage_source(world, params);
+    source.position = Some(feet);
+    source
 }
 
 #[cfg(test)]

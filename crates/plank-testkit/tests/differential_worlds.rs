@@ -322,15 +322,24 @@ fn flat_world_parity() {
             .join("players/data")
             .join(format!("{}.dat", offline_uuid("DiffWorld"))),
     );
-    assert_only(
-        &without_added(
-            changed_keys(&player_before, &player_after),
-            &player_before,
-            PLAYER_KEYS_ADDED,
-        ),
-        PLAYER_KEYS,
-        "player file",
+    let changed = without_added(
+        changed_keys(&player_before, &player_after),
+        &player_before,
+        PLAYER_KEYS_ADDED,
     );
+    // A one-off `equipment` change was seen on a slow host and never again: name the values
+    // of every unexpected key, so the next one says what changed.
+    for key in changed
+        .iter()
+        .filter(|k| !PLAYER_KEYS.contains(&k.as_str()))
+    {
+        println!(
+            "player file {key}: Paper {:?} / Plank {:?}",
+            player_before.get(key),
+            player_after.get(key)
+        );
+    }
+    assert_only(&changed, PLAYER_KEYS, "player file");
     let snapshot_after = world_scan::snapshot(world.path()).unwrap();
     world_scan::assert_untouched(&before, &snapshot_after, FOREIGN).unwrap();
 }

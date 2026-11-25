@@ -722,6 +722,11 @@ impl ServerState {
                     self.push_player(target, motion);
                 }
                 EntityEvent::PlayerIgnite { target, ticks } => self.ignite_player(target, ticks),
+                EntityEvent::PlayerDied {
+                    target,
+                    source,
+                    silent,
+                } => self.port_death(target, &source, silent),
                 EntityEvent::Explode(outcome) => self.send_explosion(&outcome),
                 other => self.apply_entity_event(&other),
             }
@@ -883,6 +888,7 @@ impl ServerState {
             | EntityEvent::PlayerHurt { .. }
             | EntityEvent::PlayerPush { .. }
             | EntityEvent::PlayerIgnite { .. }
+            | EntityEvent::PlayerDied { .. }
             | EntityEvent::Explode(_) => {}
         }
     }

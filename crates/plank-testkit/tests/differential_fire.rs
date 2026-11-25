@@ -1122,7 +1122,25 @@ fn lava_entry_position(entry: &str) -> &str {
 /// not), so the [`LAVA_STATES`] row keeps, on both servers, only the positions lit on both,
 /// whose states must then be equal; a check row asks for at least one such position. The
 /// rate check is untouched.
+///
+/// The ignition places age 0. A fire that aged within the window (W1b gate, a slow host:
+/// Paper showed `(0, 1, 0) fire[age=1,…]` beside the age 0 one, a fire that had already
+/// ticked) says nothing about the ignition, so entries with another age are left out first.
 fn lava_states_lit_on_both(paper: &mut Report, plank: &mut Report) {
+    for (side, report) in [("Paper", &mut *paper), ("Plank", &mut *plank)] {
+        for (label, value) in &mut report.rows {
+            if label == LAVA_STATES {
+                let (ignited, aged): (Vec<&str>, Vec<&str>) = value
+                    .split(" | ")
+                    .filter(|entry| !entry.is_empty())
+                    .partition(|entry| !entry.contains("fire[") || entry.contains("[age=0,"));
+                if !aged.is_empty() {
+                    println!("lava: {side} fires that aged in the window, left out: {aged:?}");
+                }
+                *value = ignited.join(" | ");
+            }
+        }
+    }
     let positions = |report: &Report| -> BTreeSet<String> {
         report
             .rows

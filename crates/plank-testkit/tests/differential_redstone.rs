@@ -40,7 +40,8 @@
 //!   recipe and without one.
 //! * [`redstone_random_ticks`]: not a differential: lit redstone ores at `random_tick_speed` 512
 //!   on each server, stepped one tick at a time, each server's count of ores still lit against
-//!   the analytic `N · exp(−speed · t / 4096)` within 5 σ.
+//!   the analytic `N · exp(−speed · t / 4096)` within 5 σ (a tick's changes that arrive after
+//!   its step settled are taken from the next record, before its `ticking_step`).
 //!
 //! Deliberate differences are pinned in [`KNOWN_REDSTONE`] (rows) and [`KNOWN_TRACES`] (update
 //! traces) with the reason; everything else must be equal.
@@ -1776,19 +1777,50 @@ async fn ores_script(server: &TickServer) -> Result<Vec<usize>> {
     s.settle_chunks(CHUNK_QUIET).await?;
     let fills: Vec<String> = ORE_FILLS.iter().map(|&f| f.to_owned()).collect();
     build(&mut s, &fills).await?;
-    s.command(&format!("gamerule random_tick_speed {ORE_SPEED}"))
+    // RCON answers once the command ran on the main thread: the rule holds for the next tick.
+    let answer = s
+        .command(&format!("gamerule random_tick_speed {ORE_SPEED}"))
         .await?;
+    if !answer.contains(&ORE_SPEED.to_string()) {
+        bail!(
+            "{:?}: gamerule random_tick_speed answered {answer:?}",
+            s.kind()
+        );
+    }
+    // One step more than counted: a slow server can send a tick's block changes after the
+    // step settled; they open the next record (before its `ticking_step`) and still belong to
+    // the tick before.
+    for t in 1..=ORE_STEPS + 1 {
+        s.step(&format!("ores {t}")).await?;
+    }
+    let records: Vec<_> = s
+        .records()
+        .iter()
+        .rev()
+        .take(ORE_STEPS as usize + 1)
+        .collect();
+    let records: Vec<_> = records.into_iter().rev().collect();
     let mut unlit = BTreeSet::new();
     let mut remaining = Vec::new();
-    for t in 1..=ORE_STEPS {
-        let record = s.step(&format!("ores {t}")).await?;
+    let mut late = 0;
+    for pair in records.windows(2) {
+        let next_early = pair[1]
+            .player("Alpha")
+            .map_or(&[][..], |p| p.early.as_slice());
+        let early = unlit_positions(next_early);
+        late += early.len();
         unlit.extend(
-            unlit_positions(record.lines("Alpha"))
+            unlit_positions(pair[0].lines("Alpha"))
                 .into_iter()
+                .chain(early)
                 .map(|p| (p.x, p.y, p.z)),
         );
         remaining.push(ORES - unlit.len());
     }
+    println!(
+        "{:?}: {late} ore changes arrived after their step settled",
+        s.kind()
+    );
     s.command("gamerule random_tick_speed 0").await?;
     s.finish().await?;
     Ok(remaining)

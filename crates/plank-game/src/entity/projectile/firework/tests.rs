@@ -216,8 +216,9 @@ fn firework_shot_at_angle_no_acceleration() {
 }
 
 /// B30: an attached rocket follows its holder: at the feet plus the hand offset while the
-/// holder glides, at the feet otherwise, with the holder's motion; its explosion hurts the
-/// holder by the full amount.
+/// holder glides, at the feet otherwise, with the holder's motion; a gliding holder is boosted
+/// first (`m + look × 0.1 + (look × 1.5 − m) × 0.5`, its server-side motion set) and the rocket
+/// takes the boosted motion; its explosion hurts the holder by the full amount.
 #[test]
 fn firework_attached_follows_holder() {
     let mut world = world();
@@ -238,10 +239,20 @@ fn firework_attached_follows_holder() {
     world.step(1);
     let hand = scale(view_vector(0.0, HAND_YAW), 0.5);
     assert_eq!(base(&world, id).pos, add(feet, hand));
-    assert_eq!(base(&world, id).motion, motion);
+    // Yaw 0, pitch 0: the look is +z.
+    let boosted = Vec3::new(0.3 * 0.5, -0.1 * 0.5, 0.1 + (1.5 - 0.2) * 0.5 + 0.2);
+    let held = world.memory_players().get(5).unwrap().motion;
+    assert!((held.x - boosted.x).abs() < 1e-9, "{held:?}");
+    assert!((held.y - boosted.y).abs() < 1e-9, "{held:?}");
+    assert!((held.z - boosted.z).abs() < 1e-9, "{held:?}");
+    assert_eq!(held, super::boost(motion, view_vector(0.0, 0.0)));
+    assert_eq!(base(&world, id).motion, held);
+    // Not gliding: no boost, the holder's motion as it is.
     world.memory_players_mut().get_mut(5).unwrap().fall_flying = false;
     world.step(1);
     assert_eq!(base(&world, id).pos, feet);
+    assert_eq!(world.memory_players().get(5).unwrap().motion, held);
+    assert_eq!(base(&world, id).motion, held);
     assert!(spawn_attached(&mut world, 9, 9, &stack).is_none());
 
     let mut players = world.memory_players().clone();

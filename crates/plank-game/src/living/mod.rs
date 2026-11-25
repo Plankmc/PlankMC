@@ -168,6 +168,10 @@ pub fn empty_stack() -> &'static ItemStack {
 
 /// An entity behind a damage source, as the pipeline reads it.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the source entity"
+)]
 pub struct SourceEntity {
     /// Feet position.
     pub position: Vec3,
@@ -188,6 +192,11 @@ pub struct SourceEntity {
     /// the projectile's own hurt knockback direction negated, the `(x, z)` handed to
     /// `knockback`); `None`: the pipeline's default (from the source's position).
     pub hurt_knockback: Option<(f64, f64)>,
+    /// The entity is using an item other than its weapon (M10b B41: `getActiveItem` is the
+    /// used item while using, the main hand otherwise, and `getSecondsToDisableBlocking`
+    /// counts only when the weapon is the active item): a player raising its own shield
+    /// with an axe in the main hand does not disable the defender's shield.
+    pub using_other_item: bool,
 }
 
 /// [`LivingCtx::source_entity`]'s default (also for implementations that adjust it).
@@ -209,6 +218,7 @@ pub fn default_source_entity(
                 held_item_name: None,
                 weapon: ItemStack::EMPTY,
                 hurt_knockback: None,
+                using_other_item: false,
             }),
         EntityRef::Stored(id) => world.context_ref().entities.get(id).map(|stored| {
             let living = u16::try_from(stored.base.type_id)
@@ -224,6 +234,7 @@ pub fn default_source_entity(
                 held_item_name: None,
                 weapon: ItemStack::EMPTY,
                 hurt_knockback: crate::entity::projectile::hurt_knockback(stored),
+                using_other_item: false,
             }
         }),
     }

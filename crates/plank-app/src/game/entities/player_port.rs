@@ -14,21 +14,20 @@
 //! * [`PlayerPort::living`] reads a player's facts (alive, game mode, fire, stuck arrows,
 //!   blocking, box, eyes, motion, rotation).
 //! * [`PlayerPort::hurt`] runs the damage pipeline (`plank_game::living::damage::hurt`) on the
-//!   player's living state at once, with a [`LivingCtx`] over the given world (the one the
-//!   living tick builds, over the port's parts), the hit's knockback direction replacing the
-//!   direct entity's, and sends the hurt's packets at once (Paper's lone `max_health`
-//!   snapshot, `damage_event`, `hurt_animation`, the hurt sound, effects, combat). A player's
-//!   **death** needs the whole game state (drops, the death message, the orbs), which the
-//!   entity phase has lent out: the port puts a death marker in the entity outbox at the
-//!   hurt's place ([`DEFERRED_DEATH_EVENT`], a `game_event` to the dying player that is never
-//!   sent), and the drain after the phase runs `ServerState::player_died_from` there, so the
-//!   death's packets still precede what the projectile did after the hurt.
+//!   player's living state at once, with the living tick's own context
+//!   ([`PlayerCtx`] over the given world), the hit's knockback direction replacing the direct
+//!   entity's, and sends the hurt's packets at once (Paper's lone `max_health` snapshot,
+//!   `damage_event`, `hurt_animation`, the hurt sound, effects, combat). A player's **death**
+//!   needs the whole game state (drops, the death message, the orbs), which the entity phase
+//!   has lent out: the port queues [`EntityEvent::PlayerDied`] in the entity outbox at the
+//!   hurt's place, and the drain after the phase runs `ServerState::player_died_from` there,
+//!   so the death's packets still precede what the projectile did after the hurt.
 //! * [`PlayerPort::apply`] applies a change at once (fire, stuck arrows, an effect, a push, a
 //!   knockback, a teleport, the impulse context).
 //! * The drain before each hurt and change sends what the outbox holds, in order, as
 //!   `ServerState::drain_entity_events` would, while the events need only the port's parts;
 //!   it stops at the first that needs the whole game state (a falling block's landing, an
-//!   explosion, a player moved by a piston, a pearl ticket, a death marker, the pairing of an
+//!   explosion, a player moved by a piston, a pearl ticket, a player's death, the pairing of an
 //!   entity in a chunk the store has no level for yet), leaving it and what follows for the
 //!   drain after the phase (those packets then follow the hurt's: never seen in the suites).
 //!
@@ -41,39 +40,29 @@ use plank_game::entity::players::{
     HitKnockback, PlayerChange, PlayerHit, PlayerLiving, PlayerPort,
 };
 use plank_game::entity::store::Visibility;
-use plank_game::entity::{EntityRef, projectile};
 use plank_game::living::damage::{DamageSource, HurtOutcome};
-use plank_game::living::{
-    Abilities, LivingCtx, LivingEvent, LivingEvents, LivingState, SourceEntity, tick,
-};
+use plank_game::living::{LivingCtx, LivingEvent, LivingState, tick};
 use plank_game::world::BlockWorld;
 use plank_game::world::events::SoundSource;
-use plank_items::ItemStack;
-use plank_items::components::equippable::EquipmentSlot;
 use plank_ports::ConnectionId;
 use plank_protocol::packets::play::block::sound_coord;
 use plank_protocol::packets::play::command::EntityEvent as EntityEventPacket;
 use plank_protocol::packets::play::entity::SetEntityMotion;
-use plank_protocol::packets::play::recipe::OptionalVarInt;
 use plank_protocol::packets::play::{
-    AttributeSnapshot, Cooldown, DamageEvent, EntityDataItem, EntityDataValue, HurtAnimation,
-    LevelEvent, PlayerCombatEnd, PlayerCombatEnter, RemoveMobEffect, SetHealth, Sound,
-    SoundEventRef, TakeItemEntity, UpdateAttributes, UpdateMobEffect, relative,
+    Cooldown, EntityDataItem, EntityDataValue, HurtAnimation, LevelEvent, PlayerCombatEnd,
+    PlayerCombatEnter, RemoveMobEffect, SetHealth, Sound, SoundEventRef, TakeItemEntity,
+    UpdateMobEffect, relative,
 };
 use plank_protocol::types::{LpVec3, VarInt};
-use plank_types::{GameMode, Identifier, TextComponent, Vec3};
+use plank_types::{GameMode, Identifier, Vec3};
 use rustc_hash::FxHashMap;
 
 use super::super::ServerState;
 use super::super::block_world::LevelBlocks;
 use super::super::player::Player;
+use super::super::player::living::{PlayerCtx, damage_event, damage_sources, max_health_snapshot};
 use super::super::tracking::Tracking;
 use super::{Entities, LEVEL_EVENT_RANGE, encode, projectile_view, tracked};
-
-/// The `game_event` id of the port's death marker (see the module documentation): no game
-/// event has it, and the drain never sends it. Interim until the outbox has a variant of its
-/// own for a player's death (the lead's `entity/events.rs`).
-pub(super) const DEFERRED_DEATH_EVENT: u8 = u8::MAX;
 
 /// Half the width of a player's box.
 const PLAYER_HALF_WIDTH: f64 = 0.3;
@@ -119,8 +108,8 @@ impl PlayerPort for GamePlayers<'_> {
             fire_ticks: living.fire_ticks,
             arrow_count: living.arrow_count,
             blocking: shield::is_blocking(living),
-            // B31's gliding flag is PH's (W2): no player glides before it.
-            fall_flying: false,
+            // B31: the gliding flag (`isFallFlying`).
+            fall_flying: p.is_fall_flying(),
             on_ground: p.on_ground(),
             feet,
             bounding_box: [
@@ -214,6 +203,8 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
             );
             body.hurt_marked = true;
         }
+        // No `hurtMarked`, no `sync_motion`: the server-side motion only.
+        PlayerChange::SetMotion(motion) => p.vitals_mut().body.motion = motion,
         PlayerChange::Extinguish => p.living_mut().fire_ticks = 0,
         PlayerChange::SetImpulse { impact } => {
             p.living_mut()
@@ -317,74 +308,30 @@ impl GamePlayers<'_> {
         knockback: Knockback,
         body: impl FnOnce(&mut LivingState, &mut dyn LivingCtx) -> R,
     ) -> Option<R> {
-        let mut sources: Vec<(i32, SourceEntity)> = self
-            .players
-            .values()
-            .map(|p| (p.entity_id(), source_of(p)))
-            .collect();
-        sources.sort_unstable_by_key(|(id, _)| *id);
+        let sources = damage_sources(self.players.values());
         let crouching = self.tracking.is_crouching(connection);
         let mut player = self.players.remove(&connection)?;
         let position = player.pos();
         let eye = if crouching { CROUCHING.1 } else { STANDING.1 };
-        let game_mode = player.game_mode();
-        let creative = game_mode == GameMode::Creative;
-        let spectator = game_mode == GameMode::Spectator;
-        let mut ctx = PortCtx {
-            world,
-            entity_id: player.entity_id(),
-            equipment: crate::game::inventory::equipment::current_equipment(&player),
-            changed: Vec::new(),
-            // `GameType.updatePlayerAbilities`: the abilities follow the game mode.
-            abilities: Abilities {
-                invulnerable: creative || spectator,
-                flying: player.is_flying(),
-                may_fly: creative || spectator,
-                instabuild: creative,
-            },
-            position,
-            yaw: player.yaw(),
-            pitch: player.pitch(),
-            on_ground: player.on_ground(),
-            in_water: player.vitals().body.was_touching_water,
-            client_loaded: player.client_loaded(),
-            motion: player.vitals().body.motion,
-            motion_set: false,
-            sources,
-            knockback,
-            events: LivingEvents::new(),
-            uuid: player.uuid().as_u128(),
-            eyes: Vec3::new(position.x, position.y + eye, position.z),
-            known_movement: player.vitals().known_movement,
+        let eyes = Vec3::new(position.x, position.y + eye, position.z);
+        let direct_knockback = match knockback {
+            Knockback::Direction(x, z) => Some((x, z)),
+            Knockback::Default | Knockback::None => None,
         };
+        let mut ctx =
+            PlayerCtx::new(world, &player, eyes, sources).with_direct_knockback(direct_knockback);
         let result = body(player.living_mut(), &mut ctx);
-        let PortCtx {
-            world,
-            changed,
-            motion_set,
-            motion,
-            mut events,
-            ..
-        } = ctx;
         // `HitKnockback::None` drops the pipeline's push (the hurt still marks the motion, as
         // vanilla's `markHurt` does).
-        if motion_set && knockback != Knockback::None {
-            let body = &mut player.vitals_mut().body;
-            if body.motion != motion {
-                body.sync_motion = true;
-            }
-            body.motion = motion;
-        }
-        for (slot, stack) in changed {
-            write_equipment(&mut player, slot, stack);
-        }
+        let events = ctx.finish(&mut player, knockback == Knockback::None);
         self.players.insert(connection, player);
-        self.send_living_events(world, connection, events.take());
+        self.send_living_events(world, connection, events);
         Some(result)
     }
 
     /// The packets of the living events of a port hurt or change, in order (the port's form
-    /// of `ServerState::apply_living_events`; a death becomes the outbox's death marker).
+    /// of `ServerState::apply_living_events`, over the port's parts; a death goes to the outbox
+    /// as [`EntityEvent::PlayerDied`]).
     #[allow(
         clippy::too_many_lines,
         reason = "one arm per living event, each a few lines"
@@ -474,15 +421,15 @@ impl GamePlayers<'_> {
                 LivingEvent::CombatEnd { duration } => player.send(&PlayerCombatEnd {
                     duration: VarInt(duration),
                 }),
-                LivingEvent::Died { silent, .. } => {
+                LivingEvent::Died { source, silent } => {
                     world
                         .context()
                         .events
                         .entities
-                        .push(EntityEvent::GameEventTo {
-                            player: entity_id,
-                            event: DEFERRED_DEATH_EVENT,
-                            value: if silent { 1.0 } else { 0.0 },
+                        .push(EntityEvent::PlayerDied {
+                            target: entity_id,
+                            source,
+                            silent,
                         });
                 }
                 LivingEvent::EffectUpdated { effect } => {
@@ -545,10 +492,11 @@ impl GamePlayers<'_> {
         }
     }
 
-    /// An ender pearl's teleport (B21): `player_position` keeping the rotation and the motion
-    /// (vanilla's `ROTATION` and `DELTA` relatives) or with the current angles, the player's
-    /// proxy moved, the fall distance and the impulse context reset (`ThrownEnderpearl`'s
-    /// follow-ups).
+    /// An ender pearl's teleport (B21): `player_position` keeping the rotation (vanilla's
+    /// `TeleportTransition` with the `ROTATION` relatives only) or with the current angles,
+    /// and a zero velocity either way (the transition's `Vec3.ZERO` with no `DELTA` relative:
+    /// the owner's motion becomes zero); the player's proxy moved, the fall distance and the
+    /// impulse context reset (`ThrownEnderpearl`'s follow-ups).
     fn teleport(
         &mut self,
         world: &mut dyn BlockWorld,
@@ -561,16 +509,12 @@ impl GamePlayers<'_> {
             return;
         };
         if keep_rotation {
-            let relatives = relative::Y_ROT
-                | relative::X_ROT
-                | relative::DELTA_X
-                | relative::DELTA_Y
-                | relative::DELTA_Z;
-            p.command_teleport(pos, 0.0, 0.0, relatives);
+            p.command_teleport(pos, 0.0, 0.0, relative::Y_ROT | relative::X_ROT);
         } else {
             let (yaw, pitch) = (p.yaw(), p.pitch());
             p.command_teleport(pos, yaw, pitch, 0);
         }
+        p.vitals_mut().body.motion = Vec3::ZERO;
         let living = p.living_mut();
         living.fall_distance = 0.0;
         living.impulse.reset();
@@ -763,7 +707,8 @@ impl GamePlayers<'_> {
             | EntityEvent::Explode(_)
             | EntityEvent::PlayerMove { .. }
             | EntityEvent::PlayerTeleportRelative { .. }
-            | EntityEvent::PearlTicket { .. } => {}
+            | EntityEvent::PearlTicket { .. }
+            | EntityEvent::PlayerDied { .. } => {}
         }
     }
 }
@@ -776,8 +721,8 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
             .entities
             .visibility(*id)
             .is_some_and(Visibility::is_loaded),
-        EntityEvent::GameEventTo { event, .. } => *event != DEFERRED_DEATH_EVENT,
         EntityEvent::Removed { .. }
+        | EntityEvent::GameEventTo { .. }
         | EntityEvent::DataDirty { .. }
         | EntityEvent::MotionSync { .. }
         | EntityEvent::PositionSync { .. }
@@ -794,7 +739,8 @@ fn can_send(world: &dyn BlockWorld, event: &EntityEvent) -> bool {
         | EntityEvent::Explode(_)
         | EntityEvent::PlayerMove { .. }
         | EntityEvent::PlayerTeleportRelative { .. }
-        | EntityEvent::PearlTicket { .. } => false,
+        | EntityEvent::PearlTicket { .. }
+        | EntityEvent::PlayerDied { .. } => false,
     }
 }
 
@@ -837,224 +783,6 @@ pub(super) fn send_sound(
     projectile_view::broadcast_near(players, except, sound.pos, range, &packet);
 }
 
-/// A player as a damage source (the port's form of the living tick's): position, game mode,
-/// display name, the main hand's custom name and the weapon.
-fn source_of(player: &Player) -> SourceEntity {
-    let weapon = player.main_hand_stack();
-    let held_item_name = (!weapon.is_empty()
-        && weapon.has(plank_items::ComponentType::CUSTOM_NAME))
-    .then(|| crate::game::commands::arguments::display_name(&weapon));
-    SourceEntity {
-        position: player.pos(),
-        living: true,
-        player: true,
-        creative: player.game_mode() == GameMode::Creative,
-        name: crate::game::chat::display_name(player.name(), player.uuid()),
-        held_item_name,
-        weapon,
-        hurt_knockback: None,
-    }
-}
-
-/// Writes a changed equipment slot into the player's inventory.
-fn write_equipment(player: &mut Player, slot: EquipmentSlot, stack: ItemStack) {
-    let items = &mut player.inventory_mut().items;
-    let index = match slot {
-        EquipmentSlot::Mainhand => {
-            items.set_main_hand(stack);
-            return;
-        }
-        EquipmentSlot::Offhand => 40,
-        EquipmentSlot::Feet => 36,
-        EquipmentSlot::Legs => 37,
-        EquipmentSlot::Chest => 38,
-        EquipmentSlot::Head => 39,
-        EquipmentSlot::Body => 41,
-        EquipmentSlot::Saddle => 42,
-    };
-    items.set(index, plank_items::ItemSlot::from_stack(stack));
-}
-
-/// Paper's lone `max_health` snapshot (M10 D33) of a health change.
-fn max_health_snapshot(player: &Player) -> Option<UpdateAttributes> {
-    let max = player
-        .living()
-        .attributes
-        .value(plank_game::attribute::definitions::names::MAX_HEALTH);
-    let attribute = plank_data::registry::static_registry("minecraft:attribute")
-        .and_then(|registry| registry.id_of("minecraft:max_health"))
-        .and_then(|id| i32::try_from(id).ok())?;
-    Some(UpdateAttributes {
-        entity_id: VarInt(player.entity_id()),
-        attributes: vec![AttributeSnapshot {
-            attribute: VarInt(attribute),
-            base: max,
-            modifiers: Vec::new(),
-        }],
-    })
-}
-
-/// `damage_event` for `source` hurting `entity_id`.
-fn damage_event(entity_id: i32, source: &DamageSource) -> DamageEvent {
-    let source_type = plank_items::registry::id_of("minecraft:damage_type", &source.kind)
-        .and_then(|id| i32::try_from(id).ok())
-        .unwrap_or(0);
-    let causing = source.causing.map(EntityRef::id);
-    let direct = source.direct.map(EntityRef::id);
-    DamageEvent {
-        entity_id: VarInt(entity_id),
-        source_type: VarInt(source_type),
-        source_cause_id: OptionalVarInt(causing),
-        source_direct_id: OptionalVarInt(direct),
-        source_position: if causing.is_none() && direct.is_none() {
-            source.position
-        } else {
-            None
-        },
-    }
-}
-
-/// The [`LivingCtx`] of a player hurt or changed through the port: the given world, the
-/// player's equipment (a snapshot written back afterwards), abilities, position, motion and
-/// load state, the players as damage sources and the hit's knockback.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts of the player"
-)]
-struct PortCtx<'w> {
-    world: &'w mut dyn BlockWorld,
-    entity_id: i32,
-    equipment: [ItemStack; 8],
-    changed: Vec<(EquipmentSlot, ItemStack)>,
-    abilities: Abilities,
-    position: Vec3,
-    yaw: f32,
-    pitch: f32,
-    on_ground: bool,
-    in_water: bool,
-    client_loaded: bool,
-    motion: Vec3,
-    motion_set: bool,
-    sources: Vec<(i32, SourceEntity)>,
-    knockback: Knockback,
-    events: LivingEvents,
-    uuid: u128,
-    eyes: Vec3,
-    known_movement: Vec3,
-}
-
-impl LivingCtx for PortCtx<'_> {
-    fn entity_id(&self) -> i32 {
-        self.entity_id
-    }
-
-    fn world(&mut self) -> &mut dyn BlockWorld {
-        self.world
-    }
-
-    fn equipment(&self, slot: EquipmentSlot) -> &ItemStack {
-        let index = plank_game::enchant::EQUIPMENT_ORDER
-            .iter()
-            .position(|s| *s == slot)
-            .unwrap_or(0);
-        &self.equipment[index]
-    }
-
-    fn abilities(&self) -> Abilities {
-        self.abilities
-    }
-
-    fn events(&mut self) -> &mut LivingEvents {
-        &mut self.events
-    }
-
-    fn position(&self) -> Vec3 {
-        self.position
-    }
-
-    fn yaw(&self) -> f32 {
-        self.yaw
-    }
-
-    fn motion(&self) -> Vec3 {
-        self.motion
-    }
-
-    fn set_motion(&mut self, motion: Vec3) {
-        self.motion = motion;
-        self.motion_set = true;
-    }
-
-    fn on_ground(&self) -> bool {
-        self.on_ground
-    }
-
-    fn in_water(&self) -> bool {
-        self.in_water
-    }
-
-    fn client_loaded(&self) -> bool {
-        self.client_loaded
-    }
-
-    fn set_equipment(&mut self, slot: EquipmentSlot, stack: ItemStack) {
-        if let Some(index) = plank_game::enchant::EQUIPMENT_ORDER
-            .iter()
-            .position(|s| *s == slot)
-        {
-            self.equipment[index] = stack.clone();
-        }
-        self.changed.push((slot, stack));
-    }
-
-    fn source_entity(&mut self, entity: EntityRef) -> Option<SourceEntity> {
-        match entity {
-            EntityRef::Player(id) => self
-                .sources
-                .iter()
-                .find(|(source, _)| *source == id)
-                .map(|(_, source)| source.clone()),
-            EntityRef::Stored(id) => {
-                let stored = self.world.context_ref().entities.get(id)?;
-                let hurt_knockback = match self.knockback {
-                    Knockback::Direction(x, z) => Some((x, z)),
-                    Knockback::Default | Knockback::None => projectile::hurt_knockback(stored),
-                };
-                let living = u16::try_from(stored.base.type_id)
-                    .ok()
-                    .and_then(plank_data::entities::entity_type)
-                    .is_some_and(plank_data::entities::EntityType::is_living);
-                Some(SourceEntity {
-                    position: stored.base.pos,
-                    living,
-                    player: false,
-                    creative: false,
-                    name: TextComponent::text(""),
-                    held_item_name: None,
-                    weapon: ItemStack::EMPTY,
-                    hurt_knockback,
-                })
-            }
-        }
-    }
-
-    fn uuid(&self) -> u128 {
-        self.uuid
-    }
-
-    fn pitch(&self) -> f32 {
-        self.pitch
-    }
-
-    fn eye_position(&self) -> Vec3 {
-        self.eyes
-    }
-
-    fn known_movement(&self) -> Vec3 {
-        self.known_movement
-    }
-}
-
 impl ServerState {
     /// The level's blocks and the player port side by side for the entity phase (B9): the
     /// same world [`ServerState::level_blocks`] builds (rules, difficulty, viewers and the
@@ -1079,19 +807,14 @@ impl ServerState {
         (world, players)
     }
 
-    /// The port's death marker reached the drain (see the module documentation):
-    /// `ServerPlayer.die` for the player with entity id `player` (its last damage source; the
-    /// death sound left out when `silent`).
-    pub(super) fn deferred_death(&mut self, player: i32, silent: bool) {
+    /// A death the port queued reached the drain ([`EntityEvent::PlayerDied`], see the module
+    /// documentation): `ServerPlayer.die` for the player with entity id `player` from `source`
+    /// (the death sound left out when `silent`).
+    pub(super) fn port_death(&mut self, player: i32, source: &DamageSource, silent: bool) {
         let Some(connection) = self.connection_of(player) else {
             return;
         };
-        let source = self
-            .players
-            .get(&connection)
-            .and_then(|p| p.living().last_damage.as_ref().map(|(s, _)| s.clone()))
-            .unwrap_or_else(|| DamageSource::of("minecraft:generic"));
-        self.player_died_from(connection, &source, silent);
+        self.player_died_from(connection, source, silent);
     }
 }
 

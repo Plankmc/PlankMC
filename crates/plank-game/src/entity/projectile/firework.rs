@@ -20,9 +20,9 @@
 //! 2. An attached rocket follows its holder (resolved through the port each tick): at the
 //!    holder's feet, plus the hand offset `view(0, yaw + 80) × 0.5` while the holder glides
 //!    (the main arm taken as the right one), with the holder's motion; the hit is looked for
-//!    from there along that motion. Vanilla also sets the holder's server-side motion to the
-//!    boost; Plank leaves the holder's motion alone (the client applies the boost; the port has
-//!    no change that sets a motion without a sync).
+//!    from there along that motion. A gliding holder is boosted first: its server-side motion
+//!    `m` becomes `m + look × 0.1 + (look × 1.5 − m) × 0.5` (`PlayerChange::SetMotion`, no
+//!    sync: the client applies the boost itself), and the rocket takes the boosted motion.
 //! 3. A free rocket not shot at an angle accelerates ([`super::motion::firework_step`]: x and z
 //!    × 1.15, × 1.0 after a sideways collision; y + 0.04); the hit is looked for along the
 //!    motion **before** the move; then `move(SELF)` with block collisions (M10's
@@ -61,7 +61,7 @@ use super::shoot::update_rotation;
 use super::{FireworkState, Projectile, ProjectileCommon, ProjectileKind, can_hit_entity, owner};
 use crate::entity::events::EntityEvent;
 use crate::entity::physics::{inside, movement};
-use crate::entity::players::{HitKnockback, PlayerHit, PlayerPort};
+use crate::entity::players::{HitKnockback, PlayerChange, PlayerHit, PlayerPort};
 use crate::entity::{
     Entity, EntityBase, EntityKind, EntityRef, RemovalReason, remove_entity, types,
 };
@@ -266,7 +266,7 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     }
     let attached = state.attached_to;
     let found = match attached {
-        Some(holder) => follow_holder(world, &*players, id, holder),
+        Some(holder) => follow_holder(world, players, id, holder),
         None => free_flight(world, &*players, id),
     };
     let found = match found {
@@ -309,28 +309,41 @@ pub fn tick(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32) {
     }
 }
 
-/// An attached rocket's step: at the holder (see the module documentation), then the hit
-/// along the holder's motion.
+/// An attached rocket's step: the gliding holder's boost, the rocket at the holder (see the
+/// module documentation), then the hit along the holder's motion.
 fn follow_holder(
     world: &mut dyn BlockWorld,
-    players: &dyn PlayerPort,
+    players: &mut dyn PlayerPort,
     id: i32,
     holder: i32,
 ) -> Flight {
     if let Some(living) = players.living(holder) {
-        let hand = if living.fall_flying {
-            scale(view_vector(0.0, living.yaw + HAND_YAW), 0.5)
+        let (hand, motion) = if living.fall_flying {
+            let boosted = boost(living.motion, view_vector(living.pitch, living.yaw));
+            players.apply(world, holder, PlayerChange::SetMotion(boosted));
+            (scale(view_vector(0.0, living.yaw + HAND_YAW), 0.5), boosted)
         } else {
-            Vec3::ZERO
+            (Vec3::ZERO, living.motion)
         };
         let Some((base, _)) = rocket_mut(world, id) else {
             return Flight::Gone;
         };
         base.pos = add(living.feet, hand);
-        base.motion = living.motion;
+        base.motion = motion;
         world.context().entities.moved(id);
     }
-    Flight::of(find_hit(world.as_dyn(), players, id))
+    Flight::of(find_hit(world.as_dyn(), &*players, id))
+}
+
+/// A rocket's boost of its gliding holder: `motion + look × 0.1 + (look × 1.5 − motion) × 0.5`
+/// per axis (`FireworkRocketEntity.tick`).
+pub fn boost(motion: Vec3, look: Vec3) -> Vec3 {
+    let axis = |m: f64, l: f64| m + (l * 0.1 + (l * 1.5 - m) * 0.5);
+    Vec3::new(
+        axis(motion.x, look.x),
+        axis(motion.y, look.y),
+        axis(motion.z, look.z),
+    )
 }
 
 /// A free rocket's step: the acceleration, the hit before the move, `move(SELF)`, the block

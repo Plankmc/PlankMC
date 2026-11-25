@@ -298,7 +298,8 @@ fn hurt_blocking_item(
 /// `LivingEntity.blockUsingItem` (the attacker's `blockedByItem`: a partial block pushes the
 /// defender with `knockback(0.5, defender − attacker)`, which the pipeline's default
 /// knockback then turns into a push away from the attacker, X2 S7) and `Player`'s override:
-/// the attacker's weapon disables the blocking item.
+/// the attacker's weapon disables the blocking item, unless the attacker is using another
+/// item ([`SourceEntity::using_other_item`]).
 fn block_using_item(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
@@ -327,6 +328,11 @@ fn block_using_item(
         }
     }
     if !ctx.is_player() || broke {
+        return;
+    }
+    // `getSecondsToDisableBlocking`: only when the weapon is the attacker's active item (an
+    // attacker using another item, such as its own shield, does not disable).
+    if attacker.using_other_item {
         return;
     }
     let seconds = disable_blocking_seconds(&attacker.weapon);

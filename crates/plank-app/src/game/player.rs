@@ -43,7 +43,7 @@ mod death;
 mod experience;
 mod fall;
 mod gliding;
-mod living;
+pub(in crate::game) mod living;
 mod pearls;
 mod respawn;
 mod using;

@@ -53,7 +53,6 @@ use rustc_hash::FxHashMap;
 use super::super::ServerState;
 use super::super::player::Player;
 use super::super::tracking::EntityView;
-use super::player_port::DEFERRED_DEATH_EVENT;
 use super::{encode, generic_view, tracking_range, type_info};
 
 /// `PotionContents.BASE_POTION_COLOR`: the colour of contents without a visible effect.
@@ -298,58 +297,10 @@ fn arrow_color(stack: &ItemStack) -> i32 {
     }
 }
 
-/// `PotionContents.getColor`: the custom colour, else the visible effects' colours weighted
-/// by amplifier + 1 (integer averages, opaque), else the base potion colour.
+/// `PotionContents.getColor` (the domain's [`plank_game::entity::projectile::potion::color`]:
+/// one function for the view's colours and the splash level events' data).
 pub(super) fn potion_color(contents: &PotionContents) -> i32 {
-    if let Some(color) = contents.custom_color {
-        return color;
-    }
-    let mut effects: Vec<(u32, i32, bool)> = Vec::new();
-    if let Some(potion) = contents
-        .potion
-        .and_then(|p| u16::try_from(p.id()).ok())
-        .and_then(plank_data::effects::potion)
-    {
-        effects.extend(
-            potion
-                .effects
-                .iter()
-                .map(|e| (u32::from(e.effect), i32::from(e.amplifier), e.visible)),
-        );
-    }
-    effects.extend(
-        contents
-            .custom_effects
-            .iter()
-            .map(|e| (e.effect.id(), e.details.amplifier, e.details.show_particles)),
-    );
-    let (mut r, mut g, mut b, mut total) = (0_i32, 0_i32, 0_i32, 0_i32);
-    for (effect, amplifier, visible) in effects {
-        let Some(color) = u16::try_from(effect)
-            .ok()
-            .and_then(plank_data::effects::mob_effect)
-            .map(|e| e.color)
-        else {
-            continue;
-        };
-        if !visible {
-            continue;
-        }
-        let weight = amplifier + 1;
-        let channel = |shift: u32| i32::try_from((color >> shift) & 0xFF).unwrap_or(0);
-        r += weight * channel(16);
-        g += weight * channel(8);
-        b += weight * channel(0);
-        total += weight;
-    }
-    if total == 0 {
-        return BASE_POTION_COLOR;
-    }
-    let argb = 0xFF00_0000_u32
-        | ((r / total).cast_unsigned() & 0xFF) << 16
-        | ((g / total).cast_unsigned() & 0xFF) << 8
-        | ((b / total).cast_unsigned() & 0xFF);
-    argb.cast_signed()
+    plank_game::entity::projectile::potion::color(contents)
 }
 
 /// `ThrownTrident.getLoyaltyFromItem`: the stack's `trident_return_acceleration`, clamped to
@@ -459,19 +410,8 @@ pub(super) fn send_event(
 
 impl ServerState {
     /// The packets of [`EntityEvent::SoundEntity`] (to the players within the sound's range
-    /// of the entity, but `except`) and [`EntityEvent::GameEventTo`] (to that player only);
-    /// the player port's death marker runs the deferred death instead
-    /// (`entities::player_port`).
+    /// of the entity, but `except`) and [`EntityEvent::GameEventTo`] (to that player only).
     pub(super) fn send_projectile_event(&mut self, event: &EntityEvent) {
-        if let EntityEvent::GameEventTo {
-            player,
-            event: DEFERRED_DEATH_EVENT,
-            value,
-        } = *event
-        {
-            self.deferred_death(player, value != 0.0);
-            return;
-        }
         let seed = self.block_changes.next_seed();
         send_event(
             &mut self.players,

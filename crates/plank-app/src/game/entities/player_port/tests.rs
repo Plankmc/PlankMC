@@ -18,7 +18,7 @@ use plank_game::world::BlockWorld;
 use plank_game::world::events::SoundSource;
 use plank_protocol::ids::play::clientbound as cb;
 use plank_protocol::packets::play::{
-    GameEvent, PlayerPosition, Sound, SoundEventRef, UpdateMobEffect, relative,
+    PlayerPosition, Sound, SoundEventRef, UpdateMobEffect, relative,
 };
 use plank_types::Vec3;
 
@@ -272,19 +272,48 @@ fn port_death_runs_in_the_drain() {
             &arrow_hit(arrow, 100.0, HitKnockback::FromSource),
         );
         assert!(outcome.hurt && outcome.died);
+        // What the arrow does after the hurt follows the death.
+        world.context().events.entities.push(EntityEvent::Removed {
+            id: arrow,
+            reason: RemovalReason::Discarded,
+        });
     }
-    // Not dead yet: the marker waits in the outbox.
+    // Not dead yet: the death waits in the outbox, at the hurt's place, with its source.
     assert!(!state.players[&1].living().dead);
+    let queued = state
+        .block_changes
+        .context
+        .events
+        .entities
+        .events()
+        .to_vec();
+    let died = queued
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                EntityEvent::PlayerDied { target, source, silent: false }
+                    if *target == alex && source.kind == "minecraft:arrow"
+            )
+        })
+        .expect("the death queued");
+    let removed = queued
+        .iter()
+        .position(|e| matches!(e, EntityEvent::Removed { id, .. } if *id == arrow))
+        .unwrap();
+    assert!(died < removed, "{queued:?}");
     state.drain_entity_events();
     assert!(state.players[&1].living().dead);
     let sent = packets(&recorder);
-    assert!(sent.iter().any(|(k, _)| *k == cb::PLAYER_COMBAT_KILL));
-    // The marker itself is never sent.
-    assert!(
-        !sent
-            .iter()
-            .any(|(k, b)| *k == cb::GAME_EVENT && decode::<GameEvent>(b).event == u8::MAX)
-    );
+    let kill = sent
+        .iter()
+        .position(|(k, _)| *k == cb::PLAYER_COMBAT_KILL)
+        .expect("player_combat_kill");
+    let removal = sent
+        .iter()
+        .position(|(k, _)| *k == cb::REMOVE_ENTITIES)
+        .expect("remove_entities");
+    assert!(kill < removal);
 }
 
 #[test]
@@ -292,12 +321,13 @@ fn port_teleport_and_effects() {
     let (mut state, _storage, _channel, recorder) = ready(|_| {});
     let alex = state.players[&1].entity_id();
     let to = Vec3::new(3.5, -55.0, 2.5);
-    state
-        .players
-        .get_mut(&1)
-        .unwrap()
-        .living_mut()
-        .fall_distance = 4.0;
+    {
+        let player = state.players.get_mut(&1).unwrap();
+        player.living_mut().fall_distance = 4.0;
+        // A moving owner: the pearl's teleport zeroes the motion (vanilla's transition has
+        // `Vec3.ZERO` and only the rotation relatives).
+        player.vitals_mut().body.motion = Vec3::new(0.3, -0.5, 0.2);
+    }
     clear(&recorder);
     let strength = effect_id("minecraft:strength");
     {
@@ -338,6 +368,7 @@ fn port_teleport_and_effects() {
     }
     let player = &state.players[&1];
     assert_eq!(player.pos(), to);
+    assert_eq!(player.vitals().body.motion, Vec3::ZERO);
     let living = player.living();
     assert_eq!(living.fall_distance, 0.0);
     assert_eq!(living.arrow_count, 1);
@@ -352,10 +383,27 @@ fn port_teleport_and_effects() {
         .map(|(_, b)| decode(b))
         .expect("player_position");
     assert_eq!((position.x, position.y, position.z), (to.x, to.y, to.z));
+    // Only the rotation is relative: the zero delta replaces the client's motion.
+    assert_eq!(position.relative, relative::X_ROT | relative::Y_ROT);
     assert_eq!(
-        position.relative & (relative::X_ROT | relative::Y_ROT),
-        relative::X_ROT | relative::Y_ROT
+        (position.delta_x, position.delta_y, position.delta_z),
+        (0.0, 0.0, 0.0)
     );
+    // A rocket's boost: the server-side motion only, nothing marked for a sync.
+    {
+        let player = state.players.get_mut(&1).unwrap();
+        let body = &mut player.vitals_mut().body;
+        body.sync_motion = false;
+        body.hurt_marked = false;
+    }
+    let boosted = Vec3::new(0.1, 0.2, 0.9);
+    {
+        let (mut world, mut players) = state.entity_phase_parts();
+        players.apply(&mut world, alex, PlayerChange::SetMotion(boosted));
+    }
+    let body = &state.players[&1].vitals().body;
+    assert_eq!(body.motion, boosted);
+    assert!(!body.sync_motion && !body.hurt_marked);
     let effect: UpdateMobEffect = sent
         .iter()
         .find(|(k, _)| *k == cb::UPDATE_MOB_EFFECT)

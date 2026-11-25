@@ -252,3 +252,76 @@ fn wind_charge_sets_impulse_on_players() {
     let impulse = state.players[&1].living().impulse;
     assert_eq!((impulse.impact, impulse.grace), (Some(later), 0));
 }
+
+/// M10b B42 (X2 S14's explosion case): a raised shield facing a TNT blocks its explosion
+/// fully (no health lost, no `damage_event`, the shield charged) while the `explode`
+/// packet's knockback stays; the TNT has left the store when the player's hurt is drained,
+/// so the angle comes from the position its damage source carries. Facing away, the blast
+/// goes through.
+#[test]
+fn shield_facing_tnt_blocks_explosion() {
+    use plank_game::interaction::item_use::LONG_USE;
+    use plank_game::interaction::place_context::Hand;
+    use plank_items::{ItemId, ItemSlot, ItemStack};
+    use plank_protocol::packets::play::relative;
+
+    let (mut state, _storage, _channel, recorder) = ready(|_| {});
+    // Yaw 0 looks towards +z: the TNT two blocks in front, at the player's feet height.
+    let blast = |state: &mut super::super::super::ServerState, yaw: f32| {
+        let feet = state.players[&1].pos();
+        let player = state.players.get_mut(&1).unwrap();
+        player.command_teleport(
+            Vec3::ZERO,
+            yaw,
+            0.0,
+            relative::X | relative::Y | relative::Z,
+        );
+        let shield = ItemStack::of(ItemId::from_name("minecraft:shield").unwrap(), 1);
+        player
+            .inventory_mut()
+            .items
+            .set(40, ItemSlot::from_stack(shield.clone()));
+        let living = player.living_mut();
+        living.invulnerable_time = 0;
+        living.last_hurt = 0.0;
+        living.damage_cooldown = 0;
+        living.health = 20.0;
+        living.use_state.stop();
+        living.use_state.start(Hand::Off, shield, LONG_USE);
+        living.use_state.remaining = LONG_USE - 10;
+        let at = Vec3::new(feet.x, feet.y, feet.z + 2.0);
+        let nbt = Compound::new().with("fuse", 1_i16).with("NoGravity", true);
+        state
+            .summon_entity("minecraft:tnt", at, Some(&nbt))
+            .unwrap();
+        recorder.0.lock().unwrap().clear();
+        state.tick(Instant::now());
+        packets(&recorder)
+    };
+    let off_hand_damage = |state: &super::super::super::ServerState| {
+        state.players[&1]
+            .inventory()
+            .items
+            .equipment_slot(plank_items::components::equippable::EquipmentSlot::Offhand)
+            .stack()
+            .map_or(0, ItemStack::damage)
+    };
+
+    let sent = blast(&mut state, 0.0);
+    assert_eq!(state.players[&1].living().health, 20.0);
+    assert!(off_hand_damage(&state) > 0, "the shield charged");
+    assert!(
+        !sent.iter().any(|(kind, _)| *kind == cb::DAMAGE_EVENT),
+        "a full block sends no damage_event"
+    );
+    let packet = &explodes(&sent)[0];
+    assert!(
+        packet.player_knockback.is_some_and(|k| k != Vec3::ZERO),
+        "the explosion's knockback stays: {packet:?}"
+    );
+
+    // Facing away (yaw 180): the TNT is behind, the blast hurts.
+    let sent = blast(&mut state, 180.0);
+    assert!(state.players[&1].living().health < 20.0);
+    assert!(sent.iter().any(|(kind, _)| *kind == cb::DAMAGE_EVENT));
+}

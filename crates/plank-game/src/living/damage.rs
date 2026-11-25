@@ -1145,6 +1145,7 @@ mod tests {
             held_item_name: None,
             weapon: ItemStack::EMPTY,
             hurt_knockback: None,
+            using_other_item: false,
         }
     }
 

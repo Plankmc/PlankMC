@@ -283,3 +283,33 @@ fn explode_before_discard() {
     assert!(!outcome.blocks.is_empty());
     assert!(world.context_ref().entities.get(id).is_none());
 }
+
+/// M10b B42: the TNT's hurt of a player carries the TNT's feet as the source position (the
+/// shield's blocking angle; the TNT is gone from the store when the hurt is drained), with
+/// the TNT as the direct entity and the `explosion` type.
+#[test]
+fn explosion_hurt_carries_tnt_position() {
+    let mut world = MemoryWorld::new();
+    let at = Vec3::new(8.5, 64.0, 8.5);
+    let id = summoned(&mut world, at, 1);
+    world.add_player(PlayerFacts::standing(900, Vec3::new(10.5, 64.0, 8.5)));
+    world.context().events.entities.take();
+    crate::entity::tick_entities(&mut world, &mut crate::entity::players::NoPlayers);
+    let events = world.context().events.entities.take();
+    let source = events
+        .iter()
+        .find_map(|e| match e {
+            EntityEvent::PlayerHurt {
+                target: 900,
+                source,
+                ..
+            } => Some(source.clone()),
+            _ => None,
+        })
+        .expect("the player hurt");
+    assert_eq!(source.kind, "minecraft:explosion");
+    assert_eq!(source.direct, Some(EntityRef::Stored(id)));
+    assert_eq!(source.causing, None);
+    assert_eq!(source.position, Some(at));
+    assert!(world.context_ref().entities.get(id).is_none());
+}

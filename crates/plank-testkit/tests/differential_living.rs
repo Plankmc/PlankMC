@@ -365,7 +365,10 @@ fn problems(test: &str, paper: &Report, plank: &Report) -> Vec<String> {
 
 /// Runs `script` on both servers and panics with every problem.
 fn differential(test: &str, script: Script) {
-    let (paper, plank) = both(script);
+    let (mut paper, mut plank) = both(script);
+    for report in [&mut paper, &mut plank] {
+        without_racy_lines(report);
+    }
     let failures = problems(test, &paper, &plank);
     assert!(
         failures.is_empty(),
@@ -373,6 +376,96 @@ fn differential(test: &str, script: Script) {
         failures.len(),
         failures.join("\n\n")
     );
+}
+
+// =============================================================================================
+// Racy lines
+// =============================================================================================
+
+/// The floor block resent unchanged (`block_update` of the grass under the arena): Paper sends
+/// it to a player now and then (seen on slow hosts inside the protection case's window), with
+/// no change of the world behind it.
+const FLOOR_RESEND: &str = "block_update (0, -61, 0) grass_block[snowy=false]";
+
+/// Takes out of `report` the lines whose presence or value depends on the host's speed, never
+/// a difference between the servers' rules:
+///
+/// * a resend of the unchanged floor block ([`FLOOR_RESEND`]), with its tick;
+/// * the trackers' resend of a completed use's stack (`eat set_equipment @<watcher>`: the
+///   entry before the remainder). Paper builds that packet around the live used stack, which
+///   the completion shrinks right after: on a fast host it goes out as the used stack, on a
+///   slow one as the shrunk one (`0=-` for the last bottle or bucket). The entry is written
+///   as the used stack (the one before it) on both servers when it reads either way.
+fn without_racy_lines(report: &mut Report) {
+    let mut drop_ticks: Vec<(String, Vec<usize>)> = Vec::new();
+    for (label, value) in &mut report.rows {
+        if label.starts_with(TICKS) {
+            continue;
+        }
+        let entries: Vec<&str> = value.split(" | ").collect();
+        let floor: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| **e == FLOOR_RESEND)
+            .map(|(i, _)| i)
+            .collect();
+        if !floor.is_empty() {
+            let kept: Vec<&str> = entries
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !floor.contains(i))
+                .map(|(_, e)| *e)
+                .collect();
+            *value = kept.join(" | ");
+            drop_ticks.push((format!("{TICKS}{label}"), floor));
+            continue;
+        }
+        if label.starts_with("eat set_equipment @") && entries.len() >= 3 {
+            let n = entries.len();
+            let (used, resend) = (entries[n - 3], entries[n - 2]);
+            if resend != used && is_shrunk(used, resend) {
+                let mut fixed: Vec<&str> = entries.clone();
+                fixed[n - 2] = used;
+                *value = fixed.join(" | ");
+            }
+        }
+    }
+    for (ticks_label, dropped) in drop_ticks {
+        if let Some((_, ticks)) = report.rows.iter_mut().find(|(l, _)| *l == ticks_label) {
+            let kept: Vec<&str> = ticks
+                .split(' ')
+                .enumerate()
+                .filter(|(i, _)| !dropped.contains(i))
+                .map(|(_, t)| t)
+                .collect();
+            *ticks = kept.join(" ");
+        }
+    }
+    // A row left with nothing was only the racy line: as if it never came.
+    report.rows.retain(|(_, value)| !value.is_empty());
+}
+
+/// Whether `resend` is `used` (a `set_equipment … <slot>=<count> <item>…` line) shrunk by one:
+/// the same slot emptied (`=-`) or the same stack with one less.
+fn is_shrunk(used: &str, resend: &str) -> bool {
+    let (Some((head, stack)), Some((resend_head, resend_stack))) =
+        (used.split_once('='), resend.split_once('='))
+    else {
+        return false;
+    };
+    if head != resend_head {
+        return false;
+    }
+    let Some((count, item)) = stack.split_once(' ') else {
+        return false;
+    };
+    let Ok(count) = count.parse::<u32>() else {
+        return false;
+    };
+    if count == 1 {
+        return resend_stack == "-";
+    }
+    resend_stack == format!("{} {item}", count - 1)
 }
 
 // =============================================================================================

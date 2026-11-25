@@ -10,7 +10,8 @@
 //! M10b (design B5, B9, B22) adds [`EntityEvent::SoundEntity`] (`sound_entity`: the trident's
 //! throw and Riptide), [`EntityEvent::GameEventTo`] (`game_event` 6 to an owning player) and
 //! [`EntityEvent::PearlTicket`] (an ender pearl's chunk ticket). Projectiles hurt and change
-//! players through [`super::players::PlayerPort`] instead of the player requests.
+//! players through [`super::players::PlayerPort`] instead of the player requests; a player the
+//! port killed dies at [`EntityEvent::PlayerDied`]'s place in the outbox.
 
 use plank_types::{BlockPos, ChunkPos, Vec3};
 
@@ -182,6 +183,18 @@ pub enum EntityEvent {
         owner: u128,
         /// The pearl's chunk.
         chunk: ChunkPos,
+    },
+    /// A player the player port's hurt killed (M10b B9): `ServerPlayer.die` needs the whole
+    /// game state (drops, the death message, the orbs), which the entity phase has lent out,
+    /// so the port queues the death at the hurt's place and the drain runs it there, before
+    /// what the projectile did after the hurt.
+    PlayerDied {
+        /// The player's entity id.
+        target: i32,
+        /// The killing source.
+        source: DamageSource,
+        /// Paper's `silentDeath` (no death sound).
+        silent: bool,
     },
 }
 
