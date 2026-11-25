@@ -258,8 +258,8 @@ pub fn modify_armor_effectiveness(
 /// `EnchantmentHelper.doPostAttackEffects`: what Fire Aspect, Thorns and friends do after a
 /// hit, in the components' order: first the victim's equipment (effects run by the victim's
 /// enchanted items, Thorns), then, when the source has a causing entity, the weapon in the main
-/// hand (effects run by the attacker's item, Fire Aspect). `explode`, `apply_impulse` and the
-/// other M10b effects give nothing.
+/// hand (effects run by the attacker's item, Fire Aspect). `explode` (Wind Burst) is reported
+/// for the caller to run (M10b B44); `apply_impulse` and the other M10b effects give nothing.
 pub fn post_attack(
     weapon: &ItemStack,
     victim_equipment: &[ItemStack],
@@ -277,8 +277,26 @@ pub fn post_attack_for(
     source: &DamageSource,
     random: &mut dyn EffectRandom,
 ) -> Vec<PostAttackEffect> {
-    let attacker = source.causing.map(EntityFacts::of_ref);
-    let direct = source.direct.map(EntityFacts::of_ref);
+    post_attack_with(weapon, victim_equipment, victim, None, source, random)
+}
+
+/// [`post_attack_for`] with the attacker's facts (M10b B44: Wind Burst's requirement reads the
+/// direct attacker's fall distance and flight): `attacker` stands for the source's causing and
+/// direct entity when it is that entity; otherwise they are known by reference only.
+pub fn post_attack_with(
+    weapon: &ItemStack,
+    victim_equipment: &[ItemStack],
+    victim: Option<&EntityFacts>,
+    attacker_facts: Option<&EntityFacts>,
+    source: &DamageSource,
+    random: &mut dyn EffectRandom,
+) -> Vec<PostAttackEffect> {
+    let known = |entity: crate::entity::EntityRef| match attacker_facts {
+        Some(facts) if facts.entity == entity => facts.clone(),
+        _ => EntityFacts::of_ref(entity),
+    };
+    let attacker = source.causing.map(known);
+    let direct = source.direct.map(known);
     let mut out = Vec::new();
     let mut run = |enchanted: PostAttackTarget,
                    slot: EquipmentSlot,
@@ -386,6 +404,14 @@ fn post_attack_effect(
                     slot: item.slot,
                 });
             }
+        }
+        // M10b B44: Wind Burst's burst at the affected entity.
+        EntityEffect::Deferred(effects::DeferredEffect::Explode(effect)) => {
+            out.push(PostAttackEffect::Explode {
+                target,
+                effect: effect.clone(),
+                level,
+            });
         }
         EntityEffect::ReplaceDisk(_)
         | EntityEffect::PlaySound(_)

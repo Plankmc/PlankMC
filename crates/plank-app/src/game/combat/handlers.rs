@@ -299,19 +299,24 @@ impl ServerState {
                     .strength_event(connection, StrengthEvent::Attack);
             }
             // M10b (B48): AIM_DEFLECT along the attacker's look (SM).
-            TargetKind::Redirectable => self.redirect_projectile(connection, target.entity.id()),
+            TargetKind::Redirectable => {
+                self.tracking
+                    .strength_event(connection, StrengthEvent::Attack);
+                self.redirect_projectile(connection, target.entity.id());
+            }
             TargetKind::FallingBlock | TargetKind::Invalid => {}
         }
     }
 
     /// What the melee resolver reads about the attacking player.
-    fn attacker_snapshot(
+    pub(super) fn attacker_snapshot(
         &mut self,
         connection: ConnectionId,
         strength: f32,
     ) -> Option<AttackerSnapshot> {
         let sprinting = self.tracking.is_sprinting(connection);
         let on_climbable = self.on_climbable(connection);
+        let fall_flying = self.is_fall_flying(connection);
         let player = self.players.get_mut(&connection)?;
         let vitals = player.vitals_mut();
         let in_water = vitals.body.was_touching_water;
@@ -340,7 +345,20 @@ impl ServerState {
             sprinting,
             known_lateral_speed_sqr,
             movement_speed: attributes.value(names::MOVEMENT_SPEED),
+            fall_flying,
         })
+    }
+
+    /// Whether the player is gliding (shared flag 7, M10b B31). The gliding flag is PH's (W2);
+    /// until the lead wires its accessor, no player glides here: a gliding attacker could still
+    /// smash with a mace (B43) and lunge (B47).
+    #[allow(
+        clippy::unused_self,
+        reason = "the seam for PH's gliding flag (the lead wires it)"
+    )]
+    pub(super) fn is_fall_flying(&self, connection: ConnectionId) -> bool {
+        let _ = connection;
+        false
     }
 
     /// `LivingEntity.onClimbable` of a player: the block at its feet is `#climbable`, or an
@@ -545,7 +563,7 @@ impl ServerState {
     }
 
     /// `getEyePosition()` of a player (crouching lowers the eyes).
-    fn eye_position(&self, connection: ConnectionId, player: &Player) -> Vec3 {
+    pub(super) fn eye_position(&self, connection: ConnectionId, player: &Player) -> Vec3 {
         let eye = if self.tracking.is_crouching(connection) {
             CROUCHING_EYE_HEIGHT
         } else {

@@ -1,0 +1,518 @@
+//! The spear's jab, the mace's smash and the redirect in the game loop (M10b design B43–B48;
+//! X2 S11, S12): the Attacker (connection 1) at (0.5, -60, 0.5) facing +x, the Victim (2) on
+//! its line facing it, the Observer (3) beside the Victim, on a stone floor.
+
+#![allow(
+    clippy::float_cmp,
+    clippy::unwrap_used,
+    reason = "exact values in tests"
+)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use plank_game::combat::strength::StrengthEvent;
+use plank_items::components::records::Enchantments;
+use plank_items::registry::{Enchantments as EnchantmentRegistry, Ref};
+use plank_items::{ComponentValue, ItemId, ItemStack};
+use plank_ports::testing::MemoryStorage;
+use plank_ports::{JoinRequest, Outbound, SpawnPoint, WorldInfo};
+use plank_protocol::Decode;
+use plank_protocol::packets::play::{
+    self, DamageEvent, Explode, LevelEvent, SetEntityMotion, Sound, SoundEventRef, SwingAnimation,
+};
+use plank_protocol::types::VarInt;
+use plank_types::{BlockPos, ChunkPos, Difficulty, GameProfile};
+
+use super::super::super::Inbound;
+use super::super::super::tests::{Channel, Recorder, pump, state_full, test_ports};
+use super::*;
+
+const ATTACKER: ConnectionId = 1;
+const VICTIM: ConnectionId = 2;
+const OBSERVER: ConnectionId = 3;
+
+fn world_info() -> WorldInfo {
+    WorldInfo::transient(
+        "world",
+        5,
+        SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        Difficulty::Normal,
+        false,
+    )
+}
+
+fn stack(item: &str, enchantments: &[(&str, i32)]) -> ItemStack {
+    let mut stack = ItemStack::of(ItemId::from_name(item).unwrap(), 1);
+    if !enchantments.is_empty() {
+        let levels: BTreeMap<Ref<EnchantmentRegistry>, i32> = enchantments
+            .iter()
+            .map(|(name, level)| (Ref::from_name(name).unwrap(), *level))
+            .collect();
+        stack.set(
+            plank_items::ComponentType::ENCHANTMENTS,
+            ComponentValue::Enchantments(Arc::new(Enchantments { levels })),
+        );
+    }
+    stack
+}
+
+fn decoded<P: plank_protocol::Packet + Decode>(messages: &[Outbound]) -> Vec<P> {
+    messages
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::Packet(bytes) => {
+                let mut body: &[u8] = bytes;
+                let id = VarInt::decode(&mut body).ok()?;
+                (id.0 == P::ID)
+                    .then(|| plank_protocol::decode_exact::<P>(body).ok())
+                    .flatten()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn sound_names(messages: &[Outbound]) -> Vec<String> {
+    decoded::<Sound>(messages)
+        .into_iter()
+        .filter_map(|sound| match sound.sound {
+            SoundEventRef::Registry(id) => {
+                plank_data::registry::static_registry("minecraft:sound_event")
+                    .and_then(|r| r.entry(u32::try_from(id).ok()?))
+                    .map(|name| name.trim_start_matches("minecraft:").to_owned())
+            }
+            SoundEventRef::Direct { .. } => None,
+        })
+        .collect()
+}
+
+struct Arena {
+    state: ServerState,
+    storage: Arc<MemoryStorage>,
+    channel: Channel,
+    clients: BTreeMap<ConnectionId, Recorder>,
+}
+
+impl Arena {
+    /// The three players (the Victim at `victim_x`, the Observer at (2.5, -60, 2.5)); the
+    /// Attacker holds `weapon`; strength charged; recordings cleared.
+    fn new(weapon: ItemStack, victim_x: f64) -> Self {
+        let (mut state, storage, channel) =
+            state_full(2, |_| {}, world_info(), |_| {}, test_ports());
+        let players = [
+            (ATTACKER, "Attacker", "0.5 -60 0.5 -90 0".to_owned()),
+            (VICTIM, "Victim", format!("{victim_x} -60 0.5 90 0")),
+            (OBSERVER, "Observer", "2.5 -60 2.5 180 0".to_owned()),
+        ];
+        let mut clients = BTreeMap::new();
+        for (connection, name, _) in &players {
+            let recorder = Recorder::default();
+            state.handle(
+                Inbound::Join(JoinRequest {
+                    connection: *connection,
+                    profile: GameProfile::offline(name),
+                    client_info: None,
+                    address: None,
+                    sink: Box::new(recorder.clone()),
+                }),
+                Instant::now(),
+            );
+            pump(&mut state, &storage, &channel);
+            state.handle(
+                Inbound::Packet {
+                    connection: *connection,
+                    packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+                },
+                Instant::now(),
+            );
+            state.tick(Instant::now());
+            pump(&mut state, &storage, &channel);
+            clients.insert(*connection, recorder);
+        }
+        for (_, name, at) in &players {
+            state.handle(
+                Inbound::Console {
+                    line: format!("tp {name} {at}"),
+                },
+                Instant::now(),
+            );
+        }
+        state
+            .players
+            .get_mut(&ATTACKER)
+            .unwrap()
+            .inventory_mut()
+            .items
+            .set_stack(0, weapon);
+        let mut arena = Self {
+            state,
+            storage,
+            channel,
+            clients,
+        };
+        arena.ticks(3);
+        let stone = plank_data::blocks::default_state("minecraft:stone").unwrap();
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                if let Some(chunk) = arena.state.world.chunks.get_mut(ChunkPos::new(cx, cz)) {
+                    for x in 0..16 {
+                        for z in 0..16 {
+                            chunk.set_block(x, -61, z, stone);
+                        }
+                    }
+                }
+            }
+        }
+        // The mace recharges in 34 ticks (attack speed 0.6).
+        arena.ticks(40);
+        for player in arena.state.players.values_mut() {
+            let living = player.living_mut();
+            living.invulnerable_time = 0;
+            living.damage_cooldown = 0;
+        }
+        arena.take_all();
+        arena
+    }
+
+    fn ticks(&mut self, n: usize) {
+        for _ in 0..n {
+            self.state.tick(Instant::now());
+            pump(&mut self.state, &self.storage, &self.channel);
+        }
+    }
+
+    fn take(&self, connection: ConnectionId) -> Vec<Outbound> {
+        std::mem::take(&mut *self.clients[&connection].0.lock().unwrap())
+    }
+
+    fn take_all(&self) {
+        for connection in self.clients.keys() {
+            self.take(*connection);
+        }
+    }
+
+    fn id(&self, connection: ConnectionId) -> i32 {
+        self.state.players[&connection].entity_id()
+    }
+
+    fn health(&self, connection: ConnectionId) -> f32 {
+        self.state.players[&connection].living().health
+    }
+
+    fn stab(&mut self) {
+        self.state.handle(
+            Inbound::Packet {
+                connection: ATTACKER,
+                packet: play::Serverbound::PlayerAction(play::PlayerAction {
+                    action: play::PlayerActionKind::Stab,
+                    pos: BlockPos::new(0, 0, 0),
+                    face: 0,
+                    sequence: VarInt(0),
+                }),
+            },
+            Instant::now(),
+        );
+    }
+
+    fn attack(&mut self, target: i32) {
+        self.state.handle(
+            Inbound::Packet {
+                connection: ATTACKER,
+                packet: play::Serverbound::Attack(play::Attack {
+                    entity_id: VarInt(target),
+                }),
+            },
+            Instant::now(),
+        );
+    }
+
+    /// The motions sent for entity `id` in `messages`.
+    fn motions(messages: &[Outbound], id: i32) -> Vec<Vec3> {
+        decoded::<SetEntityMotion>(messages)
+            .into_iter()
+            .filter(|m| m.entity_id.0 == id)
+            .map(|m| m.velocity.0)
+            .collect()
+    }
+}
+
+#[test]
+fn stab_damage_type_spear_and_sounds() {
+    let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 3.5);
+    let (attacker_id, victim_id) = (arena.id(ATTACKER), arena.id(VICTIM));
+    arena.stab();
+    // X2 S12: iron 3, the spear type, the hit sound to all; the knockback 0.4 to the victim.
+    assert_eq!(arena.health(VICTIM), 17.0);
+    let attacker = arena.take(ATTACKER);
+    let events = decoded::<DamageEvent>(&attacker);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].entity_id.0, victim_id);
+    let spear = plank_items::registry::id_of("minecraft:damage_type", "minecraft:spear").unwrap();
+    assert_eq!(events[0].source_type.0, i32::try_from(spear).unwrap());
+    let sounds = sound_names(&attacker);
+    assert!(sounds.contains(&"item.spear.hit".to_owned()), "{sounds:?}");
+    assert!(!sounds.contains(&"item.spear.attack".to_owned()));
+    assert!(decoded::<SwingAnimation>(&attacker).is_empty());
+    let victim = arena.take(VICTIM);
+    let knockback = Arena::motions(&victim, victim_id);
+    assert_eq!(knockback.len(), 1);
+    assert!((knockback[0].x - 0.4).abs() < 1e-3, "{knockback:?}");
+    let observer = arena.take(OBSERVER);
+    let swings = decoded::<SwingAnimation>(&observer);
+    assert!(
+        swings
+            .iter()
+            .any(|s| s.entity_id.0 == attacker_id && s.kind.0 == 2 && s.duration.0 == 19),
+        "{swings:?}"
+    );
+    assert!(sound_names(&observer).contains(&"item.spear.attack".to_owned()));
+    // The durability with the next tick.
+    arena.ticks(1);
+    let weapon = arena.state.players[&ATTACKER].main_hand_stack();
+    assert_eq!(weapon.damage(), 1);
+}
+
+#[test]
+fn stab_miss_sound_and_swing_to_trackers() {
+    let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 8.5);
+    let attacker_id = arena.id(ATTACKER);
+    arena.stab();
+    assert_eq!(arena.health(VICTIM), 20.0);
+    // X2 S12: nothing tells the attacker about a miss; the others get the attack sound and
+    // the swing, nobody the hit sound.
+    let attacker = arena.take(ATTACKER);
+    assert!(sound_names(&attacker).is_empty());
+    assert!(decoded::<SwingAnimation>(&attacker).is_empty());
+    let observer = arena.take(OBSERVER);
+    assert_eq!(sound_names(&observer), ["item.spear.attack"]);
+    assert!(
+        decoded::<SwingAnimation>(&observer)
+            .iter()
+            .any(|s| s.entity_id.0 == attacker_id && s.kind.0 == 2)
+    );
+}
+
+#[test]
+fn second_stab_ignored() {
+    let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 3.5);
+    arena.stab();
+    assert_eq!(arena.health(VICTIM), 17.0);
+    assert_eq!(arena.state.tracking.attack_strength(ATTACKER).ticker, 0);
+    for player in arena.state.players.values_mut() {
+        player.living_mut().invulnerable_time = 0;
+    }
+    arena.take_all();
+    // Right after: not charged, silently ignored.
+    arena.stab();
+    assert_eq!(arena.health(VICTIM), 17.0);
+    assert!(sound_names(&arena.take(OBSERVER)).is_empty());
+}
+
+#[test]
+fn punch_before_stab_cancels() {
+    let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 3.5);
+    let state = &mut arena.state;
+    state.tracking.punch(ATTACKER, &mut state.players);
+    arena.stab();
+    assert_eq!(arena.health(VICTIM), 20.0);
+    // A recharge lets the jab land again.
+    arena.ticks(25);
+    arena.stab();
+    assert_eq!(arena.health(VICTIM), 17.0);
+}
+
+#[test]
+fn stab_blocked_keeps_knockback() {
+    let mut arena = Arena::new(stack("minecraft:iron_spear", &[]), 3.5);
+    let victim_id = arena.id(VICTIM);
+    // The Victim raises a shield (main hand) and keeps it up past the 5-tick delay.
+    arena
+        .state
+        .players
+        .get_mut(&VICTIM)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, stack("minecraft:shield", &[]));
+    arena.state.handle(
+        Inbound::Packet {
+            connection: VICTIM,
+            packet: play::Serverbound::UseItem(play::UseItem {
+                hand: play::InteractionHand::MainHand,
+                sequence: VarInt(1),
+                yaw: 90.0,
+                pitch: 0.0,
+            }),
+        },
+        Instant::now(),
+    );
+    arena.ticks(8);
+    arena.take_all();
+    let before = arena.state.players[&VICTIM].vitals().body.motion;
+    arena.stab();
+    // X2 S12: blocked in full (no health lost), yet the 0.4 knockback is applied; the victim
+    // gets no direct motion, its trackers see it at the next pass.
+    assert_eq!(arena.health(VICTIM), 20.0);
+    let body = &arena.state.players[&VICTIM].vitals().body;
+    assert!(body.motion.x > before.x + 0.3, "{:?}", body.motion);
+    assert!(!body.hurt_marked);
+    assert!(body.sync_motion);
+    assert!(Arena::motions(&arena.take(VICTIM), victim_id).is_empty());
+    let sounds = sound_names(&arena.take(ATTACKER));
+    assert!(
+        sounds.contains(&"item.shield.block".to_owned()),
+        "{sounds:?}"
+    );
+    assert!(sounds.contains(&"item.spear.hit".to_owned()), "{sounds:?}");
+}
+
+#[test]
+fn lunge_impulse_durability_exhaustion() {
+    let mut arena = Arena::new(
+        stack("minecraft:iron_spear", &[("minecraft:lunge", 2)]),
+        8.5,
+    );
+    let attacker_id = arena.id(ATTACKER);
+    let exhaustion = arena.state.players[&ATTACKER].living().food.exhaustion;
+    arena.stab();
+    // X2 S12: a jab into the air still lunges: the motion at once, the sound to all.
+    let attacker = arena.take(ATTACKER);
+    let motions = Arena::motions(&attacker, attacker_id);
+    assert_eq!(motions.len(), 1);
+    assert!((motions[0].x - 0.916).abs() < 1e-3, "{motions:?}");
+    assert_eq!(sound_names(&attacker), ["item.spear.lunge_2"]);
+    let living = arena.state.players[&ATTACKER].living();
+    assert_eq!(living.impulse.grace, 10);
+    assert!((living.food.exhaustion - exhaustion - 8.0).abs() < 1e-4);
+    arena.ticks(1);
+    assert_eq!(arena.state.players[&ATTACKER].main_hand_stack().damage(), 1);
+}
+
+/// The mace's smash after a fall of `fall` with `weapon`.
+fn smash(weapon: ItemStack, fall: f64) -> Arena {
+    let mut arena = Arena::new(weapon, 2.5);
+    arena
+        .state
+        .players
+        .get_mut(&ATTACKER)
+        .unwrap()
+        .living_mut()
+        .fall_distance = fall;
+    let victim = arena.id(VICTIM);
+    arena.attack(victim);
+    arena
+}
+
+#[test]
+fn mace_smash_in_the_game_loop_s11() {
+    let arena = smash(stack("minecraft:mace", &[]), 3.0);
+    let (attacker_id, observer_id) = (arena.id(ATTACKER), arena.id(OBSERVER));
+    // Standing on the floor: no critical, (6 + 12).
+    assert_eq!(arena.health(VICTIM), 2.0);
+    let attacker = arena.take(ATTACKER);
+    // The attacker's own motion: y 0.01 at once.
+    let motions = Arena::motions(&attacker, attacker_id);
+    assert_eq!(motions.len(), 1);
+    assert!((motions[0].y - 0.01).abs() < 1e-4, "{motions:?}");
+    assert!(sound_names(&attacker).contains(&"item.mace.smash_ground".to_owned()));
+    let events = decoded::<LevelEvent>(&attacker);
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (events[0].event, events[0].pos, events[0].data),
+        (2013, BlockPos::new(2, -61, 0), 750)
+    );
+    // The Observer (2 blocks from the victim) gets its push at once: (0, +0.7, 1.05).
+    let observer = arena.take(OBSERVER);
+    let push = Arena::motions(&observer, observer_id);
+    assert_eq!(push.len(), 1);
+    assert!((push[0].z - 1.05).abs() < 1e-3, "{push:?}");
+    assert!(push[0].y > 0.6, "{push:?}");
+    // The fall resets (no fall damage on landing) and the impulse context is set.
+    let living = arena.state.players[&ATTACKER].living();
+    assert_eq!(living.fall_distance, 0.0);
+    assert!(living.impulse.impact.is_some());
+    assert_eq!(living.impulse.grace, 40);
+}
+
+#[test]
+fn wind_burst_next_tick_at_attacker() {
+    let mut arena = smash(stack("minecraft:mace", &[("minecraft:wind_burst", 1)]), 3.0);
+    // Nothing explodes at packet time.
+    assert!(decoded::<Explode>(&arena.take(ATTACKER)).is_empty());
+    assert_eq!(
+        arena.state.players[&ATTACKER]
+            .living()
+            .weapons
+            .pending_explosions
+            .len(),
+        1
+    );
+    arena.ticks(1);
+    let explosions = decoded::<Explode>(&arena.take(ATTACKER));
+    assert_eq!(explosions.len(), 1);
+    let explosion = &explosions[0];
+    assert_eq!(explosion.radius, 3.5);
+    assert!((explosion.center.x - 0.5).abs() < 1e-9 && (explosion.center.z - 0.5).abs() < 1e-9);
+    // X2 S11: the attacker is launched 1.2 up by its own burst.
+    let knockback = explosion.player_knockback.unwrap();
+    assert!(knockback.y > 1.0, "{knockback:?}");
+    // The victim took only the smash.
+    assert_eq!(arena.health(VICTIM), 2.0);
+}
+
+#[test]
+fn redirectable_attack_deflects_aim() {
+    let mut arena = Arena::new(ItemStack::EMPTY, 8.5);
+    arena.state.handle(
+        Inbound::Console {
+            line: "summon minecraft:fireball 2.5 -59 0.5 {acceleration_power:0.0d,Motion:[0.0d,0.0d,0.0d]}"
+                .to_owned(),
+        },
+        Instant::now(),
+    );
+    pump(&mut arena.state, &arena.storage, &arena.channel);
+    let id = arena
+        .state
+        .block_changes
+        .context
+        .entities
+        .iter()
+        .find(|e| matches!(&e.kind, EntityKind::Projectile(_)))
+        .map(|e| e.base.id)
+        .unwrap();
+    arena.take_all();
+    arena
+        .state
+        .tracking
+        .strength_event(ATTACKER, StrengthEvent::Punch);
+    arena.ticks(20);
+    arena.take_all();
+    arena.attack(id);
+    let entity = arena.state.block_changes.context.entities.get(id).unwrap();
+    // AIM_DEFLECT along the attacker's look (+x), the attacker the owner.
+    assert!(
+        (entity.base.motion.x - 1.0).abs() < 1e-6,
+        "{:?}",
+        entity.base.motion
+    );
+    let EntityKind::Projectile(projectile) = &entity.kind else {
+        panic!("not a projectile");
+    };
+    assert_eq!(
+        projectile.common.owner,
+        Some(arena.state.players[&ATTACKER].uuid().as_u128())
+    );
+    // `attack.nodamage` to the others only; the attack counter reset.
+    assert!(sound_names(&arena.take(ATTACKER)).is_empty());
+    assert_eq!(
+        sound_names(&arena.take(OBSERVER)),
+        ["entity.player.attack.nodamage"]
+    );
+    assert_eq!(arena.state.tracking.attack_strength(ATTACKER).ticker, 0);
+}

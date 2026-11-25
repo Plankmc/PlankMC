@@ -8,6 +8,12 @@
 //! remembered before the hurt (the damage indicators count the health it lost; its motion
 //! comes back after the direct knockback packet).
 //!
+//! M10b (design B43–B47): the mace's smash ([`AttackEffect::Smash`] resolved by
+//! `plank_game::combat::mace::hurt_enemy`: the attacker's motion and impulse, the smash
+//! sound, level event 2013, the area pushes), its fall reset, Wind Burst queued on the
+//! attacker from the post-attack effects; the spear's stab hits (`stab.rs`), their sounds,
+//! entity event 2 and Lunge's impulse; the jab's swing.
+//!
 //! D37's 2026-11-23 amendment: a hurt player's motion reaches its trackers twice over, through
 //! the hurt mark (to self and trackers) and the knockback's own `hasImpulse` sync (to trackers
 //! only, [`PlayerBody::sync_motion`](plank_game::living::tick::PlayerBody::sync_motion)). So
@@ -18,7 +24,7 @@
 use bytes::Bytes;
 use plank_game::attribute::definitions::names;
 use plank_game::combat::attack::{AttackEffect, SWEEP_KNOCKBACK, float_height, sound_id, sounds};
-use plank_game::combat::sweep;
+use plank_game::combat::{mace, sweep};
 use plank_game::enchant::condition::EntityFacts;
 use plank_game::enchant::effects::{PostAttackEffect, PostAttackTarget};
 use plank_game::enchant::value::SourceRandom;
@@ -34,11 +40,11 @@ use plank_protocol::packets::play::particles::{
     LevelParticles, ParticleOptions, particle_randomization,
 };
 use plank_protocol::packets::play::{
-    Animate, SetEntityMotion, Sound, SoundEventRef, player_command_action,
+    Animate, LevelEvent, SetEntityMotion, Sound, SoundEventRef, player_command_action,
 };
 use plank_protocol::types::{LpVec3, VarInt};
 use plank_protocol::{Encode, Packet, encode_packet};
-use plank_types::{GameMode, Vec3};
+use plank_types::{BlockPos, GameMode, Vec3};
 
 use super::super::ServerState;
 use super::super::tracking::PacketInput;
@@ -46,15 +52,41 @@ use super::super::tracking::PacketInput;
 /// `ServerLevel.sendParticles` reaches the players within this distance of the particle.
 const PARTICLE_RANGE: f64 = 32.0;
 
+/// `levelEvent` reaches the players within this distance of the block.
+const LEVEL_EVENT_RANGE: f64 = 64.0;
+/// The grace of Lunge's impulse (`applyPostImpulseGraceTime(10)`).
+const IMPULSE_GRACE: i32 = plank_game::living::impulse::SHORT_GRACE;
+
 /// What the application remembers of the main target across an attack.
 #[derive(Debug, Clone, Copy)]
-struct Hit {
+pub(super) struct Hit {
     /// The victim's connection.
-    victim: ConnectionId,
+    pub(super) victim: ConnectionId,
     /// Its health before the hurt.
-    health_before: f32,
+    pub(super) health_before: f32,
     /// Its motion before the hurt.
-    motion_before: Vec3,
+    pub(super) motion_before: Vec3,
+}
+
+/// Where an effect list stands with its main hurt.
+#[derive(Debug, Clone, Copy, Default)]
+enum Hurt {
+    /// No hurt yet (or none in the list: a stab's list).
+    #[default]
+    Before,
+    /// The hurt went through.
+    Through(Hit),
+    /// The victim refused the hurt.
+    Refused,
+}
+
+/// The progress of one effect list.
+#[derive(Debug, Default)]
+struct Run {
+    /// The main hurt.
+    hit: Hurt,
+    /// A stab affected its target (the spear's hit sound and entity event 2).
+    stabbed: bool,
 }
 
 impl ServerState {
@@ -65,96 +97,287 @@ impl ServerState {
         connection: ConnectionId,
         effects: Vec<AttackEffect>,
     ) {
-        // `None` before the hurt; then whether it went through.
-        let mut hit: Option<Option<Hit>> = None;
+        let mut run = Run::default();
         for effect in effects {
-            match (&effect, hit) {
-                (AttackEffect::Hurt { .. }, _) | (AttackEffect::NoDamage, Some(None)) => {}
-                (AttackEffect::NoDamage, _) | (_, Some(None)) => continue,
-                _ => {}
+            self.apply_effect(connection, effect, &mut run);
+        }
+    }
+
+    /// One effect of `connection`'s attack (see [`ServerState::apply_attack`]).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per attack effect, each a few lines"
+    )]
+    fn apply_effect(&mut self, connection: ConnectionId, effect: AttackEffect, run: &mut Run) {
+        let hit = run.hit;
+        match (&effect, hit) {
+            (AttackEffect::Hurt { .. }, _) | (AttackEffect::NoDamage, Hurt::Refused) => {}
+            (AttackEffect::NoDamage, _) | (_, Hurt::Refused) => return,
+            _ => {}
+        }
+        match effect {
+            AttackEffect::Hurt {
+                target,
+                source,
+                amount,
+            } => {
+                run.hit = match self.attack_hurt(target, &source, amount) {
+                    Some(hit) => Hurt::Through(hit),
+                    None => Hurt::Refused,
+                };
             }
-            match effect {
-                AttackEffect::Hurt {
-                    target,
-                    source,
-                    amount,
-                } => hit = Some(self.attack_hurt(target, &source, amount)),
-                AttackEffect::Sound { sound } => self.attack_sound(connection, sound),
-                AttackEffect::Animate { target, action } => {
-                    if let Some(bytes) = encode(&Animate {
-                        entity_id: VarInt(target.id()),
-                        action,
-                    }) {
-                        self.tracking.send_to_player_viewers_and_self(
-                            connection,
-                            &bytes,
-                            &mut self.players,
-                        );
-                    }
+            AttackEffect::Sound { sound } => self.attack_sound(connection, sound),
+            AttackEffect::Animate { target, action } => self.animate(connection, target, action),
+            AttackEffect::Knockback {
+                target,
+                strength,
+                x,
+                z,
+            } => self.knock_back(target, strength, x, z),
+            AttackEffect::AttackerSlowdown => self.slow_attacker(connection),
+            AttackEffect::SyncVictimMotion { .. } => {
+                if let Hurt::Through(hit) = hit {
+                    self.sync_victim_motion(hit);
                 }
-                AttackEffect::Knockback {
-                    target,
-                    strength,
-                    x,
-                    z,
-                } => self.knock_back(target, strength, x, z),
-                AttackEffect::AttackerSlowdown => self.slow_attacker(connection),
-                AttackEffect::SyncVictimMotion { .. } => {
-                    if let Some(Some(hit)) = hit {
-                        self.sync_victim_motion(hit);
-                    }
+            }
+            AttackEffect::Sweep {
+                target,
+                target_box,
+                base,
+                strength,
+                source,
+                x,
+                z,
+            } => self.sweep(
+                connection,
+                target,
+                &target_box,
+                (base, strength),
+                &source,
+                (x, z),
+            ),
+            AttackEffect::SweepParticle { dx, dz } => self.sweep_particle(connection, dx, dz),
+            AttackEffect::PostAttack { target, source } => {
+                self.post_attack(connection, target, &source);
+            }
+            AttackEffect::WeaponDamage { amount } => {
+                self.damage_equipment(connection, EquipmentSlot::Mainhand, amount);
+            }
+            AttackEffect::DamageIndicators { pos, .. } => {
+                if let Hurt::Through(hit) = hit {
+                    self.damage_indicators(hit, pos);
                 }
-                AttackEffect::Sweep {
-                    target,
-                    target_box,
-                    base,
-                    strength,
-                    source,
-                    x,
-                    z,
-                } => self.sweep(
-                    connection,
-                    target,
-                    &target_box,
-                    (base, strength),
-                    &source,
-                    (x, z),
-                ),
-                AttackEffect::SweepParticle { dx, dz } => self.sweep_particle(connection, dx, dz),
-                AttackEffect::PostAttack { target, source } => {
-                    self.post_attack(connection, target, &source);
+            }
+            AttackEffect::Exhaustion(amount) => self.attacker_exhaustion(connection, amount),
+            AttackEffect::NoDamage => {
+                if let Some(sound) = sound_id(sounds::NODAMAGE) {
+                    self.attack_sound(connection, sound);
                 }
-                AttackEffect::WeaponDamage { amount } => {
-                    self.damage_equipment(connection, EquipmentSlot::Mainhand, amount);
+            }
+            AttackEffect::Smash(smash) => {
+                let on_ground = match smash.target {
+                    EntityRef::Player(id) => self
+                        .connection_of(id)
+                        .and_then(|victim| self.players.get(&victim))
+                        .is_some_and(super::super::player::Player::on_ground),
+                    EntityRef::Stored(_) => false,
+                };
+                let facts = self.player_facts();
+                let effects = {
+                    let world = self.level_blocks().with_players(facts);
+                    mace::hurt_enemy(&world, &smash, on_ground)
+                };
+                for effect in effects {
+                    self.apply_effect(connection, effect, run);
                 }
-                AttackEffect::DamageIndicators { pos, .. } => {
-                    if let Some(Some(hit)) = hit {
-                        self.damage_indicators(hit, pos);
-                    }
+            }
+            AttackEffect::SmashAttacker => self.smash_attacker(connection),
+            AttackEffect::LevelSound {
+                sound,
+                except_attacker,
+                volume,
+                pitch,
+            } => {
+                if let Some(pos) = self
+                    .players
+                    .get(&connection)
+                    .map(super::super::player::Player::pos)
+                {
+                    let except = except_attacker.then_some(connection);
+                    self.send_sound_near(except, sound, pos, volume, pitch);
                 }
-                AttackEffect::Exhaustion(amount) => {
-                    if let Some(player) = self.players.get_mut(&connection) {
-                        let invulnerable =
-                            matches!(player.game_mode(), GameMode::Creative | GameMode::Spectator);
-                        plank_game::living::food::cause_food_exhaustion(
-                            player.living_mut(),
-                            invulnerable,
-                            amount,
-                        );
-                    }
+            }
+            AttackEffect::LevelEvent { event, pos, data } => self.level_event(event, pos, data),
+            AttackEffect::AreaPush {
+                target,
+                dx,
+                dz,
+                power,
+            } => self.area_push(target, dx, dz, power),
+            AttackEffect::ResetFallDistance => {
+                if let Some(player) = self.players.get_mut(&connection) {
+                    player.living_mut().fall_distance = 0.0;
                 }
-                AttackEffect::NoDamage => {
-                    if let Some(sound) = sound_id(sounds::NODAMAGE) {
-                        self.attack_sound(connection, sound);
-                    }
+            }
+            AttackEffect::StabHit(stab) => {
+                let affected = self.apply_stab_hit(connection, &stab);
+                run.stabbed |= affected;
+            }
+            AttackEffect::StabHitSound { sound } => {
+                if run.stabbed
+                    && let Some(pos) = self
+                        .players
+                        .get(&connection)
+                        .map(super::super::player::Player::pos)
+                {
+                    self.send_sound_near(None, sound, pos, 1.0, 1.0);
                 }
+            }
+            AttackEffect::KineticHitEvent => {
+                if run.stabbed {
+                    self.kinetic_hit_event(connection);
+                }
+            }
+            AttackEffect::Impulse(impulse) => self.attacker_impulse(connection, impulse),
+            AttackEffect::StabSwing => self.tracking.swing_attack(connection, &mut self.players),
+        }
+    }
+
+    /// `animate` of `target` (1 critical, 2 magic) to the attacker and its trackers.
+    pub(super) fn animate(&mut self, connection: ConnectionId, target: EntityRef, action: u8) {
+        if let Some(bytes) = encode(&Animate {
+            entity_id: VarInt(target.id()),
+            action,
+        }) {
+            self.tracking
+                .send_to_player_viewers_and_self(connection, &bytes, &mut self.players);
+        }
+    }
+
+    /// `causeFoodExhaustion(amount)` of the attacker (creative and spectator players are
+    /// spared).
+    pub(super) fn attacker_exhaustion(&mut self, connection: ConnectionId, amount: f32) {
+        if let Some(player) = self.players.get_mut(&connection) {
+            let invulnerable =
+                matches!(player.game_mode(), GameMode::Creative | GameMode::Spectator);
+            plank_game::living::food::cause_food_exhaustion(
+                player.living_mut(),
+                invulnerable,
+                amount,
+            );
+        }
+    }
+
+    /// The smash on the attacker (B43): vertical motion `0.01f` sent to itself at once, the
+    /// impulse context at the lower of its impact and its position, grace 40.
+    fn smash_attacker(&mut self, connection: ConnectionId) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let (pos, entity_id) = (player.pos(), player.entity_id());
+        player
+            .living_mut()
+            .impulse
+            .set_lowest(pos, mace::SMASH_GRACE);
+        let body = &mut player.vitals_mut().body;
+        body.motion = Vec3::new(
+            body.motion.x,
+            f64::from(mace::ATTACKER_MOTION_Y),
+            body.motion.z,
+        );
+        let motion = body.motion;
+        player.send(&SetEntityMotion {
+            entity_id: VarInt(entity_id),
+            velocity: LpVec3(motion),
+        });
+    }
+
+    /// `level_event` to the players within 64 blocks of the block's corner, in connection
+    /// order.
+    fn level_event(&mut self, event: i32, pos: BlockPos, data: i32) {
+        let Some(bytes) = encode(&LevelEvent {
+            event,
+            pos,
+            data,
+            global: false,
+        }) else {
+            return;
+        };
+        let at = Vec3::new(f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+        let range = LEVEL_EVENT_RANGE * LEVEL_EVENT_RANGE;
+        let mut targets: Vec<ConnectionId> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.pos().distance_squared(at) < range)
+            .map(|(id, _)| *id)
+            .collect();
+        targets.sort_unstable();
+        for target in targets {
+            if let Some(player) = self.players.get_mut(&target) {
+                player.send_bytes(&bytes);
             }
         }
     }
 
+    /// The smash's push of a player (B43): its knockback resistance applies; the pushed
+    /// player gets its motion at once, its trackers at the next tracker pass (`needsSync`).
+    fn area_push(&mut self, target: EntityRef, dx: f64, dz: f64, power: f64) {
+        let EntityRef::Player(id) = target else {
+            return;
+        };
+        let Some(connection) = self.connection_of(id) else {
+            return;
+        };
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let resistance = player
+            .living()
+            .attributes
+            .value(names::KNOCKBACK_RESISTANCE);
+        let Some(push) = mace::area_push(dx, dz, power, resistance) else {
+            return;
+        };
+        let entity_id = player.entity_id();
+        let body = &mut player.vitals_mut().body;
+        body.motion = Vec3::new(
+            body.motion.x + push.x,
+            body.motion.y + push.y,
+            body.motion.z + push.z,
+        );
+        body.sync_motion = true;
+        let motion = body.motion;
+        player.send(&SetEntityMotion {
+            entity_id: VarInt(entity_id),
+            velocity: LpVec3(motion),
+        });
+    }
+
+    /// Lunge's impulse on the attacker (B47, `ApplyEntityImpulse`): added to its motion, sent
+    /// to itself at once; the impulse grace becomes at least 10.
+    fn attacker_impulse(&mut self, connection: ConnectionId, impulse: Vec3) {
+        let Some(player) = self.players.get_mut(&connection) else {
+            return;
+        };
+        let entity_id = player.entity_id();
+        let context = &mut player.living_mut().impulse;
+        context.grace = context.grace.max(IMPULSE_GRACE);
+        let body = &mut player.vitals_mut().body;
+        body.motion = Vec3::new(
+            body.motion.x + impulse.x,
+            body.motion.y + impulse.y,
+            body.motion.z + impulse.z,
+        );
+        let motion = body.motion;
+        player.send(&SetEntityMotion {
+            entity_id: VarInt(entity_id),
+            velocity: LpVec3(motion),
+        });
+    }
+
     /// The main hurt: remembers the victim's health and motion, runs the pipeline and sends
     /// its packets. `Some` when the hurt went through.
-    fn attack_hurt(
+    pub(super) fn attack_hurt(
         &mut self,
         target: EntityRef,
         source: &DamageSource,
@@ -177,7 +400,7 @@ impl ServerState {
     }
 
     /// [`damage::hurt`] on the player behind `victim` with its packets, returning the outcome.
-    fn hurt_with_outcome(
+    pub(super) fn hurt_with_outcome(
         &mut self,
         victim: ConnectionId,
         source: &DamageSource,
@@ -221,7 +444,7 @@ impl ServerState {
 
     /// `LivingEntity.knockback` on a player victim (its knockback resistance, the entity
     /// random), marking it hurt when the motion changed.
-    fn knock_back(&mut self, target: EntityRef, strength: f64, x: f64, z: f64) {
+    pub(super) fn knock_back(&mut self, target: EntityRef, strength: f64, x: f64, z: f64) {
         let EntityRef::Player(id) = target else {
             return;
         };
@@ -239,7 +462,7 @@ impl ServerState {
     /// The attacker's motion × (0.6, 1, 0.6) and `setSprinting(false)`: shared flag 0x08
     /// clears and `minecraft:sprinting` leaves `movement_speed` (both reach self and trackers
     /// at the next tracker pass).
-    fn slow_attacker(&mut self, connection: ConnectionId) {
+    pub(super) fn slow_attacker(&mut self, connection: ConnectionId) {
         let Some(player) = self.players.get_mut(&connection) else {
             return;
         };
@@ -257,7 +480,7 @@ impl ServerState {
 
     /// The victim's direct `set_entity_motion` when it is marked hurt; the mark is cleared and
     /// the motion before the attack comes back.
-    fn sync_victim_motion(&mut self, hit: Hit) {
+    pub(super) fn sync_victim_motion(&mut self, hit: Hit) {
         let Some(player) = self.players.get_mut(&hit.victim) else {
             return;
         };
@@ -368,7 +591,12 @@ impl ServerState {
     /// `doPostAttackEffects` for `target` hurt by `connection`'s attack: the victim's
     /// equipment first (Thorns: damage to the attacker, the armor's durability), then the
     /// attacker's weapon (Fire Aspect: the victim burns).
-    fn post_attack(&mut self, connection: ConnectionId, target: EntityRef, source: &DamageSource) {
+    pub(super) fn post_attack(
+        &mut self,
+        connection: ConnectionId,
+        target: EntityRef,
+        source: &DamageSource,
+    ) {
         let EntityRef::Player(victim_id) = target else {
             return;
         };
@@ -384,12 +612,27 @@ impl ServerState {
         let weapon = attacker.main_hand_stack();
         let equipment = crate::game::inventory::equipment::current_equipment(victim_player);
         let facts = EntityFacts::at(target, victim_player.pos());
+        let victim_pos = victim_player.pos();
+        // M10b B44: Wind Burst reads the attacker's fall distance and flight.
+        let mut attacker_facts = EntityFacts::at(EntityRef::Player(attacker_id), attacker.pos());
+        attacker_facts.fall_distance = attacker.living().fall_distance;
+        attacker_facts.on_ground = attacker.on_ground();
+        attacker_facts.abilities_flying = attacker.is_flying();
+        attacker_facts.player = Some(plank_game::enchant::condition::PlayerFactsPart {
+            game_mode: attacker.game_mode(),
+            food_level: attacker.living().food.food_level,
+            saturation: attacker.living().food.saturation,
+            experience_level: 0,
+        });
+        attacker_facts.fall_flying = self.is_fall_flying(connection);
+        let attacker_pos = attacker_facts.pos;
         let effects = {
             let mut random = SourceRandom(self.interaction.level_random());
-            plank_game::enchant::post_attack_for(
+            plank_game::enchant::post_attack_with(
                 &weapon,
                 &equipment,
                 Some(&facts),
+                Some(&attacker_facts),
                 source,
                 &mut random,
             )
@@ -430,12 +673,27 @@ impl ServerState {
                         self.damage_equipment(owner, slot, amount);
                     }
                 }
+                // B44: Wind Burst's burst, run from the attacker's next living tick.
+                PostAttackEffect::Explode {
+                    target: affected,
+                    effect,
+                    level,
+                } => {
+                    let (entity, pos) = match affected {
+                        PostAttackTarget::Victim => (target, victim_pos),
+                        _ => (EntityRef::Player(attacker_id), attacker_pos),
+                    };
+                    let params = effect.params(level, entity, pos);
+                    if let Some(player) = self.players.get_mut(&connection) {
+                        mace::queue_explosion(player.living_mut(), params);
+                    }
+                }
             }
         }
     }
 
     /// `damage_indicator` particles for the health the victim lost: `⌊dealt × 0.5⌋` above 2.
-    fn damage_indicators(&mut self, hit: Hit, pos: Vec3) {
+    pub(super) fn damage_indicators(&mut self, hit: Hit, pos: Vec3) {
         let Some(victim) = self.players.get(&hit.victim) else {
             return;
         };

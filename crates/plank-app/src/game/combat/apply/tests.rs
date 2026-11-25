@@ -306,6 +306,7 @@ impl Arena {
             sprinting: self.state.tracking.is_sprinting(ATTACKER),
             known_lateral_speed_sqr: 0.0,
             movement_speed: attributes.value(names::MOVEMENT_SPEED),
+            fall_flying: false,
         }
     }
 

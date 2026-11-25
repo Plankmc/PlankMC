@@ -13,20 +13,42 @@
 //! the damage dealt (the victim's health before and after the hurt) and the random draws of
 //! the post-attack effects.
 //!
-//! Not in M10: the deflect of redirectable projectiles and the item bonus (the mace), both
-//! M10b; statistics (`damage_dealt`, D4); teams (allies are never skipped). Static targets
-//! (D38) and every target that is not a player yield nothing: the application adds the armor
-//! stand's wobble (CI).
+//! Not here: the deflect of redirectable projectiles (the application's, M10b B48);
+//! statistics (`damage_dealt`, D4); teams (allies are never skipped). Static targets (D38) and
+//! every target that is not a player yield nothing: the application adds the armor stand's
+//! wobble (CI).
+//!
+//! M10b (design B43–B47): the mace's item bonus and source (`mace_smash`), its `hurtEnemy`
+//! ([`AttackEffect::Smash`], resolved by [`super::mace::hurt_enemy`] at apply time) and
+//! `postHurtEnemy` ([`AttackEffect::ResetFallDistance`]); the spear's stab hits
+//! ([`AttackEffect::StabHit`]) and their sounds, swing and impulse; the state a player keeps
+//! for its weapons between ticks ([`WeaponMemory`]).
 
 use plank_data::shapes::Aabb;
+use plank_items::components::equippable::EquipmentSlot;
 use plank_items::{ComponentType, ComponentValue, ItemStack};
-use plank_types::Vec3;
+use plank_types::{BlockPos, Vec3};
 
 use crate::enchant;
 use crate::entity::EntityRef;
 use crate::entity::item::{mth_cos, mth_sin};
 use crate::living::damage::DamageSource;
 use crate::util::java_random::JavaRandom;
+use crate::world::explosion::ExplosionParams;
+
+/// What a player keeps for its weapons between ticks (M10b; not saved, as vanilla).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WeaponMemory {
+    /// Wind Burst's explosions waiting for the attacker's next living tick (B44, B52; run by
+    /// [`super::mace::explode_pending`]).
+    pub pending_explosions: Vec<ExplosionParams>,
+    /// The kinetic charge's contact memory (`recentKineticEnemies`, B46).
+    pub kinetic: super::spear::KineticMemory,
+    /// The ticks a kinetic weapon has been used, when this tick's use tick passed its delay:
+    /// the application runs the charge after the living tick (B46,
+    /// [`super::spear::kinetic_tick`]).
+    pub kinetic_due: Option<i32>,
+}
 
 /// What the resolver reads about the attacking player.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +89,8 @@ pub struct AttackerSnapshot {
     pub known_lateral_speed_sqr: f64,
     /// `movement_speed`.
     pub movement_speed: f64,
+    /// Gliding with an elytra (the mace's smash needs it false, B43).
+    pub fall_flying: bool,
 }
 
 /// What the resolver reads about the target.
@@ -184,6 +208,116 @@ pub enum AttackEffect {
     Exhaustion(f32),
     /// The attack did nothing (`attack.nodamage`), when the hurt did not go through.
     NoDamage,
+    /// `MaceItem.hurtEnemy` of a smash (B43): the application resolves it with
+    /// [`super::mace::hurt_enemy`] (it needs the victim's ground state and the level) and
+    /// applies the effects it gives in place.
+    Smash(Smash),
+    /// The smash on the attacker (B43): its vertical motion becomes `0.01f`, sent to itself at
+    /// once (`set_entity_motion`), and its impulse context takes the lower of the current
+    /// impact and its position, grace 40.
+    SmashAttacker,
+    /// A sound at the attacker in the players category, to every player in range
+    /// (`level.playSound(null, …)`; the smash sounds, the spear's hit and Lunge sounds), or to
+    /// all but the attacker when `except_attacker` (`playSound(attacker, …)`: the spear's
+    /// attack sound).
+    LevelSound {
+        /// `minecraft:sound_event` registry id.
+        sound: u32,
+        /// The attacker does not hear it.
+        except_attacker: bool,
+        /// Volume.
+        volume: f32,
+        /// Pitch.
+        pitch: f32,
+    },
+    /// `level_event` at `pos` to the players in range (the smash's 2013, data 750).
+    LevelEvent {
+        /// Event id.
+        event: i32,
+        /// Where.
+        pos: BlockPos,
+        /// Data.
+        data: i32,
+    },
+    /// The smash's area knockback of `target` (B43): with `p = power × (1 −
+    /// knockback_resistance)`, when positive the target is pushed by `(dx × p, 0.7f, dz × p)`
+    /// and a player gets its motion at once.
+    AreaPush {
+        /// The pushed entity.
+        target: EntityRef,
+        /// The unit direction's x (from the victim to the target).
+        dx: f64,
+        /// The unit direction's z.
+        dz: f64,
+        /// `(3.5 − distance) × 0.7f × (fall > 5 ? 2 : 1)`.
+        power: f64,
+    },
+    /// `MaceItem.postHurtEnemy` of a smash: the attacker's fall distance resets (its landing
+    /// deals no damage, X2 S11).
+    ResetFallDistance,
+    /// One target of a spear's jab or kinetic charge (`Player.stabAttack`, B45, B46).
+    StabHit(Box<StabHit>),
+    /// The `piercing_weapon`'s hit sound at the attacker to everyone, played only when a
+    /// preceding [`AttackEffect::StabHit`] affected its target (B45).
+    StabHitSound {
+        /// `minecraft:sound_event` registry id.
+        sound: u32,
+    },
+    /// The kinetic charge's entity event 2 on the attacker to everyone (itself included),
+    /// sent only when a preceding [`AttackEffect::StabHit`] affected its target (B46).
+    KineticHitEvent,
+    /// An impulse on the attacker (`apply_impulse`, Lunge B47): added to its motion, sent to
+    /// itself at once; the impulse grace becomes at least 10.
+    Impulse(Vec3),
+    /// The jab's swing (`swingAndResetAttackStrength(MAIN_HAND, attack_animation)`): the
+    /// main hand's attack animation to the trackers only; a swing that starts resets both
+    /// strength tickers.
+    StabSwing,
+}
+
+/// The mace's `hurtEnemy` after a smash that hurt its target (B43).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Smash {
+    /// The attacker's entity id.
+    pub attacker: i32,
+    /// The attacker's position (the sounds; the impulse context).
+    pub attacker_pos: Vec3,
+    /// The attacker's fall distance.
+    pub fall_distance: f64,
+    /// The victim.
+    pub target: EntityRef,
+    /// The victim's box.
+    pub target_box: Aabb,
+}
+
+/// One stab of `Player.stabAttack` (B45, B46): the application hurts the target when the stab
+/// deals damage, then (when it deals knockback) knocks it back 0.4 and then by the extra
+/// knockback along `(x, z)`, each followed by the attacker's slowdown and the victim's direct
+/// motion when the hurt marked it (a knockback alone reaches only its trackers, X2 S12). When
+/// it hurt or knocked back: `animate` 2 for a magic boost, the post-attack effects (when hurt),
+/// the weapon's durability, the damage indicators, exhaustion 0.1. A redirectable projectile
+/// is deflected instead when the stab deals knockback (`deflectProjectile`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StabHit {
+    /// The target.
+    pub target: EntityRef,
+    /// Its box (the indicators' position).
+    pub target_box: Aabb,
+    /// The weapon's source (spears: `minecraft:spear`).
+    pub source: DamageSource,
+    /// The damage, when the stab deals damage.
+    pub damage: Option<f32>,
+    /// The extra knockback strength (`getKnockback`) after the 0.4, when the stab deals
+    /// knockback.
+    pub knockback: Option<f64>,
+    /// The knockback direction (`sin(yaw)`, `−cos(yaw)`).
+    pub direction: (f64, f64),
+    /// A positive magic boost (`animate` 2).
+    pub magic: bool,
+    /// The weapon's slot (durability).
+    pub slot: EquipmentSlot,
+    /// The durability a living target costs (`weapon.item_damage_per_attack`).
+    pub weapon_damage: Option<i32>,
 }
 
 /// Spigot's `hunger.combat-exhaustion`.
@@ -226,17 +360,26 @@ pub fn strength_sound(strength: f32) -> Option<u32> {
     })
 }
 
-/// The melee source of `attacker`: the weapon's `damage_type` component, else
+/// The melee source of `attacker` (`ItemStack.getDamageSource`): the weapon's `damage_type`
+/// component, else the item's own source (a smashing mace: `minecraft:mace_smash`, B43), else
 /// `player_attack`, with the attacker as direct and causing entity.
 pub fn damage_source(attacker: &AttackerSnapshot) -> DamageSource {
-    let kind = match attacker.weapon.get(ComponentType::DAMAGE_TYPE) {
+    let smash = super::mace::is_mace(&attacker.weapon)
+        && super::mace::can_smash(attacker.fall_distance, attacker.fall_flying);
+    item_damage_source(&attacker.weapon, attacker.id, smash)
+}
+
+/// `weapon.getDamageSource(player)` for the player `attacker` (`smash`: a mace that smashes).
+pub fn item_damage_source(weapon: &ItemStack, attacker: i32, smash: bool) -> DamageSource {
+    let kind = match weapon.get(ComponentType::DAMAGE_TYPE) {
         Some(ComponentValue::Ref(id)) => {
             plank_items::registry::entry_of("minecraft:damage_type", *id)
                 .unwrap_or("minecraft:player_attack")
         }
+        _ if smash => super::mace::SMASH_DAMAGE_TYPE,
         _ => "minecraft:player_attack",
     };
-    let me = EntityRef::Player(attacker.id);
+    let me = EntityRef::Player(attacker);
     DamageSource {
         kind: kind.to_owned(),
         direct: Some(me),
@@ -283,7 +426,6 @@ pub fn yaw_direction(yaw: f32) -> (f64, f64) {
     let radians = yaw * DEGREES_TO_RADIANS;
     (f64::from(mth_sin(radians)), -f64::from(mth_cos(radians)))
 }
-
 /// The durability a hit costs `weapon` (`weapon.item_damage_per_attack`; `None` without the
 /// component: `hurtEnemy` returns false and nothing is lost).
 pub fn weapon_damage(weapon: &ItemStack) -> Option<i32> {
@@ -298,7 +440,7 @@ pub fn weapon_damage(weapon: &ItemStack) -> Option<i32> {
 
 /// The point at half the height of `bounding_box`, centred laterally (`getX`, `getY(0.5)`,
 /// `getZ`); the height is the entity's float dimension (S16: `y + 0.9f`).
-fn mid_height(bounding_box: &Aabb) -> Vec3 {
+pub fn mid_height(bounding_box: &Aabb) -> Vec3 {
     Vec3::new(
         f64::midpoint(bounding_box[0], bounding_box[3]),
         bounding_box[1] + float_height(bounding_box) * 0.5,
@@ -322,7 +464,7 @@ pub fn float_height(bounding_box: &Aabb) -> f64 {
     clippy::cast_possible_truncation,
     reason = "vanilla reads the attribute as a float"
 )]
-fn extra_knockback(
+pub(crate) fn extra_knockback(
     attacker: &AttackerSnapshot,
     victim: EntityRef,
     source: &DamageSource,
@@ -347,7 +489,8 @@ fn extra_knockback(
 /// the enchantment value effects (none of vanilla's damage or knockback effects draws).
 #[allow(
     clippy::cast_possible_truncation,
-    reason = "vanilla reads the attributes as floats"
+    clippy::too_many_lines,
+    reason = "vanilla reads the attributes as floats; one function in vanilla's order"
 )]
 pub fn attack(
     attacker: &AttackerSnapshot,
@@ -379,6 +522,12 @@ pub fn attack(
     };
     if sprint_knockback {
         sound(&mut out, sounds::KNOCKBACK);
+    }
+    // `Item.getAttackDamageBonus` (B43): only a smashing mace adds to the scaled base.
+    let smash = super::mace::is_mace(weapon)
+        && super::mace::can_smash(attacker.fall_distance, attacker.fall_flying);
+    if smash {
+        base += super::mace::attack_bonus(weapon, attacker.fall_distance);
     }
     let critical = full && can_critical_attack(attacker, target);
     if critical {
@@ -432,11 +581,25 @@ pub fn attack(
             action: 2,
         });
     }
+    // `itemAttackInteraction`: `hurtEnemy` (the mace's smash), the post-attack effects, then
+    // `postHurtEnemy` (the smash's fall reset, the durability) for an item with `weapon`.
+    if smash {
+        out.push(AttackEffect::Smash(Smash {
+            attacker: attacker.id,
+            attacker_pos: attacker.pos,
+            fall_distance: attacker.fall_distance,
+            target: victim,
+            target_box: target.bounding_box,
+        }));
+    }
     out.push(AttackEffect::PostAttack {
         target: victim,
         source,
     });
     if let Some(amount) = weapon_damage(weapon) {
+        if smash {
+            out.push(AttackEffect::ResetFallDistance);
+        }
         out.push(AttackEffect::WeaponDamage { amount });
     }
     out.push(AttackEffect::DamageIndicators {

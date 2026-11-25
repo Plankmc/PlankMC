@@ -506,6 +506,8 @@ impl ServerState {
             // M10b (B29, B36): the impulse grace and the Riptide spin.
             state.impulse.tick();
             plank_game::interaction::shoot::spin_attack_tick(state, ctx);
+            // M10b (B44): Wind Burst's bursts queued by the last tick's attacks.
+            plank_game::combat::mace::explode_pending(state, ctx);
             report
         });
         let Some((report, events)) = outcome else {
@@ -521,6 +523,8 @@ impl ServerState {
         // D24, D42: the living tick's pushes between players move their server-side motion.
         self.apply_player_pushes(connection, &report.pushes);
         self.apply_living_events(connection, events);
+        // M10b (B46): the spear's kinetic charge marked due by this tick's use tick.
+        self.kinetic_charge(connection);
         // M10b (B31): `updateFallFlying` (gliding's flag and the elytra's wear).
         self.update_fall_flying(connection);
         // FO (D29, D30): the use flags, remainders, the deferred teleport and cooldown.

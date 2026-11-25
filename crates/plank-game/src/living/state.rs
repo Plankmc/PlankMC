@@ -91,6 +91,9 @@ pub struct LivingState {
     pub impulse: ImpulseContext,
     /// `autoSpinAttackTicks`: the Riptide spin left (M10b B36; living flag bit 4, pose 4).
     pub spin_attack_ticks: i32,
+    /// The weapons' memory: Wind Burst's queued bursts, the kinetic charge's contacts (M10b
+    /// B44, B46; not saved).
+    pub weapons: crate::combat::attack::WeaponMemory,
 }
 
 /// A player's fire-immune ticks (`Player.getFireImmuneTicks`): the starting fire ticks are the
@@ -134,6 +137,7 @@ impl LivingState {
             remove_arrow_time: 0,
             impulse: ImpulseContext::default(),
             spin_attack_ticks: 0,
+            weapons: crate::combat::attack::WeaponMemory::default(),
         }
     }
 

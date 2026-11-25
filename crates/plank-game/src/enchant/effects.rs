@@ -1,15 +1,30 @@
 //! Enchantment effect components used in M10 (M10 design D34): the entity effects
 //! (`ignite`, `damage_entity`, `change_item_damage`, `replace_disk`, `play_sound`, `all_of`;
-//! `explode`, `apply_impulse` and the other M10b ones decoded as [`EntityEffect::Deferred`]),
-//! the location effects (`attribute` plus the entity effects), the `attributes` component, the
-//! block predicates of `replace_disk`, and the post-attack results the melee resolver applies.
+//! the M10b ones decoded as [`EntityEffect::Deferred`]), the location effects (`attribute` plus
+//! the entity effects), the `attributes` component, the block predicates of `replace_disk`, and
+//! the post-attack results the melee resolver applies.
+//!
+//! M10b (design B44, B47): `explode` ([`ExplodeEffect`], Wind Burst's post-attack burst),
+//! `apply_impulse` ([`ApplyImpulse`]) and `apply_exhaustion` are decoded with their fields
+//! ([`DeferredEffect`]); the post-attack evaluation reports `explode`
+//! ([`PostAttackEffect::Explode`]) and [`post_piercing_attack`] runs Lunge's
+//! `post_piercing_attack` effects. The generic location and projectile appliers still skip
+//! every deferred effect.
 
 use plank_items::components::equippable::EquipmentSlot;
+use plank_items::{ComponentType, ItemStack};
+use plank_types::Vec3;
 use serde_json::{Map, Value};
 
-use super::value::{DecodeError, LevelBasedValue, type_of};
+use super::condition::{EffectContext, EntityFacts, requirements_met};
+use super::value::{DecodeError, EffectRandom, LevelBasedValue, float_to_int, type_of};
 use crate::attribute::Operation;
+use crate::entity::EntityRef;
+use crate::living::damage::DamageSource;
 use crate::loot::table::{IdSet, decode_id_set};
+use crate::world::explosion::{
+    BlockInteraction, ExplosionDamage, ExplosionParams, ExplosionVisuals,
+};
 
 /// Who a post-attack effect applies to, or whose item is enchanted (`EnchantmentTarget`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +80,16 @@ pub enum PostAttackEffect {
         owner: PostAttackTarget,
         /// The slot the item is in.
         slot: EquipmentSlot,
+    },
+    /// `explode` (Wind Burst, B44): an explosion at the affected entity's position plus the
+    /// effect's offset; [`ExplodeEffect::params`] gives its parameters at `level`.
+    Explode {
+        /// Whose position is the centre (Wind Burst: the attacker).
+        target: PostAttackTarget,
+        /// The effect.
+        effect: Box<ExplodeEffect>,
+        /// The enchantment level.
+        level: i32,
     },
 }
 
@@ -286,9 +311,368 @@ pub enum EntityEffect {
     SpawnParticles,
     /// `run_function` and `summon_entity`: no-ops in M10 (known difference).
     NoOp(String),
-    /// Decoded for M10b and not applied: `explode`, `apply_impulse`, `apply_mob_effect`,
-    /// `apply_exhaustion`, `replace_block`, `set_block_properties`.
-    Deferred(String),
+    /// The M10b effects the generic appliers skip: `explode`, `apply_impulse` and
+    /// `apply_exhaustion` with their fields (the post-attack and post-piercing evaluations
+    /// read them), `apply_mob_effect`, `replace_block`, `set_block_properties` by name.
+    Deferred(DeferredEffect),
+}
+
+/// An entity effect only some evaluations apply (see [`EntityEffect::Deferred`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeferredEffect {
+    /// `explode` (Wind Burst).
+    Explode(Box<ExplodeEffect>),
+    /// `apply_impulse` (Lunge).
+    ApplyImpulse(ApplyImpulse),
+    /// `apply_exhaustion`: the amount (Lunge).
+    ApplyExhaustion(LevelBasedValue),
+    /// Any other deferred effect, by type.
+    Other(String),
+}
+
+/// `ExplodeEffect`: an explosion at the affected entity (B44; `wind_burst.json`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplodeEffect {
+    /// `attribute_to_user`: the entity is the explosion's source (Wind Burst: no).
+    pub attribute_to_user: bool,
+    /// `damage_type` (a `minecraft:damage_type` key): the explosion damages entities.
+    pub damage_type: Option<String>,
+    /// `knockback_multiplier` (absent: 1.0).
+    pub knockback_multiplier: Option<LevelBasedValue>,
+    /// `immune_blocks`: the block tag (without `#`) whose blocks the explosion cannot affect.
+    pub immune_blocks: Option<&'static str>,
+    /// `offset` from the entity's position.
+    pub offset: Vec3,
+    /// `radius`.
+    pub radius: LevelBasedValue,
+    /// `create_fire`.
+    pub create_fire: bool,
+    /// `block_interaction`.
+    pub block_interaction: BlockInteraction,
+    /// `small_particle`, `large_particle` and `sound` (registry keys), and whether
+    /// `block_particles` is non-empty.
+    pub visuals: ExplosionVisuals,
+}
+
+/// The `&'static` key of `name` in the static registry `registry`.
+fn static_key(registry: &str, name: &str) -> Result<&'static str, DecodeError> {
+    let entries = plank_data::registry::static_registry(registry)
+        .ok_or_else(|| format!("no registry {registry}"))?;
+    entries
+        .id_of(name)
+        .and_then(|id| entries.entry(id))
+        .ok_or_else(|| format!("{registry}: unknown {name}"))
+}
+
+/// A particle option's type (`"minecraft:x"` or `{"type": "minecraft:x", ...}`).
+fn particle_type(value: Option<&Value>) -> Result<&'static str, DecodeError> {
+    let name = match value {
+        Some(Value::String(name)) => name.as_str(),
+        Some(Value::Object(object)) => object
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or("a particle without type")?,
+        other => return Err(format!("particle {other:?}")),
+    };
+    static_key("minecraft:particle_type", name)
+}
+
+/// A three-double list of `object[key]`.
+fn vector(object: &Map<String, Value>, key: &str) -> Result<Option<Vec3>, DecodeError> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    let list = value
+        .as_array()
+        .filter(|list| list.len() == 3)
+        .ok_or_else(|| format!("{key}: {value}"))?;
+    let mut out = [0.0; 3];
+    for (slot, item) in out.iter_mut().zip(list) {
+        *slot = item.as_f64().ok_or_else(|| format!("{key}: {item}"))?;
+    }
+    Ok(Some(Vec3::new(out[0], out[1], out[2])))
+}
+
+impl ExplodeEffect {
+    fn decode(object: &Map<String, Value>) -> Result<Self, DecodeError> {
+        let immune_blocks = match object.get("immune_blocks").and_then(Value::as_str) {
+            Some(tag) => {
+                let name = tag.strip_prefix('#').unwrap_or(tag);
+                Some(
+                    plank_data::tags::registry_tag("minecraft:block", name)
+                        .map(|tag| tag.name)
+                        .ok_or_else(|| format!("explode: no block tag {tag}"))?,
+                )
+            }
+            None => None,
+        };
+        let block_interaction = match object.get("block_interaction").and_then(Value::as_str) {
+            Some("none") => BlockInteraction::Keep,
+            Some("trigger") => BlockInteraction::TriggerBlock,
+            // `block`, `mob` and `tnt` follow their decay game rules in vanilla; no vanilla
+            // enchantment uses them.
+            Some("block" | "mob" | "tnt") => BlockInteraction::DestroyWithDecay,
+            other => return Err(format!("explode: block_interaction {other:?}")),
+        };
+        let sound = object
+            .get("sound")
+            .and_then(Value::as_str)
+            .ok_or("explode without a sound")?;
+        Ok(Self {
+            attribute_to_user: object
+                .get("attribute_to_user")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            damage_type: object
+                .get("damage_type")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            knockback_multiplier: object
+                .get("knockback_multiplier")
+                .map(LevelBasedValue::decode)
+                .transpose()?,
+            immune_blocks,
+            offset: vector(object, "offset")?.unwrap_or(Vec3::new(0.0, 0.0, 0.0)),
+            radius: LevelBasedValue::decode(object.get("radius").ok_or("explode without radius")?)?,
+            create_fire: object
+                .get("create_fire")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            block_interaction,
+            visuals: ExplosionVisuals {
+                small: particle_type(object.get("small_particle"))?,
+                large: particle_type(object.get("large_particle"))?,
+                block_particles: object
+                    .get("block_particles")
+                    .and_then(Value::as_array)
+                    .is_some_and(|list| !list.is_empty()),
+                sound: static_key("minecraft:sound_event", sound)?,
+            },
+        })
+    }
+
+    /// `ExplodeEffect.apply` at enchantment `level` for `entity` at `position`: the centre is
+    /// the position plus the offset; the explosion's source is the entity only with
+    /// `attribute_to_user`; `SimpleExplosionDamageCalculator` (entities damaged only with a
+    /// damage type, the knockback multiplier, the immune blocks, flying players spared its
+    /// knockback); the radius at least 0. It never sets a wind-charge impulse: its source is
+    /// not a wind charge (vanilla's `onExplosionHit`; Wind Burst's attacker gets no impulse
+    /// context from its own burst, so design B29's "Wind Burst grace 10" does not apply).
+    pub fn params(&self, level: i32, entity: EntityRef, position: Vec3) -> ExplosionParams {
+        let center = Vec3::new(
+            position.x + self.offset.x,
+            position.y + self.offset.y,
+            position.z + self.offset.z,
+        );
+        let user = self.attribute_to_user.then_some(entity);
+        let damage_source = self.damage_type.as_ref().map(|kind| DamageSource {
+            kind: kind.clone(),
+            direct: user,
+            causing: user,
+            position: user.is_none().then_some(center),
+        });
+        ExplosionParams {
+            center,
+            radius: self.radius.calculate(level).max(0.0),
+            fire: self.create_fire,
+            interaction: self.block_interaction,
+            source: user,
+            damage_source,
+            damage: ExplosionDamage {
+                damages_entities: self.damage_type.is_some(),
+                knockback_multiplier: self
+                    .knockback_multiplier
+                    .as_ref()
+                    .map_or(1.0, |value| value.calculate(level)),
+                immune_blocks: self.immune_blocks,
+                spares_flying_players: true,
+            },
+            particles: self.visuals,
+            sets_impulse: false,
+        }
+    }
+}
+
+/// `ApplyEntityImpulse` (Lunge, B47): `direction` rotated by the entity's look, scaled per
+/// axis by `coordinate_scale` and by `magnitude`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplyImpulse {
+    /// `direction` (in the entity's look frame).
+    pub direction: Vec3,
+    /// `coordinate_scale`.
+    pub coordinate_scale: Vec3,
+    /// `magnitude`.
+    pub magnitude: LevelBasedValue,
+}
+
+impl ApplyImpulse {
+    fn decode(object: &Map<String, Value>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            direction: vector(object, "direction")?.ok_or("apply_impulse without direction")?,
+            coordinate_scale: vector(object, "coordinate_scale")?
+                .ok_or("apply_impulse without coordinate_scale")?,
+            magnitude: LevelBasedValue::decode(
+                object
+                    .get("magnitude")
+                    .ok_or("apply_impulse without magnitude")?,
+            )?,
+        })
+    }
+
+    /// The impulse at `level` for an entity looking at `pitch` and `yaw` (degrees): the float
+    /// look quaternion (`rotationY(−yaw)` then `rotateX(pitch)`, as `getLookQuaternion`)
+    /// rotates the direction, then the coordinate scale and the magnitude apply.
+    pub fn impulse(&self, level: i32, pitch: f32, yaw: f32) -> Vec3 {
+        let to_radians = std::f32::consts::PI / 180.0;
+        let half_y = -yaw * to_radians * 0.5;
+        let half_x = pitch * to_radians * 0.5;
+        let (sy, cy) = (half_y.sin(), half_y.cos());
+        let (sx, cx) = (half_x.sin(), half_x.cos());
+        // rotationY = (0, sy, 0, cy); rotateX multiplies it by (sx, 0, 0, cx).
+        let (qx, qy, qz, qw) = (cy * sx, sy * cx, -sy * sx, cy * cx);
+        let (xx, yy, zz, ww) = (qx * qx, qy * qy, qz * qz, qw * qw);
+        let (xy, xz, yz) = (qx * qy, qx * qz, qy * qz);
+        let (xw, yw, zw) = (qx * qw, qy * qw, qz * qw);
+        let k = 1.0 / (xx + yy + zz + ww);
+        let d = self.direction;
+        let row =
+            |a: f32, b: f32, c: f32| f64::from(a) * d.x + f64::from(b) * d.y + f64::from(c) * d.z;
+        let rotated = Vec3::new(
+            row(
+                (xx - yy - zz + ww) * k,
+                2.0 * (xy - zw) * k,
+                2.0 * (xz + yw) * k,
+            ),
+            row(
+                2.0 * (xy + zw) * k,
+                (yy - xx - zz + ww) * k,
+                2.0 * (yz - xw) * k,
+            ),
+            row(
+                2.0 * (xz - yw) * k,
+                2.0 * (yz + xw) * k,
+                (zz - xx - yy + ww) * k,
+            ),
+        );
+        let magnitude = f64::from(self.magnitude.calculate(level));
+        let s = self.coordinate_scale;
+        Vec3::new(
+            rotated.x * s.x * magnitude,
+            rotated.y * s.y * magnitude,
+            rotated.z * s.z * magnitude,
+        )
+    }
+}
+
+/// One result of `doPostPiercingAttackEffects` (B47, Lunge), in order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PiercingEffect {
+    /// `change_item_damage` on the weapon in the main hand.
+    ItemDamage(i32),
+    /// `apply_exhaustion` on a player.
+    Exhaustion(f32),
+    /// `apply_impulse`: added to the motion (sent to a player at once), impulse grace 10.
+    Impulse(Vec3),
+    /// `play_sound` at the user to everyone in range.
+    Sound {
+        /// The `minecraft:sound_event` key.
+        sound: String,
+        /// Volume.
+        volume: f32,
+        /// Pitch.
+        pitch: f32,
+    },
+}
+
+/// `EnchantmentHelper.doPostPiercingAttackEffects` of `user` with `weapon` in the main hand
+/// (B47): every main-hand enchantment's `post_piercing_attack` effects whose requirements hold
+/// in the entity context of `user` (`this` = the user, origin its position); `rotation` is the
+/// user's (pitch, yaw) for impulses. `random` draws the requirements and the sound samples
+/// (the entity random).
+pub fn post_piercing_attack(
+    weapon: &ItemStack,
+    user: &EntityFacts,
+    rotation: (f32, f32),
+    random: &mut dyn EffectRandom,
+) -> Vec<PiercingEffect> {
+    let mut out = Vec::new();
+    if weapon.is_empty() {
+        return out;
+    }
+    for (enchantment, level) in super::item_enchantments(weapon) {
+        if !enchantment.matching_slot(EquipmentSlot::Mainhand) {
+            continue;
+        }
+        for entry in enchantment.entity_effects("post_piercing_attack") {
+            let ctx = EffectContext {
+                this: Some(user),
+                origin: Some(user.pos),
+                ..EffectContext::new(level)
+            };
+            if requirements_met(entry.requirements.as_ref(), &ctx, random) {
+                let item = PiercingItem {
+                    weapon,
+                    user,
+                    level,
+                    rotation,
+                };
+                piercing_effect(&entry.effect, &item, random, &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// What one post-piercing effect reads.
+struct PiercingItem<'a> {
+    weapon: &'a ItemStack,
+    user: &'a EntityFacts,
+    level: i32,
+    rotation: (f32, f32),
+}
+
+fn piercing_effect(
+    effect: &EntityEffect,
+    item: &PiercingItem<'_>,
+    random: &mut dyn EffectRandom,
+    out: &mut Vec<PiercingEffect>,
+) {
+    let level = item.level;
+    match effect {
+        EntityEffect::AllOf(effects) => {
+            for effect in effects {
+                piercing_effect(effect, item, random, out);
+            }
+        }
+        EntityEffect::ChangeItemDamage(amount) => {
+            if item.weapon.max_damage().is_some() && item.weapon.has(ComponentType::DAMAGE) {
+                out.push(PiercingEffect::ItemDamage(float_to_int(
+                    amount.calculate(level),
+                )));
+            }
+        }
+        EntityEffect::Deferred(DeferredEffect::ApplyExhaustion(amount)) => {
+            if item.user.player.is_some() {
+                out.push(PiercingEffect::Exhaustion(amount.calculate(level)));
+            }
+        }
+        EntityEffect::Deferred(DeferredEffect::ApplyImpulse(impulse)) => {
+            let (pitch, yaw) = item.rotation;
+            out.push(PiercingEffect::Impulse(impulse.impulse(level, pitch, yaw)));
+        }
+        EntityEffect::PlaySound(sound) if !item.user.silent && !sound.sounds.is_empty() => {
+            let last = sound.sounds.len() - 1;
+            let index = usize::try_from(level - 1).unwrap_or(0).min(last);
+            let volume = sound.volume.sample(random);
+            let pitch = sound.pitch.sample(random);
+            out.push(PiercingEffect::Sound {
+                sound: sound.sounds[index].clone(),
+                volume,
+                pitch,
+            });
+        }
+        _ => {}
+    }
 }
 
 impl EntityEffect {
@@ -354,12 +738,20 @@ impl EntityEffect {
             }),
             "minecraft:spawn_particles" => Self::SpawnParticles,
             "minecraft:run_function" | "minecraft:summon_entity" => Self::NoOp(ty.to_owned()),
-            "minecraft:explode"
-            | "minecraft:apply_impulse"
-            | "minecraft:apply_mob_effect"
-            | "minecraft:apply_exhaustion"
+            "minecraft:explode" => Self::Deferred(DeferredEffect::Explode(Box::new(
+                ExplodeEffect::decode(object)?,
+            ))),
+            "minecraft:apply_impulse" => {
+                Self::Deferred(DeferredEffect::ApplyImpulse(ApplyImpulse::decode(object)?))
+            }
+            "minecraft:apply_exhaustion" => {
+                Self::Deferred(DeferredEffect::ApplyExhaustion(lbv("amount")?))
+            }
+            "minecraft:apply_mob_effect"
             | "minecraft:replace_block"
-            | "minecraft:set_block_properties" => Self::Deferred(ty.to_owned()),
+            | "minecraft:set_block_properties" => {
+                Self::Deferred(DeferredEffect::Other(ty.to_owned()))
+            }
             other => return Err(format!("unsupported entity effect {other}")),
         })
     }

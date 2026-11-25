@@ -128,6 +128,28 @@ impl Tracking {
         self.swing_with(connection, hand, true, players);
     }
 
+    /// `swingAndResetAttackStrength(MAIN_HAND, attack_animation, sendToSelf = false)` of a
+    /// spear's jab (M10b B45): the main hand's attack animation (STAB, the item's duration)
+    /// to the viewers when a swing may start; a started swing resets both strength tickers.
+    pub(in crate::game) fn swing_attack(
+        &mut self,
+        connection: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let Some(player) = players.get(&connection) else {
+            return;
+        };
+        let swing = swing_for(player, hand::MAIN_HAND, SwingUse::Attack);
+        let Some(tracked) = self.tracked.get_mut(&connection) else {
+            return;
+        };
+        if !tracked.swing.start_if_able(duration_ticks(swing)) {
+            return;
+        }
+        tracked.swing.strength.on(StrengthEvent::InteractionSwing);
+        send_swing(tracked, hand::MAIN_HAND, swing, players);
+    }
+
     fn swing_with(
         &mut self,
         connection: ConnectionId,
