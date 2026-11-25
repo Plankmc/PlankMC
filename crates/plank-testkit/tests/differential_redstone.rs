@@ -70,7 +70,7 @@ use plank_protocol::types::direction;
 use plank_testkit::blocks_cases::canon;
 use plank_testkit::debug_trace;
 use plank_testkit::interaction::{Click, face_centre};
-use plank_testkit::inventory_cases::{Expect, Known, Report, clip, compare, rows, side_by_side};
+use plank_testkit::inventory_cases::{Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::stacks;
 use plank_testkit::tick_cases::{
     Kind, RenderOptions, TickScript, TickServer, TickSetup, tick_list_rows,
@@ -82,39 +82,10 @@ use plank_types::{BlockPos, ChunkPos};
 // Known differences
 // =============================================================================================
 
-/// Why the dispenser with arrows differs (M9 design D29, §5 "Dispensers").
-const INERT_ENTITY_BEHAVIOUR: &str = "dispense behaviours that spawn entities are inert in M9: \
-    nothing happens, no item is used and no level event is sent; Paper shoots an arrow (level \
-    events 1002 and 2000) and keeps one arrow";
-
 /// Rows where Plank differs from Paper on purpose, per test (`(test, pin)`); a pin must cover a
-/// row of its test.
-const KNOWN_REDSTONE: &[(&str, Known)] = &[
-    (
-        "redstone_devices",
-        Known {
-            label: "dispenser with arrows on 4/6 @Alpha",
-            paper: Expect::Is("level_event 1002 (8, -60, 12) 0 | level_event 2000 (8, -60, 12) 5"),
-            plank: Expect::Is("-"),
-            why: INERT_ENTITY_BEHAVIOUR,
-        },
-    ),
-    (
-        "redstone_devices",
-        Known {
-            label: "saved (0, 0) block entity (8, -60, 12)",
-            paper: Expect::Is(
-                "dispenser {Items: [{Slot: 0b, count: 1, id: \"minecraft:arrow\"}], components: {}, \
-                 keepPacked: 0b}",
-            ),
-            plank: Expect::Is(
-                "dispenser {Items: [{Slot: 0b, count: 2, id: \"minecraft:arrow\"}], components: {}, \
-                 keepPacked: 0b}",
-            ),
-            why: INERT_ENTITY_BEHAVIOUR,
-        },
-    ),
-];
+/// row of its test. Empty since M10b: dispensers shoot projectiles (W2-PB), so the dispenser
+/// with arrows matches Paper.
+const KNOWN_REDSTONE: &[(&str, Known)] = &[];
 
 /// A record whose `neighbor_updates` trace may differ, and why.
 struct KnownTrace {
