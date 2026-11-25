@@ -206,13 +206,14 @@ mod tests {
         );
         stored.insert("life", Tag::Short(12));
         stored.insert("pickup", Tag::Byte(1));
+        stored.insert("NoGravity", Tag::Byte(1));
         stored.insert("Paper.Origin", Tag::String("kept".to_owned()));
         stored
     }
 
     /// W1a seams (B8, B14): a stored arrow decodes into a projectile record whose own keys
-    /// round-trip as stored (the stub codec); the entity phase routes it to the (stub) tick,
-    /// which leaves it where it is.
+    /// round-trip as stored; the entity phase routes it to the arrow tick, which leaves a
+    /// motionless arrow without gravity where it is.
     #[test]
     fn projectile_record_round_trips_and_ticks() {
         let stored = arrow_compound();
