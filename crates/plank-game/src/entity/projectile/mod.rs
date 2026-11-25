@@ -19,6 +19,12 @@
 //!
 //! W1a (the lead's seams) gives every type its fields and every entry point its final
 //! signature with a stub body; M10's behaviour is unchanged (no projectile moves yet).
+//!
+//! This module also holds `Projectile`'s shared rules (PC, W1b; B10): the owner resolved by
+//! UUID every time ([`owner`]), the left-owner latch ([`check_left_owner`], run by
+//! [`begin_tick`]), `canHitEntity` ([`can_hit_entity`]), `mayInteract` ([`may_interact`]) and
+//! `mayBreak` ([`may_break`]). A kind's tick calls [`begin_tick`] where vanilla's
+//! `Projectile.tick` runs (before the entity base tick) and [`end_tick`] after it.
 
 pub mod arrow;
 pub mod deflect;
@@ -34,11 +40,17 @@ pub mod throwable;
 pub mod trident;
 pub mod wind_charge;
 
+use plank_data::shapes::Aabb;
 use plank_items::ItemStack;
+use plank_items::codec::Codec;
+use plank_items::components::predicate::AdventurePredicate;
+use plank_items::ops::NbtOps;
 use plank_nbt::Tag;
+use plank_types::{BlockPos, GameMode};
 
 use super::players::PlayerPort;
-use super::{Entity, EntityKind};
+use super::{Entity, EntityKind, EntityRef};
+use crate::interaction::rules::{SpawnProtection, adventure_matches};
 use crate::world::BlockWorld;
 
 /// `AbstractArrow.Pickup` (saved as the `pickup` byte).
@@ -86,6 +98,9 @@ pub struct ProjectileCommon {
     /// The adventure-mode `can_break` predicate the projectile was shot with, kept as stored
     /// (`can_break`).
     pub can_break: Option<Tag>,
+    /// `leftOwnerChecked`: the left-owner check ran this tick (not saved; [`begin_tick`]
+    /// sets it, [`end_tick`] clears it, so an arrow's early check is not repeated).
+    pub left_owner_checked: bool,
 }
 
 /// `AbstractArrow`'s fields (arrows, spectral arrows and the arrow part of a trident; B8,
@@ -344,12 +359,12 @@ impl ProjectileKind {
         )
     }
 
-    /// Whether the type is in `#redirectable_projectile` (fireballs and wind charges, B48).
+    /// Whether the type is in `#redirectable_projectile` (B48): large fireballs and wind
+    /// charges. The tag (`minecraft:fireball`, `minecraft:wind_charge`,
+    /// `minecraft:breeze_wind_charge`) does not hold small fireballs: they are not pickable,
+    /// so projectiles pass through them and attacks do not redirect them.
     pub const fn is_redirectable(&self) -> bool {
-        matches!(
-            self,
-            Self::SmallFireball(_) | Self::LargeFireball(_) | Self::WindCharge(_)
-        )
+        matches!(self, Self::LargeFireball(_) | Self::WindCharge(_))
     }
 }
 
@@ -378,6 +393,243 @@ pub fn get(world: &dyn BlockWorld, id: i32) -> Option<&Projectile> {
         EntityKind::Projectile(projectile) => Some(projectile),
         _ => None,
     }
+}
+
+/// The projectile of record `id`, mutable, if it is one.
+pub fn get_mut(world: &mut dyn BlockWorld, id: i32) -> Option<&mut Projectile> {
+    match &mut world.context().entities.get_mut(id)?.kind {
+        EntityKind::Projectile(projectile) => Some(projectile),
+        _ => None,
+    }
+}
+
+// =============================================================================================
+// Owners and the shared rules (B10)
+// =============================================================================================
+
+/// `EntityReference.getEntity` of a stored owner UUID (B10): a player of the level (by the
+/// port's UUID, the players filed in the index), then a living record of the store; `None`
+/// when neither has it (an owner who left the level reads as no owner).
+pub fn resolve_uuid(
+    world: &dyn BlockWorld,
+    players: &dyn PlayerPort,
+    uuid: u128,
+) -> Option<EntityRef> {
+    let entities = &world.context_ref().entities;
+    for id in entities.player_ids() {
+        if players.living(id).is_some_and(|living| living.uuid == uuid) {
+            return Some(EntityRef::Player(id));
+        }
+    }
+    entities
+        .iter()
+        .find(|entity| entity.base.uuid == uuid && entity.base.is_alive())
+        .map(|entity| EntityRef::Stored(entity.id()))
+}
+
+/// `getOwner` of projectile `id`: its owner UUID resolved now ([`resolve_uuid`]); `None`
+/// without an owner, an unresolved one, or when `id` is not a projectile.
+pub fn owner(world: &dyn BlockWorld, players: &dyn PlayerPort, id: i32) -> Option<EntityRef> {
+    let uuid = get(world, id)?.common.owner?;
+    resolve_uuid(world, players, uuid)
+}
+
+/// The box of an entity a projectile rule looks at: a player's from the level's facts
+/// ([`BlockWorld::players`]), a record's from the store.
+pub fn entity_box(world: &dyn BlockWorld, entity: EntityRef) -> Option<Aabb> {
+    match entity {
+        EntityRef::Player(id) => world
+            .players()
+            .iter()
+            .find(|player| player.entity_id == id)
+            .map(|player| player.bounding_box),
+        EntityRef::Stored(id) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .map(Entity::bounding_box),
+    }
+}
+
+/// `Entity.isPickable` of `entity` (B10): players that are not spectators (the port's
+/// facts), primed TNT, falling blocks that are still in the level and redirectable
+/// projectiles (`#redirectable_projectile`); never items, orbs, other projectiles, clouds or
+/// static entities (the stored, unsimulated kinds are not hit in M10b).
+pub fn is_pickable(world: &dyn BlockWorld, players: &dyn PlayerPort, entity: EntityRef) -> bool {
+    match entity {
+        EntityRef::Player(id) => players.living(id).is_some_and(|living| !living.spectator),
+        EntityRef::Stored(id) => {
+            world
+                .context_ref()
+                .entities
+                .get(id)
+                .is_some_and(|entity| match &entity.kind {
+                    EntityKind::PrimedTnt(_) | EntityKind::FallingBlock(_) => {
+                        entity.base.is_alive()
+                    }
+                    EntityKind::Projectile(projectile) => projectile.kind.is_redirectable(),
+                    _ => false,
+                })
+        }
+    }
+}
+
+/// `Entity.canBeHitByProjectile` of `entity`: alive and pickable ([`is_pickable`]; a player
+/// must be alive in the port's facts).
+pub fn can_be_hit_by_projectile(
+    world: &dyn BlockWorld,
+    players: &dyn PlayerPort,
+    entity: EntityRef,
+) -> bool {
+    let alive = match entity {
+        EntityRef::Player(id) => players.living(id).is_some_and(|living| living.alive),
+        EntityRef::Stored(id) => world
+            .context_ref()
+            .entities
+            .get(id)
+            .is_some_and(|entity| entity.base.is_alive()),
+    };
+    alive && is_pickable(world, players, entity)
+}
+
+/// `canHitEntity` of projectile `id` towards `target` (B10): never itself; `target` can be
+/// hit by a projectile ([`can_be_hit_by_projectile`]); not the owner while the projectile has
+/// not left it (`isPassengerOfSameVehicle`: with no vehicles in M10b, the owner itself); arrows
+/// and tridents also skip the entities they already pierced (teams always allow the hit,
+/// M10 D4).
+pub fn can_hit_entity(
+    world: &dyn BlockWorld,
+    players: &dyn PlayerPort,
+    id: i32,
+    target: EntityRef,
+) -> bool {
+    if target == EntityRef::Stored(id) || !can_be_hit_by_projectile(world, players, target) {
+        return false;
+    }
+    let Some(projectile) = get(world, id) else {
+        return false;
+    };
+    if let Some(arrow) = projectile.kind.arrow()
+        && arrow.pierced.contains(&target.id())
+    {
+        return false;
+    }
+    projectile.common.left_owner || owner(world, players, id) != Some(target)
+}
+
+/// `checkLeftOwner` of projectile `id` (B10; X1 B3): once per tick and until it latches,
+/// `left_owner` becomes true when no pickable entity of the owner's vehicle stack (the owner
+/// itself: no vehicles in M10b) intersects the projectile's box stretched by its motion and
+/// inflated by 1.0, or at once without a resolved owner.
+pub fn check_left_owner(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return;
+    };
+    let EntityKind::Projectile(projectile) = &entity.kind else {
+        return;
+    };
+    if projectile.common.left_owner || projectile.common.left_owner_checked {
+        return;
+    }
+    let area = hit::search_box(&entity.bounding_box(), entity.base.motion);
+    let left = match owner(world.as_dyn(), players, id) {
+        None => true,
+        Some(owner) => {
+            !(is_pickable(world.as_dyn(), players, owner)
+                && entity_box(world.as_dyn(), owner).is_some_and(|b| intersects(&area, &b)))
+        }
+    };
+    if let Some(projectile) = get_mut(world, id) {
+        projectile.common.left_owner = left;
+        projectile.common.left_owner_checked = true;
+    }
+}
+
+/// The start of `Projectile.tick` for projectile `id`: `hasBeenShot` latches (the
+/// `projectile_shoot` game event is not modelled), then [`check_left_owner`]. The kind's tick
+/// runs the entity base tick after it, then [`end_tick`].
+pub fn begin_tick(world: &mut dyn BlockWorld, players: &dyn PlayerPort, id: i32) {
+    if let Some(projectile) = get_mut(world, id) {
+        projectile.common.has_been_shot = true;
+    }
+    check_left_owner(world, players, id);
+}
+
+/// The end of `Projectile.tick`: the left-owner check may run again next tick.
+pub fn end_tick(world: &mut dyn BlockWorld, id: i32) {
+    if let Some(projectile) = get_mut(world, id) {
+        projectile.common.left_owner_checked = false;
+    }
+}
+
+/// `Projectile.mayInteract(level, pos)` (B10) for a projectile whose resolved owner is
+/// `owner`: a player owner may interact where they may (`protection` is that player's spawn
+/// protection, `None` when none applies; and the world border); no owner always may; another
+/// owner (a mob, M11) when `mob_griefing` is on.
+pub fn may_interact(
+    world: &dyn BlockWorld,
+    owner: Option<EntityRef>,
+    protection: Option<&SpawnProtection>,
+    pos: BlockPos,
+) -> bool {
+    match owner {
+        None => true,
+        Some(EntityRef::Player(_)) => crate::interaction::use_on::may_interact(protection, pos),
+        Some(EntityRef::Stored(_)) => world.context_ref().rules.mob_griefing,
+    }
+}
+
+/// `Projectile.mayBreak(level, pos)` of projectile `id` (B10): its type is in
+/// `#impact_projectiles`, `projectiles_can_break_blocks` is on, and the adventure check
+/// passes (`canBreakBlockInAdventureMode`): with no owner on a server whose default game mode
+/// (`default_game_mode`) is not adventure, or with a player owner who is not in adventure mode,
+/// always; otherwise only when the stored `can_break` predicate matches the block.
+pub fn may_break(
+    world: &dyn BlockWorld,
+    players: &dyn PlayerPort,
+    id: i32,
+    default_game_mode: GameMode,
+    pos: BlockPos,
+) -> bool {
+    let Some(entity) = world.context_ref().entities.get(id) else {
+        return false;
+    };
+    let EntityKind::Projectile(projectile) = &entity.kind else {
+        return false;
+    };
+    let impact = plank_data::tags::registry_tag("minecraft:entity_type", IMPACT_PROJECTILES)
+        .zip(u32::try_from(entity.base.type_id).ok())
+        .is_some_and(|(tag, type_id)| tag.contains(type_id));
+    if !impact || !world.context_ref().rules.projectiles_can_break_blocks {
+        return false;
+    }
+    let owner = owner(world, players, id);
+    let checks_predicate = match owner {
+        None => default_game_mode == GameMode::Adventure,
+        Some(EntityRef::Player(player)) => world
+            .players()
+            .iter()
+            .find(|facts| facts.entity_id == player)
+            .is_none_or(|facts| facts.game_mode == GameMode::Adventure),
+        Some(EntityRef::Stored(_)) => true,
+    };
+    if !checks_predicate {
+        return true;
+    }
+    projectile
+        .common
+        .can_break
+        .as_ref()
+        .and_then(|tag| AdventurePredicate::decode(&NbtOps, tag).ok())
+        .is_some_and(|predicate| adventure_matches(&predicate, world, pos))
+}
+
+/// The entity type tag of the projectiles that may break blocks.
+const IMPACT_PROJECTILES: &str = "minecraft:impact_projectiles";
+
+/// `AABB.intersects`: strict overlap on every axis.
+fn intersects(a: &Aabb, b: &Aabb) -> bool {
+    a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
 }
 
 /// The kinds, without their fields (the dispatch of [`tick`]).
@@ -443,3 +695,6 @@ pub fn hurt_knockback(entity: &Entity) -> Option<(f64, f64)> {
         _ => Some((-entity.base.motion.x, -entity.base.motion.z)),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -20,6 +20,12 @@
 //!
 //! The first cell that yields a hit ends the walk; none is a miss ([`miss`]).
 //!
+//! M10b (design B12) adds the collider mode of projectiles and spear rays
+//! ([`clip_collider`]): the same walk with `COLLIDER` shapes (`collision_shape_for` with the
+//! empty collision context, no random offset), fluids ignored, the interaction override kept,
+//! and optionally the world border (`clipIncludingBorder`). [`aabb_clip`] is `AABB.clip`, the
+//! entity sweeps' box test.
+//!
 //! Vanilla caches a flowing fluid's shape per fluid state the first time it is asked
 //! (`FlowingFluid.getShape`), so the height of the first position traced sticks for the
 //! server's lifetime; here every position gets its own height.
@@ -29,7 +35,9 @@ use plank_data::shapes::Aabb;
 use plank_types::{BlockPos, Vec3};
 
 use super::place_context::{Hit, Placer, mth_cos, mth_sin};
+use super::rules::WORLD_BORDER_RADIUS;
 use crate::blocks::families::state::get_dir;
+use crate::entity::physics::shapes::{CollisionContext, collision_shape_for};
 use crate::fluids::state::{FluidState, fluid_state};
 use crate::world::{BlockWorld, Direction};
 
@@ -111,6 +119,103 @@ const HOPPER_WEST: [Aabb; 2] = [
 /// `Level.clip(new ClipContext(from, to, OUTLINE, fluid, player))`: the first block or fluid
 /// the segment hits, `None` for a miss (see the module documentation).
 pub fn clip(world: &dyn BlockWorld, from: Vec3, to: Vec3, fluid: ClipFluid) -> Option<Hit> {
+    walk(from, to, |pos| clip_cell(world, pos, from, to, fluid))
+}
+
+/// What [`clip_collider_hit`] found: the hit and whether it is the world border's
+/// (`BlockHitResult.isWorldBorderHit`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColliderHit {
+    /// The hit (for a border hit: the clamped location, the face nearest to the segment's
+    /// direction, the block containing the location, never inside).
+    pub hit: Hit,
+    /// The world border stopped the segment, not a block.
+    pub world_border: bool,
+}
+
+/// `Level.clip` with `ClipContext.Block.COLLIDER` and `Fluid.NONE` (M10b design B12): the
+/// first block whose collision shape the segment hits (`collision_shape_for` with the empty
+/// collision context; the interaction shape's face wins when it is entered first, as in the
+/// outline mode), `None` for a miss. With `border`, `clipIncludingBorder`: a segment that
+/// starts inside the world border and whose result (the hit, or `to` for a miss) lies outside
+/// it stops at the border instead (see [`clip_collider_hit`]).
+pub fn clip_collider(world: &dyn BlockWorld, from: Vec3, to: Vec3, border: bool) -> Option<Hit> {
+    clip_collider_hit(world, from, to, border).map(|found| found.hit)
+}
+
+/// [`clip_collider`], telling a world-border hit from a block hit (`isWorldBorderHit`: arrows
+/// bounce off the border, B13). The border hit is at the result clamped into the border
+/// (`clampVec3ToBound`: x and z into `[min, max − 1e-5f]`), facing
+/// `Direction.getApproximateNearest` of the segment from `from` to the result, in the block
+/// containing the clamped location.
+pub fn clip_collider_hit(
+    world: &dyn BlockWorld,
+    from: Vec3,
+    to: Vec3,
+    border: bool,
+) -> Option<ColliderHit> {
+    let hit = walk(from, to, |pos| clip_collider_cell(world, pos, from, to));
+    if border {
+        let location = hit.map_or(to, |hit| hit.location);
+        if within_border(from) && !within_border(location) {
+            let face = approximate_nearest(
+                location.x - from.x,
+                location.y - from.y,
+                location.z - from.z,
+            );
+            let (min, max) = border_bounds();
+            let limit = max - f64::from(1.0e-5_f32);
+            let clamped = Vec3::new(
+                location.x.clamp(min, limit),
+                location.y,
+                location.z.clamp(min, limit),
+            );
+            return Some(ColliderHit {
+                hit: Hit {
+                    pos: BlockPos::new(floor(clamped.x), floor(clamped.y), floor(clamped.z)),
+                    face,
+                    location: clamped,
+                    inside: false,
+                },
+                world_border: true,
+            });
+        }
+    }
+    hit.map(|hit| ColliderHit {
+        hit,
+        world_border: false,
+    })
+}
+
+/// `AABB.clip(from, to)`: where the segment enters `bounds` (absolute), `None` when it does
+/// not (a segment that starts inside the box enters no face and misses). Faces are grown by
+/// `1e-7` and an axis the segment barely moves along (`|d| ≤ 1e-7`) is skipped, as vanilla's.
+pub fn aabb_clip(bounds: &Aabb, from: Vec3, to: Vec3) -> Option<Vec3> {
+    let diff = Vec3::new(to.x - from.x, to.y - from.y, to.z - from.z);
+    let mut scale = 1.0;
+    box_entry(bounds, from, diff, &mut scale, None)?;
+    Some(Vec3::new(
+        from.x + scale * diff.x,
+        from.y + scale * diff.y,
+        from.z + scale * diff.z,
+    ))
+}
+
+/// The default world border's bounds (`getMinX`/`getMaxX`; the same on z).
+fn border_bounds() -> (f64, f64) {
+    let radius = f64::from(WORLD_BORDER_RADIUS);
+    (-radius, radius)
+}
+
+/// `WorldBorder.isWithinBounds(x, z)` of the default border.
+fn within_border(pos: Vec3) -> bool {
+    let (min, max) = border_bounds();
+    pos.x >= min && pos.x < max && pos.z >= min && pos.z < max
+}
+
+/// The cell walk the modes share (see the module documentation): the first cell `cell_hit`
+/// answers for ends it.
+fn walk(from: Vec3, to: Vec3, mut cell_hit: impl FnMut(BlockPos) -> Option<Hit>) -> Option<Hit> {
     let adjust = [
         EPSILON * (from.x - to.x),
         EPSILON * (from.y - to.y),
@@ -143,7 +248,7 @@ pub fn clip(world: &dyn BlockWorld, from: Vec3, to: Vec3, fluid: ClipFluid) -> O
     }
     loop {
         let pos = BlockPos::new(cell[0], cell[1], cell[2]);
-        if let Some(hit) = clip_cell(world, pos, from, to, fluid) {
+        if let Some(hit) = cell_hit(pos) {
             return Some(hit);
         }
         if next[0] > 1.0 && next[1] > 1.0 && next[2] > 1.0 {
@@ -267,15 +372,32 @@ fn clip_cell(
 fn clip_block(state: u16, pos: BlockPos, from: Vec3, to: Vec3) -> Option<Hit> {
     let outline = physics::state(state).map_or(&[][..], physics::StatePhysics::outline_shape);
     let hit = clip_shape(outline, shape_offset(state, pos), from, to, pos)?;
+    Some(with_interaction_override(state, pos, from, to, hit))
+}
+
+/// One cell of the collider walk (M10b B12): the block's collision shape with the empty
+/// context and the interaction override; fluids are ignored.
+fn clip_collider_cell(world: &dyn BlockWorld, pos: BlockPos, from: Vec3, to: Vec3) -> Option<Hit> {
+    let state = world.state(pos);
+    if plank_data::blocks::is_air(state) {
+        return None;
+    }
+    let shape = collision_shape_for(world, state, pos, &CollisionContext::empty());
+    let hit = clip_shape(&shape, Vec3::ZERO, from, to, pos)?;
+    Some(with_interaction_override(state, pos, from, to, hit))
+}
+
+/// `hit` with the face of the interaction shape's hit when that one is nearer.
+fn with_interaction_override(state: u16, pos: BlockPos, from: Vec3, to: Vec3, hit: Hit) -> Hit {
     if let Some(over) = clip_shape(interaction_shape(state), Vec3::ZERO, from, to, pos)
         && from.distance_squared(over.location) < from.distance_squared(hit.location)
     {
-        return Some(Hit {
+        return Hit {
             face: over.face,
             ..hit
-        });
+        };
     }
-    Some(hit)
+    hit
 }
 
 /// `getInteractionShape` (empty for every block but these).
@@ -654,5 +776,110 @@ mod tests {
         let hit = clip(&world, from, to, ClipFluid::None).unwrap();
         assert_eq!((hit.pos, hit.face), (p(0, 0, 3), Direction::Up));
         assert!(near(hit.location.x, 14.0 / 16.0), "{hit:?}");
+    }
+
+    /// M10b B12: the collider mode passes through fluids and the parts of outlines that have
+    /// no collision (short grass, the top of soul sand), and tests only the cells the ray
+    /// crosses; the interaction override still picks the face.
+    #[test]
+    fn collider_clip_ignores_fluids_and_outline_only() {
+        let mut world = MemoryWorld::new();
+        world.put(p(0, 0, 0), s("water"));
+        world.put(p(0, -1, 0), s("stone"));
+        let (from, to) = (v(0.5, 2.0, 0.5), v(0.5, -2.0, 0.5));
+        let hit = clip_collider(&world, from, to, false).unwrap();
+        assert_eq!((hit.pos, hit.face), (p(0, -1, 0), Direction::Up));
+        assert!(near(hit.location.y, 0.0));
+        assert_eq!(
+            clip(&world, from, to, ClipFluid::Any).unwrap().pos,
+            p(0, 0, 0)
+        );
+
+        // Short grass: an outline, no collision.
+        world.put(p(2, -1, 0), s("stone"));
+        world.put(p(2, 0, 0), s("short_grass"));
+        let (from, to) = (v(2.5, 2.0, 0.5), v(2.5, -2.0, 0.5));
+        assert_eq!(
+            clip(&world, from, to, ClipFluid::None).unwrap().pos,
+            p(2, 0, 0)
+        );
+        assert_eq!(
+            clip_collider(&world, from, to, false).unwrap().pos,
+            p(2, -1, 0)
+        );
+
+        // Soul sand: the outline is a full block, the collision 14/16 high. A ray at 15/16
+        // hits the outline only; at 1/2 both.
+        world.put(p(4, 0, 0), s("soul_sand"));
+        let (from, to) = (v(2.5, 0.9375, 0.5), v(6.5, 0.9375, 0.5));
+        assert_eq!(
+            clip(&world, from, to, ClipFluid::None).unwrap().pos,
+            p(4, 0, 0)
+        );
+        assert_eq!(clip_collider(&world, from, to, false), None);
+        let (from, to) = (v(2.5, 0.5, 0.5), v(6.5, 0.5, 0.5));
+        let hit = clip_collider(&world, from, to, false).unwrap();
+        assert_eq!((hit.pos, hit.face), (p(4, 0, 0), Direction::West));
+        assert!(near(hit.location.x, 4.0), "{hit:?}");
+        let found = clip_collider_hit(&world, from, to, true).unwrap();
+        assert!(!found.world_border);
+
+        // Only the cells the ray crosses are tested: a fence's 1.5-high collision does not
+        // stop a ray through the cell above it (vanilla's walk; arrows fly over fence tops).
+        world.put(p(6, 0, 3), s("oak_fence"));
+        let (from, to) = (v(4.5, 1.25, 3.5), v(8.5, 1.25, 3.5));
+        assert_eq!(clip_collider(&world, from, to, false), None);
+        let (from, to) = (v(4.5, 0.75, 3.5), v(8.5, 0.75, 3.5));
+        let hit = clip_collider(&world, from, to, false).unwrap();
+        assert_eq!((hit.pos, hit.face), (p(6, 0, 3), Direction::West));
+        assert!(near(hit.location.x, 6.0 + 6.0 / 16.0), "{hit:?}");
+
+        // A cauldron keeps its interaction face in this mode too.
+        world.put(p(0, 0, 3), s("cauldron"));
+        let (from, to) = (v(0.3, 1.5, 3.5), v(1.3, 0.3, 3.5));
+        let hit = clip_collider(&world, from, to, false).unwrap();
+        assert_eq!((hit.pos, hit.face), (p(0, 0, 3), Direction::Up));
+
+        // Nothing in the way: a miss.
+        assert_eq!(
+            clip_collider(&world, v(0.5, 5.5, 0.5), v(5.5, 5.5, 0.5), true),
+            None
+        );
+    }
+
+    /// M10b B12, B13: `clipIncludingBorder`: a segment from inside the world border to outside
+    /// stops at the border (clamped to `max − 1e-5f`), flagged as a border hit, facing along the
+    /// segment; without the border option, or from outside, nothing.
+    #[test]
+    fn clip_hits_world_border() {
+        let world = MemoryWorld::new();
+        let edge = f64::from(WORLD_BORDER_RADIUS);
+        let (from, to) = (v(edge - 1.5, 64.5, 0.5), v(edge + 2.5, 65.5, 0.5));
+        let found = clip_collider_hit(&world, from, to, true).unwrap();
+        assert!(found.world_border);
+        assert_eq!(found.hit.face, Direction::East);
+        assert!(!found.hit.inside);
+        assert_eq!(found.hit.location.x, edge - f64::from(1.0e-5_f32));
+        assert_eq!((found.hit.location.y, found.hit.location.z), (65.5, 0.5));
+        assert_eq!(found.hit.pos, p(WORLD_BORDER_RADIUS - 1, 65, 0));
+        assert_eq!(clip_collider(&world, from, to, false), None);
+        // From outside: no border hit.
+        let outside = v(edge + 0.5, 64.5, 0.5);
+        assert_eq!(clip_collider(&world, outside, to, true), None);
+        // The negative side, along z.
+        let (from, to) = (v(0.5, 64.5, -edge + 0.5), v(0.5, 64.5, -edge - 3.0));
+        let found = clip_collider_hit(&world, from, to, true).unwrap();
+        assert!(found.world_border);
+        assert_eq!(found.hit.face, Direction::North);
+        assert_eq!(found.hit.location.z, -edge);
+
+        // `AABB.clip`: the entry point, none from inside.
+        let bounds = [1.0, 0.0, 0.0, 2.0, 1.0, 1.0];
+        assert_eq!(
+            aabb_clip(&bounds, v(0.0, 0.5, 0.5), v(3.0, 0.5, 0.5)),
+            Some(v(1.0, 0.5, 0.5))
+        );
+        assert_eq!(aabb_clip(&bounds, v(1.5, 0.5, 0.5), v(3.0, 0.5, 0.5)), None);
+        assert_eq!(aabb_clip(&bounds, v(0.0, 2.5, 0.5), v(3.0, 2.5, 0.5)), None);
     }
 }
