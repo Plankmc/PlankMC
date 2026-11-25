@@ -49,6 +49,8 @@ const FLAG_INVISIBLE: u8 = 1 << 5;
 const FLAG_GLOWING: u8 = 1 << 6;
 /// Shared flags bit of gliding (`Entity.FLAG_FALL_FLYING` = 7, M10b B31).
 const FLAG_FALL_FLYING: u8 = 1 << 7;
+/// Living flags bit of Riptide's spin (M10b B36).
+const SPIN_FLAG: u8 = plank_game::interaction::shoot::SPIN_FLAG;
 
 /// The synched data values of a player that Plank changes (every other index keeps its
 /// default and is never sent).
@@ -629,10 +631,13 @@ impl Tracking {
         // `Player.aiStep`: the head follows the body.
         tracked.head_yaw = player.yaw();
         // `Player.updatePlayerPose` (every pose fits: no collisions in M4); gliding comes before
-        // crouching (M10b B31).
+        // crouching (M10b B31), and so does Riptide's spin (`isAutoSpinAttack`: living flag
+        // bit 4, M10b B36).
         let crouching = tracked.data.values.flags & FLAG_SHIFT_KEY_DOWN != 0 && !player.is_flying();
         let pose = if player.is_fall_flying() {
             pose::FALL_FLYING
+        } else if player.living().use_state.flags & SPIN_FLAG != 0 {
+            pose::SPIN_ATTACK
         } else if crouching {
             pose::CROUCHING
         } else {

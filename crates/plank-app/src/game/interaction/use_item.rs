@@ -7,7 +7,14 @@
 //! the player looks at; both aim with the server's ray trace over the player's
 //! `block_interaction_range` (4.5, 5 in creative mode) and respect the level's spawn
 //! protection. An item on cooldown passes silently, and a consumable (food, potions, milk,
-//! honey, stews, chorus fruit) starts its use (M10 D29, D30; `player/using.rs`). Everything
+//! honey, stews, chorus fruit) starts its use (M10 D29, D30; `player/using.rs`).
+//!
+//! M10b (B32–B35): a bow, a crossbow that is not charged, a trident, a shield or a spear
+//! starts its use (`player/using.rs`); the instant throwers, a charged crossbow and a
+//! firework while gliding go through `plank_game::interaction::shoot::use_item`, which reads
+//! the player's known movement, ground and gliding flags ([`ItemUse::shooter`]). A thrower's
+//! `use_cooldown` (ender pearl 20, wind charge 10) starts after the use's entity events and
+//! before the slot (X1 S2: `add_entity`, the throw sound, `cooldown`, the slot). Everything
 //! else passes.
 //!
 //! What the players see, in order (Paper's `useItem`):
@@ -29,9 +36,12 @@
 //! No block is resent; the changed blocks go out with the next chunk broadcast, then the
 //! acknowledgement.
 
+use plank_game::interaction::item_use;
 use plank_game::interaction::place_context::{Hand, Placer};
 use plank_game::interaction::rules::{DEFAULT_BLOCK_INTERACTION_RANGE, SpawnProtection};
+use plank_game::interaction::shoot::ShooterMotion;
 use plank_game::interaction::use_on::{self, GiveItem, ItemUse};
+use plank_game::inventory::cooldowns;
 use plank_game::inventory::player::{CONTAINER_SIZE, PlayerInventory};
 use plank_game::menu::MenuOutput;
 use plank_items::ItemStack;
@@ -97,6 +107,7 @@ impl ServerState {
         };
         let mut item_use = ItemUse {
             protection: self.spawn_protection_of(connection),
+            shooter: self.shooter_motion(connection),
             ..ItemUse::new(range)
         };
         let mut stack = before.clone();
@@ -106,6 +117,14 @@ impl ServerState {
         });
         self.send_use_replies(connection, &outcome);
         self.flush_world_events();
+        // M10b B35 (X1 S2): the thrower's `use_cooldown` after its entity and sound, before
+        // the slot (`applyAfterUseComponentSideEffects` of an item without use time).
+        if outcome.result.consumes_action()
+            && item_use::use_duration(&before).is_none()
+            && let Some((group, ticks)) = cooldowns::use_cooldown(&before)
+        {
+            self.start_cooldown(connection, &group, ticks);
+        }
         if let Some(give) = item_use.give.take() {
             self.give_after_use(connection, give);
         }
@@ -115,6 +134,18 @@ impl ServerState {
         }
         // `success.shouldSwing()`: a predicted swing goes to the trackers only.
         self.swing(connection, hand, outcome.result.swing());
+    }
+
+    /// What a throw reads about the player (M10b B11, B30): the known movement, on the
+    /// ground, gliding.
+    fn shooter_motion(&self, connection: ConnectionId) -> ShooterMotion {
+        self.players
+            .get(&connection)
+            .map_or_else(ShooterMotion::default, |player| ShooterMotion {
+                known_movement: player.vitals().known_movement,
+                on_ground: player.on_ground(),
+                fall_flying: player.is_fall_flying(),
+            })
     }
 
     /// The level's spawn protection as it applies to the player (`isUnderSpawnProtection`).
@@ -194,3 +225,6 @@ fn inventory_contains(items: &PlayerInventory, stack: &ItemStack) -> bool {
             .is_some_and(|held| !held.is_empty() && held.is_same_item_same_components(stack))
     })
 }
+
+#[cfg(test)]
+mod tests;

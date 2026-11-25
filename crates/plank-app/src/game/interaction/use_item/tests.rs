@@ -1,0 +1,261 @@
+//! M10b throwers and Riptide through the game loop (B35, B36; X1 S2, S12, S14): `use_item`
+//! packets in, the user's and an observer's packets out.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use bytes::Bytes;
+use plank_ports::testing::MemoryStorage;
+use plank_ports::{ConnectionId, JoinRequest, Outbound, SpawnPoint, WorldInfo};
+use plank_protocol::Decode;
+use plank_protocol::ids::play::clientbound as ids;
+use plank_protocol::packets::play::{self, EntityDataValue};
+use plank_protocol::types::VarInt;
+use plank_types::{BlockPos, Difficulty, GameProfile};
+
+use super::super::super::tests::{Channel, Recorder, pump, state_full, test_ports};
+use super::super::super::{Inbound, ServerState};
+
+fn world_info() -> WorldInfo {
+    WorldInfo::transient(
+        "world",
+        5,
+        SpawnPoint {
+            pos: BlockPos::new(0, -60, 0),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        Difficulty::Easy,
+        false,
+    )
+}
+
+fn join(
+    state: &mut ServerState,
+    storage: &MemoryStorage,
+    channel: &Channel,
+    connection: ConnectionId,
+    name: &str,
+) -> Recorder {
+    let recorder = Recorder::default();
+    state.handle(
+        Inbound::Join(JoinRequest {
+            connection,
+            profile: GameProfile::offline(name),
+            client_info: None,
+            address: None,
+            sink: Box::new(recorder.clone()),
+        }),
+        Instant::now(),
+    );
+    pump(state, storage, channel);
+    state.handle(
+        Inbound::Packet {
+            connection,
+            packet: play::Serverbound::PlayerLoaded(play::PlayerLoaded),
+        },
+        Instant::now(),
+    );
+    state.tick(Instant::now());
+    pump(state, storage, channel);
+    state.tick(Instant::now());
+    recorder
+}
+
+/// A thrower (connection 1) holding `count` of `item` in the first hotbar slot, and an
+/// observer (connection 2), both settled; recordings cleared.
+fn setup(item: &str, count: i32) -> (ServerState, Arc<MemoryStorage>, Channel, Recorder, Recorder) {
+    let (mut state, storage, channel) = state_full(2, |_| {}, world_info(), |_| {}, test_ports());
+    let thrower = join(&mut state, &storage, &channel, 1, "Thrower");
+    state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .inventory_mut()
+        .items
+        .set_stack(0, stack_of(item, count));
+    let observer = join(&mut state, &storage, &channel, 2, "Observer");
+    for _ in 0..3 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+    }
+    thrower.0.lock().unwrap().clear();
+    observer.0.lock().unwrap().clear();
+    (state, storage, channel, thrower, observer)
+}
+
+fn stack_of(item: &str, count: i32) -> plank_items::ItemStack {
+    plank_items::ItemStack::of(plank_items::ItemId::from_name(item).unwrap(), count)
+}
+
+fn use_item(state: &mut ServerState, sequence: i32) {
+    state.handle(
+        Inbound::Packet {
+            connection: 1,
+            packet: play::Serverbound::UseItem(play::UseItem {
+                hand: play::InteractionHand::MainHand,
+                sequence: VarInt(sequence),
+                yaw: -90.0,
+                pitch: -20.0,
+            }),
+        },
+        Instant::now(),
+    );
+}
+
+fn packets(recorder: &Recorder) -> Vec<(i32, Bytes)> {
+    recorder
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::Packet(bytes) => {
+                let mut body: &[u8] = bytes;
+                let id = VarInt::decode(&mut body).ok()?.0;
+                Some((id, Bytes::copy_from_slice(body)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The throw's packets so far (other traffic left out), and clears the recording.
+fn throw_ids(recorder: &Recorder) -> Vec<i32> {
+    let interesting = [
+        ids::ADD_ENTITY,
+        ids::SOUND,
+        ids::COOLDOWN,
+        ids::CONTAINER_SET_SLOT,
+    ];
+    let ids = packets(recorder)
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| interesting.contains(id))
+        .collect();
+    recorder.0.lock().unwrap().clear();
+    ids
+}
+
+fn cooldowns(recorder: &Recorder) -> Vec<(String, i32)> {
+    packets(recorder)
+        .into_iter()
+        .filter(|(id, _)| *id == ids::COOLDOWN)
+        .map(|(_, body)| {
+            let packet: play::Cooldown = plank_protocol::decode_exact(&body).unwrap();
+            (packet.group.to_string(), packet.duration.0)
+        })
+        .collect()
+}
+
+fn hotbar_count(state: &ServerState) -> i32 {
+    state.players[&1]
+        .inventory()
+        .items
+        .stack(0)
+        .unwrap()
+        .count()
+}
+
+/// B35 (X1 S2, S12): a thrown ender pearl: the pearl's `add_entity`, the throw sound, then
+/// `cooldown minecraft:ender_pearl 20`, then the slot, all at once; the observer sees the
+/// pearl and hears the sound, never the cooldown. The wind charge's cooldown is 10.
+#[test]
+fn pearl_and_wind_cooldowns_20_10() {
+    let (mut state, _storage, _channel, thrower, observer) = setup("minecraft:ender_pearl", 3);
+    use_item(&mut state, 1);
+    assert_eq!(
+        cooldowns(&thrower),
+        [("minecraft:ender_pearl".to_owned(), 20)]
+    );
+    assert_eq!(
+        throw_ids(&thrower),
+        [
+            ids::ADD_ENTITY,
+            ids::SOUND,
+            ids::COOLDOWN,
+            ids::CONTAINER_SET_SLOT
+        ]
+    );
+    assert_eq!(throw_ids(&observer), [ids::ADD_ENTITY, ids::SOUND]);
+    assert_eq!(hotbar_count(&state), 2);
+
+    let (mut state, _storage, _channel, thrower, _observer) = setup("minecraft:wind_charge", 3);
+    use_item(&mut state, 1);
+    assert_eq!(
+        cooldowns(&thrower),
+        [("minecraft:wind_charge".to_owned(), 10)]
+    );
+    // A snowball has no cooldown.
+    let (mut state, _storage, _channel, thrower, _observer) = setup("minecraft:snowball", 3);
+    use_item(&mut state, 1);
+    assert!(cooldowns(&thrower).is_empty());
+    assert_eq!(
+        throw_ids(&thrower),
+        [ids::ADD_ENTITY, ids::SOUND, ids::CONTAINER_SET_SLOT]
+    );
+}
+
+/// B35 (M10 D29): a second throw during the cooldown is refused silently: no entity, no
+/// sound, no slot, the pearl kept.
+#[test]
+fn use_on_cooldown_silent() {
+    let (mut state, _storage, _channel, thrower, observer) = setup("minecraft:ender_pearl", 3);
+    use_item(&mut state, 1);
+    thrower.0.lock().unwrap().clear();
+    observer.0.lock().unwrap().clear();
+    use_item(&mut state, 2);
+    assert!(throw_ids(&thrower).is_empty());
+    assert!(throw_ids(&observer).is_empty());
+    assert_eq!(hotbar_count(&state), 2);
+}
+
+/// The poses the observer got for the thrower (entity data index 6).
+fn poses(recorder: &Recorder, entity: i32) -> Vec<i32> {
+    packets(recorder)
+        .into_iter()
+        .filter(|(id, _)| *id == ids::SET_ENTITY_DATA)
+        .filter_map(|(_, body)| {
+            let packet: play::SetEntityData = plank_protocol::decode_exact(&body).ok()?;
+            (packet.entity_id.0 == entity).then_some(packet.items)
+        })
+        .flatten()
+        .filter_map(|item| match item.value {
+            EntityDataValue::Pose(pose) if item.index == 6 => Some(pose),
+            _ => None,
+        })
+        .collect()
+}
+
+/// B36 (X1 S14): Riptide's spin shows as pose 4 (`spin_attack`) to the trackers while living
+/// flag bit 4 is set, and the pose returns to standing when the spin ends.
+#[test]
+fn riptide_pose_follows_the_spin_flag() {
+    let (mut state, storage, channel, _thrower, observer) = setup("minecraft:trident", 1);
+    let entity = state.players[&1].entity_id();
+    {
+        let living = state.players.get_mut(&1).unwrap().living_mut();
+        living.spin_attack_ticks = plank_game::interaction::shoot::RIPTIDE_TICKS;
+        living.use_state.flags |= plank_game::interaction::shoot::SPIN_FLAG;
+    }
+    // The pose follows in the player's entity tick, after the tracker pass: sent the tick
+    // after.
+    for _ in 0..2 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+    }
+    assert_eq!(
+        poses(&observer, entity),
+        [plank_protocol::packets::play::entity::pose::SPIN_ATTACK]
+    );
+    observer.0.lock().unwrap().clear();
+    for _ in 0..25 {
+        state.tick(Instant::now());
+        pump(&mut state, &storage, &channel);
+    }
+    assert_eq!(
+        poses(&observer, entity),
+        [plank_protocol::packets::play::entity::pose::STANDING]
+    );
+    assert_eq!(state.players[&1].living().use_state.flags & 4, 0);
+}
