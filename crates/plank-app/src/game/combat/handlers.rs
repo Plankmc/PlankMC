@@ -349,16 +349,12 @@ impl ServerState {
         })
     }
 
-    /// Whether the player is gliding (shared flag 7, M10b B31). The gliding flag is PH's (W2);
-    /// until the lead wires its accessor, no player glides here: a gliding attacker could still
-    /// smash with a mace (B43) and lunge (B47).
-    #[allow(
-        clippy::unused_self,
-        reason = "the seam for PH's gliding flag (the lead wires it)"
-    )]
+    /// Whether the player is gliding (shared flag 7, M10b B31): a gliding attacker cannot smash
+    /// with a mace (B43) or lunge (B47).
     pub(super) fn is_fall_flying(&self, connection: ConnectionId) -> bool {
-        let _ = connection;
-        false
+        self.players
+            .get(&connection)
+            .is_some_and(crate::game::player::Player::is_fall_flying)
     }
 
     /// `LivingEntity.onClimbable` of a player: the block at its feet is `#climbable`, or an
