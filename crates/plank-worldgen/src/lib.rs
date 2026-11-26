@@ -43,6 +43,7 @@ pub mod feature;
 pub mod material;
 pub mod noise;
 pub mod random;
+pub mod region;
 
 /// The biome registry generated chunks take their biome ids from.
 const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";

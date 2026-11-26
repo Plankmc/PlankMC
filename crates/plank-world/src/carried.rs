@@ -5,6 +5,44 @@ use std::sync::Arc;
 
 use plank_nbt::Compound;
 
+/// Positions a proto chunk must revisit after feature placement, grouped by section from the
+/// bottom of the dimension.
+///
+/// Each position uses vanilla's packed layout: local `x` in bits 0–3, local `y` in bits 4–7,
+/// and local `z` in bits 8–11.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostProcessing {
+    sections: Vec<Vec<u16>>,
+}
+
+impl PostProcessing {
+    /// Empty post-processing lists for `section_count` chunk sections.
+    pub fn new(section_count: usize) -> Self {
+        Self {
+            sections: vec![Vec::new(); section_count],
+        }
+    }
+
+    /// Packed positions in `section`, or `None` when it is outside the dimension.
+    pub fn section(&self, section: usize) -> Option<&[u16]> {
+        self.sections.get(section).map(Vec::as_slice)
+    }
+
+    /// All section lists, from the bottom of the dimension.
+    pub fn sections(&self) -> &[Vec<u16>] {
+        &self.sections
+    }
+
+    pub(crate) fn mark(&mut self, section: usize, x: usize, y: i32, z: usize) {
+        let Some(positions) = self.sections.get_mut(section) else {
+            return;
+        };
+        let local_y = usize::try_from(y.rem_euclid(16)).unwrap_or_default();
+        let packed = (x & 15) | (local_y << 4) | ((z & 15) << 8);
+        positions.push(u16::try_from(packed).unwrap_or_default());
+    }
+}
+
 /// Chunk NBT keys Plank does not own, kept verbatim and in order so a save writes them back
 /// unchanged: block and fluid ticks, structures, post-processing lists, upgrade data, plugin
 /// data and anything unknown (R18). Per section, the unknown section keys, by section `Y`.

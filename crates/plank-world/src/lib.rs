@@ -39,7 +39,7 @@ pub use block_entity::{
     BlockEntities, BlockEntity, LocalPos, expected_block_entity, is_valid_for, sends_update_packet,
 };
 pub use block_flags::block_flags;
-pub use carried::{CarriedData, ProtoCarry};
+pub use carried::{CarriedData, PostProcessing, ProtoCarry};
 pub use chunk::{BlockWrite, Chunk, ChunkError, ChunkParts, Section};
 pub use heightmap::{HeightmapKind, Heightmaps, WrongLength};
 pub use light::{ChunkLight, LAYER_BYTES, LightLayer, LightNibble, LightOrigin};

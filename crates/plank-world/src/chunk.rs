@@ -10,7 +10,7 @@ use crate::heightmap::{self, HeightmapKind, Heightmaps};
 use crate::scheduled_ticks::ScheduledTicks;
 use crate::{
     BitStorage, BlockEntities, CarriedData, ChunkLight, ContainerKind, LightLayer, LightNibble,
-    LightOrigin, Palette, PalettedContainer, ProtoCarry, block_flags,
+    LightOrigin, Palette, PalettedContainer, PostProcessing, ProtoCarry, block_flags,
 };
 
 /// What [`Chunk::set_block_state`] changed, for the caller's light and update bookkeeping.
@@ -300,6 +300,7 @@ pub struct Chunk {
     /// Section edits made the stored FINAL heightmaps unreliable (R26).
     heightmaps_stale: bool,
     block_entities: Arc<BlockEntities>,
+    post_processing: Arc<PostProcessing>,
     /// Scheduled block and fluid ticks: the pending lists as loaded and the queued ticks (M9
     /// design D3).
     ticks: Arc<ScheduledTicks>,
@@ -331,6 +332,7 @@ impl Chunk {
             heightmaps,
             heightmaps_stale: false,
             block_entities: Arc::default(),
+            post_processing: Arc::new(PostProcessing::new(count)),
             ticks: Arc::default(),
             inhabited_time: 0,
             carried: CarriedData::default(),
@@ -372,6 +374,7 @@ impl Chunk {
             },
             heightmaps_stale: false,
             block_entities: Arc::new(parts.block_entities),
+            post_processing: Arc::new(PostProcessing::new(expected)),
             ticks: Arc::default(),
             inhabited_time: parts.inhabited_time,
             carried: parts.carried,
@@ -738,6 +741,24 @@ impl Chunk {
     /// which a save writes only when the chunk is saved for another reason.
     pub fn block_entities_quiet_mut(&mut self) -> &mut BlockEntities {
         Arc::make_mut(&mut self.block_entities)
+    }
+
+    /// Positions that world generation must revisit after feature placement.
+    pub fn post_processing(&self) -> &PostProcessing {
+        &self.post_processing
+    }
+
+    /// Marks a local block position for post-processing. Positions outside this chunk's build
+    /// height are ignored, as by vanilla's `ProtoChunk.markPosForPostProcessing`.
+    pub fn mark_post_processing(&mut self, x: usize, y: i32, z: usize) {
+        if x >= 16 || z >= 16 {
+            return;
+        }
+        let Some((section, _)) = self.section_at(y) else {
+            return;
+        };
+        Arc::make_mut(&mut self.post_processing).mark(section, x, y, z);
+        self.unsaved = true;
     }
 
     /// The scheduled block and fluid ticks.
