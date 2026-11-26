@@ -287,6 +287,7 @@ fn use_in_air(
     let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
     let containers: &mut ContainerUse<'_> = &mut no_containers;
     let mut context = UseContext {
+        fall_flying: false,
         placer: &who,
         signs: &mut signs,
         random: &mut random,
@@ -1128,6 +1129,7 @@ fn firework_while_gliding_or_on_a_block() {
     let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
     let containers: &mut ContainerUse<'_> = &mut no_containers;
     let mut context = UseContext {
+        fall_flying: false,
         placer: &who,
         signs: &mut signs,
         random: &mut random,

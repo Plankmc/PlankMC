@@ -2049,6 +2049,10 @@ impl StepRecord {
     }
 }
 
+/// The label of the record a [`TickScript::save`] that heard packets leaves (left out of
+/// [`TickScript::report`]; tests that count packets read it with [`TickScript::records`]).
+pub const SAVE_LABEL: &str = "(raw) save";
+
 /// Where each player's trace stood when an action began.
 pub type Marks = Vec<usize>;
 
@@ -2527,12 +2531,25 @@ impl<'a> TickScript<'a> {
         self.rcon.command(command)
     }
 
-    /// `save-all flush` between ticks (nothing recorded); fails unless the server says it
-    /// saved.
+    /// `save-all flush` between ticks; fails unless the server says it saved. A slow server
+    /// can still be sending the packets of the last step while the save runs: the save reads
+    /// the players, so when any of them received something it is recorded as an action
+    /// labelled [`SAVE_LABEL`] (otherwise those packets would fall between two records and
+    /// never be counted; reports leave the record out, its timing is no behaviour). A save
+    /// that heard nothing records nothing.
     pub async fn save(&mut self) -> Result<()> {
+        let marks = self.begin();
         let answer = self.command("save-all flush").await?;
         if !answer.to_ascii_lowercase().contains("saved") {
             bail!("save-all flush answered {answer:?}");
+        }
+        self.end(SAVE_LABEL, &marks).await?;
+        let heard = self
+            .records
+            .last()
+            .is_some_and(|r| r.players.iter().any(|p| !p.lines.is_empty()));
+        if !heard {
+            self.records.pop();
         }
         Ok(())
     }
@@ -2637,7 +2654,7 @@ impl<'a> TickScript<'a> {
     /// suite compares the `neighbor_updates` traces apart from the packets).
     pub fn report_with(&self, keep: impl Fn(&[String]) -> Vec<String>) -> Report {
         let mut report = Report::default();
-        for record in &self.records {
+        for record in self.records.iter().filter(|r| r.label != SAVE_LABEL) {
             for player in &record.players {
                 let early = keep(&player.early);
                 if !early.is_empty() {

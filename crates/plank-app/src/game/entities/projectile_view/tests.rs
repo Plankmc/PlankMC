@@ -676,3 +676,29 @@ fn summon_every_projectile_kind() {
         assert_eq!(add.data.0, 0, "{name}");
     }
 }
+
+#[test]
+fn trident_foil_follows_the_stack_only_when_made_from_an_item() {
+    let mut glowing = ItemStack::of(ItemId::from_name("minecraft:trident").unwrap(), 1);
+    glowing.set(
+        ComponentType::ENCHANTMENT_GLINT_OVERRIDE,
+        ComponentValue::Bool(true),
+    );
+    let foil = |from_item: bool| {
+        let entity = projectile_record("minecraft:trident", Vec3::ZERO, |entity| {
+            if let ProjectileKind::Trident(trident) = kind_mut(entity) {
+                trident.arrow.item = glowing.clone();
+                trident.foil_from_item = from_item;
+            }
+        });
+        super::kind_values(&entity)
+            .into_iter()
+            .find(|(item, _)| item.index == 12)
+            .map(|(item, default)| (item.value, default))
+            .unwrap()
+    };
+    // A throw: the flag is the stack's glint and, being set, is not the default.
+    assert_eq!(foil(true), (EntityDataValue::Boolean(true), false));
+    // A trident loaded from NBT (a summon) keeps the flag false.
+    assert_eq!(foil(false), (EntityDataValue::Boolean(false), true));
+}

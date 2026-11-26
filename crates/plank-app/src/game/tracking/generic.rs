@@ -617,6 +617,19 @@ impl Tracking {
         let Some(tracker) = self.entities.remove(&id) else {
             return;
         };
+        // Vanilla's tracker pass comes before the entity's first tick: values the load left
+        // dirty were resent by then, even for an entity that is removed in that very tick.
+        if tracker.loaded_dirty
+            && !tracker.tracked_values.is_empty()
+            && let Some(bytes) = encode(&SetEntityData {
+                entity_id: VarInt(id),
+                items: tracker.tracked_values.clone(),
+            })
+        {
+            for viewer in &tracker.seen_by {
+                send_to(players, *viewer, &bytes);
+            }
+        }
         if let Some(bytes) = encode(&RemoveEntities::single(id)) {
             for viewer in &tracker.seen_by {
                 send_to(players, *viewer, &bytes);

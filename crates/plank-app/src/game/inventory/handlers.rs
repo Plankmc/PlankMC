@@ -260,6 +260,7 @@ fn swap_hands(state: &mut ServerState, connection: ConnectionId) {
     if !player.client_loaded() || player.is_spectator() {
         return;
     }
+    let before = player.inventory_mut().items.off_hand_stack();
     if !player.inventory_mut().items.swap_hands() {
         let mut out = MenuOutput::default();
         containers::with_menus(state, connection, |menus, items, external, _| {
@@ -270,6 +271,19 @@ fn swap_hands(state: &mut ServerState, connection: ConnectionId) {
     }
     // M10 D29 (FO): swapping the hands stops the use.
     state.stop_using_item(connection);
+    // `LivingEntity.onEquipItem` runs while the equipment changes are collected, before they
+    // are broadcast: an item that fits the off hand (a shield) plays its equip sound.
+    if let Some(player) = state.players.get_mut(&connection) {
+        let after = player.inventory_mut().items.off_hand_stack();
+        let mut out = MenuOutput::default();
+        plank_game::menu::on_equip_item(
+            plank_items::components::equippable::EquipmentSlot::Offhand,
+            &before,
+            &after,
+            &mut out,
+        );
+        deliver_now(state, connection, out);
+    }
     state.detect_equipment_updates(connection);
 }
 

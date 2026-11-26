@@ -134,8 +134,10 @@ fn lz4_records_decode_with_lz4_java() {
 #[test]
 fn session_lock_conflicts_with_java() {
     use plank_anvil::{LockError, SessionLock};
+    use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     const HOLDER: &str = r#"
 import java.nio.channels.FileChannel;
@@ -159,10 +161,10 @@ public class Holder {
     let mount_world = format!("{}:/world", world.display());
     let mount_src = format!("{}:/src", dir.path().display());
     let holder_name = format!("plank-lock-holder-{}", std::process::id());
-    let java = |args: &[&str]| {
+    let java = |name: &str, args: &[&str]| {
         let mut cmd = Command::new("docker");
         cmd.args(["run", "--rm", "--label", "plank.throwaway=1", "--name"])
-            .arg(&holder_name)
+            .arg(name)
             .arg("-v")
             .arg(&mount_world)
             .args(["-v"])
@@ -172,35 +174,44 @@ public class Holder {
         cmd
     };
 
-    // Java holds the lock: Plank must see AlreadyLocked.
-    let mut holder = java(&["hold", "30000"])
+    // Java holds the lock: Plank must see AlreadyLocked. Plank tries only once Java said it
+    // holds the lock: trying earlier (in a loop) could hold the lock itself just when Java
+    // tries, and Java would then give up and exit.
+    let mut holder = java(&holder_name, &["hold", "30000"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let mut refused = false;
-    while Instant::now() < deadline {
-        match SessionLock::acquire(&world) {
-            Err(LockError::AlreadyLocked(_)) => {
-                refused = true;
-                break;
-            }
-            Ok(lock) => drop(lock),
-            Err(e) => panic!("{e}"),
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    let mut reader = BufReader::new(holder.stdout.take().unwrap());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    // The first start may pull the image and compile the source.
+    let said = rx.recv_timeout(Duration::from_secs(240));
+    let refused = matches!(said.as_ref().map(|line| line.trim()), Ok("HOLDING"))
+        && matches!(
+            SessionLock::acquire(&world),
+            Err(LockError::AlreadyLocked(_))
+        );
     // Killing the `docker run` client leaves the container (and its lock) alive: remove it.
     let _ = Command::new("docker")
         .args(["rm", "-f"])
         .arg(&holder_name)
         .output();
     holder.wait().ok();
-    assert!(refused, "Plank acquired a lock Java was holding");
+    assert!(
+        refused,
+        "Plank acquired a lock Java was holding (Java said {said:?})"
+    );
 
     // Plank holds the lock: Java's tryLock must return null.
     let lock = SessionLock::acquire(&world).unwrap();
-    let out = java(&["probe"]).output().unwrap();
+    // Another name: the first container's `--rm` removal may still be going on.
+    let out = java(&format!("{holder_name}-probe"), &["probe"])
+        .output()
+        .unwrap();
     drop(lock);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("LOCKED"), "{text}");

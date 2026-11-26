@@ -269,14 +269,15 @@ fn splash(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
     } else {
         (SPLASH_EVENT, SPLASH_SOUND_EVENT)
     };
+    // Paper adds the cloud before the splash events and the potion's removal.
+    if let Some((pos, owner)) = cloud {
+        crate::entity::cloud::spawn_from_potion(world, pos, owner, &splash.stack);
+    }
     level_event(world, event, splash.block_pos, color(&contents));
     if !splash.silent {
         level_event(world, sound, splash.block_pos, 0);
     }
     remove_entity(world, id, RemovalReason::Discarded);
-    if let Some((pos, owner)) = cloud {
-        crate::entity::cloud::spawn_from_potion(world, pos, owner, &splash.stack);
-    }
 }
 
 /// `AABB.inflate(x, y, z)`.

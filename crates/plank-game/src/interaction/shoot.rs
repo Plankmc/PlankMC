@@ -121,9 +121,8 @@ pub fn use_item(
 /// player, consumed unless the player has infinite materials (Paper). `None` when `stack` is
 /// not a firework rocket.
 ///
-/// Vanilla passes (`PASS`) while the player glides, so the `use_item` that follows attaches
-/// the rocket; the use-on context does not carry the gliding flag, so the caller refuses a
-/// gliding player's use before calling this.
+/// Vanilla passes (`PASS`) while the player glides ([`UseContext::fall_flying`]), so the
+/// `use_item` that follows attaches the rocket.
 pub fn use_on(
     world: &mut dyn BlockWorld,
     context: &mut UseContext<'_, '_>,
@@ -132,6 +131,9 @@ pub fn use_on(
     hit: Hit,
 ) -> Option<UseOutcome> {
     let _ = hand;
+    if context.fall_flying {
+        return None;
+    }
     throwers::firework_on_block(world, context.placer, stack, hit)
 }
 

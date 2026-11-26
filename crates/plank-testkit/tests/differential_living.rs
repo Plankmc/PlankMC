@@ -1551,12 +1551,16 @@ async fn effects_script(server: &TickServer) -> Result<Report> {
     l.case("clear_all", &m, &both)?;
 
     // The hidden chain: strength II for 5 s over strength I for 40 s.
+    // Frozen, so no tick falls between the two commands on a slow host (the hidden effect's
+    // remaining duration, 698 or 699, depends on it).
     let m = l.marks();
+    l.rcon("tick freeze").await?;
     l.rcons(&[
         "effect give Alpha minecraft:strength 40 0",
         "effect give Alpha minecraft:strength 5 1",
     ])
     .await?;
+    l.rcon("tick unfreeze").await?;
     l.pump(6.0).await?;
     l.record(
         "hidden_chain",

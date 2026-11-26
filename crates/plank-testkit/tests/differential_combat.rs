@@ -147,12 +147,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     KnownCombat {
         test: "combat_shields",
         label: "*",
-        fix: Fix::PaperOnlyContaining("sound item.armor.equip_generic"),
-        why: EQUIP_SOUND,
-    },
-    KnownCombat {
-        test: "combat_shields",
-        label: "*",
         fix: Fix::PaperOnlyContaining("sound block.grass.step"),
         why: SERVER_STEP,
     },
@@ -178,32 +172,8 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     KnownCombat {
         test: "combat_shield_sources",
         label: "*",
-        fix: Fix::PaperOnlyContaining("sound item.armor.equip_generic"),
-        why: EQUIP_SOUND,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "*",
         fix: Fix::PaperOnlyContaining("sound block.stone.step"),
         why: SERVER_STEP,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "*",
-        fix: Fix::Swap {
-            paper: "Summoned new Primed TNT",
-            plank: "Summoned new entity.minecraft.tnt",
-        },
-        why: SUMMON_ANSWER,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "*",
-        fix: Fix::Swap {
-            paper: "Summoned new Arrow",
-            plank: "Summoned new entity.minecraft.arrow",
-        },
-        why: SUMMON_ANSWER,
     },
     KnownCombat {
         test: "combat_shield_sources",
@@ -252,12 +222,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         label: "tnt *",
         fix: Fix::PlankOnlyContaining("motion Victim ("),
         why: EXPLOSION_MOTION,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "tnt *",
-        fix: Fix::PaperOnly("data tnt 8=Int(1)"),
-        why: TNT_DATA,
     },
     KnownCombat {
         test: "combat_shield_sources",
@@ -410,26 +374,11 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         fix: Fix::PaperOnlyContaining("sound block.grass.step"),
         why: SERVER_STEP,
     },
-    KnownCombat {
-        test: "combat_spears",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("sound item.armor.equip_generic"),
-        why: EQUIP_SOUND,
-    },
-    KnownCombat {
-        test: "combat_spears",
-        label: "charge*",
-        fix: Fix::Unordered("sound item.spear.use"),
-        why: SPEAR_USE_ORDER,
-    },
 ];
 
 const SERVER_STEP: &str = "plank bug, reported (as the sweep of `combat_hits`, kept since M10 W5: the server-side travel of D42 moves only the motion): Paper moves a pushed or lunging player on the server, so trackers hear its `block.*.step` sounds and get its later motion; Plank leaves it in place";
-const EQUIP_SOUND: &str = "plank bug, reported (M10b W3-SQ2): swapping a shield into the off hand (F) plays `item.armor.equip_generic` at the player on Paper; Plank plays nothing";
 const NO_ENTITY_KNOCKBACK: &str = "plank bug, reported (M10b W3-SQ2): a hurt whose source has no entity (`/damage ... at`, `/damage` without a position) gets no knockback and no `hurt_animation` in Plank (`living/damage.rs` requires `source.has_entity()`); vanilla pushes towards the source position, or in a random direction without one, and indicates the damage. Plank sends only the on-ground motion (0, -0.0784, 0)";
-const SUMMON_ANSWER: &str = "plank bug, reported (M10b W3-SQ2): the RCON answer to `/summon` names the entity by its translation key in Plank (`entity.minecraft.tnt`); Paper answers with the English name";
 const EXPLOSION_MOTION: &str = "plank bug, reported (M10b W3-SQ2): a player pushed by a TNT explosion gets a `set_entity_motion` of the pre-travel motion (0.59147, 0.38259, 0) from Plank (the victim included, also when the blast was blocked); Paper sends trackers the motion after one server-side travel tick (0.32296, 0.29653, 0) and the victim only the `explode` knockback when blocked";
-const TNT_DATA: &str = "plank bug, reported (M10b W3-SQ2): Paper sends a summoned TNT's fuse (data 8) in the spawn bundle and again at its first tracker pass; Plank once";
 const ADVANCEMENT: &str = "M10b design section 5 and D4 (deliberate): Paper announces the `story.deflect_arrow` advancement in chat; Plank has no advancements (X2 S15)";
 const ARROW_KNOCKBACK: &str = "plank bug, reported (M10b W3-SQ2): a player hit by an arrow: Plank sends the knockback as dealt (0.4, 0.3608, 0); Paper sends it after the player's server-side travel tick (0.21840, 0.27516, 0), as X1 S4 saw";
 const ARROW_COUNT: &str = "plank bug, reported (M10b W3-SQ2): Plank sends the stuck-arrow count (data 12) in its own `set_entity_data` before the health; Paper sends health and count in one packet (and, in the Q3 rows, a separate health update for the `/damage` one tracker pass earlier); `set_health` and the healths row still compare every health";
@@ -437,7 +386,6 @@ const FALL_TICKS: &str = "varies between runs: the server-side falling motion of
 const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
 const WIND_BURST_MOTION: &str = "plank bug, reported (M10b W3-SQ2): after a Wind Burst Paper sends each pushed player's motion at once (attacker (0, 1.21003, 0) = 1.2 + its 0.01) and again after a travel tick; Plank only after one travel tick, with other values (attacker (0, 1.10737, 0); victim (0.36367, 0.37350, 0) for Paper's (0.66606, 0.46109, 0))";
 const WIND_BURST_TICK: &str = "varies between runs: the Wind Burst explodes at the attacker's next tick, which falls before or after the smash's last lines in real time (Paper put it before the damage indicator in one run, after it in another)";
-const SPEAR_USE_ORDER: &str = "plank bug, reported (M10b W3-SQ2): starting a spear charge, Paper sends the spear's `set_equipment` to trackers before `item.spear.use`; Plank the sound first";
 
 // =============================================================================================
 // Running both servers
@@ -1039,8 +987,10 @@ async fn shields(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> {
         &[Act::hotbar(A, 2), Act::wait_ms(1000)],
     )
     .await?;
-    // The release waits 100 ms: sent in the same write as the attack, Paper handles the attack
-    // first and Plank the release (reported in the W3 hand-off).
+    // The release waits 100 ms. Sent right after the attack (two sockets, microseconds apart),
+    // Paper handled the release first in two runs of three and Plank always the attack first:
+    // both servers take packets in arrival order (Paper's one `PacketProcessor` queue), so the
+    // order is Paper's netty threads racing, not a rule Plank could copy.
     let mut steps = raise(V, off, 90.0, 600);
     steps.extend(hit(v));
     steps.extend([Act::wait_ms(100), Act::release(V), Act::wait_ms(200)]);

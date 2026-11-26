@@ -184,6 +184,9 @@ pub struct TridentState {
     /// Ticks since the Loyalty return started (`clientSideReturnTridentTickCount`; the return
     /// sound plays at 0; not saved).
     pub return_ticks: i32,
+    /// Whether the trident was made from an item stack (a throw): only then the synched foil
+    /// flag (index 12) follows the stack's glint; a trident loaded from NBT keeps it false.
+    pub foil_from_item: bool,
 }
 
 /// A thrown item projectile's fields (`ThrowableItemProjectile`: snowballs, eggs, ender pearls,
@@ -305,6 +308,7 @@ impl ProjectileKind {
                 arrow: ArrowState::new(TRIDENT_DAMAGE, item("minecraft:trident")),
                 dealt_damage: false,
                 return_ticks: 0,
+                foil_from_item: false,
             }),
             "minecraft:snowball" => Self::Snowball(thrown("minecraft:snowball")),
             "minecraft:egg" => Self::Egg(thrown("minecraft:egg")),
@@ -622,6 +626,30 @@ pub fn may_break(
         .as_ref()
         .and_then(|tag| AdventurePredicate::decode(&NbtOps, tag).ok())
         .is_some_and(|predicate| adventure_matches(&predicate, world, pos))
+}
+
+/// A block's `onProjectileHit` for a projectile of the entity phase. Paper sends what the
+/// reaction does in entity order, so the block's break event (`level_event` 2001) joins the
+/// entity outbox at this point instead of the world outbox, which the application drains before
+/// every entity event of the tick.
+pub(super) fn block_hit(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    hit: &crate::interaction::place_context::Hit,
+    facts: &crate::blocks::ProjectileFacts,
+) {
+    let mark = world.context_ref().events.events().len();
+    world
+        .behaviour()
+        .on_projectile_hit(world, state, hit, facts);
+    let moved = world.context().events.take_level_events_from(mark);
+    for (event, pos, data) in moved {
+        world
+            .context()
+            .events
+            .entities
+            .push(super::events::EntityEvent::LevelEvent { event, pos, data });
+    }
 }
 
 /// The entity type tag of the projectiles that may break blocks.

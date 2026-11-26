@@ -408,9 +408,7 @@ fn on_hit(world: &mut dyn BlockWorld, players: &mut dyn PlayerPort, id: i32, hit
                 hit_block(world, &*players, id, block);
             } else if let Some(facts) = facts {
                 let state = world.state(block.hit.pos);
-                world
-                    .behaviour()
-                    .on_projectile_hit(world, state, &block.hit, &facts);
+                super::block_hit(world, state, &block.hit, &facts);
             }
         }
     }

@@ -533,6 +533,7 @@ fn with_context<T>(
     let mut random = crate::loot::random::LegacyRandom::new(1);
     let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
     let mut context = crate::interaction::use_on::UseContext {
+        fall_flying: false,
         placer: who,
         signs: &mut signs,
         random: &mut random,

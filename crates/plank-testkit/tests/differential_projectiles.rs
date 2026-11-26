@@ -71,7 +71,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use plank_testkit::inventory_cases::Expect::{Has, Is, Lacks};
+use plank_testkit::inventory_cases::Expect::{Has, Is};
 use plank_testkit::inventory_cases::{Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::tick_cases::{
     EntityRender, Kind, RenderOptions, TickScript, TickServer, TickSetup, entity_tags, entity_text,
@@ -96,63 +96,8 @@ const KNOWN_PROJECTILES: &[(&str, Known)] = &[
             why: KNOCKBACK_AFTER_TRAVEL,
         },
     ),
-    (
-        "projectiles_players",
-        Known {
-            label: "summon loyal @*",
-            paper: Has("entity_data E8 [11=b3] | bundle"),
-            plank: Has("entity_data E8 [11=b3, 12=true] | bundle"),
-            why: "plank bug, reported: a trident loaded from NBT (a summon) keeps its foil flag \
-                  (data index 12) false: vanilla sets it only when the trident is made from an \
-                  item stack; Plank sets it from the stored item's enchantments",
-        },
-    ),
-    (
-        "projectiles_players",
-        Known {
-            label: "exact loyal loyalty t=11",
-            paper: Has("Pos=[15.5d, -59.61310309170419d, -2.8921281269570382d]"),
-            plank: Has("Pos=[15.5d, -59.613103092600916d, -2.892128127206675d]"),
-            why: "plank bug, reported: a returning Loyalty trident aims at its owner's eye \
-                  with an eye height of exactly 1.62; vanilla's is the float 1.62f widened \
-                  (1.6200000047683716), so positions and motion drift by about 1e-9 per tick \
-                  (the snapshots round to 8 decimals)",
-        },
-    ),
     // projectiles_blocks
-    (
-        "projectiles_blocks",
-        Known {
-            label: "blocks t=2 @Alpha",
-            paper: Has("| bundle | level_event 2001 (-2, -60, -29) chorus_flower[age=0]"),
-            plank: Lacks("| bundle | level_event 2001 (-2, -60, -29) chorus_flower[age=0]"),
-            why: BREAK_EVENT_FIRST,
-        },
-    ),
-    (
-        "projectiles_blocks",
-        Known {
-            label: "blocks t=2 @Bravo",
-            paper: Has("chorus_flower[age=0] | sound entity.arrow.hit neutral at (-1.5"),
-            plank: Lacks("chorus_flower[age=0] | sound entity.arrow.hit neutral at (-1.5"),
-            why: BREAK_EVENT_FIRST,
-        },
-    ),
     // projectiles_potions
-    (
-        "projectiles_potions",
-        Known {
-            label: "cloud t=3 @*",
-            paper: Has(
-                "area_effect_cloud at (1.5, -60, 0.5) data 0 motion (0.0000, 0.0000, 0.0000) | \
-                 entity_data E3 [10=entity_effect #ffffc700] | bundle | level_event 2002",
-            ),
-            plank: Has("remove [E2] | bundle | add_entity E3 area_effect_cloud"),
-            why: "plank bug, reported: a lingering potion adds its cloud before its splash \
-                  events (Paper: the cloud's spawn bundle, level events 2002 and 1053, then the \
-                  potion's removal); Plank adds the cloud after the removal",
-        },
-    ),
     // projectiles_wind_and_fireworks
     (
         "projectiles_wind_and_fireworks",
@@ -182,13 +127,6 @@ const KNOCKBACK_AFTER_TRAVEL: &str = "plank bug, reported: Paper sends a player 
      a projectile or a firework the motion its server-side travel left after one tick (x and z \
      times 0.546, y minus 0.08 times 0.98: (0.4, 0.3608) becomes (0.2184, 0.2752)); Plank sends \
      the knockback itself";
-
-/// Why the first projectile-breaking step differs.
-const BREAK_EVENT_FIRST: &str = "plank bug, reported: a projectile breaking a block (a chorus \
-     flower, a decorated pot) sends the break's level event 2001 at the start of the tick's \
-     packets, before the sounds, entity events and spawns of the projectiles ticked earlier; \
-     Paper sends everything in entity order (the break event right before that arrow's hit \
-     sound)";
 
 // =============================================================================================
 // Running and comparing

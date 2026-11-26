@@ -262,6 +262,29 @@ impl WorldEvents {
         self.events.drain(..count).collect()
     }
 
+    /// Removes the level events (not global, with no excluded entity) queued since the outbox
+    /// held `mark` side effects and returns them, in push order; the other side effects stay.
+    pub fn take_level_events_from(&mut self, mark: usize) -> Vec<(i32, BlockPos, i32)> {
+        let mut taken = Vec::new();
+        let mut index = mark;
+        while index < self.events.len() {
+            match &self.events[index] {
+                WorldEvent::LevelEvent {
+                    event,
+                    pos,
+                    data,
+                    global: false,
+                    except: None,
+                } => {
+                    taken.push((*event, *pos, *data));
+                    self.events.remove(index);
+                }
+                _ => index += 1,
+            }
+        }
+        taken
+    }
+
     /// Puts `earlier` side effects back in front of the queued ones.
     pub fn prepend(&mut self, mut earlier: Vec<WorldEvent>) {
         earlier.append(&mut self.events);
@@ -518,6 +541,32 @@ impl ChangedBlocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_events_move_out_from_the_mark_only() {
+        let level = |event, except| WorldEvent::LevelEvent {
+            event,
+            pos: BlockPos::new(1, 2, 3),
+            data: event + 1,
+            global: false,
+            except,
+        };
+        let mut events = WorldEvents::new();
+        events.push(level(1, None));
+        events.push(level(2, None));
+        events.push(level(3, Some(7)));
+        events.push(level(4, None));
+        let taken = events.take_level_events_from(1);
+        assert_eq!(
+            taken,
+            [
+                (2, BlockPos::new(1, 2, 3), 3),
+                (4, BlockPos::new(1, 2, 3), 5)
+            ]
+        );
+        // The earlier one and the one with an excluded entity stay, in order.
+        assert_eq!(events.events(), [level(1, None), level(3, Some(7))]);
+    }
 
     #[test]
     fn mix_matches_hand_computed_values() {

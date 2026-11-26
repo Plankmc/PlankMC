@@ -505,6 +505,7 @@ mod tests {
         let mut random = LegacyRandom::new(1);
         let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
         let mut context = UseContext {
+            fall_flying: false,
             placer: who,
             signs: &mut signs,
             random: &mut random,

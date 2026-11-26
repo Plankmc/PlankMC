@@ -142,6 +142,7 @@ mod tests {
         let mut no_containers = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
         let containers: &mut ContainerUse<'_> = &mut no_containers;
         let mut context = UseContext {
+            fall_flying: false,
             placer: &placer,
             signs: &mut signs,
             random: &mut random,

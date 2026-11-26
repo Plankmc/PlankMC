@@ -324,6 +324,10 @@ impl ServerState {
         let online: Vec<u128> = self.players.values().map(|p| p.uuid().as_u128()).collect();
         // Container locks test the main hand (`getMainHandItem`), whichever hand is used.
         let main_hand = self.hand_stack(connection, Hand::Main);
+        let fall_flying = self
+            .players
+            .get(&connection)
+            .is_some_and(super::super::player::Player::is_fall_flying);
         let mut hotbar = self.hotbar(connection);
         let before = hotbar.clone();
         let mut menu = None;
@@ -351,6 +355,7 @@ impl ServerState {
                     Some(result)
                 };
             let mut context = UseContext {
+                fall_flying,
                 placer,
                 signs: &mut interaction.signs,
                 random: &mut interaction.random.level,

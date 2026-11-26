@@ -533,9 +533,7 @@ fn on_hit_block(
         arrow.in_block_state = Some(state);
     }
     let facts = projectile_facts(world.as_dyn(), &*players, id, hit.hit.pos);
-    world
-        .behaviour()
-        .on_projectile_hit(world, state, &hit.hit, &facts);
+    super::block_hit(world, state, &hit.hit, &facts);
     let back = f64::from(LANDING_BACK_OFF);
     {
         let Some((base, _)) = parts_mut(world, id) else {

@@ -191,6 +191,9 @@ pub struct UseContext<'a, 'h> {
     /// ([`crate::blocks::shelf::swap_hotbar`]); `None` when the caller cannot lend it, the
     /// powered shelf then only consumes the click.
     pub hotbar: Option<&'a mut [ItemStack; 9]>,
+    /// Whether the player glides (`isFallFlying`): a firework rocket's `useOn` then passes, so
+    /// the `use` that follows attaches the rocket.
+    pub fall_flying: bool,
 }
 
 impl UseContext<'_, '_> {
@@ -929,6 +932,7 @@ mod tests {
         let mut random = LegacyRandom::new(1);
         let mut hook = |_: &mut dyn BlockWorld, _: &Placer, _: BlockPos, _: u16| None;
         let mut context = UseContext {
+            fall_flying: false,
             placer: who,
             signs: &mut signs,
             random: &mut random,

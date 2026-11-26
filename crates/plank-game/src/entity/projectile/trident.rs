@@ -123,6 +123,16 @@ struct OwnerFacts {
     width: f64,
 }
 
+/// `getEyeY`: the feet plus the float eye height widened (1.62f, not the double 1.62), from a
+/// player's feet and eye heights.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "vanilla's float eye height"
+)]
+fn eye_y(feet: f64, eyes: f64) -> f64 {
+    feet + f64::from((eyes - feet) as f32)
+}
+
 /// The owner's facts (a player from the port, a record from the store).
 fn owner_facts(
     world: &dyn BlockWorld,
@@ -132,7 +142,11 @@ fn owner_facts(
     match owner {
         EntityRef::Player(id) => players.living(id).map(|living| OwnerFacts {
             acceptable: living.alive && !living.spectator,
-            eyes: living.eyes,
+            eyes: Vec3::new(
+                living.eyes.x,
+                eye_y(living.feet.y, living.eyes.y),
+                living.eyes.z,
+            ),
             width: living.bounding_box[3] - living.bounding_box[0],
         }),
         EntityRef::Stored(id) => world.context_ref().entities.get(id).map(|entity| {

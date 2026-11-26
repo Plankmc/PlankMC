@@ -86,6 +86,7 @@ pub const LANG_PREFIXES: &[&str] = &[
     "command.",
     "commands.",
     "disconnect.",
+    "entity.minecraft.",
     "gameMode.",
     "item.minecraft.",
     "multiplayer.",

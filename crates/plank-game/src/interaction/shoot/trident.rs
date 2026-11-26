@@ -153,6 +153,7 @@ pub(super) fn release(
     };
     if let Some(ProjectileKind::Trident(trident)) = kind_mut(&mut entity) {
         trident.arrow.item = thrown.clone();
+        trident.foil_from_item = true;
         trident.arrow.pickup = if archer.infinite {
             Pickup::CreativeOnly
         } else {

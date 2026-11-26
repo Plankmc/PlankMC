@@ -442,7 +442,14 @@ fn tracked(entity: &Entity) -> Option<(EntityView, EntityExtras)> {
         EntityKind::Item(item) => Some(item::view(entity, item, range)),
         EntityKind::ExperienceOrb(_) => orb::view(entity),
         EntityKind::FallingBlock(_) => falling::view(entity),
-        EntityKind::PrimedTnt(_) => explosion::tnt_view(entity),
+        EntityKind::PrimedTnt(tnt) => explosion::tnt_view(entity).map(|mut view| {
+            // A fuse or block state set before the entity was tracked (a summon's NBT, a
+            // chained TNT's random fuse) is still dirty when the tracker starts: the first
+            // update sends it again after the spawn bundle.
+            view.pairing.dirty_on_add = tnt.fuse != plank_game::entity::tnt::DEFAULT_FUSE
+                || tnt.block_state != plank_game::entity::tnt::tnt_block();
+            view
+        }),
         EntityKind::Static(_) => static_view::view(entity),
         EntityKind::Projectile(_) | EntityKind::AreaEffectCloud(_) => projectile_view::view(entity),
     };

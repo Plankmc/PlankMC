@@ -858,9 +858,10 @@ fn paper_splash_order_s11() {
 // Lingering potions (B25)
 // =============================================================================================
 
-/// B25 (X1 S11): a lingering potion with effects: 2002 with its colour, 1053, the removal, then
-/// the cloud at the hit (owner the thrower, radius 3, on use −0.5, per tick −3/600, duration
-/// 600, wait 10, reapplication 20, the potion's contents and duration scale).
+/// B25 (X1 S11): a lingering potion with effects: the cloud at the hit, then 2002 with its
+/// colour, 1053 and the removal (Paper's order; owner the thrower, radius 3, on use −0.5, per
+/// tick −3/600, duration 600, wait 10, reapplication 20, the potion's contents and duration
+/// scale).
 #[test]
 fn lingering_cloud_params_s11() {
     let mut world = new_world();
@@ -883,7 +884,7 @@ fn lingering_cloud_params_s11() {
         |e| matches!(e, EntityEvent::Removed { id: i, .. } if *i == id),
     );
     let spawned = index_of(&events, |e| matches!(e, EntityEvent::Spawned { .. }));
-    assert!(spawned > removed);
+    assert!(spawned < removed);
     let EntityEvent::Spawned { id: cloud_id } = events[spawned] else {
         unreachable!();
     };

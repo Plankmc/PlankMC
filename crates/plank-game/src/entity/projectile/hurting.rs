@@ -388,9 +388,7 @@ pub(super) fn hit_block(
     let Some(facts) = projectile_facts(world.as_dyn(), players, id, hit.hit.pos) else {
         return;
     };
-    world
-        .behaviour()
-        .on_projectile_hit(world, state, &hit.hit, &facts);
+    super::block_hit(world, state, &hit.hit, &facts);
 }
 
 /// What a block's `onProjectileHit` reads about projectile `id` hitting `pos`.

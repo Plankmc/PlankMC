@@ -99,12 +99,20 @@ impl ServerState {
         }) else {
             return false;
         };
-        self.apply_living_events(connection, events);
         match start {
-            item_use::UseStart::NotUsed => false,
-            item_use::UseStart::Refused => true,
+            item_use::UseStart::NotUsed => {
+                self.apply_living_events(connection, events);
+                false
+            }
+            item_use::UseStart::Refused => {
+                self.apply_living_events(connection, events);
+                true
+            }
             item_use::UseStart::Started => {
+                // Paper sends the used stack before the start's sound (a spear's
+                // `item.spear.use`).
                 self.resend_used_stack(connection, use_state::slot_of(hand), stack);
+                self.apply_living_events(connection, events);
                 self.sync_use_flags(connection);
                 true
             }

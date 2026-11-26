@@ -185,9 +185,7 @@ pub(super) fn hit_target(
                 return false;
             }
             if let Some(facts) = projectile_facts(world.as_dyn(), players, id, pos) {
-                world
-                    .behaviour()
-                    .on_projectile_hit(world, state, &block.hit, &facts);
+                super::block_hit(world, state, &block.hit, &facts);
             }
             true
         }

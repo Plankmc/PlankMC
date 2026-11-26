@@ -146,7 +146,7 @@ pub(super) fn kind_values(entity: &Entity) -> Vec<(EntityDataItem, bool)> {
             ProjectileKind::Trident(trident) => {
                 let mut values = arrow_values(&trident.arrow);
                 let loyalty = loyalty(&trident.arrow.item);
-                let foil = has_foil(&trident.arrow.item);
+                let foil = trident.foil_from_item && has_foil(&trident.arrow.item);
                 values.push((item(11, EntityDataValue::Byte(loyalty)), loyalty == 0));
                 values.push((item(12, EntityDataValue::Boolean(foil)), !foil));
                 values

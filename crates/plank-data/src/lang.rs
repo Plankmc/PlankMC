@@ -151,6 +151,8 @@ mod tests {
         );
         assert_eq!(get("block.minecraft.stone"), Some("Stone"));
         assert_eq!(get("item.minecraft.stick"), Some("Stick"));
+        assert_eq!(get("entity.minecraft.tnt"), Some("Primed TNT"));
+        assert_eq!(get("entity.minecraft.arrow"), Some("Arrow"));
         assert_eq!(
             get("clear.failed.single"),
             Some("No items were found on player %s")
