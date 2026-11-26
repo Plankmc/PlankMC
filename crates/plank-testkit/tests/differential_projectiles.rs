@@ -71,7 +71,6 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use plank_testkit::inventory_cases::Expect::{Has, Is};
 use plank_testkit::inventory_cases::{Known, Report, clip, compare, rows, side_by_side};
 use plank_testkit::tick_cases::{
     EntityRender, Kind, RenderOptions, TickScript, TickServer, TickSetup, entity_tags, entity_text,
@@ -85,48 +84,7 @@ use plank_types::{BlockPos, ChunkPos};
 
 /// Rows where Plank differs from Paper on purpose (or by a reported bug), per test
 /// (`(test, pin)`); a pin must cover a row of its test.
-const KNOWN_PROJECTILES: &[(&str, Known)] = &[
-    // projectiles_players
-    (
-        "projectiles_players",
-        Known {
-            label: "knockback of *",
-            paper: Has("(0.2184, 0.2752, 0.0000)"),
-            plank: Has("(0.4000, 0.3608, 0.0000)"),
-            why: KNOCKBACK_AFTER_TRAVEL,
-        },
-    ),
-    // projectiles_blocks
-    // projectiles_potions
-    // projectiles_wind_and_fireworks
-    (
-        "projectiles_wind_and_fireworks",
-        Known {
-            label: "knockback rocket *",
-            paper: Has(", 0.2752, 0.0000)"),
-            plank: Has("(0.4000, 0.3608, 0.0000)"),
-            why: KNOCKBACK_AFTER_TRAVEL,
-        },
-    ),
-    (
-        "projectiles_wind_and_fireworks",
-        Known {
-            label: "step sounds rocket *",
-            paper: Has("sound block.grass.step player at "),
-            plank: Is("-"),
-            why: "plank bug, reported (as M10's differential_combat and differential_living \
-                  pins, kept by the M10 W5 fix batch: too large): Paper moves a knocked-back \
-                  player's position on the server after the hit (its step sounds); Plank's \
-                  server-side travel (M10 D42) moves only the motion",
-        },
-    ),
-];
-
-/// Why the knockback rows differ.
-const KNOCKBACK_AFTER_TRAVEL: &str = "plank bug, reported: Paper sends a player knocked back by \
-     a projectile or a firework the motion its server-side travel left after one tick (x and z \
-     times 0.546, y minus 0.08 times 0.98: (0.4, 0.3608) becomes (0.2184, 0.2752)); Plank sends \
-     the knockback itself";
+const KNOWN_PROJECTILES: &[(&str, Known)] = &[];
 
 // =============================================================================================
 // Running and comparing

@@ -40,6 +40,17 @@ impl ServerState {
             return;
         };
         let moves = std::mem::take(&mut player.movement.vitals.fall_moves);
+        // M10b FX2: the moves' step sounds to the other players first (`Entity.move` plays
+        // them before the fall check).
+        for step in player.take_step_sounds() {
+            self.send_sound_near(
+                Some(connection),
+                step.sound,
+                step.pos,
+                step.volume,
+                step.pitch,
+            );
+        }
         for (from, to, was_on_ground, on_ground) in moves {
             self.move_exhaustion(connection, from, to, was_on_ground, on_ground);
             self.check_fall_damage(connection, to.y - from.y, on_ground);

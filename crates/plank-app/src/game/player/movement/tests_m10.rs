@@ -713,3 +713,115 @@ fn start_fall_flying_glides_wears_and_lands() {
     assert!(!rig.state.players[&1].is_fall_flying());
     assert_eq!(rig.state.players[&1].living().fall_fly_ticks, 0);
 }
+
+/// M10b FX2 (A1): a knocked-back player's server-side travel moves it and snaps it back (the
+/// position stays where the client put it), and the move that lands past the next step plays
+/// the floor's step sound where the move ended (the sweep of `combat_hits`: about six ticks).
+#[test]
+fn knockback_travel_steps_where_it_lands() {
+    let mut rig = Rig::new();
+    let start = rig.pos();
+    let knocked = Vec3::new(
+        0.563_816_150_888_115_7,
+        0.399_987_792_223_646_55,
+        0.114_692_058_841_481_93,
+    );
+    rig.player().movement.vitals.body.motion = knocked;
+    rig.player().movement.travel_on_ground = Some(true);
+    let mut steps = Vec::new();
+    let mut tick_of_step = None;
+    for tick in 1..=12 {
+        let state = &mut rig.state;
+        let moved_to = state
+            .players
+            .get_mut(&1)
+            .unwrap()
+            .server_travel(&state.world.chunks);
+        if tick == 1 {
+            assert!(
+                (moved_to.x - start.x - knocked.x).abs() < 1e-9,
+                "{moved_to:?}"
+            );
+        }
+        let sounds = rig.player().take_step_sounds();
+        if !sounds.is_empty() && tick_of_step.is_none() {
+            tick_of_step = Some(tick);
+        }
+        steps.extend(sounds);
+        assert_eq!(rig.pos(), start, "the position stays");
+    }
+    let stone =
+        plank_data::physics::state(plank_data::blocks::default_state("minecraft:stone").unwrap())
+            .unwrap()
+            .sound_type();
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert_eq!(tick_of_step, Some(6));
+    let step = steps[0];
+    assert_eq!(step.sound, stone.step_sound);
+    assert!((step.volume - 0.15).abs() < 1e-6);
+    // Five ticks of lateral decay past the start: 0.546 on the ground, 0.91 in the air.
+    let lateral = 0.546 * 0.91_f64.powi(4);
+    assert!(
+        (step.pos.x - start.x - knocked.x * lateral).abs() < 1e-3,
+        "{step:?}"
+    );
+    assert!(
+        (step.pos.z - start.z - knocked.z * lateral).abs() < 1e-3,
+        "{step:?}"
+    );
+    assert_eq!(step.pos.y, start.y);
+}
+
+/// M10b FX2 (A1): a motion marked by the entity phase (after the snapshot of the players'
+/// common tick) is not sent by that tick's tracker pass: it goes to the player (and its
+/// viewers) after the server-side travel, with the travel's motion. A mark set before the
+/// entity phase (a packet) goes out when the phase begins, with the motion as it is.
+#[test]
+fn entity_phase_marks_wait_for_the_travel() {
+    use plank_protocol::packets::play::entity::SetEntityMotion;
+
+    let mut rig = Rig::new();
+    let motions = |rig: &Rig| rig.decoded::<SetEntityMotion>();
+    let knocked = Vec3::new(0.4, 0.3608, 0.0);
+
+    // Entity phase: the mark comes after the snapshot.
+    rig.state.players_common_tick();
+    {
+        let body = &mut rig.player().movement.vitals.body;
+        body.motion = knocked;
+        body.hurt_marked = true;
+        body.sync_motion = true;
+    }
+    rig.player().movement.travel_on_ground = Some(true);
+    let before = motions(&rig).len();
+    rig.state.tracking.tick(&mut rig.state.players);
+    assert_eq!(motions(&rig).len(), before, "nothing at the tracker pass");
+    assert_eq!(
+        rig.state.players[&1]
+            .movement
+            .vitals
+            .body
+            .marks_after_travel,
+        (true, true)
+    );
+    rig.state.players_server_travel();
+    let sent = motions(&rig);
+    assert_eq!(sent.len(), before + 1, "the hurt's motion to self");
+    let v = sent.last().unwrap().velocity.0;
+    assert!((v.x - 0.2184).abs() < 1e-3, "{v:?}");
+    assert!((v.y - (0.3608 - 0.08) * 0.98).abs() < 1e-3, "{v:?}");
+    let body = &rig.state.players[&1].movement.vitals.body;
+    assert!(!body.hurt_marked && body.marks_after_travel == (false, false));
+
+    // Packet phase: marked before the entity phase, sent as it is when the phase begins (Paper's
+    // tracker pass precedes the entities), and not again at the tracker step.
+    rig.player().movement.vitals.body.motion = knocked;
+    rig.player().movement.vitals.body.hurt_marked = true;
+    let before = motions(&rig).len();
+    rig.state.players_common_tick();
+    let sent = motions(&rig);
+    assert_eq!(sent.len(), before + 1);
+    assert!((sent.last().unwrap().velocity.0.x - 0.4).abs() < 1e-3);
+    rig.state.tracking.tick(&mut rig.state.players);
+    assert_eq!(motions(&rig).len(), before + 1);
+}

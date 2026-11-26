@@ -143,6 +143,26 @@ pub(super) struct Movement {
     piston_deltas: ([f64; 3], i64),
     /// The `fly_into_wall` damage of the gliding travels not applied yet (M10b B31).
     wall_damage: Vec<f32>,
+    /// `moveDist` (M10b FX2): the distance the server-side travel walked, for the step
+    /// sounds.
+    move_dist: f32,
+    /// `nextStep`: the walked distance of the next step sound.
+    next_step: f32,
+    /// The step sounds the server-side travel and the accepted moves played, not sent yet.
+    step_sounds: Vec<StepSound>,
+}
+
+/// A step sound of the server-side travel (`playStepSound`), heard by the other players.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::game) struct StepSound {
+    /// `minecraft:sound_event` registry id.
+    pub sound: u32,
+    /// Where the travel's move left the player.
+    pub pos: Vec3,
+    /// The block's sound volume times 0.15.
+    pub volume: f32,
+    /// The block's sound pitch.
+    pub pitch: f32,
 }
 
 impl Movement {
@@ -177,6 +197,9 @@ impl Movement {
             sprinting: false,
             piston_deltas: ([0.0; 3], i64::MIN),
             wall_damage: Vec::new(),
+            move_dist: 0.0,
+            next_step: 1.0,
+            step_sounds: Vec::new(),
         }
     }
 
@@ -434,6 +457,12 @@ impl Player {
             &mut body.stuck_speed,
         );
         self.movement.vertical_collision_below = result.below(stands_on_something);
+        // M10b FX2: the move's step sounds (`Entity.move` of `MoverType.PLAYER`), with the
+        // ground state the move itself leaves (a lateral move keeps the last one).
+        if !self.is_spectator() {
+            let move_ground = result.vertical.map_or(was_on_ground, |(_, below)| below);
+            self.movement_emission(&world, start, result.movement, move_ground);
+        }
         // Paper (SPIGOT-5810): the move's ground state is replaced by the client's.
         self.movement.travel_on_ground = None;
         self.on_ground = on_ground;
@@ -681,9 +710,9 @@ impl Player {
     /// One tick of the server-side travel (`aiStep`'s `travel` with no input): the motion
     /// evolves and "stands on something" follows the travel's collisions. Marks the tick's
     /// travel as done; [`ServerState::players_server_travel`] calls it once per tick.
-    pub(in crate::game) fn server_travel(&mut self, chunks: &ChunkManager) {
+    pub(in crate::game) fn server_travel(&mut self, chunks: &ChunkManager) -> Vec3 {
         self.movement.travel_due = 0;
-        self.travel_once(chunks);
+        self.travel_once(chunks, true)
     }
 
     /// Runs the travel of the ticks that have not run it yet (at most
@@ -691,11 +720,26 @@ impl Player {
     fn catch_up_travel(&mut self, chunks: &ChunkManager) {
         let due = std::mem::take(&mut self.movement.travel_due);
         for _ in 0..due {
-            self.travel_once(chunks);
+            self.travel_once(chunks, false);
         }
     }
 
-    fn travel_once(&mut self, chunks: &ChunkManager) {
+    /// One travel tick. Vanilla's `doTick` moves the player with the motion and snaps it back
+    /// to the last accepted position afterwards (`tickPlayer`): the position stays, but the
+    /// move's step sounds (`emit`) are played where the move ended (M10b FX2).
+    fn travel_once(&mut self, chunks: &ChunkManager, emit: bool) -> Vec3 {
+        // `LivingEntity.aiStep` before the travel: a player's lateral motion under 0.003
+        // (squared length under 9e-6) and a vertical one under 0.003 become 0 (M10b FX2).
+        let body = &mut self.movement.vitals.body;
+        let mut motion = body.motion;
+        if motion.x * motion.x + motion.z * motion.z < 9.0e-6 {
+            motion.x = 0.0;
+            motion.z = 0.0;
+        }
+        if motion.y.abs() < 0.003 {
+            motion.y = 0.0;
+        }
+        body.motion = motion;
         let pos = self.pos;
         let facts = self.movement_facts(pos);
         let mut world = ChunkBlocks::new(chunks, Some(facts));
@@ -731,8 +775,17 @@ impl Player {
             below: self.movement.vertical_collision_below,
             wall_damage: None,
             stop_fall_flying: false,
+            moved: Vec3::ZERO,
         };
         physics::travel(&world, &input, &mut state);
+        if emit && !self.is_spectator() {
+            self.movement_emission(&world, pos, state.moved, state.on_ground);
+        }
+        let moved_to = Vec3::new(
+            pos.x + state.moved.x,
+            pos.y + state.moved.y,
+            pos.z + state.moved.z,
+        );
         if state.stop_fall_flying {
             self.living.fall_flying = false;
         }
@@ -744,6 +797,94 @@ impl Player {
         body.stuck_speed = state.stuck;
         self.movement.travel_on_ground = Some(state.on_ground);
         self.movement.vertical_collision_below = state.below;
+        moved_to
+    }
+
+    /// `Entity.applyMovementEmissionAndPlaySound` after the server-side travel's move from
+    /// `start` by `moved` (M10b FX2): the walked distance grows by 0.6 times the lateral
+    /// distance (the whole distance on a climbable block); past the next step, on a block that
+    /// is not air, the block under the feet (`getOnPosLegacy`) gives the step sound when the
+    /// player stands on the ground, climbs or crouches without moving vertically, and the next
+    /// step comes one block of walking later. Not ported: the swimming sounds, the amethyst
+    /// chime and the carpet and snow combinations (the block above the step).
+    fn movement_emission(
+        &mut self,
+        world: &ChunkBlocks<'_>,
+        start: Vec3,
+        moved: Vec3,
+        on_ground: bool,
+    ) {
+        use plank_game::blocks::families::state::in_tag;
+        use plank_game::entity::physics::support;
+        use plank_game::world::BlockWorld as _;
+
+        let at = Vec3::new(start.x + moved.x, start.y + moved.y, start.z + moved.z);
+        let aabb = self.pose_box(at);
+        let probe = [
+            aabb[0],
+            aabb[1] - 1.0e-6,
+            aabb[2],
+            aabb[3],
+            aabb[1],
+            aabb[5],
+        ];
+        let supporting = if on_ground {
+            support::supporting_block(world, &probe)
+        } else {
+            None
+        };
+        let on_pos = support::on_pos(world, at, supporting, support::ON_POS_OFFSET);
+        let legacy = support::on_pos(world, at, supporting, support::LEGACY_OFFSET);
+        let supporting_state = world.state(on_pos);
+        let climbable = |state: u16| in_tag(state, "minecraft:climbable") || is_powder_snow(state);
+        let walk = f64::from(0.6_f32);
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's float distances")]
+        let (length, lateral) = (
+            ((moved.x * moved.x + moved.y * moved.y + moved.z * moved.z).sqrt() * walk) as f32,
+            (moved.x.hypot(moved.z) * walk) as f32,
+        );
+        self.movement.move_dist += if climbable(supporting_state) {
+            length
+        } else {
+            lateral
+        };
+        if self.movement.move_dist <= self.movement.next_step || blocks::is_air(supporting_state) {
+            return;
+        }
+        let crouching_still = self.movement.shift_key_down && moved.y == 0.0;
+        let steps_on = |state: u16| {
+            !blocks::is_air(state) && (on_ground || climbable(state) || crouching_still)
+        };
+        let legacy_state = world.state(legacy);
+        let mut vibrated = steps_on(legacy_state);
+        if vibrated && let Some(physics) = plank_data::physics::state(legacy_state) {
+            let sound_type = physics.sound_type();
+            self.movement.step_sounds.push(StepSound {
+                sound: sound_type.step_sound,
+                pos: at,
+                volume: sound_type.volume * 0.15,
+                pitch: sound_type.pitch,
+            });
+        }
+        if on_pos != legacy {
+            vibrated |= steps_on(supporting_state);
+        }
+        if vibrated {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla's `(int) moveDist`"
+            )]
+            let walked = self.movement.move_dist as i32;
+            #[allow(clippy::cast_precision_loss, reason = "a small walked distance")]
+            let next = (walked + 1) as f32;
+            self.movement.next_step = next;
+        }
+    }
+
+    /// The step sounds the server-side travel and the accepted moves played since the last
+    /// call (M10b FX2).
+    pub(in crate::game) fn take_step_sounds(&mut self) -> Vec<StepSound> {
+        std::mem::take(&mut self.movement.step_sounds)
     }
 
     /// `LivingEntity.jumpFromGround`: the motion rises to the jump power (`jump_strength` ×
@@ -1041,27 +1182,69 @@ impl Player {
     }
 }
 
+/// Whether `state` is powder snow (`isStateClimbable` counts it).
+fn is_powder_snow(state: u16) -> bool {
+    blocks::block_of_state(state).is_some_and(|block| block.name == "minecraft:powder_snow")
+}
+
 impl ServerState {
     /// The server-side travel of every player for this tick (M10 D42; vanilla's `aiStep`
     /// `travel` inside `doTick`), after the living ticks: the pose facts are refreshed from
     /// the tracker first.
     pub(in crate::game) fn players_server_travel(&mut self) {
-        let chunks = &self.world.chunks;
-        let tracking = &self.tracking;
+        // The boxes the pushes meet: every player where its last move left it (vanilla snaps
+        // each player back after its tick, so the others stand where the client put them).
+        let facts = self.player_facts();
         let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
         connections.sort_unstable();
-        for connection in connections {
+        for &connection in &connections {
+            let crouching = self.tracking.is_crouching(connection);
+            let sprinting = self.tracking.is_sprinting(connection);
             let Some(player) = self.players.get_mut(&connection) else {
                 continue;
             };
             if player.disconnected {
                 continue;
             }
-            player.set_movement_pose(
-                tracking.is_crouching(connection),
-                tracking.is_sprinting(connection),
-            );
-            player.server_travel(chunks);
+            player.set_movement_pose(crouching, sprinting);
+            let moved_to = player.server_travel(&self.world.chunks);
+            // M10b FX2: `aiStep`'s `pushEntities` after the travel, from where the travel's
+            // move left the player (D24 pushes between players, now at the moved box).
+            if player.is_spectator() || player.body_removed() {
+                continue;
+            }
+            let id = player.entity_id();
+            let own = player.pose_box(moved_to);
+            let others: Vec<(i32, Aabb)> = facts
+                .iter()
+                .filter(|f| f.entity_id != id && !f.spectator)
+                .map(|f| (f.entity_id, f.bounding_box))
+                .collect();
+            let pushes = plank_game::living::tick::push_entities(moved_to, &own, &others);
+            self.apply_player_pushes(connection, &pushes);
+        }
+        // M10b FX2: the travels' step sounds to the other players, then the motion the
+        // entity phase marked, as Paper's next tracker pass sends it.
+        let mut connections: Vec<ConnectionId> = self.players.keys().copied().collect();
+        connections.sort_unstable();
+        for &connection in &connections {
+            let sounds = match self.players.get_mut(&connection) {
+                Some(player) => player.take_step_sounds(),
+                None => continue,
+            };
+            for step in sounds {
+                self.send_sound_near(
+                    Some(connection),
+                    step.sound,
+                    step.pos,
+                    step.volume,
+                    step.pitch,
+                );
+            }
+        }
+        for &connection in &connections {
+            self.tracking
+                .send_motion_after_travel(connection, &mut self.players);
         }
         // M10b (B31, Q1): the gliding travels' `fly_into_wall` hurts, after the travels.
         let mut walls: Vec<(i32, f32)> = Vec::new();
@@ -1096,12 +1279,14 @@ impl ServerState {
             };
             for (who, sign) in [(target, 1.0), (connection, -1.0)] {
                 if let Some(player) = self.players.get_mut(&who) {
-                    let motion = &mut player.movement.vitals.body.motion;
-                    *motion = Vec3::new(
-                        motion.x + sign * share.x,
-                        motion.y + sign * share.y,
-                        motion.z + sign * share.z,
+                    let body = &mut player.movement.vitals.body;
+                    body.motion = Vec3::new(
+                        body.motion.x + sign * share.x,
+                        body.motion.y + sign * share.y,
+                        body.motion.z + sign * share.z,
                     );
+                    // `Entity.push(x, y, z)`: the viewers get the motion (M10b FX2).
+                    body.sync_motion = true;
                 }
             }
         }

@@ -172,6 +172,16 @@ impl PlayerPort for GamePlayers<'_> {
             PlayerChange::Teleport { pos, keep_rotation } => {
                 self.teleport(world, connection, pos, keep_rotation);
             }
+            PlayerChange::AddArrow => {
+                // `setArrowCount`: synched data at once, so the count goes out in the same
+                // `set_entity_data` as the hurt's health (M10b FX2).
+                if let Some(p) = self.players.get_mut(&connection) {
+                    let living = p.living_mut();
+                    living.arrow_count += 1;
+                    let count = living.arrow_count;
+                    self.tracking.sync_arrow_count(connection, count);
+                }
+            }
             change => {
                 if let Some(p) = self.players.get_mut(&connection) {
                     apply_simple(p, &change);
@@ -193,7 +203,6 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
             let ticks = (f64::from(seconds) * 20.0).floor() as i32;
             tick::ignite_for_ticks(p.living_mut(), ticks);
         }
-        PlayerChange::AddArrow => p.living_mut().arrow_count += 1,
         PlayerChange::Push(motion) => {
             let body = &mut p.vitals_mut().body;
             body.motion = Vec3::new(
@@ -201,7 +210,8 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
                 body.motion.y + motion.y,
                 body.motion.z + motion.z,
             );
-            body.hurt_marked = true;
+            // `Entity.push`: `needsSync`, the viewers get the motion (M10b FX2).
+            body.sync_motion = true;
         }
         // No `hurtMarked`, no `sync_motion`: the server-side motion only.
         PlayerChange::SetMotion(motion) => p.vitals_mut().body.motion = motion,
@@ -211,7 +221,8 @@ fn apply_simple(p: &mut Player, change: &PlayerChange) {
                 .impulse
                 .set(impact, plank_game::living::impulse::IMPACT_GRACE);
         }
-        PlayerChange::AddEffect { .. }
+        PlayerChange::AddArrow
+        | PlayerChange::AddEffect { .. }
         | PlayerChange::InstantEffect { .. }
         | PlayerChange::Knockback { .. }
         | PlayerChange::Teleport { .. } => {}
@@ -692,7 +703,8 @@ impl GamePlayers<'_> {
                         body.motion.y + motion.y,
                         body.motion.z + motion.z,
                     );
-                    body.hurt_marked = true;
+                    // `Entity.push`: `needsSync` (M10b FX2).
+                    body.sync_motion = true;
                 }
             }
             EntityEvent::PlayerIgnite { target, ticks } => {

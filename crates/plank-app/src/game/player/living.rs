@@ -10,7 +10,8 @@
 //! ([`Player::load_saved_living`]) and written back by [`Player::living_save_raw`]: the keys of
 //! D22 are no longer owned by the stored document.
 //!
-//! The living tick's pushes between players move their server-side motion (D42). The item use
+//! The pushes between players move their server-side motion (D42); they run after the
+//! server-side travel, from the moved box (M10b FX2, `player/movement.rs`). The item use
 //! after the tick (flags, remainders, the deferred chorus teleport and cooldown) is FO's
 //! `player/using.rs`; a death (`LivingEvent::Died`) and the body's removal go to
 //! `player/death.rs` (D31).
@@ -539,6 +540,9 @@ impl ServerState {
     /// D8 (a): every player's `commonTick` part (`invulnerable_time − 1`,
     /// `damage_cooldown − 1`, `++tickCount`), at the start of the entity phase.
     pub(in crate::game) fn players_common_tick(&mut self) {
+        // M10b FX2: the players' motion marks and synched data as Paper's tracker pass sends
+        // them, before the entity phase.
+        self.tracking.sync_players_before_phase(&mut self.players);
         for player in self.players.values_mut() {
             tick::common_tick(&mut player.living);
             tick::common_tick_body(&mut player.movement.vitals.body);
@@ -639,8 +643,9 @@ impl ServerState {
         {
             self.resend_used_stack(connection, slot, &stack);
         }
-        // D24, D42: the living tick's pushes between players move their server-side motion.
-        self.apply_player_pushes(connection, &report.pushes);
+        // D24, D42: the pushes between players run after the server-side travel, from where
+        // its move left the player (M10b FX2, `ServerState::players_server_travel`); the
+        // report's pushes from the unmoved box are not used.
         self.apply_living_events(connection, events);
         // M10b (B46): the spear's kinetic charge marked due by this tick's use tick.
         self.kinetic_charge(connection);
@@ -788,8 +793,9 @@ impl ServerState {
         }
     }
 
-    /// `Entity.push` on the player with entity id `target` (explosions, pistons), with
-    /// `hurtMarked`.
+    /// `Entity.push` on the player with entity id `target` (explosions): the motion grows and
+    /// the viewers get it at the next pass (`needsSync`; M10b FX2: not `hurtMarked`, so a
+    /// player whose shield blocked the blast gets no `set_entity_motion` of its own).
     pub(in crate::game) fn push_player(&mut self, target: i32, motion: Vec3) {
         let Some(connection) = self.connection_of(target) else {
             return;
@@ -801,7 +807,7 @@ impl ServerState {
                 body.motion.y + motion.y,
                 body.motion.z + motion.z,
             );
-            body.hurt_marked = true;
+            body.sync_motion = true;
         }
     }
 

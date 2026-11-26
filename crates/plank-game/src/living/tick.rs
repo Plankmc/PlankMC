@@ -81,6 +81,14 @@ pub struct PlayerBody {
     /// `hasImpulse` (set by a knockback): the next tracker pass sends `set_entity_motion` to
     /// the viewers only, when the motion differs from the last one sent that way.
     pub sync_motion: bool,
+    /// The two marks above as the entity phase found them ([`common_tick_body`]): Paper's
+    /// tracker pass runs before the level's entities and the player's server-side travel
+    /// after them, so a mark set by the entity phase (an arrow, an explosion) reaches the
+    /// trackers with the motion the travel left (M10b FX2). `(hurt_marked, sync_motion)`.
+    pub marks_before_phase: (bool, bool),
+    /// The marks the tracker pass left for the end of the server-side travel (set by the
+    /// entity phase, see [`PlayerBody::marks_before_phase`]). `(hurt_marked, sync_motion)`.
+    pub marks_after_travel: (bool, bool),
     /// The location-based enchantment memory (`activeLocationDependentEnchantments`).
     pub location: LocationEffectState,
     /// `lastPos` of `LivingEntity.baseTick`: the block of the last location-changed run.
@@ -105,6 +113,8 @@ impl PlayerBody {
             motion: resting_motion(),
             hurt_marked: false,
             sync_motion: false,
+            marks_before_phase: (false, false),
+            marks_after_travel: (false, false),
             location: LocationEffectState::default(),
             last_block: None,
         }
@@ -139,9 +149,12 @@ pub fn common_tick(state: &mut LivingState) {
     }
 }
 
-/// D8 (a), the body part: `++tickCount` (`ServerLevel.tickNonPassenger`).
+/// D8 (a), the body part: `++tickCount` (`ServerLevel.tickNonPassenger`); the motion marks
+/// set so far are remembered as set before the entity phase
+/// ([`PlayerBody::marks_before_phase`], M10b FX2).
 pub fn common_tick_body(body: &mut PlayerBody) {
     body.tick_count = body.tick_count.wrapping_add(1);
+    body.marks_before_phase = (body.hurt_marked, body.sync_motion);
 }
 
 /// What the player tick reads about the player that neither the living state nor the body

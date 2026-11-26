@@ -210,6 +210,10 @@ impl SynchedData {
 
 /// The tracker of one player entity: vanilla's `ServerEntity` and `seenBy`.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent tracker flags of vanilla's `ServerEntity`"
+)]
 pub(super) struct Tracked {
     pub(super) entity_id: i32,
     pub(super) uuid: Uuid,
@@ -242,6 +246,9 @@ pub(super) struct Tracked {
     pub(super) first_tick: bool,
     /// `lastSentMovement`: the motion last sent by the `hasImpulse` sync (M10 D37).
     pub(super) last_motion: Vec3,
+    /// The synched data went out before the entity phase this tick
+    /// ([`Tracking::sync_players_before_phase`]): the change pass still runs.
+    pub(super) data_sent_early: bool,
 }
 
 impl Tracked {
@@ -266,6 +273,7 @@ impl Tracked {
             // A fresh vanilla player is made with no motion (Plank's body starts at the
             // resting motion, which the first travel reaches anyway).
             last_motion: Vec3::ZERO,
+            data_sent_early: false,
             data,
             pairing_values,
             // The instances live in the player's attribute map (`attributes.rs`).
@@ -434,7 +442,10 @@ impl Tracking {
         let current = entity.pos();
         let (yaw, pitch, on_ground) = (entity.yaw(), entity.pitch(), entity.on_ground());
         let body = &entity.vitals().body;
-        let (impulse, motion) = (body.sync_motion, body.motion);
+        // M10b FX2: an impulse the entity phase set waits for the server-side travel
+        // ([`Tracking::send_motion_after_travel`]).
+        let impulse = body.sync_motion && body.marks_before_phase.1;
+        let motion = body.motion;
 
         // `updateTracking`.
         tracked.ticks_since_last_step += 1;
@@ -443,6 +454,7 @@ impl Tracking {
             || tracked.data.is_dirty()
             || !tracked.effect_dirty.is_empty()
             || tracked.attributes.initial_due
+            || std::mem::take(&mut tracked.data_sent_early)
             || impulse;
         let mut outgoing: Vec<Bytes> = Vec::new();
         let mut to_self: Vec<Bytes> = Vec::new();
@@ -583,10 +595,21 @@ impl Tracking {
             tracked.force_resync = false;
         }
         tracked.tick_count += 1;
-        // `hurtMarked` (M10 D26): the server-side motion to viewers and self.
+        // `hurtMarked` (M10 D26): the server-side motion to viewers and self. The marks the
+        // entity phase set (an arrow, an explosion: after Paper's tracker pass) go out after
+        // the server-side travel instead (M10b FX2).
         if let Some(player) = players.get_mut(&connection) {
             let body = &mut player.vitals_mut().body;
+            let (hurt_before, impulse_before) = body.marks_before_phase;
+            if body.sync_motion && !impulse_before {
+                body.marks_after_travel.1 = true;
+            }
             body.sync_motion = false;
+            if body.hurt_marked && !hurt_before {
+                body.hurt_marked = false;
+                body.marks_after_travel.0 = true;
+            }
+            body.marks_before_phase = (false, false);
             if body.hurt_marked {
                 body.hurt_marked = false;
                 if let Some(bytes) = encode(&SetEntityMotion {
@@ -609,6 +632,152 @@ impl Tracking {
         }
         for packet in &to_self {
             send_to(players, connection, packet);
+        }
+    }
+
+    /// The motion marks the entity phase set on the player of `connection`
+    /// ([`plank_game::living::tick::PlayerBody::marks_after_travel`]) and the travel's pushes,
+    /// sent after its server-side travel as Paper's next tracker pass sends them (M10b FX2):
+    /// the impulse's motion to the viewers when it moved away from the last one sent that way,
+    /// then the hurt's to the viewers and self.
+    pub(in crate::game) fn send_motion_after_travel(
+        &mut self,
+        connection: ConnectionId,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let Some(player) = players.get_mut(&connection) else {
+            return;
+        };
+        let body = &mut player.vitals_mut().body;
+        let (hurt, impulse) = std::mem::take(&mut body.marks_after_travel);
+        // The travel's pushes between players (`Entity.push`) go out in the same pass.
+        let impulse = impulse || std::mem::take(&mut body.sync_motion);
+        let motion = body.motion;
+        let Some(tracked) = self.tracked.get_mut(&connection) else {
+            return;
+        };
+        let entity_id = tracked.entity_id;
+        let packet = || {
+            encode(&SetEntityMotion {
+                entity_id: VarInt(entity_id),
+                velocity: LpVec3(motion),
+            })
+        };
+        let mut outgoing: Vec<Bytes> = Vec::new();
+        let mut to_self: Vec<Bytes> = Vec::new();
+        if impulse {
+            let last = tracked.last_motion;
+            let (dx, dy, dz) = (motion.x - last.x, motion.y - last.y, motion.z - last.z);
+            let length = |v: Vec3| v.x * v.x + v.y * v.y + v.z * v.z;
+            if dx * dx + dy * dy + dz * dz > 1.0e-7 || (length(motion) <= 0.0 && length(last) > 0.0)
+            {
+                outgoing.extend(packet());
+                tracked.last_motion = motion;
+            }
+        }
+        if hurt && let Some(bytes) = packet() {
+            outgoing.push(bytes.clone());
+            to_self.push(bytes);
+        }
+        let viewers: Vec<ConnectionId> = tracked.seen_by.iter().copied().collect();
+        for viewer in viewers {
+            for packet in &outgoing {
+                send_to(players, viewer, packet);
+            }
+        }
+        for packet in &to_self {
+            send_to(players, connection, packet);
+        }
+    }
+
+    /// Paper's tracker pass runs before the level's entities, so what a player's packets and its
+    /// last living tick changed reaches its viewers and itself before what the entity phase
+    /// does (a `/damage` health and knockback before an arrow's hit, M10b FX2). For every player
+    /// past its first tick, in entity id order, as `sendChanges` orders them: the impulse's
+    /// motion to the viewers (when it moved away from the last one sent that way), the dirty
+    /// synched data to the viewers and self, then the hurt's motion to the viewers and self.
+    /// The marks are consumed; the rest of the change pass (moves, attributes, effects) stays at
+    /// the tracker step, which still runs for a player whose data went out here.
+    pub(in crate::game) fn sync_players_before_phase(
+        &mut self,
+        players: &mut FxHashMap<ConnectionId, Player>,
+    ) {
+        let mut order: Vec<(i32, ConnectionId)> = self
+            .tracked
+            .iter()
+            .filter(|(connection, tracked)| {
+                players.contains_key(connection) && !tracked.first_tick && !tracked.force_resync
+            })
+            .map(|(connection, tracked)| (tracked.entity_id, *connection))
+            .collect();
+        order.sort_unstable();
+        for (_, connection) in order {
+            let (Some(player), Some(tracked)) = (
+                players.get_mut(&connection),
+                self.tracked.get_mut(&connection),
+            ) else {
+                continue;
+            };
+            let body = &mut player.vitals_mut().body;
+            let motion = body.motion;
+            let impulse = std::mem::take(&mut body.sync_motion);
+            let hurt = std::mem::take(&mut body.hurt_marked);
+            let entity_id = tracked.entity_id;
+            let motion_packet = || {
+                encode(&SetEntityMotion {
+                    entity_id: VarInt(entity_id),
+                    velocity: LpVec3(motion),
+                })
+            };
+            let mut outgoing: Vec<Bytes> = Vec::new();
+            let mut to_self: Vec<Bytes> = Vec::new();
+            if impulse {
+                let last = tracked.last_motion;
+                let (dx, dy, dz) = (motion.x - last.x, motion.y - last.y, motion.z - last.z);
+                let length = |v: Vec3| v.x * v.x + v.y * v.y + v.z * v.z;
+                if dx * dx + dy * dy + dz * dz > 1.0e-7
+                    || (length(motion) <= 0.0 && length(last) > 0.0)
+                {
+                    outgoing.extend(motion_packet());
+                    tracked.last_motion = motion;
+                }
+            }
+            // The values `sendDirtyEntityData` packs: the player's own and the living flags
+            // and effect values set since the last pass, in one packet.
+            let packed = tracked.data.pack_dirty().filter(|items| !items.is_empty());
+            if packed.is_some() {
+                tracked.pairing_values = tracked.data.values.non_default();
+            }
+            let mut items = packed.unwrap_or_default();
+            items.extend(
+                std::mem::take(&mut tracked.effect_dirty)
+                    .into_iter()
+                    .map(|(index, value)| EntityDataItem { index, value }),
+            );
+            if !items.is_empty() {
+                items.sort_by_key(|item| item.index);
+                tracked.data_sent_early = true;
+                if let Some(bytes) = encode(&SetEntityData {
+                    entity_id: VarInt(entity_id),
+                    items,
+                }) {
+                    outgoing.push(bytes.clone());
+                    to_self.push(bytes);
+                }
+            }
+            if hurt && let Some(bytes) = motion_packet() {
+                outgoing.push(bytes.clone());
+                to_self.push(bytes);
+            }
+            let viewers: Vec<ConnectionId> = tracked.seen_by.iter().copied().collect();
+            for viewer in viewers {
+                for packet in &outgoing {
+                    send_to(players, viewer, packet);
+                }
+            }
+            for packet in &to_self {
+                send_to(players, connection, packet);
+            }
         }
     }
 
@@ -688,6 +857,14 @@ impl Tracking {
     pub(in crate::game) fn sync_health(&mut self, connection: ConnectionId, health: f32) {
         if let Some(tracked) = self.tracked.get_mut(&connection) {
             tracked.data.set(player_data::HEALTH, |v| v.health = health);
+        }
+    }
+
+    /// The synched stuck-arrow count (index 12) when an arrow sticks in the player
+    /// (`setArrowCount`): it goes out with the hurt's health in the next data sync (M10b FX2).
+    pub(in crate::game) fn sync_arrow_count(&mut self, connection: ConnectionId, count: i32) {
+        if let Some(tracked) = self.tracked.get_mut(&connection) {
+            tracked.data.set(ARROW_COUNT, |v| v.arrow_count = count);
         }
     }
 

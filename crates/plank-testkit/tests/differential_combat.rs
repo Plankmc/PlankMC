@@ -61,7 +61,8 @@
 //!   the block (event 48 then a `damage_event` without health loss); TNT in front (blocked, its
 //!   knockback kept in `explode`) and behind; a summoned arrow on the raised shield (deflected)
 //!   and on the lowered one; and the arrow-in-invulnerability micro-case of open item Q3 (an
-//!   arrow worth 2 or 12 within the 10 hurt-cooldown ticks of a `/damage 10`, and one after).
+//!   arrow worth 2 or 12 within the 10 hurt-cooldown ticks of a positioned `/damage 10`, and one
+//!   after).
 //!   The floor around the arena is obsidian, so the explosions break nothing.
 //! * [`combat_mace`] (Attacker, Victim, Observer 2 blocks from the victim, Witness 4 blocks):
 //!   a mace on the ground; falls of 1.5 (crit only), 1.6, 3 and 5.5 (heavy, area push doubled),
@@ -131,98 +132,12 @@ const MISSING: i32 = 999_999;
 // Known differences
 // =============================================================================================
 
-const SWEEP_STEP: &str = "plank bug, reported (kept by the W5 fix batch: too large, the server-side travel of D42 moves only the motion): Paper moves a player swept by a sword on the server     (its `block.grass.step` sound at (2.625, -60, 1.875) about 290 ms later); Plank leaves it     in place";
-
 /// The pins of both tests: `(test, label or prefix*, fix, why)`; each must change at least one
 /// row of its test.
 const KNOWN_COMBAT: &[KnownCombat] = &[
     // combat_hits
-    KnownCombat {
-        test: "combat_hits",
-        label: "sweep three @*",
-        fix: Fix::PaperOnly("sound block.grass.step player at (2.625, -60, 1.875) volume 0.15"),
-        why: SWEEP_STEP,
-    },
     // combat_shields
-    KnownCombat {
-        test: "combat_shields",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("sound block.grass.step"),
-        why: SERVER_STEP,
-    },
-    KnownCombat {
-        test: "combat_shields",
-        label: "damage at front while disabled*",
-        fix: Fix::PaperOnlyContaining("hurt_animation Victim"),
-        why: NO_ENTITY_KNOCKBACK,
-    },
-    KnownCombat {
-        test: "combat_shields",
-        label: "damage at front while disabled*",
-        fix: Fix::PaperOnlyContaining("motion Victim ("),
-        why: NO_ENTITY_KNOCKBACK,
-    },
-    KnownCombat {
-        test: "combat_shields",
-        label: "damage at front while disabled*",
-        fix: Fix::PlankOnlyContaining("motion Victim (0, -0.0783739241897089, 0)"),
-        why: NO_ENTITY_KNOCKBACK,
-    },
     // combat_shield_sources
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("sound block.stone.step"),
-        why: SERVER_STEP,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "angle 91*",
-        fix: Fix::PaperOnlyContaining("hurt_animation Victim"),
-        why: NO_ENTITY_KNOCKBACK,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "angle 91*",
-        fix: Fix::PaperOnlyContaining("motion Victim ("),
-        why: NO_ENTITY_KNOCKBACK,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "angle 91*",
-        fix: Fix::PlankOnlyContaining("motion Victim (0, -0.0783739241897089, 0)"),
-        why: NO_ENTITY_KNOCKBACK,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "no position*",
-        fix: Fix::PaperOnlyContaining("hurt_animation Victim"),
-        why: NO_ENTITY_KNOCKBACK,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "no position*",
-        fix: Fix::PaperOnlyContaining("motion Victim ("),
-        why: NO_ENTITY_KNOCKBACK,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "no position*",
-        fix: Fix::PlankOnlyContaining("motion Victim (0, -0.0783739241897089, 0)"),
-        why: NO_ENTITY_KNOCKBACK,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "tnt *",
-        fix: Fix::PaperOnlyContaining("motion Victim ("),
-        why: EXPLOSION_MOTION,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "tnt *",
-        fix: Fix::PlankOnlyContaining("motion Victim ("),
-        why: EXPLOSION_MOTION,
-    },
     KnownCombat {
         test: "combat_shield_sources",
         label: "arrow on the shield*",
@@ -231,105 +146,46 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     },
     KnownCombat {
         test: "combat_shield_sources",
-        label: "arrow unshielded*",
+        label: "no position*",
         fix: Fix::PaperOnlyContaining("motion Victim ("),
-        why: ARROW_KNOCKBACK,
+        why: RANDOM_KNOCKBACK,
     },
     KnownCombat {
         test: "combat_shield_sources",
-        label: "arrow unshielded*",
-        fix: Fix::PlankOnlyContaining(
-            "motion Victim (0.39998779222364655, 0.36080083012879194, 0)",
-        ),
-        why: ARROW_KNOCKBACK,
-    },
-    // The Q3 rows: a `/damage` without a position (random knockback on Paper), then an arrow.
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "q3 *",
-        fix: Fix::PaperOnlyContaining("hurt_animation Victim"),
-        why: NO_ENTITY_KNOCKBACK,
+        label: "no position*",
+        fix: Fix::PlankOnlyContaining("motion Victim ("),
+        why: RANDOM_KNOCKBACK,
     },
     KnownCombat {
         test: "combat_shield_sources",
-        label: "q3 *",
-        fix: Fix::PaperOnlyContaining("motion Victim ("),
-        why: NO_ENTITY_KNOCKBACK,
+        label: "no position*",
+        fix: Fix::PaperOnlyContaining("sound block.stone.step"),
+        why: RANDOM_KNOCKBACK,
     },
     KnownCombat {
         test: "combat_shield_sources",
-        label: "q3 *",
-        fix: Fix::PlankOnlyContaining("motion Victim (0, -0.0783739241897089, 0)"),
-        why: NO_ENTITY_KNOCKBACK,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "q3 *",
-        fix: Fix::PlankOnlyContaining(
-            "motion Victim (0.39998779222364655, 0.36080083012879194, 0)",
-        ),
-        why: ARROW_KNOCKBACK,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "arrow unshielded*",
-        fix: Fix::PaperOnlyContaining("data Victim 9=Float("),
-        why: ARROW_COUNT,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "arrow unshielded*",
-        fix: Fix::PlankOnlyContaining("data Victim 9=Float("),
-        why: ARROW_COUNT,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "arrow unshielded*",
-        fix: Fix::PlankOnlyContaining("data Victim 12=Int("),
-        why: ARROW_COUNT,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "q3 *",
-        fix: Fix::PaperOnlyContaining("data Victim 9=Float("),
-        why: ARROW_COUNT,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "q3 *",
-        fix: Fix::PlankOnlyContaining("data Victim 9=Float("),
-        why: ARROW_COUNT,
-    },
-    KnownCombat {
-        test: "combat_shield_sources",
-        label: "q3 *",
-        fix: Fix::PlankOnlyContaining("data Victim 12=Int("),
-        why: ARROW_COUNT,
+        label: "no position*",
+        fix: Fix::PlankOnlyContaining("sound block.stone.step"),
+        why: RANDOM_KNOCKBACK,
     },
     // combat_mace
     KnownCombat {
         test: "combat_mace",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("sound block.grass.step"),
-        why: SERVER_STEP,
+        label: "wind burst 1 smash 3*",
+        fix: Fix::PaperOnlyContaining("motion "),
+        why: WIND_BURST_MOTION,
+    },
+    KnownCombat {
+        test: "combat_mace",
+        label: "wind burst 1 smash 3*",
+        fix: Fix::PlankOnlyContaining("motion "),
+        why: WIND_BURST_MOTION,
     },
     KnownCombat {
         test: "combat_mace",
         label: "fall 5 no hit*",
         fix: Fix::Varies("motion Attacker (0,"),
         why: FALL_TICKS,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "smash 5.5*",
-        fix: Fix::PaperOnlyContaining("motion Observer ("),
-        why: SERVER_STEP,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "smash 5.5*",
-        fix: Fix::PaperOnlyContaining("motion Witness ("),
-        why: SERVER_STEP,
     },
     KnownCombat {
         test: "combat_mace",
@@ -345,18 +201,6 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     },
     KnownCombat {
         test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::PaperOnlyContaining("motion "),
-        why: WIND_BURST_MOTION,
-    },
-    KnownCombat {
-        test: "combat_mace",
-        label: "wind burst 1 smash 3*",
-        fix: Fix::PlankOnlyContaining("motion "),
-        why: WIND_BURST_MOTION,
-    },
-    KnownCombat {
-        test: "combat_mace",
         label: "smash 3 victim in the air*",
         fix: Fix::Varies("motion Victim (0,"),
         why: FALL_TICKS,
@@ -368,23 +212,13 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         why: FALL_TICKS,
     },
     // combat_spears
-    KnownCombat {
-        test: "combat_spears",
-        label: "*",
-        fix: Fix::PaperOnlyContaining("sound block.grass.step"),
-        why: SERVER_STEP,
-    },
 ];
 
-const SERVER_STEP: &str = "plank bug, reported (as the sweep of `combat_hits`, kept since M10 W5: the server-side travel of D42 moves only the motion): Paper moves a pushed or lunging player on the server, so trackers hear its `block.*.step` sounds and get its later motion; Plank leaves it in place";
-const NO_ENTITY_KNOCKBACK: &str = "plank bug, reported (M10b W3-SQ2): a hurt whose source has no entity (`/damage ... at`, `/damage` without a position) gets no knockback and no `hurt_animation` in Plank (`living/damage.rs` requires `source.has_entity()`); vanilla pushes towards the source position, or in a random direction without one, and indicates the damage. Plank sends only the on-ground motion (0, -0.0784, 0)";
-const EXPLOSION_MOTION: &str = "plank bug, reported (M10b W3-SQ2): a player pushed by a TNT explosion gets a `set_entity_motion` of the pre-travel motion (0.59147, 0.38259, 0) from Plank (the victim included, also when the blast was blocked); Paper sends trackers the motion after one server-side travel tick (0.32296, 0.29653, 0) and the victim only the `explode` knockback when blocked";
+const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has neither an entity nor a position is pushed in a random direction (the entity random), so its motion and the step sounds of the travel that follows differ (the `/damage` without a position)";
+const WIND_BURST_MOTION: &str = "plank bug, reported (M10b W3-SQ2, narrowed by FX2): Paper sends each player the Wind Burst pushed its motion as the burst left it (attacker (0, 1.21003, 0) = 1.2 + its 0.01); Plank runs the burst at the attacker's next living tick (B44), before the server-side travel, so the motions go out after one travel tick (attacker (0, 1.10737, 0)). The travel's pushes between the pushed players match";
 const ADVANCEMENT: &str = "M10b design section 5 and D4 (deliberate): Paper announces the `story.deflect_arrow` advancement in chat; Plank has no advancements (X2 S15)";
-const ARROW_KNOCKBACK: &str = "plank bug, reported (M10b W3-SQ2): a player hit by an arrow: Plank sends the knockback as dealt (0.4, 0.3608, 0); Paper sends it after the player's server-side travel tick (0.21840, 0.27516, 0), as X1 S4 saw";
-const ARROW_COUNT: &str = "plank bug, reported (M10b W3-SQ2): Plank sends the stuck-arrow count (data 12) in its own `set_entity_data` before the health; Paper sends health and count in one packet (and, in the Q3 rows, a separate health update for the `/damage` one tracker pass earlier); `set_health` and the healths row still compare every health";
 const FALL_TICKS: &str = "varies between runs: the server-side falling motion of a player hanging in the air counts the real-time ticks since its last move (one tick apart here)";
 const WIND_BURST_BLOCKS: &str = "varies between runs: the block count of a Wind Burst's `explode` comes from random ray intensities (Paper gave 290 in X2 S11 and 282 in W3)";
-const WIND_BURST_MOTION: &str = "plank bug, reported (M10b W3-SQ2): after a Wind Burst Paper sends each pushed player's motion at once (attacker (0, 1.21003, 0) = 1.2 + its 0.01) and again after a travel tick; Plank only after one travel tick, with other values (attacker (0, 1.10737, 0); victim (0.36367, 0.37350, 0) for Paper's (0.66606, 0.46109, 0))";
 const WIND_BURST_TICK: &str = "varies between runs: the Wind Burst explodes at the attacker's next tick, which falls before or after the smash's last lines in real time (Paper put it before the damage indicator in one run, after it in another)";
 
 // =============================================================================================
@@ -1228,14 +1062,17 @@ async fn shield_sources(s: &mut CombatScript<'_>, r: &mut Report) -> Result<()> 
 
     // Open item Q3: arrows within the 10 hurt-cooldown ticks of `/damage 10` (the arrow hits in
     // its first tick): worth 2 at once and 300 ms later, worth 12 at once (more than the last
-    // hurt), and worth 2 after 700 ms (the cooldown over).
+    // hurt), and worth 2 after 700 ms (the cooldown over). The `/damage` comes from a position
+    // west of the Victim, so its knockback (now dealt, M10b FX2) is not the random one.
     for (label, wait, speed) in [
         ("q3 arrow 2 at once after damage 10", 0, 1.0),
         ("q3 arrow 2 300 ms after damage 10", 300, 1.0),
         ("q3 arrow 12 at once after damage 10", 0, 6.0),
         ("q3 arrow 2 700 ms after damage 10", 700, 1.0),
     ] {
-        let mut steps = vec![Act::command("damage Victim 10 minecraft:mob_attack")];
+        let mut steps = vec![Act::command(
+            "damage Victim 10 minecraft:mob_attack at 0.5 -60 0.5",
+        )];
         if wait > 0 {
             steps.push(Act::wait_ms(wait));
         }

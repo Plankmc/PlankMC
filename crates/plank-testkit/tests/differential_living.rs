@@ -85,20 +85,6 @@ use plank_types::BlockPos;
 /// the others are recorded differences (`docs/known-differences.md`).
 const KNOWN_LIVING: &[(&str, Known)] = &[
     // ---- damage_and_armor
-    pin(
-        "damage_and_armor",
-        "protection_4_player_attack @Bravo sound",
-        Has("block.grass.step"),
-        Is("sound entity.player.hurt src 7 at (0.5, -60, 0.5) vol 1"),
-        "plank bug, reported (kept by the W5 fix batch: too large): Paper moves a knocked-back player's position on the server after the hit (the step sound at (0.25, -60, 0.5)); Plank's server-side travel (D42) moves only the motion",
-    ),
-    pin(
-        "damage_and_armor",
-        "(ticks) protection_4_player_attack @Bravo sound",
-        Has("0 "),
-        Is("0"),
-        "plank bug, reported: the step sound (see the row above)",
-    ),
     // ---- falls
     // ---- death_and_respawn
     pin(

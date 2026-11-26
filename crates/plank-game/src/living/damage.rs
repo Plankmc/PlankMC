@@ -539,9 +539,10 @@ fn player_stage(
 }
 
 /// The tail of a full hurt: `damage_event` (a blocked hit: the item's block sound instead),
-/// `markHurt` unless `no_impact` or blocked, then, for a source with an entity and without
-/// `no_knockback`, unless fully blocked, the default knockback (0.4 away from the source's
-/// position) and, when nothing was blocked, the player's `hurt_animation`.
+/// `markHurt` unless `no_impact` or blocked, then, for a source without `no_knockback`,
+/// unless fully blocked, the default knockback (0.4 away from the source's position, in a
+/// random direction for a source with no position) and, when nothing was blocked, the
+/// player's `hurt_animation`.
 fn full_hurt_events(
     state: &LivingState,
     ctx: &mut dyn LivingCtx,
@@ -561,7 +562,9 @@ fn full_hurt_events(
     if impact && !blocking.blocked {
         ctx.events().push(LivingEvent::MotionChanged);
     }
-    if !source.is_tagged(tags::NO_KNOCKBACK) && !blocking.fully && source.has_entity() {
+    // M10b FX2: a source without an entity is pushed too: towards its position, or in the
+    // entity random's direction without one (vanilla's zero direction).
+    if !source.is_tagged(tags::NO_KNOCKBACK) && !blocking.fully {
         let at = ctx.position();
         // M10b (B16): a projectile's own direction first, then the source's position.
         let (x, z) = match entities.direct.as_ref().and_then(|d| d.hurt_knockback) {
@@ -1717,8 +1720,8 @@ mod tests {
     }
 
     /// D23: `damage_event`, `markHurt`, knockback, `hurt_animation` and the sound only for a
-    /// full hurt; `hurt_animation` and knockback only for a source with an entity; `drown`
-    /// (`no_impact`) marks nothing.
+    /// full hurt; `hurt_animation` and knockback only without `no_knockback` (M10b FX2: a source
+    /// with no entity included); `drown` (`no_impact`) marks nothing.
     #[test]
     fn damage_event_only_full() {
         let mut ctx = TestCtx::new();
@@ -1743,7 +1746,7 @@ mod tests {
         hurt(&mut state, &mut ctx, &melee(), 6.0);
         assert_eq!(ctx.take(), [LivingEvent::HealthChanged]);
 
-        // No entity: no knockback, no animation, the hurt still marked.
+        // `no_knockback` (an explosion): no knockback, no animation, the hurt still marked.
         let mut ctx = TestCtx::new();
         let positioned = DamageSource {
             position: Some(Vec3::new(3.5, 64.0, 0.5)),
@@ -1759,6 +1762,39 @@ mod tests {
         assert_eq!(ctx.motion, Vec3::new(0.0, -0.0784, 0.0));
         let (_, _, events) = fresh(&mut ctx, &DamageSource::of("minecraft:drown"), 2.0);
         assert!(!events.contains(&LivingEvent::MotionChanged));
+    }
+
+    /// M10b FX2 (A2): a source with no entity is pushed away from its position (`/damage ...
+    /// at`), or in a random direction without one, and the player's damage is indicated.
+    #[test]
+    fn entityless_source_knockback() {
+        let mut ctx = TestCtx::new();
+        let positioned = DamageSource {
+            position: Some(Vec3::new(-0.5, 64.0, 0.5)),
+            ..DamageSource::of("minecraft:mob_attack")
+        };
+        let (_, _, events) = fresh(&mut ctx, &positioned, 2.0);
+        assert!(events.contains(&LivingEvent::MotionChanged));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, LivingEvent::HurtAnimation { .. })),
+            "{events:?}"
+        );
+        // Pushed away from the source, west of the player: towards +x.
+        assert!((ctx.motion.x - 0.4).abs() < 1e-9, "{:?}", ctx.motion);
+        assert!(ctx.motion.z.abs() < 1e-9, "{:?}", ctx.motion);
+        assert!((ctx.motion.y - 0.3608).abs() < 1e-9);
+
+        let mut ctx = TestCtx::new();
+        let (_, _, events) = fresh(&mut ctx, &DamageSource::of("minecraft:mob_attack"), 2.0);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, LivingEvent::HurtAnimation { .. }))
+        );
+        let lateral = ctx.motion.x.hypot(ctx.motion.z);
+        assert!((lateral - 0.4).abs() < 1e-9, "{:?}", ctx.motion);
     }
 
     /// D23: the hurt sound of a player is its damage type's, unheard by the player; pitch
