@@ -1448,6 +1448,10 @@ pub enum Fix {
     /// The word right after this text varies between runs (a random count, a real-time tick
     /// count): it reads `?` on both sides; the rest of each line stays compared.
     Varies(&'static str),
+    /// The inner fix explains a real-time race that some runs do not show: it is applied like
+    /// any fix, but a run where it changes no row is not reported as a pin without a row. The
+    /// inner fix must stay narrow: a deterministic comparison is never weakened by it.
+    MayVary(&'static Fix),
 }
 
 /// A pinned difference of a combat suite: the test, the rows (a label, or a prefix followed by
@@ -1490,6 +1494,7 @@ fn apply_fix(fix: Fix, paper: &mut Vec<String>, plank: &mut Vec<String>) -> bool
         Fix::PlankOnly(line) => drop_surplus(plank, paper, line),
         Fix::PaperOnlyContaining(text) => drop_unmatched(paper, plank, text),
         Fix::PlankOnlyContaining(text) => drop_unmatched(plank, paper, text),
+        Fix::MayVary(inner) => apply_fix(*inner, paper, plank),
         Fix::Varies(text) => {
             let a = mask_after(paper, text);
             let b = mask_after(plank, text);
@@ -1608,7 +1613,7 @@ pub fn compare_combat(test: &str, rows: &[Row], known: &[KnownCombat]) -> Vec<St
         }
     }
     for (index, pin) in known.iter().enumerate() {
-        if pin.test == test && !used.contains(&index) {
+        if pin.test == test && !used.contains(&index) && !matches!(pin.fix, Fix::MayVary(_)) {
             failures.push(format!(
                 "KNOWN DIFFERENCE WITHOUT A ROW {} {:?}",
                 pin.label, pin.fix
@@ -1946,6 +1951,36 @@ mod tests {
             failures[0].contains("explode blocks ? r 4"),
             "{failures:#?}"
         );
+    }
+
+    #[test]
+    fn may_vary_fixes_need_no_row_but_keep_the_comparison() {
+        let known = [KnownCombat {
+            test: "t",
+            label: "*",
+            fix: Fix::MayVary(&Fix::Unordered("motion A")),
+            why: "",
+        }];
+        // The race shows: the line sits at another place on one side.
+        let rows = [Row::new(
+            "race",
+            "a | motion A (0, 1, 0) | b",
+            "a | b | motion A (0, 1, 0)",
+        )];
+        assert_eq!(compare_combat("t", &rows, &known), Vec::<String>::new());
+        // The race does not show in this run: the pin is not reported.
+        let rows = [Row::new("calm", "a | b", "a | b")];
+        assert_eq!(compare_combat("t", &rows, &known), Vec::<String>::new());
+        // A different value, or another difference, still fails.
+        let rows = [
+            Row::new(
+                "value",
+                "a | motion A (0, 1, 0) | b",
+                "a | b | motion A (0, 2, 0)",
+            ),
+            Row::new("other", "a | b", "a | c"),
+        ];
+        assert_eq!(compare_combat("t", &rows, &known).len(), 2);
     }
 
     #[test]

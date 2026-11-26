@@ -212,7 +212,54 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
         why: FALL_TICKS,
     },
     // combat_spears
+    KnownCombat {
+        test: "combat_spears",
+        label: "charge 0.3*",
+        fix: Fix::MayVary(&Fix::Unordered("sound block.grass.step player at (6.375,")),
+        why: CHARGE_STEP_RACE,
+    },
+    // combat_shield_sources (Q3)
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 arrow 12 at once*",
+        fix: Fix::MayVary(&Fix::Unordered("motion Victim (")),
+        why: Q3_ARROW_TICK,
+    },
+    // The `/damage`'s own health packet goes out only when the arrow does not land in its tick.
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 arrow 12 at once*",
+        fix: Fix::MayVary(&Fix::PaperOnlyContaining("set_health 990 ")),
+        why: Q3_ARROW_TICK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 arrow 12 at once*",
+        fix: Fix::MayVary(&Fix::PlankOnlyContaining("set_health 990 ")),
+        why: Q3_ARROW_TICK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 arrow 12 at once after damage 10 healths",
+        fix: Fix::MayVary(&Fix::Swap {
+            paper: "Victim [990.0, 988.0]",
+            plank: "Victim [988.0]",
+        }),
+        why: Q3_ARROW_TICK,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 arrow 12 at once after damage 10 healths",
+        fix: Fix::MayVary(&Fix::Swap {
+            paper: "Victim [988.0]",
+            plank: "Victim [990.0, 988.0]",
+        }),
+        why: Q3_ARROW_TICK,
+    },
 ];
+
+const CHARGE_STEP_RACE: &str = "varies between runs on both servers: the last step sound of the 0.3 charge lands before or after the kinetic hit it shares a tick with (real-time ticks); the sound itself is still compared";
+const Q3_ARROW_TICK: &str = "varies between runs on both servers: whether the `/damage` and the summoned arrow fall in the same tick; when they do, the `/damage`'s own health (990) is never sent, and the knockback motion goes out before or after the arrow's hit sound and removal; the final health 988 and the motion's value are still compared";
 
 const RANDOM_KNOCKBACK: &str = "varies between runs: a hurt whose source has neither an entity nor a position is pushed in a random direction (the entity random), so its motion and the step sounds of the travel that follows differ (the `/damage` without a position)";
 const WIND_BURST_MOTION: &str = "plank bug, reported (M10b W3-SQ2, narrowed by FX2): Paper sends each player the Wind Burst pushed its motion as the burst left it (attacker (0, 1.21003, 0) = 1.2 + its 0.01); Plank runs the burst at the attacker's next living tick (B44), before the server-side travel, so the motions go out after one travel tick (attacker (0, 1.10737, 0)). The travel's pushes between the pushed players match";

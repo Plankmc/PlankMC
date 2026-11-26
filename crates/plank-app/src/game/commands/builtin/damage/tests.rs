@@ -79,14 +79,27 @@ fn damage_command_forms_feedback() {
 }
 
 /// S21 (W5 living suite): a hurt with knockback reaches the victim's trackers twice at the next
-/// tracker pass (the knockback's `hasImpulse` and the hurt mark) and the victim once.
+/// tracker pass (the knockback's `hasImpulse` and the hurt mark) and the victim once. The
+/// players stand apart: overlapping ones push each other after the travel, which sends a third
+/// motion (M10b FX2, `players_server_travel`; the differential suites pin that against Paper).
 #[test]
 fn damage_knockback_motion_twice_to_trackers() {
     use plank_protocol::packets::play::SetEntityMotion;
 
     use super::super::kill::tests::tick;
 
+    use plank_types::Vec3;
+
     let (mut server, bravo) = two();
+    server
+        .state
+        .players
+        .get_mut(&1)
+        .unwrap()
+        .teleport_relative(Vec3::new(5.0, 0.0, 0.0));
+    tick(&mut server);
+    clear(&bravo);
+    clear(&server.alex);
     server.run("damage Alex 2 minecraft:player_attack by Bravo");
     server.chats();
     tick(&mut server);

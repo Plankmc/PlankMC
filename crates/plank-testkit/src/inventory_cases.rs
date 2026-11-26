@@ -305,6 +305,9 @@ pub enum Expect {
     Lacks(&'static str),
     /// Exactly one of these values (a side whose order depends on the server's tick timing).
     OneOf(&'static [&'static str]),
+    /// A whole number from `.0` to `.1`, both included (a count that varies in real time while
+    /// its upper bound is exact).
+    Between(u64, u64),
 }
 
 impl Expect {
@@ -315,6 +318,9 @@ impl Expect {
             Self::Has(part) => value.contains(part),
             Self::Lacks(part) => !value.contains(part),
             Self::OneOf(values) => values.contains(&value),
+            Self::Between(low, high) => value
+                .parse::<u64>()
+                .is_ok_and(|number| (low..=high).contains(&number)),
         }
     }
 }
@@ -1384,6 +1390,17 @@ mod tests {
         assert_eq!(failures.len(), 2, "{failures:?}");
         let failures = compare(&[Row::new("d", "1", "2")], &[]);
         assert!(failures[0].starts_with("DIFFERENT d"));
+    }
+
+    #[test]
+    fn between_accepts_only_whole_numbers_in_range() {
+        let range = Expect::Between(55, 70);
+        for ok in ["55", "65", "70"] {
+            assert!(range.matches(ok), "{ok}");
+        }
+        for bad in ["54", "71", "", "6x", "-62", "62.5"] {
+            assert!(!range.matches(bad), "{bad}");
+        }
     }
 
     #[test]
