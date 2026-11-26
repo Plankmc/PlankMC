@@ -107,7 +107,7 @@ use plank_protocol::packets::play::{
 };
 use plank_protocol::types::VarInt;
 use plank_testkit::client::Session;
-use plank_testkit::combat_cases::{Fix, KnownCombat, compare_combat};
+use plank_testkit::combat_cases::{KnownCombat, compare_combat};
 use plank_testkit::interaction::Click;
 use plank_testkit::inventory_cases::{
     Expect, Known, Report, Row, clip, compare, rows, side_by_side,
@@ -124,207 +124,29 @@ use plank_types::{BlockPos, ChunkPos};
 
 /// Rows where Plank differs from Paper on purpose (or by a reported bug), per test
 /// (`(test, pin)`); a pin must cover a row of its test.
-const KNOWN_PROJECTILES: &[(&str, Known)] = &[
-    (
-        "projectiles_pearl_relog",
-        Known {
-            label: "Delta rejoins @Alpha",
-            paper: Expect::Has("add_entity E2 player"),
-            plank: Expect::Has("add_entity E3 player"),
-            why: RELOG_ORDER,
-        },
-    ),
-    (
-        "projectiles_pearl_relog",
-        Known {
-            label: "flight 8 @Alpha",
-            paper: Expect::Has("damage_event E2 ender_pearl"),
-            plank: Expect::Has("damage_event E3 ender_pearl"),
-            why: RELOG_ORDER,
-        },
-    ),
-    (
-        "projectiles_tridents",
-        Known {
-            label: "flags seen after the spin",
-            paper: Expect::Is("6=pose 0, 8=b0"),
-            plank: Expect::Is("8=b0, 6=pose 0"),
-            why: SPIN_END_PACKETS,
-        },
-    ),
-    (
-        "projectiles_tridents",
-        Known {
-            label: "check: a use_item alone aims the release",
-            paper: Expect::Is("true"),
-            plank: Expect::Is("false"),
-            why: USE_ROTATION,
-        },
-    ),
-];
+const KNOWN_PROJECTILES: &[(&str, Known)] = &[(
+    "projectiles_pearl_relog",
+    Known {
+        label: "Delta rejoins @Alpha",
+        paper: Expect::Has(RELOG_SHAPE),
+        plank: Expect::Has(RELOG_SHAPE),
+        why: RELOG_NOISE,
+    },
+)];
 
-const RELOG_ORDER: &str = "plank bug, reported (M10b W4-SQb): a pearl restored with its owner at the owner's join is added to the players who track it before the owner (Paper adds the owner, then its pearl, whose `data` is the owner's id); the pearl's entity label is therefore one earlier and the owner's one later; Paper also sends the owner's equipment before its add_entity";
+/// What the rejoin shows Alpha on both servers, in this order: the owner's equipment (before
+/// its add), the owner with its own data and equipment, then its pearl.
+const RELOG_SHAPE: &str = "| bundle | add_entity E2 player at (1.1107531751182584, -60, 0.5) data 0 | entity_data E2 [9=20f, 16=b127] | equipment E2 0=1 ender_pearl | bundle | bundle | add_entity E3 ender_pearl at (";
 
-const USE_ROTATION: &str = "plank bug, reported (M10b W4-SQb): `use_item` does not snap the player to the packet's rotation for an item that is drawn and released (bow, crossbow, trident): the release shoots along the last rotation a movement packet carried (a trident thrown down with `use_item` pitch 90 flew east). Vanilla snaps the rotation at the use";
-
-const THROWER_EYE: &str = "plank bug, reported (M10b W4-SQb): a projectile thrown, shot from a crossbow or a wind charge spawns at the thrower's eye height computed from the double 1.62 where Paper (vanilla) adds the float 1.62f (-58.48000000149012 vs Paper's -58.479999996721745 for y; bow arrows are exact); the difference is 5e-9";
-
-const PLAYER_ORDER: &str = "plank bug, reported (M10b W4-SQb): the other players see a crossbow that two players finished charging in the same tick: Paper sends the first player's `charged_projectiles` equipment right after its loading_end sound, before the second player's sound; Plank sends both sounds and then the equipment (the equipment lines move, the rest of the row is compared)";
-
-const BOW_BREAK_ORDER: &str = "plank bug, reported (M10b W4-SQb): a bow breaking on its shot: Plank sends the break event (47) before the arrow's spawn, Paper after it (spawn, break event, shoot sound)";
-
-const TRIDENT_SOUND_ORDER: &str = "plank bug, reported (M10b W4-SQb): a thrown trident: Paper sends the spawn bundle and then `sound_entity item.trident.throw` on it; Plank sends the sound first, on an entity the client has not seen yet";
-
-const SPIN_END_PACKETS: &str = "plank bug, reported (M10b W4-SQb): at the end of a Riptide spin Paper sends the pose (6=pose 0) and the living flags (8=b0) in one packet; Plank sends the flags and then the pose in two";
-
-const RIPTIDE_TRAVEL: &str = "plank bug, reported (M10b W4-SQb): a Riptide spin is not travelled on the server: Paper moves the player along the spin and the watchers hear its `entity.player.swim` sounds on the way (four in this scene), Plank plays none";
-
-/// Swaps the spawn height of a projectile thrown by a player (see [`THROWER_EYE`]).
-const EYE_SWAP: Fix = Fix::Swap {
-    paper: "-58.479999996721745",
-    plank: "-58.48000000149012",
-};
-
-/// Swaps the spawn height of a thrown wind charge (see [`THROWER_EYE`]).
-const WIND_EYE_SWAP: Fix = Fix::Swap {
-    paper: "-58.37999999523163,",
-    plank: "-58.38,",
-};
+/// The pearl's spawn position (the throw's random spread, which the `check:` row of the same
+/// script holds to the saved pearl) and the raw ids of entities Alpha has not seen yet differ
+/// between two runs of the same server, so the row is compared by its shape.
+const RELOG_NOISE: &str = "random: the pearl's position and raw entity ids differ from run to run";
 
 /// Narrow fixes (`combat_cases::Fix`) for differences found in the other rows, each naming the
 /// exact text that differs; everything else in those rows stays compared. See
 /// [`KNOWN_PROJECTILES`].
-const FIXES_PROJECTILES: &[KnownCombat] = &[
-    KnownCombat {
-        test: "projectiles_bows",
-        label: "last point*",
-        fix: Fix::Unordered("entity_event @Alpha 47"),
-        why: BOW_BREAK_ORDER,
-    },
-    KnownCombat {
-        test: "projectiles_crossbows",
-        label: "*",
-        fix: EYE_SWAP,
-        why: THROWER_EYE,
-    },
-    KnownCombat {
-        test: "projectiles_crossbows",
-        label: "firework shot*",
-        fix: Fix::Swap {
-            paper: "-58.53000000119209",
-            plank: "-58.53000000596047",
-        },
-        why: THROWER_EYE,
-    },
-    KnownCombat {
-        test: "projectiles_crossbows",
-        label: "Alpha and Bravo charge together*",
-        fix: Fix::Unordered("charged_projectiles"),
-        why: PLAYER_ORDER,
-    },
-    KnownCombat {
-        test: "projectiles_throws",
-        label: "*",
-        fix: EYE_SWAP,
-        why: THROWER_EYE,
-    },
-    KnownCombat {
-        test: "projectiles_throws",
-        label: "throw wind charge*",
-        fix: WIND_EYE_SWAP,
-        why: THROWER_EYE,
-    },
-    KnownCombat {
-        test: "projectiles_egg",
-        label: "*",
-        fix: EYE_SWAP,
-        why: THROWER_EYE,
-    },
-    KnownCombat {
-        test: "projectiles_bottle",
-        label: "*",
-        fix: EYE_SWAP,
-        why: THROWER_EYE,
-    },
-    KnownCombat {
-        test: "projectiles_pearl_relog",
-        label: "*",
-        fix: EYE_SWAP,
-        why: THROWER_EYE,
-    },
-    KnownCombat {
-        test: "projectiles_wind_impulse",
-        label: "*",
-        fix: WIND_EYE_SWAP,
-        why: THROWER_EYE,
-    },
-    KnownCombat {
-        test: "projectiles_tridents",
-        label: "trident thrown at Bravo*",
-        fix: Fix::Swap {
-            paper: "at E1 volume",
-            plank: "at #4 volume",
-        },
-        why: TRIDENT_SOUND_ORDER,
-    },
-    KnownCombat {
-        test: "projectiles_tridents",
-        label: "trident thrown down*",
-        fix: Fix::Swap {
-            paper: "at E2 volume",
-            plank: "at #5 volume",
-        },
-        why: TRIDENT_SOUND_ORDER,
-    },
-    KnownCombat {
-        test: "projectiles_tridents",
-        label: "loyalty trident thrown*",
-        fix: Fix::Swap {
-            paper: "at E3 volume",
-            plank: "at #6 volume",
-        },
-        why: TRIDENT_SOUND_ORDER,
-    },
-    KnownCombat {
-        test: "projectiles_tridents",
-        label: "trident used without a look*",
-        fix: Fix::Swap {
-            paper: "at E4 volume",
-            plank: "at #7 volume",
-        },
-        why: TRIDENT_SOUND_ORDER,
-    },
-    KnownCombat {
-        test: "projectiles_tridents",
-        label: "trident thrown at Bravo*",
-        fix: Fix::Unordered("sound_entity item.trident.throw"),
-        why: TRIDENT_SOUND_ORDER,
-    },
-    KnownCombat {
-        test: "projectiles_tridents",
-        label: "trident thrown down*",
-        fix: Fix::Unordered("sound_entity item.trident.throw"),
-        why: TRIDENT_SOUND_ORDER,
-    },
-    KnownCombat {
-        test: "projectiles_tridents",
-        label: "loyalty trident thrown*",
-        fix: Fix::Unordered("sound_entity item.trident.throw"),
-        why: TRIDENT_SOUND_ORDER,
-    },
-    KnownCombat {
-        test: "projectiles_tridents",
-        label: "trident used without a look*",
-        fix: Fix::Unordered("sound_entity item.trident.throw"),
-        why: TRIDENT_SOUND_ORDER,
-    },
-    KnownCombat {
-        test: "projectiles_tridents",
-        label: "riptide in water*",
-        fix: Fix::PaperOnlyContaining("sound entity.player.swim"),
-        why: RIPTIDE_TRAVEL,
-    },
-];
+const FIXES_PROJECTILES: &[KnownCombat] = &[];
 
 // =============================================================================================
 // Running and comparing

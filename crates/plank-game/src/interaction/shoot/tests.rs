@@ -1156,12 +1156,12 @@ fn firework_while_gliding_or_on_a_block() {
 // Tridents
 // =============================================================================================
 
-/// B36 (X1 S14): fewer than 10 use ticks throw nothing; at 10 the trident's `sound_entity`
-/// (`item.trident.throw`, on the trident) comes before its spawn; speed 2.5 from
+/// B36 (X1 S14): fewer than 10 use ticks throw nothing; at 10 the trident's spawn
+/// comes before its `sound_entity` (`item.trident.throw`, on the trident); speed 2.5 from
 /// `eye − 0.1f`; the hand empties; the thrown copy carries the point of durability; `pickup
 /// 1`, `CREATIVE_ONLY` for a creative player (whose trident stays).
 #[test]
-fn trident_release_10_ticks_sound_entity_first() {
+fn trident_release_10_ticks_spawn_then_sound_entity() {
     let mut world = world();
     let mut body = Body::new(stack("minecraft:trident", 1));
     assert_eq!(body.start(&mut world), UseStart::Started);
@@ -1177,8 +1177,8 @@ fn trident_release_10_ticks_sound_entity_first() {
     assert_eq!(
         out,
         [
-            Out::SoundOn(sound("minecraft:item.trident.throw"), id),
-            Out::Spawn(id)
+            Out::Spawn(id),
+            Out::SoundOn(sound("minecraft:item.trident.throw"), id)
         ]
     );
     assert_speed(entity, 2.5);

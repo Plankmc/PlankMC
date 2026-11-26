@@ -712,6 +712,7 @@ impl Tracking {
             .collect();
         order.sort_unstable();
         for (_, connection) in order {
+            self.end_spin_pose(connection, players);
             let (Some(player), Some(tracked)) = (
                 players.get_mut(&connection),
                 self.tracked.get_mut(&connection),
@@ -781,6 +782,28 @@ impl Tracking {
         }
     }
 
+    /// The end of a Riptide spin, before the tracker sends the player's changes: the living
+    /// flags (bit 4 cleared by the spin's last tick) and the pose go out in one packet, as
+    /// Paper's entity tick sets both before the tracker pass. Other pose changes keep to
+    /// [`Self::entity_tick`].
+    pub(in crate::game) fn end_spin_pose(
+        &mut self,
+        connection: ConnectionId,
+        players: &FxHashMap<ConnectionId, Player>,
+    ) {
+        let (Some(player), Some(tracked)) =
+            (players.get(&connection), self.tracked.get_mut(&connection))
+        else {
+            return;
+        };
+        if tracked.data.values.pose == pose::SPIN_ATTACK
+            && player.living().use_state.flags & SPIN_FLAG == 0
+        {
+            let pose = pose_of(tracked, player);
+            tracked.data.set(player_data::POSE, |v| v.pose = pose);
+        }
+    }
+
     /// The entity tick of a player, which vanilla runs after the tracker: head yaw, pose,
     /// swing, and the end of the first tick (attributes and waypoint become available).
     pub(super) fn entity_tick(
@@ -802,16 +825,7 @@ impl Tracking {
         // `Player.updatePlayerPose` (every pose fits: no collisions in M4); gliding comes before
         // crouching (M10b B31), and so does Riptide's spin (`isAutoSpinAttack`: living flag
         // bit 4, M10b B36).
-        let crouching = tracked.data.values.flags & FLAG_SHIFT_KEY_DOWN != 0 && !player.is_flying();
-        let pose = if player.is_fall_flying() {
-            pose::FALL_FLYING
-        } else if player.living().use_state.flags & SPIN_FLAG != 0 {
-            pose::SPIN_ATTACK
-        } else if crouching {
-            pose::CROUCHING
-        } else {
-            pose::STANDING
-        };
+        let pose = pose_of(tracked, player);
         tracked.data.set(player_data::POSE, |v| v.pose = pose);
         tracked.swing.tick();
         if !tracked.first_tick {
@@ -957,4 +971,20 @@ pub(super) fn dirty_data(tracked: &mut Tracked, attributes: Vec<AttributeSnapsho
         }));
     }
     packets
+}
+
+/// `Player.updatePlayerPose` (every pose fits: no collisions in M4); gliding comes before
+/// crouching (M10b B31), and so does Riptide's spin (`isAutoSpinAttack`: living flag bit 4,
+/// M10b B36).
+fn pose_of(tracked: &Tracked, player: &Player) -> i32 {
+    let crouching = tracked.data.values.flags & FLAG_SHIFT_KEY_DOWN != 0 && !player.is_flying();
+    if player.is_fall_flying() {
+        pose::FALL_FLYING
+    } else if player.living().use_state.flags & SPIN_FLAG != 0 {
+        pose::SPIN_ATTACK
+    } else if crouching {
+        pose::CROUCHING
+    } else {
+        pose::STANDING
+    }
 }

@@ -940,6 +940,8 @@ impl ServerState {
         // players' effects sync their data first (M10 D27, `updateDataBeforeSync`).
         self.sync_effects_before_tracking();
         self.tracking.tick(&mut self.players);
+        // A joining player's pearls pair after the player (Paper's entity id order).
+        self.pair_entities_after_players();
         // 6b. Open menus and equipment changes (M7 D7, D24).
         inventory::tick(self);
         // Container validity, opener rechecks and lids (M7 D22).

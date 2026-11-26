@@ -275,6 +275,10 @@ pub(crate) struct Entities {
     creative_drops: rustc_hash::FxHashMap<plank_ports::ConnectionId, CreativeDropThrottle>,
     /// The entity store's entities that have a tracker (M10 D8).
     store_tracked: BTreeSet<i32>,
+    /// Store entities added with their owner at its join (a pearl): they pair after the
+    /// players' tracker pass of the tick, so the observers see the owner first (Paper tracks
+    /// in entity id order).
+    pairing_after_players: BTreeSet<i32>,
     /// Each player's motion before the latest `PlayerPush` of the drain, by entity id: Paper's
     /// knockback event turns an explosion's recorded knockback `k` into `(v + k) − v` with the
     /// player's velocity `v` (so a `−0` becomes `0`), which the `explode` packet carries.
@@ -592,6 +596,9 @@ impl ServerState {
             .filter(|id| store.visibility(*id).is_some_and(Visibility::is_loaded))
             .collect();
         for id in ids {
+            if self.entities.pairing_after_players.contains(&id) {
+                continue;
+            }
             let Some(entity) = self.block_changes.context.entities.get_mut(id) else {
                 continue;
             };
@@ -682,7 +689,30 @@ impl ServerState {
     /// `addFreshEntity` for a record of the store: a fresh entity id from the shared allocator
     /// (and a random UUID when it has none), added to the store and paired with its viewers at
     /// once. Returns the entity id.
-    pub(crate) fn add_store_entity(&mut self, mut entity: Entity) -> i32 {
+    pub(crate) fn add_store_entity(&mut self, entity: Entity) -> i32 {
+        let id = self.add_store_entity_unpaired(entity);
+        self.pair_store_entity(id);
+        id
+    }
+
+    /// [`Self::add_store_entity`] for a record that pairs after the players' tracker pass
+    /// ([`Self::pair_entities_after_players`]).
+    pub(crate) fn add_store_entity_after_players(&mut self, entity: Entity) -> i32 {
+        let id = self.add_store_entity_unpaired(entity);
+        self.entities.pairing_after_players.insert(id);
+        id
+    }
+
+    /// Pairs the records of [`Self::add_store_entity_after_players`] (those still loaded; a
+    /// hidden one pairs with the tracker pass when it loads).
+    pub(crate) fn pair_entities_after_players(&mut self) {
+        for id in std::mem::take(&mut self.entities.pairing_after_players) {
+            self.pair_store_entity(id);
+        }
+    }
+
+    /// The store part of [`Self::add_store_entity`].
+    fn add_store_entity_unpaired(&mut self, mut entity: Entity) -> i32 {
         let context = &mut self.block_changes.context;
         let id = context.entity_ids.next();
         entity.base.id = id;
@@ -692,7 +722,6 @@ impl ServerState {
         self.world.chunks.items.record_added(&entity);
         context.entities.add(entity);
         self.push_chunk_levels();
-        self.pair_store_entity(id);
         id
     }
 

@@ -74,8 +74,8 @@ use super::super::recipes::{self, is_crafting_table};
 use super::dig::spawn_protection_message;
 use super::limits::{INCOMING_PACKET_THRESHOLD_MS, check_sequence};
 
-/// Eye height of a crouching player.
-const CROUCHING_EYE_HEIGHT: f64 = 1.27;
+/// Eye height of a crouching player: the float 1.27 widened.
+const CROUCHING_EYE_HEIGHT: f64 = 1.269_999_980_926_513_7;
 /// Half the width of a player's bounding box.
 const PLAYER_HALF_WIDTH: f64 = 0.3;
 /// Height of a standing player's bounding box.

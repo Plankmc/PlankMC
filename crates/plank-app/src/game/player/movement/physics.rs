@@ -632,6 +632,9 @@ pub(super) struct TravelState {
     pub stop_fall_flying: bool,
     /// What the travel's moves actually moved (the clipped movements added up, M10b FX2).
     pub moved: Vec3,
+    /// `deltaMovement` right after the last move (collisions applied, before the travel's
+    /// drag): what a swim sound's volume reads (M10b FX4).
+    pub emission_motion: Vec3,
 }
 
 impl TravelInput {
@@ -690,6 +693,7 @@ fn travel_move(world: &dyn BlockWorld, input: &TravelInput, state: &mut TravelSt
         state.on_ground = below;
     }
     state.below = result.below(state.below);
+    state.emission_motion = state.motion;
     state.moved = Vec3::new(
         state.moved.x + result.movement.x,
         state.moved.y + result.movement.y,

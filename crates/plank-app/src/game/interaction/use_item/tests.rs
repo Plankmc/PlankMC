@@ -233,14 +233,14 @@ fn poses(recorder: &Recorder, entity: i32) -> Vec<i32> {
 fn riptide_pose_follows_the_spin_flag() {
     let (mut state, storage, channel, _thrower, observer) = setup("minecraft:trident", 1);
     let entity = state.players[&1].entity_id();
-    {
-        let living = state.players.get_mut(&1).unwrap().living_mut();
-        living.spin_attack_ticks = plank_game::interaction::shoot::RIPTIDE_TICKS;
-        living.use_state.flags |= plank_game::interaction::shoot::SPIN_FLAG;
-    }
-    // The pose follows in the player's entity tick, after the tracker pass: sent the tick
-    // after.
+    // The two players stand in one place, so the spin hits at once and ends: the spin is
+    // started again before each of the first ticks, as a long spin would be.
     for _ in 0..2 {
+        {
+            let living = state.players.get_mut(&1).unwrap().living_mut();
+            living.spin_attack_ticks = plank_game::interaction::shoot::RIPTIDE_TICKS;
+            living.use_state.flags |= plank_game::interaction::shoot::SPIN_FLAG;
+        }
         state.tick(Instant::now());
         pump(&mut state, &storage, &channel);
     }

@@ -72,11 +72,16 @@ impl ServerState {
         };
         let (yaw, pitch) = if packet.yaw.is_finite() && packet.pitch.is_finite() {
             // `Mth.wrapDegrees` of both; `absSnapRotationTo` clamps the pitch. The ray's sine
-            // table lookups depend on the wrapped angles.
-            (
+            // table lookups depend on the wrapped angles. The player takes the rotation
+            // before the use, so a drawn item released later shoots along it.
+            let (yaw, pitch) = (
                 wrap_degrees(packet.yaw),
                 wrap_degrees(packet.pitch).clamp(-90.0, 90.0),
-            )
+            );
+            if let Some(player) = self.players.get_mut(&connection) {
+                player.snap_rotation(yaw, pitch);
+            }
+            (yaw, pitch)
         } else {
             let Some(player) = self.players.get(&connection) else {
                 return;

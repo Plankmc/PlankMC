@@ -8,6 +8,7 @@ use plank_types::Vec3;
 use super::ammo::{self, item_value};
 use super::{Archer, EYE_OFFSET, fresh_projectile, kind_mut, sound_at};
 use crate::entity::Entity;
+use crate::entity::events::EntityEvent;
 use crate::entity::projectile::shoot::{
     self as projectile_shoot, shoot_from_rotation, spawn_projectile,
 };
@@ -16,7 +17,7 @@ use crate::interaction::clip::view_vector;
 use crate::interaction::item_use::LONG_USE;
 use crate::inventory::durability::{Durability, hurt_and_break};
 use crate::living::damage::break_event;
-use crate::living::{LivingCtx, LivingEvent, LivingState};
+use crate::living::{LivingCtx, LivingState};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
 use crate::world::events::SoundSource;
@@ -102,7 +103,8 @@ pub(super) fn release(
 }
 
 /// Stores a weapon a shot wore back into its hand (and the use state), with the hand's break
-/// event when it broke.
+/// event when it broke. The event goes through the entity outbox, after the arrows' spawns
+/// and before the shoot sound (Paper's order: spawn, break event, sound).
 pub(super) fn store_weapon(
     state: &mut LivingState,
     ctx: &mut dyn LivingCtx,
@@ -111,8 +113,15 @@ pub(super) fn store_weapon(
     broke: bool,
 ) {
     if broke {
-        ctx.events()
-            .push(LivingEvent::EntityEvent(break_event(slot)));
+        let id = ctx.entity_id();
+        ctx.world()
+            .context()
+            .events
+            .entities
+            .push(EntityEvent::EntityEvent {
+                id,
+                event: break_event(slot),
+            });
     }
     if &weapon != ctx.equipment(slot) {
         if !weapon.is_empty() {

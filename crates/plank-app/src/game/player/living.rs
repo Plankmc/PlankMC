@@ -565,7 +565,17 @@ impl ServerState {
             {
                 continue;
             }
+            // A crossbow that finished loading in this tick's use update shows its
+            // `charged_projectiles` to the viewers right after its own loading sound: vanilla's
+            // entity tick detects the equipment after the use update, player by player.
+            let loading = self.players.get(&connection).is_some_and(|player| {
+                player.living.use_state.is_using()
+                    && player.living.use_state.item.item().name() == "minecraft:crossbow"
+            });
             self.tick_player_living(connection, &facts);
+            if loading {
+                self.detect_equipment_updates(connection);
+            }
             self.send_health(connection);
             if let Some(player) = self.players.get(&connection) {
                 let data = player.living_data();

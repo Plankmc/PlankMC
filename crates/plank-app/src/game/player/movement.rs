@@ -461,7 +461,7 @@ impl Player {
         // ground state the move itself leaves (a lateral move keeps the last one).
         if !self.is_spectator() {
             let move_ground = result.vertical.map_or(was_on_ground, |(_, below)| below);
-            self.movement_emission(&world, start, result.movement, move_ground);
+            self.movement_emission(&world, start, result.movement, move_ground, None);
         }
         // Paper (SPIGOT-5810): the move's ground state is replaced by the client's.
         self.movement.travel_on_ground = None;
@@ -776,10 +776,17 @@ impl Player {
             wall_damage: None,
             stop_fall_flying: false,
             moved: Vec3::ZERO,
+            emission_motion: Vec3::ZERO,
         };
         physics::travel(&world, &input, &mut state);
         if emit && !self.is_spectator() {
-            self.movement_emission(&world, pos, state.moved, state.on_ground);
+            self.movement_emission(
+                &world,
+                pos,
+                state.moved,
+                state.on_ground,
+                input.fluids.in_water.then_some(state.emission_motion),
+            );
         }
         let moved_to = Vec3::new(
             pos.x + state.moved.x,
@@ -806,13 +813,16 @@ impl Player {
     /// is not air, the block under the feet (`getOnPosLegacy`) gives the step sound when the
     /// player stands on the ground, climbs or crouches without moving vertically, and the next
     /// step comes one block of walking later. Not ported: the swimming sounds, the amethyst
-    /// chime and the carpet and snow combinations (the block above the step).
+    /// chime and the carpet and snow combinations (the block above the step). In water, a
+    /// step past the next one that makes no block sound plays `entity.player.swim` (M10b FX4;
+    /// `swim_motion` is the motion after the move, which sets its volume).
     fn movement_emission(
         &mut self,
         world: &ChunkBlocks<'_>,
         start: Vec3,
         moved: Vec3,
         on_ground: bool,
+        swim_motion: Option<Vec3>,
     ) {
         use plank_game::blocks::families::state::in_tag;
         use plank_game::entity::physics::support;
@@ -869,6 +879,18 @@ impl Player {
         if on_pos != legacy {
             vibrated |= steps_on(supporting_state);
         }
+        if !vibrated && let Some(motion) = swim_motion {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "vanilla's `(int) moveDist`"
+            )]
+            let walked = self.movement.move_dist as i32;
+            #[allow(clippy::cast_precision_loss, reason = "a small walked distance")]
+            let next = (walked + 1) as f32;
+            self.movement.next_step = next;
+            self.push_swim_sound(at, motion);
+            return;
+        }
         if vibrated {
             #[allow(
                 clippy::cast_possible_truncation,
@@ -881,10 +903,46 @@ impl Player {
         }
     }
 
+    /// `waterSwimSound`: `entity.player.swim` at `at`, its volume
+    /// `min(1, sqrt(0.2 x^2 + y^2 + 0.2 z^2) * 0.35)` of the motion and its pitch
+    /// `1 + (r - r') * 0.4` (random draws).
+    fn push_swim_sound(&mut self, at: Vec3, motion: Vec3) {
+        let Some(sound) = plank_game::blocks::sign::sound_id("minecraft:entity.player.swim") else {
+            return;
+        };
+        let fifth = f64::from(0.2_f32);
+        #[allow(clippy::cast_possible_truncation, reason = "vanilla's (float) cast")]
+        let speed =
+            ((motion.x * motion.x * fifth + motion.y * motion.y + motion.z * motion.z * fifth)
+                .sqrt() as f32
+                * 0.35_f32)
+                .min(1.0);
+        let bits = uuid::Uuid::new_v4().as_u128();
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        let unit = |shift: u32| ((bits >> shift) & 0xFF_FFFF) as f32 / 16_777_216.0;
+        self.movement.step_sounds.push(StepSound {
+            sound,
+            pos: at,
+            volume: speed,
+            pitch: 1.0 + (unit(0) - unit(40)) * 0.4,
+        });
+    }
+
     /// The step sounds the server-side travel and the accepted moves played since the last
     /// call (M10b FX2).
     pub(in crate::game) fn take_step_sounds(&mut self) -> Vec<StepSound> {
         std::mem::take(&mut self.movement.step_sounds)
+    }
+
+    /// The server's part of a Riptide release off the ground: `move(SELF, (0, 1.1999999f, 0))`
+    /// (the client does the same itself; M10b FX4).
+    pub(in crate::game) fn riptide_lift(&mut self, chunks: &ChunkManager) {
+        self.push_move(
+            chunks,
+            Vec3::new(0.0, f64::from(1.199_999_9_f32), 0.0),
+            false,
+            0,
+        );
     }
 
     /// `LivingEntity.jumpFromGround`: the motion rises to the jump power (`jump_strength` ×
@@ -1156,7 +1214,7 @@ impl Player {
 
     /// `absSnapRotationTo`: `setYRot(yRot % 360)`, `setXRot(clamp(xRot, -90, 90) % 360)`, and
     /// `setXRot` clamps once more; non-finite values are discarded.
-    fn snap_rotation(&mut self, yaw: f32, pitch: f32) {
+    pub(in crate::game) fn snap_rotation(&mut self, yaw: f32, pitch: f32) {
         let yaw = yaw % 360.0;
         if yaw.is_finite() {
             self.yaw = yaw;

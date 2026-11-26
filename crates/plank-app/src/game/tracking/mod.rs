@@ -400,6 +400,7 @@ impl Tracking {
         for &(_, connection) in &order {
             self.sync_client_options(connection, players);
             self.update_viewers(connection, &order, players);
+            self.end_spin_pose(connection, players);
             self.send_changes(connection, players);
         }
         for &(_, connection) in &order {

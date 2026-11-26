@@ -1,7 +1,7 @@
 //! Tridents (M10b design B36; X1 S14): the start refusal, the throw, Riptide and its spin.
 
 use plank_items::ItemStack;
-use plank_types::BlockPos;
+use plank_types::{BlockPos, Vec3};
 
 use super::bow::store_weapon;
 use super::{Archer, EYE_OFFSET, enchantment_level, fresh_projectile, kind_mut, sound_on_entity};
@@ -11,6 +11,7 @@ use crate::entity::physics::collide::floor;
 use crate::entity::projectile::shoot::{shoot_from_rotation, spawn_projectile};
 use crate::entity::projectile::{Pickup, ProjectileKind};
 use crate::interaction::item_use::LONG_USE;
+use crate::interaction::place_context::{mth_cos, mth_sin};
 use crate::inventory::durability::is_damageable;
 use crate::living::damage::DamageSource;
 use crate::living::{LivingCtx, LivingState};
@@ -107,7 +108,8 @@ fn hurt_without_breaking(stack: &mut ItemStack, infinite: bool, world: &mut dyn 
 /// durability; without Riptide the throw (one item leaves the hand unless the player has
 /// infinite materials; the trident at `(x, eye − 0.1f, z)`, shot from the rotation at 2.5
 /// with uncertainty 1, `CREATIVE_ONLY` for infinite materials, `ALLOWED` otherwise;
-/// `sound_entity` of the throw sound on the trident **before** its bundle, X1 S14); with
+/// `sound_entity` of the throw sound on the trident **after** its bundle: vanilla spawns the
+/// trident and then plays the sound, and the player-shot suite sees the same on Paper); with
 /// Riptide the spin (20 ticks, living flag bit 4) and `sound_entity` of
 /// `item.trident.riptide_<n>` on the player, no entity. The Riptide push and the lift off the
 /// ground are the client's.
@@ -132,6 +134,14 @@ pub(super) fn release(
     if spin > 0.0 {
         state.spin_attack_ticks = RIPTIDE_TICKS;
         state.use_state.flags |= SPIN_FLAG;
+        // `player.push(xd, yd, zd)`: the look scaled to the spin strength.
+        let push = riptide_push(archer.yaw, archer.pitch, spin);
+        let motion = ctx.motion();
+        ctx.set_motion(Vec3::new(
+            motion.x + push.x,
+            motion.y + push.y,
+            motion.z + push.z,
+        ));
         sound_on_entity(ctx.world(), &sound, archer.entity_id, 1.0, 1.0);
         store_weapon(state, ctx, slot, weapon, false);
         return;
@@ -170,8 +180,31 @@ pub(super) fn release(
         THROW_POWER,
         1.0,
     );
-    sound_on_entity(world, &sound, entity.base.id, 1.0, 1.0);
-    spawn_projectile(world, entity, None, Some(&thrown));
+    let id = spawn_projectile(world, entity, None, Some(&thrown));
+    sound_on_entity(world, &sound, id, 1.0, 1.0);
+}
+
+/// The Riptide push: the unit look (`Mth.sin`/`cos` of the rotation in floats) times
+/// `strength / length`, each component a float product widened.
+fn riptide_push(yaw: f32, pitch: f32, strength: f32) -> Vec3 {
+    let radians = std::f32::consts::PI / 180.0;
+    let (sin_yaw, cos_yaw) = (
+        mth_sin(f64::from(yaw * radians)),
+        mth_cos(f64::from(yaw * radians)),
+    );
+    let (sin_pitch, cos_pitch) = (
+        mth_sin(f64::from(pitch * radians)),
+        mth_cos(f64::from(pitch * radians)),
+    );
+    let x = -sin_yaw * cos_pitch;
+    let y = -sin_pitch;
+    let z = cos_yaw * cos_pitch;
+    let length = (x * x + y * y + z * z).sqrt();
+    Vec3::new(
+        f64::from(x * (strength / length)),
+        f64::from(y * (strength / length)),
+        f64::from(z * (strength / length)),
+    )
 }
 
 /// See [`super::spin_attack_tick`]: the countdown; the first other living player (alive, no

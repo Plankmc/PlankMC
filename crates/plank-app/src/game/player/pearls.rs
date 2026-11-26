@@ -160,6 +160,11 @@ impl ServerState {
                 _ => None,
             })
             .collect();
+        // Paper's join with pearls: the owner's equipment reaches the players near it before
+        // its own add (and, being sent, is not sent again after the pairing).
+        if !stored.is_empty() {
+            self.detect_equipment_updates(connection);
+        }
         for compound in stored {
             self.load_pearl(compound);
         }
@@ -183,7 +188,7 @@ impl ServerState {
             }
         };
         let chunk = record.base.block_pos().chunk();
-        self.add_store_entity(*record);
+        self.add_store_entity_after_players(*record);
         self.world.chunks.add_pearl_ticket(chunk);
     }
 

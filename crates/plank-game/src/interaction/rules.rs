@@ -230,8 +230,8 @@ pub fn distance_to_corner_squared(feet: Vec3, pos: BlockPos) -> f64 {
     dx * dx + dy * dy + dz * dz
 }
 
-/// Eye height of a standing player.
-pub const STANDING_EYE_HEIGHT: f64 = 1.62;
+/// Eye height of a standing player: the float 1.62 widened (`getEyeY` adds a float).
+pub const STANDING_EYE_HEIGHT: f64 = 1.620_000_004_768_371_6;
 
 /// `Entity.isEyeInFluid(WATER)` from the block states around the eyes (`state_at`): the fluid
 /// at `eyes.y − 1/9` is water and the eyes are below its surface (`updateFluidOnEyes`).

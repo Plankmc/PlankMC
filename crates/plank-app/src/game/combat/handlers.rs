@@ -178,6 +178,9 @@ impl ServerState {
             }
             S::PlayerAction(action) if action.action == play::PlayerActionKind::ReleaseUseItem => {
                 self.release_using_item(connection);
+                // Paper's `RELEASE_USE_ITEM` case detects the equipment changes at once (a
+                // crossbow's `charged_projectiles` follow its own loading sound).
+                self.detect_equipment_updates(connection);
             }
             S::PlayerAction(action) if action.action == play::PlayerActionKind::Stab => {
                 self.handle_stab(connection);

@@ -62,6 +62,10 @@ impl ServerState {
             .get(&connection)
             .is_some_and(|player| player.living.use_state.is_using());
         if using {
+            let spinning_before = self
+                .players
+                .get(&connection)
+                .is_some_and(|player| player.living.spin_attack_ticks > 0);
             let facts = self.player_facts();
             if let Some(((), events)) =
                 self.with_player_living(connection, &facts, |state, _, ctx| {
@@ -69,6 +73,14 @@ impl ServerState {
                 })
             {
                 self.apply_living_events(connection, events);
+            }
+            // A Riptide release off the ground lifts the player on the server too.
+            if !spinning_before
+                && let Some(player) = self.players.get_mut(&connection)
+                && player.living.spin_attack_ticks > 0
+                && player.on_ground()
+            {
+                player.riptide_lift(&self.world.chunks);
             }
             // A released bow, trident or Riptide spawned its projectile and sounds in the
             // entity outbox: they go out now, as vanilla sends them from the release packet.
