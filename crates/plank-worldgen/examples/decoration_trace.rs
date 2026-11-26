@@ -1,0 +1,162 @@
+//! Prints the decoration trace of overworld chunks in the format of the official-jar oracle,
+//! for diffing feature by feature.
+//!
+//! Usage: `decoration_trace <seed> [<case>@]<chunk_x,chunk_z>...` — for each case the terrain of the
+//! 5×5 chunks around it (`R` lines), every placed feature of the 3×3 decorations (`T` lines:
+//! label, feature, accepted writes, write hash), the decorated centre (`C`: block hash and the
+//! six heightmaps), its post-processing marks and ticks (`P`) and block entities (`E`).
+//! `DUMP=<case>:<feature>` also lists that feature's writes (`W`). `U` names the feature
+//! types that are not implemented yet. `FILTER=a|b` places only the placed features whose
+//! id contains one of the `|`-separated parts (the oracle's `-Dfilter=` takes the same text).
+
+#![allow(clippy::print_stdout, clippy::too_many_lines, clippy::expect_used)]
+
+use plank_data::dimension::dimension_type;
+use plank_types::ChunkPos;
+use plank_world::HeightmapKind;
+use plank_worldgen::feature::level::{Trace, mix};
+use plank_worldgen::pipeline::{OverworldGenerator, chunk_block_hash, heightmap_hash};
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let seed: i64 = args
+        .next()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default();
+    let dump = std::env::var("DUMP").ok();
+    let generator = match OverworldGenerator::new(seed) {
+        Ok(generator) => generator,
+        Err(error) => {
+            println!("FAIL generator {error}");
+            return;
+        }
+    };
+    let dimension = dimension_type("minecraft:overworld").expect("overworld dimension");
+    if std::env::var("SORTED").is_ok() {
+        for (step, ids) in generator.decorator().step_ids().iter().enumerate() {
+            for (index, id) in ids.iter().enumerate() {
+                println!("S {step} {index} {id}");
+            }
+        }
+    }
+    if let Ok(target) = std::env::var("TERRAIN_DUMP")
+        && let Some((x, z)) = target.split_once(',')
+        && let (Ok(x), Ok(z)) = (x.parse::<i32>(), z.parse::<i32>())
+    {
+        let chunk = generator.terrain_chunk(ChunkPos::new(x, z), dimension);
+        let top = chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0);
+        for y in chunk.min_y()..top {
+            for lz in 0..16 {
+                for lx in 0..16 {
+                    println!(
+                        "B {} {y} {} {}",
+                        x * 16 + i32::try_from(lx).unwrap_or(0),
+                        z * 16 + i32::try_from(lz).unwrap_or(0),
+                        chunk.block(lx, y, lz)
+                    );
+                }
+            }
+        }
+    }
+    for (position, arg) in args.enumerate() {
+        let (case, arg) = match arg.split_once('@') {
+            Some((case, rest)) => (case.parse().unwrap_or(position), rest.to_owned()),
+            None => (position, arg),
+        };
+        let Some((x, z)) = arg.split_once(',') else {
+            continue;
+        };
+        let (Ok(x), Ok(z)) = (x.parse::<i32>(), z.parse::<i32>()) else {
+            continue;
+        };
+        println!("CASE {case} {seed} {x} {z}");
+        let center = ChunkPos::new(x, z);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let pos = ChunkPos::new(x + dx, z + dz);
+                let chunk = generator.terrain_chunk(pos, dimension);
+                println!(
+                    "R {case} {} {} {} {} {}",
+                    pos.x,
+                    pos.z,
+                    chunk_block_hash(&chunk),
+                    heightmap_hash(&chunk, HeightmapKind::OceanFloorWg),
+                    heightmap_hash(&chunk, HeightmapKind::WorldSurfaceWg)
+                );
+            }
+        }
+        let mut trace = Trace::default();
+        trace.full_hash = std::env::var("FULLHASH").is_ok();
+        trace.dump = dump.as_ref().and_then(|dump| {
+            let (dump_case, feature) = dump.split_once(':')?;
+            (dump_case == case.to_string()).then(|| feature.to_owned())
+        });
+        let filter_text = std::env::var("FILTER").unwrap_or_default();
+        let keep = |id: &str| filter_text.split('|').any(|part| id.contains(part));
+        let filter: Option<&dyn Fn(&str) -> bool> = if filter_text.is_empty() {
+            None
+        } else {
+            Some(&keep)
+        };
+        let chunks = generator.decorate_around(
+            center,
+            dimension,
+            Some(&mut trace),
+            &case.to_string(),
+            filter,
+        );
+        for (index, (label, feature, writes, hash)) in trace.entries.iter().enumerate() {
+            match trace.region_hashes.get(index) {
+                Some(region) => println!("T {label} {feature} {writes} {hash} {region}"),
+                None => println!("T {label} {feature} {writes} {hash}"),
+            }
+        }
+        for (x, y, z, state) in &trace.dumped {
+            println!("W {x} {y} {z} {state}");
+        }
+        if !trace.unsupported.is_empty() {
+            let kinds: Vec<_> = trace.unsupported.iter().copied().collect();
+            println!("U {case} {}", kinds.join(" "));
+        }
+        let Some(proto) = chunks.get(&center) else {
+            continue;
+        };
+        let chunk = &proto.chunk;
+        let heights: Vec<String> = [
+            HeightmapKind::WorldSurfaceWg,
+            HeightmapKind::WorldSurface,
+            HeightmapKind::OceanFloorWg,
+            HeightmapKind::OceanFloor,
+            HeightmapKind::MotionBlocking,
+            HeightmapKind::MotionBlockingNoLeaves,
+        ]
+        .iter()
+        .map(|kind| heightmap_hash(chunk, *kind).to_string())
+        .collect();
+        println!(
+            "C {case} {x} {z} {} {}",
+            chunk_block_hash(chunk),
+            heights.join(" ")
+        );
+        let mut post = 0xcbf2_9ce4_8422_2325u64;
+        let mut count = 0;
+        for (section, list) in chunk.post_processing().sections().iter().enumerate() {
+            for packed in list {
+                post = mix(
+                    mix(post, i32::try_from(section).unwrap_or(0)),
+                    i32::from((*packed).cast_signed()),
+                );
+                count += 1;
+            }
+        }
+        println!(
+            "P {case} {count} {} fluid_ticks={} block_ticks={}",
+            post.cast_signed(),
+            proto.fluid_ticks.len(),
+            proto.block_ticks.len()
+        );
+        for (pos, entity) in chunk.block_entities().live() {
+            println!("E {case} {pos:?} {:?}", entity.nbt);
+        }
+    }
+}

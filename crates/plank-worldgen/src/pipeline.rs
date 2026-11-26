@@ -1,0 +1,291 @@
+//! The complete overworld noise pipeline (M12): biomes, base terrain, surfaces and carvers for
+//! the terrain status, then biome decoration over the 3×3 neighbourhood of a chunk.
+//!
+//! A chunk's final blocks depend on the decoration of every chunk around it, and each of
+//! those decorations reads its own 3×3 neighbourhood at the terrain status. Generating one
+//! chunk therefore builds the terrain of the 5×5 chunks around it and decorates the 3×3 inner
+//! chunks in a fixed order (rows north to south, each west to east). Vanilla decorates in the
+//! order its chunk system happens to schedule, so a feature that crosses into a chunk another
+//! feature also writes can differ from a given vanilla world at chunk borders; within a chunk
+//! and its own features the result is exact.
+//!
+//! Terrain chunks do not depend on any neighbour, so they are cached (bounded) and reused.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+
+use plank_data::dimension::DimensionType;
+use plank_ports::ChunkGenerator;
+use plank_types::ChunkPos;
+use plank_world::{Chunk, HeightmapKind};
+
+use crate::biome::MultiNoiseBiomeSource;
+use crate::carver::CarverSet;
+use crate::density::{CompiledNoiseSettings, DensityCompiler, NoiseGenerator};
+use crate::feature::decorate::Decorator;
+use crate::feature::level::{FeatureLevel, ProtoChunk, Trace, mix};
+use crate::feature::provider::HeightContext;
+use crate::feature::{FeatureCompiler, FeatureSet};
+use crate::material::SurfaceGenerator;
+use crate::plains_biome_id;
+
+/// How many terrain chunks the generator keeps for reuse.
+const TERRAIN_CACHE: usize = 1024;
+
+/// The vanilla overworld generator for one world seed.
+pub struct OverworldGenerator {
+    seed: i64,
+    settings: CompiledNoiseSettings,
+    noise: NoiseGenerator,
+    biomes: MultiNoiseBiomeSource,
+    carvers: CarverSet,
+    features: FeatureSet,
+    decorator: Decorator,
+    decorate: bool,
+    simple_light: bool,
+    terrain: Mutex<TerrainCache>,
+}
+
+impl std::fmt::Debug for OverworldGenerator {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OverworldGenerator")
+            .field("seed", &self.seed)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct TerrainCache {
+    chunks: HashMap<ChunkPos, Chunk>,
+    order: VecDeque<ChunkPos>,
+}
+
+/// Why the overworld generator could not be built from the built-in data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PipelineError(pub String);
+
+impl std::fmt::Display for PipelineError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PipelineError {}
+
+fn error(cause: impl std::fmt::Display) -> PipelineError {
+    PipelineError(cause.to_string())
+}
+
+impl OverworldGenerator {
+    /// Compiles the built-in `minecraft:overworld` noise settings, biome source, carvers and
+    /// features for `seed`.
+    pub fn new(seed: i64) -> Result<Self, PipelineError> {
+        let settings = DensityCompiler::new(seed)
+            .compile_settings("minecraft:overworld")
+            .map_err(error)?;
+        let noise = NoiseGenerator::new(seed, "minecraft:overworld")
+            .map_err(error)?
+            .unlit();
+        let biomes = MultiNoiseBiomeSource::from_preset("minecraft:overworld").map_err(error)?;
+        let carvers = CarverSet::overworld().map_err(error)?;
+        let features = FeatureCompiler::overworld().map_err(error)?;
+        let decorator = Decorator::new(&features, &biomes.possible_biomes()).map_err(error)?;
+        Ok(Self {
+            seed,
+            settings,
+            noise,
+            biomes,
+            carvers,
+            features,
+            decorator,
+            decorate: true,
+            simple_light: true,
+            terrain: Mutex::new(TerrainCache::default()),
+        })
+    }
+
+    /// Returns chunks without generator-provided light, for the server light engine.
+    #[must_use]
+    pub fn unlit(mut self) -> Self {
+        self.simple_light = false;
+        self
+    }
+
+    /// Skips biome decoration: chunks stop at the terrain status.
+    #[must_use]
+    pub fn without_features(mut self) -> Self {
+        self.decorate = false;
+        self
+    }
+
+    /// The world seed.
+    pub const fn seed(&self) -> i64 {
+        self.seed
+    }
+
+    /// The compiled features.
+    pub const fn features(&self) -> &FeatureSet {
+        &self.features
+    }
+
+    /// The biome decoration lists and their global order.
+    pub const fn decorator(&self) -> &Decorator {
+        &self.decorator
+    }
+
+    fn heights(&self) -> HeightContext {
+        HeightContext {
+            min_y: self.settings.min_y(),
+            height: self.settings.height(),
+            sea_level: self.settings.sea_level(),
+        }
+    }
+
+    /// The chunk at the terrain status: biomes, base noise, surface and carvers, with the
+    /// world-generation heightmaps as the terrain step leaves them and the final heightmaps
+    /// primed.
+    pub fn terrain_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        if let Ok(cache) = self.terrain.lock()
+            && let Some(chunk) = cache.chunks.get(&pos)
+        {
+            return chunk.clone();
+        }
+        let mut chunk = self.noise.generate(pos, dimension);
+        self.biomes.fill_chunk(self.settings.router(), &mut chunk);
+        let resolver = |x: i32, y: i32, z: i32| self.noise_biome(x, y, z);
+        if let Ok(surface) = SurfaceGenerator::new(self.seed, "minecraft:overworld", &self.settings)
+        {
+            let surface = surface.with_biome_resolver(&resolver);
+            surface.apply(&mut chunk);
+            self.carvers
+                .carve_with_surface(self.seed, &self.settings, &surface, &mut chunk);
+        }
+        chunk.prime_heightmaps(&HeightmapKind::ALL);
+        if let Ok(mut cache) = self.terrain.lock() {
+            if cache.chunks.len() >= TERRAIN_CACHE
+                && let Some(oldest) = cache.order.pop_front()
+            {
+                cache.chunks.remove(&oldest);
+            }
+            cache.order.push_back(pos);
+            cache.chunks.insert(pos, chunk.clone());
+        }
+        chunk
+    }
+
+    /// The noise biome at quart coordinates, straight from the biome source.
+    pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
+        self.biomes
+            .biome_at(self.settings.router(), quart_x, quart_y, quart_z)
+            .unwrap_or_else(plains_biome_id)
+    }
+
+    /// Builds the 5×5 terrain around `center` and decorates its 3×3 inner chunks in the fixed
+    /// order. The trace, when given, records every placed feature with labels
+    /// `"{case} {chunk_x} {chunk_z}"`; `filter` restricts decoration to the placed features it
+    /// accepts (a debugging aid).
+    pub fn decorate_around(
+        &self,
+        center: ChunkPos,
+        dimension: &'static DimensionType,
+        mut trace: Option<&mut Trace>,
+        case: &str,
+        filter: Option<&dyn Fn(&str) -> bool>,
+    ) -> HashMap<ChunkPos, ProtoChunk> {
+        let mut chunks = HashMap::new();
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let pos = ChunkPos::new(center.x + dx, center.z + dz);
+                chunks.insert(pos, ProtoChunk::new(self.terrain_chunk(pos, dimension)));
+            }
+        }
+        if !self.decorate {
+            return chunks;
+        }
+        let fallback = |x: i32, y: i32, z: i32| self.noise_biome(x, y, z);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let pos = ChunkPos::new(center.x + dx, center.z + dz);
+                let label = format!("{case} {} {}", pos.x, pos.z);
+                let mut level = FeatureLevel::new(
+                    &mut chunks,
+                    pos,
+                    self.seed,
+                    self.settings.sea_level(),
+                    &fallback,
+                );
+                if let Some(trace) = trace.as_deref_mut() {
+                    level = level.with_trace(trace);
+                }
+                self.decorator
+                    .decorate(&mut level, pos, self.heights(), &label, filter);
+                if let Some(proto) = chunks.get_mut(&pos) {
+                    proto.decorated = true;
+                }
+            }
+        }
+        chunks
+    }
+}
+
+impl ChunkGenerator for OverworldGenerator {
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        let mut chunks = self.decorate_around(pos, dimension, None, "", None);
+        let Some(proto) = chunks.remove(&pos) else {
+            return Chunk::empty(pos, dimension, plains_biome_id());
+        };
+        let mut chunk = proto.chunk;
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        let ticks = plank_world::ScheduledTicks {
+            blocks: plank_world::TickList::from_saved(proto.block_ticks),
+            fluids: plank_world::TickList::from_saved(proto.fluid_ticks),
+        };
+        let mut chunk = chunk.with_scheduled_ticks(ticks);
+        if self.simple_light {
+            chunk.fill_simple_light(dimension.has_skylight);
+        }
+        chunk
+    }
+
+    fn sea_level(&self) -> i32 {
+        self.settings.sea_level()
+    }
+
+    fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+        self.settings.sea_level() + 1
+    }
+
+    fn persistent(&self) -> bool {
+        true
+    }
+}
+
+/// The oracle's block hash of a chunk: FNV over every state id, Y then Z then X.
+pub fn chunk_block_hash(chunk: &Chunk) -> i64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let top = chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0);
+    for y in chunk.min_y()..top {
+        for z in 0..16 {
+            for x in 0..16 {
+                hash = mix(hash, i32::from(chunk.block(x, y, z)));
+            }
+        }
+    }
+    hash.cast_signed()
+}
+
+/// The oracle's heightmap hash: FNV over the first free Y of each column, Z then X.
+pub fn heightmap_hash(chunk: &Chunk, kind: HeightmapKind) -> i64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let storage = chunk
+        .heightmaps()
+        .get(kind)
+        .cloned()
+        .unwrap_or_else(|| chunk.primed_heightmap(kind));
+    for column in 0..256 {
+        let value = chunk.min_y() + i32::try_from(storage.get(column)).unwrap_or(0);
+        hash = mix(hash, value);
+    }
+    hash.cast_signed()
+}

@@ -3,7 +3,11 @@
 use serde_json::{Map, Value};
 
 use super::predicate::BlockPredicate;
+use plank_game::loot::random::RandomSource;
+use plank_types::BlockPos;
+
 use super::provider::{HeightProvider, IntProvider, ProviderError, provider_error};
+use crate::random::Random;
 
 /// A fixed block position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,4 +267,294 @@ fn boolean(object: &Map<String, Value>, name: &str) -> Result<bool, ProviderErro
 #[allow(clippy::cast_possible_truncation)]
 fn float(object: &Map<String, Value>, name: &str) -> Result<f32, ProviderError> {
     number(object, name).map(|value| value as f32)
+}
+
+/// What a placement modifier sees (`PlacementContext`): the level, and for the top-level
+/// placed feature of a biome's decoration list, the biome check.
+pub struct PlacementContext<'c, 'a> {
+    /// The level.
+    pub level: &'c mut super::level::FeatureLevel<'a>,
+    /// For a biome-checked placement, whether a biome lists the placed feature.
+    pub biome_check: Option<&'c dyn Fn(u32) -> bool>,
+    /// The generator's sea level, bottom and depth.
+    pub heights: super::provider::HeightContext,
+}
+
+fn heightmap_kind(name: &str) -> plank_world::HeightmapKind {
+    plank_world::HeightmapKind::from_nbt_name(name)
+        .unwrap_or(plank_world::HeightmapKind::MotionBlocking)
+}
+
+/// Air, water or lava (`CountOnEveryLayerPlacement.isEmpty`).
+fn is_layer_empty(state: u16) -> bool {
+    if plank_data::blocks::is_air(state) {
+        return true;
+    }
+    matches!(
+        plank_data::blocks::block_of_state(state).map(|block| block.name),
+        Some("minecraft:water" | "minecraft:lava")
+    )
+}
+
+fn find_on_ground_y(
+    level: &super::level::FeatureLevel<'_>,
+    x: i32,
+    start_y: i32,
+    z: i32,
+    layer: i32,
+) -> Option<i32> {
+    let mut current_layer = 0;
+    let mut current = level.block(BlockPos::new(x, start_y, z));
+    let mut y = start_y;
+    while y > level.min_y() {
+        let below = level.block(BlockPos::new(x, y - 1, z));
+        if !is_layer_empty(below)
+            && is_layer_empty(current)
+            && plank_data::blocks::block_of_state(below).map(|block| block.name)
+                != Some("minecraft:bedrock")
+        {
+            if current_layer == layer {
+                return Some(y);
+            }
+            current_layer += 1;
+        }
+        current = below;
+        y -= 1;
+    }
+    None
+}
+
+fn scan_step(direction: &str) -> (i32, i32, i32) {
+    match direction {
+        "down" => (0, -1, 0),
+        "up" => (0, 1, 0),
+        "north" => (0, 0, -1),
+        "south" => (0, 0, 1),
+        "west" => (-1, 0, 0),
+        _ => (1, 0, 0),
+    }
+}
+
+/// `Biome.BIOME_INFO_NOISE.getValue(x, z, false)`.
+fn biome_info_noise(x: f64, z: f64) -> f64 {
+    f64::from(plank_game::environment::noise::biome_info_noise().get(x, z))
+}
+
+impl PlacementModifier {
+    /// `modify(context, random, origin, output)`: appends the positions this modifier makes
+    /// from `origin`, drawing from `random` in vanilla's order.
+    #[allow(clippy::too_many_lines)]
+    pub fn modify(
+        &self,
+        context: &mut PlacementContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+        output: &mut Vec<BlockPos>,
+    ) {
+        match self {
+            Self::Biome => {
+                let biome = context.level.biome(origin);
+                if context.biome_check.is_some_and(|check| check(biome)) {
+                    output.push(origin);
+                }
+            }
+            Self::Count(count) => {
+                let count = count.sample(random);
+                for _ in 0..count {
+                    output.push(origin);
+                }
+            }
+            Self::NoiseBasedCount {
+                ratio,
+                factor,
+                offset,
+            } => {
+                let noise =
+                    biome_info_noise(f64::from(origin.x) / factor, f64::from(origin.z) / factor);
+                #[allow(clippy::cast_possible_truncation)]
+                let count = ((noise + offset) * f64::from(*ratio)).ceil() as i32;
+                for _ in 0..count {
+                    output.push(origin);
+                }
+            }
+            Self::NoiseThresholdCount {
+                level,
+                below,
+                above,
+            } => {
+                let noise =
+                    biome_info_noise(f64::from(origin.x) / 200.0, f64::from(origin.z) / 200.0);
+                let count = if noise < *level { *below } else { *above };
+                for _ in 0..count {
+                    output.push(origin);
+                }
+            }
+            Self::CountOnEveryLayer(count) => {
+                let mut layer = 0;
+                loop {
+                    let mut found = false;
+                    for _ in 0..*count {
+                        let x = random.next_int_bounded(16) + origin.x;
+                        let z = random.next_int_bounded(16) + origin.z;
+                        let start = context.level.height_at(
+                            plank_world::HeightmapKind::MotionBlocking,
+                            x,
+                            z,
+                        );
+                        if let Some(y) = find_on_ground_y(context.level, x, start, z, layer) {
+                            output.push(BlockPos::new(x, y, z));
+                            found = true;
+                        }
+                    }
+                    layer += 1;
+                    if !found {
+                        break;
+                    }
+                }
+            }
+            Self::InSquare => {
+                let x = random.next_int_bounded(16) + origin.x;
+                let z = random.next_int_bounded(16) + origin.z;
+                output.push(BlockPos::new(x, origin.y, z));
+            }
+            Self::Heightmap(name) => {
+                let height = context
+                    .level
+                    .height_at(heightmap_kind(name), origin.x, origin.z);
+                if height > context.level.min_y() {
+                    output.push(BlockPos::new(origin.x, height, origin.z));
+                }
+            }
+            Self::HeightRange(height) => {
+                let y = height.sample(random, context.heights);
+                output.push(BlockPos::new(origin.x, y, origin.z));
+            }
+            Self::Offset { x, y, z } => {
+                let dx = x.sample(random);
+                let dy = y.sample(random);
+                let dz = z.sample(random);
+                output.push(BlockPos::new(origin.x + dx, origin.y + dy, origin.z + dz));
+            }
+            Self::RarityFilter(chance) => {
+                #[allow(clippy::cast_precision_loss)]
+                let threshold = 1.0f32 / *chance as f32;
+                if random.next_float() < threshold {
+                    output.push(origin);
+                }
+            }
+            Self::RandomChance(chance) => {
+                if random.next_float() < *chance {
+                    output.push(origin);
+                }
+            }
+            Self::BlockPredicateFilter(predicate) => {
+                if predicate.test(context.level, origin) {
+                    output.push(origin);
+                }
+            }
+            Self::EnvironmentScan {
+                direction,
+                max_steps,
+                allowed,
+                target,
+            } => {
+                let (dx, dy, dz) = scan_step(direction);
+                let mut pos = origin;
+                if !allowed.test(context.level, pos) {
+                    return;
+                }
+                for _ in 0..*max_steps {
+                    if target.test(context.level, pos) {
+                        output.push(pos);
+                        return;
+                    }
+                    pos = BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
+                    if context.level.is_outside_build_height(pos.y) {
+                        return;
+                    }
+                    if !allowed.test(context.level, pos) {
+                        break;
+                    }
+                }
+                if target.test(context.level, pos) {
+                    output.push(pos);
+                }
+            }
+            Self::FixedPlacement(positions) => {
+                let (chunk_x, chunk_z) = (origin.x >> 4, origin.z >> 4);
+                for position in positions {
+                    if position.x >> 4 == chunk_x && position.z >> 4 == chunk_z {
+                        output.push(BlockPos::new(position.x, position.y, position.z));
+                    }
+                }
+            }
+            Self::SurfaceRelativeThreshold {
+                heightmap,
+                min,
+                max,
+            } => {
+                let surface = i64::from(context.level.height_at(
+                    heightmap_kind(heightmap),
+                    origin.x,
+                    origin.z,
+                ));
+                let low = surface + i64::from(*min);
+                let high = surface + i64::from(*max);
+                let y = i64::from(origin.y);
+                if low <= y && y <= high {
+                    output.push(origin);
+                }
+            }
+            Self::SurfaceWaterDepth(max_depth) => {
+                let floor = context.level.height_at(
+                    plank_world::HeightmapKind::OceanFloor,
+                    origin.x,
+                    origin.z,
+                );
+                let surface = context.level.height_at(
+                    plank_world::HeightmapKind::WorldSurface,
+                    origin.x,
+                    origin.z,
+                );
+                if surface - floor <= *max_depth {
+                    output.push(origin);
+                }
+            }
+            Self::Cuboid {
+                xz_size,
+                y_size,
+                include_edges,
+                include_interior,
+            } => {
+                let height = y_size.sample(random);
+                let width = xz_size.sample(random);
+                let length = xz_size.sample(random);
+                let edges = *include_edges;
+                for x in 0..=width {
+                    for y in 0..=height {
+                        for z in 0..=length {
+                            let x_edge = x == 0 || x == width;
+                            let y_edge = y == 0 || y == height;
+                            let z_edge = z == 0 || z == length;
+                            if (edges || !y_edge || (!x_edge && !z_edge))
+                                && (edges || !x_edge || !z_edge)
+                                && (*include_interior || x_edge || y_edge || z_edge)
+                            {
+                                output.push(BlockPos::new(
+                                    origin.x + x,
+                                    origin.y + y,
+                                    origin.z + z,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            Self::RandomlySelected(placements) => {
+                let len = i32::try_from(placements.len()).unwrap_or(1);
+                let index = usize::try_from(random.next_int_bounded(len)).unwrap_or(0);
+                placements[index].modify(context, random, origin, output);
+            }
+        }
+    }
 }

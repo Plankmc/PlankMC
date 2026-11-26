@@ -119,6 +119,21 @@ impl CarverSet {
         settings: &CompiledNoiseSettings,
         chunk: &mut Chunk,
     ) -> Result<(), CarverError> {
+        let surface = SurfaceGenerator::new(seed, "minecraft:overworld", settings)
+            .map_err(|cause| error(cause.to_string()))?;
+        self.carve_with_surface(seed, settings, &surface, chunk);
+        Ok(())
+    }
+
+    /// [`CarverSet::carve`] with the caller's surface generator, which re-evaluates the
+    /// surface of exposed columns.
+    pub fn carve_with_surface(
+        &self,
+        seed: i64,
+        settings: &CompiledNoiseSettings,
+        surface: &SurfaceGenerator<'_>,
+        chunk: &mut Chunk,
+    ) {
         let mut mask = CarvingMask::new(
             settings.min_y() + 1,
             settings.min_y() + settings.height() - 8,
@@ -136,10 +151,7 @@ impl CarverSet {
                 }
             }
         }
-        let surface = SurfaceGenerator::new(seed, "minecraft:overworld", settings)
-            .map_err(|cause| error(cause.to_string()))?;
-        apply_mask(settings, &surface, chunk, &mask);
-        Ok(())
+        apply_mask(settings, surface, chunk, &mask);
     }
 }
 

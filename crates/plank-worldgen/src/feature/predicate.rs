@@ -2,7 +2,13 @@
 
 use serde_json::{Map, Value};
 
-use super::provider::{ProviderError, VerticalAnchor};
+use plank_data::physics::{self, SupportType};
+use plank_game::world::Direction;
+use plank_types::BlockPos;
+
+use super::blockset::{BlockSet, FluidSet};
+use super::level::FeatureLevel;
+use super::provider::{HeightContext, ProviderError, VerticalAnchor};
 
 /// Relative block coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +19,13 @@ pub struct Offset {
     pub y: i32,
     /// Z offset.
     pub z: i32,
+}
+
+impl Offset {
+    /// `pos` moved by this offset.
+    pub const fn apply(self, pos: BlockPos) -> BlockPos {
+        BlockPos::new(pos.x + self.x, pos.y + self.y, pos.z + self.z)
+    }
 }
 
 /// A compiled block predicate.
@@ -28,17 +41,20 @@ pub enum BlockPredicate {
     /// Negates a nested predicate.
     Not(Box<BlockPredicate>),
     /// Block belongs to a block tag.
-    MatchingBlockTag { tag: String, offset: Offset },
-    /// Block is one of the listed block ids.
-    MatchingBlocks { blocks: Vec<String>, offset: Offset },
-    /// Fluid is one of the listed fluid ids.
-    MatchingFluids { fluids: Vec<String>, offset: Offset },
+    MatchingBlockTag { tag: BlockSet, offset: Offset },
+    /// Block is one of the listed blocks.
+    MatchingBlocks { blocks: BlockSet, offset: Offset },
+    /// Fluid is one of the listed fluids.
+    MatchingFluids { fluids: FluidSet, offset: Offset },
     /// Block has a sturdy face.
-    HasSturdyFace { direction: String, offset: Offset },
+    HasSturdyFace {
+        direction: Direction,
+        offset: Offset,
+    },
     /// Block state is solid.
     Solid(Offset),
     /// State would survive at the position.
-    WouldSurvive { state: Value, offset: Offset },
+    WouldSurvive { state: u16, offset: Offset },
     /// Position is replaceable.
     Replaceable(Offset),
     /// Offset position remains inside build bounds.
@@ -57,6 +73,19 @@ pub enum BlockPredicate {
     },
 }
 
+/// A direction by its serialized name.
+pub fn direction(name: &str) -> Option<Direction> {
+    Some(match name {
+        "down" => Direction::Down,
+        "up" => Direction::Up,
+        "north" => Direction::North,
+        "south" => Direction::South,
+        "west" => Direction::West,
+        "east" => Direction::East,
+        _ => return None,
+    })
+}
+
 impl BlockPredicate {
     /// Decodes a predicate.
     pub fn decode(value: &Value) -> Result<Self, ProviderError> {
@@ -71,24 +100,26 @@ impl BlockPredicate {
                 "predicate",
             )?)?))),
             "minecraft:matching_block_tag" => Ok(Self::MatchingBlockTag {
-                tag: string(object, "tag")?.to_owned(),
+                tag: BlockSet::tag(string(object, "tag")?)?,
                 offset: offset()?,
             }),
             "minecraft:matching_blocks" => Ok(Self::MatchingBlocks {
-                blocks: strings(field(object, "blocks")?)?,
+                blocks: BlockSet::decode(field(object, "blocks")?)?,
                 offset: offset()?,
             }),
             "minecraft:matching_fluids" => Ok(Self::MatchingFluids {
-                fluids: strings(field(object, "fluids")?)?,
+                fluids: FluidSet::decode(field(object, "fluids")?)?,
                 offset: offset()?,
             }),
             "minecraft:has_sturdy_face" => Ok(Self::HasSturdyFace {
-                direction: string(object, "direction")?.to_owned(),
+                direction: direction(string(object, "direction")?)
+                    .ok_or_else(|| provider_error("unknown direction"))?,
                 offset: offset()?,
             }),
             "minecraft:solid" => Ok(Self::Solid(offset()?)),
             "minecraft:would_survive" => Ok(Self::WouldSurvive {
-                state: field(object, "state")?.clone(),
+                state: super::provider::block_state(field(object, "state")?)
+                    .ok_or_else(|| provider_error("invalid would_survive state"))?,
                 offset: offset()?,
             }),
             "minecraft:replaceable" => Ok(Self::Replaceable(offset()?)),
@@ -108,6 +139,64 @@ impl BlockPredicate {
             ))),
         }
     }
+
+    /// `test(level, pos)`.
+    pub fn test(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
+        match self {
+            Self::True => true,
+            Self::AllOf(predicates) => predicates.iter().all(|p| p.test(level, pos)),
+            Self::AnyOf(predicates) => predicates.iter().any(|p| p.test(level, pos)),
+            Self::Not(predicate) => !predicate.test(level, pos),
+            Self::MatchingBlockTag { tag, offset } => tag.contains(level.block(offset.apply(pos))),
+            Self::MatchingBlocks { blocks, offset } => {
+                blocks.contains(level.block(offset.apply(pos)))
+            }
+            Self::MatchingFluids { fluids, offset } => {
+                fluids.contains_state(level.block(offset.apply(pos)))
+            }
+            Self::HasSturdyFace { direction, offset } => {
+                physics::state(level.block(offset.apply(pos)))
+                    .is_some_and(|state| state.is_face_sturdy(*direction, SupportType::Full))
+            }
+            Self::Solid(offset) => {
+                physics::state(level.block(offset.apply(pos))).is_some_and(|state| state.solid)
+            }
+            Self::WouldSurvive { state, offset } => level.can_survive(*state, offset.apply(pos)),
+            Self::Replaceable(offset) => is_replaceable(level.block(offset.apply(pos))),
+            Self::InsideWorldBounds(offset) => !level.is_outside_build_height(offset.apply(pos).y),
+            Self::HeightRange { min, max, offset } => {
+                let context = HeightContext {
+                    min_y: level.min_y(),
+                    height: level.height(),
+                    sea_level: level.sea_level(),
+                };
+                let y = offset.apply(pos).y;
+                y >= min.resolve(context) && y <= max.resolve(context)
+            }
+            Self::VolumeMatch {
+                min,
+                max,
+                predicate,
+            } => {
+                for x in min.x..=max.x {
+                    for z in min.z..=max.z {
+                        for y in min.y..=max.y {
+                            let at = BlockPos::new(pos.x + x, pos.y + y, pos.z + z);
+                            if !predicate.test(level, at) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            }
+        }
+    }
+}
+
+/// `BlockState.canBeReplaced()`: the block's `replaceable` property.
+pub fn is_replaceable(state: u16) -> bool {
+    physics::block_of_state(state).is_some_and(|block| block.replaceable)
 }
 
 fn predicates(
@@ -119,23 +208,6 @@ fn predicates(
         .ok_or_else(|| provider_error(format!("predicate field '{name}' must be an array")))?
         .iter()
         .map(BlockPredicate::decode)
-        .collect()
-}
-
-fn strings(value: &Value) -> Result<Vec<String>, ProviderError> {
-    if let Some(value) = value.as_str() {
-        return Ok(vec![value.to_owned()]);
-    }
-    value
-        .as_array()
-        .ok_or_else(|| provider_error("expected string or string array"))?
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| provider_error("expected string"))
-        })
         .collect()
 }
 

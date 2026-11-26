@@ -42,6 +42,7 @@ pub mod density;
 pub mod feature;
 pub mod material;
 pub mod noise;
+pub mod pipeline;
 pub mod random;
 pub mod region;
 

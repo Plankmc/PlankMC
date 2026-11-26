@@ -13,7 +13,11 @@ use plank_worldgen::feature::provider::{
 };
 use plank_worldgen::feature::{FeatureCompiler, FeatureErrorKind};
 use plank_worldgen::random::Random;
-use plank_worldgen::region::{GenerationRegion, GenerationStage};
+use std::collections::HashMap;
+
+use plank_types::BlockPos;
+use plank_worldgen::feature::FeatureContext;
+use plank_worldgen::feature::level::{FeatureLevel, ProtoChunk};
 
 const CONFIGURED_TYPES: &[&str] = &[
     "minecraft:bamboo",
@@ -341,10 +345,10 @@ fn state_providers_match_vanilla_26_3() {
     );
 }
 
-fn filled_region(state: u16) -> GenerationRegion {
+fn filled_region(state: u16) -> HashMap<ChunkPos, ProtoChunk> {
     let dimension = dimension_type("minecraft:overworld").unwrap();
     let biome = plank_worldgen::biome_id("minecraft:plains").unwrap();
-    let mut chunks = Vec::new();
+    let mut chunks = HashMap::new();
     for chunk_z in -2..=1 {
         for chunk_x in -2..=1 {
             let mut chunk = Chunk::empty(ChunkPos::new(chunk_x, chunk_z), dimension, biome);
@@ -358,10 +362,44 @@ fn filled_region(state: u16) -> GenerationRegion {
                     }
                 }
             }
-            chunks.push(chunk);
+            chunks.insert(chunk.pos(), ProtoChunk::new(chunk));
         }
     }
-    GenerationRegion::new(GenerationStage::Features, ChunkPos::new(-1, -1), chunks).unwrap()
+    chunks
+}
+
+fn plains_fallback(_: i32, _: i32, _: i32) -> u32 {
+    plank_worldgen::plains_biome_id()
+}
+
+fn heights() -> HeightContext {
+    HeightContext {
+        min_y: -64,
+        height: 384,
+        sea_level: 63,
+    }
+}
+
+fn place_configured(
+    chunks: &mut HashMap<ChunkPos, ProtoChunk>,
+    feature: &plank_worldgen::feature::ConfiguredFeature,
+    random: &mut Random,
+) -> bool {
+    let mut level = FeatureLevel::new(chunks, ChunkPos::new(-1, -1), 0, 63, &plains_fallback);
+    let mut context = FeatureContext {
+        level: &mut level,
+        heights: heights(),
+    };
+    feature.place(&mut context, random, BlockPos::new(-1, 0, -1))
+}
+
+fn block_at(chunks: &HashMap<ChunkPos, ProtoChunk>, x: i32, y: i32, z: i32) -> u16 {
+    let chunk = &chunks[&ChunkPos::new(x >> 4, z >> 4)].chunk;
+    chunk.block(
+        usize::try_from(x & 15).unwrap(),
+        y,
+        usize::try_from(z & 15).unwrap(),
+    )
 }
 
 #[test]
@@ -371,11 +409,7 @@ fn ore_family_matches_the_fixed_origin_26_3_golden_across_chunk_edges() {
     let mut region = filled_region(default_state("minecraft:netherrack").unwrap());
     let mut random = Random::legacy(12_345);
 
-    assert!(
-        feature
-            .place(&mut region, &mut random, (-1, 0, -1))
-            .unwrap()
-    );
+    assert!(place_configured(&mut region, feature, &mut random));
     assert_eq!(random.next_long(), 2_793_202_081_520_123_400);
 
     let mut changed = Vec::new();
@@ -385,7 +419,7 @@ fn ore_family_matches_the_fixed_origin_26_3_golden_across_chunk_edges() {
     for y in -16..=16 {
         for z in -17..=15 {
             for x in -17..=15 {
-                let state = region.block(x, y, z).unwrap();
+                let state = block_at(&region, x, y, z);
                 if state != base {
                     changed.push((x, y, z, state));
                 }
@@ -421,14 +455,10 @@ fn scattered_ore_matches_the_fixed_origin_26_3_golden() {
     let mut region = filled_region(default_state("minecraft:netherrack").unwrap());
     let mut random = Random::legacy(12_345);
 
-    assert!(
-        feature
-            .place(&mut region, &mut random, (-1, 0, -1))
-            .unwrap()
-    );
+    assert!(place_configured(&mut region, feature, &mut random));
     assert_eq!(random.next_long(), 2_299_721_358_978_533_787);
     assert_eq!(
-        region.block(-1, 0, -1).unwrap(),
+        block_at(&region, -1, 0, -1),
         default_state("minecraft:ancient_debris").unwrap()
     );
 
@@ -438,7 +468,7 @@ fn scattered_ore_matches_the_fixed_origin_26_3_golden() {
     for y in -16..=16 {
         for z in -17..=15 {
             for x in -17..=15 {
-                let state = region.block(x, y, z).unwrap();
+                let state = block_at(&region, x, y, z);
                 changed += usize::from(state != base);
                 hash ^= u64::from(state);
                 hash = hash.wrapping_mul(0x0100_0000_01b3);
@@ -456,11 +486,7 @@ fn disk_family_matches_the_fixed_origin_26_3_golden_and_marks_neighbors() {
     let mut region = filled_region(default_state("minecraft:dirt").unwrap());
     let mut random = Random::legacy(12_345);
 
-    assert!(
-        feature
-            .place(&mut region, &mut random, (-1, 0, -1))
-            .unwrap()
-    );
+    assert!(place_configured(&mut region, feature, &mut random));
     assert_eq!(random.next_long(), -8_979_699_159_253_079_774);
 
     let mut changed = Vec::new();
@@ -470,7 +496,7 @@ fn disk_family_matches_the_fixed_origin_26_3_golden_and_marks_neighbors() {
     for y in -16..=16 {
         for z in -17..=15 {
             for x in -17..=15 {
-                let state = region.block(x, y, z).unwrap();
+                let state = block_at(&region, x, y, z);
                 if state != base {
                     changed.push((x, y, z, state));
                 }
@@ -493,14 +519,11 @@ fn disk_family_matches_the_fixed_origin_26_3_golden_and_marks_neighbors() {
         (Some(-3), Some(-1), Some(-3), Some(1), Some(1), Some(1))
     );
     assert_eq!(hash.cast_signed(), -3_978_650_486_969_446_569);
-    assert!(
-        region
-            .positions()
-            .filter_map(|pos| region.chunk(pos))
-            .any(|chunk| chunk
-                .post_processing()
-                .sections()
-                .iter()
-                .any(|section| !section.is_empty()))
-    );
+    assert!(region.values().map(|proto| &proto.chunk).any(|chunk| {
+        chunk
+            .post_processing()
+            .sections()
+            .iter()
+            .any(|section| !section.is_empty())
+    }));
 }

@@ -182,6 +182,17 @@ pub struct SurfaceGenerator<'a> {
     eroded_badlands: u32,
     frozen_ocean: u32,
     deep_frozen_ocean: u32,
+    resolver: Option<BiomeResolver<'a>>,
+}
+
+/// A noise-biome lookup for cells outside the chunk being surfaced.
+#[derive(Clone, Copy)]
+struct BiomeResolver<'a>(&'a (dyn Fn(i32, i32, i32) -> u32 + Sync));
+
+impl std::fmt::Debug for BiomeResolver<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("BiomeResolver")
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -440,7 +451,20 @@ impl<'a> SurfaceGenerator<'a> {
             eroded_badlands: required_registry_id(biomes, "minecraft:eroded_badlands")?,
             frozen_ocean: required_registry_id(biomes, "minecraft:frozen_ocean")?,
             deep_frozen_ocean: required_registry_id(biomes, "minecraft:deep_frozen_ocean")?,
+            resolver: None,
         })
+    }
+
+    /// Reads the noise biomes of neighbouring chunks from `resolver` (quart coordinates), as
+    /// the vanilla pipeline does through its region: the zoom at a chunk's edge columns can
+    /// pick a cell of the next chunk. Without it, cells outside the chunk wrap into it.
+    #[must_use]
+    pub fn with_biome_resolver(
+        mut self,
+        resolver: &'a (dyn Fn(i32, i32, i32) -> u32 + Sync),
+    ) -> Self {
+        self.resolver = Some(BiomeResolver(resolver));
+        self
     }
 
     /// Applies the complete material tree to a base-noise chunk.
@@ -915,6 +939,12 @@ impl<'a> SurfaceGenerator<'a> {
         let min_quart_y = chunk.min_section_y() * 4;
         let max_quart_y = min_quart_y + i32::try_from(chunk.sections().len() * 4).unwrap_or(0) - 1;
         let quart_y = quart_y.clamp(min_quart_y, max_quart_y);
+        if let Some(resolver) = self.resolver {
+            let pos = chunk.pos();
+            if quart_x >> 2 != pos.x || quart_z >> 2 != pos.z {
+                return (resolver.0)(quart_x, quart_y, quart_z);
+            }
+        }
         let section = usize::try_from((quart_y >> 2) - chunk.min_section_y()).unwrap_or(0);
         let local_x = usize::try_from(quart_x & 3).unwrap_or(0);
         let local_y = usize::try_from(quart_y & 3).unwrap_or(0);

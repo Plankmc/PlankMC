@@ -71,6 +71,17 @@ impl MultiNoiseBiomeSource {
         })
     }
 
+    /// The distinct biomes in parameter order (`BiomeSource.possibleBiomes`).
+    pub fn possible_biomes(&self) -> Vec<u32> {
+        let mut seen = Vec::new();
+        for (_, biome) in self.parameters.values() {
+            if !seen.contains(biome) {
+                seen.push(*biome);
+            }
+        }
+        seen
+    }
+
     /// Number of ordered bootstrap parameter points.
     pub fn parameter_count(&self) -> usize {
         self.parameters.values().len()

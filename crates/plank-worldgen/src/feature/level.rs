@@ -1,0 +1,661 @@
+//! The level that features read and write while a chunk is decorated (vanilla
+//! `WorldGenRegion` over proto chunks).
+//!
+//! The decorated chunk's 3×3 neighbourhood is writable. Reads reach further: within eight
+//! chunks vanilla hands out proto chunks that only hold structure starts, so blocks there read
+//! as air and heightmaps as the bottom of the world. Writes outside the 3×3 area are refused
+//! (`ensureCanWrite` is false) and the caller sees `false`, as in vanilla.
+//!
+//! Heightmaps: every chunk of the neighbourhood is at least at the terrain status, whose
+//! heightmaps are the four final kinds. Those are primed before decoration and maintained by
+//! every write (priming and maintenance agree, so this is what vanilla's lazy priming yields).
+//! The two world-generation kinds stay as the terrain step left them.
+
+use std::collections::HashMap;
+
+use plank_data::blocks;
+use plank_data::physics;
+use plank_game::environment::biome_zoom::zoomed_cell;
+use plank_game::world::{BlockWorld, Direction, WorldContext};
+use plank_types::{BlockPos, ChunkPos};
+use plank_world::{BlockEntity, Chunk, ContainerKind, HeightmapKind, SavedTick};
+
+/// `Block.UPDATE_NEIGHBORS`.
+pub const UPDATE_NEIGHBORS: u32 = 1;
+/// `Block.UPDATE_CLIENTS`.
+pub const UPDATE_CLIENTS: u32 = 2;
+/// `Block.UPDATE_ALL` (neighbours and clients).
+pub const UPDATE_ALL: u32 = 3;
+/// `Block.UPDATE_KNOWN_SHAPE`: also suppresses the post-processing mark.
+pub const UPDATE_KNOWN_SHAPE: u32 = 16;
+
+/// A chunk being generated, with the scheduled ticks a proto chunk keeps beside its blocks.
+#[derive(Debug, Clone)]
+pub struct ProtoChunk {
+    /// Blocks, biomes, heightmaps, block entities and post-processing marks.
+    pub chunk: Chunk,
+    /// `block_ticks` scheduled during generation (delay counted from generation time).
+    pub block_ticks: Vec<SavedTick>,
+    /// `fluid_ticks` scheduled during generation.
+    pub fluid_ticks: Vec<SavedTick>,
+    /// Whether this chunk has been decorated already (its features status is reached).
+    pub decorated: bool,
+}
+
+impl ProtoChunk {
+    /// Wraps a chunk that has no scheduled ticks yet.
+    pub fn new(chunk: Chunk) -> Self {
+        Self {
+            chunk,
+            block_ticks: Vec::new(),
+            fluid_ticks: Vec::new(),
+            decorated: false,
+        }
+    }
+}
+
+/// A rolling record of the writes of each placed feature, in the format of the official-jar
+/// oracle: per feature, the number of accepted `setBlock` calls and a hash over their
+/// positions and states.
+#[derive(Debug, Clone, Default)]
+pub struct Trace {
+    /// `(label, feature, writes, hash)` per placed feature, in placement order.
+    pub entries: Vec<(String, String, u32, i64)>,
+    current: Option<(String, String, u32, u64)>,
+    /// When set, the writes of the feature with this id are listed in `dumped`.
+    pub dump: Option<String>,
+    /// `(x, y, z, state)` of the dumped feature's writes.
+    pub dumped: Vec<(i32, i32, i32, u16)>,
+    /// Configured feature types that were skipped as not implemented.
+    pub unsupported: std::collections::BTreeSet<&'static str>,
+    /// When set, every entry also gets the hash of the whole 3×3 neighbourhood after the
+    /// feature (catches writes that bypass the level, like ores).
+    pub full_hash: bool,
+    /// The neighbourhood hashes, one per entry, when `full_hash` is set.
+    pub region_hashes: Vec<i64>,
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+/// One step of the oracle's hash: xor in a Java `int`, multiply by the FNV prime.
+pub fn mix(hash: u64, value: i32) -> u64 {
+    (hash ^ i64::from(value).cast_unsigned()).wrapping_mul(FNV_PRIME)
+}
+
+impl Trace {
+    /// Starts recording the writes of `feature`, closing the previous one.
+    pub fn begin(&mut self, label: &str, feature: &str) {
+        self.finish();
+        self.current = Some((label.to_owned(), feature.to_owned(), 0, FNV_OFFSET));
+    }
+
+    /// Closes the current feature.
+    pub fn finish(&mut self) {
+        if let Some((label, feature, writes, hash)) = self.current.take() {
+            self.entries
+                .push((label, feature, writes, hash.cast_signed()));
+        }
+    }
+
+    fn record(&mut self, pos: BlockPos, state: u16) {
+        if let Some((_, feature, writes, hash)) = &mut self.current {
+            *writes += 1;
+            *hash = mix(mix(mix(mix(*hash, pos.x), pos.y), pos.z), i32::from(state));
+            if self.dump.as_deref() == Some(feature.as_str()) {
+                self.dumped.push((pos.x, pos.y, pos.z, state));
+            }
+        }
+    }
+}
+
+/// The level features see (vanilla `WorldGenRegion` during the features step).
+pub struct FeatureLevel<'a> {
+    chunks: &'a mut HashMap<ChunkPos, ProtoChunk>,
+    center: ChunkPos,
+    seed: i64,
+    zoom_seed: i64,
+    sea_level: i32,
+    min_y: i32,
+    height: i32,
+    biome_fallback: &'a dyn Fn(i32, i32, i32) -> u32,
+    trace: Option<&'a mut Trace>,
+    context: WorldContext,
+    unsupported: std::collections::BTreeSet<&'static str>,
+}
+
+impl std::fmt::Debug for FeatureLevel<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FeatureLevel")
+            .field("center", &self.center)
+            .field("seed", &self.seed)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Air, the state of blocks in chunks outside the generated neighbourhood.
+fn air() -> u16 {
+    0
+}
+
+fn void_air() -> u16 {
+    use std::sync::OnceLock;
+    static STATE: OnceLock<u16> = OnceLock::new();
+    *STATE.get_or_init(|| blocks::default_state("minecraft:void_air").unwrap_or(0))
+}
+
+/// The position `(dx, dy, dz)` away from `pos`.
+pub const fn offset(pos: BlockPos, dx: i32, dy: i32, dz: i32) -> BlockPos {
+    BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz)
+}
+
+/// The position next to `pos` towards `direction`.
+pub const fn step(pos: BlockPos, direction: Direction) -> BlockPos {
+    plank_game::world::relative(pos, direction)
+}
+
+impl<'a> FeatureLevel<'a> {
+    /// A level centred on `center`, whose 3×3 neighbourhood must be in `chunks`.
+    /// `biome_fallback` answers noise-biome reads (quart coordinates) outside the
+    /// neighbourhood from the biome source.
+    pub fn new(
+        chunks: &'a mut HashMap<ChunkPos, ProtoChunk>,
+        center: ChunkPos,
+        seed: i64,
+        sea_level: i32,
+        biome_fallback: &'a dyn Fn(i32, i32, i32) -> u32,
+    ) -> Self {
+        let (min_y, height) = chunks.get(&center).map_or((-64, 384), |proto| {
+            (
+                proto.chunk.min_y(),
+                i32::try_from(proto.chunk.height()).unwrap_or(384),
+            )
+        });
+        Self {
+            chunks,
+            center,
+            seed,
+            zoom_seed: plank_game::environment::biome_zoom::hashed_seed(seed),
+            sea_level,
+            min_y,
+            height,
+            biome_fallback,
+            trace: None,
+            context: WorldContext::new(512, seed),
+            unsupported: std::collections::BTreeSet::new(),
+        }
+    }
+
+    /// Records every accepted write into `trace`.
+    #[must_use]
+    pub fn with_trace(mut self, trace: &'a mut Trace) -> Self {
+        self.trace = Some(trace);
+        self
+    }
+
+    /// Starts a trace entry for the next placed feature.
+    pub fn trace_begin(&mut self, label: &str, feature: &str) {
+        self.trace_finish();
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.begin(label, feature);
+        }
+    }
+
+    /// Closes the current trace entry.
+    pub fn trace_finish(&mut self) {
+        let open = self
+            .trace
+            .as_deref()
+            .is_some_and(|trace| trace.current.is_some());
+        if !open {
+            return;
+        }
+        let region = if self.trace.as_deref().is_some_and(|trace| trace.full_hash) {
+            Some(self.region_hash())
+        } else {
+            None
+        };
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.finish();
+            if let Some(hash) = region {
+                trace.region_hashes.push(hash);
+            }
+        }
+    }
+
+    /// The oracle's neighbourhood hash: each 3×3 chunk's block hash, mixed as two `int`s.
+    fn region_hash(&self) -> i64 {
+        let mut hash = FNV_OFFSET;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let pos = ChunkPos::new(self.center.x + dx, self.center.z + dz);
+                let chunk_hash = self
+                    .proto(pos)
+                    .map_or(0, |proto| crate::pipeline::chunk_block_hash(&proto.chunk));
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    hash = mix(hash, chunk_hash as i32);
+                    hash = mix(hash, (chunk_hash.cast_unsigned() >> 32) as i32);
+                }
+            }
+        }
+        hash.cast_signed()
+    }
+
+    /// Every biome stored in the chunk at `pos`, if it is in the level.
+    pub fn chunk_biomes(&self, pos: ChunkPos) -> Option<std::collections::BTreeSet<u32>> {
+        let proto = self.proto(pos)?;
+        let mut biomes = std::collections::BTreeSet::new();
+        for section in proto.chunk.sections() {
+            for index in 0..64 {
+                biomes.insert(section.biomes().get(index));
+            }
+        }
+        Some(biomes)
+    }
+
+    /// Records a configured feature type that placed nothing because it is not implemented.
+    pub fn note_unsupported(&mut self, kind: &'static str) {
+        self.unsupported.insert(kind);
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.unsupported.insert(kind);
+        }
+    }
+
+    /// The configured feature types that were skipped as not implemented.
+    pub fn unsupported(&self) -> &std::collections::BTreeSet<&'static str> {
+        &self.unsupported
+    }
+
+    /// The chunk being decorated.
+    pub const fn center(&self) -> ChunkPos {
+        self.center
+    }
+
+    /// The world seed.
+    pub const fn seed(&self) -> i64 {
+        self.seed
+    }
+
+    /// The generator's sea level.
+    pub const fn sea_level(&self) -> i32 {
+        self.sea_level
+    }
+
+    /// The lowest block Y.
+    pub const fn min_y(&self) -> i32 {
+        self.min_y
+    }
+
+    /// The world height in blocks.
+    pub const fn height(&self) -> i32 {
+        self.height
+    }
+
+    /// One above the highest block Y.
+    pub const fn max_y(&self) -> i32 {
+        self.min_y + self.height
+    }
+
+    /// `isOutsideBuildHeight(y)`.
+    pub const fn is_outside_build_height(&self, y: i32) -> bool {
+        y < self.min_y || y >= self.min_y + self.height
+    }
+
+    fn proto(&self, pos: ChunkPos) -> Option<&ProtoChunk> {
+        self.chunks.get(&pos)
+    }
+
+    /// The block state at `pos` (`getBlockState`).
+    pub fn block(&self, pos: BlockPos) -> u16 {
+        if self.is_outside_build_height(pos.y) {
+            return void_air();
+        }
+        match self.proto(pos.chunk()) {
+            Some(proto) => proto.chunk.block(
+                usize::try_from(pos.x & 15).unwrap_or(0),
+                pos.y,
+                usize::try_from(pos.z & 15).unwrap_or(0),
+            ),
+            None => air(),
+        }
+    }
+
+    /// `isEmptyBlock`: the state at `pos` is air.
+    pub fn is_empty(&self, pos: BlockPos) -> bool {
+        blocks::is_air(self.block(pos))
+    }
+
+    /// The fluid of the state at `pos`.
+    pub fn fluid(&self, pos: BlockPos) -> physics::Fluid {
+        physics::state(self.block(pos)).map_or(physics::Fluid::Empty, |state| state.fluid)
+    }
+
+    /// `ensureCanWrite`: the chunk of `pos` is in the 3×3 write zone.
+    pub fn can_write(&self, pos: BlockPos) -> bool {
+        let chunk = pos.chunk();
+        (chunk.x - self.center.x).abs() <= 1 && (chunk.z - self.center.z).abs() <= 1
+    }
+
+    /// `setBlock(pos, state, flags)`: whether the write was accepted (in the write zone).
+    pub fn set_block(&mut self, pos: BlockPos, state: u16, flags: u32) -> bool {
+        if !self.can_write(pos) {
+            return false;
+        }
+        let outside = self.is_outside_build_height(pos.y);
+        if let Some(proto) = self.chunks.get_mut(&pos.chunk())
+            && !outside
+        {
+            let chunk = &mut proto.chunk;
+            let (x, z) = (
+                usize::try_from(pos.x & 15).unwrap_or(0),
+                usize::try_from(pos.z & 15).unwrap_or(0),
+            );
+            let old = chunk.block(x, pos.y, z);
+            let section_empty = chunk
+                .sections()
+                .get(usize::try_from((pos.y - chunk.min_y()) >> 4).unwrap_or(0))
+                .is_some_and(|section| section.is_empty());
+            let skip = section_empty && is_plain_air(state);
+            if !skip {
+                chunk.set_block(x, pos.y, z, state);
+                let expected = plank_world::expected_block_entity(state);
+                if let Some(kind) = expected {
+                    let local = plank_world::LocalPos::from_block(pos.x, pos.y, pos.z);
+                    let keep = chunk
+                        .block_entities()
+                        .get(local)
+                        .is_some_and(|entity| entity.kind == kind);
+                    if !keep
+                        && let Some(mut entity) = BlockEntity::new_at(kind, pos.x, pos.y, pos.z)
+                    {
+                        let fields =
+                            plank_game::blocks::families::block_entity::default_fields(kind);
+                        for (key, value) in fields.iter() {
+                            entity.nbt.insert(key, value.clone());
+                        }
+                        chunk.block_entities_mut().insert(local, entity);
+                    }
+                } else if plank_world::expected_block_entity(old).is_some() {
+                    chunk
+                        .block_entities_mut()
+                        .remove(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z));
+                }
+            }
+            if flags & UPDATE_KNOWN_SHAPE == 0
+                && let Some(target) = post_process_pos(state, pos)
+            {
+                self.mark_post_processing(target);
+            }
+        }
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.record(pos, state);
+        }
+        true
+    }
+
+    /// Writes a block without the region's bookkeeping, like features writing straight into a
+    /// chunk section (`BulkSectionAccess`): no heightmap update, no block entity, no trace.
+    pub fn set_block_in_section(&mut self, pos: BlockPos, state: u16) {
+        if self.is_outside_build_height(pos.y) {
+            return;
+        }
+        if let Some(proto) = self.chunks.get_mut(&pos.chunk()) {
+            let chunk = &mut proto.chunk;
+            let index = usize::try_from((pos.y - chunk.min_y()) >> 4).unwrap_or(0);
+            let local_y = usize::try_from(pos.y & 15).unwrap_or(0);
+            if let Some(section) = chunk.section_mut(index) {
+                section.set_block(
+                    usize::try_from(pos.x & 15).unwrap_or(0),
+                    local_y,
+                    usize::try_from(pos.z & 15).unwrap_or(0),
+                    state,
+                );
+            }
+        }
+    }
+
+    /// `markPosForPostProcessing`.
+    pub fn mark_post_processing(&mut self, pos: BlockPos) {
+        if self.is_outside_build_height(pos.y) {
+            return;
+        }
+        if let Some(proto) = self.chunks.get_mut(&pos.chunk()) {
+            proto.chunk.mark_post_processing(
+                usize::try_from(pos.x & 15).unwrap_or(0),
+                pos.y,
+                usize::try_from(pos.z & 15).unwrap_or(0),
+            );
+        }
+    }
+
+    /// `getHeight(type, x, z)`: the first free Y of the column.
+    pub fn height_at(&self, kind: HeightmapKind, x: i32, z: i32) -> i32 {
+        let Some(proto) = self.proto(ChunkPos::new(x >> 4, z >> 4)) else {
+            return self.min_y;
+        };
+        let chunk = &proto.chunk;
+        let column = usize::try_from((x & 15) + (z & 15) * 16).unwrap_or(0);
+        let relative = chunk.heightmaps().get(kind).map_or_else(
+            || chunk.primed_heightmap(kind).get(column),
+            |map| map.get(column),
+        );
+        chunk
+            .min_y()
+            .saturating_add(i32::try_from(relative).unwrap_or(i32::MAX))
+    }
+
+    /// `getHeightmapPos(type, pos)`.
+    pub fn heightmap_pos(&self, kind: HeightmapKind, pos: BlockPos) -> BlockPos {
+        BlockPos::new(pos.x, self.height_at(kind, pos.x, pos.z), pos.z)
+    }
+
+    /// `getNoiseBiome(quartX, quartY, quartZ)`.
+    pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
+        let chunk_pos = ChunkPos::new(quart_x >> 2, quart_z >> 2);
+        let near =
+            (chunk_pos.x - self.center.x).abs() <= 1 && (chunk_pos.z - self.center.z).abs() <= 1;
+        match self.proto(chunk_pos) {
+            Some(proto) if near => {
+                let chunk = &proto.chunk;
+                let min_quart = chunk.min_y() >> 2;
+                let max_quart = min_quart + i32::try_from(chunk.height() / 4).unwrap_or(96) - 1;
+                let y = quart_y.clamp(min_quart, max_quart) - min_quart;
+                let section = usize::try_from(y >> 2).unwrap_or(0);
+                let index = ContainerKind::Biomes.index(
+                    usize::try_from(quart_x & 3).unwrap_or(0),
+                    usize::try_from(y & 3).unwrap_or(0),
+                    usize::try_from(quart_z & 3).unwrap_or(0),
+                );
+                chunk.sections()[section].biomes().get(index)
+            }
+            _ => (self.biome_fallback)(quart_x, quart_y, quart_z),
+        }
+    }
+
+    /// `getBiome(pos)`: the zoomed biome at a block position.
+    pub fn biome(&self, pos: BlockPos) -> u32 {
+        let (x, y, z) = zoomed_cell(self.zoom_seed, pos.x, pos.y, pos.z);
+        self.noise_biome(x, y, z)
+    }
+
+    /// The block entity at `pos`, mutable.
+    pub fn block_entity_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
+        self.chunks
+            .get_mut(&pos.chunk())?
+            .chunk
+            .block_entities_mut()
+            .get_mut(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z))
+    }
+
+    /// Schedules a block tick (`scheduleTick(pos, block, delay)`).
+    pub fn schedule_block_tick(&mut self, pos: BlockPos, block: u32, delay: i32) {
+        if let Some(proto) = self.chunks.get_mut(&pos.chunk()) {
+            push_tick(&mut proto.block_ticks, pos, block, delay);
+        }
+    }
+
+    /// Schedules a fluid tick (`scheduleTick(pos, fluid, delay)`).
+    pub fn schedule_fluid_tick(&mut self, pos: BlockPos, fluid: u32, delay: i32) {
+        if let Some(proto) = self.chunks.get_mut(&pos.chunk()) {
+            push_tick(&mut proto.fluid_ticks, pos, fluid, delay);
+        }
+    }
+
+    /// `BlockState.canSurvive(level, pos)` through the game rules.
+    pub fn can_survive(&self, state: u16, pos: BlockPos) -> bool {
+        plank_game::blocks::families::can_survive(self, state, pos)
+    }
+}
+
+fn push_tick(ticks: &mut Vec<SavedTick>, pos: BlockPos, kind: u32, delay: i32) {
+    if ticks
+        .iter()
+        .any(|tick| tick.pos == pos && tick.kind == kind)
+    {
+        return;
+    }
+    ticks.push(SavedTick {
+        kind,
+        pos,
+        delay,
+        priority: 0,
+    });
+}
+
+fn is_plain_air(state: u16) -> bool {
+    use std::sync::OnceLock;
+    static AIR: OnceLock<u16> = OnceLock::new();
+    state == *AIR.get_or_init(|| blocks::default_state("minecraft:air").unwrap_or(0))
+}
+
+/// `BlockState.getPostProcessPos`: mushrooms mark themselves, soul sand and magma blocks the
+/// block above (their bubble columns).
+fn post_process_pos(state: u16, pos: BlockPos) -> Option<BlockPos> {
+    let name = blocks::block_of_state(state)?.name;
+    match name {
+        "minecraft:brown_mushroom" | "minecraft:red_mushroom" => Some(pos),
+        "minecraft:soul_sand" | "minecraft:magma_block" => Some(offset(pos, 0, 1, 0)),
+        _ => None,
+    }
+}
+
+impl BlockWorld for FeatureLevel<'_> {
+    fn as_dyn(&self) -> &dyn BlockWorld {
+        self
+    }
+
+    fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {
+        self
+    }
+
+    fn min_y(&self) -> i32 {
+        self.min_y
+    }
+
+    fn height(&self) -> i32 {
+        self.height
+    }
+
+    fn is_loaded(&self, pos: BlockPos) -> bool {
+        self.chunks.contains_key(&pos.chunk())
+    }
+
+    fn state(&self, pos: BlockPos) -> u16 {
+        self.block(pos)
+    }
+
+    fn write_state(&mut self, pos: BlockPos, state: u16) -> Option<plank_world::BlockWrite> {
+        let old = self.block(pos);
+        if old == state || !self.set_block(pos, state, UPDATE_KNOWN_SHAPE) {
+            return None;
+        }
+        Some(plank_world::BlockWrite {
+            old,
+            emptiness: None,
+            light_changed: false,
+        })
+    }
+
+    fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntity> {
+        self.chunks
+            .get(&pos.chunk())?
+            .chunk
+            .block_entities()
+            .get(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z))
+    }
+
+    fn block_entity_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
+        FeatureLevel::block_entity_mut(self, pos)
+    }
+
+    fn block_entity_quiet_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
+        FeatureLevel::block_entity_mut(self, pos)
+    }
+
+    fn put_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> Option<BlockEntity> {
+        self.chunks
+            .get_mut(&pos.chunk())?
+            .chunk
+            .block_entities_mut()
+            .insert(
+                plank_world::LocalPos::from_block(pos.x, pos.y, pos.z),
+                entity,
+            )
+    }
+
+    fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
+        self.chunks
+            .get_mut(&pos.chunk())?
+            .chunk
+            .block_entities_mut()
+            .remove(plank_world::LocalPos::from_block(pos.x, pos.y, pos.z))
+    }
+
+    fn block_changed(&mut self, _pos: BlockPos) {}
+
+    fn obstructing(&self, _aabb: &plank_data::shapes::Aabb) -> bool {
+        false
+    }
+
+    fn ticks(&self, _pos: BlockPos) -> Option<&plank_world::ScheduledTicks> {
+        None
+    }
+
+    fn ticks_mut(&mut self, _pos: BlockPos) -> Option<&mut plank_world::ScheduledTicks> {
+        None
+    }
+
+    fn game_time(&self) -> i64 {
+        0
+    }
+
+    fn context(&mut self) -> &mut WorldContext {
+        &mut self.context
+    }
+
+    fn context_ref(&self) -> &WorldContext {
+        &self.context
+    }
+
+    fn behaviour(&self) -> &'static dyn plank_game::blocks::BlockBehaviour {
+        plank_game::blocks::vanilla()
+    }
+
+    fn chunk_at(&self, pos: ChunkPos) -> Option<&Chunk> {
+        self.chunks.get(&pos).map(|proto| &proto.chunk)
+    }
+
+    fn is_block_ticking(&self, _pos: ChunkPos) -> bool {
+        false
+    }
+
+    fn container_viewers(&self) -> &[plank_game::world::ContainerViewer] {
+        &[]
+    }
+
+    fn players(&self) -> &[plank_game::world::PlayerFacts] {
+        &[]
+    }
+}

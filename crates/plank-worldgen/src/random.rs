@@ -55,6 +55,9 @@ pub struct Random {
 enum RandomKind {
     Xoroshiro(Xoroshiro),
     Legacy(LegacyRandom),
+    /// `WorldgenRandom` over a xoroshiro source: the legacy API (`next(bits)`-based
+    /// `nextInt`, `nextFloat`, ...) fed by the top bits of xoroshiro's `nextLong`.
+    WorldgenXoroshiro(Xoroshiro),
 }
 
 impl Random {
@@ -82,13 +85,62 @@ impl Random {
         Self::from_legacy(LegacyRandom::new(seed))
     }
 
-    /// `setSeed(seed)`.
+    /// The decoration random (`new WorldgenRandom(new XoroshiroRandomSource(seed))`): the
+    /// legacy `next(bits)` API over xoroshiro bits.
+    pub fn worldgen(seed: i64) -> Self {
+        Self {
+            source: RandomKind::WorldgenXoroshiro(Xoroshiro::new(seed)),
+            next_gaussian: None,
+        }
+    }
+
+    /// `setSeed(seed)`. A [`Random::worldgen`] source reseeds its xoroshiro delegate only and
+    /// keeps a cached Gaussian, as `WorldgenRandom.setSeed` does not reset it.
     pub fn set_seed(&mut self, seed: i64) {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => *random = Xoroshiro::new(seed),
             RandomKind::Legacy(random) => *random = LegacyRandom::new(seed),
+            RandomKind::WorldgenXoroshiro(random) => {
+                *random = Xoroshiro::new(seed);
+                return;
+            }
         }
         self.next_gaussian = None;
+    }
+
+    /// `WorldgenRandom.setDecorationSeed`: reseeds for a chunk's decoration and returns the
+    /// decoration seed.
+    pub fn set_decoration_seed(&mut self, seed: i64, block_x: i32, block_z: i32) -> i64 {
+        self.set_seed(seed);
+        let x_scale = self.next_long() | 1;
+        let z_scale = self.next_long() | 1;
+        let result = (i64::from(block_x)
+            .wrapping_mul(x_scale)
+            .wrapping_add(i64::from(block_z).wrapping_mul(z_scale)))
+            ^ seed;
+        self.set_seed(result);
+        result
+    }
+
+    /// `WorldgenRandom.setFeatureSeed`.
+    pub fn set_feature_seed(&mut self, decoration_seed: i64, index: i32, step: i32) {
+        self.set_seed(
+            decoration_seed
+                .wrapping_add(i64::from(index))
+                .wrapping_add(i64::from(10_000i32.wrapping_mul(step))),
+        );
+    }
+
+    /// The legacy `next(bits)`: the LCG's own bits, or the top bits of xoroshiro's `nextLong`.
+    fn next_bits(&mut self, bits: u32) -> i32 {
+        match &mut self.source {
+            RandomKind::Legacy(random) => random.next(bits),
+            RandomKind::WorldgenXoroshiro(random) | RandomKind::Xoroshiro(random) => {
+                #[allow(clippy::cast_possible_truncation)]
+                let value = (random.next_long().cast_unsigned() >> (64 - bits)) as i32;
+                value
+            }
+        }
     }
 
     /// `nextBoolean`.
@@ -97,6 +149,7 @@ impl Random {
             // The xoroshiro source reads the low bit of the raw next `long`.
             RandomKind::Xoroshiro(random) => (random.next_long() & 1) != 0,
             RandomKind::Legacy(random) => random.next(1) != 0,
+            RandomKind::WorldgenXoroshiro(_) => self.next_bits(1) != 0,
         }
     }
 
@@ -104,7 +157,7 @@ impl Random {
     #[must_use]
     pub fn fork(&mut self) -> Self {
         match &mut self.source {
-            RandomKind::Xoroshiro(random) => {
+            RandomKind::Xoroshiro(random) | RandomKind::WorldgenXoroshiro(random) => {
                 let lo = random.next_long();
                 let hi = random.next_long();
                 Self::from_xoroshiro(Xoroshiro::from_seed128(Seed128 {
@@ -119,7 +172,7 @@ impl Random {
     /// `forkPositional`: the positional factory of this source.
     pub fn fork_positional(&mut self) -> PositionalRandomFactory {
         match &mut self.source {
-            RandomKind::Xoroshiro(random) => {
+            RandomKind::Xoroshiro(random) | RandomKind::WorldgenXoroshiro(random) => {
                 let lo = random.next_long();
                 let hi = random.next_long();
                 PositionalRandomFactory::Xoroshiro {
@@ -156,6 +209,11 @@ impl RandomSource for Random {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => random.next_long(),
             RandomKind::Legacy(random) => random.next_long(),
+            RandomKind::WorldgenXoroshiro(_) => {
+                let upper = i64::from(self.next_bits(32));
+                let lower = i64::from(self.next_bits(32));
+                (upper << 32).wrapping_add(lower)
+            }
         }
     }
 
@@ -163,6 +221,7 @@ impl RandomSource for Random {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => random.next_int(),
             RandomKind::Legacy(random) => random.next_int(),
+            RandomKind::WorldgenXoroshiro(_) => self.next_bits(32),
         }
     }
 
@@ -170,6 +229,23 @@ impl RandomSource for Random {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => random.next_int_bounded(bound),
             RandomKind::Legacy(random) => random.next_int_bounded(bound),
+            RandomKind::WorldgenXoroshiro(_) => {
+                if bound <= 0 {
+                    return 0;
+                }
+                if bound.isolate_lowest_one() == bound {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let value = ((i64::from(bound) * i64::from(self.next_bits(31))) >> 31) as i32;
+                    return value;
+                }
+                loop {
+                    let sample = self.next_bits(31);
+                    let modulo = sample % bound;
+                    if sample.wrapping_sub(modulo).wrapping_add(bound - 1) >= 0 {
+                        return modulo;
+                    }
+                }
+            }
         }
     }
 
@@ -177,6 +253,11 @@ impl RandomSource for Random {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => random.next_float(),
             RandomKind::Legacy(random) => random.next_float(),
+            RandomKind::WorldgenXoroshiro(_) => {
+                #[allow(clippy::cast_precision_loss)]
+                let bits = self.next_bits(24) as f32;
+                bits * (1.0 / 16_777_216.0)
+            }
         }
     }
 
@@ -184,6 +265,13 @@ impl RandomSource for Random {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => random.next_double(),
             RandomKind::Legacy(random) => random.next_double(),
+            RandomKind::WorldgenXoroshiro(_) => {
+                let upper = i64::from(self.next_bits(26));
+                let lower = i64::from(self.next_bits(27));
+                #[allow(clippy::cast_precision_loss)]
+                let combined = ((upper << 27) + lower) as f64;
+                combined * (1.0 / 9_007_199_254_740_992.0)
+            }
         }
     }
 }

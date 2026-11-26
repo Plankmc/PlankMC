@@ -2,21 +2,34 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
 use self::config::FeatureKind;
+use self::level::FeatureLevel;
+use self::placement::PlacementContext;
 use self::placement::PlacementModifier;
 use self::predicate::BlockPredicate;
-use self::provider::{BlockStateProvider, FloatProvider, HeightProvider, IntProvider};
+use self::provider::{
+    BlockStateProvider, FloatProvider, HeightContext, HeightProvider, IntProvider,
+};
 use crate::random::Random;
-use crate::region::{GenerationRegion, RegionError};
+use plank_types::BlockPos;
 
+pub mod blockset;
+pub mod cave;
+pub mod composite;
 pub mod config;
+pub mod decorate;
+pub mod level;
 pub mod placement;
 pub mod predicate;
 pub mod provider;
+pub mod surface;
+pub mod tree;
 pub mod underground;
+pub mod vegetation;
 
 /// Broad category of feature compilation failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,85 +74,77 @@ impl fmt::Display for FeatureError {
 
 impl std::error::Error for FeatureError {}
 
+/// What a configured feature sees while it is placed (`FeaturePlaceContext`): the level and
+/// the generator's vertical limits.
+pub struct FeatureContext<'c, 'a> {
+    /// The level being decorated.
+    pub level: &'c mut FeatureLevel<'a>,
+    /// The generator's bottom, depth and sea level (`WorldGenerationContext`).
+    pub heights: HeightContext,
+}
+
+impl fmt::Debug for FeatureContext<'_, '_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FeatureContext")
+            .field("level", &self.level)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The placement algorithm of one configured feature type (`Feature.place`).
+pub trait Placer: fmt::Debug + Send + Sync {
+    /// Places the feature at `origin`; whether anything was placed.
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool;
+}
+
+/// A configured feature type that has no implementation yet: it places nothing and records
+/// its type on the level so callers can tell incomplete decoration apart.
+#[derive(Debug)]
+struct Unsupported(FeatureKind);
+
+impl Placer for Unsupported {
+    fn place(&self, context: &mut FeatureContext<'_, '_>, _: &mut Random, _: BlockPos) -> bool {
+        context.level.note_unsupported(self.0.id());
+        false
+    }
+}
+
 /// A compiled configured feature.
 #[derive(Debug, Clone)]
 pub struct ConfiguredFeature {
     kind: FeatureKind,
-    execution: FeatureExecution,
+    placer: Arc<dyn Placer>,
 }
 
 impl ConfiguredFeature {
-    /// Configured-feature type.
+    /// Registry type.
     pub fn kind(&self) -> FeatureKind {
         self.kind
     }
 
-    /// Places this configured feature at world block coordinates.
+    /// Places this configured feature at `origin` (`Feature.place`).
     pub fn place(
         &self,
-        region: &mut GenerationRegion,
+        context: &mut FeatureContext<'_, '_>,
         random: &mut Random,
-        origin: (i32, i32, i32),
-    ) -> Result<bool, FeaturePlaceError> {
-        match &self.execution {
-            FeatureExecution::Disk(config) => {
-                underground::place_disk(config, region, random, origin).map_err(Into::into)
-            }
-            FeatureExecution::Ore(config) => {
-                underground::place_ore(config, region, random, origin).map_err(Into::into)
-            }
-            FeatureExecution::ScatteredOre(config) => {
-                underground::place_scattered_ore(config, region, random, origin).map_err(Into::into)
-            }
-            FeatureExecution::Pending => Err(FeaturePlaceError::Unsupported(self.kind)),
-        }
+        origin: BlockPos,
+    ) -> bool {
+        self.placer.place(context, random, origin)
     }
-}
-
-/// Configured-feature placement failed.
-#[derive(Debug)]
-pub enum FeaturePlaceError {
-    /// A world-coordinate access left the bounded generation region.
-    Region(RegionError),
-    /// The feature family belongs to a later implementation task.
-    Unsupported(FeatureKind),
-}
-
-impl fmt::Display for FeaturePlaceError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Region(error) => error.fmt(formatter),
-            Self::Unsupported(kind) => {
-                write!(
-                    formatter,
-                    "feature placement is not implemented for {}",
-                    kind.id()
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for FeaturePlaceError {}
-
-impl From<RegionError> for FeaturePlaceError {
-    fn from(error: RegionError) -> Self {
-        Self::Region(error)
-    }
-}
-
-#[derive(Debug, Clone)]
-enum FeatureExecution {
-    Disk(Box<underground::DiskConfig>),
-    Ore(underground::OreConfig),
-    ScatteredOre(underground::OreConfig),
-    Pending,
 }
 
 /// A compiled placed feature.
 #[derive(Debug, Clone)]
 pub struct PlacedFeature {
-    configured: String,
+    id: Option<String>,
+    configured_id: Option<String>,
+    feature: Arc<ConfiguredFeature>,
     modifiers: Vec<PlacementModifier>,
 }
 
@@ -149,17 +154,192 @@ impl PlacedFeature {
         &self.modifiers
     }
 
-    /// Named configured feature this placed feature invokes.
+    /// Named configured feature this placed feature invokes (empty for an inline one).
     pub fn configured(&self) -> &str {
-        &self.configured
+        self.configured_id.as_deref().unwrap_or_default()
     }
+
+    /// The registry id of a named placed feature.
+    pub fn id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
+    /// The configured feature it places.
+    pub fn feature(&self) -> &ConfiguredFeature {
+        &self.feature
+    }
+
+    /// `PlacedFeature.place`: runs the modifiers and places the feature at every position.
+    pub fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        self.place_checked(context, random, origin, None)
+    }
+
+    /// `placeWithBiomeCheck`: like [`PlacedFeature::place`], with the `minecraft:biome`
+    /// modifier answering through `check` (whether a biome lists this placed feature).
+    pub fn place_checked(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+        check: Option<&dyn Fn(u32) -> bool>,
+    ) -> bool {
+        if self.modifiers.is_empty() {
+            return self.feature.place(context, random, origin);
+        }
+        let mut placed = false;
+        // Vanilla's `FeaturePlacer`: a depth-first stack of (position, next modifier).
+        let mut stack: Vec<(BlockPos, usize)> = vec![(origin, 0)];
+        let mut produced = Vec::new();
+        while let Some((pos, index)) = stack.pop() {
+            produced.clear();
+            {
+                let mut placement = PlacementContext {
+                    level: &mut *context.level,
+                    biome_check: check,
+                    heights: context.heights,
+                };
+                self.modifiers[index].modify(&mut placement, random, pos, &mut produced);
+            }
+            if index + 1 < self.modifiers.len() {
+                for next in produced.iter().rev() {
+                    stack.push((*next, index + 1));
+                }
+            } else {
+                let positions = std::mem::take(&mut produced);
+                for next in &positions {
+                    placed |= self.feature.place(context, random, *next);
+                }
+                produced = positions;
+            }
+        }
+        placed
+    }
+}
+
+/// Resolves configured and placed features, by name or inline, while compiling the feature
+/// payloads of each type. Named references are memoized; cycles were rejected beforehand.
+pub struct Resolver<'t> {
+    configured_values: &'t BTreeMap<String, Value>,
+    placed_values: &'t BTreeMap<String, Value>,
+    configured: BTreeMap<String, Arc<ConfiguredFeature>>,
+    placed: BTreeMap<String, Arc<PlacedFeature>>,
+}
+
+impl fmt::Debug for Resolver<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Resolver").finish_non_exhaustive()
+    }
+}
+
+impl Resolver<'_> {
+    /// A configured feature: a registry id or an inline `{"type": ...}` object.
+    pub fn configured(&mut self, value: &Value) -> Result<Arc<ConfiguredFeature>, FeatureError> {
+        if let Some(id) = value.as_str() {
+            if let Some(found) = self.configured.get(id) {
+                return Ok(Arc::clone(found));
+            }
+            let source = self
+                .configured_values
+                .get(id)
+                .ok_or_else(|| missing("configured", id))?;
+            let compiled =
+                Arc::new(
+                    compile_configured(source, self).map_err(|error| FeatureError {
+                        message: format!("{id}: {}", error.message),
+                        ..error
+                    })?,
+                );
+            self.configured.insert(id.to_owned(), Arc::clone(&compiled));
+            return Ok(compiled);
+        }
+        Ok(Arc::new(compile_configured(value, self)?))
+    }
+
+    /// A placed feature: a registry id or an inline `{"feature": ..., "placement": ...}`.
+    pub fn placed(&mut self, value: &Value) -> Result<Arc<PlacedFeature>, FeatureError> {
+        if let Some(id) = value.as_str() {
+            if let Some(found) = self.placed.get(id) {
+                return Ok(Arc::clone(found));
+            }
+            let source = self
+                .placed_values
+                .get(id)
+                .ok_or_else(|| missing("placed", id))?;
+            let mut compiled = self.compile_placed(source)?;
+            compiled.id = Some(id.to_owned());
+            let compiled = Arc::new(compiled);
+            self.placed.insert(id.to_owned(), Arc::clone(&compiled));
+            return Ok(compiled);
+        }
+        Ok(Arc::new(self.compile_placed(value)?))
+    }
+
+    fn compile_placed(&mut self, value: &Value) -> Result<PlacedFeature, FeatureError> {
+        let object = object(value)?;
+        let feature_value = field(object, "feature")?;
+        let configured_id = feature_value.as_str().map(str::to_owned);
+        let feature = self.configured(feature_value)?;
+        let modifiers = array(object, "placement")?
+            .iter()
+            .map(|value| {
+                PlacementModifier::decode(value).map_err(|error| invalid(error.to_string()))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(PlacedFeature {
+            id: None,
+            configured_id,
+            feature,
+            modifiers,
+        })
+    }
+}
+
+fn compile_configured(
+    value: &Value,
+    resolver: &mut Resolver<'_>,
+) -> Result<ConfiguredFeature, FeatureError> {
+    let kind = feature_kind(value)?;
+    let placer = decode_placer(kind, value, resolver)?;
+    Ok(ConfiguredFeature { kind, placer })
+}
+
+/// The placer of each configured feature type.
+fn decode_placer(
+    kind: FeatureKind,
+    value: &Value,
+    resolver: &mut Resolver<'_>,
+) -> Result<Arc<dyn Placer>, FeatureError> {
+    if let Some(placer) = underground::decode(kind, value, resolver)? {
+        return Ok(placer);
+    }
+    if let Some(placer) = composite::decode(kind, value, resolver)? {
+        return Ok(placer);
+    }
+    if let Some(placer) = cave::decode(kind, value, resolver)? {
+        return Ok(placer);
+    }
+    if let Some(placer) = surface::decode(kind, value, resolver)? {
+        return Ok(placer);
+    }
+    if let Some(placer) = vegetation::decode(kind, value, resolver)? {
+        return Ok(placer);
+    }
+    if let Some(placer) = tree::decode(kind, value, resolver)? {
+        return Ok(placer);
+    }
+    Ok(Arc::new(Unsupported(kind)))
 }
 
 /// Every compiled configured and placed feature.
 #[derive(Debug, Clone)]
 pub struct FeatureSet {
-    configured: BTreeMap<String, ConfiguredFeature>,
-    placed: BTreeMap<String, PlacedFeature>,
+    configured: BTreeMap<String, Arc<ConfiguredFeature>>,
+    placed: BTreeMap<String, Arc<PlacedFeature>>,
     state_providers: BTreeMap<String, BlockStateProvider>,
 }
 
@@ -176,12 +356,17 @@ impl FeatureSet {
 
     /// A named configured feature.
     pub fn configured(&self, id: &str) -> Option<&ConfiguredFeature> {
-        self.configured.get(id)
+        self.configured.get(id).map(AsRef::as_ref)
     }
 
     /// A named placed feature.
     pub fn placed(&self, id: &str) -> Option<&PlacedFeature> {
-        self.placed.get(id)
+        self.placed.get(id).map(AsRef::as_ref)
+    }
+
+    /// A named placed feature, shared.
+    pub fn placed_arc(&self, id: &str) -> Option<Arc<PlacedFeature>> {
+        self.placed.get(id).cloned()
     }
 
     /// Configured-feature registry ids used by the named table.
@@ -232,48 +417,41 @@ impl FeatureCompiler {
         let configured_values = parse_table(configured_sources)?;
         let placed_values = parse_table(placed_sources)?;
         let mut graph = BTreeMap::<Node, Vec<Node>>::new();
-        let mut configured = BTreeMap::new();
-        let mut placed = BTreeMap::new();
-        let mut state_providers = BTreeMap::new();
 
         for (id, value) in &configured_values {
             validate_primitives(value).map_err(|cause| invalid(format!("{id}: {cause}")))?;
-            let kind = feature_kind(value)?;
+            feature_kind(value)?;
             let node = Node::Configured(id.clone());
             graph.entry(node.clone()).or_default();
             validate_configured(value, &node, &configured_values, &placed_values, &mut graph)?;
-            let execution = match kind {
-                FeatureKind::Disk => {
-                    FeatureExecution::Disk(Box::new(underground::DiskConfig::decode(value)?))
-                }
-                FeatureKind::Ore => FeatureExecution::Ore(underground::OreConfig::decode(value)?),
-                FeatureKind::ScatteredOre => {
-                    FeatureExecution::ScatteredOre(underground::OreConfig::decode(value)?)
-                }
-                _ => FeatureExecution::Pending,
-            };
-            configured.insert(id.clone(), ConfiguredFeature { kind, execution });
         }
         for (id, value) in &placed_values {
             validate_primitives(value).map_err(|cause| invalid(format!("{id}: {cause}")))?;
             let node = Node::Placed(id.clone());
             graph.entry(node.clone()).or_default();
-            let (configured_id, modifiers) =
+            let (configured_id, _) =
                 validate_placed(value, &node, &configured_values, &placed_values, &mut graph)?;
-            let configured_id = configured_id.ok_or_else(|| {
-                invalid(format!(
+            if configured_id.is_none() {
+                return Err(invalid(format!(
                     "{id}: named placed feature must name a configured feature"
-                ))
-            })?;
-            placed.insert(
-                id.clone(),
-                PlacedFeature {
-                    configured: configured_id,
-                    modifiers,
-                },
-            );
+                )));
+            }
         }
         reject_cycles(&graph)?;
+
+        let mut resolver = Resolver {
+            configured_values: &configured_values,
+            placed_values: &placed_values,
+            configured: BTreeMap::new(),
+            placed: BTreeMap::new(),
+        };
+        for id in configured_values.keys() {
+            resolver.configured(&Value::String(id.clone()))?;
+        }
+        for id in placed_values.keys() {
+            resolver.placed(&Value::String(id.clone()))?;
+        }
+        let mut state_providers = BTreeMap::new();
         for &(id, source) in
             plank_data::registry::registry_data("minecraft:worldgen/block_state_provider")
                 .unwrap_or_default()
@@ -285,8 +463,8 @@ impl FeatureCompiler {
             state_providers.insert(id.to_owned(), provider);
         }
         Ok(FeatureSet {
-            configured,
-            placed,
+            configured: resolver.configured,
+            placed: resolver.placed,
             state_providers,
         })
     }

@@ -38,13 +38,43 @@ pub struct StateRule {
     pub provider: BlockStateProvider,
 }
 
-/// Compact octave-noise parameters embedded by feature state providers.
-#[derive(Debug, Clone, PartialEq)]
+/// The noise of a noise-based state provider: its `NormalNoise` parameters, instantiated with
+/// the provider's seed (`parameters.create(new WorldgenRandom(new LegacyRandomSource(seed)))`).
+#[derive(Clone)]
 pub struct StateNoise {
-    /// First octave.
+    /// `base_octave`.
     pub first_octave: i32,
-    /// Amplitudes, in octave order.
+    /// `base_amplitude`, then the amplitude modifiers.
     pub amplitudes: Vec<f64>,
+    noise: std::sync::Arc<crate::noise::NoiseStack>,
+}
+
+impl fmt::Debug for StateNoise {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StateNoise")
+            .field("first_octave", &self.first_octave)
+            .field("amplitudes", &self.amplitudes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for StateNoise {
+    fn eq(&self, other: &Self) -> bool {
+        self.first_octave == other.first_octave && self.amplitudes == other.amplitudes
+    }
+}
+
+impl StateNoise {
+    /// `noise.get(x * scale, y * scale, z * scale)` at a block position.
+    pub fn at(&self, pos: plank_types::BlockPos, scale: f64) -> f32 {
+        use crate::noise::Noise;
+        self.noise.get(
+            f64::from(pos.x) * scale,
+            f64::from(pos.y) * scale,
+            f64::from(pos.z) * scale,
+        )
+    }
 }
 
 /// Vanilla block-state providers reachable from built-in 26.3 feature data.
@@ -157,16 +187,19 @@ impl BlockStateProvider {
             "minecraft:random_block" => Ok(Self::RandomBlock(string(object, "blocks")?.to_owned())),
             "minecraft:noise" => Ok(Self::Noise {
                 seed: integer_i64(object, "seed")?,
-                noise: state_noise(field(object, "noise")?)?,
-                scale: number(object, "scale")?,
+                noise: state_noise(field(object, "noise")?, integer_i64(object, "seed")?)?,
+                scale: java_float(number(object, "scale")?),
                 states: states(field(object, "states")?)?,
             }),
             "minecraft:dual_noise" => Ok(Self::DualNoise {
                 seed: integer_i64(object, "seed")?,
-                noise: state_noise(field(object, "noise")?)?,
-                scale: number(object, "scale")?,
-                slow_noise: state_noise(field(object, "slow_noise")?)?,
-                slow_scale: number(object, "slow_scale")?,
+                noise: state_noise(field(object, "noise")?, integer_i64(object, "seed")?)?,
+                scale: java_float(number(object, "scale")?),
+                slow_noise: state_noise(
+                    field(object, "slow_noise")?,
+                    integer_i64(object, "seed")?,
+                )?,
+                slow_scale: java_float(number(object, "slow_scale")?),
                 states: states(field(object, "states")?)?,
                 variety: field(object, "variety")?
                     .as_array()
@@ -177,9 +210,9 @@ impl BlockStateProvider {
             }),
             "minecraft:noise_threshold" => Ok(Self::NoiseThreshold {
                 seed: integer_i64(object, "seed")?,
-                noise: state_noise(field(object, "noise")?)?,
-                scale: number(object, "scale")?,
-                threshold: number(object, "threshold")?,
+                noise: state_noise(field(object, "noise")?, integer_i64(object, "seed")?)?,
+                scale: java_float(number(object, "scale")?),
+                threshold: java_float(number(object, "threshold")?),
                 high_chance: float(object, "high_chance")?,
                 default_state: block_state(field(object, "default_state")?)
                     .ok_or_else(|| error("invalid default state"))?,
@@ -745,26 +778,47 @@ fn states(value: &Value) -> Result<Vec<u16>, ProviderError> {
         .collect()
 }
 
-fn state_noise(value: &Value) -> Result<StateNoise, ProviderError> {
+/// A JSON number read as a Java `float` and widened back, as the codecs store these fields.
+#[allow(clippy::cast_possible_truncation)]
+fn java_float(value: f64) -> f64 {
+    f64::from(value as f32)
+}
+
+fn state_noise(value: &Value, seed: i64) -> Result<StateNoise, ProviderError> {
     let object = object(value)?;
     let first_octave = integer(object, "base_octave")?;
-    let amplitudes = if let Some(amplitudes) = object.get("amplitudes") {
-        amplitudes
-            .as_array()
-            .ok_or_else(|| error("noise amplitudes must be an array"))?
-            .iter()
-            .map(|value| {
-                value
-                    .as_f64()
-                    .ok_or_else(|| error("noise amplitude must be a number"))
-            })
-            .collect::<Result<_, _>>()?
-    } else {
-        vec![number(object, "base_amplitude")?]
-    };
+    let base_amplitude = object
+        .get("base_amplitude")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0);
+    let octave_count = object
+        .get("octave_count")
+        .and_then(Value::as_i64)
+        .and_then(|count| i32::try_from(count).ok())
+        .unwrap_or(1);
+    let normalize = object
+        .get("normalize")
+        .is_none_or(|value| value.as_str() != Some("disabled") && value.as_bool() != Some(false));
+    let modifiers: Vec<f64> = object
+        .get("amplitude_modifiers")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |values| {
+            values.iter().filter_map(Value::as_f64).collect()
+        });
+    let parameters = crate::noise::NormalNoise::new(
+        base_amplitude,
+        first_octave,
+        octave_count,
+        normalize,
+        &modifiers,
+    );
+    let noise = parameters.create(&mut Random::legacy(seed));
+    let mut amplitudes = vec![base_amplitude];
+    amplitudes.extend(modifiers);
     Ok(StateNoise {
         first_octave,
         amplitudes,
+        noise: std::sync::Arc::new(noise),
     })
 }
 
@@ -860,4 +914,209 @@ fn error(message: impl Into<String>) -> ProviderError {
 
 pub(crate) fn provider_error(message: impl Into<String>) -> ProviderError {
     ProviderError(message.into())
+}
+
+/// The value of property `name` of `state`, if the block has it.
+pub fn property(state: u16, name: &str) -> Option<&'static str> {
+    plank_data::blocks::property_of(state, name)
+}
+
+/// `trySetValue`: `state` with property `name` set to `value`, or `state` unchanged when the
+/// block has no such property (or no such value).
+pub fn with_property(state: u16, name: &str, value: &str) -> u16 {
+    let Some(block) = plank_data::blocks::block_of_state(state) else {
+        return state;
+    };
+    let Some(values) = block.property_values(state) else {
+        return state;
+    };
+    if !values.iter().any(|(property, _)| *property == name) {
+        return state;
+    }
+    let overrides: Vec<(&str, &str)> = values
+        .iter()
+        .map(|(property, current)| {
+            if *property == name {
+                (*property, value)
+            } else {
+                (*property, *current)
+            }
+        })
+        .collect();
+    block.state_with(&overrides).unwrap_or(state)
+}
+
+/// `Util.getRandom(list, random)`.
+fn pick(states: &[u16], random: &mut Random) -> u16 {
+    let len = i32::try_from(states.len()).unwrap_or(1);
+    states[usize::try_from(random.next_int_bounded(len)).unwrap_or(0)]
+}
+
+/// `NoiseProvider.getRandomState(states, noiseValue)`.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+fn noise_pick(states: &[u16], noise: f32) -> u16 {
+    // Java float arithmetic, not a widened midpoint.
+    #[allow(clippy::manual_midpoint)]
+    let placement = ((1.0 + noise) / 2.0).clamp(0.0, 0.9999);
+    states[(placement * states.len() as f32) as usize]
+}
+
+/// `Direction.getRandom(random)`: one of the six directions in vanilla's order.
+fn random_direction(random: &mut Random) -> &'static str {
+    const NAMES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
+    NAMES[usize::try_from(random.next_int_bounded(6)).unwrap_or(0)]
+}
+
+fn axis_of(direction: &str) -> &'static str {
+    match direction {
+        "down" | "up" => "y",
+        "north" | "south" => "z",
+        _ => "x",
+    }
+}
+
+/// `Mth.clampedMap(value, fromMin, fromMax, toMin, toMax)`.
+fn clamped_map(value: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 {
+    let t = ((value - from_min) / (from_max - from_min)).clamp(0.0, 1.0);
+    to_min + t * (to_max - to_min)
+}
+
+impl BlockStateProvider {
+    /// `getState(level, random, pos)`.
+    pub fn state(
+        &self,
+        level: &super::level::FeatureLevel<'_>,
+        random: &mut Random,
+        pos: plank_types::BlockPos,
+    ) -> u16 {
+        match self {
+            Self::RuleBased { .. } | Self::RandomBlock(_) => self
+                .optional_state(level, random, pos)
+                .unwrap_or_else(|| level.block(pos)),
+            _ => self.optional_state(level, random, pos).unwrap_or(0),
+        }
+    }
+
+    /// `getOptionalState(level, random, pos)`: `None` where vanilla returns `null` (a rule
+    /// set with no matching rule and no fallback, or an empty random-block set).
+    #[allow(clippy::too_many_lines)]
+    pub fn optional_state(
+        &self,
+        level: &super::level::FeatureLevel<'_>,
+        random: &mut Random,
+        pos: plank_types::BlockPos,
+    ) -> Option<u16> {
+        match self {
+            Self::Simple(state) => Some(*state),
+            Self::Weighted(entries) => Some(select(entries, random).state(level, random, pos)),
+            Self::RandomizedInt {
+                source,
+                property: name,
+                values,
+            } => {
+                let state = source.state(level, random, pos);
+                if property(state, name).is_none() {
+                    return Some(state);
+                }
+                let value = values.sample(random).to_string();
+                Some(with_property(state, name, &value))
+            }
+            Self::RuleBased { fallback, rules } => {
+                for rule in rules {
+                    if rule.predicate.test(level, pos)
+                        && let Some(state) = rule.provider.optional_state(level, random, pos)
+                    {
+                        return Some(state);
+                    }
+                }
+                fallback
+                    .as_ref()
+                    .and_then(|fallback| fallback.optional_state(level, random, pos))
+            }
+            Self::Rotated { source, direction } => {
+                let direction = match direction {
+                    Some(direction) => direction.as_str(),
+                    None => random_direction(random),
+                };
+                let state = source.state(level, random, pos);
+                let state = with_property(state, "axis", axis_of(direction));
+                let state = with_property(state, "facing", direction);
+                Some(if axis_of(direction) == "y" {
+                    state
+                } else {
+                    with_property(state, "facing", direction)
+                })
+            }
+            Self::RandomBlock(blocks) => {
+                let set = super::blockset::BlockSet::decode(&Value::String(blocks.clone())).ok()?;
+                let ids = set.ids();
+                if ids.is_empty() {
+                    return None;
+                }
+                let len = i32::try_from(ids.len()).unwrap_or(1);
+                let block = ids[usize::try_from(random.next_int_bounded(len)).unwrap_or(0)];
+                plank_data::blocks::BLOCKS
+                    .get(usize::try_from(block).ok()?)
+                    .map(|block| block.default_state)
+            }
+            Self::Noise {
+                noise,
+                scale,
+                states,
+                ..
+            } => Some(noise_pick(states, noise.at(pos, *scale))),
+            Self::DualNoise {
+                noise,
+                scale,
+                slow_noise,
+                slow_scale,
+                states,
+                variety,
+                ..
+            } => {
+                let variety_noise = f64::from(slow_noise.at(pos, *slow_scale));
+                #[allow(clippy::cast_possible_truncation)]
+                let local_variety = clamped_map(
+                    variety_noise,
+                    -1.0,
+                    1.0,
+                    f64::from(variety[0]),
+                    f64::from(variety[1] + 1),
+                ) as i32;
+                let mut possible = Vec::new();
+                for i in 0..local_variety {
+                    let offset = plank_types::BlockPos::new(
+                        pos.x.wrapping_add(i.wrapping_mul(54_545)),
+                        pos.y,
+                        pos.z.wrapping_add(i.wrapping_mul(34_234)),
+                    );
+                    possible.push(noise_pick(states, slow_noise.at(offset, *slow_scale)));
+                }
+                Some(noise_pick(&possible, noise.at(pos, *scale)))
+            }
+            Self::NoiseThreshold {
+                noise,
+                scale,
+                threshold,
+                high_chance,
+                default_state,
+                low_states,
+                high_states,
+                ..
+            } => {
+                let local = f64::from(noise.at(pos, *scale));
+                if local < *threshold {
+                    Some(pick(low_states, random))
+                } else if random.next_float() < *high_chance {
+                    Some(pick(high_states, random))
+                } else {
+                    Some(*default_state)
+                }
+            }
+        }
+    }
 }
