@@ -221,6 +221,18 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     // combat_shield_sources (Q3)
     KnownCombat {
         test: "combat_shield_sources",
+        label: "q3 *",
+        fix: Fix::MayVary(&Fix::PaperOnlyContaining("motion arrow (")),
+        why: Q3_ARROW_SYNCS,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
+        label: "q3 *",
+        fix: Fix::MayVary(&Fix::PlankOnlyContaining("motion arrow (")),
+        why: Q3_ARROW_SYNCS,
+    },
+    KnownCombat {
+        test: "combat_shield_sources",
         label: "q3 arrow 12 at once*",
         fix: Fix::MayVary(&Fix::Unordered("motion Victim (")),
         why: Q3_ARROW_TICK,
@@ -258,6 +270,8 @@ const KNOWN_COMBAT: &[KnownCombat] = &[
     },
 ];
 
+/// A bounced arrow's motion syncs inside a real-time window: how many the window catches varies.
+const Q3_ARROW_SYNCS: &str = "real time (not a bug): a bounced summoned arrow's motion goes to trackers at wall-clock tracker passes; the 300 ms window catches one or two of them on either server";
 const CHARGE_STEP_RACE: &str = "varies between runs on both servers: the last step sound of the 0.3 charge lands before or after the kinetic hit it shares a tick with (real-time ticks); the sound itself is still compared";
 const Q3_ARROW_TICK: &str = "varies between runs on both servers: whether the `/damage` and the summoned arrow fall in the same tick; when they do, the `/damage`'s own health (990) is never sent, and the knockback motion goes out before or after the arrow's hit sound and removal; the final health 988 and the motion's value are still compared";
 
