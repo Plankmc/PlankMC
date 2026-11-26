@@ -2,8 +2,9 @@
 //! Plank, both frozen and driven with `/tick step` (M10b design §3 W3 row `SQa`, §4; decisions
 //! B2–B39; the cases of `projectiles.md` §7.2 1–14 and 18–20; spikes S1–S15 in
 //! `reference/m10-research/spikes-m10b-x1.md`, whose Paper captures are
-//! `tests/paper_m10b_projectiles.rs`). The player-shot cases (bows, crossbows, throws,
-//! tridents thrown by a player) belong to the W4 package and are not here.
+//! `tests/paper_m10b_projectiles.rs`). M10b W4 (`SQb`) adds the player-shot cases (bows,
+//! crossbows, throws, tridents, wind charges and fireworks used by scripted players; case 15–17
+//! and the thrown variants of 18–20), described after the list below.
 //!
 //! Comparison rules (M10 design D8 amended after its S1, M10b design §4): Paper's entity
 //! trackers run on the wall clock while the game is frozen, so movement is never compared
@@ -50,8 +51,37 @@
 //!   standing in fire, with fire, a lit campfire and lit candles around; a lingering strength
 //!   potion at the player's feet and its cloud to the end.
 //!
-//! Deliberate differences are pinned in [`KNOWN_PROJECTILES`] with the reason; a Plank bug
-//! found by the suite is pinned there as "plank bug, reported" until a fix batch takes it.
+//! Player-shot cases (W4, `SQb`). Players are never frozen: a draw runs in real time while the
+//! level stays frozen, and the projectile waits for the next `/tick step`. Spreads are random,
+//! so shots are compared by event lines with motions hidden (`PROJECTILES_NO_MOTION`), the draw
+//! power, speed and direction of a shot as `check:` rows (ranges both servers must satisfy), and
+//! throws are aimed at an obsidian wall whose distance puts the impact in the middle of a tick
+//! on both servers ([`wall_start`]); impact positions, a cloud's spawn point and a hurt
+//! animation's yaw (random spread) are blurred, and Paper's `/give` fake items, the end of an
+//! item cooldown (wall clock) are left out. Items are given with `/give` (Plank has no `/item`).
+//!
+//! * [`projectiles_bows`] (case 15): draws of 0, 100, 400 and 1500 ms (no arrow at a release at
+//!   once, the power grows, a full draw is a critical arrow at 3 blocks per tick along the
+//!   look), a creative draw (pickup 2), Infinity with Power, Punch and Flame, the ammunition
+//!   order (spectral arrows before arrows), a bow without arrows, a draw cancelled by a hotbar
+//!   change and a bow on its last point.
+//! * [`projectiles_crossbows`] (case 16): two players charging at once (the shared sound flags),
+//!   shots, a partial charge, Quick Charge III, Multishot with Piercing II, a crossbow charged
+//!   with a firework.
+//! * [`projectiles_throws`] (case 17, 18, 20): a snowball, an ender pearl (teleport, 5 damage,
+//!   the cooldown and a second use inside it), splash and lingering potions, a wind charge
+//!   (cooldown 10); [`projectiles_egg`] and [`projectiles_bottle`] separately (their chicks and
+//!   orbs are random and left out); [`projectiles_pearl_relog`]: a pearl in flight across its
+//!   owner's relog (the pearl leaves with the owner and comes back as it was).
+//! * [`projectiles_tridents`] (case 17 variants): released at once, thrown at a player,
+//!   thrown down and picked up, Loyalty III, Riptide II on dry land and in water.
+//! * [`projectiles_wind_impulse`] (case 18): a wind charge at the thrower's feet pushes it up.
+//! * [`projectiles_fireworks_players`] (case 19): a rocket used on the floor, a gliding player
+//!   with an elytra using a rocket and the elytra's wear.
+//!
+//! Deliberate differences are pinned in [`KNOWN_PROJECTILES`] (exact values) and
+//! [`FIXES_PROJECTILES`] (narrow fixes) with the reason; a Plank bug found by the suite is pinned
+//! there as "plank bug, reported" until a fix batch takes it.
 //!
 //! ```text
 //! cargo nextest run -p plank-testkit --features docker --test docker --profile docker \
@@ -70,11 +100,21 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
-use plank_testkit::inventory_cases::{Known, Report, clip, compare, rows, side_by_side};
+use anyhow::{Context, Result, bail};
+use plank_protocol::packets::play::{
+    ClickType, ClientTickEnd, InteractionHand, MovePlayerPos, MovePlayerRot, PlayerActionKind,
+    PlayerCommand, move_flags, player_command_action,
+};
+use plank_protocol::types::VarInt;
+use plank_testkit::client::Session;
+use plank_testkit::combat_cases::{Fix, KnownCombat, compare_combat};
+use plank_testkit::interaction::Click;
+use plank_testkit::inventory_cases::{
+    Expect, Known, Report, Row, clip, compare, rows, side_by_side,
+};
 use plank_testkit::tick_cases::{
-    EntityRender, Kind, RenderOptions, TickScript, TickServer, TickSetup, entity_tags, entity_text,
-    owner_snbt, projectile_event_lines, render_full, saved_block_entity,
+    EntityRender, Kind, OPERATOR_LEVEL, RenderOptions, TickScript, TickServer, TickSetup,
+    entity_tags, entity_text, owner_snbt, projectile_event_lines, render_full, saved_block_entity,
 };
 use plank_types::{BlockPos, ChunkPos};
 
@@ -84,7 +124,207 @@ use plank_types::{BlockPos, ChunkPos};
 
 /// Rows where Plank differs from Paper on purpose (or by a reported bug), per test
 /// (`(test, pin)`); a pin must cover a row of its test.
-const KNOWN_PROJECTILES: &[(&str, Known)] = &[];
+const KNOWN_PROJECTILES: &[(&str, Known)] = &[
+    (
+        "projectiles_pearl_relog",
+        Known {
+            label: "Delta rejoins @Alpha",
+            paper: Expect::Has("add_entity E2 player"),
+            plank: Expect::Has("add_entity E3 player"),
+            why: RELOG_ORDER,
+        },
+    ),
+    (
+        "projectiles_pearl_relog",
+        Known {
+            label: "flight 8 @Alpha",
+            paper: Expect::Has("damage_event E2 ender_pearl"),
+            plank: Expect::Has("damage_event E3 ender_pearl"),
+            why: RELOG_ORDER,
+        },
+    ),
+    (
+        "projectiles_tridents",
+        Known {
+            label: "flags seen after the spin",
+            paper: Expect::Is("6=pose 0, 8=b0"),
+            plank: Expect::Is("8=b0, 6=pose 0"),
+            why: SPIN_END_PACKETS,
+        },
+    ),
+    (
+        "projectiles_tridents",
+        Known {
+            label: "check: a use_item alone aims the release",
+            paper: Expect::Is("true"),
+            plank: Expect::Is("false"),
+            why: USE_ROTATION,
+        },
+    ),
+];
+
+const RELOG_ORDER: &str = "plank bug, reported (M10b W4-SQb): a pearl restored with its owner at the owner's join is added to the players who track it before the owner (Paper adds the owner, then its pearl, whose `data` is the owner's id); the pearl's entity label is therefore one earlier and the owner's one later; Paper also sends the owner's equipment before its add_entity";
+
+const USE_ROTATION: &str = "plank bug, reported (M10b W4-SQb): `use_item` does not snap the player to the packet's rotation for an item that is drawn and released (bow, crossbow, trident): the release shoots along the last rotation a movement packet carried (a trident thrown down with `use_item` pitch 90 flew east). Vanilla snaps the rotation at the use";
+
+const THROWER_EYE: &str = "plank bug, reported (M10b W4-SQb): a projectile thrown, shot from a crossbow or a wind charge spawns at the thrower's eye height computed from the double 1.62 where Paper (vanilla) adds the float 1.62f (-58.48000000149012 vs Paper's -58.479999996721745 for y; bow arrows are exact); the difference is 5e-9";
+
+const PLAYER_ORDER: &str = "plank bug, reported (M10b W4-SQb): the other players see a crossbow that two players finished charging in the same tick: Paper sends the first player's `charged_projectiles` equipment right after its loading_end sound, before the second player's sound; Plank sends both sounds and then the equipment (the equipment lines move, the rest of the row is compared)";
+
+const BOW_BREAK_ORDER: &str = "plank bug, reported (M10b W4-SQb): a bow breaking on its shot: Plank sends the break event (47) before the arrow's spawn, Paper after it (spawn, break event, shoot sound)";
+
+const TRIDENT_SOUND_ORDER: &str = "plank bug, reported (M10b W4-SQb): a thrown trident: Paper sends the spawn bundle and then `sound_entity item.trident.throw` on it; Plank sends the sound first, on an entity the client has not seen yet";
+
+const SPIN_END_PACKETS: &str = "plank bug, reported (M10b W4-SQb): at the end of a Riptide spin Paper sends the pose (6=pose 0) and the living flags (8=b0) in one packet; Plank sends the flags and then the pose in two";
+
+const RIPTIDE_TRAVEL: &str = "plank bug, reported (M10b W4-SQb): a Riptide spin is not travelled on the server: Paper moves the player along the spin and the watchers hear its `entity.player.swim` sounds on the way (four in this scene), Plank plays none";
+
+/// Swaps the spawn height of a projectile thrown by a player (see [`THROWER_EYE`]).
+const EYE_SWAP: Fix = Fix::Swap {
+    paper: "-58.479999996721745",
+    plank: "-58.48000000149012",
+};
+
+/// Swaps the spawn height of a thrown wind charge (see [`THROWER_EYE`]).
+const WIND_EYE_SWAP: Fix = Fix::Swap {
+    paper: "-58.37999999523163,",
+    plank: "-58.38,",
+};
+
+/// Narrow fixes (`combat_cases::Fix`) for differences found in the other rows, each naming the
+/// exact text that differs; everything else in those rows stays compared. See
+/// [`KNOWN_PROJECTILES`].
+const FIXES_PROJECTILES: &[KnownCombat] = &[
+    KnownCombat {
+        test: "projectiles_bows",
+        label: "last point*",
+        fix: Fix::Unordered("entity_event @Alpha 47"),
+        why: BOW_BREAK_ORDER,
+    },
+    KnownCombat {
+        test: "projectiles_crossbows",
+        label: "*",
+        fix: EYE_SWAP,
+        why: THROWER_EYE,
+    },
+    KnownCombat {
+        test: "projectiles_crossbows",
+        label: "firework shot*",
+        fix: Fix::Swap {
+            paper: "-58.53000000119209",
+            plank: "-58.53000000596047",
+        },
+        why: THROWER_EYE,
+    },
+    KnownCombat {
+        test: "projectiles_crossbows",
+        label: "Alpha and Bravo charge together*",
+        fix: Fix::Unordered("charged_projectiles"),
+        why: PLAYER_ORDER,
+    },
+    KnownCombat {
+        test: "projectiles_throws",
+        label: "*",
+        fix: EYE_SWAP,
+        why: THROWER_EYE,
+    },
+    KnownCombat {
+        test: "projectiles_throws",
+        label: "throw wind charge*",
+        fix: WIND_EYE_SWAP,
+        why: THROWER_EYE,
+    },
+    KnownCombat {
+        test: "projectiles_egg",
+        label: "*",
+        fix: EYE_SWAP,
+        why: THROWER_EYE,
+    },
+    KnownCombat {
+        test: "projectiles_bottle",
+        label: "*",
+        fix: EYE_SWAP,
+        why: THROWER_EYE,
+    },
+    KnownCombat {
+        test: "projectiles_pearl_relog",
+        label: "*",
+        fix: EYE_SWAP,
+        why: THROWER_EYE,
+    },
+    KnownCombat {
+        test: "projectiles_wind_impulse",
+        label: "*",
+        fix: WIND_EYE_SWAP,
+        why: THROWER_EYE,
+    },
+    KnownCombat {
+        test: "projectiles_tridents",
+        label: "trident thrown at Bravo*",
+        fix: Fix::Swap {
+            paper: "at E1 volume",
+            plank: "at #4 volume",
+        },
+        why: TRIDENT_SOUND_ORDER,
+    },
+    KnownCombat {
+        test: "projectiles_tridents",
+        label: "trident thrown down*",
+        fix: Fix::Swap {
+            paper: "at E2 volume",
+            plank: "at #5 volume",
+        },
+        why: TRIDENT_SOUND_ORDER,
+    },
+    KnownCombat {
+        test: "projectiles_tridents",
+        label: "loyalty trident thrown*",
+        fix: Fix::Swap {
+            paper: "at E3 volume",
+            plank: "at #6 volume",
+        },
+        why: TRIDENT_SOUND_ORDER,
+    },
+    KnownCombat {
+        test: "projectiles_tridents",
+        label: "trident used without a look*",
+        fix: Fix::Swap {
+            paper: "at E4 volume",
+            plank: "at #7 volume",
+        },
+        why: TRIDENT_SOUND_ORDER,
+    },
+    KnownCombat {
+        test: "projectiles_tridents",
+        label: "trident thrown at Bravo*",
+        fix: Fix::Unordered("sound_entity item.trident.throw"),
+        why: TRIDENT_SOUND_ORDER,
+    },
+    KnownCombat {
+        test: "projectiles_tridents",
+        label: "trident thrown down*",
+        fix: Fix::Unordered("sound_entity item.trident.throw"),
+        why: TRIDENT_SOUND_ORDER,
+    },
+    KnownCombat {
+        test: "projectiles_tridents",
+        label: "loyalty trident thrown*",
+        fix: Fix::Unordered("sound_entity item.trident.throw"),
+        why: TRIDENT_SOUND_ORDER,
+    },
+    KnownCombat {
+        test: "projectiles_tridents",
+        label: "trident used without a look*",
+        fix: Fix::Unordered("sound_entity item.trident.throw"),
+        why: TRIDENT_SOUND_ORDER,
+    },
+    KnownCombat {
+        test: "projectiles_tridents",
+        label: "riptide in water*",
+        fix: Fix::PaperOnlyContaining("sound entity.player.swim"),
+        why: RIPTIDE_TRAVEL,
+    },
+];
 
 // =============================================================================================
 // Running and comparing
@@ -172,9 +412,10 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
         }
     }
     let known = known_rows(test);
-    let mut failures: Vec<String> = compare(&rows, &known)
+    let fixes: Vec<KnownCombat> = FIXES_PROJECTILES
         .iter()
-        .map(|failure| clip(failure, 2500))
+        .filter(|k| k.test == test)
+        .copied()
         .collect();
     let pinned = |label: &str| {
         known.iter().any(|k| match k.label.strip_suffix('*') {
@@ -182,18 +423,17 @@ fn differential(test: &str, setup: &TickSetup, script: Script) {
             None => k.label == label,
         })
     };
+    // Rows pinned to exact values by `KNOWN_PROJECTILES`, every other row through the narrow
+    // fixes of `FIXES_PROJECTILES` (nothing else may differ).
+    let (pinned_rows, other_rows): (Vec<Row>, Vec<Row>) =
+        rows.iter().cloned().partition(|r| pinned(&r.label));
+    let mut failures: Vec<String> = compare(&pinned_rows, &known)
+        .iter()
+        .chain(compare_combat(test, &other_rows, &fixes).iter())
+        .map(|failure| clip(failure, 2500))
+        .collect();
     for row in &rows {
-        if pinned(&row.label) {
-            continue;
-        }
-        if row.paper != row.plank {
-            failures.push(format!(
-                "WHERE {}: {}",
-                row.label,
-                first_difference(&row.paper, &row.plank)
-            ));
-        }
-        if row.label.starts_with(CHECK) {
+        if row.label.starts_with(CHECK) && !pinned(&row.label) {
             for (side, value) in [("Paper", &row.paper), ("Plank", &row.plank)] {
                 if value != "true" {
                     failures.push(format!("CHECK FAILED ON {side} {}: {value}", row.label));
@@ -265,13 +505,33 @@ fn refused(answer: &str) -> bool {
 /// Runs `commands` between ticks (nothing recorded), failing on a refused one, then everyone
 /// settles.
 async fn build(s: &mut TickScript<'_>, commands: &[String]) -> Result<()> {
-    for command in commands {
-        let answer = s.query(command)?;
+    for command in commands.iter().flat_map(|c| expanded(c)) {
+        let answer = s.query(&command)?;
         if refused(&answer) {
             bail!("{:?}: `{command}` answered {answer:?}", s.kind());
         }
     }
     s.settle().await
+}
+
+/// A `loadout <who> <slot> <item>` command (see [`give`]) as the commands that do it; any
+/// other command as it is.
+fn expanded(command: &str) -> Vec<String> {
+    let Some(rest) = command.strip_prefix("loadout ") else {
+        return vec![command.to_owned()];
+    };
+    let mut parts = rest.splitn(3, ' ');
+    let (who, slot, item) = (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    );
+    let give = format!("give {who} minecraft:{item}");
+    if slot == "weapon.mainhand" {
+        vec![format!("clear {who}"), give]
+    } else {
+        vec![give]
+    }
 }
 
 /// A recorded command between ticks, failing when refused.
@@ -1763,4 +2023,1375 @@ async fn potions_script(server: &TickServer) -> Result<Report> {
 #[ignore = "differential: needs Docker (throwaway Paper)"]
 fn projectiles_potions() {
     differential("projectiles_potions", &TickSetup::default(), potions);
+}
+
+// =============================================================================================
+// Player-shot cases (W4, SQb): scripted players shoot and throw
+// =============================================================================================
+//
+// Players are never frozen, so a draw runs in real time while the level stays frozen: the
+// projectile waits for the next `/tick step`. Spreads are random (the `Motion` of a shot differs
+// between servers), so shots are compared by their event lines with motions hidden
+// ([`EntityRender::PROJECTILES_NO_MOTION`]), the draw power and the speed of a shot as
+// `check:` rows (ranges both servers must satisfy), and throws are aimed at a wall whose
+// distance puts the impact in the middle of a tick on both servers ([`wall_start`]).
+
+/// `player_action` `RELEASE_USE_ITEM` (sequence 0, as the client sends it).
+async fn release_use(s: &mut TickScript<'_>, who: &str) -> Result<()> {
+    s.session(who)?
+        .player_action(PlayerActionKind::ReleaseUseItem, p(0, 0, 0), 0, 0)
+        .await
+}
+
+/// A client's look: `move_player_rot` to `yaw`/`pitch` (on the ground) and `client_tick_end`.
+/// A draw that is released later shoots along the rotation the server last learned, which a
+/// real client sends with its movement before it uses an item.
+async fn aim(s: &mut TickScript<'_>, who: &str, yaw: f32, pitch: f32) -> Result<()> {
+    let session = s.session(who)?;
+    session
+        .send(&MovePlayerRot {
+            yaw,
+            pitch,
+            flags: move_flags::ON_GROUND,
+        })
+        .await?;
+    session.send(&ClientTickEnd).await
+}
+
+/// `who` uses its main-hand item looking at `yaw`/`pitch`; with a `hold` it keeps it for that
+/// long (plus the settle) and releases it. Recorded as one action labelled `label`.
+async fn use_main(
+    s: &mut TickScript<'_>,
+    label: &str,
+    who: &str,
+    yaw: f32,
+    pitch: f32,
+    hold: Option<u64>,
+) -> Result<()> {
+    let marks = s.begin();
+    if hold.is_some() {
+        aim(s, who, yaw, pitch).await?;
+    }
+    s.session(who)?
+        .use_item(InteractionHand::MainHand, yaw, pitch)
+        .await?;
+    if let Some(ms) = hold {
+        if ms > 0 {
+            s.wait(Duration::from_millis(ms)).await?;
+        }
+        release_use(s, who).await?;
+    }
+    s.end(label, &marks).await?;
+    Ok(())
+}
+
+/// Puts `item` in the inventory of `who` (Plank has no `/item`): `weapon.mainhand` empties the
+/// inventory first and so lands in the selected slot 0, any other slot name appends the item
+/// to the next free slot (so the order of the calls is the order of the slots). [`build`]
+/// expands it.
+fn give(who: &str, slot: &str, item: &str) -> String {
+    format!("loadout {who} {slot} {item}")
+}
+
+/// The saved entities of `chunks` whose type is one of `kinds` (`minecraft:` dropped).
+async fn saved_of(
+    s: &mut TickScript<'_>,
+    chunks: &[ChunkPos],
+    kinds: &[&str],
+) -> Result<Vec<plank_nbt::Compound>> {
+    Ok(s.saved_entity_list(chunks)
+        .await?
+        .into_iter()
+        .filter(|e| {
+            e.string("id")
+                .is_some_and(|id| kinds.contains(&id.trim_start_matches("minecraft:")))
+        })
+        .collect())
+}
+
+/// The length of an entity's saved `Motion`.
+fn speed_of(entity: &plank_nbt::Compound) -> f64 {
+    entity
+        .numbers("Motion")
+        .unwrap_or_default()
+        .iter()
+        .map(|c| c * c)
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// Puts `label` with `keys` of every entity (sorted lines), and `check: <label> speed in
+/// <lo>..<hi>` for all of them being in range.
+fn put_shots(
+    s: &mut TickScript<'_>,
+    label: &str,
+    shots: &[plank_nbt::Compound],
+    keys: &[&str],
+    range: Option<(f64, f64)>,
+) {
+    let mut lines: Vec<String> = shots.iter().map(|e| entity_text(e, keys)).collect();
+    lines.sort();
+    let value = if lines.is_empty() {
+        "-".to_owned()
+    } else {
+        lines.join(" | ")
+    };
+    s.put(label.to_owned(), value);
+    if let Some((lo, hi)) = range {
+        let ok = !shots.is_empty() && shots.iter().all(|e| (lo..hi).contains(&speed_of(e)));
+        s.put(
+            format!("check: {label} speed in {lo}..{hi}"),
+            ok.to_string(),
+        );
+    }
+}
+
+/// Puts `<label>` with the living flags (8) and pose (6) values of the `entity_data @Alpha` lines
+/// `name` received in the records labelled `prefix…`, in order (the air supply next to them
+/// counts down on the wall clock and is left out).
+fn put_flag_items(s: &mut TickScript<'_>, label: &str, prefix: &str, name: &str) {
+    let items: Vec<String> = full_lines(s, prefix, name)
+        .iter()
+        .filter_map(|l| l.strip_prefix("entity_data @Alpha ["))
+        .filter_map(|l| l.strip_suffix(']'))
+        .flat_map(|list| list.split(", ").map(str::to_owned).collect::<Vec<_>>())
+        .filter(|item| item.starts_with("8=") || item.starts_with("6="))
+        .collect();
+    s.put(label.to_owned(), items.join(", "));
+}
+
+/// Puts `check: <label> flies along <dir>`: every shot's `Motion` points within 12 degrees of
+/// `dir` (a unit vector).
+fn put_direction(
+    s: &mut TickScript<'_>,
+    label: &str,
+    shots: &[plank_nbt::Compound],
+    dir: [f64; 3],
+) {
+    let ok = !shots.is_empty()
+        && shots.iter().all(|e| {
+            let v = e.numbers("Motion").unwrap_or_default();
+            let len = speed_of(e);
+            v.len() == 3
+                && len > 0.0
+                && v.iter().zip(dir).map(|(a, b)| a * b).sum::<f64>() / len > 0.978
+        });
+    s.put(
+        format!("check: {label} flies along {dir:?}"),
+        ok.to_string(),
+    );
+}
+
+/// The wall of the throw cases: obsidian at x = [`WALL_X`], z -6..=6, y -61..=-50.
+const WALL_X: i32 = 12;
+
+/// Where a thrower must stand (x) so that a projectile thrown east at `speed` with `drag`
+/// first reaches the wall face during tick `hit_tick`, half a step either side of it.
+fn wall_start(speed: f64, drag: f64, hit_tick: u32) -> f64 {
+    let travelled = |k: u32| {
+        (0..k)
+            .map(|i| speed * drag.powi(i32::try_from(i).unwrap()))
+            .sum::<f64>()
+    };
+    f64::from(WALL_X) - f64::midpoint(travelled(hit_tick), travelled(hit_tick - 1))
+}
+
+/// The chunks every player-shot case reads back.
+fn shot_chunks() -> Vec<ChunkPos> {
+    chunks_between(p(-16, -60, -16), p(47, -60, 31))
+}
+
+// ---------------------------------------------------------------------------------------------
+// projectiles_bows (case 15)
+// ---------------------------------------------------------------------------------------------
+
+fn bows(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(bows_script(server))
+}
+
+async fn bows_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(
+        server,
+        &[
+            ("Alpha", "survival", "0.5 -60 0.5 -90 0"),
+            ("Bravo", "creative", "-3.5 -60 3.5 0 0"),
+        ],
+        EntityRender::PROJECTILES_NO_MOTION,
+    )
+    .await?;
+    let chunks = shot_chunks();
+    let kinds = ["arrow", "spectral_arrow"];
+    build(
+        &mut s,
+        &[
+            give("Alpha", "weapon.mainhand", "bow"),
+            give("Alpha", "hotbar.1", "arrow 64"),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(500)).await?;
+
+    // The draw curve: the power of a shot grows with the use ticks (the hold plus the settle);
+    // a release at once draws nothing, a full draw is a critical arrow.
+    let mut powers = Vec::new();
+    for ms in [0_u64, 100, 400, 1500] {
+        use_main(
+            &mut s,
+            &format!("draw {ms} ms"),
+            "Alpha",
+            -90.0,
+            -10.0,
+            Some(ms),
+        )
+        .await?;
+        let shots = saved_of(&mut s, &chunks, &kinds).await?;
+        powers.push(shots.first().map(|e| speed_of(e) / 3.0));
+        if ms == 1500 {
+            put_shots(
+                &mut s,
+                "full draw arrow",
+                &shots,
+                &["pickup", "crit", "PierceLevel", "damage"],
+                Some((2.9, 3.1)),
+            );
+            put_direction(&mut s, "full draw arrow", &shots, [0.985, 0.174, 0.0]);
+        } else {
+            s.put(
+                format!("arrows after the {ms} ms draw"),
+                shots.len().to_string(),
+            );
+        }
+        build(&mut s, &["kill @e[type=minecraft:arrow]".to_owned()]).await?;
+    }
+    let [none, short, medium, full] = powers[..] else {
+        bail!("four draws")
+    };
+    s.put(
+        "check: no arrow at a release at once",
+        none.is_none().to_string(),
+    );
+    s.put(
+        "check: the power grows with the draw",
+        (short.is_some_and(|a| a > 0.2)
+            && short.zip(medium).is_some_and(|(a, b)| a < b && b < 0.97)
+            && full.is_some_and(|c| c > 0.97))
+        .to_string(),
+    );
+
+    // Creative: no ammunition used, the arrow only for creative players.
+    build(&mut s, &["gamemode creative Alpha".to_owned()]).await?;
+    s.wait(Duration::from_millis(300)).await?;
+    use_main(
+        &mut s,
+        "creative full draw",
+        "Alpha",
+        -90.0,
+        -10.0,
+        Some(1500),
+    )
+    .await?;
+    let shots = saved_of(&mut s, &chunks, &kinds).await?;
+    put_shots(&mut s, "creative arrow", &shots, &["pickup", "crit"], None);
+    build(
+        &mut s,
+        &[
+            "kill @e[type=minecraft:arrow]".to_owned(),
+            "gamemode survival Alpha".to_owned(),
+            give(
+                "Alpha",
+                "weapon.mainhand",
+                "bow[enchantments={infinity:1,power:5,punch:2,flame:1}]",
+            ),
+            give("Alpha", "hotbar.1", "arrow 64"),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(300)).await?;
+
+    // Infinity, Power V, Punch II and Flame: the arrow is not used up; its damage, burning and
+    // pickup show the enchantments.
+    use_main(
+        &mut s,
+        "infinity full draw",
+        "Alpha",
+        -90.0,
+        -10.0,
+        Some(1500),
+    )
+    .await?;
+    let shots = saved_of(&mut s, &chunks, &kinds).await?;
+    put_shots(
+        &mut s,
+        "infinity arrow",
+        &shots,
+        &["pickup", "crit", "damage", "Fire"],
+        None,
+    );
+    build(
+        &mut s,
+        &[
+            "kill @e[type=minecraft:arrow]".to_owned(),
+            give("Alpha", "weapon.mainhand", "bow"),
+            give("Alpha", "hotbar.1", "spectral_arrow 8"),
+            give("Alpha", "hotbar.2", "arrow 64"),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(300)).await?;
+
+    // The ammunition search takes the first fitting stack of the inventory: the spectral arrows
+    // before the arrows.
+    use_main(
+        &mut s,
+        "spectral arrows first",
+        "Alpha",
+        -90.0,
+        -10.0,
+        Some(1500),
+    )
+    .await?;
+    let shots = saved_of(&mut s, &chunks, &kinds).await?;
+    put_shots(&mut s, "spectral shot", &shots, &["pickup", "crit"], None);
+    build(
+        &mut s,
+        &[
+            "kill @e[type=minecraft:arrow]".to_owned(),
+            "kill @e[type=minecraft:spectral_arrow]".to_owned(),
+            "clear Alpha minecraft:spectral_arrow".to_owned(),
+            "clear Alpha minecraft:arrow".to_owned(),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(300)).await?;
+
+    // No ammunition: the bow is not drawn at all.
+    use_main(
+        &mut s,
+        "draw without arrows",
+        "Alpha",
+        -90.0,
+        -10.0,
+        Some(800),
+    )
+    .await?;
+
+    // A draw cancelled by selecting another slot shoots nothing.
+    build(&mut s, &[give("Alpha", "hotbar.1", "arrow 16")]).await?;
+    s.wait(Duration::from_millis(300)).await?;
+    let marks = s.begin();
+    s.session("Alpha")?
+        .use_item(InteractionHand::MainHand, -90.0, -10.0)
+        .await?;
+    s.wait(Duration::from_millis(400)).await?;
+    s.session("Alpha")?.set_carried_item(1).await?;
+    s.end("draw then hotbar change", &marks).await?;
+    s.session("Alpha")?.set_carried_item(0).await?;
+    s.settle().await?;
+
+    // A bow on its last point breaks with the shot.
+    build(
+        &mut s,
+        &[
+            give("Alpha", "weapon.mainhand", "bow[damage=383]"),
+            give("Alpha", "hotbar.1", "arrow 16"),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(300)).await?;
+    use_main(&mut s, "last point", "Alpha", -90.0, -10.0, Some(1500)).await?;
+    finish(s, &scaffold_lines).await
+}
+
+/// Bow draws: the power curve, creative, Infinity, ammunition order and a broken bow (see the
+/// module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_bows() {
+    differential("projectiles_bows", &TickSetup::default(), bows);
+}
+
+// ---------------------------------------------------------------------------------------------
+// projectiles_crossbows (case 16)
+// ---------------------------------------------------------------------------------------------
+
+fn crossbows(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(crossbows_script(server))
+}
+
+/// Several players use their main-hand items at once and release together after `hold` ms.
+async fn use_together(
+    s: &mut TickScript<'_>,
+    label: &str,
+    who: &[&str],
+    yaw: f32,
+    pitch: f32,
+    hold: u64,
+) -> Result<()> {
+    let marks = s.begin();
+    for name in who {
+        s.session(name)?
+            .use_item(InteractionHand::MainHand, yaw, pitch)
+            .await?;
+        // The packets of two connections are handled as they arrive: a pause keeps the order.
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    s.wait(Duration::from_millis(hold)).await?;
+    for name in who {
+        release_use(s, name).await?;
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    s.end(label, &marks).await?;
+    Ok(())
+}
+
+async fn crossbows_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(
+        server,
+        &[
+            ("Alpha", "survival", "0.5 -60 0.5 -90 0"),
+            ("Bravo", "survival", "0.5 -60 4.5 -90 0"),
+            ("Charlie", "creative", "-4.5 -60 2.5 -90 0"),
+        ],
+        EntityRender::PROJECTILES_NO_MOTION,
+    )
+    .await?;
+    let chunks = shot_chunks();
+    let kinds = ["arrow", "spectral_arrow"];
+    build(
+        &mut s,
+        &[
+            give("Alpha", "weapon.mainhand", "crossbow"),
+            give("Bravo", "weapon.mainhand", "crossbow"),
+            give("Alpha", "hotbar.1", "arrow 64"),
+            give("Bravo", "hotbar.1", "arrow 64"),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(600)).await?;
+    let arrow_keys = ["pickup", "crit", "PierceLevel", "ShotAtAngle"];
+
+    // Two players charging at once: the sound flags are shared, so the start and middle sounds
+    // play once between them and the end sound twice (X1 S10).
+    use_together(
+        &mut s,
+        "Alpha and Bravo charge together",
+        &["Alpha", "Bravo"],
+        -90.0,
+        0.0,
+        1700,
+    )
+    .await?;
+    // A loaded crossbow shoots with the next use.
+    use_main(&mut s, "Alpha shoots", "Alpha", -90.0, 0.0, None).await?;
+    let shots = saved_of(&mut s, &chunks, &kinds).await?;
+    put_shots(
+        &mut s,
+        "Alpha's arrow",
+        &shots,
+        &arrow_keys,
+        Some((3.0, 3.3)),
+    );
+    put_direction(&mut s, "Alpha's arrow", &shots, [1.0, 0.0, 0.0]);
+    build(&mut s, &["kill @e[type=minecraft:arrow]".to_owned()]).await?;
+    use_main(&mut s, "Bravo shoots", "Bravo", -90.0, 0.0, None).await?;
+    build(&mut s, &["kill @e[type=minecraft:arrow]".to_owned()]).await?;
+
+    // One player alone: all three sounds; a partial charge shoots nothing.
+    use_main(
+        &mut s,
+        "Alpha charges alone",
+        "Alpha",
+        -90.0,
+        0.0,
+        Some(1700),
+    )
+    .await?;
+    use_main(&mut s, "Alpha shoots again", "Alpha", -90.0, 0.0, None).await?;
+    build(&mut s, &["kill @e[type=minecraft:arrow]".to_owned()]).await?;
+    use_main(&mut s, "partial charge", "Alpha", -90.0, 0.0, Some(300)).await?;
+    use_main(
+        &mut s,
+        "use after a partial charge",
+        "Alpha",
+        -90.0,
+        0.0,
+        Some(300),
+    )
+    .await?;
+
+    // Quick Charge III (10 ticks, no middle sound).
+    build(
+        &mut s,
+        &[
+            give(
+                "Alpha",
+                "weapon.mainhand",
+                "crossbow[enchantments={quick_charge:3}]",
+            ),
+            give("Alpha", "hotbar.1", "arrow 64"),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(300)).await?;
+    use_main(&mut s, "quick charge III", "Alpha", -90.0, 0.0, Some(800)).await?;
+    use_main(&mut s, "quick charge shot", "Alpha", -90.0, 0.0, None).await?;
+    build(&mut s, &["kill @e[type=minecraft:arrow]".to_owned()]).await?;
+
+    // Multishot with Piercing II: three arrows, the middle one a real one, the sides
+    // creative-only pickups.
+    build(
+        &mut s,
+        &[
+            give(
+                "Alpha",
+                "weapon.mainhand",
+                "crossbow[enchantments={multishot:1,piercing:2}]",
+            ),
+            give("Alpha", "hotbar.1", "arrow 64"),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(300)).await?;
+    use_main(&mut s, "multishot charge", "Alpha", -90.0, 0.0, Some(1700)).await?;
+    use_main(&mut s, "multishot shot", "Alpha", -90.0, 0.0, None).await?;
+    let shots = saved_of(&mut s, &chunks, &kinds).await?;
+    put_shots(
+        &mut s,
+        "multishot arrows",
+        &shots,
+        &arrow_keys,
+        Some((3.0, 3.3)),
+    );
+    build(&mut s, &["kill @e[type=minecraft:arrow]".to_owned()]).await?;
+
+    // A crossbow charged with a firework rocket (a component, as a chest's loot or a
+    // /give has it): the rocket flies at 1.6 and is marked as shot at an angle.
+    build(
+        &mut s,
+        &[give(
+            "Alpha",
+            "weapon.mainhand",
+            "crossbow[charged_projectiles=[{id:\"minecraft:firework_rocket\",count:1,components:{\"minecraft:fireworks\":{flight_duration:1,explosions:[{shape:\"small_ball\"}]}}}]]",
+        )],
+    )
+    .await?;
+    s.wait(Duration::from_millis(300)).await?;
+    use_main(&mut s, "firework shot", "Alpha", -90.0, 0.0, None).await?;
+    let rockets = saved_of(&mut s, &chunks, &["firework_rocket"]).await?;
+    put_shots(
+        &mut s,
+        "crossbow firework",
+        &rockets,
+        &["ShotAtAngle"],
+        Some((1.5, 1.7)),
+    );
+    let lifetimes: Vec<bool> = rockets
+        .iter()
+        .map(|e| {
+            e.get("LifeTime")
+                .and_then(plank_nbt::Tag::as_i64)
+                .is_some_and(|l| (20..=31).contains(&l))
+        })
+        .collect();
+    s.put(
+        "check: the rocket's life is 20..31 ticks",
+        (lifetimes == [true]).to_string(),
+    );
+    s.steps("firework flight", 3).await?;
+    finish(s, &|line: &str| {
+        scaffold_lines(line).and_then(|l| launch_blurred(&l))
+    })
+    .await
+}
+
+/// Crossbow charging (the two-player quirk), shots, Quick Charge, Multishot with Piercing and
+/// a firework (see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_crossbows() {
+    differential("projectiles_crossbows", &TickSetup::default(), crossbows);
+}
+
+// ---------------------------------------------------------------------------------------------
+// projectiles_throws (case 17 and the thrown variants of 18 and 20)
+// ---------------------------------------------------------------------------------------------
+
+/// `line` with every `(…)` group replaced by `(~)` when it starts with one of `prefixes`: a
+/// throw's random spread moves where it lands, so impact positions are not compared.
+fn positions_blurred(line: &str, prefixes: &[&str]) -> String {
+    if !prefixes.iter().any(|p| line.starts_with(p)) {
+        return line.to_owned();
+    }
+    let mut out = String::new();
+    let mut depth = 0;
+    for c in line.chars() {
+        match c {
+            '(' if depth == 0 => {
+                depth = 1;
+                out.push_str("(~");
+            }
+            ')' if depth == 1 => {
+                depth = 0;
+                out.push(')');
+            }
+            _ if depth > 0 => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The lines whose positions depend on the throw's spread.
+const IMPACT_LINES: &[&str] = &[
+    "player_position",
+    "level_event",
+    "sound ",
+    "explode",
+    "level_particles",
+];
+
+/// Whether `line` is the end of an item cooldown (`cooldown <item> 0`): it comes 10 or 20
+/// player ticks after the throw on the wall clock, in whichever record is running then.
+fn is_cooldown_end(line: &str) -> bool {
+    line.starts_with("cooldown ") && line.ends_with(" 0")
+}
+
+/// Whether `line` removes only entities no `add_entity` of the script named (`remove [#3]`):
+/// Paper's `/give` spawns a fake item entity for the pickup animation and removes it at the
+/// next tick, which the frozen script sees as its first step.
+fn is_fake_item_removal(line: &str) -> bool {
+    line.strip_prefix("remove [")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .is_some_and(|list| list.split(", ").all(|e| e.starts_with('#')))
+}
+
+/// The scaffolding every player-shot case leaves out: the end of an item cooldown (it comes on
+/// the wall clock) and the removal of Paper's `/give` fake items.
+#[allow(clippy::unnecessary_wraps, reason = "the shape of a LineMap")]
+fn scaffold_lines(line: &str) -> Option<String> {
+    (!is_cooldown_end(line) && !is_fake_item_removal(line)).then(|| line.to_owned())
+}
+
+/// [`scaffold_lines`], then the positions that depend on a throw's random spread blurred:
+/// impacts, a cloud's spawn point and the yaw of a hurt animation.
+fn throw_lines(line: &str) -> Option<String> {
+    let line = scaffold_lines(line)?;
+    if line.starts_with("add_entity ") && line.contains(" area_effect_cloud at (") {
+        return Some(positions_blurred(&line, &["add_entity "]));
+    }
+    if let Some(at) = line.strip_prefix("hurt_animation ").and(line.find(" yaw ")) {
+        return Some(format!("{} yaw ~", &line[..at]));
+    }
+    Some(positions_blurred(&line, IMPACT_LINES))
+}
+
+/// The distinct `cooldown <item> 0` lines `name` received, as a row.
+fn put_cooldown_ends(s: &mut TickScript<'_>, label: &str, name: &str) {
+    let mut ends: Vec<String> = trace_lines(s, name)
+        .into_iter()
+        .filter(|l| is_cooldown_end(l))
+        .collect();
+    ends.sort();
+    ends.dedup();
+    s.put(label.to_owned(), ends.join(" | "));
+}
+
+fn throws(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(throws_script(server))
+}
+
+/// The wall as a build command.
+fn wall() -> String {
+    fill(p(WALL_X, -61, -6), p(WALL_X, -50, 6), "obsidian")
+}
+
+/// One throw: Alpha stands at the start `wall_start` gives, throws east at the wall, the
+/// projectile flies `ticks` ticks (impact on the way), and everything that is not a player goes.
+async fn throw_at_wall(
+    s: &mut TickScript<'_>,
+    name: &str,
+    item: &str,
+    speed: f64,
+    drag: f64,
+    hit_tick: u32,
+    ticks: u32,
+) -> Result<()> {
+    let x = wall_start(speed, drag, hit_tick);
+    build(
+        s,
+        &[
+            format!("tp Alpha {x} -60 0.5 -90 0"),
+            give("Alpha", "weapon.mainhand", item),
+            "effect give Alpha minecraft:instant_health 1 5 true".to_owned(),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(400)).await?;
+    use_main(s, &format!("throw {name}"), "Alpha", -90.0, 0.0, None).await?;
+    s.steps(&format!("{name} flight"), ticks).await?;
+    build(s, &["kill @e[type=!minecraft:player]".to_owned()]).await
+}
+
+async fn throws_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(
+        server,
+        &[
+            ("Alpha", "survival", "8.5 -60 0.5 -90 0"),
+            ("Bravo", "creative", "-3.5 -60 3.5 0 0"),
+        ],
+        EntityRender::PROJECTILES_NO_MOTION,
+    )
+    .await?;
+    build(&mut s, &[wall()]).await?;
+    s.wait(Duration::from_millis(500)).await?;
+
+    // A snowball (event 3 on impact, no cooldown).
+    throw_at_wall(&mut s, "snowball", "snowball 3", 1.5, 0.99, 3, 5).await?;
+
+    // An ender pearl: teleports the thrower to its start-of-tick position, 5 damage, a cooldown
+    // of 20 ticks during which a second use does nothing.
+    let x = wall_start(1.5, 0.99, 3);
+    build(
+        &mut s,
+        &[
+            format!("tp Alpha {x} -60 0.5 -90 0"),
+            give("Alpha", "weapon.mainhand", "ender_pearl 4"),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(400)).await?;
+    use_main(&mut s, "throw pearl", "Alpha", -90.0, 0.0, None).await?;
+    use_main(
+        &mut s,
+        "pearl during the cooldown",
+        "Alpha",
+        -90.0,
+        0.0,
+        None,
+    )
+    .await?;
+    s.steps("pearl flight", 5).await?;
+    s.wait(Duration::from_millis(1500)).await?;
+    put_cooldown_ends(&mut s, "cooldown ends of the pearl", "Alpha");
+    build(&mut s, &["kill @e[type=!minecraft:player]".to_owned()]).await?;
+
+    // Splash and lingering potions (the cloud's first ticks), thrown with the extra upward
+    // angle potions have.
+    let potion_speed = 0.5 * 20.0_f64.to_radians().cos();
+    throw_at_wall(
+        &mut s,
+        "splash water",
+        "splash_potion[potion_contents={potion:\"minecraft:water\"}]",
+        potion_speed,
+        0.99,
+        4,
+        6,
+    )
+    .await?;
+    throw_at_wall(
+        &mut s,
+        "lingering strength",
+        "lingering_potion[potion_contents={potion:\"minecraft:strong_strength\"}]",
+        potion_speed,
+        0.99,
+        4,
+        6,
+    )
+    .await?;
+
+    // A wind charge: cooldown 10, bursts on the wall.
+    throw_at_wall(&mut s, "wind charge", "wind_charge 3", 1.5, 1.0, 3, 5).await?;
+    s.wait(Duration::from_millis(1000)).await?;
+    put_cooldown_ends(&mut s, "cooldown ends of the wind charge", "Alpha");
+    finish(s, &throw_lines).await
+}
+
+/// Thrown snowball, pearl, potions and wind charge against a wall (see the module
+/// documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_throws() {
+    differential("projectiles_throws", &TickSetup::default(), throws);
+}
+
+// ---------------------------------------------------------------------------------------------
+// projectiles_egg and projectiles_bottle (random spawns after the throw)
+// ---------------------------------------------------------------------------------------------
+
+/// A throw at the wall whose impact spawns random entities (an egg's chicks, a bottle's orbs):
+/// they spawn after the last entity of the script, so their labels and lines are dropped
+/// ([`only_summoned`]).
+async fn random_throw(
+    server: &TickServer,
+    name: &str,
+    item: &str,
+    speed: f64,
+    hit_tick: u32,
+    mode: &'static str,
+) -> Result<Report> {
+    let mut s = start(
+        server,
+        &[
+            ("Alpha", mode, "8.5 -60 0.5 -90 0"),
+            ("Bravo", "creative", "-3.5 -60 3.5 0 0"),
+        ],
+        EntityRender::PROJECTILES_NO_MOTION,
+    )
+    .await?;
+    let x = wall_start(speed, 0.99, hit_tick);
+    build(
+        &mut s,
+        &[
+            wall(),
+            format!("tp Alpha {x} -60 0.5 -90 0"),
+            give("Alpha", "weapon.mainhand", item),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(500)).await?;
+    use_main(&mut s, &format!("throw {name}"), "Alpha", -90.0, 0.0, None).await?;
+    let summoned = s.labels().spawn_count();
+    s.steps(&format!("{name} flight"), hit_tick + 3).await?;
+    s.wait(Duration::from_millis(500)).await?;
+    finish(s, &move |line: &str| {
+        // The orbs a creative player collects come at random times: their `set_experience`
+        // lines are left out with them.
+        only_summoned(line, summoned)
+            .filter(|l| !l.starts_with("set_experience "))
+            .and_then(|l| throw_lines(&l))
+    })
+    .await
+}
+
+fn egg(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(random_throw(server, "egg", "egg 3", 1.5, 3, "survival"))
+}
+
+/// A thrown egg (its chicks are random and left out; see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_egg() {
+    differential("projectiles_egg", &TickSetup::default(), egg);
+}
+
+fn bottle(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(random_throw(
+        server,
+        "experience bottle",
+        "experience_bottle 3",
+        0.7 * 20.0_f64.to_radians().cos(),
+        4,
+        "creative",
+    ))
+}
+
+/// A thrown experience bottle by a creative player (its orbs are random, as is when
+/// they reach a survival player; they are left out; see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_bottle() {
+    differential("projectiles_bottle", &TickSetup::default(), bottle);
+}
+
+// ---------------------------------------------------------------------------------------------
+// projectiles_pearl_relog (case 17, the player file)
+// ---------------------------------------------------------------------------------------------
+
+fn pearl_relog(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(pearl_relog_script(server))
+}
+
+/// The pearls of the level as snapshot lines (position and motion).
+async fn pearl_lines(s: &mut TickScript<'_>) -> Result<Vec<String>> {
+    Ok(saved_of(s, &shot_chunks(), &["ender_pearl"])
+        .await?
+        .iter()
+        .map(|e| entity_text(e, &["Pos", "Motion", "LeftOwner"]))
+        .collect())
+}
+
+async fn pearl_relog_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(
+        server,
+        &[("Alpha", "creative", "-3.5 -60 3.5 0 0")],
+        EntityRender::PROJECTILES_NO_MOTION,
+    )
+    .await?;
+    let x = wall_start(1.5, 0.99, 8);
+    let addr = server.addr();
+    let mut delta = Session::join_op(addr, "Delta", OPERATOR_LEVEL).await?;
+    build(
+        &mut s,
+        &[
+            wall(),
+            "gamemode survival Delta".to_owned(),
+            format!("tp Delta {x} -60 0.5 -90 0"),
+            give("Delta", "weapon.mainhand", "ender_pearl 2"),
+        ],
+    )
+    .await?;
+    delta.pump_for(Duration::from_millis(800)).await?;
+    s.wait(Duration::from_millis(300)).await?;
+
+    // Delta throws at the wall 11 blocks away: the pearl needs 8 ticks to get there.
+    let marks = s.begin();
+    delta
+        .use_item(InteractionHand::MainHand, -90.0, 0.0)
+        .await?;
+    delta.pump_for(Duration::from_millis(300)).await?;
+    s.end("Delta throws", &marks).await?;
+    for i in 1..=3 {
+        s.step(&format!("flight {i}")).await?;
+        delta.pump_for(Duration::from_millis(50)).await?;
+    }
+    let before = pearl_lines(&mut s).await?;
+
+    // The pearl leaves with its owner and is saved in the player's file.
+    let marks = s.begin();
+    drop(delta.disconnect().await?);
+    s.wait(Duration::from_millis(1500)).await?;
+    s.end("Delta quits", &marks).await?;
+    let away = pearl_lines(&mut s).await?;
+    s.put("pearls while Delta is away", away.len().to_string());
+
+    // It comes back where it was and flies on.
+    let marks = s.begin();
+    let mut delta = Session::join_op(addr, "Delta", OPERATOR_LEVEL).await?;
+    s.wait(Duration::from_millis(1000)).await?;
+    s.end("Delta rejoins", &marks).await?;
+    let after = pearl_lines(&mut s).await?;
+    s.put(
+        "check: the pearl comes back where and how it was",
+        (!before.is_empty() && before == after).to_string(),
+    );
+    for i in 4..=11 {
+        s.step(&format!("flight {i}")).await?;
+        delta.pump_for(Duration::from_millis(50)).await?;
+    }
+    let gone = pearl_lines(&mut s).await?;
+    s.put("pearls after the impact", gone.len().to_string());
+    delta.pump_for(Duration::from_millis(500)).await?;
+    drop(delta.disconnect().await?);
+    finish(s, &throw_lines).await
+}
+
+/// A pearl in flight across its owner's relog (see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_pearl_relog() {
+    differential(
+        "projectiles_pearl_relog",
+        &TickSetup::default().with_operators(&["Delta"]),
+        pearl_relog,
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// projectiles_tridents (case 17 variants: throw, hit, Loyalty, Riptide)
+// ---------------------------------------------------------------------------------------------
+
+fn tridents(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(tridents_script(server))
+}
+
+async fn tridents_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(
+        server,
+        &[
+            ("Alpha", "survival", "0.5 -60 0.5 -90 0"),
+            ("Bravo", "survival", "6.5 -60 0.5 90 0"),
+            ("Charlie", "creative", "-4.5 -60 3.5 -90 0"),
+        ],
+        EntityRender::PROJECTILES_NO_MOTION,
+    )
+    .await?;
+    let chunks = shot_chunks();
+    build(&mut s, &[give("Alpha", "weapon.mainhand", "trident")]).await?;
+    s.wait(Duration::from_millis(500)).await?;
+
+    // Released at once: nothing is thrown. Held: thrown at Bravo, 8 damage, the trident
+    // bounces off.
+    use_main(
+        &mut s,
+        "trident released at once",
+        "Alpha",
+        -90.0,
+        0.0,
+        Some(0),
+    )
+    .await?;
+    use_main(
+        &mut s,
+        "trident thrown at Bravo",
+        "Alpha",
+        -90.0,
+        0.0,
+        Some(1000),
+    )
+    .await?;
+    let shots = saved_of(&mut s, &chunks, &["trident"]).await?;
+    put_shots(
+        &mut s,
+        "thrown trident",
+        &shots,
+        &["pickup", "dealtDamage", "PierceLevel"],
+        Some((2.3, 2.7)),
+    );
+    put_direction(&mut s, "thrown trident", &shots, [1.0, 0.0, 0.0]);
+    s.steps("trident flight", 4).await?;
+    build(
+        &mut s,
+        &[
+            "kill @e[type=minecraft:trident]".to_owned(),
+            "effect give Bravo minecraft:instant_health 1 5 true".to_owned(),
+            give("Alpha", "weapon.mainhand", "trident"),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(300)).await?;
+
+    // Thrown at the ground, it sticks and Alpha takes it back (its damage is 1).
+    use_main(
+        &mut s,
+        "trident thrown down",
+        "Alpha",
+        -90.0,
+        90.0,
+        Some(1000),
+    )
+    .await?;
+    let shots = saved_of(&mut s, &chunks, &["trident"]).await?;
+    put_direction(&mut s, "trident thrown down", &shots, [0.0, -1.0, 0.0]);
+    s.steps("trident in the ground", 12).await?;
+    s.wait(Duration::from_millis(300)).await?;
+
+    // Loyalty III: thrown down, it comes back by itself.
+    build(
+        &mut s,
+        &[
+            "kill @e[type=minecraft:trident]".to_owned(),
+            give(
+                "Alpha",
+                "weapon.mainhand",
+                "trident[enchantments={loyalty:3}]",
+            ),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(300)).await?;
+    use_main(
+        &mut s,
+        "loyalty trident thrown",
+        "Alpha",
+        -90.0,
+        90.0,
+        Some(1000),
+    )
+    .await?;
+    s.steps("loyalty return", 30).await?;
+    s.wait(Duration::from_millis(300)).await?;
+
+    // Riptide II: on dry land the trident does nothing; in water Alpha is flung (flags 8=4
+    // and the spin pose; no trident entity), and the spin ends on the wall clock.
+    build(
+        &mut s,
+        &[
+            "kill @e[type=minecraft:trident]".to_owned(),
+            give(
+                "Alpha",
+                "weapon.mainhand",
+                "trident[enchantments={riptide:2}]",
+            ),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(300)).await?;
+    use_main(
+        &mut s,
+        "riptide on dry land",
+        "Alpha",
+        -90.0,
+        -30.0,
+        Some(1000),
+    )
+    .await?;
+    build(
+        &mut s,
+        &[
+            fill(p(-2, -60, -2), p(2, -59, 2), "water"),
+            "tp Alpha 0.5 -60 0.5 -90 -30".to_owned(),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(500)).await?;
+    use_main(
+        &mut s,
+        "riptide in water",
+        "Alpha",
+        -90.0,
+        -30.0,
+        Some(1000),
+    )
+    .await?;
+    let marks = s.begin();
+    s.wait(Duration::from_millis(1500)).await?;
+    s.end("after the spin", &marks).await?;
+    put_flag_items(
+        &mut s,
+        "flags seen while riptiding",
+        "riptide in water",
+        "Bravo",
+    );
+    put_flag_items(
+        &mut s,
+        "flags seen after the spin",
+        "after the spin",
+        "Bravo",
+    );
+    let thrown = saved_of(&mut s, &chunks, &["trident"]).await?;
+    s.put("tridents after riptide", thrown.len().to_string());
+
+    // A `use_item` alone: Paper snaps the player to the packet's rotation, so a trident
+    // released later flies the way that use looked (Plank keeps the last rotation a movement
+    // packet carried).
+    build(
+        &mut s,
+        &[
+            fill(p(-2, -60, -2), p(2, -59, 2), "air"),
+            "tp Alpha 0.5 -60 0.5 -90 0".to_owned(),
+            give("Alpha", "weapon.mainhand", "trident"),
+        ],
+    )
+    .await?;
+    s.wait(Duration::from_millis(500)).await?;
+    aim(&mut s, "Alpha", -90.0, 0.0).await?;
+    let marks = s.begin();
+    s.session("Alpha")?
+        .use_item(InteractionHand::MainHand, -90.0, 90.0)
+        .await?;
+    s.wait(Duration::from_millis(1000)).await?;
+    release_use(&mut s, "Alpha").await?;
+    s.end("trident used without a look", &marks).await?;
+    let shots = saved_of(&mut s, &chunks, &["trident"]).await?;
+    s.put(
+        "check: a use_item alone aims the release",
+        shots
+            .iter()
+            .all(|e| e.numbers("Motion").is_some_and(|v| v[1] < -1.0))
+            .to_string(),
+    );
+    finish(s, &throw_lines).await
+}
+
+/// Tridents: throw, hit, ground and pickup, Loyalty and Riptide (see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_tridents() {
+    differential("projectiles_tridents", &TickSetup::default(), tridents);
+}
+
+// ---------------------------------------------------------------------------------------------
+// projectiles_wind_impulse (case 18: the thrower is pushed)
+// ---------------------------------------------------------------------------------------------
+
+fn wind_impulse(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(wind_impulse_script(server))
+}
+
+/// The knockback numbers of the `explode` lines `name` received in the records labelled
+/// `prefix…` (`knockback (x, y, z)`), each as three numbers.
+fn knockbacks(s: &TickScript<'_>, prefix: &str, name: &str) -> Vec<[f64; 3]> {
+    full_lines(s, prefix, name)
+        .iter()
+        .filter(|l| l.starts_with("explode "))
+        .filter_map(|l| {
+            let at = l.find("knockback (")? + "knockback (".len();
+            let end = at + l[at..].find(')')?;
+            let numbers: Vec<f64> = l[at..end]
+                .split(',')
+                .filter_map(|n| n.trim().parse().ok())
+                .collect();
+            <[f64; 3]>::try_from(numbers).ok()
+        })
+        .collect()
+}
+
+async fn wind_impulse_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(
+        server,
+        &[
+            ("Alpha", "survival", "0.5 -60 0.5 -90 90"),
+            ("Bravo", "creative", "-6.5 -60 3.5 0 0"),
+        ],
+        EntityRender::PROJECTILES_NO_MOTION,
+    )
+    .await?;
+    build(&mut s, &[give("Alpha", "weapon.mainhand", "wind_charge 4")]).await?;
+    s.wait(Duration::from_millis(500)).await?;
+
+    // Thrown at the floor under the thrower's feet: the burst pushes it up and the second use
+    // 10 ticks later is allowed again (the cooldown line itself is compared in the throws).
+    use_main(&mut s, "throw down", "Alpha", -90.0, 90.0, None).await?;
+    s.steps("burst", 4).await?;
+    let pushes = knockbacks(&s, "burst", "Alpha");
+    s.put(
+        "check: the burst pushes the thrower up",
+        (pushes.len() == 1
+            && pushes[0][1] > 0.3
+            && pushes[0][0].abs() < 0.3
+            && pushes[0][2].abs() < 0.3)
+            .to_string(),
+    );
+    let bravo = knockbacks(&s, "burst", "Bravo");
+    s.put(
+        "check: the watcher is not pushed",
+        bravo.is_empty().to_string(),
+    );
+    s.wait(Duration::from_millis(1000)).await?;
+    // A burst in the air (thrown up): nothing to push against.
+    use_main(&mut s, "throw up", "Alpha", -90.0, -90.0, None).await?;
+    s.steps("burst up", 3).await?;
+    finish(s, &throw_lines).await
+}
+
+/// A wind charge thrown at the thrower's feet (see the module documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_wind_impulse() {
+    differential(
+        "projectiles_wind_impulse",
+        &TickSetup::default(),
+        wind_impulse,
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// projectiles_fireworks_players (case 19 used by players, elytra gliding and wear)
+// ---------------------------------------------------------------------------------------------
+
+fn fireworks_players(server: &TickServer) -> Pin<Box<dyn Future<Output = Result<Report>> + '_>> {
+    Box::pin(fireworks_players_script(server))
+}
+
+/// A client's movement: `move_player_pos` with no flags (in the air) and `client_tick_end`.
+async fn move_in_air(s: &mut TickScript<'_>, who: &str, pos: [f64; 3]) -> Result<()> {
+    let session = s.session(who)?;
+    session
+        .send(&MovePlayerPos {
+            x: pos[0],
+            y: pos[1],
+            z: pos[2],
+            flags: 0,
+        })
+        .await?;
+    session.send(&ClientTickEnd).await
+}
+
+async fn fireworks_players_script(server: &TickServer) -> Result<Report> {
+    let mut s = start(
+        server,
+        &[
+            ("Alpha", "survival", "0.5 -60 0.5 -90 0"),
+            ("Bravo", "creative", "-6.5 -60 3.5 0 0"),
+        ],
+        EntityRender::PROJECTILES_NO_MOTION,
+    )
+    .await?;
+    let chunks = shot_chunks();
+    let rocket = "firework_rocket[fireworks={flight_duration:1,explosions:[{shape:\"small_ball\",colors:[I;16711680]}]}] 8";
+    build(
+        &mut s,
+        &[
+            give("Alpha", "weapon.mainhand", rocket),
+            give("Alpha", "hotbar.1", "elytra"),
+        ],
+    )
+    .await?;
+    // Shift-click the elytra (menu slot 37) onto the chest slot.
+    let click = Click::pickup(0, 37, 0).input(ClickType::QuickMove);
+    let marks = s.begin();
+    s.session("Alpha")?.click(&click).await?;
+    s.end("equip the elytra", &marks).await?;
+    s.wait(Duration::from_millis(500)).await?;
+
+    // A rocket used on the floor: it spawns at the clicked point pushed along the face, with a
+    // random life of 20 to 31 ticks.
+    s.use_on_step("rocket on the floor", "Alpha", p(4, -61, 0), 1)
+        .await?;
+    let rockets = saved_of(&mut s, &chunks, &["firework_rocket"]).await?;
+    put_shots(&mut s, "floor rocket", &rockets, &["Pos"], None);
+    let lives: Vec<bool> = rockets
+        .iter()
+        .map(|e| {
+            e.get("LifeTime")
+                .and_then(plank_nbt::Tag::as_i64)
+                .is_some_and(|l| (20..=31).contains(&l))
+        })
+        .collect();
+    s.put(
+        "check: the rocket's life is 20..31 ticks",
+        (lives == [true]).to_string(),
+    );
+    s.steps("rocket flight", 2).await?;
+    build(
+        &mut s,
+        &["kill @e[type=minecraft:firework_rocket]".to_owned()],
+    )
+    .await?;
+
+    // Gliding: up in the air with an elytra, start gliding as a client does (a jump in the
+    // air), then use a rocket.
+    build(&mut s, &["tp Alpha 0.5 -45 0.5 -90 0".to_owned()]).await?;
+    s.wait(Duration::from_millis(500)).await?;
+    let id = s
+        .session("Alpha")?
+        .trace()
+        .own_entity_id()
+        .context("Alpha has no entity id")?;
+    let marks = s.begin();
+    move_in_air(&mut s, "Alpha", [0.5, -45.0, 0.5]).await?;
+    s.session("Alpha")?
+        .send(&PlayerCommand {
+            entity_id: VarInt(id),
+            action: VarInt(player_command_action::START_FALL_FLYING),
+            data: VarInt(0),
+        })
+        .await?;
+    // A move after the start: the server's floating check exempts a gliding player only for
+    // the moves it receives while it glides.
+    move_in_air(&mut s, "Alpha", [0.5, -45.0, 0.5]).await?;
+    s.end("start gliding", &marks).await?;
+    use_main(&mut s, "rocket while gliding", "Alpha", -90.0, 0.0, None).await?;
+    s.steps("boost flight", 3).await?;
+    // The elytra wears on the wall clock (one point per second of flight): a count in a range
+    // instead of the equipment lines, which come when the second ends.
+    let marks = s.begin();
+    s.wait(Duration::from_millis(2500)).await?;
+    s.end("gliding for a while", &marks).await?;
+    let wear = full_lines(&s, "gliding for a while", "Bravo")
+        .iter()
+        .filter(|l| l.starts_with("equipment @Alpha") && l.contains("elytra"))
+        .count();
+    s.put(
+        "check: the elytra wore 1 to 4 times in 2.5 s",
+        (1..=4).contains(&wear).to_string(),
+    );
+    finish(s, &|line: &str| {
+        scaffold_lines(line)
+            .filter(|l| !(l.starts_with("equipment @Alpha") && l.contains("elytra {damage")))
+            .and_then(|l| launch_blurred(&l))
+    })
+    .await
+}
+
+/// Fireworks used on a block and by a gliding player, elytra wear (see the module
+/// documentation).
+#[test]
+#[ignore = "differential: needs Docker (throwaway Paper)"]
+fn projectiles_fireworks_players() {
+    differential(
+        "projectiles_fireworks_players",
+        &TickSetup::default(),
+        fireworks_players,
+    );
 }
