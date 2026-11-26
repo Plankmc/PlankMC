@@ -98,6 +98,7 @@ impl Engine {
                 difficulty: Difficulty::Normal,
                 hardcore: false,
                 flat: FlatSettings::classic(),
+                normal: false,
                 spawn_y: -60,
             },
         );

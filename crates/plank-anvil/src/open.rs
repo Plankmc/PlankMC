@@ -75,6 +75,8 @@ pub struct NewWorldOptions {
     pub hardcore: bool,
     /// The superflat settings to store.
     pub flat: FlatSettings,
+    /// Store vanilla's noise overworld (`level-type=normal`) instead of `flat`.
+    pub normal: bool,
     /// The Y of the spawn block.
     pub spawn_y: i32,
 }
@@ -170,6 +172,7 @@ mod tests {
             difficulty: Difficulty::Easy,
             hardcore: false,
             flat: FlatSettings::classic(),
+            normal: false,
             spawn_y: -60,
         }
     }

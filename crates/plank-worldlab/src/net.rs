@@ -39,8 +39,8 @@
 //! order, so the packet view of light can be compared like the disk view, by content
 //! ([`crate::known::LIGHT_BY_CONTENT`]).
 //!
-//! Plank's server always generates the classic superflat preset, so `level_type normal`
-//! ("unsupported until M12") and custom `generator_settings` are refused up front.
+//! The network comparison drives Plank's server on the classic superflat preset: `level_type
+//! normal` (compare it on disk instead) and custom `generator_settings` are refused up front.
 //!
 //! **Owner: WP-C** (also `crates/plank-testkit/src/session.rs`).
 
@@ -458,7 +458,7 @@ pub fn normalize_light(light: &LightData, light_sections: usize) -> Result<Chunk
 /// Fails for what Plank's server cannot generate (see module docs).
 fn ensure_plank_supports(spec: &WorldSpec) -> Result<()> {
     if spec.level_type == LevelType::Normal {
-        bail!("level type normal is unsupported by Plank until M12 (noise worldgen)");
+        bail!("level type normal is not supported by the network comparison yet; use compare-disk");
     }
     if spec.generator_settings.is_some() {
         bail!(
@@ -1648,7 +1648,7 @@ mod tests {
         let mut normal = spec(1);
         normal.level_type = LevelType::Normal;
         let error = ensure_plank_supports(&normal).unwrap_err().to_string();
-        assert!(error.contains("M12"));
+        assert!(error.contains("compare-disk"));
         let mut custom = spec(1);
         custom.generator_settings = Some("{}".into());
         assert!(ensure_plank_supports(&custom).is_err());

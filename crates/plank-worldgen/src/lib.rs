@@ -2,18 +2,19 @@
 //!
 //! **Layer:** adapter (implements the `ChunkGenerator` port).
 //!
-//! Two generators exist:
+//! Three generators exist:
 //!
 //! * [`FlatGenerator`]: superflat terrain built from the world's stored flat settings
 //!   ([`FlatGenerator::from_settings`]). It reproduces vanilla's layers and biome exactly, so
 //!   its chunks may be saved (D10).
 //! * [`EmptyGenerator`]: air everywhere, for worlds whose stored generator Plank cannot run
-//!   (noise worlds, or flat settings naming an unknown block). Its chunks are served but never
+//!   (other noise settings, or flat settings naming an unknown block). Its chunks are served but never
 //!   saved, so the world on disk is never filled with terrain its own generator would not
 //!   have made.
 //!
-//! Vanilla noise generation (bit-exact with vanilla seeds) is roadmap phase M12; until then,
-//! worlds can be pre-generated with Paper.
+//! [`pipeline::OverworldGenerator`] generates the vanilla overworld (`minecraft:overworld`
+//! noise settings) bit for bit from the world seed: biomes, terrain, surfaces, carvers and
+//! biome decoration (M12). Structures are not generated yet.
 //!
 //! # Light (M8 D34)
 //!

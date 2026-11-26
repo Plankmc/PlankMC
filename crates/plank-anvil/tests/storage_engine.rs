@@ -83,6 +83,7 @@ fn new_world_options() -> NewWorldOptions {
         difficulty: Difficulty::Normal,
         hardcore: false,
         flat: FlatSettings::classic(),
+        normal: false,
         spawn_y: -60,
     }
 }

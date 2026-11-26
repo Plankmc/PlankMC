@@ -39,6 +39,7 @@ fn options(dir: &Path) -> AnvilOptions {
             difficulty: Difficulty::Hard,
             hardcore: false,
             flat: FlatSettings::classic(),
+            normal: false,
             spawn_y: -60,
         },
     )

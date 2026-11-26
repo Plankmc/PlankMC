@@ -55,6 +55,27 @@ pub fn parse_world_gen_settings(data: &Compound) -> Result<(i64, StoredGenerator
 /// `generate_structures` is always stored as `0b`, whatever `flat.generate_structures` says:
 /// Plank never stores settings it cannot reproduce (decision 17).
 pub fn world_gen_settings_for_new_world(seed: i64, flat: &FlatSettings) -> Compound {
+    world_gen_settings_with_overworld(seed, flat_generator(flat))
+}
+
+/// The `world_gen_settings` `data` of a new `level-type=normal` world: like
+/// [`world_gen_settings_for_new_world`], with vanilla's noise overworld (the
+/// `minecraft:overworld` settings and multi-noise preset). `generate_structures` stays off:
+/// Plank does not generate structures yet (decision 17).
+pub fn world_gen_settings_for_new_normal_world(seed: i64) -> Compound {
+    let overworld = Compound::new()
+        .with("type", "minecraft:noise")
+        .with(
+            "biome_source",
+            Compound::new()
+                .with("type", "minecraft:multi_noise")
+                .with("preset", OVERWORLD),
+        )
+        .with("settings", OVERWORLD);
+    world_gen_settings_with_overworld(seed, overworld)
+}
+
+fn world_gen_settings_with_overworld(seed: i64, overworld: Compound) -> Compound {
     let nether = Compound::new()
         .with("type", "minecraft:noise")
         .with(
@@ -72,7 +93,7 @@ pub fn world_gen_settings_for_new_world(seed: i64, flat: &FlatSettings) -> Compo
         )
         .with("settings", "minecraft:end");
     let dimensions = Compound::new()
-        .with(OVERWORLD, level_stem(OVERWORLD, flat_generator(flat)))
+        .with(OVERWORLD, level_stem(OVERWORLD, overworld))
         .with(
             "minecraft:the_nether",
             level_stem("minecraft:the_nether", nether),
@@ -279,6 +300,21 @@ mod tests {
         assert_eq!(
             parse_world_gen_settings(&data),
             Ok((7, StoredGenerator::Flat(classic)))
+        );
+    }
+
+    #[test]
+    fn new_normal_world_settings_read_back_as_the_noise_overworld() {
+        let data = world_gen_settings_for_new_normal_world(-5);
+        assert_eq!(data.get("generate_structures"), Some(&Tag::Byte(0)));
+        assert_eq!(
+            parse_world_gen_settings(&data),
+            Ok((
+                -5,
+                StoredGenerator::Noise {
+                    settings: Some("minecraft:overworld".to_owned())
+                }
+            ))
         );
     }
 
