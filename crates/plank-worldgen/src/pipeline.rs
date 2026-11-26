@@ -44,6 +44,7 @@ pub struct OverworldGenerator {
     decorate: bool,
     simple_light: bool,
     terrain: Mutex<TerrainCache>,
+    biome_cells: Mutex<HashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
 }
 
 impl std::fmt::Debug for OverworldGenerator {
@@ -102,6 +103,7 @@ impl OverworldGenerator {
             decorate: true,
             simple_light: true,
             terrain: Mutex::new(TerrainCache::default()),
+            biome_cells: Mutex::new(HashMap::new()),
         })
     }
 
@@ -153,7 +155,7 @@ impl OverworldGenerator {
         }
         let mut chunk = self.noise.generate(pos, dimension);
         self.biomes.fill_chunk(self.settings.router(), &mut chunk);
-        let resolver = |x: i32, y: i32, z: i32| self.noise_biome(x, y, z);
+        let resolver = |x: i32, y: i32, z: i32| self.stored_noise_biome(x, y, z, dimension);
         if let Ok(surface) = SurfaceGenerator::new(self.seed, "minecraft:overworld", &self.settings)
         {
             let surface = surface.with_biome_resolver(&resolver);
@@ -172,6 +174,65 @@ impl OverworldGenerator {
             cache.chunks.insert(pos, chunk.clone());
         }
         chunk
+    }
+
+    /// The Y a new world spawns at: the first free block above the generated terrain surface
+    /// (motion-blocking heightmap) at block (0, 0). Vanilla searches for a spawn column with
+    /// the climate sampler; Plank keeps the spawn at (0, 0).
+    pub fn surface_spawn_height(&self, dimension: &'static DimensionType) -> i32 {
+        let chunk = self.terrain_chunk(ChunkPos::new(0, 0), dimension);
+        let storage = chunk
+            .heightmaps()
+            .get(HeightmapKind::MotionBlocking)
+            .cloned()
+            .unwrap_or_else(|| chunk.primed_heightmap(HeightmapKind::MotionBlocking));
+        chunk.min_y() + i32::try_from(storage.get(0)).unwrap_or(0)
+    }
+
+    /// The noise biome a chunk stores for a quart cell (`y` already clamped to the chunk):
+    /// the chunk's biomes filled in vanilla's order. The climate search keeps its previous
+    /// result as the first candidate, so a cell exactly on a parameter boundary takes the
+    /// biome the fill order leads to; reading the filled chunk reproduces that, a fresh lookup
+    /// may not.
+    pub fn stored_noise_biome(
+        &self,
+        quart_x: i32,
+        quart_y: i32,
+        quart_z: i32,
+        dimension: &'static DimensionType,
+    ) -> u32 {
+        let pos = ChunkPos::new(quart_x >> 2, quart_z >> 2);
+        let cached = self
+            .biome_cells
+            .lock()
+            .ok()
+            .and_then(|cells| cells.get(&pos).cloned());
+        let cells = cached.unwrap_or_else(|| {
+            let mut chunk = Chunk::empty(pos, dimension, plains_biome_id());
+            self.biomes.fill_chunk(self.settings.router(), &mut chunk);
+            let mut cells = Vec::with_capacity(chunk.sections().len() * 64);
+            for section in chunk.sections() {
+                for index in 0..64 {
+                    cells.push(section.biomes().get(index));
+                }
+            }
+            let cells = std::sync::Arc::new(cells);
+            if let Ok(mut cache) = self.biome_cells.lock() {
+                if cache.len() >= TERRAIN_CACHE * 4 {
+                    cache.clear();
+                }
+                cache.insert(pos, std::sync::Arc::clone(&cells));
+            }
+            cells
+        });
+        let section = quart_y.div_euclid(4) - dimension.min_y.div_euclid(16);
+        let index = usize::try_from(section).unwrap_or(0) * 64
+            + plank_world::ContainerKind::Biomes.index(
+                usize::try_from(quart_x & 3).unwrap_or(0),
+                usize::try_from(quart_y & 3).unwrap_or(0),
+                usize::try_from(quart_z & 3).unwrap_or(0),
+            );
+        cells.get(index).copied().unwrap_or_else(plains_biome_id)
     }
 
     /// The noise biome at quart coordinates, straight from the biome source.
