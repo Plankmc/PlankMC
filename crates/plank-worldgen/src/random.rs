@@ -46,61 +46,80 @@ pub fn string_hash(text: &str) -> i32 {
 /// A world-generation random source: the xoroshiro algorithm or the legacy LCG, the two
 /// algorithms a noise world's settings select between (`WorldgenRandom.Algorithm`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Random {
-    /// `XoroshiroRandomSource` (Xoroshiro128++).
+pub struct Random {
+    source: RandomKind,
+    next_gaussian: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RandomKind {
     Xoroshiro(Xoroshiro),
-    /// `LegacyRandomSource` (the 48-bit linear congruential generator).
     Legacy(LegacyRandom),
 }
 
 impl Random {
+    fn from_xoroshiro(source: Xoroshiro) -> Self {
+        Self {
+            source: RandomKind::Xoroshiro(source),
+            next_gaussian: None,
+        }
+    }
+
+    fn from_legacy(source: LegacyRandom) -> Self {
+        Self {
+            source: RandomKind::Legacy(source),
+            next_gaussian: None,
+        }
+    }
+
     /// A xoroshiro source seeded with `seed` (`new XoroshiroRandomSource(seed)`).
     pub fn xoroshiro(seed: i64) -> Self {
-        Self::Xoroshiro(Xoroshiro::new(seed))
+        Self::from_xoroshiro(Xoroshiro::new(seed))
     }
 
     /// A legacy source seeded with `seed` (`new LegacyRandomSource(seed)`).
     pub fn legacy(seed: i64) -> Self {
-        Self::Legacy(LegacyRandom::new(seed))
+        Self::from_legacy(LegacyRandom::new(seed))
     }
 
     /// `setSeed(seed)`.
     pub fn set_seed(&mut self, seed: i64) {
-        match self {
-            Self::Xoroshiro(random) => *random = Xoroshiro::new(seed),
-            Self::Legacy(random) => *random = LegacyRandom::new(seed),
+        match &mut self.source {
+            RandomKind::Xoroshiro(random) => *random = Xoroshiro::new(seed),
+            RandomKind::Legacy(random) => *random = LegacyRandom::new(seed),
         }
+        self.next_gaussian = None;
     }
 
     /// `nextBoolean`.
     pub fn next_boolean(&mut self) -> bool {
-        match self {
+        match &mut self.source {
             // The xoroshiro source reads the low bit of the raw next `long`.
-            Self::Xoroshiro(random) => (random.next_long() & 1) != 0,
-            Self::Legacy(random) => random.next(1) != 0,
+            RandomKind::Xoroshiro(random) => (random.next_long() & 1) != 0,
+            RandomKind::Legacy(random) => random.next(1) != 0,
         }
     }
 
     /// `fork`: a fresh source of the same algorithm drawn from this one.
     #[must_use]
     pub fn fork(&mut self) -> Self {
-        match self {
-            Self::Xoroshiro(random) => {
+        match &mut self.source {
+            RandomKind::Xoroshiro(random) => {
                 let lo = random.next_long();
                 let hi = random.next_long();
-                Self::Xoroshiro(Xoroshiro::from_seed128(Seed128 {
+                Self::from_xoroshiro(Xoroshiro::from_seed128(Seed128 {
                     lo: lo.cast_unsigned(),
                     hi: hi.cast_unsigned(),
                 }))
             }
-            Self::Legacy(random) => Self::Legacy(LegacyRandom::new(random.next_long())),
+            RandomKind::Legacy(random) => Self::from_legacy(LegacyRandom::new(random.next_long())),
         }
     }
 
     /// `forkPositional`: the positional factory of this source.
     pub fn fork_positional(&mut self) -> PositionalRandomFactory {
-        match self {
-            Self::Xoroshiro(random) => {
+        match &mut self.source {
+            RandomKind::Xoroshiro(random) => {
                 let lo = random.next_long();
                 let hi = random.next_long();
                 PositionalRandomFactory::Xoroshiro {
@@ -108,46 +127,63 @@ impl Random {
                     hi: hi.cast_unsigned(),
                 }
             }
-            Self::Legacy(random) => PositionalRandomFactory::Legacy {
+            RandomKind::Legacy(random) => PositionalRandomFactory::Legacy {
                 seed: random.next_long(),
             },
+        }
+    }
+
+    /// `MarsagliaPolarGaussian.nextGaussian`, including its cached second sample.
+    pub fn next_gaussian(&mut self) -> f64 {
+        if let Some(bits) = self.next_gaussian.take() {
+            return f64::from_bits(bits);
+        }
+        loop {
+            let x = 2.0 * self.next_double() - 1.0;
+            let y = 2.0 * self.next_double() - 1.0;
+            let radius_squared = x * x + y * y;
+            if radius_squared < 1.0 && radius_squared != 0.0 {
+                let multiplier = (-2.0 * radius_squared.ln() / radius_squared).sqrt();
+                self.next_gaussian = Some((y * multiplier).to_bits());
+                return x * multiplier;
+            }
         }
     }
 }
 
 impl RandomSource for Random {
     fn next_long(&mut self) -> i64 {
-        match self {
-            Self::Xoroshiro(random) => random.next_long(),
-            Self::Legacy(random) => random.next_long(),
+        match &mut self.source {
+            RandomKind::Xoroshiro(random) => random.next_long(),
+            RandomKind::Legacy(random) => random.next_long(),
         }
     }
 
     fn next_int(&mut self) -> i32 {
-        match self {
-            Self::Xoroshiro(random) => random.next_int(),
-            Self::Legacy(random) => random.next_int(),
+        match &mut self.source {
+            RandomKind::Xoroshiro(random) => random.next_int(),
+            RandomKind::Legacy(random) => random.next_int(),
         }
     }
 
     fn next_int_bounded(&mut self, bound: i32) -> i32 {
-        match self {
-            Self::Xoroshiro(random) => random.next_int_bounded(bound),
-            Self::Legacy(random) => random.next_int_bounded(bound),
+        match &mut self.source {
+            RandomKind::Xoroshiro(random) => random.next_int_bounded(bound),
+            RandomKind::Legacy(random) => random.next_int_bounded(bound),
         }
     }
 
     fn next_float(&mut self) -> f32 {
-        match self {
-            Self::Xoroshiro(random) => random.next_float(),
-            Self::Legacy(random) => random.next_float(),
+        match &mut self.source {
+            RandomKind::Xoroshiro(random) => random.next_float(),
+            RandomKind::Legacy(random) => random.next_float(),
         }
     }
 
     fn next_double(&mut self) -> f64 {
-        match self {
-            Self::Xoroshiro(random) => random.next_double(),
-            Self::Legacy(random) => random.next_double(),
+        match &mut self.source {
+            RandomKind::Xoroshiro(random) => random.next_double(),
+            RandomKind::Legacy(random) => random.next_double(),
         }
     }
 }
@@ -176,13 +212,13 @@ impl PositionalRandomFactory {
         match *self {
             Self::Xoroshiro { lo, hi } => {
                 let seed = positional_seed(x, y, z);
-                Random::Xoroshiro(Xoroshiro::from_seed128(Seed128 {
+                Random::from_xoroshiro(Xoroshiro::from_seed128(Seed128 {
                     lo: seed.cast_unsigned() ^ lo,
                     hi,
                 }))
             }
             Self::Legacy { seed } => {
-                Random::Legacy(LegacyRandom::new(positional_seed(x, y, z) ^ seed))
+                Random::from_legacy(LegacyRandom::new(positional_seed(x, y, z) ^ seed))
             }
         }
     }
@@ -192,13 +228,13 @@ impl PositionalRandomFactory {
         match *self {
             Self::Xoroshiro { lo, hi } => {
                 let hash = Seed128::from_hash_of(name);
-                Random::Xoroshiro(Xoroshiro::from_seed128(Seed128 {
+                Random::from_xoroshiro(Xoroshiro::from_seed128(Seed128 {
                     lo: hash.lo ^ lo,
                     hi: hash.hi ^ hi,
                 }))
             }
             Self::Legacy { seed } => {
-                Random::Legacy(LegacyRandom::new(i64::from(string_hash(name)) ^ seed))
+                Random::from_legacy(LegacyRandom::new(i64::from(string_hash(name)) ^ seed))
             }
         }
     }
@@ -206,12 +242,14 @@ impl PositionalRandomFactory {
     /// `fromSeed(seed)`: a source derived from the seed and the factory seed.
     pub fn from_seed(&self, seed: i64) -> Random {
         match *self {
-            Self::Xoroshiro { lo, hi } => Random::Xoroshiro(Xoroshiro::from_seed128(Seed128 {
-                lo: seed.cast_unsigned() ^ lo,
-                hi: seed.cast_unsigned() ^ hi,
-            })),
+            Self::Xoroshiro { lo, hi } => {
+                Random::from_xoroshiro(Xoroshiro::from_seed128(Seed128 {
+                    lo: seed.cast_unsigned() ^ lo,
+                    hi: seed.cast_unsigned() ^ hi,
+                }))
+            }
             // The legacy factory ignores its own seed: `new LegacyRandomSource(seed)`.
-            Self::Legacy { seed: _ } => Random::Legacy(LegacyRandom::new(seed)),
+            Self::Legacy { seed: _ } => Random::from_legacy(LegacyRandom::new(seed)),
         }
     }
 }

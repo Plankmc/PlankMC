@@ -1,0 +1,337 @@
+#![allow(missing_docs)]
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeSet;
+
+use plank_game::loot::random::RandomSource;
+use plank_worldgen::feature::provider::{
+    BlockStateProvider, FloatProvider, HeightContext, HeightProvider, IntProvider,
+};
+use plank_worldgen::feature::{FeatureCompiler, FeatureErrorKind};
+use plank_worldgen::random::Random;
+
+const CONFIGURED_TYPES: &[&str] = &[
+    "minecraft:bamboo",
+    "minecraft:block_blob",
+    "minecraft:block_column",
+    "minecraft:block_pile",
+    "minecraft:blue_ice",
+    "minecraft:bonus_chest",
+    "minecraft:chorus_plant",
+    "minecraft:delta_feature",
+    "minecraft:disk",
+    "minecraft:end_gateway",
+    "minecraft:end_island",
+    "minecraft:end_platform",
+    "minecraft:end_podium",
+    "minecraft:end_spike",
+    "minecraft:fallen_tree",
+    "minecraft:fossil",
+    "minecraft:freeze_top_layer",
+    "minecraft:geode",
+    "minecraft:huge_brown_mushroom",
+    "minecraft:huge_fungus",
+    "minecraft:huge_red_mushroom",
+    "minecraft:iceberg",
+    "minecraft:lake",
+    "minecraft:large_dripstone",
+    "minecraft:monster_room",
+    "minecraft:multiface_growth",
+    "minecraft:netherrack_replace_blobs",
+    "minecraft:ore",
+    "minecraft:overlay",
+    "minecraft:random_boolean_selector",
+    "minecraft:random_neighbor_spread",
+    "minecraft:random_selector",
+    "minecraft:root_system",
+    "minecraft:scattered_ore",
+    "minecraft:sequence",
+    "minecraft:simple_block",
+    "minecraft:simple_random_selector",
+    "minecraft:speleothem_cluster",
+    "minecraft:spike",
+    "minecraft:spring_feature",
+    "minecraft:tree",
+    "minecraft:underwater_magma",
+    "minecraft:vegetation_patch",
+    "minecraft:vines",
+    "minecraft:void_start_platform",
+    "minecraft:waterlogged_vegetation_patch",
+    "minecraft:weighted_random_selector",
+];
+
+const PLACEMENT_TYPES: &[&str] = &[
+    "minecraft:biome",
+    "minecraft:block_predicate_filter",
+    "minecraft:count",
+    "minecraft:count_on_every_layer",
+    "minecraft:environment_scan",
+    "minecraft:fixed_placement",
+    "minecraft:height_range",
+    "minecraft:heightmap",
+    "minecraft:in_square",
+    "minecraft:noise_based_count",
+    "minecraft:noise_threshold_count",
+    "minecraft:offset",
+    "minecraft:rarity_filter",
+    "minecraft:surface_relative_threshold_filter",
+    "minecraft:surface_water_depth_filter",
+];
+
+#[test]
+fn all_26_3_feature_graphs_compile_and_resolve() {
+    let features = FeatureCompiler::overworld().unwrap();
+    assert_eq!(features.configured_len(), 240);
+    assert_eq!(features.placed_len(), 273);
+    for &(id, _) in plank_data::worldgen::FEATURES {
+        assert!(features.configured(id).is_some(), "{id}");
+    }
+    for &(id, _) in plank_data::worldgen::PLACED_FEATURES {
+        assert!(features.placed(id).is_some(), "{id}");
+    }
+    assert_eq!(
+        features.configured_types(),
+        CONFIGURED_TYPES.iter().copied().collect::<BTreeSet<_>>()
+    );
+    assert_eq!(
+        features.placement_types(),
+        PLACEMENT_TYPES.iter().copied().collect::<BTreeSet<_>>()
+    );
+    assert_eq!(features.state_provider_len(), 8);
+    let state_provider_kinds = [
+        ("minecraft:cave_vines_body", "minecraft:weighted"),
+        ("minecraft:cave_vines_head", "minecraft:randomized_int"),
+        ("minecraft:flower_flower_forest", "minecraft:noise"),
+        ("minecraft:flower_meadow", "minecraft:dual_noise"),
+        ("minecraft:flower_plain", "minecraft:noise_threshold"),
+        ("minecraft:mangrove_propagule", "minecraft:randomized_int"),
+        ("minecraft:podzol_beneath_tree", "minecraft:rule_based"),
+        ("minecraft:soil_beneath_tree", "minecraft:rule_based"),
+    ];
+    for (id, kind) in state_provider_kinds {
+        assert_eq!(features.state_provider(id).unwrap().kind(), kind);
+    }
+}
+
+#[test]
+fn feature_reference_cycles_report_the_complete_id_path() {
+    let configured = [(
+        "minecraft:a",
+        r#"{"type":"minecraft:random_boolean_selector","feature_true":"minecraft:b","feature_false":"minecraft:b"}"#,
+    )];
+    let placed = [("minecraft:b", r#"{"feature":"minecraft:a","placement":[]}"#)];
+    let error = FeatureCompiler::from_tables(&configured, &placed).unwrap_err();
+    assert_eq!(error.kind(), FeatureErrorKind::ReferenceCycle);
+    assert_eq!(
+        error.path(),
+        &[
+            "configured:minecraft:a",
+            "placed:minecraft:b",
+            "configured:minecraft:a"
+        ]
+    );
+}
+
+#[test]
+fn unknown_feature_and_placement_types_are_typed_errors() {
+    let error = FeatureCompiler::from_tables(
+        &[("minecraft:bad", r#"{"type":"minecraft:not_a_feature"}"#)],
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), FeatureErrorKind::UnknownFeatureType);
+    assert!(error.to_string().contains("minecraft:not_a_feature"));
+
+    let error = FeatureCompiler::from_tables(
+        &[("minecraft:ok", r#"{"type":"minecraft:freeze_top_layer"}"#)],
+        &[(
+            "minecraft:bad",
+            r#"{"feature":"minecraft:ok","placement":[{"type":"minecraft:not_a_modifier"}]}"#,
+        )],
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), FeatureErrorKind::UnknownPlacementType);
+    assert!(error.to_string().contains("minecraft:not_a_modifier"));
+}
+
+fn int_samples(json: &str) -> (Vec<i32>, i64) {
+    let provider = IntProvider::decode_json(json).unwrap();
+    let mut random = Random::legacy(12_345);
+    let values = (0..8).map(|_| provider.sample(&mut random)).collect();
+    (values, random.next_long())
+}
+
+#[test]
+fn integer_providers_match_vanilla_26_3() {
+    let cases = [
+        ("-7", vec![-7; 8], 6_674_089_274_190_705_457),
+        (
+            r#"{"type":"minecraft:uniform","min_inclusive":-3,"max_inclusive":9}"#,
+            vec![6, 4, 2, 5, -3, 0, -3, 6],
+            4_344_647_195_749_500_666,
+        ),
+        (
+            r#"{"type":"minecraft:biased_to_bottom","min_inclusive":-3,"max_inclusive":9}"#,
+            vec![-3, -3, -3, -3, -3, -2, 4, 3],
+            2_919_502_189_498_201_214,
+        ),
+        (
+            r#"{"type":"minecraft:very_biased_to_bottom","min_inclusive":-3,"max_inclusive":9}"#,
+            vec![-3, 1, -3, 3, 2, -2, -1, -2],
+            -3_500_614_978_637_125_381,
+        ),
+        (
+            r#"{"type":"minecraft:trapezoid","min":-3,"max":9,"plateau":3}"#,
+            vec![1, 6, 5, 6, 8, 4, 5, 6],
+            2_919_502_189_498_201_214,
+        ),
+        (
+            r#"{"type":"minecraft:weighted_list","distribution":[{"data":-2,"weight":1},{"data":{"type":"minecraft:uniform","min_inclusive":4,"max_inclusive":6},"weight":3}]}"#,
+            vec![5, 4, 5, 4, -2, -2, 4, 5],
+            -6_674_900_032_466_492_448,
+        ),
+    ];
+    for (json, values, continuation) in cases {
+        assert_eq!(int_samples(json), (values, continuation), "{json}");
+    }
+}
+
+fn float_samples(json: &str) -> (Vec<u32>, i64) {
+    let provider = FloatProvider::decode_json(json).unwrap();
+    let mut random = Random::legacy(12_345);
+    let values = (0..8)
+        .map(|_| provider.sample(&mut random).to_bits())
+        .collect();
+    (values, random.next_long())
+}
+
+#[test]
+fn float_providers_match_vanilla_26_3() {
+    let cases = [
+        ("0.25", vec![1_048_576_000; 8], 6_674_089_274_190_705_457),
+        (
+            r#"{"type":"minecraft:uniform","min_inclusive":-1.5,"max_exclusive":2.25}"#,
+            vec![
+                3_188_895_008,
+                1_054_432_448,
+                1_073_731_132,
+                1_073_231_630,
+                1_070_588_482,
+                3_215_846_080,
+                3_196_922_532,
+                3_213_109_448,
+            ],
+            4_344_647_195_749_500_666,
+        ),
+        (
+            r#"{"type":"minecraft:trapezoid","min":-1.5,"max":2.25,"plateau":0.75}"#,
+            vec![
+                1_034_667_168,
+                1_073_531_331,
+                1_054_648_173,
+                3_205_764_050,
+                3_211_445_491,
+                1_061_453_950,
+                1_063_322_244,
+                1_038_070_900,
+            ],
+            2_919_502_189_498_201_214,
+        ),
+        (
+            r#"{"type":"minecraft:clamped_normal","mean":0.1,"deviation":0.3,"min":0.1,"max":0.9}"#,
+            vec![
+                1_036_831_949,
+                1_049_466_229,
+                1_053_093_817,
+                1_036_831_949,
+                1_036_831_949,
+                1_036_831_949,
+                1_036_831_949,
+                1_060_662_351,
+            ],
+            2_919_502_189_498_201_214,
+        ),
+    ];
+    for (json, values, continuation) in cases {
+        assert_eq!(float_samples(json), (values, continuation), "{json}");
+    }
+}
+
+fn height_samples(json: &str) -> (Vec<i32>, i64) {
+    let provider = HeightProvider::decode_json(json).unwrap();
+    let mut random = Random::legacy(12_345);
+    let context = HeightContext {
+        min_y: -64,
+        height: 384,
+        sea_level: 63,
+    };
+    let values = (0..8)
+        .map(|_| provider.sample(&mut random, context))
+        .collect();
+    (values, random.next_long())
+}
+
+#[test]
+fn height_providers_match_vanilla_26_3_dimension_limits() {
+    let cases = [
+        (
+            r#"{"absolute":-17}"#,
+            vec![-17; 8],
+            6_674_089_274_190_705_457,
+        ),
+        (
+            r#"{"type":"minecraft:uniform","min_inclusive":{"above_bottom":3},"max_inclusive":{"below_top":4}}"#,
+            vec![104, 37, 191, 51, 264, 85, 69, -39],
+            4_344_647_195_749_500_666,
+        ),
+        (
+            r#"{"type":"minecraft:biased_to_bottom","min_inclusive":{"absolute":-20},"max_inclusive":{"absolute":20},"inner":2}"#,
+            vec![-4, -12, -16, -8, -11, -5, 14, -11],
+            2_919_502_189_498_201_214,
+        ),
+        (
+            r#"{"type":"minecraft:very_biased_to_bottom","min_inclusive":{"absolute":-20},"max_inclusive":{"absolute":20},"inner":2}"#,
+            vec![-5, -20, -7, -2, 12, -17, -20, -19],
+            -3_500_614_978_637_125_381,
+        ),
+        (
+            r#"{"type":"minecraft:trapezoid","min_inclusive":{"absolute":-20},"max_inclusive":{"absolute":20},"plateau":7}"#,
+            vec![-4, -4, -13, -18, -6, 1, -2, -3],
+            2_919_502_189_498_201_214,
+        ),
+    ];
+    for (json, values, continuation) in cases {
+        assert_eq!(height_samples(json), (values, continuation), "{json}");
+    }
+}
+
+fn state_samples(json: &str) -> (Vec<u16>, i64) {
+    let value: serde_json::Value = serde_json::from_str(json).unwrap();
+    let provider = BlockStateProvider::decode(&value).unwrap();
+    let mut random = Random::legacy(12_345);
+    let values = (0..8)
+        .map(|_| provider.sample_without_world(&mut random).unwrap())
+        .collect();
+    (values, random.next_long())
+}
+
+#[test]
+fn state_providers_match_vanilla_26_3() {
+    assert_eq!(
+        state_samples(
+            r#"{"type":"minecraft:weighted","entries":[{"data":"minecraft:stone","weight":3},{"data":"minecraft:dirt","weight":1}]}"#
+        ),
+        (vec![1, 1, 10, 10, 10, 1, 1, 1], 4_344_647_195_749_500_666)
+    );
+    assert_eq!(
+        state_samples(
+            r#"{"type":"minecraft:randomized_int","property":"age","source":{"id":"minecraft:kelp","properties":{"age":"0"}},"values":{"type":"minecraft:uniform","min_inclusive":20,"max_inclusive":23}}"#
+        ),
+        (
+            vec![
+                18_440, 18_441, 18_442, 18_442, 18_442, 18_439, 18_440, 18_439
+            ],
+            4_344_647_195_749_500_666
+        )
+    );
+}
