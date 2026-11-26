@@ -19,7 +19,7 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 | ★ **v0.2 "Build/Creative"** | | — | |
 | M9b | Blocks that grow and burn, and ticking block entities: crops and the other plants, grass, mycelium and nylium, leaf decay, fire, lava ignition and nether portals, ice and snow with precipitation, furnaces, smokers, blast furnaces, campfires, brewing stands, hoppers moving items with the composter, the daylight detector and rails; the blocks M9 left over (coral, budding amethyst, copper weathering, pointed dripstone, bone meal, jukeboxes, end gateways, shulker lids, lecterns, shelves); saplings only advance their stage until M12 | Medium | ✅ Done: crops, plants, grass, leaves, ice and snow under precipitation, fire with portals and lava ignition, furnaces, campfires, brewing stands, hoppers and the composter, rails, the daylight detector and the M9 carry-overs with bone meal, on Paper's growth and hopper settings; growth, fire, rails, block-entity and carry-over differential suites against Paper (exact, converged and statistical) and seven world lab tick scenarios |
 | M10 | Entities and the survival player: the entity store and index with Paper's activation range, `Entity.move` with block contact effects and fluids, item entities in full, experience orbs, falling blocks, primed TNT and explosions, entity redstone and blocks moving entities; attributes, the damage pipeline, all status effects, food and item use, death and respawn, melee combat with the enchantment effects, the player's movement physics; frames, paintings, armor stands, vehicles, end crystals and leash knots shown as stored | Medium | ✅ Done: items, orbs, falling blocks and TNT with Paper's activation range and saved with their chunks; the survival player (attributes, damage with armor, enchantments and every effect, food, death and respawn, melee combat, the server-side movement replay); entity, living and combat differential suites against Paper (exact, converged and statistical), three world lab entity scenarios, and a premium session on a real client |
-| M10b | Projectiles (arrows, tridents, throwables, potions, fireballs, wind charges, fireworks), bows, crossbows and dispensers shooting, shields, the mace, spears | Medium | |
+| M10b | Projectiles (arrows, tridents, throwables, potions, fireballs, wind charges, fireworks), bows, crossbows and dispensers shooting, shields, the mace, spears | Medium | In progress: the projectile kinds, the player port, bows, crossbows, dispensers, shields, the mace, spears and elytra gliding are in and compared with Paper; closes after the last gate |
 | M11 | Mobs: goals and brains, pathfinding, spawning | Low-Medium (compare statistically) | |
 | M12 | Vanilla-seed noise worldgen and structures (until then: pregenerate on Paper) | Low-Medium | |
 | ★ **v1.0 "Survival"** | | — | |
@@ -85,7 +85,7 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
   redstone, pistons, dispensers, droppers and the crafter follow vanilla with Paper's changes.
   Pistons, water and bubble columns move entities, pressure plates and tripwire give power and
   TNT is primed by power, fire and flint and steel; pistons, shulker lids and push-up move
-  players on the server. Targets and arrows on buttons wait for projectiles (M10b),
+  players on the server. Targets and arrows on buttons work since M10b;
   detector rails for vehicles, mob buckets and spawn eggs for mobs (M11).
 - Menus: the player inventory, creative mode, the crafting table, the crafter and the storage
   containers work (chests, barrels, ender chests, shulker boxes, dispensers, droppers and
@@ -103,11 +103,11 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
 - Entities: items, experience orbs, falling blocks and primed TNT are simulated as on Paper
   (with its activation range) and saved with their chunks; item frames, paintings, armor
   stands, minecarts, boats, end crystals and leash knots are shown and saved as stored but never
-  move, break or carry riders (M11 or later). Projectiles come with M10b; vehicles, lightning
+  move, break or carry riders (M11 or later). Projectiles come with M10b (in progress); vehicles, lightning
   and fishing in M11 or later; mobs in M11.
 - Living players: health, damage with armor, enchantments and effects, every status effect,
   food and eating, experience, death and respawn (beds and respawn anchors as spawn points, no
-  sleeping) and melee combat follow Paper. Shields, the mace and spears come with M10b;
+  sleeping) and melee combat follow Paper. Shields, the mace and spears come with M10b (in progress);
   statistics, advancements and teams do not exist (everyone is teamless).
 - Light is Paper's (a port of Starlight). Light updates follow block updates by one tick, and
   Plank's own light is saved trusted, in Starlight form, as Paper does (`[light] write-trusted`,

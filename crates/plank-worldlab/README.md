@@ -273,7 +273,7 @@ Runs one entity scenario on a throwaway Paper and on Plank in-process, both star
 tick suites' servers (the test kit's `TickServer`: classic flat, structures off, no mob
 spawning, `random_tick_speed` 0, Paper's default configuration) and driven over RCON, at view
 and simulation distance `--view-distance` (6). `--steps` and `--seconds` override the
-scenario's. Three kinds, each compared its own way:
+scenario's. Four kinds, each compared its own way:
 
 * **`drop`** (frozen): strict builds lay out terrain and columns of gravity blocks on glass
   supports; the triggers remove every support while the game is frozen (one pulse); `tick step
@@ -293,6 +293,15 @@ scenario's. Three kinds, each compared its own way:
   (effects) are sent and the crew is pumped for `seconds`. Health and food are sampled every
   second from each player's last `set_health`; the per-second means over the players, the end
   values and the deaths are compared within the scenario's tolerances.
+
+* **`gallery`** (frozen, M10b): two repeater-ring clocks fire dispensers of arrows, snowballs and
+  fire charges at targets wired to lamps and at a floor button; `tick step N` over thousands of
+  steps. The `lamp` key names a lamp block: its pulses (count, ticks lit, median length) are
+  read from block updates by arrival time and compared statistically. The `zone` key counts the
+  projectiles per zone and type: totals must agree within the random-count bound, deterministic
+  values exactly. A target's window level and fire counts are notes. Items that match nothing
+  one-to-one count as `entities.scatter` when their group's totals match on both sides (a
+  random scatter beyond the tolerance would otherwise be `entities.position`).
 
 Frozen runs, on each server: the world rules (`mob_griefing` off, no fire spread, the day clock
 stopped) and the scenario's `rule`, `weather`, `time` and `difficulty`; the observer
@@ -331,12 +340,12 @@ In the `entities` and `living` comparisons "chunks compared" counts the area's c
 players compared, so a comparison that compared nothing still fails.
 
 Entity scenario files live in `scenarios/entities/` (M10: `drop`, `tnt-field`,
-`survival-soak`) and use the `ticks` format with these keys:
+`survival-soak`; M10b: `gallery`) and use the `ticks` format with these keys:
 
 | Key | Values | |
 |---|---|---|
 | `name` | free text | optional (default: the file name without extension) |
-| `kind` | `drop`, `craters` or `living` | required |
+| `kind` | `drop`, `craters`, `living` or `gallery` | required |
 | `seed` | integer | optional, default 1234567890 |
 | `player` | `x y z` | frozen kinds: where the observer stands (feet) |
 | `area` | `x z radius` | frozen kinds: the compared chunks |
@@ -348,6 +357,8 @@ Entity scenario files live in `scenarios/entities/` (M10: `drop`, `tnt-field`,
 | `time` | 0..24000 | optional, default 6000 |
 | `difficulty` | `peaceful`, `easy`, `normal` or `hard` | optional, default `normal` |
 | `tolerance` | blocks | optional, default 1.5: the entity position tolerance |
+| `lamp` | `name x y z` | `gallery`, at least one, at most 16: a redstone lamp whose pulses are followed during the steps |
+| `zone` | `name x1 y1 z1 x2 y2 z2` | `gallery`, any number: a box whose projectiles on disk are counted apart (the first zone holding a projectile wins) |
 | `site` | `x y z` | `craters`, at least two: an explosion centre (the TNT block) |
 | `rings` | 1..=16 | `craters`, optional, default 8 |
 | `stand` | `x y z` | `living`, one per player (at most 8) |

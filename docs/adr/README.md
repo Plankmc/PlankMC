@@ -24,4 +24,5 @@ ADRs are immutable once accepted; a later ADR supersedes an earlier one instead 
 | [0017](0017-scheduled-ticks-and-tick-phases.md) | Scheduled ticks and tick phases | Accepted, amended by 0019 and 0020 |
 | [0018](0018-fluids-redstone-and-live-block-entities.md) | Fluids, redstone and live block entities | Accepted, amended by 0019 |
 | [0019](0019-growth-fire-and-ticking-block-entities.md) | Growth, fire and ticking block entities | Accepted |
-| [0020](0020-entities-living-and-damage.md) | Entities, living players and damage | Accepted |
+| [0020](0020-entities-living-and-damage.md) | Entities, living players and damage | Accepted, amended by 0021 |
+| [0021](0021-projectiles-and-the-player-port.md) | Projectiles and the player port | Accepted |

@@ -395,12 +395,14 @@ pub const ANVIL_DAMAGE: Pin = Pin {
 /// The `entities.count.random` category token (M10).
 pub const RANDOM_COUNT_CATEGORY: &str = "entities.count.random";
 
-/// M10 D3: how many items an explosion drops is a draw per destroyed block.
+/// M10 D3: how many items an explosion drops is a draw per destroyed block; M10b: how many
+/// projectiles a dispenser group shoots into a zone follows the same unseeded spreads.
 pub const RANDOM_COUNT: Pin = Pin {
     scope: "disk",
     category: RANDOM_COUNT_CATEGORY,
     reason: "Explosion drops follow a random crater (and, with `tnt_explosion_drop_decay` \
-             on, a draw per destroyed block), from unseeded randoms on both servers (M10 D3): in a statistical \
+             on, a draw per destroyed block), from unseeded randoms on both servers (M10 D3), and projectile spreads (arrows and \
+              other shots landing in a zone) draw from them as well (M10b): in a statistical \
              scenario the item totals per item are compared within 3 standard deviations of \
              a Poisson difference (3 √(a + b)) plus 2; a larger difference is \
              `entities.count`",

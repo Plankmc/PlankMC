@@ -127,7 +127,7 @@ dispensers, droppers and the crafter), and pistons move blocks with Paper's chan
 rules `random_tick_speed`, `water_source_conversion` and `lava_source_conversion` apply.
 Operators can subscribe to the `minecraft:neighbor_updates` debug channel to watch the update
 order. Since M10 pistons push entities, pressure plates and tripwire react to them and TNT is
-primed; dispensers firing projectiles wait for M10b, and anything involving mobs for M11.
+primed, and anything involving mobs waits for M11.
 
 Blocks grow, decay and burn as on Paper: crops, stems, berries, cocoa, sugar cane, cactus,
 bamboo, kelp, vines, chorus, mushrooms and eyeblossoms grow, farmland dries and gets wet, grass,
@@ -171,8 +171,7 @@ effects, and the server replays their moves with real collisions. The commands `
 `/kill`, `/damage`, `/effect`, `/spawnpoint`, `/experience` and `/attribute` are available, and
 selectors reach entities. The game rules for drops, TNT, damage kinds, regeneration,
 `keep_inventory`, death messages, `immediate_respawn` and `pvp` apply; Paper's entity, hunger,
-TNT and explosion settings are fixed to their defaults. Projectiles, shields, the mace and spears
-come next (M10b), vehicles and mobs later.
+TNT and explosion settings are fixed to their defaults. Projectiles (arrows, tridents, throwables, potions, fireballs, wind charges, fireworks), bows, crossbows, dispensers shooting, shields, the mace, spears and elytra gliding follow Paper (M10b, in progress); vehicles and mobs come later.
 
 ## Development
 

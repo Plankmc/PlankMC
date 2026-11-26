@@ -526,6 +526,80 @@ Questions only the official client can answer (whether it sends `attack` before 
 what `add_transient_block` shows, what it does with `immediate_respawn`) wait for the pending
 session with a real client; the suites assume attack before punch.
 
+## Projectiles, shields, the mace and spears (M10b)
+
+M10b extends the M10 harnesses ([above](#entities-living-players-and-combat-m10)); Paper 26.3
+build 259 (the pinned reference build) is the oracle. Summoned and dispensed projectiles are
+compared exactly in frozen steps; player shots are compared in real time, structurally.
+
+| Layer | Where | What it checks |
+|---|---|---|
+| Pure functions and domain (no Docker) | `plank-game` (`entity::projectile`, `entity::cloud`, `combat::{shield, mace, spear}`, `world::explosion`) | Bow power, crossbow charge and Multishot angles, arrow damage with the crit bounds, firework lifetime and damage, the smash bonus and area push, the spear's range test and kinetic damage, the shield angle and durability; every kind's tick on `MemoryWorld::step` with `MemoryPlayers` (hits through the port, bounces, piercing, pickups, Loyalty, pearls, splash and clouds, wind charge bursts on trigger blocks, fireworks, dispensers, block reactions); flight steps replayed against the trajectory fixtures |
+| Statistical (no Docker) | `plank-game` | Spread triangles, the crit bonus, firework lifetimes and egg rolls within 5 sigma |
+| App (no Docker) | `plank-app` (`game::entities::{player_port, projectile_view, arrows}`, `game::player::{pearls, gliding}`, `game::combat::stab`) | The port's drain-before-hurt order, tracker rules per kind, owner ids, `projectile_power`, sound fan-out, pearl saving with the player file and `ender_pearl` tickets, the use-start packets, STAB, the Riptide pose |
+| Golden (no Docker) | `plank-protocol` `packet_golden.rs` (`m10b_*`) | Every captured body of the M10b spikes round-trips |
+| End to end (no Docker) | `projectiles_e2e.rs` (in `tests/inprocess.rs`; written in W4 by the player-shot package) | Restart and relog continuity: an arrow in flight and one in the ground, a cloud mid-life, a pearl across a relog, a charged crossbow across a relog |
+| Differential (Docker) | `differential_projectiles.rs`, `differential_combat.rs` (additions: `combat_shields`, `combat_shield_sources`, `combat_mace`, `combat_spears`) | Below |
+| World lab (Docker, milestone close) | `crates/plank-worldlab` `gallery` | [Entity scenarios](#entity-scenarios) |
+| Paper captures (Docker, one-off) | `paper_m10b_projectiles.rs`, `paper_m10b_combat.rs` (`#[ignore]`) | The spikes below |
+
+### Comparison modes
+
+- **Summoned and dispensed projectiles (frozen steps).** `differential_projectiles` summons each
+  kind with an exact `Motion` (and explicit `pickup`, `Owner`, `LifeTime` or
+  `acceleration_power`) between ticks and reads positions and motion through NBT snapshots after
+  every step, plus the events of the step; both servers must agree exactly, apart from sound
+  seeds, hit-sound pitches and the yaw offsets of bounces, which are stripped. Seven tests cover
+  ballistics of 13 kinds in air and water, arrows and tridents at players (bounce, knockback,
+  pickups, Loyalty, stuck-arrow decay), arrow life and falling out, block reactions (targets at
+  nine points, buttons, burning arrows, chorus flowers and pots with `projectiles_can_break_blocks`,
+  dripstone), the 13 dispensed items, wind charge trigger lanes and fireworks with distance and
+  walls, and a water splash with a lingering cloud.
+- **Player shots (real time).** Scripted survival clients draw bows, charge crossbows and throw;
+  the packet kinds, their order, the owner, item data and flags are compared exactly. Speeds are
+  checked against the spread bound and the power the use duration implies, and a bow's use
+  duration is taken from the arrow's speed on both sides (the harness's wait overshoots). These
+  cases are the second W4 package's (`differential_projectiles`, player-shot tests) and are
+  described here from the design.
+- **Combat additions (real time).** `combat_shields` (raise, blocks, the axe's disable and
+  cooldown, the block delay, hits from behind, the damage cooldown after a block, a custom half
+  shield), `combat_shield_sources` (angles 90 and 91, no position, durability thresholds,
+  breaking, TNT in front and behind, summoned arrows), `combat_mace` (smashes from several
+  heights, Density, Breach, Wind Burst, an airborne victim) and `combat_spears` (the jab's range,
+  the order of a punch and a jab, line hits, Lunge, a jab on a shield, creative reach, the
+  kinetic charge). Health, damage, motion and explosion knockback are compared exactly.
+- **Statistics.** Spreads, the crit bonus and firework lifetimes come from the unseeded entity
+  random and are compared statistically ([known differences](known-differences.md#entities-living-players-and-combat)).
+- **Pins and races.** What a suite observes and decided to keep is pinned like the M10 pins. Two
+  helpers handle real-time races: `Fix::MayVary` lets a pin match no row in a given run while
+  everything else is still compared, and `Expect::Between` pins a value to a range (the death
+  orb total, 55 to 70 on both servers). The TNT chain test counts every record and requires at
+  least 90 percent of the chain to explode (both servers lose a few out-of-range explosions to
+  the observer).
+
+### Trajectory fixtures and the oracle
+
+Spike X1's S1 recorded one `trajectory.<kind>.txt` per projectile kind (and in water) under
+`tests/fixtures/26.3/m10b/x1/`: per-tick `Pos` and `Motion` from Paper until the projectile
+lands. The domain tests replay the flight steps against them (the movement families with their
+float drags widened to double), so a change to drag, gravity or the order of move and drag fails
+without Docker. The captured packet bodies of X1 and X2 sit beside them and feed the golden test.
+
+### Spikes
+
+| Spike | Settled |
+|---|---|
+| X1 (`paper_m10b_projectiles`) | Trajectories of every kind, arrow life and despawn, arrows at creative, survival and invulnerable players, bow draws, pearls (teleport, damage, cooldown, relog), wind charges on every trigger block, fireworks and gliding, splash potions and clouds, dispensers, the wire order of an entity before its level events |
+| X2 (`paper_m10b_combat`) | Shield blocking (the angle, delay, partial block push, disable), the mace's smash and Wind Burst, spear jabs and the kinetic charge, Lunge, the arrow-during-cooldown cases |
+
+```sh
+cargo nextest run -p plank-testkit --features docker --test docker --profile docker --run-ignored all \
+    -E 'test(/^(differential_projectiles|differential_combat)::/)'
+cargo nextest run -p plank-testkit --test inprocess -E 'test(/^projectiles_e2e::/)'
+cargo nextest run -p plank-testkit --features docker --test docker --ignore-default-filter \
+    --run-ignored only -E 'test(/^paper_m10b\w*::/)'
+```
+
 ## World lab
 
 The differential tests compare one chunk; the world lab (`crates/plank-worldlab`, binary
@@ -631,7 +705,9 @@ gravel, anvil and concrete powder columns released over varied terrain, landed b
 compared on disk), `tnt-field` (one pulse under a field of TNT: crater block counts per ring and
 item counts compared statistically over repeated runs, since explosion rays and chain fuses come
 from unseeded randoms) and `survival-soak` (a player standing in rain on magma with
-regeneration and hunger effects: the distributions of end health and food compared).
+regeneration and hunger effects: the distributions of end health and food compared); M10b adds `gallery` (dispensers on redstone clocks firing
+arrows, snowballs and fire charges at targets wired to lamps and at a button: lamp pulses and
+projectile counts per zone compared statistically).
 `tests/docker_entities.rs` runs one small case of each; the full runs happen once at milestone
 close with the rest of the world lab.
 

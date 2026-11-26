@@ -333,8 +333,8 @@ can query and change entities without a new seam:
   name, tags, tick count, removal reason, the sync flags, dirty synched values, the move state
   between `Entity.move` calls, the opaque passengers and unknown keys). `EntityKind` is `Item`,
   `ExperienceOrb`, `FallingBlock`, `PrimedTnt` or `Static` (frames, paintings, armor stands,
-  vehicles, end crystals and leash knots, kept as their stored compound); M10b adds projectiles
-  and M11 mobs. Ids come from the application's allocator, shared with players, through a handle
+  vehicles, end crystals and leash knots, kept as their stored compound); `Projectile` (13 kinds: arrows, tridents, throwables, potions,
+  fireballs, wind charges, fireworks) and `AreaEffectCloud` since M10b; M11 adds mobs. Ids come from the application's allocator, shared with players, through a handle
   in the context. Per-type constants (size, eye height, tracking class, update interval, fire
   immunity, the synched-data layout per class) come from the data probe.
 - **Spatial index.** `EntityIndex` keeps, per chunk and per section, insertion-ordered lists
@@ -394,9 +394,25 @@ can query and change entities without a new seam:
   into the entity outbox; the application runs the damage pipeline for it during the drain, in
   event order, so the packets sit where vanilla's do. `/damage`, `/kill`, the melee resolver and
   the player's own living tick call the same pipeline directly.
+- **The player port (M10b).** Projectiles need the victim's answer inside their own tick, so
+  `tick_entities` takes a `&mut dyn PlayerPort` (`living`, `hurt`, `apply`), implemented by
+  `plank-app` (`game/entities/player_port.rs`). Its ordering rule: it drains the entity outbox
+  before every hurt or change, so packets leave in Paper's order; a death inside it is the real
+  event `PlayerDied`. Explosions and the M10 users keep the deferred requests
+  ([ADR 0021](adr/0021-projectiles-and-the-player-port.md)).
+- **Item-use kinds (M10b).** `interaction::item_use::UseKind` (consumable, bow, crossbow,
+  trident, shield, spear, spyglass, goat horn) routes the use start and release to the shot
+  logic (ammunition, power, Multishot, crossbow loading, throwers, Riptide, fireworks).
+- **Explosion visuals and TRIGGER (M10b).** An explosion carries `ExplosionDamage` settings and
+  `ExplosionVisuals` (the `explode` packet's particles, sound and block particles) per source;
+  the `TriggerBlock` interaction lets a wind charge toggle doors, buttons, levers, bells and
+  candles (`blocks::wind_trigger`).
+- **The impulse context (M10b).** `living::impulse` holds the impact position and grace of a
+  player hit by a wind charge or a mace attacker; the fall is capped at the impact while one is
+  current, the larger grace wins, and the flag stays in memory.
 - **The damage pipeline.** `living::damage::hurt` runs Paper's form: the tag-driven gates
   (invulnerability, fire and fall immunity, enchantment immunity, the damage-type game rules,
-  the load window, `pvp`, difficulty scaling), the shield hook (M10b), the hurt cooldown, armor
+  the load window, `pvp`, difficulty scaling), the shield step (a side-effect-free blocked check, then durability and the axe's disable inside the hurt; M10b), the hurt cooldown, armor
   and toughness, resistance, enchantment protection, absorption, the combat record, the health
   change (which raises Paper's lone `max_health` snapshot), knockback and the hurt or death
   outcome. Death and respawn (`game/player/{death, respawn}.rs`) follow Paper's packet order.
