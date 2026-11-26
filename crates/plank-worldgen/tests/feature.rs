@@ -3,12 +3,17 @@
 
 use std::collections::BTreeSet;
 
+use plank_data::blocks::default_state;
+use plank_data::dimension::dimension_type;
 use plank_game::loot::random::RandomSource;
+use plank_types::ChunkPos;
+use plank_world::Chunk;
 use plank_worldgen::feature::provider::{
     BlockStateProvider, FloatProvider, HeightContext, HeightProvider, IntProvider,
 };
 use plank_worldgen::feature::{FeatureCompiler, FeatureErrorKind};
 use plank_worldgen::random::Random;
+use plank_worldgen::region::{GenerationRegion, GenerationStage};
 
 const CONFIGURED_TYPES: &[&str] = &[
     "minecraft:bamboo",
@@ -333,5 +338,169 @@ fn state_providers_match_vanilla_26_3() {
             ],
             4_344_647_195_749_500_666
         )
+    );
+}
+
+fn filled_region(state: u16) -> GenerationRegion {
+    let dimension = dimension_type("minecraft:overworld").unwrap();
+    let biome = plank_worldgen::biome_id("minecraft:plains").unwrap();
+    let mut chunks = Vec::new();
+    for chunk_z in -2..=1 {
+        for chunk_x in -2..=1 {
+            let mut chunk = Chunk::empty(ChunkPos::new(chunk_x, chunk_z), dimension, biome);
+            for section in 0..dimension.section_count() {
+                let section = chunk.section_mut(section).unwrap();
+                for y in 0..16 {
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            section.set_block(x, y, z, state);
+                        }
+                    }
+                }
+            }
+            chunks.push(chunk);
+        }
+    }
+    GenerationRegion::new(GenerationStage::Features, ChunkPos::new(-1, -1), chunks).unwrap()
+}
+
+#[test]
+fn ore_family_matches_the_fixed_origin_26_3_golden_across_chunk_edges() {
+    let features = FeatureCompiler::overworld().unwrap();
+    let feature = features.configured("minecraft:ore_blackstone").unwrap();
+    let mut region = filled_region(default_state("minecraft:netherrack").unwrap());
+    let mut random = Random::legacy(12_345);
+
+    assert!(
+        feature
+            .place(&mut region, &mut random, (-1, 0, -1))
+            .unwrap()
+    );
+    assert_eq!(random.next_long(), 2_793_202_081_520_123_400);
+
+    let mut changed = Vec::new();
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let base = default_state("minecraft:netherrack").unwrap();
+    let blackstone = default_state("minecraft:blackstone").unwrap();
+    for y in -16..=16 {
+        for z in -17..=15 {
+            for x in -17..=15 {
+                let state = region.block(x, y, z).unwrap();
+                if state != base {
+                    changed.push((x, y, z, state));
+                }
+                hash ^= u64::from(state);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    assert_eq!(changed.len(), 114);
+    assert!(changed.iter().all(|entry| entry.3 == blackstone));
+    assert_eq!(
+        (
+            changed.iter().map(|entry| entry.0).min(),
+            changed.iter().map(|entry| entry.1).min(),
+            changed.iter().map(|entry| entry.2).min(),
+            changed.iter().map(|entry| entry.0).max(),
+            changed.iter().map(|entry| entry.1).max(),
+            changed.iter().map(|entry| entry.2).max(),
+        ),
+        (Some(-5), Some(-4), Some(-4), Some(3), Some(0), Some(1))
+    );
+    assert_eq!(hash.cast_signed(), -2_142_249_203_429_739_490);
+}
+
+#[test]
+fn scattered_ore_matches_the_fixed_origin_26_3_golden() {
+    let configured = [(
+        "minecraft:test_scattered",
+        r#"{"type":"minecraft:scattered_ore","discard_chance_on_air_exposure":1.0,"size":3,"targets":[{"state":"minecraft:ancient_debris","target":{"block":"minecraft:netherrack","predicate_type":"minecraft:block_match"}}]}"#,
+    )];
+    let features = FeatureCompiler::from_tables(&configured, &[]).unwrap();
+    let feature = features.configured("minecraft:test_scattered").unwrap();
+    let mut region = filled_region(default_state("minecraft:netherrack").unwrap());
+    let mut random = Random::legacy(12_345);
+
+    assert!(
+        feature
+            .place(&mut region, &mut random, (-1, 0, -1))
+            .unwrap()
+    );
+    assert_eq!(random.next_long(), 2_299_721_358_978_533_787);
+    assert_eq!(
+        region.block(-1, 0, -1).unwrap(),
+        default_state("minecraft:ancient_debris").unwrap()
+    );
+
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut changed = 0;
+    let base = default_state("minecraft:netherrack").unwrap();
+    for y in -16..=16 {
+        for z in -17..=15 {
+            for x in -17..=15 {
+                let state = region.block(x, y, z).unwrap();
+                changed += usize::from(state != base);
+                hash ^= u64::from(state);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    assert_eq!(changed, 1);
+    assert_eq!(hash.cast_signed(), -3_207_966_181_841_364_729);
+}
+
+#[test]
+fn disk_family_matches_the_fixed_origin_26_3_golden_and_marks_neighbors() {
+    let features = FeatureCompiler::overworld().unwrap();
+    let feature = features.configured("minecraft:disk_clay").unwrap();
+    let mut region = filled_region(default_state("minecraft:dirt").unwrap());
+    let mut random = Random::legacy(12_345);
+
+    assert!(
+        feature
+            .place(&mut region, &mut random, (-1, 0, -1))
+            .unwrap()
+    );
+    assert_eq!(random.next_long(), -8_979_699_159_253_079_774);
+
+    let mut changed = Vec::new();
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let base = default_state("minecraft:dirt").unwrap();
+    let clay = default_state("minecraft:clay").unwrap();
+    for y in -16..=16 {
+        for z in -17..=15 {
+            for x in -17..=15 {
+                let state = region.block(x, y, z).unwrap();
+                if state != base {
+                    changed.push((x, y, z, state));
+                }
+                hash ^= u64::from(state);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    assert_eq!(changed.len(), 39);
+    assert!(changed.iter().all(|entry| entry.3 == clay));
+    assert_eq!(
+        (
+            changed.iter().map(|entry| entry.0).min(),
+            changed.iter().map(|entry| entry.1).min(),
+            changed.iter().map(|entry| entry.2).min(),
+            changed.iter().map(|entry| entry.0).max(),
+            changed.iter().map(|entry| entry.1).max(),
+            changed.iter().map(|entry| entry.2).max(),
+        ),
+        (Some(-3), Some(-1), Some(-3), Some(1), Some(1), Some(1))
+    );
+    assert_eq!(hash.cast_signed(), -3_978_650_486_969_446_569);
+    assert!(
+        region
+            .positions()
+            .filter_map(|pos| region.chunk(pos))
+            .any(|chunk| chunk
+                .post_processing()
+                .sections()
+                .iter()
+                .any(|section| !section.is_empty()))
     );
 }

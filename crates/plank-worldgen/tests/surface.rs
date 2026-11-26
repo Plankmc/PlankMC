@@ -29,6 +29,7 @@ fn every_vanilla_material_rule_and_condition_compiles() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one table of fourteen vanilla goldens
 fn overworld_post_surface_chunks_match_vanilla_26_3() {
     let cases = [
         (

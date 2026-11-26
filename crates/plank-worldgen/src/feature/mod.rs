@@ -9,11 +9,14 @@ use self::config::FeatureKind;
 use self::placement::PlacementModifier;
 use self::predicate::BlockPredicate;
 use self::provider::{BlockStateProvider, FloatProvider, HeightProvider, IntProvider};
+use crate::random::Random;
+use crate::region::{GenerationRegion, RegionError};
 
 pub mod config;
 pub mod placement;
 pub mod predicate;
 pub mod provider;
+pub mod underground;
 
 /// Broad category of feature compilation failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +65,7 @@ impl std::error::Error for FeatureError {}
 #[derive(Debug, Clone)]
 pub struct ConfiguredFeature {
     kind: FeatureKind,
+    execution: FeatureExecution,
 }
 
 impl ConfiguredFeature {
@@ -69,6 +73,67 @@ impl ConfiguredFeature {
     pub fn kind(&self) -> FeatureKind {
         self.kind
     }
+
+    /// Places this configured feature at world block coordinates.
+    pub fn place(
+        &self,
+        region: &mut GenerationRegion,
+        random: &mut Random,
+        origin: (i32, i32, i32),
+    ) -> Result<bool, FeaturePlaceError> {
+        match &self.execution {
+            FeatureExecution::Disk(config) => {
+                underground::place_disk(config, region, random, origin).map_err(Into::into)
+            }
+            FeatureExecution::Ore(config) => {
+                underground::place_ore(config, region, random, origin).map_err(Into::into)
+            }
+            FeatureExecution::ScatteredOre(config) => {
+                underground::place_scattered_ore(config, region, random, origin).map_err(Into::into)
+            }
+            FeatureExecution::Pending => Err(FeaturePlaceError::Unsupported(self.kind)),
+        }
+    }
+}
+
+/// Configured-feature placement failed.
+#[derive(Debug)]
+pub enum FeaturePlaceError {
+    /// A world-coordinate access left the bounded generation region.
+    Region(RegionError),
+    /// The feature family belongs to a later implementation task.
+    Unsupported(FeatureKind),
+}
+
+impl fmt::Display for FeaturePlaceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Region(error) => error.fmt(formatter),
+            Self::Unsupported(kind) => {
+                write!(
+                    formatter,
+                    "feature placement is not implemented for {}",
+                    kind.id()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for FeaturePlaceError {}
+
+impl From<RegionError> for FeaturePlaceError {
+    fn from(error: RegionError) -> Self {
+        Self::Region(error)
+    }
+}
+
+#[derive(Debug, Clone)]
+enum FeatureExecution {
+    Disk(Box<underground::DiskConfig>),
+    Ore(underground::OreConfig),
+    ScatteredOre(underground::OreConfig),
+    Pending,
 }
 
 /// A compiled placed feature.
@@ -177,7 +242,17 @@ impl FeatureCompiler {
             let node = Node::Configured(id.clone());
             graph.entry(node.clone()).or_default();
             validate_configured(value, &node, &configured_values, &placed_values, &mut graph)?;
-            configured.insert(id.clone(), ConfiguredFeature { kind });
+            let execution = match kind {
+                FeatureKind::Disk => {
+                    FeatureExecution::Disk(Box::new(underground::DiskConfig::decode(value)?))
+                }
+                FeatureKind::Ore => FeatureExecution::Ore(underground::OreConfig::decode(value)?),
+                FeatureKind::ScatteredOre => {
+                    FeatureExecution::ScatteredOre(underground::OreConfig::decode(value)?)
+                }
+                _ => FeatureExecution::Pending,
+            };
+            configured.insert(id.clone(), ConfiguredFeature { kind, execution });
         }
         for (id, value) in &placed_values {
             validate_primitives(value).map_err(|cause| invalid(format!("{id}: {cause}")))?;

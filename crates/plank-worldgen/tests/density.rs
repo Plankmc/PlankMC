@@ -1,4 +1,5 @@
 //! M12 layer-3 contracts for compiling the extracted 26.3 density graph.
+#![allow(clippy::unreadable_literal)] // golden f32/f64 bit patterns copied from the official jar
 
 use plank_data::blocks;
 use plank_data::dimension::dimension_type;

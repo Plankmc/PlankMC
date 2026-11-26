@@ -717,7 +717,7 @@ fn weighted_with<T>(
     Ok(result)
 }
 
-fn block_state(value: &Value) -> Option<u16> {
+pub(crate) fn block_state(value: &Value) -> Option<u16> {
     let (id, properties) = if let Some(id) = value.as_str() {
         (id, None)
     } else {
