@@ -170,7 +170,7 @@ impl fmt::Display for SurfaceError {
 impl std::error::Error for SurfaceError {}
 
 /// Seed-bound 26.3 surface rule evaluator.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SurfaceGenerator<'a> {
     settings: &'a CompiledNoiseSettings,
     rule: Arc<MaterialRule>,

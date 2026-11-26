@@ -35,7 +35,8 @@ const TERRAIN_CACHE: usize = 1024;
 /// The vanilla overworld generator for one world seed.
 pub struct OverworldGenerator {
     seed: i64,
-    settings: CompiledNoiseSettings,
+    settings: &'static CompiledNoiseSettings,
+    surface: SurfaceGenerator<'static>,
     noise: NoiseGenerator,
     biomes: MultiNoiseBiomeSource,
     carvers: CarverSet,
@@ -82,9 +83,15 @@ impl OverworldGenerator {
     /// Compiles the built-in `minecraft:overworld` noise settings, biome source, carvers and
     /// features for `seed`.
     pub fn new(seed: i64) -> Result<Self, PipelineError> {
-        let settings = DensityCompiler::new(seed)
-            .compile_settings("minecraft:overworld")
-            .map_err(error)?;
+        // One compiled settings per generator, kept for the generator's lifetime (a world
+        // keeps its generator until shutdown) so the compiled surface rules can borrow it.
+        let settings: &'static CompiledNoiseSettings = Box::leak(Box::new(
+            DensityCompiler::new(seed)
+                .compile_settings("minecraft:overworld")
+                .map_err(error)?,
+        ));
+        let surface =
+            SurfaceGenerator::new(seed, "minecraft:overworld", settings).map_err(error)?;
         let noise = NoiseGenerator::new(seed, "minecraft:overworld")
             .map_err(error)?
             .unlit();
@@ -95,6 +102,7 @@ impl OverworldGenerator {
         Ok(Self {
             seed,
             settings,
+            surface,
             noise,
             biomes,
             carvers,
@@ -156,13 +164,10 @@ impl OverworldGenerator {
         let mut chunk = self.noise.generate(pos, dimension);
         self.biomes.fill_chunk(self.settings.router(), &mut chunk);
         let resolver = |x: i32, y: i32, z: i32| self.stored_noise_biome(x, y, z, dimension);
-        if let Ok(surface) = SurfaceGenerator::new(self.seed, "minecraft:overworld", &self.settings)
-        {
-            let surface = surface.with_biome_resolver(&resolver);
-            surface.apply(&mut chunk);
-            self.carvers
-                .carve_with_surface(self.seed, &self.settings, &surface, &mut chunk);
-        }
+        let surface = self.surface.clone().with_biome_resolver(&resolver);
+        surface.apply(&mut chunk);
+        self.carvers
+            .carve_with_surface(self.seed, self.settings, &surface, &mut chunk);
         chunk.prime_heightmaps(&HeightmapKind::ALL);
         if let Ok(mut cache) = self.terrain.lock() {
             if cache.chunks.len() >= TERRAIN_CACHE
