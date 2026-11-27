@@ -1,17 +1,19 @@
 //! The complete overworld noise pipeline (M12): biomes, base terrain, surfaces and carvers for
-//! the terrain status, then biome decoration over the 3×3 neighbourhood of a chunk.
+//! the terrain status, then biome decoration.
 //!
-//! A chunk's final blocks depend on the decoration of every chunk around it, and each of
-//! those decorations reads its own 3×3 neighbourhood at the terrain status. Generating one
-//! chunk therefore builds the terrain of the 5×5 chunks around it and decorates the 3×3 inner
-//! chunks in a fixed order (rows north to south, each west to east). Vanilla decorates in the
-//! order its chunk system happens to schedule, so a feature that crosses into a chunk another
-//! feature also writes can differ from a given vanilla world at chunk borders; within a chunk
-//! and its own features the result is exact.
+//! A chunk's final blocks depend on the decoration of every chunk around it, and each
+//! decoration reads and writes its own 3×3 neighbourhood. Like vanilla's chunk system, the
+//! generator decorates every chunk exactly once, into shared proto chunks: generating a chunk
+//! decorates whichever chunks of its 3×3 are not decorated yet (rows north to south, each
+//! west to east) and then hands out the finished chunk. Each decoration sees the 5×5 around
+//! it as it stands at that moment, so the world matches vanilla for the same decoration
+//! order; vanilla's (and Paper's) order follows its scheduling and is not reproducible, so
+//! features that cross into chunks other features also write can differ at chunk borders.
+//! [`OverworldGenerator::decorate_around`] keeps the oracle's fixed, stateless order.
 //!
 //! Terrain chunks do not depend on any neighbour, so they are cached (bounded) and reused.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
 use plank_data::dimension::DimensionType;
@@ -46,6 +48,20 @@ pub struct OverworldGenerator {
     simple_light: bool,
     terrain: Mutex<TerrainCache>,
     biome_cells: Mutex<HashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
+    decoration: Mutex<DecorationState>,
+}
+
+/// How many finished chunks are kept to answer a repeated request identically.
+const FINISHED_CACHE: usize = 1024;
+
+/// The shared decoration state: proto chunks being written by decorations, which chunks are
+/// decorated, and recently finished chunks.
+#[derive(Default)]
+struct DecorationState {
+    protos: HashMap<ChunkPos, ProtoChunk>,
+    decorated: HashSet<ChunkPos>,
+    finished: HashMap<ChunkPos, ProtoChunk>,
+    finished_order: VecDeque<ChunkPos>,
 }
 
 impl std::fmt::Debug for OverworldGenerator {
@@ -112,6 +128,7 @@ impl OverworldGenerator {
             simple_light: true,
             terrain: Mutex::new(TerrainCache::default()),
             biome_cells: Mutex::new(HashMap::new()),
+            decoration: Mutex::new(DecorationState::default()),
         })
     }
 
@@ -299,12 +316,110 @@ impl OverworldGenerator {
     }
 }
 
+impl OverworldGenerator {
+    /// The finished proto chunk at `pos`: every chunk of its 3×3 decorated exactly once into
+    /// the shared state (see the module docs).
+    fn finished_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> ProtoChunk {
+        if !self.decorate {
+            return ProtoChunk::new(self.terrain_chunk(pos, dimension));
+        }
+        if let Ok(state) = self.decoration.lock()
+            && let Some(proto) = state.finished.get(&pos)
+        {
+            return proto.clone();
+        }
+        // Terrain needs no shared state: build the 7×7 the pending decorations may read
+        // before taking the lock (the terrain cache keeps them).
+        let mut terrain = HashMap::new();
+        for dz in -3..=3 {
+            for dx in -3..=3 {
+                let at = ChunkPos::new(pos.x + dx, pos.z + dz);
+                terrain.insert(at, self.terrain_chunk(at, dimension));
+            }
+        }
+        let Ok(mut guard) = self.decoration.lock() else {
+            return ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id()));
+        };
+        let state = &mut *guard;
+        if let Some(proto) = state.finished.get(&pos) {
+            return proto.clone();
+        }
+        let fallback = |x: i32, y: i32, z: i32| self.noise_biome(x, y, z);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let target = ChunkPos::new(pos.x + dx, pos.z + dz);
+                if state.decorated.contains(&target) {
+                    continue;
+                }
+                // The decoration sees the 5×5 around it as it stands now, like the oracle.
+                let mut window = HashMap::new();
+                for wz in -2..=2 {
+                    for wx in -2..=2 {
+                        let at = ChunkPos::new(target.x + wx, target.z + wz);
+                        if let Some(done) = state.finished.get(&at) {
+                            // Finished chunks are only read (no decoration left can reach
+                            // them).
+                            window.insert(at, done.clone());
+                            continue;
+                        }
+                        let proto = state.protos.remove(&at).unwrap_or_else(|| {
+                            let chunk = terrain
+                                .get(&at)
+                                .cloned()
+                                .unwrap_or_else(|| self.terrain_chunk(at, dimension));
+                            let mut proto = ProtoChunk::new(chunk);
+                            proto.decorated = state.decorated.contains(&at);
+                            proto
+                        });
+                        window.insert(at, proto);
+                    }
+                }
+                let mut level = FeatureLevel::new(
+                    &mut window,
+                    target,
+                    self.seed,
+                    self.settings.sea_level(),
+                    &fallback,
+                );
+                self.decorator
+                    .decorate(&mut level, target, self.heights(), "", None);
+                if let Some(proto) = window.get_mut(&target) {
+                    proto.decorated = true;
+                }
+                state.decorated.insert(target);
+                for (at, proto) in window {
+                    if !state.finished.contains_key(&at) {
+                        state.protos.insert(at, proto);
+                    }
+                }
+            }
+        }
+        let proto = state
+            .protos
+            .remove(&pos)
+            .unwrap_or_else(|| ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id())));
+        // Proto chunks no decoration has written into (no decorated chunk in their 3×3) are
+        // plain terrain, rebuilt from the terrain cache when needed again.
+        let decorated = &state.decorated;
+        state.protos.retain(|at, _| {
+            (-1..=1).any(|dz| {
+                (-1..=1).any(|dx| decorated.contains(&ChunkPos::new(at.x + dx, at.z + dz)))
+            })
+        });
+        if state.finished.len() >= FINISHED_CACHE
+            && let Some(oldest) = state.finished_order.pop_front()
+        {
+            state.finished.remove(&oldest);
+        }
+        state.finished.insert(pos, proto.clone());
+        state.finished_order.push_back(pos);
+        proto
+    }
+}
+
 impl ChunkGenerator for OverworldGenerator {
     fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
-        let mut chunks = self.decorate_around(pos, dimension, None, "", None);
-        let Some(proto) = chunks.remove(&pos) else {
-            return Chunk::empty(pos, dimension, plains_biome_id());
-        };
+        let proto = self.finished_chunk(pos, dimension);
         let mut chunk = proto.chunk;
         chunk.prime_heightmaps(&HeightmapKind::FINAL);
         let ticks = plank_world::ScheduledTicks {
