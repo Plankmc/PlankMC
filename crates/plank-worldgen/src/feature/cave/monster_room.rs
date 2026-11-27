@@ -97,14 +97,13 @@ fn is_randomizable_container(level: &mut FeatureLevel<'_>, pos: BlockPos) -> boo
 }
 
 /// `RandomizableContainer.setBlockEntityLootTable`: a loot table and a seed drawn from
-/// `random`; a container with a loot table saves no `Items`.
+/// `random`. Paper saves the (empty) `Items` list next to the loot table, so it stays.
 fn set_loot_table(level: &mut FeatureLevel<'_>, random: &mut Random, pos: BlockPos) {
     if !is_randomizable_container(level, pos) {
         return;
     }
     let seed = random.next_long();
     if let Some(entity) = level.block_entity_mut(pos) {
-        entity.nbt.remove("Items");
         entity
             .nbt
             .insert("LootTable", Tag::String(SIMPLE_DUNGEON.to_owned()));
@@ -118,7 +117,8 @@ fn set_loot_table(level: &mut FeatureLevel<'_>, random: &mut Random, pos: BlockP
 /// `mob`.
 fn set_spawner_mob(level: &mut FeatureLevel<'_>, random: &mut Random, pos: BlockPos) {
     let is_spawner = level.block_entity_mut(pos).is_some_and(|entity| {
-        plank_game::blocks::families::block_entity::kind_name(entity.kind) == "minecraft:spawner"
+        plank_game::blocks::families::block_entity::kind_name(entity.kind)
+            == "minecraft:mob_spawner"
     });
     if !is_spawner {
         return;
