@@ -39,8 +39,8 @@
 //! order, so the packet view of light can be compared like the disk view, by content
 //! ([`crate::known::LIGHT_BY_CONTENT`]).
 //!
-//! The network comparison drives Plank's server on the classic superflat preset: `level_type
-//! normal` (compare it on disk instead) and custom `generator_settings` are refused up front.
+//! The network comparison drives Plank's server with the world's level type (the classic
+//! superflat preset or the noise overworld); custom `generator_settings` are refused up front.
 //!
 //! **Owner: WP-C** (also `crates/plank-testkit/src/session.rs`).
 
@@ -199,7 +199,10 @@ pub fn start_plank(spec: &WorldSpec, view_distance: u8) -> Result<PlankUnderTest
     ensure_plank_supports(spec)?;
     let distance = view_distance.clamp(2, 32);
     let world = TempWorld::empty()?;
-    let config = reference_world(world.path());
+    let mut config = reference_world(world.path());
+    spec.level_type
+        .server_property()
+        .clone_into(&mut config.level_type);
     start_plank_in(
         world,
         ServerSettings {
@@ -457,13 +460,10 @@ pub fn normalize_light(light: &LightData, light_sections: usize) -> Result<Chunk
 
 /// Fails for what Plank's server cannot generate (see module docs).
 fn ensure_plank_supports(spec: &WorldSpec) -> Result<()> {
-    if spec.level_type == LevelType::Normal {
-        bail!("level type normal is not supported by the network comparison yet; use compare-disk");
-    }
     if spec.generator_settings.is_some() {
         bail!(
-            "Plank's server always generates the classic superflat preset: --generator-settings \
-             is only supported by plank-gen and compare-disk"
+            "Plank's server generates only the built-in presets: --generator-settings is only \
+             supported by plank-gen and compare-disk"
         );
     }
     Ok(())
@@ -1647,8 +1647,7 @@ mod tests {
     fn unsupported_worlds_are_refused() {
         let mut normal = spec(1);
         normal.level_type = LevelType::Normal;
-        let error = ensure_plank_supports(&normal).unwrap_err().to_string();
-        assert!(error.contains("compare-disk"));
+        assert!(ensure_plank_supports(&normal).is_ok());
         let mut custom = spec(1);
         custom.generator_settings = Some("{}".into());
         assert!(ensure_plank_supports(&custom).is_err());
