@@ -1651,7 +1651,7 @@ mod tests {
         let mut custom = spec(1);
         custom.generator_settings = Some("{}".into());
         assert!(ensure_plank_supports(&custom).is_err());
-        assert!(start_plank(&normal, 4).is_err());
+        assert!(start_plank(&custom, 4).is_err());
         assert!(ensure_plank_supports(&spec(1)).is_ok());
     }
 

@@ -114,8 +114,13 @@ pub fn open_world(options: AnvilOptions) -> Result<OpenedWorld, OpenError> {
                 reason: "the new world's level.dat cannot be found after creating it".to_owned(),
             })?;
         info.created = true;
+        let generator = if options.new_world.normal {
+            "noise overworld"
+        } else {
+            "superflat"
+        };
         info!(
-            "Created a new world \"{name}\" (seed {}, superflat)",
+            "Created a new world \"{name}\" (seed {}, {generator})",
             info.seed
         );
         (documents, info)
