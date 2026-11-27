@@ -413,6 +413,13 @@ impl ChunkGenerator for NoiseGenerator {
                         Some(Fluid::Air) => continue,
                     };
                     chunk.set_block(x, y, z, state);
+                    if aquifer
+                        .as_ref()
+                        .is_some_and(NoiseAquifer::should_schedule_fluid_update)
+                        && blocks::has_fluid(state)
+                    {
+                        chunk.mark_post_processing(x, y, z);
+                    }
                 }
             }
         }
@@ -519,6 +526,7 @@ pub(crate) struct NoiseAquifer<'a> {
     skip_sampling_above_y: i32,
     cells: HashMap<(i32, i32, i32), AquiferCell>,
     surfaces: HashMap<(i32, i32), i32>,
+    schedule_fluid_update: bool,
 }
 
 impl<'a> NoiseAquifer<'a> {
@@ -570,6 +578,7 @@ impl<'a> NoiseAquifer<'a> {
             skip_sampling_above_y: min_y + height,
             cells: HashMap::new(),
             surfaces: HashMap::new(),
+            schedule_fluid_update: false,
         };
         let surface_max = aquifer.max_surface_level(
             min_grid_x * 16,
@@ -664,16 +673,29 @@ impl<'a> NoiseAquifer<'a> {
         status
     }
 
+    /// Whether the last `compute_substance` result is a fluid at a boundary between aquifer
+    /// cells, which generation marks for post-processing so the fluid updates once the chunk
+    /// is complete (vanilla `shouldScheduleFluidUpdate`).
+    pub(crate) const fn should_schedule_fluid_update(&self) -> bool {
+        self.schedule_fluid_update
+    }
+
     pub(crate) fn compute_substance(&mut self, pos: DensityPos, density: f32) -> Option<Fluid> {
+        let (substance, schedule) = self.substance(pos, density);
+        self.schedule_fluid_update = schedule;
+        substance
+    }
+
+    fn substance(&mut self, pos: DensityPos, density: f32) -> (Option<Fluid>, bool) {
         if density > 0.0 {
-            return None;
+            return (None, false);
         }
         let global = self.global_fluid(pos.y);
         if pos.y > self.skip_sampling_above_y {
-            return Some(global.at(pos.y));
+            return (Some(global.at(pos.y)), false);
         }
         if global.at(pos.y) == Fluid::Lava {
-            return Some(Fluid::Lava);
+            return (Some(Fluid::Lava), false);
         }
 
         let anchor = (
@@ -714,21 +736,23 @@ impl<'a> NoiseAquifer<'a> {
             }
         }
 
+        let flowing = flowing_update_similarity();
         let first = self.status(nearest[0].1);
         let similarity_12 = similarity(nearest[0].0, nearest[1].0);
         let fluid = first.at(pos.y);
         if similarity_12 <= 0.0 {
-            return Some(fluid);
+            let schedule = similarity_12 >= flowing && first != self.status(nearest[1].1);
+            return (Some(fluid), schedule);
         }
         if fluid == Fluid::Default && self.global_fluid(pos.y - 1).at(pos.y - 1) == Fluid::Lava {
-            return Some(fluid);
+            return (Some(fluid), true);
         }
 
         let second = self.status(nearest[1].1);
         let mut barrier_noise = None;
         let pressure_12 = self.pressure(pos, first, second, &mut barrier_noise);
         if f64::from(density) + similarity_12 * pressure_12 > 0.0 {
-            return None;
+            return (None, false);
         }
 
         let third = self.status(nearest[2].1);
@@ -736,17 +760,27 @@ impl<'a> NoiseAquifer<'a> {
         if similarity_13 > 0.0 {
             let pressure_13 = self.pressure(pos, first, third, &mut barrier_noise);
             if f64::from(density) + similarity_12 * similarity_13 * pressure_13 > 0.0 {
-                return None;
+                return (None, false);
             }
         }
         let similarity_23 = similarity(nearest[1].0, nearest[2].0);
         if similarity_23 > 0.0 {
             let pressure_23 = self.pressure(pos, second, third, &mut barrier_noise);
             if f64::from(density) + similarity_12 * similarity_23 * pressure_23 > 0.0 {
-                return None;
+                return (None, false);
             }
         }
-        Some(fluid)
+        let may_flow_12 = first != second;
+        let may_flow_23 = similarity_23 >= flowing && second != third;
+        let may_flow_13 = similarity_13 >= flowing && first != third;
+        let schedule = if may_flow_12 || may_flow_23 || may_flow_13 {
+            true
+        } else {
+            similarity_13 >= flowing
+                && similarity(nearest[0].0, nearest[3].0) >= flowing
+                && first != self.status(nearest[3].1)
+        };
+        (Some(fluid), schedule)
     }
 
     fn pressure(
@@ -899,6 +933,11 @@ impl<'a> NoiseAquifer<'a> {
         }
         global.fluid
     }
+}
+
+/// The similarity of two cells 10 and 12 blocks away: closer pairs may let fluid flow.
+fn flowing_update_similarity() -> f64 {
+    similarity(10 * 10, 12 * 12)
 }
 
 fn similarity(first_distance: i32, second_distance: i32) -> f64 {

@@ -82,6 +82,11 @@ impl MultiNoiseBiomeSource {
         seen
     }
 
+    /// The ordered bootstrap parameter list.
+    pub const fn parameters(&self) -> &ParameterList<u32> {
+        &self.parameters
+    }
+
     /// Number of ordered bootstrap parameter points.
     pub fn parameter_count(&self) -> usize {
         self.parameters.values().len()
@@ -113,9 +118,11 @@ impl MultiNoiseBiomeSource {
         for section_index in 0..section_count {
             let section_y = min_section_y + i32::try_from(section_index).unwrap_or(0);
             if let Some(section) = chunk.section_mut(section_index) {
-                for y in 0..4 {
-                    for z in 0..4 {
-                        for x in 0..4 {
+                // Vanilla's order (x, then y, then z innermost): the climate search starts
+                // from the previous result, so exact ties follow the fill order.
+                for x in 0..4 {
+                    for y in 0..4 {
+                        for z in 0..4 {
                             let quart_x = chunk_pos.x * 4 + i32::try_from(x).unwrap_or(0);
                             let quart_y = section_y * 4 + i32::try_from(y).unwrap_or(0);
                             let quart_z = chunk_pos.z * 4 + i32::try_from(z).unwrap_or(0);

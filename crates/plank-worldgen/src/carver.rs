@@ -8,13 +8,13 @@
 
 use std::fmt;
 
+use crate::feature::underground::{mth_cos, mth_sin};
 use plank_data::{blocks, worldgen};
-use plank_game::entity::item::{mth_cos, mth_sin};
 use plank_types::ChunkPos;
 use plank_world::{Chunk, HeightmapKind};
 use serde_json::{Map, Value};
 
-use crate::density::{CompiledNoiseSettings, DensityPos, Fluid};
+use crate::density::{CompiledNoiseSettings, DensityPos, Fluid, NoiseAquifer};
 use crate::material::{SurfaceGenerator, VerticalAnchor};
 use crate::random::{Random, RandomSource};
 
@@ -204,7 +204,7 @@ impl Cave {
                 let y_scale = f64::from(self.room_vertical_radius_multiplier.sample(random));
                 let thickness = 1.0 + random.next_float() * 6.0;
                 let horizontal_radius =
-                    1.5 + f64::from(mth_sin(std::f32::consts::FRAC_PI_2) * thickness);
+                    1.5 + f64::from(mth_sin(f64::from(std::f32::consts::FRAC_PI_2)) * thickness);
                 carve_cave_ellipsoid(
                     target,
                     x + 1.0,
@@ -273,13 +273,15 @@ fn cave_tunnel(
     for current in step..distance {
         let horizontal_radius = 1.5
             + f64::from(
-                mth_sin(std::f32::consts::PI * current as f32 / distance as f32) * thickness,
+                mth_sin(f64::from(
+                    std::f32::consts::PI * current as f32 / distance as f32,
+                )) * thickness,
             );
         let vertical_radius = horizontal_radius * y_scale;
-        let cos_x = mth_cos(vertical_rotation);
-        x += f64::from(mth_cos(horizontal_rotation) * cos_x);
-        y += f64::from(mth_sin(vertical_rotation));
-        z += f64::from(mth_sin(horizontal_rotation) * cos_x);
+        let cos_x = mth_cos(f64::from(vertical_rotation));
+        x += f64::from(mth_cos(f64::from(horizontal_rotation)) * cos_x);
+        y += f64::from(mth_sin(f64::from(vertical_rotation)));
+        z += f64::from(mth_sin(f64::from(horizontal_rotation)) * cos_x);
         vertical_rotation *= if steep { 0.92 } else { 0.7 };
         vertical_rotation += x_rota * 0.1;
         horizontal_rotation += y_rota * 0.1;
@@ -408,7 +410,9 @@ fn canyon_tunnel(
     for current in 0..distance {
         let mut horizontal_radius = 1.5
             + f64::from(
-                mth_sin(current as f32 * std::f32::consts::PI / distance as f32) * thickness,
+                mth_sin(f64::from(
+                    current as f32 * std::f32::consts::PI / distance as f32,
+                )) * thickness,
             );
         let mut vertical_radius = horizontal_radius * y_scale;
         horizontal_radius *= f64::from(canyon.horizontal_radius_factor.sample(&mut random));
@@ -416,10 +420,10 @@ fn canyon_tunnel(
         let factor = canyon.vertical_radius_default_factor
             + canyon.vertical_radius_center_factor * vertical_multiplier;
         vertical_radius *= f64::from(factor * (random.next_float() * (1.0 - 0.75) + 0.75));
-        let xc = mth_cos(vertical_rotation);
-        x += f64::from(mth_cos(horizontal_rotation) * xc);
-        y += f64::from(mth_sin(vertical_rotation));
-        z += f64::from(mth_sin(horizontal_rotation) * xc);
+        let xc = mth_cos(f64::from(vertical_rotation));
+        x += f64::from(mth_cos(f64::from(horizontal_rotation)) * xc);
+        y += f64::from(mth_sin(f64::from(vertical_rotation)));
+        z += f64::from(mth_sin(f64::from(horizontal_rotation)) * xc);
         vertical_rotation *= 0.7;
         vertical_rotation += x_rota * 0.05;
         horizontal_rotation += y_rota * 0.05;
@@ -629,37 +633,61 @@ fn apply_mask(
     let mut aquifer = settings.carving_aquifer(chunk.pos());
     for x in 0..16 {
         for z in 0..16 {
-            let mut has_grass = false;
-            for y in (mask.min_y..=mask.max_y).rev() {
-                if !mask.get(x, y, z) {
-                    has_grass = false;
-                    continue;
+            // Vanilla visits a column's carved runs from the lowest up, each from its top
+            // down (grass tracking restarts per run); the order shows in post-processing marks.
+            let mut runs = Vec::new();
+            let mut y = mask.min_y;
+            while y <= mask.max_y {
+                if mask.get(x, y, z) {
+                    let bottom = y;
+                    while y < mask.max_y && mask.get(x, y + 1, z) {
+                        y += 1;
+                    }
+                    runs.push((bottom, y));
                 }
-                let old = chunk.block(x, y, z);
-                if old != bedrock {
-                    has_grass |= old == grass || old == mycelium;
-                    let pos = DensityPos::new(
-                        chunk.pos().x * 16 + i32::try_from(x).unwrap_or(0),
-                        y,
-                        chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0),
-                    );
-                    if let Some(state) = aquifer
-                        .as_mut()
-                        .and_then(|value| value.compute_substance(pos, 0.0))
-                        .map(|fluid| match fluid {
-                            Fluid::Default => water,
-                            Fluid::Lava => lava,
-                            Fluid::Air => air,
-                        })
-                    {
-                        chunk.set_block(x, y, z, state);
-                        if has_grass
-                            && y > chunk.min_y()
-                            && chunk.block(x, y - 1, z) == dirt
-                            && let Some(top) =
-                                surface.top_material(chunk, x, y - 1, z, blocks::has_fluid(state))
+                y += 1;
+            }
+            for (bottom, top) in runs {
+                let mut has_grass = false;
+                for y in (bottom..=top).rev() {
+                    let old = chunk.block(x, y, z);
+                    if old != bedrock {
+                        has_grass |= old == grass || old == mycelium;
+                        let pos = DensityPos::new(
+                            chunk.pos().x * 16 + i32::try_from(x).unwrap_or(0),
+                            y,
+                            chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0),
+                        );
+                        if let Some(state) = aquifer
+                            .as_mut()
+                            .and_then(|value| value.compute_substance(pos, 0.0))
+                            .map(|fluid| match fluid {
+                                Fluid::Default => water,
+                                Fluid::Lava => lava,
+                                Fluid::Air => air,
+                            })
                         {
-                            chunk.set_block(x, y - 1, z, top);
+                            chunk.set_block(x, y, z, state);
+                            if aquifer
+                                .as_ref()
+                                .is_some_and(NoiseAquifer::should_schedule_fluid_update)
+                                && blocks::has_fluid(state)
+                            {
+                                chunk.mark_post_processing(x, y, z);
+                            }
+                            if has_grass
+                                && y > chunk.min_y()
+                                && chunk.block(x, y - 1, z) == dirt
+                                && let Some(top) = surface.top_material(
+                                    chunk,
+                                    x,
+                                    y - 1,
+                                    z,
+                                    blocks::has_fluid(state),
+                                )
+                            {
+                                chunk.set_block(x, y - 1, z, top);
+                            }
                         }
                     }
                 }

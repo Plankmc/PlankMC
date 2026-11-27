@@ -357,7 +357,7 @@ fn do_place_ore(
         data[offset + 2] = lerp(f64::from(step), z0, z1);
         let scale = random.next_double() * f64::from(config.size) / 16.0;
         data[offset + 3] =
-            (f64::from(mth_sin(std::f32::consts::PI * step) + 1.0) * scale + 1.0) / 2.0;
+            (f64::from(mth_sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
     }
     for first in 0..config.size - 1 {
         let first_offset = usize::try_from(first * 4).unwrap_or_default();
@@ -419,9 +419,15 @@ fn do_place_ore(
                     }
                     let bit =
                         x - x_start + (y - y_start) * size_xz + (z - z_start) * size_xz * size_y;
+                    // The index aliases neighbouring rows and can pass the initial size (the
+                    // probed box is one wider than the index assumes); like vanilla's `BitSet`,
+                    // the set grows instead of refusing those positions.
                     let bit = usize::try_from(bit).unwrap_or_default();
-                    if tested.get(bit).copied().unwrap_or(true) {
+                    if tested.get(bit).copied().unwrap_or(false) {
                         continue;
+                    }
+                    if bit >= tested.len() {
+                        tested.resize(bit + 1, false);
                     }
                     tested[bit] = true;
                     let pos = BlockPos::new(x, y, z);
@@ -511,19 +517,34 @@ fn lerp(step: f64, start: f64, end: f64) -> f64 {
     start + step * (end - start)
 }
 
-/// `Mth.sin`: the 65536-entry table lookup.
-#[allow(clippy::cast_possible_truncation)]
-pub(crate) fn mth_sin(value: f32) -> f32 {
-    let index = ((value * 10_430.378) as i32 & 65_535).cast_unsigned();
-    (f64::from(index) * std::f64::consts::PI * 2.0 / 65_536.0).sin() as f32
+/// `Mth.sin(double)`: the 65536-entry table, indexed by the argument scaled in `double` and
+/// truncated to `long`; entry `i` is `(float) sin(i / 10430.378350470453)`. Callers widen
+/// `float` arguments first, as Java does.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's (long) and (float) casts"
+)]
+pub(crate) fn mth_sin(value: f64) -> f32 {
+    table_sin((value * 10_430.378_350_470_453) as i64)
 }
 
-/// `Mth.cos`: the sine table shifted by a quarter turn.
-#[allow(clippy::cast_possible_truncation)]
-#[allow(dead_code)]
-pub(crate) fn mth_cos(value: f32) -> f32 {
-    let index = ((value * 10_430.378 + 16_384.0) as i32 & 65_535).cast_unsigned();
-    (f64::from(index) * std::f64::consts::PI * 2.0 / 65_536.0).sin() as f32
+/// `Mth.cos(double)`: the sine table a quarter turn later.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's (long) and (float) casts"
+)]
+pub(crate) fn mth_cos(value: f64) -> f32 {
+    table_sin((value * 10_430.378_350_470_453 + 16_384.0) as i64)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "the index fits in 16 bits; the entry is narrowed to float as in Java"
+)]
+fn table_sin(scaled: i64) -> f32 {
+    let index = scaled & 65_535;
+    (index as f64 / 10_430.378_350_470_453).sin() as f32
 }
 
 fn place_disk(

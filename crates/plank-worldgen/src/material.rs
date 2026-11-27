@@ -562,6 +562,10 @@ impl<'a> SurfaceGenerator<'a> {
                     };
                     if let Some(state) = self.evaluate_rule(&self.rule, &context) {
                         chunk.set_block(x, y, z, state);
+                        // Surface fluids (swamp water) settle once the chunk is complete.
+                        if blocks::has_fluid(state) {
+                            chunk.mark_post_processing(x, y, z);
+                        }
                     }
                 }
                 if surface_biome == self.frozen_ocean || surface_biome == self.deep_frozen_ocean {
@@ -734,7 +738,7 @@ impl<'a> SurfaceGenerator<'a> {
             f64::from(world_z) * 1.17,
         )) * 1.5)
             .abs();
-        let mut top = (iceberg * iceberg * 1.2).min(roof.ceil() * 40.0 + 14.0);
+        let mut top = (iceberg * iceberg * 1.2).min((roof * 40.0).ceil() + 14.0);
         let temperature = climate::height_adjusted_temperature(
             climate::climate(surface_biome),
             BlockPos::new(world_x, self.settings.sea_level(), world_z),
