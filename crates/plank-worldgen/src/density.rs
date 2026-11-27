@@ -16,6 +16,7 @@ use plank_data::worldgen;
 use plank_ports::ChunkGenerator;
 use plank_types::ChunkPos;
 use plank_world::{Chunk, HeightmapKind};
+use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
 
 use crate::climate::TargetPoint;
@@ -524,8 +525,8 @@ pub(crate) struct NoiseAquifer<'a> {
     factory: PositionalRandomFactory,
     sea_level: i32,
     skip_sampling_above_y: i32,
-    cells: HashMap<(i32, i32, i32), AquiferCell>,
-    surfaces: HashMap<(i32, i32), i32>,
+    cells: FxHashMap<(i32, i32, i32), AquiferCell>,
+    surfaces: FxHashMap<(i32, i32), i32>,
     schedule_fluid_update: bool,
 }
 
@@ -576,8 +577,8 @@ impl<'a> NoiseAquifer<'a> {
             factory,
             sea_level,
             skip_sampling_above_y: min_y + height,
-            cells: HashMap::new(),
-            surfaces: HashMap::new(),
+            cells: FxHashMap::default(),
+            surfaces: FxHashMap::default(),
             schedule_fluid_update: false,
         };
         let surface_max = aquifer.max_surface_level(
@@ -1031,7 +1032,7 @@ enum Node {
         input: Expr,
         cell_size_xz: i32,
         cell_size_y: i32,
-        corners: Mutex<HashMap<DensityPos, f32>>,
+        corners: Mutex<FxHashMap<DensityPos, f32>>,
     },
     Spline {
         coordinate: Expr,
@@ -1291,7 +1292,7 @@ impl Node {
 
 fn sample_interpolated_corner(
     input: &Expr,
-    corners: &Mutex<HashMap<DensityPos, f32>>,
+    corners: &Mutex<FxHashMap<DensityPos, f32>>,
     pos: DensityPos,
 ) -> f32 {
     if let Some(value) = corners
@@ -1425,7 +1426,7 @@ impl Builder {
                 input: self.input(object)?,
                 cell_size_xz: i32_field(object, "cell_size_xz")?,
                 cell_size_y: i32_field(object, "cell_size_y")?,
-                corners: Mutex::new(HashMap::new()),
+                corners: Mutex::new(FxHashMap::default()),
             },
             "minecraft:clamp" => Node::Clamp {
                 input: self.input(object)?,
@@ -1771,13 +1772,13 @@ fn value_f64(value: &Value) -> Result<f64, DensityError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DensityPos, HashMap, Mutex, Node, sample_interpolated_corner};
+    use super::{DensityPos, FxHashMap, Mutex, Node, sample_interpolated_corner};
     use std::sync::Arc;
 
     #[test]
     fn interpolated_corner_cache_is_bounded() {
         let input = Arc::new(Node::Constant(1.0));
-        let corners = Mutex::new(HashMap::new());
+        let corners = Mutex::new(FxHashMap::default());
         for x in 0..5_000 {
             sample_interpolated_corner(&input, &corners, DensityPos::new(x, 0, 0));
         }
