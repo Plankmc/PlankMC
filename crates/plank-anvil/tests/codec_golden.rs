@@ -1661,3 +1661,45 @@ fn decode_never_panics_on_random_roots() {
     }
     assert!(full > 200, "only {full} random roots loaded");
 }
+
+#[test]
+fn post_processing_marks_are_written_and_read_back() {
+    let pos = ChunkPos::new(2, -3);
+    let mut chunk = classic_flat(pos);
+    chunk.mark_post_processing(1, 70, 2);
+    chunk.mark_post_processing(15, -64, 15);
+    chunk.mark_post_processing(1, 70, 2);
+    let root = encode(&chunk, 100, overworld());
+    let Some(Tag::List(lists)) = root.get("PostProcessing") else {
+        panic!("PostProcessing is a list");
+    };
+    assert_eq!(lists.len(), overworld().section_count());
+    // Section 0 is y -64..-49; section 8 is y 64..79; packed as x | y << 4 | z << 8.
+    assert_eq!(lists[0], Tag::List(vec![Tag::Short(0x0f | (15 << 8))]));
+    assert_eq!(
+        lists[8],
+        Tag::List(vec![
+            Tag::Short(1 | (6 << 4) | (2 << 8)),
+            Tag::Short(1 | (6 << 4) | (2 << 8)),
+        ])
+    );
+    let mut decoded = loaded(decode_as_at(root.clone(), pos));
+    assert_eq!(decoded.post_processing(), chunk.post_processing());
+    assert_eq!(
+        encode(&decoded, 100, overworld()).get("PostProcessing"),
+        root.get("PostProcessing")
+    );
+    // Once processed, a save writes empty lists again.
+    let taken = decoded.take_post_processing();
+    assert!(!taken.is_empty());
+    assert!(decoded.post_processing().is_empty());
+    let cleared = encode(&decoded, 100, overworld());
+    let Some(Tag::List(lists)) = cleared.get("PostProcessing") else {
+        panic!("PostProcessing is a list");
+    };
+    assert!(lists.iter().all(|l| *l == Tag::List(Vec::new())));
+}
+
+fn decode_as_at(root: Compound, pos: ChunkPos) -> ChunkLoadResult {
+    decode_chunk(root, pos, &ctx(overworld()))
+}

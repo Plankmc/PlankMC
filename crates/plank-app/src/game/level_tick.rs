@@ -4,7 +4,7 @@
 //! | Step | Work | Gate | Method |
 //! |---|---|---|---|
 //! | 5a | block ticks, then fluid ticks | runs | `tick_scheduled` |
-//! | 5b | ticking levels and lifecycle transitions | always | `update_ticking_levels` |
+//! | 5b | post-processing, ticking levels and lifecycle transitions | always | `update_ticking_levels` |
 //! | 5c | random ticks, precipitation trigger | runs | `tick_random` |
 //! | 6a′ | block events, then outbox drain 2 | runs | `tick_block_events` |
 //! | 6b′ | block-entity tickers, then outbox drain 3 | runs | `tick_block_entities` |
@@ -40,7 +40,7 @@
 //! [`super::block_world`]).
 
 use plank_game::world::level;
-use plank_types::ChunkPos;
+use plank_types::{BlockPos, ChunkPos};
 
 use super::ServerState;
 use super::broadcast;
@@ -71,6 +71,9 @@ impl ServerState {
                 ChunkTransition::Unloaded(pos) => self.chunk_unloaded(pos),
             }
         }
+        for pos in self.world.chunks.take_post_process_due(&transitions) {
+            self.post_process_chunk(pos);
+        }
         let distance = tick_distance(&self.settings);
         let started = self
             .world
@@ -82,6 +85,34 @@ impl ServerState {
         }
         #[cfg(test)]
         self.phase_ran(Phase::Levels);
+    }
+
+    /// Vanilla's `LevelChunk.postProcessGeneration`: revisits the positions generation marked
+    /// (fluids that must flow, bubble columns, shapes that depend on later writes), once, when
+    /// the chunk and its 8 neighbours are full and lit, before the chunk is sent and before its
+    /// saved ticks unpack. See [`plank_game::world::post_process`].
+    fn post_process_chunk(&mut self, pos: ChunkPos) {
+        let Some(chunk) = self.world.chunks.get_mut(pos) else {
+            return;
+        };
+        let min_section = chunk.min_section_y();
+        let marks = chunk.take_post_processing();
+        let mut positions = Vec::new();
+        for (index, list) in marks.sections().iter().enumerate() {
+            let base_y = (min_section + i32::try_from(index).unwrap_or(0)) * 16;
+            for &packed in list {
+                positions.push(BlockPos::new(
+                    pos.x * 16 + i32::from(packed & 15),
+                    base_y + i32::from((packed >> 4) & 15),
+                    pos.z * 16 + i32::from((packed >> 8) & 15),
+                ));
+            }
+        }
+        if positions.is_empty() {
+            return;
+        }
+        let mut world = self.level_blocks();
+        level::post_process_chunk(&mut world, &positions);
     }
 
     /// A chunk became `Ready` (Plank's FULL): its tick containers join the runners and the
@@ -660,6 +691,54 @@ mod tests {
             assert!(!context.fluid_ticks.is_registered(*pos), "{pos}");
         }
         assert!(context.tickers.is_empty());
+    }
+
+    /// Chunk post-processing: positions generation marked are revisited once, before the chunk
+    /// is sent (its neighbours are full and lit): a water source over air flows, its fluid
+    /// ticks are scheduled, the list is cleared and the chunk needs a save.
+    #[test]
+    fn post_processing_runs_once_before_the_chunk_is_sent() {
+        let origin = ChunkPos::new(0, 0);
+        let water = default_state("minecraft:water").unwrap();
+        let mut game = Game::new(
+            2,
+            |_| {},
+            |storage| {
+                storage.script_chunk(
+                    ChunkKey::overworld(origin),
+                    stored(origin, |chunk| {
+                        chunk.set_block(5, 70, 5, water);
+                        chunk.mark_post_processing(5, 70, 5);
+                        // Two marks on stone: they change nothing.
+                        chunk.mark_post_processing(0, 70, 0);
+                        chunk.mark_post_processing(0, 70, 0);
+                        chunk.mark_saved();
+                    }),
+                );
+            },
+        );
+        let below = BlockPos::new(5, 69, 5);
+        let flowing = game.state.level_blocks().state(below);
+        assert_ne!(flowing, 0, "the water flowed down");
+        assert_eq!(
+            plank_game::fluids::state::fluid_type(flowing),
+            plank_game::fluids::FLOWING_WATER
+        );
+        let chunk = game.state.world.chunks.get(origin).unwrap();
+        assert!(chunk.post_processing().is_empty());
+        assert!(chunk.is_unsaved());
+        let holder = &game.state.world.chunks.holders[&origin];
+        assert!(holder.post_processed);
+
+        // Ticking on does not process it again: the water that settled stays settled.
+        let after = game.state.level_blocks().state(below);
+        for _ in 0..3 {
+            game.state.tick(Instant::now());
+        }
+        assert_eq!(
+            plank_game::fluids::state::fluid_type(game.state.level_blocks().state(below)),
+            plank_game::fluids::state::fluid_type(after)
+        );
     }
 
     /// D5, S8: saved ticks stay pending while the chunk is only Ready; the first time it is

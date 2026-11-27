@@ -188,6 +188,40 @@ impl ChunkManager {
         self.transitions.push(transition);
     }
 
+    /// The chunks whose post-processing is due after `transitions`: `Ready`, not processed yet
+    /// and [sendable](ChunkManager::is_sendable) (the chunk and its 8 neighbours are full and
+    /// lit, vanilla's `prepareTickingChunk` range), in ascending packed-key order. Each is
+    /// marked processed; only chunks next to a chunk that was just lit can have become due.
+    pub fn take_post_process_due(&mut self, transitions: &[ChunkTransition]) -> Vec<ChunkPos> {
+        let mut candidates: Vec<ChunkPos> = Vec::new();
+        for transition in transitions {
+            if let ChunkTransition::Lit(pos) = *transition {
+                for dx in -1..=1 {
+                    for dz in -1..=1 {
+                        candidates.push(ChunkPos::new(pos.x + dx, pos.z + dz));
+                    }
+                }
+            }
+        }
+        candidates.sort_unstable_by_key(|pos| pos.pack());
+        candidates.dedup();
+        let mut due = Vec::new();
+        for pos in candidates {
+            let ready = self
+                .holders
+                .get(&pos)
+                .is_some_and(|h| h.is_ready() && !h.post_processed);
+            if ready
+                && self.is_sendable(pos)
+                && let Some(holder) = self.holders.get_mut(&pos)
+            {
+                holder.post_processed = true;
+                due.push(pos);
+            }
+        }
+        due
+    }
+
     /// Whether the chunk at `pos` is block ticking (M9 D5).
     pub fn is_block_ticking(&self, pos: ChunkPos) -> bool {
         self.ticking.is_block_ticking(&self.holders, pos)

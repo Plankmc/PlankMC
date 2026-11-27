@@ -87,6 +87,9 @@ pub(crate) struct ChunkHolder {
     /// Whether the chunk is lit, and its light sections changed since the last broadcast
     /// (M8 D34, D35).
     pub light: HolderLight,
+    /// The chunk's post-processing ran (vanilla runs it once, when the chunk and its 8
+    /// neighbours are full, before the chunk is sent or ticks).
+    pub post_processed: bool,
 }
 
 /// One chunk's entity slot (D27, ADR 0010): what was loaded and what was last handed to
@@ -150,6 +153,7 @@ impl ChunkHolder {
             issued_by: None,
             entities: None,
             light: HolderLight::default(),
+            post_processed: false,
         }
     }
 

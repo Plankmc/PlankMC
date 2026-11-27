@@ -665,6 +665,52 @@ fn a_chunk_is_sendable_only_with_all_nine_ready() {
 }
 
 #[test]
+fn post_processing_is_due_once_when_the_nine_chunks_are_lit() {
+    let mut h = Harness::new(2, unthrottled());
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.tick();
+    let held = ChunkPos::new(1, 1);
+    for pos in square(ChunkPos::new(0, 0), 4) {
+        if pos != held {
+            h.chunks
+                .on_loaded(pos, ChunkLoadResult::Loaded(stored_chunk(pos)), h.now);
+        }
+    }
+    light_all(&mut h);
+    let transitions = h.chunks.take_transitions();
+    let first = h.chunks.take_post_process_due(&transitions);
+    // The nine around the held chunk wait for it; the others are due, in packed-key order.
+    assert!(first.contains(&ChunkPos::new(-1, -1)));
+    assert!(first.contains(&ChunkPos::new(-3, 0)));
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            let near = ChunkPos::new(held.x + dx, held.z + dz);
+            assert!(!first.contains(&near), "{near:?} waits for {held:?}");
+        }
+    }
+    assert!(
+        !first.contains(&ChunkPos::new(4, 4)),
+        "the edge has unloaded neighbours"
+    );
+    let keys: Vec<i64> = first.iter().map(|p| p.pack()).collect();
+    assert!(keys.windows(2).all(|w| w[0] < w[1]), "ascending");
+
+    // Nothing is due twice.
+    assert!(h.chunks.take_post_process_due(&transitions).is_empty());
+
+    h.chunks
+        .on_loaded(held, ChunkLoadResult::Loaded(stored_chunk(held)), h.now);
+    light_all(&mut h);
+    let transitions = h.chunks.take_transitions();
+    let second = h.chunks.take_post_process_due(&transitions);
+    let mut expected: Vec<ChunkPos> = (-1..=1)
+        .flat_map(|dx| (-1..=1).map(move |dz| ChunkPos::new(held.x + dx, held.z + dz)))
+        .collect();
+    expected.sort_unstable_by_key(|p| p.pack());
+    assert_eq!(second, expected);
+}
+
+#[test]
 fn the_lighting_step_lights_ready_chunks_within_its_budget() {
     let mut h = Harness::new(2, unthrottled());
     h.chunks

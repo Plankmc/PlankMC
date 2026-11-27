@@ -23,6 +23,16 @@ impl PostProcessing {
         }
     }
 
+    /// Lists from stored sections, bottom first (the chunk codec).
+    pub fn from_sections(sections: Vec<Vec<u16>>) -> Self {
+        Self { sections }
+    }
+
+    /// Whether no position is marked.
+    pub fn is_empty(&self) -> bool {
+        self.sections.iter().all(Vec::is_empty)
+    }
+
     /// Packed positions in `section`, or `None` when it is outside the dimension.
     pub fn section(&self, section: usize) -> Option<&[u16]> {
         self.sections.get(section).map(Vec::as_slice)

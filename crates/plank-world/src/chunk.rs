@@ -261,6 +261,9 @@ pub struct ChunkParts {
     pub inhabited_time: i64,
     /// NBT kept verbatim for the next save.
     pub carried: CarriedData,
+    /// The positions generation marked that were not post-processed yet (empty for chunks
+    /// that were).
+    pub post_processing: PostProcessing,
 }
 
 /// [`Chunk::from_parts`] got parts that do not fit the dimension.
@@ -374,7 +377,11 @@ impl Chunk {
             },
             heightmaps_stale: false,
             block_entities: Arc::new(parts.block_entities),
-            post_processing: Arc::new(PostProcessing::new(expected)),
+            post_processing: Arc::new(if parts.post_processing.sections().len() == expected {
+                parts.post_processing
+            } else {
+                PostProcessing::new(expected)
+            }),
             ticks: Arc::default(),
             inhabited_time: parts.inhabited_time,
             carried: parts.carried,
@@ -746,6 +753,20 @@ impl Chunk {
     /// Positions that world generation must revisit after feature placement.
     pub fn post_processing(&self) -> &PostProcessing {
         &self.post_processing
+    }
+
+    /// Takes the positions still to post-process, leaving the lists empty (vanilla clears each
+    /// section list once it is processed). A chunk that had some is unsaved: its stored copy
+    /// still lists them.
+    pub fn take_post_processing(&mut self) -> PostProcessing {
+        if self.post_processing.is_empty() {
+            return PostProcessing::new(self.sections.len());
+        }
+        self.unsaved = true;
+        std::mem::replace(
+            Arc::make_mut(&mut self.post_processing),
+            PostProcessing::new(self.sections.len()),
+        )
     }
 
     /// Marks a local block position for post-processing. Positions outside this chunk's build
@@ -1366,6 +1387,34 @@ mod tests {
     }
 
     #[test]
+    fn taking_post_processing_empties_the_lists_and_unsaves_the_chunk() {
+        let mut chunk = classic_flat();
+        chunk.mark_post_processing(3, 70, 4);
+        chunk.mark_post_processing(3, 71, 4);
+        let mut parts = parts_of(&chunk);
+        assert!(!parts.post_processing.is_empty());
+        // Parts that do not fit the dimension are replaced by empty lists.
+        parts.post_processing = PostProcessing::from_sections(vec![vec![1]]);
+        assert!(
+            Chunk::from_parts(parts)
+                .unwrap()
+                .post_processing()
+                .is_empty()
+        );
+
+        let mut chunk = Chunk::from_parts(parts_of(&chunk)).unwrap();
+        assert!(!chunk.is_unsaved());
+        let taken = chunk.take_post_processing();
+        assert_eq!(taken.section(8).unwrap().len(), 2);
+        assert!(chunk.post_processing().is_empty());
+        assert!(chunk.is_unsaved());
+        // Nothing left: taking again changes nothing.
+        let mut saved = Chunk::from_parts(parts_of(&chunk)).unwrap();
+        assert!(saved.take_post_processing().is_empty());
+        assert!(!saved.is_unsaved());
+    }
+
+    #[test]
     fn adopt_proto_takes_inhabited_time_and_kept_keys() {
         let mut chunk = classic_flat();
         let mut root = Compound::new()
@@ -1493,6 +1542,7 @@ mod tests {
             block_entities: chunk.block_entities().clone(),
             inhabited_time: chunk.inhabited_time(),
             carried: chunk.carried().clone(),
+            post_processing: chunk.post_processing().clone(),
         }
     }
 

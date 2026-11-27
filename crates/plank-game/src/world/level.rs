@@ -38,3 +38,9 @@ pub fn block_events(world: &mut dyn BlockWorld) {
 pub fn block_entities(world: &mut dyn BlockWorld) {
     super::be_tickers::run(world);
 }
+
+/// Chunk post-processing (`LevelChunk.postProcessGeneration`): see
+/// [`post_process`](super::post_process).
+pub fn post_process_chunk(world: &mut dyn BlockWorld, positions: &[plank_types::BlockPos]) {
+    super::post_process::post_process(world, positions);
+}

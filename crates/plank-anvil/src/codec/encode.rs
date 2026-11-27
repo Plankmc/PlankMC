@@ -72,9 +72,27 @@ pub(super) fn encode(
     );
     root.insert(
         "PostProcessing",
-        carried_or("PostProcessing", |sections| {
-            Tag::List(vec![Tag::List(Vec::new()); sections])
-        }),
+        if chunk.post_processing().is_empty() {
+            carried_or("PostProcessing", |sections| {
+                Tag::List(vec![Tag::List(Vec::new()); sections])
+            })
+        } else {
+            Tag::List(
+                chunk
+                    .post_processing()
+                    .sections()
+                    .iter()
+                    .map(|positions| {
+                        Tag::List(
+                            positions
+                                .iter()
+                                .map(|&p| Tag::Short(i16::from_ne_bytes(p.to_ne_bytes())))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            )
+        },
     );
     root.insert(HEIGHTMAPS, heightmaps::write(chunk));
     root.insert(
