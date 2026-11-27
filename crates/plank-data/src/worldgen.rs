@@ -24,6 +24,10 @@
 //! * [`structure`] and [`structure_set`] (`minecraft:worldgen/structure` /
 //!   `structure_set`): structures and their placement sets.
 //! * [`template_pool`] (`minecraft:worldgen/template_pool`): jigsaw template pools.
+//! * [`processor_list`] (`minecraft:worldgen/processor_list`): structure processor lists.
+//! * [`structure_template`]: the structure templates configured features place (fossils, the
+//!   desert well, sulfur springs), compacted from the jar's `.nbt` files: `size`, `palette`
+//!   and `blocks` (`[x, y, z, palette index]`, plus the block entity NBT as JSON).
 //! * [`biome_generation_settings`]: bootstrap-only ordered carver and placed-feature lists.
 
 #[rustfmt::skip]
@@ -33,7 +37,8 @@ mod generated;
 pub use generated::{
     BIOME_GENERATION_SETTINGS, CARVERS, DENSITY_FUNCTIONS, FEATURES, MATERIAL_CONDITIONS,
     MATERIAL_RULES, MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS, NOISE_SETTINGS, NOISES,
-    PLACED_FEATURES, STRUCTURE_SETS, STRUCTURES, TEMPLATE_POOLS,
+    PLACED_FEATURES, PROCESSOR_LISTS, STRUCTURE_SETS, STRUCTURE_TEMPLATES, STRUCTURES,
+    TEMPLATE_POOLS,
 };
 
 /// Finds the minified JSON of `id` in a `(id, json)` table sorted by id (byte order).
@@ -115,12 +120,24 @@ pub fn template_pool(id: &str) -> Option<&'static str> {
     find(TEMPLATE_POOLS, id)
 }
 
+/// The JSON of the `minecraft:worldgen/processor_list` entry `id` (e.g.
+/// `minecraft:fossil_rot`).
+pub fn processor_list(id: &str) -> Option<&'static str> {
+    find(PROCESSOR_LISTS, id)
+}
+
+/// The compact JSON of the structure template `id` (e.g. `minecraft:fossil/skull_1`), for the
+/// templates configured features place.
+pub fn structure_template(id: &str) -> Option<&'static str> {
+    find(STRUCTURE_TEMPLATES, id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Every table, with the number of entries the vanilla data pack holds for 26.3.
-    fn tables() -> [(&'static [(&'static str, &'static str)], usize); 12] {
+    fn tables() -> [(&'static [(&'static str, &'static str)], usize); 14] {
         [
             (NOISE_SETTINGS, 7),
             (DENSITY_FUNCTIONS, 55),
@@ -134,6 +151,8 @@ mod tests {
             (STRUCTURES, 52),
             (STRUCTURE_SETS, 21),
             (TEMPLATE_POOLS, 245),
+            (PROCESSOR_LISTS, 40),
+            (STRUCTURE_TEMPLATES, 28),
         ]
     }
 

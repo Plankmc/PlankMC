@@ -22,6 +22,7 @@ pub mod cave;
 pub mod composite;
 pub mod config;
 pub mod decorate;
+pub mod hashset;
 pub mod level;
 pub mod placement;
 pub mod predicate;

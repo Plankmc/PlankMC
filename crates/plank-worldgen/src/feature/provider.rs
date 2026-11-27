@@ -39,7 +39,7 @@ pub struct StateRule {
 }
 
 /// The noise of a noise-based state provider: its `NormalNoise` parameters, instantiated with
-/// the provider's seed (`parameters.create(new WorldgenRandom(new LegacyRandomSource(seed)))`).
+/// the provider's seed through a world-generation random over the legacy generator.
 #[derive(Clone)]
 pub struct StateNoise {
     /// `base_octave`.
@@ -132,22 +132,23 @@ impl BlockStateProvider {
 
     fn decode_inner(value: &Value, stack: &mut Vec<String>) -> Result<Self, ProviderError> {
         if let Some(id) = value.as_str() {
-            if let Some(state) = block_state(value) {
-                return Ok(Self::Simple(state));
-            }
+            // A bare id names an entry of the provider registry (direct states are objects);
+            // a plain block id is accepted as a fallback for hand-written configurations.
+            let registered =
+                plank_data::registry::registry_data("minecraft:worldgen/block_state_provider")
+                    .and_then(|entries| entries.iter().find(|(entry, _)| *entry == id))
+                    .map(|(_, source)| *source);
+            let Some(source) = registered else {
+                return block_state(value)
+                    .map(Self::Simple)
+                    .ok_or_else(|| error(format!("unknown block or block-state provider '{id}'")));
+            };
             if stack.iter().any(|entry| entry == id) {
                 return Err(error(format!(
                     "block-state-provider cycle: {} -> {id}",
                     stack.join(" -> ")
                 )));
             }
-            let source =
-                plank_data::registry::registry_data("minecraft:worldgen/block_state_provider")
-                    .and_then(|entries| entries.iter().find(|(entry, _)| *entry == id))
-                    .map(|(_, source)| *source)
-                    .ok_or_else(|| {
-                        error(format!("unknown block or block-state provider '{id}'"))
-                    })?;
             let referenced =
                 serde_json::from_str(source).map_err(|cause| error(cause.to_string()))?;
             stack.push(id.to_owned());

@@ -88,8 +88,10 @@ fn main() {
         let mut trace = Trace::default();
         trace.full_hash = std::env::var("FULLHASH").is_ok();
         trace.dump = dump.as_ref().and_then(|dump| {
-            let (dump_case, feature) = dump.split_once(':')?;
-            (dump_case == case.to_string()).then(|| feature.to_owned())
+            dump.split(';').find_map(|entry| {
+                let (dump_case, feature) = entry.split_once(':')?;
+                (dump_case == case.to_string()).then(|| feature.to_owned())
+            })
         });
         let filter_text = std::env::var("FILTER").unwrap_or_default();
         let keep = |id: &str| filter_text.split('|').any(|part| id.contains(part));
@@ -138,10 +140,38 @@ fn main() {
             chunk_block_hash(chunk),
             heights.join(" ")
         );
+        if std::env::var("CENTER_DUMP")
+            .is_ok_and(|cases| cases.split(',').any(|entry| entry == case.to_string()))
+        {
+            let top = chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0);
+            for y in chunk.min_y()..top {
+                for lz in 0..16 {
+                    for lx in 0..16 {
+                        println!(
+                            "D {case} {} {y} {} {}",
+                            x * 16 + i32::try_from(lx).unwrap_or(0),
+                            z * 16 + i32::try_from(lz).unwrap_or(0),
+                            chunk.block(lx, y, lz)
+                        );
+                    }
+                }
+            }
+        }
         let mut post = 0xcbf2_9ce4_8422_2325u64;
         let mut count = 0;
+        let post_list = std::env::var("POSTLIST")
+            .is_ok_and(|cases| cases.split(',').any(|entry| entry == case.to_string()));
         for (section, list) in chunk.post_processing().sections().iter().enumerate() {
             for packed in list {
+                if post_list {
+                    let section_y = chunk.min_section_y() + i32::try_from(section).unwrap_or(0);
+                    println!(
+                        "Q {case} {} {} {}",
+                        x * 16 + i32::from(*packed & 15),
+                        section_y * 16 + i32::from((*packed >> 4) & 15),
+                        z * 16 + i32::from((*packed >> 8) & 15)
+                    );
+                }
                 post = mix(
                     mix(post, i32::try_from(section).unwrap_or(0)),
                     i32::from((*packed).cast_signed()),

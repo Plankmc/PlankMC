@@ -122,6 +122,7 @@ pub struct FeatureLevel<'a> {
     trace: Option<&'a mut Trace>,
     context: WorldContext,
     unsupported: std::collections::BTreeSet<&'static str>,
+    region_random: crate::random::Random,
 }
 
 impl std::fmt::Debug for FeatureLevel<'_> {
@@ -184,6 +185,7 @@ impl<'a> FeatureLevel<'a> {
             trace: None,
             context: WorldContext::new(512, seed),
             unsupported: std::collections::BTreeSet::new(),
+            region_random: region_random(seed, center),
         }
     }
 
@@ -503,10 +505,26 @@ impl<'a> FeatureLevel<'a> {
         }
     }
 
+    /// `getRandom()`: the region's own random source, shared by every feature of this
+    /// decoration (vanilla seeds it from the world seed and the centre chunk).
+    pub fn region_random(&mut self) -> &mut crate::random::Random {
+        &mut self.region_random
+    }
+
     /// `BlockState.canSurvive(level, pos)` through the game rules.
     pub fn can_survive(&self, state: u16, pos: BlockPos) -> bool {
         plank_game::blocks::families::can_survive(self, state, pos)
     }
+}
+
+/// `WorldGenRegion`'s random: the `minecraft:worldgen_region_random` positional factory of the
+/// world's random state, at the centre chunk's corner.
+fn region_random(seed: i64, center: ChunkPos) -> crate::random::Random {
+    crate::random::Random::xoroshiro(seed)
+        .fork_positional()
+        .from_hash_of("minecraft:worldgen_region_random")
+        .fork_positional()
+        .at(center.x * 16, 0, center.z * 16)
 }
 
 fn push_tick(ticks: &mut Vec<SavedTick>, pos: BlockPos, kind: u32, delay: i32) {

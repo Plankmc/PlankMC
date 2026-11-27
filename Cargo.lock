@@ -1204,6 +1204,7 @@ version = "0.0.1"
 dependencies = [
  "plank-data",
  "plank-game",
+ "plank-nbt",
  "plank-ports",
  "plank-types",
  "plank-world",
@@ -2215,6 +2216,7 @@ dependencies = [
  "clap",
  "flate2",
  "indexmap",
+ "plank-nbt",
  "serde",
  "serde_json",
  "sha1",

@@ -111,8 +111,10 @@ pub fn transform(version: &str) -> Result<()> {
         &serde_json::to_value(dynamic_json)?,
     )?;
 
-    // The data-driven worldgen registries the noise world generation layers consume (M12).
+    // The data-driven worldgen registries the noise world generation layers consume (M12),
+    // and the structure templates configured features place.
     worldgen(&dynamic, &out)?;
+    crate::templates::write(&inner, &out.join("worldgen"))?;
 
     // Entry data of every synchronized registry, for clients that do not confirm the core
     // pack (vanilla then sends every entry with its data).
@@ -838,6 +840,11 @@ pub const WORLDGEN_REGISTRIES: &[(&str, &str, &str)] = &[
         "minecraft:worldgen/placed_feature",
         "placed_feature",
         "PLACED_FEATURES",
+    ),
+    (
+        "minecraft:worldgen/processor_list",
+        "processor_list",
+        "PROCESSOR_LISTS",
     ),
     ("minecraft:worldgen/structure", "structure", "STRUCTURES"),
     (

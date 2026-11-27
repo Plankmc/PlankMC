@@ -1,0 +1,190 @@
+//! Root placers (`RootPlacer`; vanilla has the mangrove kind only).
+
+use plank_game::loot::random::RandomSource;
+use plank_game::world::Direction;
+use plank_types::BlockPos;
+
+use super::super::blockset::BlockSet;
+use super::super::level::FeatureLevel;
+use super::super::provider::{BlockStateProvider, IntProvider};
+use super::{
+    FeatureError, HORIZONTAL, Obj, TreeSets, invalid, is_air, is_water, manhattan, off, rel,
+    valid_tree_pos, waterlogged,
+};
+use crate::random::Random;
+
+/// `MangroveRootPlacer` (with the `RootPlacer` base fields).
+#[derive(Debug, Clone)]
+pub(super) struct RootPlacer {
+    trunk_offset_y: IntProvider,
+    root_provider: BlockStateProvider,
+    above: Option<(BlockStateProvider, f32)>,
+    can_grow_through: BlockSet,
+    muddy_roots_in: BlockSet,
+    muddy_roots_provider: BlockStateProvider,
+    max_root_width: i32,
+    max_root_length: i32,
+    random_skew_chance: f32,
+}
+
+impl RootPlacer {
+    pub(super) fn decode(value: Obj<'_>) -> Result<Self, FeatureError> {
+        if value.kind()? != "mangrove_root_placer" {
+            return Err(invalid("unknown root placer"));
+        }
+        let above = match value.0.get("above_root_placement") {
+            Some(above) => {
+                let above = Obj::of(above)?;
+                Some((
+                    above.provider("above_root_provider")?,
+                    above.float("above_root_placement_chance")?,
+                ))
+            }
+            None => None,
+        };
+        let placement = value.obj("mangrove_root_placement")?;
+        Ok(Self {
+            trunk_offset_y: value.int_provider("trunk_offset_y")?,
+            root_provider: value.provider("root_provider")?,
+            above,
+            can_grow_through: placement.block_set("can_grow_through")?,
+            muddy_roots_in: placement.block_set("muddy_roots_in")?,
+            muddy_roots_provider: placement.provider("muddy_roots_provider")?,
+            max_root_width: placement.int("max_root_width")?,
+            max_root_length: placement.int("max_root_length")?,
+            random_skew_chance: placement.float("random_skew_chance")?,
+        })
+    }
+
+    /// `getTrunkOrigin`.
+    pub(super) fn trunk_origin(&self, origin: BlockPos, random: &mut Random) -> BlockPos {
+        off(origin, 0, self.trunk_offset_y.sample(random), 0)
+    }
+
+    fn can_place_root(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
+        valid_tree_pos(level, pos) || self.can_grow_through.contains(level.block(pos))
+    }
+
+    /// `placeRoots`.
+    pub(super) fn place_roots(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        origin: BlockPos,
+        trunk_origin: BlockPos,
+    ) -> bool {
+        let mut column = origin;
+        while column.y < trunk_origin.y {
+            if !self.can_place_root(level, column) {
+                return false;
+            }
+            column = off(column, 0, 1, 0);
+        }
+        let mut positions = vec![off(trunk_origin, 0, -1, 0)];
+        for direction in HORIZONTAL {
+            let pos = rel(trunk_origin, direction, 1);
+            let mut in_direction = Vec::new();
+            if !self.simulate(
+                level,
+                random,
+                pos,
+                direction,
+                trunk_origin,
+                &mut in_direction,
+                0,
+            ) {
+                return false;
+            }
+            positions.extend(in_direction);
+            positions.push(rel(trunk_origin, direction, 1));
+        }
+        for pos in positions {
+            self.place_root(level, sets, random, pos);
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "mirrors the vanilla method")]
+    fn simulate(
+        &self,
+        level: &FeatureLevel<'_>,
+        random: &mut Random,
+        root_pos: BlockPos,
+        direction: Direction,
+        origin: BlockPos,
+        positions: &mut Vec<BlockPos>,
+        layer: i32,
+    ) -> bool {
+        let max = self.max_root_length;
+        if layer == max || positions.len() > usize::try_from(max).unwrap_or(0) {
+            return false;
+        }
+        for pos in self.potential(root_pos, direction, random, origin) {
+            if self.can_place_root(level, pos) {
+                positions.push(pos);
+                if !self.simulate(level, random, pos, direction, origin, positions, layer + 1) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// `potentialRootPositions`.
+    fn potential(
+        &self,
+        pos: BlockPos,
+        direction: Direction,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> Vec<BlockPos> {
+        let below = off(pos, 0, -1, 0);
+        let next_to = rel(pos, direction, 1);
+        let width = manhattan(pos, origin);
+        let max_width = self.max_root_width;
+        if width > max_width - 3 && width <= max_width {
+            if random.next_float() < self.random_skew_chance {
+                vec![below, off(next_to, 0, -1, 0)]
+            } else {
+                vec![below]
+            }
+        } else if width > max_width || random.next_float() < self.random_skew_chance {
+            vec![below]
+        } else if random.next_boolean() {
+            vec![next_to]
+        } else {
+            vec![below]
+        }
+    }
+
+    /// `MangroveRootPlacer.placeRoot`.
+    fn place_root(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        pos: BlockPos,
+    ) {
+        if self.muddy_roots_in.contains(level.block(pos)) {
+            let state = self.muddy_roots_provider.state(level, random, pos);
+            let state = waterlogged(state, is_water(level, pos));
+            sets.set_root(level, pos, state);
+            return;
+        }
+        if !self.can_place_root(level, pos) {
+            return;
+        }
+        let state = self.root_provider.state(level, random, pos);
+        let state = waterlogged(state, is_water(level, pos));
+        sets.set_root(level, pos, state);
+        if let Some((provider, chance)) = &self.above {
+            let above = off(pos, 0, 1, 0);
+            if random.next_float() < *chance && is_air(level.block(above)) {
+                let state = provider.state(level, random, above);
+                let state = waterlogged(state, is_water(level, above));
+                sets.set_root(level, above, state);
+            }
+        }
+    }
+}

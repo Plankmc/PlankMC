@@ -168,6 +168,10 @@ impl OverworldGenerator {
         surface.apply(&mut chunk);
         self.carvers
             .carve_with_surface(self.seed, self.settings, &surface, &mut chunk);
+        // Chunks are not lit before decoration: vanilla's light engine has no data for them,
+        // so features read full sky light and no block light (mushroom survival depends on
+        // it). Light is computed after decoration.
+        chunk.put_light(plank_world::ChunkLight::null(0));
         chunk.prime_heightmaps(&HeightmapKind::ALL);
         if let Ok(mut cache) = self.terrain.lock() {
             if cache.chunks.len() >= TERRAIN_CACHE

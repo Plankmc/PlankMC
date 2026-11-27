@@ -16,6 +16,7 @@ mod fixtures;
 mod lang;
 mod probe;
 mod reference;
+mod templates;
 mod util;
 
 use clap::{Parser, Subcommand};
@@ -126,6 +127,14 @@ enum Command {
         #[arg(long)]
         transform_only: bool,
     },
+    /// Refresh only `data/<version>/worldgen/structure_template.json` (the structure templates
+    /// configured features place) from the server jar (downloaded and SHA-1 verified into the
+    /// cache when missing); needs no Java.
+    ExtractTemplates {
+        /// Minecraft version to extract.
+        #[arg(long, default_value = TARGET_VERSION)]
+        version: String,
+    },
     /// Run only the vanilla data generator (Java, in Docker where available) and cache its
     /// output tree for `extract-data`. On a machine without Docker the equivalent Java command
     /// is run elsewhere and its output copied into the cache directory.
@@ -215,6 +224,12 @@ fn main() -> anyhow::Result<()> {
         Command::Datagen { version, force } => {
             extract::run_datagen(&version, force)?;
             Ok(())
+        }
+        Command::ExtractTemplates { version } => {
+            let dir = extract::ensure_server_jar(&version)?;
+            let inner = extract::extract_inner_jar(&dir, &version)?;
+            let out = util::workspace_root().join("data").join(&version);
+            templates::write(&inner, &out.join("worldgen"))
         }
         Command::ExtractLang { from } => lang::run(from),
         Command::Codegen { check } => codegen::run(check),

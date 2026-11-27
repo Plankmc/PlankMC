@@ -20,6 +20,8 @@ cargo_metadata = "0.23"
 # Fixture records and manifests (`cargo xtask fixtures`).
 flate2.workspace = true
 sha2.workspace = true
+# Structure templates (`templates`).
+plank-nbt.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

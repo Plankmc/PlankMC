@@ -1,0 +1,797 @@
+//! Trunk placers (`TrunkPlacer` and its ten vanilla kinds).
+
+use plank_game::loot::random::RandomSource;
+use plank_game::world::Direction;
+use plank_types::BlockPos;
+
+use super::super::blockset::BlockSet;
+use super::super::level::FeatureLevel;
+use super::super::provider::{IntProvider, with_property};
+use super::foliage::Attachment;
+use super::{
+    ALL, FeatureError, Obj, Tree, TreeSets, axis_name, floor_d, floor_f, invalid, is_air_or_leaves,
+    is_logs, manhattan, off, random_horizontal, rel, valid_tree_pos,
+};
+use crate::feature::underground::{mth_cos, mth_sin};
+use crate::random::Random;
+
+/// The kind-specific part of a trunk placer.
+#[derive(Debug, Clone)]
+enum Kind {
+    Straight,
+    Forking,
+    Giant,
+    MegaJungle,
+    DarkOak,
+    Fancy,
+    Bending {
+        min_height_for_leaves: i32,
+        bend_length: IntProvider,
+    },
+    UpwardsBranching {
+        extra_branch_steps: IntProvider,
+        place_branch_per_log_probability: f32,
+        extra_branch_length: IntProvider,
+        can_grow_through: BlockSet,
+    },
+    Cherry {
+        branch_count: IntProvider,
+        branch_horizontal_length: IntProvider,
+        branch_start: (i32, i32),
+        second_branch_start: (i32, i32),
+        branch_end_offset_from_top: IntProvider,
+    },
+    Poplar {
+        trunk_height_above_branches: IntProvider,
+        branch_amount: IntProvider,
+    },
+}
+
+/// `TrunkPlacer`.
+#[derive(Debug, Clone)]
+pub(super) struct TrunkPlacer {
+    base_height: i32,
+    height_rand_a: i32,
+    height_rand_b: i32,
+    kind: Kind,
+}
+
+/// A `UniformInt` written either as a typed provider or as its bare map.
+fn uniform(value: Obj<'_>) -> Result<(i32, i32), FeatureError> {
+    Ok((value.int("min_inclusive")?, value.int("max_inclusive")?))
+}
+
+fn between(random: &mut Random, (min, max): (i32, i32)) -> i32 {
+    random.next_int_bounded(max - min + 1) + min
+}
+
+impl TrunkPlacer {
+    pub(super) fn decode(value: Obj<'_>) -> Result<Self, FeatureError> {
+        let kind = match value.kind()? {
+            "straight_trunk_placer" => Kind::Straight,
+            "forking_trunk_placer" => Kind::Forking,
+            "giant_trunk_placer" => Kind::Giant,
+            "mega_jungle_trunk_placer" => Kind::MegaJungle,
+            "dark_oak_trunk_placer" => Kind::DarkOak,
+            "fancy_trunk_placer" => Kind::Fancy,
+            "bending_trunk_placer" => Kind::Bending {
+                min_height_for_leaves: value.int_or("min_height_for_leaves", 1)?,
+                bend_length: value.int_provider("bend_length")?,
+            },
+            "upwards_branching_trunk_placer" => Kind::UpwardsBranching {
+                extra_branch_steps: value.int_provider("extra_branch_steps")?,
+                place_branch_per_log_probability: value
+                    .float("place_branch_per_log_probability")?,
+                extra_branch_length: value.int_provider("extra_branch_length")?,
+                can_grow_through: value.block_set("can_grow_through")?,
+            },
+            "cherry_trunk_placer" => {
+                let start = uniform(value.obj("branch_start_offset_from_top")?)?;
+                Kind::Cherry {
+                    branch_count: value.int_provider("branch_count")?,
+                    branch_horizontal_length: value.int_provider("branch_horizontal_length")?,
+                    branch_start: start,
+                    second_branch_start: (start.0, start.1 - 1),
+                    branch_end_offset_from_top: value.int_provider("branch_end_offset_from_top")?,
+                }
+            }
+            "poplar_trunk_placer" => Kind::Poplar {
+                trunk_height_above_branches: value.int_provider("trunk_height_above_branches")?,
+                branch_amount: value.int_provider("branch_amount")?,
+            },
+            other => return Err(invalid(format!("unknown trunk placer '{other}'"))),
+        };
+        Ok(Self {
+            base_height: value.int("base_height")?,
+            height_rand_a: value.int("height_rand_a")?,
+            height_rand_b: value.int("height_rand_b")?,
+            kind,
+        })
+    }
+
+    /// `getTreeHeight`.
+    pub(super) fn tree_height(&self, random: &mut Random) -> i32 {
+        let a = random.next_int_bounded(self.height_rand_a + 1);
+        let b = random.next_int_bounded(self.height_rand_b + 1);
+        self.base_height + a + b
+    }
+
+    /// `validTreePos` (the upwards-branching placer also grows through its block set).
+    fn valid_tree_pos(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
+        valid_tree_pos(level, pos)
+            || matches!(&self.kind, Kind::UpwardsBranching { can_grow_through, .. }
+                if can_grow_through.contains(level.block(pos)))
+    }
+
+    /// `isFree`.
+    pub(super) fn is_free(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
+        self.valid_tree_pos(level, pos) || is_logs(level.block(pos))
+    }
+
+    /// `placeLog` with an optional `axis` override (`trySetValue(AXIS, ...)`).
+    fn place_log(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        pos: BlockPos,
+        tree: &Tree,
+        axis: Option<&str>,
+    ) -> bool {
+        if !self.valid_tree_pos(level, pos) {
+            return false;
+        }
+        let mut state = tree.trunk_provider.state(level, random, pos);
+        if let Some(axis) = axis {
+            state = with_property(state, "axis", axis);
+        }
+        sets.set_trunk(level, pos, state);
+        true
+    }
+
+    fn place_log_if_free(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        pos: BlockPos,
+        tree: &Tree,
+    ) {
+        if self.is_free(level, pos) {
+            self.place_log(level, sets, random, pos, tree, None);
+        }
+    }
+
+    /// `placeBelowTrunkBlock`.
+    fn place_below_trunk(
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        pos: BlockPos,
+        tree: &Tree,
+    ) {
+        if let Some(state) = tree.below_trunk_provider.optional_state(level, random, pos) {
+            sets.set_trunk(level, pos, state);
+        }
+    }
+
+    /// `placeTrunk`: the foliage attachments.
+    #[allow(clippy::too_many_lines, reason = "one arm per vanilla placer")]
+    pub(super) fn place_trunk(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        height: i32,
+        origin: BlockPos,
+        tree: &Tree,
+    ) -> Vec<Attachment> {
+        match &self.kind {
+            Kind::Straight => {
+                Self::place_below_trunk(level, sets, random, off(origin, 0, -1, 0), tree);
+                for y in 0..height {
+                    self.place_log(level, sets, random, off(origin, 0, y, 0), tree, None);
+                }
+                vec![Attachment::new(off(origin, 0, height, 0), 0, false)]
+            }
+            Kind::Forking => self.forking(level, sets, random, height, origin, tree),
+            Kind::Giant => self.giant(level, sets, random, height, origin, tree),
+            Kind::MegaJungle => {
+                let mut attachments = self.giant(level, sets, random, height, origin, tree);
+                let mut branch_height = height - 2 - random.next_int_bounded(4);
+                while branch_height > height / 2 {
+                    let angle = random.next_float() * std::f32::consts::TAU;
+                    let (mut bx, mut bz) = (0, 0);
+                    for b in 0..5 {
+                        #[allow(clippy::cast_precision_loss, reason = "small ints")]
+                        let bf = b as f32;
+                        bx = java_int(1.5f32 + mth_cos(f64::from(angle)) * bf);
+                        bz = java_int(1.5f32 + mth_sin(f64::from(angle)) * bf);
+                        let pos = off(origin, bx, branch_height - 3 + b / 2, bz);
+                        self.place_log(level, sets, random, pos, tree, None);
+                    }
+                    attachments.push(Attachment::new(
+                        off(origin, bx, branch_height, bz),
+                        -2,
+                        false,
+                    ));
+                    branch_height -= 2 + random.next_int_bounded(4);
+                }
+                attachments
+            }
+            Kind::DarkOak => self.dark_oak(level, sets, random, height, origin, tree),
+            Kind::Fancy => self.fancy(level, sets, random, height, origin, tree),
+            Kind::Bending {
+                min_height_for_leaves,
+                bend_length,
+            } => {
+                let direction = random_horizontal(random);
+                let log_height = height - 1;
+                let mut pos = origin;
+                Self::place_below_trunk(level, sets, random, off(pos, 0, -1, 0), tree);
+                let mut points = Vec::new();
+                for i in 0..=log_height {
+                    if i + 1 >= log_height + random.next_int_bounded(2) {
+                        pos = rel(pos, direction, 1);
+                    }
+                    if valid_tree_pos(level, pos) {
+                        self.place_log(level, sets, random, pos, tree, None);
+                    }
+                    if i >= *min_height_for_leaves {
+                        points.push(Attachment::new(pos, 0, false));
+                    }
+                    pos = off(pos, 0, 1, 0);
+                }
+                let length = bend_length.sample(random);
+                for _ in 0..=length {
+                    if valid_tree_pos(level, pos) {
+                        self.place_log(level, sets, random, pos, tree, None);
+                    }
+                    points.push(Attachment::new(pos, 0, false));
+                    pos = rel(pos, direction, 1);
+                }
+                points
+            }
+            Kind::UpwardsBranching {
+                extra_branch_steps,
+                place_branch_per_log_probability,
+                extra_branch_length,
+                ..
+            } => {
+                let mut attachments = Vec::new();
+                for height_pos in 0..height {
+                    let current = origin.y + height_pos;
+                    let log_pos = BlockPos::new(origin.x, current, origin.z);
+                    if self.place_log(level, sets, random, log_pos, tree, None)
+                        && height_pos < height - 1
+                        && random.next_float() < *place_branch_per_log_probability
+                    {
+                        let direction = random_horizontal(random);
+                        let length = extra_branch_length.sample(random);
+                        let branch_pos = 0.max(length - extra_branch_length.sample(random) - 1);
+                        let branch_steps = extra_branch_steps.sample(random);
+                        self.upwards_branch(
+                            level,
+                            sets,
+                            random,
+                            height,
+                            tree,
+                            &mut attachments,
+                            log_pos,
+                            direction,
+                            branch_pos,
+                            branch_steps,
+                        );
+                    }
+                    if height_pos == height - 1 {
+                        attachments.push(Attachment::new(
+                            BlockPos::new(origin.x, current + 1, origin.z),
+                            0,
+                            false,
+                        ));
+                    }
+                }
+                attachments
+            }
+            Kind::Cherry { .. } => self.cherry(level, sets, random, height, origin, tree),
+            Kind::Poplar {
+                trunk_height_above_branches,
+                branch_amount,
+            } => {
+                Self::place_below_trunk(level, sets, random, off(origin, 0, -1, 0), tree);
+                let up_to_branches = height - trunk_height_above_branches.sample(random);
+                for y in 0..height {
+                    self.place_log(level, sets, random, off(origin, 0, y, 0), tree, None);
+                    let mut directions = ALL;
+                    super::shuffle(&mut directions, random);
+                    let directions: Vec<Direction> = directions
+                        .into_iter()
+                        .filter(|direction| !matches!(direction, Direction::Up | Direction::Down))
+                        .collect();
+                    if up_to_branches - 1 == y {
+                        let branches = branch_amount.sample(random);
+                        for x in 0..branches {
+                            let direction = directions[usize::try_from(x).unwrap_or(0).min(3)];
+                            self.place_log(
+                                level,
+                                sets,
+                                random,
+                                rel(off(origin, 0, y, 0), direction, 1),
+                                tree,
+                                Some(axis_name(direction)),
+                            );
+                        }
+                    }
+                }
+                vec![Attachment::new(off(origin, 0, up_to_branches, 0), 0, false)]
+            }
+        }
+    }
+
+    fn forking(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        height: i32,
+        origin: BlockPos,
+        tree: &Tree,
+    ) -> Vec<Attachment> {
+        Self::place_below_trunk(level, sets, random, off(origin, 0, -1, 0), tree);
+        let mut attachments = Vec::new();
+        let lean = random_horizontal(random);
+        let lean_height = height - random.next_int_bounded(4) - 1;
+        let mut lean_steps = 3 - random.next_int_bounded(3);
+        let (mut tx, mut tz) = (origin.x, origin.z);
+        let mut ey = None;
+        let (lx, _, lz) = super::steps(lean);
+        for yo in 0..height {
+            let yy = origin.y + yo;
+            if yo >= lean_height && lean_steps > 0 {
+                tx += lx;
+                tz += lz;
+                lean_steps -= 1;
+            }
+            if self.place_log(level, sets, random, BlockPos::new(tx, yy, tz), tree, None) {
+                ey = Some(yy + 1);
+            }
+        }
+        if let Some(ey) = ey {
+            attachments.push(Attachment::new(BlockPos::new(tx, ey, tz), 1, false));
+        }
+        let (mut tx, mut tz) = (origin.x, origin.z);
+        let branch = random_horizontal(random);
+        if branch != lean {
+            let branch_pos = lean_height - random.next_int_bounded(2) - 1;
+            let mut branch_steps = 1 + random.next_int_bounded(3);
+            let mut ey = None;
+            let (bx, _, bz) = super::steps(branch);
+            let mut yo = branch_pos;
+            while yo < height && branch_steps > 0 {
+                if yo >= 1 {
+                    let yy = origin.y + yo;
+                    tx += bx;
+                    tz += bz;
+                    if self.place_log(level, sets, random, BlockPos::new(tx, yy, tz), tree, None) {
+                        ey = Some(yy + 1);
+                    }
+                }
+                yo += 1;
+                branch_steps -= 1;
+            }
+            if let Some(ey) = ey {
+                attachments.push(Attachment::new(BlockPos::new(tx, ey, tz), 0, false));
+            }
+        }
+        attachments
+    }
+
+    fn giant(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        height: i32,
+        origin: BlockPos,
+        tree: &Tree,
+    ) -> Vec<Attachment> {
+        let below = off(origin, 0, -1, 0);
+        Self::place_below_trunk(level, sets, random, below, tree);
+        Self::place_below_trunk(level, sets, random, off(below, 1, 0, 0), tree);
+        Self::place_below_trunk(level, sets, random, off(below, 0, 0, 1), tree);
+        Self::place_below_trunk(level, sets, random, off(below, 1, 0, 1), tree);
+        for hh in 0..height {
+            self.place_log_if_free(level, sets, random, off(origin, 0, hh, 0), tree);
+            if hh < height - 1 {
+                self.place_log_if_free(level, sets, random, off(origin, 1, hh, 0), tree);
+                self.place_log_if_free(level, sets, random, off(origin, 1, hh, 1), tree);
+                self.place_log_if_free(level, sets, random, off(origin, 0, hh, 1), tree);
+            }
+        }
+        vec![Attachment::new(off(origin, 0, height, 0), 0, true)]
+    }
+
+    fn dark_oak(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        height: i32,
+        origin: BlockPos,
+        tree: &Tree,
+    ) -> Vec<Attachment> {
+        let mut attachments = Vec::new();
+        let below = off(origin, 0, -1, 0);
+        Self::place_below_trunk(level, sets, random, below, tree);
+        Self::place_below_trunk(level, sets, random, off(below, 1, 0, 0), tree);
+        Self::place_below_trunk(level, sets, random, off(below, 0, 0, 1), tree);
+        Self::place_below_trunk(level, sets, random, off(below, 1, 0, 1), tree);
+        let lean = random_horizontal(random);
+        let lean_height = height - random.next_int_bounded(4);
+        let mut lean_steps = 2 - random.next_int_bounded(3);
+        let (x, y, z) = (origin.x, origin.y, origin.z);
+        let (mut tx, mut tz) = (x, z);
+        let ey = y + height - 1;
+        let (lx, _, lz) = super::steps(lean);
+        for dy in 0..height {
+            if dy >= lean_height && lean_steps > 0 {
+                tx += lx;
+                tz += lz;
+                lean_steps -= 1;
+            }
+            let pos = BlockPos::new(tx, y + dy, tz);
+            if is_air_or_leaves(level, pos) {
+                self.place_log(level, sets, random, pos, tree, None);
+                self.place_log(level, sets, random, off(pos, 1, 0, 0), tree, None);
+                self.place_log(level, sets, random, off(pos, 0, 0, 1), tree, None);
+                self.place_log(level, sets, random, off(pos, 1, 0, 1), tree, None);
+            }
+        }
+        attachments.push(Attachment::new(BlockPos::new(tx, ey, tz), 0, true));
+        for ox in -1..=2 {
+            for oz in -1..=2 {
+                if (!(0..=1).contains(&ox) || !(0..=1).contains(&oz))
+                    && random.next_int_bounded(3) <= 0
+                {
+                    let length = random.next_int_bounded(3) + 2;
+                    for branch_y in 0..length {
+                        let pos = BlockPos::new(x + ox, ey - branch_y - 1, z + oz);
+                        self.place_log(level, sets, random, pos, tree, None);
+                    }
+                    attachments.push(Attachment::new(BlockPos::new(x + ox, ey, z + oz), 0, false));
+                }
+            }
+        }
+        attachments
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "mirrors the vanilla method")]
+    fn upwards_branch(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        height: i32,
+        tree: &Tree,
+        attachments: &mut Vec<Attachment>,
+        log_pos: BlockPos,
+        direction: Direction,
+        branch_pos: i32,
+        mut branch_steps: i32,
+    ) {
+        let current = log_pos.y;
+        let mut height_along = current + branch_pos;
+        let (mut log_x, mut log_z) = (log_pos.x, log_pos.z);
+        let (dx, _, dz) = super::steps(direction);
+        let mut index = branch_pos;
+        while index < height && branch_steps > 0 {
+            if index >= 1 {
+                let placement = current + index;
+                log_x += dx;
+                log_z += dz;
+                height_along = placement;
+                let pos = BlockPos::new(log_x, placement, log_z);
+                if self.place_log(level, sets, random, pos, tree, None) {
+                    height_along += 1;
+                }
+                attachments.push(Attachment::new(pos, 0, false));
+            }
+            index += 1;
+            branch_steps -= 1;
+        }
+        if height_along - current > 1 {
+            let foliage = BlockPos::new(log_x, height_along, log_z);
+            attachments.push(Attachment::new(foliage, 0, false));
+            attachments.push(Attachment::new(off(foliage, 0, -2, 0), 0, false));
+        }
+    }
+
+    fn cherry(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        height: i32,
+        origin: BlockPos,
+        tree: &Tree,
+    ) -> Vec<Attachment> {
+        let Kind::Cherry {
+            branch_count,
+            branch_start,
+            second_branch_start,
+            ..
+        } = &self.kind
+        else {
+            return Vec::new();
+        };
+        Self::place_below_trunk(level, sets, random, off(origin, 0, -1, 0), tree);
+        let first = 0.max(height - 1 + between(random, *branch_start));
+        let mut second = 0.max(height - 1 + between(random, *second_branch_start));
+        if second >= first {
+            second += 1;
+        }
+        let count = branch_count.sample(random);
+        let middle = count == 3;
+        let both = count >= 2;
+        let trunk_height = if middle {
+            height
+        } else if both {
+            first.max(second) + 1
+        } else {
+            first + 1
+        };
+        for y in 0..trunk_height {
+            self.place_log(level, sets, random, off(origin, 0, y, 0), tree, None);
+        }
+        let mut attachments = Vec::new();
+        if middle {
+            attachments.push(Attachment::new(off(origin, 0, trunk_height, 0), 0, false));
+        }
+        let direction = random_horizontal(random);
+        attachments.push(self.cherry_branch(
+            level,
+            sets,
+            random,
+            height,
+            origin,
+            tree,
+            direction,
+            first,
+            first < trunk_height - 1,
+        ));
+        if both {
+            attachments.push(self.cherry_branch(
+                level,
+                sets,
+                random,
+                height,
+                origin,
+                tree,
+                direction.opposite(),
+                second,
+                second < trunk_height - 1,
+            ));
+        }
+        attachments
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "mirrors the vanilla method")]
+    fn cherry_branch(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        height: i32,
+        origin: BlockPos,
+        tree: &Tree,
+        direction: Direction,
+        offset: i32,
+        middle_continues: bool,
+    ) -> Attachment {
+        let Kind::Cherry {
+            branch_horizontal_length,
+            branch_end_offset_from_top,
+            ..
+        } = &self.kind
+        else {
+            return Attachment::new(origin, 0, false);
+        };
+        // The sideways logs take the axis of the tree's first branch direction.
+        let sideways = axis_name(direction);
+        let mut log_pos = off(origin, 0, offset, 0);
+        let end_offset = height - 1 + branch_end_offset_from_top.sample(random);
+        let extend = middle_continues || end_offset < offset;
+        let distance = branch_horizontal_length.sample(random) + i32::from(extend);
+        let end = off(rel(origin, direction, distance), 0, end_offset, 0);
+        let steps = if extend { 2 } else { 1 };
+        for _ in 0..steps {
+            log_pos = rel(log_pos, direction, 1);
+            self.place_log(level, sets, random, log_pos, tree, Some(sideways));
+        }
+        let vertical = if end.y > log_pos.y {
+            Direction::Up
+        } else {
+            Direction::Down
+        };
+        loop {
+            let distance = manhattan(log_pos, end);
+            if distance == 0 {
+                return Attachment::new(off(end, 0, 1, 0), 0, false);
+            }
+            #[allow(clippy::cast_precision_loss, reason = "Java float arithmetic")]
+            let chance = (end.y - log_pos.y).abs() as f32 / distance as f32;
+            let grow_vertically = random.next_float() < chance;
+            log_pos = rel(
+                log_pos,
+                if grow_vertically { vertical } else { direction },
+                1,
+            );
+            self.place_log(
+                level,
+                sets,
+                random,
+                log_pos,
+                tree,
+                if grow_vertically {
+                    None
+                } else {
+                    Some(sideways)
+                },
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one port of the vanilla method")]
+    fn fancy(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        tree_height: i32,
+        origin: BlockPos,
+        tree: &Tree,
+    ) -> Vec<Attachment> {
+        let height = tree_height + 2;
+        let trunk_height = floor_d(f64::from(height) * 0.618);
+        Self::place_below_trunk(level, sets, random, off(origin, 0, -1, 0), tree);
+        let clusters_per_y = 1.min(floor_d(1.382 + (f64::from(height) / 13.0).powf(2.0)));
+        let trunk_top = origin.y + trunk_height;
+        let mut relative_y = height - 5;
+        // (attachment position, branch base)
+        let mut coords: Vec<(BlockPos, i32)> = vec![(off(origin, 0, relative_y, 0), trunk_top)];
+        while relative_y >= 0 {
+            let shape = fancy_tree_shape(height, relative_y);
+            if shape >= 0.0 {
+                for _ in 0..clusters_per_y {
+                    let radius = f64::from(shape) * (f64::from(random.next_float()) + 0.328);
+                    let angle = f64::from(random.next_float() * 2.0f32) * std::f64::consts::PI;
+                    let x = radius * angle.sin() + 0.5;
+                    let z = radius * angle.cos() + 0.5;
+                    let start = off(origin, floor_d(x), relative_y - 1, floor_d(z));
+                    let end = off(start, 0, 5, 0);
+                    if self.make_limb(level, sets, random, start, end, false, tree) {
+                        let dx = origin.x - start.x;
+                        let dz = origin.z - start.z;
+                        let branch_height =
+                            f64::from(start.y) - f64::from(dx * dx + dz * dz).sqrt() * 0.381;
+                        #[allow(clippy::cast_possible_truncation, reason = "Java (int) cast")]
+                        let branch_top = if branch_height > f64::from(trunk_top) {
+                            trunk_top
+                        } else {
+                            branch_height as i32
+                        };
+                        let base = BlockPos::new(origin.x, branch_top, origin.z);
+                        if self.make_limb(level, sets, random, base, start, false, tree) {
+                            coords.push((start, base.y));
+                        }
+                    }
+                }
+            }
+            relative_y -= 1;
+        }
+        self.make_limb(
+            level,
+            sets,
+            random,
+            origin,
+            off(origin, 0, trunk_height, 0),
+            true,
+            tree,
+        );
+        for &(pos, branch_base) in &coords {
+            let base = BlockPos::new(origin.x, branch_base, origin.z);
+            if base != pos && trim_branches(height, branch_base - origin.y) {
+                self.make_limb(level, sets, random, base, pos, true, tree);
+            }
+        }
+        coords
+            .iter()
+            .filter(|(_, base)| trim_branches(height, base - origin.y))
+            .map(|&(pos, _)| Attachment::new(pos, 0, false))
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "mirrors the vanilla method")]
+    fn make_limb(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        sets: &mut TreeSets,
+        random: &mut Random,
+        start: BlockPos,
+        end: BlockPos,
+        place: bool,
+        tree: &Tree,
+    ) -> bool {
+        if !place && start == end {
+            return true;
+        }
+        let delta = BlockPos::new(end.x - start.x, end.y - start.y, end.z - start.z);
+        let steps = delta.x.abs().max(delta.y.abs().max(delta.z.abs()));
+        #[allow(clippy::cast_precision_loss, reason = "Java float arithmetic")]
+        let (dx, dy, dz) = (
+            delta.x as f32 / steps as f32,
+            delta.y as f32 / steps as f32,
+            delta.z as f32 / steps as f32,
+        );
+        for i in 0..=steps {
+            #[allow(clippy::cast_precision_loss, reason = "Java float arithmetic")]
+            let fi = i as f32;
+            let pos = off(
+                start,
+                floor_f(0.5f32 + fi * dx),
+                floor_f(0.5f32 + fi * dy),
+                floor_f(0.5f32 + fi * dz),
+            );
+            if place {
+                let axis = log_axis(start, pos);
+                self.place_log(level, sets, random, pos, tree, Some(axis));
+            } else if !self.is_free(level, pos) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// `FancyTrunkPlacer.getLogAxis`.
+fn log_axis(start: BlockPos, pos: BlockPos) -> &'static str {
+    let xdiff = (pos.x - start.x).abs();
+    let zdiff = (pos.z - start.z).abs();
+    let maxdiff = xdiff.max(zdiff);
+    if maxdiff > 0 {
+        if xdiff == maxdiff { "x" } else { "z" }
+    } else {
+        "y"
+    }
+}
+
+/// `FancyTrunkPlacer.trimBranches`.
+fn trim_branches(height: i32, local_y: i32) -> bool {
+    f64::from(local_y) >= f64::from(height) * 0.2
+}
+
+/// `FancyTrunkPlacer.treeShape`.
+#[allow(clippy::cast_precision_loss, reason = "Java float arithmetic")]
+fn fancy_tree_shape(height: i32, y: i32) -> f32 {
+    if (y as f32) < height as f32 * 0.3f32 {
+        return -1.0;
+    }
+    let radius = height as f32 / 2.0f32;
+    let adjacent = radius - y as f32;
+    let mut distance = (radius * radius - adjacent * adjacent).sqrt();
+    if adjacent == 0.0 {
+        distance = radius;
+    } else if adjacent.abs() >= radius {
+        return 0.0;
+    }
+    distance * 0.5f32
+}
+
+/// Java's `(int)` cast of a float.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's (int) cast saturates the same way"
+)]
+fn java_int(value: f32) -> i32 {
+    value as i32
+}
