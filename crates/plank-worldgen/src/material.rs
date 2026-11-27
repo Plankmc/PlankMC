@@ -659,11 +659,14 @@ impl<'a> SurfaceGenerator<'a> {
         )) * 8.25)
             .abs()
             .min(
-                f64::from(self.noise("minecraft:badlands_pillar").get(
-                    f64::from(world_x) * 0.2,
-                    0.0,
-                    f64::from(world_z) * 0.2,
-                )) * 15.0,
+                // A float noise times a float constant: the product is a float.
+                f64::from(
+                    self.noise("minecraft:badlands_pillar").get(
+                        f64::from(world_x) * 0.2,
+                        0.0,
+                        f64::from(world_z) * 0.2,
+                    ) * 15.0,
+                ),
             );
         if pillar_buffer <= 0.0 {
             return;
@@ -675,7 +678,7 @@ impl<'a> SurfaceGenerator<'a> {
         )) * 1.5)
             .abs();
         let start_y = (64.0
-            + (pillar_buffer * pillar_buffer * 2.5).min(pillar_floor.ceil() * 50.0 + 24.0))
+            + (pillar_buffer * pillar_buffer * 2.5).min((pillar_floor * 50.0).ceil() + 24.0))
         .floor() as i32;
         if height > start_y || start_y >= max_y {
             return;
@@ -723,11 +726,14 @@ impl<'a> SurfaceGenerator<'a> {
         )) * 8.25)
             .abs()
             .min(
-                f64::from(self.noise("minecraft:iceberg_pillar").get(
-                    f64::from(world_x) * 1.28,
-                    0.0,
-                    f64::from(world_z) * 1.28,
-                )) * 15.0,
+                // A float noise times a float constant: the product is a float.
+                f64::from(
+                    self.noise("minecraft:iceberg_pillar").get(
+                        f64::from(world_x) * 1.28,
+                        0.0,
+                        f64::from(world_z) * 1.28,
+                    ) * 15.0,
+                ),
             );
         if iceberg <= 1.8 {
             return;
