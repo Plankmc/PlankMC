@@ -203,6 +203,12 @@ pub fn start_plank(spec: &WorldSpec, view_distance: u8) -> Result<PlankUnderTest
     spec.level_type
         .server_property()
         .clone_into(&mut config.level_type);
+    if spec.level_type == LevelType::Normal {
+        // Noise chunks take long to generate and the server generates on its tick thread;
+        // pregenerating the view square at startup keeps the capture client from timing out.
+        config.pregen_radius = u32::from(distance);
+        config.pregen_threads = std::thread::available_parallelism().map_or(2, usize::from);
+    }
     start_plank_in(
         world,
         ServerSettings {
