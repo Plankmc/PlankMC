@@ -454,7 +454,7 @@ fn light_state(section: &Compound, state: i64, array_key: &str) -> Option<LightS
     }
 }
 
-fn normalize_block_entities(nbt: &Compound) -> Result<Vec<NormalizedBlockEntity>> {
+pub(crate) fn normalize_block_entities(nbt: &Compound) -> Result<Vec<NormalizedBlockEntity>> {
     let mut out = Vec::new();
     let list = match nbt.get("block_entities") {
         None => return Ok(out),

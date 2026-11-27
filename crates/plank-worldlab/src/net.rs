@@ -213,6 +213,8 @@ pub fn start_plank(spec: &WorldSpec, view_distance: u8) -> Result<PlankUnderTest
             simulation_distance: distance,
             game_mode: GameMode::Survival,
             white_list: false,
+            // Same as Paper: the client hovers above noise terrain.
+            allow_flight: spec.level_type == LevelType::Normal,
             ..ServerSettings::default()
         },
         config,

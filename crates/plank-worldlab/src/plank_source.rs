@@ -314,8 +314,21 @@ pub fn normalize_plank_chunk(chunk: &Chunk) -> NormalizedChunk {
             sky: chunk.light().sky().iter().map(light_state).collect(),
             block: chunk.light().block().iter().map(light_state).collect(),
         }),
-        block_entities: Vec::new(),
+        block_entities: plank_block_entities(chunk),
     }
+}
+
+/// The chunk's block entities in the saved form (their full compounds), normalized like a
+/// saved chunk's `block_entities` list.
+fn plank_block_entities(chunk: &Chunk) -> Vec<crate::model::NormalizedBlockEntity> {
+    let list: Vec<plank_nbt::Tag> = chunk
+        .block_entities()
+        .live()
+        .values()
+        .map(|entity| plank_nbt::Tag::Compound(entity.nbt.clone()))
+        .collect();
+    let root = plank_nbt::Compound::new().with("block_entities", plank_nbt::Tag::List(list));
+    crate::disk::normalize_block_entities(&root).unwrap_or_default()
 }
 
 /// Plank's heightmap kind for a client heightmap type.

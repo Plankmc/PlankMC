@@ -1078,6 +1078,10 @@ fn create_args(
     if let Some(settings) = &world.generator_settings {
         env.push(("GENERATOR_SETTINGS", settings.clone()));
     }
+    // The capture client hovers above noise terrain; without this Paper kicks it for flying.
+    if world.level_type == crate::settings::LevelType::Normal {
+        env.push(("ALLOW_FLIGHT", "TRUE".to_owned()));
+    }
     env.extend([
         ("GENERATE_STRUCTURES", flag(world.structures).to_owned()),
         ("SPAWN_ANIMALS", "FALSE".to_owned()),
