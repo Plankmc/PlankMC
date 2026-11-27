@@ -163,6 +163,7 @@ impl Server {
         let settings = Arc::new(settings);
         let shared = Arc::new(SharedState::default());
         let admin = admin::AdminState::new(&settings, Arc::clone(&shared), admin);
+        let io_sink = inbox.io_sink();
         let GameInbox { tx, rx } = inbox;
         let game = GameLoop::new(
             Arc::clone(&settings),
@@ -170,6 +171,7 @@ impl Server {
             world,
             admin,
             rx,
+            &io_sink,
             ports.clone(),
         );
         (

@@ -49,8 +49,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use plank_ports::{
-    ConnectionId, IoCompletion, JoinRequest, Outbound, PlayerLoadRequest, PlayerLoadResult,
-    WorldStorage,
+    ConnectionId, IoCompletion, IoCompletionSink, JoinRequest, Outbound, PlayerLoadRequest,
+    PlayerLoadResult, WorldStorage,
 };
 use plank_protocol::encode_packet;
 use plank_protocol::packets::play;
@@ -166,12 +166,20 @@ impl GameLoop {
         world: WorldSetup,
         admin: AdminState,
         inbox: flume::Receiver<Inbound>,
+        io_sink: &Arc<dyn IoCompletionSink>,
         ports: AppPorts,
     ) -> Self {
-        Self {
-            state: ServerState::with_admin(settings, shared, world, admin, ports),
-            inbox,
+        let generator = Arc::clone(&world.generator);
+        let mut state = ServerState::with_admin(settings, shared, world, admin, ports);
+        // ADR 0004: slow generators run on workers whose results come back through the inbox.
+        if generator.offload() {
+            let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+            state
+                .world
+                .chunks
+                .offload_generation(&generator, io_sink, (cpus / 2).clamp(1, 4));
         }
+        Self { state, inbox }
     }
 
     /// Runs the loop until [`Inbound::Shutdown`] or until every sender is dropped (the
@@ -513,6 +521,11 @@ impl ServerState {
                     entities,
                     self.tick_count,
                 );
+            }
+            IoCompletion::ChunkGenerated { key, chunk } if key.level == self.world.level => {
+                self.world
+                    .chunks
+                    .on_generated(key.pos, chunk, self.tick_count);
             }
             IoCompletion::EntitySaveFailed { key, error } if key.level == self.world.level => {
                 self.world.chunks.on_entity_save_failed(key.pos, &error);

@@ -55,6 +55,8 @@ impl ChunkManager {
     /// * `Ready`, persistent and dirty: the chunk itself is moved into a save (no clone).
     /// * `Ready`: its entities are saved when they may have changed and its items leave the
     ///   item store (M7 D27).
+    /// * `GenerationPending`: removed and its request cancelled (a result that still arrives
+    ///   finds no holder and is dropped).
     /// * Anything else: removed; volatile and clean chunks need no save.
     fn unload(
         &mut self,
@@ -73,6 +75,9 @@ impl ChunkManager {
             return;
         };
         stats.unloaded += 1;
+        if let HolderState::GenerationPending { cancel, .. } = &holder.state {
+            cancel.cancel();
+        }
         if holder.is_ready() {
             self.push_transition(ChunkTransition::Unloaded(pos));
         }

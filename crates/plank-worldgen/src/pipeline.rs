@@ -73,9 +73,12 @@ impl std::fmt::Debug for OverworldGenerator {
     }
 }
 
+/// Terrain chunks by position. Each cell is filled once, by the first thread that needs it
+/// (the others wait for it), so threads working on neighbouring chunks share the 49 terrain
+/// chunks of a window instead of each computing them.
 #[derive(Default)]
 struct TerrainCache {
-    chunks: HashMap<ChunkPos, Chunk>,
+    chunks: HashMap<ChunkPos, std::sync::Arc<std::sync::OnceLock<Chunk>>>,
     order: VecDeque<ChunkPos>,
 }
 
@@ -173,11 +176,29 @@ impl OverworldGenerator {
     /// world-generation heightmaps as the terrain step leaves them and the final heightmaps
     /// primed.
     pub fn terrain_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
-        if let Ok(cache) = self.terrain.lock()
-            && let Some(chunk) = cache.chunks.get(&pos)
-        {
-            return chunk.clone();
-        }
+        let cell = match self.terrain.lock() {
+            Ok(mut cache) => {
+                if let Some(cell) = cache.chunks.get(&pos) {
+                    std::sync::Arc::clone(cell)
+                } else {
+                    if cache.chunks.len() >= TERRAIN_CACHE
+                        && let Some(oldest) = cache.order.pop_front()
+                    {
+                        cache.chunks.remove(&oldest);
+                    }
+                    let cell = std::sync::Arc::new(std::sync::OnceLock::new());
+                    cache.order.push_back(pos);
+                    cache.chunks.insert(pos, std::sync::Arc::clone(&cell));
+                    cell
+                }
+            }
+            Err(_) => std::sync::Arc::new(std::sync::OnceLock::new()),
+        };
+        cell.get_or_init(|| self.build_terrain_chunk(pos, dimension))
+            .clone()
+    }
+
+    fn build_terrain_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
         let mut chunk = self.noise.generate(pos, dimension);
         self.biomes.fill_chunk(self.settings.router(), &mut chunk);
         let resolver = |x: i32, y: i32, z: i32| self.stored_noise_biome(x, y, z, dimension);
@@ -190,15 +211,6 @@ impl OverworldGenerator {
         // it). Light is computed after decoration.
         chunk.put_light(plank_world::ChunkLight::null(0));
         chunk.prime_heightmaps(&HeightmapKind::ALL);
-        if let Ok(mut cache) = self.terrain.lock() {
-            if cache.chunks.len() >= TERRAIN_CACHE
-                && let Some(oldest) = cache.order.pop_front()
-            {
-                cache.chunks.remove(&oldest);
-            }
-            cache.order.push_back(pos);
-            cache.chunks.insert(pos, chunk.clone());
-        }
         chunk
     }
 
@@ -418,6 +430,20 @@ impl OverworldGenerator {
 }
 
 impl ChunkGenerator for OverworldGenerator {
+    fn offload(&self) -> bool {
+        true
+    }
+
+    /// Builds the terrain of the 7×7 window the decoration of `pos` may read (the terrain
+    /// cache keeps it), which is most of the time of a chunk and needs no shared state.
+    fn prepare(&self, pos: ChunkPos, dimension: &'static DimensionType) {
+        for dz in -3..=3 {
+            for dx in -3..=3 {
+                self.terrain_chunk(ChunkPos::new(pos.x + dx, pos.z + dz), dimension);
+            }
+        }
+    }
+
     fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
         let proto = self.finished_chunk(pos, dimension);
         let mut chunk = proto.chunk;

@@ -90,6 +90,9 @@ impl Harness {
                 IoCompletion::ChunkSaveFailed { key, error } => {
                     self.chunks.on_save_failed(key.pos, &error);
                 }
+                IoCompletion::ChunkGenerated { key, chunk } => {
+                    self.chunks.on_generated(key.pos, chunk, self.now);
+                }
                 _ => {}
             }
         }
@@ -1038,4 +1041,144 @@ fn storage_contract_holds_on_the_memory_double() {
             entities: plank_ports::EntityLoadResult::Missing,
         }]
     );
+}
+
+/// A generator that asks for workers and records the threads that generated.
+#[derive(Default)]
+struct Offloaded {
+    threads: std::sync::Mutex<Vec<std::thread::ThreadId>>,
+    fail_at: Option<ChunkPos>,
+    gate: std::sync::Mutex<()>,
+}
+
+impl ChunkGenerator for Offloaded {
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        // A test holds the gate to keep generations from finishing.
+        drop(self.gate.lock().unwrap());
+        assert_ne!(Some(pos), self.fail_at, "generator failure");
+        self.threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+        Chunk::empty(pos, dimension, 0)
+    }
+
+    fn offload(&self) -> bool {
+        true
+    }
+
+    fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
+        0
+    }
+}
+
+fn offloading(h: &mut Harness, generator: &Arc<Offloaded>) {
+    let dynamic: Arc<dyn ChunkGenerator> = generator.clone();
+    let sink: Arc<dyn plank_ports::IoCompletionSink> = h.sink.clone();
+    h.chunks.offload_generation(&dynamic, &sink, 2);
+}
+
+/// Ticks and delivers completions until `done` holds, waiting for the workers.
+fn run_until(h: &mut Harness, done: impl Fn(&Harness) -> bool) {
+    for _ in 0..2000 {
+        h.tick();
+        h.complete_all();
+        if done(h) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("the lifecycle did not settle");
+}
+
+#[test]
+fn offloaded_generation_runs_on_workers_and_arrives_between_ticks() {
+    let mut h = Harness::new(0, unthrottled());
+    let generator = Arc::new(Offloaded::default());
+    offloading(&mut h, &generator);
+    let origin = ChunkPos::new(0, 0);
+    let gate = generator.gate.lock().unwrap();
+    h.chunks.add_player(1, origin, h.now);
+    h.tick();
+    h.complete_all();
+    h.tick();
+    // The stored chunks are missing: every holder is handed to the workers, none is Ready,
+    // and the tick thread generated nothing.
+    assert!(matches!(
+        h.chunks.state(origin),
+        Some(HolderState::GenerationPending { .. })
+    ));
+    assert!(h.chunks.get(origin).is_none());
+    assert_eq!(h.chunks.take_transitions(), []);
+    drop(gate);
+
+    run_until(&mut h, |h| h.chunks.get(origin).is_some());
+    assert!(matches!(
+        h.chunks.state(origin),
+        Some(HolderState::Ready {
+            persistence: Persistence::Persistent,
+            intent: SaveIntent::Update,
+            ..
+        })
+    ));
+    assert!(
+        h.chunks
+            .take_transitions()
+            .contains(&ChunkTransition::Ready(origin))
+    );
+    let here = std::thread::current().id();
+    let threads = generator.threads.lock().unwrap();
+    assert!(!threads.is_empty());
+    assert!(threads.iter().all(|t| *t != here));
+}
+
+#[test]
+fn unloading_a_pending_holder_drops_its_chunk() {
+    let mut h = Harness::new(
+        0,
+        StorageTuning {
+            chunk_unload_delay_ticks: 1,
+            ..unthrottled()
+        },
+    );
+    let generator = Arc::new(Offloaded::default());
+    offloading(&mut h, &generator);
+    let origin = ChunkPos::new(0, 0);
+    let gate = generator.gate.lock().unwrap();
+    h.chunks.add_player(1, origin, h.now);
+    h.tick();
+    h.complete_all();
+    h.tick();
+    assert!(matches!(
+        h.chunks.state(origin),
+        Some(HolderState::GenerationPending { .. })
+    ));
+    h.chunks.remove_player(1, h.now);
+    for _ in 0..40 {
+        h.tick();
+    }
+    assert!(h.chunks.state(origin).is_none(), "unloaded while pending");
+    drop(gate);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // Whatever the workers still send finds no holder.
+    h.complete_all();
+    assert!(h.chunks.state(origin).is_none());
+    assert_eq!(h.chunks.loaded_count(), 0);
+    assert!(h.chunks.take_transitions().is_empty());
+}
+
+#[test]
+fn a_failed_offloaded_generation_drops_the_holder() {
+    let mut h = Harness::new(0, unthrottled());
+    let origin = ChunkPos::new(0, 0);
+    let generator = Arc::new(Offloaded {
+        fail_at: Some(origin),
+        ..Offloaded::default()
+    });
+    offloading(&mut h, &generator);
+    h.chunks.add_player(1, origin, h.now);
+    run_until(&mut h, |h| h.chunks.state(origin).is_none());
+    // The other positions were generated normally.
+    run_until(&mut h, |h| h.chunks.get(ChunkPos::new(1, 0)).is_some());
+    assert_eq!(h.chunks.loaded_count(), 24);
 }

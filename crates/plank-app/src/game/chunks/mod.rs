@@ -35,27 +35,31 @@
 //! [`ticking::TickingAreas`].
 
 mod autosave;
+mod generation;
 mod holder;
 mod tickets;
 pub(crate) mod ticking;
 mod unload;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use plank_data::dimension::DimensionType;
 use plank_game::entity::item::BlockGetter;
 use plank_ports::{
     ChunkGenerator, ChunkKey, ChunkLoadResult, ChunkSave, ConnectionId, EntityLoadResult,
-    EntitySave, LevelId, SaveIntent, StorageError, StorageErrorKind, WorldStorage,
+    EntitySave, IoCompletionSink, LevelId, SaveIntent, StorageError, StorageErrorKind,
+    WorldStorage,
 };
 use plank_types::{BlockPos, ChunkPos};
-use plank_world::Chunk;
+use plank_world::{Chunk, ProtoCarry};
 use rustc_hash::FxHashMap;
 use tracing::warn;
 
 use super::entities::ItemStore;
 use super::light::{LightSettings, Lighting};
 use crate::StorageTuning;
+use generation::GenerationPool;
 pub(crate) use holder::{ChunkHolder, EntitySlot, HolderState, Persistence, VolatileReason};
 
 /// A lifecycle change the ticking levels react to (M9 design D5), queued for step 5b.
@@ -146,6 +150,10 @@ pub(crate) struct ChunkManager {
     pub(in crate::game) ticking: ticking::TickingAreas,
     /// Lifecycle transitions not taken yet, in order (M9 D5).
     transitions: Vec<ChunkTransition>,
+    /// The workers that generate slow chunks off the tick thread, when the generator asks
+    /// for them ([`ChunkGenerator::offload`]); without them generation runs in
+    /// [`ChunkManager::tick`].
+    generation_pool: Option<GenerationPool>,
 }
 
 impl ChunkManager {
@@ -175,7 +183,19 @@ impl ChunkManager {
             lighting: Lighting::default(),
             ticking: ticking::TickingAreas::default(),
             transitions: Vec::new(),
+            generation_pool: None,
         }
+    }
+
+    /// Makes chunks on `threads` worker threads from now on (see [`generation`]): results
+    /// arrive through `sink` and are handed to [`ChunkManager::on_generated`].
+    pub fn offload_generation(
+        &mut self,
+        generator: &Arc<dyn ChunkGenerator>,
+        sink: &Arc<dyn IoCompletionSink>,
+        threads: usize,
+    ) {
+        self.generation_pool = Some(GenerationPool::new(generator, sink, threads));
     }
 
     /// Takes the lifecycle transitions queued since the last call, in order (step 5b).
@@ -426,7 +446,8 @@ impl ChunkManager {
     }
 
     /// Generates chunks whose stored copy was missing, unfinished or unreadable (R78), at
-    /// most `max_generations_per_tick` per tick.
+    /// most `max_generations_per_tick` per tick: on the tick thread, or, with a generation
+    /// pool, handed to the workers (the chunks arrive in [`ChunkManager::on_generated`]).
     fn run_generation(&mut self, now: u64, ctx: &ChunkCtx<'_>, stats: &mut ChunkTickStats) {
         let mut budget = self.tuning.max_generations_per_tick;
         while budget > 0 {
@@ -456,25 +477,82 @@ impl ChunkManager {
                 } else {
                     persistence
                 };
-            let mut chunk = ctx.generator.generate(pos, self.dimension);
-            if let Some(carry) = carry.as_deref()
-                && persistence == Persistence::Persistent
-            {
-                // R19: the replacement keeps the proto's structure starts and inhabited time.
-                chunk.adopt_proto(carry);
-            }
-            holder.state = HolderState::Ready {
-                chunk: Box::new(chunk),
-                persistence,
-                intent,
-            };
             budget -= 1;
+            if let Some(pool) = self.generation_pool.as_mut() {
+                let cancel = pool.submit(ChunkKey::new(self.level, pos), self.dimension);
+                holder.state = HolderState::GenerationPending {
+                    persistence,
+                    intent,
+                    carry,
+                    cancel,
+                };
+                continue;
+            }
+            let chunk = ctx.generator.generate(pos, self.dimension);
             stats.generated += 1;
-            self.push_transition(ChunkTransition::Ready(pos));
-            self.adopt_pending_items(pos);
-            self.schedule_autosave(pos, now);
-            self.queue_lighting(pos);
+            self.finish_generation(pos, persistence, intent, carry.as_deref(), chunk, now);
         }
+    }
+
+    /// A worker finished generating the chunk at `pos` (`None`: the generator failed and
+    /// logged it). A holder that is not waiting for it (it unloaded, or was unloaded and
+    /// re-created and already served) drops the result.
+    pub fn on_generated(&mut self, pos: ChunkPos, chunk: Option<Box<Chunk>>, now: u64) {
+        let Some(holder) = self.holders.get_mut(&pos) else {
+            return;
+        };
+        if !matches!(holder.state, HolderState::GenerationPending { .. }) {
+            return;
+        }
+        let HolderState::GenerationPending {
+            persistence,
+            intent,
+            carry,
+            ..
+        } = std::mem::replace(&mut holder.state, HolderState::Queued)
+        else {
+            return;
+        };
+        match chunk {
+            Some(chunk) => {
+                self.finish_generation(pos, persistence, intent, carry.as_deref(), *chunk, now);
+            }
+            None => {
+                // Nothing to serve: the position is dropped and wanted again only when a
+                // player's tickets ask for it again.
+                self.holders.remove(&pos);
+            }
+        }
+    }
+
+    /// Makes a generated chunk the holder's `Ready` chunk.
+    fn finish_generation(
+        &mut self,
+        pos: ChunkPos,
+        persistence: Persistence,
+        intent: SaveIntent,
+        carry: Option<&ProtoCarry>,
+        mut chunk: Chunk,
+        now: u64,
+    ) {
+        if let Some(carry) = carry
+            && persistence == Persistence::Persistent
+        {
+            // R19: the replacement keeps the proto's structure starts and inhabited time.
+            chunk.adopt_proto(carry);
+        }
+        let Some(holder) = self.holders.get_mut(&pos) else {
+            return;
+        };
+        holder.state = HolderState::Ready {
+            chunk: Box::new(chunk),
+            persistence,
+            intent,
+        };
+        self.push_transition(ChunkTransition::Ready(pos));
+        self.adopt_pending_items(pos);
+        self.schedule_autosave(pos, now);
+        self.queue_lighting(pos);
     }
 
     /// Turns chunk autosave on or off (`MinecraftServer.setAutoSave`); `false` when it already
