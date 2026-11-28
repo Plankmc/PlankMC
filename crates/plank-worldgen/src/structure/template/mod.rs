@@ -4,7 +4,7 @@
 //! template's edge. The template features of the decoration layer (fossils, the desert well,
 //! sulfur springs) place templates through this module too.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
@@ -68,6 +68,11 @@ pub(crate) fn template(id: &str) -> Result<Arc<Template>, FeatureError> {
     Ok(template)
 }
 
+/// The characters of a template grid cell: printable ASCII without `"` and `\`; the first
+/// means "no block".
+const GRID_ALPHABET: &[u8] =
+    b" !#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
 impl Template {
     fn decode(value: &Value) -> Result<Self, FeatureError> {
         let triple = |value: &Value| -> Option<(i32, i32, i32)> {
@@ -85,34 +90,76 @@ impl Template {
             .and_then(triple)
             .ok_or_else(|| invalid("template without size"))?;
         let palette = value
-            .get("palette")
+            .get("palettes")
             .and_then(Value::as_array)
-            .ok_or_else(|| invalid("template without palette"))?
+            .and_then(|palettes| palettes.first())
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("template without palettes"))?
             .iter()
             .map(|entry| block_state(entry).ok_or_else(|| invalid("invalid palette state")))
             .collect::<Result<Vec<_>, _>>()?;
+        let grid = value
+            .get("grid")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("template without grid"))?
+            .as_bytes();
+        let cells = usize::try_from(size.0)
+            .ok()
+            .zip(usize::try_from(size.1).ok())
+            .zip(usize::try_from(size.2).ok())
+            .map(|((x, y), z)| (x, y, z))
+            .ok_or_else(|| invalid("negative template size"))?;
+        let (sx, sy, sz) = cells;
+        let width = match grid.len().checked_div(sx * sy * sz) {
+            Some(width @ (1 | 2)) if grid.len() == sx * sy * sz * width => width,
+            _ => return Err(invalid("template grid does not match its size")),
+        };
+        let digit = |byte: u8| -> Option<usize> {
+            GRID_ALPHABET
+                .iter()
+                .position(|&candidate| candidate == byte)
+        };
+        let mut with_entity = BTreeSet::new();
+        for block in value
+            .get("block_entities")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            with_entity.insert(triple(block).ok_or_else(|| invalid("invalid block entity"))?);
+        }
         let mut full = Vec::new();
         let mut other = Vec::new();
         let mut entities = Vec::new();
-        for block in value
-            .get("blocks")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("template without blocks"))?
-        {
-            let pos = triple(block).ok_or_else(|| invalid("invalid template block"))?;
-            let state = block
-                .get(3)
-                .and_then(Value::as_u64)
-                .and_then(|index| palette.get(usize::try_from(index).ok()?).copied())
-                .ok_or_else(|| invalid("invalid template block state"))?;
-            let nbt = block.get(4).map(|_| BlockEntityData::default());
-            let entry = TemplateBlock { pos, state, nbt };
-            if entry.nbt.is_some() {
-                entities.push(entry);
-            } else if is_full_block(state) {
-                full.push(entry);
-            } else {
-                other.push(entry);
+        for y in 0..sy {
+            for z in 0..sz {
+                for x in 0..sx {
+                    let cell = (y * sz + z) * sx + x;
+                    let at = &grid[cell * width..(cell + 1) * width];
+                    let code = at.iter().try_fold(0usize, |acc, &byte| {
+                        Some(acc * GRID_ALPHABET.len() + digit(byte)?)
+                    });
+                    let code = code.ok_or_else(|| invalid("invalid template grid cell"))?;
+                    let Some(index) = code.checked_sub(1) else {
+                        continue;
+                    };
+                    let state = *palette
+                        .get(index)
+                        .ok_or_else(|| invalid("invalid template block state"))?;
+                    let pos = (
+                        i32::try_from(x).unwrap_or(0),
+                        i32::try_from(y).unwrap_or(0),
+                        i32::try_from(z).unwrap_or(0),
+                    );
+                    let nbt = with_entity.contains(&pos).then(BlockEntityData::default);
+                    let entry = TemplateBlock { pos, state, nbt };
+                    if entry.nbt.is_some() {
+                        entities.push(entry);
+                    } else if is_full_block(state) {
+                        full.push(entry);
+                    } else {
+                        other.push(entry);
+                    }
+                }
             }
         }
         for list in [&mut full, &mut other, &mut entities] {

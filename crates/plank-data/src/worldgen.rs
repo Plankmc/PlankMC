@@ -25,19 +25,26 @@
 //!   `structure_set`): structures and their placement sets.
 //! * [`template_pool`] (`minecraft:worldgen/template_pool`): jigsaw template pools.
 //! * [`processor_list`] (`minecraft:worldgen/processor_list`): structure processor lists.
-//! * [`structure_template`]: the structure templates configured features place (fossils, the
-//!   desert well, sulfur springs), compacted from the jar's `.nbt` files: `size`, `palette`
-//!   and `blocks` (`[x, y, z, palette index]`, plus the block entity NBT as JSON).
+//! * [`structure_template`]: the structure templates (the 1,276 the overworld structures place
+//!   plus the 28 configured features place), stored one JSON file per family in
+//!   `data/<version>/worldgen/structure_template/`. Each entry is a dense grid: `size`,
+//!   `palettes`, `grid` (one character per cell, two for palettes over 92 states, the first
+//!   alphabet character, a space, meaning "no block"), `block_entities`, `entities`; NBT keeps
+//!   its types through `{"@b": ..}` style wrappers. An id the jar lacks is `{"missing":true}`.
+//!   See `xtask/src/templates.rs` for the exact format.
 //! * [`biome_generation_settings`]: bootstrap-only ordered carver and placed-feature lists.
 
 #[rustfmt::skip]
 #[path = "generated/worldgen.rs"]
 mod generated;
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 pub use generated::{
     BIOME_GENERATION_SETTINGS, CARVERS, DENSITY_FUNCTIONS, FEATURES, MATERIAL_CONDITIONS,
     MATERIAL_RULES, MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS, NOISE_SETTINGS, NOISES,
-    PLACED_FEATURES, PROCESSOR_LISTS, STRUCTURE_SETS, STRUCTURE_TEMPLATES, STRUCTURES,
+    PLACED_FEATURES, PROCESSOR_LISTS, STRUCTURE_SETS, STRUCTURE_TEMPLATE_FAMILIES, STRUCTURES,
     TEMPLATE_POOLS,
 };
 
@@ -126,10 +133,43 @@ pub fn processor_list(id: &str) -> Option<&'static str> {
     find(PROCESSOR_LISTS, id)
 }
 
-/// The compact JSON of the structure template `id` (e.g. `minecraft:fossil/skull_1`), for the
-/// templates configured features place.
+/// The dense-grid JSON of the structure template `id` (e.g. `minecraft:fossil/skull_1`), or
+/// `{"missing":true}` for an id vanilla pools name that the jar does not hold.
+///
+/// The text is a slice of the family file; the first lookup indexes every family file (one
+/// pass over the lines).
 pub fn structure_template(id: &str) -> Option<&'static str> {
-    find(STRUCTURE_TEMPLATES, id)
+    structure_template_index().get(id).copied()
+}
+
+/// The number of structure templates (missing ones included).
+pub fn structure_template_count() -> usize {
+    structure_template_index().len()
+}
+
+/// Every structure template id, in no particular order.
+pub fn structure_template_ids() -> impl Iterator<Item = &'static str> {
+    structure_template_index().keys().copied()
+}
+
+fn structure_template_index() -> &'static HashMap<&'static str, &'static str> {
+    static INDEX: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut index = HashMap::new();
+        for (_, text) in STRUCTURE_TEMPLATE_FAMILIES {
+            // One `"id":template` entry per line, after the opening brace line.
+            for line in text.lines() {
+                let Some(rest) = line.strip_prefix('"') else {
+                    continue;
+                };
+                let Some((id, entry)) = rest.split_once("\":") else {
+                    continue;
+                };
+                index.insert(id, entry.strip_suffix(',').unwrap_or(entry));
+            }
+        }
+        index
+    })
 }
 
 #[cfg(test)]
@@ -137,7 +177,7 @@ mod tests {
     use super::*;
 
     /// Every table, with the number of entries the vanilla data pack holds for 26.3.
-    fn tables() -> [(&'static [(&'static str, &'static str)], usize); 14] {
+    fn tables() -> [(&'static [(&'static str, &'static str)], usize); 13] {
         [
             (NOISE_SETTINGS, 7),
             (DENSITY_FUNCTIONS, 55),
@@ -152,7 +192,6 @@ mod tests {
             (STRUCTURE_SETS, 21),
             (TEMPLATE_POOLS, 245),
             (PROCESSOR_LISTS, 40),
-            (STRUCTURE_TEMPLATES, 28),
         ]
     }
 
@@ -167,6 +206,29 @@ mod tests {
                 assert_eq!(find(table, id), Some(*json));
             }
         }
+    }
+
+    #[test]
+    fn structure_templates_are_complete() {
+        // 1,276 structure templates (one missing from the jar) plus the 28 feature templates.
+        assert_eq!(structure_template_count(), 1304);
+        let families: usize = STRUCTURE_TEMPLATE_FAMILIES.len();
+        assert_eq!(families, 14);
+        assert!(
+            STRUCTURE_TEMPLATE_FAMILIES
+                .windows(2)
+                .all(|w| w[0].0 < w[1].0)
+        );
+        let missing = structure_template_ids()
+            .filter(|id| structure_template(id) == Some(r#"{"missing":true}"#))
+            .count();
+        assert_eq!(missing, 1);
+        let well = structure_template("minecraft:desert_well/well").unwrap();
+        assert!(well.starts_with(r#"{"size":[5,7,5],"palettes":[["#));
+        let village =
+            structure_template("minecraft:village/plains/town_centers/plains_fountain_01").unwrap();
+        assert!(village.contains(r#""grid":""#));
+        assert!(structure_template("minecraft:nope").is_none());
     }
 
     #[test]

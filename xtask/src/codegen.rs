@@ -222,21 +222,25 @@ fn gen_worldgen(data: &Path) -> Result<String> {
         out.push_str("];\n");
         out.push('\n');
     }
-    let (file, name) = crate::templates::STRUCTURE_TEMPLATES;
-    let entries = read(&data.join("worldgen"), &format!("{file}.json"))?;
-    let entries = entries
-        .as_object()
-        .with_context(|| format!("worldgen/{file}.json must be an object"))?;
-    let mut pairs: Vec<_> = entries.iter().collect();
-    pairs.sort_by_key(|(id, _)| id.as_str());
+    let worldgen_dir = data.join("worldgen");
+    crate::templates::check_count(&worldgen_dir)?;
     out.push_str(
-        "/// Structure templates placed by configured features: `(id, minified JSON)`, sorted by \
-         id (byte order).\n",
+        "/// Structure template family files: `(family, file contents)`, sorted by family. Each \
+         file is a JSON object with one `\"id\":template` entry per line (see \
+         `xtask/src/templates.rs`); the data is stored once, in `data/`.\n",
     );
-    let _ = writeln!(out, "pub static {name}: &[(&str, &str)] = &[");
-    for (id, value) in pairs {
-        let json = serde_json::to_string(value)?;
-        let _ = writeln!(out, "    ({}, {}),", lit(id), lit(&json));
+    let _ = writeln!(
+        out,
+        "pub static {}: &[(&str, &str)] = &[",
+        crate::templates::STRUCTURE_TEMPLATE_TABLE
+    );
+    for (family, _) in crate::templates::family_files(&worldgen_dir)? {
+        let _ = writeln!(
+            out,
+            "    ({}, include_str!(\"../../../../data/{TARGET_VERSION}/worldgen/{}/{family}.json\")),",
+            lit(&family),
+            crate::templates::STRUCTURE_TEMPLATE_DIR
+        );
     }
     out.push_str("];\n");
     out.push('\n');
