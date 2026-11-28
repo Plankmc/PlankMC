@@ -1,0 +1,328 @@
+//! Decoding the dense-grid template data of `plank_data::worldgen::structure_template` (the
+//! format is documented at the top of `xtask/src/templates.rs`) into a [`Template`]: one block
+//! list per palette in vanilla's placement order, the block entity NBT and the entity infos.
+//!
+//! Vanilla's `StructureTemplate.load` reads every palette against the same block list and
+//! sorts each palette on its own (full blocks, then the other blocks, then the blocks with
+//! NBT; each by y, x, z), so the order can differ between the palettes of a shipwreck. A
+//! block whose state index is past the end of a palette is air (`SimplePalette.stateFor`).
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use serde_json::Value;
+
+use plank_nbt::{Compound, Tag};
+use plank_types::BlockPos;
+
+use super::entities::EntityInfo;
+use super::{BlockInfo, Template};
+use crate::feature::provider::block_state;
+use crate::feature::{FeatureError, invalid};
+
+/// The characters of a template grid cell: printable ASCII without `"` and `\`; the first
+/// means "no block".
+const GRID_ALPHABET: &[u8] =
+    b" !#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+
+/// The value of one grid character (`None` for a character outside the alphabet).
+fn digit(byte: u8) -> Option<usize> {
+    static TABLE: OnceLock<[u8; 256]> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut table = [u8::MAX; 256];
+        for (index, &byte) in GRID_ALPHABET.iter().enumerate() {
+            table[usize::from(byte)] = u8::try_from(index).unwrap_or(u8::MAX);
+        }
+        table
+    });
+    let value = table[usize::from(byte)];
+    (value != u8::MAX).then_some(usize::from(value))
+}
+
+fn triple(value: &Value) -> Option<(i32, i32, i32)> {
+    let values = value.as_array()?;
+    let get = |index: usize| -> Option<i32> {
+        values
+            .get(index)?
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+    };
+    Some((get(0)?, get(1)?, get(2)?))
+}
+
+/// Decodes one template entry (`{"missing": true}` is the empty template vanilla creates for an
+/// id the jar does not hold).
+pub(super) fn decode(value: &Value) -> Result<Template, FeatureError> {
+    if value.get("missing").and_then(Value::as_bool) == Some(true) {
+        return Ok(Template::empty());
+    }
+    let size = value
+        .get("size")
+        .and_then(triple)
+        .ok_or_else(|| invalid("template without size"))?;
+    let palettes = value
+        .get("palettes")
+        .and_then(Value::as_array)
+        .filter(|palettes| !palettes.is_empty())
+        .ok_or_else(|| invalid("template without palettes"))?
+        .iter()
+        .map(|palette| {
+            palette
+                .as_array()
+                .ok_or_else(|| invalid("template palettes must be lists"))?
+                .iter()
+                .map(|entry| block_state(entry).ok_or_else(|| invalid("invalid palette state")))
+                .collect::<Result<Vec<u16>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let grid = value
+        .get("grid")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("template without grid"))?
+        .as_bytes();
+    let (sx, sy, sz) = usize::try_from(size.0)
+        .ok()
+        .zip(usize::try_from(size.1).ok())
+        .zip(usize::try_from(size.2).ok())
+        .map(|((x, y), z)| (x, y, z))
+        .ok_or_else(|| invalid("negative template size"))?;
+    let cells = sx * sy * sz;
+    let width = match grid.len().checked_div(cells) {
+        Some(width @ (1 | 2)) if grid.len() == cells * width => width,
+        None if grid.is_empty() => 1,
+        _ => return Err(invalid("template grid does not match its size")),
+    };
+    let mut nbt: BTreeMap<(i32, i32, i32), Compound> = BTreeMap::new();
+    for entry in value
+        .get("block_entities")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+    {
+        let pos = triple(entry).ok_or_else(|| invalid("invalid block entity position"))?;
+        let compound = entry
+            .get(3)
+            .ok_or_else(|| invalid("block entity without nbt"))
+            .and_then(typed_compound)?;
+        nbt.insert(pos, compound);
+    }
+    // The cells holding a block, with their palette index, in grid order.
+    let mut indices: Vec<((i32, i32, i32), usize)> = Vec::new();
+    for y in 0..sy {
+        for z in 0..sz {
+            for x in 0..sx {
+                let cell = (y * sz + z) * sx + x;
+                let code = grid[cell * width..(cell + 1) * width]
+                    .iter()
+                    .try_fold(0usize, |acc, &byte| {
+                        Some(acc * GRID_ALPHABET.len() + digit(byte)?)
+                    })
+                    .ok_or_else(|| invalid("invalid template grid cell"))?;
+                if let Some(index) = code.checked_sub(1) {
+                    let pos = (
+                        i32::try_from(x).unwrap_or(0),
+                        i32::try_from(y).unwrap_or(0),
+                        i32::try_from(z).unwrap_or(0),
+                    );
+                    indices.push((pos, index));
+                }
+            }
+        }
+    }
+    let palettes = palettes
+        .iter()
+        .map(|palette| {
+            let blocks = indices.iter().map(|&(pos, index)| BlockInfo {
+                pos: BlockPos::new(pos.0, pos.1, pos.2),
+                state: palette.get(index).copied().unwrap_or(0),
+                nbt: nbt.get(&pos).cloned(),
+            });
+            sorted(blocks)
+        })
+        .collect();
+    let entities = value
+        .get("entities")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(decode_entity)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Template::new(size, palettes, entities))
+}
+
+/// `buildInfoList`: full blocks, then the other blocks, then the blocks with NBT; each sorted
+/// by y, x, z.
+fn sorted(blocks: impl Iterator<Item = BlockInfo>) -> Vec<BlockInfo> {
+    let mut full = Vec::new();
+    let mut other = Vec::new();
+    let mut with_nbt = Vec::new();
+    for block in blocks {
+        if block.nbt.is_some() {
+            with_nbt.push(block);
+        } else if is_full_block(block.state) {
+            full.push(block);
+        } else {
+            other.push(block);
+        }
+    }
+    for list in [&mut full, &mut other, &mut with_nbt] {
+        list.sort_by_key(|block| (block.pos.y, block.pos.x, block.pos.z));
+    }
+    full.extend(other);
+    full.extend(with_nbt);
+    full
+}
+
+/// `!hasDynamicShape() && isCollisionShapeFullBlock`.
+fn is_full_block(state: u16) -> bool {
+    plank_data::physics::state(state)
+        .is_some_and(|physics| physics.dynamic == 0 && physics.full_collision)
+}
+
+fn decode_entity(value: &Value) -> Result<EntityInfo, FeatureError> {
+    let pos = value
+        .get("pos")
+        .and_then(Value::as_array)
+        .filter(|pos| pos.len() == 3)
+        .ok_or_else(|| invalid("template entity without pos"))?
+        .iter()
+        .map(|component| match typed(component)? {
+            Tag::Double(value) => Ok(value),
+            other => other
+                .to_double()
+                .ok_or_else(|| invalid("template entity pos must be numeric")),
+        })
+        .collect::<Result<Vec<f64>, _>>()?;
+    let block_pos = value
+        .get("block_pos")
+        .and_then(triple)
+        .ok_or_else(|| invalid("template entity without block_pos"))?;
+    let nbt = value
+        .get("nbt")
+        .ok_or_else(|| invalid("template entity without nbt"))
+        .and_then(typed_compound)?;
+    Ok(EntityInfo {
+        pos: (pos[0], pos[1], pos[2]),
+        block_pos: BlockPos::new(block_pos.0, block_pos.1, block_pos.2),
+        nbt,
+    })
+}
+
+/// Decodes a typed NBT compound (see [`typed`]).
+pub(crate) fn typed_compound(value: &Value) -> Result<Compound, FeatureError> {
+    match typed(value)? {
+        Tag::Compound(compound) => Ok(compound),
+        _ => Err(invalid("expected an NBT compound")),
+    }
+}
+
+/// Decodes typed NBT: objects are compounds, strings strings, integers ints, other numbers
+/// doubles and arrays lists; `{"@b": n}`, `{"@s": n}`, `{"@l": n}`, `{"@f": x}`, `{"@B": [..]}`,
+/// `{"@I": [..]}` and `{"@L": [..]}` are bytes, shorts, longs, floats and byte, int and long
+/// arrays.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a float is stored as the shortest decimal that reads back to it"
+)]
+pub(crate) fn typed(value: &Value) -> Result<Tag, FeatureError> {
+    let integer = |value: &Value| value.as_i64().ok_or_else(|| invalid("expected an integer"));
+    let integers = |value: &Value| -> Result<Vec<i64>, FeatureError> {
+        value
+            .as_array()
+            .ok_or_else(|| invalid("expected an array"))?
+            .iter()
+            .map(integer)
+            .collect()
+    };
+    let narrow = |value: i64| -> Result<i32, FeatureError> {
+        i32::try_from(value).map_err(|_| invalid("integer out of range"))
+    };
+    Ok(match value {
+        Value::Object(map) => {
+            if map.len() == 1
+                && let Some((key, inner)) = map.iter().next()
+                && key.starts_with('@')
+            {
+                return Ok(match key.as_str() {
+                    "@b" => Tag::Byte(
+                        i8::try_from(integer(inner)?).map_err(|_| invalid("byte out of range"))?,
+                    ),
+                    "@s" => Tag::Short(
+                        i16::try_from(integer(inner)?)
+                            .map_err(|_| invalid("short out of range"))?,
+                    ),
+                    "@l" => Tag::Long(integer(inner)?),
+                    "@f" => {
+                        Tag::Float(inner.as_f64().ok_or_else(|| invalid("expected a float"))? as f32)
+                    }
+                    "@B" => Tag::ByteArray(
+                        integers(inner)?
+                            .into_iter()
+                            .map(|v| i8::try_from(v).map_err(|_| invalid("byte out of range")))
+                            .collect::<Result<_, _>>()?,
+                    ),
+                    "@I" => Tag::IntArray(
+                        integers(inner)?
+                            .into_iter()
+                            .map(narrow)
+                            .collect::<Result<_, _>>()?,
+                    ),
+                    "@L" => Tag::LongArray(integers(inner)?),
+                    _ => return Err(invalid(format!("unknown NBT type wrapper {key}"))),
+                });
+            }
+            let mut compound = Compound::new();
+            for (key, inner) in map {
+                compound.insert(key.clone(), typed(inner)?);
+            }
+            Tag::Compound(compound)
+        }
+        Value::Array(items) => Tag::List(items.iter().map(typed).collect::<Result<_, _>>()?),
+        Value::String(text) => Tag::String(text.clone()),
+        Value::Number(number) => match number.as_i64() {
+            Some(value) => match i32::try_from(value) {
+                Ok(value) => Tag::Int(value),
+                Err(_) => Tag::Long(value),
+            },
+            None => Tag::Double(
+                number
+                    .as_f64()
+                    .ok_or_else(|| invalid("invalid NBT number"))?,
+            ),
+        },
+        Value::Bool(flag) => Tag::Byte(i8::from(*flag)),
+        Value::Null => return Err(invalid("null in NBT data")),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_nbt_keeps_the_wrapped_types() {
+        let value: Value = serde_json::from_str(
+            r#"{"a":{"@b":1},"b":{"@s":-2},"c":3,"d":{"@l":-4},"e":{"@f":0.1},"f":1.5,
+                "g":{"@B":[1,2]},"h":{"@I":[3]},"i":{"@L":[5]},"j":["x"],"k":{"l":{}},"m":2.0}"#,
+        )
+        .unwrap();
+        let compound = typed_compound(&value).unwrap();
+        assert_eq!(compound.get("a"), Some(&Tag::Byte(1)));
+        assert_eq!(compound.get("b"), Some(&Tag::Short(-2)));
+        assert_eq!(compound.get("c"), Some(&Tag::Int(3)));
+        assert_eq!(compound.get("d"), Some(&Tag::Long(-4)));
+        assert_eq!(compound.get("e"), Some(&Tag::Float(0.1)));
+        assert_eq!(compound.get("f"), Some(&Tag::Double(1.5)));
+        assert_eq!(compound.get("g"), Some(&Tag::ByteArray(vec![1, 2])));
+        assert_eq!(compound.get("h"), Some(&Tag::IntArray(vec![3])));
+        assert_eq!(compound.get("i"), Some(&Tag::LongArray(vec![5])));
+        assert_eq!(
+            compound.get("j"),
+            Some(&Tag::List(vec![Tag::String("x".into())]))
+        );
+        assert_eq!(
+            compound.get("k"),
+            Some(&Tag::Compound(Compound::new().with("l", Compound::new())))
+        );
+        assert_eq!(compound.get("m"), Some(&Tag::Double(2.0)));
+    }
+}

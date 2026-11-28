@@ -1,55 +1,78 @@
-//! Structure templates (`StructureTemplate.placeInWorld`): the compact templates of
-//! `plank_data::worldgen::structure_template`, rotation, the processors (block rot, rules
-//! with block entity modifiers, protected blocks), waterlogging and the shape updates at the
-//! template's edge. The template features of the decoration layer (fossils, the desert well,
-//! sulfur springs) place templates through this module too.
+//! Structure templates (`StructureTemplate`, `StructurePlaceSettings`,
+//! `TemplateStructurePiece`): the dense-grid templates of
+//! `plank_data::worldgen::structure_template`, their palettes, block entity NBT and entities;
+//! placement with mirror, rotation and pivot, the processors, waterlogging and the shape updates
+//! at the template's edge; data markers and jigsaw blocks. The template features of the
+//! decoration layer (fossils, the desert well, sulfur springs) place templates through this
+//! module too.
+//!
+//! * [`palette`]: decoding the template data, typed NBT included.
+//! * [`processors`]: the structure processors, rule tests and block entity modifiers.
+//! * [`entities`]: template entities moved into the world.
+//! * [`jigsaw_block`]: jigsaw block infos and `final_state` parsing.
+//! * [`piece`]: the `TemplateStructurePiece` base the legacy template pieces share.
 
-use std::collections::{BTreeMap, BTreeSet};
+// The jigsaw and legacy template pieces of layer 7 build on this API; until they land, parts
+// of it are only reached from tests.
+#![allow(dead_code, unused_imports, reason = "API for the structure pieces")]
+
+pub(crate) mod entities;
+pub(crate) mod jigsaw_block;
+pub(crate) mod palette;
+pub(crate) mod piece;
+pub(crate) mod processors;
+
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
 
 use plank_game::fluids::state::fluid_state;
-use plank_game::loot::random::{LegacyRandom, RandomSource};
+use plank_game::loot::random::RandomSource;
 use plank_game::world::Direction;
+use plank_nbt::{Compound, Tag};
 use plank_types::BlockPos;
 
-use crate::feature::blockset::{BlockSet, block_index};
+use crate::feature::blockset::block_index;
 use crate::feature::level::{FeatureLevel, UPDATE_KNOWN_SHAPE, offset, step};
-use crate::feature::provider::{block_state, property, with_property};
+use crate::feature::provider::{property, with_property};
 use crate::feature::{FeatureError, invalid};
 use crate::random::{Random, positional_seed};
 
 pub(crate) use crate::structure::bbox::BoundingBox;
-use crate::structure::state::rotate_state;
-pub(crate) use crate::structure::types::Rotation;
-use crate::structure::types::{Mirror, transform_pos};
+use crate::structure::state::{mirror_state, rotate_state};
+use crate::structure::types::transform_pos;
+pub(crate) use crate::structure::types::{Mirror, Rotation};
+pub(crate) use entities::{EntityInfo, PlacedEntity};
+pub(crate) use jigsaw_block::{JigsawBlockInfo, JointType};
+pub(crate) use processors::{
+    Modifier, PosRuleTest, ProcessContext, Processor, ProcessorRule, RuleTest, SettingsRandom,
+    decode_processor, decode_processors,
+};
 
-/// One block of a template, in template coordinates.
-#[derive(Debug, Clone)]
-struct TemplateBlock {
-    pos: (i32, i32, i32),
-    state: u16,
-    /// The block entity data, when the template block carries one.
-    nbt: Option<BlockEntityData>,
+/// A template block (`StructureBlockInfo`): its position (in the template, or in the world once
+/// moved), state and block entity NBT.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BlockInfo {
+    pub(crate) pos: BlockPos,
+    pub(crate) state: u16,
+    pub(crate) nbt: Option<Compound>,
 }
 
-/// The part of a template block entity's NBT features act on: the loot table a rule
-/// processor appends (`AppendLoot`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct BlockEntityData {
-    loot: Option<(String, i64)>,
-}
-
-/// A structure template with a single palette, its blocks in vanilla's placement order (full
-/// blocks, then the others, then block entities; each by y, x, z).
+/// A structure template: its size, one block list per palette (each in vanilla's placement
+/// order: full blocks, then the others, then the blocks with NBT; each by y, x, z) and its
+/// entities. A template missing from the jar is empty: no palette, zero size.
 #[derive(Debug)]
 pub(crate) struct Template {
     size: (i32, i32, i32),
-    blocks: Vec<TemplateBlock>,
+    palettes: Vec<Vec<BlockInfo>>,
+    entities: Vec<EntityInfo>,
+    /// `Palette.jigsaws()`, per palette, parsed on first use.
+    jigsaws: Vec<OnceLock<Vec<JigsawBlockInfo>>>,
 }
 
-/// The template `id`, decoded once.
+/// The template `id`, decoded once. An id the data lists as missing is the empty template;
+/// an id the data does not know is an error.
 pub(crate) fn template(id: &str) -> Result<Arc<Template>, FeatureError> {
     static CACHE: OnceLock<Mutex<BTreeMap<String, Arc<Template>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
@@ -61,113 +84,31 @@ pub(crate) fn template(id: &str) -> Result<Arc<Template>, FeatureError> {
     let value: Value =
         serde_json::from_str(source).map_err(|error| invalid(format!("{id}: {error}")))?;
     let template =
-        Arc::new(Template::decode(&value).map_err(|error| invalid(format!("{id}: {error}")))?);
+        Arc::new(palette::decode(&value).map_err(|error| invalid(format!("{id}: {error}")))?);
     if let Ok(mut map) = cache.lock() {
         map.insert(id.to_owned(), Arc::clone(&template));
     }
     Ok(template)
 }
 
-/// The characters of a template grid cell: printable ASCII without `"` and `\`; the first
-/// means "no block".
-const GRID_ALPHABET: &[u8] =
-    b" !#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{|}~";
-
 impl Template {
-    fn decode(value: &Value) -> Result<Self, FeatureError> {
-        let triple = |value: &Value| -> Option<(i32, i32, i32)> {
-            let values = value.as_array()?;
-            let get = |index: usize| -> Option<i32> {
-                values
-                    .get(index)?
-                    .as_i64()
-                    .and_then(|v| i32::try_from(v).ok())
-            };
-            Some((get(0)?, get(1)?, get(2)?))
-        };
-        let size = value
-            .get("size")
-            .and_then(triple)
-            .ok_or_else(|| invalid("template without size"))?;
-        let palette = value
-            .get("palettes")
-            .and_then(Value::as_array)
-            .and_then(|palettes| palettes.first())
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("template without palettes"))?
-            .iter()
-            .map(|entry| block_state(entry).ok_or_else(|| invalid("invalid palette state")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let grid = value
-            .get("grid")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("template without grid"))?
-            .as_bytes();
-        let cells = usize::try_from(size.0)
-            .ok()
-            .zip(usize::try_from(size.1).ok())
-            .zip(usize::try_from(size.2).ok())
-            .map(|((x, y), z)| (x, y, z))
-            .ok_or_else(|| invalid("negative template size"))?;
-        let (sx, sy, sz) = cells;
-        let width = match grid.len().checked_div(sx * sy * sz) {
-            Some(width @ (1 | 2)) if grid.len() == sx * sy * sz * width => width,
-            _ => return Err(invalid("template grid does not match its size")),
-        };
-        let digit = |byte: u8| -> Option<usize> {
-            GRID_ALPHABET
-                .iter()
-                .position(|&candidate| candidate == byte)
-        };
-        let mut with_entity = BTreeSet::new();
-        for block in value
-            .get("block_entities")
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice)
-        {
-            with_entity.insert(triple(block).ok_or_else(|| invalid("invalid block entity"))?);
+    fn new(
+        size: (i32, i32, i32),
+        palettes: Vec<Vec<BlockInfo>>,
+        entities: Vec<EntityInfo>,
+    ) -> Self {
+        let jigsaws = palettes.iter().map(|_| OnceLock::new()).collect();
+        Self {
+            size,
+            palettes,
+            entities,
+            jigsaws,
         }
-        let mut full = Vec::new();
-        let mut other = Vec::new();
-        let mut entities = Vec::new();
-        for y in 0..sy {
-            for z in 0..sz {
-                for x in 0..sx {
-                    let cell = (y * sz + z) * sx + x;
-                    let at = &grid[cell * width..(cell + 1) * width];
-                    let code = at.iter().try_fold(0usize, |acc, &byte| {
-                        Some(acc * GRID_ALPHABET.len() + digit(byte)?)
-                    });
-                    let code = code.ok_or_else(|| invalid("invalid template grid cell"))?;
-                    let Some(index) = code.checked_sub(1) else {
-                        continue;
-                    };
-                    let state = *palette
-                        .get(index)
-                        .ok_or_else(|| invalid("invalid template block state"))?;
-                    let pos = (
-                        i32::try_from(x).unwrap_or(0),
-                        i32::try_from(y).unwrap_or(0),
-                        i32::try_from(z).unwrap_or(0),
-                    );
-                    let nbt = with_entity.contains(&pos).then(BlockEntityData::default);
-                    let entry = TemplateBlock { pos, state, nbt };
-                    if entry.nbt.is_some() {
-                        entities.push(entry);
-                    } else if is_full_block(state) {
-                        full.push(entry);
-                    } else {
-                        other.push(entry);
-                    }
-                }
-            }
-        }
-        for list in [&mut full, &mut other, &mut entities] {
-            list.sort_by_key(|block| (block.pos.1, block.pos.0, block.pos.2));
-        }
-        full.extend(other);
-        full.extend(entities);
-        Ok(Self { size, blocks: full })
+    }
+
+    /// The empty template (`new StructureTemplate()`).
+    fn empty() -> Self {
+        Self::new((0, 0, 0), Vec::new(), Vec::new())
     }
 
     /// `getSize(rotation)`.
@@ -184,12 +125,132 @@ impl Template {
     pub(crate) fn raw_size(&self) -> (i32, i32, i32) {
         self.size
     }
+
+    /// The number of palettes (0 for a missing template).
+    pub(crate) fn palette_count(&self) -> usize {
+        self.palettes.len()
+    }
+
+    /// The blocks of palette `index`, in placement order.
+    pub(crate) fn palette(&self, index: usize) -> &[BlockInfo] {
+        self.palettes.get(index).map_or(&[], Vec::as_slice)
+    }
+
+    /// The template's entities.
+    pub(crate) fn entities(&self) -> &[EntityInfo] {
+        &self.entities
+    }
+
+    /// `settings.getRandomPalette(palettes, position)`: `None` without palettes.
+    fn choose_palette(
+        &self,
+        settings: &PlaceSettings,
+        position: BlockPos,
+        random: &mut Random,
+    ) -> Option<usize> {
+        let count = i32::try_from(self.palettes.len()).ok().filter(|&n| n > 0)?;
+        let index = match settings.random {
+            SettingsRandom::Placement => random.next_int_bounded(count),
+            SettingsRandom::Positional => {
+                Random::legacy(positional_seed(position.x, position.y, position.z))
+                    .next_int_bounded(count)
+            }
+        };
+        usize::try_from(index).ok()
+    }
+
+    /// `filterBlocks(position, settings, block)`: the blocks of `block` (a `minecraft:block`
+    /// id) in the chosen palette, moved into the world and rotated, inside the settings'
+    /// bounds. Draws the palette like `placeInWorld` does.
+    pub(crate) fn filter_blocks(
+        &self,
+        position: BlockPos,
+        settings: &PlaceSettings,
+        block: u32,
+        random: &mut Random,
+    ) -> Vec<BlockInfo> {
+        let Some(palette) = self.choose_palette(settings, position, random) else {
+            return Vec::new();
+        };
+        self.palettes[palette]
+            .iter()
+            .filter(|info| block_index(info.state) == block)
+            .filter_map(|info| {
+                let pos = settings.world_pos(position, info.pos);
+                settings
+                    .bounds
+                    .is_none_or(|bounds| bounds.is_inside(pos))
+                    .then(|| BlockInfo {
+                        pos,
+                        state: rotate_state(info.state, settings.rotation),
+                        nbt: info.nbt.clone(),
+                    })
+            })
+            .collect()
+    }
+
+    /// `getJigsaws(position, rotation)`: the jigsaw blocks of the palette chosen for
+    /// `position`, moved into the world and rotated.
+    pub(crate) fn jigsaws(&self, position: BlockPos, rotation: Rotation) -> Vec<JigsawBlockInfo> {
+        let settings = PlaceSettings {
+            rotation,
+            ..PlaceSettings::default()
+        };
+        let mut unused = Random::legacy(0);
+        let Some(palette) = self.choose_palette(&settings, position, &mut unused) else {
+            return Vec::new();
+        };
+        let jigsaw = known().jigsaw;
+        let parsed = self.jigsaws[palette].get_or_init(|| {
+            self.palettes[palette]
+                .iter()
+                .filter(|info| block_index(info.state) == jigsaw)
+                .filter_map(JigsawBlockInfo::parse)
+                .collect()
+        });
+        parsed
+            .iter()
+            .map(|info| JigsawBlockInfo {
+                pos: settings.world_pos(position, info.pos),
+                state: rotate_state(info.state, rotation),
+                ..info.clone()
+            })
+            .collect()
+    }
+
+    /// `getBoundingBox(settings, position)`.
+    pub(crate) fn bounding_box_for(
+        &self,
+        settings: &PlaceSettings,
+        position: BlockPos,
+    ) -> BoundingBox {
+        bounding_box_with(
+            self.size,
+            position,
+            settings.rotation,
+            settings.pivot,
+            settings.mirror,
+        )
+    }
 }
 
-/// `!hasDynamicShape() && isCollisionShapeFullBlock`.
-fn is_full_block(state: u16) -> bool {
-    plank_data::physics::state(state)
-        .is_some_and(|physics| physics.dynamic == 0 && physics.full_collision)
+/// Blocks the template code looks for.
+struct Known {
+    jigsaw: u32,
+    structure_block: u32,
+    barrier: u16,
+    air: u16,
+}
+
+fn known() -> &'static Known {
+    static KNOWN: OnceLock<Known> = OnceLock::new();
+    KNOWN.get_or_init(|| Known {
+        jigsaw: crate::feature::blockset::block_named("minecraft:jigsaw").unwrap_or(u32::MAX),
+        structure_block: crate::feature::blockset::block_named("minecraft:structure_block")
+            .unwrap_or(u32::MAX),
+        barrier: plank_data::blocks::default_state("minecraft:barrier").unwrap_or(0),
+        air: plank_data::blocks::default_state("minecraft:air").unwrap_or(0),
+    })
 }
 
 /// `StructureTemplate.transform(pos, Mirror.NONE, rotation, BlockPos.ZERO)`.
@@ -199,12 +260,24 @@ const fn transform(rotation: Rotation, pos: (i32, i32, i32)) -> (i32, i32, i32) 
 
 /// `getZeroPositionWithTransform(zeroPos, Mirror.NONE, rotation, sizeX, sizeZ)`.
 pub(crate) fn zero_position(zero: BlockPos, rotation: Rotation, size: (i32, i32, i32)) -> BlockPos {
+    zero_position_with(zero, Mirror::None, rotation, size)
+}
+
+/// `getZeroPositionWithTransform(zeroPos, mirror, rotation, sizeX, sizeZ)`.
+pub(crate) fn zero_position_with(
+    zero: BlockPos,
+    mirror: Mirror,
+    rotation: Rotation,
+    size: (i32, i32, i32),
+) -> BlockPos {
     let (sx, sz) = (size.0 - 1, size.2 - 1);
+    let mx = if mirror == Mirror::FrontBack { sx } else { 0 };
+    let mz = if mirror == Mirror::LeftRight { sz } else { 0 };
     match rotation {
-        Rotation::Counterclockwise90 => offset(zero, 0, 0, sx),
-        Rotation::Clockwise90 => offset(zero, sz, 0, 0),
-        Rotation::Clockwise180 => offset(zero, sx, 0, sz),
-        Rotation::None => zero,
+        Rotation::Counterclockwise90 => offset(zero, mz, 0, sx - mx),
+        Rotation::Clockwise90 => offset(zero, sz - mz, 0, mx),
+        Rotation::Clockwise180 => offset(zero, sx - mx, 0, sz - mz),
+        Rotation::None => offset(zero, mx, 0, mz),
     }
 }
 
@@ -227,277 +300,112 @@ pub(crate) fn bounding_box(
     )
 }
 
+/// `getBoundingBox(position, rotation, pivot, mirror, size)`: the box of the two transformed
+/// corners, moved to `position`.
+pub(crate) fn bounding_box_with(
+    size: (i32, i32, i32),
+    position: BlockPos,
+    rotation: Rotation,
+    pivot: BlockPos,
+    mirror: Mirror,
+) -> BoundingBox {
+    let pivot = (pivot.x, pivot.y, pivot.z);
+    let a = transform_pos((0, 0, 0), mirror, rotation, pivot);
+    let b = transform_pos(
+        (size.0 - 1, size.1 - 1, size.2 - 1),
+        mirror,
+        rotation,
+        pivot,
+    );
+    BoundingBox::new(
+        a.0.min(b.0) + position.x,
+        a.1.min(b.1) + position.y,
+        a.2.min(b.2) + position.z,
+        a.0.max(b.0) + position.x,
+        a.1.max(b.1) + position.y,
+        a.2.max(b.2) + position.z,
+    )
+}
+
 // ---------------------------------------------------------------------------------------------
-// Processors
+// Placement settings
 
-/// A structure processor of the kinds feature processor lists use.
-#[derive(Debug, Clone)]
-pub(crate) enum Processor {
-    /// `block_rot`: drops each (rottable) block unless a draw stays within `integrity`.
-    BlockRot {
-        rottable: Option<BlockSet>,
-        integrity: f32,
-    },
-    /// `rule`: the first matching rule replaces the block.
-    Rule(Vec<ProcessorRule>),
-    /// `protected_blocks`: never replaces these blocks in the world.
-    Protected(BlockSet),
+/// `LiquidSettings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum LiquidSettings {
+    /// `ignore_waterlogging`.
+    IgnoreWaterlogging,
+    /// `apply_waterlogging` (the default).
+    #[default]
+    ApplyWaterlogging,
 }
 
-/// One rule of a rule processor (`ProcessorRule`, position predicate always true).
-#[derive(Debug, Clone)]
-pub(crate) struct ProcessorRule {
-    input: RuleTest,
-    location: RuleTest,
-    output: u16,
-    modifier: Modifier,
-}
-
-/// `RuleBlockEntityModifier`.
-#[derive(Debug, Clone)]
-enum Modifier {
-    Passthrough,
-    Clear,
-    AppendLoot(String),
-}
-
-/// `RuleTest`.
-#[derive(Debug, Clone)]
-enum RuleTest {
-    AlwaysTrue,
-    Block(u32),
-    State(u16),
-    Tag(BlockSet),
-    RandomBlock(u32, f32),
-    RandomState(u16, f32),
-}
-
-impl RuleTest {
-    #[allow(clippy::cast_possible_truncation, reason = "the codecs read floats")]
-    fn decode(value: &Value) -> Result<Self, FeatureError> {
-        let kind = value
-            .get("predicate_type")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("rule test without predicate_type"))?;
-        let block = |name: &str| {
-            value
-                .get(name)
-                .and_then(Value::as_str)
-                .and_then(crate::feature::blockset::block_named)
-                .ok_or_else(|| invalid(format!("rule test without a valid {name}")))
-        };
-        let state = || {
-            value
-                .get("block_state")
-                .and_then(block_state)
-                .ok_or_else(|| invalid("rule test without a valid block_state"))
-        };
-        let probability = || {
-            value
-                .get("probability")
-                .and_then(Value::as_f64)
-                .map(|p| p as f32)
-                .ok_or_else(|| invalid("rule test without probability"))
-        };
-        Ok(match kind {
-            "minecraft:always_true" => Self::AlwaysTrue,
-            "minecraft:block_match" => Self::Block(block("block")?),
-            "minecraft:blockstate_match" => Self::State(state()?),
-            "minecraft:tag_match" => Self::Tag(
-                BlockSet::tag(
-                    value
-                        .get("tag")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| invalid("tag_match without tag"))?,
-                )
-                .map_err(|error| invalid(error.to_string()))?,
-            ),
-            "minecraft:random_block_match" => Self::RandomBlock(block("block")?, probability()?),
-            "minecraft:random_blockstate_match" => Self::RandomState(state()?, probability()?),
-            _ => return Err(invalid(format!("unsupported rule test '{kind}'"))),
-        })
+impl LiquidSettings {
+    /// The codec name.
+    pub(crate) fn decode(name: &str) -> Option<Self> {
+        match name {
+            "ignore_waterlogging" => Some(Self::IgnoreWaterlogging),
+            "apply_waterlogging" => Some(Self::ApplyWaterlogging),
+            _ => None,
+        }
     }
 
-    fn test(&self, state: u16, random: &mut LegacyRandom) -> bool {
+    /// The codec name.
+    pub(crate) const fn name(self) -> &'static str {
         match self {
-            Self::AlwaysTrue => true,
-            Self::Block(block) => block_index(state) == *block,
-            Self::State(target) => state == *target,
-            Self::Tag(set) => set.contains(state),
-            Self::RandomBlock(block, probability) => {
-                block_index(state) == *block && random.next_float() < *probability
-            }
-            Self::RandomState(target, probability) => {
-                state == *target && random.next_float() < *probability
-            }
+            Self::IgnoreWaterlogging => "ignore_waterlogging",
+            Self::ApplyWaterlogging => "apply_waterlogging",
         }
     }
 }
 
-/// Decodes a processor list: a `minecraft:worldgen/processor_list` id, an inline
-/// `{"processors": [...]}` or a bare list.
-pub(crate) fn decode_processors(value: &Value) -> Result<Vec<Processor>, FeatureError> {
-    if let Some(id) = value.as_str() {
-        let source = plank_data::worldgen::processor_list(id)
-            .ok_or_else(|| invalid(format!("unknown processor list '{id}'")))?;
-        let value: Value =
-            serde_json::from_str(source).map_err(|error| invalid(format!("{id}: {error}")))?;
-        return decode_processors(&value);
+/// `StructurePlaceSettings`. The default matches `new StructurePlaceSettings()`: no mirror or
+/// rotation, pivot at zero, entities placed, no bounds, waterlogging applied, no random
+/// (positional draws), no processors, shapes updated, entities not finalized.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PlaceSettings {
+    pub(crate) mirror: Mirror,
+    pub(crate) rotation: Rotation,
+    pub(crate) pivot: BlockPos,
+    pub(crate) ignore_entities: bool,
+    pub(crate) bounds: Option<BoundingBox>,
+    pub(crate) liquid: LiquidSettings,
+    pub(crate) random: SettingsRandom,
+    pub(crate) processors: Vec<Processor>,
+    pub(crate) known_shape: bool,
+    pub(crate) finalize_entities: bool,
+}
+
+impl PlaceSettings {
+    /// `calculateRelativePosition(settings, pos).offset(position)`.
+    pub(crate) fn world_pos(&self, position: BlockPos, pos: BlockPos) -> BlockPos {
+        let (x, y, z) = transform_pos(
+            (pos.x, pos.y, pos.z),
+            self.mirror,
+            self.rotation,
+            (self.pivot.x, self.pivot.y, self.pivot.z),
+        );
+        offset(position, x, y, z)
     }
-    let list = value
-        .get("processors")
-        .unwrap_or(value)
-        .as_array()
-        .ok_or_else(|| invalid("processor list must be an array"))?;
-    list.iter().map(decode_processor).collect()
-}
 
-#[allow(clippy::cast_possible_truncation, reason = "the codec reads a float")]
-fn decode_processor(value: &Value) -> Result<Processor, FeatureError> {
-    let kind = value
-        .get("processor_type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("processor without processor_type"))?;
-    let set = |value: &Value| BlockSet::decode(value).map_err(|error| invalid(error.to_string()));
-    Ok(match kind {
-        "minecraft:block_rot" => Processor::BlockRot {
-            rottable: value.get("rottable_blocks").map(set).transpose()?,
-            integrity: value
-                .get("integrity")
-                .and_then(Value::as_f64)
-                .ok_or_else(|| invalid("block_rot without integrity"))?
-                as f32,
-        },
-        "minecraft:protected_blocks" => Processor::Protected(set(value
-            .get("value")
-            .ok_or_else(|| invalid("protected_blocks without value"))?)?),
-        "minecraft:rule" => Processor::Rule(
-            value
-                .get("rules")
-                .and_then(Value::as_array)
-                .ok_or_else(|| invalid("rule processor without rules"))?
-                .iter()
-                .map(decode_rule)
-                .collect::<Result<_, _>>()?,
-        ),
-        _ => return Err(invalid(format!("unsupported structure processor '{kind}'"))),
-    })
-}
-
-fn decode_rule(value: &Value) -> Result<ProcessorRule, FeatureError> {
-    if let Some(position) = value.get("position_predicate")
-        && position.get("predicate_type").and_then(Value::as_str) != Some("minecraft:always_true")
-    {
-        return Err(invalid("unsupported rule position predicate"));
+    const fn applies_waterlogging(&self) -> bool {
+        matches!(self.liquid, LiquidSettings::ApplyWaterlogging)
     }
-    let modifier = match value.get("block_entity_modifier") {
-        None => Modifier::Passthrough,
-        Some(modifier) => match modifier.get("type").and_then(Value::as_str) {
-            Some("minecraft:passthrough") => Modifier::Passthrough,
-            Some("minecraft:clear") => Modifier::Clear,
-            Some("minecraft:append_loot") => Modifier::AppendLoot(
-                modifier
-                    .get("loot_table")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| invalid("append_loot without loot_table"))?
-                    .to_owned(),
-            ),
-            other => {
-                return Err(invalid(format!(
-                    "unsupported block entity modifier {other:?}"
-                )));
-            }
-        },
-    };
-    Ok(ProcessorRule {
-        input: RuleTest::decode(
-            value
-                .get("input_predicate")
-                .ok_or_else(|| invalid("rule without input_predicate"))?,
-        )?,
-        location: RuleTest::decode(
-            value
-                .get("location_predicate")
-                .ok_or_else(|| invalid("rule without location_predicate"))?,
-        )?,
-        output: value
-            .get("output_state")
-            .and_then(block_state)
-            .ok_or_else(|| invalid("rule without a valid output_state"))?,
-        modifier,
-    })
 }
 
-/// A block on its way into the world (`StructureBlockInfo`).
-#[derive(Debug, Clone)]
-struct BlockInfo {
-    pos: BlockPos,
-    state: u16,
-    nbt: Option<BlockEntityData>,
-}
-
-impl Processor {
-    /// `processBlock`; `None` drops the block.
-    fn process(
-        &self,
-        level: &FeatureLevel<'_>,
-        random: &mut Random,
-        info: BlockInfo,
-    ) -> Option<BlockInfo> {
-        match self {
-            Self::BlockRot {
-                rottable,
-                integrity,
-            } => {
-                let applies = rottable.as_ref().is_none_or(|set| set.contains(info.state));
-                if applies && random.next_float() > *integrity {
-                    None
-                } else {
-                    Some(info)
-                }
-            }
-            Self::Rule(rules) => {
-                let mut rule_random =
-                    LegacyRandom::new(positional_seed(info.pos.x, info.pos.y, info.pos.z));
-                let world = level.block(info.pos);
-                for rule in rules {
-                    if rule.input.test(info.state, &mut rule_random)
-                        && rule.location.test(world, &mut rule_random)
-                    {
-                        let nbt = match &rule.modifier {
-                            Modifier::Passthrough => info.nbt,
-                            Modifier::Clear => Some(BlockEntityData::default()),
-                            Modifier::AppendLoot(table) => Some(BlockEntityData {
-                                loot: Some((table.clone(), rule_random.next_long())),
-                            }),
-                        };
-                        return Some(BlockInfo {
-                            pos: info.pos,
-                            state: rule.output,
-                            nbt,
-                        });
-                    }
-                }
-                Some(info)
-            }
-            Self::Protected(set) => (!set.contains(level.block(info.pos))).then_some(info),
-        }
-    }
+/// What `placeInWorld` did.
+#[derive(Debug, Default)]
+pub(crate) struct Placement {
+    /// The return value: false when there was nothing to place.
+    pub(crate) placed: bool,
+    /// The entities placed (unless the settings ignore entities), for the caller to store.
+    pub(crate) entities: Vec<PlacedEntity>,
 }
 
 // ---------------------------------------------------------------------------------------------
 // Placement
 
-/// What `StructurePlaceSettings` holds for feature placements (no mirror, pivot at zero,
-/// waterlogging applied, shapes updated, the feature's random).
-#[derive(Debug)]
-pub(crate) struct PlaceSettings<'p> {
-    pub(crate) rotation: Rotation,
-    pub(crate) bounds: Option<BoundingBox>,
-    pub(crate) processors: &'p [Processor],
-}
-
-/// `placeInWorld(level, position, position, settings, random, flags)`.
+/// `placeInWorld(level, position, referencePos, settings, random, flags)`.
 #[allow(
     clippy::too_many_lines,
     reason = "mirrors the vanilla method step by step"
@@ -506,18 +414,22 @@ pub(crate) fn place_in_world(
     level: &mut FeatureLevel<'_>,
     template: &Template,
     position: BlockPos,
-    settings: &PlaceSettings<'_>,
+    reference: BlockPos,
+    settings: &PlaceSettings,
     random: &mut Random,
     flags: u32,
-) -> bool {
-    // `getRandomPalette`: one palette, still drawn from the settings' random.
-    let _ = random.next_int_bounded(1);
+) -> Placement {
+    let Some(palette) = template.choose_palette(settings, position, random) else {
+        return Placement::default();
+    };
+    let blocks = &template.palettes[palette];
     let (sx, sy, sz) = template.size;
-    if template.blocks.is_empty() || sx < 1 || sy < 1 || sz < 1 {
-        return false;
+    let has_entities = !settings.ignore_entities && !template.entities.is_empty();
+    if (blocks.is_empty() && !has_entities) || sx < 1 || sy < 1 || sz < 1 {
+        return Placement::default();
     }
-    let processed = process_blocks(level, template, position, settings, random);
-    let known = barrier();
+    let processed = process_block_infos(level, position, reference, settings, blocks, random);
+    let waterlog = settings.applies_waterlogging();
     let mut placed: Vec<BlockPos> = Vec::with_capacity(processed.len());
     let mut to_fill: Vec<BlockPos> = Vec::new();
     let mut locked: Vec<BlockPos> = Vec::new();
@@ -530,10 +442,10 @@ pub(crate) fn place_in_world(
         if settings.bounds.is_some_and(|bounds| !bounds.is_inside(pos)) {
             continue;
         }
-        let previous_fluid = fluid_state(level.block(pos));
-        let state = rotate_state(info.state, settings.rotation);
+        let previous_fluid = waterlog.then(|| fluid_state(level.block(pos)));
+        let state = rotate_state(mirror_state(info.state, settings.mirror), settings.rotation);
         if info.nbt.is_some() {
-            level.set_block(pos, known, 820);
+            level.set_block(pos, known().barrier, 820);
         }
         if !level.set_block(pos, state, flags) {
             continue;
@@ -541,19 +453,19 @@ pub(crate) fn place_in_world(
         min = (min.0.min(pos.x), min.1.min(pos.y), min.2.min(pos.z));
         max = (max.0.max(pos.x), max.1.max(pos.y), max.2.max(pos.z));
         placed.push(pos);
-        if let Some(nbt) = &info.nbt
-            && let Some((table, seed)) = &nbt.loot
+        if let Some(nbt) = info.nbt
             && let Some(entity) = level.block_entity_mut(pos)
         {
-            entity.nbt.insert("LootTable", table.clone());
-            entity.nbt.insert("LootTableSeed", *seed);
+            load_block_entity(&mut entity.nbt, nbt, random);
         }
-        if fluid_state(state).is_source() {
-            locked.push(pos);
-        } else if is_liquid_container(state) {
-            place_liquid(level, pos, state, previous_fluid.fluid);
-            if !previous_fluid.is_source() {
-                to_fill.push(pos);
+        if let Some(previous_fluid) = previous_fluid {
+            if fluid_state(state).is_source() {
+                locked.push(pos);
+            } else if is_liquid_container(state) {
+                place_liquid(level, pos, state, previous_fluid.fluid);
+                if !previous_fluid.is_source() {
+                    to_fill.push(pos);
+                }
             }
         }
     }
@@ -592,7 +504,7 @@ pub(crate) fn place_in_world(
             index += 1;
         }
     }
-    if min.0 <= max.0 {
+    if min.0 <= max.0 && !settings.known_shape {
         update_shape_at_edge(level, flags, &placed, min, max);
         for &pos in &placed {
             let state = level.block(pos);
@@ -602,43 +514,154 @@ pub(crate) fn place_in_world(
             }
         }
     }
-    true
+    let entities = if settings.ignore_entities {
+        Vec::new()
+    } else {
+        entities::place_entities(
+            &template.entities,
+            entities::EntityPlacement {
+                position,
+                mirror: settings.mirror,
+                rotation: settings.rotation,
+                pivot: settings.pivot,
+                bounds: settings.bounds,
+                finalize_spawn: settings.finalize_entities,
+            },
+        )
+    };
+    Placement {
+        placed: true,
+        entities,
+    }
 }
 
-fn barrier() -> u16 {
-    static STATE: OnceLock<u16> = OnceLock::new();
-    *STATE.get_or_init(|| plank_data::blocks::default_state("minecraft:barrier").unwrap_or(0))
-}
-
-/// `processBlockInfos`: transforms each block into the world and runs the processors.
-fn process_blocks(
+/// `processBlockInfos`: moves each template block into the world and runs the processors,
+/// then each processor's `finalizeProcessing`. Blocks outside the settings' bounds are skipped
+/// unless a processor evaluates the whole piece.
+pub(crate) fn process_block_infos(
     level: &FeatureLevel<'_>,
-    template: &Template,
     position: BlockPos,
-    settings: &PlaceSettings<'_>,
+    reference: BlockPos,
+    settings: &PlaceSettings,
+    blocks: &[BlockInfo],
     random: &mut Random,
 ) -> Vec<BlockInfo> {
-    let mut out = Vec::with_capacity(template.blocks.len());
-    for block in &template.blocks {
-        let (x, y, z) = transform(settings.rotation, block.pos);
-        let pos = offset(position, x, y, z);
-        if settings.bounds.is_some_and(|bounds| !bounds.is_inside(pos)) {
+    let whole_piece = settings
+        .processors
+        .iter()
+        .any(Processor::evaluates_entire_piece);
+    let mut context = ProcessContext {
+        level,
+        position,
+        reference,
+        settings_random: settings.random,
+        random,
+    };
+    let mut processed = Vec::with_capacity(blocks.len());
+    let mut original = Vec::with_capacity(if whole_piece { blocks.len() } else { 0 });
+    'blocks: for block in blocks {
+        let pos = settings.world_pos(position, block.pos);
+        if !whole_piece && settings.bounds.is_some_and(|bounds| !bounds.is_inside(pos)) {
             continue;
         }
-        let mut info = Some(BlockInfo {
+        let mut info = BlockInfo {
             pos,
             state: block.state,
             nbt: block.nbt.clone(),
-        });
-        for processor in settings.processors {
-            let Some(current) = info else { break };
-            info = processor.process(level, random, current);
+        };
+        for processor in &settings.processors {
+            match processor.process(&mut context, block.pos, info) {
+                Some(next) => info = next,
+                None => continue 'blocks,
+            }
         }
-        if let Some(info) = info {
-            out.push(info);
+        processed.push(info);
+        if whole_piece {
+            original.push(block.pos);
         }
     }
-    out
+    for processor in &settings.processors {
+        processor.finalize(&mut context, &original, &mut processed);
+    }
+    processed
+}
+
+/// Block entity types that are `RandomizableContainer`s.
+const RANDOMIZABLE: [&str; 9] = [
+    "minecraft:chest",
+    "minecraft:trapped_chest",
+    "minecraft:barrel",
+    "minecraft:crafter",
+    "minecraft:decorated_pot",
+    "minecraft:dispenser",
+    "minecraft:dropper",
+    "minecraft:hopper",
+    "minecraft:shulker_box",
+];
+
+/// Loads template NBT into a placed block entity (`loadWithComponents`), after drawing the
+/// `LootTableSeed` of a randomizable container from the placement random. The saved form keeps
+/// the entity's own `id` and position and takes every other template key; a randomizable
+/// container with a loot table saves the table (and a non-zero seed) instead of its items,
+/// one without a table ignores the seed.
+fn load_block_entity(entity: &mut Compound, mut nbt: Compound, random: &mut Random) {
+    let randomizable = entity
+        .string("id")
+        .is_some_and(|id| RANDOMIZABLE.contains(&id));
+    if randomizable {
+        nbt.insert("LootTableSeed", random.next_long());
+    }
+    for (key, value) in nbt.iter() {
+        if !matches!(key, "id" | "x" | "y" | "z") {
+            entity.insert(key, value.clone());
+        }
+    }
+    if randomizable {
+        if matches!(entity.get("LootTable"), Some(Tag::String(_))) {
+            entity.remove("Items");
+            if entity.long("LootTableSeed") == Some(0) {
+                entity.remove("LootTableSeed");
+            }
+        } else {
+            entity.remove("LootTable");
+            entity.remove("LootTableSeed");
+        }
+    }
+}
+
+/// The data markers among `blocks` (structure blocks whose NBT `mode` is `DATA`): each
+/// marker's `metadata` and position.
+pub(crate) fn data_markers(blocks: &[BlockInfo]) -> Vec<(String, BlockPos)> {
+    blocks
+        .iter()
+        .filter(|info| block_index(info.state) == known().structure_block)
+        .filter_map(|info| {
+            let nbt = info.nbt.as_ref()?;
+            nbt.string("mode")
+                .is_some_and(|mode| mode.eq_ignore_ascii_case("data"))
+                .then(|| {
+                    (
+                        nbt.string("metadata").unwrap_or_default().to_owned(),
+                        info.pos,
+                    )
+                })
+        })
+        .collect()
+}
+
+/// The `minecraft:block` id of structure blocks (`Blocks.STRUCTURE_BLOCK`).
+pub(crate) fn structure_block_id() -> u32 {
+    known().structure_block
+}
+
+/// The `minecraft:block` id of jigsaw blocks (`Blocks.JIGSAW`).
+pub(crate) fn jigsaw_block_id() -> u32 {
+    known().jigsaw
+}
+
+/// The air state.
+pub(crate) fn air() -> u16 {
+    known().air
 }
 
 /// Whether the block of `state` is a `LiquidBlockContainer` that can take water (the
@@ -836,4 +859,263 @@ fn update_shape(
         neighbor_state,
     };
     plank_game::blocks::families::update_shape(level, &update)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use plank_data::dimension::dimension_type;
+    use plank_types::ChunkPos;
+    use plank_world::Chunk;
+
+    use super::*;
+    use crate::feature::level::ProtoChunk;
+
+    fn chunks() -> HashMap<ChunkPos, ProtoChunk> {
+        let dimension = dimension_type("minecraft:overworld").unwrap();
+        let mut map = HashMap::new();
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let pos = ChunkPos::new(x, z);
+                map.insert(
+                    pos,
+                    ProtoChunk::new(Chunk::empty(pos, dimension, crate::plains_biome_id())),
+                );
+            }
+        }
+        map
+    }
+
+    fn decode(json: &str) -> Template {
+        palette::decode(&serde_json::from_str(json).unwrap()).unwrap()
+    }
+
+    fn state(name: &str) -> u16 {
+        jigsaw_block::parse_state(name).unwrap()
+    }
+
+    #[test]
+    fn missing_templates_are_empty_and_place_nothing() {
+        let template = decode(r#"{"missing":true}"#);
+        assert_eq!(template.raw_size(), (0, 0, 0));
+        assert_eq!(template.palette_count(), 0);
+        let mut map = chunks();
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut map, ChunkPos::new(0, 0), 1, 63, &fallback);
+        let mut random = Random::legacy(5);
+        let placement = place_in_world(
+            &mut level,
+            &template,
+            BlockPos::new(0, 64, 0),
+            BlockPos::new(0, 64, 0),
+            &PlaceSettings::default(),
+            &mut random,
+            2,
+        );
+        assert!(!placement.placed);
+        assert!(
+            template
+                .jigsaws(BlockPos::new(0, 0, 0), Rotation::None)
+                .is_empty()
+        );
+        // An empty template's box spans its two corners, (0, 0, 0) and (-1, -1, -1).
+        let bbox = template.bounding_box_for(&PlaceSettings::default(), BlockPos::new(5, 5, 5));
+        assert_eq!(bbox, BoundingBox::new(4, 4, 4, 5, 5, 5));
+    }
+
+    #[test]
+    fn the_missing_ancient_city_wall_is_empty() {
+        let wall =
+            template("minecraft:ancient_city/walls/intact_horizontal_wall_stairs_5").unwrap();
+        assert_eq!(wall.palette_count(), 0);
+        let shipwreck = template("minecraft:shipwreck/rightsideup_full").unwrap();
+        assert!(shipwreck.palette_count() > 1);
+    }
+
+    #[test]
+    fn palettes_are_drawn_from_the_settings_random() {
+        let template = decode(
+            r#"{"size":[1,1,1],"palettes":[["minecraft:stone"],["minecraft:dirt"]],"grid":"!"}"#,
+        );
+        let names = ["minecraft:stone", "minecraft:dirt"];
+        let position = BlockPos::new(3, 70, 4);
+        for seed in 0..8 {
+            let mut map = chunks();
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut map, ChunkPos::new(0, 0), 1, 63, &fallback);
+            let settings = PlaceSettings {
+                random: SettingsRandom::Placement,
+                ..PlaceSettings::default()
+            };
+            let mut random = Random::legacy(seed);
+            let expected = Random::legacy(seed).next_int_bounded(2);
+            let placement = place_in_world(
+                &mut level,
+                &template,
+                position,
+                position,
+                &settings,
+                &mut random,
+                2,
+            );
+            assert!(placement.placed);
+            assert_eq!(
+                level.block(position),
+                state(names[usize::try_from(expected).unwrap()])
+            );
+        }
+        // Without a settings random the palette follows the position.
+        let positional = Random::legacy(positional_seed(3, 70, 4)).next_int_bounded(2);
+        let chosen = state(names[usize::try_from(positional).unwrap()]);
+        let mut unused = Random::legacy(0);
+        let blocks = template.filter_blocks(
+            position,
+            &PlaceSettings::default(),
+            block_index(chosen),
+            &mut unused,
+        );
+        assert_eq!(blocks.len(), 1);
+    }
+
+    #[test]
+    fn containers_get_a_loot_seed_and_entities_move() {
+        let template = decode(
+            r#"{"size":[2,1,1],"palettes":[[{"id":"minecraft:chest","properties":{"facing":"north"}}]],
+                "grid":"! ","block_entities":[[0,0,0,{"id":"minecraft:chest","LootTable":"minecraft:chests/igloo_chest","Items":[]}]],
+                "entities":[{"pos":[1.5,0.0,0.5],"block_pos":[1,0,0],"nbt":{"id":"minecraft:pig","Rotation":[{"@f":0.0},{"@f":0.0}],"UUID":{"@I":[1,2,3,4]}}}]}"#,
+        );
+        let mut map = chunks();
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut map, ChunkPos::new(0, 0), 1, 63, &fallback);
+        let position = BlockPos::new(4, 70, 4);
+        let settings = PlaceSettings {
+            rotation: Rotation::Clockwise90,
+            finalize_entities: true,
+            ..PlaceSettings::default()
+        };
+        let mut random = Random::legacy(9);
+        let seed = Random::legacy(9).next_long();
+        let placement = place_in_world(
+            &mut level,
+            &template,
+            position,
+            position,
+            &settings,
+            &mut random,
+            2,
+        );
+        assert!(placement.placed);
+        let chest = level.block(position);
+        assert_eq!(property(chest, "facing"), Some("east"));
+        let entity = level.block_entity_mut(position).unwrap();
+        assert_eq!(
+            entity.nbt.string("LootTable"),
+            Some("minecraft:chests/igloo_chest")
+        );
+        assert_eq!(entity.nbt.long("LootTableSeed"), Some(seed));
+        assert!(!entity.nbt.contains_key("Items"));
+        assert_eq!(entity.nbt.int("x"), Some(4));
+        let [pig] = placement.entities.as_slice() else {
+            panic!("one entity expected");
+        };
+        assert!(pig.finalize_spawn);
+        assert!(!pig.nbt.contains_key("UUID"));
+        assert_eq!(
+            pig.nbt.list("Pos"),
+            Some(&[Tag::Double(4.5), Tag::Double(70.0), Tag::Double(5.5)][..])
+        );
+    }
+
+    #[test]
+    fn liquid_settings_decide_waterlogging() {
+        let template = decode(
+            r#"{"size":[1,1,1],"palettes":[[{"id":"minecraft:oak_stairs","properties":{"waterlogged":"false"}}]],"grid":"!"}"#,
+        );
+        let water = state("minecraft:water");
+        for (liquid, expected) in [
+            (LiquidSettings::ApplyWaterlogging, "true"),
+            (LiquidSettings::IgnoreWaterlogging, "false"),
+        ] {
+            let mut map = chunks();
+            let fallback = |_: i32, _: i32, _: i32| 0;
+            let mut level = FeatureLevel::new(&mut map, ChunkPos::new(0, 0), 1, 63, &fallback);
+            let position = BlockPos::new(2, 60, 2);
+            level.set_block(position, water, 2);
+            let settings = PlaceSettings {
+                liquid,
+                known_shape: true,
+                ..PlaceSettings::default()
+            };
+            let mut random = Random::legacy(1);
+            place_in_world(
+                &mut level,
+                &template,
+                position,
+                position,
+                &settings,
+                &mut random,
+                2,
+            );
+            assert_eq!(
+                property(level.block(position), "waterlogged"),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn mirror_and_pivot_move_blocks_and_boxes() {
+        let settings = PlaceSettings {
+            mirror: Mirror::LeftRight,
+            rotation: Rotation::Clockwise90,
+            pivot: BlockPos::new(1, 0, 1),
+            ..PlaceSettings::default()
+        };
+        // Mirrored to (2, 0, -3), then rotated around (1, 0, 1): (1 + 1 + 3, 0, 1 - 1 + 2).
+        assert_eq!(
+            settings.world_pos(BlockPos::new(10, 0, 10), BlockPos::new(2, 0, 3)),
+            BlockPos::new(15, 0, 12)
+        );
+        let bbox = bounding_box_with(
+            (3, 2, 4),
+            BlockPos::new(0, 0, 0),
+            Rotation::None,
+            BlockPos::new(0, 0, 0),
+            Mirror::FrontBack,
+        );
+        assert_eq!(bbox, BoundingBox::new(-2, 0, 0, 0, 1, 3));
+        assert_eq!(
+            zero_position_with(
+                BlockPos::new(0, 0, 0),
+                Mirror::FrontBack,
+                Rotation::None,
+                (3, 2, 4)
+            ),
+            BlockPos::new(2, 0, 0)
+        );
+    }
+
+    #[test]
+    fn data_markers_and_jigsaws_are_found() {
+        let igloo = template("minecraft:igloo/bottom").unwrap();
+        let mut random = Random::legacy(0);
+        let markers = igloo.filter_blocks(
+            BlockPos::new(0, 0, 0),
+            &PlaceSettings::default(),
+            structure_block_id(),
+            &mut random,
+        );
+        let found = data_markers(&markers);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "chest");
+        let village = template("minecraft:village/plains/town_centers/plains_fountain_01").unwrap();
+        let jigsaws = village.jigsaws(BlockPos::new(100, 64, 100), Rotation::Clockwise180);
+        assert!(!jigsaws.is_empty());
+        assert!(
+            jigsaws
+                .iter()
+                .all(|jigsaw| jigsaw.pool.starts_with("minecraft:"))
+        );
+    }
 }
