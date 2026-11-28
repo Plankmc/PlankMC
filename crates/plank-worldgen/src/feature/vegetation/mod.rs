@@ -18,6 +18,7 @@ mod column;
 mod multiface;
 mod mushroom;
 mod patch;
+mod pile;
 mod root;
 mod sculk;
 mod simple;
@@ -47,6 +48,7 @@ pub(super) fn decode(
         FeatureKind::HugeBrownMushroom => Arc::new(mushroom::HugeMushroom::decode(object, false)?),
         FeatureKind::HugeRedMushroom => Arc::new(mushroom::HugeMushroom::decode(object, true)?),
         FeatureKind::SculkPatch => Arc::new(sculk::SculkPatch::decode(object)?),
+        FeatureKind::BlockPile => Arc::new(pile::BlockPile::decode(object)?),
         _ => return Ok(None),
     };
     Ok(Some(placer))
