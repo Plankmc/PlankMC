@@ -77,6 +77,9 @@ pub struct NewWorldOptions {
     pub flat: FlatSettings,
     /// Store vanilla's noise overworld (`level-type=normal`) instead of `flat`.
     pub normal: bool,
+    /// Store `generate_structures` on for a normal world (`generate-structures`). A superflat
+    /// world always stores it off (decision 17).
+    pub generate_structures: bool,
     /// The Y of the spawn block.
     pub spawn_y: i32,
 }
@@ -178,6 +181,7 @@ mod tests {
             hardcore: false,
             flat: FlatSettings::classic(),
             normal: false,
+            generate_structures: false,
             spawn_y: -60,
         }
     }

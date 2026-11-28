@@ -5,6 +5,8 @@
 //! * Saves follow the chunk rules on their own slot: read-your-writes, coalescing, one clear
 //!   for an empty list (never creating a region file), and no write over a slot that could not
 //!   be read.
+//! * A pregenerated chunk (a create-if-absent save) carrying the entities its structures
+//!   spawned gets them as its entity record (M12 layer 7), unless the slot is taken.
 
 // Helpers outside `#[test]` functions fail loudly, like the tests.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -21,10 +23,11 @@ use plank_anvil::{
 };
 use plank_nbt::{Compound, Tag};
 use plank_ports::{
-    ChunkKey, ChunkLoadResult, EntityLoadResult, EntitySave, FlatSettings, IoCompletion,
-    IoCompletionSink, LevelId, StorageErrorKind, StoredEntities, WorldStorage,
+    ChunkKey, ChunkLoadResult, ChunkSave, EntityLoadResult, EntitySave, FlatSettings, IoCompletion,
+    IoCompletionSink, LevelId, SaveIntent, StorageErrorKind, StoredEntities, WorldStorage,
 };
 use plank_types::{ChunkPos, Difficulty, GameMode};
+use plank_world::Chunk;
 use tempfile::TempDir;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -99,6 +102,7 @@ impl Engine {
                 hardcore: false,
                 flat: FlatSettings::classic(),
                 normal: false,
+                generate_structures: false,
                 spawn_y: -60,
             },
         );
@@ -278,6 +282,52 @@ fn entities_without_terrain_are_loaded() {
     let (terrain, entities) = engine.load(key(3, 4));
     assert_eq!(terrain, ChunkLoadResult::Missing);
     assert_eq!(loaded(entities).entities, [item(1)]);
+}
+
+/// A generated chunk at `pos` carrying `entities` (what a structure spawned), as pregeneration
+/// hands it to storage.
+fn create_with_entities(engine: &Engine, pos: ChunkPos, entities: Vec<Compound>) {
+    let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+    let mut chunk = Chunk::empty(pos, dimension, 0);
+    chunk.set_generated_entities(entities);
+    engine.storage.save_chunk(
+        ChunkKey::new(LevelId::OVERWORLD, pos),
+        ChunkSave {
+            chunk: Box::new(chunk),
+            game_time: 0,
+            intent: SaveIntent::CreateIfAbsent,
+        },
+    );
+}
+
+#[test]
+fn pregenerated_structure_entities_become_the_entity_record() {
+    let villager = Compound::new()
+        .with("id", "minecraft:villager")
+        .with("Pos", Tag::List(vec![Tag::Double(40.5); 3]));
+    let taken = ChunkPos::new(3, 3);
+    let engine = Engine::new(|world| plant(world, taken, &record(taken, 5023, vec![item(7)])));
+    let fresh = ChunkPos::new(2, 2);
+    create_with_entities(&engine, fresh, vec![villager.clone()]);
+    create_with_entities(&engine, taken, vec![villager.clone()]);
+    engine.flush(1);
+    engine.assert_no_failures();
+
+    let stored = loaded(engine.entities(key(fresh.x, fresh.z)));
+    let [entity] = stored.entities.as_slice() else {
+        panic!("one entity expected: {:?}", stored.entities);
+    };
+    assert_eq!(entity.string("id"), Some("minecraft:villager"));
+    assert!(matches!(entity.get("UUID"), Some(Tag::IntArray(ints)) if ints.len() == 4));
+    let root = inspect::read_chunk_nbt(&engine.entities_dir(), fresh)
+        .unwrap()
+        .unwrap();
+    assert_eq!(root.get("Position"), Some(&Tag::IntArray(vec![2, 2])));
+    // A slot that already holds entities is left alone.
+    assert_eq!(
+        loaded(engine.entities(key(taken.x, taken.z))).entities,
+        [item(7)]
+    );
 }
 
 #[test]

@@ -30,7 +30,7 @@ const MAX_FLAT_HEIGHT: i64 = 4064;
 ///     absent or unreadable means all structure sets) and `data.generate_structures` (default
 ///     true);
 ///   * `minecraft:noise` gives `Noise{settings: Some(id)}`, or `None` when the settings are an
-///     inline compound;
+///     inline compound, with `data.generate_structures` (default true);
 ///   * any other type, or a generator compound that does not decode, gives `Other{kind}`.
 pub fn parse_world_gen_settings(data: &Compound) -> Result<(i64, StoredGenerator), String> {
     let seed = data
@@ -60,9 +60,10 @@ pub fn world_gen_settings_for_new_world(seed: i64, flat: &FlatSettings) -> Compo
 
 /// The `world_gen_settings` `data` of a new `level-type=normal` world: like
 /// [`world_gen_settings_for_new_world`], with vanilla's noise overworld (the
-/// `minecraft:overworld` settings and multi-noise preset). `generate_structures` stays off:
-/// Plank does not generate structures yet (decision 17).
-pub fn world_gen_settings_for_new_normal_world(seed: i64) -> Compound {
+/// `minecraft:overworld` settings and multi-noise preset) and `generate_structures` as given
+/// (`server.properties` `generate-structures`, M12 layer 7: Plank generates the overworld's
+/// structures).
+pub fn world_gen_settings_for_new_normal_world(seed: i64, generate_structures: bool) -> Compound {
     let overworld = Compound::new()
         .with("type", "minecraft:noise")
         .with(
@@ -72,7 +73,9 @@ pub fn world_gen_settings_for_new_normal_world(seed: i64) -> Compound {
                 .with("preset", OVERWORLD),
         )
         .with("settings", OVERWORLD);
-    world_gen_settings_with_overworld(seed, overworld)
+    let mut data = world_gen_settings_with_overworld(seed, overworld);
+    data.insert("generate_structures", generate_structures);
+    data
 }
 
 fn world_gen_settings_with_overworld(seed: i64, overworld: Compound) -> Compound {
@@ -164,7 +167,7 @@ fn parse_stem(stem: &Compound, generate_structures: bool) -> StoredGenerator {
     };
     let parsed = match kind.as_str() {
         "minecraft:flat" => parse_flat(generator, generate_structures).map(StoredGenerator::Flat),
-        "minecraft:noise" => parse_noise(generator),
+        "minecraft:noise" => parse_noise(generator, generate_structures),
         _ => return StoredGenerator::Other { kind },
     };
     parsed.unwrap_or_else(|why| malformed(&kind, &why))
@@ -227,15 +230,21 @@ fn parse_layer(layer: &Compound) -> Option<FlatLayerSpec> {
 
 /// Decodes `minecraft:noise` (vanilla `NoiseBasedChunkGenerator.CODEC`): a biome source and
 /// settings given by id or inline.
-fn parse_noise(generator: &Compound) -> Result<StoredGenerator, String> {
+fn parse_noise(generator: &Compound, generate_structures: bool) -> Result<StoredGenerator, String> {
     if generator.compound("biome_source").is_none() {
         return Err("no biome_source compound".to_owned());
     }
     match generator.get("settings") {
         Some(Tag::String(id)) => normalized(id)
-            .map(|id| StoredGenerator::Noise { settings: Some(id) })
+            .map(|id| StoredGenerator::Noise {
+                settings: Some(id),
+                generate_structures,
+            })
             .ok_or_else(|| format!("the settings id '{id}' is not a valid identifier")),
-        Some(Tag::Compound(_)) => Ok(StoredGenerator::Noise { settings: None }),
+        Some(Tag::Compound(_)) => Ok(StoredGenerator::Noise {
+            settings: None,
+            generate_structures,
+        }),
         Some(_) => Err("the settings are neither an id nor a compound".to_owned()),
         None => Err("no settings".to_owned()),
     }
@@ -305,17 +314,23 @@ mod tests {
 
     #[test]
     fn new_normal_world_settings_read_back_as_the_noise_overworld() {
-        let data = world_gen_settings_for_new_normal_world(-5);
-        assert_eq!(data.get("generate_structures"), Some(&Tag::Byte(0)));
-        assert_eq!(
-            parse_world_gen_settings(&data),
-            Ok((
-                -5,
-                StoredGenerator::Noise {
-                    settings: Some("minecraft:overworld".to_owned())
-                }
-            ))
-        );
+        for generate_structures in [true, false] {
+            let data = world_gen_settings_for_new_normal_world(-5, generate_structures);
+            assert_eq!(
+                data.get("generate_structures"),
+                Some(&Tag::Byte(i8::from(generate_structures)))
+            );
+            assert_eq!(
+                parse_world_gen_settings(&data),
+                Ok((
+                    -5,
+                    StoredGenerator::Noise {
+                        settings: Some("minecraft:overworld".to_owned()),
+                        generate_structures,
+                    }
+                ))
+            );
+        }
     }
 
     #[test]
@@ -482,7 +497,9 @@ mod tests {
         assert_eq!(
             generator_of(&data_with(by_id)),
             StoredGenerator::Noise {
-                settings: Some("minecraft:overworld".to_owned())
+                settings: Some("minecraft:overworld".to_owned()),
+                // Absent from `data`: vanilla's default is true.
+                generate_structures: true,
             }
         );
         let inline = Compound::new()
@@ -494,7 +511,10 @@ mod tests {
             .with("settings", Compound::new().with("sea_level", 63i32));
         assert_eq!(
             generator_of(&data_with(inline)),
-            StoredGenerator::Noise { settings: None }
+            StoredGenerator::Noise {
+                settings: None,
+                generate_structures: true,
+            }
         );
         for broken in [
             Compound::new()

@@ -11,8 +11,8 @@
 //!
 //! Some parts read the decorated level's own random (`WorldGenRegion.getRandom()`), shared with
 //! the features of the same decoration: the pyramid's cellar entrance and collapsed roof, and
-//! the swamp hut's witch and cat spawns. The draws are made here even where Plank does not
-//! spawn the entity, so later readers of that random stay in step.
+//! the swamp hut's witch and cat spawns (`crate::structure::spawn`), which are stored in the
+//! chunk as entity NBT.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
@@ -1290,13 +1290,6 @@ impl SwampHutPiece {
     }
 }
 
-/// The draws `Mob.finalizeSpawn` makes from the level's random: the follow-range bonus
-/// (`triangle`, two doubles) and the left-handed roll (a float).
-fn mob_finalize_spawn_draws(random: &mut Random) {
-    let _ = random.triangle(0.0, 0.114_85);
-    let _ = random.next_float();
-}
-
 impl Piece for SwampHutPiece {
     fn header(&self) -> &PieceHeader {
         &self.base.header
@@ -1316,22 +1309,15 @@ impl Piece for SwampHutPiece {
         }
         self.build(context.level, &chunk_box);
         let pos = self.spawn_pos();
-        // Plank does not spawn the witch and the cat yet (generated entities are a later
-        // package); the level random still advances as `finalizeSpawn` would advance it.
         if !self.spawned_witch && chunk_box.is_inside(pos) {
             self.spawned_witch = true;
-            // A witch spawned for a structure never rolls for patrol leader.
-            mob_finalize_spawn_draws(context.level.region_random());
+            let witch = crate::structure::spawn::witch(context.level, pos);
+            context.level.add_entity(witch);
         }
         if !self.spawned_cat && chunk_box.is_inside(pos) {
             self.spawned_cat = true;
-            let random = context.level.region_random();
-            // `AgeableMob` with fresh group data (size 0) does not roll for a baby.
-            mob_finalize_spawn_draws(random);
-            // The variant pick among the highest-priority matching variants (only
-            // `all_black` inside a swamp hut) and the sound variant pick (two variants).
-            let _ = random.next_int_bounded(1);
-            let _ = random.next_int_bounded(2);
+            let cat = crate::structure::spawn::swamp_hut_cat(context.level, pos);
+            context.level.add_entity(cat);
         }
     }
 

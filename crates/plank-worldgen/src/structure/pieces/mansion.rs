@@ -18,16 +18,16 @@
 //! outer walls traced around each floor, the roofs, corridor floors and carpets, the indoor
 //! walls and doors, and the rooms (secret rooms included). Every piece places its template
 //! without its entities and drops the structure blocks; data markers become chests with the
-//! `woodland_mansion` loot table, or evokers, vindicators and allays. Plank records those mobs
-//! as entity NBT on the piece ([`MansionPiece::take_entities`]); their `finalizeSpawn` draws
-//! still come from the level random. After the pieces of a chunk are placed, the columns under
+//! `woodland_mansion` loot table, or evokers, vindicators and allays, spawned into the chunk
+//! being decorated (a copy stays on the piece, [`MansionPiece::take_entities`]); their
+//! `finalizeSpawn` draws come from the level random. After the pieces of a chunk are placed, the columns under
 //! the mansion's floor are filled with cobblestone down to the ground.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use plank_game::world::Direction;
-use plank_nbt::{Compound, Tag};
+use plank_nbt::Compound;
 use plank_types::BlockPos;
 use serde_json::Value;
 
@@ -1528,79 +1528,29 @@ enum MobKind {
 }
 
 /// A mob spawned at `pos` by a data marker: persistent, at the block's bottom centre, after
-/// the draws its `finalizeSpawn` makes from the level random (the follow-range bonus and the
-/// handedness; a vindicator also rolls to enchant its axe, which never succeeds below hard
-/// difficulty on a new world). No `UUID`: the entity gets one when it is created.
+/// its `finalizeSpawn` (`crate::structure::spawn`). It also goes into the chunk being
+/// decorated.
 fn spawn_mob(level: &mut FeatureLevel<'_>, kind: MobKind, pos: BlockPos) -> Compound {
-    let random = level.region_random();
-    let bonus = random.triangle(0.0, 0.114_85);
-    let left_handed = random.next_float() < 0.05;
-    if kind == MobKind::Vindicator {
-        let _ = random.next_float();
-    }
-    let (id, health, follow_range) = match kind {
-        MobKind::Evoker => ("minecraft:evoker", 24.0f32, 12.0),
-        MobKind::Vindicator => ("minecraft:vindicator", 24.0, 12.0),
-        MobKind::Allay => ("minecraft:allay", 20.0, 16.0),
+    let id = match kind {
+        MobKind::Evoker => "minecraft:evoker",
+        MobKind::Vindicator => "minecraft:vindicator",
+        MobKind::Allay => "minecraft:allay",
     };
-    mob_nbt(
+    let mob = crate::structure::spawn::structure_mob(
+        level,
         id,
         pos,
-        health,
-        follow_range,
-        bonus,
-        left_handed,
-        kind == MobKind::Vindicator,
-    )
-}
-
-/// The NBT of a structure-spawned mob.
-fn mob_nbt(
-    id: &str,
-    pos: BlockPos,
-    health: f32,
-    follow_range: f64,
-    bonus: f64,
-    left_handed: bool,
-    axe: bool,
-) -> Compound {
-    let modifier = Compound::new()
-        .with("id", "minecraft:random_spawn_bonus")
-        .with("amount", bonus)
-        .with("operation", "add_multiplied_base");
-    let follow = Compound::new()
-        .with("id", "minecraft:follow_range")
-        .with("base", follow_range)
-        .with("modifiers", Tag::List(vec![Tag::Compound(modifier)]));
-    let mut nbt = Compound::new()
-        .with("id", id)
-        .with(
-            "Pos",
-            Tag::List(vec![
-                Tag::Double(f64::from(pos.x) + 0.5),
-                Tag::Double(f64::from(pos.y)),
-                Tag::Double(f64::from(pos.z) + 0.5),
-            ]),
-        )
-        .with("Motion", Tag::List(vec![Tag::Double(0.0); 3]))
-        .with("Rotation", Tag::List(vec![Tag::Float(0.0); 2]))
-        .with("Health", health)
-        .with("PersistenceRequired", true)
-        .with("LeftHanded", left_handed)
-        .with("attributes", Tag::List(vec![Tag::Compound(follow)]));
-    if axe {
-        let item = Compound::new()
-            .with("id", "minecraft:iron_axe")
-            .with("count", 1i32);
-        nbt.insert("equipment", Compound::new().with("mainhand", item));
-    }
-    nbt
+        crate::structure::spawn::Place::Elsewhere,
+    );
+    level.add_entity(mob.clone());
+    mob
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use plank_nbt::Tag;
     use plank_types::ChunkPos;
 
     use super::*;

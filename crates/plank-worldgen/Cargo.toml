@@ -16,7 +16,8 @@ plank-ports.workspace = true
 plank-game.workspace = true
 plank-nbt.workspace = true
 rustc-hash.workspace = true
-serde_json.workspace = true
+# Correctly rounded float parsing, like Java's `Double.parseDouble` (template entity values).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [lints]
 workspace = true

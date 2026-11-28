@@ -486,8 +486,6 @@ impl Piece for OceanRuinPiece {
         } else {
             "minecraft:chests/underwater_ruin_small"
         };
-        // Drowned are not spawned yet (generated entities are a later package), so the level
-        // random their `finalizeSpawn` would draw from does not advance.
         let _entities =
             self.template
                 .post_process(
@@ -511,6 +509,10 @@ impl Piece for OceanRuinPiece {
                             set_loot_table(context.level, pos, table, seed);
                         }
                         "drowned" => {
+                            // The drowned is spawned (its `finalizeSpawn` draws from the level
+                            // random) before the marker's block is replaced.
+                            let drowned = crate::structure::spawn::drowned(context.level, pos);
+                            context.level.add_entity(drowned);
                             let state = if pos.y > context.level.sea_level() {
                                 crate::structure::template::air()
                             } else {

@@ -315,6 +315,7 @@ fn create_flat_world(world: &TempWorld, biome: &str) -> Result<()> {
             ..plank_ports::FlatSettings::classic()
         },
         normal: false,
+        generate_structures: false,
         spawn_y: plank_worldgen::FlatGenerator::classic().spawn_height(overworld),
     };
     let level_name = reference_world(world.path()).level_name;

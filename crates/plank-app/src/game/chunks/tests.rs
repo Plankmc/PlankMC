@@ -20,14 +20,28 @@ fn overworld() -> &'static DimensionType {
     dimension_type("minecraft:overworld").unwrap()
 }
 
-/// Generates empty chunks (new content, so unsaved).
+/// Generates empty chunks (new content, so unsaved); with `villagers`, the chunk at the origin
+/// carries one generated villager (a kind Plank does not simulate).
 struct TestGenerator {
     persistent: bool,
+    villagers: bool,
+}
+
+/// The villager [`TestGenerator`] spawns at the origin.
+fn generated_villager() -> Compound {
+    Compound::new().with("id", "minecraft:villager").with(
+        "Pos",
+        Tag::List(vec![Tag::Double(1.5), Tag::Double(64.0), Tag::Double(2.5)]),
+    )
 }
 
 impl ChunkGenerator for TestGenerator {
     fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
-        Chunk::empty(pos, dimension, 0)
+        let mut chunk = Chunk::empty(pos, dimension, 0);
+        if self.villagers && pos == ChunkPos::new(0, 0) {
+            chunk.set_generated_entities(vec![generated_villager()]);
+        }
+        chunk
     }
 
     fn spawn_height(&self, _dimension: &'static DimensionType) -> i32 {
@@ -55,7 +69,10 @@ impl Harness {
             chunks: ChunkManager::new(LevelId::OVERWORLD, overworld(), view_distance, &tuning),
             storage: MemoryStorage::new(sink.clone()),
             sink,
-            generator: TestGenerator { persistent: true },
+            generator: TestGenerator {
+                persistent: true,
+                villagers: false,
+            },
             now: 0,
         }
     }
@@ -732,6 +749,47 @@ fn the_lighting_step_lights_ready_chunks_within_its_budget() {
     // The outer ring of the loaded square is lit too, but has unloaded neighbours.
     assert!(h.chunks.is_lit(ChunkPos::new(4, 4)));
     assert!(!h.chunks.is_sendable(ChunkPos::new(4, 4)));
+}
+
+#[test]
+fn generated_entities_join_the_slot_and_are_saved_once() {
+    let mut h = Harness::new(2, StorageTuning::default());
+    h.generator.villagers = true;
+    h.chunks.add_player(1, ChunkPos::new(0, 0), h.now);
+    h.settle();
+    let origin = ChunkPos::new(0, 0);
+    let slot = h.chunks.holders[&origin].entities.as_ref().unwrap();
+    let [villager] = slot.opaque.as_slice() else {
+        panic!("one opaque villager expected: {:?}", slot.opaque);
+    };
+    assert_eq!(villager.string("id"), Some("minecraft:villager"));
+    assert!(matches!(villager.get("UUID"), Some(Tag::IntArray(ints)) if ints.len() == 4));
+    assert!(
+        matches!(h.chunks.state(origin), Some(HolderState::Ready { chunk, .. })
+        if chunk.generated_entities().is_empty())
+    );
+    h.storage.clear_requests();
+
+    h.save_all();
+    let entity_saves: Vec<(ChunkPos, usize)> = h
+        .storage
+        .requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::SaveEntities(key, count) => Some((key.pos, count)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(entity_saves, [(origin, 1)]);
+    // Nothing changed since: the next save leaves the slot alone.
+    h.storage.clear_requests();
+    h.save_all();
+    assert!(
+        !h.storage
+            .requests()
+            .iter()
+            .any(|r| matches!(r, Request::SaveEntities(..)))
+    );
 }
 
 #[test]

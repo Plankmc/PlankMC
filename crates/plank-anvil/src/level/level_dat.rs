@@ -390,6 +390,7 @@ mod tests {
             hardcore: false,
             flat: plank_ports::FlatSettings::classic(),
             normal: false,
+            generate_structures: false,
             spawn_y: -60,
         };
         let root = new_world("world", &options, 0);
@@ -532,6 +533,7 @@ mod tests {
             hardcore: true,
             flat: plank_ports::FlatSettings::classic(),
             normal: false,
+            generate_structures: false,
             spawn_y: -60,
         };
         let root = new_world("world", &options, 99);

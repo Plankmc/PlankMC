@@ -84,6 +84,7 @@ fn new_world_options() -> NewWorldOptions {
         hardcore: false,
         flat: FlatSettings::classic(),
         normal: false,
+        generate_structures: false,
         spawn_y: -60,
     }
 }

@@ -40,6 +40,9 @@ pub struct ProtoChunk {
     pub fluid_ticks: Vec<SavedTick>,
     /// Whether this chunk has been decorated already (its features status is reached).
     pub decorated: bool,
+    /// Entities spawned into this chunk during generation, as saved entity NBT
+    /// (`ProtoChunk.getEntities`), in spawn order.
+    pub entities: Vec<plank_nbt::Compound>,
 }
 
 impl ProtoChunk {
@@ -50,6 +53,7 @@ impl ProtoChunk {
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
             decorated: false,
+            entities: Vec::new(),
         }
     }
 }
@@ -505,6 +509,15 @@ impl<'a> FeatureLevel<'a> {
         }
     }
 
+    /// `addFreshEntity`: stores a saved entity in the chunk holding its block position
+    /// (`Pos` floored), like `WorldGenRegion` does through `ProtoChunk.addEntity`. An entity
+    /// without a usable `Pos`, or outside the generated neighbourhood, is dropped.
+    pub fn add_entity(&mut self, entity: plank_nbt::Compound) {
+        if let Some(proto) = entity_chunk(&entity).and_then(|chunk| self.chunks.get_mut(&chunk)) {
+            proto.entities.push(entity);
+        }
+    }
+
     /// `getRandom()`: the region's own random source, shared by every feature of this
     /// decoration (vanilla seeds it from the world seed and the centre chunk).
     pub fn region_random(&mut self) -> &mut crate::random::Random {
@@ -515,6 +528,22 @@ impl<'a> FeatureLevel<'a> {
     pub fn can_survive(&self, state: u16, pos: BlockPos) -> bool {
         plank_game::blocks::families::can_survive(self, state, pos)
     }
+}
+
+/// The chunk of an entity's block position (`SectionPos.blockToSectionCoord(getBlockX())`).
+#[allow(clippy::cast_possible_truncation)] // Java's `Mth.floor`
+fn entity_chunk(entity: &plank_nbt::Compound) -> Option<ChunkPos> {
+    let [x, _, z] = entity.list("Pos")? else {
+        return None;
+    };
+    let (x, z) = (x.to_double()?, z.to_double()?);
+    if !x.is_finite() || !z.is_finite() {
+        return None;
+    }
+    Some(ChunkPos::new(
+        (x.floor() as i32) >> 4,
+        (z.floor() as i32) >> 4,
+    ))
 }
 
 /// `WorldGenRegion`'s random: the `minecraft:worldgen_region_random` positional factory of the
@@ -675,5 +704,38 @@ impl BlockWorld for FeatureLevel<'_> {
 
     fn players(&self) -> &[plank_game::world::PlayerFacts] {
         &[]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_entities_go_to_the_chunk_of_their_floored_position() {
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let mut chunks = HashMap::new();
+        for pos in [ChunkPos::new(0, 0), ChunkPos::new(-1, 0)] {
+            chunks.insert(pos, ProtoChunk::new(Chunk::empty(pos, dimension, 0)));
+        }
+        let fallback = |_: i32, _: i32, _: i32| 0;
+        let mut level = FeatureLevel::new(&mut chunks, ChunkPos::new(0, 0), 1, 63, &fallback);
+        let at = |x: f64, z: f64| {
+            plank_nbt::Compound::new().with(
+                "Pos",
+                plank_nbt::Tag::List(vec![
+                    plank_nbt::Tag::Double(x),
+                    plank_nbt::Tag::Double(64.0),
+                    plank_nbt::Tag::Double(z),
+                ]),
+            )
+        };
+        level.add_entity(at(0.5, 3.0));
+        level.add_entity(at(-0.5, 3.0));
+        // Outside the region, or without a position: dropped.
+        level.add_entity(at(100.0, 3.0));
+        level.add_entity(plank_nbt::Compound::new());
+        assert_eq!(chunks[&ChunkPos::new(0, 0)].entities, [at(0.5, 3.0)]);
+        assert_eq!(chunks[&ChunkPos::new(-1, 0)].entities, [at(-0.5, 3.0)]);
     }
 }

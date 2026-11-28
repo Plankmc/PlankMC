@@ -15,6 +15,7 @@
 //! * [`placement`], [`rings`], [`starts`], structure placement, stronghold rings, the set
 //!   walk and the start cache.
 //! * [`beard`], the beardifier; [`nbt`], the chunk's `structures` compound.
+//! * [`spawn`], the entities structures spawn (template entities and legacy mobs).
 //! * [`jigsaw`] and [`pieces`], the jigsaw and legacy structure types.
 
 pub mod bbox;
@@ -27,6 +28,7 @@ pub mod pieces;
 pub mod placement;
 pub mod registry;
 pub mod rings;
+pub mod spawn;
 pub mod starts;
 pub mod state;
 pub(crate) mod template;

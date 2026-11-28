@@ -825,6 +825,7 @@ impl ChunkWorker {
                 if save.intent == SaveIntent::ReplaceProto {
                     self.delete_poi(key);
                 }
+                self.store_generated_entities(key, &save);
                 return;
             }
             Ok(Ok(Written::Skipped)) => return,
@@ -839,6 +840,57 @@ impl ChunkWorker {
         self.env
             .sink
             .complete(IoCompletion::ChunkSaveFailed { key, error });
+    }
+
+    /// A newly created chunk (a pregenerated `CreateIfAbsent` save, M12 layer 7) that still
+    /// carries the entities its structures spawned: they are written as its entity record,
+    /// in vanilla's entity chunk format, when the slot is free (no entity save is queued or
+    /// failed, the slot was readable and it is empty on disk). A server that loads the chunk
+    /// takes the entities into its own slot instead, so its saves never carry any.
+    fn store_generated_entities(&mut self, key: ChunkKey, save: &ChunkSave) {
+        let generated = save.chunk.generated_entities();
+        if save.intent != SaveIntent::CreateIfAbsent
+            || generated.is_empty()
+            || self.entity_writes.contains_key(&key)
+            || self.failed_entities.contains_key(&key)
+            || self.refused_entities.contains(&key)
+        {
+            return;
+        }
+        let path = self.slot_path(entities::FOLDER, key);
+        match self.cache.for_read(&path) {
+            Ok(None) => {}
+            Ok(Some(region)) if region.slot_state(key.pos) == SlotState::Empty => {}
+            Ok(Some(_)) | Err(_) => return,
+        }
+        // Every created entity has a UUID (the generator leaves it to whoever stores it).
+        let entities = EntitySave {
+            entities: generated
+                .iter()
+                .cloned()
+                .map(|mut entity| {
+                    if !entity.contains_key("UUID") {
+                        let (most, least) = uuid::Uuid::new_v4().as_u64_pair();
+                        #[allow(clippy::cast_possible_truncation)] // the four ints of a UUID
+                        let ints = vec![
+                            (most >> 32) as i32,
+                            most as i32,
+                            (least >> 32) as i32,
+                            least as i32,
+                        ];
+                        entity.insert("UUID", plank_nbt::Tag::IntArray(ints));
+                    }
+                    entity
+                })
+                .collect(),
+            raw: None,
+        };
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            self.write_entities(key, &entities, &path)
+        }));
+        if let Err(payload) = outcome {
+            self.slot_write_panicked("entities", key, &path, payload.as_ref());
+        }
     }
 
     /// After a panic in a write: the region's in-memory state is dropped unpadded (the file is
@@ -965,6 +1017,7 @@ impl ChunkWorker {
             match catch_unwind(AssertUnwindSafe(|| self.write(key, &save, &path))) {
                 Ok(Ok(Written::Stored)) => {
                     counters.chunks_written.fetch_add(1, Ordering::SeqCst);
+                    self.store_generated_entities(key, &save);
                 }
                 Ok(Ok(Written::Skipped)) => {}
                 Ok(Err(_)) => {

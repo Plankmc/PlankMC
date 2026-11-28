@@ -143,6 +143,9 @@ pub struct ServerProperties {
     pub level_seed: String,
     /// `level-type`.
     pub level_type: String,
+    /// `generate-structures`: whether a new world stores `generate_structures` on (default
+    /// true). Only read when a world is created; an existing world keeps its stored flag.
+    pub generate_structures: bool,
     /// `network-compression-threshold` (negative = disabled).
     pub network_compression_threshold: i32,
     /// `region-file-compression` as written (`deflate`, `gzip`, `none` or `lz4` in vanilla).
@@ -211,6 +214,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("enforce-whitelist", "false"),
     ("function-permission-level", "2"),
     ("gamemode", "survival"),
+    ("generate-structures", "true"),
     ("hardcore", "false"),
     ("level-name", "world"),
     ("level-seed", ""),
@@ -350,6 +354,7 @@ impl ServerProperties {
             level_name: get("level-name"),
             level_seed: get("level-seed"),
             level_type: get("level-type"),
+            generate_structures: java_bool("generate-structures"),
             network_compression_threshold: parse_num!("network-compression-threshold"),
             region_file_compression: get("region-file-compression"),
             allow_flight: parse_bool("allow-flight")?,

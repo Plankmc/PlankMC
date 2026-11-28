@@ -36,6 +36,12 @@
 //! the store meanwhile, hidden). Unloading a chunk tells the game loop to drop its records from
 //! the store.
 //!
+//! M12 layer 7: a generated chunk carries the entities its structures spawned
+//! ([`Chunk::generated_entities`]). When it becomes `Ready` they join its entity slot
+//! (`EntitySlot::adopt_generated`): the store's kinds as pending records, every other kind
+//! (villagers, illagers, golems, cats, minecarts, ... which Plank does not simulate yet, a gap
+//! left to M11) opaque, so they are saved with the chunk's entities and round-trip unchanged.
+//!
 //! # Ticking levels (M9 D5)
 //!
 //! The lifecycle changes the ticking levels react to (a holder becoming `Ready`, being lit,
@@ -399,6 +405,7 @@ impl ChunkManager {
             StorageErrorKind::Io => {
                 slot.stored_any = true;
                 slot.stored_simulated = true;
+                slot.generated_unsaved = true;
             }
             StorageErrorKind::Refused | StorageErrorKind::Encode | StorageErrorKind::TooLarge => {
                 slot.writable = false;
@@ -562,6 +569,11 @@ impl ChunkManager {
         let Some(holder) = self.holders.get_mut(&pos) else {
             return;
         };
+        // M12 layer 7: what the generator spawned into the chunk joins its entity slot.
+        let generated = chunk.take_generated_entities();
+        if let Some(slot) = holder.entities.as_mut() {
+            slot.adopt_generated(generated);
+        }
         holder.state = HolderState::Ready {
             chunk: Box::new(chunk),
             persistence,
@@ -731,9 +743,10 @@ pub(super) fn save_holder_entities(
         return false;
     }
     let simulated = items.encode_chunk(key.pos);
-    if simulated.is_empty() && !slot.stored_simulated {
+    if simulated.is_empty() && !slot.stored_simulated && !slot.generated_unsaved {
         return false;
     }
+    slot.generated_unsaved = false;
     let has_simulated = !simulated.is_empty();
     let mut list = slot.opaque.clone();
     list.extend(simulated);
