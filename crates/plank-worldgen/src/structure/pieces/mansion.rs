@@ -1,20 +1,1786 @@
-//! Woodland mansions: the floor grid planner and its template pieces.
+//! Woodland mansions (`WoodlandMansionStructure`, `WoodlandMansionPieces`): the floor grid
+//! planner and its template pieces.
+//!
+//! The start sits at block (7, 7) of the chunk, at the lowest of the four corner heights of a
+//! 5 × 5 box that turns with the start's random rotation; it needs that height to be at least
+//! 60. The planner lays out an 11 × 11 grid of 8-block cells:
+//!
+//! * the base grid (floors one and two): the entrance block, four random corridors walking
+//!   west from it, then edge cleaning that turns cells mostly surrounded by the house into
+//!   rooms;
+//! * the room grids, one per floor: rooms grouped into 2 × 2, 1 × 2 and 1 × 1 shapes in a
+//!   shuffled order, each with one door cell next to a corridor when it can have one
+//!   (rooms without a door are secret rooms);
+//! * the third floor: grown from a random 1 × 2 door room of floor two (which becomes the
+//!   staircase room) with its own corridor walk, or left empty.
+//!
+//! The pieces are templates of `woodland_mansion/` placed on that grid: the entrance, the
+//! outer walls traced around each floor, the roofs, corridor floors and carpets, the indoor
+//! walls and doors, and the rooms (secret rooms included). Every piece places its template
+//! without its entities and drops the structure blocks; data markers become chests with the
+//! `woodland_mansion` loot table, or evokers, vindicators and allays. Plank records those mobs
+//! as entity NBT on the piece ([`MansionPiece::take_entities`]); their `finalizeSpawn` draws
+//! still come from the level random. After the pieces of a chunk are placed, the columns under
+//! the mansion's floor are filled with cobblestone down to the ground.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
+use plank_game::world::Direction;
+use plank_nbt::{Compound, Tag};
+use plank_types::BlockPos;
 use serde_json::Value;
 
-use crate::structure::{StructureError, StructureGenerator, StructureType};
+use crate::feature::level::{FeatureLevel, offset};
+use crate::feature::provider::with_property;
+use crate::random::Random;
+use crate::structure::piece::create_chest_at;
+use crate::structure::template::piece::TemplatePiece;
+use crate::structure::template::{
+    PlaceSettings, Processor, Template, template, zero_position_with,
+};
+use crate::structure::types::{
+    GenerationContext, GenerationStub, HORIZONTAL, Mirror, PiecesBuilder, Rotation, clockwise,
+    counter_clockwise, direction_name, from_data_2d, pieces_bbox,
+};
+use crate::structure::{
+    Piece, PieceHeader, PostProcessContext, StructureError, StructureGenerator, StructureType,
+};
 
-/// The generator of a structure of type `kind` configured by the structure entry
-/// `config`; `None` while the type is not implemented.
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "a stub until the family is implemented"
-)]
+use plank_game::loot::random::RandomSource;
+
+/// The piece id (`WMP`).
+pub const MANSION_PIECE: &str = "minecraft:wmp";
+
+const MANSION_LOOT: &str = "minecraft:chests/woodland_mansion";
+
+/// Every template a mansion can place (the names after `woodland_mansion/`).
+const TEMPLATE_NAMES: &[&str] = &[
+    "1x1_a1",
+    "1x1_a2",
+    "1x1_a3",
+    "1x1_a4",
+    "1x1_a5",
+    "1x1_as1",
+    "1x1_as2",
+    "1x1_as3",
+    "1x1_as4",
+    "1x1_b1",
+    "1x1_b2",
+    "1x1_b3",
+    "1x1_b4",
+    "1x1_b5",
+    "1x2_a1",
+    "1x2_a2",
+    "1x2_a3",
+    "1x2_a4",
+    "1x2_a5",
+    "1x2_a6",
+    "1x2_a7",
+    "1x2_a8",
+    "1x2_a9",
+    "1x2_b1",
+    "1x2_b2",
+    "1x2_b3",
+    "1x2_b4",
+    "1x2_b5",
+    "1x2_c1",
+    "1x2_c2",
+    "1x2_c3",
+    "1x2_c4",
+    "1x2_c_stairs",
+    "1x2_d1",
+    "1x2_d2",
+    "1x2_d3",
+    "1x2_d4",
+    "1x2_d5",
+    "1x2_d_stairs",
+    "1x2_s1",
+    "1x2_s2",
+    "1x2_se1",
+    "2x2_a1",
+    "2x2_a2",
+    "2x2_a3",
+    "2x2_a4",
+    "2x2_b1",
+    "2x2_b2",
+    "2x2_b3",
+    "2x2_b4",
+    "2x2_b5",
+    "2x2_s1",
+    "carpet_east",
+    "carpet_north",
+    "carpet_south_1",
+    "carpet_south_2",
+    "carpet_west_1",
+    "carpet_west_2",
+    "corridor_floor",
+    "entrance",
+    "indoors_door_1",
+    "indoors_door_2",
+    "indoors_wall_1",
+    "indoors_wall_2",
+    "roof",
+    "roof_corner",
+    "roof_front",
+    "roof_inner_corner",
+    "small_wall",
+    "small_wall_corner",
+    "wall_corner",
+    "wall_flat",
+    "wall_window",
+];
+
+/// The generator of a structure of type `kind` (woodland mansion). The type has no fields
+/// beyond the common structure settings; its templates are decoded here once.
 pub(crate) fn generator(
-    _kind: StructureType,
+    kind: StructureType,
     _config: &Value,
 ) -> Result<Option<Arc<dyn StructureGenerator>>, StructureError> {
-    Ok(None)
+    if kind != StructureType::WoodlandMansion {
+        return Ok(None);
+    }
+    templates()?;
+    Ok(Some(Arc::new(MansionGenerator)))
+}
+
+/// The mansion templates by name, decoded once.
+fn templates() -> Result<&'static BTreeMap<&'static str, Arc<Template>>, StructureError> {
+    static TEMPLATES: OnceLock<Result<BTreeMap<&'static str, Arc<Template>>, StructureError>> =
+        OnceLock::new();
+    TEMPLATES
+        .get_or_init(|| {
+            TEMPLATE_NAMES
+                .iter()
+                .map(|&name| {
+                    template(&template_id(name))
+                        .map(|template| (name, template))
+                        .map_err(|error| StructureError(error.to_string()))
+                })
+                .collect()
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// `makeLocation(templateName)`.
+fn template_id(name: &str) -> String {
+    format!("minecraft:woodland_mansion/{name}")
+}
+
+/// `WoodlandMansionStructure`.
+#[derive(Debug)]
+struct MansionGenerator;
+
+impl StructureGenerator for MansionGenerator {
+    fn find_generation_point<'s>(
+        &'s self,
+        context: &mut GenerationContext<'_>,
+    ) -> Option<GenerationStub<'s>> {
+        let x = context.chunk.x * 16 + 7;
+        let z = context.chunk.z * 16 + 7;
+        if !context.could_valid_biome_exist_in_terrain_column(x, z) {
+            return None;
+        }
+        let rotation = Rotation::random(&mut context.random);
+        let (dx, dz) = match rotation {
+            Rotation::None => (5, 5),
+            Rotation::Clockwise90 => (-5, 5),
+            Rotation::Clockwise180 => (-5, -5),
+            Rotation::Counterclockwise90 => (5, -5),
+        };
+        let start = BlockPos::new(x, context.env.lowest_y(x, z, dx, dz), z);
+        if start.y < 60 {
+            return None;
+        }
+        Some(GenerationStub {
+            position: start,
+            generator: Box::new(
+                move |builder: &mut PiecesBuilder, context: &mut GenerationContext<'_>| {
+                    for piece in generate_mansion(start, rotation, &mut context.random) {
+                        builder.add(Box::new(piece));
+                    }
+                },
+            ),
+        })
+    }
+
+    /// `afterPlace`: under every column of the chunk whose block at the mansion's bottom y is
+    /// not air and lies inside a piece, fills air and liquids with cobblestone down to the
+    /// first other block (stopping above the world's bottom).
+    fn after_place(&self, context: &mut PostProcessContext<'_, '_>, pieces: &mut [Box<dyn Piece>]) {
+        let Some(bbox) = pieces_bbox(pieces) else {
+            return;
+        };
+        let level = &mut *context.level;
+        let min_y = level.min_y();
+        let chunk_box = context.chunk_box;
+        let cobblestone = known().cobblestone;
+        for x in chunk_box.min_x..=chunk_box.max_x {
+            for z in chunk_box.min_z..=chunk_box.max_z {
+                let top = BlockPos::new(x, bbox.min_y, z);
+                if level.is_empty(top)
+                    || !bbox.is_inside(top)
+                    || !pieces.iter().any(|piece| piece.bbox().is_inside(top))
+                {
+                    continue;
+                }
+                for y in (min_y + 1..bbox.min_y).rev() {
+                    let pos = BlockPos::new(x, y, z);
+                    if !level.is_empty(pos) && !is_liquid(level.block(pos)) {
+                        break;
+                    }
+                    level.set_block(pos, cobblestone, 2);
+                }
+            }
+        }
+    }
+}
+
+/// `BlockState.liquid()`.
+fn is_liquid(state: u16) -> bool {
+    plank_data::physics::block_of_state(state).is_some_and(|facts| facts.liquid)
+}
+
+/// The states the mansion places itself.
+struct Known {
+    cobblestone: u16,
+    chest: u16,
+    air: u16,
+}
+
+fn known() -> &'static Known {
+    static KNOWN: OnceLock<Known> = OnceLock::new();
+    KNOWN.get_or_init(|| {
+        let state = |name: &str| plank_data::blocks::default_state(name).unwrap_or(0);
+        Known {
+            cobblestone: state("minecraft:cobblestone"),
+            chest: state("minecraft:chest"),
+            air: state("minecraft:air"),
+        }
+    })
+}
+
+/// `WoodlandMansionPieces.generateMansion`: plans the grid with `random` and returns the
+/// pieces in vanilla's order.
+pub fn generate_mansion(
+    origin: BlockPos,
+    rotation: Rotation,
+    random: &mut Random,
+) -> Vec<MansionPiece> {
+    let grid = MansionGrid::new(random);
+    let mut placer = PiecePlacer {
+        random,
+        pieces: Vec::new(),
+        start_x: 0,
+        start_y: 0,
+    };
+    placer.create_mansion(origin, rotation, &grid);
+    placer.pieces
+}
+
+// ---------------------------------------------------------------------------------------------
+// Grid planner
+
+const CLEAR: i32 = 0;
+const CORRIDOR: i32 = 1;
+const ROOM: i32 = 2;
+const START_ROOM: i32 = 3;
+const TEST_ROOM: i32 = 4;
+const BLOCKED: i32 = 5;
+const ROOM_1X1: i32 = 0x1_0000;
+const ROOM_1X2: i32 = 0x2_0000;
+const ROOM_2X2: i32 = 0x4_0000;
+const ROOM_ORIGIN_FLAG: i32 = 0x10_0000;
+const ROOM_DOOR_FLAG: i32 = 0x20_0000;
+const ROOM_STAIRS_FLAG: i32 = 0x40_0000;
+const ROOM_CORRIDOR_FLAG: i32 = 0x80_0000;
+const ROOM_TYPE_MASK: i32 = 0xF_0000;
+const ROOM_ID_MASK: i32 = 0xFFFF;
+
+/// The x step of a horizontal direction (`getStepX`).
+const fn step_x(direction: Direction) -> i32 {
+    match direction {
+        Direction::East => 1,
+        Direction::West => -1,
+        _ => 0,
+    }
+}
+
+/// The z step of a horizontal direction (`getStepZ`); the grid's y axis.
+const fn step_z(direction: Direction) -> i32 {
+    match direction {
+        Direction::South => 1,
+        Direction::North => -1,
+        _ => 0,
+    }
+}
+
+/// `SimpleGrid`: a fixed grid of ints that answers a default value outside.
+#[derive(Debug, Clone)]
+struct SimpleGrid {
+    cells: Vec<i32>,
+    width: i32,
+    height: i32,
+    outside: i32,
+}
+
+impl SimpleGrid {
+    fn new(width: i32, height: i32, outside: i32) -> Self {
+        Self {
+            cells: vec![0; usize::try_from(width * height).unwrap_or(0)],
+            width,
+            height,
+            outside,
+        }
+    }
+
+    fn index(&self, x: i32, y: i32) -> Option<usize> {
+        (x >= 0 && x < self.width && y >= 0 && y < self.height)
+            .then(|| usize::try_from(x * self.height + y).ok())
+            .flatten()
+    }
+
+    fn set(&mut self, x: i32, y: i32, value: i32) {
+        if let Some(index) = self.index(x, y) {
+            self.cells[index] = value;
+        }
+    }
+
+    fn fill(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, value: i32) {
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                self.set(x, y, value);
+            }
+        }
+    }
+
+    fn get(&self, x: i32, y: i32) -> i32 {
+        self.index(x, y)
+            .map_or(self.outside, |index| self.cells[index])
+    }
+
+    fn set_if(&mut self, x: i32, y: i32, if_value: i32, value: i32) {
+        if self.get(x, y) == if_value {
+            self.set(x, y, value);
+        }
+    }
+
+    fn edges_to(&self, x: i32, y: i32, value: i32) -> bool {
+        self.get(x - 1, y) == value
+            || self.get(x + 1, y) == value
+            || self.get(x, y + 1) == value
+            || self.get(x, y - 1) == value
+    }
+}
+
+/// `MansionGrid.isHouse`: a corridor, room, start room or test room cell.
+fn is_house(grid: &SimpleGrid, x: i32, y: i32) -> bool {
+    matches!(grid.get(x, y), CORRIDOR | ROOM | START_ROOM | TEST_ROOM)
+}
+
+/// `MansionGrid`: the base grid, the third floor grid and the room grid of each floor.
+#[derive(Debug)]
+struct MansionGrid {
+    base: SimpleGrid,
+    third: SimpleGrid,
+    rooms: [SimpleGrid; 3],
+    entrance_x: i32,
+    entrance_y: i32,
+}
+
+impl MansionGrid {
+    fn new(random: &mut Random) -> Self {
+        let (ex, ey) = (7, 4);
+        let mut base = SimpleGrid::new(11, 11, BLOCKED);
+        base.fill(ex, ey, ex + 1, ey + 1, START_ROOM);
+        base.fill(ex - 1, ey, ex - 1, ey + 1, ROOM);
+        base.fill(ex + 2, ey - 2, ex + 3, ey + 3, BLOCKED);
+        base.fill(ex + 1, ey - 2, ex + 1, ey - 1, CORRIDOR);
+        base.fill(ex + 1, ey + 2, ex + 1, ey + 3, CORRIDOR);
+        base.set(ex - 1, ey - 1, CORRIDOR);
+        base.set(ex - 1, ey + 2, CORRIDOR);
+        base.fill(0, 0, 11, 1, BLOCKED);
+        base.fill(0, 9, 11, 11, BLOCKED);
+        recursive_corridor(random, &mut base, ex, ey - 2, Direction::West, 6);
+        recursive_corridor(random, &mut base, ex, ey + 3, Direction::West, 6);
+        recursive_corridor(random, &mut base, ex - 2, ey - 1, Direction::West, 3);
+        recursive_corridor(random, &mut base, ex - 2, ey + 2, Direction::West, 3);
+        while clean_edges(&mut base) {}
+        let mut rooms = [
+            SimpleGrid::new(11, 11, BLOCKED),
+            SimpleGrid::new(11, 11, BLOCKED),
+            SimpleGrid::new(11, 11, BLOCKED),
+        ];
+        identify_rooms(random, &base, &mut rooms[0]);
+        identify_rooms(random, &base, &mut rooms[1]);
+        rooms[0].fill(ex + 1, ey, ex + 1, ey + 1, ROOM_CORRIDOR_FLAG);
+        rooms[1].fill(ex + 1, ey, ex + 1, ey + 1, ROOM_CORRIDOR_FLAG);
+        let third = SimpleGrid::new(base.width, base.height, BLOCKED);
+        let mut grid = Self {
+            base,
+            third,
+            rooms,
+            entrance_x: ex,
+            entrance_y: ey,
+        };
+        grid.setup_third_floor(random);
+        let Self { third, rooms, .. } = &mut grid;
+        identify_rooms(random, third, &mut rooms[2]);
+        grid
+    }
+
+    /// `isRoomId(grid, x, y, floor, roomId)` (the grid argument is unused, as in vanilla).
+    fn is_room_id(&self, x: i32, y: i32, floor: usize, room_id: i32) -> bool {
+        (self.rooms[floor].get(x, y) & ROOM_ID_MASK) == room_id
+    }
+
+    /// `get1x2RoomDirection`: the first horizontal neighbour of the same room.
+    fn room_1x2_direction(&self, x: i32, y: i32, floor: usize, room_id: i32) -> Option<Direction> {
+        HORIZONTAL
+            .into_iter()
+            .find(|&d| self.is_room_id(x + step_x(d), y + step_z(d), floor, room_id))
+    }
+
+    /// `setupThirdFloor`.
+    fn setup_third_floor(&mut self, random: &mut Random) {
+        let (width, height) = (self.third.width, self.third.height);
+        let mut potential = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let data = self.rooms[1].get(x, y);
+                if data & ROOM_TYPE_MASK == ROOM_1X2 && data & ROOM_DOOR_FLAG == ROOM_DOOR_FLAG {
+                    potential.push((x, y));
+                }
+            }
+        }
+        if potential.is_empty() {
+            self.third.fill(0, 0, width, height, BLOCKED);
+            return;
+        }
+        let pick = random.next_int_bounded(i32::try_from(potential.len()).unwrap_or(i32::MAX));
+        let (rx, ry) = potential[usize::try_from(pick).unwrap_or(0)];
+        let data = self.rooms[1].get(rx, ry);
+        self.rooms[1].set(rx, ry, data | ROOM_STAIRS_FLAG);
+        // A 1 × 2 room always has a neighbour of its own; north stands in for the impossible
+        // case.
+        let direction = self
+            .room_1x2_direction(rx, ry, 1, data & ROOM_ID_MASK)
+            .unwrap_or(Direction::North);
+        let (end_x, end_y) = (rx + step_x(direction), ry + step_z(direction));
+        for y in 0..height {
+            for x in 0..width {
+                if !is_house(&self.base, x, y) {
+                    self.third.set(x, y, BLOCKED);
+                } else if x == rx && y == ry {
+                    self.third.set(x, y, START_ROOM);
+                } else if x == end_x && y == end_y {
+                    self.third.set(x, y, START_ROOM);
+                    self.rooms[2].set(x, y, ROOM_CORRIDOR_FLAG);
+                }
+            }
+        }
+        let corridors: Vec<Direction> = HORIZONTAL
+            .into_iter()
+            .filter(|&d| self.third.get(end_x + step_x(d), end_y + step_z(d)) == CLEAR)
+            .collect();
+        if corridors.is_empty() {
+            self.third.fill(0, 0, width, height, BLOCKED);
+            self.rooms[1].set(rx, ry, data);
+        } else {
+            let pick = random.next_int_bounded(i32::try_from(corridors.len()).unwrap_or(i32::MAX));
+            let heading = corridors[usize::try_from(pick).unwrap_or(0)];
+            recursive_corridor(
+                random,
+                &mut self.third,
+                end_x + step_x(heading),
+                end_y + step_z(heading),
+                heading,
+                4,
+            );
+            while clean_edges(&mut self.third) {}
+        }
+    }
+}
+
+/// `recursiveCorridor`: lays a corridor cell, tries up to eight random turns to continue,
+/// and marks the clear cells around it as rooms.
+fn recursive_corridor(
+    random: &mut Random,
+    grid: &mut SimpleGrid,
+    x: i32,
+    y: i32,
+    heading: Direction,
+    depth: i32,
+) {
+    if depth <= 0 {
+        return;
+    }
+    let (hx, hy) = (step_x(heading), step_z(heading));
+    grid.set(x, y, CORRIDOR);
+    grid.set_if(x + hx, y + hy, CLEAR, CORRIDOR);
+    for _ in 0..8 {
+        let next = from_data_2d(random.next_int_bounded(4));
+        if next != heading.opposite() && (next != Direction::East || !random.next_boolean()) {
+            let (nx, ny) = (x + hx, y + hy);
+            let (sx, sy) = (step_x(next), step_z(next));
+            if grid.get(nx + sx, ny + sy) == CLEAR && grid.get(nx + sx * 2, ny + sy * 2) == CLEAR {
+                recursive_corridor(random, grid, nx + sx, ny + sy, next, depth - 1);
+                break;
+            }
+        }
+    }
+    let (cw, ccw) = (clockwise(heading), counter_clockwise(heading));
+    let (cx, cy) = (step_x(cw), step_z(cw));
+    let (ax, ay) = (step_x(ccw), step_z(ccw));
+    grid.set_if(x + cx, y + cy, CLEAR, ROOM);
+    grid.set_if(x + ax, y + ay, CLEAR, ROOM);
+    grid.set_if(x + hx + cx, y + hy + cy, CLEAR, ROOM);
+    grid.set_if(x + hx + ax, y + hy + ay, CLEAR, ROOM);
+    grid.set_if(x + hx * 2, y + hy * 2, CLEAR, ROOM);
+    grid.set_if(x + cx * 2, y + cy * 2, CLEAR, ROOM);
+    grid.set_if(x + ax * 2, y + ay * 2, CLEAR, ROOM);
+}
+
+/// `cleanEdges`: turns clear cells with three house neighbours, or two and at most one
+/// diagonal, into rooms; whether anything changed.
+fn clean_edges(grid: &mut SimpleGrid) -> bool {
+    let mut touched = false;
+    for y in 0..grid.height {
+        for x in 0..grid.width {
+            if grid.get(x, y) != CLEAR {
+                continue;
+            }
+            let direct = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .into_iter()
+                .filter(|&(dx, dy)| is_house(grid, x + dx, y + dy))
+                .count();
+            if direct >= 3 {
+                grid.set(x, y, ROOM);
+                touched = true;
+            } else if direct == 2 {
+                let diagonal = [(1, 1), (-1, 1), (1, -1), (-1, -1)]
+                    .into_iter()
+                    .filter(|&(dx, dy)| is_house(grid, x + dx, y + dy))
+                    .count();
+                if diagonal <= 1 {
+                    grid.set(x, y, ROOM);
+                    touched = true;
+                }
+            }
+        }
+    }
+    touched
+}
+
+/// `identifyRooms`: groups the room cells of `from` (in a shuffled order) into 2 × 2, 1 × 2
+/// and 1 × 1 rooms written into `rooms`, each with its door cell (or none: a secret room).
+fn identify_rooms(random: &mut Random, from: &SimpleGrid, rooms: &mut SimpleGrid) {
+    let mut cells = Vec::new();
+    for y in 0..from.height {
+        for x in 0..from.width {
+            if from.get(x, y) == ROOM {
+                cells.push((x, y));
+            }
+        }
+    }
+    crate::structure::shuffle(&mut cells, random);
+    let mut room_id = 10;
+    for (x, y) in cells {
+        if rooms.get(x, y) != CLEAR {
+            continue;
+        }
+        let free = |dx: i32, dy: i32| {
+            rooms.get(x + dx, y + dy) == CLEAR && from.get(x + dx, y + dy) == ROOM
+        };
+        let free_rooms = |dx: i32, dy: i32| rooms.get(x + dx, y + dy) == CLEAR;
+        let is_room = |dx: i32, dy: i32| from.get(x + dx, y + dy) == ROOM;
+        let (mut x0, mut x1, mut y0, mut y1) = (x, x, y, y);
+        let mut kind = ROOM_1X1;
+        if free_rooms(1, 0)
+            && free_rooms(0, 1)
+            && free_rooms(1, 1)
+            && is_room(1, 0)
+            && is_room(0, 1)
+            && is_room(1, 1)
+        {
+            x1 += 1;
+            y1 += 1;
+            kind = ROOM_2X2;
+        } else if free_rooms(-1, 0)
+            && free_rooms(0, 1)
+            && free_rooms(-1, 1)
+            && is_room(-1, 0)
+            && is_room(0, 1)
+            && is_room(-1, 1)
+        {
+            x0 -= 1;
+            y1 += 1;
+            kind = ROOM_2X2;
+        } else if free_rooms(-1, 0)
+            && free_rooms(0, -1)
+            && free_rooms(-1, -1)
+            && is_room(-1, 0)
+            && is_room(0, -1)
+            && is_room(-1, -1)
+        {
+            x0 -= 1;
+            y0 -= 1;
+            kind = ROOM_2X2;
+        } else if free(1, 0) {
+            x1 += 1;
+            kind = ROOM_1X2;
+        } else if free(0, 1) {
+            y1 += 1;
+            kind = ROOM_1X2;
+        } else if free(-1, 0) {
+            x0 -= 1;
+            kind = ROOM_1X2;
+        } else if free(0, -1) {
+            y0 -= 1;
+            kind = ROOM_1X2;
+        }
+        let mut door_x = if random.next_boolean() { x0 } else { x1 };
+        let mut door_y = if random.next_boolean() { y0 } else { y1 };
+        let mut door_flag = ROOM_DOOR_FLAG;
+        let other_x = |v: i32| if v == x0 { x1 } else { x0 };
+        let other_y = |v: i32| if v == y0 { y1 } else { y0 };
+        if !from.edges_to(door_x, door_y, CORRIDOR) {
+            door_x = other_x(door_x);
+            door_y = other_y(door_y);
+            if !from.edges_to(door_x, door_y, CORRIDOR) {
+                door_y = other_y(door_y);
+                if !from.edges_to(door_x, door_y, CORRIDOR) {
+                    door_x = other_x(door_x);
+                    door_y = other_y(door_y);
+                    if !from.edges_to(door_x, door_y, CORRIDOR) {
+                        door_flag = 0;
+                        door_x = x0;
+                        door_y = y0;
+                    }
+                }
+            }
+        }
+        for ry in y0..=y1 {
+            for rx in x0..=x1 {
+                if rx == door_x && ry == door_y {
+                    rooms.set(rx, ry, ROOM_ORIGIN_FLAG | door_flag | kind | room_id);
+                } else {
+                    rooms.set(rx, ry, kind | room_id);
+                }
+            }
+        }
+        room_id += 1;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Room collections
+
+/// `FirstFloorRoomCollection` / `SecondFloorRoomCollection` (the third floor uses the
+/// second floor's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Floor {
+    First,
+    Upper,
+}
+
+impl Floor {
+    fn draw(random: &mut Random, prefix: &str, bound: i32) -> String {
+        format!("{prefix}{}", random.next_int_bounded(bound) + 1)
+    }
+
+    fn room_1x1(self, random: &mut Random) -> String {
+        match self {
+            Self::First => Self::draw(random, "1x1_a", 5),
+            Self::Upper => Self::draw(random, "1x1_b", 5),
+        }
+    }
+
+    fn room_1x1_secret(random: &mut Random) -> String {
+        Self::draw(random, "1x1_as", 4)
+    }
+
+    fn room_1x2_side(self, random: &mut Random, stairs: bool) -> String {
+        match self {
+            Self::First => Self::draw(random, "1x2_a", 9),
+            Self::Upper if stairs => "1x2_c_stairs".to_owned(),
+            Self::Upper => Self::draw(random, "1x2_c", 4),
+        }
+    }
+
+    fn room_1x2_front(self, random: &mut Random, stairs: bool) -> String {
+        match self {
+            Self::First => Self::draw(random, "1x2_b", 5),
+            Self::Upper if stairs => "1x2_d_stairs".to_owned(),
+            Self::Upper => Self::draw(random, "1x2_d", 5),
+        }
+    }
+
+    fn room_1x2_secret(self, random: &mut Random) -> String {
+        match self {
+            Self::First => Self::draw(random, "1x2_s", 2),
+            Self::Upper => Self::draw(random, "1x2_se", 1),
+        }
+    }
+
+    fn room_2x2(self, random: &mut Random) -> String {
+        match self {
+            Self::First => Self::draw(random, "2x2_a", 4),
+            Self::Upper => Self::draw(random, "2x2_b", 5),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Piece placer
+
+/// `pos.relative(direction, distance)`.
+const fn rel(pos: BlockPos, direction: Direction, distance: i32) -> BlockPos {
+    offset(
+        pos,
+        step_x(direction) * distance,
+        match direction {
+            Direction::Up => distance,
+            Direction::Down => -distance,
+            _ => 0,
+        },
+        step_z(direction) * distance,
+    )
+}
+
+/// `BlockPos.rotate(rotation)` around the origin.
+const fn rotate_pos(pos: BlockPos, rotation: Rotation) -> BlockPos {
+    match rotation {
+        Rotation::None => pos,
+        Rotation::Clockwise90 => BlockPos::new(-pos.z, pos.y, pos.x),
+        Rotation::Clockwise180 => BlockPos::new(-pos.x, pos.y, -pos.z),
+        Rotation::Counterclockwise90 => BlockPos::new(pos.z, pos.y, -pos.x),
+    }
+}
+
+/// `PlacementData`: where the outer wall walk is.
+#[derive(Debug, Clone)]
+struct WallWalk {
+    rotation: Rotation,
+    position: BlockPos,
+    wall: &'static str,
+}
+
+/// `MansionPiecePlacer`.
+struct PiecePlacer<'r> {
+    random: &'r mut Random,
+    pieces: Vec<MansionPiece>,
+    start_x: i32,
+    start_y: i32,
+}
+
+impl PiecePlacer<'_> {
+    fn add(&mut self, name: &str, position: BlockPos, rotation: Rotation) {
+        self.add_mirrored(name, position, rotation, Mirror::None);
+    }
+
+    fn add_mirrored(&mut self, name: &str, position: BlockPos, rotation: Rotation, mirror: Mirror) {
+        // Every name the planner uses is a decoded template (checked when the generator was
+        // built), so no piece is ever skipped here.
+        if let Some(piece) = MansionPiece::new(name, position, rotation, mirror) {
+            self.pieces.push(piece);
+        }
+    }
+
+    /// The position of grid cell (`x`, `y`) from `origin` (`8 + (y - startY) * 8` south and
+    /// `(x - startX) * 8 + east` east).
+    fn cell(&self, origin: BlockPos, rotation: Rotation, x: i32, y: i32, east: i32) -> BlockPos {
+        let pos = rel(
+            origin,
+            rotation.rotate_direction(Direction::South),
+            8 + (y - self.start_y) * 8,
+        );
+        rel(
+            pos,
+            rotation.rotate_direction(Direction::East),
+            east + (x - self.start_x) * 8,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "mirrors the vanilla method step by step"
+    )]
+    fn create_mansion(&mut self, origin: BlockPos, rotation: Rotation, mansion: &MansionGrid) {
+        let mut data = WallWalk {
+            rotation,
+            position: origin,
+            wall: "wall_flat",
+        };
+        self.entrance(&mut data);
+        let mut second = WallWalk {
+            rotation: data.rotation,
+            position: offset(data.position, 0, 8, 0),
+            wall: "wall_window",
+        };
+        let base = &mansion.base;
+        let third = &mansion.third;
+        self.start_x = mansion.entrance_x + 1;
+        self.start_y = mansion.entrance_y + 1;
+        let (end_x, end_y) = (mansion.entrance_x + 1, mansion.entrance_y);
+        let (sx, sy) = (self.start_x, self.start_y);
+        self.traverse_outer_walls(&mut data, base, sx, sy, end_x, end_y);
+        self.traverse_outer_walls(&mut second, base, sx, sy, end_x, end_y);
+        let mut third_walk = WallWalk {
+            rotation: data.rotation,
+            position: offset(data.position, 0, 19, 0),
+            wall: "wall_window",
+        };
+        'search: for y in 0..third.height {
+            for x in (0..third.width).rev() {
+                if is_house(third, x, y) {
+                    third_walk.position = rel(
+                        third_walk.position,
+                        rotation.rotate_direction(Direction::South),
+                        8 + (y - self.start_y) * 8,
+                    );
+                    third_walk.position = rel(
+                        third_walk.position,
+                        rotation.rotate_direction(Direction::East),
+                        (x - self.start_x) * 8,
+                    );
+                    self.traverse_wall_piece(&mut third_walk);
+                    self.traverse_outer_walls(&mut third_walk, third, x, y, x, y);
+                    break 'search;
+                }
+            }
+        }
+        self.create_roof(offset(origin, 0, 16, 0), rotation, base, Some(third));
+        self.create_roof(offset(origin, 0, 27, 0), rotation, third, None);
+
+        let south = |r: Rotation| r.rotate_direction(Direction::South);
+        let east = |r: Rotation| r.rotate_direction(Direction::East);
+        let west = |r: Rotation| r.rotate_direction(Direction::West);
+        let north = |r: Rotation| r.rotate_direction(Direction::North);
+        for floor_num in 0..3usize {
+            let floor_y =
+                8 * i32::try_from(floor_num).unwrap_or(0) + if floor_num == 2 { 3 } else { 0 };
+            let floor_origin = offset(origin, 0, floor_y, 0);
+            let rooms = &mansion.rooms[floor_num];
+            let grid = if floor_num == 2 { third } else { base };
+            let collection = if floor_num == 0 {
+                Floor::First
+            } else {
+                Floor::Upper
+            };
+            let south_piece = if floor_num == 0 {
+                "carpet_south_1"
+            } else {
+                "carpet_south_2"
+            };
+            let west_piece = if floor_num == 0 {
+                "carpet_west_1"
+            } else {
+                "carpet_west_2"
+            };
+            let joins = |x: i32, y: i32| {
+                grid.get(x, y) == CORRIDOR
+                    || rooms.get(x, y) & ROOM_CORRIDOR_FLAG == ROOM_CORRIDOR_FLAG
+            };
+            for y in 0..grid.height {
+                for x in 0..grid.width {
+                    if grid.get(x, y) != CORRIDOR {
+                        continue;
+                    }
+                    let pos = self.cell(floor_origin, rotation, x, y, 0);
+                    self.add("corridor_floor", pos, rotation);
+                    if joins(x, y - 1) {
+                        self.add(
+                            "carpet_north",
+                            offset(rel(pos, east(rotation), 1), 0, 1, 0),
+                            rotation,
+                        );
+                    }
+                    if joins(x + 1, y) {
+                        let p = rel(rel(pos, south(rotation), 1), east(rotation), 5);
+                        self.add("carpet_east", offset(p, 0, 1, 0), rotation);
+                    }
+                    if joins(x, y + 1) {
+                        let p = rel(rel(pos, south(rotation), 5), west(rotation), 1);
+                        self.add(south_piece, p, rotation);
+                    }
+                    if joins(x - 1, y) {
+                        let p = rel(rel(pos, west(rotation), 1), north(rotation), 1);
+                        self.add(west_piece, p, rotation);
+                    }
+                }
+            }
+
+            let wall_piece = if floor_num == 0 {
+                "indoors_wall_1"
+            } else {
+                "indoors_wall_2"
+            };
+            let door_piece = if floor_num == 0 {
+                "indoors_door_1"
+            } else {
+                "indoors_door_2"
+            };
+            for y in 0..grid.height {
+                for x in 0..grid.width {
+                    let mut third_start = floor_num == 2 && grid.get(x, y) == START_ROOM;
+                    if grid.get(x, y) != ROOM && !third_start {
+                        continue;
+                    }
+                    let room_data = rooms.get(x, y);
+                    let room_type = room_data & ROOM_TYPE_MASK;
+                    let room_id = room_data & ROOM_ID_MASK;
+                    third_start =
+                        third_start && room_data & ROOM_CORRIDOR_FLAG == ROOM_CORRIDOR_FLAG;
+                    let mut door_dirs = Vec::new();
+                    if room_data & ROOM_DOOR_FLAG == ROOM_DOOR_FLAG {
+                        for direction in HORIZONTAL {
+                            if grid.get(x + step_x(direction), y + step_z(direction)) == CORRIDOR {
+                                door_dirs.push(direction);
+                            }
+                        }
+                    }
+                    let door_dir = if door_dirs.is_empty() {
+                        (room_data & ROOM_ORIGIN_FLAG == ROOM_ORIGIN_FLAG).then_some(Direction::Up)
+                    } else {
+                        let pick = self
+                            .random
+                            .next_int_bounded(i32::try_from(door_dirs.len()).unwrap_or(i32::MAX));
+                        Some(door_dirs[usize::try_from(pick).unwrap_or(0)])
+                    };
+                    let room_pos = self.cell(floor_origin, rotation, x, y, -1);
+                    let pick = |side: Direction| {
+                        if door_dir == Some(side) {
+                            door_piece
+                        } else {
+                            wall_piece
+                        }
+                    };
+                    if is_house(grid, x - 1, y) && !mansion.is_room_id(x - 1, y, floor_num, room_id)
+                    {
+                        self.add(pick(Direction::West), room_pos, rotation);
+                    }
+                    if grid.get(x + 1, y) == CORRIDOR && !third_start {
+                        let p = rel(room_pos, east(rotation), 8);
+                        self.add(pick(Direction::East), p, rotation);
+                    }
+                    if is_house(grid, x, y + 1) && !mansion.is_room_id(x, y + 1, floor_num, room_id)
+                    {
+                        let p = rel(rel(room_pos, south(rotation), 7), east(rotation), 7);
+                        self.add(
+                            pick(Direction::South),
+                            p,
+                            rotation.then(Rotation::Clockwise90),
+                        );
+                    }
+                    if grid.get(x, y - 1) == CORRIDOR && !third_start {
+                        let p = rel(rel(room_pos, north(rotation), 1), east(rotation), 7);
+                        self.add(
+                            pick(Direction::North),
+                            p,
+                            rotation.then(Rotation::Clockwise90),
+                        );
+                    }
+                    match (room_type, door_dir) {
+                        (ROOM_1X1, _) => self.room_1x1(room_pos, rotation, door_dir, collection),
+                        (ROOM_1X2, Some(door)) => {
+                            let room_dir = mansion.room_1x2_direction(x, y, floor_num, room_id);
+                            let stairs = room_data & ROOM_STAIRS_FLAG == ROOM_STAIRS_FLAG;
+                            self.room_1x2(room_pos, rotation, room_dir, door, collection, stairs);
+                        }
+                        (ROOM_2X2, Some(Direction::Up)) => {
+                            self.room_2x2_secret(room_pos, rotation);
+                        }
+                        (ROOM_2X2, Some(door)) => {
+                            let mut room_dir = clockwise(door);
+                            if !mansion.is_room_id(
+                                x + step_x(room_dir),
+                                y + step_z(room_dir),
+                                floor_num,
+                                room_id,
+                            ) {
+                                room_dir = room_dir.opposite();
+                            }
+                            self.room_2x2(room_pos, rotation, room_dir, door, collection);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// `traverseOuterWalls`: walks the outline of `grid` clockwise from (`start_x`,
+    /// `start_y`) heading south, placing walls and corners, until it is back at
+    /// (`end_x`, `end_y`) heading south.
+    fn traverse_outer_walls(
+        &mut self,
+        data: &mut WallWalk,
+        grid: &SimpleGrid,
+        start_x: i32,
+        start_y: i32,
+        end_x: i32,
+        end_y: i32,
+    ) {
+        let (mut gx, mut gy) = (start_x, start_y);
+        let start_direction = Direction::South;
+        let mut direction = start_direction;
+        loop {
+            let (dx, dy) = (step_x(direction), step_z(direction));
+            let ccw = counter_clockwise(direction);
+            if !is_house(grid, gx + dx, gy + dy) {
+                self.traverse_turn(data);
+                direction = clockwise(direction);
+                if gx != end_x || gy != end_y || start_direction != direction {
+                    self.traverse_wall_piece(data);
+                }
+            } else if is_house(grid, gx + dx + step_x(ccw), gy + dy + step_z(ccw)) {
+                Self::traverse_inner_turn(data);
+                gx += dx;
+                gy += dy;
+                direction = ccw;
+            } else {
+                gx += dx;
+                gy += dy;
+                if gx != end_x || gy != end_y || start_direction != direction {
+                    self.traverse_wall_piece(data);
+                }
+            }
+            if gx == end_x && gy == end_y && start_direction == direction {
+                break;
+            }
+        }
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "mirrors the vanilla method step by step"
+    )]
+    fn create_roof(
+        &mut self,
+        roof_origin: BlockPos,
+        rotation: Rotation,
+        grid: &SimpleGrid,
+        above: Option<&SimpleGrid>,
+    ) {
+        let (n, e, s, w) = (
+            rotation.rotate_direction(Direction::North),
+            rotation.rotate_direction(Direction::East),
+            rotation.rotate_direction(Direction::South),
+            rotation.rotate_direction(Direction::West),
+        );
+        let cw90 = rotation.then(Rotation::Clockwise90);
+        let cw180 = rotation.then(Rotation::Clockwise180);
+        let ccw90 = rotation.then(Rotation::Counterclockwise90);
+        let house = |x: i32, y: i32| is_house(grid, x, y);
+        let covered = |x: i32, y: i32| above.is_some_and(|above| is_house(above, x, y));
+        for y in 0..grid.height {
+            for x in 0..grid.width {
+                let position = self.cell(roof_origin, rotation, x, y, 0);
+                if !house(x, y) || covered(x, y) {
+                    continue;
+                }
+                self.add("roof", offset(position, 0, 3, 0), rotation);
+                if !house(x + 1, y) {
+                    self.add("roof_front", rel(position, e, 6), rotation);
+                }
+                if !house(x - 1, y) {
+                    self.add("roof_front", rel(rel(position, e, 0), s, 7), cw180);
+                }
+                if !house(x, y - 1) {
+                    self.add("roof_front", rel(position, w, 1), ccw90);
+                }
+                if !house(x, y + 1) {
+                    self.add("roof_front", rel(rel(position, e, 6), s, 6), cw90);
+                }
+            }
+        }
+        if above.is_some() {
+            for y in 0..grid.height {
+                for x in 0..grid.width {
+                    let position = self.cell(roof_origin, rotation, x, y, 0);
+                    if !house(x, y) || !covered(x, y) {
+                        continue;
+                    }
+                    if !house(x + 1, y) {
+                        self.add("small_wall", rel(position, e, 7), rotation);
+                    }
+                    if !house(x - 1, y) {
+                        self.add("small_wall", rel(rel(position, w, 1), s, 6), cw180);
+                    }
+                    if !house(x, y - 1) {
+                        self.add("small_wall", rel(rel(position, w, 0), n, 1), ccw90);
+                    }
+                    if !house(x, y + 1) {
+                        self.add("small_wall", rel(rel(position, e, 6), s, 7), cw90);
+                    }
+                    if !house(x + 1, y) {
+                        if !house(x, y - 1) {
+                            self.add(
+                                "small_wall_corner",
+                                rel(rel(position, e, 7), n, 2),
+                                rotation,
+                            );
+                        }
+                        if !house(x, y + 1) {
+                            self.add("small_wall_corner", rel(rel(position, e, 8), s, 7), cw90);
+                        }
+                    }
+                    if !house(x - 1, y) {
+                        if !house(x, y - 1) {
+                            self.add("small_wall_corner", rel(rel(position, w, 2), n, 1), ccw90);
+                        }
+                        if !house(x, y + 1) {
+                            self.add("small_wall_corner", rel(rel(position, w, 1), s, 8), cw180);
+                        }
+                    }
+                }
+            }
+        }
+        for y in 0..grid.height {
+            for x in 0..grid.width {
+                let position = self.cell(roof_origin, rotation, x, y, 0);
+                if !house(x, y) || covered(x, y) {
+                    continue;
+                }
+                if !house(x + 1, y) {
+                    let p2 = rel(position, e, 6);
+                    if !house(x, y + 1) {
+                        self.add("roof_corner", rel(p2, s, 6), rotation);
+                    } else if house(x + 1, y + 1) {
+                        self.add("roof_inner_corner", rel(p2, s, 5), rotation);
+                    }
+                    if !house(x, y - 1) {
+                        self.add("roof_corner", p2, ccw90);
+                    } else if house(x + 1, y - 1) {
+                        self.add("roof_inner_corner", rel(rel(position, e, 9), n, 2), cw90);
+                    }
+                }
+                if !house(x - 1, y) {
+                    let p2 = rel(rel(position, e, 0), s, 0);
+                    if !house(x, y + 1) {
+                        self.add("roof_corner", rel(p2, s, 6), cw90);
+                    } else if house(x - 1, y + 1) {
+                        self.add("roof_inner_corner", rel(rel(p2, s, 8), w, 3), ccw90);
+                    }
+                    if !house(x, y - 1) {
+                        self.add("roof_corner", p2, cw180);
+                    } else if house(x - 1, y - 1) {
+                        self.add("roof_inner_corner", rel(p2, s, 1), cw180);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `entrance`: the entrance piece 9 blocks west, then the walk moves 16 blocks south.
+    fn entrance(&mut self, data: &mut WallWalk) {
+        let west = data.rotation.rotate_direction(Direction::West);
+        self.add("entrance", rel(data.position, west, 9), data.rotation);
+        data.position = rel(
+            data.position,
+            data.rotation.rotate_direction(Direction::South),
+            16,
+        );
+    }
+
+    /// `traverseWallPiece`.
+    fn traverse_wall_piece(&mut self, data: &mut WallWalk) {
+        let east = data.rotation.rotate_direction(Direction::East);
+        self.add(data.wall, rel(data.position, east, 7), data.rotation);
+        data.position = rel(
+            data.position,
+            data.rotation.rotate_direction(Direction::South),
+            8,
+        );
+    }
+
+    /// `traverseTurn`: an outer corner, turning the walk clockwise.
+    fn traverse_turn(&mut self, data: &mut WallWalk) {
+        let south = data.rotation.rotate_direction(Direction::South);
+        data.position = rel(data.position, south, -1);
+        self.add("wall_corner", data.position, data.rotation);
+        data.position = rel(data.position, south, -7);
+        data.position = rel(
+            data.position,
+            data.rotation.rotate_direction(Direction::West),
+            -6,
+        );
+        data.rotation = data.rotation.then(Rotation::Clockwise90);
+    }
+
+    /// `traverseInnerTurn`: an inner corner, turning the walk counter-clockwise.
+    fn traverse_inner_turn(data: &mut WallWalk) {
+        data.position = rel(
+            data.position,
+            data.rotation.rotate_direction(Direction::South),
+            6,
+        );
+        data.position = rel(
+            data.position,
+            data.rotation.rotate_direction(Direction::East),
+            8,
+        );
+        data.rotation = data.rotation.then(Rotation::Counterclockwise90);
+    }
+
+    /// `addRoom1x1`.
+    fn room_1x1(
+        &mut self,
+        room_pos: BlockPos,
+        rotation: Rotation,
+        door: Option<Direction>,
+        floor: Floor,
+    ) {
+        let mut piece_rotation = Rotation::None;
+        let mut name = floor.room_1x1(self.random);
+        match door {
+            Some(Direction::East) => {}
+            Some(Direction::North) => piece_rotation = Rotation::Counterclockwise90,
+            Some(Direction::West) => piece_rotation = Rotation::Clockwise180,
+            Some(Direction::South) => piece_rotation = Rotation::Clockwise90,
+            _ => name = Floor::room_1x1_secret(self.random),
+        }
+        let zero = zero_position_with(
+            BlockPos::new(1, 0, 0),
+            Mirror::None,
+            piece_rotation,
+            (7, 0, 7),
+        );
+        let piece_rotation = piece_rotation.then(rotation);
+        let turned = rotate_pos(zero, rotation);
+        let pos = offset(room_pos, turned.x, 0, turned.z);
+        self.add(&name, pos, piece_rotation);
+    }
+
+    /// `addRoom1x2`.
+    #[allow(clippy::too_many_arguments, reason = "the vanilla method's parameters")]
+    fn room_1x2(
+        &mut self,
+        room_pos: BlockPos,
+        rotation: Rotation,
+        room_dir: Option<Direction>,
+        door: Direction,
+        floor: Floor,
+        stairs: bool,
+    ) {
+        use Direction::{East, North, South, Up, West};
+        let e = rotation.rotate_direction(East);
+        let s = rotation.rotate_direction(South);
+        let n = rotation.rotate_direction(North);
+        let w = rotation.rotate_direction(West);
+        let cw90 = rotation.then(Rotation::Clockwise90);
+        let cw180 = rotation.then(Rotation::Clockwise180);
+        let ccw90 = rotation.then(Rotation::Counterclockwise90);
+        let Some(room_dir) = room_dir else { return };
+        let (pos, side, piece_rotation, mirror) = match (door, room_dir) {
+            (East, South) => (rel(room_pos, e, 1), Some(true), rotation, Mirror::None),
+            (East, North) => (
+                rel(rel(room_pos, e, 1), s, 6),
+                Some(true),
+                rotation,
+                Mirror::LeftRight,
+            ),
+            (West, North) => (
+                rel(rel(room_pos, e, 7), s, 6),
+                Some(true),
+                cw180,
+                Mirror::None,
+            ),
+            (West, South) => (rel(room_pos, e, 7), Some(true), rotation, Mirror::FrontBack),
+            (South, East) => (rel(room_pos, e, 1), Some(true), cw90, Mirror::LeftRight),
+            (South, West) => (rel(room_pos, e, 7), Some(true), cw90, Mirror::None),
+            (North, West) => (
+                rel(rel(room_pos, e, 7), s, 6),
+                Some(true),
+                cw90,
+                Mirror::FrontBack,
+            ),
+            (North, East) => (
+                rel(rel(room_pos, e, 1), s, 6),
+                Some(true),
+                ccw90,
+                Mirror::None,
+            ),
+            (South, North) => (
+                rel(rel(room_pos, e, 1), n, 8),
+                Some(false),
+                rotation,
+                Mirror::None,
+            ),
+            (North, South) => (
+                rel(rel(room_pos, e, 7), s, 14),
+                Some(false),
+                cw180,
+                Mirror::None,
+            ),
+            (West, East) => (rel(room_pos, e, 15), Some(false), cw90, Mirror::None),
+            (East, West) => (
+                rel(rel(room_pos, w, 7), s, 6),
+                Some(false),
+                ccw90,
+                Mirror::None,
+            ),
+            (Up, East) => (rel(room_pos, e, 15), None, cw90, Mirror::None),
+            (Up, South) => (rel(rel(room_pos, e, 1), n, 0), None, rotation, Mirror::None),
+            _ => return,
+        };
+        let name = match side {
+            Some(true) => floor.room_1x2_side(self.random, stairs),
+            Some(false) => floor.room_1x2_front(self.random, stairs),
+            None => floor.room_1x2_secret(self.random),
+        };
+        self.add_mirrored(&name, pos, piece_rotation, mirror);
+    }
+
+    /// `addRoom2x2`.
+    fn room_2x2(
+        &mut self,
+        room_pos: BlockPos,
+        rotation: Rotation,
+        room_dir: Direction,
+        door: Direction,
+        floor: Floor,
+    ) {
+        use Direction::{East, North, South, West};
+        let cw90 = rotation.then(Rotation::Clockwise90);
+        let cw180 = rotation.then(Rotation::Clockwise180);
+        let ccw90 = rotation.then(Rotation::Counterclockwise90);
+        let (east, south, piece_rotation, mirror) = match (door, room_dir) {
+            (East, South) => (-7, 0, rotation, Mirror::None),
+            (East, North) => (-7, 6, rotation, Mirror::LeftRight),
+            (North, East) => (1, 14, ccw90, Mirror::None),
+            (North, West) => (7, 14, ccw90, Mirror::LeftRight),
+            (South, West) => (7, -8, cw90, Mirror::None),
+            (South, East) => (1, -8, cw90, Mirror::LeftRight),
+            (West, North) => (15, 6, cw180, Mirror::None),
+            (West, South) => (15, 0, rotation, Mirror::FrontBack),
+            _ => (0, 0, rotation, Mirror::None),
+        };
+        let pos = rel(room_pos, rotation.rotate_direction(East), east);
+        let pos = rel(pos, rotation.rotate_direction(South), south);
+        let name = floor.room_2x2(self.random);
+        self.add_mirrored(&name, pos, piece_rotation, mirror);
+    }
+
+    /// `addRoom2x2Secret`.
+    fn room_2x2_secret(&mut self, room_pos: BlockPos, rotation: Rotation) {
+        let pos = rel(room_pos, rotation.rotate_direction(Direction::East), 1);
+        self.add("2x2_s1", pos, rotation);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The piece
+
+/// `WoodlandMansionPiece`: a `woodland_mansion/` template placed with a rotation and mirror,
+/// without its entities and without structure blocks. Data markers become chests and mobs.
+#[derive(Debug, Clone)]
+pub struct MansionPiece {
+    header: PieceHeader,
+    template: TemplatePiece,
+    entities: Vec<Compound>,
+}
+
+impl MansionPiece {
+    /// The template `name` (after `woodland_mansion/`) at `position`; `None` when the
+    /// template is not one of the mansion's.
+    fn new(name: &str, position: BlockPos, rotation: Rotation, mirror: Mirror) -> Option<Self> {
+        let template = templates().ok()?.get(name).cloned()?;
+        let settings = PlaceSettings {
+            ignore_entities: true,
+            rotation,
+            mirror,
+            processors: vec![Processor::ignore_structure_blocks()],
+            ..PlaceSettings::default()
+        };
+        let template = TemplatePiece {
+            template_name: name.to_owned(),
+            template,
+            settings,
+            position,
+        };
+        let header = template.header(MANSION_PIECE, 0);
+        Some(Self {
+            header,
+            template,
+            entities: Vec::new(),
+        })
+    }
+
+    /// `templateName`: the template's name after `woodland_mansion/` (`1x1_a1`).
+    pub fn template_name(&self) -> &str {
+        &self.template.template_name
+    }
+
+    /// `templatePosition`.
+    pub const fn template_position(&self) -> BlockPos {
+        self.template.position
+    }
+
+    /// The rotation the template is placed with.
+    pub const fn rotation(&self) -> Rotation {
+        self.template.settings.rotation
+    }
+
+    /// The mirror the template is placed with.
+    pub const fn mirror(&self) -> Mirror {
+        self.template.settings.mirror
+    }
+
+    /// The mobs the data markers spawned so far, as entity NBT (evokers, vindicators and
+    /// allays), emptied by the call.
+    pub fn take_entities(&mut self) -> Vec<Compound> {
+        std::mem::take(&mut self.entities)
+    }
+}
+
+impl Piece for MansionPiece {
+    fn header(&self) -> &PieceHeader {
+        &self.header
+    }
+
+    fn header_mut(&mut self) -> &mut PieceHeader {
+        &mut self.header
+    }
+
+    fn post_process(&mut self, context: &mut PostProcessContext<'_, '_>) {
+        let rotation = self.template.settings.rotation;
+        let mut entities = Vec::new();
+        self.template
+            .post_process(&mut self.header, context, |marker, pos, context| {
+                handle_data_marker(marker, pos, rotation, context, &mut entities);
+            });
+        self.entities.append(&mut entities);
+    }
+
+    fn save(&self, tag: &mut Compound) {
+        self.template.save(tag);
+        tag.insert("Rot", self.template.settings.rotation.nbt_name());
+        tag.insert("Mi", self.template.settings.mirror.nbt_name());
+    }
+
+    fn move_by(&mut self, dx: i32, dy: i32, dz: i32) {
+        self.header.bbox.move_by(dx, dy, dz);
+        self.template.move_by(dx, dy, dz);
+    }
+}
+
+/// `handleDataMarker`: `Chest*` markers place a chest (facing the marker's direction turned
+/// by the piece's rotation) with the mansion loot table; `Mage`, `Warrior` and
+/// `Group of Allays` spawn one evoker, one vindicator or one to three allays and clear the
+/// marker's block.
+fn handle_data_marker(
+    marker: &str,
+    pos: BlockPos,
+    rotation: Rotation,
+    context: &mut PostProcessContext<'_, '_>,
+    entities: &mut Vec<Compound>,
+) {
+    if marker.starts_with("Chest") {
+        let facing = match marker {
+            "ChestWest" => Some(Direction::West),
+            "ChestEast" => Some(Direction::East),
+            "ChestSouth" => Some(Direction::South),
+            "ChestNorth" => Some(Direction::North),
+            _ => None,
+        };
+        let chest = facing.map_or(known().chest, |facing| {
+            with_property(
+                known().chest,
+                "facing",
+                direction_name(rotation.rotate_direction(facing)),
+            )
+        });
+        let chunk_box = context.chunk_box;
+        create_chest_at(
+            context.level,
+            &chunk_box,
+            context.random,
+            pos,
+            MANSION_LOOT,
+            Some(chest),
+        );
+        return;
+    }
+    let mobs: Vec<MobKind> = match marker {
+        "Mage" => vec![MobKind::Evoker],
+        "Warrior" => vec![MobKind::Vindicator],
+        "Group of Allays" => {
+            let count = context.level.region_random().next_int_bounded(3) + 1;
+            (0..count).map(|_| MobKind::Allay).collect()
+        }
+        _ => return,
+    };
+    for mob in mobs {
+        entities.push(spawn_mob(context.level, mob, pos));
+        context.level.set_block(pos, known().air, 2);
+    }
+}
+
+/// The mobs a mansion's data markers spawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MobKind {
+    Evoker,
+    Vindicator,
+    Allay,
+}
+
+/// A mob spawned at `pos` by a data marker: persistent, at the block's bottom centre, after
+/// the draws its `finalizeSpawn` makes from the level random (the follow-range bonus and the
+/// handedness; a vindicator also rolls to enchant its axe, which never succeeds below hard
+/// difficulty on a new world). No `UUID`: the entity gets one when it is created.
+fn spawn_mob(level: &mut FeatureLevel<'_>, kind: MobKind, pos: BlockPos) -> Compound {
+    let random = level.region_random();
+    let bonus = random.triangle(0.0, 0.114_85);
+    let left_handed = random.next_float() < 0.05;
+    if kind == MobKind::Vindicator {
+        let _ = random.next_float();
+    }
+    let (id, health, follow_range) = match kind {
+        MobKind::Evoker => ("minecraft:evoker", 24.0f32, 12.0),
+        MobKind::Vindicator => ("minecraft:vindicator", 24.0, 12.0),
+        MobKind::Allay => ("minecraft:allay", 20.0, 16.0),
+    };
+    mob_nbt(
+        id,
+        pos,
+        health,
+        follow_range,
+        bonus,
+        left_handed,
+        kind == MobKind::Vindicator,
+    )
+}
+
+/// The NBT of a structure-spawned mob.
+fn mob_nbt(
+    id: &str,
+    pos: BlockPos,
+    health: f32,
+    follow_range: f64,
+    bonus: f64,
+    left_handed: bool,
+    axe: bool,
+) -> Compound {
+    let modifier = Compound::new()
+        .with("id", "minecraft:random_spawn_bonus")
+        .with("amount", bonus)
+        .with("operation", "add_multiplied_base");
+    let follow = Compound::new()
+        .with("id", "minecraft:follow_range")
+        .with("base", follow_range)
+        .with("modifiers", Tag::List(vec![Tag::Compound(modifier)]));
+    let mut nbt = Compound::new()
+        .with("id", id)
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(f64::from(pos.x) + 0.5),
+                Tag::Double(f64::from(pos.y)),
+                Tag::Double(f64::from(pos.z) + 0.5),
+            ]),
+        )
+        .with("Motion", Tag::List(vec![Tag::Double(0.0); 3]))
+        .with("Rotation", Tag::List(vec![Tag::Float(0.0); 2]))
+        .with("Health", health)
+        .with("PersistenceRequired", true)
+        .with("LeftHanded", left_handed)
+        .with("attributes", Tag::List(vec![Tag::Compound(follow)]));
+    if axe {
+        let item = Compound::new()
+            .with("id", "minecraft:iron_axe")
+            .with("count", 1i32);
+        nbt.insert("equipment", Compound::new().with("mainhand", item));
+    }
+    nbt
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use plank_types::ChunkPos;
+
+    use super::*;
+    use crate::pipeline::OverworldGenerator;
+    use crate::structure::StartCache;
+    use crate::structure::nbt::{canonical_hash, piece_tag, start_tag};
+
+    /// The oracle's `ST` lines for mansions (`dev-notes/oracle/data/structure-starts-*.txt`):
+    /// every start within 128 chunks of the origin plus the case chunks, as start chunk,
+    /// piece count, box and the canonical hash of the start tag.
+    const ORACLE: &[(i64, &str)] = &[
+        (
+            0,
+            "-221 -52 531 -3548 63 -836 -3488 93 -758 5329401764894253076",
+        ),
+        (
+            0,
+            "-305 434 580 -4914 62 6884 -4854 92 6962 8707250380391510880",
+        ),
+        (
+            1_234_567,
+            "-194 -35 578 -3138 65 -620 -3078 95 -542 319248457413111504",
+        ),
+        (
+            1_234_567,
+            "195 257 608 3116 63 4078 3194 93 4138 -7105754587252382106",
+        ),
+    ];
+
+    fn start_line(
+        cache: &StartCache,
+        generator: &OverworldGenerator,
+        x: i32,
+        z: i32,
+    ) -> Option<String> {
+        let env = generator.structure_env();
+        let mansion = env.registry.structure("minecraft:mansion").unwrap().index;
+        let start = cache.start(&env, ChunkPos::new(x, z), mansion)?;
+        let start = start.lock().unwrap();
+        let bbox = start.bbox().unwrap().to_array();
+        let hash = canonical_hash(&Tag::Compound(start_tag(&start)));
+        Some(format!(
+            "{x} {z} {} {} {} {} {} {} {} {}",
+            start.pieces.len(),
+            bbox[0],
+            bbox[1],
+            bbox[2],
+            bbox[3],
+            bbox[4],
+            bbox[5],
+            hash.cast_signed()
+        ))
+    }
+
+    #[test]
+    fn starts_match_the_oracle() {
+        for seed in [0, 1_234_567] {
+            let generator = OverworldGenerator::new(seed).unwrap();
+            let cache = StartCache::new();
+            for (_, line) in ORACLE.iter().filter(|(s, _)| *s == seed) {
+                let mut parts = line.split(' ');
+                let x: i32 = parts.next().unwrap().parse().unwrap();
+                let z: i32 = parts.next().unwrap().parse().unwrap();
+                assert_eq!(
+                    start_line(&cache, &generator, x, z).as_deref(),
+                    Some(*line),
+                    "seed {seed}"
+                );
+            }
+        }
+    }
+
+    /// The oracle's mansion lines of `structure-blocks-<seed>.txt`, case 7: per decorated
+    /// chunk of the 3 × 3 around the start chunk the mansion's block writes and their hash
+    /// (`G`), then the centre chunk's block hash (`C`) and its mansion chests with their loot
+    /// seeds (`E`).
+    const BLOCKS: &[(i64, (i32, i32), &str)] = &[
+        (0, (-221, -52), "-222 -53 376 -3843805035969165596"),
+        (0, (-221, -52), "-221 -53 936 -8745338228277605711"),
+        (0, (-221, -52), "-220 -53 816 -7390258782618398621"),
+        (0, (-221, -52), "-222 -52 4374 -5438434581393517513"),
+        (0, (-221, -52), "-221 -52 5436 -2520691170916444623"),
+        (0, (-221, -52), "-220 -52 5744 7528877811301252889"),
+        (0, (-221, -52), "-222 -51 4496 -5700906595773962971"),
+        (0, (-221, -52), "-221 -51 5179 -7531331426880962591"),
+        (0, (-221, -52), "-220 -51 7891 5981783874834041388"),
+        (1_234_567, (-194, -35), "-195 -36 8806 5000017041271412815"),
+        (1_234_567, (-194, -35), "-194 -36 6824 7094840525971944436"),
+        (1_234_567, (-194, -35), "-193 -36 3646 -1508344299511251451"),
+        (1_234_567, (-194, -35), "-195 -35 7541 -1556566203388206653"),
+        (1_234_567, (-194, -35), "-194 -35 7319 5760536850019102792"),
+        (1_234_567, (-194, -35), "-193 -35 3924 767854696313563850"),
+        (1_234_567, (-194, -35), "-195 -34 608 -4453392052769593175"),
+        (1_234_567, (-194, -35), "-194 -34 797 5439535414985928750"),
+        (1_234_567, (-194, -35), "-193 -34 46 193306291761452774"),
+        (0, (-221, -52), "C -3316236585714115493"),
+        (0, (-221, -52), "E -3534 69 -817 4505323998143608577"),
+        (1_234_567, (-194, -35), "C 8686105105753964088"),
+    ];
+
+    /// The mansion's writes in each decorated chunk around `center`, as the oracle's `G`
+    /// lines print them (without the case index and structure id).
+    fn block_lines(seed: i64, center: (i32, i32)) -> Vec<String> {
+        let generator = OverworldGenerator::new(seed).unwrap().with_structures(true);
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let mut trace = crate::feature::level::Trace::default();
+        let center = ChunkPos::new(center.0, center.1);
+        let chunks = generator.decorate_around(center, dimension, Some(&mut trace), "7", None);
+        trace.finish();
+        let mut lines: Vec<String> = trace
+            .entries
+            .iter()
+            .filter(|(_, feature, writes, _)| feature == "minecraft:mansion" && *writes > 0)
+            .map(|(label, _, writes, hash)| {
+                format!("{} {writes} {hash}", label.trim_start_matches("7 "))
+            })
+            .collect();
+        let chunk = &chunks[&center].chunk;
+        lines.push(format!("C {}", crate::pipeline::chunk_block_hash(chunk)));
+        for (pos, entity) in chunk.block_entities().live() {
+            if entity.nbt.string("LootTable") == Some(MANSION_LOOT) {
+                let seed = match entity.nbt.get("LootTableSeed") {
+                    Some(Tag::Long(seed)) => *seed,
+                    _ => 0,
+                };
+                let x = center.x * 16 + i32::from(pos.x);
+                let z = center.z * 16 + i32::from(pos.z);
+                lines.push(format!("E {x} {} {z} {seed}", pos.y));
+            }
+        }
+        lines
+    }
+
+    #[test]
+    #[ignore = "slow: terrain, starts and decoration around two mansions; run in release"]
+    fn blocks_match_the_oracle() {
+        for (seed, center) in [(0, (-221, -52)), (1_234_567, (-194, -35))] {
+            let expected: Vec<&str> = BLOCKS
+                .iter()
+                .filter(|(s, c, _)| *s == seed && *c == center)
+                .map(|(_, _, line)| *line)
+                .collect();
+            assert_eq!(block_lines(seed, center), expected, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn grid_walls_close_and_rooms_have_ids() {
+        let mut random = Random::legacy(42);
+        let grid = MansionGrid::new(&mut random);
+        for y in 0..11 {
+            for x in 0..11 {
+                if grid.base.get(x, y) == ROOM {
+                    assert!(grid.rooms[0].get(x, y) & ROOM_ID_MASK >= 10);
+                }
+            }
+        }
+        let pieces = generate_mansion(BlockPos::new(0, 70, 0), Rotation::None, &mut random);
+        assert_eq!(pieces[0].template_name(), "entrance");
+        assert!(
+            pieces
+                .iter()
+                .any(|piece| piece.template_name() == "wall_corner")
+        );
+    }
+
+    #[test]
+    fn save_writes_rotation_and_mirror() {
+        let piece = MansionPiece::new(
+            "1x2_a1",
+            BlockPos::new(1, 2, 3),
+            Rotation::Clockwise90,
+            Mirror::LeftRight,
+        )
+        .unwrap();
+        let tag = piece_tag(&piece);
+        assert_eq!(tag.string("Template"), Some("1x2_a1"));
+        assert_eq!(tag.string("Rot"), Some("CLOCKWISE_90"));
+        assert_eq!(tag.string("Mi"), Some("LEFT_RIGHT"));
+        assert_eq!(tag.get("TPX"), Some(&Tag::Int(1)));
+        assert_eq!(tag.get("O"), Some(&Tag::Int(2)));
+    }
 }
