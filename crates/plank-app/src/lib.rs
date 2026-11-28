@@ -117,6 +117,9 @@ pub struct WorldSetup {
     pub generator: Arc<dyn ChunkGenerator>,
     /// The storage adapter, already started with the inbox's [`GameInbox::io_sink`].
     pub storage: Arc<dyn WorldStorage>,
+    /// The world-generation features gameplay grows (trees, huge mushrooms, bone meal
+    /// vegetation; M12); `None` grows none (every tree fails as if obstructed).
+    pub features: Option<Arc<dyn plank_game::world::features::FeaturePlacer>>,
 }
 
 impl std::fmt::Debug for WorldSetup {

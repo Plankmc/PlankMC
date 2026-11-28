@@ -1296,8 +1296,8 @@ mod tests {
         assert_eq!(world.state(front), wheat(7));
         assert_eq!(level_events(&world), vec![(FAIL, P, 0), (SMOKE, P, NORTH)]);
         assert_eq!(summary(&mut world, P), vec![(0, "bone_meal".into(), 2)]);
-        // Stone, air, a grass block (feature-backed, M12): the same failure.
-        for state in [sw("stone", &[]), 0, sw("grass_block", &[])] {
+        // Stone, air: the same failure.
+        for state in [sw("stone", &[]), 0] {
             world.put(front, state);
             clear_events(&mut world);
             fire(&mut world);
@@ -1305,6 +1305,13 @@ mod tests {
             assert_eq!(events(&world), vec![FAIL, SMOKE]);
             assert_eq!(summary(&mut world, P), vec![(0, "bone_meal".into(), 2)]);
         }
+        // A grass block with air above takes it (M12; no feature adapter here, so nothing
+        // grows): 1505 and the click, one used.
+        world.put(front, sw("grass_block", &[]));
+        clear_events(&mut world);
+        fire(&mut world);
+        assert_eq!(events(&world), vec![bone_meal::GROWTH_EVENT, CLICK, SMOKE]);
+        assert_eq!(summary(&mut world, P), vec![(0, "bone_meal".into(), 1)]);
         // Water in front: the water plants path (no face), 1505 and the click; one used.
         let mut world = MemoryWorld::new();
         world.put(BlockPos::new(0, 63, -1), sw("sand", &[]));

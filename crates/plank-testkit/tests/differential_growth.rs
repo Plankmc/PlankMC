@@ -83,16 +83,6 @@ const KNOWN_GROWTH: &[(&str, Known)] = &[
                   hatch 2, Paper hatches it (the block goes, turtles spawn)",
         },
     ),
-    (
-        "growth_converged",
-        Known {
-            label: "converged: oak sapling in the open",
-            paper: Expect::Has("oak_log"),
-            plank: Expect::Has("oak_sapling[stage=1] 1"),
-            why: "saplings stop at stage 1 (M9b design D13, known-differences \"Trees and \
-                  features\", M12): the tree grower needs world-generation features",
-        },
-    ),
 ];
 
 // =============================================================================================
@@ -1424,9 +1414,19 @@ fn converged_rows(s: &mut TickScript<'_>, states: &HashMap<BlockPos, String>) {
     for (name, pos) in SINGLES {
         s.put(*name, states[pos].clone());
     }
+    // The tree's shape is random (oak or fancy oak, unseeded on both servers), so the row
+    // checks that a tree grew: a log where the sapling stood, leaves, no sapling left.
+    let tree = cuboid(SAPLING_BOX.0, SAPLING_BOX.1);
+    let has = |block: &str| {
+        tree.iter()
+            .any(|pos| states.get(pos).is_some_and(|state| block_of(state) == block))
+    };
+    let trunk = states
+        .get(&p(-8, -60, 40))
+        .is_some_and(|state| block_of(state) == "oak_log");
     s.put(
-        "converged: oak sapling in the open",
-        box_histogram(states, SAPLING_BOX.0, SAPLING_BOX.1),
+        format!("{CHECK}converged: the oak sapling in the open grew into a tree"),
+        (trunk && has("oak_leaves") && !has("oak_sapling")).to_string(),
     );
     s.put(
         "day: eyeblossoms",

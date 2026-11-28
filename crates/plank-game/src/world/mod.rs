@@ -48,6 +48,7 @@ pub mod be_tickers;
 pub mod block_events;
 pub mod events;
 pub mod explosion;
+pub mod features;
 pub mod flags;
 pub mod level;
 pub mod light;
@@ -57,6 +58,7 @@ pub mod precipitation;
 pub mod random;
 pub mod random_ticks;
 pub mod ticks;
+pub mod tree_capture;
 pub mod updater;
 pub mod weather;
 
@@ -175,6 +177,10 @@ pub struct WorldContext {
     /// The crossbow's charging sound flags (M10b B34, X1 S10): fields of vanilla's shared
     /// `CrossbowItem` instance, so one pair per server, not per player.
     pub crossbow_sounds: CrossbowSoundFlags,
+    /// The world-generation features gameplay places (M12: trees, huge mushrooms and fungi,
+    /// bone meal vegetation): [`features::NoFeatures`] until the application installs the
+    /// adapter.
+    pub features: std::sync::Arc<dyn features::FeaturePlacer>,
 }
 
 /// `CrossbowItem.startSoundPlayed` and `midLoadSoundPlayed` (M10b B34): one pair for the whole
@@ -221,6 +227,7 @@ impl WorldContext {
             award: Box::new(NoAwards),
             eater: None,
             crossbow_sounds: CrossbowSoundFlags::default(),
+            features: std::sync::Arc::new(features::NoFeatures),
         }
     }
 }
@@ -541,6 +548,19 @@ pub trait BlockWorld {
     /// `Level.setBlock(pos, state, flags)` with the default limit (512).
     fn set_block_default(&mut self, pos: BlockPos, state: u16, flags: UpdateFlags) -> bool {
         set_block(self.as_dyn_mut(), pos, state, flags, UPDATE_LIMIT)
+    }
+
+    /// Whether Paper's `captureTreeGeneration` is on for this world ([`tree_capture`]): its
+    /// writes are recorded instead of applied.
+    fn captures_trees(&self) -> bool {
+        false
+    }
+
+    /// The states recorded by Paper's tree capture so far, in first-write order (empty when
+    /// [`BlockWorld::captures_trees`] is off). A feature placed over the live world reads
+    /// them on top of the loaded chunks.
+    fn captured_states(&self) -> Vec<(BlockPos, u16)> {
+        Vec::new()
     }
 
     /// `Level.isInValidBounds`: inside the build height and the horizontal world limit.

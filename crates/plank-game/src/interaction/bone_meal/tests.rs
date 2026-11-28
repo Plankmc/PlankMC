@@ -11,7 +11,10 @@ use crate::interaction::place_context::{Hand, Hit, Placer};
 use crate::interaction::use_on::{ContainerUse, InteractionResult, UseContext, use_item_on};
 use crate::loot::random::LegacyRandom;
 use crate::world::events::WorldEvent;
+use crate::world::features::{FeaturePlacer, FeatureRandom};
 use crate::world::memory::MemoryWorld;
+use crate::world::random::SimpleRandom;
+use std::sync::Arc;
 
 fn s(name: &str) -> u16 {
     default_state(&format!("minecraft:{name}")).unwrap()
@@ -218,17 +221,17 @@ const CLASSES: &[(&str, Target)] = &[
     ("tall_dry_grass", Target::TallDryGrass),
     ("rooted_dirt", Target::RootedDirt),
     ("netherrack", Target::Netherrack),
-    ("grass_block", Target::FeatureBacked),
-    ("moss_block", Target::FeatureBacked),
-    ("pale_moss_block", Target::FeatureBacked),
-    ("brown_mushroom", Target::FeatureBacked),
-    ("red_mushroom", Target::FeatureBacked),
-    ("crimson_fungus", Target::FeatureBacked),
-    ("warped_fungus", Target::FeatureBacked),
-    ("azalea", Target::FeatureBacked),
-    ("flowering_azalea", Target::FeatureBacked),
-    ("crimson_nylium", Target::FeatureBacked),
-    ("warped_nylium", Target::FeatureBacked),
+    ("grass_block", Target::Grass),
+    ("moss_block", Target::MossBlock),
+    ("pale_moss_block", Target::MossBlock),
+    ("brown_mushroom", Target::Mushroom),
+    ("red_mushroom", Target::Mushroom),
+    ("crimson_fungus", Target::Fungus),
+    ("warped_fungus", Target::Fungus),
+    ("azalea", Target::Azalea),
+    ("flowering_azalea", Target::Azalea),
+    ("crimson_nylium", Target::Nylium),
+    ("warped_nylium", Target::Nylium),
 ];
 
 /// One target case: the world and position, whether bone meal takes it, and what it must look
@@ -1167,43 +1170,311 @@ fn sapling_stage_then_consumed_fail() {
     assert_eq!(world.context_ref().random, LegacyRandom::new(9));
 }
 
-/// Mushrooms, fungi, azaleas, moss blocks, grass blocks and nylium (world-generation features,
-/// M12) refuse bone meal: the click passes, nothing is used or sent.
+/// A [`FeaturePlacer`] for the rules' tests: records each feature asked for, draws one
+/// `nextInt(7)` from the feature's random, and, when it succeeds, writes `block` at the
+/// origin with flags 19 (as trees do).
+#[derive(Debug)]
+struct FakeFeatures {
+    calls: std::sync::Mutex<Vec<(String, BlockPos)>>,
+    succeed: bool,
+    block: &'static str,
+    flowers: Vec<String>,
+}
+
+impl FakeFeatures {
+    fn install(world: &mut MemoryWorld, succeed: bool, block: &'static str) -> Arc<Self> {
+        let fake = Arc::new(Self {
+            calls: std::sync::Mutex::new(Vec::new()),
+            succeed,
+            block,
+            flowers: vec!["minecraft:flower_default".to_owned()],
+        });
+        world.context().features = fake.clone();
+        fake
+    }
+
+    fn calls(&self) -> Vec<(String, BlockPos)> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn place(
+        &self,
+        world: &mut dyn BlockWorld,
+        id: String,
+        origin: BlockPos,
+        mut random: FeatureRandom<'_>,
+    ) -> bool {
+        random.with(world, |random| random.next_int_bounded(7));
+        self.calls.lock().unwrap().push((id, origin));
+        if self.succeed {
+            world.set_block_default(origin, s(self.block), UpdateFlags(19));
+        }
+        self.succeed
+    }
+}
+
+impl FeaturePlacer for FakeFeatures {
+    fn place_configured(
+        &self,
+        world: &mut dyn BlockWorld,
+        id: &str,
+        origin: BlockPos,
+        random: FeatureRandom<'_>,
+    ) -> bool {
+        self.place(world, id.to_owned(), origin, random)
+    }
+
+    fn place_placed(
+        &self,
+        world: &mut dyn BlockWorld,
+        id: &str,
+        origin: BlockPos,
+        random: FeatureRandom<'_>,
+    ) -> bool {
+        self.place(world, format!("placed {id}"), origin, random)
+    }
+
+    fn bone_meal_features(&self, _: u32) -> Vec<String> {
+        self.flowers.clone()
+    }
+}
+
+/// A level random seed whose first `float` after `skip` bounded draws is below (or not)
+/// `chance`.
+fn roll_seed(skip: &[i32], chance: f64, pass: bool) -> i64 {
+    (0..100_000)
+        .find(|seed| {
+            let mut random = LegacyRandom::new(*seed);
+            for bound in skip {
+                random.next_int_bounded(*bound);
+            }
+            (f64::from(random.next_float()) < chance) == pass
+        })
+        .unwrap()
+}
+
+/// Mushrooms, fungi and azaleas (M12): their validity, their roll (0.4, 0.45), the feature
+/// placed at the block, and a failed mushroom put back. Moss blocks and nylium place their
+/// patch above; a grass block walks and places grass. Without a feature adapter
+/// ([`NoFeatures`]) the bone meal is still used and nothing grows.
+#[allow(clippy::too_many_lines)]
 #[test]
-fn feature_targets_refused() {
-    for block_name in [
-        "grass_block",
-        "moss_block",
-        "pale_moss_block",
-        "brown_mushroom",
-        "red_mushroom",
-        "crimson_fungus",
-        "warped_fungus",
-        "azalea",
-        "flowering_azalea",
-        "crimson_nylium",
-        "warped_nylium",
+fn feature_targets_grow() {
+    for (block_name, soil, feature, chance) in [
+        ("brown_mushroom", "dirt", "minecraft:huge_brown_mushroom", 0.4),
+        ("red_mushroom", "dirt", "minecraft:huge_red_mushroom", 0.4),
+        (
+            "crimson_fungus",
+            "crimson_nylium",
+            "minecraft:crimson_fungus_planted",
+            0.4,
+        ),
+        (
+            "warped_fungus",
+            "warped_nylium",
+            "minecraft:warped_fungus_planted",
+            0.4,
+        ),
+        ("azalea", "moss_block", "minecraft:azalea_tree", 0.45),
+        ("flowering_azalea", "moss_block", "minecraft:azalea_tree", 0.45),
     ] {
-        let mut world = on_soil("dirt");
-        let state = s(block_name);
-        world.put(C, state);
-        world.context().random = LegacyRandom::new(1);
-        let mut stack = bone_meal(4);
-        let outcome = click(&mut world, GameMode::Survival, &mut stack, C, Direction::Up);
-        assert_eq!(outcome.result, InteractionResult::Pass, "{block_name}");
-        assert_eq!(stack.count(), 4, "{block_name}");
-        assert_eq!(world.state(C), state, "{block_name}");
+        // A passing roll: one bone meal, 1505, the feature at the block.
+        let mut world = on_soil(soil);
+        let fake = FakeFeatures::install(&mut world, true, "stone");
+        world.put(C, s(block_name));
+        world.context().random = LegacyRandom::new(roll_seed(&[], chance, true));
+        let mut stack = bone_meal(2);
         assert!(
-            world.context_ref().events.events().is_empty(),
+            meal(&mut world, &mut stack, C, Direction::Up).is_some(),
             "{block_name}"
         );
-        assert!(world.changed().is_empty(), "{block_name}");
+        assert_eq!(stack.count(), 1, "{block_name}");
+        assert_eq!(fake.calls(), [(feature.to_owned(), C)], "{block_name}");
+        assert_eq!(world.state(C), s("stone"), "{block_name}");
+        assert_eq!(take_level_events(&mut world), [(GROWTH_EVENT, C, 15)]);
+        // A failed roll: used, nothing placed.
+        let mut world = on_soil(soil);
+        let fake = FakeFeatures::install(&mut world, true, "stone");
+        world.put(C, s(block_name));
+        world.context().random = LegacyRandom::new(roll_seed(&[], chance, false));
+        assert!(meal(&mut world, &mut stack, C, Direction::Up).is_some());
+        assert!(stack.is_empty(), "{block_name}");
+        assert!(fake.calls().is_empty(), "{block_name}");
+        assert_eq!(world.state(C), s(block_name), "{block_name}");
+    }
+
+    // A huge mushroom that fails: the mushroom is back (flags 3, so it is sent).
+    let mut world = on_soil("dirt");
+    let fake = FakeFeatures::install(&mut world, false, "stone");
+    world.put(C, s("red_mushroom"));
+    world.context().random = LegacyRandom::new(roll_seed(&[], 0.4, true));
+    assert!(meal(&mut world, &mut bone_meal(1), C, Direction::Up).is_some());
+    assert_eq!(fake.calls().len(), 1);
+    assert_eq!(world.state(C), s("red_mushroom"));
+
+    // A fungus off its nylium is no target; a mushroom too close to the top neither.
+    let mut world = on_soil("warped_nylium");
+    world.put(C, s("crimson_fungus"));
+    assert!(!is_valid_target(&mut world, s("crimson_fungus"), C));
+    let top = world.min_y() + world.height() - 1;
+    for (block_name, y, valid) in [
+        ("brown_mushroom", top - 7, true),
+        ("brown_mushroom", top - 6, false),
+        ("red_mushroom", top - 6, true),
+        ("red_mushroom", top - 5, false),
+    ] {
+        let at = p(C.x, y, C.z);
+        world.put(at, s(block_name));
         assert_eq!(
-            world.context_ref().random,
-            LegacyRandom::new(1),
-            "{block_name}"
+            is_valid_target(&mut world, s(block_name), at),
+            valid,
+            "{block_name} at {y}"
         );
     }
+    // An azalea under water is no target.
+    let mut world = on_soil("moss_block");
+    world.put(C, s("azalea"));
+    world.put(up(C), s("water"));
+    assert!(!is_valid_target(&mut world, s("azalea"), C));
+
+    // Moss blocks and nylium: their patch above, no roll; refused under a block.
+    for (block_name, feature) in [
+        ("moss_block", "minecraft:moss_patch_bonemeal"),
+        ("pale_moss_block", "minecraft:pale_moss_patch_bonemeal"),
+        ("crimson_nylium", "minecraft:nylium_bonemeal"),
+        ("warped_nylium", "minecraft:nylium_bonemeal"),
+    ] {
+        let mut world = MemoryWorld::new();
+        let fake = FakeFeatures::install(&mut world, true, "short_grass");
+        world.put(C, s(block_name));
+        world.context().random = LegacyRandom::new(3);
+        assert!(meal(&mut world, &mut bone_meal(1), C, Direction::Up).is_some());
+        assert_eq!(fake.calls(), [(feature.to_owned(), up(C))], "{block_name}");
+        let mut world = MemoryWorld::new();
+        world.put(C, s(block_name));
+        world.put(up(C), s("stone"));
+        assert!(!is_valid_target(&mut world, s(block_name), C), "{block_name}");
+    }
+
+    // A grass block: 128 walks; the first starts above the block without a step, and every
+    // place is grass (`grass_bonemeal`) or a flower of the biome's list.
+    let mut world = MemoryWorld::new();
+    for dx in -8..=8 {
+        for dz in -8..=8 {
+            world.put(p(C.x + dx, C.y, C.z + dz), s("grass_block"));
+        }
+    }
+    let fake = FakeFeatures::install(&mut world, false, "stone");
+    world.context().random = LegacyRandom::new(11);
+    assert!(meal(&mut world, &mut bone_meal(1), C, Direction::Up).is_some());
+    let calls = fake.calls();
+    assert!(calls.len() > 40, "{}", calls.len());
+    assert_eq!(calls[0].1, up(C));
+    assert!(calls.iter().all(|(id, at)| {
+        (id == "placed minecraft:grass_bonemeal" || id == "minecraft:flower_default")
+            && at.y == C.y + 1
+    }));
+    assert!(calls.iter().any(|(id, _)| id == "minecraft:flower_default"));
+
+    // Without an adapter the targets still take the bone meal; nothing grows.
+    let mut world = on_soil("dirt");
+    world.put(C, s("brown_mushroom"));
+    world.context().random = LegacyRandom::new(roll_seed(&[], 0.4, true));
+    let mut stack = bone_meal(1);
+    assert!(meal(&mut world, &mut stack, C, Direction::Up).is_some());
+    assert!(stack.is_empty());
+    assert_eq!(world.state(C), s("brown_mushroom"));
+}
+
+/// Saplings growing into trees (M12): the tree list (with flowers nearby the bee list), a
+/// 2×2 tree at the square's north-west corner, the sapling replaced, and a random tick at
+/// stage 1 placing the tree under its own capture.
+#[test]
+fn saplings_grow_trees() {
+    // Oak, stage 1, by bone meal: canGrow draws `nextInt(10)`, the roll, the tree draw.
+    let oak = sw("oak_sapling", &[("stage", "1")]);
+    let seed = roll_seed(&[10], 0.45, true);
+    for (flower, trees) in [
+        (false, ["minecraft:oak", "minecraft:fancy_oak"]),
+        (
+            true,
+            ["minecraft:oak_bees_005", "minecraft:fancy_oak_bees_005"],
+        ),
+    ] {
+        let mut world = on_soil("grass_block");
+        let fake = FakeFeatures::install(&mut world, true, "oak_log");
+        world.put(C, oak);
+        if flower {
+            world.put(p(C.x + 1, C.y, C.z + 1), s("dandelion"));
+        }
+        world.context().random = LegacyRandom::new(seed);
+        assert!(meal(&mut world, &mut bone_meal(1), C, Direction::Up).is_some());
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(trees.contains(&calls[0].0.as_str()), "{calls:?}");
+        assert_eq!(calls[0].1, C);
+        assert_eq!(world.state(C), s("oak_log"));
+        assert!(world.changed().contains(&C));
+    }
+
+    // Dark oak as a 2×2 (C is the south-east cell): the tree at the north-west one.
+    let mut world = on_soil("grass_block");
+    let fake = FakeFeatures::install(&mut world, true, "dark_oak_log");
+    let dark = sw("dark_oak_sapling", &[("stage", "1")]);
+    for (dx, dz) in [(0, 0), (-1, 0), (0, -1), (-1, -1)] {
+        world.put(p(C.x + dx, C.y, C.z + dz), dark);
+    }
+    world.context().random = LegacyRandom::new(roll_seed(&[1], 0.45, true));
+    assert!(meal(&mut world, &mut bone_meal(1), C, Direction::Up).is_some());
+    let corner = p(C.x - 1, C.y, C.z - 1);
+    assert_eq!(fake.calls(), [("minecraft:dark_oak".to_owned(), corner)]);
+    assert_eq!(world.state(corner), s("dark_oak_log"));
+    // The other three saplings were removed for the tree (air: the fake writes one block).
+    assert!(plank_data::blocks::is_air(world.state(C)));
+
+    // A random tick at stage 1: the tree from the tick random, replayed at once.
+    let mut world = on_soil("grass_block");
+    let fake = FakeFeatures::install(&mut world, true, "oak_log");
+    world.put(C, oak);
+    let mut random = (0..100_000)
+        .map(SimpleRandom::new)
+        .find(|random| random.clone().next_float() < 1.0 / 7.0)
+        .unwrap();
+    let state = world.state(C);
+    let untouched = world.context_ref().random.clone();
+    world.behaviour().random_tick(&mut world, state, C, &mut random);
+    assert_eq!(fake.calls().len(), 1);
+    assert_eq!(world.state(C), s("oak_log"));
+    assert!(world.changed().contains(&C));
+    assert_eq!(world.context_ref().random, untouched, "the tick random draws");
+}
+
+/// Paper's capture after a tree: a recorded bee nest gets two or three bees, each with
+/// `nextInt(599)` ticks in the hive, from the level random.
+#[test]
+fn captured_bee_nests_get_bees() {
+    let mut world = on_soil("grass_block");
+    let at = up(C);
+    let mut capture = Captured::new(&mut world);
+    capture.set_block_default(at, sw("bee_nest", &[("facing", "south")]), UpdateFlags(19));
+    let entries = capture.finish();
+    world.context().random = LegacyRandom::new(42);
+    replay(&mut world, entries, C);
+    let mut expected = LegacyRandom::new(42);
+    let count = 2 + expected.next_int_bounded(2);
+    let ticks: Vec<i32> = (0..count).map(|_| expected.next_int_bounded(599)).collect();
+    let bees = match world.block_entity(at).and_then(|entity| entity.nbt.get("bees")) {
+        Some(plank_nbt::Tag::List(list)) => list.clone(),
+        other => panic!("no bees: {other:?}"),
+    };
+    assert_eq!(bees.len(), ticks.len());
+    for (bee, ticks) in bees.iter().zip(ticks) {
+        let plank_nbt::Tag::Compound(bee) = bee else {
+            panic!("not a compound");
+        };
+        assert_eq!(bee.get("ticks_in_hive"), Some(&plank_nbt::Tag::Int(ticks)));
+    }
+    assert_eq!(world.context_ref().random, expected);
 }
 
 /// Level event 1505 (data 15): at the grown block with a server swing; at the water in front

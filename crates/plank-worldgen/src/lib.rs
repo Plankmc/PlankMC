@@ -44,6 +44,7 @@ pub mod carver;
 pub mod climate;
 pub mod density;
 pub mod feature;
+pub mod live;
 pub mod material;
 pub mod noise;
 pub mod pipeline;

@@ -797,6 +797,14 @@ fn open_and_pregenerate(
         info,
         generator,
         storage,
+        features: match plank_worldgen::live::LiveFeatures::shared() {
+            Ok(features) => Some(features),
+            Err(cause) => {
+                // Gameplay then grows no features: every tree fails as if obstructed.
+                error!("The world-generation features could not be compiled: {cause}");
+                None
+            }
+        },
     }))
 }
 

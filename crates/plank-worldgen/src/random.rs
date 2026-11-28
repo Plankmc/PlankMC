@@ -14,6 +14,7 @@
 //! `LegacyRandomSource`, `PositionalRandomFactory` and their two implementations, `RandomSupport`
 //! and `WorldgenRandom.Algorithm`.
 
+pub use plank_game::world::random::SimpleRandom;
 pub use plank_game::loot::random::{
     LegacyRandom, RandomSource, Seed128, Xoroshiro, md5, mix_stafford13,
 };
@@ -58,6 +59,9 @@ enum RandomKind {
     /// `WorldgenRandom` over a xoroshiro source: the legacy API (`next(bits)`-based
     /// `nextInt`, `nextFloat`, ...) fed by the top bits of xoroshiro's `nextLong`.
     WorldgenXoroshiro(Xoroshiro),
+    /// Paper's `SimpleThreadUnsafeRandom` (the random of random ticks), for features grown
+    /// by a sapling's random tick.
+    Simple(SimpleRandom),
 }
 
 impl Random {
@@ -72,6 +76,37 @@ impl Random {
         Self {
             source: RandomKind::Legacy(source),
             next_gaussian: None,
+        }
+    }
+
+    /// The live level random (`LegacyRandomSource`, as it stands): features grown by bone
+    /// meal draw from it. [`Random::into_level`] gives it back.
+    pub fn from_level(random: LegacyRandom) -> Self {
+        Self::from_legacy(random)
+    }
+
+    /// The live random of random ticks (Paper's `SimpleRandom`, as it stands): trees grown by
+    /// a sapling's random tick draw from it. [`Random::into_tick`] gives it back.
+    pub fn from_tick(random: SimpleRandom) -> Self {
+        Self {
+            source: RandomKind::Simple(random),
+            next_gaussian: None,
+        }
+    }
+
+    /// The legacy source inside, if this is one.
+    pub fn into_level(self) -> Option<LegacyRandom> {
+        match self.source {
+            RandomKind::Legacy(random) => Some(random),
+            _ => None,
+        }
+    }
+
+    /// The random-tick source inside, if this is one.
+    pub fn into_tick(self) -> Option<SimpleRandom> {
+        match self.source {
+            RandomKind::Simple(random) => Some(random),
+            _ => None,
         }
     }
 
@@ -100,6 +135,7 @@ impl Random {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => *random = Xoroshiro::new(seed),
             RandomKind::Legacy(random) => *random = LegacyRandom::new(seed),
+            RandomKind::Simple(random) => random.set_seed(seed),
             RandomKind::WorldgenXoroshiro(random) => {
                 *random = Xoroshiro::new(seed);
                 return;
@@ -135,6 +171,7 @@ impl Random {
     fn next_bits(&mut self, bits: u32) -> i32 {
         match &mut self.source {
             RandomKind::Legacy(random) => random.next(bits),
+            RandomKind::Simple(random) => random.next_bits(bits),
             RandomKind::WorldgenXoroshiro(random) | RandomKind::Xoroshiro(random) => {
                 #[allow(clippy::cast_possible_truncation)]
                 let value = (random.next_long().cast_unsigned() >> (64 - bits)) as i32;
@@ -149,6 +186,7 @@ impl Random {
             // The xoroshiro source reads the low bit of the raw next `long`.
             RandomKind::Xoroshiro(random) => (random.next_long() & 1) != 0,
             RandomKind::Legacy(random) => random.next(1) != 0,
+            RandomKind::Simple(random) => random.next_boolean(),
             RandomKind::WorldgenXoroshiro(_) => self.next_bits(1) != 0,
         }
     }
@@ -166,6 +204,7 @@ impl Random {
                 }))
             }
             RandomKind::Legacy(random) => Self::from_legacy(LegacyRandom::new(random.next_long())),
+            RandomKind::Simple(random) => Self::from_tick(SimpleRandom::new(random.next_long())),
         }
     }
 
@@ -181,6 +220,9 @@ impl Random {
                 }
             }
             RandomKind::Legacy(random) => PositionalRandomFactory::Legacy {
+                seed: random.next_long(),
+            },
+            RandomKind::Simple(random) => PositionalRandomFactory::Legacy {
                 seed: random.next_long(),
             },
         }
@@ -209,6 +251,7 @@ impl RandomSource for Random {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => random.next_long(),
             RandomKind::Legacy(random) => random.next_long(),
+            RandomKind::Simple(random) => random.next_long(),
             RandomKind::WorldgenXoroshiro(_) => {
                 let upper = i64::from(self.next_bits(32));
                 let lower = i64::from(self.next_bits(32));
@@ -221,6 +264,7 @@ impl RandomSource for Random {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => random.next_int(),
             RandomKind::Legacy(random) => random.next_int(),
+            RandomKind::Simple(random) => random.next_int(),
             RandomKind::WorldgenXoroshiro(_) => self.next_bits(32),
         }
     }
@@ -229,6 +273,7 @@ impl RandomSource for Random {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => random.next_int_bounded(bound),
             RandomKind::Legacy(random) => random.next_int_bounded(bound),
+            RandomKind::Simple(random) => random.next_int_bounded(bound),
             RandomKind::WorldgenXoroshiro(_) => {
                 if bound <= 0 {
                     return 0;
@@ -253,6 +298,7 @@ impl RandomSource for Random {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => random.next_float(),
             RandomKind::Legacy(random) => random.next_float(),
+            RandomKind::Simple(random) => random.next_float(),
             RandomKind::WorldgenXoroshiro(_) => {
                 #[allow(clippy::cast_precision_loss)]
                 let bits = self.next_bits(24) as f32;
@@ -265,6 +311,7 @@ impl RandomSource for Random {
         match &mut self.source {
             RandomKind::Xoroshiro(random) => random.next_double(),
             RandomKind::Legacy(random) => random.next_double(),
+            RandomKind::Simple(random) => random.next_double(),
             RandomKind::WorldgenXoroshiro(_) => {
                 let upper = i64::from(self.next_bits(26));
                 let lower = i64::from(self.next_bits(27));

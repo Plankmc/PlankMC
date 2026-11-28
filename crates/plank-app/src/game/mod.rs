@@ -338,6 +338,7 @@ impl ServerState {
             info,
             generator,
             storage,
+            features,
         } = setup;
         let tuning = &settings.storage;
         let world_seed = info.seed;
@@ -371,7 +372,14 @@ impl ServerState {
             tick_rate: TickRateManager::default(),
             tick_samples: TickSamples::default(),
             // Vanilla seeds the level's randoms from the clock (M9 D12).
-            block_changes: block_world::BlockChanges::new(max_chained_neighbor_updates, now_ms()),
+            block_changes: {
+                let mut changes =
+                    block_world::BlockChanges::new(max_chained_neighbor_updates, now_ms());
+                if let Some(features) = features {
+                    changes.context.features = features;
+                }
+                changes
+            },
             entities: entities::Entities::default(),
             interaction: interaction::InteractionState::new(world_seed),
             containers: containers::Containers::default(),

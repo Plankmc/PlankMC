@@ -14,9 +14,9 @@
 //!
 //! `growCrop` on a valid target (`isValidBonemealTarget`) uses up one bone meal whatever
 //! follows (a creative player keeps the count: the use dispatch restores it); the target's
-//! success roll (`isBonemealSuccess`: only saplings and planted propagules roll, 0.45) decides
-//! whether it grows (`performBonemeal`). Every draw comes from the level random
-//! ([`crate::world::WorldContext::random`]).
+//! success roll (`isBonemealSuccess`: saplings, planted propagules and azaleas roll 0.45,
+//! mushrooms and fungi 0.4) decides whether it grows (`performBonemeal`). Every draw comes
+//! from the level random ([`crate::world::WorldContext::random`]).
 //!
 //! `growWaterPlant` on a full water block: 128 attempts, attempt `j` walking `j / 16` random
 //! steps (stopped by a full collision block) and growing seagrass, or in a biome of
@@ -27,15 +27,10 @@
 //!
 //! # Paper's capture
 //!
-//! Paper runs both uses with `captureTreeGeneration`. While the bone meal works, block writes
-//! do not reach the world: each is recorded (a position keeps the place of its first write
-//! and takes the state and flags of its last one) and reads see the recorded states. Then, in
-//! that order, each recorded state is set with its flags (`setBlock` with every side effect),
-//! and a recorded position at the height of the used-on block that holds its recorded state
-//! notifies its neighbours once more with the same flags (Paper's "notify observers even if
-//! grow failed"). A sapling whose tree fails is recorded as itself: setting it changes
-//! nothing, and the extra notification still updates its neighbours' shapes. The level event
-//! goes out before the recorded writes are set.
+//! Paper runs both uses with `captureTreeGeneration` ([`crate::world::tree_capture`]): the
+//! writes are recorded while the bone meal works and set afterwards, in order, with Paper's
+//! second notification at the used-on height. The level event goes out before the recorded
+//! writes are set.
 //!
 //! # Targets
 //!
@@ -49,7 +44,9 @@
 //! | bamboo saplings, bamboo | room above (bamboo: a column below 16, top at stage 0) | bamboo above; one or two new tops |
 //! | kelp, twisting and weeping vines (heads, bodies) | the head can grow | kelp one head, the vines a 0.826 chain |
 //! | cave vines (heads, bodies) | no berries | berries, flags 2 |
-//! | saplings, planted propagules (D13) | `TreeGrower.canGrow` and build height; propagules always | roll 0.45: stage 0 → 1 (flags 260), stage 1 the failed tree |
+//! | saplings, planted propagules (D13) | `TreeGrower.canGrow` and build height; propagules always | roll 0.45: stage 0 → 1 (flags 260), stage 1 the tree ([`sapling::grow_tree`]) |
+//! | azaleas | the azalea tree's height + 2 inside the build height, no fluid above | roll 0.45: the azalea tree |
+//! | mushrooms, fungi, moss blocks, grass blocks, nylium | see [`feature_plants`] | mushrooms and fungi roll 0.4: a huge mushroom, a huge fungus, vegetation |
 //! | hanging propagules | below age 4 | age + 1, flags 2 |
 //! | short grass, fern | the tall plant survives, air above | tall grass, large fern (flags 2) |
 //! | flower beds (pink petals, wildflowers) | always | one more flower (flags 2); at 4 their item pops out |
@@ -67,24 +64,16 @@
 //! | rooted dirt | air below | hanging roots |
 //! | netherrack | sky light passes above, nylium around | that nylium (a coin flip with both) |
 //!
-//! Mushrooms, fungi, azaleas, moss blocks, grass blocks and nylium grow world-generation
-//! features (M12): they are refused (design D13, [`Target::FeatureBacked`]), so nothing is
-//! used and the water path may apply.
-//!
 //! Items popped by flower beds and tall flowers spawn only while the `block_drops` game rule
 //! is on (the positions are drawn either way), from a use or a dispenser.
 
 use plank_data::blocks::BLOCKS;
 use plank_data::physics;
-use plank_data::shapes::Aabb;
 use plank_items::{ItemId, ItemStack};
-use plank_types::{BlockPos, ChunkPos};
-use plank_world::{BlockEntity, BlockWrite, Chunk, ScheduledTicks};
+use plank_types::BlockPos;
 
-use super::place::notify_and_update_physics;
 use super::place_context::{Hand, Hit};
 use super::use_on::{InteractionResult, SwingSource, UseContext, UseOutcome};
-use crate::blocks::BlockBehaviour;
 use crate::blocks::families;
 use crate::blocks::families::growth_plants::mossy_carpet_topper;
 use crate::blocks::families::state::{
@@ -96,14 +85,13 @@ use crate::blocks::families::tier2_multiface::can_attach_to;
 use crate::blocks::support::is_collision_shape_full_block;
 use crate::environment::biome_zoom::biome_at;
 use crate::fluids::state::{AMOUNT_FULL, fluid_state};
-use crate::growth::{bamboo, berries, crops, growing, sapling};
+use crate::growth::{bamboo, berries, crops, feature_plants, growing, sapling};
 use crate::loot::pop_resource;
 use crate::loot::random::RandomSource;
 use crate::world::events::WorldEvent;
-use crate::world::flags::{UPDATE_LIMIT, UpdateFlags};
-use crate::world::{
-    BlockWorld, ContainerViewer, Direction, PlayerFacts, WorldContext, fluid_block, relative,
-};
+use crate::world::flags::UpdateFlags;
+use crate::world::tree_capture::{Captured, replay};
+use crate::world::{BlockWorld, Direction, fluid_block, relative};
 
 /// Level event of bone meal's particles and sound (`PARTICLES_AND_SOUND_PLANT_GROWTH`).
 pub const GROWTH_EVENT: i32 = 1505;
@@ -184,9 +172,18 @@ pub enum Target {
     RootedDirt,
     /// Netherrack.
     Netherrack,
-    /// Mushrooms, fungi, azaleas, moss blocks, grass blocks and nylium: their growth is a
-    /// world-generation feature (M12), so bone meal is refused (design D13).
-    FeatureBacked,
+    /// Brown and red mushrooms: a huge mushroom (M12, [`feature_plants`]).
+    Mushroom,
+    /// Crimson and warped fungi: a planted huge fungus (M12).
+    Fungus,
+    /// Azaleas and flowering azaleas: the azalea tree (M12, [`sapling`]).
+    Azalea,
+    /// Moss and pale moss blocks: a moss patch above (M12).
+    MossBlock,
+    /// Grass blocks: grass and flowers around (M12).
+    Grass,
+    /// Crimson and warped nylium: nether vegetation above (M12).
+    Nylium,
 }
 
 /// The bone meal class of `state`'s block (from the probe's class), `None` for blocks bone
@@ -231,12 +228,12 @@ pub fn target(state: u16) -> Option<Target> {
         "TallDryGrassBlock" => Target::TallDryGrass,
         "RootedDirtBlock" => Target::RootedDirt,
         "NetherrackBlock" => Target::Netherrack,
-        "MushroomBlock"
-        | "NetherFungusBlock"
-        | "AzaleaBlock"
-        | "BonemealableFeaturePlacerBlock"
-        | "GrassBlock"
-        | "NyliumBlock" => Target::FeatureBacked,
+        "MushroomBlock" => Target::Mushroom,
+        "NetherFungusBlock" => Target::Fungus,
+        "AzaleaBlock" => Target::Azalea,
+        "BonemealableFeaturePlacerBlock" => Target::MossBlock,
+        "GrassBlock" => Target::Grass,
+        "NyliumBlock" => Target::Nylium,
         _ => return None,
     })
 }
@@ -468,15 +465,21 @@ pub fn is_valid_target(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) ->
         Target::Netherrack => {
             propagates_skylight_down(world.state(above)) && nylium_around(world, pos).any
         }
-        Target::Sapling | Target::FeatureBacked => false,
+        Target::Mushroom => feature_plants::mushroom_valid(world, state, pos),
+        Target::Fungus => feature_plants::fungus_valid(world, state, pos),
+        Target::Azalea => sapling::azalea_valid(world, pos),
+        Target::MossBlock => feature_plants::moss_valid(world, pos),
+        Target::Grass | Target::Nylium => feature_plants::spreader_valid(world, pos),
+        Target::Sapling => false,
     }
 }
 
-/// `isBonemealSuccess`: saplings and planted propagules roll 0.45 on the level random; every
-/// other target succeeds.
+/// `isBonemealSuccess`: saplings, planted propagules and azaleas roll 0.45 on the level
+/// random, mushrooms and fungi 0.4; every other target succeeds.
 pub fn is_success(world: &mut dyn BlockWorld, state: u16) -> bool {
     match target(state) {
-        Some(Target::Sapling) => sapling::is_bonemeal_success(world, state),
+        Some(Target::Sapling | Target::Azalea) => sapling::is_bonemeal_success(world, state),
+        Some(Target::Mushroom | Target::Fungus) => feature_plants::roll(world),
         _ => true,
     }
 }
@@ -494,7 +497,7 @@ pub fn perform(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         Target::SweetBerry => berries::perform_bonemeal(world, state, pos),
         Target::Bamboo => bamboo::perform_bonemeal(world, state, pos),
         Target::Growing => growing::perform_bonemeal(world, state, pos),
-        Target::Sapling => sapling::perform_bonemeal(world, state, pos),
+        Target::Sapling | Target::Azalea => sapling::perform_bonemeal(world, state, pos),
         Target::TallGrass => {
             if let Some(tall) = tall_plant(state) {
                 place_double(world, tall, pos, UpdateFlags::CLIENTS);
@@ -566,7 +569,13 @@ pub fn perform(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
             }
         }
         Target::Netherrack => netherrack_perform(world, pos),
-        Target::FeatureBacked => {}
+        Target::Mushroom => {
+            feature_plants::grow_mushroom(world, state, pos);
+        }
+        Target::Fungus => feature_plants::fungus_perform(world, state, pos),
+        Target::MossBlock => feature_plants::moss_perform(world, state, pos),
+        Target::Grass => feature_plants::grass_perform(world, state, pos),
+        Target::Nylium => feature_plants::nylium_perform(world, pos),
     }
 }
 
@@ -935,171 +944,6 @@ fn lichen_perform(world: &mut dyn BlockWorld, lichen: u16, pos: BlockPos) {
                 return;
             }
         }
-    }
-}
-
-// --- Paper's capture ------------------------------------------------------------------------
-
-/// A recorded write: position, state and flags (of the last write there).
-type Entry = (BlockPos, u16, UpdateFlags);
-
-/// Paper's `captureTreeGeneration` over a world (see the module documentation): writes are
-/// recorded, reads see them, everything else goes to the world.
-struct Captured<'w> {
-    world: &'w mut dyn BlockWorld,
-    /// The recorded writes in first-write order.
-    entries: Vec<Entry>,
-}
-
-impl<'w> Captured<'w> {
-    fn new(world: &'w mut dyn BlockWorld) -> Self {
-        Self {
-            world,
-            entries: Vec::new(),
-        }
-    }
-
-    /// A captured `setBlock`: always "written".
-    fn record(&mut self, pos: BlockPos, state: u16, flags: UpdateFlags) -> bool {
-        match self.entries.iter_mut().find(|(at, _, _)| *at == pos) {
-            Some(entry) => {
-                entry.1 = state;
-                entry.2 = flags;
-            }
-            None => self.entries.push((pos, state, flags)),
-        }
-        true
-    }
-
-    /// The recorded writes, releasing the world.
-    fn finish(self) -> Vec<Entry> {
-        self.entries
-    }
-}
-
-/// The replay after the capture: each recorded state set with its flags, then, at the height
-/// of `origin` (the used-on block), Paper's second notification where the state stayed.
-fn replay(world: &mut dyn BlockWorld, entries: Vec<Entry>, origin: BlockPos) {
-    for (pos, state, flags) in entries {
-        world.set_block(pos, state, flags, UPDATE_LIMIT);
-        if pos.y == origin.y && world.state(pos) == state {
-            notify_and_update_physics(world, pos, state, flags, UPDATE_LIMIT);
-        }
-    }
-}
-
-impl BlockWorld for Captured<'_> {
-    fn as_dyn(&self) -> &dyn BlockWorld {
-        self
-    }
-
-    fn as_dyn_mut(&mut self) -> &mut dyn BlockWorld {
-        self
-    }
-
-    fn min_y(&self) -> i32 {
-        self.world.min_y()
-    }
-
-    fn height(&self) -> i32 {
-        self.world.height()
-    }
-
-    fn is_loaded(&self, pos: BlockPos) -> bool {
-        self.world.is_loaded(pos)
-    }
-
-    fn state(&self, pos: BlockPos) -> u16 {
-        self.entries
-            .iter()
-            .find(|(at, _, _)| *at == pos)
-            .map_or_else(|| self.world.state(pos), |(_, state, _)| *state)
-    }
-
-    /// A write that bypassed `set_block` (none of bone meal's do) is recorded with
-    /// `UPDATE_ALL` and reported as not written, so no side effect runs.
-    fn write_state(&mut self, pos: BlockPos, state: u16) -> Option<BlockWrite> {
-        self.record(pos, state, UpdateFlags::ALL);
-        None
-    }
-
-    fn block_entity(&self, pos: BlockPos) -> Option<&BlockEntity> {
-        self.world.block_entity(pos)
-    }
-
-    fn block_entity_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
-        self.world.block_entity_mut(pos)
-    }
-
-    fn block_entity_quiet_mut(&mut self, pos: BlockPos) -> Option<&mut BlockEntity> {
-        self.world.block_entity_quiet_mut(pos)
-    }
-
-    fn put_block_entity(&mut self, pos: BlockPos, entity: BlockEntity) -> Option<BlockEntity> {
-        self.world.put_block_entity(pos, entity)
-    }
-
-    fn take_block_entity(&mut self, pos: BlockPos) -> Option<BlockEntity> {
-        self.world.take_block_entity(pos)
-    }
-
-    fn block_changed(&mut self, pos: BlockPos) {
-        self.world.block_changed(pos);
-    }
-
-    fn obstructing(&self, aabb: &Aabb) -> bool {
-        self.world.obstructing(aabb)
-    }
-
-    fn ticks(&self, pos: BlockPos) -> Option<&ScheduledTicks> {
-        self.world.ticks(pos)
-    }
-
-    fn ticks_mut(&mut self, pos: BlockPos) -> Option<&mut ScheduledTicks> {
-        self.world.ticks_mut(pos)
-    }
-
-    fn game_time(&self) -> i64 {
-        self.world.game_time()
-    }
-
-    fn context(&mut self) -> &mut WorldContext {
-        self.world.context()
-    }
-
-    fn context_ref(&self) -> &WorldContext {
-        self.world.context_ref()
-    }
-
-    fn behaviour(&self) -> &'static dyn BlockBehaviour {
-        self.world.behaviour()
-    }
-
-    fn chunk_at(&self, pos: ChunkPos) -> Option<&Chunk> {
-        self.world.chunk_at(pos)
-    }
-
-    fn is_block_ticking(&self, pos: ChunkPos) -> bool {
-        self.world.is_block_ticking(pos)
-    }
-
-    fn container_viewers(&self) -> &[ContainerViewer] {
-        self.world.container_viewers()
-    }
-
-    fn players(&self) -> &[PlayerFacts] {
-        self.world.players()
-    }
-
-    /// Paper's captured `setBlock`: recorded, not applied.
-    fn set_block(&mut self, pos: BlockPos, state: u16, flags: UpdateFlags, limit: i32) -> bool {
-        let _ = limit;
-        self.record(pos, state, flags)
-    }
-
-    /// Paper's captured `setBlock` with the default limit.
-    fn set_block_default(&mut self, pos: BlockPos, state: u16, flags: UpdateFlags) -> bool {
-        self.record(pos, state, flags)
     }
 }
 

@@ -3,7 +3,8 @@
 //!
 //! * crops ([`crops`], [`farmland`], [`berries`]; package CR);
 //! * plants ([`stalks`], [`bamboo`], [`growing`], [`vines`], [`chorus`], [`mushroom`],
-//!   [`sapling`], [`eggs`], [`eyeblossom`]; package PL);
+//!   [`sapling`], [`eggs`], [`eyeblossom`]; package PL), and the world-generation features
+//!   bone meal grows ([`feature_plants`], M12);
 //! * spread and decay ([`spread`], [`leaves`], [`ice`], [`precipitation`]; package DC).
 //!
 //! [`FamiliesBehaviour`](crate::blocks::families::FamiliesBehaviour) routes the hooks here by
@@ -18,6 +19,7 @@ pub mod crops;
 pub mod eggs;
 pub mod eyeblossom;
 pub mod farmland;
+pub mod feature_plants;
 pub mod growing;
 pub mod ice;
 pub mod leaves;
