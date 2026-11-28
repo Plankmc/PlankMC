@@ -23,8 +23,34 @@ use crate::climate::TargetPoint;
 use crate::noise::{BlendedNoise, BlendedSampler, Noise, NoiseStack, NormalNoise};
 use crate::plains_biome_id;
 use crate::random::{PositionalRandomFactory, Random, RandomSource};
+use crate::structure::beard::Beardifier;
 
 type Expr = Arc<Node>;
+
+/// The per-chunk inputs of context-bound density functions (vanilla's sampler user fields):
+/// the [`Beardifier`] of the chunk being filled. The empty context gives every such function
+/// its default (`minecraft:beardifier` is zero).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DensityContext<'a> {
+    beardifier: Option<&'a Beardifier>,
+}
+
+impl<'a> DensityContext<'a> {
+    /// No per-chunk inputs.
+    pub const EMPTY: Self = Self { beardifier: None };
+
+    /// A context with the chunk's beardifier.
+    pub const fn with_beardifier(beardifier: &'a Beardifier) -> Self {
+        Self {
+            beardifier: Some(beardifier),
+        }
+    }
+
+    /// The beardifier, if any.
+    pub const fn beardifier(self) -> Option<&'a Beardifier> {
+        self.beardifier
+    }
+}
 
 /// A block position at which a density function is sampled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -265,6 +291,7 @@ struct AquiferConfig {
 #[derive(Debug)]
 pub struct NoiseChunk<'a> {
     router: &'a NoiseRouter,
+    context: DensityContext<'a>,
     origin_x: i32,
     origin_z: i32,
     min_y: i32,
@@ -287,11 +314,19 @@ impl<'a> NoiseChunk<'a> {
         let origin_z = pos.z * 16;
         Self {
             router,
+            context: DensityContext::EMPTY,
             origin_x,
             origin_z,
             min_y,
             height,
         }
+    }
+
+    /// Samples with `context` (the chunk's beardifier) instead of the empty context.
+    #[must_use]
+    pub const fn with_context(mut self, context: DensityContext<'a>) -> Self {
+        self.context = context;
+        self
     }
 
     /// Final density at chunk-local `x`/`z` and world `y`.
@@ -307,8 +342,10 @@ impl<'a> NoiseChunk<'a> {
 
     /// Exact scalar router sample, useful for parity diagnostics.
     pub fn scalar_final_density(&self, x: i32, y: i32, z: i32) -> f32 {
-        self.router
-            .final_density(DensityPos::new(self.origin_x + x, y, self.origin_z + z))
+        self.router.final_density_in(
+            DensityPos::new(self.origin_x + x, y, self.origin_z + z),
+            self.context,
+        )
     }
 }
 
@@ -423,8 +460,15 @@ impl NoiseGenerator {
     }
 }
 
-impl ChunkGenerator for NoiseGenerator {
-    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+impl NoiseGenerator {
+    /// The base terrain of chunk `pos` with the chunk's per-chunk density inputs (its
+    /// beardifier). With [`DensityContext::EMPTY`] this is [`ChunkGenerator::generate`].
+    pub fn generate_in(
+        &self,
+        pos: ChunkPos,
+        dimension: &'static DimensionType,
+        context: DensityContext<'_>,
+    ) -> Chunk {
         let mut chunk = Chunk::empty(pos, dimension, plains_biome_id());
         let min_y = self.settings.min_y.max(dimension.min_y);
         let top =
@@ -436,7 +480,8 @@ impl ChunkGenerator for NoiseGenerator {
             self.settings.height,
             4,
             8,
-        );
+        )
+        .with_context(context);
         let mut aquifer = self.settings.aquifer.as_ref().map(|config| {
             NoiseAquifer::new(
                 config,
@@ -491,6 +536,12 @@ impl ChunkGenerator for NoiseGenerator {
         }
         chunk
     }
+}
+
+impl ChunkGenerator for NoiseGenerator {
+    fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        self.generate_in(pos, dimension, DensityContext::EMPTY)
+    }
 
     fn sea_level(&self) -> i32 {
         self.settings.sea_level
@@ -518,6 +569,11 @@ impl NoiseRouter {
     /// Samples the final terrain density.
     pub fn final_density(&self, pos: DensityPos) -> f32 {
         self.final_density.sample(pos)
+    }
+
+    /// Samples the final terrain density with per-chunk inputs (the chunk's beardifier).
+    pub fn final_density_in(&self, pos: DensityPos, context: DensityContext<'_>) -> f32 {
+        self.final_density.sample_in(pos, context)
     }
 
     /// Samples the preliminary chunk surface level.
@@ -1138,7 +1194,10 @@ enum Node {
         upper: Expr,
         cell_height: i32,
     },
-    // Fresh terrain has no old-chunk blend or structure beard contribution.
+    // `minecraft:beardifier`: the structure contribution of the chunk being filled
+    // ([`DensityContext`]), zero without one.
+    Beardifier,
+    // Fresh terrain has no old-chunk blend contribution.
     FreshBlendAlpha,
     FreshZero,
     // End-island parity is implemented by the terrain stage; keeping the node distinct avoids
@@ -1153,6 +1212,11 @@ enum ShiftKind {
 }
 
 impl Node {
+    /// Samples without per-chunk context: context-bound functions take their defaults.
+    fn sample(&self, pos: DensityPos) -> f32 {
+        self.sample_in(pos, DensityContext::EMPTY)
+    }
+
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
@@ -1160,11 +1224,11 @@ impl Node {
         clippy::too_many_lines,
         reason = "the exhaustive node dispatcher mirrors Java's float/int density semantics"
     )]
-    fn sample(&self, pos: DensityPos) -> f32 {
+    fn sample_in(&self, pos: DensityPos, cx: DensityContext<'_>) -> f32 {
         match self {
             Self::Constant(value) => *value,
             Self::Unary(operation, input) => {
-                let value = input.sample(pos);
+                let value = input.sample_in(pos, cx);
                 match operation {
                     Unary::Abs => value.abs(),
                     Unary::Cube => value * value * value,
@@ -1191,8 +1255,8 @@ impl Node {
                 }
             }
             Self::Binary(operation, left, right) => {
-                let left = left.sample(pos);
-                let right = right.sample(pos);
+                let left = left.sample_in(pos, cx);
+                let right = right.sample_in(pos, cx);
                 match operation {
                     Binary::Add => left + right,
                     Binary::Div => left / right,
@@ -1202,7 +1266,7 @@ impl Node {
                     Binary::Sub => left - right,
                 }
             }
-            Self::Clamp { input, min, max } => input.sample(pos).clamp(*min, *max),
+            Self::Clamp { input, min, max } => input.sample_in(pos, cx).clamp(*min, *max),
             Self::Gradient {
                 axis,
                 from_coordinate,
@@ -1228,9 +1292,9 @@ impl Node {
                 shift_x,
                 shift_z,
             } => sampler.get(
-                f64::from(pos.x) * xz_scale + f64::from(shift_x.sample(pos)),
+                f64::from(pos.x) * xz_scale + f64::from(shift_x.sample_in(pos, cx)),
                 f64::from(pos.y) * y_scale,
-                f64::from(pos.z) * xz_scale + f64::from(shift_z.sample(pos)),
+                f64::from(pos.z) * xz_scale + f64::from(shift_z.sample_in(pos, cx)),
             ),
             Self::Shift { sampler, kind } => match kind {
                 ShiftKind::A => {
@@ -1248,11 +1312,11 @@ impl Node {
                 inside,
                 outside,
             } => {
-                let value = input.sample(pos);
+                let value = input.sample_in(pos, cx);
                 if value >= *min && value < *max {
-                    inside.sample(pos)
+                    inside.sample_in(pos, cx)
                 } else {
-                    outside.sample(pos)
+                    outside.sample_in(pos, cx)
                 }
             }
             Self::Lerp {
@@ -1260,14 +1324,14 @@ impl Node {
                 first,
                 second,
             } => {
-                let alpha = alpha.sample(pos);
+                let alpha = alpha.sample_in(pos, cx);
                 if alpha == 0.0 {
-                    first.sample(pos)
+                    first.sample_in(pos, cx)
                 } else if alpha == 1.0 {
-                    second.sample(pos)
+                    second.sample_in(pos, cx)
                 } else {
-                    let first = first.sample(pos);
-                    first + alpha * (second.sample(pos) - first)
+                    let first = first.sample_in(pos, cx);
+                    first + alpha * (second.sample_in(pos, cx) - first)
                 }
             }
             Self::Interpolated {
@@ -1280,7 +1344,7 @@ impl Node {
                 let y_in_cell = pos.y.rem_euclid(*cell_size_y);
                 let z_in_cell = pos.z.rem_euclid(*cell_size_xz);
                 if x_in_cell == 0 && y_in_cell == 0 && z_in_cell == 0 {
-                    return sample_interpolated_corner(input, corners, pos);
+                    return sample_interpolated_corner(input, corners, pos, cx);
                 }
                 let x0 = pos.x - x_in_cell;
                 let y0 = pos.y - y_in_cell;
@@ -1292,14 +1356,14 @@ impl Node {
                 let alpha_y = y_in_cell as f32 / *cell_size_y as f32;
                 let alpha_z = z_in_cell as f32 / *cell_size_xz as f32;
                 let values = [
-                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y0, z0)),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y0, z0)),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y1, z0)),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y1, z0)),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y0, z1)),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y0, z1)),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y1, z1)),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y1, z1)),
+                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y0, z0), cx),
+                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y0, z0), cx),
+                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y1, z0), cx),
+                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y1, z0), cx),
+                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y0, z1), cx),
+                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y0, z1), cx),
+                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y1, z1), cx),
+                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y1, z1), cx),
                 ];
                 let lerp = |alpha: f32, first: f32, second: f32| first + alpha * (second - first);
                 let near = lerp(
@@ -1315,13 +1379,13 @@ impl Node {
                 lerp(alpha_z, near, far)
             }
             Self::Spline { coordinate, points } => {
-                sample_spline(coordinate.sample(pos), points, pos)
+                sample_spline(coordinate.sample_in(pos, cx), points, pos, cx)
             }
             Self::Slice {
                 axis,
                 coordinate,
                 input,
-            } => input.sample(pos.with_coordinate(*axis, *coordinate)),
+            } => input.sample_in(pos.with_coordinate(*axis, *coordinate), cx),
             Self::Distance { metric, point } => {
                 let dx = (pos.x - point.x).unsigned_abs() as f32;
                 let dy = (pos.y - point.y).unsigned_abs() as f32;
@@ -1337,12 +1401,12 @@ impl Node {
                 thresholds,
                 functions,
             } => {
-                let value = input.sample(pos);
+                let value = input.sample_in(pos, cx);
                 let index = thresholds
                     .iter()
                     .position(|threshold| value < *threshold)
                     .unwrap_or(functions.len() - 1);
-                functions[index].sample(pos)
+                functions[index].sample_in(pos, cx)
             }
             Self::FindTopSurface {
                 density,
@@ -1350,20 +1414,23 @@ impl Node {
                 upper,
                 cell_height,
             } => {
-                let lower = lower.sample(pos).floor() as i32;
-                let upper = upper.sample(pos);
+                let lower = lower.sample_in(pos, cx).floor() as i32;
+                let upper = upper.sample_in(pos, cx);
                 let mut y = (upper / *cell_height as f32).floor() as i32 * *cell_height;
                 if y <= lower {
                     return lower as f32;
                 }
                 while y >= lower {
-                    if density.sample(DensityPos::new(pos.x, y, pos.z)) > 0.0 {
+                    if density.sample_in(DensityPos::new(pos.x, y, pos.z), cx) > 0.0 {
                         return y as f32;
                     }
                     y -= *cell_height;
                 }
                 lower as f32
             }
+            Self::Beardifier => cx
+                .beardifier
+                .map_or(0.0, |beardifier| beardifier.sample(pos.x, pos.y, pos.z)),
             Self::FreshBlendAlpha => 1.0,
             Self::FreshZero | Self::EndOuterIslands => 0.0,
         }
@@ -1374,6 +1441,7 @@ fn sample_interpolated_corner(
     input: &Expr,
     corners: &Mutex<FxHashMap<DensityPos, f32>>,
     pos: DensityPos,
+    cx: DensityContext<'_>,
 ) -> f32 {
     if let Some(value) = corners
         .lock()
@@ -1383,7 +1451,7 @@ fn sample_interpolated_corner(
     {
         return value;
     }
-    let value = input.sample(pos);
+    let value = input.sample_in(pos, cx);
     let mut corners = corners
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1394,16 +1462,21 @@ fn sample_interpolated_corner(
     value
 }
 
-fn sample_spline(coordinate: f32, points: &[SplinePoint], pos: DensityPos) -> f32 {
+fn sample_spline(
+    coordinate: f32,
+    points: &[SplinePoint],
+    pos: DensityPos,
+    cx: DensityContext<'_>,
+) -> f32 {
     let Some(first) = points.first() else {
         return 0.0;
     };
     if coordinate <= first.location {
-        return first.value.sample(pos) + first.derivative * (coordinate - first.location);
+        return first.value.sample_in(pos, cx) + first.derivative * (coordinate - first.location);
     }
     let last = points.last().unwrap_or(first);
     if coordinate >= last.location {
-        return last.value.sample(pos) + last.derivative * (coordinate - last.location);
+        return last.value.sample_in(pos, cx) + last.derivative * (coordinate - last.location);
     }
     let upper = points
         .iter()
@@ -1413,8 +1486,8 @@ fn sample_spline(coordinate: f32, points: &[SplinePoint], pos: DensityPos) -> f3
     let right = &points[upper];
     let width = right.location - left.location;
     let alpha = (coordinate - left.location) / width;
-    let left_value = left.value.sample(pos);
-    let right_value = right.value.sample(pos);
+    let left_value = left.value.sample_in(pos, cx);
+    let right_value = right.value.sample_in(pos, cx);
     let linear = left_value + alpha * (right_value - left_value);
     let left_slope = left.derivative * width - (right_value - left_value);
     let right_slope = -right.derivative * width + (right_value - left_value);
@@ -1612,7 +1685,8 @@ impl Builder {
                 cell_height: i32_field(object, "cell_height")?,
             },
             "minecraft:blend_alpha" => Node::FreshBlendAlpha,
-            "minecraft:blend_offset" | "minecraft:beardifier" => Node::FreshZero,
+            "minecraft:blend_offset" => Node::FreshZero,
+            "minecraft:beardifier" => Node::Beardifier,
             "minecraft:end_outer_islands" => Node::EndOuterIslands,
             unknown => {
                 return Err(DensityError::new(format!(
@@ -1860,7 +1934,12 @@ mod tests {
         let input = Arc::new(Node::Constant(1.0));
         let corners = Mutex::new(FxHashMap::default());
         for x in 0..5_000 {
-            sample_interpolated_corner(&input, &corners, DensityPos::new(x, 0, 0));
+            sample_interpolated_corner(
+                &input,
+                &corners,
+                DensityPos::new(x, 0, 0),
+                super::DensityContext::EMPTY,
+            );
         }
         assert!(
             corners
