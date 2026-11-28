@@ -315,6 +315,15 @@ pub fn normalize_plank_chunk(chunk: &Chunk) -> NormalizedChunk {
             block: chunk.light().block().iter().map(light_state).collect(),
         }),
         block_entities: plank_block_entities(chunk),
+        pending_post_processing: u32::try_from(
+            chunk
+                .post_processing()
+                .sections()
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>(),
+        )
+        .unwrap_or(u32::MAX),
     }
 }
 

@@ -356,6 +356,24 @@ impl DiffReport {
         )
     }
 
+    /// Keeps only the categories in `keep` (compared and with differences), for comparisons
+    /// where the others are not deterministic (noise worlds, see [`crate::stats`]). Returns
+    /// what was dropped with its counts, in category order, so the report can still say it.
+    pub fn restrict_to(&mut self, keep: &[Category]) -> Vec<(Category, u64)> {
+        let dropped: Vec<(Category, u64)> = self
+            .categories
+            .iter()
+            .filter(|c| !keep.contains(&c.category))
+            .map(|c| (c.category, c.count))
+            .collect();
+        self.categories.retain(|c| keep.contains(&c.category));
+        self.compared.retain(|c| keep.contains(c));
+        for (_, categories) in &mut self.chunk_map {
+            categories.retain(|c| keep.contains(c));
+        }
+        dropped
+    }
+
     /// The entry of a category, if it has differences.
     pub fn category(&self, category: Category) -> Option<&CategoryDiff> {
         self.categories.iter().find(|c| c.category == category)
@@ -1416,6 +1434,44 @@ mod tests {
     const MIN_SECTION_Y: i32 = -4;
     const SECTIONS: usize = 24;
 
+    #[test]
+    fn restricting_a_report_keeps_the_listed_categories_and_returns_the_rest() {
+        let mut accumulator = DiffAccumulator::new(5);
+        accumulator.add_only_left(ChunkCoord::new(1, 1));
+        let mut report = accumulator.finish(
+            Scope::Disk,
+            "t",
+            "paper",
+            "plank",
+            &DiffOptions::default(),
+            &KnownDifferences::default(),
+        );
+        report.chunks_compared = 2;
+        report.compared = vec![Category::OnlyLeft, Category::BlockState, Category::Biome];
+        report.categories.push(CategoryDiff {
+            category: Category::BlockState,
+            count: 7,
+            chunks_affected: 1,
+            known: None,
+            examples: Vec::new(),
+        });
+        report
+            .chunk_map
+            .push((ChunkCoord::new(0, 0), vec![Category::BlockState]));
+        assert_eq!(report.verdict(), Verdict::Different);
+        let dropped = report.restrict_to(&[Category::OnlyLeft, Category::Biome]);
+        assert_eq!(dropped, [(Category::BlockState, 7)]);
+        assert_eq!(report.compared, [Category::OnlyLeft, Category::Biome]);
+        assert!(report.category(Category::BlockState).is_none());
+        assert!(report.chunk_map.last().unwrap().1.is_empty());
+        // The kept category still counts: a chunk only Paper has fails the run.
+        assert_eq!(report.verdict(), Verdict::Different);
+        assert_eq!(
+            report.category(Category::OnlyLeft).map(|c| c.count),
+            Some(1)
+        );
+    }
+
     fn flat_chunk(pos: ChunkCoord) -> NormalizedChunk {
         let sections = (0..SECTIONS)
             .map(|i| {
@@ -1459,6 +1515,7 @@ mod tests {
             heightmaps,
             light: Some(ChunkLight { sky, block }),
             block_entities: Vec::new(),
+            pending_post_processing: 0,
         }
     }
 

@@ -38,7 +38,7 @@ use plank_worldlab::settings::{
 };
 use plank_worldlab::ticks::{self, Scenario, TicksOptions};
 use plank_worldlab::util::{self, parse_chunk_coord, parse_column};
-use plank_worldlab::{disk, dump, interrupt, net, paper, plank_source, run};
+use plank_worldlab::{disk, dump, interrupt, net, paper, plank_source, run, stats};
 
 /// Generate worlds with Plank and Paper 26.3 and compare them chunk by chunk.
 #[derive(Debug, Parser)]
@@ -56,6 +56,9 @@ enum Command {
     PlankGen(PlankGenArgs),
     /// Compare Paper's Anvil world with Plank's chunks.
     CompareDisk(CompareDiskArgs),
+    /// Compare two Paper worlds of the same seed statistically: the calibration of the
+    /// statistical comparison of noise worlds.
+    CompareStats(CompareStatsArgs),
     /// Run Plank and Paper side by side and compare the chunk packets each sends.
     CompareNet(CompareNetArgs),
     /// paper-gen + plank-gen + compare-disk + compare-net into one report.
@@ -241,6 +244,30 @@ struct CompareDiskArgs {
     dimension: String,
     #[command(flatten)]
     diff: DiffArgs,
+    /// Compare the world statistically (as noise worlds always are) even when its type is
+    /// not known, e.g. a Plank Anvil world without a dump manifest.
+    #[arg(long)]
+    statistical: bool,
+    /// Report directory (default: target/worldlab/YYYYMMDD-HHMMSS).
+    #[arg(long)]
+    report: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct CompareStatsArgs {
+    /// First Paper world directory (the reference side).
+    #[arg(long)]
+    a: PathBuf,
+    /// Second Paper world directory of the same seed: the calibration of what Paper's own
+    /// scheduling noise looks like.
+    #[arg(long)]
+    b: PathBuf,
+    /// Square of chunks to compare (`--radius`, `--center`; the other arguments are ignored).
+    #[command(flatten)]
+    world: WorldArgs,
+    /// Dimension to compare.
+    #[arg(long, default_value = OVERWORLD)]
+    dimension: String,
     /// Report directory (default: target/worldlab/YYYYMMDD-HHMMSS).
     #[arg(long)]
     report: Option<PathBuf>,
@@ -430,7 +457,7 @@ fn compare_disk(args: CompareDiskArgs) -> Result<ExitCode> {
         ),
     };
     let known = args.diff.known();
-    let diff = disk::compare_disk(
+    let comparison = disk::compare_disk_with_stats(
         &CompareDiskOptions {
             paper_world: args.paper,
             plank,
@@ -439,11 +466,39 @@ fn compare_disk(args: CompareDiskArgs) -> Result<ExitCode> {
             diff: args.diff.options(),
         },
         &known,
+        args.statistical,
     )?;
     let mut report = RunReport::new("World lab: compare-disk");
     report.spec = shown;
-    report.disk = Some(diff);
+    report.disk = Some(comparison.diff);
+    report.stats = comparison.stats;
     finish(&report, &args.report.unwrap_or_else(util::default_run_dir))
+}
+
+fn compare_stats(args: &CompareStatsArgs) -> Result<ExitCode> {
+    let mut spec = args.world.spec();
+    spec.level_type = LevelType::Normal;
+    let read = |dir: &Path, label: &str| -> Result<_> {
+        let mut world = disk::read_world(dir, &args.dimension, None, label)
+            .with_context(|| format!("reading {}", dir.display()))?;
+        world.retain_square(&spec);
+        Ok(world)
+    };
+    let a = read(&args.a, "paper-a")?;
+    let b = read(&args.b, "paper-b")?;
+    let stats = stats::compare_stats(
+        &a,
+        &b,
+        stats::Tolerance::default(),
+        "Statistics: Paper vs Paper (calibration)",
+    );
+    let mut report = RunReport::new("World lab: compare-stats");
+    report.spec = Some(spec);
+    report.stats = Some(stats);
+    finish(
+        &report,
+        &args.report.clone().unwrap_or_else(util::default_run_dir),
+    )
 }
 
 fn compare_net(args: CompareNetArgs) -> Result<ExitCode> {
@@ -560,6 +615,7 @@ fn execute(command: Command) -> Result<ExitCode> {
         Command::PaperGen(args) => paper_gen(args),
         Command::PlankGen(args) => plank_gen(&args),
         Command::CompareDisk(args) => compare_disk(args),
+        Command::CompareStats(args) => compare_stats(&args),
         Command::CompareNet(args) => compare_net(args),
         Command::Run(args) => run_all(args),
         Command::RelightDisk(args) => relight_disk(args),

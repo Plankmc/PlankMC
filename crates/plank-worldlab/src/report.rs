@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::diff::{Category, CategoryDiff, DiffReport, Example, Verdict};
 use crate::model::{ChunkCoord, SourceInfo};
 use crate::settings::{LevelType, WorldSpec};
+use crate::stats::StatsReport;
 
 /// Facts about the Paper container that produced a world or served a comparison.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -72,6 +73,10 @@ pub struct RunReport {
     pub disk: Option<DiffReport>,
     /// Network comparison.
     pub net: Option<DiffReport>,
+    /// The statistical comparison of a noise world (`level-type=normal`), which replaces the
+    /// exact block-level categories of the disk comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<StatsReport>,
     /// Further comparisons of a command (e.g. the light edits script's border view), each
     /// with a short name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -93,6 +98,7 @@ impl RunReport {
             plank: None,
             disk: None,
             net: None,
+            stats: None,
             extra: Vec::new(),
             stages: Vec::new(),
             errors: Vec::new(),
@@ -107,6 +113,10 @@ impl RunReport {
                 .comparisons()
                 .into_iter()
                 .any(|(_, d)| matches!(d.verdict(), Verdict::Different | Verdict::NotCompared))
+            || self
+                .stats
+                .as_ref()
+                .is_some_and(|s| matches!(s.verdict(), Verdict::Different | Verdict::NotCompared))
     }
 
     /// The chunk comparisons that ran, with their short names (`disk`, `net`, then the
@@ -334,7 +344,119 @@ pub fn render_markdown(report: &RunReport) -> String {
     for (_, diff) in &comparisons {
         markdown_diff(&mut out, diff);
     }
+    if let Some(stats) = &report.stats {
+        markdown_stats(&mut out, stats);
+    }
     out
+}
+
+/// Number of groups listed besides the failing ones.
+const STATS_ROWS: usize = 40;
+
+#[allow(clippy::too_many_lines)] // one table after another
+fn markdown_stats(out: &mut String, stats: &StatsReport) {
+    let _ = writeln!(out, "## {}\n", md(&stats.title));
+    let _ = writeln!(
+        out,
+        "Verdict: **{}**. {} chunks FULL on both sides ({} left, {} right).\n",
+        stats.verdict().token(),
+        stats.chunks,
+        md(&stats.left_label),
+        md(&stats.right_label)
+    );
+    let t = &stats.tolerance;
+    let _ = writeln!(
+        out,
+        "Tolerance: area total within `{} * m + {} * sqrt(m)`, per-chunk mean absolute \
+         difference within `{} * c + {} * sqrt(c)` (`m` the mean total, `c` the mean per chunk), \
+         groups under {} blocks not judged; heightmap means within {} and chunk means within {} \
+         blocks, at least {:.0} % of the columns equal. Ratios are the statistic over its limit \
+         (1.0 = at the limit).\n",
+        t.rel,
+        t.z,
+        t.chunk_rel,
+        t.chunk_z,
+        t.min_total,
+        t.height_mean,
+        t.height_chunk_mad,
+        t.height_agreement * 100.0
+    );
+    let _ = writeln!(out, "{}\n", md(&stats.summary_line()));
+    for note in &stats.notes {
+        let _ = writeln!(out, "- {}", md(note));
+    }
+    if !stats.notes.is_empty() {
+        out.push('\n');
+    }
+    md_header(
+        out,
+        &[
+            "Heightmap",
+            "Mean left",
+            "Mean right",
+            "Chunk mean diff",
+            "Equal columns",
+            "Result",
+        ],
+    );
+    for row in &stats.heightmaps {
+        md_row(
+            out,
+            &[
+                md_code(&row.heightmap),
+                format!("{:.2}", row.left_mean),
+                format!("{:.2}", row.right_mean),
+                format!("{:.2}", row.chunk_mad),
+                format!("{:.1} %", row.agreement * 100.0),
+                if row.ok { "ok" } else { "**OUT**" }.to_owned(),
+            ],
+        );
+    }
+    out.push('\n');
+    md_header(
+        out,
+        &[
+            "Group",
+            "Left",
+            "Right",
+            "Area ratio",
+            "Chunk diff",
+            "Chunk ratio",
+            "Result",
+        ],
+    );
+    let mut listed = 0;
+    for row in &stats.groups {
+        if row.ok() && (listed >= STATS_ROWS || !row.judged) {
+            continue;
+        }
+        if row.ok() {
+            listed += 1;
+        }
+        md_row(
+            out,
+            &[
+                md_code(&row.group),
+                row.left.to_string(),
+                row.right.to_string(),
+                format!("{:.2}", row.total_ratio),
+                format!("{:.1}", row.chunk_mad),
+                format!("{:.2}", row.chunk_ratio),
+                if row.ok() { "ok" } else { "**OUT**" }.to_owned(),
+            ],
+        );
+    }
+    let unjudged = stats.groups.iter().filter(|g| !g.judged).count();
+    let _ = writeln!(
+        out,
+        "\n{} groups are not listed: {} have too few blocks to be judged, the rest are within \
+         tolerance below the top {STATS_ROWS}.\n",
+        stats
+            .groups
+            .len()
+            .saturating_sub(listed + stats.failing().count()),
+        unjudged
+    );
 }
 
 fn paper_line(paper: &PaperRunInfo) -> String {
@@ -587,8 +709,90 @@ pub fn render_html(report: &RunReport) -> String {
     for (_, diff) in report.comparisons() {
         html_diff(&mut out, diff);
     }
+    if let Some(stats) = &report.stats {
+        html_stats(&mut out, stats);
+    }
     out.push_str("</main>\n</body>\n</html>\n");
     out
+}
+
+fn html_stats(out: &mut String, stats: &StatsReport) {
+    let _ = writeln!(out, "<h2>{}</h2>", esc(&stats.title));
+    let _ = writeln!(
+        out,
+        "<p>{} {} chunks FULL on both sides.</p>",
+        badge(stats.verdict()),
+        stats.chunks
+    );
+    let _ = writeln!(out, "<p>{}</p>", esc(&stats.summary_line()));
+    html_notes(out, &stats.notes);
+    let numeric = [1, 2, 3, 4];
+    html_table_start(
+        out,
+        &[
+            "Heightmap",
+            "Mean left",
+            "Mean right",
+            "Chunk mean diff",
+            "Equal columns",
+            "Result",
+        ],
+        &numeric,
+    );
+    for row in &stats.heightmaps {
+        html_row(
+            out,
+            &[
+                esc(&row.heightmap),
+                format!("{:.2}", row.left_mean),
+                format!("{:.2}", row.right_mean),
+                format!("{:.2}", row.chunk_mad),
+                format!("{:.1} %", row.agreement * 100.0),
+                if row.ok { "ok" } else { "OUT" }.to_owned(),
+            ],
+            &numeric,
+            &[],
+        );
+    }
+    html_table_end(out);
+    let numeric = [1, 2, 3, 4, 5];
+    html_table_start(
+        out,
+        &[
+            "Group",
+            "Left",
+            "Right",
+            "Area ratio",
+            "Chunk diff",
+            "Chunk ratio",
+            "Result",
+        ],
+        &numeric,
+    );
+    let mut listed = 0;
+    for row in &stats.groups {
+        if row.ok() && (listed >= STATS_ROWS || !row.judged) {
+            continue;
+        }
+        if row.ok() {
+            listed += 1;
+        }
+        html_row(
+            out,
+            &[
+                esc(&row.group),
+                row.left.to_string(),
+                row.right.to_string(),
+                format!("{:.2}", row.total_ratio),
+                format!("{:.1}", row.chunk_mad),
+                format!("{:.2}", row.chunk_ratio),
+                if row.ok() { "ok" } else { "OUT" }.to_owned(),
+            ],
+            &numeric,
+            &[],
+        );
+    }
+    html_table_end(out);
 }
 
 fn badge(verdict: Verdict) -> String {
@@ -880,6 +1084,9 @@ pub fn render_summary(report: &RunReport) -> String {
             }
         }
         lines.push(line);
+    }
+    if let Some(stats) = &report.stats {
+        lines.push(format!("stats: {}", stats.summary_line()));
     }
     if !report.errors.is_empty() {
         lines.push(format!(

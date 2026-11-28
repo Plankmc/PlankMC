@@ -355,6 +355,16 @@ pub struct NormalizedChunk {
     pub light: Option<ChunkLight>,
     /// Block entities, sorted.
     pub block_entities: Vec<NormalizedBlockEntity>,
+    /// Positions generation marked for post-processing that nobody processed yet. Vanilla
+    /// applies them when a chunk is first loaded with its neighbours; a chunk saved before that
+    /// (a pregenerated world nobody walked) still holds them. Sources that cannot say report 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pending_post_processing: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl NormalizedChunk {

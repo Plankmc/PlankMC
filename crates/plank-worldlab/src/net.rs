@@ -443,6 +443,7 @@ pub fn normalize_chunk_packet(
         heightmaps,
         light: Some(light),
         block_entities,
+        pending_post_processing: 0,
     })
 }
 
