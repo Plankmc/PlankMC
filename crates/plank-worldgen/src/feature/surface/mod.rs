@@ -1,7 +1,7 @@
 //! The `surface` family of configured features (M12 layer 6): snow and ice on the top layer
 //! (`freeze_top_layer`), ice spikes (`spike`), icebergs, blue ice, forest rocks
 //! (`block_blob`), and the structure-template features: fossils (`fossil`) and the desert
-//! well and sulfur springs (`template`), placed by [`template`].
+//! well and sulfur springs (`template`), placed by the private `template` module.
 
 mod template;
 
