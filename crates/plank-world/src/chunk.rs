@@ -762,13 +762,15 @@ impl Chunk {
     }
 
     /// Takes the positions still to post-process, leaving the lists empty (vanilla clears each
-    /// section list once it is processed). A chunk that had some is unsaved: its stored copy
-    /// still lists them.
+    /// section list once it is processed). The unsaved flag is untouched, as in vanilla's
+    /// `postProcessGeneration`, which clears the lists without marking the chunk unsaved:
+    /// only the block writes the processing makes do. A loaded chunk whose processing changes
+    /// nothing is therefore not rewritten, and its stored copy keeps the marks until it is
+    /// saved for another reason (they are processed again on a later load, which is harmless).
     pub fn take_post_processing(&mut self) -> PostProcessing {
         if self.post_processing.is_empty() {
             return PostProcessing::new(self.sections.len());
         }
-        self.unsaved = true;
         std::mem::replace(
             Arc::make_mut(&mut self.post_processing),
             PostProcessing::new(self.sections.len()),
@@ -1439,7 +1441,7 @@ mod tests {
     }
 
     #[test]
-    fn taking_post_processing_empties_the_lists_and_unsaves_the_chunk() {
+    fn taking_post_processing_empties_the_lists_and_leaves_the_saved_flag_alone() {
         let mut chunk = classic_flat();
         chunk.mark_post_processing(3, 70, 4);
         chunk.mark_post_processing(3, 71, 4);
@@ -1459,7 +1461,8 @@ mod tests {
         let taken = chunk.take_post_processing();
         assert_eq!(taken.section(8).unwrap().len(), 2);
         assert!(chunk.post_processing().is_empty());
-        assert!(chunk.is_unsaved());
+        // Vanilla's postProcessGeneration does not mark the chunk unsaved; only its writes do.
+        assert!(!chunk.is_unsaved());
         // Nothing left: taking again changes nothing.
         let mut saved = Chunk::from_parts(parts_of(&chunk)).unwrap();
         assert!(saved.take_post_processing().is_empty());
