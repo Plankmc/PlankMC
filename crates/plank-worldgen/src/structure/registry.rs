@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use super::types::{
     BiomeSet, ExclusionZone, FrequencyReduction, GenerationStep, PlacementCommon, SpreadType,
-    Structure, StructureError, StructurePlacement, StructureSelection, StructureSet, StructureType,
-    TerrainAdaptation, structure_error,
+    Structure, StructureError, StructureGenerator, StructurePlacement, StructureSelection,
+    StructureSet, StructureType, TerrainAdaptation, structure_error,
 };
 
 /// Structures of generated types that layer 7 leaves out (nether structures).
@@ -106,6 +106,37 @@ impl StructureRegistry {
     /// Structures that are not generated, with the reason.
     pub fn gaps(&self) -> &[String] {
         &self.gaps
+    }
+
+    /// The registry with structure `id`'s generator replaced by `generator` (in the
+    /// structure and in every set that selects it). Unknown ids leave the registry as it is.
+    /// Lets tests and tools stand in a generator for a structure type.
+    #[must_use]
+    pub fn with_generator(mut self, id: &str, generator: Arc<dyn StructureGenerator>) -> Self {
+        let Some(&index) = self.by_id.get(id) else {
+            return self;
+        };
+        let old = &self.structures[index];
+        let replaced = Arc::new(Structure {
+            id: old.id.clone(),
+            index: old.index,
+            kind: old.kind,
+            biomes: old.biomes.clone(),
+            step: old.step,
+            terrain_adaptation: old.terrain_adaptation,
+            config: old.config.clone(),
+            generator: Some(generator),
+        });
+        for set in &mut self.sets {
+            for selection in &mut set.structures {
+                if selection.structure.index == index {
+                    selection.structure = Arc::clone(&replaced);
+                }
+            }
+        }
+        self.gaps.retain(|gap| !gap.starts_with(&format!("{id}:")));
+        self.structures[index] = replaced;
+        self
     }
 }
 

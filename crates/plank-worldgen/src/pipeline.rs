@@ -12,29 +12,51 @@
 //! [`OverworldGenerator::decorate_around`] keeps the oracle's fixed, stateless order.
 //!
 //! Terrain chunks do not depend on any neighbour, so they are cached (bounded) and reused.
+//!
+//! # Structures
+//!
+//! With [`OverworldGenerator::with_structures`], structure starts come from the shared
+//! [`StartCache`]. Starts depend only on the seed, the biome source and the noise without the
+//! beardifier, so they are computed in any order and on any thread. Each terrain chunk gets
+//! a beardifier from the starts it references (`References`: valid starts within ±8 chunks
+//! whose box crosses its column), so the terrain window of a decoration (7×7) needs the
+//! starts of ±8 chunks around it. Each decoration step places the referenced starts of its
+//! structures before its features, clipped to the decorated chunk's writable area, and every
+//! finished chunk carries its own starts and `References` in its `structures` compound.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use plank_data::dimension::DimensionType;
 use plank_ports::ChunkGenerator;
-use plank_types::ChunkPos;
+use plank_types::{BlockPos, ChunkPos};
 use plank_world::{Chunk, HeightmapKind};
 
 use crate::biome::MultiNoiseBiomeSource;
 use crate::carver::CarverSet;
 use crate::density::{CompiledNoiseSettings, DensityCompiler, DensityContext, NoiseGenerator};
-use crate::feature::decorate::Decorator;
+use crate::feature::decorate::{Decorator, StructurePlacer};
 use crate::feature::level::{FeatureLevel, ProtoChunk, Trace, mix};
 use crate::feature::provider::HeightContext;
 use crate::feature::{FeatureCompiler, FeatureSet};
 use crate::material::SurfaceGenerator;
 use crate::plains_biome_id;
+use crate::random::Random;
 use crate::structure::beard::Beardifier;
-use crate::structure::{StartCache, StructureEnv, StructureRegistry};
+use crate::structure::starts::{ChunkReferences, REFERENCE_RANGE, SharedStart};
+use crate::structure::{
+    BoundingBox, GenerationStep, PostProcessContext, StartCache, Structure, StructureEnv,
+    StructureGenerator, StructureRegistry, StructureStart, TerrainAdaptation, nbt,
+};
 
 /// How many terrain chunks the generator keeps for reuse.
 const TERRAIN_CACHE: usize = 1024;
+
+/// How far (in chunks) from a chunk the terrain its decoration may read reaches.
+const TERRAIN_WINDOW: i32 = 3;
+
+/// How many chunks' `References` the generator keeps for reuse.
+const REFERENCES_CACHE: usize = 4096;
 
 /// The vanilla overworld generator for one world seed.
 pub struct OverworldGenerator {
@@ -51,6 +73,7 @@ pub struct OverworldGenerator {
     structures: bool,
     structure_registry: StructureRegistry,
     starts: StartCache,
+    references: Mutex<HashMap<ChunkPos, Arc<ChunkReferences>>>,
     terrain: Mutex<TerrainCache>,
     biome_cells: Mutex<HashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
     decoration: Mutex<DecorationState>,
@@ -138,6 +161,7 @@ impl OverworldGenerator {
             structures: false,
             structure_registry,
             starts: StartCache::new(),
+            references: Mutex::new(HashMap::new()),
             terrain: Mutex::new(TerrainCache::default()),
             biome_cells: Mutex::new(HashMap::new()),
             decoration: Mutex::new(DecorationState::default()),
@@ -159,11 +183,24 @@ impl OverworldGenerator {
     }
 
     /// Whether the generator places structures (a world's `generate_structures`). Off by
-    /// default; structure generation is still being built, so the flag does not change
-    /// chunks yet.
+    /// default. When on, terrain is shaped by the beardifier of the starts each chunk
+    /// references, decoration places those starts, and chunks carry their `structures`
+    /// compound. Structure types without a generator yet produce no start.
     #[must_use]
     pub const fn with_structures(mut self, enabled: bool) -> Self {
         self.structures = enabled;
+        self
+    }
+
+    /// Stands in `generator` for structure `id` (see [`StructureRegistry::with_generator`]).
+    /// Call it before generating anything: starts already computed are kept.
+    #[must_use]
+    pub fn with_structure_generator(
+        mut self,
+        id: &str,
+        generator: Arc<dyn StructureGenerator>,
+    ) -> Self {
+        self.structure_registry = self.structure_registry.with_generator(id, generator);
         self
     }
 
@@ -245,9 +282,11 @@ impl OverworldGenerator {
     }
 
     fn build_terrain_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
-        // The structure hook builds this from the starts the chunk references; until then the
-        // terrain has no structure contribution.
-        let beardifier = Beardifier::EMPTY;
+        let beardifier = if self.structures {
+            self.beardifier(pos)
+        } else {
+            Beardifier::EMPTY
+        };
         let mut chunk =
             self.noise
                 .generate_in(pos, dimension, DensityContext::with_beardifier(&beardifier));
@@ -368,8 +407,17 @@ impl OverworldGenerator {
                 if let Some(trace) = trace.as_deref_mut() {
                     level = level.with_trace(trace);
                 }
-                self.decorator
-                    .decorate(&mut level, pos, self.heights(), &label, filter);
+                let mut placer = self.structure_placer(pos);
+                self.decorator.decorate_with_structures(
+                    &mut level,
+                    pos,
+                    self.heights(),
+                    &label,
+                    filter,
+                    placer
+                        .as_mut()
+                        .map(|placer| placer as &mut dyn StructurePlacer),
+                );
                 if let Some(proto) = chunks.get_mut(&pos) {
                     proto.decorated = true;
                 }
@@ -384,7 +432,9 @@ impl OverworldGenerator {
     /// the shared state (see the module docs).
     fn finished_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> ProtoChunk {
         if !self.decorate {
-            return ProtoChunk::new(self.terrain_chunk(pos, dimension));
+            let mut proto = ProtoChunk::new(self.terrain_chunk(pos, dimension));
+            self.attach_structures(&mut proto.chunk);
+            return proto;
         }
         if let Ok(state) = self.decoration.lock()
             && let Some(proto) = state.finished.get(&pos)
@@ -394,8 +444,8 @@ impl OverworldGenerator {
         // Terrain needs no shared state: build the 7×7 the pending decorations may read
         // before taking the lock (the terrain cache keeps them).
         let mut terrain = HashMap::new();
-        for dz in -3..=3 {
-            for dx in -3..=3 {
+        for dz in -TERRAIN_WINDOW..=TERRAIN_WINDOW {
+            for dx in -TERRAIN_WINDOW..=TERRAIN_WINDOW {
                 let at = ChunkPos::new(pos.x + dx, pos.z + dz);
                 terrain.insert(at, self.terrain_chunk(at, dimension));
             }
@@ -444,8 +494,17 @@ impl OverworldGenerator {
                     self.settings.sea_level(),
                     &fallback,
                 );
-                self.decorator
-                    .decorate(&mut level, target, self.heights(), "", None);
+                let mut placer = self.structure_placer(target);
+                self.decorator.decorate_with_structures(
+                    &mut level,
+                    target,
+                    self.heights(),
+                    "",
+                    None,
+                    placer
+                        .as_mut()
+                        .map(|placer| placer as &mut dyn StructurePlacer),
+                );
                 if let Some(proto) = window.get_mut(&target) {
                     proto.decorated = true;
                 }
@@ -457,10 +516,11 @@ impl OverworldGenerator {
                 }
             }
         }
-        let proto = state
+        let mut proto = state
             .protos
             .remove(&pos)
             .unwrap_or_else(|| ProtoChunk::new(Chunk::empty(pos, dimension, plains_biome_id())));
+        self.attach_structures(&mut proto.chunk);
         // Proto chunks no decoration has written into (no decorated chunk in their 3×3) are
         // plain terrain, rebuilt from the terrain cache when needed again.
         let decorated = &state.decorated;
@@ -480,6 +540,218 @@ impl OverworldGenerator {
     }
 }
 
+impl OverworldGenerator {
+    /// `createReferences` for `chunk` (cached): the valid starts within ±8 chunks whose box
+    /// crosses the chunk's column, per structure in registry order.
+    pub fn chunk_references(&self, chunk: ChunkPos) -> Arc<ChunkReferences> {
+        if let Ok(cache) = self.references.lock()
+            && let Some(found) = cache.get(&chunk)
+        {
+            return Arc::clone(found);
+        }
+        // Computed outside the lock: the result only depends on the starts, so threads that
+        // race here compute the same references.
+        let references = Arc::new(self.starts.references(&self.structure_env(), chunk));
+        if let Ok(mut cache) = self.references.lock() {
+            if cache.len() >= REFERENCES_CACHE {
+                cache.clear();
+            }
+            cache.insert(chunk, Arc::clone(&references));
+        }
+        references
+    }
+
+    /// The referenced starts of `chunk` whose structure passes `keep`, in registry order and,
+    /// per structure, in `References` order (`startsForStructure`).
+    fn referenced_starts(
+        &self,
+        chunk: ChunkPos,
+        keep: impl Fn(&Structure) -> bool,
+    ) -> Vec<(ChunkPos, usize, SharedStart)> {
+        let env = self.structure_env();
+        let references = self.chunk_references(chunk);
+        let mut found = Vec::new();
+        for entry in &references.structures {
+            if !keep(&entry.structure) {
+                continue;
+            }
+            for &start_chunk in &entry.chunks {
+                if let Some(start) = self.starts.start(&env, start_chunk, entry.structure.index) {
+                    found.push((start_chunk, entry.structure.index, start));
+                }
+            }
+        }
+        found
+    }
+
+    /// `Beardifier.forStructuresInChunk`: the beardifier of terrain chunk `chunk` from the
+    /// starts it references whose structure adapts the terrain.
+    pub fn beardifier(&self, chunk: ChunkPos) -> Beardifier {
+        let starts = self.referenced_starts(chunk, |structure| {
+            structure.terrain_adaptation != TerrainAdaptation::None
+        });
+        if starts.is_empty() {
+            return Beardifier::EMPTY;
+        }
+        let guards = lock_starts(&starts);
+        Beardifier::for_starts(chunk, guards.iter().map(|guard| &**guard))
+    }
+
+    /// The chunk's `structures` compound: its own valid starts and its `References`, both in
+    /// structure registry order.
+    pub fn structures_tag(&self, chunk: ChunkPos) -> plank_nbt::Compound {
+        let env = self.structure_env();
+        let own = self.starts.starts(&env, chunk);
+        let mut starts: Vec<(ChunkPos, usize, SharedStart)> = own
+            .structures
+            .iter()
+            .zip(&own.starts)
+            .map(|(&index, start)| (chunk, index, Arc::clone(start)))
+            .collect();
+        starts.sort_by_key(|&(_, index, _)| index);
+        let guards = lock_starts(&starts);
+        let named: Vec<(&str, &StructureStart)> = guards
+            .iter()
+            .filter_map(|guard| {
+                let start: &StructureStart = guard;
+                start
+                    .structure
+                    .as_ref()
+                    .map(|structure| (structure.id.as_str(), start))
+            })
+            .collect();
+        let references = self.chunk_references(chunk);
+        nbt::structures_tag(
+            named,
+            references
+                .structures
+                .iter()
+                .map(|entry| (entry.structure.id.as_str(), entry.chunks.as_slice())),
+        )
+    }
+
+    /// Writes the chunk's `structures` compound when structures are on.
+    fn attach_structures(&self, chunk: &mut Chunk) {
+        if self.structures {
+            chunk.set_structures(self.structures_tag(chunk.pos()));
+        }
+    }
+
+    /// The structure pass of `chunk`'s decoration, when structures are on.
+    fn structure_placer(&self, chunk: ChunkPos) -> Option<ChunkStructures<'_>> {
+        if !self.structures {
+            return None;
+        }
+        let heights = self.heights();
+        Some(ChunkStructures {
+            generator: self,
+            env: self.structure_env(),
+            references: self.chunk_references(chunk),
+            chunk,
+            chunk_box: writable_area(chunk, heights.min_y, heights.height),
+        })
+    }
+}
+
+/// `getWritableArea`: the chunk's columns from one above the bottom of the world to its top.
+pub const fn writable_area(chunk: ChunkPos, min_y: i32, height: i32) -> BoundingBox {
+    let x = chunk.x * 16;
+    let z = chunk.z * 16;
+    BoundingBox::new(x, min_y + 1, z, x + 15, min_y + height - 1, z + 15)
+}
+
+/// Locks `starts` in one global order (start chunk, then structure index), so threads that
+/// hold several start locks at once cannot deadlock, and returns the guards in the order
+/// given. Poisoned starts are left out.
+fn lock_starts(starts: &[(ChunkPos, usize, SharedStart)]) -> Vec<MutexGuard<'_, StructureStart>> {
+    let mut order: Vec<usize> = (0..starts.len()).collect();
+    order.sort_by_key(|&position| {
+        let (chunk, index, _) = &starts[position];
+        (chunk.x, chunk.z, *index)
+    });
+    let mut guards: Vec<Option<MutexGuard<'_, StructureStart>>> =
+        starts.iter().map(|_| None).collect();
+    for position in order {
+        guards[position] = starts[position].2.lock().ok();
+    }
+    guards.into_iter().flatten().collect()
+}
+
+/// The structure pass of one chunk's decoration: the starts the chunk references, placed
+/// structure by structure inside the chunk's writable area.
+struct ChunkStructures<'g> {
+    generator: &'g OverworldGenerator,
+    env: StructureEnv<'g>,
+    references: Arc<ChunkReferences>,
+    chunk: ChunkPos,
+    chunk_box: BoundingBox,
+}
+
+impl ChunkStructures<'_> {
+    fn structure(&self, step: usize, index: usize) -> Option<&Arc<Structure>> {
+        let step = *GenerationStep::ALL.get(step)?;
+        self.generator
+            .structure_registry
+            .structures_in_step(step)
+            .nth(index)
+    }
+}
+
+impl StructurePlacer for ChunkStructures<'_> {
+    fn count(&self, step: usize) -> usize {
+        GenerationStep::ALL.get(step).map_or(0, |&step| {
+            self.generator
+                .structure_registry
+                .structures_in_step(step)
+                .count()
+        })
+    }
+
+    fn place(
+        &mut self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        step: usize,
+        index: usize,
+        label: &str,
+    ) {
+        let Some(structure) = self.structure(step, index).cloned() else {
+            return;
+        };
+        let start_chunks = self.references.chunks_of(structure.index);
+        let mut traced = false;
+        for &start_chunk in start_chunks {
+            let Some(shared) = self
+                .generator
+                .starts
+                .start(&self.env, start_chunk, structure.index)
+            else {
+                continue;
+            };
+            // One start lock at a time, and no other lock is taken while it is held.
+            let Ok(mut start) = shared.lock() else {
+                continue;
+            };
+            if !start.is_valid() {
+                continue;
+            }
+            if !traced {
+                level.trace_begin(label, &structure.id);
+                traced = true;
+            }
+            let mut context = PostProcessContext {
+                level: &mut *level,
+                env: self.env,
+                random: &mut *random,
+                chunk_box: self.chunk_box,
+                chunk: self.chunk,
+                reference_pos: BlockPos::new(0, 0, 0),
+            };
+            start.place_in_chunk(&mut context);
+        }
+    }
+}
+
 impl ChunkGenerator for OverworldGenerator {
     fn offload(&self) -> bool {
         true
@@ -487,10 +759,31 @@ impl ChunkGenerator for OverworldGenerator {
 
     /// Builds the terrain of the 7×7 window the decoration of `pos` may read (the terrain
     /// cache keeps it), which is most of the time of a chunk and needs no shared state.
+    ///
+    /// With structures, the starts of the ±8 chunks around that window come first (each
+    /// terrain chunk's beardifier reads the starts it references), and the `References` of
+    /// the 3×3 the decoration places starts in last; all are cached and order independent.
     fn prepare(&self, pos: ChunkPos, dimension: &'static DimensionType) {
-        for dz in -3..=3 {
-            for dx in -3..=3 {
+        if self.structures {
+            let env = self.structure_env();
+            let reach = TERRAIN_WINDOW + REFERENCE_RANGE;
+            for dz in -reach..=reach {
+                for dx in -reach..=reach {
+                    self.starts
+                        .starts(&env, ChunkPos::new(pos.x + dx, pos.z + dz));
+                }
+            }
+        }
+        for dz in -TERRAIN_WINDOW..=TERRAIN_WINDOW {
+            for dx in -TERRAIN_WINDOW..=TERRAIN_WINDOW {
                 self.terrain_chunk(ChunkPos::new(pos.x + dx, pos.z + dz), dimension);
+            }
+        }
+        if self.structures {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    self.chunk_references(ChunkPos::new(pos.x + dx, pos.z + dz));
+                }
             }
         }
     }

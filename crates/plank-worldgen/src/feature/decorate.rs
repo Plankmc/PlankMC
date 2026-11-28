@@ -1,5 +1,6 @@
 //! Biome decoration: the global per-step feature order (vanilla `FeatureSorter`) and the
-//! decoration of one chunk (`ChunkGenerator.applyBiomeDecoration`, structures disabled).
+//! decoration of one chunk (`ChunkGenerator.applyBiomeDecoration`), with the structure
+//! placement of each step handed to a [`StructurePlacer`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -14,6 +15,29 @@ use crate::random::Random;
 
 /// The decoration steps vanilla knows (`GenerationStep.Decoration`).
 pub const DECORATION_STEPS: usize = 11;
+
+/// Places the structures of each decoration step during [`Decorator::decorate_with_structures`]
+/// (`applyBiomeDecoration`'s structure pass, when structures are generated).
+///
+/// Every step first places its structures, in structure registry order, and then its
+/// features. Before each structure the decoration random is reseeded with
+/// `setFeatureSeed(decorationSeed, index, step)`, where `index` counts the structures of the
+/// step whether or not the chunk has any of their starts.
+pub trait StructurePlacer {
+    /// How many structures decoration step `step` has.
+    fn count(&self, step: usize) -> usize;
+
+    /// Places structure `index` of `step` into the chunk being decorated: every start of it the
+    /// chunk references. `random` was just reseeded for it; `label` names the trace entries.
+    fn place(
+        &mut self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        step: usize,
+        index: usize,
+        label: &str,
+    );
+}
 
 /// The decoration lists of every biome and their global order.
 #[derive(Debug, Clone)]
@@ -215,12 +239,36 @@ impl Decorator {
         label: &str,
         filter: Option<&dyn Fn(&str) -> bool>,
     ) {
+        self.decorate_with_structures(level, chunk, heights, label, filter, None);
+    }
+
+    /// Decorates `chunk` (`applyBiomeDecoration`): with `structures`, each step places its
+    /// structures before its features (see [`StructurePlacer`]); without, only features run.
+    pub fn decorate_with_structures(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        chunk: ChunkPos,
+        heights: HeightContext,
+        label: &str,
+        filter: Option<&dyn Fn(&str) -> bool>,
+        mut structures: Option<&mut dyn StructurePlacer>,
+    ) {
         let origin = BlockPos::new(chunk.x * 16, level.min_y(), chunk.z * 16);
         let mut random = Random::worldgen(0);
         let decoration_seed = random.set_decoration_seed(level.seed(), origin.x, origin.z);
         let possible = self.possible_biomes_around(level, chunk);
         let step_count = DECORATION_STEPS.max(self.steps.len());
         for step in 0..step_count {
+            if let Some(placer) = structures.as_deref_mut() {
+                for index in 0..placer.count(step) {
+                    random.set_feature_seed(
+                        decoration_seed,
+                        i32::try_from(index).unwrap_or(i32::MAX),
+                        i32::try_from(step).unwrap_or(i32::MAX),
+                    );
+                    placer.place(level, &mut random, step, index, label);
+                }
+            }
             if step >= self.steps.len() {
                 continue;
             }
