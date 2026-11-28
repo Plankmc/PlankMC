@@ -14,7 +14,9 @@
 //!
 //! [`pipeline::OverworldGenerator`] generates the vanilla overworld (`minecraft:overworld`
 //! noise settings) bit for bit from the world seed: biomes, terrain, surfaces, carvers and
-//! biome decoration (M12). Structures are not generated yet.
+//! biome decoration (M12). Structures (the [`structure`] module, layer 7) are being built:
+//! the generator carries the structure registry and a start cache, but
+//! [`pipeline::OverworldGenerator::with_structures`] does not change its chunks yet.
 //!
 //! # Light (M8 D34)
 //!
@@ -46,6 +48,7 @@ pub mod noise;
 pub mod pipeline;
 pub mod random;
 pub mod region;
+pub mod structure;
 
 /// The biome registry generated chunks take their biome ids from.
 const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";

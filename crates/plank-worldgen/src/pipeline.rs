@@ -30,6 +30,7 @@ use crate::feature::provider::HeightContext;
 use crate::feature::{FeatureCompiler, FeatureSet};
 use crate::material::SurfaceGenerator;
 use crate::plains_biome_id;
+use crate::structure::{StartCache, StructureEnv, StructureRegistry};
 
 /// How many terrain chunks the generator keeps for reuse.
 const TERRAIN_CACHE: usize = 1024;
@@ -46,6 +47,9 @@ pub struct OverworldGenerator {
     decorator: Decorator,
     decorate: bool,
     simple_light: bool,
+    structures: bool,
+    structure_registry: StructureRegistry,
+    starts: StartCache,
     terrain: Mutex<TerrainCache>,
     biome_cells: Mutex<HashMap<ChunkPos, std::sync::Arc<Vec<u32>>>>,
     decoration: Mutex<DecorationState>,
@@ -118,6 +122,7 @@ impl OverworldGenerator {
         let carvers = CarverSet::overworld().map_err(error)?;
         let features = FeatureCompiler::overworld().map_err(error)?;
         let decorator = Decorator::new(&features, &biomes.possible_biomes()).map_err(error)?;
+        let structure_registry = StructureRegistry::builtin().map_err(error)?;
         Ok(Self {
             seed,
             settings,
@@ -129,6 +134,9 @@ impl OverworldGenerator {
             decorator,
             decorate: true,
             simple_light: true,
+            structures: false,
+            structure_registry,
+            starts: StartCache::new(),
             terrain: Mutex::new(TerrainCache::default()),
             biome_cells: Mutex::new(HashMap::new()),
             decoration: Mutex::new(DecorationState::default()),
@@ -147,6 +155,43 @@ impl OverworldGenerator {
     pub fn without_features(mut self) -> Self {
         self.decorate = false;
         self
+    }
+
+    /// Whether the generator places structures (a world's `generate_structures`). Off by
+    /// default; structure generation is still being built, so the flag does not change
+    /// chunks yet.
+    #[must_use]
+    pub const fn with_structures(mut self, enabled: bool) -> Self {
+        self.structures = enabled;
+        self
+    }
+
+    /// Whether structures are enabled.
+    pub const fn structures_enabled(&self) -> bool {
+        self.structures
+    }
+
+    /// The structure and structure set registries.
+    pub const fn structure_registry(&self) -> &StructureRegistry {
+        &self.structure_registry
+    }
+
+    /// The structure starts computed so far.
+    pub const fn structure_starts(&self) -> &StartCache {
+        &self.starts
+    }
+
+    /// What structure code reads from this generator.
+    pub fn structure_env(&self) -> StructureEnv<'_> {
+        StructureEnv {
+            seed: self.seed,
+            noise: &self.noise,
+            biomes: &self.biomes,
+            router: self.settings.router(),
+            features: &self.features,
+            registry: &self.structure_registry,
+            heights: self.heights(),
+        }
     }
 
     /// The world seed.

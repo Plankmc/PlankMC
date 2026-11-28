@@ -1,7 +1,8 @@
-//! Structure templates as configured features place them (`StructureTemplate.placeInWorld`):
-//! the compact templates of `plank_data::worldgen::structure_template`, rotation, the
-//! processors those features use (block rot, rules with block entity modifiers, protected
-//! blocks), waterlogging and the shape updates at the template's edge.
+//! Structure templates (`StructureTemplate.placeInWorld`): the compact templates of
+//! `plank_data::worldgen::structure_template`, rotation, the processors (block rot, rules
+//! with block entity modifiers, protected blocks), waterlogging and the shape updates at the
+//! template's edge. The template features of the decoration layer (fossils, the desert well,
+//! sulfur springs) place templates through this module too.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -13,11 +14,16 @@ use plank_game::loot::random::{LegacyRandom, RandomSource};
 use plank_game::world::Direction;
 use plank_types::BlockPos;
 
-use super::super::blockset::{BlockSet, block_index};
-use super::super::level::{FeatureLevel, UPDATE_KNOWN_SHAPE, offset, step};
-use super::super::provider::{block_state, property, with_property};
-use super::super::{FeatureError, invalid};
+use crate::feature::blockset::{BlockSet, block_index};
+use crate::feature::level::{FeatureLevel, UPDATE_KNOWN_SHAPE, offset, step};
+use crate::feature::provider::{block_state, property, with_property};
+use crate::feature::{FeatureError, invalid};
 use crate::random::{Random, positional_seed};
+
+pub(crate) use crate::structure::bbox::BoundingBox;
+use crate::structure::state::rotate_state;
+pub(crate) use crate::structure::types::Rotation;
+use crate::structure::types::{Mirror, transform_pos};
 
 /// One block of a template, in template coordinates.
 #[derive(Debug, Clone)]
@@ -38,13 +44,13 @@ struct BlockEntityData {
 /// A structure template with a single palette, its blocks in vanilla's placement order (full
 /// blocks, then the others, then block entities; each by y, x, z).
 #[derive(Debug)]
-pub(super) struct Template {
+pub(crate) struct Template {
     size: (i32, i32, i32),
     blocks: Vec<TemplateBlock>,
 }
 
 /// The template `id`, decoded once.
-pub(super) fn template(id: &str) -> Result<Arc<Template>, FeatureError> {
+pub(crate) fn template(id: &str) -> Result<Arc<Template>, FeatureError> {
     static CACHE: OnceLock<Mutex<BTreeMap<String, Arc<Template>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
     if let Some(found) = cache.lock().ok().and_then(|map| map.get(id).cloned()) {
@@ -54,10 +60,8 @@ pub(super) fn template(id: &str) -> Result<Arc<Template>, FeatureError> {
         .ok_or_else(|| invalid(format!("unknown structure template '{id}'")))?;
     let value: Value =
         serde_json::from_str(source).map_err(|error| invalid(format!("{id}: {error}")))?;
-    let template = Arc::new(Template::decode(&value).map_err(|error| FeatureError {
-        message: format!("{id}: {}", error.message),
-        ..error
-    })?);
+    let template =
+        Arc::new(Template::decode(&value).map_err(|error| invalid(format!("{id}: {error}")))?);
     if let Ok(mut map) = cache.lock() {
         map.insert(id.to_owned(), Arc::clone(&template));
     }
@@ -120,7 +124,7 @@ impl Template {
     }
 
     /// `getSize(rotation)`.
-    pub(super) fn size(&self, rotation: Rotation) -> (i32, i32, i32) {
+    pub(crate) fn size(&self, rotation: Rotation) -> (i32, i32, i32) {
         match rotation {
             Rotation::Clockwise90 | Rotation::Counterclockwise90 => {
                 (self.size.2, self.size.1, self.size.0)
@@ -130,7 +134,7 @@ impl Template {
     }
 
     /// `getSize()`.
-    pub(super) fn raw_size(&self) -> (i32, i32, i32) {
+    pub(crate) fn raw_size(&self) -> (i32, i32, i32) {
         self.size
     }
 }
@@ -141,113 +145,13 @@ fn is_full_block(state: u16) -> bool {
         .is_some_and(|physics| physics.dynamic == 0 && physics.full_collision)
 }
 
-/// `Rotation`, in vanilla's order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Rotation {
-    None,
-    Clockwise90,
-    Clockwise180,
-    Counterclockwise90,
-}
-
-impl Rotation {
-    /// Every rotation, in `Rotation.values()` order.
-    pub(super) const ALL: [Self; 4] = [
-        Self::None,
-        Self::Clockwise90,
-        Self::Clockwise180,
-        Self::Counterclockwise90,
-    ];
-
-    /// The codec name.
-    pub(super) fn decode(name: &str) -> Option<Self> {
-        Some(match name {
-            "none" => Self::None,
-            "clockwise_90" => Self::Clockwise90,
-            "180" => Self::Clockwise180,
-            "counterclockwise_90" => Self::Counterclockwise90,
-            _ => return None,
-        })
-    }
-
-    /// `getRandom(random)`.
-    pub(super) fn random(random: &mut Random) -> Self {
-        Self::ALL[usize::try_from(random.next_int_bounded(4)).unwrap_or(0)]
-    }
-
-    /// `rotate(direction)` for a horizontal direction (vertical ones are unchanged).
-    pub(super) fn rotate_direction(self, direction: Direction) -> Direction {
-        if matches!(direction, Direction::Up | Direction::Down) {
-            return direction;
-        }
-        match self {
-            Self::None => direction,
-            Self::Clockwise90 => clockwise(direction),
-            Self::Clockwise180 => direction.opposite(),
-            Self::Counterclockwise90 => clockwise(clockwise(clockwise(direction))),
-        }
-    }
-
-    /// `StructureTemplate.transform(pos, Mirror.NONE, rotation, BlockPos.ZERO)`.
-    fn transform(self, (x, y, z): (i32, i32, i32)) -> (i32, i32, i32) {
-        match self {
-            Self::None => (x, y, z),
-            Self::Clockwise90 => (-z, y, x),
-            Self::Clockwise180 => (-x, y, -z),
-            Self::Counterclockwise90 => (z, y, -x),
-        }
-    }
-
-    /// `BlockState.rotate(rotation)` for the properties template blocks use: pillar axes and
-    /// horizontal facings.
-    fn rotate_state(self, state: u16) -> u16 {
-        if self == Self::None {
-            return state;
-        }
-        let mut state = state;
-        if matches!(self, Self::Clockwise90 | Self::Counterclockwise90) {
-            match property(state, "axis") {
-                Some("x") => state = with_property(state, "axis", "z"),
-                Some("z") => state = with_property(state, "axis", "x"),
-                _ => {}
-            }
-        }
-        if let Some(facing) = property(state, "facing").and_then(super::super::predicate::direction)
-            && !matches!(facing, Direction::Up | Direction::Down)
-        {
-            state = with_property(
-                state,
-                "facing",
-                direction_name(self.rotate_direction(facing)),
-            );
-        }
-        state
-    }
-}
-
-fn clockwise(direction: Direction) -> Direction {
-    match direction {
-        Direction::North => Direction::East,
-        Direction::East => Direction::South,
-        Direction::South => Direction::West,
-        Direction::West => Direction::North,
-        other => other,
-    }
-}
-
-fn direction_name(direction: Direction) -> &'static str {
-    match direction {
-        Direction::Down => "down",
-        Direction::Up => "up",
-        Direction::North => "north",
-        Direction::South => "south",
-        Direction::West => "west",
-        Direction::East => "east",
-    }
+/// `StructureTemplate.transform(pos, Mirror.NONE, rotation, BlockPos.ZERO)`.
+const fn transform(rotation: Rotation, pos: (i32, i32, i32)) -> (i32, i32, i32) {
+    transform_pos(pos, Mirror::None, rotation, (0, 0, 0))
 }
 
 /// `getZeroPositionWithTransform(zeroPos, Mirror.NONE, rotation, sizeX, sizeZ)`.
-pub(super) fn zero_position(zero: BlockPos, rotation: Rotation, size: (i32, i32, i32)) -> BlockPos {
+pub(crate) fn zero_position(zero: BlockPos, rotation: Rotation, size: (i32, i32, i32)) -> BlockPos {
     let (sx, sz) = (size.0 - 1, size.2 - 1);
     match rotation {
         Rotation::Counterclockwise90 => offset(zero, 0, 0, sx),
@@ -257,60 +161,23 @@ pub(super) fn zero_position(zero: BlockPos, rotation: Rotation, size: (i32, i32,
     }
 }
 
-/// A `BoundingBox` (inclusive bounds).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct BoundingBox {
-    pub(super) min: (i32, i32, i32),
-    pub(super) max: (i32, i32, i32),
-}
-
-impl BoundingBox {
-    fn contains(&self, pos: BlockPos) -> bool {
-        pos.x >= self.min.0
-            && pos.x <= self.max.0
-            && pos.z >= self.min.2
-            && pos.z <= self.max.2
-            && pos.y >= self.min.1
-            && pos.y <= self.max.1
-    }
-
-    /// `forAllCorners`, in vanilla's order.
-    pub(super) fn corners(&self) -> [BlockPos; 8] {
-        let (a, b) = (self.min, self.max);
-        [
-            BlockPos::new(b.0, b.1, b.2),
-            BlockPos::new(a.0, b.1, b.2),
-            BlockPos::new(b.0, a.1, b.2),
-            BlockPos::new(a.0, a.1, b.2),
-            BlockPos::new(b.0, b.1, a.2),
-            BlockPos::new(a.0, b.1, a.2),
-            BlockPos::new(b.0, a.1, a.2),
-            BlockPos::new(a.0, a.1, a.2),
-        ]
-    }
-}
-
 /// `getBoundingBox(position, rotation, BlockPos.ZERO, Mirror.NONE)`.
-pub(super) fn bounding_box(
+pub(crate) fn bounding_box(
     template: &Template,
     rotation: Rotation,
     position: BlockPos,
 ) -> BoundingBox {
     let (sx, sy, sz) = template.size;
-    let a = rotation.transform((0, 0, 0));
-    let b = rotation.transform((sx - 1, sy - 1, sz - 1));
-    BoundingBox {
-        min: (
-            a.0.min(b.0) + position.x,
-            a.1.min(b.1) + position.y,
-            a.2.min(b.2) + position.z,
-        ),
-        max: (
-            a.0.max(b.0) + position.x,
-            a.1.max(b.1) + position.y,
-            a.2.max(b.2) + position.z,
-        ),
-    }
+    let a = transform(rotation, (0, 0, 0));
+    let b = transform(rotation, (sx - 1, sy - 1, sz - 1));
+    BoundingBox::new(
+        a.0 + position.x,
+        a.1 + position.y,
+        a.2 + position.z,
+        b.0 + position.x,
+        b.1 + position.y,
+        b.2 + position.z,
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -318,7 +185,7 @@ pub(super) fn bounding_box(
 
 /// A structure processor of the kinds feature processor lists use.
 #[derive(Debug, Clone)]
-pub(super) enum Processor {
+pub(crate) enum Processor {
     /// `block_rot`: drops each (rottable) block unless a draw stays within `integrity`.
     BlockRot {
         rottable: Option<BlockSet>,
@@ -332,7 +199,7 @@ pub(super) enum Processor {
 
 /// One rule of a rule processor (`ProcessorRule`, position predicate always true).
 #[derive(Debug, Clone)]
-pub(super) struct ProcessorRule {
+pub(crate) struct ProcessorRule {
     input: RuleTest,
     location: RuleTest,
     output: u16,
@@ -369,7 +236,7 @@ impl RuleTest {
             value
                 .get(name)
                 .and_then(Value::as_str)
-                .and_then(super::super::blockset::block_named)
+                .and_then(crate::feature::blockset::block_named)
                 .ok_or_else(|| invalid(format!("rule test without a valid {name}")))
         };
         let state = || {
@@ -422,7 +289,7 @@ impl RuleTest {
 
 /// Decodes a processor list: a `minecraft:worldgen/processor_list` id, an inline
 /// `{"processors": [...]}` or a bare list.
-pub(super) fn decode_processors(value: &Value) -> Result<Vec<Processor>, FeatureError> {
+pub(crate) fn decode_processors(value: &Value) -> Result<Vec<Processor>, FeatureError> {
     if let Some(id) = value.as_str() {
         let source = plank_data::worldgen::processor_list(id)
             .ok_or_else(|| invalid(format!("unknown processor list '{id}'")))?;
@@ -577,10 +444,10 @@ impl Processor {
 /// What `StructurePlaceSettings` holds for feature placements (no mirror, pivot at zero,
 /// waterlogging applied, shapes updated, the feature's random).
 #[derive(Debug)]
-pub(super) struct PlaceSettings<'p> {
-    pub(super) rotation: Rotation,
-    pub(super) bounds: Option<BoundingBox>,
-    pub(super) processors: &'p [Processor],
+pub(crate) struct PlaceSettings<'p> {
+    pub(crate) rotation: Rotation,
+    pub(crate) bounds: Option<BoundingBox>,
+    pub(crate) processors: &'p [Processor],
 }
 
 /// `placeInWorld(level, position, position, settings, random, flags)`.
@@ -588,7 +455,7 @@ pub(super) struct PlaceSettings<'p> {
     clippy::too_many_lines,
     reason = "mirrors the vanilla method step by step"
 )]
-pub(super) fn place_in_world(
+pub(crate) fn place_in_world(
     level: &mut FeatureLevel<'_>,
     template: &Template,
     position: BlockPos,
@@ -613,11 +480,11 @@ pub(super) fn place_in_world(
     );
     for info in processed {
         let pos = info.pos;
-        if settings.bounds.is_some_and(|bounds| !bounds.contains(pos)) {
+        if settings.bounds.is_some_and(|bounds| !bounds.is_inside(pos)) {
             continue;
         }
         let previous_fluid = fluid_state(level.block(pos));
-        let state = settings.rotation.rotate_state(info.state);
+        let state = rotate_state(info.state, settings.rotation);
         if info.nbt.is_some() {
             level.set_block(pos, known, 820);
         }
@@ -706,9 +573,9 @@ fn process_blocks(
 ) -> Vec<BlockInfo> {
     let mut out = Vec::with_capacity(template.blocks.len());
     for block in &template.blocks {
-        let (x, y, z) = settings.rotation.transform(block.pos);
+        let (x, y, z) = transform(settings.rotation, block.pos);
         let pos = offset(position, x, y, z);
-        if settings.bounds.is_some_and(|bounds| !bounds.contains(pos)) {
+        if settings.bounds.is_some_and(|bounds| !bounds.is_inside(pos)) {
             continue;
         }
         let mut info = Some(BlockInfo {

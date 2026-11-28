@@ -839,7 +839,7 @@ fn string<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a str, Fea
         .ok_or_else(|| invalid(format!("feature field '{name}' must be a string")))
 }
 
-fn invalid(message: impl Into<String>) -> FeatureError {
+pub(crate) fn invalid(message: impl Into<String>) -> FeatureError {
     FeatureError {
         kind: FeatureErrorKind::InvalidData,
         message: message.into(),

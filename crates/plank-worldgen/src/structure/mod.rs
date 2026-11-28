@@ -1,0 +1,150 @@
+//! Structures (M12 layer 7): where structure starts go, the pieces each structure type
+//! builds, how they reshape the terrain and how they are written into chunks.
+//!
+//! * [`types`], the model: [`Structure`], [`StructureSet`], [`StructureStart`], the [`Piece`]
+//!   trait, [`StructureGenerator`] (one per structure type) and the generation and
+//!   post-processing contexts.
+//! * [`registry`], [`StructureRegistry`], decoded from the built-in `structure` and
+//!   `structure_set` data with biome tags resolved.
+//! * [`bbox`], [`BoundingBox`].
+//! * [`height`], base heights and columns from the noise alone (`getBaseHeight`), for starts.
+//! * [`piece`], the `StructurePiece` base helpers ([`PieceExt`]).
+//! * [`state`], block state rotation and mirroring.
+//! * `template`: structure templates (`StructureTemplate`), shared with the template
+//!   features of the decoration layer.
+//! * [`placement`], [`rings`], [`starts`], structure placement, stronghold rings, the set
+//!   walk and the start cache.
+//! * [`beard`], the beardifier; [`nbt`], the chunk's `structures` compound.
+//! * [`jigsaw`] and [`pieces`], the jigsaw and legacy structure types.
+
+pub mod bbox;
+pub mod beard;
+pub mod height;
+pub mod jigsaw;
+pub mod nbt;
+pub mod piece;
+pub mod pieces;
+pub mod placement;
+pub mod registry;
+pub mod rings;
+pub mod starts;
+pub mod state;
+pub(crate) mod template;
+pub mod types;
+
+use plank_types::ChunkPos;
+
+use crate::biome::MultiNoiseBiomeSource;
+use crate::density::{NoiseGenerator, NoiseRouter};
+use crate::feature::FeatureSet;
+use crate::feature::provider::HeightContext;
+use crate::random::Random;
+
+pub use bbox::BoundingBox;
+pub use height::NoiseColumn;
+pub use piece::{BlockSelector, PieceExt};
+pub use registry::StructureRegistry;
+pub use starts::StartCache;
+pub use types::{
+    GenerationContext, GenerationStep, GenerationStub, JigsawJunction, JigsawPieceView, Mirror,
+    Piece, PieceHeader, PiecesBuilder, PostProcessContext, Projection, Rotation, Structure,
+    StructureError, StructureGenerator, StructurePlacement, StructureSet, StructureStart,
+    StructureType, TerrainAdaptation,
+};
+
+/// What structure code reads from the generator: the seed, the noise (for base heights),
+/// the biome source and its router (for biome checks), the compiled features (for feature
+/// pool elements), the structure registry and the world's heights. Cheap to copy.
+#[derive(Clone, Copy)]
+pub struct StructureEnv<'g> {
+    /// The world seed.
+    pub seed: i64,
+    /// The base noise generator (heights without the beardifier).
+    pub noise: &'g NoiseGenerator,
+    /// The biome source.
+    pub biomes: &'g MultiNoiseBiomeSource,
+    /// The router the biome source samples.
+    pub router: &'g NoiseRouter,
+    /// The compiled features.
+    pub features: &'g FeatureSet,
+    /// The structures and sets.
+    pub registry: &'g StructureRegistry,
+    /// Bottom, height and sea level of the world.
+    pub heights: HeightContext,
+}
+
+impl std::fmt::Debug for StructureEnv<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StructureEnv")
+            .field("seed", &self.seed)
+            .field("heights", &self.heights)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StructureEnv<'_> {
+    /// The noise biome at quart coordinates, straight from the climate sampler
+    /// (`BiomeSource.getNoiseBiome`), not from any chunk's stored biomes.
+    pub fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
+        self.biomes
+            .biome_at(self.router, quart_x, quart_y, quart_z)
+            .unwrap_or_else(crate::plains_biome_id)
+    }
+}
+
+/// A legacy random reseeded with `WorldgenRandom.setLargeFeatureSeed(seed, x, z)`.
+pub fn large_feature_random(seed: i64, chunk: ChunkPos) -> Random {
+    use plank_game::loot::random::RandomSource;
+    let mut random = Random::legacy(seed);
+    let x_scale = random.next_long();
+    let z_scale = random.next_long();
+    random.set_seed(
+        i64::from(chunk.x).wrapping_mul(x_scale) ^ i64::from(chunk.z).wrapping_mul(z_scale) ^ seed,
+    );
+    random
+}
+
+/// A legacy random reseeded with `WorldgenRandom.setLargeFeatureWithSalt(seed, x, z, salt)`.
+pub fn large_feature_random_with_salt(
+    seed: i64,
+    region_x: i32,
+    region_z: i32,
+    salt: i32,
+) -> Random {
+    Random::legacy(
+        i64::from(region_x)
+            .wrapping_mul(341_873_128_712)
+            .wrapping_add(i64::from(region_z).wrapping_mul(132_897_987_541))
+            .wrapping_add(seed)
+            .wrapping_add(i64::from(salt)),
+    )
+}
+
+/// `Util.shuffle(list, random)`.
+pub fn shuffle<T>(list: &mut [T], random: &mut Random) {
+    use plank_game::loot::random::RandomSource;
+    for i in (2..=list.len()).rev() {
+        let swap = usize::try_from(random.next_int_bounded(i32::try_from(i).unwrap_or(i32::MAX)))
+            .unwrap_or(0);
+        list.swap(i - 1, swap);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_feature_seed_matches_the_formula() {
+        use plank_game::loot::random::RandomSource;
+        let seed: i64 = 1234;
+        let mut expected = Random::legacy(seed);
+        let x_scale = expected.next_long();
+        let z_scale = expected.next_long();
+        let mut expected =
+            Random::legacy(3i64.wrapping_mul(x_scale) ^ (-2i64).wrapping_mul(z_scale) ^ seed);
+        let mut actual = large_feature_random(seed, ChunkPos::new(3, -2));
+        assert_eq!(actual.next_long(), expected.next_long());
+    }
+}

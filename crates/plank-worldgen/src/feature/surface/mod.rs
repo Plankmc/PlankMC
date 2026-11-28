@@ -1,9 +1,7 @@
 //! The `surface` family of configured features (M12 layer 6): snow and ice on the top layer
 //! (`freeze_top_layer`), ice spikes (`spike`), icebergs, blue ice, forest rocks
 //! (`block_blob`), and the structure-template features: fossils (`fossil`) and the desert
-//! well and sulfur springs (`template`), placed by the private `template` module.
-
-mod template;
+//! well and sulfur springs (`template`), placed through the structure template module.
 
 use std::sync::{Arc, OnceLock};
 
@@ -22,6 +20,7 @@ use super::predicate::BlockPredicate;
 use super::provider::{block_state, property, with_property};
 use super::{FeatureContext, FeatureError, Placer, Resolver, invalid};
 use crate::random::Random;
+use crate::structure::template;
 
 /// Decodes the feature types of this family; `None` for other types.
 pub(super) fn decode(
@@ -871,10 +870,14 @@ impl Placer for Fossil {
         let overlay = &self.overlays[index];
         let chunk_x = origin.x >> 4 << 4;
         let chunk_z = origin.z >> 4 << 4;
-        let bounds = template::BoundingBox {
-            min: (chunk_x - 16, level.min_y(), chunk_z - 16),
-            max: (chunk_x + 15 + 16, level.max_y() - 1, chunk_z + 15 + 16),
-        };
+        let bounds = template::BoundingBox::new(
+            chunk_x - 16,
+            level.min_y(),
+            chunk_z - 16,
+            chunk_x + 15 + 16,
+            level.max_y() - 1,
+            chunk_z + 15 + 16,
+        );
         let size = fossil.size(rotation);
         let low_corner = offset(origin, -size.0 / 2, 0, -size.2 / 2);
         let mut lowest = origin.y;

@@ -360,6 +360,67 @@ impl NoiseGenerator {
     pub const fn settings(&self) -> &CompiledNoiseSettings {
         &self.settings
     }
+
+    /// Walks the base noise column at block `(x, z)` from the top down
+    /// (`NoiseBasedChunkGenerator.iterateNoiseColumn`): the state the noise and the aquifer of
+    /// this single column give each Y (stone, the default fluid, lava or air), before surfaces,
+    /// carvers and structures, and without the beardifier. The heights are the settings'
+    /// clamped to `min_y..min_y + height`. `visit` gets each Y and state and stops the walk by
+    /// returning `true`; returns the Y it stopped at.
+    pub fn walk_base_column(
+        &self,
+        x: i32,
+        z: i32,
+        min_y: i32,
+        height: i32,
+        mut visit: impl FnMut(i32, u16) -> bool,
+    ) -> Option<i32> {
+        let settings = &self.settings;
+        let bottom = settings.min_y.max(min_y);
+        let top = (settings.min_y + settings.height).min(min_y + height);
+        if top <= bottom {
+            return None;
+        }
+        let mut aquifer = settings.aquifer.as_ref().map(|config| {
+            NoiseAquifer::for_area(
+                config,
+                settings.seed,
+                settings.legacy_random_source,
+                settings.sea_level,
+                (x, z, x, z),
+                bottom,
+                top - bottom,
+            )
+        });
+        let air = 0;
+        for y in (bottom..top).rev() {
+            let pos = DensityPos::new(x, y, z);
+            let density = settings.router.final_density(pos);
+            let substance = if let Some(aquifer) = aquifer.as_mut() {
+                aquifer.compute_substance(pos, density)
+            } else if density > 0.0 {
+                None
+            } else {
+                Some(if y < (-54).min(settings.sea_level) {
+                    Fluid::Lava
+                } else if y < settings.sea_level {
+                    Fluid::Default
+                } else {
+                    Fluid::Air
+                })
+            };
+            let state = match substance {
+                None => self.default_block,
+                Some(Fluid::Default) => self.default_fluid,
+                Some(Fluid::Lava) => self.lava,
+                Some(Fluid::Air) => air,
+            };
+            if visit(y, state) {
+                return Some(y);
+            }
+        }
+        None
+    }
 }
 
 impl ChunkGenerator for NoiseGenerator {
@@ -556,6 +617,29 @@ impl<'a> NoiseAquifer<'a> {
         min_y: i32,
         height: i32,
     ) -> Self {
+        let (min_x, min_z) = (chunk.x * 16, chunk.z * 16);
+        Self::for_area(
+            config,
+            seed,
+            legacy,
+            sea_level,
+            (min_x, min_z, min_x + 15, min_z + 15),
+            min_y,
+            height,
+        )
+    }
+
+    /// The aquifer of the columns from `(min_x, min_z)` to `(max_x, max_z)`: the area decides
+    /// above which Y the aquifer stops sampling, as vanilla's volume does.
+    fn for_area(
+        config: &'a AquiferConfig,
+        seed: i64,
+        legacy: bool,
+        sea_level: i32,
+        (min_x, min_z, max_x, max_z): (i32, i32, i32, i32),
+        min_y: i32,
+        height: i32,
+    ) -> Self {
         let mut root = if legacy {
             Random::legacy(seed)
         } else {
@@ -564,10 +648,6 @@ impl<'a> NoiseAquifer<'a> {
         let root_factory = root.fork_positional();
         let mut aquifer_random = root_factory.from_hash_of("minecraft:aquifer");
         let factory = aquifer_random.fork_positional();
-        let min_x = chunk.x * 16;
-        let min_z = chunk.z * 16;
-        let max_x = min_x + 15;
-        let max_z = min_z + 15;
         let min_grid_x = (min_x - 5).div_euclid(16);
         let max_grid_x = (max_x - 5).div_euclid(16) + 1;
         let min_grid_z = (min_z - 5).div_euclid(16);
