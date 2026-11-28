@@ -23,13 +23,14 @@ use plank_world::{Chunk, HeightmapKind};
 
 use crate::biome::MultiNoiseBiomeSource;
 use crate::carver::CarverSet;
-use crate::density::{CompiledNoiseSettings, DensityCompiler, NoiseGenerator};
+use crate::density::{CompiledNoiseSettings, DensityCompiler, DensityContext, NoiseGenerator};
 use crate::feature::decorate::Decorator;
 use crate::feature::level::{FeatureLevel, ProtoChunk, Trace, mix};
 use crate::feature::provider::HeightContext;
 use crate::feature::{FeatureCompiler, FeatureSet};
 use crate::material::SurfaceGenerator;
 use crate::plains_biome_id;
+use crate::structure::beard::Beardifier;
 use crate::structure::{StartCache, StructureEnv, StructureRegistry};
 
 /// How many terrain chunks the generator keeps for reuse.
@@ -244,7 +245,12 @@ impl OverworldGenerator {
     }
 
     fn build_terrain_chunk(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
-        let mut chunk = self.noise.generate(pos, dimension);
+        // The structure hook builds this from the starts the chunk references; until then the
+        // terrain has no structure contribution.
+        let beardifier = Beardifier::EMPTY;
+        let mut chunk =
+            self.noise
+                .generate_in(pos, dimension, DensityContext::with_beardifier(&beardifier));
         self.biomes.fill_chunk(self.settings.router(), &mut chunk);
         let resolver = |x: i32, y: i32, z: i32| self.stored_noise_biome(x, y, z, dimension);
         let surface = self.surface.clone().with_biome_resolver(&resolver);
