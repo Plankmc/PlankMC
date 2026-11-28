@@ -287,6 +287,8 @@ lit by Plank's port of Starlight, as Paper does (see [Light](#light)).
 |---|---|---|---|
 | `InhabitedTime` | Grows while players are near | Frozen at the loaded value (a replaced proto's value is carried over) | Until local difficulty matters (M11) |
 | Noise (non-flat) worlds | Generates missing chunks | The overworld's vanilla noise settings generate bit for bit from the seed (biomes, terrain, surfaces, carvers, decoration); worlds with other noise settings and every nether or end chunk are served as empty air chunks and never saved | Nether and end generation (later) |
+| Other level types | `level-type` `amplified`, `large_biomes`, `single_biome_surface` and `debug_all_block_states` create worlds of those types | A new world of those types is created superflat with a startup warning; an existing world with those generator settings is served as empty air chunks | M12 (in progress) |
+| New world spawn | A new world's spawn comes from vanilla's spawn search near the origin (biome-guided, then a safe surface block) | A new normal world spawns on the generated surface at (0, 0) | M12 (in progress) |
 | Noise world decoration order | Decoration follows Paper's scheduling, so two Paper worlds of one seed differ in about 80,000 blocks over 81 chunks | Deterministic, in vanilla's order; the world lab compares normal worlds statistically (block counts per group, heightmaps), not block for block | Intentional (Paper is nondeterministic) |
 | Biome climate sampling | Samples the climate as a volume | Samples the climate per point; the biomes themselves are exact | Later |
 | Blending of old chunks | Blends new terrain into chunks of older versions | Not ported: chunks are generated as if no old chunk bordered them | Later |
