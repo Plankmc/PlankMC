@@ -1,11 +1,13 @@
-//! Features that only choose or chain other placed features: the selectors, `sequence` and
-//! `overlay`.
+//! Features that only choose or chain other placed features: the selectors, `sequence`,
+//! `overlay`, the coral shapes (`coral_tree`, `coral_claw`: the shape is the feature, each
+//! coral block comes from a placed feature) and `no_op`.
 
 use std::sync::Arc;
 
 use serde_json::Value;
 
 use plank_game::loot::random::RandomSource;
+use plank_game::world::Direction;
 use plank_types::BlockPos;
 
 use super::config::FeatureKind;
@@ -80,6 +82,13 @@ pub(super) fn decode(
         FeatureKind::Overlay => Arc::new(Overlay {
             features: placed_list(value, "features", resolver)?,
         }),
+        FeatureKind::CoralTree => Arc::new(CoralTree {
+            feature: coral_block(value, resolver)?,
+        }),
+        FeatureKind::CoralClaw => Arc::new(CoralClaw {
+            feature: coral_block(value, resolver)?,
+        }),
+        FeatureKind::NoOp => Arc::new(NoOp),
         _ => return Ok(None),
     };
     Ok(Some(placer))
@@ -240,5 +249,186 @@ impl Placer for Overlay {
             placed |= feature.place(context, random, origin);
         }
         placed
+    }
+}
+
+fn coral_block(
+    value: &Value,
+    resolver: &mut Resolver<'_>,
+) -> Result<Arc<PlacedFeature>, FeatureError> {
+    resolver.placed(
+        value
+            .get("feature")
+            .ok_or_else(|| invalid("coral feature needs a feature"))?,
+    )
+}
+
+/// `Direction.Plane.HORIZONTAL` in vanilla's order.
+const HORIZONTAL: [Direction; 4] = [
+    Direction::North,
+    Direction::East,
+    Direction::South,
+    Direction::West,
+];
+
+/// `pos.relative(direction)`.
+const fn step(pos: BlockPos, direction: Direction) -> BlockPos {
+    let (x, y, z) = match direction {
+        Direction::Down => (0, -1, 0),
+        Direction::Up => (0, 1, 0),
+        Direction::North => (0, 0, -1),
+        Direction::South => (0, 0, 1),
+        Direction::West => (-1, 0, 0),
+        Direction::East => (1, 0, 0),
+    };
+    BlockPos::new(pos.x + x, pos.y + y, pos.z + z)
+}
+
+const fn opposite(direction: Direction) -> Direction {
+    match direction {
+        Direction::Down => Direction::Up,
+        Direction::Up => Direction::Down,
+        Direction::North => Direction::South,
+        Direction::South => Direction::North,
+        Direction::West => Direction::East,
+        Direction::East => Direction::West,
+    }
+}
+
+/// `getClockWise()` of a horizontal direction.
+const fn clockwise(direction: Direction) -> Direction {
+    match direction {
+        Direction::North => Direction::East,
+        Direction::East => Direction::South,
+        Direction::South => Direction::West,
+        Direction::West => Direction::North,
+        other => other,
+    }
+}
+
+/// `getCounterClockWise()` of a horizontal direction.
+const fn counter_clockwise(direction: Direction) -> Direction {
+    match direction {
+        Direction::North => Direction::West,
+        Direction::West => Direction::South,
+        Direction::South => Direction::East,
+        Direction::East => Direction::North,
+        other => other,
+    }
+}
+
+/// `Util.shuffle`: from the last slot down, each swapped with a slot drawn below it.
+fn shuffle<T>(list: &mut [T], random: &mut Random) {
+    for i in (2..=list.len()).rev() {
+        let swap = random.next_int_bounded(i32::try_from(i).unwrap_or(i32::MAX));
+        list.swap(i - 1, usize::try_from(swap).unwrap_or(0));
+    }
+}
+
+/// `coral_tree`: a trunk of one to three coral blocks, then two to four branches (the
+/// horizontal directions shuffled) climbing outwards; a block that cannot be placed ends the
+/// trunk (successfully) or its branch.
+#[derive(Debug)]
+struct CoralTree {
+    feature: Arc<PlacedFeature>,
+}
+
+impl Placer for CoralTree {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let mut pos = origin;
+        let trunk_height = random.next_int_bounded(3) + 1;
+        for _ in 0..trunk_height {
+            if !self.feature.place(context, random, pos) {
+                return true;
+            }
+            pos = step(pos, Direction::Up);
+        }
+        let top = pos;
+        let branches = usize::try_from(random.next_int_bounded(3) + 2).unwrap_or(2);
+        let mut directions = HORIZONTAL;
+        shuffle(&mut directions, random);
+        for &direction in &directions[..branches] {
+            let mut pos = step(top, direction);
+            let branch_height = random.next_int_bounded(5) + 2;
+            let mut segment = 0;
+            let mut index = 0;
+            while index < branch_height && self.feature.place(context, random, pos) {
+                segment += 1;
+                pos = step(pos, Direction::Up);
+                if index == 0 || (segment >= 2 && random.next_float() < 0.25) {
+                    pos = step(pos, direction);
+                    segment = 0;
+                }
+                index += 1;
+            }
+        }
+        true
+    }
+}
+
+/// `coral_claw`: one coral block at the origin, then two or three of the claw direction and
+/// its two sides (shuffled), each running sideways and then along the claw direction.
+#[derive(Debug)]
+struct CoralClaw {
+    feature: Arc<PlacedFeature>,
+}
+
+impl Placer for CoralClaw {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        if !self.feature.place(context, random, origin) {
+            return false;
+        }
+        let claw = HORIZONTAL[usize::try_from(random.next_int_bounded(4)).unwrap_or(0)];
+        let branches = usize::try_from(random.next_int_bounded(2) + 2).unwrap_or(2);
+        let mut directions = [claw, clockwise(claw), counter_clockwise(claw)];
+        shuffle(&mut directions, random);
+        for &branch in &directions[..branches] {
+            let sideways = random.next_int_bounded(2) + 1;
+            let mut pos = step(origin, branch);
+            let (segment, inwards) = if branch == claw {
+                (claw, random.next_int_bounded(3) + 2)
+            } else {
+                pos = step(pos, Direction::Up);
+                let segment = [branch, Direction::Up]
+                    [usize::try_from(random.next_int_bounded(2)).unwrap_or(0)];
+                (segment, random.next_int_bounded(3) + 3)
+            };
+            let mut index = 0;
+            while index < sideways && self.feature.place(context, random, pos) {
+                pos = step(pos, segment);
+                index += 1;
+            }
+            pos = step(step(pos, opposite(segment)), Direction::Up);
+            for _ in 0..inwards {
+                pos = step(pos, claw);
+                if !self.feature.place(context, random, pos) {
+                    break;
+                }
+                if random.next_float() < 0.25 {
+                    pos = step(pos, Direction::Up);
+                }
+            }
+        }
+        true
+    }
+}
+
+/// `no_op`: places nothing and reports success.
+#[derive(Debug)]
+struct NoOp;
+
+impl Placer for NoOp {
+    fn place(&self, _: &mut FeatureContext<'_, '_>, _: &mut Random, _: BlockPos) -> bool {
+        true
     }
 }
