@@ -45,11 +45,9 @@ impl Pool {
             .ok_or_else(|| structure_error(format!("pool {id} without elements")))?;
         let mut templates = Vec::new();
         for entry in entries {
-            let element = Arc::new(PoolElement::decode(
-                entry
-                    .get("element")
-                    .ok_or_else(|| structure_error(format!("pool {id}: entry without element")))?,
-            )?);
+            let element = Arc::new(PoolElement::decode(entry.get("element").ok_or_else(
+                || structure_error(format!("pool {id}: entry without element")),
+            )?)?);
             let weight = entry
                 .get("weight")
                 .and_then(Value::as_i64)
@@ -129,7 +127,7 @@ pub(crate) fn pool(id: &str) -> Option<Arc<Pool>> {
 pub(crate) fn try_pool(id: &str) -> Result<Pool, StructureError> {
     let source = plank_data::worldgen::template_pool(id)
         .ok_or_else(|| structure_error(format!("unknown pool {id}")))?;
-    let value: Value = serde_json::from_str(source)
-        .map_err(|error| structure_error(format!("{id}: {error}")))?;
+    let value: Value =
+        serde_json::from_str(source).map_err(|error| structure_error(format!("{id}: {error}")))?;
     Pool::decode(id, &value)
 }

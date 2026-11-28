@@ -101,11 +101,6 @@ impl Processor {
         Self::ignore(&["minecraft:structure_block"])
     }
 
-    /// `BlockIgnoreProcessor.AIR`.
-    pub(crate) fn ignore_air() -> Self {
-        Self::ignore(&["minecraft:air"])
-    }
-
     /// `BlockIgnoreProcessor.STRUCTURE_AND_AIR`.
     pub(crate) fn ignore_structure_blocks_and_air() -> Self {
         Self::ignore(&["minecraft:air", "minecraft:structure_block"])

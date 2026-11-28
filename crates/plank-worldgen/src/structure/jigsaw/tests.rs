@@ -233,21 +233,22 @@ fn compare_with_oracle_blocks() {
         }
         let mut trace = Trace::default();
         trace.dump = std::env::var("ORACLE_DUMP").ok();
-        let chunks = generator.decorate_around(
-            ChunkPos::new(x, z),
-            dimension,
-            Some(&mut trace),
-            case,
-            None,
-        );
+        let chunks =
+            generator.decorate_around(ChunkPos::new(x, z), dimension, Some(&mut trace), case, None);
         if let Ok(path) = std::env::var("ORACLE_DUMP_OUT") {
             let lines: Vec<String> = trace
                 .dumped
                 .iter()
                 .map(|(x, y, z, state)| format!("W {x} {y} {z} {state}"))
                 .collect();
-            std::fs::write(format!("{path}-{case}.txt"), lines.join("
-")).unwrap();
+            std::fs::write(
+                format!("{path}-{case}.txt"),
+                lines.join(
+                    "
+",
+                ),
+            )
+            .unwrap();
         }
         let ours: Vec<String> = trace
             .entries

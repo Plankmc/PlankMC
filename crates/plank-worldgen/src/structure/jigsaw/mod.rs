@@ -99,8 +99,8 @@ impl JigsawGenerator {
         let start_pool = string("start_pool")
             .map(normalize)
             .ok_or_else(|| structure_error("jigsaw structure without start_pool"))?;
-        let max_depth =
-            int(config.get("size")).ok_or_else(|| structure_error("jigsaw structure without size"))?;
+        let max_depth = int(config.get("size"))
+            .ok_or_else(|| structure_error("jigsaw structure without size"))?;
         let start_height = HeightProvider::decode(
             config
                 .get("start_height")
@@ -116,8 +116,9 @@ impl JigsawGenerator {
         };
         let max_distance = match config.get("max_distance_from_center") {
             Some(Value::Object(map)) => {
-                let horizontal = int(map.get("horizontal"))
-                    .ok_or_else(|| structure_error("max_distance_from_center without horizontal"))?;
+                let horizontal = int(map.get("horizontal")).ok_or_else(|| {
+                    structure_error("max_distance_from_center without horizontal")
+                })?;
                 (horizontal, int(map.get("vertical")).unwrap_or(Y_SIZE))
             }
             value => {
@@ -186,18 +187,20 @@ impl StructureGenerator for JigsawGenerator {
         let lookup = AliasLookup::create(&self.aliases, position, env.seed);
 
         let center_rotation = Rotation::random(&mut context.random);
-        let center_pool = pool::pool(lookup.lookup(&self.start_pool))
-            .or_else(|| pool::pool(&self.start_pool))?;
+        let center_pool =
+            pool::pool(lookup.lookup(&self.start_pool)).or_else(|| pool::pool(&self.start_pool))?;
         let center_element = center_pool.random_template(&mut context.random)?;
         if center_element.is_empty() {
             return None;
         }
         let anchored = match &self.start_jigsaw_name {
-            Some(name) => center_element
-                .shuffled_jigsaws(position, center_rotation, &mut context.random)
-                .into_iter()
-                .find(|jigsaw| &jigsaw.name == name)?
-                .pos,
+            Some(name) => {
+                center_element
+                    .shuffled_jigsaws(position, center_rotation, &mut context.random)
+                    .into_iter()
+                    .find(|jigsaw| &jigsaw.name == name)?
+                    .pos
+            }
             None => position,
         };
         let local_anchor = (

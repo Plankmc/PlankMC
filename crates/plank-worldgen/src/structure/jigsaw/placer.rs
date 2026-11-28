@@ -227,8 +227,8 @@ impl<'p, 'g> Placer<'p, 'g> {
                         let target_projection = target_element.projection;
                         let target_rigid = target_projection == Projection::Rigid;
                         let target_local_y = local.y;
-                        let delta_y = source_jigsaw_local_y - target_local_y
-                            + step_y(source_direction);
+                        let delta_y =
+                            source_jigsaw_local_y - target_local_y + step_y(source_direction);
                         let target_box_y = if source_rigid && target_rigid {
                             source_box_y + delta_y
                         } else {
@@ -241,8 +241,7 @@ impl<'p, 'g> Placer<'p, 'g> {
                         let target_box_pos =
                             BlockPos::new(raw_box_pos.x, raw_box_pos.y + y_offset, raw_box_pos.z);
                         if expand_to > 0 {
-                            let new_size =
-                                (expand_to + 1).max(target_bb.max_y - target_bb.min_y);
+                            let new_size = (expand_to + 1).max(target_bb.max_y - target_bb.min_y);
                             target_bb.encapsulate_pos(BlockPos::new(
                                 target_bb.min_x,
                                 target_bb.min_y + new_size,

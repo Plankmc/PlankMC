@@ -176,7 +176,10 @@ impl PoolElement {
     }
 
     /// `getGroundLevelDelta()`: 1 for every element type.
-    #[allow(clippy::unused_self, reason = "vanilla's method; no element type overrides it")]
+    #[allow(
+        clippy::unused_self,
+        reason = "vanilla's method; no element type overrides it"
+    )]
     pub(crate) const fn ground_level_delta(&self) -> i32 {
         1
     }
@@ -196,11 +199,9 @@ impl PoolElement {
                 jigsaws.sort_by_key(|jigsaw| std::cmp::Reverse(jigsaw.selection_priority));
                 jigsaws
             }
-            ElementKind::List(members) => members
-                .first()
-                .map_or_else(Vec::new, |first| {
-                    first.shuffled_jigsaws(position, rotation, random)
-                }),
+            ElementKind::List(members) => members.first().map_or_else(Vec::new, |first| {
+                first.shuffled_jigsaws(position, rotation, random)
+            }),
             ElementKind::Feature(_) => vec![feature_jigsaw(position)],
             ElementKind::Empty => Vec::new(),
         }
@@ -223,7 +224,8 @@ impl PoolElement {
                     .filter(|member| !member.is_empty())
                     .map(|member| member.bounding_box(position, rotation))
                     .collect();
-                BoundingBox::encapsulating_boxes(&boxes).unwrap_or_else(|| BoundingBox::at(position))
+                BoundingBox::encapsulating_boxes(&boxes)
+                    .unwrap_or_else(|| BoundingBox::at(position))
             }
             // The size is zero: the box is the block at `position`.
             ElementKind::Feature(_) | ElementKind::Empty => BoundingBox::at(position),
@@ -249,11 +251,21 @@ impl PoolElement {
                 let settings = single.settings(rotation, chunk_box, liquid, self.projection);
                 // The data markers of a single element have no handler, and processing them
                 // draws nothing from `random`, so only the template is placed.
-                place_in_world(level, &single.template, position, reference, &settings, random, 18)
-                    .placed
+                place_in_world(
+                    level,
+                    &single.template,
+                    position,
+                    reference,
+                    &settings,
+                    random,
+                    18,
+                )
+                .placed
             }
             ElementKind::List(members) => members.iter().all(|member| {
-                member.place(level, env, position, reference, rotation, chunk_box, random, liquid)
+                member.place(
+                    level, env, position, reference, rotation, chunk_box, random, liquid,
+                )
             }),
             ElementKind::Feature(id) => {
                 let Some(feature) = env.features.placed(id) else {
@@ -306,9 +318,8 @@ impl PoolElement {
 impl SingleElement {
     /// The element's processor list, decoded once (an undecodable list places as empty).
     fn processors(&self) -> &[Processor] {
-        self.processors.get_or_init(|| {
-            decode_processors(&self.processors_value).unwrap_or_default()
-        })
+        self.processors
+            .get_or_init(|| decode_processors(&self.processors_value).unwrap_or_default())
     }
 
     /// `getSettings(rotation, chunkBB, liquidSettings, keepJigsaws = false)`: clipped to the

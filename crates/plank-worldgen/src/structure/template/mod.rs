@@ -14,7 +14,6 @@
 
 // The jigsaw and legacy template pieces of layer 7 build on this API; until they land, parts
 // of it are only reached from tests.
-#![allow(dead_code, unused_imports, reason = "API for the structure pieces")]
 
 pub(crate) mod entities;
 pub(crate) mod jigsaw_block;
@@ -45,10 +44,7 @@ use crate::structure::types::transform_pos;
 pub(crate) use crate::structure::types::{Mirror, Rotation};
 pub(crate) use entities::{EntityInfo, PlacedEntity};
 pub(crate) use jigsaw_block::{JigsawBlockInfo, JointType};
-pub(crate) use processors::{
-    Modifier, PosRuleTest, ProcessContext, Processor, ProcessorRule, RuleTest, SettingsRandom,
-    decode_processor, decode_processors,
-};
+pub(crate) use processors::{ProcessContext, Processor, SettingsRandom, decode_processors};
 
 /// A template block (`StructureBlockInfo`): its position (in the template, or in the world once
 /// moved), state and block entity NBT.
@@ -127,18 +123,9 @@ impl Template {
     }
 
     /// The number of palettes (0 for a missing template).
+    #[cfg(test)]
     pub(crate) fn palette_count(&self) -> usize {
         self.palettes.len()
-    }
-
-    /// The blocks of palette `index`, in placement order.
-    pub(crate) fn palette(&self, index: usize) -> &[BlockInfo] {
-        self.palettes.get(index).map_or(&[], Vec::as_slice)
-    }
-
-    /// The template's entities.
-    pub(crate) fn entities(&self) -> &[EntityInfo] {
-        &self.entities
     }
 
     /// `settings.getRandomPalette(palettes, position)`: `None` without palettes.

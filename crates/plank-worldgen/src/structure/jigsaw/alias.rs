@@ -62,7 +62,9 @@ impl AliasBinding {
                         .collect()
                 })?,
             }),
-            other => Err(structure_error(format!("unknown pool alias type '{other}'"))),
+            other => Err(structure_error(format!(
+                "unknown pool alias type '{other}'"
+            ))),
         }
     }
 
@@ -150,7 +152,9 @@ impl AliasLookup {
         if bindings.is_empty() {
             return Self::default();
         }
-        let mut random = Random::legacy(seed).fork_positional().at(pos.x, pos.y, pos.z);
+        let mut random = Random::legacy(seed)
+            .fork_positional()
+            .at(pos.x, pos.y, pos.z);
         let mut resolved = Vec::new();
         for binding in bindings {
             binding.resolve(&mut random, &mut resolved);
