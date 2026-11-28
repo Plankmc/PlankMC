@@ -233,7 +233,10 @@ fn java_round(value: f64) -> i32 {
 /// `find_closest` it walks rings outwards and returns the first match; otherwise it scans the
 /// whole square (rows by z, then x) and keeps a uniformly random match (reservoir sampling
 /// with `random`). The result is the matching quart's block corner at height `y`.
-#[allow(clippy::too_many_arguments, reason = "mirrors the vanilla search signature")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the vanilla search signature"
+)]
 pub fn find_biome_horizontal(
     env: &StructureEnv<'_>,
     x: i32,

@@ -212,7 +212,8 @@ impl StartCache {
                     else {
                         continue;
                     };
-                    if !start.is_valid() || !bbox.intersects_xz(min_x, min_z, min_x + 15, min_z + 15)
+                    if !start.is_valid()
+                        || !bbox.intersects_xz(min_x, min_z, min_x + 15, min_z + 15)
                     {
                         continue;
                     }
@@ -362,7 +363,10 @@ pub fn pack_chunk(chunk: ChunkPos) -> i64 {
 }
 
 /// The inverse of [`pack_chunk`].
-#[allow(clippy::cast_possible_truncation, reason = "the halves of a packed position")]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the halves of a packed position"
+)]
 pub const fn unpack_chunk(packed: i64) -> ChunkPos {
     ChunkPos::new(packed as i32, (packed >> 32) as i32)
 }
@@ -375,7 +379,10 @@ const fn mix(value: i64) -> i64 {
 }
 
 /// The home slot of `key` in a table with `mask`: `(int) mix(key) & mask`.
-#[allow(clippy::cast_possible_truncation, reason = "Java's (int) cast, then the mask")]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's (int) cast, then the mask"
+)]
 const fn slot(key: i64, mask: usize) -> usize {
     ((mix(key) as i32).cast_unsigned() as usize) & mask
 }
@@ -589,7 +596,10 @@ mod tests {
         let chunk = ChunkPos::new(-3, 7);
         assert_eq!(pack_chunk(chunk), (7i64 << 32) | 0xFFFF_FFFD);
         assert_eq!(unpack_chunk(pack_chunk(chunk)), chunk);
-        assert_eq!(unpack_chunk(pack_chunk(ChunkPos::new(5, -9))), ChunkPos::new(5, -9));
+        assert_eq!(
+            unpack_chunk(pack_chunk(ChunkPos::new(5, -9))),
+            ChunkPos::new(5, -9)
+        );
     }
 
     #[test]
@@ -598,10 +608,7 @@ mod tests {
         let order = long_open_hash_set_order(&keys);
         assert_eq!(order[0], 0);
         assert_eq!(order.len(), 4);
-        let slots: Vec<usize> = order[1..]
-            .iter()
-            .map(|&key| slot(key, 31))
-            .collect();
+        let slots: Vec<usize> = order[1..].iter().map(|&key| slot(key, 31)).collect();
         assert!(slots.windows(2).all(|pair| pair[0] >= pair[1]), "{slots:?}");
     }
 
@@ -616,10 +623,7 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(sorted, expected);
         // After growing to 256 slots, the order walks the final table down.
-        let slots: Vec<usize> = order
-            .iter()
-            .map(|&key| slot(key, 255))
-            .collect();
+        let slots: Vec<usize> = order.iter().map(|&key| slot(key, 255)).collect();
         // Linear probing can push a key past its home slot, so only check the overall trend.
         assert!(slots.first() > slots.last());
     }

@@ -23,7 +23,10 @@ use crate::random::Random;
 pub const LEGACY_TYPE_2_SALT: i32 = 10_387_320;
 
 /// `RandomSpreadType.evaluate`: an offset in `0..limit`.
-#[allow(clippy::manual_midpoint, reason = "both draws are in 0..limit, as in vanilla")]
+#[allow(
+    clippy::manual_midpoint,
+    reason = "both draws are in 0..limit, as in vanilla"
+)]
 pub fn evaluate_spread(spread_type: SpreadType, random: &mut Random, limit: i32) -> i32 {
     match spread_type {
         SpreadType::Linear => random.next_int_bounded(limit),

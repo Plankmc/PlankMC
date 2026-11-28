@@ -269,7 +269,9 @@ mod tests {
         let text = canonical_snbt(&Tag::Compound(a.clone()));
         assert_eq!(text, r#"{a:[L;1,-2],b:1,c:[1b,2b],d:"q\"x"}"#);
         assert_eq!(
-            canonical_snbt(&Tag::Compound(Compound::new().with("f", 1.0f32).with("g", 0.5f64))),
+            canonical_snbt(&Tag::Compound(
+                Compound::new().with("f", 1.0f32).with("g", 0.5f64)
+            )),
             "{f:3f800000f,g:3fe0000000000000d}"
         );
         assert_eq!(text, canonical_snbt(&Tag::Compound(b.clone())));
