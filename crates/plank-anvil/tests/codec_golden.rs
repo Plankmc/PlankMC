@@ -628,6 +628,27 @@ fn gp8_flat_replacement_adopts_the_proto_structures() {
     assert_eq!(reloaded.inhabited_time(), 4321);
 }
 
+#[test]
+fn a_chunk_structures_compound_round_trips() {
+    let pos = ChunkPos::new(3, -4);
+    let mut chunk = classic_flat(pos);
+    assert!(chunk.structures().is_none());
+    let structures = Compound::new()
+        .with(
+            "starts",
+            Compound::new().with("minecraft:mineshaft", Compound::new().with("id", "INVALID")),
+        )
+        .with(
+            "References",
+            Compound::new().with("minecraft:village_plains", Tag::LongArray(vec![1, -2])),
+        );
+    chunk.set_structures(structures.clone());
+    let encoded = encode(&chunk, 5, overworld());
+    assert_eq!(encoded.compound("structures"), Some(&structures));
+    let reloaded = loaded(decode_as_at(encoded, pos));
+    assert_eq!(reloaded.structures(), Some(&structures));
+}
+
 // --- GP7: Plank's own key order ------------------------------------------------------------
 
 #[test]

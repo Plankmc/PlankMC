@@ -813,6 +813,19 @@ impl Chunk {
     pub fn carried(&self) -> &CarriedData {
         &self.carried
     }
+
+    /// The chunk's `structures` compound (starts and `References`), if it has one. It lives
+    /// in the carried root, so a loaded chunk keeps what was stored.
+    pub fn structures(&self) -> Option<&plank_nbt::Compound> {
+        self.carried.root().compound("structures")
+    }
+
+    /// Replaces the chunk's `structures` compound (what structure generation produced). The
+    /// chunk becomes unsaved.
+    pub fn set_structures(&mut self, structures: plank_nbt::Compound) {
+        self.carried.root_mut().insert("structures", structures);
+        self.unsaved = true;
+    }
 }
 
 #[cfg(test)]

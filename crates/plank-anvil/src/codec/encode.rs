@@ -97,13 +97,16 @@ pub(super) fn encode(
     root.insert(HEIGHTMAPS, heightmaps::write(chunk));
     root.insert(
         "structures",
-        carried_or("structures", |_| {
-            Tag::Compound(
-                Compound::new()
-                    .with("starts", Compound::new())
-                    .with("References", Compound::new()),
-            )
-        }),
+        chunk.structures().map_or_else(
+            || {
+                Tag::Compound(
+                    Compound::new()
+                        .with("starts", Compound::new())
+                        .with("References", Compound::new()),
+                )
+            },
+            |structures| Tag::Compound(structures.clone()),
+        ),
     );
     if trusted {
         root.insert(LIGHT_VERSION, STARLIGHT_LIGHT_VERSION);
