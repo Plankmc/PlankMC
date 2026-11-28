@@ -185,6 +185,8 @@ pub enum StoredGenerator {
     Noise {
         /// The noise settings id, e.g. `minecraft:overworld`.
         settings: Option<String>,
+        /// `world_gen_settings.generate_structures` (vanilla's default is true).
+        generate_structures: bool,
     },
     /// Any other generator type, or a malformed generator compound.
     Other {

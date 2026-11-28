@@ -40,6 +40,7 @@ fn options(dir: &Path) -> AnvilOptions {
             hardcore: false,
             flat: FlatSettings::classic(),
             normal: false,
+            generate_structures: false,
             spawn_y: -60,
         },
     )

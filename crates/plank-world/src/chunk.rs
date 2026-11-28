@@ -309,6 +309,10 @@ pub struct Chunk {
     ticks: Arc<ScheduledTicks>,
     inhabited_time: i64,
     carried: CarriedData,
+    /// Entities generated with the chunk (structure mobs, chest minecarts, armor stands) that
+    /// the server has not moved into the chunk's entity slot yet. They are not part of the
+    /// terrain record: a full chunk's entities live in its entity chunk.
+    generated_entities: Arc<Vec<plank_nbt::Compound>>,
     /// The chunk has changes that are not saved yet.
     unsaved: bool,
 }
@@ -339,6 +343,7 @@ impl Chunk {
             ticks: Arc::default(),
             inhabited_time: 0,
             carried: CarriedData::default(),
+            generated_entities: Arc::default(),
             unsaved: true,
         }
     }
@@ -385,6 +390,7 @@ impl Chunk {
             ticks: Arc::default(),
             inhabited_time: parts.inhabited_time,
             carried: parts.carried,
+            generated_entities: Arc::default(),
             unsaved: false,
         };
         if reprime {
@@ -826,6 +832,24 @@ impl Chunk {
         self.carried.root_mut().insert("structures", structures);
         self.unsaved = true;
     }
+
+    /// The entities generated with the chunk that are still waiting for the server's entity
+    /// slot, as the entity NBT vanilla saves (`ProtoChunk.getEntities`), in spawn order.
+    pub fn generated_entities(&self) -> &[plank_nbt::Compound] {
+        &self.generated_entities
+    }
+
+    /// Replaces the entities generated with the chunk (what the generator spawned into it).
+    pub fn set_generated_entities(&mut self, entities: Vec<plank_nbt::Compound>) {
+        self.generated_entities = Arc::new(entities);
+    }
+
+    /// Takes the entities generated with the chunk, leaving none: the server moves them into
+    /// the chunk's entity slot when the chunk becomes ready. The terrain's unsaved flag is
+    /// untouched (the entities are saved with the entity chunk).
+    pub fn take_generated_entities(&mut self) -> Vec<plank_nbt::Compound> {
+        std::mem::take(Arc::make_mut(&mut self.generated_entities))
+    }
 }
 
 #[cfg(test)]
@@ -848,6 +872,21 @@ mod tests {
 
     fn state_with(name: &str, properties: &[(&str, &str)]) -> u16 {
         blocks::block(name).unwrap().state_with(properties).unwrap()
+    }
+
+    #[test]
+    fn generated_entities_are_taken_once_and_leave_the_saved_flag_alone() {
+        let dimension = dimension_type("minecraft:overworld").unwrap();
+        let mut chunk = Chunk::empty(ChunkPos::new(0, 0), dimension, 0);
+        chunk.mark_saved();
+        let villager = Compound::new().with("id", "minecraft:villager");
+        chunk.set_generated_entities(vec![villager.clone()]);
+        let copy = chunk.clone();
+        assert_eq!(chunk.take_generated_entities(), vec![villager.clone()]);
+        assert!(chunk.generated_entities().is_empty());
+        assert!(!chunk.is_unsaved());
+        // A clone taken before keeps its own list.
+        assert_eq!(copy.generated_entities(), [villager]);
     }
 
     /// Classic flat terrain (bedrock, 2 dirt, grass block) built block by block, then primed

@@ -68,7 +68,8 @@ fn the_terrain_fixture_is_a_noise_overworld() {
         Ok((
             1_234_567_890,
             StoredGenerator::Noise {
-                settings: Some("minecraft:overworld".to_owned())
+                settings: Some("minecraft:overworld".to_owned()),
+                generate_structures: true,
             }
         ))
     );
@@ -91,7 +92,13 @@ fn inline_noise_settings_have_no_id() {
         );
     assert_eq!(
         parse_world_gen_settings(data(&document)),
-        Ok((1_234_567_890, StoredGenerator::Noise { settings: None }))
+        Ok((
+            1_234_567_890,
+            StoredGenerator::Noise {
+                settings: None,
+                generate_structures: true,
+            }
+        ))
     );
 }
 

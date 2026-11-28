@@ -166,6 +166,7 @@ fn new_world_options() -> NewWorldOptions {
         hardcore: false,
         flat: FlatSettings::classic(),
         normal: false,
+        generate_structures: false,
         spawn_y: -60,
     }
 }
@@ -322,7 +323,8 @@ fn the_terrain_world_is_a_noise_world() {
     assert_eq!(
         info.generator,
         StoredGenerator::Noise {
-            settings: Some("minecraft:overworld".to_owned())
+            settings: Some("minecraft:overworld".to_owned()),
+            generate_structures: true,
         }
     );
     assert_eq!(info.spawn.pos, BlockPos::new(0, 73, 0));
@@ -355,7 +357,13 @@ fn inline_noise_settings_read_as_noise_without_an_id() {
         generator.insert("settings", Compound::new().with("sea_level", 63i32));
     });
     let (_, info) = world.read();
-    assert_eq!(info.generator, StoredGenerator::Noise { settings: None });
+    assert_eq!(
+        info.generator,
+        StoredGenerator::Noise {
+            settings: None,
+            generate_structures: true,
+        }
+    );
 }
 
 // --- saving ---------------------------------------------------------------------------------
@@ -1208,6 +1216,7 @@ fn new_world_options_are_stored() {
             ..FlatSettings::classic()
         },
         normal: false,
+        generate_structures: false,
         spawn_y: 4,
     };
     create_world(&world.paths, "lobby", &options).unwrap();
@@ -1228,6 +1237,42 @@ fn new_world_options_are_stored() {
     assert_eq!(
         data_of(&world.overworld(saved_data::LEVEL_OVERRIDES)).get("game_type"),
         Some(&Tag::Int(1))
+    );
+}
+
+#[test]
+fn a_new_normal_world_stores_generate_structures_as_configured() {
+    for generate_structures in [true, false] {
+        let world = World::empty();
+        let options = NewWorldOptions {
+            normal: true,
+            generate_structures,
+            ..new_world_options()
+        };
+        create_world(&world.paths, "world", &options).unwrap();
+        let (_, info) = read_level(&world.paths, "world").unwrap().unwrap();
+        assert_eq!(
+            info.generator,
+            StoredGenerator::Noise {
+                settings: Some("minecraft:overworld".to_owned()),
+                generate_structures,
+            }
+        );
+        assert_eq!(
+            data_of(&world.overworld(saved_data::WORLD_GEN_SETTINGS)).get("generate_structures"),
+            Some(&Tag::Byte(i8::from(generate_structures)))
+        );
+    }
+    // A superflat world never stores it on (decision 17).
+    let world = World::empty();
+    let options = NewWorldOptions {
+        generate_structures: true,
+        ..new_world_options()
+    };
+    create_world(&world.paths, "world", &options).unwrap();
+    assert_eq!(
+        data_of(&world.overworld(saved_data::WORLD_GEN_SETTINGS)).get("generate_structures"),
+        Some(&Tag::Byte(0))
     );
 }
 

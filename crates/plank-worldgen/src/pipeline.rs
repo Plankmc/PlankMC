@@ -792,6 +792,7 @@ impl ChunkGenerator for OverworldGenerator {
         let proto = self.finished_chunk(pos, dimension);
         let mut chunk = proto.chunk;
         chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        chunk.set_generated_entities(proto.entities);
         let ticks = plank_world::ScheduledTicks {
             blocks: plank_world::TickList::from_saved(proto.block_ticks),
             fluids: plank_world::TickList::from_saved(proto.fluid_ticks),

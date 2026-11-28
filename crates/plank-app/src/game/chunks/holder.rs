@@ -111,6 +111,10 @@ pub(crate) struct ChunkHolder {
 /// to storage. The simulated entities themselves (items included) live in the level's entity
 /// store.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent save-state flags of one slot"
+)]
 pub(crate) struct EntitySlot {
     /// The slot may be written (`Missing` or `Loaded`); never after `Refused`, `Corrupt` or a
     /// refused save.
@@ -128,6 +132,9 @@ pub(crate) struct EntitySlot {
     /// The last save (or the load) included simulated entities (items or store records), so
     /// the next save must rewrite them even if none are left.
     pub stored_simulated: bool,
+    /// Entities generated with the chunk joined the slot and are not saved yet, so the next
+    /// save must write the slot even when nothing simulated changed.
+    pub generated_unsaved: bool,
 }
 
 impl EntitySlot {
@@ -156,7 +163,40 @@ impl EntitySlot {
             stored_simulated: !pending_records.is_empty(),
             pending_records,
             stored_any,
+            generated_unsaved: false,
         }
+    }
+
+    /// Adds the entities generated with the chunk (structure mobs, minecarts, armor stands;
+    /// M12 layer 7): each one gets a fresh `UUID` (vanilla gives every created entity one),
+    /// then the kinds the entity store simulates become pending records and every other kind
+    /// stays opaque, stored as generated until a later milestone simulates it. Nothing is
+    /// added to a slot that may not be written.
+    pub fn adopt_generated(&mut self, entities: Vec<Compound>) {
+        if !self.writable || entities.is_empty() {
+            return;
+        }
+        for mut entity in entities {
+            if !entity.contains_key("UUID") {
+                let (most, least) = uuid::Uuid::new_v4().as_u64_pair();
+                #[allow(clippy::cast_possible_truncation)] // the four ints of a UUID
+                let ints = vec![
+                    (most >> 32) as i32,
+                    most as i32,
+                    (least >> 32) as i32,
+                    least as i32,
+                ];
+                entity.insert("UUID", plank_nbt::Tag::IntArray(ints));
+            }
+            match nbt::decode(&entity) {
+                Decoded::Record(record) => {
+                    self.pending_records.push(*record);
+                    self.stored_simulated = true;
+                }
+                Decoded::Opaque(stored) => self.opaque.push(stored),
+            }
+        }
+        self.generated_unsaved = true;
     }
 }
 

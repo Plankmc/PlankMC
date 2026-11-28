@@ -34,11 +34,10 @@
 //! and put air instead of water at or above sea level. The simple rooms' centre pillar and
 //! the top rooms' sponges draw from the decoration random.
 //!
-//! **Elder guardians.** One in the penthouse and one in each wing. Plank does not spawn
-//! entities during generation yet: each elder guardian is recorded as entity NBT on the
-//! building ([`MonumentBuilding::take_entities`]). `finalizeSpawn` still draws its random
-//! follow-range bonus and left-handedness from the level random (`WorldGenRegion.getRandom`),
-//! so later readers of that random stay in step, and the NBT records both values.
+//! **Elder guardians.** One in the penthouse and one in each wing, spawned into the chunk
+//! being decorated (`crate::structure::spawn`) after `finalizeSpawn` drew their follow-range
+//! bonus and handedness from the level random (`WorldGenRegion.getRandom`). The building also
+//! keeps a copy of each ([`MonumentBuilding::take_entities`]).
 
 #![allow(
     clippy::too_many_lines,
@@ -309,10 +308,15 @@ impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
         if !self.chunk_box.is_inside(pos) {
             return;
         }
-        let random = self.level.region_random();
-        let bonus = random.triangle(0.0, 0.114_85);
-        let left_handed = random.next_float() < 0.05;
-        entities.push(elder_guardian_nbt(pos, bonus, left_handed));
+        // An elder guardian is persistent from its creation.
+        let elder = crate::structure::spawn::structure_mob(
+            self.level,
+            "minecraft:elder_guardian",
+            pos,
+            crate::structure::spawn::Place::Elsewhere,
+        );
+        self.level.add_entity(elder.clone());
+        entities.push(elder);
     }
 }
 

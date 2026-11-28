@@ -8,10 +8,8 @@
 //! liquid nor in a `#mineshaft_blocking` biome; corridors carry the supports, rails, cobwebs,
 //! cave spider spawners and chest minecarts.
 //!
-//! Chest minecarts are entities. The decoration level has no entity list yet, so the
-//! minecart's random draws are made (the rail shape and the loot seed) and its NBT is built by
-//! [`chest_minecart_nbt`], but it is only recorded as unsupported
-//! (`minecraft:chest_minecart`) until the entity chunk writer exists.
+//! Chest minecarts are entities: after the rail shape and the loot seed are drawn, the
+//! minecart ([`chest_minecart_nbt`]) is stored in the chunk being decorated.
 
 use std::sync::{Arc, OnceLock};
 
@@ -740,21 +738,9 @@ fn find_stairs(
 }
 
 /// The NBT of the chest minecart a corridor places (`MinecartChest` at the block centre with
-/// its loot table): what the entity chunk writer will store.
+/// its loot table), as vanilla saves it.
 pub fn chest_minecart_nbt(pos: BlockPos, loot_table: &str, seed: i64) -> Compound {
-    let coordinate = |value: i32| Tag::Double(f64::from(value) + 0.5);
-    Compound::new()
-        .with("id", "minecraft:chest_minecart")
-        .with(
-            "Pos",
-            Tag::List(vec![
-                coordinate(pos.x),
-                coordinate(pos.y),
-                coordinate(pos.z),
-            ]),
-        )
-        .with("LootTable", loot_table)
-        .with("LootTableSeed", seed)
+    crate::structure::spawn::chest_minecart(pos, loot_table, seed)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1190,8 +1176,7 @@ impl MineshaftPiece {
             z,
             chunk_box,
         );
-        let _minecart = chest_minecart_nbt(pos, LOOT_TABLE, random.next_long());
-        level.note_unsupported("minecraft:chest_minecart");
+        level.add_entity(chest_minecart_nbt(pos, LOOT_TABLE, random.next_long()));
         true
     }
 

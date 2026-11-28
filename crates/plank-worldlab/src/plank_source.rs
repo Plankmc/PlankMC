@@ -126,6 +126,7 @@ pub fn plank_server_gen(
         world: plank_server::WorldConfig {
             level_name: "world".to_owned(),
             level_type: spec.level_type.server_property().to_owned(),
+            generate_structures: spec.structures,
             pregen_radius,
             ..plank_server::WorldConfig::new(world.clone())
         },
@@ -147,6 +148,7 @@ pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
         Box::new(
             plank_worldgen::pipeline::OverworldGenerator::new(spec.seed)
                 .map_err(|cause| anyhow::anyhow!("building the overworld generator: {cause}"))?
+                .with_structures(spec.structures)
                 .unlit(),
         )
     } else {

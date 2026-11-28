@@ -189,8 +189,8 @@ impl Piece for IglooPiece {
             .height_at(HeightmapKind::WorldSurfaceWg, entrance.x, entrance.z);
         let old_position = self.template.position;
         self.template.position = offset(old_position, 0, height - GENERATION_HEIGHT - 1, 0);
-        // Template entities (the basement's villager and zombie villager) are stored by a
-        // later package.
+        // The basement's villager and zombie villager are spawned by the template placement
+        // (not finalized).
         let _entities =
             self.template
                 .post_process(&mut self.header, context, |marker, pos, context| {

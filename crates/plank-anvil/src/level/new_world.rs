@@ -53,7 +53,7 @@ pub(crate) fn create_world(
     let settings = saved_data::overworld_file(paths, WORLD_GEN_SETTINGS)?;
     ensure(paths, &settings, WORLD_GEN_SETTINGS, valid_settings, || {
         if options.normal {
-            world_gen_settings_for_new_normal_world(options.seed)
+            world_gen_settings_for_new_normal_world(options.seed, options.generate_structures)
         } else {
             world_gen_settings_for_new_world(options.seed, &options.flat)
         }
