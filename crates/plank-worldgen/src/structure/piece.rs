@@ -402,7 +402,10 @@ pub fn create_chest_at(
 pub fn set_loot_table(level: &mut FeatureLevel<'_>, pos: BlockPos, table: &str, seed: i64) {
     if let Some(entity) = level.block_entity_mut(pos) {
         entity.nbt.insert("LootTable", table.to_owned());
-        entity.nbt.insert("LootTableSeed", seed);
+        // Vanilla leaves the seed out when it is zero.
+        if seed != 0 {
+            entity.nbt.insert("LootTableSeed", seed);
+        }
     }
 }
 

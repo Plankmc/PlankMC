@@ -158,8 +158,9 @@ pub fn read_structures(structures: &Compound) -> StoredStructures {
     stored
 }
 
-/// A tag as text with every compound's keys sorted, numbers suffixed by type and arrays
-/// typed (`[I;1,2]`). The same tag always gives the same text, whatever its key order.
+/// A tag as text in the structure oracle's canonical form: every compound's keys sorted and
+/// bare, numbers suffixed by type (floats and doubles as their raw bits in hex), arrays typed
+/// (`[I;1,2]`) and strings quoted. The same tag always gives the same text, whatever its key order.
 pub fn canonical_snbt(tag: &Tag) -> String {
     let mut out = String::new();
     write_tag(&mut out, tag);
@@ -173,8 +174,8 @@ fn write_tag(out: &mut String, tag: &Tag) {
         Tag::Short(v) => drop(write!(out, "{v}s")),
         Tag::Int(v) => drop(write!(out, "{v}")),
         Tag::Long(v) => drop(write!(out, "{v}L")),
-        Tag::Float(v) => drop(write!(out, "{v:?}f")),
-        Tag::Double(v) => drop(write!(out, "{v:?}d")),
+        Tag::Float(v) => drop(write!(out, "{:08x}f", v.to_bits())),
+        Tag::Double(v) => drop(write!(out, "{:016x}d", v.to_bits())),
         Tag::ByteArray(values) => write_array(out, "B", values),
         Tag::IntArray(values) => write_array(out, "I", values),
         Tag::LongArray(values) => write_array(out, "L", values),
@@ -201,7 +202,7 @@ fn write_compound(out: &mut String, compound: &Compound) {
         if i > 0 {
             out.push(',');
         }
-        write_string(out, key);
+        out.push_str(key);
         out.push(':');
         write_tag(out, value);
     }
@@ -266,7 +267,11 @@ mod tests {
             .with("a", Tag::LongArray(vec![1, -2]))
             .with("b", 1i32);
         let text = canonical_snbt(&Tag::Compound(a.clone()));
-        assert_eq!(text, r#"{"a":[L;1,-2],"b":1,"c":[1b,2b],"d":"q\"x"}"#);
+        assert_eq!(text, r#"{a:[L;1,-2],b:1,c:[1b,2b],d:"q\"x"}"#);
+        assert_eq!(
+            canonical_snbt(&Tag::Compound(Compound::new().with("f", 1.0f32).with("g", 0.5f64))),
+            "{f:3f800000f,g:3fe0000000000000d}"
+        );
         assert_eq!(text, canonical_snbt(&Tag::Compound(b.clone())));
         assert_eq!(
             canonical_hash(&Tag::Compound(a)),
@@ -327,7 +332,7 @@ mod tests {
         let tag = piece_tag(&piece);
         assert_eq!(
             canonical_snbt(&Tag::Compound(tag)),
-            r#"{"BB":[I;0,1,2,3,4,5],"Extra":5,"GD":7,"O":-1,"id":"minecraft:test"}"#
+            r#"{BB:[I;0,1,2,3,4,5],Extra:5,GD:7,O:-1,id:"minecraft:test"}"#
         );
     }
 }

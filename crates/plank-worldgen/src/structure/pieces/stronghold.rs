@@ -1514,7 +1514,7 @@ mod tests {
     use super::*;
     use crate::pipeline::OverworldGenerator;
     use crate::structure::beard::Beardifier;
-    use crate::structure::nbt::{fnv1a_64, piece_tag, start_tag};
+    use crate::structure::nbt::{piece_tag, start_tag};
     use crate::structure::{StructureStart, TerrainAdaptation};
     use plank_types::ChunkPos;
 
@@ -1657,7 +1657,7 @@ mod tests {
             );
             let tag = Tag::Compound(start_tag(&start));
             assert_eq!(
-                fnv1a_64(canon(&tag).as_bytes()),
+                crate::structure::nbt::canonical_hash(&tag),
                 hash,
                 "seed {seed} chunk {x} {z}"
             );
