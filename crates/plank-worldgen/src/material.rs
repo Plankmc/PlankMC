@@ -1,5 +1,6 @@
 //! Compilation of extracted 26.3 material rules and conditions.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -13,7 +14,9 @@ use plank_types::BlockPos;
 use plank_world::{Chunk, ContainerKind, HeightmapKind};
 use serde_json::{Map, Value};
 
-use crate::density::{CompiledNoiseSettings, DensityCompiler, DensityPos};
+use crate::density::{
+    ChunkNoise, CompiledNoiseSettings, DensityCompiler, DensityContext, DensityPos, DensityVolume,
+};
 use crate::noise::{Noise, NoiseStack};
 use crate::random::{PositionalRandomFactory, Random, RandomSource};
 
@@ -169,6 +172,136 @@ impl fmt::Display for SurfaceError {
 
 impl std::error::Error for SurfaceError {}
 
+/// The density values a material rule pass reads (vanilla's `MaterialRuleContext` fields): the
+/// preliminary surface over the pass's columns, sampled as one volume the first time a rule
+/// needs it, and the ore vein densities and richness prefilled over the pass's volume when the
+/// rules are compiled. Other positions are sampled on their own through the noise chunk.
+struct MaterialSamples<'c, 'a> {
+    noise: &'c ChunkNoise<'a>,
+    surface_volume: DensityVolume,
+    surface: RefCell<Option<Vec<f32>>>,
+    ore_volume: DensityVolume,
+    ores: Vec<(usize, Vec<f32>, Vec<f32>)>,
+}
+
+/// The density reads of a rule pass, as the rule evaluator sees them.
+trait RuleSamples {
+    /// `getMinSurfaceLevel` of column `(x, z)`.
+    fn min_surface_level(&self, x: i32, z: i32, surface_depth: i32) -> i32;
+    /// An ore vein density (or its richness) at `pos`.
+    fn ore(&self, rule: &OreVeinRule, richness: bool, pos: DensityPos) -> Option<f32>;
+    /// One named density function at `pos`.
+    fn point(&self, name: &str, pos: DensityPos) -> Option<f32>;
+}
+
+impl<'c, 'a> MaterialSamples<'c, 'a> {
+    /// The samples of a pass over `volume`; ore vein rules are prefilled in rule order.
+    fn new(noise: &'c ChunkNoise<'a>, rule: &MaterialRule, volume: DensityVolume) -> Self {
+        let mut veins = Vec::new();
+        collect_ore_veins(rule, &mut veins);
+        let router = noise.settings().router();
+        let mut ores: Vec<(usize, Vec<f32>, Vec<f32>)> = Vec::new();
+        for vein in veins {
+            let key = std::ptr::from_ref(vein) as usize;
+            let prefill = |name: &str| {
+                router
+                    .density_sampler(name)
+                    .map_or_else(Vec::new, |sampler| noise.sample_volume(sampler, &volume))
+            };
+            let density = prefill(&vein.density);
+            let richness = prefill(&vein.richness);
+            if !ores.iter().any(|(existing, _, _)| *existing == key) {
+                ores.push((key, density, richness));
+            }
+        }
+        Self {
+            noise,
+            surface_volume: DensityVolume::new(
+                [volume.size_x(), 1, volume.size_z()],
+                [volume.min_x(), 0, volume.min_z()],
+            ),
+            surface: RefCell::new(None),
+            ore_volume: volume,
+            ores,
+        }
+    }
+}
+
+impl RuleSamples for MaterialSamples<'_, '_> {
+    /// `getMinSurfaceLevel`: the floored preliminary surface plus the surface depth, minus 8.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "Java Mth.floor narrows the bounded preliminary surface"
+    )]
+    fn min_surface_level(&self, x: i32, z: i32, surface_depth: i32) -> i32 {
+        let router = self.noise.settings().router();
+        let preliminary = if let Some(index) = self.surface_volume.index_of_block(x, 0, z) {
+            let mut surface = self.surface.borrow_mut();
+            let buffer = surface.get_or_insert_with(|| {
+                self.noise
+                    .sample_volume(router.chunk_surface_sampler(), &self.surface_volume)
+            });
+            buffer[index]
+        } else {
+            self.noise
+                .sample_value(router.chunk_surface_sampler(), DensityPos::new(x, 0, z))
+        };
+        preliminary.floor() as i32 + surface_depth - 8
+    }
+
+    /// An ore vein density (or its richness) at `pos`: the prefilled value inside the pass's
+    /// volume, else a single sample.
+    fn ore(&self, rule: &OreVeinRule, richness: bool, pos: DensityPos) -> Option<f32> {
+        let key = std::ptr::from_ref(rule) as usize;
+        if let (Some(index), Some((_, density, rich))) = (
+            self.ore_volume.index_of_block(pos.x, pos.y, pos.z),
+            self.ores.iter().find(|(existing, _, _)| *existing == key),
+        ) {
+            let buffer = if richness { rich } else { density };
+            if let Some(value) = buffer.get(index) {
+                return Some(*value);
+            }
+        }
+        let name = if richness {
+            &rule.richness
+        } else {
+            &rule.density
+        };
+        self.point(name, pos)
+    }
+
+    /// One named density function sampled at `pos` through the noise chunk.
+    fn point(&self, name: &str, pos: DensityPos) -> Option<f32> {
+        let sampler = self.noise.settings().router().density_sampler(name)?;
+        Some(self.noise.sample_value(sampler, pos))
+    }
+}
+
+/// The ore vein rules of a rule tree in compile order.
+fn collect_ore_veins<'r>(rule: &'r MaterialRule, veins: &mut Vec<&'r OreVeinRule>) {
+    match rule {
+        MaterialRule::Sequence(rules) => {
+            for rule in rules {
+                collect_ore_veins(rule, veins);
+            }
+        }
+        MaterialRule::Condition(_, rule) => collect_ore_veins(rule, veins),
+        MaterialRule::OreVein(vein) => veins.push(vein),
+        MaterialRule::Block(_) | MaterialRule::Bandlands => {}
+    }
+}
+
+/// The section-aligned top of a chunk's highest non-empty section (vanilla's
+/// `getHighestFilledSectionIndex`), one below the chunk when all sections are empty.
+fn highest_filled_y(chunk: &Chunk) -> i32 {
+    let index = chunk
+        .sections()
+        .iter()
+        .rposition(|section| section.non_air_count() > 0)
+        .map_or(-1, |index| i32::try_from(index).unwrap_or(-1));
+    (chunk.min_section_y() + index) * 16 + 15
+}
+
 /// Seed-bound 26.3 surface rule evaluator.
 #[derive(Debug, Clone)]
 pub struct SurfaceGenerator<'a> {
@@ -195,8 +328,8 @@ impl std::fmt::Debug for BiomeResolver<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct MaterialContext {
+#[derive(Clone, Copy)]
+struct MaterialContext<'c> {
     x: i32,
     y: i32,
     z: i32,
@@ -204,7 +337,7 @@ struct MaterialContext {
     height: i32,
     surface_depth: i32,
     surface_secondary: f64,
-    min_surface_level: i32,
+    samples: &'c dyn RuleSamples,
     stone_depth_above: i32,
     stone_depth_below: i32,
     water_height: i32,
@@ -467,11 +600,36 @@ impl<'a> SurfaceGenerator<'a> {
         self
     }
 
-    /// Applies the complete material tree to a base-noise chunk.
+    /// Applies the complete material tree to a base-noise chunk, with a fresh noise state for
+    /// the chunk.
     pub fn apply(&self, chunk: &mut Chunk) {
+        let height = i32::try_from(chunk.height()).unwrap_or(0);
+        let Some(volume) = self
+            .settings
+            .chunk_volume(chunk.pos(), chunk.min_y(), height)
+        else {
+            return;
+        };
+        let noise = ChunkNoise::new(self.settings, volume, DensityContext::EMPTY);
+        self.apply_with(chunk, &noise);
+    }
+
+    /// Applies the complete material tree to a base-noise chunk, sampling densities through
+    /// the chunk's noise state (vanilla's surface pass over the noise chunk).
+    pub fn apply_with(&self, chunk: &mut Chunk, noise: &ChunkNoise<'_>) {
         let min_y = chunk.min_y().max(self.settings.min_y());
         let max_y = (chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0))
             .min(self.settings.min_y() + self.settings.height());
+        let full = *noise.volume();
+        let narrowed = DensityVolume::new(
+            [
+                full.size_x(),
+                (highest_filled_y(chunk) - full.min_y() + 1).max(1),
+                full.size_z(),
+            ],
+            [full.min_x(), full.min_y(), full.min_z()],
+        );
+        let samples = MaterialSamples::new(noise, &self.rule, narrowed);
 
         for x in 0..16 {
             for z in 0..16 {
@@ -502,16 +660,6 @@ impl<'a> SurfaceGenerator<'a> {
                     0.0,
                     f64::from(world_z),
                 ));
-                let preliminary = self
-                    .settings
-                    .router()
-                    .chunk_surface_level(DensityPos::new(world_x, 0, world_z));
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    reason = "Java Mth.floor narrows the bounded preliminary surface"
-                )]
-                let min_surface_level = preliminary.floor() as i32 + surface_depth - 8;
-
                 let mut stone_depth_above = 0;
                 let mut water_height = i32::MIN;
                 let mut next_ceiling_stone_y = i32::MAX;
@@ -552,7 +700,7 @@ impl<'a> SurfaceGenerator<'a> {
                         height: max_y - min_y,
                         surface_depth,
                         surface_secondary,
-                        min_surface_level,
+                        samples: &samples,
                         stone_depth_above,
                         stone_depth_below: y - next_ceiling_stone_y + 1,
                         water_height,
@@ -569,6 +717,8 @@ impl<'a> SurfaceGenerator<'a> {
                     }
                 }
                 if surface_biome == self.frozen_ocean || surface_biome == self.deep_frozen_ocean {
+                    let min_surface_level =
+                        samples.min_surface_level(world_x, world_z, surface_depth);
                     self.frozen_ocean_extension(
                         chunk,
                         x,
@@ -588,7 +738,9 @@ impl<'a> SurfaceGenerator<'a> {
         chunk.fill_simple_light(true);
     }
 
-    /// Re-evaluates the material exposed below a carved grass or mycelium block.
+    /// Re-evaluates the material exposed below a carved grass or mycelium block, as a rule
+    /// pass over that one block of the chunk's noise state (`topMaterial`).
+    #[allow(clippy::too_many_arguments)]
     pub fn top_material(
         &self,
         chunk: &Chunk,
@@ -596,22 +748,19 @@ impl<'a> SurfaceGenerator<'a> {
         y: i32,
         z: usize,
         under_fluid: bool,
+        noise: &ChunkNoise<'_>,
     ) -> Option<u16> {
         let min_y = chunk.min_y().max(self.settings.min_y());
         let max_y = (chunk.min_y() + i32::try_from(chunk.height()).unwrap_or(0))
             .min(self.settings.min_y() + self.settings.height());
         let world_x = chunk.pos().x * 16 + i32::try_from(x).unwrap_or(0);
         let world_z = chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0);
+        let samples = MaterialSamples::new(
+            noise,
+            &self.rule,
+            DensityVolume::new([1, 1, 1], [world_x, y, world_z]),
+        );
         let surface_depth = self.surface_depth(world_x, world_z);
-        let preliminary = self
-            .settings
-            .router()
-            .chunk_surface_level(DensityPos::new(world_x, 0, world_z));
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "Java Mth.floor narrows the bounded preliminary surface"
-        )]
-        let min_surface_level = preliminary.floor() as i32 + surface_depth - 8;
         let context = MaterialContext {
             x: world_x,
             y,
@@ -624,7 +773,7 @@ impl<'a> SurfaceGenerator<'a> {
                 0.0,
                 f64::from(world_z),
             )),
-            min_surface_level,
+            samples: &samples,
             stone_depth_above: 1,
             stone_depth_below: 1,
             water_height: if under_fluid { y + 1 } else { i32::MIN },
@@ -813,7 +962,7 @@ impl<'a> SurfaceGenerator<'a> {
         }
     }
 
-    fn evaluate_rule(&self, rule: &MaterialRule, context: &MaterialContext) -> Option<u16> {
+    fn evaluate_rule(&self, rule: &MaterialRule, context: &MaterialContext<'_>) -> Option<u16> {
         match rule {
             MaterialRule::Block(state) => Some(*state),
             MaterialRule::Sequence(rules) => rules
@@ -833,7 +982,11 @@ impl<'a> SurfaceGenerator<'a> {
         clippy::manual_midpoint,
         reason = "surface conditions retain Java numeric narrowing and operation order"
     )]
-    fn evaluate_condition(&self, condition: &MaterialCondition, context: &MaterialContext) -> bool {
+    fn evaluate_condition(
+        &self,
+        condition: &MaterialCondition,
+        context: &MaterialContext<'_>,
+    ) -> bool {
         match condition {
             MaterialCondition::StoneDepth {
                 offset,
@@ -912,13 +1065,20 @@ impl<'a> SurfaceGenerator<'a> {
             MaterialCondition::Not(condition) => !self.evaluate_condition(condition, context),
             MaterialCondition::Hole => context.surface_depth <= 0,
             MaterialCondition::Steep => context.gradient_x <= -4 || context.gradient_z >= 4,
-            MaterialCondition::AbovePreliminarySurface => context.y >= context.min_surface_level,
+            MaterialCondition::AbovePreliminarySurface => {
+                context.y
+                    >= context.samples.min_surface_level(
+                        context.x,
+                        context.z,
+                        context.surface_depth,
+                    )
+            }
         }
     }
 
-    fn evaluate_ore_vein(&self, rule: &OreVeinRule, context: &MaterialContext) -> Option<u16> {
+    fn evaluate_ore_vein(&self, rule: &OreVeinRule, context: &MaterialContext<'_>) -> Option<u16> {
         let pos = DensityPos::new(context.x, context.y, context.z);
-        let density = self.settings.router().sample_density(&rule.density, pos)?;
+        let density = context.samples.ore(rule, false, pos)?;
         if density <= 0.0 {
             return None;
         }
@@ -928,12 +1088,8 @@ impl<'a> SurfaceGenerator<'a> {
         if random.next_float() > density {
             return None;
         }
-        let richness = self.settings.router().sample_density(&rule.richness, pos)?;
-        let gap = self
-            .settings
-            .router()
-            .sample_density(&rule.filler_gap, pos)?;
-        if random.next_float() < richness && gap < 0.0 {
+        let richness = context.samples.ore(rule, true, pos)?;
+        if random.next_float() < richness && context.samples.point(&rule.filler_gap, pos)? < 0.0 {
             Some(if random.next_float() < rule.raw_ore_chance {
                 rule.raw_ore_block
             } else {
@@ -977,7 +1133,7 @@ impl<'a> SurfaceGenerator<'a> {
     }
 }
 
-fn resolve_anchor(anchor: VerticalAnchor, context: &MaterialContext) -> i32 {
+fn resolve_anchor(anchor: VerticalAnchor, context: &MaterialContext<'_>) -> i32 {
     match anchor {
         VerticalAnchor::Absolute(y) => y,
         VerticalAnchor::AboveBottom(offset) => context.min_y + offset,

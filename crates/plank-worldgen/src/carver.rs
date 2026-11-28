@@ -14,7 +14,7 @@ use plank_types::ChunkPos;
 use plank_world::{Chunk, HeightmapKind};
 use serde_json::{Map, Value};
 
-use crate::density::{CompiledNoiseSettings, DensityPos, Fluid, NoiseAquifer};
+use crate::density::{ChunkNoise, CompiledNoiseSettings, DensityContext, DensityPos, Fluid};
 use crate::material::{SurfaceGenerator, VerticalAnchor};
 use crate::random::{Random, RandomSource};
 
@@ -126,13 +126,32 @@ impl CarverSet {
     }
 
     /// [`CarverSet::carve`] with the caller's surface generator, which re-evaluates the
-    /// surface of exposed columns.
+    /// surface of exposed columns. The aquifer is a fresh one for the chunk; the pipeline uses
+    /// [`CarverSet::carve_with_noise`] to keep the terrain fill's.
     pub fn carve_with_surface(
         &self,
         seed: i64,
         settings: &CompiledNoiseSettings,
         surface: &SurfaceGenerator<'_>,
         chunk: &mut Chunk,
+    ) {
+        let height = i32::try_from(chunk.height()).unwrap_or(0);
+        let Some(volume) = settings.chunk_volume(chunk.pos(), chunk.min_y(), height) else {
+            return;
+        };
+        let noise = ChunkNoise::new(settings, volume, DensityContext::EMPTY);
+        self.carve_with_noise(seed, settings, surface, chunk, &noise);
+    }
+
+    /// [`CarverSet::carve_with_surface`] reading the aquifer and density caches of the chunk's
+    /// noise state (vanilla's carvers use the noise chunk of the terrain fill).
+    pub fn carve_with_noise(
+        &self,
+        seed: i64,
+        settings: &CompiledNoiseSettings,
+        surface: &SurfaceGenerator<'_>,
+        chunk: &mut Chunk,
+        noise: &ChunkNoise<'_>,
     ) {
         let mut mask = CarvingMask::new(
             settings.min_y() + 1,
@@ -151,7 +170,7 @@ impl CarverSet {
                 }
             }
         }
-        apply_mask(settings, surface, chunk, &mask);
+        apply_mask(settings, surface, chunk, &mask, noise);
     }
 }
 
@@ -623,6 +642,7 @@ fn apply_mask(
     surface: &SurfaceGenerator<'_>,
     chunk: &mut Chunk,
     mask: &CarvingMask,
+    noise: &ChunkNoise<'_>,
 ) {
     let bedrock = blocks::default_state("minecraft:bedrock").unwrap_or(u16::MAX);
     let air = blocks::default_state("minecraft:air").unwrap_or(0);
@@ -631,7 +651,6 @@ fn apply_mask(
     let grass = blocks::default_state("minecraft:grass_block").unwrap_or(u16::MAX);
     let mycelium = blocks::default_state("minecraft:mycelium").unwrap_or(u16::MAX);
     let dirt = blocks::default_state("minecraft:dirt").unwrap_or(u16::MAX);
-    let mut aquifer = settings.carving_aquifer(chunk.pos());
     for x in 0..16 {
         for z in 0..16 {
             // Vanilla visits a column's carved runs from the lowest up, each from its top
@@ -659,21 +678,14 @@ fn apply_mask(
                             y,
                             chunk.pos().z * 16 + i32::try_from(z).unwrap_or(0),
                         );
-                        if let Some(state) = aquifer
-                            .as_mut()
-                            .and_then(|value| value.compute_substance(pos, 0.0))
-                            .map(|fluid| match fluid {
-                                Fluid::Default => water,
-                                Fluid::Lava => lava,
-                                Fluid::Air => air,
-                            })
-                        {
+                        let (substance, schedule) = noise.compute_substance(pos, 0.0);
+                        if let Some(state) = substance.map(|fluid| match fluid {
+                            Fluid::Default => water,
+                            Fluid::Lava => lava,
+                            Fluid::Air => air,
+                        }) {
                             chunk.set_block(x, y, z, state);
-                            if aquifer
-                                .as_ref()
-                                .is_some_and(NoiseAquifer::should_schedule_fluid_update)
-                                && blocks::has_fluid(state)
-                            {
+                            if schedule && blocks::has_fluid(state) {
                                 chunk.mark_post_processing(x, y, z);
                             }
                             if has_grass
@@ -685,6 +697,7 @@ fn apply_mask(
                                     y - 1,
                                     z,
                                     blocks::has_fluid(state),
+                                    noise,
                                 )
                             {
                                 chunk.set_block(x, y - 1, z, top);
