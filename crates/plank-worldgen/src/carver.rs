@@ -603,7 +603,8 @@ fn can_reach(chunk: ChunkPos, x: f64, z: f64, current: i32, total: i32, thicknes
     let dx = x - f64::from(chunk.x * 16 + 8);
     let dz = z - f64::from(chunk.z * 16 + 8);
     let remaining = f64::from(total - current);
-    let radius = f64::from(thickness + 18.0);
+    // Vanilla adds the two constants one after the other in float arithmetic.
+    let radius = f64::from(thickness + 2.0 + 16.0);
     dx * dx + dz * dz - remaining * remaining <= radius * radius
 }
 
@@ -687,6 +688,11 @@ fn apply_mask(
                                 )
                             {
                                 chunk.set_block(x, y - 1, z, top);
+                                // A fluid top material (swamp water under a carved grass
+                                // block) settles once the chunk is complete, like vanilla.
+                                if blocks::has_fluid(top) {
+                                    chunk.mark_post_processing(x, y - 1, z);
+                                }
                             }
                         }
                     }

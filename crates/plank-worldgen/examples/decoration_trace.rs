@@ -39,6 +39,23 @@ fn main() {
             }
         }
     }
+    if let Ok(target) = std::env::var("TERRAIN_POST")
+        && let Some((x, z)) = target.split_once(',')
+        && let (Ok(x), Ok(z)) = (x.parse::<i32>(), z.parse::<i32>())
+    {
+        let chunk = generator.terrain_chunk(ChunkPos::new(x, z), dimension);
+        for (section, list) in chunk.post_processing().sections().iter().enumerate() {
+            let section_y = chunk.min_section_y() + i32::try_from(section).unwrap_or(0);
+            for packed in list {
+                println!(
+                    "TQ {} {} {}",
+                    x * 16 + i32::from(*packed & 15),
+                    section_y * 16 + i32::from((*packed >> 4) & 15),
+                    z * 16 + i32::from((*packed >> 8) & 15)
+                );
+            }
+        }
+    }
     if let Ok(target) = std::env::var("TERRAIN_DUMP")
         && let Some((x, z)) = target.split_once(',')
         && let (Ok(x), Ok(z)) = (x.parse::<i32>(), z.parse::<i32>())

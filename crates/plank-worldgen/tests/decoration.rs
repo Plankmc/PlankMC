@@ -4,7 +4,8 @@
 //! the oracle uses, and compares the centre with the official jar's result for the same
 //! seed: the hash of every block state, the six heightmaps, the post-processing marks, the
 //! scheduled tick counts and the block entity positions. The cases cover plains, a mangrove
-//! swamp, a frozen ocean, a swamp, lush caves and the deep dark (structures disabled).
+//! swamp, a frozen ocean, two swamps, lush caves, the deep dark and a warm ocean with coral
+//! (structures disabled).
 
 #![allow(missing_docs)]
 #![allow(clippy::unwrap_used)]
@@ -213,6 +214,49 @@ fn lush_caves_match_the_official_server() {
         ],
         post: (39, -4_749_852_134_389_880_258),
         ticks: (0, 294),
+        entities: &[],
+    });
+}
+
+/// A cave under swamp water: carving a grass block re-evaluates the surface below it, and the
+/// swamp water that rule puts there is marked for post-processing.
+#[test]
+fn swamp_over_a_cave_marks_its_new_surface_water() {
+    check(&Expected {
+        seed: 0,
+        chunk: (-90, 6),
+        blocks: 6_513_760_229_877_518_907,
+        heights: [
+            -3_880_042_813_149_524_941,
+            -5_916_741_686_314_741_233,
+            2_871_683_886_167_924_659,
+            2_871_683_886_167_924_659,
+            -3_880_042_813_149_524_941,
+            -3_880_042_813_149_524_941,
+        ],
+        post: (148, 5_542_708_201_351_517_522),
+        ticks: (23, 0),
+        entities: &[],
+    });
+}
+
+/// Coral trees and claws (each coral block a placed feature of its own).
+#[test]
+fn warm_ocean_coral_matches_the_official_server() {
+    check(&Expected {
+        seed: 0,
+        chunk: (29, -197),
+        blocks: 7_118_509_795_678_757_169,
+        heights: [
+            4_036_443_080_563_589_157,
+            4_036_443_080_563_589_157,
+            -1_533_111_008_387_622_694,
+            -7_668_278_645_329_479_279,
+            4_036_443_080_563_589_157,
+            4_036_443_080_563_589_157,
+        ],
+        post: (646, 1_299_486_260_183_058_187),
+        ticks: (1, 0),
         entities: &[],
     });
 }
