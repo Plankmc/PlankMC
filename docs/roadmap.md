@@ -21,7 +21,7 @@ Target version: **Minecraft Java 26.3** (protocol 777, data version 5023).
 | M10 | Entities and the survival player: the entity store and index with Paper's activation range, `Entity.move` with block contact effects and fluids, item entities in full, experience orbs, falling blocks, primed TNT and explosions, entity redstone and blocks moving entities; attributes, the damage pipeline, all status effects, food and item use, death and respawn, melee combat with the enchantment effects, the player's movement physics; frames, paintings, armor stands, vehicles, end crystals and leash knots shown as stored | Medium | ✅ Done: items, orbs, falling blocks and TNT with Paper's activation range and saved with their chunks; the survival player (attributes, damage with armor, enchantments and every effect, food, death and respawn, melee combat, the server-side movement replay); entity, living and combat differential suites against Paper (exact, converged and statistical), three world lab entity scenarios, and a premium session on a real client |
 | M10b | Projectiles (arrows, tridents, throwables, potions, fireballs, wind charges, fireworks), bows, crossbows and dispensers shooting, shields, the mace, spears | Medium | ✅ Done: every projectile family (arrows, tridents, throwables, potions and clouds, fireballs, wind charges, fireworks) with vanilla's flight steps replayed bit for bit against Paper's trajectories; bows, crossbows, tridents with Riptide and the instant throwers; dispensers shooting; shields, the mace and spears; elytra gliding; block reactions to projectiles; projectile, combat-addition and player-shot differential suites against Paper and a world lab projectile scenario |
 | M11 | Mobs: goals and brains, pathfinding, spawning | Low-Medium (compare statistically) | |
-| M12 | Vanilla-seed noise worldgen and structures (until then: pregenerate on Paper) | Low-Medium | |
+| M12 | Vanilla-seed noise worldgen and structures | Low-Medium | ✅ Done: the overworld's terrain, biomes, surfaces, carvers and biome decoration bit for bit from the world seed, with density sampled as a volume like vanilla's noise chunk (about twice as fast) and every overworld structure type (the five jigsaw village kinds, pillager outposts, ancient cities, trail ruins, trial chambers, abandoned camps, strongholds, both mineshafts, ocean monuments, woodland mansions, desert pyramids, jungle temples, swamp huts, igloos, shipwrecks, ocean ruins, overworld ruined portals, buried treasure) matching the 26.3 jar on seeds 0 and 1234567 for placement, starts, pieces, blocks and entities, plus the bit-exact beardifier; structure starts and references are stored in chunks, structure entities are stored and spawned, new normal worlds honour `generate-structures`; normal worlds are compared statistically against Paper in the world lab. Left out: bastions, fortresses, nether fossils, end cities and nether ruined portals (only the overworld uses the noise pipeline), chest loot rolling and blending of old chunks |
 | ★ **v1.0 "Survival"** | | — | |
 | M13 | `RegionizedDriver` (Folia semantics) | Medium | |
 | M14 | Plugins: Folia-shaped `plank-api` over WASM (wasmtime component model), then a JVM/JNI bridge for the public Paper API | WASM: Medium. Bukkit bridge: Low (simple plugins only) | |
@@ -77,8 +77,8 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
   ticking squares. Plants grow, grass spreads, leaves decay, ice and snow melt and freeze, rain
   and snow fill cauldrons, fire spreads and burns out, and copper, amethyst, coral and dripstone
   change over time; growth and fire are random on both servers, so they are compared with
-  Paper by end state and rate. Saplings stop at stage 1 and mushrooms never grow huge (world
-  generation features, M12) and mob eggs never hatch (M11). Furnaces, smokers, blast furnaces, campfires, brewing
+  Paper by end state and rate. Saplings stop at stage 1 and mushrooms never grow huge (the
+  growth wiring of the M12 features is still to do) and mob eggs never hatch (M11). Furnaces, smokers, blast furnaces, campfires, brewing
   stands, hoppers, daylight detectors, jukeboxes, end gateways and shulker lids tick. Paper keeps ticking a chunk a player left for a while and unloads
   nothing while frozen; Plank stops ticking such a chunk at once and unloads while frozen.
 - Fluids and redstone: water and lava flow, convert and waterlog, buckets fill and pour, and
@@ -121,10 +121,12 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
 - Overworld only: the nether and the end are neither loaded nor written, and players saved there
   join the overworld at the same coordinates. The nether's fast lava and water evaporation are
   coded and tested in process only.
-- Only superflat terrain is generated. Noise worlds made by Paper are served from disk; chunks
-  missing from them are sent empty and never saved, so pregenerate such worlds with Paper (M12).
-  A new world is always superflat (`level-type` other than flat warns and falls back to flat).
-- Flat worlds whose settings enable lakes, features or structures get layers and biome only.
+- Terrain: new worlds are vanilla-seed noise worlds (`level-type=normal`, structures per
+  `generate-structures`) or superflat. The overworld generator reproduces vanilla's terrain,
+  biomes, surfaces, carvers, decoration and overworld structures from the seed (M12). The
+  nether and the end have no generator, and a noise world whose stored settings are not the
+  overworld's is served as empty air chunks that are never saved. Flat worlds whose settings
+  enable lakes, features or structures get layers and biome only.
 - Worlds must be Minecraft 26.3 data (`DataVersion` 5016–5023): older worlds are refused with an
   instruction to open them once in Paper 26.3. Chunks and player files with other versions are
   kept untouched and not saved (the gate and the safety rules are in

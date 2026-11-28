@@ -653,6 +653,17 @@ passes with a margin. Bubble columns only exist after post-processing, which a p
 Plank world still holds as pending marks, so that group is not judged while marks are pending.
 The network comparison of normal worlds is still exact.
 
+**Structure oracle.** The structure tests of `plank-worldgen` (no Docker) compare against the
+official 26.3 jar, run offline with seeds 0 and 1234567: `structure_placement` (the chosen
+chunks of every structure set over a square, as per-set hashes, plus the stronghold rings),
+`structure_blocks` (the 5x5 terrain with the beardifier and the 3x3 decorated around a start:
+every structure's accepted writes, block and heightmap hashes, post-processing marks and the
+`structures` compound), `structure_entities` (per chunk, the entity count and the hash of the
+sorted canonical SNBT; chunks with drowned, zombie villagers or camels compare the count only,
+because vanilla draws their values from an unseeded random) and `structure_decoration` (seeds,
+clipping and `References` reach on a stub structure). Each failure lists Plank's lines for a
+diff with the oracle's dump.
+
 **Adding a known difference:** after a real run shows an expected difference, add a row to the
 `## World lab` table of `docs/known-differences.md` with the scope (`disk`, `net` or `*`), the
 category token from the report, the reason and the milestone that resolves it. Known
