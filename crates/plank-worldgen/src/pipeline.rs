@@ -34,7 +34,9 @@ use plank_world::{Chunk, HeightmapKind};
 
 use crate::biome::MultiNoiseBiomeSource;
 use crate::carver::CarverSet;
-use crate::density::{CompiledNoiseSettings, DensityCompiler, DensityContext, NoiseGenerator};
+use crate::density::{
+    ChunkNoise, CompiledNoiseSettings, DensityCompiler, DensityContext, NoiseGenerator,
+};
 use crate::feature::decorate::{Decorator, StructurePlacer};
 use crate::feature::level::{FeatureLevel, ProtoChunk, Trace, mix};
 use crate::feature::provider::HeightContext;
@@ -287,15 +289,26 @@ impl OverworldGenerator {
         } else {
             Beardifier::EMPTY
         };
-        let mut chunk =
-            self.noise
-                .generate_in(pos, dimension, DensityContext::with_beardifier(&beardifier));
-        self.biomes.fill_chunk(self.settings.router(), &mut chunk);
         let resolver = |x: i32, y: i32, z: i32| self.stored_noise_biome(x, y, z, dimension);
         let surface = self.surface.clone().with_biome_resolver(&resolver);
-        surface.apply(&mut chunk);
-        self.carvers
-            .carve_with_surface(self.seed, self.settings, &surface, &mut chunk);
+        let context = DensityContext::with_beardifier(&beardifier);
+        let mut chunk = if let Some(volume) =
+            self.settings
+                .chunk_volume(pos, dimension.min_y, dimension.height)
+        {
+            // One noise state through fill, surface and carvers, like vanilla's noise chunk.
+            let noise = ChunkNoise::new(self.settings, volume, context);
+            let mut chunk = self.noise.fill(&noise, pos, dimension);
+            self.biomes.fill_chunk(self.settings.router(), &mut chunk);
+            surface.apply_with(&mut chunk, &noise);
+            self.carvers
+                .carve_with_noise(self.seed, self.settings, &surface, &mut chunk, &noise);
+            chunk
+        } else {
+            let mut chunk = self.noise.generate_in(pos, dimension, context);
+            self.biomes.fill_chunk(self.settings.router(), &mut chunk);
+            chunk
+        };
         // Chunks are not lit before decoration: vanilla's light engine has no data for them,
         // so features read full sky light and no block light (mushroom survival depends on
         // it). Light is computed after decoration.

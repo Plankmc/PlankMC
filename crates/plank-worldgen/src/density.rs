@@ -1,14 +1,17 @@
-//! Compilation and point sampling of the data-driven 26.3 density graph.
+//! Compilation and sampling of the data-driven 26.3 density graph.
 //!
-//! This module is the scalar foundation used by the cell interpolator and terrain filler. It
-//! decodes the committed data-pack trees, resolves registry references, and binds named noise
-//! parameters to the world's positional random factory. Cache nodes preserve their mathematical
-//! input for scalar sampling, while interpolated nodes reproduce vanilla's cell-local trilinear
-//! sampling. Chunk-local storage is layered on top rather than changing the expression graph.
+//! This module decodes the committed data-pack trees, resolves registry references, and binds
+//! named noise parameters to the world's positional random factory. The parsed graph is then
+//! compiled into vanilla's sampler tree (`sampler`), which is evaluated per block or per
+//! volume. Terrain is filled the way vanilla's noise chunk does it: the final density of the
+//! whole chunk is sampled as one volume (each `interpolated` node fills its cells from the
+//! cell corners), and a [`ChunkNoise`] carries the chunk's sampler caches and aquifer from the
+//! fill through the surface and the carvers.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use plank_data::blocks;
 use plank_data::dimension::DimensionType;
@@ -20,10 +23,16 @@ use rustc_hash::FxHashMap;
 use serde_json::{Map, Value};
 
 use crate::climate::TargetPoint;
-use crate::noise::{BlendedNoise, BlendedSampler, Noise, NoiseStack, NormalNoise};
+use crate::noise::{BlendedNoise, BlendedSampler, NoiseStack, NormalNoise};
 use crate::plains_biome_id;
 use crate::random::{PositionalRandomFactory, Random, RandomSource};
 use crate::structure::beard::Beardifier;
+
+mod sampler;
+
+use sampler::SamplerCompiler;
+pub(crate) use sampler::SamplerRef;
+pub use sampler::{DensityVolume, SamplerContext};
 
 type Expr = Arc<Node>;
 
@@ -68,23 +77,6 @@ impl DensityPos {
     pub const fn new(x: i32, y: i32, z: i32) -> Self {
         Self { x, y, z }
     }
-
-    fn coordinate(self, axis: Axis) -> i32 {
-        match axis {
-            Axis::X => self.x,
-            Axis::Y => self.y,
-            Axis::Z => self.z,
-        }
-    }
-
-    fn with_coordinate(mut self, axis: Axis, coordinate: i32) -> Self {
-        match axis {
-            Axis::X => self.x = coordinate,
-            Axis::Y => self.y = coordinate,
-            Axis::Z => self.z = coordinate,
-        }
-        self
-    }
 }
 
 /// A data or compilation error in the worldgen graph.
@@ -111,6 +103,29 @@ pub struct DensityCompiler {
     seed: i64,
 }
 
+/// The sampler compiler of one noise setting, memoizing top-level functions by node. The
+/// compiled roots are kept alive while it lives: memo keys are node addresses, which a dropped
+/// node would free for reuse.
+#[derive(Debug, Default)]
+struct TopLevelCompiler {
+    compiler: SamplerCompiler,
+    compiled: HashMap<usize, SamplerRef>,
+    roots: Vec<Expr>,
+}
+
+impl TopLevelCompiler {
+    fn compile(&mut self, expr: &Expr) -> SamplerRef {
+        let key = Arc::as_ptr(expr) as usize;
+        if let Some(sampler) = self.compiled.get(&key) {
+            return Arc::clone(sampler);
+        }
+        self.roots.push(Arc::clone(expr));
+        let sampler = self.compiler.compile(expr);
+        self.compiled.insert(key, Arc::clone(&sampler));
+        sampler
+    }
+}
+
 impl DensityCompiler {
     /// Creates a compiler for `seed`.
     pub const fn new(seed: i64) -> Self {
@@ -133,7 +148,7 @@ impl DensityCompiler {
         id: &str,
         legacy_random_source: bool,
     ) -> Result<Arc<NoiseStack>, DensityError> {
-        Builder::new(self.seed, legacy_random_source).noise(id)
+        Ok(Builder::new(self.seed, legacy_random_source).noise(id)?.0)
     }
 
     /// Compiles one `minecraft:worldgen/noise_settings` entry.
@@ -170,23 +185,36 @@ impl DensityCompiler {
             .get("chunk_surface_level")
             .cloned()
             .ok_or_else(|| DensityError::new(format!("{id}: router lacks chunk_surface_level")))?;
+        let mut compiler = TopLevelCompiler::default();
         let aquifer = object
             .get("aquifers")
             .map(|value| {
                 let config = value.as_object().ok_or_else(|| {
                     DensityError::new(format!("{id}: aquifers must be an object"))
                 })?;
+                let mut field = |name: &str| -> Result<SamplerRef, DensityError> {
+                    Ok(compiler.compile(&builder.field_expr(config, name)?))
+                };
                 Ok(AquiferConfig {
-                    barrier: builder.field_expr(config, "barrier")?,
-                    floodedness: builder.field_expr(config, "fluid_level_floodedness")?,
-                    spread: builder.field_expr(config, "fluid_level_spread")?,
-                    lava: builder.field_expr(config, "lava")?,
-                    exclusion: builder.field_expr(config, "exclusion")?,
-                    surface_level: builder.field_expr(config, "surface_level")?,
+                    barrier: field("barrier")?,
+                    floodedness: field("fluid_level_floodedness")?,
+                    spread: field("fluid_level_spread")?,
+                    lava: field("lava")?,
+                    exclusion: field("exclusion")?,
+                    surface_level: field("surface_level")?,
                 })
             })
             .transpose()?;
-        let densities = builder.named.clone();
+        let mut densities = HashMap::with_capacity(builder.named.len());
+        for (name, expr) in &builder.named {
+            densities.insert(name.clone(), compiler.compile(expr));
+        }
+        let fields = fields
+            .iter()
+            .map(|(name, expr)| (name.clone(), compiler.compile(expr)))
+            .collect();
+        let final_density = compiler.compile(&final_density);
+        let chunk_surface_level = compiler.compile(&chunk_surface_level);
 
         Ok(CompiledNoiseSettings {
             min_y,
@@ -262,29 +290,123 @@ impl CompiledNoiseSettings {
         self.seed
     }
 
-    pub(crate) fn carving_aquifer(&self, pos: ChunkPos) -> Option<NoiseAquifer<'_>> {
-        self.aquifer.as_ref().map(|config| {
-            NoiseAquifer::new(
-                config,
-                self.seed,
-                self.legacy_random_source,
-                self.sea_level,
-                pos,
-                self.min_y,
-                self.height,
-            )
-        })
+    /// The noise volume of chunk `pos`: its 16×16 columns over the settings' heights clamped to
+    /// the chunk's `min_y..min_y + height` (vanilla's chunk volume), or `None` when they do not
+    /// overlap.
+    pub fn chunk_volume(&self, pos: ChunkPos, min_y: i32, height: i32) -> Option<DensityVolume> {
+        let top = (self.min_y + self.height).min(min_y + height);
+        let min_y = self.min_y.max(min_y);
+        (top > min_y)
+            .then(|| DensityVolume::new([16, top - min_y, 16], [pos.x * 16, min_y, pos.z * 16]))
+    }
+
+    /// The global fluid picker without an aquifer: lava below -54 (or the sea level), the
+    /// default fluid below the sea level, air above.
+    const fn global_fluid(&self, y: i32) -> Fluid {
+        if y < if self.sea_level < -54 {
+            self.sea_level
+        } else {
+            -54
+        } {
+            Fluid::Lava
+        } else if y < self.sea_level {
+            Fluid::Default
+        } else {
+            Fluid::Air
+        }
     }
 }
 
 #[derive(Debug)]
 struct AquiferConfig {
-    barrier: Expr,
-    floodedness: Expr,
-    spread: Expr,
-    lava: Expr,
-    exclusion: Expr,
-    surface_level: Expr,
+    barrier: SamplerRef,
+    floodedness: SamplerRef,
+    spread: SamplerRef,
+    lava: SamplerRef,
+    exclusion: SamplerRef,
+    surface_level: SamplerRef,
+}
+
+/// The sampling state of one chunk (or one column) of noise terrain, vanilla's `NoiseChunk`:
+/// the volume, a sampler context with caches enabled and the chunk's beardifier, and the
+/// aquifer. The terrain fill, the surface rules and the carvers of a chunk share one, in that
+/// order, so cached values and aquifer state carry over as in vanilla. Not shared between
+/// threads.
+#[derive(Debug)]
+pub struct ChunkNoise<'a> {
+    settings: &'a CompiledNoiseSettings,
+    context: SamplerContext<'a>,
+    volume: DensityVolume,
+    aquifer: RefCell<Option<NoiseAquifer<'a>>>,
+}
+
+impl<'a> ChunkNoise<'a> {
+    /// The noise state of `volume` with the per-chunk density inputs `context`. Creating the
+    /// aquifer already samples the preliminary surface around the volume, as vanilla does.
+    pub fn new(
+        settings: &'a CompiledNoiseSettings,
+        volume: DensityVolume,
+        context: DensityContext<'a>,
+    ) -> Self {
+        let cx = SamplerContext::cached(context);
+        let aquifer = settings.aquifer.as_ref().map(|config| {
+            NoiseAquifer::new(
+                config,
+                settings.seed,
+                settings.legacy_random_source,
+                settings.sea_level,
+                &volume,
+                &cx,
+            )
+        });
+        Self {
+            settings,
+            context: cx,
+            volume,
+            aquifer: RefCell::new(aquifer),
+        }
+    }
+
+    /// The volume this state was created for.
+    pub const fn volume(&self) -> &DensityVolume {
+        &self.volume
+    }
+
+    /// The compiled settings.
+    pub const fn settings(&self) -> &'a CompiledNoiseSettings {
+        self.settings
+    }
+
+    /// The sampler context (caches and beardifier).
+    pub const fn context(&self) -> &SamplerContext<'a> {
+        &self.context
+    }
+
+    /// Samples `sampler` over `volume` in this context.
+    pub(crate) fn sample_volume(&self, sampler: &SamplerRef, volume: &DensityVolume) -> Vec<f32> {
+        let mut buffer = vec![0.0; volume.size()];
+        sampler.volume(&self.context, &mut buffer, volume);
+        buffer
+    }
+
+    /// Samples `sampler` at one block in this context.
+    pub(crate) fn sample_value(&self, sampler: &SamplerRef, pos: DensityPos) -> f32 {
+        sampler.value(&self.context, pos.x, pos.y, pos.z)
+    }
+
+    /// The aquifer's substance at `pos` for `density` (`computeSubstance`): `None` for the
+    /// default block, else the fluid (or air); the flag says whether the fluid is marked for
+    /// post-processing (`shouldScheduleFluidUpdate`).
+    pub(crate) fn compute_substance(&self, pos: DensityPos, density: f32) -> (Option<Fluid>, bool) {
+        let mut aquifer = self.aquifer.borrow_mut();
+        if let Some(aquifer) = aquifer.as_mut() {
+            aquifer.substance(&self.context, pos, density)
+        } else if density > 0.0 {
+            (None, false)
+        } else {
+            (Some(self.settings.global_fluid(pos.y)), false)
+        }
+    }
 }
 
 /// A chunk-local view of the compiled density graph.
@@ -329,10 +451,8 @@ impl<'a> NoiseChunk<'a> {
         self
     }
 
-    /// Final density at chunk-local `x`/`z` and world `y`.
-    ///
-    /// Trilinear interpolation belongs to each `interpolated` graph node. Sampling the complete
-    /// result from cached corners would move later non-linear operations inside that interpolation.
+    /// Final density at chunk-local `x`/`z` and world `y`, sampled on its own (vanilla's
+    /// `sampleValue`; the terrain fill samples the whole chunk as a volume instead).
     pub fn final_density(&self, x: i32, y: i32, z: i32) -> f32 {
         assert!((0..=16).contains(&x));
         assert!((0..=16).contains(&z));
@@ -418,34 +538,15 @@ impl NoiseGenerator {
         if top <= bottom {
             return None;
         }
-        let mut aquifer = settings.aquifer.as_ref().map(|config| {
-            NoiseAquifer::for_area(
-                config,
-                settings.seed,
-                settings.legacy_random_source,
-                settings.sea_level,
-                (x, z, x, z),
-                bottom,
-                top - bottom,
-            )
-        });
+        let volume = DensityVolume::new([1, top - bottom, 1], [x, bottom, z]);
+        let noise = ChunkNoise::new(settings, volume, DensityContext::EMPTY);
+        let densities = noise.sample_volume(&settings.router.final_density, &volume);
         let air = 0;
-        for y in (bottom..top).rev() {
+        for index in (0..volume.size_y()).rev() {
+            let y = volume.block_y(index);
             let pos = DensityPos::new(x, y, z);
-            let density = settings.router.final_density(pos);
-            let substance = if let Some(aquifer) = aquifer.as_mut() {
-                aquifer.compute_substance(pos, density)
-            } else if density > 0.0 {
-                None
-            } else {
-                Some(if y < (-54).min(settings.sea_level) {
-                    Fluid::Lava
-                } else if y < settings.sea_level {
-                    Fluid::Default
-                } else {
-                    Fluid::Air
-                })
-            };
+            let density = densities[volume.index(0, index, 0)];
+            let (substance, _) = noise.compute_substance(pos, density);
             let state = match substance {
                 None => self.default_block,
                 Some(Fluid::Default) => self.default_fluid,
@@ -469,67 +570,96 @@ impl NoiseGenerator {
         dimension: &'static DimensionType,
         context: DensityContext<'_>,
     ) -> Chunk {
-        let mut chunk = Chunk::empty(pos, dimension, plains_biome_id());
-        let min_y = self.settings.min_y.max(dimension.min_y);
-        let top =
-            (self.settings.min_y + self.settings.height).min(dimension.min_y + dimension.height);
-        let noise = NoiseChunk::new(
-            &self.settings.router,
-            pos,
-            self.settings.min_y,
-            self.settings.height,
-            4,
-            8,
-        )
-        .with_context(context);
-        let mut aquifer = self.settings.aquifer.as_ref().map(|config| {
-            NoiseAquifer::new(
-                config,
-                self.settings.seed,
-                self.settings.legacy_random_source,
-                self.settings.sea_level,
+        match self
+            .settings
+            .chunk_volume(pos, dimension.min_y, dimension.height)
+        {
+            Some(volume) => self.fill(
+                &ChunkNoise::new(&self.settings, volume, context),
                 pos,
-                self.settings.min_y,
-                self.settings.height,
+                dimension,
+            ),
+            None => self.fill_empty(pos, dimension),
+        }
+    }
+
+    /// The base terrain of chunk `pos` filled from `noise` (vanilla's `doFill`): the final
+    /// density of the whole volume sampled at once, then each column from the top down through
+    /// the aquifer. `noise` must have been created for the chunk's
+    /// [`CompiledNoiseSettings::chunk_volume`]; it keeps its caches and aquifer state for the
+    /// surface and carver steps.
+    pub fn fill(
+        &self,
+        noise: &ChunkNoise<'_>,
+        pos: ChunkPos,
+        dimension: &'static DimensionType,
+    ) -> Chunk {
+        let volume = *noise.volume();
+        let densities = noise.sample_volume(&self.settings.router.final_density, &volume);
+        self.fill_with(noise, pos, dimension, |x, index, z| {
+            densities[volume.index(x, index, z)]
+        })
+    }
+
+    /// [`NoiseGenerator::fill`] with the final density sampled block by block through the
+    /// noise state (`sampleValue`) instead of as one volume. Vanilla never fills chunks this
+    /// way, but the base-terrain parity oracles do; the two differ in rounding, which rarely
+    /// changes a block.
+    pub fn fill_per_block(
+        &self,
+        noise: &ChunkNoise<'_>,
+        pos: ChunkPos,
+        dimension: &'static DimensionType,
+    ) -> Chunk {
+        let volume = *noise.volume();
+        let sampler = &self.settings.router.final_density;
+        self.fill_with(noise, pos, dimension, |x, index, z| {
+            noise.sample_value(
+                sampler,
+                DensityPos::new(volume.block_x(x), volume.block_y(index), volume.block_z(z)),
             )
-        });
-        for z in 0usize..16 {
-            for x in 0usize..16 {
-                for y in (min_y..top).rev() {
-                    let local_x = i32::try_from(x).unwrap_or(0);
-                    let local_z = i32::try_from(z).unwrap_or(0);
-                    let density = noise.final_density(local_x, y, local_z);
-                    let world = DensityPos::new(pos.x * 16 + local_x, y, pos.z * 16 + local_z);
-                    let substance = if let Some(aquifer) = aquifer.as_mut() {
-                        aquifer.compute_substance(world, density)
-                    } else if density > 0.0 {
-                        None
-                    } else {
-                        Some(if y < (-54).min(self.settings.sea_level) {
-                            Fluid::Lava
-                        } else if y < self.settings.sea_level {
-                            Fluid::Default
-                        } else {
-                            Fluid::Air
-                        })
-                    };
+        })
+    }
+
+    fn fill_with(
+        &self,
+        noise: &ChunkNoise<'_>,
+        pos: ChunkPos,
+        dimension: &'static DimensionType,
+        density_at: impl Fn(i32, i32, i32) -> f32,
+    ) -> Chunk {
+        let mut chunk = Chunk::empty(pos, dimension, plains_biome_id());
+        let volume = *noise.volume();
+        for z in 0..volume.size_z() {
+            for x in 0..volume.size_x() {
+                for index in (0..volume.size_y()).rev() {
+                    let y = volume.block_y(index);
+                    let density = density_at(x, index, z);
+                    let world = DensityPos::new(volume.block_x(x), y, volume.block_z(z));
+                    let (substance, schedule) = noise.compute_substance(world, density);
                     let state = match substance {
                         None => self.default_block,
                         Some(Fluid::Default) => self.default_fluid,
                         Some(Fluid::Lava) => self.lava,
                         Some(Fluid::Air) => continue,
                     };
-                    chunk.set_block(x, y, z, state);
-                    if aquifer
-                        .as_ref()
-                        .is_some_and(NoiseAquifer::should_schedule_fluid_update)
-                        && blocks::has_fluid(state)
-                    {
-                        chunk.mark_post_processing(x, y, z);
+                    #[allow(clippy::cast_sign_loss, reason = "local columns are 0..16")]
+                    let (local_x, local_z) = (x as usize, z as usize);
+                    chunk.set_block(local_x, y, local_z, state);
+                    if schedule && blocks::has_fluid(state) {
+                        chunk.mark_post_processing(local_x, y, local_z);
                     }
                 }
             }
         }
+        self.finish(chunk, dimension)
+    }
+
+    fn fill_empty(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk {
+        self.finish(Chunk::empty(pos, dimension, plains_biome_id()), dimension)
+    }
+
+    fn finish(&self, mut chunk: Chunk, dimension: &'static DimensionType) -> Chunk {
         chunk.prime_heightmaps(&HeightmapKind::FINAL);
         if self.simple_light {
             chunk.fill_simple_light(dimension.has_skylight);
@@ -556,39 +686,59 @@ impl ChunkGenerator for NoiseGenerator {
     }
 }
 
-/// Named outputs of a compiled noise router.
+/// Named outputs of a compiled noise router. Its sampling methods sample one block without
+/// caches (vanilla's `RandomState.sampleValue`).
 #[derive(Debug)]
 pub struct NoiseRouter {
-    fields: HashMap<String, Expr>,
-    densities: HashMap<String, Expr>,
-    final_density: Expr,
-    chunk_surface_level: Expr,
+    fields: HashMap<String, SamplerRef>,
+    densities: HashMap<String, SamplerRef>,
+    final_density: SamplerRef,
+    chunk_surface_level: SamplerRef,
+}
+
+/// Samples `sampler` at `pos` without caches.
+fn sample_uncached(sampler: &SamplerRef, pos: DensityPos, context: DensityContext<'_>) -> f32 {
+    sampler.value(&SamplerContext::uncached(context), pos.x, pos.y, pos.z)
 }
 
 impl NoiseRouter {
     /// Samples the final terrain density.
     pub fn final_density(&self, pos: DensityPos) -> f32 {
-        self.final_density.sample(pos)
+        sample_uncached(&self.final_density, pos, DensityContext::EMPTY)
     }
 
     /// Samples the final terrain density with per-chunk inputs (the chunk's beardifier).
     pub fn final_density_in(&self, pos: DensityPos, context: DensityContext<'_>) -> f32 {
-        self.final_density.sample_in(pos, context)
+        sample_uncached(&self.final_density, pos, context)
     }
 
     /// Samples the preliminary chunk surface level.
     pub fn chunk_surface_level(&self, pos: DensityPos) -> f32 {
-        self.chunk_surface_level.sample(pos)
+        sample_uncached(&self.chunk_surface_level, pos, DensityContext::EMPTY)
+    }
+
+    /// The compiled preliminary chunk surface level (the surface rules' preliminary surface).
+    pub(crate) const fn chunk_surface_sampler(&self) -> &SamplerRef {
+        &self.chunk_surface_level
+    }
+
+    /// The compiled named density-function definition `name`.
+    pub(crate) fn density_sampler(&self, name: &str) -> Option<&SamplerRef> {
+        self.densities.get(name)
     }
 
     /// Samples another named router output.
     pub fn sample(&self, name: &str, pos: DensityPos) -> Option<f32> {
-        self.fields.get(name).map(|node| node.sample(pos))
+        self.fields
+            .get(name)
+            .map(|sampler| sample_uncached(sampler, pos, DensityContext::EMPTY))
     }
 
     /// Samples one named density-function definition.
     pub fn sample_density(&self, name: &str, pos: DensityPos) -> Option<f32> {
-        self.densities.get(name).map(|node| node.sample(pos))
+        self.densities
+            .get(name)
+            .map(|sampler| sample_uncached(sampler, pos, DensityContext::EMPTY))
     }
 
     /// Samples the six biome-climate outputs at quart coordinates.
@@ -635,7 +785,8 @@ struct AquiferCell {
 }
 
 /// Chunk-local 26.3 noise aquifer. Hash maps replace vanilla's flat cache arrays without changing
-/// the keyed values or their deterministic sampling order.
+/// the keyed values or their deterministic sampling order. Its density samples go through the
+/// noise chunk's sampler context, passed to each call.
 #[derive(Debug)]
 pub(crate) struct NoiseAquifer<'a> {
     config: &'a AquiferConfig,
@@ -644,7 +795,6 @@ pub(crate) struct NoiseAquifer<'a> {
     skip_sampling_above_y: i32,
     cells: FxHashMap<(i32, i32, i32), AquiferCell>,
     surfaces: FxHashMap<(i32, i32), i32>,
-    schedule_fluid_update: bool,
 }
 
 impl<'a> NoiseAquifer<'a> {
@@ -664,37 +814,16 @@ impl<'a> NoiseAquifer<'a> {
         (1, 1),
     ];
 
+    /// The aquifer of `volume`: the columns it covers decide above which Y the aquifer stops
+    /// sampling. The preliminary surface over the surrounding aquifer cells is sampled as one
+    /// volume (and those levels cached), like vanilla's constructor.
     fn new(
         config: &'a AquiferConfig,
         seed: i64,
         legacy: bool,
         sea_level: i32,
-        chunk: ChunkPos,
-        min_y: i32,
-        height: i32,
-    ) -> Self {
-        let (min_x, min_z) = (chunk.x * 16, chunk.z * 16);
-        Self::for_area(
-            config,
-            seed,
-            legacy,
-            sea_level,
-            (min_x, min_z, min_x + 15, min_z + 15),
-            min_y,
-            height,
-        )
-    }
-
-    /// The aquifer of the columns from `(min_x, min_z)` to `(max_x, max_z)`: the area decides
-    /// above which Y the aquifer stops sampling, as vanilla's volume does.
-    fn for_area(
-        config: &'a AquiferConfig,
-        seed: i64,
-        legacy: bool,
-        sea_level: i32,
-        (min_x, min_z, max_x, max_z): (i32, i32, i32, i32),
-        min_y: i32,
-        height: i32,
+        volume: &DensityVolume,
+        cx: &SamplerContext<'_>,
     ) -> Self {
         let mut root = if legacy {
             Random::legacy(seed)
@@ -704,20 +833,20 @@ impl<'a> NoiseAquifer<'a> {
         let root_factory = root.fork_positional();
         let mut aquifer_random = root_factory.from_hash_of("minecraft:aquifer");
         let factory = aquifer_random.fork_positional();
-        let min_grid_x = (min_x - 5).div_euclid(16);
-        let max_grid_x = (max_x - 5).div_euclid(16) + 1;
-        let min_grid_z = (min_z - 5).div_euclid(16);
-        let max_grid_z = (max_z - 5).div_euclid(16) + 1;
+        let min_grid_x = (volume.min_x() - 5).div_euclid(16);
+        let max_grid_x = (volume.max_x() - 5).div_euclid(16) + 1;
+        let min_grid_z = (volume.min_z() - 5).div_euclid(16);
+        let max_grid_z = (volume.max_z() - 5).div_euclid(16) + 1;
         let mut aquifer = Self {
             config,
             factory,
             sea_level,
-            skip_sampling_above_y: min_y + height,
+            skip_sampling_above_y: volume.max_y(),
             cells: FxHashMap::default(),
             surfaces: FxHashMap::default(),
-            schedule_fluid_update: false,
         };
         let surface_max = aquifer.max_surface_level(
+            cx,
             min_grid_x * 16,
             min_grid_z * 16,
             max_grid_x * 16 + 9,
@@ -746,7 +875,7 @@ impl<'a> NoiseAquifer<'a> {
         clippy::cast_possible_truncation,
         reason = "vanilla floors the finite float density sample to a Java int"
     )]
-    fn surface_level(&mut self, x: i32, z: i32) -> i32 {
+    fn surface_level(&mut self, cx: &SamplerContext<'_>, x: i32, z: i32) -> i32 {
         let quantized_x = x.div_euclid(4) * 4;
         let quantized_z = z.div_euclid(4) * 4;
         *self
@@ -755,16 +884,45 @@ impl<'a> NoiseAquifer<'a> {
             .or_insert_with(|| {
                 self.config
                     .surface_level
-                    .sample(DensityPos::new(quantized_x, 0, quantized_z))
+                    .value(cx, quantized_x, 0, quantized_z)
                     .floor() as i32
             })
     }
 
-    fn max_surface_level(&mut self, min_x: i32, min_z: i32, max_x: i32, max_z: i32) -> i32 {
+    /// The highest preliminary surface over the quart columns of the area, sampled as one
+    /// volume; every level sampled is cached for [`Self::surface_level`].
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "vanilla floors the finite float density sample to a Java int"
+    )]
+    fn max_surface_level(
+        &mut self,
+        cx: &SamplerContext<'_>,
+        min_x: i32,
+        min_z: i32,
+        max_x: i32,
+        max_z: i32,
+    ) -> i32 {
+        let (min_quart_x, max_quart_x) = (min_x.div_euclid(4), max_x.div_euclid(4));
+        let (min_quart_z, max_quart_z) = (min_z.div_euclid(4), max_z.div_euclid(4));
+        let volume = DensityVolume::with_steps(
+            [
+                max_quart_x - min_quart_x + 1,
+                1,
+                max_quart_z - min_quart_z + 1,
+            ],
+            [min_quart_x * 4, 0, min_quart_z * 4],
+            [4, 1, 4],
+        );
+        let mut buffer = vec![0.0; volume.size()];
+        self.config.surface_level.volume(cx, &mut buffer, &volume);
         let mut result = i32::MIN;
-        for quart_z in min_z.div_euclid(4)..=max_z.div_euclid(4) {
-            for quart_x in min_x.div_euclid(4)..=max_x.div_euclid(4) {
-                result = result.max(self.surface_level(quart_x * 4, quart_z * 4));
+        for z in 0..volume.size_z() {
+            for x in 0..volume.size_x() {
+                let level = buffer[volume.index(x, 0, z)].floor() as i32;
+                self.surfaces
+                    .insert((volume.block_x(x), volume.block_z(z)), level);
+                result = result.max(level);
             }
         }
         result
@@ -790,12 +948,12 @@ impl<'a> NoiseAquifer<'a> {
         location
     }
 
-    fn status(&mut self, grid: (i32, i32, i32)) -> FluidStatus {
+    fn status(&mut self, cx: &SamplerContext<'_>, grid: (i32, i32, i32)) -> FluidStatus {
         if let Some(status) = self.cells.get(&grid).and_then(|cell| cell.status) {
             return status;
         }
         let location = self.location(grid);
-        let status = self.compute_fluid(location);
+        let status = self.compute_fluid(cx, location);
         if let Some(cell) = self.cells.get_mut(&grid) {
             cell.status = Some(status);
         } else {
@@ -810,20 +968,16 @@ impl<'a> NoiseAquifer<'a> {
         status
     }
 
-    /// Whether the last `compute_substance` result is a fluid at a boundary between aquifer
-    /// cells, which generation marks for post-processing so the fluid updates once the chunk
-    /// is complete (vanilla `shouldScheduleFluidUpdate`).
-    pub(crate) const fn should_schedule_fluid_update(&self) -> bool {
-        self.schedule_fluid_update
-    }
-
-    pub(crate) fn compute_substance(&mut self, pos: DensityPos, density: f32) -> Option<Fluid> {
-        let (substance, schedule) = self.substance(pos, density);
-        self.schedule_fluid_update = schedule;
-        substance
-    }
-
-    fn substance(&mut self, pos: DensityPos, density: f32) -> (Option<Fluid>, bool) {
+    /// `computeSubstance`: the substance at `pos` for `density` (`None` for the default block)
+    /// and whether a fluid there sits at a boundary between aquifer cells, which generation
+    /// marks for post-processing so the fluid updates once the chunk is complete
+    /// (`shouldScheduleFluidUpdate`).
+    pub(crate) fn substance(
+        &mut self,
+        cx: &SamplerContext<'_>,
+        pos: DensityPos,
+        density: f32,
+    ) -> (Option<Fluid>, bool) {
         if density > 0.0 {
             return (None, false);
         }
@@ -874,35 +1028,35 @@ impl<'a> NoiseAquifer<'a> {
         }
 
         let flowing = flowing_update_similarity();
-        let first = self.status(nearest[0].1);
+        let first = self.status(cx, nearest[0].1);
         let similarity_12 = similarity(nearest[0].0, nearest[1].0);
         let fluid = first.at(pos.y);
         if similarity_12 <= 0.0 {
-            let schedule = similarity_12 >= flowing && first != self.status(nearest[1].1);
+            let schedule = similarity_12 >= flowing && first != self.status(cx, nearest[1].1);
             return (Some(fluid), schedule);
         }
         if fluid == Fluid::Default && self.global_fluid(pos.y - 1).at(pos.y - 1) == Fluid::Lava {
             return (Some(fluid), true);
         }
 
-        let second = self.status(nearest[1].1);
+        let second = self.status(cx, nearest[1].1);
         let mut barrier_noise = None;
-        let pressure_12 = self.pressure(pos, first, second, &mut barrier_noise);
+        let pressure_12 = self.pressure(cx, pos, first, second, &mut barrier_noise);
         if f64::from(density) + similarity_12 * pressure_12 > 0.0 {
             return (None, false);
         }
 
-        let third = self.status(nearest[2].1);
+        let third = self.status(cx, nearest[2].1);
         let similarity_13 = similarity(nearest[0].0, nearest[2].0);
         if similarity_13 > 0.0 {
-            let pressure_13 = self.pressure(pos, first, third, &mut barrier_noise);
+            let pressure_13 = self.pressure(cx, pos, first, third, &mut barrier_noise);
             if f64::from(density) + similarity_12 * similarity_13 * pressure_13 > 0.0 {
                 return (None, false);
             }
         }
         let similarity_23 = similarity(nearest[1].0, nearest[2].0);
         if similarity_23 > 0.0 {
-            let pressure_23 = self.pressure(pos, second, third, &mut barrier_noise);
+            let pressure_23 = self.pressure(cx, pos, second, third, &mut barrier_noise);
             if f64::from(density) + similarity_12 * similarity_23 * pressure_23 > 0.0 {
                 return (None, false);
             }
@@ -915,13 +1069,14 @@ impl<'a> NoiseAquifer<'a> {
         } else {
             similarity_13 >= flowing
                 && similarity(nearest[0].0, nearest[3].0) >= flowing
-                && first != self.status(nearest[3].1)
+                && first != self.status(cx, nearest[3].1)
         };
         (Some(fluid), schedule)
     }
 
     fn pressure(
         &self,
+        cx: &SamplerContext<'_>,
         pos: DensityPos,
         first: FluidStatus,
         second: FluidStatus,
@@ -957,14 +1112,16 @@ impl<'a> NoiseAquifer<'a> {
             }
         };
         let noise = if (-2.0..=2.0).contains(&gradient) {
-            *barrier_noise.get_or_insert_with(|| f64::from(self.config.barrier.sample(pos)))
+            *barrier_noise.get_or_insert_with(|| {
+                f64::from(self.config.barrier.value(cx, pos.x, pos.y, pos.z))
+            })
         } else {
             0.0
         };
         2.0 * (noise + gradient)
     }
 
-    fn compute_fluid(&mut self, pos: DensityPos) -> FluidStatus {
+    fn compute_fluid(&mut self, cx: &SamplerContext<'_>, pos: DensityPos) -> FluidStatus {
         let global = self.global_fluid(pos.y);
         let mut lowest_surface = i32::MAX;
         let top = pos.y + 12;
@@ -973,7 +1130,7 @@ impl<'a> NoiseAquifer<'a> {
         for (offset_x, offset_z) in Self::SURFACE_OFFSETS {
             let sample_x = pos.x + offset_x * 16;
             let sample_z = pos.z + offset_z * 16;
-            let surface = self.surface_level(sample_x, sample_z);
+            let surface = self.surface_level(cx, sample_x, sample_z);
             let adjusted = surface + 8;
             let center = offset_x == 0 && offset_z == 0;
             if center && bottom > adjusted {
@@ -994,21 +1151,22 @@ impl<'a> NoiseAquifer<'a> {
             lowest_surface = lowest_surface.min(surface);
         }
         let level =
-            self.compute_surface_level(pos, global, lowest_surface, center_under_global_fluid);
+            self.compute_surface_level(cx, pos, global, lowest_surface, center_under_global_fluid);
         FluidStatus {
             level,
-            fluid: self.compute_fluid_type(pos, global, level),
+            fluid: self.compute_fluid_type(cx, pos, global, level),
         }
     }
 
     fn compute_surface_level(
         &self,
+        cx: &SamplerContext<'_>,
         pos: DensityPos,
         global: FluidStatus,
         lowest_surface: i32,
         center_under_global_fluid: bool,
     ) -> i32 {
-        let (partial, full) = if self.config.exclusion.sample(pos) > 0.0 {
+        let (partial, full) = if self.config.exclusion.value(cx, pos.x, pos.y, pos.z) > 0.0 {
             (-1.0, -1.0)
         } else {
             let distance_below = lowest_surface + 8 - pos.y;
@@ -1017,7 +1175,8 @@ impl<'a> NoiseAquifer<'a> {
             } else {
                 0.0
             };
-            let floodedness = f64::from(self.config.floodedness.sample(pos)).clamp(-1.0, 1.0);
+            let floodedness =
+                f64::from(self.config.floodedness.value(cx, pos.x, pos.y, pos.z)).clamp(-1.0, 1.0);
             let full_threshold = -0.3 + (1.0 - flood_factor) * 1.1;
             let partial_threshold = -0.8 + (1.0 - flood_factor) * 1.2;
             (
@@ -1028,7 +1187,7 @@ impl<'a> NoiseAquifer<'a> {
         if full > 0.0 {
             global.level
         } else if partial > 0.0 {
-            self.randomized_surface_level(pos, lowest_surface)
+            self.randomized_surface_level(cx, pos, lowest_surface)
         } else {
             -32_512
         }
@@ -1038,33 +1197,36 @@ impl<'a> NoiseAquifer<'a> {
         clippy::cast_possible_truncation,
         reason = "vanilla quantizes the bounded spread noise by flooring to a Java int"
     )]
-    fn randomized_surface_level(&self, pos: DensityPos, lowest_surface: i32) -> i32 {
+    fn randomized_surface_level(
+        &self,
+        cx: &SamplerContext<'_>,
+        pos: DensityPos,
+        lowest_surface: i32,
+    ) -> i32 {
         let cell_x = pos.x.div_euclid(16);
         let cell_y = pos.y.div_euclid(40);
         let cell_z = pos.z.div_euclid(16);
         let middle_y = cell_y * 40 + 20;
-        let spread = self
-            .config
-            .spread
-            .sample(DensityPos::new(cell_x, cell_y, cell_z))
-            * 10.0;
+        let spread = self.config.spread.value(cx, cell_x, cell_y, cell_z) * 10.0;
         let quantized = (f64::from(spread) / 3.0).floor() as i32 * 3;
         lowest_surface.min(middle_y + quantized)
     }
 
     fn compute_fluid_type(
         &self,
+        cx: &SamplerContext<'_>,
         pos: DensityPos,
         global: FluidStatus,
         surface_level: i32,
     ) -> Fluid {
         if surface_level <= -10 && surface_level != -32_512 && global.fluid != Fluid::Lava {
-            let sample = DensityPos::new(
+            let value = self.config.lava.value(
+                cx,
                 pos.x.div_euclid(64),
                 pos.y.div_euclid(40),
                 pos.z.div_euclid(64),
             );
-            if self.config.lava.sample(sample).abs() > 0.3 {
+            if value.abs() > 0.3 {
                 return Fluid::Lava;
             }
         }
@@ -1082,7 +1244,7 @@ fn similarity(first_distance: i32, second_distance: i32) -> f64 {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Axis {
+pub(crate) enum Axis {
     X,
     Y,
     Z,
@@ -1110,7 +1272,7 @@ enum Binary {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum DistanceMetric {
+pub(crate) enum DistanceMetric {
     Euclidean,
     Manhattan,
     Chebyshev,
@@ -1146,10 +1308,13 @@ enum Node {
         y_scale: f64,
         shift_x: Expr,
         shift_z: Expr,
+        // The bound of the noise's symmetric range (`NormalNoise.range()`).
+        range: f32,
     },
     Shift {
         sampler: Arc<NoiseStack>,
         kind: ShiftKind,
+        range: f32,
     },
     Blended(Arc<BlendedSampler>),
     RangeChoice {
@@ -1168,10 +1333,11 @@ enum Node {
         input: Expr,
         cell_size_xz: i32,
         cell_size_y: i32,
-        corners: Mutex<FxHashMap<DensityPos, f32>>,
     },
     Spline {
         coordinate: Expr,
+        // The coordinate's JSON: equal coordinates of one spline share a sampler.
+        coordinate_key: String,
         points: Vec<SplinePoint>,
     },
     Slice {
@@ -1203,6 +1369,11 @@ enum Node {
     // End-island parity is implemented by the terrain stage; keeping the node distinct avoids
     // confusing it with a data constant while all settings can still compile.
     EndOuterIslands,
+    // `minecraft:cache`: one cache id per distinct input JSON (`key`).
+    Cache {
+        input: Expr,
+        key: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1211,295 +1382,12 @@ enum ShiftKind {
     B,
 }
 
-impl Node {
-    /// Samples without per-chunk context: context-bound functions take their defaults.
-    fn sample(&self, pos: DensityPos) -> f32 {
-        self.sample_in(pos, DensityContext::EMPTY)
-    }
-
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::float_cmp,
-        clippy::too_many_lines,
-        reason = "the exhaustive node dispatcher mirrors Java's float/int density semantics"
-    )]
-    fn sample_in(&self, pos: DensityPos, cx: DensityContext<'_>) -> f32 {
-        match self {
-            Self::Constant(value) => *value,
-            Self::Unary(operation, input) => {
-                let value = input.sample_in(pos, cx);
-                match operation {
-                    Unary::Abs => value.abs(),
-                    Unary::Cube => value * value * value,
-                    Unary::HalfNegative => {
-                        if value < 0.0 {
-                            value * 0.5
-                        } else {
-                            value
-                        }
-                    }
-                    Unary::Negate => -value,
-                    Unary::QuarterNegative => {
-                        if value < 0.0 {
-                            value * 0.25
-                        } else {
-                            value
-                        }
-                    }
-                    Unary::Square => value * value,
-                    Unary::Squeeze => {
-                        let value = value.clamp(-1.0, 1.0);
-                        value * 0.5 - value * value * value / 24.0
-                    }
-                }
-            }
-            Self::Binary(operation, left, right) => {
-                let left = left.sample_in(pos, cx);
-                let right = right.sample_in(pos, cx);
-                match operation {
-                    Binary::Add => left + right,
-                    Binary::Div => left / right,
-                    Binary::Max => left.max(right),
-                    Binary::Min => left.min(right),
-                    Binary::Mul => left * right,
-                    Binary::Sub => left - right,
-                }
-            }
-            Self::Clamp { input, min, max } => input.sample_in(pos, cx).clamp(*min, *max),
-            Self::Gradient {
-                axis,
-                from_coordinate,
-                to_coordinate,
-                from_value,
-                to_value,
-            } => {
-                let coordinate = pos.coordinate(*axis);
-                if coordinate <= *from_coordinate {
-                    *from_value
-                } else if coordinate >= *to_coordinate {
-                    *to_value
-                } else {
-                    let alpha = (coordinate - from_coordinate) as f32
-                        / (to_coordinate - from_coordinate) as f32;
-                    from_value + alpha * (to_value - from_value)
-                }
-            }
-            Self::Noise {
-                sampler,
-                xz_scale,
-                y_scale,
-                shift_x,
-                shift_z,
-            } => sampler.get(
-                f64::from(pos.x) * xz_scale + f64::from(shift_x.sample_in(pos, cx)),
-                f64::from(pos.y) * y_scale,
-                f64::from(pos.z) * xz_scale + f64::from(shift_z.sample_in(pos, cx)),
-            ),
-            Self::Shift { sampler, kind } => match kind {
-                ShiftKind::A => {
-                    sampler.get(f64::from(pos.x) * 0.25, 0.0, f64::from(pos.z) * 0.25) * 4.0
-                }
-                ShiftKind::B => {
-                    sampler.get(f64::from(pos.z) * 0.25, f64::from(pos.x) * 0.25, 0.0) * 4.0
-                }
-            },
-            Self::Blended(sampler) => sampler.sample(pos.x, pos.y, pos.z),
-            Self::RangeChoice {
-                input,
-                min,
-                max,
-                inside,
-                outside,
-            } => {
-                let value = input.sample_in(pos, cx);
-                if value >= *min && value < *max {
-                    inside.sample_in(pos, cx)
-                } else {
-                    outside.sample_in(pos, cx)
-                }
-            }
-            Self::Lerp {
-                alpha,
-                first,
-                second,
-            } => {
-                let alpha = alpha.sample_in(pos, cx);
-                if alpha == 0.0 {
-                    first.sample_in(pos, cx)
-                } else if alpha == 1.0 {
-                    second.sample_in(pos, cx)
-                } else {
-                    let first = first.sample_in(pos, cx);
-                    first + alpha * (second.sample_in(pos, cx) - first)
-                }
-            }
-            Self::Interpolated {
-                input,
-                cell_size_xz,
-                cell_size_y,
-                corners,
-            } => {
-                let x_in_cell = pos.x.rem_euclid(*cell_size_xz);
-                let y_in_cell = pos.y.rem_euclid(*cell_size_y);
-                let z_in_cell = pos.z.rem_euclid(*cell_size_xz);
-                if x_in_cell == 0 && y_in_cell == 0 && z_in_cell == 0 {
-                    return sample_interpolated_corner(input, corners, pos, cx);
-                }
-                let x0 = pos.x - x_in_cell;
-                let y0 = pos.y - y_in_cell;
-                let z0 = pos.z - z_in_cell;
-                let x1 = x0 + cell_size_xz;
-                let y1 = y0 + cell_size_y;
-                let z1 = z0 + cell_size_xz;
-                let alpha_x = x_in_cell as f32 / *cell_size_xz as f32;
-                let alpha_y = y_in_cell as f32 / *cell_size_y as f32;
-                let alpha_z = z_in_cell as f32 / *cell_size_xz as f32;
-                let values = [
-                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y0, z0), cx),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y0, z0), cx),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y1, z0), cx),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y1, z0), cx),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y0, z1), cx),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y0, z1), cx),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x0, y1, z1), cx),
-                    sample_interpolated_corner(input, corners, DensityPos::new(x1, y1, z1), cx),
-                ];
-                let lerp = |alpha: f32, first: f32, second: f32| first + alpha * (second - first);
-                let near = lerp(
-                    alpha_y,
-                    lerp(alpha_x, values[0], values[1]),
-                    lerp(alpha_x, values[2], values[3]),
-                );
-                let far = lerp(
-                    alpha_y,
-                    lerp(alpha_x, values[4], values[5]),
-                    lerp(alpha_x, values[6], values[7]),
-                );
-                lerp(alpha_z, near, far)
-            }
-            Self::Spline { coordinate, points } => {
-                sample_spline(coordinate.sample_in(pos, cx), points, pos, cx)
-            }
-            Self::Slice {
-                axis,
-                coordinate,
-                input,
-            } => input.sample_in(pos.with_coordinate(*axis, *coordinate), cx),
-            Self::Distance { metric, point } => {
-                let dx = (pos.x - point.x).unsigned_abs() as f32;
-                let dy = (pos.y - point.y).unsigned_abs() as f32;
-                let dz = (pos.z - point.z).unsigned_abs() as f32;
-                match metric {
-                    DistanceMetric::Euclidean => (dx * dx + dy * dy + dz * dz).sqrt(),
-                    DistanceMetric::Manhattan => dx + dy + dz,
-                    DistanceMetric::Chebyshev => dx.max(dy).max(dz),
-                }
-            }
-            Self::IntervalSelect {
-                input,
-                thresholds,
-                functions,
-            } => {
-                let value = input.sample_in(pos, cx);
-                let index = thresholds
-                    .iter()
-                    .position(|threshold| value < *threshold)
-                    .unwrap_or(functions.len() - 1);
-                functions[index].sample_in(pos, cx)
-            }
-            Self::FindTopSurface {
-                density,
-                lower,
-                upper,
-                cell_height,
-            } => {
-                let lower = lower.sample_in(pos, cx).floor() as i32;
-                let upper = upper.sample_in(pos, cx);
-                let mut y = (upper / *cell_height as f32).floor() as i32 * *cell_height;
-                if y <= lower {
-                    return lower as f32;
-                }
-                while y >= lower {
-                    if density.sample_in(DensityPos::new(pos.x, y, pos.z), cx) > 0.0 {
-                        return y as f32;
-                    }
-                    y -= *cell_height;
-                }
-                lower as f32
-            }
-            Self::Beardifier => cx
-                .beardifier
-                .map_or(0.0, |beardifier| beardifier.sample(pos.x, pos.y, pos.z)),
-            Self::FreshBlendAlpha => 1.0,
-            Self::FreshZero | Self::EndOuterIslands => 0.0,
-        }
-    }
-}
-
-fn sample_interpolated_corner(
-    input: &Expr,
-    corners: &Mutex<FxHashMap<DensityPos, f32>>,
-    pos: DensityPos,
-    cx: DensityContext<'_>,
-) -> f32 {
-    if let Some(value) = corners
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&pos)
-        .copied()
-    {
-        return value;
-    }
-    let value = input.sample_in(pos, cx);
-    let mut corners = corners
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if corners.len() >= 4_096 {
-        corners.clear();
-    }
-    corners.insert(pos, value);
-    value
-}
-
-fn sample_spline(
-    coordinate: f32,
-    points: &[SplinePoint],
-    pos: DensityPos,
-    cx: DensityContext<'_>,
-) -> f32 {
-    let Some(first) = points.first() else {
-        return 0.0;
-    };
-    if coordinate <= first.location {
-        return first.value.sample_in(pos, cx) + first.derivative * (coordinate - first.location);
-    }
-    let last = points.last().unwrap_or(first);
-    if coordinate >= last.location {
-        return last.value.sample_in(pos, cx) + last.derivative * (coordinate - last.location);
-    }
-    let upper = points
-        .iter()
-        .position(|point| coordinate < point.location)
-        .unwrap_or(points.len() - 1);
-    let left = &points[upper - 1];
-    let right = &points[upper];
-    let width = right.location - left.location;
-    let alpha = (coordinate - left.location) / width;
-    let left_value = left.value.sample_in(pos, cx);
-    let right_value = right.value.sample_in(pos, cx);
-    let linear = left_value + alpha * (right_value - left_value);
-    let left_slope = left.derivative * width - (right_value - left_value);
-    let right_slope = -right.derivative * width + (right_value - left_value);
-    linear + alpha * (1.0 - alpha) * (left_slope * (1.0 - alpha) + right_slope * alpha)
-}
-
 struct Builder {
     seed: i64,
     legacy: bool,
     named: HashMap<String, Expr>,
     compiling: HashSet<String>,
-    noises: HashMap<String, Arc<NoiseStack>>,
+    noises: HashMap<String, (Arc<NoiseStack>, f32)>,
 }
 
 impl Builder {
@@ -1555,6 +1443,7 @@ impl Builder {
         {
             return self.spline(object).map(Arc::new);
         }
+        let key = |name: &str| object.get(name).map_or_else(String::new, Value::to_string);
         let kind = string_field(object, "type")?;
         let node = match kind {
             "minecraft:abs" => Node::Unary(Unary::Abs, self.input(object)?),
@@ -1572,14 +1461,18 @@ impl Builder {
             "minecraft:min" => self.binary(Binary::Min, object)?,
             "minecraft:mul" => self.binary(Binary::Mul, object)?,
             "minecraft:sub" => self.binary(Binary::Sub, object)?,
-            "minecraft:cache" | "minecraft:blend_density" => {
+            "minecraft:cache" => Node::Cache {
+                input: self.input(object)?,
+                key: key("input"),
+            },
+            // Fresh terrain has no blender: the blended density is its input.
+            "minecraft:blend_density" => {
                 return self.input(object);
             }
             "minecraft:interpolated" => Node::Interpolated {
                 input: self.input(object)?,
                 cell_size_xz: i32_field(object, "cell_size_xz")?,
                 cell_size_y: i32_field(object, "cell_size_y")?,
-                corners: Mutex::new(FxHashMap::default()),
             },
             "minecraft:clamp" => Node::Clamp {
                 input: self.input(object)?,
@@ -1593,21 +1486,29 @@ impl Builder {
                 from_value: f32_field(object, "from_value")?,
                 to_value: f32_field(object, "to_value")?,
             },
-            "minecraft:noise" => Node::Noise {
-                sampler: self.noise(string_field(object, "noise")?)?,
-                xz_scale: f64_field(object, "xz_scale")?,
-                y_scale: f64_field(object, "y_scale")?,
-                shift_x: self.optional_expr(object, "shift_x")?,
-                shift_z: self.optional_expr(object, "shift_z")?,
-            },
-            "minecraft:shift_a" | "minecraft:shift_b" => Node::Shift {
-                sampler: self.noise(string_field(object, "noise")?)?,
-                kind: if kind.ends_with("_a") {
-                    ShiftKind::A
-                } else {
-                    ShiftKind::B
-                },
-            },
+            "minecraft:noise" => {
+                let (sampler, range) = self.noise(string_field(object, "noise")?)?;
+                Node::Noise {
+                    sampler,
+                    xz_scale: f64_field(object, "xz_scale")?,
+                    y_scale: f64_field(object, "y_scale")?,
+                    shift_x: self.optional_expr(object, "shift_x")?,
+                    shift_z: self.optional_expr(object, "shift_z")?,
+                    range,
+                }
+            }
+            "minecraft:shift_a" | "minecraft:shift_b" => {
+                let (sampler, range) = self.noise(string_field(object, "noise")?)?;
+                Node::Shift {
+                    sampler,
+                    kind: if kind.ends_with("_a") {
+                        ShiftKind::A
+                    } else {
+                        ShiftKind::B
+                    },
+                    range,
+                }
+            }
             "minecraft:old_blended_noise" => {
                 let blended = BlendedNoise::new(
                     f64_field(object, "xz_scale")?,
@@ -1737,6 +1638,9 @@ impl Builder {
 
     fn spline(&mut self, object: &Map<String, Value>) -> Result<Node, DensityError> {
         let coordinate = self.field_expr(object, "coordinate")?;
+        let coordinate_key = object
+            .get("coordinate")
+            .map_or_else(String::new, Value::to_string);
         let mut points = Vec::new();
         for point in array_field(object, "points")? {
             let point = point
@@ -1751,12 +1655,16 @@ impl Builder {
         if points.is_empty() {
             return Err(DensityError::new("spline must contain at least one point"));
         }
-        Ok(Node::Spline { coordinate, points })
+        Ok(Node::Spline {
+            coordinate,
+            coordinate_key,
+            points,
+        })
     }
 
-    fn noise(&mut self, id: &str) -> Result<Arc<NoiseStack>, DensityError> {
-        if let Some(noise) = self.noises.get(id) {
-            return Ok(Arc::clone(noise));
+    fn noise(&mut self, id: &str) -> Result<(Arc<NoiseStack>, f32), DensityError> {
+        if let Some((noise, range)) = self.noises.get(id) {
+            return Ok((Arc::clone(noise), *range));
         }
         let json = worldgen::noise(id)
             .ok_or_else(|| DensityError::new(format!("unknown noise '{id}'")))?;
@@ -1800,8 +1708,10 @@ impl Builder {
         let factory = root.fork_positional();
         let mut random = factory.from_hash_of(id);
         let noise = Arc::new(parameters.create(&mut random));
-        self.noises.insert(id.to_owned(), Arc::clone(&noise));
-        Ok(noise)
+        let range = parameters.range_bound();
+        self.noises
+            .insert(id.to_owned(), (Arc::clone(&noise), range));
+        Ok((noise, range))
     }
 }
 
@@ -1922,31 +1832,4 @@ fn value_f64(value: &Value) -> Result<f64, DensityError> {
     value
         .as_f64()
         .ok_or_else(|| DensityError::new("expected a number"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{DensityPos, FxHashMap, Mutex, Node, sample_interpolated_corner};
-    use std::sync::Arc;
-
-    #[test]
-    fn interpolated_corner_cache_is_bounded() {
-        let input = Arc::new(Node::Constant(1.0));
-        let corners = Mutex::new(FxHashMap::default());
-        for x in 0..5_000 {
-            sample_interpolated_corner(
-                &input,
-                &corners,
-                DensityPos::new(x, 0, 0),
-                super::DensityContext::EMPTY,
-            );
-        }
-        assert!(
-            corners
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len()
-                <= 4_096
-        );
-    }
 }

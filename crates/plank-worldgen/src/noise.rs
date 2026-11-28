@@ -12,6 +12,9 @@
 //! there. This module ports `GradientNoise` (the renamed `ImprovedNoise`), `PerlinNoise`,
 //! `SmearedPerlinNoise`, `Noise`/`NoiseStack`, `NormalNoise` and `BlendedNoise`.
 
+use std::sync::Arc;
+
+use crate::density::DensityVolume;
 use crate::random::{Random, RandomSource};
 
 /// `Mth.floor(double)`: Java's saturating `(int)` narrowing, then one down for a negative
@@ -147,6 +150,14 @@ impl GradientNoise {
         i32::from(self.perms[index])
     }
 
+    /// `permuteToGrad(x)`: the gradient vector of a permutation value, as floats (the
+    /// components are -1, 0 or 1, so the conversion is exact).
+    #[allow(clippy::cast_precision_loss)]
+    fn permute_to_grad(&self, x: i32) -> [f32; 3] {
+        let [gx, gy, gz] = GRADIENT[(self.permute(x) & 15).cast_unsigned() as usize];
+        [gx as f32, gy as f32, gz as f32]
+    }
+
     /// `gradDot(hash, x, y, z)`: the gradient at `hash & 15` dotted with the relative offset.
     fn grad_dot(hash: i32, x: f32, y: f32, z: f32) -> f32 {
         let [gx, gy, gz] = GRADIENT[(hash & 15).cast_unsigned() as usize];
@@ -195,6 +206,143 @@ impl GradientNoise {
 pub trait Noise: std::fmt::Debug + Send + Sync {
     /// `get(x, y, z)`.
     fn get(&self, x: f64, y: f64, z: f64) -> f32;
+
+    /// `addToVolume`: adds `amplitude` times the noise at every position of `volume` (the
+    /// block coordinates times `xz_scale` and `y_scale`) to `buffer`, in the volume's order.
+    /// The default samples each position with [`Noise::get`].
+    fn add_to_volume(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        y_scale: f64,
+        amplitude: f32,
+    ) {
+        let mut index = 0;
+        for index_z in 0..volume.size_z() {
+            let z = f64::from(volume.block_z(index_z)) * xz_scale;
+            for index_x in 0..volume.size_x() {
+                let x = f64::from(volume.block_x(index_x)) * xz_scale;
+                for index_y in 0..volume.size_y() {
+                    let y = f64::from(volume.block_y(index_y)) * y_scale;
+                    buffer[index] += amplitude * self.get(x, y, z);
+                    index += 1;
+                }
+            }
+        }
+    }
+}
+
+/// The eight lattice gradients of one perlin cell, split into the part that does not depend
+/// on the relative Y (the X/Z dot product) and the gradient's Y component, as the volume
+/// sampler keeps them while the lattice Y stays the same.
+#[derive(Debug, Clone, Copy, Default)]
+struct CellGradients {
+    xz: [f32; 8],
+    y: [f32; 8],
+}
+
+impl GradientNoise {
+    /// The gradients of the cell at `(floor_y, floor_z)` (with `x0`/`x1` the permuted X
+    /// lattice values) for the relative X and Z offsets, in vanilla's corner order 000, 100,
+    /// 010, 110, 001, 101, 011, 111.
+    fn cell_gradients(
+        &self,
+        x0: i32,
+        x1: i32,
+        floor_y: i32,
+        floor_z: i32,
+        rx: f32,
+        rz: f32,
+    ) -> CellGradients {
+        let xy00 = self.permute(x0 + floor_y);
+        let xy01 = self.permute(x0 + floor_y + 1);
+        let xy10 = self.permute(x1 + floor_y);
+        let xy11 = self.permute(x1 + floor_y + 1);
+        let corners = [
+            (xy00 + floor_z, rx, rz),
+            (xy10 + floor_z, rx - 1.0, rz),
+            (xy01 + floor_z, rx, rz),
+            (xy11 + floor_z, rx - 1.0, rz),
+            (xy00 + floor_z + 1, rx, rz - 1.0),
+            (xy10 + floor_z + 1, rx - 1.0, rz - 1.0),
+            (xy01 + floor_z + 1, rx, rz - 1.0),
+            (xy11 + floor_z + 1, rx - 1.0, rz - 1.0),
+        ];
+        let mut gradients = CellGradients::default();
+        for (corner, (hash, dx, dz)) in corners.into_iter().enumerate() {
+            let [gx, gy, gz] = self.permute_to_grad(hash);
+            // `Gradient.dotXz`: the X and Z terms only.
+            gradients.xz[corner] = gx * dx + gz * dz;
+            gradients.y[corner] = gy;
+        }
+        gradients
+    }
+
+    /// `PerlinNoise.addToVolume` / `SmearedPerlinNoise.addToVolume`: the volume sampler. The
+    /// Y term of each corner's dot product is added after the X/Z part, unlike the point
+    /// sampler's three-term dot product. `fudge` maps the unwrapped scaled Y and the relative
+    /// Y to the lattice relative Y (the smeared perlin's fudge; plain perlin noise narrows the
+    /// relative Y).
+    #[allow(clippy::too_many_arguments)]
+    fn add_to_volume_with(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        y_scale: f64,
+        amplitude: f32,
+        fudge: impl Fn(f64, f64) -> f32,
+    ) {
+        let mut gradients = CellGradients::default();
+        let mut index = 0;
+        for index_z in 0..volume.size_z() {
+            let z = wrap(f64::from(volume.block_z(index_z)) * xz_scale) + self.offset_z;
+            let floor_z = floor(z);
+            #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+            let rz = (z - f64::from(floor_z)) as f32;
+            let alpha_z = smoothstep(rz);
+            for index_x in 0..volume.size_x() {
+                let x = wrap(f64::from(volume.block_x(index_x)) * xz_scale) + self.offset_x;
+                let floor_x = floor(x);
+                #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+                let rx = (x - f64::from(floor_x)) as f32;
+                let x0 = self.permute(floor_x);
+                let x1 = self.permute(floor_x + 1);
+                let alpha_x = smoothstep(rx);
+                let mut last_floor_y = i32::MIN;
+                for index_y in 0..volume.size_y() {
+                    let original_y = f64::from(volume.block_y(index_y)) * y_scale;
+                    let y = wrap(original_y) + self.offset_y;
+                    let floor_y = floor(y);
+                    let relative_y = y - f64::from(floor_y);
+                    #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+                    let alpha_y = smoothstep(relative_y as f32);
+                    if last_floor_y != floor_y {
+                        gradients = self.cell_gradients(x0, x1, floor_y, floor_z, rx, rz);
+                        last_floor_y = floor_y;
+                    }
+                    let ry = fudge(original_y, relative_y);
+                    let g = &gradients;
+                    buffer[index] += amplitude
+                        * lerp3(
+                            alpha_x,
+                            alpha_y,
+                            alpha_z,
+                            g.xz[0] + g.y[0] * ry,
+                            g.xz[1] + g.y[1] * ry,
+                            g.xz[2] + g.y[2] * (ry - 1.0),
+                            g.xz[3] + g.y[3] * (ry - 1.0),
+                            g.xz[4] + g.y[4] * ry,
+                            g.xz[5] + g.y[5] * ry,
+                            g.xz[6] + g.y[6] * (ry - 1.0),
+                            g.xz[7] + g.y[7] * (ry - 1.0),
+                        );
+                    index += 1;
+                }
+            }
+        }
+    }
 }
 
 /// `PerlinNoise`: gradient noise with a farlands wrap on each coordinate.
@@ -234,6 +382,25 @@ impl PerlinNoise {
 impl Noise for PerlinNoise {
     fn get(&self, x: f64, y: f64, z: f64) -> f32 {
         Self::get(self, x, y, z)
+    }
+
+    fn add_to_volume(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        y_scale: f64,
+        amplitude: f32,
+    ) {
+        #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+        self.gradient.add_to_volume_with(
+            buffer,
+            volume,
+            xz_scale,
+            y_scale,
+            amplitude,
+            |_, relative_y| relative_y as f32,
+        );
     }
 }
 
@@ -297,6 +464,27 @@ impl Noise for SmearedPerlinNoise {
     fn get(&self, x: f64, y: f64, z: f64) -> f32 {
         Self::get(self, x, y, z)
     }
+
+    fn add_to_volume(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        y_scale: f64,
+        amplitude: f32,
+    ) {
+        #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+        self.gradient.add_to_volume_with(
+            buffer,
+            volume,
+            xz_scale,
+            y_scale,
+            amplitude,
+            |original_y, relative_y| {
+                (relative_y - self.compute_fudge_y(original_y, relative_y)) as f32
+            },
+        );
+    }
 }
 
 /// `NoiseStack`: a weighted sum of noise layers, each sampled at a frequency.
@@ -337,6 +525,28 @@ impl Noise for NoiseStack {
         }
         value
     }
+
+    /// Each layer adds itself to the whole volume in turn, at the scales times its frequency
+    /// and the amplitude times its own.
+    fn add_to_volume(
+        &self,
+        buffer: &mut [f32],
+        volume: &DensityVolume,
+        xz_scale: f64,
+        y_scale: f64,
+        amplitude: f32,
+    ) {
+        for layer in &self.layers {
+            let frequency = layer.frequency;
+            layer.noise.add_to_volume(
+                buffer,
+                volume,
+                xz_scale * frequency,
+                y_scale * frequency,
+                amplitude * layer.amplitude,
+            );
+        }
+    }
 }
 
 /// `NormalNoise`: a stack of perlin octaves with a normalization factor, the shape every
@@ -345,6 +555,7 @@ impl Noise for NoiseStack {
 pub struct NormalNoise {
     octaves: Vec<OctaveInfo>,
     normalization_factor: f64,
+    target_amplitude: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -393,7 +604,15 @@ impl NormalNoise {
         Self {
             octaves,
             normalization_factor,
+            target_amplitude,
         }
+    }
+
+    /// The bound of the symmetric value range vanilla gives this noise (`range()`): three
+    /// target deviations either side.
+    #[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+    pub fn range_bound(&self) -> f32 {
+        (self.target_amplitude * TARGET_DEVIATION * 6.0) as f32
     }
 
     /// `createParity(first_octave, amplitudes...)`: a noise from an octave list with input
@@ -593,19 +812,24 @@ impl BlendedNoise {
         let limit_smear_scale_y = self.y_multiplier() * self.smear_scale_multiplier;
         let main_smear_scale_y = limit_smear_scale_y / self.y_factor;
         FbmSet {
-            min_limit: create_fbm(
+            min_limit: Arc::new(create_fbm(
                 random,
                 LIMIT_FIRST_OCTAVE,
                 limit_smear_scale_y,
                 LIMIT_FACTOR,
-            ),
-            max_limit: create_fbm(
+            )),
+            max_limit: Arc::new(create_fbm(
                 random,
                 LIMIT_FIRST_OCTAVE,
                 limit_smear_scale_y,
                 LIMIT_FACTOR,
-            ),
-            main: create_fbm(random, MAIN_FIRST_OCTAVE, main_smear_scale_y, MAIN_FACTOR),
+            )),
+            main: Arc::new(create_fbm(
+                random,
+                MAIN_FIRST_OCTAVE,
+                main_smear_scale_y,
+                MAIN_FACTOR,
+            )),
         }
     }
 
@@ -618,16 +842,38 @@ impl BlendedNoise {
             y_multiplier: self.y_multiplier(),
             xz_factor: self.xz_factor,
             y_factor: self.y_factor,
+            range_bound: fbm_range_bound(
+                LIMIT_FIRST_OCTAVE,
+                self.y_multiplier() * self.smear_scale_multiplier,
+                LIMIT_FACTOR,
+            ),
         }
     }
+}
+
+/// `computeFbmRange`: the symmetric bound of a smeared perlin stack's range, accumulated in
+/// `f32` like vanilla's interval sums (each layer `|fudge| + 2` times its value factor).
+#[allow(clippy::cast_possible_truncation, reason = "Java's (float) narrowing")]
+fn fbm_range_bound(first_octave: i32, smear_scale_y: f64, value_factor: f64) -> f32 {
+    let octaves = -first_octave + 1;
+    let mut factor = 1.0f64;
+    let mut value_factor = value_factor / (2.0f64.powi(octaves) - 1.0);
+    let mut bound = 0.0f32;
+    for _ in 0..octaves {
+        let layer = (smear_scale_y * factor).abs() + 2.0;
+        bound += (layer as f32) * (value_factor as f32);
+        factor /= 2.0;
+        value_factor *= 2.0;
+    }
+    bound
 }
 
 /// `BlendedNoise.FbmSet`: the three smeared perlin stacks.
 #[derive(Debug)]
 pub struct FbmSet {
-    min_limit: NoiseStack,
-    max_limit: NoiseStack,
-    main: NoiseStack,
+    min_limit: Arc<NoiseStack>,
+    max_limit: Arc<NoiseStack>,
+    main: Arc<NoiseStack>,
 }
 
 /// `createFbm`: a stack of smeared perlin octaves from the highest frequency down.
@@ -661,9 +907,30 @@ pub struct BlendedSampler {
     y_multiplier: f64,
     xz_factor: f64,
     y_factor: f64,
+    range_bound: f32,
 }
 
 impl BlendedSampler {
+    /// The minimum-limit, maximum-limit and main stacks.
+    pub(crate) const fn stacks(&self) -> (&Arc<NoiseStack>, &Arc<NoiseStack>, &Arc<NoiseStack>) {
+        (&self.fbms.min_limit, &self.fbms.max_limit, &self.fbms.main)
+    }
+
+    /// `(xz_multiplier, y_multiplier, xz_factor, y_factor)`.
+    pub(crate) const fn scales(&self) -> (f64, f64, f64, f64) {
+        (
+            self.xz_multiplier,
+            self.y_multiplier,
+            self.xz_factor,
+            self.y_factor,
+        )
+    }
+
+    /// The symmetric bound of vanilla's range for this noise (`range()`).
+    pub(crate) const fn range_bound(&self) -> f32 {
+        self.range_bound
+    }
+
     /// `sampleValue(context, x, y, z)` of the compiled `BlendedNoise`.
     #[allow(
         clippy::float_cmp,

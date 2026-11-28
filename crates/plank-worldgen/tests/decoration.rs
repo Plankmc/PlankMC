@@ -260,3 +260,26 @@ fn warm_ocean_coral_matches_the_official_server() {
         entities: &[],
     });
 }
+
+/// Terrain filled from the chunk's density volume: block (-2930, 54, 2916) is water because
+/// the volume's cell interpolation gives exactly 0.0 there, where a single-block sample gives a
+/// small positive density (stone).
+#[test]
+fn noise_volume_interpolation_matches_the_official_server() {
+    check(&Expected {
+        seed: 0,
+        chunk: (-184, 182),
+        blocks: 4_084_862_004_483_413_984,
+        heights: [
+            1_638_074_864_645_970_125,
+            -2_393_609_842_204_364_906,
+            2_600_656_226_632_696_462,
+            1_638_074_864_645_970_125,
+            1_638_074_864_645_970_125,
+            1_638_074_864_645_970_125,
+        ],
+        post: (15, -9_052_704_397_378_748_121),
+        ticks: (0, 0),
+        entities: &[],
+    });
+}

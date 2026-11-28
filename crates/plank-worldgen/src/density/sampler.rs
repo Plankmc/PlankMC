@@ -1,0 +1,2305 @@
+//! Compiled density samplers (vanilla's `DensitySampler`s) and the contexts they run in.
+//!
+//! [`SamplerCompiler`] turns the parsed graph into the sampler tree vanilla's
+//! `DensityFunctionCompiler` builds: references inlined, `cache` markers deduplicated by their
+//! input and given an id, axes a sub-function does not depend on sliced away at coordinate 0
+//! (`SliceUniformAxes`), and the constant-operand specializations of the binary, lerp and
+//! range-choice samplers. Each sampler is evaluated either at one block
+//! ([`Sampler::value`], `sampleValue`) or over a whole [`DensityVolume`] ([`Sampler::volume`],
+//! `sampleVolume`). The two paths are not interchangeable: noises add their octaves to a
+//! volume with a different operation order, and `interpolated` fills a volume from its cell
+//! corners by stepping along Y instead of interpolating each block. Terrain, aquifers, ore veins
+//! and the preliminary surface read volume values exactly where vanilla does.
+//!
+//! A [`SamplerContext`] carries the chunk's beardifier and, when caching is enabled, one cell per
+//! cache id: the last volume sampled through that cache (later point samples inside it read the
+//! buffered value) and the last point sample.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
+
+use super::{
+    Axis, Binary, DensityContext, DensityPos, DistanceMetric, Expr, Node, ShiftKind, Unary,
+};
+use crate::noise::{Noise, NoiseStack};
+use crate::structure::beard::Beardifier;
+
+/// The X axis bit of a domain (`DensityFunction.Axes`).
+const AXIS_X: u8 = 1;
+/// The Y axis bit.
+const AXIS_Y: u8 = 2;
+/// The Z axis bit.
+const AXIS_Z: u8 = 4;
+/// All three axes.
+const AXIS_ALL: u8 = 7;
+
+/// A box of sample positions (vanilla's `DensityVolume`): `size` samples per axis starting at
+/// a block and `step` blocks apart. Buffers are indexed Y fastest, then X, then Z.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DensityVolume {
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    step_x: i32,
+    step_y: i32,
+    step_z: i32,
+}
+
+impl DensityVolume {
+    /// A volume of `size` blocks per axis from `(min_x, min_y, min_z)`, one block apart.
+    ///
+    /// # Panics
+    ///
+    /// If a size is not positive.
+    pub const fn new(size: [i32; 3], min: [i32; 3]) -> Self {
+        Self::with_steps(size, min, [1, 1, 1])
+    }
+
+    /// A volume whose samples are `step` blocks apart.
+    ///
+    /// # Panics
+    ///
+    /// If a size or a step is not positive.
+    pub const fn with_steps(size: [i32; 3], min: [i32; 3], step: [i32; 3]) -> Self {
+        assert!(size[0] > 0 && size[1] > 0 && size[2] > 0);
+        assert!(step[0] > 0 && step[1] > 0 && step[2] > 0);
+        Self {
+            size_x: size[0],
+            size_y: size[1],
+            size_z: size[2],
+            min_x: min[0],
+            min_y: min[1],
+            min_z: min[2],
+            step_x: step[0],
+            step_y: step[1],
+            step_z: step[2],
+        }
+    }
+
+    /// Samples along X.
+    pub const fn size_x(&self) -> i32 {
+        self.size_x
+    }
+
+    /// Samples along Y.
+    pub const fn size_y(&self) -> i32 {
+        self.size_y
+    }
+
+    /// Samples along Z.
+    pub const fn size_z(&self) -> i32 {
+        self.size_z
+    }
+
+    /// First block X.
+    pub const fn min_x(&self) -> i32 {
+        self.min_x
+    }
+
+    /// First block Y.
+    pub const fn min_y(&self) -> i32 {
+        self.min_y
+    }
+
+    /// First block Z.
+    pub const fn min_z(&self) -> i32 {
+        self.min_z
+    }
+
+    /// Total sample count.
+    #[allow(clippy::cast_sign_loss, reason = "sizes are positive")]
+    pub const fn size(&self) -> usize {
+        (self.size_x * self.size_y * self.size_z) as usize
+    }
+
+    /// The buffer index of sample `(x, y, z)` (`indexUnchecked`).
+    #[allow(
+        clippy::cast_sign_loss,
+        reason = "callers pass in-range sample indices"
+    )]
+    pub const fn index(&self, x: i32, y: i32, z: i32) -> usize {
+        (y + (x + z * self.size_x) * self.size_y) as usize
+    }
+
+    /// Block X of sample column `x`.
+    pub const fn block_x(&self, x: i32) -> i32 {
+        self.min_x + x * self.step_x
+    }
+
+    /// Block Y of sample row `y`.
+    pub const fn block_y(&self, y: i32) -> i32 {
+        self.min_y + y * self.step_y
+    }
+
+    /// Block Z of sample column `z`.
+    pub const fn block_z(&self, z: i32) -> i32 {
+        self.min_z + z * self.step_z
+    }
+
+    pub(crate) const fn max_x(&self) -> i32 {
+        self.min_x + self.size_x * self.step_x - 1
+    }
+
+    pub(crate) const fn max_y(&self) -> i32 {
+        self.min_y + self.size_y * self.step_y - 1
+    }
+
+    pub(crate) const fn max_z(&self) -> i32 {
+        self.min_z + self.size_z * self.step_z - 1
+    }
+
+    /// The buffer index of the sample at block `(x, y, z)`, if the volume has one there
+    /// (`indexOfBlock`).
+    pub fn index_of_block(&self, x: i32, y: i32, z: i32) -> Option<usize> {
+        let rx = x - self.min_x;
+        let ry = y - self.min_y;
+        let rz = z - self.min_z;
+        if self.step_x == 1 && self.step_y == 1 && self.step_z == 1 {
+            return (rx >= 0
+                && ry >= 0
+                && rz >= 0
+                && rx < self.size_x
+                && ry < self.size_y
+                && rz < self.size_z)
+                .then(|| self.index(rx, ry, rz));
+        }
+        let inside = rx >= 0
+            && ry >= 0
+            && rz >= 0
+            && rx < self.size_x * self.step_x
+            && ry < self.size_y * self.step_y
+            && rz < self.size_z * self.step_z
+            && rx.rem_euclid(self.step_x) == 0
+            && ry.rem_euclid(self.step_y) == 0
+            && rz.rem_euclid(self.step_z) == 0;
+        inside.then(|| {
+            self.index(
+                rx.div_euclid(self.step_x),
+                ry.div_euclid(self.step_y),
+                rz.div_euclid(self.step_z),
+            )
+        })
+    }
+}
+
+/// Java's `Math.min(float, float)`: NaN wins, and -0 is below +0.
+fn java_min(a: f32, b: f32) -> f32 {
+    if a.is_nan() {
+        a
+    } else if a == 0.0 && b == 0.0 && b.is_sign_negative() {
+        b
+    } else if a <= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// Java's `Math.max(float, float)`.
+fn java_max(a: f32, b: f32) -> f32 {
+    if a.is_nan() {
+        a
+    } else if a == 0.0 && b == 0.0 && a.is_sign_negative() {
+        b
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// `Mth.clamp(float, float, float)`.
+fn clamp(value: f32, min: f32, max: f32) -> f32 {
+    if value < min {
+        min
+    } else {
+        java_min(value, max)
+    }
+}
+
+/// `Mth.lerp(float, float, float)`.
+fn lerp(alpha: f32, first: f32, second: f32) -> f32 {
+    first + alpha * (second - first)
+}
+
+/// A value range (vanilla's `Interval`); a NaN bound stands for "not an interval".
+#[derive(Debug, Clone, Copy)]
+struct Interval {
+    min: f32,
+    max: f32,
+}
+
+impl Interval {
+    const NAI: Self = Self {
+        min: f32::NAN,
+        max: f32::NAN,
+    };
+    const INFINITE: Self = Self {
+        min: f32::NEG_INFINITY,
+        max: f32::INFINITY,
+    };
+
+    fn of(min: f32, max: f32) -> Self {
+        if min.is_nan() || max.is_nan() {
+            Self::NAI
+        } else {
+            Self { min, max }
+        }
+    }
+
+    const fn exact(value: f32) -> Self {
+        Self {
+            min: value,
+            max: value,
+        }
+    }
+
+    fn is_nai(self) -> bool {
+        self.min.is_nan()
+    }
+
+    fn contains(self, value: f32) -> bool {
+        value >= self.min && value <= self.max
+    }
+
+    fn encapsulating(intervals: &[Self]) -> Self {
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        for interval in intervals {
+            if !interval.is_nai() {
+                min = java_min(interval.min, min);
+                max = java_max(interval.max, max);
+            }
+        }
+        if max < min {
+            Self::NAI
+        } else {
+            Self::of(min, max)
+        }
+    }
+
+    fn encapsulating_values(first: f32, second: f32) -> Self {
+        match (first.is_nan(), second.is_nan()) {
+            (true, true) => Self::NAI,
+            (true, false) => Self::exact(second),
+            (false, true) => Self::exact(first),
+            (false, false) => Self::of(java_min(first, second), java_max(first, second)),
+        }
+    }
+
+    fn add(left: Self, right: Self) -> Self {
+        Self::of(left.min + right.min, left.max + right.max)
+    }
+
+    fn sub(left: Self, right: Self) -> Self {
+        Self::of(left.min - right.max, left.max - right.min)
+    }
+
+    fn mul_bound(left: f32, right: f32) -> f32 {
+        if left != 0.0 && right != 0.0 {
+            left * right
+        } else {
+            0.0
+        }
+    }
+
+    fn mul(left: Self, right: Self) -> Self {
+        if left.is_nai() || right.is_nai() {
+            return Self::NAI;
+        }
+        let a = Self::mul_bound(left.min, right.min);
+        let b = Self::mul_bound(left.min, right.max);
+        let c = Self::mul_bound(left.max, right.min);
+        let d = Self::mul_bound(left.max, right.max);
+        Self::of(
+            java_min(java_min(a, b), java_min(c, d)),
+            java_max(java_max(a, b), java_max(c, d)),
+        )
+    }
+
+    #[allow(clippy::float_cmp, reason = "vanilla tests the exact zero bounds")]
+    fn reciprocal(input: Self) -> Self {
+        if input.is_nai() || (input.min == 0.0 && input.max == 0.0) {
+            Self::NAI
+        } else if !input.contains(0.0) {
+            Self::of(1.0 / input.max, 1.0 / input.min)
+        } else if input.max == 0.0 {
+            Self::of(f32::NEG_INFINITY, 1.0 / input.min)
+        } else if input.min == 0.0 {
+            Self::of(1.0 / input.max, f32::INFINITY)
+        } else {
+            Self::INFINITE
+        }
+    }
+
+    fn min(left: Self, right: Self) -> Self {
+        if left.is_nai() || right.is_nai() {
+            Self::NAI
+        } else {
+            Self::of(java_min(left.min, right.min), java_min(left.max, right.max))
+        }
+    }
+
+    fn max(left: Self, right: Self) -> Self {
+        if left.is_nai() || right.is_nai() {
+            Self::NAI
+        } else {
+            Self::of(java_max(left.min, right.min), java_max(left.max, right.max))
+        }
+    }
+
+    fn clamp(input: Self, min: f32, max: f32) -> Self {
+        if input.is_nai() {
+            Self::NAI
+        } else if input.min >= max {
+            Self::exact(max)
+        } else if input.max <= min {
+            Self::exact(min)
+        } else {
+            Self::of(java_max(input.min, min), java_min(input.max, max))
+        }
+    }
+
+    fn abs(input: Self) -> Self {
+        if input.is_nai() {
+            return Self::NAI;
+        }
+        let max = java_max(input.min.abs(), input.max.abs());
+        if input.contains(0.0) {
+            Self::of(0.0, max)
+        } else {
+            Self::of(java_min(input.min.abs(), input.max.abs()), max)
+        }
+    }
+
+    fn square(input: Self) -> Self {
+        if input.is_nai() {
+            return Self::NAI;
+        }
+        let (a, b) = (input.min * input.min, input.max * input.max);
+        let max = java_max(a, b);
+        if input.contains(0.0) {
+            Self::of(0.0, max)
+        } else {
+            Self::of(java_min(a, b), max)
+        }
+    }
+
+    fn map_monotonic(input: Self, operation: impl Fn(f32) -> f32) -> Self {
+        if input.is_nai() {
+            return Self::NAI;
+        }
+        let (a, b) = (operation(input.min), operation(input.max));
+        Self::of(java_min(a, b), java_max(a, b))
+    }
+
+    fn lerp(alpha: Self, first: Self, second: Self) -> Self {
+        if alpha.is_nai() || first.is_nai() || second.is_nai() {
+            return Self::NAI;
+        }
+        Self::encapsulating(&[
+            Self::lerp_values(alpha, first.min, second.min),
+            Self::lerp_values(alpha, first.max, second.min),
+            Self::lerp_values(alpha, first.min, second.max),
+            Self::lerp_values(alpha, first.max, second.max),
+        ])
+    }
+
+    fn lerp_values(alpha: Self, first: f32, second: f32) -> Self {
+        if alpha.is_nai() || first.is_nan() || second.is_nan() {
+            return Self::NAI;
+        }
+        if first.is_finite() && second.is_finite() {
+            let bound = |a: f32| first + Self::mul_bound(a, second - first);
+            return Self::encapsulating_values(bound(alpha.min), bound(alpha.max));
+        }
+        #[allow(clippy::float_cmp, reason = "vanilla compares the bounds exactly")]
+        if first == second {
+            return Self::exact(first);
+        }
+        let bound = |a: f32| {
+            let first_part = Self::mul_bound(1.0 - a, first);
+            let second_part = Self::mul_bound(a, second);
+            if !first_part.is_infinite() || !second_part.is_infinite() {
+                first_part + second_part
+            } else if a <= 0.0 {
+                if second > first {
+                    f32::NEG_INFINITY
+                } else {
+                    f32::INFINITY
+                }
+            } else if a >= 1.0 {
+                if second > first {
+                    f32::INFINITY
+                } else {
+                    f32::NEG_INFINITY
+                }
+            } else {
+                f32::NAN
+            }
+        };
+        let (min, max) = (bound(alpha.min), bound(alpha.max));
+        if min.is_nan() || max.is_nan() {
+            Self::NAI
+        } else {
+            Self::encapsulating_values(min, max)
+        }
+    }
+}
+
+/// The squeeze of a density value (`UnaryFunction.SqueezeSampler.apply`).
+fn squeeze(value: f32) -> f32 {
+    let clamped = clamp(value, -1.0, 1.0);
+    clamped / 2.0 - clamped * clamped * clamped / 24.0
+}
+
+/// The leaky `ReLU` of the half- and quarter-negative functions.
+fn leaky_relu(factor: f32, value: f32) -> f32 {
+    if value > 0.0 { value } else { value * factor }
+}
+
+/// A shared compiled sampler.
+pub(crate) type SamplerRef = Arc<Sampler>;
+
+/// A node of the compiled sampler tree, one variant per vanilla sampler class.
+#[derive(Debug)]
+pub(crate) enum Sampler {
+    Constant(f32),
+    Abs(SamplerRef),
+    Square(SamplerRef),
+    Cube(SamplerRef),
+    LeakyRelu(SamplerRef, f32),
+    Negate(SamplerRef),
+    Squeeze(SamplerRef),
+    Add(SamplerRef, SamplerRef),
+    ConstAdd(SamplerRef, f32),
+    Sub(SamplerRef, SamplerRef),
+    ConstSub(f32, SamplerRef),
+    Mul(SamplerRef, SamplerRef),
+    ConstMul(SamplerRef, f32),
+    Div(SamplerRef, SamplerRef),
+    ConstDiv(f32, SamplerRef),
+    /// `MinSampler`: the right side is skipped when the left is at or below its minimum.
+    Min(SamplerRef, SamplerRef, f32),
+    ConstMin(SamplerRef, f32),
+    /// `MaxSampler`: the right side is skipped when the left is at or above its maximum.
+    Max(SamplerRef, SamplerRef, f32),
+    ConstMax(SamplerRef, f32),
+    Clamp(SamplerRef, f32, f32),
+    Gradient {
+        axis: Axis,
+        from: i32,
+        min: i32,
+        max: i32,
+        from_value: f32,
+        factor: f32,
+    },
+    Noise {
+        noise: Arc<NoiseStack>,
+        xz_scale: f64,
+        y_scale: f64,
+    },
+    ShiftedXz {
+        shift_x: SamplerRef,
+        shift_z: SamplerRef,
+        noise: Arc<NoiseStack>,
+        xz_scale: f64,
+        y_scale: f64,
+    },
+    ShiftB(Arc<NoiseStack>),
+    RangeChoiceConst {
+        input: SamplerRef,
+        min: f32,
+        max: f32,
+        inside: f32,
+        outside: f32,
+    },
+    RangeChoice {
+        input: SamplerRef,
+        min: f32,
+        max: f32,
+        inside: SamplerRef,
+        outside: SamplerRef,
+    },
+    LerpConstFirst {
+        alpha: SamplerRef,
+        first: f32,
+        second: SamplerRef,
+    },
+    LerpConstSecond {
+        alpha: SamplerRef,
+        first: SamplerRef,
+        second: f32,
+    },
+    Lerp {
+        alpha: SamplerRef,
+        first: SamplerRef,
+        second: SamplerRef,
+    },
+    Interpolated {
+        input: SamplerRef,
+        cell_xz: i32,
+        cell_y: i32,
+        inv_xz: f32,
+        inv_y: f32,
+    },
+    Spline(Box<SplineSampler>),
+    SliceX(SamplerRef, i32),
+    SliceY(SamplerRef, i32),
+    SliceZ(SamplerRef, i32),
+    SliceXz(SamplerRef, i32, i32),
+    Distance {
+        metric: DistanceMetric,
+        point: DensityPos,
+    },
+    IntervalSelect {
+        input: SamplerRef,
+        thresholds: Vec<f32>,
+        functions: Vec<SamplerRef>,
+    },
+    SingleThreshold {
+        input: SamplerRef,
+        threshold: f32,
+        below: SamplerRef,
+        above: SamplerRef,
+    },
+    FindTopSurface {
+        density: SamplerRef,
+        upper: SamplerRef,
+        lower: i32,
+        cell_height: i32,
+    },
+    Beardifier,
+    Cache {
+        id: usize,
+        input: SamplerRef,
+    },
+}
+
+/// A compiled `minecraft:spline`: the spline tree and its deduplicated coordinates.
+#[derive(Debug)]
+pub(crate) struct SplineSampler {
+    root: SplineTree,
+    coordinates: Vec<SamplerRef>,
+}
+
+/// A cubic spline (`CubicSpline`): a constant or points over one coordinate.
+#[derive(Debug)]
+enum SplineTree {
+    Constant(f32),
+    Multipoint {
+        coordinate: usize,
+        locations: Vec<f32>,
+        values: Vec<Self>,
+        derivatives: Vec<f32>,
+    },
+}
+
+impl SplineTree {
+    fn range(&self, coordinates: &[Interval]) -> Interval {
+        match self {
+            Self::Constant(value) => Interval::exact(*value),
+            Self::Multipoint {
+                coordinate,
+                locations,
+                values,
+                derivatives,
+            } => {
+                let last = locations.len() - 1;
+                let mut min = f32::INFINITY;
+                let mut max = f32::NEG_INFINITY;
+                let input = coordinates[*coordinate];
+                if input.is_nai() {
+                    return input;
+                }
+                let extend = |input: f32, value: f32, index: usize| {
+                    let derivative = derivatives[index];
+                    if derivative == 0.0 {
+                        value
+                    } else {
+                        value + derivative * (input - locations[index])
+                    }
+                };
+                if input.min < locations[0] {
+                    let first = values[0].range(coordinates);
+                    let a = extend(input.min, first.min, 0);
+                    let b = extend(input.min, first.max, 0);
+                    min = java_min(min, java_min(a, b));
+                    max = java_max(max, java_max(a, b));
+                }
+                if input.max > locations[last] {
+                    let last_range = values[last].range(coordinates);
+                    let a = extend(input.max, last_range.min, last);
+                    let b = extend(input.max, last_range.max, last);
+                    min = java_min(min, java_min(a, b));
+                    max = java_max(max, java_max(a, b));
+                }
+                let ranges: Vec<Interval> = values
+                    .iter()
+                    .map(|value| value.range(coordinates))
+                    .collect();
+                for range in &ranges {
+                    min = java_min(min, range.min);
+                    max = java_max(max, range.max);
+                }
+                for i in 0..last {
+                    let x_diff = locations[i + 1] - locations[i];
+                    let (r1, r2) = (ranges[i], ranges[i + 1]);
+                    let (d1, d2) = (derivatives[i], derivatives[i + 1]);
+                    if d1 != 0.0 || d2 != 0.0 {
+                        let p1 = d1 * x_diff;
+                        let p2 = d2 * x_diff;
+                        let min_lerp1 = java_min(r1.min, r2.min);
+                        let max_lerp1 = java_max(r1.max, r2.max);
+                        let min_a = p1 - r2.max + r1.min;
+                        let max_a = p1 - r2.min + r1.max;
+                        let min_b = -p2 + r2.min - r1.max;
+                        let max_b = -p2 + r2.max - r1.min;
+                        let min_lerp2 = java_min(min_a, min_b);
+                        let max_lerp2 = java_max(max_a, max_b);
+                        min = java_min(min, min_lerp1 + 0.25 * min_lerp2);
+                        max = java_max(max, max_lerp1 + 0.25 * max_lerp2);
+                    }
+                }
+                Interval::of(min, max)
+            }
+        }
+    }
+
+    /// `CubicSpline.sample`: `input` gives each coordinate's value.
+    fn sample(&self, input: &mut impl FnMut(usize) -> f32) -> f32 {
+        match self {
+            Self::Constant(value) => *value,
+            Self::Multipoint {
+                coordinate,
+                locations,
+                values,
+                derivatives,
+            } => {
+                let at = input(*coordinate);
+                let extend = |value: f32, index: usize| {
+                    let derivative = derivatives[index];
+                    if derivative == 0.0 {
+                        value
+                    } else {
+                        value + derivative * (at - locations[index])
+                    }
+                };
+                // `findIntervalStart`: one before the first location above the input.
+                let start = locations.partition_point(|location| at >= *location || at.is_nan());
+                let last = locations.len() - 1;
+                if start == 0 {
+                    return extend(values[0].sample(input), 0);
+                }
+                let start = start - 1;
+                if start == last {
+                    return extend(values[last].sample(input), last);
+                }
+                let x1 = locations[start];
+                let x2 = locations[start + 1];
+                let t = (at - x1) / (x2 - x1);
+                let d1 = derivatives[start];
+                let d2 = derivatives[start + 1];
+                let y1 = values[start].sample(input);
+                let y2 = values[start + 1].sample(input);
+                let a = d1 * (x2 - x1) - (y2 - y1);
+                let b = -d2 * (x2 - x1) + (y2 - y1);
+                lerp(t, y1, y2) + t * (1.0 - t) * lerp(t, a, b)
+            }
+        }
+    }
+}
+
+/// One cache id's state (`SamplerContext.CacheCell`).
+#[derive(Debug)]
+struct CacheCell {
+    volume: Option<DensityVolume>,
+    buffer: Vec<f32>,
+    key: (i32, i32, i32),
+    value: f32,
+}
+
+impl Default for CacheCell {
+    fn default() -> Self {
+        Self {
+            volume: None,
+            buffer: Vec::new(),
+            key: (0, 0, 0),
+            value: f32::NAN,
+        }
+    }
+}
+
+/// The context samplers run in (vanilla's `SamplerContext`): the per-chunk inputs (the
+/// beardifier) and, when caching is enabled, the cache cells. Not shared between threads.
+#[derive(Debug)]
+pub struct SamplerContext<'a> {
+    beardifier: Option<&'a Beardifier>,
+    caches: Option<RefCell<Vec<CacheCell>>>,
+}
+
+impl<'a> SamplerContext<'a> {
+    /// A context without caches (`EMPTY_UNCACHED` with the given inputs).
+    pub const fn uncached(context: DensityContext<'a>) -> Self {
+        Self {
+            beardifier: context.beardifier(),
+            caches: None,
+        }
+    }
+
+    /// A context with caches enabled, like a noise chunk's sampler set.
+    pub const fn cached(context: DensityContext<'a>) -> Self {
+        Self {
+            beardifier: context.beardifier(),
+            caches: Some(RefCell::new(Vec::new())),
+        }
+    }
+
+    fn value_cached(&self, id: usize, input: &Sampler, x: i32, y: i32, z: i32) -> f32 {
+        let Some(cells) = &self.caches else {
+            return input.value(self, x, y, z);
+        };
+        {
+            let mut cells = cells.borrow_mut();
+            if cells.len() <= id {
+                cells.resize_with(id + 1, CacheCell::default);
+            }
+            let cell = &cells[id];
+            if cell.key == (x, y, z) && !cell.value.is_nan() {
+                return cell.value;
+            }
+            if let Some(index) = cell
+                .volume
+                .and_then(|volume| volume.index_of_block(x, y, z))
+            {
+                return cell.buffer[index];
+            }
+        }
+        let value = input.value(self, x, y, z);
+        let mut cells = cells.borrow_mut();
+        cells[id].key = (x, y, z);
+        cells[id].value = value;
+        value
+    }
+
+    fn volume_cached(&self, id: usize, input: &Sampler, out: &mut [f32], volume: &DensityVolume) {
+        let Some(cells) = &self.caches else {
+            input.volume(self, out, volume);
+            return;
+        };
+        let hit = {
+            let mut cells = cells.borrow_mut();
+            if cells.len() <= id {
+                cells.resize_with(id + 1, CacheCell::default);
+            }
+            cells[id].volume == Some(*volume)
+        };
+        if !hit {
+            let mut buffer = vec![0.0; volume.size()];
+            input.volume(self, &mut buffer, volume);
+            let mut cells = cells.borrow_mut();
+            cells[id].volume = Some(*volume);
+            cells[id].buffer = buffer;
+        }
+        out.copy_from_slice(&cells.borrow()[id].buffer);
+    }
+}
+
+impl Sampler {
+    /// Samples one block (`sampleValue`).
+    #[allow(
+        clippy::too_many_lines,
+        clippy::float_cmp,
+        clippy::cast_precision_loss,
+        reason = "one dispatcher mirrors every vanilla sampler's float semantics"
+    )]
+    pub(crate) fn value(&self, cx: &SamplerContext<'_>, x: i32, y: i32, z: i32) -> f32 {
+        match self {
+            Self::Constant(value) => *value,
+            Self::Abs(input) => input.value(cx, x, y, z).abs(),
+            Self::Square(input) => {
+                let value = input.value(cx, x, y, z);
+                value * value
+            }
+            Self::Cube(input) => {
+                let value = input.value(cx, x, y, z);
+                value * value * value
+            }
+            Self::LeakyRelu(input, factor) => leaky_relu(*factor, input.value(cx, x, y, z)),
+            Self::Negate(input) => -input.value(cx, x, y, z),
+            Self::Squeeze(input) => squeeze(input.value(cx, x, y, z)),
+            Self::Add(left, right) => left.value(cx, x, y, z) + right.value(cx, x, y, z),
+            Self::ConstAdd(left, right) => left.value(cx, x, y, z) + right,
+            Self::Sub(left, right) => left.value(cx, x, y, z) - right.value(cx, x, y, z),
+            Self::ConstSub(left, right) => left - right.value(cx, x, y, z),
+            Self::Mul(left, right) => {
+                let left = left.value(cx, x, y, z);
+                if left == 0.0 {
+                    0.0
+                } else {
+                    left * right.value(cx, x, y, z)
+                }
+            }
+            Self::ConstMul(left, right) => left.value(cx, x, y, z) * right,
+            Self::Div(left, right) => {
+                let left = left.value(cx, x, y, z);
+                if left == 0.0 {
+                    0.0
+                } else {
+                    left / right.value(cx, x, y, z)
+                }
+            }
+            Self::ConstDiv(left, right) => left / right.value(cx, x, y, z),
+            Self::Min(left, right, right_min) => {
+                let left = left.value(cx, x, y, z);
+                if left <= *right_min {
+                    left
+                } else {
+                    java_min(left, right.value(cx, x, y, z))
+                }
+            }
+            Self::ConstMin(left, right) => java_min(left.value(cx, x, y, z), *right),
+            Self::Max(left, right, right_max) => {
+                let left = left.value(cx, x, y, z);
+                if left >= *right_max {
+                    left
+                } else {
+                    java_max(left, right.value(cx, x, y, z))
+                }
+            }
+            Self::ConstMax(left, right) => java_max(left.value(cx, x, y, z), *right),
+            Self::Clamp(input, min, max) => clamp(input.value(cx, x, y, z), *min, *max),
+            Self::Gradient {
+                axis,
+                from,
+                min,
+                max,
+                from_value,
+                factor,
+            } => {
+                let coordinate = match axis {
+                    Axis::X => x,
+                    Axis::Y => y,
+                    Axis::Z => z,
+                };
+                from_value + (coordinate.clamp(*min, *max) - from) as f32 * factor
+            }
+            Self::Noise {
+                noise,
+                xz_scale,
+                y_scale,
+            } => noise.get(
+                f64::from(x) * xz_scale,
+                f64::from(y) * y_scale,
+                f64::from(z) * xz_scale,
+            ),
+            Self::ShiftedXz {
+                shift_x,
+                shift_z,
+                noise,
+                xz_scale,
+                y_scale,
+            } => {
+                let noise_x = f64::from(x) * xz_scale + f64::from(shift_x.value(cx, x, y, z));
+                let noise_y = f64::from(y) * y_scale;
+                let noise_z = f64::from(z) * xz_scale + f64::from(shift_z.value(cx, x, y, z));
+                noise.get(noise_x, noise_y, noise_z)
+            }
+            Self::ShiftB(noise) => noise.get(f64::from(z) * 0.25, f64::from(x) * 0.25, 0.0) * 4.0,
+            Self::RangeChoiceConst {
+                input,
+                min,
+                max,
+                inside,
+                outside,
+            } => {
+                let value = input.value(cx, x, y, z);
+                if value >= *min && value < *max {
+                    *inside
+                } else {
+                    *outside
+                }
+            }
+            Self::RangeChoice {
+                input,
+                min,
+                max,
+                inside,
+                outside,
+            } => {
+                let value = input.value(cx, x, y, z);
+                if value >= *min && value < *max {
+                    inside.value(cx, x, y, z)
+                } else {
+                    outside.value(cx, x, y, z)
+                }
+            }
+            Self::LerpConstFirst {
+                alpha,
+                first,
+                second,
+            } => {
+                let alpha = alpha.value(cx, x, y, z);
+                if alpha == 0.0 {
+                    *first
+                } else if alpha == 1.0 {
+                    second.value(cx, x, y, z)
+                } else {
+                    lerp(alpha, *first, second.value(cx, x, y, z))
+                }
+            }
+            Self::LerpConstSecond {
+                alpha,
+                first,
+                second,
+            } => {
+                let alpha = alpha.value(cx, x, y, z);
+                if alpha == 0.0 {
+                    first.value(cx, x, y, z)
+                } else if alpha == 1.0 {
+                    *second
+                } else {
+                    lerp(alpha, first.value(cx, x, y, z), *second)
+                }
+            }
+            Self::Lerp {
+                alpha,
+                first,
+                second,
+            } => {
+                let alpha = alpha.value(cx, x, y, z);
+                if alpha == 0.0 {
+                    first.value(cx, x, y, z)
+                } else if alpha == 1.0 {
+                    second.value(cx, x, y, z)
+                } else {
+                    let first = first.value(cx, x, y, z);
+                    lerp(alpha, first, second.value(cx, x, y, z))
+                }
+            }
+            Self::Interpolated {
+                input,
+                cell_xz,
+                cell_y,
+                ..
+            } => {
+                let x_in = x.rem_euclid(*cell_xz);
+                let y_in = y.rem_euclid(*cell_y);
+                let z_in = z.rem_euclid(*cell_xz);
+                if x_in == 0 && y_in == 0 && z_in == 0 {
+                    return input.value(cx, x, y, z);
+                }
+                let volume = DensityVolume::with_steps(
+                    [2, 2, 2],
+                    [x - x_in, y - y_in, z - z_in],
+                    [*cell_xz, *cell_y, *cell_xz],
+                );
+                let mut corners = [0.0f32; 8];
+                input.volume(cx, &mut corners, &volume);
+                let at = |cx: i32, cy: i32, cz: i32| corners[volume.index(cx, cy, cz)];
+                let alpha_x = x_in as f32 / *cell_xz as f32;
+                let alpha_y = y_in as f32 / *cell_y as f32;
+                let alpha_z = z_in as f32 / *cell_xz as f32;
+                lerp(
+                    alpha_z,
+                    lerp(
+                        alpha_y,
+                        lerp(alpha_x, at(0, 0, 0), at(1, 0, 0)),
+                        lerp(alpha_x, at(0, 1, 0), at(1, 1, 0)),
+                    ),
+                    lerp(
+                        alpha_y,
+                        lerp(alpha_x, at(0, 0, 1), at(1, 0, 1)),
+                        lerp(alpha_x, at(0, 1, 1), at(1, 1, 1)),
+                    ),
+                )
+            }
+            Self::Spline(spline) => {
+                let mut cached = vec![f32::NAN; spline.coordinates.len()];
+                spline.root.sample(&mut |index| {
+                    if cached[index].is_nan() {
+                        cached[index] = spline.coordinates[index].value(cx, x, y, z);
+                    }
+                    cached[index]
+                })
+            }
+            Self::SliceX(input, slice_x) => input.value(cx, *slice_x, y, z),
+            Self::SliceY(input, slice_y) => input.value(cx, x, *slice_y, z),
+            Self::SliceZ(input, slice_z) => input.value(cx, x, y, *slice_z),
+            Self::SliceXz(input, slice_x, slice_z) => input.value(cx, *slice_x, y, *slice_z),
+            Self::Distance { metric, point } => {
+                let dx = (x - point.x).unsigned_abs() as f32;
+                let dy = (y - point.y).unsigned_abs() as f32;
+                let dz = (z - point.z).unsigned_abs() as f32;
+                match metric {
+                    DistanceMetric::Euclidean => (dx * dx + dy * dy + dz * dz).sqrt(),
+                    DistanceMetric::Manhattan => dx + dy + dz,
+                    DistanceMetric::Chebyshev => dx.max(dy).max(dz),
+                }
+            }
+            Self::IntervalSelect {
+                input,
+                thresholds,
+                functions,
+            } => {
+                let value = input.value(cx, x, y, z);
+                functions[select_index(thresholds, functions.len(), value)].value(cx, x, y, z)
+            }
+            Self::SingleThreshold {
+                input,
+                threshold,
+                below,
+                above,
+            } => {
+                if input.value(cx, x, y, z) < *threshold {
+                    below.value(cx, x, y, z)
+                } else {
+                    above.value(cx, x, y, z)
+                }
+            }
+            Self::FindTopSurface {
+                density,
+                upper,
+                lower,
+                cell_height,
+            } => {
+                let upper = upper.value(cx, x, y, z);
+                find_surface(cx, density, *lower, *cell_height, x, z, upper)
+            }
+            Self::Beardifier => cx
+                .beardifier
+                .map_or(0.0, |beardifier| beardifier.sample(x, y, z)),
+            Self::Cache { id, input } => cx.value_cached(*id, input, x, y, z),
+        }
+    }
+
+    /// Samples every position of `volume` into `out` (`sampleVolume`).
+    #[allow(
+        clippy::too_many_lines,
+        clippy::float_cmp,
+        reason = "one dispatcher mirrors every vanilla sampler's volume loop"
+    )]
+    pub(crate) fn volume(&self, cx: &SamplerContext<'_>, out: &mut [f32], volume: &DensityVolume) {
+        match self {
+            Self::Constant(value) => out.fill(*value),
+            Self::Abs(input) => map(cx, input, out, volume, f32::abs),
+            Self::Square(input) => map(cx, input, out, volume, |value| value * value),
+            Self::Cube(input) => map(cx, input, out, volume, |value| value * value * value),
+            Self::LeakyRelu(input, factor) => {
+                map(cx, input, out, volume, |value| leaky_relu(*factor, value));
+            }
+            Self::Negate(input) => map(cx, input, out, volume, |value| -value),
+            Self::Squeeze(input) => map(cx, input, out, volume, squeeze),
+            Self::Add(left, right) => zip(cx, left, right, out, volume, |l, r| l + r),
+            Self::ConstAdd(left, right) => map(cx, left, out, volume, |value| value + right),
+            Self::Sub(left, right) => zip(cx, left, right, out, volume, |l, r| l + -r),
+            Self::ConstSub(left, right) => map(cx, right, out, volume, |value| left - value),
+            Self::Mul(left, right) => zip(cx, left, right, out, volume, |l, r| l * r),
+            Self::ConstMul(left, right) => map(cx, left, out, volume, |value| value * right),
+            Self::Div(left, right) => zip(cx, left, right, out, volume, |l, r| l / r),
+            Self::ConstDiv(left, right) => map(cx, right, out, volume, |value| left / value),
+            Self::Min(left, right, _) => {
+                zip(
+                    cx,
+                    left,
+                    right,
+                    out,
+                    volume,
+                    |l, r| if r < l { r } else { l },
+                );
+            }
+            Self::ConstMin(left, right) => {
+                map(cx, left, out, volume, |value| {
+                    if *right < value { *right } else { value }
+                });
+            }
+            Self::Max(left, right, _) => {
+                zip(
+                    cx,
+                    left,
+                    right,
+                    out,
+                    volume,
+                    |l, r| if r > l { r } else { l },
+                );
+            }
+            Self::ConstMax(left, right) => {
+                map(cx, left, out, volume, |value| {
+                    if *right > value { *right } else { value }
+                });
+            }
+            Self::Clamp(input, min, max) => {
+                map(cx, input, out, volume, |value| clamp(value, *min, *max));
+            }
+            Self::Gradient {
+                axis,
+                from,
+                min,
+                max,
+                from_value,
+                factor,
+            } => {
+                #[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotion")]
+                let at = |coordinate: i32| {
+                    from_value + (coordinate.clamp(*min, *max) - from) as f32 * factor
+                };
+                for z in 0..volume.size_z {
+                    for x in 0..volume.size_x {
+                        for y in 0..volume.size_y {
+                            let coordinate = match axis {
+                                Axis::X => volume.block_x(x),
+                                Axis::Y => volume.block_y(y),
+                                Axis::Z => volume.block_z(z),
+                            };
+                            out[volume.index(x, y, z)] = at(coordinate);
+                        }
+                    }
+                }
+            }
+            Self::Noise {
+                noise,
+                xz_scale,
+                y_scale,
+            } => {
+                out.fill(0.0);
+                noise.add_to_volume(out, volume, *xz_scale, *y_scale, 1.0);
+            }
+            Self::ShiftedXz {
+                shift_x,
+                shift_z,
+                noise,
+                xz_scale,
+                y_scale,
+            } => {
+                shift_x.volume(cx, out, volume);
+                let mut shift_z_buffer = vec![0.0; volume.size()];
+                shift_z.volume(cx, &mut shift_z_buffer, volume);
+                let mut index = 0;
+                for z in 0..volume.size_z {
+                    let base_z = f64::from(volume.block_z(z)) * xz_scale;
+                    for x in 0..volume.size_x {
+                        let base_x = f64::from(volume.block_x(x)) * xz_scale;
+                        for y in 0..volume.size_y {
+                            let noise_x = base_x + f64::from(out[index]);
+                            let noise_y = f64::from(volume.block_y(y)) * y_scale;
+                            let noise_z = base_z + f64::from(shift_z_buffer[index]);
+                            out[index] = noise.get(noise_x, noise_y, noise_z);
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            Self::ShiftB(noise) => {
+                let transposed = DensityVolume::with_steps(
+                    [volume.size_z, volume.size_x, 1],
+                    [volume.min_z, volume.min_x, 0],
+                    [volume.step_z, volume.step_x, 1],
+                );
+                let mut buffer = vec![0.0; transposed.size()];
+                noise.add_to_volume(&mut buffer, &transposed, 0.25, 0.25, 4.0);
+                for z in 0..volume.size_z {
+                    for x in 0..volume.size_x {
+                        let value = buffer[transposed.index(z, x, 0)];
+                        let start = volume.index(x, 0, z);
+                        #[allow(clippy::cast_sign_loss, reason = "sizes are positive")]
+                        out[start..start + volume.size_y as usize].fill(value);
+                    }
+                }
+            }
+            Self::RangeChoiceConst {
+                input,
+                min,
+                max,
+                inside,
+                outside,
+            } => map(cx, input, out, volume, |value| {
+                if value >= *min && value < *max {
+                    *inside
+                } else {
+                    *outside
+                }
+            }),
+            Self::RangeChoice {
+                input,
+                min,
+                max,
+                inside,
+                outside,
+            } => {
+                inside.volume(cx, out, volume);
+                let mut input_buffer = vec![0.0; volume.size()];
+                input.volume(cx, &mut input_buffer, volume);
+                let mut outside_buffer = vec![0.0; volume.size()];
+                outside.volume(cx, &mut outside_buffer, volume);
+                for i in 0..out.len() {
+                    let value = input_buffer[i];
+                    if value.is_nan() || value < *min || value >= *max {
+                        out[i] = outside_buffer[i];
+                    }
+                }
+            }
+            Self::LerpConstFirst {
+                alpha,
+                first,
+                second,
+            } => {
+                alpha.volume(cx, out, volume);
+                let mut second_buffer = vec![0.0; volume.size()];
+                second.volume(cx, &mut second_buffer, volume);
+                for i in 0..out.len() {
+                    out[i] = lerp_choice(out[i], *first, second_buffer[i]);
+                }
+            }
+            Self::LerpConstSecond {
+                alpha,
+                first,
+                second,
+            } => {
+                alpha.volume(cx, out, volume);
+                let mut first_buffer = vec![0.0; volume.size()];
+                first.volume(cx, &mut first_buffer, volume);
+                for i in 0..out.len() {
+                    out[i] = lerp_choice(out[i], first_buffer[i], *second);
+                }
+            }
+            Self::Lerp {
+                alpha,
+                first,
+                second,
+            } => {
+                alpha.volume(cx, out, volume);
+                let mut first_buffer = vec![0.0; volume.size()];
+                first.volume(cx, &mut first_buffer, volume);
+                let mut second_buffer = vec![0.0; volume.size()];
+                second.volume(cx, &mut second_buffer, volume);
+                for i in 0..out.len() {
+                    out[i] = lerp_choice(out[i], first_buffer[i], second_buffer[i]);
+                }
+            }
+            Self::Interpolated {
+                input,
+                cell_xz,
+                cell_y,
+                inv_xz,
+                inv_y,
+            } => interpolate_volume(cx, input, *cell_xz, *cell_y, *inv_xz, *inv_y, out, volume),
+            Self::Spline(spline) => {
+                let mut buffers: Vec<Option<Vec<f32>>> = vec![None; spline.coordinates.len()];
+                for (i, slot) in out.iter_mut().enumerate() {
+                    *slot = spline.root.sample(&mut |index| {
+                        let buffer = buffers[index].get_or_insert_with(|| {
+                            let mut buffer = vec![0.0; volume.size()];
+                            spline.coordinates[index].volume(cx, &mut buffer, volume);
+                            buffer
+                        });
+                        buffer[i]
+                    });
+                }
+            }
+            Self::SliceX(input, slice_x) => {
+                if volume.size_x == 1 && volume.min_x == *slice_x {
+                    input.volume(cx, out, volume);
+                    return;
+                }
+                let inner = DensityVolume::with_steps(
+                    [1, volume.size_y, volume.size_z],
+                    [*slice_x, volume.min_y, volume.min_z],
+                    [volume.step_x, volume.step_y, volume.step_z],
+                );
+                let mut buffer = vec![0.0; inner.size()];
+                input.volume(cx, &mut buffer, &inner);
+                let mut index = 0;
+                for z in 0..volume.size_z {
+                    for _ in 0..volume.size_x {
+                        for y in 0..volume.size_y {
+                            out[index] = buffer[inner.index(0, y, z)];
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            Self::SliceXz(input, slice_x, slice_z) => {
+                if volume.size_x == 1
+                    && volume.size_z == 1
+                    && volume.min_x == *slice_x
+                    && volume.min_z == *slice_z
+                {
+                    input.volume(cx, out, volume);
+                    return;
+                }
+                let inner = DensityVolume::with_steps(
+                    [1, volume.size_y, 1],
+                    [*slice_x, volume.min_y, *slice_z],
+                    [volume.step_x, volume.step_y, volume.step_z],
+                );
+                let mut buffer = vec![0.0; inner.size()];
+                input.volume(cx, &mut buffer, &inner);
+                for z in 0..volume.size_z {
+                    for x in 0..volume.size_x {
+                        for y in 0..volume.size_y {
+                            out[volume.index(x, y, z)] = buffer[inner.index(0, y, 0)];
+                        }
+                    }
+                }
+            }
+            Self::SliceY(input, slice_y) => {
+                if volume.size_y == 1 && volume.min_y == *slice_y {
+                    input.volume(cx, out, volume);
+                    return;
+                }
+                let inner = DensityVolume::with_steps(
+                    [volume.size_x, 1, volume.size_z],
+                    [volume.min_x, *slice_y, volume.min_z],
+                    [volume.step_x, volume.step_y, volume.step_z],
+                );
+                let mut buffer = vec![0.0; inner.size()];
+                input.volume(cx, &mut buffer, &inner);
+                for z in 0..volume.size_z {
+                    for x in 0..volume.size_x {
+                        let value = buffer[inner.index(x, 0, z)];
+                        let start = volume.index(x, 0, z);
+                        #[allow(clippy::cast_sign_loss, reason = "sizes are positive")]
+                        out[start..start + volume.size_y as usize].fill(value);
+                    }
+                }
+            }
+            Self::SliceZ(input, slice_z) => {
+                if volume.size_z == 1 && volume.min_z == *slice_z {
+                    input.volume(cx, out, volume);
+                    return;
+                }
+                let inner = DensityVolume::with_steps(
+                    [volume.size_x, volume.size_y, 1],
+                    [volume.min_x, volume.min_y, *slice_z],
+                    [volume.step_x, volume.step_y, volume.step_z],
+                );
+                let mut buffer = vec![0.0; inner.size()];
+                input.volume(cx, &mut buffer, &inner);
+                let mut index = 0;
+                for _ in 0..volume.size_z {
+                    for x in 0..volume.size_x {
+                        for y in 0..volume.size_y {
+                            out[index] = buffer[inner.index(x, y, 0)];
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            Self::Distance { .. } | Self::Beardifier => naive_volume(cx, self, out, volume),
+            Self::IntervalSelect {
+                input,
+                thresholds,
+                functions,
+            } => {
+                input.volume(cx, out, volume);
+                let buffers: Vec<Vec<f32>> = functions
+                    .iter()
+                    .map(|function| {
+                        let mut buffer = vec![0.0; volume.size()];
+                        function.volume(cx, &mut buffer, volume);
+                        buffer
+                    })
+                    .collect();
+                for i in 0..out.len() {
+                    out[i] = buffers[select_index(thresholds, functions.len(), out[i])][i];
+                }
+            }
+            Self::SingleThreshold {
+                input,
+                threshold,
+                below,
+                above,
+            } => {
+                input.volume(cx, out, volume);
+                let mut below_buffer = vec![0.0; volume.size()];
+                below.volume(cx, &mut below_buffer, volume);
+                let mut above_buffer = vec![0.0; volume.size()];
+                above.volume(cx, &mut above_buffer, volume);
+                for i in 0..out.len() {
+                    out[i] = if out[i] < *threshold {
+                        below_buffer[i]
+                    } else {
+                        above_buffer[i]
+                    };
+                }
+            }
+            Self::FindTopSurface {
+                density,
+                upper,
+                lower,
+                cell_height,
+            } => {
+                assert_eq!(volume.size_y, 1, "find_top_surface samples one Y");
+                upper.volume(cx, out, volume);
+                let mut index = 0;
+                for z in 0..volume.size_z {
+                    let block_z = volume.block_z(z);
+                    for x in 0..volume.size_x {
+                        let block_x = volume.block_x(x);
+                        out[index] = find_surface(
+                            cx,
+                            density,
+                            *lower,
+                            *cell_height,
+                            block_x,
+                            block_z,
+                            out[index],
+                        );
+                        index += 1;
+                    }
+                }
+            }
+            Self::Cache { id, input } => cx.volume_cached(*id, input, out, volume),
+        }
+    }
+}
+
+/// `DensitySampler.sampleVolumeNaive`: each position sampled on its own.
+fn naive_volume(
+    cx: &SamplerContext<'_>,
+    sampler: &Sampler,
+    out: &mut [f32],
+    volume: &DensityVolume,
+) {
+    let mut index = 0;
+    for z in 0..volume.size_z {
+        let block_z = volume.block_z(z);
+        for x in 0..volume.size_x {
+            let block_x = volume.block_x(x);
+            for y in 0..volume.size_y {
+                out[index] = sampler.value(cx, block_x, volume.block_y(y), block_z);
+                index += 1;
+            }
+        }
+    }
+}
+
+/// A unary volume operation: the input's volume, then `operation` on each value.
+fn map(
+    cx: &SamplerContext<'_>,
+    input: &Sampler,
+    out: &mut [f32],
+    volume: &DensityVolume,
+    operation: impl Fn(f32) -> f32,
+) {
+    input.volume(cx, out, volume);
+    for value in out.iter_mut() {
+        *value = operation(*value);
+    }
+}
+
+/// A binary volume operation: the left volume, then the right one, then `operation` on each
+/// pair.
+fn zip(
+    cx: &SamplerContext<'_>,
+    left: &Sampler,
+    right: &Sampler,
+    out: &mut [f32],
+    volume: &DensityVolume,
+    operation: impl Fn(f32, f32) -> f32,
+) {
+    left.volume(cx, out, volume);
+    let mut right_buffer = vec![0.0; volume.size()];
+    right.volume(cx, &mut right_buffer, volume);
+    for (value, right) in out.iter_mut().zip(right_buffer) {
+        *value = operation(*value, right);
+    }
+}
+
+/// A lerp sampler's per-position choice: the first value at alpha 0, the second at alpha 1.
+#[allow(clippy::float_cmp, reason = "vanilla compares the blend alpha exactly")]
+fn lerp_choice(alpha: f32, first: f32, second: f32) -> f32 {
+    if alpha == 0.0 {
+        first
+    } else if alpha == 1.0 {
+        second
+    } else {
+        lerp(alpha, first, second)
+    }
+}
+
+/// `IntervalSelectFunction.selectSamplerIndex`.
+fn select_index(thresholds: &[f32], count: usize, value: f32) -> usize {
+    thresholds
+        .iter()
+        .position(|threshold| value < *threshold)
+        .unwrap_or(count - 1)
+}
+
+/// `FindTopSurfaceFunction.findSurfaceFrom`: the highest cell-aligned Y at or below the upper
+/// bound where the density is positive, else the lower bound.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "Java's Mth.floor of the float bound and the int-to-float result"
+)]
+fn find_surface(
+    cx: &SamplerContext<'_>,
+    density: &Sampler,
+    lower: i32,
+    cell_height: i32,
+    x: i32,
+    z: i32,
+    upper: f32,
+) -> f32 {
+    let top = java_floor(upper / cell_height as f32) * cell_height;
+    if top <= lower {
+        return lower as f32;
+    }
+    let mut probe = top;
+    while probe >= lower {
+        if density.value(cx, x, probe, z) > 0.0 {
+            return probe as f32;
+        }
+        probe -= cell_height;
+    }
+    lower as f32
+}
+
+/// `Mth.floor(float)`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's saturating (int) narrowing"
+)]
+fn java_floor(value: f32) -> i32 {
+    let truncated = value as i32;
+    #[allow(clippy::cast_precision_loss, reason = "the comparison mirrors Java's")]
+    if value < truncated as f32 {
+        truncated - 1
+    } else {
+        truncated
+    }
+}
+
+/// `InterpolatedFunction.Sampler.sampleVolume`.
+#[allow(clippy::too_many_arguments)]
+fn interpolate_volume(
+    cx: &SamplerContext<'_>,
+    input: &Sampler,
+    cell_xz: i32,
+    cell_y: i32,
+    inv_xz: f32,
+    inv_y: f32,
+    out: &mut [f32],
+    volume: &DensityVolume,
+) {
+    let aligned = (volume.step_x == cell_xz || volume.size_x == 1)
+        && (volume.step_y == cell_y || volume.size_y == 1)
+        && (volume.step_z == cell_xz || volume.size_z == 1)
+        && volume.min_x.rem_euclid(cell_xz) == 0
+        && volume.min_y.rem_euclid(cell_y) == 0
+        && volume.min_z.rem_euclid(cell_xz) == 0;
+    if aligned {
+        input.volume(cx, out, volume);
+    } else if volume.step_x == 1 && volume.step_y == 1 && volume.step_z == 1 {
+        interpolate_blocks(cx, input, cell_xz, cell_y, inv_xz, inv_y, out, volume);
+    } else {
+        let blocks = DensityVolume::new(
+            [
+                volume.size_x * volume.step_x,
+                volume.size_y * volume.step_y,
+                volume.size_z * volume.step_z,
+            ],
+            [volume.min_x, volume.min_y, volume.min_z],
+        );
+        let mut buffer = vec![0.0; blocks.size()];
+        interpolate_blocks(
+            cx,
+            input,
+            cell_xz,
+            cell_y,
+            inv_xz,
+            inv_y,
+            &mut buffer,
+            &blocks,
+        );
+        for z in 0..volume.size_z {
+            for x in 0..volume.size_x {
+                for y in 0..volume.size_y {
+                    out[volume.index(x, y, z)] = buffer
+                        [blocks.index(x * volume.step_x, y * volume.step_y, z * volume.step_z)];
+                }
+            }
+        }
+    }
+}
+
+/// `sampleWithBlockStep`: the cell corners as one volume, then each cell filled by lerping
+/// along Z, then X, then stepping along Y.
+#[allow(clippy::too_many_arguments)]
+fn interpolate_blocks(
+    cx: &SamplerContext<'_>,
+    input: &Sampler,
+    cell_xz: i32,
+    cell_y: i32,
+    inv_xz: f32,
+    inv_y: f32,
+    out: &mut [f32],
+    volume: &DensityVolume,
+) {
+    let min_cell_x = volume.min_x.div_euclid(cell_xz);
+    let min_cell_y = volume.min_y.div_euclid(cell_y);
+    let min_cell_z = volume.min_z.div_euclid(cell_xz);
+    let count_x = volume.max_x().div_euclid(cell_xz) - min_cell_x + 1;
+    let count_y = volume.max_y().div_euclid(cell_y) - min_cell_y + 1;
+    let count_z = volume.max_z().div_euclid(cell_xz) - min_cell_z + 1;
+    let extra = |max: i32, cell: i32, count: i32| {
+        if max.rem_euclid(cell) == 0 {
+            count
+        } else {
+            count + 1
+        }
+    };
+    let cells = DensityVolume::with_steps(
+        [
+            extra(volume.max_x(), cell_xz, count_x),
+            extra(volume.max_y(), cell_y, count_y),
+            extra(volume.max_z(), cell_xz, count_z),
+        ],
+        [
+            min_cell_x * cell_xz,
+            min_cell_y * cell_y,
+            min_cell_z * cell_xz,
+        ],
+        [cell_xz, cell_y, cell_xz],
+    );
+    let mut corners = vec![0.0; cells.size()];
+    input.volume(cx, &mut corners, &cells);
+    let corner = |x: i32, y: i32, z: i32| corners[cells.index(x, y, z)];
+    for cell_z in 0..count_z {
+        let next_z = (cell_z + 1).min(cells.size_z - 1);
+        for cell_x in 0..count_x {
+            let next_x = (cell_x + 1).min(cells.size_x - 1);
+            let mut v000 = corner(cell_x, 0, cell_z);
+            let mut v100 = corner(next_x, 0, cell_z);
+            let mut v001 = corner(cell_x, 0, next_z);
+            let mut v101 = corner(next_x, 0, next_z);
+            for row in 0..count_y {
+                let next_y = (row + 1).min(cells.size_y - 1);
+                let v010 = corner(cell_x, next_y, cell_z);
+                let v110 = corner(next_x, next_y, cell_z);
+                let v011 = corner(cell_x, next_y, next_z);
+                let v111 = corner(next_x, next_y, next_z);
+                let output_x = cells.block_x(cell_x) - volume.min_x;
+                let output_y = cells.block_y(row) - volume.min_y;
+                let output_z = cells.block_z(cell_z) - volume.min_z;
+                let x0 = (-output_x).max(0);
+                let y0 = (-output_y).max(0);
+                let z0 = (-output_z).max(0);
+                let x1 = cell_xz.min(volume.size_x - output_x) - 1;
+                let y1 = cell_y.min(volume.size_y - output_y) - 1;
+                let z1 = cell_xz.min(volume.size_z - output_z) - 1;
+                #[allow(clippy::cast_precision_loss, reason = "small in-cell offsets")]
+                for z in z0..=z1 {
+                    let alpha_z = z as f32 * inv_xz;
+                    let v00 = lerp(alpha_z, v000, v001);
+                    let v01 = lerp(alpha_z, v010, v011);
+                    let v10 = lerp(alpha_z, v100, v101);
+                    let v11 = lerp(alpha_z, v110, v111);
+                    for x in x0..=x1 {
+                        let alpha_x = x as f32 * inv_xz;
+                        let v0 = lerp(alpha_x, v00, v10);
+                        let v1 = lerp(alpha_x, v01, v11);
+                        let step = (v1 - v0) * inv_y;
+                        let mut value = v0 + step * y0 as f32;
+                        let first = volume.index(output_x + x, output_y + y0, output_z + z);
+                        #[allow(clippy::cast_sign_loss, reason = "y1 >= y0 - 1")]
+                        for slot in &mut out[first..first + (y1 - y0 + 1) as usize] {
+                            *slot = value;
+                            value += step;
+                        }
+                    }
+                }
+                v000 = v010;
+                v100 = v110;
+                v001 = v011;
+                v101 = v111;
+            }
+        }
+    }
+}
+
+/// Builds sampler trees from the parsed graph for one noise setting
+/// (`DensityFunctionCompiler`). Cache ids are shared by every function it compiles.
+#[derive(Debug, Default)]
+pub(crate) struct SamplerCompiler {
+    info: FxHashMap<usize, (u8, Interval)>,
+    caches: FxHashMap<String, SamplerRef>,
+    next_cache: usize,
+}
+
+/// A compiled function and, when it is a slice, its axis, coordinate and compiled input (the
+/// compiler merges an X slice of a Z slice, or the reverse, into one XZ slice).
+type Compiled = (SamplerRef, Option<(Axis, i32, SamplerRef)>);
+
+const fn axis_bit(axis: Axis) -> u8 {
+    match axis {
+        Axis::X => AXIS_X,
+        Axis::Y => AXIS_Y,
+        Axis::Z => AXIS_Z,
+    }
+}
+
+impl SamplerCompiler {
+    /// Compiles one top-level function (`getSampler`).
+    pub(crate) fn compile(&mut self, expr: &Expr) -> SamplerRef {
+        self.rewrite(expr, AXIS_ALL).0
+    }
+
+    /// `SliceUniformAxes(parent).rewrite` fused with compilation: a function whose domain
+    /// lacks axes of its parent's is sliced at coordinate 0 on them.
+    fn rewrite(&mut self, expr: &Expr, parent: u8) -> Compiled {
+        if matches!(**expr, Node::Constant(_) | Node::Gradient { .. }) {
+            return self.compile_node(expr);
+        }
+        let axes = self.info(expr).0;
+        let compiled = self.compile_node(expr);
+        if axes == parent {
+            return compiled;
+        }
+        let mut existing = 0;
+        let mut node = expr;
+        while let Node::Slice { axis, input, .. } = &**node {
+            existing |= axis_bit(*axis);
+            node = input;
+        }
+        let removed = parent & !axes & !existing;
+        let mut compiled = compiled;
+        for axis in [Axis::X, Axis::Z, Axis::Y] {
+            if removed & axis_bit(axis) != 0 {
+                compiled = wrap_slice(axis, 0, compiled);
+            }
+        }
+        compiled
+    }
+
+    /// The domain axes and range of a parsed function (`domainAxes()`, `range()`).
+    #[allow(clippy::too_many_lines)]
+    fn info(&mut self, expr: &Expr) -> (u8, Interval) {
+        let key = Arc::as_ptr(expr) as usize;
+        if let Some(info) = self.info.get(&key) {
+            return *info;
+        }
+        let info = match &**expr {
+            Node::Constant(value) => (0, Interval::exact(*value)),
+            Node::Unary(operation, input) => {
+                let (axes, range) = self.info(input);
+                let range = match operation {
+                    Unary::Abs => Interval::abs(range),
+                    Unary::Square => Interval::square(range),
+                    Unary::Cube => Interval::map_monotonic(range, |v| v * v * v),
+                    Unary::HalfNegative => Interval::map_monotonic(range, |v| leaky_relu(0.5, v)),
+                    Unary::QuarterNegative => {
+                        Interval::map_monotonic(range, |v| leaky_relu(0.25, v))
+                    }
+                    Unary::Negate => Interval::sub(Interval::exact(0.0), range),
+                    Unary::Squeeze => Interval::map_monotonic(range, squeeze),
+                };
+                (axes, range)
+            }
+            Node::Binary(operation, left, right) => {
+                let (left_axes, left) = self.info(left);
+                let (right_axes, right) = self.info(right);
+                let range = match operation {
+                    Binary::Add => Interval::add(left, right),
+                    Binary::Sub => Interval::sub(left, right),
+                    Binary::Mul => Interval::mul(left, right),
+                    Binary::Div => Interval::mul(left, Interval::reciprocal(right)),
+                    Binary::Min => Interval::min(left, right),
+                    Binary::Max => Interval::max(left, right),
+                };
+                (left_axes | right_axes, range)
+            }
+            Node::Clamp { input, min, max } => {
+                let (axes, range) = self.info(input);
+                (axes, Interval::clamp(range, *min, *max))
+            }
+            Node::Gradient {
+                axis,
+                from_value,
+                to_value,
+                ..
+            } => (
+                axis_bit(*axis),
+                Interval::encapsulating_values(*from_value, *to_value),
+            ),
+            Node::Noise {
+                xz_scale,
+                y_scale,
+                shift_x,
+                shift_z,
+                range,
+                ..
+            } => {
+                let mut axes = AXIS_ALL;
+                if *y_scale == 0.0 {
+                    axes &= !AXIS_Y;
+                }
+                if *xz_scale == 0.0 {
+                    axes &= !(AXIS_X | AXIS_Z);
+                }
+                let axes = axes | self.info(shift_x).0 | self.info(shift_z).0;
+                (axes, Interval::of(-range, *range))
+            }
+            Node::Shift { range, .. } => (
+                AXIS_X | AXIS_Z,
+                Interval::mul(Interval::of(-range, *range), Interval::exact(4.0)),
+            ),
+            Node::Blended(sampler) => {
+                let bound = sampler.range_bound();
+                (AXIS_ALL, Interval::of(-bound, bound))
+            }
+            Node::RangeChoice {
+                input,
+                inside,
+                outside,
+                ..
+            } => {
+                let input_axes = self.info(input).0;
+                let (inside_axes, inside) = self.info(inside);
+                let (outside_axes, outside) = self.info(outside);
+                (
+                    input_axes | inside_axes | outside_axes,
+                    Interval::encapsulating(&[inside, outside]),
+                )
+            }
+            Node::Lerp {
+                alpha,
+                first,
+                second,
+            } => {
+                let (alpha_axes, alpha) = self.info(alpha);
+                let (first_axes, first) = self.info(first);
+                let (second_axes, second) = self.info(second);
+                (
+                    alpha_axes | first_axes | second_axes,
+                    Interval::lerp(alpha, first, second),
+                )
+            }
+            Node::Interpolated { input, .. } | Node::Cache { input, .. } => self.info(input),
+            Node::Spline { .. } => {
+                let mut coordinates = Vec::new();
+                let tree = spline_tree(expr, &mut coordinates);
+                let mut axes = 0;
+                let ranges: Vec<Interval> = coordinates
+                    .iter()
+                    .map(|(_, coordinate)| {
+                        let (coordinate_axes, range) = self.info(coordinate);
+                        axes |= coordinate_axes;
+                        range
+                    })
+                    .collect();
+                (axes, tree.range(&ranges))
+            }
+            Node::Slice { axis, input, .. } => {
+                let (axes, range) = self.info(input);
+                (axes & !axis_bit(*axis), range)
+            }
+            Node::Distance { .. } => (AXIS_ALL, Interval::of(0.0, f32::INFINITY)),
+            Node::IntervalSelect {
+                input, functions, ..
+            } => {
+                let mut axes = self.info(input).0;
+                let mut ranges = Vec::with_capacity(functions.len());
+                for function in functions {
+                    let (function_axes, range) = self.info(function);
+                    axes |= function_axes;
+                    ranges.push(range);
+                }
+                (axes, Interval::encapsulating(&ranges))
+            }
+            Node::FindTopSurface {
+                density,
+                lower,
+                upper,
+                ..
+            } => {
+                let density_axes = self.info(density).0;
+                let (upper_axes, upper) = self.info(upper);
+                #[allow(clippy::cast_precision_loss, reason = "a small block height")]
+                let lower = constant_i32(lower) as f32;
+                (
+                    (density_axes | upper_axes) & !AXIS_Y,
+                    Interval::of(lower, java_max(lower, upper.max)),
+                )
+            }
+            Node::Beardifier => (AXIS_ALL, Interval::INFINITE),
+            Node::FreshBlendAlpha => (AXIS_X | AXIS_Z, Interval::of(0.0, 1.0)),
+            Node::FreshZero => (AXIS_X | AXIS_Z, Interval::INFINITE),
+            Node::EndOuterIslands => (AXIS_X | AXIS_Z, Interval::of(-0.843_75, 0.5625)),
+        };
+        self.info.insert(key, info);
+        info
+    }
+}
+
+/// The spline tree of a `minecraft:spline` node; `coordinates` collects each distinct
+/// coordinate (by its JSON).
+fn spline_tree(expr: &Expr, coordinates: &mut Vec<(String, Expr)>) -> SplineTree {
+    match &**expr {
+        Node::Constant(value) => SplineTree::Constant(*value),
+        Node::Spline {
+            coordinate,
+            coordinate_key,
+            points,
+        } => {
+            let index = coordinates
+                .iter()
+                .position(|(key, _)| key == coordinate_key)
+                .unwrap_or_else(|| {
+                    coordinates.push((coordinate_key.clone(), Arc::clone(coordinate)));
+                    coordinates.len() - 1
+                });
+            SplineTree::Multipoint {
+                coordinate: index,
+                locations: points.iter().map(|point| point.location).collect(),
+                values: points
+                    .iter()
+                    .map(|point| spline_tree(&point.value, coordinates))
+                    .collect(),
+                derivatives: points.iter().map(|point| point.derivative).collect(),
+            }
+        }
+        // The data codec only allows constants and nested splines as values.
+        _ => SplineTree::Constant(0.0),
+    }
+}
+
+impl SamplerCompiler {
+    /// Compiles one function whose children are rewritten for its own domain.
+    #[allow(clippy::too_many_lines)]
+    fn compile_node(&mut self, expr: &Expr) -> Compiled {
+        let axes = self.info(expr).0;
+        let sampler = match &**expr {
+            Node::Constant(value) => Sampler::Constant(*value),
+            Node::Unary(operation, input) => {
+                let input = self.child(input, axes);
+                match operation {
+                    Unary::Abs => Sampler::Abs(input),
+                    Unary::Cube => Sampler::Cube(input),
+                    Unary::HalfNegative => Sampler::LeakyRelu(input, 0.5),
+                    Unary::Negate => Sampler::Negate(input),
+                    Unary::QuarterNegative => Sampler::LeakyRelu(input, 0.25),
+                    Unary::Square => Sampler::Square(input),
+                    Unary::Squeeze => Sampler::Squeeze(input),
+                }
+            }
+            Node::Binary(operation, left_expr, right_expr) => {
+                let left = self.child(left_expr, axes);
+                let right = self.child(right_expr, axes);
+                let left_constant = constant(left_expr);
+                let right_constant = constant(right_expr);
+                match operation {
+                    Binary::Add => match (left_constant, right_constant) {
+                        (Some(value), _) => Sampler::ConstAdd(right, value),
+                        (None, Some(value)) => Sampler::ConstAdd(left, value),
+                        (None, None) => Sampler::Add(left, right),
+                    },
+                    Binary::Sub => match (left_constant, right_constant) {
+                        (Some(value), _) => Sampler::ConstSub(value, right),
+                        (None, Some(value)) => Sampler::ConstAdd(left, -value),
+                        (None, None) => Sampler::Sub(left, right),
+                    },
+                    Binary::Mul => match (left_constant, right_constant) {
+                        (Some(value), _) => Sampler::ConstMul(right, value),
+                        (None, Some(value)) => Sampler::ConstMul(left, value),
+                        (None, None) => Sampler::Mul(left, right),
+                    },
+                    Binary::Div => match (left_constant, right_constant) {
+                        (Some(value), _) => Sampler::ConstDiv(value, right),
+                        (None, Some(value)) => Sampler::ConstMul(left, 1.0 / value),
+                        (None, None) => Sampler::Div(left, right),
+                    },
+                    Binary::Min | Binary::Max => {
+                        let left_range = self.info(left_expr).1;
+                        let right_range = self.info(right_expr).1;
+                        let is_min = matches!(operation, Binary::Min);
+                        // Non-overlapping inputs always pick the same side.
+                        let (left_wins, right_wins) = if is_min {
+                            (
+                                left_range.max < right_range.min,
+                                right_range.max < left_range.min,
+                            )
+                        } else {
+                            (
+                                left_range.min > right_range.max,
+                                right_range.min > left_range.max,
+                            )
+                        };
+                        if left_wins {
+                            return (left, None);
+                        }
+                        if right_wins {
+                            return (right, None);
+                        }
+                        match (left_constant, right_constant, is_min) {
+                            (Some(value), _, true) => Sampler::ConstMin(right, value),
+                            (None, Some(value), true) => Sampler::ConstMin(left, value),
+                            (None, None, true) => Sampler::Min(left, right, right_range.min),
+                            (Some(value), _, false) => Sampler::ConstMax(right, value),
+                            (None, Some(value), false) => Sampler::ConstMax(left, value),
+                            (None, None, false) => Sampler::Max(left, right, right_range.max),
+                        }
+                    }
+                }
+            }
+            Node::Clamp { input, min, max } => Sampler::Clamp(self.child(input, axes), *min, *max),
+            Node::Gradient {
+                axis,
+                from_coordinate,
+                to_coordinate,
+                from_value,
+                to_value,
+            } => {
+                let range = to_coordinate - from_coordinate;
+                #[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotion")]
+                let factor = (to_value - from_value) / range as f32;
+                Sampler::Gradient {
+                    axis: *axis,
+                    from: *from_coordinate,
+                    min: (*from_coordinate).min(*to_coordinate),
+                    max: (*from_coordinate).max(*to_coordinate),
+                    from_value: *from_value,
+                    factor,
+                }
+            }
+            Node::Noise {
+                sampler,
+                xz_scale,
+                y_scale,
+                shift_x,
+                shift_z,
+                ..
+            } => {
+                let zero = |expr: &Expr| {
+                    constant(expr).is_some_and(|value| value.to_bits() == 0.0f32.to_bits())
+                };
+                if zero(shift_x) && zero(shift_z) {
+                    Sampler::Noise {
+                        noise: Arc::clone(sampler),
+                        xz_scale: *xz_scale,
+                        y_scale: *y_scale,
+                    }
+                } else {
+                    Sampler::ShiftedXz {
+                        shift_x: self.child(shift_x, axes),
+                        shift_z: self.child(shift_z, axes),
+                        noise: Arc::clone(sampler),
+                        xz_scale: *xz_scale,
+                        y_scale: *y_scale,
+                    }
+                }
+            }
+            Node::Shift { sampler, kind, .. } => match kind {
+                ShiftKind::A => Sampler::ConstMul(
+                    Arc::new(Sampler::Noise {
+                        noise: Arc::clone(sampler),
+                        xz_scale: 0.25,
+                        y_scale: 0.0,
+                    }),
+                    4.0,
+                ),
+                ShiftKind::B => Sampler::ShiftB(Arc::clone(sampler)),
+            },
+            Node::Blended(blended) => {
+                let (min_limit, max_limit, main) = blended.stacks();
+                let (xz_multiplier, y_multiplier, xz_factor, y_factor) = blended.scales();
+                let noise = |stack: &Arc<NoiseStack>, xz_scale: f64, y_scale: f64| {
+                    Arc::new(Sampler::Noise {
+                        noise: Arc::clone(stack),
+                        xz_scale,
+                        y_scale,
+                    })
+                };
+                let main = noise(main, xz_multiplier / xz_factor, y_multiplier / y_factor);
+                Sampler::Lerp {
+                    alpha: Arc::new(Sampler::Clamp(
+                        Arc::new(Sampler::ConstAdd(main, 0.5)),
+                        0.0,
+                        1.0,
+                    )),
+                    first: noise(min_limit, xz_multiplier, y_multiplier),
+                    second: noise(max_limit, xz_multiplier, y_multiplier),
+                }
+            }
+            Node::RangeChoice {
+                input,
+                min,
+                max,
+                inside,
+                outside,
+            } => {
+                let input_sampler = self.child(input, axes);
+                match (constant(inside), constant(outside)) {
+                    (Some(inside), Some(outside)) => Sampler::RangeChoiceConst {
+                        input: input_sampler,
+                        min: *min,
+                        max: *max,
+                        inside,
+                        outside,
+                    },
+                    _ => Sampler::RangeChoice {
+                        input: input_sampler,
+                        min: *min,
+                        max: *max,
+                        inside: self.child(inside, axes),
+                        outside: self.child(outside, axes),
+                    },
+                }
+            }
+            Node::Lerp {
+                alpha,
+                first,
+                second,
+            } => {
+                let alpha_sampler = self.child(alpha, axes);
+                let first_sampler = self.child(first, axes);
+                let second_sampler = self.child(second, axes);
+                if let Some(first) = constant(first) {
+                    Sampler::LerpConstFirst {
+                        alpha: alpha_sampler,
+                        first,
+                        second: second_sampler,
+                    }
+                } else if let Some(second) = constant(second) {
+                    Sampler::LerpConstSecond {
+                        alpha: alpha_sampler,
+                        first: first_sampler,
+                        second,
+                    }
+                } else {
+                    Sampler::Lerp {
+                        alpha: alpha_sampler,
+                        first: first_sampler,
+                        second: second_sampler,
+                    }
+                }
+            }
+            Node::Interpolated {
+                input,
+                cell_size_xz,
+                cell_size_y,
+            } => {
+                #[allow(clippy::cast_precision_loss, reason = "small positive cell sizes")]
+                let (inv_xz, inv_y) = (1.0 / *cell_size_xz as f32, 1.0 / *cell_size_y as f32);
+                Sampler::Interpolated {
+                    input: self.child(input, axes),
+                    cell_xz: *cell_size_xz,
+                    cell_y: *cell_size_y,
+                    inv_xz,
+                    inv_y,
+                }
+            }
+            Node::Spline { .. } => {
+                let mut coordinates = Vec::new();
+                let root = spline_tree(expr, &mut coordinates);
+                let coordinates = coordinates
+                    .iter()
+                    .map(|(_, coordinate)| self.child(coordinate, axes))
+                    .collect();
+                Sampler::Spline(Box::new(SplineSampler { root, coordinates }))
+            }
+            Node::Slice {
+                axis,
+                coordinate,
+                input,
+            } => return wrap_slice(*axis, *coordinate, self.rewrite(input, axes)),
+            Node::Distance { metric, point } => Sampler::Distance {
+                metric: *metric,
+                point: *point,
+            },
+            Node::IntervalSelect {
+                input,
+                thresholds,
+                functions,
+            } => {
+                let input = self.child(input, axes);
+                if thresholds.len() == 1 {
+                    Sampler::SingleThreshold {
+                        input,
+                        threshold: thresholds[0],
+                        below: self.child(&functions[0], axes),
+                        above: self.child(&functions[functions.len() - 1], axes),
+                    }
+                } else {
+                    Sampler::IntervalSelect {
+                        input,
+                        thresholds: thresholds.clone(),
+                        functions: functions
+                            .iter()
+                            .map(|function| self.child(function, axes))
+                            .collect(),
+                    }
+                }
+            }
+            Node::FindTopSurface {
+                density,
+                lower,
+                upper,
+                cell_height,
+            } => {
+                let finder = Sampler::FindTopSurface {
+                    density: self.child(density, axes),
+                    upper: self.child(upper, axes),
+                    lower: constant_i32(lower),
+                    cell_height: *cell_height,
+                };
+                Sampler::SliceY(Arc::new(finder), 0)
+            }
+            Node::Beardifier => Sampler::Beardifier,
+            Node::FreshBlendAlpha => Sampler::Constant(1.0),
+            Node::FreshZero | Node::EndOuterIslands => Sampler::Constant(0.0),
+            Node::Cache { input, key } => return (self.prepared(input, key), None),
+        };
+        (Arc::new(sampler), None)
+    }
+
+    fn child(&mut self, expr: &Expr, parent: u8) -> SamplerRef {
+        self.rewrite(expr, parent).0
+    }
+
+    /// `reuseOrPrepareCache`: one cache id per distinct input, its input compiled as a
+    /// top-level function.
+    fn prepared(&mut self, input: &Expr, key: &str) -> SamplerRef {
+        if let Some(sampler) = self.caches.get(key) {
+            return Arc::clone(sampler);
+        }
+        let id = self.next_cache;
+        self.next_cache += 1;
+        let input = self.rewrite(input, AXIS_ALL).0;
+        let sampler = Arc::new(Sampler::Cache { id, input });
+        self.caches.insert(key.to_owned(), Arc::clone(&sampler));
+        sampler
+    }
+}
+
+/// Wraps a compiled function in a slice (`SliceFunction.compileSampler`).
+fn wrap_slice(axis: Axis, coordinate: i32, (input, top): Compiled) -> Compiled {
+    let sampler = match (axis, top) {
+        (Axis::X, Some((Axis::Z, slice_z, inner))) => Sampler::SliceXz(inner, coordinate, slice_z),
+        (Axis::Z, Some((Axis::X, slice_x, inner))) => Sampler::SliceXz(inner, slice_x, coordinate),
+        (Axis::X, _) => Sampler::SliceX(Arc::clone(&input), coordinate),
+        (Axis::Y, _) => Sampler::SliceY(Arc::clone(&input), coordinate),
+        (Axis::Z, _) => Sampler::SliceZ(Arc::clone(&input), coordinate),
+    };
+    (Arc::new(sampler), Some((axis, coordinate, input)))
+}
+
+/// The value of a constant node.
+fn constant(expr: &Expr) -> Option<f32> {
+    match **expr {
+        Node::Constant(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// The integer value of a constant node (`find_top_surface`'s integer lower bound).
+#[allow(clippy::cast_possible_truncation, reason = "the codec reads an int")]
+fn constant_i32(expr: &Expr) -> i32 {
+    constant(expr).map_or(0, |value| value as i32)
+}

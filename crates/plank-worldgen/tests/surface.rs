@@ -3,11 +3,10 @@
 use plank_data::blocks;
 use plank_data::dimension::dimension_type;
 use plank_data::worldgen::{MATERIAL_CONDITIONS, MATERIAL_RULES};
-use plank_ports::ChunkGenerator;
 use plank_types::ChunkPos;
 use plank_worldgen::biome::MultiNoiseBiomeSource;
 use plank_worldgen::carver::CarverSet;
-use plank_worldgen::density::{DensityCompiler, NoiseGenerator};
+use plank_worldgen::density::{ChunkNoise, DensityContext, NoiseGenerator};
 use plank_worldgen::material::{MaterialCompiler, SurfaceGenerator};
 
 #[test]
@@ -155,15 +154,19 @@ fn overworld_post_surface_chunks_match_vanilla_26_3() {
     let biome_source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
 
     for (seed, chunk_x, chunk_z, expected_hash, expected_counts) in cases {
-        let settings = DensityCompiler::new(seed)
-            .compile_settings("minecraft:overworld")
-            .unwrap();
+        // The oracle samples the final density block by block through one noise chunk, then
+        // surfaces (and carves) with that noise chunk.
         let generator = NoiseGenerator::new(seed, "minecraft:overworld").unwrap();
-        let mut chunk = generator.generate(ChunkPos::new(chunk_x, chunk_z), overworld);
+        let settings = generator.settings();
+        let pos = ChunkPos::new(chunk_x, chunk_z);
+        let volume = settings
+            .chunk_volume(pos, overworld.min_y, overworld.height)
+            .unwrap();
+        let noise = ChunkNoise::new(settings, volume, DensityContext::EMPTY);
+        let mut chunk = generator.fill_per_block(&noise, pos, overworld);
         biome_source.fill_chunk(settings.router(), &mut chunk);
-        SurfaceGenerator::new(seed, "minecraft:overworld", &settings)
-            .unwrap()
-            .apply(&mut chunk);
+        let surface = SurfaceGenerator::new(seed, "minecraft:overworld", settings).unwrap();
+        surface.apply_with(&mut chunk, &noise);
 
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         let mut counts = [0usize; 15];
@@ -217,16 +220,20 @@ fn overworld_post_carver_chunks_match_vanilla_26_3() {
     let carvers = CarverSet::overworld().unwrap();
 
     for (seed, chunk_x, chunk_z, expected_hash) in cases {
-        let settings = DensityCompiler::new(seed)
-            .compile_settings("minecraft:overworld")
-            .unwrap();
+        // The oracle samples the final density block by block through one noise chunk, then
+        // surfaces (and carves) with that noise chunk.
         let generator = NoiseGenerator::new(seed, "minecraft:overworld").unwrap();
-        let mut chunk = generator.generate(ChunkPos::new(chunk_x, chunk_z), overworld);
+        let settings = generator.settings();
+        let pos = ChunkPos::new(chunk_x, chunk_z);
+        let volume = settings
+            .chunk_volume(pos, overworld.min_y, overworld.height)
+            .unwrap();
+        let noise = ChunkNoise::new(settings, volume, DensityContext::EMPTY);
+        let mut chunk = generator.fill_per_block(&noise, pos, overworld);
         biome_source.fill_chunk(settings.router(), &mut chunk);
-        SurfaceGenerator::new(seed, "minecraft:overworld", &settings)
-            .unwrap()
-            .apply(&mut chunk);
-        carvers.carve(seed, &settings, &mut chunk).unwrap();
+        let surface = SurfaceGenerator::new(seed, "minecraft:overworld", settings).unwrap();
+        surface.apply_with(&mut chunk, &noise);
+        carvers.carve_with_noise(seed, settings, &surface, &mut chunk, &noise);
 
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         for y in chunk.min_y()..chunk.min_y() + i32::try_from(chunk.height()).unwrap() {

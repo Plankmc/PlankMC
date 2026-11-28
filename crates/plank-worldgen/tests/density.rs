@@ -5,7 +5,9 @@ use plank_data::blocks;
 use plank_data::dimension::dimension_type;
 use plank_ports::ChunkGenerator;
 use plank_types::ChunkPos;
-use plank_worldgen::density::{DensityCompiler, DensityPos, NoiseChunk, NoiseGenerator};
+use plank_worldgen::density::{
+    ChunkNoise, DensityCompiler, DensityContext, DensityPos, NoiseChunk, NoiseGenerator,
+};
 
 const SETTINGS: &[&str] = &[
     "minecraft:amplified",
@@ -173,6 +175,7 @@ fn overworld_router_matches_vanilla_26_3() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one table of oracle cases")]
 fn overworld_aquifer_chunks_match_vanilla_26_3() {
     let cases = [
         (
@@ -243,9 +246,15 @@ fn overworld_aquifer_chunks_match_vanilla_26_3() {
     let overworld = dimension_type("minecraft:overworld").unwrap();
 
     for (seed, region, chunk_x, chunk_z, expected_hash, expected_counts) in cases {
-        let chunk = NoiseGenerator::new(seed, "minecraft:overworld")
-            .unwrap()
-            .generate(ChunkPos::new(chunk_x, chunk_z), overworld);
+        // The oracle samples the final density block by block through one noise chunk.
+        let generator = NoiseGenerator::new(seed, "minecraft:overworld").unwrap();
+        let pos = ChunkPos::new(chunk_x, chunk_z);
+        let volume = generator
+            .settings()
+            .chunk_volume(pos, overworld.min_y, overworld.height)
+            .unwrap();
+        let noise = ChunkNoise::new(generator.settings(), volume, DensityContext::EMPTY);
+        let chunk = generator.fill_per_block(&noise, pos, overworld);
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         let mut counts = [0usize; 4];
         for z in 0usize..16 {
