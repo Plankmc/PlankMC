@@ -78,11 +78,31 @@ fn count(world: &MemoryWorld, center: BlockPos, radius: i32, height: i32, block:
 fn saplings_grow_trees_by_bone_meal() {
     for (sapling, log, leaves) in [
         ("oak_sapling", "minecraft:oak_log", "minecraft:oak_leaves"),
-        ("birch_sapling", "minecraft:birch_log", "minecraft:birch_leaves"),
-        ("spruce_sapling", "minecraft:spruce_log", "minecraft:spruce_leaves"),
-        ("acacia_sapling", "minecraft:acacia_log", "minecraft:acacia_leaves"),
-        ("cherry_sapling", "minecraft:cherry_log", "minecraft:cherry_leaves"),
-        ("jungle_sapling", "minecraft:jungle_log", "minecraft:jungle_leaves"),
+        (
+            "birch_sapling",
+            "minecraft:birch_log",
+            "minecraft:birch_leaves",
+        ),
+        (
+            "spruce_sapling",
+            "minecraft:spruce_log",
+            "minecraft:spruce_leaves",
+        ),
+        (
+            "acacia_sapling",
+            "minecraft:acacia_log",
+            "minecraft:acacia_leaves",
+        ),
+        (
+            "cherry_sapling",
+            "minecraft:cherry_log",
+            "minecraft:cherry_leaves",
+        ),
+        (
+            "jungle_sapling",
+            "minecraft:jungle_log",
+            "minecraft:jungle_leaves",
+        ),
     ] {
         let mut world = world_on("grass_block");
         world.put(C, s(sapling));
@@ -91,7 +111,10 @@ fn saplings_grow_trees_by_bone_meal() {
         assert!(count(&world, C, 8, 30, log) >= 3, "{sapling}");
         assert!(count(&world, C, 8, 30, leaves) >= 10, "{sapling}");
         // The trunk replaced the sapling and the grass below became dirt.
-        assert_eq!(name(world.state(BlockPos::new(C.x, 63, C.z))), "minecraft:dirt");
+        assert_eq!(
+            name(world.state(BlockPos::new(C.x, 63, C.z))),
+            "minecraft:dirt"
+        );
     }
 }
 
@@ -99,7 +122,10 @@ fn saplings_grow_trees_by_bone_meal() {
 fn two_by_two_trees_grow_at_the_north_west_corner() {
     let mut world = world_on("grass_block");
     for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-        world.put(BlockPos::new(C.x + dx, C.y, C.z + dz), s("dark_oak_sapling"));
+        world.put(
+            BlockPos::new(C.x + dx, C.y, C.z + dz),
+            s("dark_oak_sapling"),
+        );
     }
     let grown = meal_until(&mut world, C, 200, |world| {
         name(world.state(C)) == "minecraft:dark_oak_log"
@@ -223,19 +249,26 @@ fn bone_meal_flowers_follow_the_biome() {
         .unwrap();
     let flowers = live().bone_meal_features(plains);
     assert!(!flowers.is_empty());
-    assert!(flowers.iter().all(|id| id == "minecraft:flower_plain"), "{flowers:?}");
+    assert!(
+        flowers.iter().all(|id| id == "minecraft:flower_plain"),
+        "{flowers:?}"
+    );
 
     // The tag list is the data's.
     let tags: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/26.3/tags.json"))
-            .unwrap(),
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data/26.3/tags.json"
+        ))
+        .unwrap(),
     )
     .unwrap();
-    let listed: Vec<&str> = tags["minecraft:worldgen/feature"]["minecraft:can_spawn_from_bone_meal"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|id| id.as_str().unwrap())
-        .collect();
+    let listed: Vec<&str> =
+        tags["minecraft:worldgen/feature"]["minecraft:can_spawn_from_bone_meal"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap())
+            .collect();
     assert_eq!(listed, CAN_SPAWN_FROM_BONE_MEAL);
 }

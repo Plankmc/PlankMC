@@ -71,19 +71,17 @@ use plank_types::{BlockPos, ChunkPos};
 
 /// Rows where Plank differs from Paper on purpose, per test (`(test, pin)`); a pin must cover a
 /// row of its test.
-const KNOWN_GROWTH: &[(&str, Known)] = &[
-    (
-        "growth_converged",
-        Known {
-            label: "night: turtle eggs",
-            paper: Expect::Is("air 4"),
-            plank: Expect::Has("hatch=2"),
-            why: "mob-hatching blocks run their stages without the mob (M9b design D14, \
+const KNOWN_GROWTH: &[(&str, Known)] = &[(
+    "growth_converged",
+    Known {
+        label: "night: turtle eggs",
+        paper: Expect::Is("air 4"),
+        plank: Expect::Has("hatch=2"),
+        why: "mob-hatching blocks run their stages without the mob (M9b design D14, \
                   known-differences \"Mob-hatching blocks\", M10): Plank keeps a turtle egg at \
                   hatch 2, Paper hatches it (the block goes, turtles spawn)",
-        },
-    ),
-];
+    },
+)];
 
 // =============================================================================================
 // Running and comparing
@@ -1418,8 +1416,11 @@ fn converged_rows(s: &mut TickScript<'_>, states: &HashMap<BlockPos, String>) {
     // checks that a tree grew: a log where the sapling stood, leaves, no sapling left.
     let tree = cuboid(SAPLING_BOX.0, SAPLING_BOX.1);
     let has = |block: &str| {
-        tree.iter()
-            .any(|pos| states.get(pos).is_some_and(|state| block_of(state) == block))
+        tree.iter().any(|pos| {
+            states
+                .get(pos)
+                .is_some_and(|state| block_of(state) == block)
+        })
     };
     let trunk = states
         .get(&p(-8, -60, 40))

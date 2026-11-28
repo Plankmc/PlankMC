@@ -1261,7 +1261,12 @@ fn roll_seed(skip: &[i32], chance: f64, pass: bool) -> i64 {
 #[test]
 fn feature_targets_grow() {
     for (block_name, soil, feature, chance) in [
-        ("brown_mushroom", "dirt", "minecraft:huge_brown_mushroom", 0.4),
+        (
+            "brown_mushroom",
+            "dirt",
+            "minecraft:huge_brown_mushroom",
+            0.4,
+        ),
         ("red_mushroom", "dirt", "minecraft:huge_red_mushroom", 0.4),
         (
             "crimson_fungus",
@@ -1276,7 +1281,12 @@ fn feature_targets_grow() {
             0.4,
         ),
         ("azalea", "moss_block", "minecraft:azalea_tree", 0.45),
-        ("flowering_azalea", "moss_block", "minecraft:azalea_tree", 0.45),
+        (
+            "flowering_azalea",
+            "moss_block",
+            "minecraft:azalea_tree",
+            0.45,
+        ),
     ] {
         // A passing roll: one bone meal, 1505, the feature at the block.
         let mut world = on_soil(soil);
@@ -1353,7 +1363,10 @@ fn feature_targets_grow() {
         let mut world = MemoryWorld::new();
         world.put(C, s(block_name));
         world.put(up(C), s("stone"));
-        assert!(!is_valid_target(&mut world, s(block_name), C), "{block_name}");
+        assert!(
+            !is_valid_target(&mut world, s(block_name), C),
+            "{block_name}"
+        );
     }
 
     // A grass block: 128 walks; the first starts above the block without a step, and every
@@ -1442,11 +1455,17 @@ fn saplings_grow_trees() {
         .unwrap();
     let state = world.state(C);
     let untouched = world.context_ref().random.clone();
-    world.behaviour().random_tick(&mut world, state, C, &mut random);
+    world
+        .behaviour()
+        .random_tick(&mut world, state, C, &mut random);
     assert_eq!(fake.calls().len(), 1);
     assert_eq!(world.state(C), s("oak_log"));
     assert!(world.changed().contains(&C));
-    assert_eq!(world.context_ref().random, untouched, "the tick random draws");
+    assert_eq!(
+        world.context_ref().random,
+        untouched,
+        "the tick random draws"
+    );
 }
 
 /// Paper's capture after a tree: a recorded bee nest gets two or three bees, each with
@@ -1463,7 +1482,10 @@ fn captured_bee_nests_get_bees() {
     let mut expected = LegacyRandom::new(42);
     let count = 2 + expected.next_int_bounded(2);
     let ticks: Vec<i32> = (0..count).map(|_| expected.next_int_bounded(599)).collect();
-    let bees = match world.block_entity(at).and_then(|entity| entity.nbt.get("bees")) {
+    let bees = match world
+        .block_entity(at)
+        .and_then(|entity| entity.nbt.get("bees"))
+    {
         Some(plank_nbt::Tag::List(list)) => list.clone(),
         other => panic!("no bees: {other:?}"),
     };

@@ -105,7 +105,7 @@ struct WorldArgs {
     /// `generator-settings` JSON (flat layers), as in `server.properties`.
     #[arg(long)]
     generator_settings: Option<String>,
-    /// Generate structures (Paper side; Plank generates none yet).
+    /// Generate structures (both servers).
     #[arg(long)]
     structures: bool,
 }

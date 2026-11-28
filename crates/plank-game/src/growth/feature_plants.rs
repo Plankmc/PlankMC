@@ -55,10 +55,9 @@ fn huge_fungus(state: u16) -> Option<(&'static str, &'static str)> {
             "minecraft:crimson_fungus_planted",
             "minecraft:crimson_nylium",
         )),
-        "minecraft:warped_fungus" => Some((
-            "minecraft:warped_fungus_planted",
-            "minecraft:warped_nylium",
-        )),
+        "minecraft:warped_fungus" => {
+            Some(("minecraft:warped_fungus_planted", "minecraft:warped_nylium"))
+        }
         _ => None,
     }
 }
@@ -160,9 +159,7 @@ pub fn grass_perform(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
             let dz = random.next_int_bounded(3) - 1;
             at = BlockPos::new(at.x + dx, at.y + dy, at.z + dz);
             let below = world.state(relative(at, Direction::Down));
-            if name(below) != name(state)
-                || is_collision_shape_full_block(world.state(at))
-            {
+            if name(below) != name(state) || is_collision_shape_full_block(world.state(at)) {
                 continue 'walks;
             }
         }

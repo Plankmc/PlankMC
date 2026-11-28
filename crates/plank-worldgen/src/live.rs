@@ -26,10 +26,10 @@ use std::sync::Mutex;
 
 use plank_data::dimension::dimension_type;
 use plank_game::environment::biome_zoom::noise_biome;
+use plank_game::world::BlockWorld;
 use plank_game::world::features::{FeaturePlacer, FeatureRandom};
 use plank_game::world::flags::{UPDATE_LIMIT, UpdateFlags};
 use plank_game::world::ticks::{TickKind, TickPriority, schedule_tick};
-use plank_game::world::BlockWorld;
 use plank_types::{BlockPos, ChunkPos};
 use plank_world::{Chunk, SavedTick};
 use serde_json::Value;
@@ -118,14 +118,9 @@ impl LiveFeatures {
         let placed = {
             let view = world.as_dyn();
             let fallback = |x: i32, y: i32, z: i32| noise_biome(view, x, y, z);
-            let mut level = FeatureLevel::new(
-                &mut chunks,
-                origin.chunk(),
-                0,
-                heights.sea_level,
-                &fallback,
-            )
-            .live(&mut writes, zoom_seed, region_random.clone());
+            let mut level =
+                FeatureLevel::new(&mut chunks, origin.chunk(), 0, heights.sea_level, &fallback)
+                    .live(&mut writes, zoom_seed, region_random.clone());
             let mut context = FeatureContext {
                 level: &mut level,
                 heights,
@@ -186,7 +181,8 @@ fn snapshot(world: &dyn BlockWorld, center: ChunkPos) -> HashMap<ChunkPos, Proto
         for dz in -1..=1 {
             let pos = ChunkPos::new(center.x + dx, center.z + dz);
             let chunk = world.chunk_at(pos).cloned().or_else(|| {
-                dimension_type("minecraft:overworld").map(|dimension| Chunk::empty(pos, dimension, 0))
+                dimension_type("minecraft:overworld")
+                    .map(|dimension| Chunk::empty(pos, dimension, 0))
             });
             if let Some(chunk) = chunk {
                 let mut proto = ProtoChunk::new(chunk);

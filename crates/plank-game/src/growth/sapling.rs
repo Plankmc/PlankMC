@@ -162,9 +162,7 @@ pub fn grower(state: u16) -> Option<Grower> {
                 Some(7),
             ),
             "minecraft:dark_oak_sapling" => (&[], &[("minecraft:dark_oak", 1)], &[], None),
-            "minecraft:pale_oak_sapling" => {
-                (&[], &[("minecraft:pale_oak_bonemeal", 1)], &[], None)
-            }
+            "minecraft:pale_oak_sapling" => (&[], &[("minecraft:pale_oak_bonemeal", 1)], &[], None),
             "minecraft:poplar_sapling" => (
                 &[
                     ("minecraft:red_poplar", 1),
@@ -241,11 +239,7 @@ type Square = [(BlockPos, u16); 4];
 /// `TreeGrower.findTwoByTwoSaplingPos`: the first 2×2 square of the same block that holds
 /// `pos` (offsets 0 and −1 on x, then z): its north-west offset and its four cells with their
 /// states.
-fn two_by_two(
-    world: &dyn BlockWorld,
-    state: u16,
-    pos: BlockPos,
-) -> Option<(i32, i32, Square)> {
+fn two_by_two(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> Option<(i32, i32, Square)> {
     for dx in [0, -1] {
         for dz in [0, -1] {
             let cells = [(dx, dz), (dx + 1, dz), (dx, dz + 1), (dx + 1, dz + 1)].map(|(x, z)| {

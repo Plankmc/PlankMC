@@ -8,7 +8,7 @@
 //! as Plank sends them. Light nibbles map like Plank's packet encoder: `Null` and `Hidden` →
 //! `Null`, `Uninit` → `Empty`, `Init` → `Data`.
 //!
-//! `level_type = normal` uses the vanilla overworld generator (M12, no structures).
+//! `level_type = normal` uses the vanilla overworld generator (M12); structures follow `WorldSpec::structures`.
 //!
 //! Of the vanilla `generator-settings` JSON only `layers` (`block` = a block id, placed in its
 //! default state; `height`) and `biome` (default `minecraft:plains`) are used: Plank's flat
@@ -175,7 +175,12 @@ pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
     details.insert(
         "generator".to_owned(),
         match (&spec.level_type, &spec.generator_settings) {
-            (LevelType::Normal, _) => "noise overworld (no structures)".to_owned(),
+            (LevelType::Normal, _) => if spec.structures {
+                "noise overworld with structures"
+            } else {
+                "noise overworld (no structures)"
+            }
+            .to_owned(),
             (_, None) => "flat (classic preset)".to_owned(),
             (_, Some(json)) => format!("flat ({json})"),
         },

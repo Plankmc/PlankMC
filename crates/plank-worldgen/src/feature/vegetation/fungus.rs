@@ -215,7 +215,11 @@ fn place_vines(level: &mut FeatureLevel<'_>, random: &mut Random, hat: BlockPos)
                 level.set_block(pos, head, UPDATE_CLIENTS);
                 break;
             }
-            level.set_block(pos, default_state("minecraft:weeping_vines_plant"), UPDATE_CLIENTS);
+            level.set_block(
+                pos,
+                default_state("minecraft:weeping_vines_plant"),
+                UPDATE_CLIENTS,
+            );
         }
         pos = offset(pos, 0, -1, 0);
     }

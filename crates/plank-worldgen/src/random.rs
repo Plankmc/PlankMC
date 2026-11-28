@@ -14,10 +14,10 @@
 //! `LegacyRandomSource`, `PositionalRandomFactory` and their two implementations, `RandomSupport`
 //! and `WorldgenRandom.Algorithm`.
 
-pub use plank_game::world::random::SimpleRandom;
 pub use plank_game::loot::random::{
     LegacyRandom, RandomSource, Seed128, Xoroshiro, md5, mix_stafford13,
 };
+pub use plank_game::world::random::SimpleRandom;
 
 /// `Mth.getSeed(x, y, z)`: a 64-bit hash of a block column, wrapping at every step.
 ///
