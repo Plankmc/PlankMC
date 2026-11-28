@@ -47,7 +47,10 @@ use saved_data::{
 };
 
 pub(crate) use new_world::create_world;
-pub use world_gen::{parse_world_gen_settings, world_gen_settings_for_new_world};
+pub use world_gen::{
+    parse_world_gen_settings, world_gen_settings_for_new_normal_world,
+    world_gen_settings_for_new_world,
+};
 
 /// The level documents Plank rewrites, as read at open, kept by the meta worker so that each
 /// level save merges the owned values into them (R54).

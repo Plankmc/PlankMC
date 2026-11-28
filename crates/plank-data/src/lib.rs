@@ -9,7 +9,8 @@
 //! ([`shapes`]), light properties ([`light`]), per-item facts ([`items`]), block sound types
 //! ([`sound`]), attributes ([`attributes`]), entity types and synched data layouts
 //! ([`entities`]), mob effects and potions ([`effects`]). The context number providers item
-//! components name ([`providers`]).
+//! components name ([`providers`]), and the data-driven worldgen registries for vanilla-seed
+//! noise generation ([`worldgen`]).
 //!
 //! The tables under `src/generated/` are produced by `cargo xtask codegen` from the JSON in
 //! `data/<version>/`, which `cargo xtask extract-data` obtains by running the vanilla server's
@@ -33,6 +34,7 @@ pub mod registry;
 pub mod shapes;
 pub mod sound;
 pub mod tags;
+pub mod worldgen;
 
 /// Version constants of the targeted Minecraft release.
 #[rustfmt::skip]

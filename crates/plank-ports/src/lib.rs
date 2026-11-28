@@ -227,6 +227,22 @@ pub trait ChunkGenerator: Send + Sync {
     /// Generates the chunk at `pos`, including its initial light.
     fn generate(&self, pos: ChunkPos, dimension: &'static DimensionType) -> Chunk;
 
+    /// Whether generating a chunk is slow enough that the server runs it on a worker thread
+    /// and takes the result between ticks, like a chunk load (ADR 0004). Cheap generators
+    /// (superflat, empty) keep generating on the tick thread.
+    fn offload(&self) -> bool {
+        false
+    }
+
+    /// The part of generating `pos` that may run on several threads at once (noise terrain);
+    /// the server calls it on a worker, then [`ChunkGenerator::generate`] for the same
+    /// position, one chunk at a time and in request order, so what `generate` shares between
+    /// chunks (decoration) comes out as it does when everything runs on one thread. Chunks
+    /// are the same whether or not `prepare` ran.
+    fn prepare(&self, pos: ChunkPos, dimension: &'static DimensionType) {
+        let _ = (pos, dimension);
+    }
+
     /// Whether the client should render the world as superflat (sky line drawn at y=0).
     fn is_flat(&self) -> bool {
         false

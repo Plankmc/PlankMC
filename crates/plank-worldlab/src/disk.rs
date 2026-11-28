@@ -62,7 +62,7 @@ use plank_nbt::{Compound, Tag};
 use plank_world::{BitStorage, ceil_log2};
 
 use crate::anvil::{self, RegionFile, full_identifier};
-use crate::diff::{DiffReport, Scope, diff_worlds};
+use crate::diff::{Category, DiffReport, Scope, diff_worlds};
 use crate::known::KnownDifferences;
 use crate::model::{
     ChunkCoord, ChunkLight, ChunkTicks, HeightmapType, LIGHT_BYTES, LightState,
@@ -71,7 +71,8 @@ use crate::model::{
     decode_heightmap, unpack, words_from_longs,
 };
 use crate::plank_source;
-use crate::settings::{CompareDiskOptions, WorldSpec};
+use crate::settings::{CompareDiskOptions, LevelType, WorldSpec};
+use crate::stats::{StatsReport, Tolerance, compare_stats};
 
 /// The status of a chunk that is compared.
 pub const FULL: &str = "minecraft:full";
@@ -151,7 +152,23 @@ pub fn normalize_chunk_nbt(nbt: &Compound, dimension: &DimensionType) -> Result<
         sections,
         heightmaps: normalize_heightmaps(nbt, dimension),
         block_entities: normalize_block_entities(nbt)?,
+        pending_post_processing: pending_post_processing(nbt),
     })
+}
+
+/// How many positions the chunk's `PostProcessing` lists hold.
+fn pending_post_processing(nbt: &Compound) -> u32 {
+    let Some(Tag::List(sections)) = nbt.get("PostProcessing") else {
+        return 0;
+    };
+    let count: usize = sections
+        .iter()
+        .map(|section| match section {
+            Tag::List(positions) => positions.len(),
+            _ => 0,
+        })
+        .sum();
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// A required integer field (any integer tag type).
@@ -454,7 +471,7 @@ fn light_state(section: &Compound, state: i64, array_key: &str) -> Option<LightS
     }
 }
 
-fn normalize_block_entities(nbt: &Compound) -> Result<Vec<NormalizedBlockEntity>> {
+pub(crate) fn normalize_block_entities(nbt: &Compound) -> Result<Vec<NormalizedBlockEntity>> {
     let mut out = Vec::new();
     let list = match nbt.get("block_entities") {
         None => return Ok(out),
@@ -789,8 +806,42 @@ fn skipped_note(world: &NormalizedWorld) -> Option<String> {
     ))
 }
 
-/// `worldlab compare-disk`: Paper's world against Plank's source.
+/// The categories that stay exact when a noise world is compared statistically: which chunks
+/// exist and their biomes (decoration never changes a biome, so Paper is deterministic there).
+pub const EXACT_FOR_NOISE_WORLDS: [Category; 6] = [
+    Category::OnlyLeft,
+    Category::OnlyRight,
+    Category::ChunkSkipped,
+    Category::ChunkMissing,
+    Category::Status,
+    Category::Biome,
+];
+
+/// What a disk comparison found: the exact differ's report, and for a noise world the
+/// statistical comparison that replaces its block-level categories.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiskComparison {
+    /// The differ's report (restricted to [`EXACT_FOR_NOISE_WORLDS`] for a noise world).
+    pub diff: DiffReport,
+    /// The statistics of a noise world.
+    pub stats: Option<StatsReport>,
+}
+
+/// `worldlab compare-disk`: Paper's world against Plank's source. A noise world
+/// (`level-type=normal`) gets the exact comparison of chunks and biomes only; use
+/// [`compare_disk_with_stats`] to also get its statistics.
 pub fn compare_disk(options: &CompareDiskOptions, known: &KnownDifferences) -> Result<DiffReport> {
+    Ok(compare_disk_with_stats(options, known, false)?.diff)
+}
+
+/// Like [`compare_disk`], returning the statistical comparison of a noise world too.
+/// `force_stats` treats the world as a noise world when its square is not known (a Plank
+/// Anvil world without a dump manifest and no `--type`).
+pub fn compare_disk_with_stats(
+    options: &CompareDiskOptions,
+    known: &KnownDifferences,
+    force_stats: bool,
+) -> Result<DiskComparison> {
     let mut paper = read_world(&options.paper_world, &options.dimension, None, PAPER_LABEL)
         .context("reading Paper's world")?;
     let (mut plank, plank_spec) =
@@ -840,7 +891,41 @@ pub fn compare_disk(options: &CompareDiskOptions, known: &KnownDifferences) -> R
     });
     report.notes.extend(skipped_note(&paper));
     report.notes.extend(skipped_note(&plank));
-    Ok(report)
+    let noise = force_stats
+        || filter
+            .as_ref()
+            .is_some_and(|f| f.level_type == LevelType::Normal);
+    if !noise {
+        return Ok(DiskComparison {
+            diff: report,
+            stats: None,
+        });
+    }
+    let stats = compare_stats(
+        &paper,
+        &plank,
+        Tolerance::default(),
+        "Statistics: Paper vs Plank (noise world)",
+    );
+    let dropped = report.restrict_to(&EXACT_FOR_NOISE_WORLDS);
+    let ignored: Vec<String> = dropped
+        .iter()
+        .map(|(category, count)| format!("{} {count}", category.token()))
+        .collect();
+    report.notes.push(format!(
+        "noise world: chunks and biomes are compared exactly; blocks, heightmaps, counts, light \
+         and block entities depend on Paper's decoration schedule and are compared statistically \
+         (see Statistics). Exact differences not counted here: {}",
+        if ignored.is_empty() {
+            "none".to_owned()
+        } else {
+            ignored.join(", ")
+        }
+    ));
+    Ok(DiskComparison {
+        diff: report,
+        stats: Some(stats),
+    })
 }
 
 #[cfg(test)]
@@ -853,6 +938,19 @@ mod tests {
     use crate::anvil::Compression;
     use crate::anvil::testing::RegionBuilder;
     use crate::settings::{DiffOptions, LevelType, OVERWORLD, PlankSource};
+
+    #[test]
+    fn pending_post_processing_counts_the_listed_positions() {
+        let none = Compound::new();
+        assert_eq!(pending_post_processing(&none), 0);
+        let lists = Tag::List(vec![
+            Tag::List(vec![Tag::Short(1), Tag::Short(2)]),
+            Tag::List(Vec::new()),
+            Tag::List(vec![Tag::Short(3)]),
+        ]);
+        let chunk = Compound::new().with("PostProcessing", lists);
+        assert_eq!(pending_post_processing(&chunk), 3);
+    }
 
     fn overworld() -> &'static DimensionType {
         dimension_type(OVERWORLD).unwrap()

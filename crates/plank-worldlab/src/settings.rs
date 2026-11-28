@@ -26,7 +26,7 @@ pub const DEFAULT_SEED: i64 = 1_234_567_890;
 pub enum LevelType {
     /// Superflat (`minecraft:flat`). The only type Plank generates today.
     Flat,
-    /// Noise terrain (`minecraft:normal`). Plank: roadmap M12.
+    /// Noise terrain (`minecraft:normal`); Plank generates it without structures (M12).
     Normal,
 }
 

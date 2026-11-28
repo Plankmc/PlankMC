@@ -39,8 +39,8 @@
 //! order, so the packet view of light can be compared like the disk view, by content
 //! ([`crate::known::LIGHT_BY_CONTENT`]).
 //!
-//! Plank's server always generates the classic superflat preset, so `level_type normal`
-//! ("unsupported until M12") and custom `generator_settings` are refused up front.
+//! The network comparison drives Plank's server with the world's level type (the classic
+//! superflat preset or the noise overworld); custom `generator_settings` are refused up front.
 //!
 //! **Owner: WP-C** (also `crates/plank-testkit/src/session.rs`).
 
@@ -199,7 +199,16 @@ pub fn start_plank(spec: &WorldSpec, view_distance: u8) -> Result<PlankUnderTest
     ensure_plank_supports(spec)?;
     let distance = view_distance.clamp(2, 32);
     let world = TempWorld::empty()?;
-    let config = reference_world(world.path());
+    let mut config = reference_world(world.path());
+    spec.level_type
+        .server_property()
+        .clone_into(&mut config.level_type);
+    if spec.level_type == LevelType::Normal {
+        // Noise chunks take long to generate and the server generates on its tick thread;
+        // pregenerating the view square at startup keeps the capture client from timing out.
+        config.pregen_radius = u32::from(distance);
+        config.pregen_threads = std::thread::available_parallelism().map_or(2, usize::from);
+    }
     start_plank_in(
         world,
         ServerSettings {
@@ -210,6 +219,8 @@ pub fn start_plank(spec: &WorldSpec, view_distance: u8) -> Result<PlankUnderTest
             simulation_distance: distance,
             game_mode: GameMode::Survival,
             white_list: false,
+            // Same as Paper: the client hovers above noise terrain.
+            allow_flight: spec.level_type == LevelType::Normal,
             ..ServerSettings::default()
         },
         config,
@@ -432,6 +443,7 @@ pub fn normalize_chunk_packet(
         heightmaps,
         light: Some(light),
         block_entities,
+        pending_post_processing: 0,
     })
 }
 
@@ -457,13 +469,10 @@ pub fn normalize_light(light: &LightData, light_sections: usize) -> Result<Chunk
 
 /// Fails for what Plank's server cannot generate (see module docs).
 fn ensure_plank_supports(spec: &WorldSpec) -> Result<()> {
-    if spec.level_type == LevelType::Normal {
-        bail!("level type normal is unsupported by Plank until M12 (noise worldgen)");
-    }
     if spec.generator_settings.is_some() {
         bail!(
-            "Plank's server always generates the classic superflat preset: --generator-settings \
-             is only supported by plank-gen and compare-disk"
+            "Plank's server generates only the built-in presets: --generator-settings is only \
+             supported by plank-gen and compare-disk"
         );
     }
     Ok(())
@@ -1647,12 +1656,11 @@ mod tests {
     fn unsupported_worlds_are_refused() {
         let mut normal = spec(1);
         normal.level_type = LevelType::Normal;
-        let error = ensure_plank_supports(&normal).unwrap_err().to_string();
-        assert!(error.contains("M12"));
+        assert!(ensure_plank_supports(&normal).is_ok());
         let mut custom = spec(1);
         custom.generator_settings = Some("{}".into());
         assert!(ensure_plank_supports(&custom).is_err());
-        assert!(start_plank(&normal, 4).is_err());
+        assert!(start_plank(&custom, 4).is_err());
         assert!(ensure_plank_supports(&spec(1)).is_ok());
     }
 

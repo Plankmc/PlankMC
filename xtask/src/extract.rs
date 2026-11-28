@@ -43,8 +43,40 @@ const NON_REGISTRY_DIRS: &[&str] = &[
 ];
 
 pub fn run(version: &str, force: bool) -> Result<()> {
+    run_datagen(version, force)?;
+    transform(version)
+}
+
+/// Downloads the server jar (piston-meta, SHA-1 verified) and runs the vanilla data generator,
+/// caching its output tree. Returns the cache directory.
+///
+/// The generator needs Java, which normal builds must not require. On a machine with Docker it
+/// runs in an `eclipse-temurin:25-jre` container; elsewhere the cached output is reused, or the
+/// standalone Java command (see [`run_generator`]) is run on a machine with Java 25 and its
+/// output tree copied into the cache.
+pub fn run_datagen(version: &str, force: bool) -> Result<PathBuf> {
     let dir = ensure_server_jar(version)?;
-    let generated = run_generator(&dir, force)?;
+    run_generator(&dir, force)?;
+    Ok(dir)
+}
+
+/// Transforms the cached generator output and the server jar into `data/<version>/`.
+///
+/// Pure Rust (no Java, no Docker): reads the generator output tree and the jar from the cache
+/// directory and writes the compact, verified JSON files `cargo xtask codegen` consumes.
+pub fn transform(version: &str) -> Result<()> {
+    let dir = util::cache_dir(&format!("mojang-{version}"))?;
+    ensure!(
+        dir.join("server.jar").exists(),
+        "no cached server.jar in {}: run `cargo xtask datagen` first",
+        dir.display()
+    );
+    let generated = dir.join("generated");
+    ensure!(
+        generated.join("reports").join("packets.json").exists(),
+        "no cached generator output in {}: run `cargo xtask datagen` first",
+        generated.display()
+    );
     let out = workspace_root().join("data").join(version);
     fs::create_dir_all(&out)?;
 
@@ -78,6 +110,11 @@ pub fn run(version: &str, force: bool) -> Result<()> {
         &out.join("dynamic_registries.json"),
         &serde_json::to_value(dynamic_json)?,
     )?;
+
+    // The data-driven worldgen registries the noise world generation layers consume (M12),
+    // and the structure templates configured features place.
+    worldgen(&dynamic, &out)?;
+    crate::templates::write(&inner, &out.join("worldgen"))?;
 
     // Entry data of every synchronized registry, for clients that do not confirm the core
     // pack (vanilla then sends every entry with its data).
@@ -210,6 +247,18 @@ fn run_generator(dir: &Path, force: bool) -> Result<PathBuf> {
     if generated.exists() {
         fs::remove_dir_all(&generated)?;
     }
+    // The generator needs Java; run it in Docker where available. Without Docker the cached
+    // output must already exist (checked above) or be produced by the standalone Java command
+    // run in the cache directory and copied over `generated`.
+    if !docker_available() {
+        bail!(
+            "Docker is not available and {} has no cached generator output; run the datagen \
+             step on a machine with Java 25 (`java -DbundlerMainClass=net.minecraft.data.Main \
+             -jar server.jar --reports --server --output <out>`) and copy the output tree to {}",
+            dir.display(),
+            generated.display()
+        );
+    }
     util::run(
         Command::new("docker")
             .args(["run", "--rm", "-v"])
@@ -226,6 +275,14 @@ fn run_generator(dir: &Path, force: bool) -> Result<PathBuf> {
             ]),
     )?;
     Ok(generated)
+}
+
+/// Whether the `docker` CLI is available on this machine.
+fn docker_available() -> bool {
+    Command::new("docker")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -737,6 +794,137 @@ fn check_predicate(value: &Value) -> Result<()> {
             "match_block field {key} is not implemented"
         );
     }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Worldgen data (M12, layer 1)
+// ---------------------------------------------------------------------------------------------
+
+/// The data-driven worldgen registries the noise world generation layers consume, as
+/// `(registry name, file stem, generated table name)`. The brief's list: noise settings,
+/// density functions, noises, multi-noise biome parameters, surface rules (and their
+/// conditions), carvers, configured/placed features, structures, structure sets and template
+/// pools. Each registry is written to `data/<version>/worldgen/<stem>.json` as an ordered map
+/// `{id: entry}` with entries in vanilla registry order and values unchanged.
+pub const WORLDGEN_REGISTRIES: &[(&str, &str, &str)] = &[
+    (
+        "minecraft:worldgen/noise_settings",
+        "noise_settings",
+        "NOISE_SETTINGS",
+    ),
+    (
+        "minecraft:worldgen/density_function",
+        "density_function",
+        "DENSITY_FUNCTIONS",
+    ),
+    ("minecraft:worldgen/noise", "noise", "NOISES"),
+    (
+        "minecraft:worldgen/multi_noise_biome_source_parameter_list",
+        "multi_noise_biome_source_parameter_list",
+        "MULTI_NOISE_BIOME_SOURCE_PARAMETER_LISTS",
+    ),
+    (
+        "minecraft:worldgen/material_rule",
+        "material_rule",
+        "MATERIAL_RULES",
+    ),
+    (
+        "minecraft:worldgen/material_condition",
+        "material_condition",
+        "MATERIAL_CONDITIONS",
+    ),
+    ("minecraft:worldgen/carver", "carver", "CARVERS"),
+    ("minecraft:worldgen/feature", "feature", "FEATURES"),
+    (
+        "minecraft:worldgen/placed_feature",
+        "placed_feature",
+        "PLACED_FEATURES",
+    ),
+    (
+        "minecraft:worldgen/processor_list",
+        "processor_list",
+        "PROCESSOR_LISTS",
+    ),
+    ("minecraft:worldgen/structure", "structure", "STRUCTURES"),
+    (
+        "minecraft:worldgen/structure_set",
+        "structure_set",
+        "STRUCTURE_SETS",
+    ),
+    (
+        "minecraft:worldgen/template_pool",
+        "template_pool",
+        "TEMPLATE_POOLS",
+    ),
+];
+
+/// Bootstrap-only biome generation settings derived from the full biome registry entries.
+pub const BIOME_GENERATION_SETTINGS: (&str, &str) =
+    ("biome_generation_settings", "BIOME_GENERATION_SETTINGS");
+
+/// Writes every worldgen registry in [`WORLDGEN_REGISTRIES`] and the bootstrap-only biome
+/// generation settings into `data/<version>/worldgen/`.
+///
+/// The entries come from `dynamic` (the same generator output `dynamic_registries.json` lists),
+/// so their ids and order match that file; each value is the data pack's JSON, unchanged. The
+/// files are committed facts only, never interpreted here (that is the later layers' job).
+fn worldgen(dynamic: &BTreeMap<String, DynamicRegistry>, out: &Path) -> Result<()> {
+    let worldgen_dir = out.join("worldgen");
+    fs::create_dir_all(&worldgen_dir)?;
+    for (registry, file, _) in WORLDGEN_REGISTRIES {
+        let registry = dynamic
+            .get(*registry)
+            .with_context(|| format!("worldgen registry {registry} missing from generated data"))?;
+        let mut entries = IndexMap::new();
+        for (id, path) in &registry.files {
+            entries.insert(id.clone(), read_json(path)?);
+        }
+        write_json(
+            &worldgen_dir.join(format!("{file}.json")),
+            &serde_json::to_value(entries)?,
+        )?;
+        eprintln!("worldgen: {file} ({} entries)", registry.entries.len());
+    }
+    let biomes = dynamic
+        .get("minecraft:worldgen/biome")
+        .context("worldgen biome registry missing from generated data")?;
+    let mut generation_settings = IndexMap::new();
+    for (id, path) in &biomes.files {
+        let biome = read_json(path)?;
+        let biome = biome
+            .as_object()
+            .with_context(|| format!("biome {id} must be an object"))?;
+        let carvers = biome
+            .get("carvers")
+            .with_context(|| format!("biome {id} has no carvers"))?;
+        ensure!(carvers.is_array(), "biome {id} carvers must be an array");
+        let features = biome
+            .get("features")
+            .with_context(|| format!("biome {id} has no features"))?;
+        ensure!(
+            features
+                .as_array()
+                .is_some_and(|steps| steps.iter().all(Value::is_array)),
+            "biome {id} features must be an array of arrays"
+        );
+        generation_settings.insert(
+            id.clone(),
+            serde_json::json!({
+                "carvers": carvers,
+                "features": features,
+            }),
+        );
+    }
+    write_json(
+        &worldgen_dir.join(format!("{}.json", BIOME_GENERATION_SETTINGS.0)),
+        &serde_json::to_value(&generation_settings)?,
+    )?;
+    eprintln!(
+        "worldgen: {} ({} entries)",
+        BIOME_GENERATION_SETTINGS.0,
+        generation_settings.len()
+    );
     Ok(())
 }
 

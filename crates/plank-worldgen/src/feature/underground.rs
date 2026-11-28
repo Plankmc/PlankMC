@@ -1,0 +1,597 @@
+//! Underground configured-feature payloads and placement algorithms.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use plank_game::loot::random::RandomSource;
+use plank_types::BlockPos;
+use plank_world::HeightmapKind;
+
+use super::config::FeatureKind;
+use super::level::{FeatureLevel, offset};
+use super::predicate::BlockPredicate;
+use super::provider::{BlockStateProvider, IntProvider};
+use super::{FeatureContext, FeatureError, Placer, Resolver, invalid};
+use crate::random::Random;
+
+/// Decodes the underground feature types implemented here; `None` for other types.
+pub(super) fn decode(
+    kind: FeatureKind,
+    value: &Value,
+    _resolver: &mut Resolver<'_>,
+) -> Result<Option<Arc<dyn Placer>>, FeatureError> {
+    Ok(Some(match kind {
+        FeatureKind::Ore => Arc::new(Ore(OreConfig::decode(value)?)),
+        FeatureKind::ScatteredOre => Arc::new(ScatteredOre(OreConfig::decode(value)?)),
+        FeatureKind::Disk => Arc::new(DiskConfig::decode(value)?),
+        _ => return Ok(None),
+    }))
+}
+
+#[derive(Debug)]
+struct Ore(OreConfig);
+
+impl Placer for Ore {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        place_ore(&self.0, context.level, random, origin)
+    }
+}
+
+#[derive(Debug)]
+struct ScatteredOre(OreConfig);
+
+impl Placer for ScatteredOre {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        place_scattered_ore(&self.0, context.level, random, origin)
+    }
+}
+
+impl Placer for DiskConfig {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        place_disk(self, context.level, random, origin)
+    }
+}
+
+/// A compiled ore or scattered-ore payload.
+#[derive(Debug, Clone)]
+pub struct OreConfig {
+    /// Replacement rules in source order.
+    targets: Vec<OreTarget>,
+    /// Vanilla vein size.
+    size: i32,
+    /// Chance that exposure to air rejects a matching block.
+    discard_chance_on_air_exposure: f32,
+}
+
+/// A compiled disk payload.
+#[derive(Debug, Clone)]
+pub struct DiskConfig {
+    state_provider: BlockStateProvider,
+    target: BlockPredicate,
+    radius: IntProvider,
+    half_height: i32,
+}
+
+#[derive(Debug, Clone)]
+struct OreTarget {
+    target: RuleTest,
+    state: u16,
+}
+
+#[derive(Debug, Clone)]
+enum RuleTest {
+    Block(u16),
+    Tag(String),
+    Height { min: i32, max: i32 },
+    Any(Vec<Self>),
+    All(Vec<Self>),
+    Not(Box<Self>),
+}
+
+impl OreConfig {
+    #[allow(clippy::cast_possible_truncation)]
+    pub(super) fn decode(value: &Value) -> Result<Self, FeatureError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| invalid("ore feature must be an object"))?;
+        let targets = object
+            .get("targets")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("ore targets must be an array"))?
+            .iter()
+            .map(|target| {
+                let target = target
+                    .as_object()
+                    .ok_or_else(|| invalid("ore target must be an object"))?;
+                Ok(OreTarget {
+                    target: RuleTest::decode(
+                        target
+                            .get("target")
+                            .ok_or_else(|| invalid("ore target is missing target"))?,
+                    )?,
+                    state: super::provider::block_state(
+                        target
+                            .get("state")
+                            .ok_or_else(|| invalid("ore target is missing state"))?,
+                    )
+                    .ok_or_else(|| invalid("invalid ore target state"))?,
+                })
+            })
+            .collect::<Result<Vec<_>, FeatureError>>()?;
+        let size = object
+            .get("size")
+            .and_then(Value::as_i64)
+            .and_then(|size| i32::try_from(size).ok())
+            .ok_or_else(|| invalid("invalid ore size"))?;
+        let discard_chance_on_air_exposure = object
+            .get("discard_chance_on_air_exposure")
+            .and_then(Value::as_f64)
+            .map(|chance| chance as f32)
+            .ok_or_else(|| invalid("invalid ore discard chance"))?;
+        Ok(Self {
+            targets,
+            size,
+            discard_chance_on_air_exposure,
+        })
+    }
+}
+
+impl DiskConfig {
+    pub(super) fn decode(value: &Value) -> Result<Self, FeatureError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| invalid("disk feature must be an object"))?;
+        Ok(Self {
+            state_provider: BlockStateProvider::decode(
+                object
+                    .get("state_provider")
+                    .ok_or_else(|| invalid("disk is missing state_provider"))?,
+            )
+            .map_err(|error| invalid(error.to_string()))?,
+            target: BlockPredicate::decode(
+                object
+                    .get("target")
+                    .ok_or_else(|| invalid("disk is missing target"))?,
+            )
+            .map_err(|error| invalid(error.to_string()))?,
+            radius: IntProvider::decode(
+                object
+                    .get("radius")
+                    .ok_or_else(|| invalid("disk is missing radius"))?,
+            )
+            .map_err(|error| invalid(error.to_string()))?,
+            half_height: integer(object, "half_height")?,
+        })
+    }
+}
+
+impl RuleTest {
+    fn decode(value: &Value) -> Result<Self, FeatureError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| invalid("ore rule test must be an object"))?;
+        let kind = object
+            .get("predicate_type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("ore rule test is missing predicate_type"))?;
+        match kind {
+            "minecraft:block_match" => Ok(Self::Block(
+                super::provider::block_state(
+                    object
+                        .get("block")
+                        .ok_or_else(|| invalid("block_match is missing block"))?,
+                )
+                .ok_or_else(|| invalid("invalid block_match block"))?,
+            )),
+            "minecraft:tag_match" => Ok(Self::Tag(
+                object
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| invalid("tag_match is missing tag"))?
+                    .to_owned(),
+            )),
+            "minecraft:height_match" => Ok(Self::Height {
+                min: integer(object, "min_inclusive")?,
+                max: integer(object, "max_inclusive")?,
+            }),
+            "minecraft:any_of" => Ok(Self::Any(rules(object)?)),
+            "minecraft:all_of" => Ok(Self::All(rules(object)?)),
+            "minecraft:not" => Ok(Self::Not(Box::new(Self::decode(
+                object
+                    .get("rule")
+                    .ok_or_else(|| invalid("not rule is missing rule"))?,
+            )?))),
+            _ => Err(invalid(format!("unsupported ore rule test '{kind}'"))),
+        }
+    }
+
+    fn matches(&self, state: u16, y: i32) -> bool {
+        match self {
+            Self::Block(target) => {
+                plank_data::blocks::block_index(state) == plank_data::blocks::block_index(*target)
+            }
+            Self::Tag(tag) => plank_data::blocks::block_index(state).is_some_and(|block| {
+                plank_data::tags::registry_tag("minecraft:block", tag)
+                    .is_some_and(|tag| tag.contains(u32::try_from(block).unwrap_or(u32::MAX)))
+            }),
+            Self::Height { min, max } => (*min..=*max).contains(&y),
+            Self::Any(rules) => rules.iter().any(|rule| rule.matches(state, y)),
+            Self::All(rules) => rules.iter().all(|rule| rule.matches(state, y)),
+            Self::Not(rule) => !rule.matches(state, y),
+        }
+    }
+}
+
+fn integer(object: &serde_json::Map<String, Value>, name: &str) -> Result<i32, FeatureError> {
+    object
+        .get(name)
+        .and_then(Value::as_i64)
+        .and_then(|value| i32::try_from(value).ok())
+        .ok_or_else(|| invalid(format!("invalid ore rule field '{name}'")))
+}
+
+fn rules(object: &serde_json::Map<String, Value>) -> Result<Vec<RuleTest>, FeatureError> {
+    object
+        .get("rules")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("compound ore rule is missing rules"))?
+        .iter()
+        .map(RuleTest::decode)
+        .collect()
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::manual_midpoint
+)]
+fn place_ore(
+    config: &OreConfig,
+    region: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    origin: BlockPos,
+) -> bool {
+    let direction = random.next_float() * std::f32::consts::PI;
+    let spread_xz = config.size as f32 / 8.0;
+    let max_radius = ((config.size as f32 / 16.0 * 2.0 + 1.0) / 2.0).ceil() as i32;
+    let direction = f64::from(direction);
+    let spread_xz_f64 = f64::from(spread_xz);
+    let x0 = f64::from(origin.x) + direction.sin() * spread_xz_f64;
+    let x1 = f64::from(origin.x) - direction.sin() * spread_xz_f64;
+    let z0 = f64::from(origin.z) + direction.cos() * spread_xz_f64;
+    let z1 = f64::from(origin.z) - direction.cos() * spread_xz_f64;
+    let y0 = f64::from(origin.y + random.next_int_bounded(3) - 2);
+    let y1 = f64::from(origin.y + random.next_int_bounded(3) - 2);
+    let x_start = origin.x - spread_xz.ceil() as i32 - max_radius;
+    let y_start = origin.y - 2 - max_radius;
+    let z_start = origin.z - spread_xz.ceil() as i32 - max_radius;
+    let size_xz = 2 * (spread_xz.ceil() as i32 + max_radius);
+    let size_y = 2 * (2 + max_radius);
+    for x in x_start..=x_start + size_xz {
+        for z in z_start..=z_start + size_xz {
+            if y_start <= region.height_at(HeightmapKind::OceanFloorWg, x, z) {
+                let shape = OreShape {
+                    x0,
+                    x1,
+                    z0,
+                    z1,
+                    y0,
+                    y1,
+                    x_start,
+                    y_start,
+                    z_start,
+                    size_xz,
+                    size_y,
+                };
+                return do_place_ore(config, region, random, &shape);
+            }
+        }
+    }
+    false
+}
+
+struct OreShape {
+    x0: f64,
+    x1: f64,
+    z0: f64,
+    z1: f64,
+    y0: f64,
+    y1: f64,
+    x_start: i32,
+    y_start: i32,
+    z_start: i32,
+    size_xz: i32,
+    size_y: i32,
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::manual_midpoint,
+    clippy::too_many_lines
+)]
+fn do_place_ore(
+    config: &OreConfig,
+    region: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    shape: &OreShape,
+) -> bool {
+    let OreShape {
+        x0,
+        x1,
+        z0,
+        z1,
+        y0,
+        y1,
+        x_start,
+        y_start,
+        z_start,
+        size_xz,
+        size_y,
+    } = *shape;
+    let mut placed = 0;
+    let tested_len = usize::try_from(size_xz * size_y * size_xz).unwrap_or_default();
+    let mut tested = vec![false; tested_len];
+    let mut data = vec![0.0; usize::try_from(config.size * 4).unwrap_or_default()];
+    for index in 0..config.size {
+        let step = index as f32 / config.size as f32;
+        let offset = usize::try_from(index * 4).unwrap_or_default();
+        data[offset] = lerp(f64::from(step), x0, x1);
+        data[offset + 1] = lerp(f64::from(step), y0, y1);
+        data[offset + 2] = lerp(f64::from(step), z0, z1);
+        let scale = random.next_double() * f64::from(config.size) / 16.0;
+        data[offset + 3] =
+            (f64::from(mth_sin(f64::from(std::f32::consts::PI * step)) + 1.0) * scale + 1.0) / 2.0;
+    }
+    for first in 0..config.size - 1 {
+        let first_offset = usize::try_from(first * 4).unwrap_or_default();
+        if data[first_offset + 3] <= 0.0 {
+            continue;
+        }
+        for second in first + 1..config.size {
+            let second_offset = usize::try_from(second * 4).unwrap_or_default();
+            if data[second_offset + 3] <= 0.0 {
+                continue;
+            }
+            let dx = data[first_offset] - data[second_offset];
+            let dy = data[first_offset + 1] - data[second_offset + 1];
+            let dz = data[first_offset + 2] - data[second_offset + 2];
+            let dr = data[first_offset + 3] - data[second_offset + 3];
+            if dr * dr > dx * dx + dy * dy + dz * dz {
+                if dr > 0.0 {
+                    data[second_offset + 3] = -1.0;
+                } else {
+                    data[first_offset + 3] = -1.0;
+                }
+            }
+        }
+    }
+    for index in 0..config.size {
+        let offset = usize::try_from(index * 4).unwrap_or_default();
+        let radius = data[offset + 3];
+        if radius < 0.0 {
+            continue;
+        }
+        let center_x = data[offset];
+        let center_y = data[offset + 1];
+        let center_z = data[offset + 2];
+        let x_min = ((center_x - radius).floor() as i32).max(x_start);
+        let y_min = ((center_y - radius).floor() as i32).max(y_start);
+        let z_min = ((center_z - radius).floor() as i32).max(z_start);
+        let x_max = ((center_x + radius).floor() as i32).max(x_min);
+        let y_max = ((center_y + radius).floor() as i32).max(y_min);
+        let z_max = ((center_z + radius).floor() as i32).max(z_min);
+        for x in x_min..=x_max {
+            let normalized_x = (f64::from(x) + 0.5 - center_x) / radius;
+            if normalized_x * normalized_x >= 1.0 {
+                continue;
+            }
+            for y in y_min..=y_max {
+                let normalized_y = (f64::from(y) + 0.5 - center_y) / radius;
+                if normalized_x * normalized_x + normalized_y * normalized_y >= 1.0 {
+                    continue;
+                }
+                for z in z_min..=z_max {
+                    let normalized_z = (f64::from(z) + 0.5 - center_z) / radius;
+                    if normalized_x * normalized_x
+                        + normalized_y * normalized_y
+                        + normalized_z * normalized_z
+                        >= 1.0
+                        || region.is_outside_build_height(y)
+                    {
+                        continue;
+                    }
+                    let bit =
+                        x - x_start + (y - y_start) * size_xz + (z - z_start) * size_xz * size_y;
+                    // The index aliases neighbouring rows and can pass the initial size (the
+                    // probed box is one wider than the index assumes); like vanilla's `BitSet`,
+                    // the set grows instead of refusing those positions.
+                    let bit = usize::try_from(bit).unwrap_or_default();
+                    if tested.get(bit).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    if bit >= tested.len() {
+                        tested.resize(bit + 1, false);
+                    }
+                    tested[bit] = true;
+                    let pos = BlockPos::new(x, y, z);
+                    if !region.can_write(pos) {
+                        continue;
+                    }
+                    let state = region.block(pos);
+                    if let Some(replacement) = replacement(config, region, random, state, pos) {
+                        region.set_block_in_section(pos, replacement);
+                        placed += 1;
+                    }
+                }
+            }
+        }
+    }
+    placed > 0
+}
+
+fn place_scattered_ore(
+    config: &OreConfig,
+    region: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    origin: BlockPos,
+) -> bool {
+    let tries = random.next_int_bounded(config.size + 1);
+    for index in 0..tries {
+        let distance = index.min(7);
+        let x = origin.x + random_axis_offset(random, distance);
+        let y = origin.y + random_axis_offset(random, distance);
+        let z = origin.z + random_axis_offset(random, distance);
+        let pos = BlockPos::new(x, y, z);
+        let state = region.block(pos);
+        if let Some(replacement) = replacement(config, region, random, state, pos) {
+            region.set_block(pos, replacement, 2);
+        }
+    }
+    true
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn random_axis_offset(random: &mut Random, distance: i32) -> i32 {
+    ((random.next_float() - random.next_float()) * distance as f32).round() as i32
+}
+
+fn replacement(
+    config: &OreConfig,
+    region: &FeatureLevel<'_>,
+    random: &mut Random,
+    state: u16,
+    pos: BlockPos,
+) -> Option<u16> {
+    for target in &config.targets {
+        if !target.target.matches(state, pos.y) {
+            continue;
+        }
+        let skip_air_check = if config.discard_chance_on_air_exposure <= 0.0 {
+            true
+        } else if config.discard_chance_on_air_exposure >= 1.0 {
+            false
+        } else {
+            random.next_float() >= config.discard_chance_on_air_exposure
+        };
+        if skip_air_check || !adjacent_to_air(region, pos) {
+            return Some(target.state);
+        }
+    }
+    None
+}
+
+fn adjacent_to_air(region: &FeatureLevel<'_>, pos: BlockPos) -> bool {
+    for (dx, dy, dz) in [
+        (0, -1, 0),
+        (0, 1, 0),
+        (0, 0, -1),
+        (0, 0, 1),
+        (-1, 0, 0),
+        (1, 0, 0),
+    ] {
+        if plank_data::blocks::is_air(region.block(offset(pos, dx, dy, dz))) {
+            return true;
+        }
+    }
+    false
+}
+
+fn lerp(step: f64, start: f64, end: f64) -> f64 {
+    start + step * (end - start)
+}
+
+/// `Mth.sin(double)`: the 65536-entry table, indexed by the argument scaled in `double` and
+/// truncated to `long`; entry `i` is `(float) sin(i / 10430.378350470453)`. Callers widen
+/// `float` arguments first, as Java does.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's (long) and (float) casts"
+)]
+pub(crate) fn mth_sin(value: f64) -> f32 {
+    table_sin((value * 10_430.378_350_470_453) as i64)
+}
+
+/// `Mth.cos(double)`: the sine table a quarter turn later.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Java's (long) and (float) casts"
+)]
+pub(crate) fn mth_cos(value: f64) -> f32 {
+    table_sin((value * 10_430.378_350_470_453 + 16_384.0) as i64)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "the index fits in 16 bits; the entry is narrowed to float as in Java"
+)]
+fn table_sin(scaled: i64) -> f32 {
+    let index = scaled & 65_535;
+    (index as f64 / 10_430.378_350_470_453).sin() as f32
+}
+
+fn place_disk(
+    config: &DiskConfig,
+    region: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    origin: BlockPos,
+) -> bool {
+    let top = origin.y + config.half_height;
+    let bottom = origin.y - config.half_height - 1;
+    let radius = config.radius.sample(random);
+    let mut placed_any = false;
+    for z in origin.z - radius..=origin.z + radius {
+        for x in origin.x - radius..=origin.x + radius {
+            let dx = x - origin.x;
+            let dz = z - origin.z;
+            if dx * dx + dz * dz > radius * radius {
+                continue;
+            }
+            let mut placed_above = false;
+            for y in (bottom + 1..=top).rev() {
+                let pos = BlockPos::new(x, y, z);
+                if config.target.test(region, pos) {
+                    if let Some(state) = config.state_provider.optional_state(region, random, pos) {
+                        region.set_block(pos, state, 2);
+                        if !placed_above {
+                            mark_above_for_post_processing(region, pos);
+                        }
+                        placed_any = true;
+                        placed_above = true;
+                    }
+                } else {
+                    placed_above = false;
+                }
+            }
+        }
+    }
+    placed_any
+}
+
+/// `Feature.markAboveForPostProcessing`: marks the non-air blocks above `pos`, up to two.
+pub(crate) fn mark_above_for_post_processing(region: &mut FeatureLevel<'_>, pos: BlockPos) {
+    for dy in 1..=2 {
+        let above = offset(pos, 0, dy, 0);
+        if plank_data::blocks::is_air(region.block(above)) {
+            return;
+        }
+        region.mark_post_processing(above);
+    }
+}

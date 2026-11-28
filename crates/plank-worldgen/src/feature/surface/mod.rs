@@ -1,0 +1,1047 @@
+//! The `surface` family of configured features (M12 layer 6): snow and ice on the top layer
+//! (`freeze_top_layer`), ice spikes (`spike`), icebergs, blue ice, forest rocks
+//! (`block_blob`), and the structure-template features: fossils (`fossil`) and the desert
+//! well and sulfur springs (`template`), placed by [`template`].
+
+mod template;
+
+use std::sync::{Arc, OnceLock};
+
+use serde_json::Value;
+
+use plank_game::environment::climate;
+use plank_game::loot::random::RandomSource;
+use plank_game::world::Direction;
+use plank_types::BlockPos;
+use plank_world::HeightmapKind;
+
+use super::blockset::{block_index, block_named};
+use super::config::FeatureKind;
+use super::level::{FeatureLevel, UPDATE_ALL, UPDATE_CLIENTS, offset};
+use super::predicate::BlockPredicate;
+use super::provider::{block_state, property, with_property};
+use super::{FeatureContext, FeatureError, Placer, Resolver, invalid};
+use crate::random::Random;
+
+/// Decodes the feature types of this family; `None` for other types.
+pub(super) fn decode(
+    kind: FeatureKind,
+    value: &Value,
+    _resolver: &mut Resolver<'_>,
+) -> Result<Option<Arc<dyn Placer>>, FeatureError> {
+    Ok(Some(match kind {
+        FeatureKind::FreezeTopLayer => Arc::new(FreezeTopLayer),
+        FeatureKind::Spike => Arc::new(Spike {
+            state: state_field(value, "state")?,
+            can_place_on: predicate_field(value, "can_place_on")?,
+            can_replace: predicate_field(value, "can_replace")?,
+        }),
+        FeatureKind::Iceberg => Arc::new(Iceberg {
+            state: state_field(value, "state")?,
+        }),
+        FeatureKind::BlueIce => Arc::new(BlueIce),
+        FeatureKind::BlockBlob => Arc::new(BlockBlob {
+            state: state_field(value, "state")?,
+            can_place_on: predicate_field(value, "can_place_on")?,
+        }),
+        FeatureKind::Fossil => Arc::new(Fossil::decode(value)?),
+        FeatureKind::Template => Arc::new(TemplateFeature::decode(value)?),
+        _ => return Ok(None),
+    }))
+}
+
+fn state_field(value: &Value, name: &str) -> Result<u16, FeatureError> {
+    value
+        .get(name)
+        .and_then(block_state)
+        .ok_or_else(|| invalid(format!("invalid or missing block state '{name}'")))
+}
+
+fn predicate_field(value: &Value, name: &str) -> Result<BlockPredicate, FeatureError> {
+    BlockPredicate::decode(
+        value
+            .get(name)
+            .ok_or_else(|| invalid(format!("missing predicate '{name}'")))?,
+    )
+    .map_err(|error| invalid(error.to_string()))
+}
+
+/// The block ids and default states this family compares against.
+struct Known {
+    air: u16,
+    water: u16,
+    ice: u16,
+    snow: u16,
+    snow_block: u16,
+    blue_ice: u16,
+    water_block: u32,
+    ice_block: u32,
+    packed_ice_block: u32,
+    blue_ice_block: u32,
+    snow_block_block: u32,
+    snow_layer_block: u32,
+    lava_block: u32,
+}
+
+fn known() -> &'static Known {
+    static KNOWN: OnceLock<Known> = OnceLock::new();
+    KNOWN.get_or_init(|| {
+        let state = |name: &str| plank_data::blocks::default_state(name).unwrap_or(0);
+        let id = |name: &str| block_named(name).unwrap_or(u32::MAX);
+        Known {
+            air: state("minecraft:air"),
+            water: state("minecraft:water"),
+            ice: state("minecraft:ice"),
+            snow: state("minecraft:snow"),
+            snow_block: state("minecraft:snow_block"),
+            blue_ice: state("minecraft:blue_ice"),
+            water_block: id("minecraft:water"),
+            ice_block: id("minecraft:ice"),
+            packed_ice_block: id("minecraft:packed_ice"),
+            blue_ice_block: id("minecraft:blue_ice"),
+            snow_block_block: id("minecraft:snow_block"),
+            snow_layer_block: id("minecraft:snow"),
+            lava_block: id("minecraft:lava"),
+        }
+    })
+}
+
+fn is_air(state: u16) -> bool {
+    plank_data::blocks::is_air(state)
+}
+
+// ---------------------------------------------------------------------------------------------
+// freeze_top_layer
+
+/// `SnowAndFreezeFeature`: over the 16×16 columns from the origin, freezes the water below the
+/// `MOTION_BLOCKING` surface and lays snow on it where the biome allows, marking snowy blocks.
+#[derive(Debug)]
+struct FreezeTopLayer;
+
+impl Placer for FreezeTopLayer {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        _: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        let known = known();
+        for dx in 0..16 {
+            for dz in 0..16 {
+                let x = origin.x + dx;
+                let z = origin.z + dz;
+                let y = level.height_at(HeightmapKind::MotionBlocking, x, z);
+                let top = BlockPos::new(x, y, z);
+                let below = offset(top, 0, -1, 0);
+                let biome = level.biome(top);
+                if should_freeze(level, biome, below) {
+                    level.set_block(below, known.ice, UPDATE_CLIENTS);
+                }
+                if should_snow(level, biome, top) {
+                    level.set_block(top, known.snow, UPDATE_CLIENTS);
+                    let below_state = level.block(below);
+                    if property(below_state, "snowy").is_some() {
+                        level.set_block(
+                            below,
+                            with_property(below_state, "snowy", "true"),
+                            UPDATE_CLIENTS,
+                        );
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// `Biome.shouldFreeze(level, pos, false)`: cold enough, inside the build height, block light
+/// below 10 (always so: nothing is lit while features are placed) and a water source block.
+fn should_freeze(level: &FeatureLevel<'_>, biome: u32, pos: BlockPos) -> bool {
+    if climate::warm_enough_to_rain(biome, pos, level.sea_level()) {
+        return false;
+    }
+    if level.is_outside_build_height(pos.y) {
+        return false;
+    }
+    level.block(pos) == known().water
+}
+
+/// `Biome.shouldSnow(level, pos)`: the biome snows here, inside the build height, block light
+/// below 10, air or a snow layer, where a snow layer survives.
+fn should_snow(level: &FeatureLevel<'_>, biome: u32, pos: BlockPos) -> bool {
+    if climate::precipitation_at(biome, pos, level.sea_level())
+        != plank_game::world::precipitation::Precipitation::Snow
+    {
+        return false;
+    }
+    if level.is_outside_build_height(pos.y) {
+        return false;
+    }
+    let state = level.block(pos);
+    let known = known();
+    (is_air(state) || block_index(state) == known.snow_layer_block)
+        && level.can_survive(known.snow, pos)
+}
+
+// ---------------------------------------------------------------------------------------------
+// spike
+
+/// `SpikeFeature` (ice spikes): a tapering spike mirrored below its base, on a pillar reaching
+/// down to Y 50.
+#[derive(Debug)]
+struct Spike {
+    state: u16,
+    can_place_on: BlockPredicate,
+    can_replace: BlockPredicate,
+}
+
+impl Spike {
+    fn replaceable(&self, level: &FeatureLevel<'_>, pos: BlockPos) -> bool {
+        is_air(level.block(pos)) || self.can_replace.test(level, pos)
+    }
+}
+
+impl Placer for Spike {
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "Java's int/float conversions"
+    )]
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        let mut origin = origin;
+        while level.is_empty(origin) && origin.y > level.min_y() + 2 {
+            origin = offset(origin, 0, -1, 0);
+        }
+        if !self.can_place_on.test(level, origin) {
+            return false;
+        }
+        origin = offset(origin, 0, random.next_int_bounded(4), 0);
+        let height = random.next_int_bounded(4) + 7;
+        let width = height / 4 + random.next_int_bounded(2);
+        if width > 1 && random.next_int_bounded(60) == 0 {
+            origin = offset(origin, 0, 10 + random.next_int_bounded(30), 0);
+        }
+        for y_off in 0..height {
+            let scale = (1.0 - y_off as f32 / height as f32) * width as f32;
+            let new_width = mth_ceil(scale);
+            for xo in -new_width..=new_width {
+                let dx = xo.abs() as f32 - 0.25;
+                for zo in -new_width..=new_width {
+                    let dz = zo.abs() as f32 - 0.25;
+                    let inside = (xo == 0 && zo == 0) || dx * dx + dz * dz <= scale * scale;
+                    if !inside {
+                        continue;
+                    }
+                    let edge =
+                        xo == -new_width || xo == new_width || zo == -new_width || zo == new_width;
+                    if edge && random.next_float() > 0.75 {
+                        continue;
+                    }
+                    let up = offset(origin, xo, y_off, zo);
+                    if self.replaceable(level, up) {
+                        level.set_block(up, self.state, UPDATE_ALL);
+                    }
+                    if y_off != 0 && new_width > 1 {
+                        let down = offset(origin, xo, -y_off, zo);
+                        if self.replaceable(level, down) {
+                            level.set_block(down, self.state, UPDATE_ALL);
+                        }
+                    }
+                }
+            }
+        }
+        let pillar = (width - 1).clamp(0, 1);
+        for xo in -pillar..=pillar {
+            for zo in -pillar..=pillar {
+                let mut cursor = offset(origin, xo, -1, zo);
+                let mut run = 50;
+                if xo.abs() == 1 && zo.abs() == 1 {
+                    run = random.next_int_bounded(5);
+                }
+                while cursor.y > 50 {
+                    let state = level.block(cursor);
+                    if !is_air(state)
+                        && !self.can_replace.test(level, cursor)
+                        && state != self.state
+                    {
+                        break;
+                    }
+                    level.set_block(cursor, self.state, UPDATE_ALL);
+                    cursor = offset(cursor, 0, -1, 0);
+                    run -= 1;
+                    if run <= 0 {
+                        cursor = offset(cursor, 0, -(random.next_int_bounded(5) + 1), 0);
+                        run = random.next_int_bounded(5);
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// `Mth.ceil(float)`.
+#[allow(clippy::cast_possible_truncation, reason = "Java's float-to-int cast")]
+fn mth_ceil(value: f32) -> i32 {
+    let truncated = value as i32;
+    #[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotion")]
+    if value > truncated as f32 {
+        truncated + 1
+    } else {
+        truncated
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// blue_ice
+
+/// `BlueIceFeature`: a blue ice seed in water next to packed ice, grown by 200 random attempts
+/// that each need a blue ice neighbour.
+#[derive(Debug)]
+struct BlueIce;
+
+const DIRECTIONS: [(i32, i32, i32); 6] = [
+    (0, -1, 0),
+    (0, 1, 0),
+    (0, 0, -1),
+    (0, 0, 1),
+    (-1, 0, 0),
+    (1, 0, 0),
+];
+
+impl Placer for BlueIce {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        let known = known();
+        if origin.y > level.sea_level() - 1 {
+            return false;
+        }
+        if block_index(level.block(origin)) != known.water_block
+            && block_index(level.block(offset(origin, 0, -1, 0))) != known.water_block
+        {
+            return false;
+        }
+        let packed_ice_near = DIRECTIONS[1..].iter().any(|&(dx, dy, dz)| {
+            block_index(level.block(offset(origin, dx, dy, dz))) == known.packed_ice_block
+        });
+        if !packed_ice_near {
+            return false;
+        }
+        level.set_block(origin, known.blue_ice, UPDATE_CLIENTS);
+        for _ in 0..200 {
+            let y_off = random.next_int_bounded(5) - random.next_int_bounded(6);
+            let mut spread = 3;
+            if y_off < 2 {
+                spread += y_off / 2;
+            }
+            if spread < 1 {
+                continue;
+            }
+            let x = random.next_int_bounded(spread) - random.next_int_bounded(spread);
+            let z = random.next_int_bounded(spread) - random.next_int_bounded(spread);
+            let pos = offset(origin, x, y_off, z);
+            let state = level.block(pos);
+            let block = block_index(state);
+            if is_air(state)
+                || block == known.water_block
+                || block == known.packed_ice_block
+                || block == known.ice_block
+            {
+                let touches_blue_ice = DIRECTIONS.iter().any(|&(dx, dy, dz)| {
+                    block_index(level.block(offset(pos, dx, dy, dz))) == known.blue_ice_block
+                });
+                if touches_blue_ice {
+                    level.set_block(pos, known.blue_ice, UPDATE_CLIENTS);
+                }
+            }
+        }
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// block_blob
+
+/// `BlockBlobFeature` (forest rocks): sinks to a block it may rest on, then three overlapping
+/// small balls, each shifted from the previous one.
+#[derive(Debug)]
+struct BlockBlob {
+    state: u16,
+    can_place_on: BlockPredicate,
+}
+
+impl Placer for BlockBlob {
+    #[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotion")]
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        let mut origin = origin;
+        while origin.y > level.min_y() + 3
+            && !self.can_place_on.test(level, offset(origin, 0, -1, 0))
+        {
+            origin = offset(origin, 0, -1, 0);
+        }
+        if origin.y <= level.min_y() + 3 {
+            return false;
+        }
+        for _ in 0..3 {
+            let xr = random.next_int_bounded(2);
+            let yr = random.next_int_bounded(2);
+            let zr = random.next_int_bounded(2);
+            let radius = (xr + yr + zr) as f32 * 0.333 + 0.5;
+            let limit = f64::from(radius * radius);
+            // `BlockPos.betweenClosed`: x fastest, then y, then z.
+            for z in -zr..=zr {
+                for y in -yr..=yr {
+                    for x in -xr..=xr {
+                        let distance = f64::from(x * x + y * y + z * z);
+                        if distance <= limit {
+                            level.set_block(offset(origin, x, y, z), self.state, UPDATE_ALL);
+                        }
+                    }
+                }
+            }
+            let dx = -1 + random.next_int_bounded(2);
+            let dy = -random.next_int_bounded(2);
+            let dz = -1 + random.next_int_bounded(2);
+            origin = offset(origin, dx, dy, dz);
+        }
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// iceberg
+
+/// `IcebergFeature`: a round or elliptic iceberg of `state` at sea level, its part below the
+/// water steeper, optionally snow-capped and with a carved-out notch.
+#[derive(Debug)]
+struct Iceberg {
+    state: u16,
+}
+
+/// The shape parameters drawn once per iceberg.
+struct IcebergShape {
+    origin: BlockPos,
+    snow_on_top: bool,
+    angle: f64,
+    ellipse_a: i32,
+    ellipse_c: i32,
+    ellipse: bool,
+}
+
+fn is_iceberg_state(state: u16) -> bool {
+    let known = known();
+    let block = block_index(state);
+    block == known.packed_ice_block
+        || block == known.snow_block_block
+        || block == known.blue_ice_block
+}
+
+impl Placer for Iceberg {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        let origin = BlockPos::new(origin.x, level.sea_level(), origin.z);
+        let snow_on_top = random.next_double() > 0.7;
+        let angle = random.next_double() * 2.0 * std::f64::consts::PI;
+        let ellipse_a = 11 - random.next_int_bounded(5);
+        let ellipse_c = 3 + random.next_int_bounded(3);
+        let ellipse = random.next_double() > 0.7;
+        let mut over = if ellipse {
+            random.next_int_bounded(6) + 6
+        } else {
+            random.next_int_bounded(15) + 3
+        };
+        if !ellipse && random.next_double() > 0.9 {
+            over += random.next_int_bounded(19) + 7;
+        }
+        let under = (over + random.next_int_bounded(11)).min(18);
+        let width = (over + random.next_int_bounded(7) - random.next_int_bounded(5)).min(11);
+        let a = if ellipse { ellipse_a } else { 11 };
+        let shape = IcebergShape {
+            origin,
+            snow_on_top,
+            angle,
+            ellipse_a,
+            ellipse_c,
+            ellipse,
+        };
+        for xo in -a..a {
+            for zo in -a..a {
+                for y_off in 0..over {
+                    let radius = if ellipse {
+                        radius_ellipse(y_off, over, width)
+                    } else {
+                        radius_round(random, y_off, over, width)
+                    };
+                    if ellipse || xo < radius {
+                        self.iceberg_block(level, random, &shape, over, (xo, y_off, zo), radius, a);
+                    }
+                }
+            }
+        }
+        smooth(level, origin, width, over, ellipse, ellipse_a);
+        for xo in -a..a {
+            for zo in -a..a {
+                for y_off in (-under + 1..=-1).rev() {
+                    let new_a = if ellipse {
+                        #[allow(clippy::cast_precision_loss, reason = "Java's int-to-float")]
+                        let scale =
+                            a as f32 * (1.0 - (y_off * y_off) as f32 / (under as f32 * 8.0));
+                        mth_ceil(scale)
+                    } else {
+                        a
+                    };
+                    let radius = radius_steep(random, -y_off, under, width);
+                    if xo < radius {
+                        self.iceberg_block(
+                            level,
+                            random,
+                            &shape,
+                            under,
+                            (xo, y_off, zo),
+                            radius,
+                            new_a,
+                        );
+                    }
+                }
+            }
+        }
+        let cut_out = if ellipse {
+            random.next_double() > 0.1
+        } else {
+            random.next_double() > 0.7
+        };
+        if cut_out {
+            cut_out_notch(level, random, &shape, width, over);
+        }
+        true
+    }
+}
+
+impl Iceberg {
+    /// `generateIcebergBlock`.
+    #[allow(clippy::too_many_arguments, reason = "mirrors the vanilla helper")]
+    fn iceberg_block(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        shape: &IcebergShape,
+        height: i32,
+        (xo, y_off, zo): (i32, i32, i32),
+        radius: i32,
+        a: i32,
+    ) {
+        let distance = if shape.ellipse {
+            ellipse_distance(
+                xo,
+                zo,
+                (0, 0),
+                a,
+                ellipse_c(y_off, height, shape.ellipse_c),
+                shape.angle,
+            )
+        } else {
+            circle_distance(xo, zo, radius, random)
+        };
+        // NaN (a zero ellipse axis) counts as outside, as in vanilla's `< 0` test.
+        let inside = distance < 0.0;
+        if !inside {
+            return;
+        }
+        let pos = offset(shape.origin, xo, y_off, zo);
+        let compare = if shape.ellipse {
+            -0.5
+        } else {
+            f64::from(-6 - random.next_int_bounded(3))
+        };
+        if distance > compare && random.next_double() > 0.9 {
+            return;
+        }
+        self.iceberg_set(level, random, shape, pos, height - y_off, height);
+    }
+
+    /// `setIcebergBlock`.
+    fn iceberg_set(
+        &self,
+        level: &mut FeatureLevel<'_>,
+        random: &mut Random,
+        shape: &IcebergShape,
+        pos: BlockPos,
+        height_diff: i32,
+        height: i32,
+    ) {
+        let known = known();
+        let state = level.block(pos);
+        let block = block_index(state);
+        let water = block == known.water_block;
+        if !(is_air(state) || block == known.snow_block_block || block == known.ice_block || water)
+        {
+            return;
+        }
+        let randomness = !shape.ellipse || random.next_double() > 0.05;
+        let divisor = if shape.ellipse { 3 } else { 2 };
+        let snow = shape.snow_on_top
+            && !water
+            && f64::from(height_diff)
+                <= f64::from(random.next_int_bounded((height / divisor).max(1)))
+                    + f64::from(height) * 0.6
+            && randomness;
+        level.set_block(
+            pos,
+            if snow { known.snow_block } else { self.state },
+            UPDATE_ALL,
+        );
+    }
+}
+
+/// `getEllipseC`: the ellipse narrows over the top three layers.
+fn ellipse_c(y_off: i32, height: i32, c: i32) -> i32 {
+    if y_off > 0 && height - y_off <= 3 {
+        c - (4 - (height - y_off))
+    } else {
+        c
+    }
+}
+
+/// `signedDistanceCircle` around the origin, with a random fuzz.
+fn circle_distance(xo: i32, zo: i32, radius: i32, random: &mut Random) -> f64 {
+    #[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotion")]
+    let fuzz = 10.0 * random.next_float().clamp(0.2, 0.8) / radius as f32;
+    let (x, z, r) = (f64::from(xo), f64::from(zo), f64::from(radius));
+    f64::from(fuzz) + x * x + z * z - r * r
+}
+
+/// `signedDistanceEllipse` around `centre`.
+fn ellipse_distance(
+    xo: i32,
+    zo: i32,
+    centre: (i32, i32),
+    axis_a: i32,
+    axis_c: i32,
+    angle: f64,
+) -> f64 {
+    let dx = f64::from(xo - centre.0);
+    let dz = f64::from(zo - centre.1);
+    let (sin, cos) = (angle.sin(), angle.cos());
+    let along = (dx * cos - dz * sin) / f64::from(axis_a);
+    let across = (dx * sin + dz * cos) / f64::from(axis_c);
+    along * along + across * across - 1.0
+}
+
+/// `heightDependentRadiusRound`.
+#[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotions")]
+fn radius_round(random: &mut Random, y_off: i32, height: i32, width: i32) -> i32 {
+    let k = 3.5 - random.next_float();
+    let mut scale = (1.0 - (y_off * y_off) as f32 / (height as f32 * k)) * width as f32;
+    if height > 15 + random.next_int_bounded(5) {
+        let temp = if y_off < 3 + random.next_int_bounded(6) {
+            y_off / 2
+        } else {
+            y_off
+        };
+        scale = (1.0 - temp as f32 / (height as f32 * k * 0.4)) * width as f32;
+    }
+    mth_ceil(scale / 2.0)
+}
+
+/// `heightDependentRadiusEllipse`.
+#[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotions")]
+fn radius_ellipse(y_off: i32, height: i32, width: i32) -> i32 {
+    let scale = (1.0 - (y_off * y_off) as f32 / (height as f32 * 1.0)) * width as f32;
+    mth_ceil(scale / 2.0)
+}
+
+/// `heightDependentRadiusSteep`.
+#[allow(clippy::cast_precision_loss, reason = "Java's int-to-float promotions")]
+fn radius_steep(random: &mut Random, y_off: i32, height: i32, width: i32) -> i32 {
+    let k = 1.0 + random.next_float() / 2.0;
+    let scale = (1.0 - y_off as f32 / (height as f32 * k)) * width as f32;
+    mth_ceil(scale / 2.0)
+}
+
+/// `smooth`: drops iceberg blocks over air (and the block above them) and thin spurs.
+fn smooth(
+    level: &mut FeatureLevel<'_>,
+    origin: BlockPos,
+    width: i32,
+    height: i32,
+    ellipse: bool,
+    ellipse_a: i32,
+) {
+    let known = known();
+    let a = if ellipse { ellipse_a } else { width / 2 };
+    for x in -a..=a {
+        for z in -a..=a {
+            for y_off in 0..=height {
+                let pos = offset(origin, x, y_off, z);
+                let state = level.block(pos);
+                let iceberg = is_iceberg_state(state);
+                if !iceberg && block_index(state) != known.snow_layer_block {
+                    continue;
+                }
+                if is_air(level.block(offset(pos, 0, -1, 0))) {
+                    level.set_block(pos, known.air, UPDATE_ALL);
+                    level.set_block(offset(pos, 0, 1, 0), known.air, UPDATE_ALL);
+                } else if iceberg {
+                    let open = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                        .iter()
+                        .filter(|&&(dx, dz)| !is_iceberg_state(level.block(offset(pos, dx, 0, dz))))
+                        .count();
+                    if open >= 3 {
+                        level.set_block(pos, known.air, UPDATE_ALL);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `generateCutOut`: carves an elliptic notch into the iceberg, above and below the water.
+fn cut_out_notch(
+    level: &mut FeatureLevel<'_>,
+    random: &mut Random,
+    shape: &IcebergShape,
+    width: i32,
+    height: i32,
+) {
+    let sign_x = if random.next_boolean() { -1 } else { 1 };
+    let sign_z = if random.next_boolean() { -1 } else { 1 };
+    let mut x_off = random.next_int_bounded((width / 2 - 2).max(1));
+    if random.next_boolean() {
+        x_off = width / 2 + 1 - random.next_int_bounded((width - width / 2 - 1).max(1));
+    }
+    let mut z_off = random.next_int_bounded((width / 2 - 2).max(1));
+    if random.next_boolean() {
+        z_off = width / 2 + 1 - random.next_int_bounded((width - width / 2 - 1).max(1));
+    }
+    if shape.ellipse {
+        x_off = random.next_int_bounded((shape.ellipse_a - 5).max(1));
+        z_off = x_off;
+    }
+    let centre = (sign_x * x_off, sign_z * z_off);
+    let angle = if shape.ellipse {
+        shape.angle + std::f64::consts::FRAC_PI_2
+    } else {
+        random.next_double() * 2.0 * std::f64::consts::PI
+    };
+    for y_off in 0..height - 3 {
+        let radius = radius_round(random, y_off, height, width);
+        carve(level, shape, radius, y_off, false, angle, centre);
+    }
+    let mut y_off = -1;
+    while y_off > -height + random.next_int_bounded(5) {
+        let radius = radius_steep(random, -y_off, height, width);
+        carve(level, shape, radius, y_off, true, angle, centre);
+        y_off -= 1;
+    }
+}
+
+/// `carve`: clears iceberg blocks inside one ellipse layer (water below sea level, air above,
+/// with any snow layer left floating on top).
+fn carve(
+    level: &mut FeatureLevel<'_>,
+    shape: &IcebergShape,
+    radius: i32,
+    y_off: i32,
+    under_water: bool,
+    angle: f64,
+    centre: (i32, i32),
+) {
+    let known = known();
+    let a = radius + 1 + shape.ellipse_a / 3;
+    let c = (radius - 3).min(3) + shape.ellipse_c / 2 - 1;
+    for xo in -a..a {
+        for zo in -a..a {
+            let inside = ellipse_distance(xo, zo, centre, a, c, angle) < 0.0;
+            if !inside {
+                continue;
+            }
+            let pos = offset(shape.origin, xo, y_off, zo);
+            let state = level.block(pos);
+            if !(is_iceberg_state(state) || block_index(state) == known.snow_block_block) {
+                continue;
+            }
+            if under_water {
+                level.set_block(pos, known.water, UPDATE_ALL);
+            } else {
+                level.set_block(pos, known.air, UPDATE_ALL);
+                let above = offset(pos, 0, 1, 0);
+                if block_index(level.block(above)) == known.snow_layer_block {
+                    level.set_block(above, known.air, UPDATE_ALL);
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// fossil
+
+/// `FossilFeature`: a random fossil and its overlay (ores), in a random rotation, buried 15 to
+/// 24 blocks under the lowest ocean floor of its footprint, unless too many corners of its box
+/// are open.
+#[derive(Debug)]
+struct Fossil {
+    fossils: Vec<Arc<template::Template>>,
+    overlays: Vec<Arc<template::Template>>,
+    base_processors: Vec<template::Processor>,
+    overlay_processors: Vec<template::Processor>,
+    max_empty_corners: i32,
+}
+
+impl Fossil {
+    fn decode(value: &Value) -> Result<Self, FeatureError> {
+        let templates = |name: &str| -> Result<Vec<Arc<template::Template>>, FeatureError> {
+            value
+                .get(name)
+                .and_then(Value::as_array)
+                .ok_or_else(|| invalid(format!("fossil without {name}")))?
+                .iter()
+                .map(|id| {
+                    template::template(
+                        id.as_str()
+                            .ok_or_else(|| invalid("fossil template ids must be strings"))?,
+                    )
+                })
+                .collect()
+        };
+        let processors = |name: &str| {
+            template::decode_processors(
+                value
+                    .get(name)
+                    .ok_or_else(|| invalid(format!("fossil without {name}")))?,
+            )
+        };
+        let fossils = templates("fossil_structures")?;
+        let overlays = templates("overlay_structures")?;
+        if fossils.is_empty() || fossils.len() != overlays.len() {
+            return Err(invalid(
+                "fossil structure lists must be equal, non-empty lengths",
+            ));
+        }
+        Ok(Self {
+            fossils,
+            overlays,
+            base_processors: processors("fossil_processors")?,
+            overlay_processors: processors("overlay_processors")?,
+            max_empty_corners: value
+                .get("max_empty_corners_allowed")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(|| invalid("fossil without max_empty_corners_allowed"))?,
+        })
+    }
+}
+
+impl Placer for Fossil {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        let known = known();
+        let rotation = template::Rotation::random(random);
+        let count = i32::try_from(self.fossils.len()).unwrap_or(1);
+        let index = usize::try_from(random.next_int_bounded(count)).unwrap_or(0);
+        let fossil = &self.fossils[index];
+        let overlay = &self.overlays[index];
+        let chunk_x = origin.x >> 4 << 4;
+        let chunk_z = origin.z >> 4 << 4;
+        let bounds = template::BoundingBox {
+            min: (chunk_x - 16, level.min_y(), chunk_z - 16),
+            max: (chunk_x + 15 + 16, level.max_y() - 1, chunk_z + 15 + 16),
+        };
+        let size = fossil.size(rotation);
+        let low_corner = offset(origin, -size.0 / 2, 0, -size.2 / 2);
+        let mut lowest = origin.y;
+        for x in 0..size.0 {
+            for z in 0..size.2 {
+                lowest = lowest.min(level.height_at(
+                    HeightmapKind::OceanFloorWg,
+                    low_corner.x + x,
+                    low_corner.z + z,
+                ));
+            }
+        }
+        let target_y = (lowest - 15 - random.next_int_bounded(10)).max(level.min_y() + 10);
+        let target = template::zero_position(
+            BlockPos::new(low_corner.x, target_y, low_corner.z),
+            rotation,
+            fossil.raw_size(),
+        );
+        let empty_corners = template::bounding_box(fossil, rotation, target)
+            .corners()
+            .iter()
+            .filter(|&&corner| {
+                let state = level.block(corner);
+                let block = block_index(state);
+                is_air(state) || block == known.lava_block || block == known.water_block
+            })
+            .count();
+        if i32::try_from(empty_corners).unwrap_or(i32::MAX) > self.max_empty_corners {
+            return false;
+        }
+        for (template, processors) in [
+            (fossil, &self.base_processors),
+            (overlay, &self.overlay_processors),
+        ] {
+            let settings = template::PlaceSettings {
+                rotation,
+                bounds: Some(bounds),
+                processors,
+            };
+            template::place_in_world(level, template, target, &settings, random, 260);
+        }
+        true
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// template
+
+/// `TemplateFeature`: a weighted random template in one of its allowed rotations, centred on
+/// the origin.
+#[derive(Debug)]
+struct TemplateFeature {
+    entries: Vec<TemplateEntry>,
+    total_weight: i32,
+    processors: Vec<template::Processor>,
+}
+
+#[derive(Debug)]
+struct TemplateEntry {
+    template: Arc<template::Template>,
+    rotations: Vec<template::Rotation>,
+    weight: i32,
+}
+
+impl TemplateFeature {
+    fn decode(value: &Value) -> Result<Self, FeatureError> {
+        let entries = value
+            .get("templates")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("template feature without templates"))?
+            .iter()
+            .map(TemplateEntry::decode)
+            .collect::<Result<Vec<_>, FeatureError>>()?;
+        if entries.is_empty() {
+            return Err(invalid("template feature without templates"));
+        }
+        let total_weight = entries.iter().map(|entry| entry.weight).sum();
+        let processors = match value.get("processors") {
+            Some(list) => template::decode_processors(list)?,
+            None => Vec::new(),
+        };
+        Ok(Self {
+            entries,
+            total_weight,
+            processors,
+        })
+    }
+}
+
+impl TemplateEntry {
+    fn decode(entry: &Value) -> Result<Self, FeatureError> {
+        let data = entry
+            .get("data")
+            .ok_or_else(|| invalid("template entry without data"))?;
+        let id = data
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("template entry without id"))?;
+        let rotations = match data.get("rotations") {
+            None => template::Rotation::ALL.to_vec(),
+            Some(list) => list
+                .as_array()
+                .ok_or_else(|| invalid("template rotations must be a list"))?
+                .iter()
+                .map(|name| {
+                    name.as_str()
+                        .and_then(template::Rotation::decode)
+                        .ok_or_else(|| invalid("invalid template rotation"))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        if rotations.is_empty() {
+            return Err(invalid("template rotations must not be empty"));
+        }
+        Ok(Self {
+            template: template::template(id)?,
+            rotations,
+            weight: entry
+                .get("weight")
+                .and_then(Value::as_i64)
+                .and_then(|w| i32::try_from(w).ok())
+                .filter(|w| *w > 0)
+                .ok_or_else(|| invalid("invalid template weight"))?,
+        })
+    }
+}
+
+impl Placer for TemplateFeature {
+    fn place(
+        &self,
+        context: &mut FeatureContext<'_, '_>,
+        random: &mut Random,
+        origin: BlockPos,
+    ) -> bool {
+        let level = &mut *context.level;
+        // `WeightedList.getRandomOrThrow`.
+        let mut selection = random.next_int_bounded(self.total_weight);
+        let mut chosen = &self.entries[0];
+        for entry in &self.entries {
+            if selection < entry.weight {
+                chosen = entry;
+                break;
+            }
+            selection -= entry.weight;
+        }
+        let count = i32::try_from(chosen.rotations.len()).unwrap_or(1);
+        let rotation =
+            chosen.rotations[usize::try_from(random.next_int_bounded(count)).unwrap_or(0)];
+        let size = chosen.template.raw_size();
+        // `getRotatedOffset`: the rotated negative axis direction times half the size.
+        let step_of = |direction: Direction, length: i32| -> (i32, i32) {
+            match rotation.rotate_direction(direction) {
+                Direction::North => (0, -length),
+                Direction::South => (0, length),
+                Direction::West => (-length, 0),
+                Direction::East => (length, 0),
+                _ => (0, 0),
+            }
+        };
+        let (ax, az) = step_of(Direction::West, size.0 / 2);
+        let (bx, bz) = step_of(Direction::North, size.2 / 2);
+        let pos = offset(origin, ax + bx, 0, az + bz);
+        let settings = template::PlaceSettings {
+            rotation,
+            bounds: None,
+            processors: &self.processors,
+        };
+        template::place_in_world(level, &chosen.template, pos, &settings, random, 3)
+    }
+}

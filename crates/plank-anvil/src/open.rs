@@ -75,6 +75,8 @@ pub struct NewWorldOptions {
     pub hardcore: bool,
     /// The superflat settings to store.
     pub flat: FlatSettings,
+    /// Store vanilla's noise overworld (`level-type=normal`) instead of `flat`.
+    pub normal: bool,
     /// The Y of the spawn block.
     pub spawn_y: i32,
 }
@@ -112,8 +114,13 @@ pub fn open_world(options: AnvilOptions) -> Result<OpenedWorld, OpenError> {
                 reason: "the new world's level.dat cannot be found after creating it".to_owned(),
             })?;
         info.created = true;
+        let generator = if options.new_world.normal {
+            "noise overworld"
+        } else {
+            "superflat"
+        };
         info!(
-            "Created a new world \"{name}\" (seed {}, superflat)",
+            "Created a new world \"{name}\" (seed {}, {generator})",
             info.seed
         );
         (documents, info)
@@ -170,6 +177,7 @@ mod tests {
             difficulty: Difficulty::Easy,
             hardcore: false,
             flat: FlatSettings::classic(),
+            normal: false,
             spawn_y: -60,
         }
     }

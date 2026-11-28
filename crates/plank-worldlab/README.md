@@ -125,6 +125,21 @@ When both sides are Anvil worlds (Paper's and Plank's `--plank DIR` world, and i
 compared too (`ticks.block`, `ticks.fluid`, see "Output"); against the generator or a dump,
 which store none, a note says they were not compared.
 
+For `--type normal` worlds the exact comparison keeps only the chunks and the biomes; blocks,
+heightmaps, counts, light and block entities are compared statistically (`stats.rs`, section
+"Statistics" of the report, its own verdict and exit status). `--statistical` forces this for an
+Anvil world whose type is unknown.
+
+### `compare-stats`
+
+```sh
+worldlab compare-stats --a target/paper-a/world --b target/paper-b/world --radius 4
+```
+
+The calibration: the statistical comparison of two Paper worlds of the same seed. Its summary
+line says how close each statistic came to its limit (the `Tolerance::default` limits are chosen
+so that it passes with a margin).
+
 ### `compare-net`
 
 ```sh

@@ -8,7 +8,7 @@
 //! as Plank sends them. Light nibbles map like Plank's packet encoder: `Null` and `Hidden` →
 //! `Null`, `Uninit` → `Empty`, `Init` → `Data`.
 //!
-//! `level_type = normal` fails with "unsupported until M12 (noise worldgen)".
+//! `level_type = normal` uses the vanilla overworld generator (M12, no structures).
 //!
 //! Of the vanilla `generator-settings` JSON only `layers` (`block` = a block id, placed in its
 //! default state; `height`) and `biome` (default `minecraft:plains`) are used: Plank's flat
@@ -68,7 +68,7 @@ pub fn plank_gen(spec: &WorldSpec, out: &Path) -> Result<NormalizedWorld> {
 /// `write_trusted` sets `plank.toml`'s `[light] write-trusted` (pregeneration then lights the
 /// chunks and writes their light in Starlight form, D36).
 ///
-/// The server only creates classic flat worlds, so `generator_settings` and `normal` are
+/// The server creates classic flat or normal (noise) worlds, so `generator_settings` is
 /// refused; the square must be centred close enough to the spawn chunk (0, 0) for the
 /// pregeneration radius limit.
 pub fn plank_server_gen(
@@ -76,9 +76,6 @@ pub fn plank_server_gen(
     out: &Path,
     write_trusted: bool,
 ) -> Result<std::path::PathBuf> {
-    if spec.level_type == LevelType::Normal {
-        bail!("level type normal is unsupported until M12 (noise worldgen)");
-    }
     ensure!(
         spec.generator_settings.is_none(),
         "Plank's server only creates the classic flat preset; drop --generator-settings or use \
@@ -128,7 +125,7 @@ pub fn plank_server_gen(
         },
         world: plank_server::WorldConfig {
             level_name: "world".to_owned(),
-            level_type: "minecraft:flat".to_owned(),
+            level_type: spec.level_type.server_property().to_owned(),
             pregen_radius,
             ..plank_server::WorldConfig::new(world.clone())
         },
@@ -146,10 +143,15 @@ pub fn plank_server_gen(
 /// lighting step lights a chunk that became ready (M8 D34), so every chunk of the square has
 /// its whole neighbourhood lit; the extra ring is not part of the result.
 pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
-    if spec.level_type == LevelType::Normal {
-        bail!("level type normal is unsupported until M12 (noise worldgen)");
-    }
-    let generator = flat_generator(spec.generator_settings.as_deref())?.unlit();
+    let generator: Box<dyn ChunkGenerator + Sync> = if spec.level_type == LevelType::Normal {
+        Box::new(
+            plank_worldgen::pipeline::OverworldGenerator::new(spec.seed)
+                .map_err(|cause| anyhow::anyhow!("building the overworld generator: {cause}"))?
+                .unlit(),
+        )
+    } else {
+        Box::new(flat_generator(spec.generator_settings.as_deref())?.unlit())
+    };
     let dimension = dimension_type(OVERWORLD).context("no overworld dimension type")?;
     let lit_square = WorldSpec {
         radius: spec.radius.saturating_add(1),
@@ -170,9 +172,10 @@ pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
     let mut details = BTreeMap::new();
     details.insert(
         "generator".to_owned(),
-        match &spec.generator_settings {
-            None => "flat (classic preset)".to_owned(),
-            Some(json) => format!("flat ({json})"),
+        match (&spec.level_type, &spec.generator_settings) {
+            (LevelType::Normal, _) => "noise overworld (no structures)".to_owned(),
+            (_, None) => "flat (classic preset)".to_owned(),
+            (_, Some(json)) => format!("flat ({json})"),
         },
     );
     details.insert(
@@ -180,7 +183,15 @@ pub fn generate_in_process(spec: &WorldSpec) -> Result<NormalizedWorld> {
         "Plank's engine, square plus one ring lit from the centre".to_owned(),
     );
     details.insert("seed".to_owned(), spec.seed.to_string());
-    details.insert("level_type".to_owned(), "flat".to_owned());
+    details.insert(
+        "level_type".to_owned(),
+        if spec.level_type == LevelType::Normal {
+            "normal"
+        } else {
+            "flat"
+        }
+        .to_owned(),
+    );
     details.insert("chunks".to_owned(), chunks.len().to_string());
     let mut world = NormalizedWorld::new(
         SourceInfo {
@@ -303,8 +314,30 @@ pub fn normalize_plank_chunk(chunk: &Chunk) -> NormalizedChunk {
             sky: chunk.light().sky().iter().map(light_state).collect(),
             block: chunk.light().block().iter().map(light_state).collect(),
         }),
-        block_entities: Vec::new(),
+        block_entities: plank_block_entities(chunk),
+        pending_post_processing: u32::try_from(
+            chunk
+                .post_processing()
+                .sections()
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>(),
+        )
+        .unwrap_or(u32::MAX),
     }
+}
+
+/// The chunk's block entities in the saved form (their full compounds), normalized like a
+/// saved chunk's `block_entities` list.
+fn plank_block_entities(chunk: &Chunk) -> Vec<crate::model::NormalizedBlockEntity> {
+    let list: Vec<plank_nbt::Tag> = chunk
+        .block_entities()
+        .live()
+        .values()
+        .map(|entity| plank_nbt::Tag::Compound(entity.nbt.clone()))
+        .collect();
+    let root = plank_nbt::Compound::new().with("block_entities", plank_nbt::Tag::List(list));
+    crate::disk::normalize_block_entities(&root).unwrap_or_default()
 }
 
 /// Plank's heightmap kind for a client heightmap type.
@@ -534,17 +567,6 @@ mod tests {
                 .all(|s| s.blocks == Paletted::single("minecraft:air"))
         );
         assert_eq!(flat_generator(None).unwrap(), FlatGenerator::classic());
-    }
-
-    #[test]
-    fn normal_worlds_are_unsupported() {
-        let mut normal = spec(0, None);
-        normal.level_type = LevelType::Normal;
-        let error = generate_in_process(&normal).unwrap_err();
-        assert!(
-            error.to_string().contains("unsupported until M12"),
-            "{error}"
-        );
     }
 
     #[test]

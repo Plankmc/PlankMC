@@ -145,8 +145,8 @@ fn disk_stages(options: &RunOptions, known: &KnownDifferences, out: &Path, repor
     };
     match paper_world {
         Some(paper_world) if plank_ok => {
-            let diff = stage(report, "compare-disk", || {
-                let diff = disk::compare_disk(
+            let comparison = stage(report, "compare-disk", || {
+                let comparison = disk::compare_disk_with_stats(
                     &CompareDiskOptions {
                         paper_world,
                         plank: plank_side.clone(),
@@ -155,11 +155,18 @@ fn disk_stages(options: &RunOptions, known: &KnownDifferences, out: &Path, repor
                         diff: options.diff.clone(),
                     },
                     known,
+                    false,
                 )?;
-                let detail = diff_detail(&diff);
-                Ok((diff, detail))
+                let mut detail = diff_detail(&comparison.diff);
+                if let Some(stats) = &comparison.stats {
+                    detail = format!("{detail}; statistics {}", stats.summary_line());
+                }
+                Ok((comparison, detail))
             });
-            report.disk = diff;
+            if let Some(comparison) = comparison {
+                report.disk = Some(comparison.diff);
+                report.stats = comparison.stats;
+            }
         }
         _ => skipped(report, "compare-disk", "paper-gen or plank-gen failed"),
     }

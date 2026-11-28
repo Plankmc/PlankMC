@@ -3,7 +3,7 @@
 use plank_nbt::{Compound, Tag};
 use plank_ports::ChunkLoadResult;
 use plank_types::ChunkPos;
-use plank_world::{CarriedData, Chunk, ChunkLight, ChunkParts, ProtoCarry};
+use plank_world::{CarriedData, Chunk, ChunkLight, ChunkParts, PostProcessing, ProtoCarry};
 use tracing::{error, warn};
 
 use super::block_entities::{self, BLOCK_ENTITIES};
@@ -87,6 +87,33 @@ pub(super) fn decode(
     }
 }
 
+/// The `PostProcessing` lists of a chunk root when they hold at least one position and have
+/// one list of shorts per section; `None` otherwise.
+fn read_post_processing(root: &Compound, sections: usize) -> Option<PostProcessing> {
+    let Some(Tag::List(lists)) = root.get("PostProcessing") else {
+        return None;
+    };
+    if lists.len() != sections {
+        return None;
+    }
+    let mut decoded = Vec::with_capacity(sections);
+    for list in lists {
+        let Tag::List(items) = list else {
+            return None;
+        };
+        let mut positions = Vec::with_capacity(items.len());
+        for item in items {
+            let Tag::Short(value) = item else {
+                return None;
+            };
+            positions.push(u16::from_ne_bytes(value.to_ne_bytes()));
+        }
+        decoded.push(positions);
+    }
+    let post_processing = PostProcessing::from_sections(decoded);
+    (!post_processing.is_empty()).then_some(post_processing)
+}
+
 /// Builds the domain chunk of a FULL chunk root that passed the gate.
 fn decode_full(
     mut root: Compound,
@@ -100,6 +127,12 @@ fn decode_full(
     let height = dimension.section_count() * 16;
     let (heightmaps, to_prime) = heightmaps::read(root.remove(HEIGHTMAPS), height, pos, ctx);
     let block_entities = block_entities::read(root.remove(BLOCK_ENTITIES), pos, ctx);
+    // Positions generation marked and nothing processed yet belong to the chunk; an empty or
+    // unreadable list stays carried as it is (R18).
+    let post_processing = read_post_processing(&root, dimension.section_count());
+    if post_processing.is_some() {
+        root.remove("PostProcessing");
+    }
     // R18: whatever is left after the owned keys is carried verbatim, in disk order.
     root.retain(|key, _| !OWNED_ROOT_KEYS.contains(&key));
 
@@ -126,6 +159,8 @@ fn decode_full(
         block_entities,
         inhabited_time,
         carried: CarriedData::new(root, decoded.carried),
+        post_processing: post_processing
+            .unwrap_or_else(|| PostProcessing::new(dimension.section_count())),
     };
     let mut chunk = Chunk::from_parts(parts)
         .map_err(|e| format!("the chunk does not fit its dimension: {e}"))?;

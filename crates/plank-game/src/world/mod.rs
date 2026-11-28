@@ -52,6 +52,7 @@ pub mod flags;
 pub mod level;
 pub mod light;
 pub mod memory;
+pub mod post_process;
 pub mod precipitation;
 pub mod random;
 pub mod random_ticks;

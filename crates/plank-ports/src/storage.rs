@@ -178,6 +178,17 @@ pub enum IoCompletion {
         /// terrain result.
         entities: EntityLoadResult,
     },
+    /// A chunk made by a worker thread ([`ChunkGenerator::offload`]); exactly one per
+    /// submitted generation, unless the request was cancelled. `chunk` is `None` when the
+    /// generator failed (the failure was logged).
+    ///
+    /// [`ChunkGenerator::offload`]: crate::ChunkGenerator::offload
+    ChunkGenerated {
+        /// The generated chunk's position.
+        key: ChunkKey,
+        /// The chunk.
+        chunk: Option<Box<Chunk>>,
+    },
     /// A chunk save failed. Successful saves complete nothing.
     ChunkSaveFailed {
         /// The chunk whose save failed.

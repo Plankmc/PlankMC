@@ -9,6 +9,7 @@ use plank_ports::{ConnectionId, EntityLoadResult, SaveIntent};
 use plank_world::{Chunk, ProtoCarry};
 
 use super::super::light::HolderLight;
+use super::generation::CancelFlag;
 
 /// Where a chunk position is in its lifecycle.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +33,19 @@ pub(crate) enum HolderState {
         intent: SaveIntent,
         /// The stored proto chunk's carry, adopted by the generated chunk (R19).
         carry: Option<Box<ProtoCarry>>,
+    },
+    /// Handed to the generation workers ([`super::generation`]); the chunk arrives through
+    /// the inbox. Unloading the holder cancels the request. The fields are those of
+    /// `Generating`.
+    GenerationPending {
+        /// Whether the generated chunk may be saved.
+        persistence: Persistence,
+        /// What its saves may overwrite.
+        intent: SaveIntent,
+        /// The stored proto chunk's carry, adopted by the generated chunk (R19).
+        carry: Option<Box<ProtoCarry>>,
+        /// Cancels the request when the holder unloads first.
+        cancel: CancelFlag,
     },
     /// Loaded and usable.
     Ready {
@@ -88,6 +102,9 @@ pub(crate) struct ChunkHolder {
     /// Whether the chunk is lit, and its light sections changed since the last broadcast
     /// (M8 D34, D35).
     pub light: HolderLight,
+    /// The chunk's post-processing ran (vanilla runs it once, when the chunk and its 8
+    /// neighbours are full, before the chunk is sent or ticks).
+    pub post_processed: bool,
 }
 
 /// One chunk's entity slot (D27, ADR 0010; M10 D9): what was loaded and what was last handed
@@ -154,6 +171,7 @@ impl ChunkHolder {
             issued_by: None,
             entities: None,
             light: HolderLight::default(),
+            post_processed: false,
         }
     }
 

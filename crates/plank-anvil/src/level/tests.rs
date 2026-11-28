@@ -165,6 +165,7 @@ fn new_world_options() -> NewWorldOptions {
         difficulty: Difficulty::Easy,
         hardcore: false,
         flat: FlatSettings::classic(),
+        normal: false,
         spawn_y: -60,
     }
 }
@@ -1206,6 +1207,7 @@ fn new_world_options_are_stored() {
             biome: "minecraft:desert".to_owned(),
             ..FlatSettings::classic()
         },
+        normal: false,
         spawn_y: 4,
     };
     create_world(&world.paths, "lobby", &options).unwrap();

@@ -9,6 +9,9 @@
 //! * **Disk:** a throwaway Paper container pregenerates a square of chunks; its Anvil world is
 //!   read by an *independent* region reader ([`anvil`], [`disk`]) and compared with Plank's
 //!   output ([`plank_source`]).
+//! * **Statistics:** noise worlds are not reproducible even by Paper itself, so for
+//!   `level-type=normal` the disk comparison keeps chunk presence and biomes exact and compares
+//!   block groups, block entities and heightmaps statistically ([`stats`]).
 //! * **Network:** Plank (in-process) and Paper (container) run at the same time; the testkit
 //!   client joins both and every `level_chunk_with_light` is compared ([`net`]).
 //!
@@ -88,5 +91,6 @@ pub mod relight;
 pub mod report;
 pub mod run;
 pub mod settings;
+pub mod stats;
 pub mod ticks;
 pub mod util;

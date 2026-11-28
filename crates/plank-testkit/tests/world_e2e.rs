@@ -235,9 +235,9 @@ fn a_level_dat_from_an_older_version_is_refused_untouched() {
 }
 
 #[test]
-fn a_non_flat_level_type_creates_a_flat_world_with_a_warning() {
+fn an_unsupported_level_type_creates_a_flat_world_with_a_warning() {
     let mut normal = config(0);
-    normal.level_type = "minecraft:normal".to_owned();
+    normal.level_type = "minecraft:amplified".to_owned();
 
     let (world, logs) = capture(|| {
         start_plank_in(
@@ -251,7 +251,7 @@ fn a_non_flat_level_type_creates_a_flat_world_with_a_warning() {
     });
     assert!(
         logs.contains(
-            "level-type=minecraft:normal is not supported yet; creating a superflat world"
+            "level-type=minecraft:amplified is not supported yet; creating a superflat world"
         ),
         "{logs}"
     );

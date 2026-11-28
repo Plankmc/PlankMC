@@ -1,0 +1,354 @@
+//! The `cave` family of configured features (M12 layer 6): lakes, springs, underwater magma,
+//! speleothems (pointed dripstone and sulfur spikes, single and in clusters), large dripstone,
+//! geodes and monster rooms.
+
+mod geode;
+mod lake;
+mod monster_room;
+mod speleothem;
+mod spring;
+
+use std::sync::{Arc, OnceLock};
+
+use serde_json::{Map, Value};
+
+use plank_data::physics;
+use plank_game::world::Direction;
+use plank_types::BlockPos;
+
+use super::blockset::{BlockSet, block_index, block_named};
+use super::config::FeatureKind;
+use super::level::FeatureLevel;
+use super::provider::{BlockStateProvider, FloatProvider, IntProvider, ProviderError};
+use super::{FeatureError, Placer, Resolver, invalid};
+
+/// Decodes the feature types of this family; `None` for other types.
+pub(super) fn decode(
+    kind: FeatureKind,
+    value: &Value,
+    _resolver: &mut Resolver<'_>,
+) -> Result<Option<Arc<dyn Placer>>, FeatureError> {
+    let object = || {
+        value
+            .as_object()
+            .ok_or_else(|| invalid(format!("{} must be an object", kind.id())))
+    };
+    Ok(Some(match kind {
+        FeatureKind::Lake => Arc::new(lake::Lake::decode(object()?)?),
+        FeatureKind::Spring => Arc::new(spring::Spring::decode(object()?)?),
+        FeatureKind::UnderwaterMagma => Arc::new(spring::UnderwaterMagma::decode(object()?)?),
+        FeatureKind::Speleothem => Arc::new(speleothem::Speleothem::decode(object()?)?),
+        FeatureKind::SpeleothemCluster => {
+            Arc::new(speleothem::SpeleothemCluster::decode(object()?)?)
+        }
+        FeatureKind::LargeDripstone => Arc::new(speleothem::LargeDripstone::decode(object()?)?),
+        FeatureKind::Geode => Arc::new(geode::Geode::decode(object()?)?),
+        FeatureKind::MonsterRoom => Arc::new(monster_room::MonsterRoom),
+        _ => return Ok(None),
+    }))
+}
+
+// ----- JSON helpers ------------------------------------------------------------------------
+
+type Object = Map<String, Value>;
+
+fn wrap(error: &ProviderError) -> FeatureError {
+    invalid(error.to_string())
+}
+
+fn required<'a>(object: &'a Object, name: &str) -> Result<&'a Value, FeatureError> {
+    object
+        .get(name)
+        .ok_or_else(|| invalid(format!("missing feature field '{name}'")))
+}
+
+fn int_field(object: &Object, name: &str, default: Option<i32>) -> Result<i32, FeatureError> {
+    match object.get(name) {
+        Some(value) => value
+            .as_i64()
+            .and_then(|value| i32::try_from(value).ok())
+            .ok_or_else(|| invalid(format!("feature field '{name}' must be an int"))),
+        None => default.ok_or_else(|| invalid(format!("missing feature field '{name}'"))),
+    }
+}
+
+fn double_field(object: &Object, name: &str, default: Option<f64>) -> Result<f64, FeatureError> {
+    match object.get(name) {
+        Some(value) => value
+            .as_f64()
+            .ok_or_else(|| invalid(format!("feature field '{name}' must be a number"))),
+        None => default.ok_or_else(|| invalid(format!("missing feature field '{name}'"))),
+    }
+}
+
+/// A Java `float` field (the codec narrows the JSON number).
+#[allow(clippy::cast_possible_truncation, reason = "Java's float narrowing")]
+fn float_field(object: &Object, name: &str, default: Option<f32>) -> Result<f32, FeatureError> {
+    match object.get(name) {
+        Some(value) => value
+            .as_f64()
+            .map(|value| value as f32)
+            .ok_or_else(|| invalid(format!("feature field '{name}' must be a number"))),
+        None => default.ok_or_else(|| invalid(format!("missing feature field '{name}'"))),
+    }
+}
+
+fn bool_field(object: &Object, name: &str, default: bool) -> Result<bool, FeatureError> {
+    object.get(name).map_or(Ok(default), |value| {
+        value
+            .as_bool()
+            .ok_or_else(|| invalid(format!("feature field '{name}' must be a boolean")))
+    })
+}
+
+fn state_field(object: &Object, name: &str) -> Result<u16, FeatureError> {
+    super::provider::block_state(required(object, name)?)
+        .ok_or_else(|| invalid(format!("invalid block state in '{name}'")))
+}
+
+fn block_set_field(object: &Object, name: &str) -> Result<BlockSet, FeatureError> {
+    BlockSet::decode(required(object, name)?).map_err(|error| wrap(&error))
+}
+
+fn provider_field(object: &Object, name: &str) -> Result<BlockStateProvider, FeatureError> {
+    BlockStateProvider::decode(required(object, name)?).map_err(|error| wrap(&error))
+}
+
+fn int_provider_field(object: &Object, name: &str) -> Result<IntProvider, FeatureError> {
+    IntProvider::decode(required(object, name)?).map_err(|error| wrap(&error))
+}
+
+fn float_provider_field(object: &Object, name: &str) -> Result<FloatProvider, FeatureError> {
+    FloatProvider::decode(required(object, name)?).map_err(|error| wrap(&error))
+}
+
+/// `IntProvider.minInclusive()`.
+fn int_min(provider: &IntProvider) -> i32 {
+    match provider {
+        IntProvider::Constant(value) => *value,
+        IntProvider::Uniform { min, .. }
+        | IntProvider::BiasedToBottom { min, .. }
+        | IntProvider::VeryBiasedToBottom { min, .. }
+        | IntProvider::Trapezoid { min, .. }
+        | IntProvider::ClampedNormal { min, .. } => *min,
+        IntProvider::Clamped { source, min, .. } => (*min).max(int_min(source)),
+        IntProvider::Weighted(entries) => entries
+            .iter()
+            .map(|entry| int_min(&entry.value))
+            .min()
+            .unwrap_or(0),
+    }
+}
+
+/// `IntProvider.maxInclusive()`.
+fn int_max(provider: &IntProvider) -> i32 {
+    match provider {
+        IntProvider::Constant(value) => *value,
+        IntProvider::Uniform { max, .. }
+        | IntProvider::BiasedToBottom { max, .. }
+        | IntProvider::VeryBiasedToBottom { max, .. }
+        | IntProvider::Trapezoid { max, .. }
+        | IntProvider::ClampedNormal { max, .. } => *max,
+        IntProvider::Clamped { source, max, .. } => (*max).min(int_max(source)),
+        IntProvider::Weighted(entries) => entries
+            .iter()
+            .map(|entry| int_max(&entry.value))
+            .max()
+            .unwrap_or(0),
+    }
+}
+
+// ----- Block helpers -----------------------------------------------------------------------
+
+/// Registry ids and states of the blocks these features name directly.
+struct Known {
+    water: u32,
+    water_state: u16,
+    lava: u32,
+    chest: u32,
+    spawner: u32,
+    cave_air_block: u32,
+    cave_air: u16,
+    air: u16,
+    ice: u16,
+    magma: u16,
+    dripstone: u16,
+    dripstone_block: u32,
+    cobblestone: u16,
+    mossy_cobblestone: u16,
+    chest_state: u16,
+    spawner_state: u16,
+    base_stone_overworld: BlockSet,
+    features_cannot_replace: BlockSet,
+}
+
+fn known() -> &'static Known {
+    static KNOWN: OnceLock<Known> = OnceLock::new();
+    KNOWN.get_or_init(|| {
+        let id = |name: &str| block_named(name).unwrap_or(u32::MAX);
+        let state = |name: &str| plank_data::blocks::default_state(name).unwrap_or(0);
+        Known {
+            water: id("minecraft:water"),
+            water_state: state("minecraft:water"),
+            lava: id("minecraft:lava"),
+            chest: id("minecraft:chest"),
+            spawner: id("minecraft:spawner"),
+            cave_air_block: id("minecraft:cave_air"),
+            cave_air: state("minecraft:cave_air"),
+            air: state("minecraft:air"),
+            ice: state("minecraft:ice"),
+            magma: state("minecraft:magma_block"),
+            dripstone: state("minecraft:dripstone_block"),
+            dripstone_block: id("minecraft:dripstone_block"),
+            cobblestone: state("minecraft:cobblestone"),
+            mossy_cobblestone: state("minecraft:mossy_cobblestone"),
+            chest_state: state("minecraft:chest"),
+            spawner_state: state("minecraft:spawner"),
+            base_stone_overworld: BlockSet::tag("minecraft:base_stone_overworld")
+                .unwrap_or_default(),
+            features_cannot_replace: BlockSet::tag("minecraft:features_cannot_replace")
+                .unwrap_or_default(),
+        }
+    })
+}
+
+/// `state.is(block)`.
+fn is_block(state: u16, block: u32) -> bool {
+    block_index(state) == block
+}
+
+/// `state.isAir()`.
+fn is_air(state: u16) -> bool {
+    plank_data::blocks::is_air(state)
+}
+
+/// The legacy `state.isSolid()`.
+fn is_solid(state: u16) -> bool {
+    physics::state(state).is_some_and(|facts| facts.solid)
+}
+
+/// `state.liquid()`: the block is a liquid block.
+fn is_liquid(state: u16) -> bool {
+    physics::block_of_state(state).is_some_and(|block| block.liquid)
+}
+
+/// The fluid of a state.
+fn fluid_of(state: u16) -> physics::Fluid {
+    physics::state(state).map_or(physics::Fluid::Empty, |facts| facts.fluid)
+}
+
+/// `isSolidRender()`: the occlusion shape is the full cube.
+fn is_solid_render(state: u16) -> bool {
+    physics::state(state).is_some_and(|facts| {
+        plank_game::blocks::support::is_shape_full_block(facts.occlusion_shape())
+    })
+}
+
+/// The `minecraft:fluid` registry id of a fluid (`FluidState.getType()`).
+fn fluid_id(fluid: physics::Fluid) -> u32 {
+    use plank_game::fluids;
+    match fluid {
+        physics::Fluid::Empty => fluids::EMPTY,
+        physics::Fluid::Water => fluids::WATER,
+        physics::Fluid::FlowingWater => fluids::FLOWING_WATER,
+        physics::Fluid::Lava => fluids::LAVA,
+        physics::Fluid::FlowingLava => fluids::FLOWING_LAVA,
+    }
+}
+
+/// `Feature.safeSetBlock`: writes `state` when `can_replace` accepts the current state.
+fn safe_set_block(
+    level: &mut FeatureLevel<'_>,
+    pos: BlockPos,
+    state: u16,
+    can_replace: impl Fn(u16) -> bool,
+) {
+    if can_replace(level.block(pos)) {
+        level.set_block(pos, state, 2);
+    }
+}
+
+// ----- Directions and math -----------------------------------------------------------------
+
+/// `Direction.Plane.HORIZONTAL`, in vanilla's order.
+const HORIZONTAL: [Direction; 4] = [
+    Direction::North,
+    Direction::East,
+    Direction::South,
+    Direction::West,
+];
+
+/// `Direction.values()`, in vanilla's order.
+const DIRECTIONS: [Direction; 6] = [
+    Direction::Down,
+    Direction::Up,
+    Direction::North,
+    Direction::South,
+    Direction::West,
+    Direction::East,
+];
+
+/// `Direction.getRandom(random)`.
+fn random_direction(random: &mut crate::random::Random) -> Direction {
+    use plank_game::loot::random::RandomSource;
+    DIRECTIONS[usize::try_from(random.next_int_bounded(6)).unwrap_or(0)]
+}
+
+/// The serialized name of a direction.
+const fn direction_name(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Down => "down",
+        Direction::Up => "up",
+        Direction::North => "north",
+        Direction::South => "south",
+        Direction::West => "west",
+        Direction::East => "east",
+    }
+}
+
+pub(super) use super::underground::{mth_cos, mth_sin};
+
+// ----- Column ------------------------------------------------------------------------------
+
+/// Vanilla `Column`: an optional floor and an optional ceiling (the first blocks outside).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Column {
+    floor: Option<i32>,
+    ceiling: Option<i32>,
+}
+
+impl Column {
+    /// `getHeight()`: only a range (both edges) has one.
+    fn height(self) -> Option<i32> {
+        match (self.floor, self.ceiling) {
+            (Some(floor), Some(ceiling)) => Some(ceiling - floor - 1),
+            _ => None,
+        }
+    }
+
+    /// `Column.scan`: from `pos` (which must be inside), scans up then down for at most
+    /// `range` steps each, keeping an edge only where it is valid.
+    fn scan(
+        level: &FeatureLevel<'_>,
+        pos: BlockPos,
+        range: i32,
+        inside: impl Fn(u16) -> bool,
+        edge: impl Fn(u16) -> bool,
+    ) -> Option<Self> {
+        if !inside(level.block(pos)) {
+            return None;
+        }
+        let scan_direction = |step: i32| {
+            let mut y = pos.y;
+            let mut i = 1;
+            while i < range && inside(level.block(BlockPos::new(pos.x, y, pos.z))) {
+                y += step;
+                i += 1;
+            }
+            edge(level.block(BlockPos::new(pos.x, y, pos.z))).then_some(y)
+        };
+        let ceiling = scan_direction(1);
+        let floor = scan_direction(-1);
+        Some(Self { floor, ceiling })
+    }
+}

@@ -1,0 +1,185 @@
+//! M12 layer-4 contracts for 26.3 multi-noise biome selection.
+
+use plank_data::dimension::dimension_type;
+use plank_data::registry;
+use plank_types::ChunkPos;
+use plank_world::{Chunk, ContainerKind};
+use plank_worldgen::climate::{
+    Parameter, ParameterList, ParameterPoint, TargetPoint, quantize_coord,
+};
+use plank_worldgen::density::DensityCompiler;
+use plank_worldgen::{biome::MultiNoiseBiomeSource, biome_id, plains_biome_id};
+use std::sync::Arc;
+
+#[test]
+fn climate_parameters_quantize_and_measure_like_vanilla() {
+    assert_eq!(quantize_coord(0.0), 0);
+    assert_eq!(quantize_coord(1.0), 10_000);
+    assert_eq!(quantize_coord(-0.2225), -2_225);
+
+    let span = Parameter::span(-0.45, -0.15);
+    assert_eq!(span.distance(-6_000), 1_500);
+    assert_eq!(span.distance(-3_000), 0);
+    assert_eq!(span.distance(2_000), 3_500);
+}
+
+#[test]
+fn climate_search_uses_all_dimensions_and_keeps_first_tie() {
+    let zero = Parameter::point(0.0);
+    let first = ParameterPoint::new(Parameter::point(-0.5), zero, zero, zero, zero, zero, 0.0);
+    let second = ParameterPoint::new(Parameter::point(0.5), zero, zero, zero, zero, zero, 0.0);
+    let offset = ParameterPoint::new(zero, zero, zero, zero, zero, zero, 0.25);
+    let ties = ParameterList::new(vec![(first, "first"), (second, "second")]).unwrap();
+
+    assert_eq!(
+        ties.find(&TargetPoint::from_floats(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+        &"first"
+    );
+    assert_eq!(
+        ties.find(&TargetPoint::from_floats(0.6, 0.0, 0.0, 0.0, 0.0, 0.0)),
+        &"second"
+    );
+    let all_dimensions = ParameterList::new(vec![
+        (first, "first"),
+        (second, "second"),
+        (offset, "offset"),
+    ])
+    .unwrap();
+    assert_eq!(
+        all_dimensions.find(&TargetPoint::from_floats(0.0, 0.0, 0.0, 0.0, 0.0, 0.3)),
+        &"offset"
+    );
+}
+
+#[test]
+fn vanilla_multi_noise_presets_match_fixed_targets() {
+    let overworld = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+    let nether = MultiNoiseBiomeSource::from_preset("minecraft:nether").unwrap();
+    assert_eq!(overworld.parameter_count(), 7_594);
+    assert_eq!(nether.parameter_count(), 5);
+
+    let overworld_cases = [
+        ((0.0, 0.0, 0.0, 0.0, 0.0, 0.0), "minecraft:river"),
+        ((-0.45, 0.0, 0.2, 0.0, 0.0, 0.0), "minecraft:river"),
+        ((0.8, -0.8, 0.4, 0.2, 0.0, 0.0), "minecraft:river"),
+        ((0.0, 0.0, 0.2, -0.3, 1.0, 0.0), "minecraft:river"),
+        (
+            (-0.2, 0.0, -0.8, 0.0, 0.0, 0.0),
+            "minecraft:deep_cold_ocean",
+        ),
+        ((-0.3, 0.0, 0.5, -0.8, 0.0, 0.7), "minecraft:frozen_peaks"),
+        ((0.3, 0.3, 0.3, 0.5, 0.0, -0.9), "minecraft:jungle"),
+    ];
+    for ((temperature, humidity, continents, erosion, depth, weirdness), expected) in
+        overworld_cases
+    {
+        let target =
+            TargetPoint::from_floats(temperature, humidity, continents, erosion, depth, weirdness);
+        assert_eq!(
+            overworld.find(&target),
+            biome_id(expected).unwrap(),
+            "overworld target expected {expected}"
+        );
+    }
+
+    for ((temperature, humidity), expected) in [
+        ((0.0, 0.0), "minecraft:nether_wastes"),
+        ((0.0, -0.5), "minecraft:soul_sand_valley"),
+        ((0.4, 0.0), "minecraft:crimson_forest"),
+        ((0.0, 0.5), "minecraft:warped_forest"),
+        ((-0.5, 0.0), "minecraft:basalt_deltas"),
+    ] {
+        let target = TargetPoint::from_floats(temperature, humidity, 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(nether.find(&target), biome_id(expected).unwrap());
+    }
+}
+
+#[test]
+fn overworld_chunk_biome_cells_match_vanilla_26_3() {
+    let cases = [
+        (0, 5, 5, (-6_506_029_636_692_152_155i64).cast_unsigned()),
+        (0, 15, 5, (-1_120_927_236_940_299_035i64).cast_unsigned()),
+        (0, 40, 69, (-3_266_696_646_283_898_074i64).cast_unsigned()),
+        (0, 41, 71, (-8_779_035_766_727_762_699i64).cast_unsigned()),
+        (
+            1_234_567,
+            -2,
+            2,
+            (-2_063_098_340_563_428_429i64).cast_unsigned(),
+        ),
+        (1_234_567, -27, -27, 5_140_617_945_953_699_365),
+        (
+            1_234_567,
+            8,
+            -45,
+            (-6_567_242_864_275_605_827i64).cast_unsigned(),
+        ),
+        (
+            1_234_567,
+            7,
+            -46,
+            (-2_293_801_030_844_279_369i64).cast_unsigned(),
+        ),
+    ];
+    let overworld = dimension_type("minecraft:overworld").unwrap();
+    let biomes = registry::synced_registry("minecraft:worldgen/biome").unwrap();
+    let source = MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap();
+
+    for (seed, chunk_x, chunk_z, expected_hash) in cases {
+        let settings = DensityCompiler::new(seed)
+            .compile_settings("minecraft:overworld")
+            .unwrap();
+        let mut chunk = Chunk::empty(
+            ChunkPos::new(chunk_x, chunk_z),
+            overworld,
+            plains_biome_id(),
+        );
+        source.fill_chunk(settings.router(), &mut chunk);
+
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for section in chunk.sections() {
+            for y in 0..4 {
+                for z in 0..4 {
+                    for x in 0..4 {
+                        let index = ContainerKind::Biomes.index(x, y, z);
+                        let id = section.biomes().get(index);
+                        let name = biomes.entry(id).unwrap();
+                        for byte in name.bytes() {
+                            hash ^= u64::from(byte);
+                            hash = hash.wrapping_mul(0x100_0000_01b3);
+                        }
+                        hash ^= 0xff;
+                        hash = hash.wrapping_mul(0x100_0000_01b3);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            hash, expected_hash,
+            "seed {seed}, chunk {chunk_x},{chunk_z}"
+        );
+    }
+}
+
+#[test]
+fn climate_search_previous_result_is_isolated_per_thread() {
+    let source = Arc::new(MultiNoiseBiomeSource::from_preset("minecraft:overworld").unwrap());
+    let frozen = Arc::clone(&source);
+    std::thread::spawn(move || {
+        let target = TargetPoint::from_floats(-0.6, 0.0, 0.2, 0.0, 0.0, 0.0);
+        assert_eq!(
+            frozen.find(&target),
+            biome_id("minecraft:frozen_river").unwrap()
+        );
+    })
+    .join()
+    .unwrap();
+
+    let boundary = Arc::clone(&source);
+    let selected = std::thread::spawn(move || {
+        boundary.find(&TargetPoint::from_floats(-0.45, 0.0, 0.2, 0.0, 0.0, 0.0))
+    })
+    .join()
+    .unwrap();
+    assert_eq!(selected, biome_id("minecraft:river").unwrap());
+}

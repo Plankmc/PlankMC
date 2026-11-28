@@ -1006,6 +1006,9 @@ dependencies = [
 [[package]]
 name = "plank-data"
 version = "0.0.1"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "plank-game"
@@ -1200,9 +1203,13 @@ name = "plank-worldgen"
 version = "0.0.1"
 dependencies = [
  "plank-data",
+ "plank-game",
+ "plank-nbt",
  "plank-ports",
  "plank-types",
  "plank-world",
+ "rustc-hash",
+ "serde_json",
 ]
 
 [[package]]
@@ -2210,6 +2217,7 @@ dependencies = [
  "clap",
  "flate2",
  "indexmap",
+ "plank-nbt",
  "serde",
  "serde_json",
  "sha1",

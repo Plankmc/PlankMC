@@ -3327,6 +3327,7 @@ trigger setblock 4 -56 7 minecraft:redstone_block
                 heightmaps: BTreeMap::new(),
                 light: None,
                 block_entities: Vec::new(),
+                pending_post_processing: 0,
             },
         );
         world

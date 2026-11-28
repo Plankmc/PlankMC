@@ -637,6 +637,22 @@ count and concrete examples (chunk, block, Paper value, Plank value). The exit s
 everything is equal or known, 1 on an unknown difference, a comparison that compared nothing
 (`NOT_COMPARED`) or a failed stage, 2 when the command could not run, 130 when interrupted.
 
+**Noise worlds (`--type normal`) are compared statistically.** Paper does not generate the
+same noise world twice (decoration follows its scheduling: two Paper worlds of one seed differ
+in about 80,000 blocks over 81 chunks), so an exact block comparison would only measure that
+noise. `compare-disk` and `run` keep the deterministic part exact (which chunks exist, and
+their biomes) and replace blocks, heightmaps, section counts, light and block entities by a
+**Statistics** section with its own verdict (`stats.rs`): block counts per group (each ore,
+logs and leaves per wood type, grass and flowers, water, lava, air, each stone and soil
+variant, dungeon blocks, block entities per type) over the whole area and per chunk, and the
+three client heightmaps (area mean, chunk means, share of equal columns). The limits come from
+two Paper worlds of the same seed: `worldlab compare-stats --a <world> --b <world> --radius 4`
+runs the same comparison between them and prints how close each statistic came to its limit
+(ratio 1.0 = at the limit); the limits in `Tolerance::default` were set so that comparison
+passes with a margin. Bubble columns only exist after post-processing, which a pregenerated
+Plank world still holds as pending marks, so that group is not judged while marks are pending.
+The network comparison of normal worlds is still exact.
+
 **Adding a known difference:** after a real run shows an expected difference, add a row to the
 `## World lab` table of `docs/known-differences.md` with the scope (`disk`, `net` or `*`), the
 category token from the report, the reason and the milestone that resolves it. Known
