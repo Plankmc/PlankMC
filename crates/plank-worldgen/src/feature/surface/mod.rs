@@ -915,9 +915,11 @@ impl Placer for Fossil {
             let settings = template::PlaceSettings {
                 rotation,
                 bounds: Some(bounds),
-                processors,
+                random: template::SettingsRandom::Placement,
+                processors: processors.clone(),
+                ..template::PlaceSettings::default()
             };
-            template::place_in_world(level, template, target, &settings, random, 260);
+            template::place_in_world(level, template, target, target, &settings, random, 260);
         }
         true
     }
@@ -1042,9 +1044,10 @@ impl Placer for TemplateFeature {
         let pos = offset(origin, ax + bx, 0, az + bz);
         let settings = template::PlaceSettings {
             rotation,
-            bounds: None,
-            processors: &self.processors,
+            random: template::SettingsRandom::Placement,
+            processors: self.processors.clone(),
+            ..template::PlaceSettings::default()
         };
-        template::place_in_world(level, &chosen.template, pos, &settings, random, 3)
+        template::place_in_world(level, &chosen.template, pos, pos, &settings, random, 3).placed
     }
 }

@@ -1,8 +1,14 @@
 //! `BlockState.rotate(rotation)` and `BlockState.mirror(mirror)` for the properties structure
 //! blocks carry: horizontal facings, pillar axes, the 16-step `rotation` of signs, banners
-//! and skulls, the four horizontal side properties (fences, walls, panes, vines, redstone
-//! wire), rail shapes, stair shapes and door hinges. Blocks without these properties are
-//! unchanged.
+//! and skulls, the side properties (fences, walls, panes, vines, redstone wire, tripwire,
+//! mushroom blocks, multiface blocks), rail shapes, stair shapes, door hinges and the
+//! `orientation` of jigsaws and crafters.
+//!
+//! Vanilla dispatches on the block class; the property rules below match every class that
+//! overrides `rotate` or `mirror` in 26.3, with the exceptions written out: fire and chorus
+//! plants keep their sides (no override), anvils rotate but never mirror, and stairs facing
+//! along x mirrored front to back keep an inner corner's side (vanilla swaps only the outer
+//! shapes there). Blocks without these properties are unchanged.
 
 use plank_game::world::Direction;
 
@@ -19,7 +25,7 @@ const SIDES: [(&str, Direction); 4] = [
 
 /// `state.rotate(rotation)`.
 pub fn rotate_state(state: u16, rotation: Rotation) -> u16 {
-    if rotation == Rotation::None {
+    if rotation == Rotation::None || is_fixed(state) {
         return state;
     }
     transform(
@@ -46,7 +52,7 @@ pub fn rotate_state(state: u16, rotation: Rotation) -> u16 {
 
 /// `state.mirror(mirror)`.
 pub fn mirror_state(state: u16, mirror: Mirror) -> u16 {
-    if mirror == Mirror::None {
+    if mirror == Mirror::None || is_fixed(state) || is_anvil(state) {
         return state;
     }
     let facing_flipped = crate::feature::provider::property(state, "facing")
@@ -59,11 +65,13 @@ pub fn mirror_state(state: u16, mirror: Mirror) -> u16 {
             if let Some(index) = values.get("rotation").and_then(|v| v.parse::<i32>().ok()) {
                 values.set_owned("rotation", mirror.mirror_index(index, 16).to_string());
             }
-            // Stairs facing along the mirror axis turn round and swap their corner side.
+            // Stairs facing along the mirror axis turn round and swap their corner side; front
+            // to back, vanilla keeps the side of inner corners.
+            let inner_kept = mirror == Mirror::FrontBack;
             if facing_flipped && let Some(shape) = values.get("shape") {
                 let swapped = match shape {
-                    "inner_left" => Some("inner_right"),
-                    "inner_right" => Some("inner_left"),
+                    "inner_left" if !inner_kept => Some("inner_right"),
+                    "inner_right" if !inner_kept => Some("inner_left"),
                     "outer_left" => Some("outer_right"),
                     "outer_right" => Some("outer_left"),
                     _ => None,
@@ -80,6 +88,22 @@ pub fn mirror_state(state: u16, mirror: Mirror) -> u16 {
             }
         },
     )
+}
+
+/// Blocks with direction properties whose class overrides neither `rotate` nor `mirror`.
+fn is_fixed(state: u16) -> bool {
+    plank_data::blocks::block_of_state(state)
+        .is_some_and(|block| matches!(block.name, "minecraft:fire" | "minecraft:chorus_plant"))
+}
+
+/// Anvils override `rotate` only.
+fn is_anvil(state: u16) -> bool {
+    plank_data::blocks::block_of_state(state).is_some_and(|block| {
+        matches!(
+            block.name,
+            "minecraft:anvil" | "minecraft:chipped_anvil" | "minecraft:damaged_anvil"
+        )
+    })
 }
 
 /// The property values of a state being transformed.
@@ -148,6 +172,12 @@ fn transform(
     {
         values.set("shape", shape);
     }
+    if let Some(orientation) = values
+        .get("orientation")
+        .and_then(|value| orientation(value, &map))
+    {
+        values.set_owned("orientation", orientation);
+    }
     extra(&mut values);
     let overrides: Vec<(&str, &str)> = values
         .entries
@@ -155,6 +185,15 @@ fn transform(
         .map(|(property, value)| (*property, value.as_str()))
         .collect();
     block.state_with(&overrides).unwrap_or(state)
+}
+
+/// A `FrontAndTop` orientation (`front_top`) with both directions mapped
+/// (`OctahedralGroup.rotate(FrontAndTop)`).
+fn orientation(value: &str, map: &impl Fn(Direction) -> Direction) -> Option<String> {
+    let (front, top) = value.split_once('_')?;
+    let front = map(direction(front)?);
+    let top = map(direction(top)?);
+    Some(format!("{}_{}", direction_name(front), direction_name(top)))
 }
 
 /// A rail shape with its directions mapped; `None` for other shapes.
@@ -233,6 +272,41 @@ mod tests {
         assert_eq!(
             property(rotate_state(rail, Rotation::Clockwise90), "shape"),
             Some("south_west")
+        );
+    }
+
+    #[test]
+    fn follows_the_vanilla_exceptions() {
+        let stairs = state(
+            r#"{"id":"minecraft:oak_stairs","properties":{"facing":"east","shape":"inner_left"}}"#,
+        );
+        let mirrored = mirror_state(stairs, Mirror::FrontBack);
+        assert_eq!(property(mirrored, "facing"), Some("west"));
+        assert_eq!(property(mirrored, "shape"), Some("inner_left"));
+        let outer = state(
+            r#"{"id":"minecraft:oak_stairs","properties":{"facing":"east","shape":"outer_left"}}"#,
+        );
+        assert_eq!(
+            property(mirror_state(outer, Mirror::FrontBack), "shape"),
+            Some("outer_right")
+        );
+        let anvil = state(r#"{"id":"minecraft:anvil","properties":{"facing":"east"}}"#);
+        assert_eq!(mirror_state(anvil, Mirror::FrontBack), anvil);
+        assert_eq!(
+            property(rotate_state(anvil, Rotation::Clockwise90), "facing"),
+            Some("south")
+        );
+        let fire = state(r#"{"id":"minecraft:fire","properties":{"north":"true"}}"#);
+        assert_eq!(rotate_state(fire, Rotation::Clockwise90), fire);
+        let jigsaw = state(r#"{"id":"minecraft:jigsaw","properties":{"orientation":"up_north"}}"#);
+        assert_eq!(
+            property(rotate_state(jigsaw, Rotation::Clockwise90), "orientation"),
+            Some("up_east")
+        );
+        let side = state(r#"{"id":"minecraft:jigsaw","properties":{"orientation":"west_up"}}"#);
+        assert_eq!(
+            property(mirror_state(side, Mirror::FrontBack), "orientation"),
+            Some("east_up")
         );
     }
 }
