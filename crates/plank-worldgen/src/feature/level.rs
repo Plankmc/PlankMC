@@ -127,6 +127,11 @@ pub struct FeatureLevel<'a> {
     context: WorldContext,
     unsupported: std::collections::BTreeSet<&'static str>,
     region_random: crate::random::Random,
+    /// Every accepted `setBlock` as `(pos, state, flags)`, when recording (live placement).
+    writes: Option<&'a mut Vec<(BlockPos, u16, u32)>>,
+    /// Live placement: writes create and remove no block entities (Paper's tree capture keeps
+    /// them out of the world until the replay).
+    live: bool,
 }
 
 impl std::fmt::Debug for FeatureLevel<'_> {
@@ -190,7 +195,27 @@ impl<'a> FeatureLevel<'a> {
             context: WorldContext::new(512, seed),
             unsupported: std::collections::BTreeSet::new(),
             region_random: region_random(seed, center),
+            writes: None,
+            live: false,
         }
+    }
+
+    /// Placement into the live world under Paper's tree capture: every accepted write is
+    /// appended to `writes` with its flags, writes create and remove no block entities, the
+    /// biome zoom uses the level's hashed seed `zoom_seed`, and `level.getRandom()` is
+    /// `region_random`.
+    #[must_use]
+    pub fn live(
+        mut self,
+        writes: &'a mut Vec<(BlockPos, u16, u32)>,
+        zoom_seed: i64,
+        region_random: crate::random::Random,
+    ) -> Self {
+        self.writes = Some(writes);
+        self.live = true;
+        self.zoom_seed = zoom_seed;
+        self.region_random = region_random;
+        self
     }
 
     /// Records every accepted write into `trace`.
@@ -364,7 +389,9 @@ impl<'a> FeatureLevel<'a> {
                 .get(usize::try_from((pos.y - chunk.min_y()) >> 4).unwrap_or(0))
                 .is_some_and(|section| section.is_empty());
             let skip = section_empty && is_plain_air(state);
-            if !skip {
+            if !skip && self.live {
+                chunk.set_block(x, pos.y, z, state);
+            } else if !skip {
                 chunk.set_block(x, pos.y, z, state);
                 let expected = plank_world::expected_block_entity(state);
                 if let Some(kind) = expected {
@@ -397,6 +424,9 @@ impl<'a> FeatureLevel<'a> {
         }
         if let Some(trace) = self.trace.as_deref_mut() {
             trace.record(pos, state);
+        }
+        if let Some(writes) = self.writes.as_deref_mut() {
+            writes.push((pos, state, flags));
         }
         true
     }

@@ -129,7 +129,7 @@ fn depth_first(
 }
 
 /// The per-step placed-feature ids of a biome, from the extracted generation settings.
-fn biome_lists(biome: &str) -> Result<Vec<Vec<String>>, FeatureError> {
+pub(crate) fn biome_lists(biome: &str) -> Result<Vec<Vec<String>>, FeatureError> {
     let source = plank_data::worldgen::biome_generation_settings(biome)
         .ok_or_else(|| invalid(format!("no generation settings for {biome}")))?;
     let value: Value = serde_json::from_str(source).map_err(|error| invalid(error.to_string()))?;
@@ -150,7 +150,7 @@ fn biome_lists(biome: &str) -> Result<Vec<Vec<String>>, FeatureError> {
         .collect())
 }
 
-fn biome_name(id: u32) -> Option<String> {
+pub(crate) fn biome_name(id: u32) -> Option<String> {
     plank_data::registry::synced_registry("minecraft:worldgen/biome")
         .and_then(|registry| registry.entry(id))
         .map(str::to_owned)

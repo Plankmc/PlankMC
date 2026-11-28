@@ -61,6 +61,7 @@ fn floor_state(settings: ServerSettings) -> (ServerState, Arc<MemoryStorage>, Ch
         info: info(),
         generator: Arc::new(FloorGenerator),
         storage: storage.clone(),
+        features: None,
     };
     let GameInbox { tx, rx } = inbox;
     let state = ServerState::new(

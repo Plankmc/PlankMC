@@ -77,8 +77,8 @@ Details and the Paper behaviour for each item are in [`known-differences.md`](kn
   ticking squares. Plants grow, grass spreads, leaves decay, ice and snow melt and freeze, rain
   and snow fill cauldrons, fire spreads and burns out, and copper, amethyst, coral and dripstone
   change over time; growth and fire are random on both servers, so they are compared with
-  Paper by end state and rate. Saplings stop at stage 1 and mushrooms never grow huge (the
-  growth wiring of the M12 features is still to do) and mob eggs never hatch (M11). Furnaces, smokers, blast furnaces, campfires, brewing
+  Paper by end state and rate. Saplings grow into trees and bone meal grows huge mushrooms,
+  fungi and vegetation (world-generation features, M12); mob eggs never hatch (M11). Furnaces, smokers, blast furnaces, campfires, brewing
   stands, hoppers, daylight detectors, jukeboxes, end gateways and shulker lids tick. Paper keeps ticking a chunk a player left for a while and unloads
   nothing while frozen; Plank stops ticking such a chunk at once and unloads while frozen.
 - Fluids and redstone: water and lava flow, convert and waterlog, buckets fill and pour, and

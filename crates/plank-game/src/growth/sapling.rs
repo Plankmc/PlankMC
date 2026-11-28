@@ -1,24 +1,36 @@
-//! Saplings and mangrove propagules (design D13; package PL, GR §1.5): stages only, trees are
-//! M12.
+//! Saplings, mangrove propagules and azaleas growing into trees (design D13; package PL, GR
+//! §1.5; M12).
 //!
 //! * A **sapling** ticks on when the max-local raw light above it (sky darkening applies) is 9
 //!   or more, checked before Spigot's roll (`next_float() < 1/7`, `growth.sapling-modifier`
 //!   100). Then `advanceTree`: stage 0 becomes 1 with [`UpdateFlags::NONE`] (clients never see
-//!   it); at stage 1 vanilla's tree grower would place the tree, and in M9b it fails as an
-//!   obstructed tree does: nothing changes.
+//!   it); at stage 1 the tree grower grows the tree ([`grow_tree`]) under Paper's tree capture
+//!   ([`crate::world::tree_capture`]).
 //! * A **planted propagule** rolls the same chance without the light check (its own random
 //!   tick) and advances the same way; a **hanging** one grows `age` by one (flags 2) until 4.
 //! * **Bone meal** (D34, package BM; [`is_valid_bonemeal_target`], [`is_bonemeal_success`],
-//!   [`perform_bonemeal`]): the same stages, with vanilla's failed-tree writes at stage 1.
+//!   [`perform_bonemeal`]): the same stages, the tree drawn from the level random. Azaleas
+//!   ([`azalea_valid`]) grow the azalea tree the same way.
+//!
+//! `TreeGrower.growTree`: with a 2×2 tree list, a draw from it and, when the sapling is part of
+//! a 2×2 square of its block, the four saplings removed (their fluid's block, flags 818), the
+//! tree placed at the square's north-west corner and, if it fails, the saplings put back
+//! (flags 260). Otherwise a draw from the flower-tree list when a flower stands within 2
+//! blocks (1 vertically) and the grower has one (oak, birch and cherry: the bee variants),
+//! else from the single-tree list; then the sapling is removed, the tree placed at it and the
+//! sapling put back if it failed. The features themselves come from the
+//! [`FeaturePlacer`](crate::world::features::FeaturePlacer) port.
 
 use plank_types::BlockPos;
 
-use crate::blocks::families::state::{get_bool, get_int, name, same_block, with_int};
+use crate::blocks::families::state::{get_bool, get_int, in_tag, name, same_block, with_int};
 use crate::loot::random::RandomSource;
 use crate::world::BlockWorld;
+use crate::world::features::{FeatureRandom, weighted};
 use crate::world::flags::UpdateFlags;
 use crate::world::light::max_local_raw_brightness;
 use crate::world::random::SimpleRandom;
+use crate::world::tree_capture::with_capture;
 use crate::world::{Direction, fluid_block, relative};
 
 /// Spigot's `growth.sapling-modifier` (default 100; Paper uses it for propagules too).
@@ -46,7 +58,7 @@ pub fn random_tick(
                 world.set_block_default(pos, with_int(state, "age", age + 1), UpdateFlags::CLIENTS);
             }
         } else if random.next_float() < GROWTH_CHANCE {
-            advance_tree(world, state, pos);
+            advance_tree(world, state, pos, FeatureRandom::Tick(random));
         }
         return;
     }
@@ -54,77 +66,186 @@ pub fn random_tick(
     if max_local_raw_brightness(world.as_dyn(), above) >= MIN_LIGHT
         && random.next_float() < GROWTH_CHANCE
     {
-        advance_tree(world, state, pos);
+        advance_tree(world, state, pos, FeatureRandom::Tick(random));
     }
 }
 
-/// `SaplingBlock.advanceTree` (also bone meal's, D13): stage 0 → 1 invisibly; at stage 1 the
-/// tree fails and nothing changes. Returns whether the stage advanced.
-pub fn advance_tree(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
+/// `SaplingBlock.advanceTree` (Paper's form): stage 0 → 1 invisibly; at stage 1 the tree
+/// grower under the tree capture (bone meal's when it is already on, otherwise its own,
+/// replayed at once). Returns whether the stage advanced.
+pub fn advance_tree(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    mut random: FeatureRandom<'_>,
+) -> bool {
     if get_int(state, "stage") == Some(0) {
         world.set_block_default(pos, with_int(state, "stage", 1), UpdateFlags::NONE);
         return true;
     }
+    with_capture(world, pos, |world| {
+        grow_tree(world, state, pos, random.reborrow())
+    });
     false
 }
 
 // --- Bone meal (M9b design D34; package BM) ----------------------------------------------
 
-/// Bone meal's success roll on saplings and planted propagules: `next_float()` of the level
-/// random below this (`SaplingBlock.isBonemealSuccess`, compared in `double`).
+/// Bone meal's success roll on saplings, planted propagules and azaleas: `next_float()` of the
+/// level random below this (`SaplingBlock.isBonemealSuccess`, compared in `double`).
 const BONEMEAL_SUCCESS: f64 = 0.45;
 /// `TreeGrower.removeSapling`'s flags (818): clients, known shape, no drops, no block entity
 /// side effects, no `onPlace`.
 const REMOVE_SAPLING_FLAGS: UpdateFlags = UpdateFlags(818);
 
-/// A sapling's `TreeGrower`, as far as M9b uses it: the total weights of its feature lists
-/// (drawn with `nextInt(total)` when the list is not empty) and the trunk base height of its
-/// shortest tree (`worldgen/feature/<tree>.json` of the vanilla data).
+/// Weighted configured features (`WeightedList<ResourceKey<Feature>>`).
+type Features = &'static [(&'static str, i32)];
+
+/// A `TreeGrower`: its three feature lists and the trunk base height of its shortest tree
+/// (`worldgen/feature/<tree>.json` of the vanilla data).
 #[derive(Debug, Clone, Copy)]
-struct Grower {
-    /// Total weight of the single-tree list (0: none). Where a grower has flower trees (oak,
-    /// birch, cherry, used with flowers within 2 blocks) their total is the same, so the
-    /// flower test changes no draw.
-    trees: i32,
-    /// Total weight of the 2×2 tree list (0: none).
-    mega: i32,
-    /// `getMinimumHeight`: the shortest tree's trunk base height (0 without one).
-    min_height: i32,
+pub struct Grower {
+    /// The single trees.
+    trees: Features,
+    /// The 2×2 trees.
+    mega: Features,
+    /// The trees grown with a flower nearby (bee variants).
+    flowers: Features,
+    /// `getMinimumHeight`: the shortest tree's trunk base height (`None` without one).
+    min_height: Option<i32>,
 }
 
-/// The tree grower of a sapling or a mangrove propagule.
-fn grower(state: u16) -> Option<Grower> {
-    let (trees, mega, min_height) = match name(state) {
-        "minecraft:oak_sapling" => (10, 0, 4),
-        "minecraft:spruce_sapling" => (1, 2, 5),
-        "minecraft:birch_sapling" | "minecraft:acacia_sapling" => (1, 0, 5),
-        "minecraft:jungle_sapling" => (1, 1, 4),
-        "minecraft:cherry_sapling" => (1, 0, 7),
-        "minecraft:dark_oak_sapling" | "minecraft:pale_oak_sapling" => (0, 1, 0),
-        "minecraft:poplar_sapling" => (3, 0, 7),
-        PROPAGULE => (100, 0, 2),
-        _ => return None,
-    };
+/// `TreeGrower.AZALEA`.
+pub const AZALEA: Grower = Grower {
+    trees: &[("minecraft:azalea_tree", 1)],
+    mega: &[],
+    flowers: &[],
+    min_height: Some(4),
+};
+
+/// The tree grower of a sapling, a mangrove propagule or an azalea.
+pub fn grower(state: u16) -> Option<Grower> {
+    let (trees, mega, flowers, min_height): (Features, Features, Features, Option<i32>) =
+        match name(state) {
+            "minecraft:oak_sapling" => (
+                &[("minecraft:oak", 9), ("minecraft:fancy_oak", 1)],
+                &[],
+                &[
+                    ("minecraft:oak_bees_005", 9),
+                    ("minecraft:fancy_oak_bees_005", 1),
+                ],
+                Some(4),
+            ),
+            "minecraft:spruce_sapling" => (
+                &[("minecraft:spruce", 1)],
+                &[("minecraft:mega_spruce", 1), ("minecraft:mega_pine", 1)],
+                &[],
+                Some(5),
+            ),
+            "minecraft:birch_sapling" => (
+                &[("minecraft:birch", 1)],
+                &[],
+                &[("minecraft:birch_bees_005", 1)],
+                Some(5),
+            ),
+            "minecraft:jungle_sapling" => (
+                &[("minecraft:jungle_tree_no_vine", 1)],
+                &[("minecraft:mega_jungle_tree", 1)],
+                &[],
+                Some(4),
+            ),
+            "minecraft:acacia_sapling" => (&[("minecraft:acacia", 1)], &[], &[], Some(5)),
+            "minecraft:cherry_sapling" => (
+                &[("minecraft:cherry", 1)],
+                &[],
+                &[("minecraft:cherry_bees_005", 1)],
+                Some(7),
+            ),
+            "minecraft:dark_oak_sapling" => (&[], &[("minecraft:dark_oak", 1)], &[], None),
+            "minecraft:pale_oak_sapling" => {
+                (&[], &[("minecraft:pale_oak_bonemeal", 1)], &[], None)
+            }
+            "minecraft:poplar_sapling" => (
+                &[
+                    ("minecraft:red_poplar", 1),
+                    ("minecraft:orange_poplar", 1),
+                    ("minecraft:yellow_poplar", 1),
+                ],
+                &[],
+                &[],
+                Some(7),
+            ),
+            PROPAGULE => (
+                &[("minecraft:mangrove", 15), ("minecraft:tall_mangrove", 85)],
+                &[],
+                &[],
+                Some(2),
+            ),
+            "minecraft:azalea" | "minecraft:flowering_azalea" => return Some(AZALEA),
+            _ => return None,
+        };
     Some(Grower {
         trees,
         mega,
+        flowers,
         min_height,
     })
 }
 
-/// `WeightedList.getRandom` on a list of total weight `total` (the level random): whether the
-/// list gave a feature.
-fn draw(world: &mut dyn BlockWorld, total: i32) -> bool {
-    if total <= 0 {
-        return false;
+impl Grower {
+    /// `getMinimumHeight`.
+    pub const fn min_height(&self) -> Option<i32> {
+        self.min_height
     }
-    world.context().random.next_int_bounded(total);
-    true
+
+    /// `getConfiguredFeature(random, hasFlowers)`.
+    fn single(
+        &self,
+        world: &mut dyn BlockWorld,
+        random: &mut FeatureRandom<'_>,
+        flowers: bool,
+    ) -> Option<&'static str> {
+        let list = if flowers && !self.flowers.is_empty() {
+            self.flowers
+        } else {
+            self.trees
+        };
+        random.with(world, |random| weighted(list, random))
+    }
+
+    /// `getConfiguredMegaFeature(random)`.
+    fn mega(
+        &self,
+        world: &mut dyn BlockWorld,
+        random: &mut FeatureRandom<'_>,
+    ) -> Option<&'static str> {
+        random.with(world, |random| weighted(self.mega, random))
+    }
 }
 
-/// `TreeGrower.findTwoByTwoSaplingPos`: the first 2×2 square of the same sapling block that
-/// holds `pos` (offsets 0 and −1 on x, then z), as its four cells and their states.
-fn two_by_two(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> Option<[(BlockPos, u16); 4]> {
+/// `TreeGrower.hasFlowers`: a block of `#flowers` in the box from (−2, −1, −2) to (2, 1, 2).
+fn has_flowers(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    (-2..=2).any(|dx| {
+        (-1..=1).any(|dy| {
+            (-2..=2).any(|dz| {
+                let at = BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
+                in_tag(world.state(at), "minecraft:flowers")
+            })
+        })
+    })
+}
+
+/// The four cells of a 2×2 square with their states.
+type Square = [(BlockPos, u16); 4];
+
+/// `TreeGrower.findTwoByTwoSaplingPos`: the first 2×2 square of the same block that holds
+/// `pos` (offsets 0 and −1 on x, then z): its north-west offset and its four cells with their
+/// states.
+fn two_by_two(
+    world: &dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+) -> Option<(i32, i32, Square)> {
     for dx in [0, -1] {
         for dz in [0, -1] {
             let cells = [(dx, dz), (dx + 1, dz), (dx, dz + 1), (dx + 1, dz + 1)].map(|(x, z)| {
@@ -132,18 +253,72 @@ fn two_by_two(world: &dyn BlockWorld, state: u16, pos: BlockPos) -> Option<[(Blo
                 (cell, world.state(cell))
             });
             if cells.iter().all(|(_, cell)| same_block(*cell, state)) {
-                return Some(cells);
+                return Some((dx, dz, cells));
             }
         }
     }
     None
 }
 
+/// `TreeGrower.removeSapling`: the sapling's fluid block, flags 818.
+fn remove_sapling(world: &mut dyn BlockWorld, pos: BlockPos) {
+    let emptied = fluid_block(world.state(pos));
+    world.set_block_default(pos, emptied, REMOVE_SAPLING_FLAGS);
+}
+
+/// `TreeGrower.growTree` of the grower of `state` at `pos` (see the module documentation):
+/// whether a tree grew.
+pub fn grow_tree(
+    world: &mut dyn BlockWorld,
+    state: u16,
+    pos: BlockPos,
+    mut random: FeatureRandom<'_>,
+) -> bool {
+    let Some(grower) = grower(state) else {
+        return false;
+    };
+    let placer = std::sync::Arc::clone(&world.context().features);
+    if let Some(feature) = grower.mega(world, &mut random)
+        && let Some((dx, dz, cells)) = two_by_two(world.as_dyn(), state, pos)
+    {
+        for (cell, _) in cells {
+            remove_sapling(world, cell);
+        }
+        let origin = BlockPos::new(pos.x + dx, pos.y, pos.z + dz);
+        if placer.place_configured(world, feature, origin, random.reborrow()) {
+            return true;
+        }
+        for (cell, original) in cells {
+            world.set_block_default(cell, original, UpdateFlags::NONE);
+        }
+        return false;
+    }
+    let flowers = has_flowers(world.as_dyn(), pos);
+    let Some(feature) = grower.single(world, &mut random, flowers) else {
+        return false;
+    };
+    remove_sapling(world, pos);
+    if placer.place_configured(world, feature, pos, random.reborrow()) {
+        return true;
+    }
+    world.set_block_default(pos, state, UpdateFlags::NONE);
+    false
+}
+
+/// `TreeGrower.canGrow`: draws from the level random for the single-tree list (the flower
+/// list with a flower nearby), then the 2×2 list; a grower with only 2×2 trees (dark oak, pale
+/// oak) needs a 2×2 square of its block.
+fn can_grow(world: &mut dyn BlockWorld, grower: Grower, state: u16, pos: BlockPos) -> bool {
+    let flowers = has_flowers(world.as_dyn(), pos);
+    let mut random = FeatureRandom::Level;
+    let single = grower.single(world, &mut random, flowers);
+    let mega = grower.mega(world, &mut random);
+    !(single.is_none() && mega.is_some() && two_by_two(world.as_dyn(), state, pos).is_none())
+}
+
 /// `isValidBonemealTarget` of saplings and mangrove propagules. A hanging propagule below age 4
-/// and a planted one always are. A sapling: `TreeGrower.canGrow` (draws from the level random
-/// for its single-tree list, then its 2×2 list; a grower with only 2×2 trees, dark oak or pale
-/// oak, needs a 2×2 square of its sapling), then the shortest tree's trunk base height above
-/// the sapling inside the build height.
+/// and a planted one always are. A sapling: `TreeGrower.canGrow`, then the shortest tree's
+/// trunk base height above the sapling inside the build height.
 pub fn is_valid_bonemeal_target(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) -> bool {
     if name(state) == PROPAGULE {
         let age = get_int(state, "age").unwrap_or(PROPAGULE_MAX_AGE);
@@ -152,17 +327,25 @@ pub fn is_valid_bonemeal_target(world: &mut dyn BlockWorld, state: u16, pos: Blo
     let Some(grower) = grower(state) else {
         return false;
     };
-    let single = draw(world, grower.trees);
-    let mega = draw(world, grower.mega);
-    if !single && mega && two_by_two(world.as_dyn(), state, pos).is_none() {
+    if !can_grow(world, grower, state, pos) {
         return false;
     }
-    let top = pos.y + grower.min_height;
+    let top = pos.y + grower.min_height.unwrap_or(0);
     (world.min_y()..world.min_y() + world.height()).contains(&top)
 }
 
+/// `AzaleaBlock.isValidBonemealTarget`: the azalea tree's trunk base height plus two above
+/// the azalea inside the build height, and no fluid above it.
+pub fn azalea_valid(world: &dyn BlockWorld, pos: BlockPos) -> bool {
+    let top = pos.y + AZALEA.min_height.unwrap_or(0) + 2;
+    let above = world.state(relative(pos, Direction::Up));
+    (world.min_y()..world.min_y() + world.height()).contains(&top)
+        && plank_data::physics::state(above)
+            .is_none_or(|above| above.fluid == plank_data::physics::Fluid::Empty)
+}
+
 /// `isBonemealSuccess`: a hanging propagule always (it is below age 4 when valid), otherwise
-/// `next_float() < 0.45` of the level random.
+/// `next_float() < 0.45` of the level random (azaleas too).
 pub fn is_bonemeal_success(world: &mut dyn BlockWorld, state: u16) -> bool {
     if name(state) == PROPAGULE && get_bool(state, "hanging") {
         return get_int(state, "age").is_some_and(|age| age < PROPAGULE_MAX_AGE);
@@ -171,8 +354,8 @@ pub fn is_bonemeal_success(world: &mut dyn BlockWorld, state: u16) -> bool {
 }
 
 /// `performBonemeal` (design D13): a hanging propagule grows `age` by one (flags 2); a sapling
-/// or a planted propagule advances its stage ([`advance_tree`]) and, at stage 1, takes
-/// vanilla's failed-tree path (`fail_tree`): the tree never grows in M9b.
+/// or a planted propagule advances its stage or grows its tree ([`advance_tree`]) from the
+/// level random; an azalea grows the azalea tree.
 pub fn perform_bonemeal(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
     if name(state) == PROPAGULE && get_bool(state, "hanging") {
         if let Some(age) = get_int(state, "age").filter(|age| *age < PROPAGULE_MAX_AGE) {
@@ -180,38 +363,14 @@ pub fn perform_bonemeal(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
         }
         return;
     }
-    if !advance_tree(world, state, pos) {
-        fail_tree(world, state, pos);
-    }
-}
-
-/// `TreeGrower.growTree` for a tree that does not fit (every tree in M9b), drawing from the
-/// level random: with a 2×2 tree list, the draw, then, in a 2×2 square of the sapling, the
-/// four saplings removed (their fluid's block, flags 818) and put back (flags 260); otherwise
-/// the single-tree draw and, when the grower has single trees, the sapling removed and put
-/// back the same way. Under bone meal's capture these writes leave the saplings as they were,
-/// and the replay only notifies the neighbours (Paper's observer notification).
-fn fail_tree(world: &mut dyn BlockWorld, state: u16, pos: BlockPos) {
-    let Some(grower) = grower(state) else {
-        return;
-    };
-    if draw(world, grower.mega)
-        && let Some(cells) = two_by_two(world.as_dyn(), state, pos)
-    {
-        for (cell, _) in cells {
-            let emptied = fluid_block(world.state(cell));
-            world.set_block_default(cell, emptied, REMOVE_SAPLING_FLAGS);
-        }
-        for (cell, original) in cells {
-            world.set_block_default(cell, original, UpdateFlags::NONE);
-        }
+    if matches!(
+        name(state),
+        "minecraft:azalea" | "minecraft:flowering_azalea"
+    ) {
+        grow_tree(world, state, pos, FeatureRandom::Level);
         return;
     }
-    if !draw(world, grower.trees) {
-        return;
-    }
-    world.set_block_default(pos, fluid_block(state), REMOVE_SAPLING_FLAGS);
-    world.set_block_default(pos, state, UpdateFlags::NONE);
+    advance_tree(world, state, pos, FeatureRandom::Level);
 }
 
 #[cfg(test)]

@@ -143,6 +143,7 @@ pub(super) fn state_full(
         info: world,
         generator: Arc::new(TestGenerator),
         storage: storage.clone(),
+        features: None,
     };
     let GameInbox { tx, rx } = inbox;
     let state = ServerState::new(settings, Arc::new(SharedState::default()), setup, ports);
@@ -304,6 +305,7 @@ fn dropping_the_server_ends_the_loop_with_its_shutdown() {
         info: info(),
         generator: Arc::new(TestGenerator),
         storage,
+        features: None,
     };
     let (server, game) = Server::new(ServerSettings::default(), world, inbox, test_ports());
     let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -327,6 +329,7 @@ fn server_shutdown_sets_stopping_before_the_loop_stops() {
         info: info(),
         generator: Arc::new(TestGenerator),
         storage,
+        features: None,
     };
     let (server, game) = Server::new(ServerSettings::default(), world, inbox, test_ports());
     let thread = std::thread::spawn(move || game.run());

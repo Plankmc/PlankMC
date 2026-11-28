@@ -19,5 +19,8 @@ rustc-hash.workspace = true
 # Correctly rounded float parsing, like Java's `Double.parseDouble` (template entity values).
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
+[dev-dependencies]
+plank-items.workspace = true
+
 [lints]
 workspace = true

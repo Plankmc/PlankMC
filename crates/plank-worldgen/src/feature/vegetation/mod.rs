@@ -15,6 +15,7 @@ use super::provider::ProviderError;
 use super::{FeatureError, Placer, Resolver, invalid};
 
 mod column;
+mod fungus;
 mod multiface;
 mod mushroom;
 mod patch;
@@ -47,6 +48,7 @@ pub(super) fn decode(
         FeatureKind::RootSystem => Arc::new(root::RootSystem::decode(object, resolver)?),
         FeatureKind::HugeBrownMushroom => Arc::new(mushroom::HugeMushroom::decode(object, false)?),
         FeatureKind::HugeRedMushroom => Arc::new(mushroom::HugeMushroom::decode(object, true)?),
+        FeatureKind::HugeFungus => Arc::new(fungus::HugeFungus::decode(object)?),
         FeatureKind::SculkPatch => Arc::new(sculk::SculkPatch::decode(object)?),
         FeatureKind::BlockPile => Arc::new(pile::BlockPile::decode(object)?),
         _ => return Ok(None),

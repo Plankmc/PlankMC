@@ -1,5 +1,5 @@
-//! Brown and red mushrooms spreading (design D12, D13; package PL, GR §1.5). Mushrooms never
-//! grow huge in M9b (that needs world-generation features, M12).
+//! Brown and red mushrooms spreading (design D12, D13; package PL, GR §1.5). Mushrooms grow
+//! huge only by bone meal ([`super::feature_plants`], M12), as in vanilla.
 //!
 //! A random tick that passes Spigot's roll (`next_float() < 1/25`, `growth.mushroom-modifier`
 //! 100) gives up when more than four of the same mushroom stand in the 9×3×9 box around it
