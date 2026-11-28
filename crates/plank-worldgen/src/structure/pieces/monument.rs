@@ -1,20 +1,2592 @@
-//! Ocean monuments: the room graph, wings and penthouse.
+//! Ocean monuments (`OceanMonumentStructure` and `OceanMonumentPieces`): the room graph, the
+//! one-, two- and three-room fits, the wings and the penthouse.
+//!
+//! **Start.** A candidate chunk keeps its start only when every noise biome within 29 blocks
+//! of block (9, sea level, 9) of the chunk is in `#required_ocean_monument_surrounding`; the
+//! generation point is then on top of the chunk centre (`OCEAN_FLOOR_WG`), like other
+//! single-piece structures. The start has one piece, the 58 × 23 × 58 building, whose corner
+//! is 29 blocks west and north of the start chunk's corner, at y 39, facing a random
+//! horizontal direction.
+//!
+//! **Building.** The building plans its rooms when it is created, from the start random:
+//! * A grid of 5 × 4 rooms on two floors plus 3 × 2 rooms on the top floor, each 8 × 4 × 8,
+//!   connected to its neighbours. Grid z grows towards the building's local north. The entry
+//!   room is (2, 0, 0); the top floor's room (2, 2, 0) opens up into the penthouse and the
+//!   rooms (0, 1, 0) and (4, 1, 0) open south into the wings.
+//! * The 2 × 2 × 2 core room takes a random column of the third row.
+//! * In a shuffled order, every room tries up to five times to close a random opening; a
+//!   closure is kept only when both sides still reach the entry room. The search marks
+//!   rooms with an increasing scan index; a reverted closure reopens both sides, which can
+//!   give a wing an opening back towards the grid.
+//! * Every unclaimed room, in that order, takes the first fit that matches: two rooms east
+//!   and up, two rooms north and up, two north, two east, two up, a closed top room (wet
+//!   sponges), or a simple room with one of three designs.
+//! * Two wing rooms (designs from one random int, the right wing using it plus one) and the
+//!   penthouse.
+//!
+//! Only the building is saved (`id`, `BB`, `O`, `GD`; no fields of its own): vanilla rebuilds
+//! the rooms after loading from the start chunk's random, which [`regenerate_after_load`]
+//! mirrors.
+//!
+//! **Placement.** The building writes its shell (water box, wings, entrance, roof, walls,
+//! pillars filled down to the ground and a water moat sloping down around it), then every
+//! room intersecting the chunk. Water boxes leave ice, packed ice, blue ice and water alone
+//! and put air instead of water at or above sea level. The simple rooms' centre pillar and
+//! the top rooms' sponges draw from the decoration random.
+//!
+//! **Elder guardians.** One in the penthouse and one in each wing. Plank does not spawn
+//! entities during generation yet: each elder guardian is recorded as entity NBT on the
+//! building ([`MonumentBuilding::take_entities`]). `finalizeSpawn` still draws its random
+//! follow-range bonus and left-handedness from the level random (`WorldGenRegion.getRandom`),
+//! so later readers of that random stay in step, and the NBT records both values.
 
-use std::sync::Arc;
+#![allow(
+    clippy::too_many_lines,
+    reason = "the room builders follow vanilla's long block-by-block layouts"
+)]
+
+use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 
-use crate::structure::{StructureError, StructureGenerator, StructureType};
+use plank_game::world::Direction;
+use plank_nbt::{Compound, Tag};
+use plank_types::{BlockPos, ChunkPos};
+use plank_world::HeightmapKind;
 
-/// The generator of a structure of type `kind` configured by the structure entry
-/// `config`; `None` while the type is not implemented.
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "a stub until the family is implemented"
-)]
+use crate::feature::level::FeatureLevel;
+use crate::random::{Random, RandomSource};
+use crate::structure::bbox::BoundingBox;
+use crate::structure::piece::make_bounding_box;
+use crate::structure::registry::biome_set;
+use crate::structure::types::{BiomeSet, random_horizontal};
+use crate::structure::{
+    GenerationContext, GenerationStub, Piece, PieceExt, PieceHeader, PostProcessContext,
+    StructureEnv, StructureError, StructureGenerator, StructureType,
+};
+
+/// The piece id of the building (`OMB`).
+pub const BUILDING_ID: &str = "minecraft:omb";
+
+/// The biome tag every biome around a monument must be in.
+const SURROUNDING_TAG: &str = "#minecraft:required_ocean_monument_surrounding";
+
+/// The radius of the surrounding biome check, in blocks.
+const BIOME_RANGE_CHECK: i32 = 29;
+
+/// The generator of `minecraft:ocean_monument`.
 pub(crate) fn generator(
-    _kind: StructureType,
+    kind: StructureType,
     _config: &Value,
 ) -> Result<Option<Arc<dyn StructureGenerator>>, StructureError> {
-    Ok(None)
+    if kind != StructureType::OceanMonument {
+        return Ok(None);
+    }
+    let surrounding = biome_set(&Value::String(SURROUNDING_TAG.to_owned()))?;
+    Ok(Some(Arc::new(MonumentGenerator { surrounding })))
+}
+
+/// `OceanMonumentStructure`.
+#[derive(Debug)]
+struct MonumentGenerator {
+    /// `#required_ocean_monument_surrounding`.
+    surrounding: BiomeSet,
+}
+
+impl MonumentGenerator {
+    /// Whether every noise biome of `getBiomesWithin(x, y, z, radius)` is a surrounding biome.
+    fn surrounded(&self, env: &StructureEnv<'_>, x: i32, y: i32, z: i32, radius: i32) -> bool {
+        let (x0, y0, z0) = ((x - radius) >> 2, (y - radius) >> 2, (z - radius) >> 2);
+        let (x1, y1, z1) = ((x + radius) >> 2, (y + radius) >> 2, (z + radius) >> 2);
+        (z0..=z1).all(|qz| {
+            (x0..=x1).all(|qx| {
+                (y0..=y1).all(|qy| self.surrounding.contains(env.noise_biome(qx, qy, qz)))
+            })
+        })
+    }
+}
+
+impl StructureGenerator for MonumentGenerator {
+    fn find_generation_point<'s>(
+        &'s self,
+        context: &mut GenerationContext<'_>,
+    ) -> Option<GenerationStub<'s>> {
+        let chunk = context.chunk;
+        let env = context.env;
+        if !self.surrounded(
+            &env,
+            chunk.x * 16 + 9,
+            env.heights.sea_level,
+            chunk.z * 16 + 9,
+            BIOME_RANGE_CHECK,
+        ) {
+            return None;
+        }
+        if !context.could_valid_biome_exist_on_top_of_chunk_center() {
+            return None;
+        }
+        let (x, z) = (chunk.x * 16 + 8, chunk.z * 16 + 8);
+        let y = env.first_occupied_height(x, z, HeightmapKind::OceanFloorWg);
+        Some(GenerationStub {
+            position: BlockPos::new(x, y, z),
+            generator: Box::new(move |builder, context| {
+                let direction = random_horizontal(&mut context.random);
+                builder.add(Box::new(MonumentBuilding::new(
+                    &mut context.random,
+                    chunk.x * 16 - BIOME_RANGE_CHECK,
+                    chunk.z * 16 - BIOME_RANGE_CHECK,
+                    direction,
+                )));
+            }),
+        })
+    }
+}
+
+/// `OceanMonumentStructure.regeneratePiecesAfterLoad`: the building of the start at `chunk`
+/// rebuilt from its saved box corner (`west`, `north`) and orientation. The rooms come from
+/// the start chunk's random again; a direction is drawn first, as in the original start, and
+/// used only when no orientation was saved.
+pub fn regenerate_after_load(
+    seed: i64,
+    chunk: ChunkPos,
+    west: i32,
+    north: i32,
+    orientation: Option<Direction>,
+) -> MonumentBuilding {
+    let mut random = crate::structure::large_feature_random(seed, chunk);
+    let drawn = random_horizontal(&mut random);
+    MonumentBuilding::new(&mut random, west, north, orientation.unwrap_or(drawn))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Blocks
+
+/// The states the monument places and the blocks its water boxes keep.
+struct Palette {
+    /// `BASE_GRAY`: prismarine.
+    gray: u16,
+    /// `BASE_LIGHT` (and `DOT_DECO_DATA`): prismarine bricks.
+    light: u16,
+    /// `BASE_BLACK`: dark prismarine.
+    black: u16,
+    /// `LAMP_BLOCK`: sea lantern.
+    lamp: u16,
+    /// `FILL_BLOCK`: water (level 0).
+    water: u16,
+    /// The core room's gold blocks.
+    gold: u16,
+    /// The top rooms' wet sponges.
+    sponge: u16,
+    /// `FILL_KEEP`: ice, packed ice, blue ice and water.
+    keep: [u32; 4],
+}
+
+fn palette() -> &'static Palette {
+    static PALETTE: OnceLock<Palette> = OnceLock::new();
+    PALETTE.get_or_init(|| {
+        let state = |name: &str| plank_data::blocks::default_state(name).unwrap_or(0);
+        let block = |name: &str| crate::feature::blockset::block_named(name).unwrap_or(u32::MAX);
+        Palette {
+            gray: state("minecraft:prismarine"),
+            light: state("minecraft:prismarine_bricks"),
+            black: state("minecraft:dark_prismarine"),
+            lamp: state("minecraft:sea_lantern"),
+            water: state("minecraft:water"),
+            gold: state("minecraft:gold_block"),
+            sponge: state("minecraft:wet_sponge"),
+            keep: [
+                block("minecraft:ice"),
+                block("minecraft:packed_ice"),
+                block("minecraft:blue_ice"),
+                block("minecraft:water"),
+            ],
+        }
+    })
+}
+
+/// The `OceanMonumentPiece` helpers over one piece, writing into one chunk.
+struct Painter<'p, 'l, 'a, P: Piece + ?Sized> {
+    piece: &'p P,
+    level: &'l mut FeatureLevel<'a>,
+    chunk_box: BoundingBox,
+}
+
+impl<P: Piece + ?Sized> Painter<'_, '_, '_, P> {
+    /// `generateBox` of one state over the local box `[x0, y0, z0, x1, y1, z1]`.
+    fn fill(&mut self, [x0, y0, z0, x1, y1, z1]: [i32; 6], state: u16) {
+        self.piece.generate_box(
+            self.level,
+            &self.chunk_box,
+            (x0, y0, z0),
+            (x1, y1, z1),
+            state,
+            state,
+            false,
+        );
+    }
+
+    /// [`Self::fill`] for every box of `boxes`, in order.
+    fn fill_all(&mut self, boxes: &[[i32; 6]], state: u16) {
+        for &bounds in boxes {
+            self.fill(bounds, state);
+        }
+    }
+
+    /// `placeBlock` at a local position.
+    fn set(&mut self, state: u16, x: i32, y: i32, z: i32) {
+        self.piece
+            .place_block(self.level, state, x, y, z, &self.chunk_box);
+    }
+
+    /// `generateWaterBox`: water below sea level and air from it up, keeping ice and water.
+    fn water(&mut self, [x0, y0, z0, x1, y1, z1]: [i32; 6]) {
+        let palette = palette();
+        let sea_level = self.level.sea_level();
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for z in z0..=z1 {
+                    let current = self.piece.get_block(self.level, x, y, z, &self.chunk_box);
+                    let block = crate::feature::blockset::block_index(current);
+                    if palette.keep.contains(&block) {
+                        continue;
+                    }
+                    let state = if self.piece.header().world_y(y) >= sea_level
+                        && current != palette.water
+                    {
+                        0
+                    } else {
+                        palette.water
+                    };
+                    self.set(state, x, y, z);
+                }
+            }
+        }
+    }
+
+    /// `generateBoxOnFillOnly`: `state` where the box holds still water.
+    fn fill_on_water(&mut self, [x0, y0, z0, x1, y1, z1]: [i32; 6], state: u16) {
+        let water = palette().water;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for z in z0..=z1 {
+                    if self.piece.get_block(self.level, x, y, z, &self.chunk_box) == water {
+                        self.set(state, x, y, z);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `generateDefaultFloor` of the 8 × 8 room at (`dx`, `dz`): solid, or with a hole and a
+    /// light rim when the room opens downwards.
+    fn floor(&mut self, dx: i32, dz: i32, down_opening: bool) {
+        let palette = palette();
+        if down_opening {
+            for [x0, z0, x1, z1] in [[0, 0, 2, 7], [5, 0, 7, 7], [3, 0, 4, 2], [3, 5, 4, 7]] {
+                self.fill([dx + x0, 0, dz + z0, dx + x1, 0, dz + z1], palette.gray);
+            }
+            for [x0, z0, x1, z1] in [[3, 2, 4, 2], [3, 5, 4, 5], [2, 3, 2, 4], [5, 3, 5, 4]] {
+                self.fill([dx + x0, 0, dz + z0, dx + x1, 0, dz + z1], palette.light);
+            }
+        } else {
+            self.fill([dx, 0, dz, dx + 7, 0, dz + 7], palette.gray);
+        }
+    }
+
+    /// `chunkIntersects`: whether the local columns `x0..=x1`, `z0..=z1` meet the chunk.
+    fn intersects(&self, x0: i32, z0: i32, x1: i32, z1: i32) -> bool {
+        let header = self.piece.header();
+        let (ax, az) = (header.world_x(x0, z0), header.world_z(x0, z0));
+        let (bx, bz) = (header.world_x(x1, z1), header.world_z(x1, z1));
+        self.chunk_box
+            .intersects_xz(ax.min(bx), az.min(bz), ax.max(bx), az.max(bz))
+    }
+
+    /// `spawnElder`: records an elder guardian at the local position when it is in the
+    /// chunk, drawing what `finalizeSpawn` draws from the level random.
+    fn elder(&mut self, x: i32, y: i32, z: i32, entities: &mut Vec<Compound>) {
+        let pos = self.piece.header().world_pos(x, y, z);
+        if !self.chunk_box.is_inside(pos) {
+            return;
+        }
+        let random = self.level.region_random();
+        let bonus = random.triangle(0.0, 0.114_85);
+        let left_handed = random.next_float() < 0.05;
+        entities.push(elder_guardian_nbt(pos, bonus, left_handed));
+    }
+}
+
+/// The NBT of an elder guardian spawned by a monument at `pos`: centred on the block, facing
+/// south, at full health (80), persistent, with the follow-range bonus and handedness its
+/// `finalizeSpawn` drew. No `UUID`: the entity gets one when it is created.
+pub fn elder_guardian_nbt(pos: BlockPos, follow_range_bonus: f64, left_handed: bool) -> Compound {
+    let modifier = Compound::new()
+        .with("id", "minecraft:random_spawn_bonus")
+        .with("amount", follow_range_bonus)
+        .with("operation", "add_multiplied_base");
+    let follow_range = Compound::new()
+        .with("id", "minecraft:follow_range")
+        .with("base", 16.0)
+        .with("modifiers", Tag::List(vec![Tag::Compound(modifier)]));
+    Compound::new()
+        .with("id", "minecraft:elder_guardian")
+        .with(
+            "Pos",
+            Tag::List(vec![
+                Tag::Double(f64::from(pos.x) + 0.5),
+                Tag::Double(f64::from(pos.y)),
+                Tag::Double(f64::from(pos.z) + 0.5),
+            ]),
+        )
+        .with("Motion", Tag::List(vec![Tag::Double(0.0); 3]))
+        .with("Rotation", Tag::List(vec![Tag::Float(0.0); 2]))
+        .with("Health", 80.0f32)
+        .with("PersistenceRequired", true)
+        .with("LeftHanded", left_handed)
+        .with("attributes", Tag::List(vec![Tag::Compound(follow_range)]))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Room graph
+
+/// `Direction.get3DDataValue()` of the six faces.
+const DOWN: usize = 0;
+const UP: usize = 1;
+const NORTH: usize = 2;
+const SOUTH: usize = 3;
+const WEST: usize = 4;
+const EAST: usize = 5;
+
+/// The grid step of each face, in `Direction.values()` order.
+const FACE_STEPS: [(i32, i32, i32); 6] = [
+    (0, -1, 0),
+    (0, 1, 0),
+    (0, 0, -1),
+    (0, 0, 1),
+    (-1, 0, 0),
+    (1, 0, 0),
+];
+
+/// The opposite face.
+const fn opposite(face: usize) -> usize {
+    face ^ 1
+}
+
+/// `getRoomIndex(x, y, z)`.
+const fn room_index(x: i32, y: i32, z: i32) -> i32 {
+    y * 25 + z * 5 + x
+}
+
+/// A grid index as an array slot.
+fn slot(index: i32) -> usize {
+    usize::try_from(index).unwrap_or(0)
+}
+
+/// The index of the room under the penthouse.
+const TOP_CONNECT_INDEX: i32 = room_index(2, 2, 0);
+/// The index of the room opening into the left wing.
+const LEFT_WING_CONNECT_INDEX: i32 = room_index(0, 1, 0);
+/// The index of the room opening into the right wing.
+const RIGHT_WING_CONNECT_INDEX: i32 = room_index(4, 1, 0);
+/// The entry room's index.
+const SOURCE_INDEX: i32 = room_index(2, 0, 0);
+
+/// `RoomDefinition`.
+#[derive(Debug, Clone)]
+struct RoomDef {
+    /// The grid index (`y * 25 + z * 5 + x`), or 1001-1003 for the wings and the penthouse.
+    index: i32,
+    /// The neighbour behind each face (an index into the graph).
+    connections: [Option<usize>; 6],
+    /// Whether each face is open.
+    has_opening: [bool; 6],
+    claimed: bool,
+    is_source: bool,
+    scan_index: i32,
+}
+
+impl RoomDef {
+    fn new(index: i32) -> Self {
+        Self {
+            index,
+            connections: [None; 6],
+            has_opening: [false; 6],
+            claimed: false,
+            is_source: false,
+            scan_index: 0,
+        }
+    }
+
+    /// `isSpecial()`: a wing or the penthouse.
+    const fn is_special(&self) -> bool {
+        self.index >= 75
+    }
+
+    /// `countOpenings()`.
+    fn count_openings(&self) -> usize {
+        self.has_opening.iter().filter(|&&open| open).count()
+    }
+
+    /// The room's floor in the grid (`index / 25`).
+    const fn floor_level(&self) -> i32 {
+        self.index / 25
+    }
+}
+
+/// The rooms, linked by index.
+#[derive(Debug, Clone, Default)]
+struct RoomGraph {
+    rooms: Vec<RoomDef>,
+}
+
+impl RoomGraph {
+    fn add(&mut self, index: i32) -> usize {
+        self.rooms.push(RoomDef::new(index));
+        self.rooms.len() - 1
+    }
+
+    /// `setConnection(face, other)`: links both ways.
+    fn connect(&mut self, room: usize, face: usize, other: usize) {
+        self.rooms[room].connections[face] = Some(other);
+        self.rooms[other].connections[opposite(face)] = Some(room);
+    }
+
+    /// The neighbour behind `face`.
+    fn link(&self, room: usize, face: usize) -> Option<usize> {
+        self.rooms[room].connections[face]
+    }
+
+    /// The room reached from `room` through `faces`, in order.
+    fn walk(&self, room: usize, faces: &[usize]) -> Option<usize> {
+        faces
+            .iter()
+            .try_fold(room, |room, &face| self.link(room, face))
+    }
+
+    /// Claims the room reached through `faces` (nothing when the path is broken).
+    fn claim(&mut self, room: usize, faces: &[usize]) {
+        if let Some(target) = self.walk(room, faces) {
+            self.rooms[target].claimed = true;
+        }
+    }
+
+    /// The face is open and its neighbour unclaimed.
+    fn open_unclaimed(&self, room: usize, face: usize) -> bool {
+        self.rooms[room].has_opening[face]
+            && self
+                .link(room, face)
+                .is_some_and(|other| !self.rooms[other].claimed)
+    }
+
+    /// `updateOpenings()`: every connected face is open.
+    fn update_openings(&mut self, room: usize) {
+        let def = &mut self.rooms[room];
+        for face in 0..6 {
+            def.has_opening[face] = def.connections[face].is_some();
+        }
+    }
+
+    /// `findSource(scanIndex)`: whether the entry room is reachable through open faces,
+    /// marking visited rooms with `scan`.
+    fn find_source(&mut self, room: usize, scan: i32) -> bool {
+        if self.rooms[room].is_source {
+            return true;
+        }
+        self.rooms[room].scan_index = scan;
+        for face in 0..6 {
+            let def = &self.rooms[room];
+            if let Some(next) = def.connections[face]
+                && def.has_opening[face]
+                && self.rooms[next].scan_index != scan
+                && self.find_source(next, scan)
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// The planned rooms: the graph, the entry and core rooms and the fitting order (the
+/// shuffled grid rooms, then the penthouse and the two wings).
+struct RoomPlan {
+    graph: RoomGraph,
+    source: usize,
+    core: usize,
+    order: Vec<usize>,
+}
+
+/// `MonumentBuilding.generateRoomGraph`.
+fn generate_room_graph(random: &mut Random) -> RoomPlan {
+    let mut graph = RoomGraph::default();
+    let mut grid: [Option<usize>; 75] = [None; 75];
+    let mut add = |graph: &mut RoomGraph, x: i32, y: i32, z: i32| {
+        let index = room_index(x, y, z);
+        grid[slot(index)] = Some(graph.add(index));
+    };
+    for x in 0..5 {
+        for z in 0..4 {
+            add(&mut graph, x, 0, z);
+        }
+    }
+    for x in 0..5 {
+        for z in 0..4 {
+            add(&mut graph, x, 1, z);
+        }
+    }
+    for x in 1..4 {
+        for z in 0..2 {
+            add(&mut graph, x, 2, z);
+        }
+    }
+    let at = |index: i32| grid[slot(index)].unwrap_or(0);
+    let source = at(SOURCE_INDEX);
+
+    for x in 0..5 {
+        for z in 0..5 {
+            for y in 0..3 {
+                let Some(room) = grid[slot(room_index(x, y, z))] else {
+                    continue;
+                };
+                for (face, (sx, sy, sz)) in FACE_STEPS.into_iter().enumerate() {
+                    let (nx, ny, nz) = (x + sx, y + sy, z + sz);
+                    if !(0..5).contains(&nx) || !(0..5).contains(&nz) || !(0..3).contains(&ny) {
+                        continue;
+                    }
+                    let Some(neighbour) = grid[slot(room_index(nx, ny, nz))] else {
+                        continue;
+                    };
+                    // Grid z grows towards the local north: z steps link the opposite face.
+                    let face = if nz == z { face } else { opposite(face) };
+                    graph.connect(room, face, neighbour);
+                }
+            }
+        }
+    }
+
+    let roof = graph.add(1003);
+    let left_wing = graph.add(1001);
+    let right_wing = graph.add(1002);
+    graph.connect(at(TOP_CONNECT_INDEX), UP, roof);
+    graph.connect(at(LEFT_WING_CONNECT_INDEX), SOUTH, left_wing);
+    graph.connect(at(RIGHT_WING_CONNECT_INDEX), SOUTH, right_wing);
+    for special in [roof, left_wing, right_wing] {
+        graph.rooms[special].claimed = true;
+    }
+    graph.rooms[source].is_source = true;
+
+    let core = at(room_index(random.next_int_bounded(4), 0, 2));
+    for path in [
+        &[][..],
+        &[EAST],
+        &[NORTH],
+        &[EAST, NORTH],
+        &[UP],
+        &[EAST, UP],
+        &[NORTH, UP],
+        &[EAST, NORTH, UP],
+    ] {
+        graph.claim(core, path);
+    }
+
+    let mut order: Vec<usize> = grid.iter().flatten().copied().collect();
+    for &room in &order {
+        graph.update_openings(room);
+    }
+    graph.update_openings(roof);
+    crate::structure::shuffle(&mut order, random);
+
+    let mut scan = 1;
+    for &room in &order {
+        let mut closed = 0;
+        let mut attempts = 0;
+        while closed < 2 && attempts < 5 {
+            attempts += 1;
+            let face = usize::try_from(random.next_int_bounded(6)).unwrap_or(0);
+            if !graph.rooms[room].has_opening[face] {
+                continue;
+            }
+            let Some(other) = graph.link(room, face) else {
+                continue;
+            };
+            let back = opposite(face);
+            graph.rooms[room].has_opening[face] = false;
+            graph.rooms[other].has_opening[back] = false;
+            let first = scan;
+            scan += 1;
+            let kept = graph.find_source(room, first) && {
+                let second = scan;
+                scan += 1;
+                graph.find_source(other, second)
+            };
+            if kept {
+                closed += 1;
+            } else {
+                graph.rooms[room].has_opening[face] = true;
+                graph.rooms[other].has_opening[back] = true;
+            }
+        }
+    }
+
+    order.extend([roof, left_wing, right_wing]);
+    RoomPlan {
+        graph,
+        source,
+        core,
+        order,
+    }
+}
+
+/// `MonumentRoomFitter`, in the order the building tries them.
+#[derive(Debug, Clone, Copy)]
+enum Fitter {
+    DoubleXY,
+    DoubleYZ,
+    DoubleZ,
+    DoubleX,
+    DoubleY,
+    SimpleTop,
+    Simple,
+}
+
+impl Fitter {
+    const ALL: [Self; 7] = [
+        Self::DoubleXY,
+        Self::DoubleYZ,
+        Self::DoubleZ,
+        Self::DoubleX,
+        Self::DoubleY,
+        Self::SimpleTop,
+        Self::Simple,
+    ];
+
+    /// `fits(definition)`.
+    fn fits(self, graph: &RoomGraph, room: usize) -> bool {
+        let def = &graph.rooms[room];
+        match self {
+            Self::DoubleXY => {
+                graph.open_unclaimed(room, EAST)
+                    && graph.open_unclaimed(room, UP)
+                    && graph
+                        .link(room, EAST)
+                        .is_some_and(|east| graph.open_unclaimed(east, UP))
+            }
+            Self::DoubleYZ => {
+                graph.open_unclaimed(room, NORTH)
+                    && graph.open_unclaimed(room, UP)
+                    && graph
+                        .link(room, NORTH)
+                        .is_some_and(|north| graph.open_unclaimed(north, UP))
+            }
+            Self::DoubleZ => graph.open_unclaimed(room, NORTH),
+            Self::DoubleX => graph.open_unclaimed(room, EAST),
+            Self::DoubleY => graph.open_unclaimed(room, UP),
+            Self::SimpleTop => {
+                !def.has_opening[WEST]
+                    && !def.has_opening[EAST]
+                    && !def.has_opening[NORTH]
+                    && !def.has_opening[SOUTH]
+                    && !def.has_opening[UP]
+            }
+            Self::Simple => true,
+        }
+    }
+
+    /// `create(orientation, definition, random)`: claims the rooms the piece covers and
+    /// returns its kind and room (a simple room draws its design).
+    fn create(self, graph: &mut RoomGraph, room: usize, random: &mut Random) -> (PartKind, usize) {
+        match self {
+            Self::DoubleXY => {
+                for path in [&[][..], &[EAST], &[UP], &[EAST, UP]] {
+                    graph.claim(room, path);
+                }
+                (PartKind::DoubleXY, room)
+            }
+            Self::DoubleYZ => {
+                for path in [&[][..], &[NORTH], &[UP], &[NORTH, UP]] {
+                    graph.claim(room, path);
+                }
+                (PartKind::DoubleYZ, room)
+            }
+            Self::DoubleZ => {
+                let source = if graph.open_unclaimed(room, NORTH) {
+                    room
+                } else {
+                    graph.link(room, SOUTH).unwrap_or(room)
+                };
+                graph.claim(source, &[]);
+                graph.claim(source, &[NORTH]);
+                (PartKind::DoubleZ, source)
+            }
+            Self::DoubleX => {
+                graph.claim(room, &[]);
+                graph.claim(room, &[EAST]);
+                (PartKind::DoubleX, room)
+            }
+            Self::DoubleY => {
+                graph.claim(room, &[]);
+                graph.claim(room, &[UP]);
+                (PartKind::DoubleY, room)
+            }
+            Self::SimpleTop => {
+                graph.claim(room, &[]);
+                (PartKind::SimpleTop, room)
+            }
+            Self::Simple => {
+                graph.claim(room, &[]);
+                let design = random.next_int_bounded(3);
+                (PartKind::Simple { design }, room)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pieces
+
+/// The kind of a building part (one `OceanMonumentPiece` subclass).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartKind {
+    /// `OceanMonumentEntryRoom` (`OMEntry`).
+    Entry,
+    /// `OceanMonumentCoreRoom` (`OMCR`), 2 × 2 × 2 rooms.
+    Core,
+    /// `OceanMonumentDoubleXRoom` (`OMDXR`).
+    DoubleX,
+    /// `OceanMonumentDoubleXYRoom` (`OMDXYR`).
+    DoubleXY,
+    /// `OceanMonumentDoubleYRoom` (`OMDYR`).
+    DoubleY,
+    /// `OceanMonumentDoubleYZRoom` (`OMDYZR`).
+    DoubleYZ,
+    /// `OceanMonumentDoubleZRoom` (`OMDZR`).
+    DoubleZ,
+    /// `OceanMonumentSimpleRoom` (`OMSimple`) with its design (0..3).
+    Simple {
+        /// `mainDesign`.
+        design: i32,
+    },
+    /// `OceanMonumentSimpleTopRoom` (`OMSimpleT`).
+    SimpleTop,
+    /// `OceanMonumentWingRoom` (`OMWR`) with its design (0 or 1).
+    Wing {
+        /// `mainDesign`.
+        design: i32,
+    },
+    /// `OceanMonumentPenthouse` (`OMPenthouse`).
+    Penthouse,
+}
+
+impl PartKind {
+    /// The piece id.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Entry => "minecraft:omentry",
+            Self::Core => "minecraft:omcr",
+            Self::DoubleX => "minecraft:omdxr",
+            Self::DoubleXY => "minecraft:omdxyr",
+            Self::DoubleY => "minecraft:omdyr",
+            Self::DoubleYZ => "minecraft:omdyzr",
+            Self::DoubleZ => "minecraft:omdzr",
+            Self::Simple { .. } => "minecraft:omsimple",
+            Self::SimpleTop => "minecraft:omsimplet",
+            Self::Wing { .. } => "minecraft:omwr",
+            Self::Penthouse => "minecraft:ompenthouse",
+        }
+    }
+
+    /// The size of a grid room piece in rooms (width, height, depth).
+    const fn rooms(self) -> (i32, i32, i32) {
+        match self {
+            Self::Core => (2, 2, 2),
+            Self::DoubleX => (2, 1, 1),
+            Self::DoubleXY => (2, 2, 1),
+            Self::DoubleY => (1, 2, 1),
+            Self::DoubleYZ => (1, 2, 2),
+            Self::DoubleZ => (1, 1, 2),
+            _ => (1, 1, 1),
+        }
+    }
+}
+
+/// The box of a grid room piece (`OceanMonumentPiece.makeBoundingBox`), relative to the
+/// grid's origin.
+fn room_box(direction: Direction, index: i32, kind: PartKind) -> BoundingBox {
+    let (width, height, depth) = kind.rooms();
+    let (x, z, y) = (index % 5, index / 5 % 5, index / 25);
+    let bbox = make_bounding_box(0, 0, 0, direction, width * 8, height * 4, depth * 8);
+    match direction {
+        Direction::North => bbox.moved(x * 8, y * 4, -(z + depth) * 8 + 1),
+        Direction::South => bbox.moved(x * 8, y * 4, z * 8),
+        Direction::West => bbox.moved(-(z + depth) * 8 + 1, y * 4, x * 8),
+        _ => bbox.moved(z * 8, y * 4, x * 8),
+    }
+}
+
+/// One part of the building: a grid room, a wing or the penthouse. Parts are not saved
+/// (vanilla rebuilds them after loading).
+#[derive(Debug, Clone)]
+pub struct MonumentPart {
+    header: PieceHeader,
+    kind: PartKind,
+    /// The room in `graph` (grid rooms only).
+    room: Option<usize>,
+    graph: Arc<RoomGraph>,
+}
+
+impl MonumentPart {
+    /// The part's kind.
+    pub const fn kind(&self) -> PartKind {
+        self.kind
+    }
+
+    /// The part's grid room index (`y * 25 + z * 5 + x`); `None` for wings and the penthouse.
+    pub fn room_index(&self) -> Option<i32> {
+        self.room.map(|room| self.graph.rooms[room].index)
+    }
+
+    /// The face openings of the part's room, in `get3DDataValue` order.
+    pub fn openings(&self) -> Option<[bool; 6]> {
+        self.room.map(|room| self.graph.rooms[room].has_opening)
+    }
+
+    fn def(&self, room: usize) -> &RoomDef {
+        &self.graph.rooms[room]
+    }
+
+    /// `postProcess`, recording elder guardians into `entities`.
+    fn build(&self, context: &mut PostProcessContext<'_, '_>, entities: &mut Vec<Compound>) {
+        let mut painter = Painter {
+            piece: self,
+            level: &mut *context.level,
+            chunk_box: context.chunk_box,
+        };
+        let random = &mut *context.random;
+        match self.kind {
+            PartKind::Entry => self.entry(&mut painter),
+            PartKind::Core => core_room(&mut painter),
+            PartKind::DoubleX => self.double_x(&mut painter),
+            PartKind::DoubleXY => self.double_xy(&mut painter),
+            PartKind::DoubleY => self.double_y(&mut painter),
+            PartKind::DoubleYZ => self.double_yz(&mut painter),
+            PartKind::DoubleZ => self.double_z(&mut painter),
+            PartKind::Simple { design } => self.simple(&mut painter, random, design),
+            PartKind::SimpleTop => self.simple_top(&mut painter, random),
+            PartKind::Wing { design } => wing_room(&mut painter, design, entities),
+            PartKind::Penthouse => penthouse(&mut painter, entities),
+        }
+    }
+
+    /// The common start of the grid rooms: the floor when above the ground floor and the
+    /// ceiling when nothing is above (`fill_on_water` over `ceiling`).
+    fn floor_and_ceiling(&self, painter: &mut Painter<'_, '_, '_, Self>, ceiling: [i32; 6]) {
+        let Some(room) = self.room else { return };
+        let def = self.def(room);
+        if def.floor_level() > 0 {
+            painter.floor(0, 0, def.has_opening[DOWN]);
+        }
+        if def.connections[UP].is_none() {
+            painter.fill_on_water(ceiling, palette().gray);
+        }
+    }
+
+    fn entry(&self, p: &mut Painter<'_, '_, '_, Self>) {
+        let Some(room) = self.room else { return };
+        let def = self.def(room);
+        p.fill_all(
+            &[
+                [0, 3, 0, 2, 3, 7],
+                [5, 3, 0, 7, 3, 7],
+                [0, 2, 0, 1, 2, 7],
+                [6, 2, 0, 7, 2, 7],
+                [0, 1, 0, 0, 1, 7],
+                [7, 1, 0, 7, 1, 7],
+                [0, 1, 7, 7, 3, 7],
+                [1, 1, 0, 2, 3, 0],
+                [5, 1, 0, 6, 3, 0],
+            ],
+            palette().light,
+        );
+        if def.has_opening[NORTH] {
+            p.water([3, 1, 7, 4, 2, 7]);
+        }
+        if def.has_opening[WEST] {
+            p.water([0, 1, 3, 1, 2, 4]);
+        }
+        if def.has_opening[EAST] {
+            p.water([6, 1, 3, 7, 2, 4]);
+        }
+    }
+
+    fn double_x(&self, p: &mut Painter<'_, '_, '_, Self>) {
+        let Some(west) = self.room else { return };
+        let Some(east) = self.graph.link(west, EAST) else {
+            return;
+        };
+        let (k, w, e) = (palette(), self.def(west), self.def(east));
+        if w.floor_level() > 0 {
+            p.floor(8, 0, e.has_opening[DOWN]);
+            p.floor(0, 0, w.has_opening[DOWN]);
+        }
+        if w.connections[UP].is_none() {
+            p.fill_on_water([1, 4, 1, 7, 4, 6], k.gray);
+        }
+        if e.connections[UP].is_none() {
+            p.fill_on_water([8, 4, 1, 14, 4, 6], k.gray);
+        }
+        for (y, state) in [(3, k.light), (2, k.gray), (1, k.light)] {
+            p.fill_all(
+                &[
+                    [0, y, 0, 0, y, 7],
+                    [15, y, 0, 15, y, 7],
+                    [1, y, 0, 15, y, 0],
+                    [1, y, 7, 14, y, 7],
+                ],
+                state,
+            );
+        }
+        p.fill([5, 1, 0, 10, 1, 4], k.light);
+        p.fill([6, 2, 0, 9, 2, 3], k.gray);
+        p.fill([5, 3, 0, 10, 3, 4], k.light);
+        p.set(k.lamp, 6, 2, 3);
+        p.set(k.lamp, 9, 2, 3);
+        door_waters(
+            p,
+            w,
+            &[
+                (SOUTH, [3, 1, 0, 4, 2, 0]),
+                (NORTH, [3, 1, 7, 4, 2, 7]),
+                (WEST, [0, 1, 3, 0, 2, 4]),
+            ],
+        );
+        door_waters(
+            p,
+            e,
+            &[
+                (SOUTH, [11, 1, 0, 12, 2, 0]),
+                (NORTH, [11, 1, 7, 12, 2, 7]),
+                (EAST, [15, 1, 3, 15, 2, 4]),
+            ],
+        );
+    }
+
+    fn double_xy(&self, p: &mut Painter<'_, '_, '_, Self>) {
+        let Some(west) = self.room else { return };
+        let graph = &self.graph;
+        let (Some(east), Some(west_up)) = (graph.link(west, EAST), graph.link(west, UP)) else {
+            return;
+        };
+        let Some(east_up) = graph.link(east, UP) else {
+            return;
+        };
+        let k = palette();
+        let (w, e, wu, eu) = (
+            self.def(west),
+            self.def(east),
+            self.def(west_up),
+            self.def(east_up),
+        );
+        if w.floor_level() > 0 {
+            p.floor(8, 0, e.has_opening[DOWN]);
+            p.floor(0, 0, w.has_opening[DOWN]);
+        }
+        if wu.connections[UP].is_none() {
+            p.fill_on_water([1, 8, 1, 7, 8, 6], k.gray);
+        }
+        if eu.connections[UP].is_none() {
+            p.fill_on_water([8, 8, 1, 14, 8, 6], k.gray);
+        }
+        for y in 1..=7 {
+            let state = if y == 2 || y == 6 { k.gray } else { k.light };
+            p.fill_all(
+                &[
+                    [0, y, 0, 0, y, 7],
+                    [15, y, 0, 15, y, 7],
+                    [1, y, 0, 15, y, 0],
+                    [1, y, 7, 14, y, 7],
+                ],
+                state,
+            );
+        }
+        p.fill_all(
+            &[
+                [2, 1, 3, 2, 7, 4],
+                [3, 1, 2, 4, 7, 2],
+                [3, 1, 5, 4, 7, 5],
+                [13, 1, 3, 13, 7, 4],
+                [11, 1, 2, 12, 7, 2],
+                [11, 1, 5, 12, 7, 5],
+                [5, 1, 3, 5, 3, 4],
+                [10, 1, 3, 10, 3, 4],
+                [5, 7, 2, 10, 7, 5],
+                [5, 5, 2, 5, 7, 2],
+                [10, 5, 2, 10, 7, 2],
+                [5, 5, 5, 5, 7, 5],
+                [10, 5, 5, 10, 7, 5],
+            ],
+            k.light,
+        );
+        for (x, z) in [(6, 2), (9, 2), (6, 5), (9, 5)] {
+            p.set(k.light, x, 6, z);
+        }
+        p.fill([5, 4, 3, 6, 4, 4], k.light);
+        p.fill([9, 4, 3, 10, 4, 4], k.light);
+        for (x, z) in [(5, 2), (5, 5), (10, 2), (10, 5)] {
+            p.set(k.lamp, x, 4, z);
+        }
+        door_waters(
+            p,
+            w,
+            &[
+                (SOUTH, [3, 1, 0, 4, 2, 0]),
+                (NORTH, [3, 1, 7, 4, 2, 7]),
+                (WEST, [0, 1, 3, 0, 2, 4]),
+            ],
+        );
+        door_waters(
+            p,
+            e,
+            &[
+                (SOUTH, [11, 1, 0, 12, 2, 0]),
+                (NORTH, [11, 1, 7, 12, 2, 7]),
+                (EAST, [15, 1, 3, 15, 2, 4]),
+            ],
+        );
+        door_waters(
+            p,
+            wu,
+            &[
+                (SOUTH, [3, 5, 0, 4, 6, 0]),
+                (NORTH, [3, 5, 7, 4, 6, 7]),
+                (WEST, [0, 5, 3, 0, 6, 4]),
+            ],
+        );
+        door_waters(
+            p,
+            eu,
+            &[
+                (SOUTH, [11, 5, 0, 12, 6, 0]),
+                (NORTH, [11, 5, 7, 12, 6, 7]),
+                (EAST, [15, 5, 3, 15, 6, 4]),
+            ],
+        );
+    }
+
+    fn double_y(&self, p: &mut Painter<'_, '_, '_, Self>) {
+        let Some(room) = self.room else { return };
+        let Some(above) = self.graph.link(room, UP) else {
+            return;
+        };
+        let k = palette();
+        let def = self.def(room);
+        if def.floor_level() > 0 {
+            p.floor(0, 0, def.has_opening[DOWN]);
+        }
+        if self.def(above).connections[UP].is_none() {
+            p.fill_on_water([1, 8, 1, 6, 8, 6], k.gray);
+        }
+        p.fill_all(
+            &[
+                [0, 4, 0, 0, 4, 7],
+                [7, 4, 0, 7, 4, 7],
+                [1, 4, 0, 6, 4, 0],
+                [1, 4, 7, 6, 4, 7],
+                [2, 4, 1, 2, 4, 2],
+                [1, 4, 2, 1, 4, 2],
+                [5, 4, 1, 5, 4, 2],
+                [6, 4, 2, 6, 4, 2],
+                [2, 4, 5, 2, 4, 6],
+                [1, 4, 5, 1, 4, 5],
+                [5, 4, 5, 5, 4, 6],
+                [6, 4, 5, 6, 4, 5],
+            ],
+            k.light,
+        );
+        for (y, level) in [(1, room), (5, above)] {
+            let open = self.def(level).has_opening;
+            // The z = 0, z = 7, x = 0 and x = 7 walls: a door frame when open, otherwise a
+            // light wall with a gray middle row.
+            for (face, z) in [(SOUTH, 0), (NORTH, 7)] {
+                if open[face] {
+                    p.fill([2, y, z, 2, y + 2, z], k.light);
+                    p.fill([5, y, z, 5, y + 2, z], k.light);
+                    p.fill([3, y + 2, z, 4, y + 2, z], k.light);
+                } else {
+                    p.fill([0, y, z, 7, y + 2, z], k.light);
+                    p.fill([0, y + 1, z, 7, y + 1, z], k.gray);
+                }
+            }
+            for (face, x) in [(WEST, 0), (EAST, 7)] {
+                if open[face] {
+                    p.fill([x, y, 2, x, y + 2, 2], k.light);
+                    p.fill([x, y, 5, x, y + 2, 5], k.light);
+                    p.fill([x, y + 2, 3, x, y + 2, 4], k.light);
+                } else {
+                    p.fill([x, y, 0, x, y + 2, 7], k.light);
+                    p.fill([x, y + 1, 0, x, y + 1, 7], k.gray);
+                }
+            }
+        }
+    }
+
+    fn double_yz(&self, p: &mut Painter<'_, '_, '_, Self>) {
+        let Some(south) = self.room else { return };
+        let graph = &self.graph;
+        let (Some(north), Some(south_up)) = (graph.link(south, NORTH), graph.link(south, UP))
+        else {
+            return;
+        };
+        let Some(north_up) = graph.link(north, UP) else {
+            return;
+        };
+        let k = palette();
+        let (s, n, su, nu) = (
+            self.def(south),
+            self.def(north),
+            self.def(south_up),
+            self.def(north_up),
+        );
+        if s.floor_level() > 0 {
+            p.floor(0, 8, n.has_opening[DOWN]);
+            p.floor(0, 0, s.has_opening[DOWN]);
+        }
+        if su.connections[UP].is_none() {
+            p.fill_on_water([1, 8, 1, 6, 8, 7], k.gray);
+        }
+        if nu.connections[UP].is_none() {
+            p.fill_on_water([1, 8, 8, 6, 8, 14], k.gray);
+        }
+        for y in 1..=7 {
+            let state = if y == 2 || y == 6 { k.gray } else { k.light };
+            p.fill_all(
+                &[
+                    [0, y, 0, 0, y, 15],
+                    [7, y, 0, 7, y, 15],
+                    [1, y, 0, 6, y, 0],
+                    [1, y, 15, 6, y, 15],
+                ],
+                state,
+            );
+        }
+        for y in 1..=7 {
+            let state = if y == 2 || y == 6 { k.lamp } else { k.black };
+            p.fill([3, y, 7, 4, y, 8], state);
+        }
+        door_waters(
+            p,
+            s,
+            &[
+                (SOUTH, [3, 1, 0, 4, 2, 0]),
+                (EAST, [7, 1, 3, 7, 2, 4]),
+                (WEST, [0, 1, 3, 0, 2, 4]),
+            ],
+        );
+        door_waters(
+            p,
+            n,
+            &[
+                (NORTH, [3, 1, 15, 4, 2, 15]),
+                (WEST, [0, 1, 11, 0, 2, 12]),
+                (EAST, [7, 1, 11, 7, 2, 12]),
+            ],
+        );
+        if su.has_opening[SOUTH] {
+            p.water([3, 5, 0, 4, 6, 0]);
+        }
+        if su.has_opening[EAST] {
+            p.water([7, 5, 3, 7, 6, 4]);
+            p.fill_all(
+                &[[5, 4, 2, 6, 4, 5], [6, 1, 2, 6, 3, 2], [6, 1, 5, 6, 3, 5]],
+                k.light,
+            );
+        }
+        if su.has_opening[WEST] {
+            p.water([0, 5, 3, 0, 6, 4]);
+            p.fill_all(
+                &[[1, 4, 2, 2, 4, 5], [1, 1, 2, 1, 3, 2], [1, 1, 5, 1, 3, 5]],
+                k.light,
+            );
+        }
+        if nu.has_opening[NORTH] {
+            p.water([3, 5, 15, 4, 6, 15]);
+        }
+        if nu.has_opening[WEST] {
+            p.water([0, 5, 11, 0, 6, 12]);
+            p.fill_all(
+                &[
+                    [1, 4, 10, 2, 4, 13],
+                    [1, 1, 10, 1, 3, 10],
+                    [1, 1, 13, 1, 3, 13],
+                ],
+                k.light,
+            );
+        }
+        if nu.has_opening[EAST] {
+            p.water([7, 5, 11, 7, 6, 12]);
+            p.fill_all(
+                &[
+                    [5, 4, 10, 6, 4, 13],
+                    [6, 1, 10, 6, 3, 10],
+                    [6, 1, 13, 6, 3, 13],
+                ],
+                k.light,
+            );
+        }
+    }
+
+    fn double_z(&self, p: &mut Painter<'_, '_, '_, Self>) {
+        let Some(south) = self.room else { return };
+        let Some(north) = self.graph.link(south, NORTH) else {
+            return;
+        };
+        let (k, s, n) = (palette(), self.def(south), self.def(north));
+        if s.floor_level() > 0 {
+            p.floor(0, 8, n.has_opening[DOWN]);
+            p.floor(0, 0, s.has_opening[DOWN]);
+        }
+        if s.connections[UP].is_none() {
+            p.fill_on_water([1, 4, 1, 6, 4, 7], k.gray);
+        }
+        if n.connections[UP].is_none() {
+            p.fill_on_water([1, 4, 8, 6, 4, 14], k.gray);
+        }
+        for (y, state) in [(3, k.light), (2, k.gray)] {
+            p.fill_all(
+                &[
+                    [0, y, 0, 0, y, 15],
+                    [7, y, 0, 7, y, 15],
+                    [1, y, 0, 7, y, 0],
+                    [1, y, 15, 6, y, 15],
+                ],
+                state,
+            );
+        }
+        p.fill_all(
+            &[
+                [0, 1, 0, 0, 1, 15],
+                [7, 1, 0, 7, 1, 15],
+                [1, 1, 0, 7, 1, 0],
+                [1, 1, 15, 6, 1, 15],
+                [1, 1, 1, 1, 1, 2],
+                [6, 1, 1, 6, 1, 2],
+                [1, 3, 1, 1, 3, 2],
+                [6, 3, 1, 6, 3, 2],
+                [1, 1, 13, 1, 1, 14],
+                [6, 1, 13, 6, 1, 14],
+                [1, 3, 13, 1, 3, 14],
+                [6, 3, 13, 6, 3, 14],
+                [2, 1, 6, 2, 3, 6],
+                [5, 1, 6, 5, 3, 6],
+                [2, 1, 9, 2, 3, 9],
+                [5, 1, 9, 5, 3, 9],
+                [3, 2, 6, 4, 2, 6],
+                [3, 2, 9, 4, 2, 9],
+                [2, 2, 7, 2, 2, 8],
+                [5, 2, 7, 5, 2, 8],
+            ],
+            k.light,
+        );
+        for (x, z) in [(2, 5), (5, 5), (2, 10), (5, 10)] {
+            p.set(k.lamp, x, 2, z);
+        }
+        for (x, z) in [(2, 5), (5, 5), (2, 10), (5, 10)] {
+            p.set(k.light, x, 3, z);
+        }
+        door_waters(
+            p,
+            s,
+            &[
+                (SOUTH, [3, 1, 0, 4, 2, 0]),
+                (EAST, [7, 1, 3, 7, 2, 4]),
+                (WEST, [0, 1, 3, 0, 2, 4]),
+            ],
+        );
+        door_waters(
+            p,
+            n,
+            &[
+                (NORTH, [3, 1, 15, 4, 2, 15]),
+                (WEST, [0, 1, 11, 0, 2, 12]),
+                (EAST, [7, 1, 11, 7, 2, 12]),
+            ],
+        );
+    }
+
+    fn simple(&self, p: &mut Painter<'_, '_, '_, Self>, random: &mut Random, design: i32) {
+        let Some(room) = self.room else { return };
+        self.floor_and_ceiling(p, [1, 4, 1, 6, 4, 6]);
+        let (k, def) = (palette(), self.def(room));
+        let open = def.has_opening;
+        let center_pillar = design != 0
+            && random.next_boolean()
+            && !open[DOWN]
+            && !open[UP]
+            && def.count_openings() > 1;
+        match design {
+            0 => {
+                // Four corner alcoves, each with a lamp.
+                for (x0, x1, z0, z1, side, front, lamp) in [
+                    (0, 2, 0, 2, [0, 2, 0, 0, 2, 2], [1, 2, 0, 2, 2, 0], (1, 1)),
+                    (5, 7, 0, 2, [7, 2, 0, 7, 2, 2], [5, 2, 0, 6, 2, 0], (6, 1)),
+                    (0, 2, 5, 7, [0, 2, 5, 0, 2, 7], [1, 2, 7, 2, 2, 7], (1, 6)),
+                    (5, 7, 5, 7, [7, 2, 5, 7, 2, 7], [5, 2, 7, 6, 2, 7], (6, 6)),
+                ] {
+                    p.fill([x0, 1, z0, x1, 1, z1], k.light);
+                    p.fill([x0, 3, z0, x1, 3, z1], k.light);
+                    p.fill(side, k.gray);
+                    p.fill(front, k.gray);
+                    p.set(k.lamp, lamp.0, 2, lamp.1);
+                }
+                // Each side: a lintel over an open door, otherwise a closed wall segment.
+                for (face, lintel, top, middle, bottom) in [
+                    (
+                        SOUTH,
+                        [3, 3, 0, 4, 3, 0],
+                        [3, 3, 0, 4, 3, 1],
+                        [3, 2, 0, 4, 2, 0],
+                        [3, 1, 0, 4, 1, 1],
+                    ),
+                    (
+                        NORTH,
+                        [3, 3, 7, 4, 3, 7],
+                        [3, 3, 6, 4, 3, 7],
+                        [3, 2, 7, 4, 2, 7],
+                        [3, 1, 6, 4, 1, 7],
+                    ),
+                    (
+                        WEST,
+                        [0, 3, 3, 0, 3, 4],
+                        [0, 3, 3, 1, 3, 4],
+                        [0, 2, 3, 0, 2, 4],
+                        [0, 1, 3, 1, 1, 4],
+                    ),
+                    (
+                        EAST,
+                        [7, 3, 3, 7, 3, 4],
+                        [6, 3, 3, 7, 3, 4],
+                        [7, 2, 3, 7, 2, 4],
+                        [6, 1, 3, 7, 1, 4],
+                    ),
+                ] {
+                    if open[face] {
+                        p.fill(lintel, k.light);
+                    } else {
+                        p.fill(top, k.light);
+                        p.fill(middle, k.gray);
+                        p.fill(bottom, k.light);
+                    }
+                }
+            }
+            1 => {
+                p.fill_all(
+                    &[
+                        [2, 1, 2, 2, 3, 2],
+                        [2, 1, 5, 2, 3, 5],
+                        [5, 1, 5, 5, 3, 5],
+                        [5, 1, 2, 5, 3, 2],
+                    ],
+                    k.light,
+                );
+                for (x, z) in [(2, 2), (2, 5), (5, 5), (5, 2)] {
+                    p.set(k.lamp, x, 2, z);
+                }
+                p.fill_all(
+                    &[
+                        [0, 1, 0, 1, 3, 0],
+                        [0, 1, 1, 0, 3, 1],
+                        [0, 1, 7, 1, 3, 7],
+                        [0, 1, 6, 0, 3, 6],
+                        [6, 1, 7, 7, 3, 7],
+                        [7, 1, 6, 7, 3, 6],
+                        [6, 1, 0, 7, 3, 0],
+                        [7, 1, 1, 7, 3, 1],
+                    ],
+                    k.light,
+                );
+                for (x, z) in [
+                    (1, 0),
+                    (0, 1),
+                    (1, 7),
+                    (0, 6),
+                    (6, 7),
+                    (7, 6),
+                    (6, 0),
+                    (7, 1),
+                ] {
+                    p.set(k.gray, x, 2, z);
+                }
+                for (face, [x0, z0, x1, z1]) in [
+                    (SOUTH, [1, 0, 6, 0]),
+                    (NORTH, [1, 7, 6, 7]),
+                    (WEST, [0, 1, 0, 6]),
+                    (EAST, [7, 1, 7, 6]),
+                ] {
+                    if !open[face] {
+                        p.fill([x0, 3, z0, x1, 3, z1], k.light);
+                        p.fill([x0, 2, z0, x1, 2, z1], k.gray);
+                        p.fill([x0, 1, z0, x1, 1, z1], k.light);
+                    }
+                }
+            }
+            2 => {
+                closed_room_walls(p);
+                door_waters(
+                    p,
+                    def,
+                    &[
+                        (SOUTH, [3, 1, 0, 4, 2, 0]),
+                        (NORTH, [3, 1, 7, 4, 2, 7]),
+                        (WEST, [0, 1, 3, 0, 2, 4]),
+                        (EAST, [7, 1, 3, 7, 2, 4]),
+                    ],
+                );
+            }
+            _ => {}
+        }
+        if center_pillar {
+            p.fill([3, 1, 3, 4, 1, 4], k.light);
+            p.fill([3, 2, 3, 4, 2, 4], k.gray);
+            p.fill([3, 3, 3, 4, 3, 4], k.light);
+        }
+    }
+
+    fn simple_top(&self, p: &mut Painter<'_, '_, '_, Self>, random: &mut Random) {
+        let Some(room) = self.room else { return };
+        self.floor_and_ceiling(p, [1, 4, 1, 6, 4, 6]);
+        let sponge = palette().sponge;
+        for x in 1..=6 {
+            for z in 1..=6 {
+                if random.next_int_bounded(3) != 0 {
+                    let y0 = 2 + i32::from(random.next_int_bounded(4) != 0);
+                    p.fill([x, y0, z, x, 3, z], sponge);
+                }
+            }
+        }
+        closed_room_walls(p);
+        if self.def(room).has_opening[SOUTH] {
+            p.water([3, 1, 0, 4, 2, 0]);
+        }
+    }
+}
+
+/// Water in each listed door of `def` that is open.
+fn door_waters<P: Piece + ?Sized>(
+    p: &mut Painter<'_, '_, '_, P>,
+    def: &RoomDef,
+    doors: &[(usize, [i32; 6])],
+) {
+    for &(face, bounds) in doors {
+        if def.has_opening[face] {
+            p.water(bounds);
+        }
+    }
+}
+
+/// The walls of the third simple design and of the top room: light rows with a dark middle
+/// row and dark door frames on every side.
+fn closed_room_walls<P: Piece + ?Sized>(p: &mut Painter<'_, '_, '_, P>) {
+    let k = palette();
+    for (y, state) in [(1, k.light), (2, k.black), (3, k.light)] {
+        p.fill_all(
+            &[
+                [0, y, 0, 0, y, 7],
+                [7, y, 0, 7, y, 7],
+                [1, y, 0, 6, y, 0],
+                [1, y, 7, 6, y, 7],
+            ],
+            state,
+        );
+    }
+    p.fill_all(
+        &[
+            [0, 1, 3, 0, 2, 4],
+            [7, 1, 3, 7, 2, 4],
+            [3, 1, 0, 4, 2, 0],
+            [3, 1, 7, 4, 2, 7],
+        ],
+        k.black,
+    );
+}
+
+/// `OceanMonumentCoreRoom.postProcess`: the treasure chamber.
+fn core_room<P: Piece + ?Sized>(p: &mut Painter<'_, '_, '_, P>) {
+    let k = palette();
+    p.fill_on_water([1, 8, 0, 14, 8, 14], k.gray);
+    p.fill_all(
+        &[
+            [0, 7, 0, 0, 7, 15],
+            [15, 7, 0, 15, 7, 15],
+            [1, 7, 0, 15, 7, 0],
+            [1, 7, 15, 14, 7, 15],
+        ],
+        k.light,
+    );
+    for y in 1..=6 {
+        let state = if y == 2 || y == 6 { k.gray } else { k.light };
+        for x in [0, 15] {
+            p.fill_all(
+                &[[x, y, 0, x, y, 1], [x, y, 6, x, y, 9], [x, y, 14, x, y, 15]],
+                state,
+            );
+        }
+        p.fill_all(
+            &[
+                [1, y, 0, 1, y, 0],
+                [6, y, 0, 9, y, 0],
+                [14, y, 0, 14, y, 0],
+                [1, y, 15, 14, y, 15],
+            ],
+            state,
+        );
+    }
+    p.fill([6, 3, 6, 9, 6, 9], k.black);
+    p.fill([7, 4, 7, 8, 5, 8], k.gold);
+    for y in [3, 6] {
+        for x in [6, 9] {
+            p.set(k.lamp, x, y, 6);
+            p.set(k.lamp, x, y, 9);
+        }
+    }
+    p.fill_all(
+        &[
+            [5, 1, 6, 5, 2, 6],
+            [5, 1, 9, 5, 2, 9],
+            [10, 1, 6, 10, 2, 6],
+            [10, 1, 9, 10, 2, 9],
+            [6, 1, 5, 6, 2, 5],
+            [9, 1, 5, 9, 2, 5],
+            [6, 1, 10, 6, 2, 10],
+            [9, 1, 10, 9, 2, 10],
+            [5, 2, 5, 5, 6, 5],
+            [5, 2, 10, 5, 6, 10],
+            [10, 2, 5, 10, 6, 5],
+            [10, 2, 10, 10, 6, 10],
+            [5, 7, 1, 5, 7, 6],
+            [10, 7, 1, 10, 7, 6],
+            [5, 7, 9, 5, 7, 14],
+            [10, 7, 9, 10, 7, 14],
+            [1, 7, 5, 6, 7, 5],
+            [1, 7, 10, 6, 7, 10],
+            [9, 7, 5, 14, 7, 5],
+            [9, 7, 10, 14, 7, 10],
+            [2, 1, 2, 2, 1, 3],
+            [3, 1, 2, 3, 1, 2],
+            [13, 1, 2, 13, 1, 3],
+            [12, 1, 2, 12, 1, 2],
+            [2, 1, 12, 2, 1, 13],
+            [3, 1, 13, 3, 1, 13],
+            [13, 1, 12, 13, 1, 13],
+            [12, 1, 13, 12, 1, 13],
+        ],
+        k.light,
+    );
+}
+
+/// `OceanMonumentWingRoom.postProcess`.
+fn wing_room<P: Piece + ?Sized>(
+    p: &mut Painter<'_, '_, '_, P>,
+    design: i32,
+    entities: &mut Vec<Compound>,
+) {
+    let k = palette();
+    if design == 0 {
+        for i in 0..4 {
+            p.fill([10 - i, 3 - i, 20 - i, 12 + i, 3 - i, 20], k.light);
+        }
+        p.fill_all(
+            &[
+                [7, 0, 6, 15, 0, 16],
+                [6, 0, 6, 6, 3, 20],
+                [16, 0, 6, 16, 3, 20],
+                [7, 1, 7, 7, 1, 20],
+                [15, 1, 7, 15, 1, 20],
+                [7, 1, 6, 9, 3, 6],
+                [13, 1, 6, 15, 3, 6],
+                [8, 1, 7, 9, 1, 7],
+                [13, 1, 7, 14, 1, 7],
+                [9, 0, 5, 13, 0, 5],
+            ],
+            k.light,
+        );
+        p.fill_all(
+            &[
+                [10, 0, 7, 12, 0, 7],
+                [8, 0, 10, 8, 0, 12],
+                [14, 0, 10, 14, 0, 12],
+            ],
+            k.black,
+        );
+        for z in [18, 15, 12, 9] {
+            p.set(k.lamp, 6, 3, z);
+            p.set(k.lamp, 16, 3, z);
+        }
+        for (x, y, z) in [
+            (10, 0, 10),
+            (12, 0, 10),
+            (10, 0, 12),
+            (12, 0, 12),
+            (8, 3, 6),
+            (14, 3, 6),
+        ] {
+            p.set(k.lamp, x, y, z);
+        }
+        for (x, z) in [(4, 4), (18, 4), (4, 18), (18, 18)] {
+            p.set(k.light, x, 2, z);
+            p.set(k.lamp, x, 1, z);
+            p.set(k.light, x, 0, z);
+        }
+        p.set(k.light, 9, 7, 20);
+        p.set(k.light, 13, 7, 20);
+        p.fill_all(&[[6, 0, 21, 7, 4, 21], [15, 0, 21, 16, 4, 21]], k.light);
+        p.elder(11, 2, 16, entities);
+    } else if design == 1 {
+        p.fill_all(
+            &[
+                [9, 3, 18, 13, 3, 20],
+                [9, 0, 18, 9, 2, 18],
+                [13, 0, 18, 13, 2, 18],
+            ],
+            k.light,
+        );
+        for x in [9, 13] {
+            p.set(k.light, x, 6, 20);
+            p.set(k.lamp, x, 5, 20);
+            p.set(k.light, x, 4, 20);
+        }
+        p.fill([7, 3, 7, 15, 3, 14], k.light);
+        for x in [10, 12] {
+            p.fill([x, 0, 10, x, 6, 10], k.light);
+            p.fill([x, 0, 12, x, 6, 12], k.light);
+            p.set(k.lamp, x, 0, 10);
+            p.set(k.lamp, x, 0, 12);
+            p.set(k.lamp, x, 4, 10);
+            p.set(k.lamp, x, 4, 12);
+        }
+        for x in [8, 14] {
+            p.fill([x, 0, 7, x, 2, 7], k.light);
+            p.fill([x, 0, 14, x, 2, 14], k.light);
+        }
+        p.fill_all(&[[8, 3, 8, 8, 3, 13], [14, 3, 8, 14, 3, 13]], k.black);
+        p.elder(11, 5, 13, entities);
+    }
+}
+
+/// `OceanMonumentPenthouse.postProcess`.
+fn penthouse<P: Piece + ?Sized>(p: &mut Painter<'_, '_, '_, P>, entities: &mut Vec<Compound>) {
+    let k = palette();
+    p.fill([2, -1, 2, 11, -1, 11], k.light);
+    p.fill_all(
+        &[
+            [0, -1, 0, 1, -1, 11],
+            [12, -1, 0, 13, -1, 11],
+            [2, -1, 0, 11, -1, 1],
+            [2, -1, 12, 11, -1, 13],
+        ],
+        k.gray,
+    );
+    p.fill_all(
+        &[
+            [0, 0, 0, 0, 0, 13],
+            [13, 0, 0, 13, 0, 13],
+            [1, 0, 0, 12, 0, 0],
+            [1, 0, 13, 12, 0, 13],
+        ],
+        k.light,
+    );
+    for i in [2, 5, 8, 11] {
+        p.set(k.lamp, 0, 0, i);
+        p.set(k.lamp, 13, 0, i);
+        p.set(k.lamp, i, 0, 0);
+    }
+    p.fill_all(
+        &[[2, 0, 3, 4, 0, 9], [9, 0, 3, 11, 0, 9], [4, 0, 9, 9, 0, 11]],
+        k.light,
+    );
+    for (x, z) in [(5, 8), (8, 8), (10, 10), (3, 10)] {
+        p.set(k.light, x, 0, z);
+    }
+    p.fill_all(
+        &[
+            [3, 0, 3, 3, 0, 7],
+            [10, 0, 3, 10, 0, 7],
+            [6, 0, 10, 7, 0, 10],
+        ],
+        k.black,
+    );
+    for x in [3, 10] {
+        for z in [2, 5, 8] {
+            p.fill([x, 0, z, x, 2, z], k.light);
+        }
+    }
+    p.fill_all(&[[5, 0, 10, 5, 2, 10], [8, 0, 10, 8, 2, 10]], k.light);
+    p.fill([6, -1, 7, 7, -1, 8], k.black);
+    p.water([6, -1, 3, 7, -1, 4]);
+    p.elder(6, 1, 6, entities);
+}
+
+impl Piece for MonumentPart {
+    fn header(&self) -> &PieceHeader {
+        &self.header
+    }
+
+    fn header_mut(&mut self) -> &mut PieceHeader {
+        &mut self.header
+    }
+
+    fn post_process(&mut self, context: &mut PostProcessContext<'_, '_>) {
+        let mut entities = Vec::new();
+        self.build(context, &mut entities);
+    }
+
+    fn save(&self, _tag: &mut Compound) {}
+}
+
+/// `OceanMonumentPieces.MonumentBuilding`: the whole monument, holding its planned parts.
+#[derive(Debug, Clone)]
+pub struct MonumentBuilding {
+    header: PieceHeader,
+    children: Vec<MonumentPart>,
+    /// Elder guardians recorded while post-processing, not yet taken.
+    entities: Vec<Compound>,
+}
+
+impl MonumentBuilding {
+    /// The building with its corner at (`west`, 39, `north`), facing `direction`, its rooms
+    /// planned from `random`.
+    pub fn new(random: &mut Random, west: i32, north: i32, direction: Direction) -> Self {
+        let mut header = PieceHeader::new(
+            BUILDING_ID,
+            0,
+            make_bounding_box(west, 39, north, direction, 58, 23, 58),
+        );
+        header.set_orientation(Some(direction));
+
+        let RoomPlan {
+            mut graph,
+            source,
+            core,
+            order,
+        } = generate_room_graph(random);
+        graph.rooms[source].claimed = true;
+        let mut planned = vec![(PartKind::Entry, source), (PartKind::Core, core)];
+        for &room in &order {
+            let def = &graph.rooms[room];
+            if def.claimed || def.is_special() {
+                continue;
+            }
+            if let Some(fitter) = Fitter::ALL.into_iter().find(|f| f.fits(&graph, room)) {
+                planned.push(fitter.create(&mut graph, room, random));
+            }
+        }
+
+        let graph = Arc::new(graph);
+        let offset = header.world_pos(9, 0, 22);
+        let part = |kind: PartKind, room: Option<usize>, bbox: BoundingBox| {
+            let mut part_header = PieceHeader::new(kind.id(), 1, bbox);
+            part_header.set_orientation(Some(direction));
+            MonumentPart {
+                header: part_header,
+                kind,
+                room,
+                graph: Arc::clone(&graph),
+            }
+        };
+        let mut children: Vec<MonumentPart> = planned
+            .into_iter()
+            .map(|(kind, room)| {
+                let bbox = room_box(direction, graph.rooms[room].index, kind)
+                    .moved(offset.x, offset.y, offset.z);
+                part(kind, Some(room), bbox)
+            })
+            .collect();
+
+        let corners = |a: (i32, i32, i32), b: (i32, i32, i32)| {
+            BoundingBox::from_corners(
+                header.world_pos(a.0, a.1, a.2),
+                header.world_pos(b.0, b.1, b.2),
+            )
+        };
+        let left_wing = corners((1, 1, 1), (23, 8, 21));
+        let right_wing = corners((34, 1, 1), (56, 8, 21));
+        let penthouse = corners((22, 13, 22), (35, 17, 35));
+        let wing_random = random.next_int();
+        children.push(part(
+            PartKind::Wing {
+                design: wing_random & 1,
+            },
+            None,
+            left_wing,
+        ));
+        children.push(part(
+            PartKind::Wing {
+                design: wing_random.wrapping_add(1) & 1,
+            },
+            None,
+            right_wing,
+        ));
+        children.push(part(PartKind::Penthouse, None, penthouse));
+
+        Self {
+            header,
+            children,
+            entities: Vec::new(),
+        }
+    }
+
+    /// The planned parts in placement order: the entry room, the core room, the fitted rooms,
+    /// the two wings and the penthouse.
+    pub fn parts(&self) -> &[MonumentPart] {
+        &self.children
+    }
+
+    /// The elder guardians recorded since the last call, as entity NBT.
+    pub fn take_entities(&mut self) -> Vec<Compound> {
+        std::mem::take(&mut self.entities)
+    }
+
+    /// `generateWing` of the left (`flipped` false, `dx` 0) or right wing shell.
+    fn wing_shell(p: &mut Painter<'_, '_, '_, Self>, flipped: bool, dx: i32) {
+        if !p.intersects(dx, 0, dx + 23, 20) {
+            return;
+        }
+        let k = palette();
+        p.fill([dx, 0, 0, dx + 24, 0, 20], k.gray);
+        p.water([dx, 1, 0, dx + 24, 10, 20]);
+        for i in 0..4 {
+            p.fill_all(
+                &[
+                    [dx + i, i + 1, i, dx + i, i + 1, 20],
+                    [dx + i + 7, i + 5, i + 7, dx + i + 7, i + 5, 20],
+                    [dx + 17 - i, i + 5, i + 7, dx + 17 - i, i + 5, 20],
+                    [dx + 24 - i, i + 1, i, dx + 24 - i, i + 1, 20],
+                    [dx + i + 1, i + 1, i, dx + 23 - i, i + 1, i],
+                    [dx + i + 8, i + 5, i + 7, dx + 16 - i, i + 5, i + 7],
+                ],
+                k.light,
+            );
+        }
+        p.fill_all(
+            &[
+                [dx + 4, 4, 4, dx + 6, 4, 20],
+                [dx + 7, 4, 4, dx + 17, 4, 6],
+                [dx + 18, 4, 4, dx + 20, 4, 20],
+                [dx + 11, 8, 11, dx + 13, 8, 20],
+            ],
+            k.gray,
+        );
+        for z in [12, 15, 18] {
+            p.set(k.light, dx + 12, 9, z);
+        }
+        let left = dx + if flipped { 19 } else { 5 };
+        let right = dx + if flipped { 5 } else { 19 };
+        for z in [20, 17, 14, 11, 8, 5] {
+            p.set(k.light, left, 5, z);
+        }
+        for z in [19, 16, 13, 10, 7] {
+            p.set(k.light, right, 5, z);
+        }
+        for i in 0..4 {
+            let x = if flipped {
+                dx + 24 - (17 - i * 3)
+            } else {
+                dx + 17 - i * 3
+            };
+            p.set(k.light, x, 5, 5);
+        }
+        p.set(k.light, right, 5, 5);
+        p.fill([dx + 11, 1, 12, dx + 13, 7, 12], k.gray);
+        p.fill([dx + 12, 1, 11, dx + 12, 7, 13], k.gray);
+    }
+
+    /// `generateEntranceArchs`.
+    fn entrance_archs(p: &mut Painter<'_, '_, '_, Self>) {
+        if !p.intersects(22, 5, 35, 17) {
+            return;
+        }
+        let k = palette();
+        p.water([25, 0, 0, 32, 8, 20]);
+        for i in 0..4 {
+            let z = 5 + i * 4;
+            p.fill([24, 2, z, 24, 4, z], k.light);
+            p.fill([22, 4, z, 23, 4, z], k.light);
+            p.set(k.light, 25, 5, z);
+            p.set(k.light, 26, 6, z);
+            p.set(k.lamp, 26, 5, z);
+            p.fill([33, 2, z, 33, 4, z], k.light);
+            p.fill([34, 4, z, 35, 4, z], k.light);
+            p.set(k.light, 32, 5, z);
+            p.set(k.light, 31, 6, z);
+            p.set(k.lamp, 31, 5, z);
+            p.fill([27, 6, z, 30, 6, z], k.gray);
+        }
+    }
+
+    /// `generateEntranceWall`.
+    fn entrance_wall(p: &mut Painter<'_, '_, '_, Self>) {
+        if !p.intersects(15, 20, 42, 21) {
+            return;
+        }
+        let k = palette();
+        p.fill([15, 0, 21, 42, 0, 21], k.gray);
+        p.water([26, 1, 21, 31, 3, 21]);
+        for [x0, y0, x1, y1] in [
+            [21, 12, 36, 12],
+            [17, 11, 40, 11],
+            [16, 10, 41, 10],
+            [15, 7, 42, 9],
+            [16, 6, 41, 6],
+            [17, 5, 40, 5],
+            [21, 4, 36, 4],
+            [22, 3, 26, 3],
+            [31, 3, 35, 3],
+            [23, 2, 25, 2],
+            [32, 2, 34, 2],
+        ] {
+            p.fill([x0, y0, 21, x1, y1, 21], k.gray);
+        }
+        p.fill([28, 4, 20, 29, 4, 21], k.light);
+        for (x, y) in [(27, 3), (30, 3), (26, 2), (31, 2), (25, 1), (32, 1)] {
+            p.set(k.light, x, y, 21);
+        }
+        for i in 0..7 {
+            p.set(k.black, 28 - i, 6 + i, 21);
+            p.set(k.black, 29 + i, 6 + i, 21);
+        }
+        for i in 0..4 {
+            p.set(k.black, 28 - i, 9 + i, 21);
+            p.set(k.black, 29 + i, 9 + i, 21);
+        }
+        p.set(k.black, 28, 12, 21);
+        p.set(k.black, 29, 12, 21);
+        for i in 0..3 {
+            p.set(k.black, 22 - i * 2, 8, 21);
+            p.set(k.black, 22 - i * 2, 9, 21);
+            p.set(k.black, 35 + i * 2, 8, 21);
+            p.set(k.black, 35 + i * 2, 9, 21);
+        }
+        for [x0, y0, x1, y1] in [
+            [15, 13, 42, 15],
+            [15, 1, 15, 6],
+            [16, 1, 16, 5],
+            [17, 1, 20, 4],
+            [21, 1, 21, 3],
+            [22, 1, 22, 2],
+            [23, 1, 24, 1],
+            [42, 1, 42, 6],
+            [41, 1, 41, 5],
+            [37, 1, 40, 4],
+            [36, 1, 36, 3],
+            [33, 1, 34, 1],
+            [35, 1, 35, 2],
+        ] {
+            p.water([x0, y0, 21, x1, y1, 21]);
+        }
+    }
+
+    /// `generateRoofPiece`.
+    fn roof(p: &mut Painter<'_, '_, '_, Self>) {
+        if !p.intersects(21, 21, 36, 36) {
+            return;
+        }
+        let k = palette();
+        p.fill([21, 0, 22, 36, 0, 36], k.gray);
+        p.water([21, 1, 22, 36, 23, 36]);
+        for i in 0..4 {
+            p.fill_all(
+                &[
+                    [21 + i, 13 + i, 21 + i, 36 - i, 13 + i, 21 + i],
+                    [21 + i, 13 + i, 36 - i, 36 - i, 13 + i, 36 - i],
+                    [21 + i, 13 + i, 22 + i, 21 + i, 13 + i, 35 - i],
+                    [36 - i, 13 + i, 22 + i, 36 - i, 13 + i, 35 - i],
+                ],
+                k.light,
+            );
+        }
+        p.fill([25, 16, 25, 32, 16, 32], k.gray);
+        p.fill_all(
+            &[
+                [25, 17, 25, 25, 19, 25],
+                [32, 17, 25, 32, 19, 25],
+                [25, 17, 32, 25, 19, 32],
+                [32, 17, 32, 32, 19, 32],
+            ],
+            k.light,
+        );
+        for ((x0, z0), (x1, z1)) in [
+            ((26, 26), (27, 27)),
+            ((26, 31), (27, 30)),
+            ((31, 31), (30, 30)),
+            ((31, 26), (30, 27)),
+        ] {
+            p.set(k.light, x0, 20, z0);
+            p.set(k.light, x1, 21, z1);
+            p.set(k.lamp, x1, 20, z1);
+        }
+        p.fill_all(
+            &[
+                [28, 21, 27, 29, 21, 27],
+                [27, 21, 28, 27, 21, 29],
+                [28, 21, 30, 29, 21, 30],
+                [30, 21, 28, 30, 21, 29],
+            ],
+            k.gray,
+        );
+    }
+
+    /// `generateLowerWall`.
+    fn lower_wall(p: &mut Painter<'_, '_, '_, Self>) {
+        let k = palette();
+        if p.intersects(0, 21, 6, 58) {
+            p.fill([0, 0, 21, 6, 0, 57], k.gray);
+            p.water([0, 1, 21, 6, 7, 57]);
+            p.fill([4, 4, 21, 6, 4, 53], k.gray);
+            for i in 0..4 {
+                p.fill([i, i + 1, 21, i, i + 1, 57 - i], k.light);
+            }
+            for z in (23..53).step_by(3) {
+                p.set(k.light, 5, 5, z);
+            }
+            p.set(k.light, 5, 5, 52);
+            for i in 0..4 {
+                p.fill([i, i + 1, 21, i, i + 1, 57 - i], k.light);
+            }
+            p.fill([4, 1, 52, 6, 3, 52], k.gray);
+            p.fill([5, 1, 51, 5, 3, 53], k.gray);
+        }
+        if p.intersects(51, 21, 58, 58) {
+            p.fill([51, 0, 21, 57, 0, 57], k.gray);
+            p.water([51, 1, 21, 57, 7, 57]);
+            p.fill([51, 4, 21, 53, 4, 53], k.gray);
+            for i in 0..4 {
+                p.fill([57 - i, i + 1, 21, 57 - i, i + 1, 57 - i], k.light);
+            }
+            for z in (23..53).step_by(3) {
+                p.set(k.light, 52, 5, z);
+            }
+            p.set(k.light, 52, 5, 52);
+            p.fill([51, 1, 52, 53, 3, 52], k.gray);
+            p.fill([52, 1, 51, 52, 3, 53], k.gray);
+        }
+        if p.intersects(0, 51, 57, 57) {
+            p.fill([7, 0, 51, 50, 0, 57], k.gray);
+            p.water([7, 1, 51, 50, 10, 57]);
+            for i in 0..4 {
+                p.fill([i + 1, i + 1, 57 - i, 56 - i, i + 1, 57 - i], k.light);
+            }
+        }
+    }
+
+    /// `generateMiddleWall`.
+    fn middle_wall(p: &mut Painter<'_, '_, '_, Self>) {
+        let k = palette();
+        if p.intersects(7, 21, 13, 50) {
+            p.fill([7, 0, 21, 13, 0, 50], k.gray);
+            p.water([7, 1, 21, 13, 10, 50]);
+            p.fill([11, 8, 21, 13, 8, 53], k.gray);
+            for i in 0..4 {
+                p.fill([i + 7, i + 5, 21, i + 7, i + 5, 54], k.light);
+            }
+            for z in (21..=45).step_by(3) {
+                p.set(k.light, 12, 9, z);
+            }
+        }
+        if p.intersects(44, 21, 50, 54) {
+            p.fill([44, 0, 21, 50, 0, 50], k.gray);
+            p.water([44, 1, 21, 50, 10, 50]);
+            p.fill([44, 8, 21, 46, 8, 53], k.gray);
+            for i in 0..4 {
+                p.fill([50 - i, i + 5, 21, 50 - i, i + 5, 54], k.light);
+            }
+            for z in (21..=45).step_by(3) {
+                p.set(k.light, 45, 9, z);
+            }
+        }
+        if p.intersects(8, 44, 49, 54) {
+            p.fill([14, 0, 44, 43, 0, 50], k.gray);
+            p.water([14, 1, 44, 43, 10, 50]);
+            for x in (12..=45).step_by(3) {
+                p.set(k.light, x, 9, 45);
+                p.set(k.light, x, 9, 52);
+                if matches!(x, 12 | 18 | 24 | 33 | 39 | 45) {
+                    for (y, z) in [
+                        (9, 47),
+                        (9, 50),
+                        (10, 45),
+                        (10, 46),
+                        (10, 51),
+                        (10, 52),
+                        (11, 47),
+                        (11, 50),
+                        (12, 48),
+                        (12, 49),
+                    ] {
+                        p.set(k.light, x, y, z);
+                    }
+                }
+            }
+            for i in 0..3 {
+                p.fill([8 + i, 5 + i, 54, 49 - i, 5 + i, 54], k.gray);
+            }
+            p.fill([11, 8, 54, 46, 8, 54], k.light);
+            p.fill([14, 8, 44, 43, 8, 53], k.gray);
+        }
+    }
+
+    /// `generateUpperWall`.
+    fn upper_wall(p: &mut Painter<'_, '_, '_, Self>) {
+        let k = palette();
+        if p.intersects(14, 21, 20, 43) {
+            p.fill([14, 0, 21, 20, 0, 43], k.gray);
+            p.water([14, 1, 22, 20, 14, 43]);
+            p.fill([18, 12, 22, 20, 12, 39], k.gray);
+            p.fill([18, 12, 21, 20, 12, 21], k.light);
+            for i in 0..4 {
+                p.fill([i + 14, i + 9, 21, i + 14, i + 9, 43 - i], k.light);
+            }
+            for z in (23..=39).step_by(3) {
+                p.set(k.light, 19, 13, z);
+            }
+        }
+        if p.intersects(37, 21, 43, 43) {
+            p.fill([37, 0, 21, 43, 0, 43], k.gray);
+            p.water([37, 1, 22, 43, 14, 43]);
+            p.fill([37, 12, 22, 39, 12, 39], k.gray);
+            p.fill([37, 12, 21, 39, 12, 21], k.light);
+            for i in 0..4 {
+                p.fill([43 - i, i + 9, 21, 43 - i, i + 9, 43 - i], k.light);
+            }
+            for z in (23..=39).step_by(3) {
+                p.set(k.light, 38, 13, z);
+            }
+        }
+        if p.intersects(15, 37, 42, 43) {
+            p.fill([21, 0, 37, 36, 0, 43], k.gray);
+            p.water([21, 1, 37, 36, 14, 43]);
+            p.fill([21, 12, 37, 36, 12, 39], k.gray);
+            for i in 0..4 {
+                p.fill([15 + i, i + 9, 43 - i, 42 - i, i + 9, 43 - i], k.light);
+            }
+            for x in (21..=36).step_by(3) {
+                p.set(k.light, x, 13, 38);
+            }
+        }
+    }
+
+    /// The building's own blocks (everything but the parts).
+    fn shell(&self, p: &mut Painter<'_, '_, '_, Self>) {
+        let k = palette();
+        let water_height = p.level.sea_level().max(64) - self.header.bbox.min_y;
+        p.water([0, 0, 0, 58, water_height, 58]);
+        Self::wing_shell(p, false, 0);
+        Self::wing_shell(p, true, 33);
+        Self::entrance_archs(p);
+        Self::entrance_wall(p);
+        Self::roof(p);
+        Self::lower_wall(p);
+        Self::middle_wall(p);
+        Self::upper_wall(p);
+
+        // The pillars under the building: the outer columns of the 7 × 7 grid of 4 × 4
+        // footprints, without the one under the entrance.
+        for pillar_x in 0..7 {
+            let mut pillar_z = 0;
+            while pillar_z < 7 {
+                if pillar_z == 0 && pillar_x == 3 {
+                    pillar_z = 6;
+                }
+                let (bx, bz) = (pillar_x * 9, pillar_z * 9);
+                for w in 0..4 {
+                    for d in 0..4 {
+                        p.set(k.light, bx + w, 0, bz + d);
+                        p.piece.fill_column_down(
+                            p.level,
+                            k.light,
+                            bx + w,
+                            -1,
+                            bz + d,
+                            &p.chunk_box,
+                        );
+                    }
+                }
+                pillar_z += if pillar_x == 0 || pillar_x == 6 { 1 } else { 6 };
+            }
+        }
+
+        // The moat: five water rings, each one step wider and two blocks higher.
+        for i in 0..5 {
+            p.water([-1 - i, i * 2, -1 - i, -1 - i, 23, 58 + i]);
+            p.water([58 + i, i * 2, -1 - i, 58 + i, 23, 58 + i]);
+            p.water([-i, i * 2, -1 - i, 57 + i, 23, -1 - i]);
+            p.water([-i, i * 2, 58 + i, 57 + i, 23, 58 + i]);
+        }
+    }
+}
+
+impl Piece for MonumentBuilding {
+    fn header(&self) -> &PieceHeader {
+        &self.header
+    }
+
+    fn header_mut(&mut self) -> &mut PieceHeader {
+        &mut self.header
+    }
+
+    fn post_process(&mut self, context: &mut PostProcessContext<'_, '_>) {
+        let chunk_box = context.chunk_box;
+        {
+            let mut painter = Painter {
+                piece: &*self,
+                level: &mut *context.level,
+                chunk_box,
+            };
+            self.shell(&mut painter);
+        }
+        let mut entities = Vec::new();
+        for child in &self.children {
+            if child.bbox().intersects(&chunk_box) {
+                child.build(context, &mut entities);
+            }
+        }
+        self.entities.append(&mut entities);
+    }
+
+    /// The building has no fields of its own.
+    fn save(&self, _tag: &mut Compound) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::pipeline::OverworldGenerator;
+    use crate::structure::nbt::{fnv1a_64, start_tag};
+    use crate::structure::starts::StartCache;
+
+    /// A legacy random at a fixed seed, for planning without a world.
+    fn plan(seed: i64, direction: Direction) -> MonumentBuilding {
+        let mut random = Random::legacy(seed);
+        MonumentBuilding::new(&mut random, 0, 0, direction)
+    }
+
+    #[test]
+    fn every_grid_room_is_covered_once() {
+        for (seed, direction) in (0..64).zip(HORIZONTAL_FOR_TEST.into_iter().cycle()) {
+            let building = plan(seed, direction);
+            let mut covered = std::collections::BTreeMap::new();
+            for part in building.parts() {
+                let Some(index) = part.room_index() else {
+                    continue;
+                };
+                let (w, h, d) = part.kind().rooms();
+                for dy in 0..h {
+                    for dz in 0..d {
+                        for dx in 0..w {
+                            *covered.entry(index + dy * 25 + dz * 5 + dx).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+            // 20 + 20 + 6 grid rooms, each covered by exactly one part.
+            assert_eq!(covered.len(), 46, "seed {seed}");
+            assert!(covered.values().all(|&count| count == 1), "seed {seed}");
+            let tail: Vec<_> = building.parts()[building.parts().len() - 3..]
+                .iter()
+                .map(|part| part.kind().id())
+                .collect();
+            assert_eq!(
+                tail,
+                ["minecraft:omwr", "minecraft:omwr", "minecraft:ompenthouse"]
+            );
+            assert_eq!(building.parts()[0].kind(), PartKind::Entry);
+            assert_eq!(building.parts()[0].room_index(), Some(SOURCE_INDEX));
+            assert_eq!(building.parts()[1].kind(), PartKind::Core);
+        }
+    }
+
+    const HORIZONTAL_FOR_TEST: [Direction; 4] = [
+        Direction::North,
+        Direction::East,
+        Direction::South,
+        Direction::West,
+    ];
+
+    #[test]
+    fn every_room_reaches_the_entry() {
+        for seed in 0..32 {
+            let mut random = Random::legacy(seed);
+            let RoomPlan {
+                mut graph, order, ..
+            } = generate_room_graph(&mut random);
+            for (scan, &room) in (1_000..).zip(&order) {
+                if !graph.rooms[room].is_special() {
+                    assert!(graph.find_source(room, scan), "seed {seed} room {room}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parts_sit_inside_the_building() {
+        for (seed, direction) in (0..16).zip(HORIZONTAL_FOR_TEST.into_iter().cycle()) {
+            let building = plan(seed, direction);
+            let outer = building.bbox();
+            for part in building.parts() {
+                let bbox = part.bbox();
+                assert!(
+                    outer.min_x <= bbox.min_x
+                        && bbox.max_x <= outer.max_x
+                        && outer.min_z <= bbox.min_z
+                        && bbox.max_z <= outer.max_z
+                        && outer.min_y <= bbox.min_y
+                        && bbox.max_y <= outer.max_y,
+                    "{direction:?} {:?} {bbox:?} outside {outer:?}",
+                    part.kind()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn regeneration_after_load_matches_the_start() {
+        let seed = 1234;
+        let chunk = ChunkPos::new(-21, 13);
+        let mut random = crate::structure::large_feature_random(seed, chunk);
+        let direction = random_horizontal(&mut random);
+        let original = MonumentBuilding::new(&mut random, -365, 179, direction);
+        let reloaded = regenerate_after_load(seed, chunk, -365, 179, Some(direction));
+        let summary = |building: &MonumentBuilding| -> Vec<(PartKind, [i32; 6])> {
+            building
+                .parts()
+                .iter()
+                .map(|part| (part.kind(), part.bbox().to_array()))
+                .collect()
+        };
+        assert_eq!(summary(&original), summary(&reloaded));
+        assert_eq!(original.bbox(), reloaded.bbox());
+    }
+
+    /// Places a building into empty chunks, one chunk at a time as decoration does.
+    #[test]
+    fn placement_builds_the_treasure_and_three_elders() {
+        use std::collections::HashMap;
+
+        use crate::feature::level::ProtoChunk;
+        use plank_world::Chunk;
+
+        let generator = OverworldGenerator::new(0).unwrap();
+        let env = generator.structure_env();
+        let dimension = plank_data::dimension::dimension_type("minecraft:overworld").unwrap();
+        let mut chunks = HashMap::new();
+        for z in -3..=2 {
+            for x in -3..=2 {
+                let pos = ChunkPos::new(x, z);
+                chunks.insert(
+                    pos,
+                    ProtoChunk::new(Chunk::empty(pos, dimension, crate::plains_biome_id())),
+                );
+            }
+        }
+        let k = palette();
+        for direction in HORIZONTAL_FOR_TEST {
+            let mut building = MonumentBuilding::new(&mut Random::legacy(7), -29, -29, direction);
+            let fallback = |_: i32, _: i32, _: i32| crate::plains_biome_id();
+            let mut entities = Vec::new();
+            for z in -2..=1 {
+                for x in -2..=1 {
+                    let pos = ChunkPos::new(x, z);
+                    let mut level = FeatureLevel::new(&mut chunks, pos, 0, 63, &fallback);
+                    let mut random = Random::legacy(0);
+                    let chunk_box = BoundingBox::writable_area(pos, -64, 384);
+                    let mut context = PostProcessContext {
+                        level: &mut level,
+                        env,
+                        random: &mut random,
+                        chunk_box,
+                        chunk: pos,
+                        reference_pos: BlockPos::new(0, 0, 0),
+                    };
+                    if building.bbox().intersects(&chunk_box) {
+                        building.post_process(&mut context);
+                    }
+                    entities.extend(building.take_entities());
+                }
+            }
+            let bbox = building.bbox();
+            let mut gold = 0;
+            let mut water_above_sea = 0;
+            for y in bbox.min_y..=bbox.max_y {
+                for z in bbox.min_z..=bbox.max_z {
+                    for x in bbox.min_x..=bbox.max_x {
+                        let chunk = &chunks[&ChunkPos::new(x >> 4, z >> 4)].chunk;
+                        let local = |v: i32| usize::try_from(v & 15).unwrap();
+                        let state = chunk.block(local(x), y, local(z));
+                        gold += usize::from(state == k.gold);
+                        water_above_sea += usize::from(y >= 63 && state == k.water);
+                    }
+                }
+            }
+            assert_eq!(gold, 8, "{direction:?}");
+            assert_eq!(water_above_sea, 0, "{direction:?}");
+            assert_eq!(entities.len(), 3, "{direction:?}");
+        }
+    }
+
+    #[test]
+    fn elder_guardian_nbt_is_centred() {
+        let nbt = elder_guardian_nbt(BlockPos::new(-10, 45, 3), 0.01, false);
+        assert_eq!(
+            nbt.get("Pos"),
+            Some(&Tag::List(vec![
+                Tag::Double(-9.5),
+                Tag::Double(45.0),
+                Tag::Double(3.5)
+            ]))
+        );
+        assert_eq!(nbt.get("Health"), Some(&Tag::Float(80.0)));
+    }
+
+    /// The oracle's `ST` lines for monuments within 128 chunks of the origin
+    /// (`dev-notes/oracle/data/structure-starts-*.txt`): start chunk, piece count, box and the
+    /// canonical hash of the start tag.
+    const ORACLE: &[(i64, &str)] = &[
+        (
+            0,
+            "103 -109 1 1619 39 -1773 1676 61 -1716 5923934516431082259",
+        ),
+        (
+            0,
+            "-44 -87 1 -733 39 -1421 -676 61 -1364 1464387943827881959",
+        ),
+        (
+            0,
+            "74 -85 1 1155 39 -1389 1212 61 -1332 -2310618956720029494",
+        ),
+        (0, "15 -84 1 211 39 -1373 268 61 -1316 -8333876122102944854"),
+        (
+            0,
+            "-21 -79 1 -365 39 -1293 -308 61 -1236 -8206823481451507344",
+        ),
+        (
+            0,
+            "99 -75 1 1555 39 -1229 1612 61 -1172 6554388330012842310",
+        ),
+        (0, "112 -18 1 1763 39 -317 1820 61 -260 6569489272334009166"),
+        (
+            0,
+            "-71 -15 1 -1165 39 -269 -1108 61 -212 -7885073032126375928",
+        ),
+        (0, "86 -12 1 1347 39 -221 1404 61 -164 4727141188638044944"),
+        (
+            1_234_567,
+            "-21 13 1 -365 39 179 -308 61 236 4534618121407651945",
+        ),
+        (
+            1_234_567,
+            "-9 48 1 -173 39 739 -116 61 796 -1229108083500474122",
+        ),
+        (
+            1_234_567,
+            "-26 71 1 -445 39 1107 -388 61 1164 8423736737943661369",
+        ),
+    ];
+
+    /// The oracle's canonical text of a tag (`StructureGolden.canon`): sorted bare keys, typed
+    /// numbers, floats and doubles as their raw bits in hex. `nbt::canonical_snbt` quotes keys
+    /// and prints floats as decimals, so its hash differs from the oracle's.
+    fn oracle_canon(tag: &Tag) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        match tag {
+            Tag::Byte(v) => write!(out, "{v}b").unwrap(),
+            Tag::Short(v) => write!(out, "{v}s").unwrap(),
+            Tag::Int(v) => write!(out, "{v}").unwrap(),
+            Tag::Long(v) => write!(out, "{v}L").unwrap(),
+            Tag::Float(v) => write!(out, "{:08x}f", v.to_bits()).unwrap(),
+            Tag::Double(v) => write!(out, "{:016x}d", v.to_bits()).unwrap(),
+            Tag::String(text) => {
+                out.push('"');
+                for c in text.chars() {
+                    if c == '"' || c == '\\' {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                }
+                out.push('"');
+            }
+            Tag::List(items) => {
+                let items: Vec<String> = items.iter().map(oracle_canon).collect();
+                write!(out, "[{}]", items.join(",")).unwrap();
+            }
+            Tag::Compound(compound) => {
+                let mut entries: Vec<(&str, &Tag)> = compound.iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(b.0));
+                let entries: Vec<String> = entries
+                    .into_iter()
+                    .map(|(key, value)| format!("{key}:{}", oracle_canon(value)))
+                    .collect();
+                write!(out, "{{{}}}", entries.join(",")).unwrap();
+            }
+            Tag::ByteArray(values) => write!(out, "[B;{}]", join(values)).unwrap(),
+            Tag::IntArray(values) => write!(out, "[I;{}]", join(values)).unwrap(),
+            Tag::LongArray(values) => write!(out, "[L;{}]", join(values)).unwrap(),
+        }
+        out
+    }
+
+    fn join<T: std::fmt::Display>(values: &[T]) -> String {
+        values
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// Every monument start within `radius` chunks, as the oracle prints it, rows by z then x.
+    fn monument_lines(seed: i64, radius: i32) -> Vec<String> {
+        let generator = OverworldGenerator::new(seed).unwrap();
+        let env = generator.structure_env();
+        let cache = StartCache::new();
+        let placement = cache.placement(env);
+        let set = env.registry.set("minecraft:ocean_monuments").unwrap();
+        let monument = env.registry.structure("minecraft:monument").unwrap().index;
+        let mut lines = Vec::new();
+        for z in -radius..=radius {
+            for x in -radius..=radius {
+                if !placement.is_structure_chunk(set, x, z) {
+                    continue;
+                }
+                let starts = cache.starts(&env, ChunkPos::new(x, z));
+                let Some(start) = starts.get(monument) else {
+                    continue;
+                };
+                let start = start.lock().unwrap();
+                let bbox = start.bbox().unwrap().to_array();
+                let hash = fnv1a_64(oracle_canon(&Tag::Compound(start_tag(&start))).as_bytes());
+                lines.push(format!(
+                    "{x} {z} {} {} {} {} {} {} {} {}",
+                    start.pieces.len(),
+                    bbox[0],
+                    bbox[1],
+                    bbox[2],
+                    bbox[3],
+                    bbox[4],
+                    bbox[5],
+                    i64::from_ne_bytes(hash.to_ne_bytes())
+                ));
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn starts_match_the_oracle() {
+        for seed in [0, 1_234_567] {
+            let expected: Vec<&str> = ORACLE
+                .iter()
+                .filter(|(s, _)| *s == seed)
+                .map(|(_, line)| *line)
+                .collect();
+            assert_eq!(monument_lines(seed, 128), expected, "seed {seed}");
+        }
+    }
 }
