@@ -280,6 +280,17 @@ fn in_runs_the_command_in_that_level() {
 }
 
 #[test]
+fn a_level_nobody_is_in_has_no_loaded_position() {
+    let mut levels = levels();
+    // Nobody is in the end: vanilla's `getLoadedBlockPos` refuses before placing anything.
+    let answer = levels.rcon("execute in minecraft:the_end run setblock 3 64 3 minecraft:stone");
+    assert!(answer.contains("That position is not loaded"), "{answer}");
+    // Bravo holds the nether's chunks.
+    let answer = levels.rcon("execute in minecraft:the_nether run setblock 9 64 9 minecraft:stone");
+    assert!(answer.contains("Changed the block"), "{answer}");
+}
+
+#[test]
 fn an_unloaded_dimension_fails_without_running() {
     let mut levels = levels();
     let answer = levels.rcon("execute in minecraft:nowhere run setblock 3 64 3 minecraft:stone");

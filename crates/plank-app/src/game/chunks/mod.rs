@@ -751,6 +751,16 @@ impl ChunkManager {
         self.holders.get(&pos).and_then(ChunkHolder::chunk)
     }
 
+    /// Whether the chunk at `pos` is loaded the way vanilla's `Level.hasChunkAt` means it: it
+    /// is `Ready` and a ticket holds it. A chunk nothing holds any more (waiting for its
+    /// delayed unload, R74) has already left vanilla's full status, so commands that need a
+    /// loaded position (`getLoadedBlockPos`) refuse it.
+    pub fn is_held(&self, pos: ChunkPos) -> bool {
+        self.holders
+            .get(&pos)
+            .is_some_and(|holder| holder.refs > 0 && holder.is_ready())
+    }
+
     /// The chunk at `pos`, mutable, when it is `Ready` (block edits through `BlockWorld`).
     pub fn get_mut(&mut self, pos: ChunkPos) -> Option<&mut Chunk> {
         match &mut self.holders.get_mut(&pos)?.state {
