@@ -120,6 +120,9 @@ fn plank_launch(world: &TempWorld, level_type: &str) -> plank_server::LaunchConf
     settings.simulation_distance = VIEW_DISTANCE;
     let mut config = reference_world(world.path());
     level_type.clone_into(&mut config.level_type);
+    // `paper_props` leaves `generate-structures` at Paper's default (on), so Plank's world
+    // stores it on as well.
+    config.generate_structures = true;
     let mut launch =
         launch_config_with(world, settings, config, None, PlankConfig::default()).unwrap();
     launch.rcon = Some(RconSettings {

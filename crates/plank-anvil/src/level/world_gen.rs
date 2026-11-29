@@ -78,8 +78,7 @@ impl WorldPreset {
         })
     }
 
-    /// Whether the stored overworld is superflat (`flat` and `flat_all_dimensions`). A
-    /// superflat world always stores `generate_structures` off (decision 17).
+    /// Whether the stored overworld is superflat (`flat` and `flat_all_dimensions`).
     pub const fn is_flat(&self) -> bool {
         matches!(self, Self::Flat(_) | Self::FlatAllDimensions)
     }
@@ -133,9 +132,8 @@ pub fn parse_world_gen_settings(
 /// writes it (R55): the seed, `generate_structures`, `bonus_chest` off, and the overworld,
 /// nether and end stems of the preset.
 ///
-/// `generate_structures` is stored as given (`server.properties` `generate-structures`),
-/// except for the superflat presets, which always store `0b`: Plank never stores settings it
-/// cannot reproduce (decision 17).
+/// `generate_structures` is stored as given (`server.properties` `generate-structures`) for
+/// every preset, superflat included, as vanilla does.
 pub fn world_gen_settings_for_preset(
     seed: i64,
     preset: &WorldPreset,
@@ -177,17 +175,14 @@ pub fn world_gen_settings_for_preset(
         .with(END, level_stem(END, end));
     Compound::new()
         .with("seed", seed)
-        .with(
-            "generate_structures",
-            generate_structures && !preset.is_flat(),
-        )
+        .with("generate_structures", generate_structures)
         .with("bonus_chest", false)
         .with("dimensions", dimensions)
 }
 
 /// The `world_gen_settings` `data` of a new superflat world with `flat` for the overworld:
-/// [`world_gen_settings_for_preset`] with [`WorldPreset::Flat`] (`generate_structures` is
-/// always stored as `0b`).
+/// [`world_gen_settings_for_preset`] with [`WorldPreset::Flat`] and `generate_structures` off
+/// (the setting of a Paper test world).
 pub fn world_gen_settings_for_new_world(seed: i64, flat: &FlatSettings) -> Compound {
     world_gen_settings_for_preset(seed, &WorldPreset::Flat(flat.clone()), false)
 }
@@ -856,7 +851,7 @@ mod tests {
             let data = world_gen_settings_for_preset(3, preset, true);
             assert_eq!(
                 data.get("generate_structures"),
-                Some(&Tag::Byte(i8::from(!preset.is_flat()))),
+                Some(&Tag::Byte(1)),
                 "{preset:?}"
             );
             assert_eq!(data.get("bonus_chest"), Some(&Tag::Byte(0)));
@@ -870,16 +865,17 @@ mod tests {
             assert_eq!(seed, 3);
             let levels: Vec<LevelId> = stems.iter().map(|(level, _)| *level).collect();
             assert_eq!(levels, LevelId::VANILLA);
-            let structures = !preset.is_flat();
+            let structures = true;
             let expected_overworld = match preset {
                 WorldPreset::Normal => noise("minecraft:overworld", overworld_source(), true),
                 WorldPreset::Flat(flat) => StoredGenerator::Flat(FlatSettings {
-                    generate_structures: false,
+                    generate_structures: true,
                     ..flat.clone()
                 }),
-                WorldPreset::FlatAllDimensions => {
-                    StoredGenerator::Flat(all_dimensions_flat(LevelId::OVERWORLD))
-                }
+                WorldPreset::FlatAllDimensions => StoredGenerator::Flat(FlatSettings {
+                    generate_structures: true,
+                    ..all_dimensions_flat(LevelId::OVERWORLD)
+                }),
                 WorldPreset::Amplified => noise("minecraft:amplified", overworld_source(), true),
                 WorldPreset::LargeBiomes => {
                     noise("minecraft:large_biomes", overworld_source(), true)
@@ -897,11 +893,17 @@ mod tests {
             if *preset == WorldPreset::FlatAllDimensions {
                 assert_eq!(
                     stems[1].1,
-                    StoredGenerator::Flat(all_dimensions_flat(LevelId::NETHER))
+                    StoredGenerator::Flat(FlatSettings {
+                        generate_structures: true,
+                        ..all_dimensions_flat(LevelId::NETHER)
+                    })
                 );
                 assert_eq!(
                     stems[2].1,
-                    StoredGenerator::Flat(all_dimensions_flat(LevelId::END))
+                    StoredGenerator::Flat(FlatSettings {
+                        generate_structures: true,
+                        ..all_dimensions_flat(LevelId::END)
+                    })
                 );
             } else {
                 assert_eq!(

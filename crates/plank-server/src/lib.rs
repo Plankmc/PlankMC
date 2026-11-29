@@ -106,7 +106,7 @@ pub struct WorldConfig {
     /// `amplified`, `large_biomes`, `single_biome_surface` or `debug_all_block_states`), and an
     /// unknown value creates a `normal` world with a warning (R55).
     pub level_type: String,
-    /// `generate-structures` as configured. Only read when a normal world is created: the
+    /// `generate-structures` as configured. Only read when a world is created (any preset): the
     /// world stores it as `generate_structures`, and the stored flag decides from then on.
     pub generate_structures: bool,
     /// `region-file-compression`: the compression of written chunk records.

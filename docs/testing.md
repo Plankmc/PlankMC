@@ -220,7 +220,7 @@ compares update traces. The rules come from spikes S1 and S7:
   `spawn_monsters` off, `respawn_radius 0`, clear weather with `advance_weather false`, Paper's
   flat-world animals killed). `TickScript` runs `tick freeze` before anyone joins; operators
   wait for permission level 4.
-- **`generate-structures=false`.** The flat preset's villages bring trees whose leaves tick as
+- **`generate-structures=false`.** (`reference_world` stores it off for Plank, `differential_dimensions` leaves both servers on the default, on.) The flat preset's villages bring trees whose leaves tick as
   soon as the server is stepped. (The official server jar of `paper_m9_moves` also needs
   `white-list=false` for the offline scripted client.)
 - **Build strictly, trigger once.** Scenes are built with `setblock … strict` and

@@ -76,8 +76,7 @@ pub struct NewWorldOptions {
     /// The world preset whose level stems are stored (`level-type`, with
     /// `generator-settings` for `flat`).
     pub preset: WorldPreset,
-    /// Store `generate_structures` on (`generate-structures`). A superflat world always
-    /// stores it off (decision 17).
+    /// Store `generate_structures` on (`generate-structures`), for every preset.
     pub generate_structures: bool,
     /// The Y of the spawn block.
     pub spawn_y: i32,

@@ -1324,7 +1324,7 @@ fn a_new_normal_world_stores_generate_structures_as_configured() {
             Some(&Tag::Byte(i8::from(generate_structures)))
         );
     }
-    // A superflat world never stores it on (decision 17).
+    // A superflat world stores it as configured, like vanilla.
     let world = World::empty();
     let options = NewWorldOptions {
         generate_structures: true,
@@ -1333,7 +1333,7 @@ fn a_new_normal_world_stores_generate_structures_as_configured() {
     create_world(&world.paths, "world", &options).unwrap();
     assert_eq!(
         data_of(&world.overworld(saved_data::WORLD_GEN_SETTINGS)).get("generate_structures"),
-        Some(&Tag::Byte(0))
+        Some(&Tag::Byte(1))
     );
 }
 
